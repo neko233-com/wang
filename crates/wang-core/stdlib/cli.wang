@@ -69,59 +69,112 @@ pub fn rgb_bg(text: string, r: int64, g: int64, b: int64) -> string {
     return esc() + "[48;2;" + ToString(clamp(r, 0, 255)) + ";" + ToString(clamp(g, 0, 255)) + ";" + ToString(clamp(b, 0, 255)) + "m" + text + reset();
 }
 
-pub fn strip_ansi(text: string) -> string {
-    var out: string = "";
-    var i: int64 = 0;
-    while i < text.Len() {
-        let ch: string = text.Substr(i as int32, 1);
-        if ch == esc() {
+// At ESC, recognize only the controls used by this package. A zero size
+// leaves the ESC literal. This is for measuring labels, not sanitizing input.
+fn control_size(data: bytes, at: int32) -> int32 {
+    let end = data.Len();
+    let left = end - at;
+    if left < 3 { return 0; }
+    let kind = data[at + 1] as int32;
+    if kind == 91 {
+        // CSI ?25h / ?25l, or numeric/semicolon parameters and m/H/J/K.
+        if left >= 6 && data[at + 2] == 63 && data[at + 3] == 50 && data[at + 4] == 53 {
+            let last = data[at + 5] as int32;
+            if last == 104 || last == 108 { return 6; }
+        }
+        var i = at + 2;
+        while i < end {
+            let c = data[i] as int32;
+            if c == 109 || c == 72 || c == 74 || c == 75 { return i - at + 1; }
+            if c != 59 && (c < 48 || c > 57) { return 0; }
             i += 1;
-            if i < text.Len() && text.Substr(i as int32, 1) == "[" {
-                i += 1;
-                while i < text.Len() {
-                    let code: string = text.Substr(i as int32, 1);
-                    i += 1;
-                    if code == "m" || code == "K" || code == "H" || code == "J" {
-                        break;
-                    }
-                }
-            }
-        } else {
-            out += ch;
+        }
+    } else if kind == 93 && left >= 7 && data[at + 2] == 56 && data[at + 3] == 59 && data[at + 4] == 59 {
+        // OSC 8;; followed by the URL (empty for close) and ESC backslash.
+        var i = at + 5;
+        while i < end {
+            let c = data[i] as int32;
+            if c == 27 && end - i >= 2 && data[i + 1] == 92 { return i - at + 2; }
+            if c < 32 || c == 127 { return 0; }
             i += 1;
         }
     }
-    return out;
+    return 0;
+}
+
+pub fn strip_ansi(text: string) -> string {
+    if !text.Contains(esc()) { return text; }
+    // Compact a private copy. Control boundaries are ASCII and the write
+    // cursor never passes the read cursor, even for nested styled labels.
+    let data = text.AsBytes();
+    var i: int32 = 0;
+    var out: int32 = 0;
+    while i < data.Len() {
+        let c = data[i] as int32;
+        if c == 27 {
+            let size = control_size(data, i);
+            if size > 0 {
+                i += size;
+                continue;
+            }
+        }
+        if out != i { data[out] = c; }
+        i += 1;
+        out += 1;
+    }
+    if out == data.Len() { return text; }
+    return data.Slice(0, out).AsString();
 }
 
 pub fn visible_len(text: string) -> int64 {
     return strip_ansi(text).Len();
 }
 
-pub fn pad_right(text: string, width: int64) -> string {
-    var out: string = text;
-    while visible_len(out) < width {
-        out += " ";
+fn padding_gap(text: string, width: int64) -> int64 {
+    if width <= 0 { return 0; }
+    let visible = visible_len(text);
+    if width <= visible { return 0; }
+    let gap = width - visible;
+    // Spaces are one byte. Only measure the original encoded size when
+    // the four-byte-per-scalar upper bound cannot establish a fit.
+    if gap > 2147483647 - (text.Len() as int64) * 4 {
+        if gap > 2147483647 - (text.AsBytes().Len() as int64) {
+            Panic("cli: padded text too long");
+            return 0;
+        }
+    }
+    return gap;
+}
+
+fn spaces(count: int64) -> string {
+    var n = count;
+    var part = " ";
+    var out = "";
+    while n > 0 {
+        if n % 2 == 1 { out += part; }
+        n = n / 2;
+        if n > 0 { part = part + part; }
     }
     return out;
+}
+
+pub fn pad_right(text: string, width: int64) -> string {
+    let gap = padding_gap(text, width);
+    if gap == 0 { return text; }
+    return text + spaces(gap);
 }
 
 pub fn pad_left(text: string, width: int64) -> string {
-    var out: string = text;
-    while visible_len(out) < width {
-        out = " " + out;
-    }
-    return out;
+    let gap = padding_gap(text, width);
+    if gap == 0 { return text; }
+    return spaces(gap) + text;
 }
 
 pub fn center(text: string, width: int64) -> string {
-    let gap: int64 = width - visible_len(text);
-    if gap <= 0 {
-        return text;
-    }
-    let left: int64 = gap / 2;
-    let right: int64 = gap - left;
-    return repeat(" ", left) + text + repeat(" ", right);
+    let gap = padding_gap(text, width);
+    if gap == 0 { return text; }
+    let left = gap / 2;
+    return spaces(left) + text + spaces(gap - left);
 }
 
 pub fn repeat(text: string, count: int64) -> string {
