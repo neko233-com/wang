@@ -6,9 +6,21 @@ use wang_core::value::Value;
 
 use crate::abi::{WangStatus, WangValue, WangValueKind};
 
-/// Convert a Wang value to the ABI representation. String bytes are appended
-/// to `scratch` so every argument keeps a valid pointer for the whole call.
+/// Convert one outbound value. The caller must leave `scratch` untouched
+/// while its returned string is in use; use separate storage for each slot.
 pub fn value_to_abi(value: &Value, scratch: &mut String) -> WangValue {
+    let mut out = borrowed_value(value);
+    if let Value::Str(s) = value {
+        let start = scratch.len();
+        scratch.push_str(s.as_ref());
+        out.s = scratch[start..].as_ptr() as *const c_char;
+    }
+    out
+}
+
+/// A callback-only string view points into the immutable Wang value. The
+/// original argument slice must outlive both the call and result conversion.
+pub(crate) fn borrowed_value(value: &Value) -> WangValue {
     let mut out = WangValue::default();
     match value {
         Value::Void => out.kind = WangValueKind::Void as i32,
@@ -29,10 +41,8 @@ pub fn value_to_abi(value: &Value, scratch: &mut String) -> WangValue {
             out.f = *n;
         }
         Value::Str(s) => {
-            let start = scratch.len();
-            scratch.push_str(s.as_ref());
             out.kind = WangValueKind::Str as i32;
-            out.s = scratch[start..].as_ptr() as *const c_char;
+            out.s = s.as_ptr() as *const c_char;
             out.s_len = s.len();
         }
         Value::Array(_) | Value::List(_) | Value::Map(_) | Value::Set(_) | Value::Queue(_) => {

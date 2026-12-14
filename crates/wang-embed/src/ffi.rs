@@ -600,15 +600,14 @@ pub extern "C" fn wang_embed_value_next(
     let Some((key, item)) = crate::values_abi::value_next(value, current) else {
         return WangStatus::Invalid.as_i32();
     };
-    let status = write_value_out(engine, out_key, &key);
-    if status != WangStatus::Ok {
-        return status.as_i32();
+    let (key, item) = engine.iteration_pair(&key, &item);
+    // SAFETY: the caller supplies writable slots. Both returned strings
+    // are now backed by independent engine storage, not the local pair.
+    unsafe {
+        *out_key = key;
+        *out_val = item;
+        *cursor = current + 1;
     }
-    let status = write_value_out(engine, out_val, &item);
-    if status != WangStatus::Ok {
-        return status.as_i32();
-    }
-    unsafe { *cursor = current + 1 };
     WangStatus::Ok.as_i32()
 }
 
