@@ -158,6 +158,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S62** [Task 私有生命周期基线](openspec/changes/observe-private-task-lifecycle-baseline/verification.md)：普通任务的通道同步与根排空在 VM／同一 Wang 对象的 PE 上区分待完成工作与注册表终态；排空后无待处理工作、仍保留 129 条终态记录。不是活别名计数，也未实现回收。
 - [x] **S63** [万帧回放的首个可见分歧](openspec/changes/diagnose-particle-replay-first-frame/verification.md)：同一显式相位在源码 VM 与默认 Win64 PE 产生逐字节一致的 10,000 条坐标记录；不同相位定位第 1 帧，中途改动定位第 5,000 帧。仅验证样例可观察的加权坐标，不是通用状态确定性。
 - [x] **S64** [Task 终态解除调度父引用](openspec/changes/detach-terminal-task-scope-edges/verification.md)：子任务完成通知被消费时解除自己的父引用；嵌套完成、别名、晚取消和子失败在 Windows VM／默认 PE 实测。仅移除终态的调度引用；没有回收注册表记录或启动参数。
+- [x] **S65** [单项目检查的 JSONL 诊断](openspec/changes/emit-single-project-check-jsonl/verification.md)：错误流不再混入普通文本；保留原位置、字段、行顺序和退出码。文件或配置错误也仅输出一条无位置的 JSON 诊断；不改文本模式或单文档 JSON 查询。
 
 ## 4. 语言先行的执行路线与开发约束
 
