@@ -22,6 +22,7 @@
 1. **P0 · 当前版本合入**：按 §7 固定候选 SHA，消除语言错误，记录跳过原因；核对主线、审查及三平台 CI。检查缺失、失败或有冲突就停在 PR，不打标签。
 2. **P0 · 平台补证**：在 Kiri 的 linux/amd64 运行当前源码静态 musl；在 Apple Silicon 原生构建并跑 VM、native、POSIX 子进程及 wang2cpp。普通 Ubuntu CI 不证明静态链接，交叉检查不证明实机运行。
 3. **P0 · 真实消费**：用 BlackEngine、Hub、Editor 验证 Windows 图形程序及其子进程不弹控制台；Android NDK、iOS Xcode 分别交叉链接并在设备上验证加载、更新、失败回滚。宿主和设备证据分开记录。
+   - [ ] Windows 自链接 PE：补全 freestanding 插件启动和 ABI 校验。当前只追加宿主，设置 WANG_PLUGIN 后仍执行原生 main；不能用 wang2cpp 的替换通过代替。
 4. **P1 · 库与语言**：先用 MySQL、Redis、Kafka 真实服务和 Wang 消费工程暴露缺口；按需补泛型约束、解构、借用、取消、FFI 回调、热更迁移和用户插件 API。每次围绕一个可复现的需求。
 5. **P1 · 交付候选**：完成 §8–10，补齐未验平台、长稳、安装回滚及文档证据。发布另行确认。破坏性改动另走 [2.0 规划](PLAN-2.0.md)。
 

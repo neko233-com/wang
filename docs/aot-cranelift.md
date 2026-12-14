@@ -356,7 +356,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 ## 5. 插件：默认开启，可编译关闭
 
-AOT 产物默认带 `wang_plugin_bootstrap()`：
+以下是 **hosted runtime** 的插件启动流程。Windows x64 自链接 PE 的 freestanding 版本仍是占位入口，直接执行原生 main；追加宿主字节不等于已加载插件。Windows 热更示例使用 wang2cpp 与同目录的 wang_host.dll。验收时用 [进程内替换脚本](../scripts/verify-player-reload.ps1) 核对 v1 输出、v2 入队、同一进程实际运行 v2 并正常退出，不以入队通知单独判定成功。
 
 1. 构建时读取 CLI 旁边的 `wang_host` 运行时，追加到可执行文件尾部（`[host][u64 长度]["WANGHOST"]`）；不生成巨型 C 数组，构建缓存仍然很小。
 2. 启动时读 `WANG_PLUGIN`；未设置时直接执行 AOT `main`，不解压任何文件。
