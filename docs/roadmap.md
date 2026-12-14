@@ -8,7 +8,7 @@
 ## 2026-12-13 底座验收顺序
 
 1. **跨平台原生运行时**：Windows x64 和 Linux musl x86_64 的严格套件已无 unsupported；Linux 新增日志、整数所有权、裸指针与相应入口裁剪，见 [Kiri 验证](aot-cranelift.md#35-linux-hosted-运行时)。后续验证真实外部函数调用、完整负载类型与结构化日志。macOS ARM64 仍需 Apple Silicon 实跑，交叉检查不是运行证据。
-2. **库与工具自托管**：以 Rust 版 Wang 为正式入口。先盘点宿主原语与可迁移的库逻辑，用 `.wang` 实现库和工具，在正式各后端核对行为、错误、权限和按需打包。保留可替换的前端、IR、诊断及 ABI 边界。历史[子集编译器三代重建](selfhost-compiler.md)只说明研究进展，不是当前交付范围。
+2. **库与工具自托管**：以 Rust 版 Wang 为正式入口。先盘点宿主原语与可迁移的库逻辑，用 `.wang` 实现库和工具，在 VM 与严格 Cranelift 上核对行为、错误、权限和按需打包，单列真实归档消费和实验 Wasm 证据。保留可替换的前端、IR、诊断及 ABI 边界。历史[子集编译器三代重建](selfhost-compiler.md)只说明研究进展，不是当前交付范围。
 3. **按需打包**：按模块验证 `--prune` 和 deny，分别证明引用被拒与产物不含目标域的初始化、数据和依赖。函数明细只作调试。VM 包仍携带完整宿主，不算按需裁剪。
 4. **语言对标**：对照 [Go 1.27 泛型方法](https://go.dev/doc/go1.27#language) 与 [C# 11 的列表模式、泛型数学和原始字符串](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-version-history#c-11)，分别建立正例、类型错误、跨后端结果及编辑器用例；已有类似语法也需逐项验证。
 5. **库边界**：以 [Go 标准库目录](https://pkg.go.dev/std) 对照编码、Unicode、时间、文件、进程、并发、网络、测试与诊断的行为覆盖。通用能力逐包验证可裁剪性；MySQL、Redis、Kafka 等依赖外部服务的客户端保持为[独立官方库](libraries.md)，分别验收协议、超时、取消、重连和实服互通。不能按包名或测试总数宣称全面对等。
@@ -17,7 +17,7 @@
 
 > 2026-12-12。当前语言版本 **1.0.0**，不是旧时间轴中的 0.1。版本基线、实测失败、修复顺序与量化门禁见 [PLAN](../PLAN.md)。本页回答“还欠什么、怎样算补齐”，不把路线图当发布说明。
 
-依据 [OpenSpec 索引](../openspec/project.md) 的 43 个能力目录、[语言参考](language-reference.md)、[四端差异](parity.md)、[官方库](libraries.md)及当前工作区。每行编号对应一个规格目录；点击名称查看完整需求。表中任务均未签收，**待复测不等于未实现**。P0 先修，P1 在稳定签收前补证，P2 是候选扩展。标为 P2 的子项不因所在行优先级升级。W1–W6 见 PLAN §6。
+依据 [OpenSpec 索引](../openspec/project.md)、[语言参考](language-reference.md)、[VM 与原生差分](parity.md)、[官方库](libraries.md)及当前工作区。每行编号对应一个规格目录；点击名称查看完整需求。表中任务均未签收，**待复测不等于未实现**。P0 先修，P1 在稳定签收前补证，P2 是候选扩展。标为 P2 的子项不因所在行优先级升级。W1–W6 见 PLAN §6。
 
 ## 1. 语言、类型与运行时
 
@@ -40,7 +40,7 @@
 
 | ID · 优先级 · 负责 | 能力 | 缺口或待裁决点 → 最小验收 |
 |---|---|---|
-| B01 P0 W2 | [parity](../openspec/specs/parity/spec.md) | 区分解释器源码、VM 归档和 Cranelift；同输入比较状态、字节、退出码和诊断。VM 包不算原生通过 |
+| B01 P0 W2 | [parity](../openspec/specs/parity/spec.md) | 同输入对照解释器与严格 Cranelift 的状态、字节、退出码和诊断；实际消费 `.wanglib` 和显式 VM 包另计，Wasm 单列为实验结果 |
 | B02 P0 W2 | [原生构建迁移](aot.md#consumers) | 复测 Cranelift 标准库、参数借用与逃逸、数组、日志、反射和扩展。BlackEngine 旧玩家固定 `8cd2191`，宿主迁移后另验真实打包、快照和重载 |
 | B03 P0 W4 | [hot-reload-modules](../openspec/specs/hot-reload-modules/spec.md) | 整包替换已有基础；验证嵌套新增字段零值、默认值、删除告警、类型冲突、旧函数消失、并发活跃帧和切换失败保留旧状态。单模块增量及迁移钩子为 P2 |
 | B04 P0 W4 | [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md) | 固定归档头、大小上限、目标、ABI、依赖闭包和能力策略；损坏、截断、错误目标、签名或完整性失败不得安装。合法归档与源码结果一致 |
@@ -48,7 +48,7 @@
 | B06 P0 W5 | [module-gating](../openspec/specs/module-gating/spec.md) | 配置继承、deny 优先、profile 透传、反射/动态入口与装载二次检查；负例触发 `E_MODULE_DENIED` 或明确装载拒绝，跨实例授权不互串 |
 | B07 P1 W3 | [module-trimming](../openspec/specs/module-trimming/spec.md) | 分开证明不可调用和产物中不存在；比较模块清单、初始化器、数据、能力域依赖及体积，可达引用被裁项必须构建失败 |
 | B08 P0 W3 | [ffi-dllimport](../openspec/specs/ffi-dllimport/spec.md) | 区分 FFI `ptr` 与未开放的通用 `*T`。校验实际参数、返回值、布局、调用约定、字符串生存期和未绑定 extern 间接调用；不支持的 ABI 明确拒绝，不伪造 0 |
-| B09 P1 W3 | [build-profiles](../openspec/specs/build-profiles/spec.md) | 逐对照 server/app/lib、插件开关、产物元数据、缓存失效、独立目录运行；auto 仅工具链缺失可提示后回退。本机 Windows x64 的 app 已使用 GUI 子系统，不等同窗口宿主 |
+| B09 P1 W3 | [build-profiles](../openspec/specs/build-profiles/spec.md) | 逐对照 server/app/lib、插件开关、产物元数据、缓存失效、独立目录运行；原生失败不回退，`--backend auto`、`build-cpp` 和 `--emit-cpp` 必须拒绝且不生成产物。本机 Windows x64 的 app 已使用 GUI 子系统，不等同窗口宿主 |
 | B10 P2 W5 | [wasm-target](../openspec/specs/wasm-target/spec.md) | [experimental]。复核 Node 与浏览器加载、单线程 FIFO、阻塞操作拒绝、异常和 JS 值映射；不承诺网络或并行，发布前仍执行既定冒烟 |
 | B11 P2 W5 | [mobile-hot-update](../openspec/specs/mobile-hot-update/spec.md) | Android/iOS target 标记不是 SDK。分别用 NDK/Xcode 构建桥接，验证值编组、生命周期、坏包回滚和设备实跑；发布合规另审 |
 | B12 P1 W5 | [engine-runtime](../openspec/specs/engine-runtime/spec.md) | embed ABI 版本、多实例、回调错误、单线程降级和 shutdown/init 先验收；容器跨 ABI、Unity WebGL、组件注册/调度/复制和序列化钩子为 P2。GPU、窗口由外部引擎和 `wang-gui` 负责 |
@@ -92,7 +92,7 @@
 
 ## 6. 语言还缺哪些表达能力 [planned]
 
-**不以语法数量定义稳定。** 逐项写提案，先判断能否用现有组合表达，再决定是否加入。加入时同步语法、类型、解释器、双 AOT、格式化、诊断、文档、测试和迁移规则。新关键字若会破坏旧标识符，不能直接塞进 1.x。
+**不以语法数量定义稳定。** 逐项写提案，先判断能否用现有组合表达，再决定是否加入。加入时同步语法、类型、解释器、Cranelift、格式化、诊断、文档、测试和迁移规则；涉及归档或实验目标时按各自边界验收。新关键字若会破坏旧标识符，不能直接塞进 1.x。
 
 | 候选顺序 | 缺口 | 先决条件和判定题 |
 |---|---|---|

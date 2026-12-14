@@ -242,8 +242,7 @@ struct SectionIn {
     /// `.bss` whose header VirtualSize is 0 while statics still span to a
     /// non-zero offset; the reservation must be derived from the symbols
     /// instead of trusting the header. This is a fallback for objects that
-    /// carry no section symbol (wang2cpp-generated ones), never the primary
-    /// size source.
+    /// carry no section symbol, never the primary size source.
     span: u32,
     /// Power-of-two alignment declared in the section characteristics
     /// (`IMAGE_SCN_ALIGN_*`, bits 20..24). The merged image must honour it or

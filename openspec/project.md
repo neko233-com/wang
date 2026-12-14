@@ -11,6 +11,8 @@
 
 决策优先级：当前用户授权的破坏性变更 → 基础规范 → 具体能力规范 → 使用文档。变更提案、归档、旧测试次数和未来计划不是现役接口。跨能力冲突须同步修订，不能默默保留两个默认后端或两个类型定义。
 
+[wang2cpp 退役规范](specs/aot-wang2cpp/spec.md)取代旧导出约定。`changes/` 中尚未归档的旧增量也可能写有 C++ 后端要求；它们只记录当时的设计，不恢复生成 C++ 或把旧通过数计入主线。以后归档此类变更时先核对功能仍有效的部分，不把退役条款并入现役规格。外部消费者另按[调用方迁移清单](../docs/aot.md#consumers)处理。
+
 ## 1. 项目是什么
 
 **长期架构约束**：见 [实现语言与自托管路线](../docs/implementation-policy.md)。业务优先。“自托管”指 Wang 用自身语言实现内置标准库、官方二方库、工具和 App，不指改写语言本身。正式底座用 Rust，Linux 静态 musl；代码生成、平台抽象、内存分配、JIT（如有）及底层运行时允许保留原生实现。
@@ -18,7 +20,8 @@
 Wang 是面向游戏行业的**同一门语言全栈**方案：客户端与后端用同一种语法、同一套标准库、同一套热更模型。
 设计取舍明确吸收 Go（简单、协程、包管理）与 Java（普通注解是元数据，效应注解要验证）的优点：
 
-- `struct` 为有限定布局的值，`class` 为引用对象，两者不再兼容别名；Cranelift 是唯一原生后端。
+- `struct` 为有限定布局的值，`class` 为引用对象，两者不再兼容别名。
+- 解释器是语义基准，Cranelift 是唯一原生后端，默认原生构建不回退 VM。`.wanglib` 或显式 VM 包单列实际消费；Wasm 是实验目标。
 - 注解（`@name(k = v)`）可标在 class / field / fn / global，编译期保留，运行期通过 `reflect.*` 读取
 - `interface` + `implements` 显式契约，调用按运行时类动态分派
 - 内置容器泛型 `List<T>` / `Map<K, V>` / `Set<T>` / `Queue<T>`
@@ -52,7 +55,7 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 | 2 | `type-system-generics` | 类型、隐式转换、容器泛型、struct 字面量 | `types.rs` `checker.rs` |
 | 3 | `annotations-reflection` | 注解语法、元数据保留、`reflect.*` | `ast.rs` `checker.rs` `builtins.rs` |
 | 4 | `interpreter` | VM 执行、值语义、错误与退出码 | `interp.rs` `value.rs` |
-| 5 | `aot-wang2cpp` | 已退役的 C++ 导出接口和拒绝行为 | `wang-cli/src/main.rs` |
+| 5 | `aot-wang2cpp` | C++ 源码导出已退役，旧参数应拒绝且不生成产物 | `wang-cli/src/main.rs`、`crates/wang-cli/tests/cli_tools.rs` |
 | 6 | `wasm-target` | wasm32 目标与浏览器包 | `wasm_bundle.rs`、`crates/wang-wasm` |
 | 7 | `hot-reload-modules` | `hot var`、进程内热重载、模块热装卸 | `interp.rs` `loader.rs` `wang-cli/src/main.rs` |
 | 8 | `package-registry-git` | `wang.toml`、git tag 依赖、`wang.lock`、缓存 | `manifest.rs` `loader.rs` |
@@ -84,7 +87,7 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 | 34 | `json-order` | 独立的有序对象模型 | `json_order.rs` |
 | 35 | `module-gating` | 项目模块策略与装载校验 | `manifest.rs` `wanglib.rs` |
 | 36 | `module-trimming` | 静态可达性与裁切报告 | `driver.rs` `crates/wang-aot` |
-| 37 | `parity` | 四执行面完整性矩阵 | `docs/parity.md` |
+| 37 | `parity` | 解释器与严格 Cranelift 一致性；归档消费、显式 VM 包和实验 Wasm 分别记录 | `docs/parity.md` |
 | 38 | `stdlib-bytes` | 字节数组与零拷贝视图 | `value.rs` `builtins.rs` |
 | 39 | `stdlib-crypto-parity` | Go 密码库互操作约束 | `builtins.rs` |
 | 40 | `stdlib-fs` | 文件系统沙箱与 OS | `stdlib/fs.wang` `stdlib/os.wang` |
