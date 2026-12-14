@@ -7,4 +7,4 @@
 ## 2. Verification
 
 - [x] 2.1 Validate this OpenSpec change and run only the bundle unit group.
-- [ ] 2.2 Confirm matching bytes and no obsolete source marker with the integrated Windows CLI.
+- [x] 2.2 Confirm matching bytes and no obsolete source marker with the integrated Windows CLI.
