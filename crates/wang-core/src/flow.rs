@@ -92,9 +92,14 @@ impl Builder<'_> {
             let span = instruction.span;
             next = match &instruction.op {
                 Statement::Bind { init, .. } => self.node("bind", span, &[init], vec![next]),
-                Statement::PropagateResult { operand, .. } => {
+                Statement::PropagateResult { success, operand, .. } => {
+                    let passed = if success.returns() {
+                        self.node("result-return-ok", span, &[], vec![])
+                    } else {
+                        next
+                    };
                     let failure = self.node("result-return-err", span, &[], vec![]);
-                    self.node("result-try", span, &[operand], vec![next, failure])
+                    self.node("result-try", span, &[operand], vec![passed, failure])
                 }
                 Statement::Assign(store) => {
                     self.node("assign", span, &[&store.target, &store.rhs], vec![next])

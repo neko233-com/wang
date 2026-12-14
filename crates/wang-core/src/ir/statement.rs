@@ -32,7 +32,7 @@ pub enum Statement {
         init: Expr,
     },
     PropagateResult {
-        name: String,
+        success: ResultSuccess,
         operand: Expr,
         plan: ResultPropagation,
     },
@@ -58,6 +58,19 @@ pub enum Statement {
     },
     Jump(Jump),
     Return(Option<Expr>),
+}
+
+/// The Err edge always returns. Only a local binding continues on Ok.
+#[derive(Debug)]
+pub enum ResultSuccess {
+    Bind(String),
+    ReturnOk,
+}
+
+impl ResultSuccess {
+    pub const fn returns(&self) -> bool {
+        matches!(self, Self::ReturnOk)
+    }
 }
 
 /// Function-local, opaque control-flow destination.
@@ -170,6 +183,7 @@ impl Lowerer<'_> {
             .iter()
             .position(|instruction| match &instruction.op {
                 Statement::Return(_) | Statement::Jump(_) => true,
+                Statement::PropagateResult { success, .. } => success.returns(),
                 Statement::Scope(child) => child.stop_after.is_some(),
                 _ => false,
             })
@@ -212,6 +226,30 @@ impl Lowerer<'_> {
         Store::lower(target, op, rhs, ty, resolution).ok_or(bad_store)
     }
 
+    fn propagation(
+        &self,
+        source: &Expr,
+        success: ResultSuccess,
+    ) -> Result<Option<Statement>, LowerError> {
+        let Some(Res::ResultPropagation { plan }) = self.resolutions.get(source.id as usize) else {
+            return Ok(None);
+        };
+        fn operand(call: &Expr) -> Result<&Expr, LowerError> {
+            if let ast::ExprKind::Call { args, .. } = &call.kind {
+                if let [operand] = args.as_slice() {
+                    return Ok(operand);
+                }
+            }
+            Err(LowerError { span: call.span, message: "checked propagation expected one call operand" })
+        }
+        let attempt = if success.returns() { operand(source)? } else { source };
+        Ok(Some(Statement::PropagateResult {
+            success,
+            operand: operand(attempt)?.clone(),
+            plan: *plan,
+        }))
+    }
+
     fn instruction(
         &mut self,
         source: &ast::Stmt,
@@ -220,17 +258,8 @@ impl Lowerer<'_> {
         use ast::Stmt;
         let (span, op) = match source {
             Stmt::Let { name, init, span, .. } => {
-                let op = if let Some(Res::ResultPropagation { plan }) = self.resolutions.get(init.id as usize) {
-                    let ast::ExprKind::Call { args, .. } = &init.kind else {
-                        return Err(LowerError { span: *span, message: "result propagation has no call operand" });
-                    };
-                    let [operand] = args.as_slice() else {
-                        return Err(LowerError { span: *span, message: "result propagation must have one operand" });
-                    };
-                    Statement::PropagateResult { name: name.clone(), operand: operand.clone(), plan: *plan }
-                } else {
-                    Statement::Bind { name: name.clone(), init: init.clone() }
-                };
+                let op = self.propagation(init, ResultSuccess::Bind(name.clone()))?
+                    .unwrap_or_else(|| Statement::Bind { name: name.clone(), init: init.clone() });
                 (*span, op)
             }
             Stmt::Assign { target, op, value, span } => (
@@ -304,7 +333,13 @@ impl Lowerer<'_> {
                     }),
                 )
             }
-            Stmt::Return { value, span } => (*span, Statement::Return(value.clone())),
+            Stmt::Return { value, span } => {
+                let propagation = match value {
+                    Some(result) => self.propagation(result, ResultSuccess::ReturnOk)?,
+                    None => None,
+                };
+                (*span, propagation.unwrap_or_else(|| Statement::Return(value.clone())))
+            }
         };
         Ok(Instruction { span, op })
     }

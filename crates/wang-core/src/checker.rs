@@ -1966,6 +1966,9 @@ impl Checker {
                     );
                     return;
                 }
+                if value.as_ref().is_some_and(|value| self.check_propagating_result_return(value)) {
+                    return;
+                }
                 if self.current_ret == Type::Void {
                     if let Some(v) = value {
                         self.check_expr(v, None);
@@ -3046,7 +3049,7 @@ impl Checker {
         let module = self.current_module;
         if self.result_try_args(call).is_some() {
             self.error_code(module, call.span, "E_RESULT_PROPAGATION_CONTEXT",
-                "Result.Try must be the entire initializer of an ordinary synchronous local binding");
+                "Result.Try must be a whole local initializer or the direct payload of a returned Result.Ok");
             return Type::Error;
         }
         if let ExprKind::Field { base, name } = &callee.kind {

@@ -2305,7 +2305,8 @@ impl<'a> AotCompiler<'a> {
                     state.mark_unique(builder, var, state.temps.contains(&value));
                 }
             }
-            Statement::PropagateResult { name, operand, plan } => {
+            Statement::PropagateResult { success, operand, plan } => {
+                use wang_core::ir::ResultSuccess;
                 use wang_core::types::InlineVariant;
 
                 let raw = self.expr(builder, state, operand)?;
@@ -2321,20 +2322,24 @@ impl<'a> AotCompiler<'a> {
                 builder.ins().brif(failed, err, &[], ok, &[]);
 
                 builder.switch_to_block(err);
-                let payload = builder.ins().band_imm_u(raw, plan.error().mask() as i64);
-                let tag = builder.ins().iconst(types::I64, plan.output().tag(InlineVariant::Err) as i64);
-                let returned = builder.ins().bor(tag, payload);
-                self.cleanup(builder, state, 0);
-                builder.ins().return_(&[returned]);
+                self.emit_propagated_return(builder, state, plan.output(), InlineVariant::Err, raw)?;
 
                 builder.switch_to_block(ok);
                 let ty = plan.success().ty();
-                let register = self.register_type(&ty)?.ok_or("AOT Result.Try has no success register")?;
                 let payload = builder.ins().band_imm_u(raw, plan.success().mask() as i64);
+                // Decode a narrow signed value before masking to a potentially wider output lane.
                 let payload = Self::normalize_number(builder, payload, &ty);
-                let var = state.bind_typed(builder, name, register, ty);
-                let stored = self.coerce(builder, payload, register);
-                builder.def_var(var, stored);
+                match success {
+                    ResultSuccess::Bind(name) => {
+                        let register = self.register_type(&ty)?.ok_or("AOT Result.Try has no success register")?;
+                        let var = state.bind_typed(builder, name, register, ty);
+                        let stored = self.coerce(builder, payload, register);
+                        builder.def_var(var, stored);
+                    }
+                    ResultSuccess::ReturnOk => {
+                        self.emit_propagated_return(builder, state, plan.output(), InlineVariant::Ok, payload)?;
+                    }
+                }
             }
             Statement::Assign(store) => self.compile_store(builder, state, store)?,
             Statement::Evaluate(expr) => {
@@ -2485,6 +2490,23 @@ impl<'a> AotCompiler<'a> {
                 state.pop_scope();
             }
         }
+        Ok(())
+    }
+
+    fn emit_propagated_return(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+        layout: wang_core::types::InlineSum,
+        variant: wang_core::types::InlineVariant,
+        payload: Value,
+    ) -> Result<(), String> {
+        let bits = layout.payload(variant).ok_or("AOT propagated return lacks a scalar payload")?;
+        let value = builder.ins().band_imm_u(payload, bits.mask() as i64);
+        let tag = builder.ins().iconst(types::I64, layout.tag(variant) as i64);
+        let returned = builder.ins().bor(tag, value);
+        self.cleanup(builder, state, 0);
+        builder.ins().return_(&[returned]);
         Ok(())
     }
 

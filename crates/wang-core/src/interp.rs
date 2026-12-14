@@ -1157,7 +1157,8 @@ impl<H: Host> Vm<H> {
                     .insert(name.clone(), value);
                 Ok(Flow::Normal)
             }
-            Statement::PropagateResult { name, operand, plan } => {
+            Statement::PropagateResult { success, operand, plan } => {
+                use crate::ir::ResultSuccess;
                 use crate::types::InlineVariant;
                 use crate::value::InlineSumValue;
 
@@ -1169,19 +1170,15 @@ impl<H: Host> Vm<H> {
                     return Err(RuntimeError::new(module, operand.span, "mismatched checked Result layout"));
                 }
                 let payload = sum.payload().expect("checked Result arms carry a scalar");
-                match sum.variant() {
-                    InlineVariant::Ok => {
-                        scopes.last_mut().expect("scope stack is never empty")
-                            .insert(name.clone(), payload);
-                        Ok(Flow::Normal)
-                    }
-                    InlineVariant::Err => {
-                        let returned = InlineSumValue::new(plan.output(), InlineVariant::Err, Some(&payload))
-                            .expect("checked propagation has identical error codecs");
-                        Ok(Flow::Return(Value::InlineSum(returned)))
-                    }
-                    _ => unreachable!("Result propagation is checked for both layouts"),
+                let variant = sum.variant();
+                if let (InlineVariant::Ok, ResultSuccess::Bind(name)) = (variant, success) {
+                    scopes.last_mut().expect("scope stack is never empty")
+                        .insert(name.clone(), payload);
+                    return Ok(Flow::Normal);
                 }
+                let returned = InlineSumValue::new(plan.output(), variant, Some(&payload))
+                    .expect("checked Result return has compatible payload codecs");
+                Ok(Flow::Return(Value::InlineSum(returned)))
             }
             Statement::Assign(store) => {
                 let value = match store.value_plan() {

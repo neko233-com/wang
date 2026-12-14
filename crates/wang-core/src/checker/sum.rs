@@ -2,10 +2,10 @@
 use super::*;
 
 impl Checker {
-    pub(super) fn result_try_args<'a>(&self, call: &'a Expr) -> Option<&'a [Expr]> {
+    fn intrinsic_result_args<'a>(&self, call: &'a Expr, member: &str) -> Option<&'a [Expr]> {
         let ExprKind::Call { callee, args } = &call.kind else { return None };
         let ExprKind::Field { base, name } = &callee.kind else { return None };
-        if name != "Try" || !matches!(&base.kind, ExprKind::Ident(namespace) if namespace == "Result") {
+        if name != member || !matches!(&base.kind, ExprKind::Ident(namespace) if namespace == "Result") {
             return None;
         }
         let module = self.current_module;
@@ -17,41 +17,53 @@ impl Checker {
         Some(args)
     }
 
-    pub(super) fn check_result_try(
+    pub(super) fn result_try_args<'a>(&self, call: &'a Expr) -> Option<&'a [Expr]> {
+        self.intrinsic_result_args(call, "Try")
+    }
+
+    fn result_try_plan(
         &mut self,
         call: &Expr,
         args: &[Expr],
-        declared: Option<&Type>,
-    ) -> Type {
+    ) -> Option<crate::ir::ResultPropagation> {
         let module = self.current_module;
         let Some(output @ InlineSum::Result(_, output_err)) = self.current_ret.direct_inline_sum()
             .filter(|_| !self.in_global_init && self.async_depth == 0 && self.generic_params.is_empty())
         else {
             self.error_code(module, call.span, "E_RESULT_PROPAGATION_CONTEXT",
                 "Result.Try requires a non-generic synchronous function returning an inline Result");
-            return Type::Error;
+            return None;
         };
         let [operand] = args else {
             self.error_code(module, call.span, "E_RESULT_PROPAGATION_OPERAND",
                 "Result.Try expects exactly one inline Result operand");
-            return Type::Error;
+            return None;
         };
         let ty = self.check_expr(operand, None);
-        if ty.is_error() {
-            return Type::Error;
-        }
+        if ty.is_error() { return None; }
         let Some(input @ InlineSum::Result(_, input_err)) = ty.direct_inline_sum() else {
             self.error_code(module, operand.span, "E_RESULT_PROPAGATION_OPERAND",
                 format!("Result.Try requires an inline Result operand, found `{ty}`"));
-            return Type::Error;
+            return None;
         };
         let Some(plan) = crate::ir::ResultPropagation::checked(input, output) else {
             self.error_code(module, operand.span, "E_RESULT_PROPAGATION_ERROR_TYPE", format!(
                 "Result.Try requires identical Err payload types; operand uses `{}`, return uses `{}`",
                 input_err.ty(), output_err.ty(),
             ));
-            return Type::Error;
+            return None;
         };
+        Some(plan)
+    }
+
+    pub(super) fn check_result_try(
+        &mut self,
+        call: &Expr,
+        args: &[Expr],
+        declared: Option<&Type>,
+    ) -> Type {
+        let Some(plan) = self.result_try_plan(call, args) else { return Type::Error };
+        let module = self.current_module;
         let ok = plan.success().ty();
         if declared.is_some_and(|declared| !declared.is_error() && *declared != ok) {
             self.error_code(module, call.span, "E_RESULT_PROPAGATION_BINDING",
@@ -61,6 +73,28 @@ impl Checker {
         self.set_type(call.id, ok.clone());
         self.set_res(call.id, Res::ResultPropagation { plan });
         ok
+    }
+
+    /// Recognize exactly `return Result.Ok(Result.Try(input))`. The outer
+    /// checked expression owns the statement plan; neither call is evaluated
+    /// as a normal expression by a backend.
+    pub(super) fn check_propagating_result_return(&mut self, outer: &Expr) -> bool {
+        let Some([attempt]) = self.intrinsic_result_args(outer, "Ok") else { return false };
+        let Some(args) = self.result_try_args(attempt) else { return false };
+        let Some(plan) = self.result_try_plan(attempt, args) else { return true };
+        let actual = plan.success().ty();
+        let expected = plan.returned_success().ty();
+        if !self.assignable_to(&actual, &expected) {
+            self.error_code(
+                self.current_module, attempt.span, "E_RESULT_PROPAGATION_SUCCESS_TYPE",
+                format!("Result.Try cannot return an Ok payload of `{actual}` as `{expected}`"),
+            );
+            return true;
+        }
+        self.set_type(attempt.id, actual);
+        self.set_type(outer.id, plan.output().ty());
+        self.set_res(outer.id, Res::ResultPropagation { plan });
+        true
     }
 
     pub(super) fn reject_sum(

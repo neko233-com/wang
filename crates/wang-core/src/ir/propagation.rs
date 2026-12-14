@@ -37,6 +37,13 @@ impl ResultPropagation {
         self.success
     }
 
+    pub fn returned_success(self) -> SumPayload {
+        let InlineSum::Result(success, _) = self.output else {
+            unreachable!("checked Result propagation has a Result return layout")
+        };
+        success
+    }
+
     pub fn error(self) -> SumPayload {
         self.error
     }

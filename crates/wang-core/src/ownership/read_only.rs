@@ -207,9 +207,12 @@ fn walk<'a>(
 ) {
     for instr in &body.instructions {
         match &instr.op {
-            Statement::Bind { init, .. } | Statement::Evaluate(init) | Statement::Spawn(init)
-            | Statement::PropagateResult { operand: init, .. } => {
+            Statement::Bind { init, .. } | Statement::Evaluate(init) | Statement::Spawn(init) => {
                 expr(init)
+            }
+            Statement::PropagateResult { success, operand, .. } => {
+                expr(operand);
+                if success.returns() { break; }
             }
             Statement::Assign(plan) => {
                 store(plan);

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use wang_core::{
     driver::build_sources,
-    ir::{executable_body, Statement},
+    ir::{executable_body, ResultSuccess, Statement},
     types::{InlineVariant, SumPayload, SumWidth},
     BufferHost, CheckedProject, Diagnostic, Vm,
 };
@@ -28,7 +28,12 @@ fn checked_propagation_retains_distinct_source_and_return_layouts() {
     let body = executable_body(&program, &program.functions["m0::pair"])
         .unwrap()
         .unwrap();
-    let Statement::PropagateResult { name, plan, .. } = &body.instructions[0].op else {
+    let Statement::PropagateResult {
+        success: ResultSuccess::Bind(name),
+        plan,
+        ..
+    } = &body.instructions[0].op
+    else {
         panic!("expected the checked propagation instruction");
     };
     assert_eq!(name, "first");
@@ -57,7 +62,8 @@ fn checked_propagation_retains_distinct_source_and_return_layouts() {
 #[test]
 fn propagation_is_not_an_arbitrary_expression_or_conversion() {
     for source in [
-        "fn f(x: Result<int8,uint16>) -> Result<int8,uint16> { return Result.Ok(Result.Try(x)); }",
+        "fn f(x: Result<int8,uint16>) -> Result<int8,uint16> { return Result.Err(Result.Try(x)); }",
+        "fn f(x: Result<int8,uint16>) -> Result<int8,uint16> { return Result.Ok(Result.Try(x) + 1); }",
         "fn f(x: Result<int8,uint16>) { let y = Result.Try(x); }",
         "async fn f() { let y = Result.Try(x); }",
         "fn f<T>(x: Result<int8,uint16>) -> Result<int8,uint16> { let a = Result.Try(x); return Result.Ok(a); }",
@@ -84,6 +90,61 @@ fn propagation_is_not_an_arbitrary_expression_or_conversion() {
         "fn f() -> Result<int8,uint16> { let y = Result.Try(); return Result.Ok(1); }",
         "E_RESULT_PROPAGATION_OPERAND",
         "Result.Try()",
+    );
+}
+
+#[test]
+fn directly_returned_try_uses_the_same_plan_and_terminates_on_both_arms() {
+    let source = include_str!("../../../tests/f2-result-try-return.test.wang");
+    let program = checked(source).unwrap();
+    let function = &program.functions["m0::forward_signed"];
+    let body = executable_body(&program, function).unwrap().unwrap();
+    let [instruction] = body.executable_prefix() else {
+        panic!("both edges terminate")
+    };
+    let Statement::PropagateResult {
+        success: ResultSuccess::ReturnOk,
+        plan,
+        ..
+    } = instruction.op
+    else {
+        panic!("expected shared propagation plan with return success");
+    };
+    assert_eq!(plan.success(), SumPayload::Signed(SumWidth::W8));
+    assert_eq!(plan.returned_success(), SumPayload::Signed(SumWidth::W32));
+    assert_eq!(plan.input().tag(InlineVariant::Err), 1 << 16);
+    assert_eq!(plan.output().tag(InlineVariant::Err), 1 << 32);
+
+    let graph = wang_core::flow::lower(&program, function.body.as_ref().unwrap());
+    let node = &graph.blocks[graph.entry];
+    assert_eq!(node.op, "result-try");
+    assert_eq!(node.inputs.len(), 1);
+    let edges: Vec<_> = node.successors.iter().map(|&i| &graph.blocks[i]).collect();
+    assert_eq!(
+        edges.iter().map(|n| n.op).collect::<Vec<_>>(),
+        ["result-return-ok", "result-return-err"]
+    );
+    assert!(edges.iter().all(|node| node.successors.is_empty()));
+
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(program, false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "checked Result return passed\n");
+}
+
+#[test]
+fn directly_returned_try_rejects_narrowing_signedness_and_error_changes() {
+    for source in [
+        "fn f(x: Result<int32,uint16>) -> Result<int8,uint16> { return Result.Ok(Result.Try(x)); }",
+        "fn f(x: Result<int8,uint16>) -> Result<uint32,uint16> { return Result.Ok(Result.Try(x)); }",
+        "fn f(x: Result<bool,uint16>) -> Result<uint8,uint16> { return Result.Ok(Result.Try(x)); }",
+    ] {
+        rejects(source, "E_RESULT_PROPAGATION_SUCCESS_TYPE", "Result.Try(x)");
+    }
+    rejects(
+        "fn f(x: Result<int8,uint16>) -> Result<int32,uint32> { return Result.Ok(Result.Try(x)); }",
+        "E_RESULT_PROPAGATION_ERROR_TYPE",
+        "x",
     );
 }
 

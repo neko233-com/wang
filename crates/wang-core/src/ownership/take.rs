@@ -195,10 +195,12 @@ impl Proof<'_> {
                     },
                 );
             }
-            Statement::PropagateResult { name, operand, .. } => {
+            Statement::PropagateResult { success, operand, .. } => {
                 self.expression(operand, &mut state);
-                // Err leaves this function; only the scalar Ok binding reaches the next statement.
-                state.declare(name, Binding::default());
+                match success {
+                    crate::ir::ResultSuccess::Bind(name) => state.declare(name, Binding::default()),
+                    crate::ir::ResultSuccess::ReturnOk => return Edges::default(),
+                }
             }
             Statement::Assign(store) => {
                 if let StoreValue::Compound { read, .. } = store.value_plan() {

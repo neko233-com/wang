@@ -41,7 +41,7 @@ pub(crate) use sequence::IndexOutOfBounds;
 pub use store::{Place, Store, StoreValue, Update};
 pub(crate) use statement::FunctionBody;
 pub use statement::{
-    executable_body, Body, Instruction, Jump, LoopId, LowerError, RangeBounds, Statement,
+    executable_body, Body, Instruction, Jump, LoopId, LowerError, RangeBounds, ResultSuccess, Statement,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
