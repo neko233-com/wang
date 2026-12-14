@@ -3,7 +3,7 @@
 use crate::ast::{Expr, ExprKind};
 use crate::checker::Res;
 
-use super::SimdOp;
+use super::{Assertion, SimdOp};
 
 use crate::types::{InlineSum, InlineVariant};
 
@@ -111,6 +111,14 @@ impl<'a> Call<'a> {
             _ => (&[][..], &[][..]),
         };
         Some(Self { target, args, take_params, mutable_params })
+    }
+
+    /// Applies only to resolved core assertions, never to a same-named user function.
+    pub fn assertion(self) -> Result<Option<Assertion<'a>>, &'static str> {
+        match self.target {
+            CallTarget::Builtin(name) => Assertion::lower(name, self.args),
+            _ => Ok(None),
+        }
     }
 
     /// Explicit arguments, including source immediates for signature checks.

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::host::Host;
 use crate::interp::{RuntimeError, SendValue, Vm};
-use crate::ir::SimdOp;
+use crate::ir::{AssertionFailure, SimdOp};
 use crate::logging::{self, Appender, Format, Level};
 use crate::source::Span;
 use crate::value::{values_equal, ArenaRefInner, FnValue, Int32x4, MemView, Obj, Value};
@@ -1244,6 +1244,37 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
     }
 }
 
+pub(crate) fn apply_assertion<H: Host>(
+    vm: &mut Vm<H>,
+    failure: AssertionFailure,
+    args: &[Value],
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    let left = arg(args, 0, module, span)?;
+    let (predicate, comparison) = if let Some(op) = failure.comparison_operator() {
+        let right = arg(args, 1, module, span)?;
+        (values_equal(&left, &right), Some((op, right)))
+    } else {
+        (as_bool(&left, module, span)?, None)
+    };
+    if predicate == failure.expected() {
+        return Ok(Value::Void);
+    }
+
+    let message = failure.message();
+    let captured = vm.capture_task_panic(message);
+    let mut error = if captured {
+        err(module, span, message)
+    } else if let Some((op, right)) = comparison {
+        err(module, span, format!("assertion failed: `{}` {op} `{}`", left.display(), right.display()))
+    } else {
+        err(module, span, message)
+    };
+    error.captured_task_panic = captured;
+    Err(error)
+}
+
 pub fn call_builtin<H: Host>(
     vm: &mut Vm<H>,
     name: &str,
@@ -1251,6 +1282,11 @@ pub fn call_builtin<H: Host>(
     module: usize,
     span: Span,
 ) -> Result<Value, RuntimeError> {
+    // The embedding builtin adapter takes evaluated values, but uses the
+    // same typed assertion decision as an ordinary checked call.
+    if let Some(failure) = AssertionFailure::from_builtin(name) {
+        return apply_assertion(vm, failure, &args, module, span);
+    }
     match name {
         "Ptr.Null" | "Ptr.Alloc" | "Ptr.Free" | "Ptr.Add" | "Ptr.Cast" | "Ptr.IsNull"
         | "Ptr.LoadI32" | "Ptr.StoreI32" | "Ptr.LoadI64" | "Ptr.StoreI64" | "Ptr.LoadU8"
@@ -1508,40 +1544,6 @@ pub fn call_builtin<H: Host>(
             let mut error = err(module, span, &message);
             error.captured_task_panic = vm.capture_task_panic(&message);
             Err(error)
-        }
-        "Assert" => {
-            let ok = as_bool(&arg(&args, 0, module, span)?, module, span)?;
-            if ok {
-                Ok(Value::Void)
-            } else {
-                Err(err(module, span, "assertion failed"))
-            }
-        }
-        "AssertEq" => {
-            let a = arg(&args, 0, module, span)?;
-            let b = arg(&args, 1, module, span)?;
-            if values_equal(&a, &b) {
-                Ok(Value::Void)
-            } else {
-                Err(err(
-                    module,
-                    span,
-                    format!("assertion failed: `{}` != `{}`", a.display(), b.display()),
-                ))
-            }
-        }
-        "AssertNe" => {
-            let a = arg(&args, 0, module, span)?;
-            let b = arg(&args, 1, module, span)?;
-            if !values_equal(&a, &b) {
-                Ok(Value::Void)
-            } else {
-                Err(err(
-                    module,
-                    span,
-                    format!("assertion failed: `{}` == `{}`", a.display(), b.display()),
-                ))
-            }
         }
         "Reflect.TypeOf" => {
             let value = arg(&args, 0, module, span)?;

@@ -1,0 +1,119 @@
+fn mark(trace: Channel<int>, marker: int, result: int) -> int {
+    trace.Send(marker);
+    return result;
+}
+
+fn condition(trace: Channel<int>) -> bool {
+    trace.Send(1);
+    return false;
+}
+
+fn unequal(trace: Channel<int>) {
+    AssertEq(mark(trace, 2, 17), mark(trace, 3, 18));
+    trace.Send(99);
+}
+
+fn equal(trace: Channel<int>) {
+    AssertNe(mark(trace, 4, 17), mark(trace, 5, 17));
+    trace.Send(99);
+}
+
+fn already_failed(trace: Channel<int>) -> int {
+    let zero = mark(trace, 6, 0);
+    return 1 / zero;
+}
+
+fn worker(owner: Arc<int>, trace: Channel<int>, kind: int) {
+    let keep = owner.Clone();
+    trace.Send(keep.Get());
+    if (kind == 1) {
+        Assert(condition(trace));
+    } else if (kind == 2) {
+        unequal(trace);
+    } else if (kind == 3) {
+        equal(trace);
+    } else {
+        AssertEq(already_failed(trace), mark(trace, 99, 0));
+    }
+    trace.Send(99);
+}
+
+fn assert_failed(task: Task) {
+    Assert(!task.Join());
+    Assert(task.IsDone());
+    Assert(task.IsFailed());
+    Assert(!task.IsCompleted());
+    Assert(!task.IsCancelled());
+    Assert(!task.Cancel());
+}
+
+@test
+fn assertions_take_the_checked_edge_and_cleanup_before_join_returns() {
+    let owner = Arc.New(41);
+    let before = owner.StrongCount();
+    let trace: Channel<int> = Channel.Create(8);
+
+    assert_failed(Task.LaunchFallible(worker, owner, trace, 1));
+    AssertEq(trace.Len(), 2);
+    AssertEq(trace.Receive(), 41);
+    AssertEq(trace.Receive(), 1);
+    AssertEq(owner.StrongCount(), before);
+
+    assert_failed(Task.LaunchFallible(worker, owner, trace, 2));
+    AssertEq(trace.Len(), 3);
+    AssertEq(trace.Receive(), 41);
+    AssertEq(trace.Receive(), 2);
+    AssertEq(trace.Receive(), 3);
+    AssertEq(owner.StrongCount(), before);
+
+    assert_failed(Task.LaunchFallible(worker, owner, trace, 3));
+    AssertEq(trace.Len(), 3);
+    AssertEq(trace.Receive(), 41);
+    AssertEq(trace.Receive(), 4);
+    AssertEq(trace.Receive(), 5);
+    AssertEq(owner.StrongCount(), before);
+
+    assert_failed(Task.LaunchFallible(worker, owner, trace, 4));
+    AssertEq(trace.Len(), 2);
+    AssertEq(trace.Receive(), 41);
+    AssertEq(trace.Receive(), 6);
+    AssertEq(owner.StrongCount(), before);
+}
+
+fn unrelated_sibling(release: Channel<int>, trace: Channel<int>) {
+    trace.Send(release.Receive());
+}
+
+fn linked(owner: Arc<int>, trace: Channel<int>, release: Channel<int>, handles: Channel<Task>) {
+    handles.Send(Task.LaunchFallible(worker, owner, trace, 1));
+    handles.Send(Task.LaunchScoped(unrelated_sibling, release, trace));
+}
+
+@test
+fn a_failed_assertion_rolls_up_without_cancelling_its_sibling() {
+    let owner = Arc.New(53);
+    let before = owner.StrongCount();
+    let trace: Channel<int> = Channel.Create(8);
+    let release: Channel<int> = Channel.Create(1);
+    let handles: Channel<Task> = Channel.Create(2);
+    let parent = Task.LaunchScoped(linked, owner, trace, release, handles);
+    let child = handles.Receive();
+    let sibling = handles.Receive();
+    assert_failed(child);
+    Assert(!parent.IsDone());
+    Assert(!sibling.IsCancelled());
+    release.Send(9);
+    assert_failed(parent);
+    Assert(sibling.Join());
+    AssertEq(trace.Len(), 3);
+    AssertEq(trace.Receive(), 53);
+    AssertEq(trace.Receive(), 1);
+    AssertEq(trace.Receive(), 9);
+    AssertEq(owner.StrongCount(), before);
+}
+
+fn main() {
+    assertions_take_the_checked_edge_and_cleanup_before_join_returns();
+    a_failed_assertion_rolls_up_without_cancelling_its_sibling();
+    Io.Println("parent and sibling survived");
+}

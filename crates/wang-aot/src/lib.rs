@@ -31,7 +31,8 @@ use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
 use wang_core::ir::{CheckedMember, FieldPlan, FieldSlot, ValueFieldKind};
 use wang_core::ir::{
-    executable_body, Body, BufferText, Call, CallTarget, ConstructorPlan, Division, DivisionResult,
+    executable_body, Assertion, AssertionInput, Body, BufferText, Call, CallTarget, ConstructorPlan,
+    Division, DivisionResult,
     FloatRelation, IndexPlan, IndexStorage, Inputs, Integer, Jump, LoopId, MatchPlan, NumericTrap,
     Place, SequenceEqualityItem, SequenceEqualityPlan, SequenceKind, SequenceLiteralPlan, Statement,
     Store, StoreValue, TextOperand, TextPlan,
@@ -3015,7 +3016,7 @@ impl<'a> AotCompiler<'a> {
             }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
             CallTarget::Builtin(name) => {
-                let result = self.builtin_call(builder, state, name, args)?;
+                let result = self.builtin_call(builder, state, name, args, plan.assertion()?)?;
                 if self.expr_type(call_expr.id)? == Type::Json {
                     self.json_root(builder, result)
                 } else {
@@ -3737,13 +3738,19 @@ impl<'a> AotCompiler<'a> {
         state: &mut FnState,
         name: &str,
         args: &[Expr],
+        assertion: Option<Assertion<'_>>,
     ) -> Result<Value, String> {
         self.require_builtin_module(name.split('.').next().unwrap_or(name), name)?;
         if args.iter().any(|a| self.program.types.get(a.id as usize).is_some_and(|ty| self.is_value_type(ty))) {
             return Err(format!("AOT builtin `{name}` cannot accept value structs"));
         }
-        if !matches!(name, "Io.Println" | "Io.Print" | "AssertEq" | "AssertNe") {
+        if !matches!(name, "Io.Println" | "Io.Print")
+            && !assertion.is_some_and(|plan| matches!(plan.input, AssertionInput::Equality(..)))
+        {
             self.reject_vector_args(name, args)?;
+        }
+        if let Some(assertion) = assertion {
+            return self.assertion_value(builder, state, assertion);
         }
         if matches!(name, "Math.Float32ToBits" | "Math.Float32FromBits") {
             let [arg] = args else {
@@ -4354,50 +4361,6 @@ impl<'a> AotCompiler<'a> {
             return self
                 .call_runtime(builder, id, &[])
                 .ok_or_else(|| "AOT `uuid.new` returned no value".to_string());
-        }
-        if name == "Assert" {
-            let Some(cond_arg) = args.first() else {
-                return Err("AOT `assert` requires a condition".to_string());
-            };
-            let cond_value = self.expr(builder, state, cond_arg)?;
-            let cond = self.as_bool(builder, cond_value);
-            let fail_block = builder.create_block();
-            let cont = builder.create_block();
-            builder.ins().brif(cond, cont, &[], fail_block, &[]);
-            builder.switch_to_block(fail_block);
-            self.emit_fail(builder, "assertion failed")?;
-            builder.ins().jump(cont, &[]);
-            builder.switch_to_block(cont);
-            return Ok(builder.ins().iconst(types::I64, 0));
-        }
-        if name == "AssertEq" || name == "AssertNe" {
-            if args.len() != 2 {
-                return Err(format!("AOT `{}` takes two arguments", name));
-            }
-            let lhs = self.expr(builder, state, &args[0])?;
-            let rhs = self.expr(builder, state, &args[1])?;
-            let lhs_ty = self.expr_type(args[0].id)?;
-            let rhs_ty = self.expr_type(args[1].id)?;
-            let eq = self.binary(builder, state, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty, false)?;
-            let eq_bool = self.as_bool(builder, eq);
-            let fail_when = if name == "AssertEq" {
-                builder.ins().icmp_imm_s(IntCC::Equal, eq_bool, 0)
-            } else {
-                builder.ins().icmp_imm_s(IntCC::NotEqual, eq_bool, 0)
-            };
-            let fail_block = builder.create_block();
-            let cont = builder.create_block();
-            builder.ins().brif(fail_when, fail_block, &[], cont, &[]);
-            builder.switch_to_block(fail_block);
-            let message = if name == "AssertEq" {
-                "assertion failed: values are not equal"
-            } else {
-                "assertion failed: values are equal"
-            };
-            self.emit_fail(builder, message)?;
-            builder.ins().jump(cont, &[]);
-            builder.switch_to_block(cont);
-            return Ok(builder.ins().iconst(types::I64, 0));
         }
         let (println, supported) = match name {
             "Io.Println" => (true, true),
@@ -5087,6 +5050,42 @@ impl<'a> AotCompiler<'a> {
 
     /// Record an assertion/panic diagnostic and unwind the current test case
     /// back to the harness wrapper. Outside a test binary the runtime aborts.
+    fn assertion_value(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        assertion: Assertion<'_>,
+    ) -> Result<Value, String> {
+        let predicate = match assertion.input {
+            AssertionInput::Condition(condition) => self.expr(builder, state, condition)?,
+            AssertionInput::Equality(left, right) => {
+                let lhs = self.expr(builder, state, left)?;
+                let rhs = self.expr(builder, state, right)?;
+                let lhs_ty = self.expr_type(left.id)?;
+                let rhs_ty = self.expr_type(right.id)?;
+                self.binary(builder, state, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty, false)?
+            }
+        };
+        let predicate = self.as_bool(builder, predicate);
+        let passed = if assertion.failure.expected() {
+            predicate
+        } else {
+            builder.ins().icmp_imm_s(IntCC::Equal, predicate, 0)
+        };
+        let fail = builder.create_block();
+        let next = builder.create_block();
+        builder.ins().brif(passed, next, &[], fail, &[]);
+        builder.switch_to_block(fail);
+        let message = assertion.failure.message();
+        self.emit_checked_task_failure(builder, state, message)?;
+        // If the running task did not opt in, keep the ordinary failure
+        // behavior (including reporting through the native test harness).
+        self.emit_fail(builder, message)?;
+        builder.ins().jump(next, &[]);
+        builder.switch_to_block(next);
+        Ok(builder.ins().iconst(types::I64, 0))
+    }
+
     fn emit_fail(&mut self, builder: &mut FunctionBuilder, message: &str) -> Result<(), String> {
         let ptr = self.make_c_str(builder, message.as_bytes())?;
         let len = builder

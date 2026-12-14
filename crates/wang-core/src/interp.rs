@@ -1715,6 +1715,10 @@ impl<H: Host> Vm<H> {
         let plan = Call::lower(expr, &resolution)
             .ok_or_else(|| RuntimeError::new(module, expr.span, "unresolved function call"))?;
         let span = expr.span;
+        if let Some(assertion) = plan.assertion().map_err(|why| RuntimeError::new(module, span, why))? {
+            let values = self.eval_args(module, scopes, assertion.operands())?;
+            return crate::builtins::apply_assertion(self, assertion.failure, &values, module, span);
+        }
         match plan.target {
             CallTarget::Function { module: target, name, .. }
             | CallTarget::Extension { module: target, name, .. } => {

@@ -179,6 +179,15 @@ impl Scan<'_> {
         match &e.kind {
             ExprKind::Call { .. } => {
                 let call = Call::lower(e, res).ok_or("unchecked or dynamic call")?;
+                if let Some(assertion) = call.assertion()? {
+                    if !self.resume_sites.is_empty() {
+                        return Err("nested tasks, assertions, sleeps and channel creation are outside the resumable tail".into());
+                    }
+                    for operand in assertion.operands() {
+                        self.expr(operand, false)?;
+                    }
+                    return Ok(());
+                }
                 match call.target {
                     CallTarget::Function { module, name, is_extern: false } => {
                         let key = format!("m{module}::{name}");
@@ -194,7 +203,7 @@ impl Scan<'_> {
                         self.todo.push(key);
                     }
                     CallTarget::Simd(_) if self.resume_sites.is_empty() => {}
-                    CallTarget::Builtin("Task.LaunchFallible" | "Assert" | "AssertEq" | "AssertNe"
+                    CallTarget::Builtin("Task.LaunchFallible"
                         | "Time.SleepMs" | "Channel.Create" | "Channel.Buffered" | "Channel.Select" | "Channel.Unlimited")
                         if !self.resume_sites.is_empty() =>
                     {
@@ -220,8 +229,7 @@ impl Scan<'_> {
                         }
                         return Ok(());
                     }
-                    CallTarget::Builtin("Panic" | "Io.Print" | "Io.Println" | "Assert" | "AssertEq"
-                        | "AssertNe" | "Len" | "ToString" | "Channel.Create" | "Channel.Buffered"
+                    CallTarget::Builtin("Panic" | "Io.Print" | "Io.Println" | "Len" | "ToString" | "Channel.Create" | "Channel.Buffered"
                         | "Channel.Select" | "Channel.Unlimited" | "Time.NowMs" | "Time.SleepMs") => {}
                     CallTarget::Builtin("Arc.New") if local => {}
                     CallTarget::BuiltinMethod { name, receiver } if match &self.project.types[receiver.id as usize] {

@@ -5,6 +5,8 @@ use crate::checker::Res;
 use crate::types::{IntTy, Type, UIntTy};
 use crate::Span;
 
+mod assertion;
+pub use assertion::{Assertion, AssertionFailure, AssertionInput};
 mod call;
 mod constant_call;
 mod constructor;
