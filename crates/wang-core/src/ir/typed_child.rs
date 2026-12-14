@@ -30,6 +30,8 @@ pub struct AsyncStart {
     pub result: AsyncOutput,
 }
 
+mod pipeline;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildStart {
     pub producer: ExprId,
@@ -37,13 +39,29 @@ pub struct ChildStart {
     pub binding: String,
     pub await_id: ExprId,
     pub(crate) operand: ExprId,
+    ordinal: usize,
+    await_operand: ExprId,
+    match_id: ExprId,
+    subject_id: ExprId,
+    trace: pipeline::Trace,
 }
 
 impl ChildStart {
+    pub fn ordinal(&self) -> usize { self.ordinal }
+    pub fn await_operand(&self) -> ExprId { self.await_operand }
+    pub fn match_id(&self) -> ExprId { self.match_id }
+    pub fn subject_id(&self) -> ExprId { self.subject_id }
+
+    /// Synchronous, nonescaping scalar bindings executed only in PC0.
+    pub fn prefix<'a>(&self, body: &'a Body) -> Option<&'a [Instruction]> {
+        self.argument(body)?;
+        body.instructions.get(..self.ordinal)
+    }
+
     /// Borrow the original source operand. The resume step starts at the
     /// following instruction and must never execute this launch twice.
     pub fn argument<'a>(&self, body: &'a Body) -> Option<&'a Expr> {
-        let Statement::Bind { name, init } = &body.instructions.first()?.op else {
+        let Statement::Bind { name, init } = &body.instructions.get(self.ordinal)?.op else {
             return None;
         };
         let ExprKind::Call { args, .. } = &init.kind else {
@@ -52,7 +70,9 @@ impl ChildStart {
         let [operand] = args.as_slice() else {
             return None;
         };
-        (name == &self.binding && init.id == self.producer && operand.id == self.operand)
+        (name == &self.binding && init.id == self.producer && operand.id == self.operand
+            && self.target.rsplit("::").next().is_some_and(|target| matches!(&init.kind,
+                ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if n == target))))
             .then_some(operand)
     }
 }

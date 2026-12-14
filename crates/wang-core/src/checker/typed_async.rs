@@ -3,8 +3,8 @@
 //! launch roots may keep their old continuation shape.
 use super::*;
 use crate::ir::{
-    AsyncOutput, AsyncStart, Call, CallTarget, ChildStart, ContinuationPlan, Inputs, MatchPlan,
-    PatternPlan, PayloadCase, ResumeSlot, TaskOutcomeCase, UnitAwait,
+    AsyncOutput, AsyncStart, ChildStart, ContinuationPlan, Inputs, PayloadCase, TaskOutcomeCase,
+    UnitAwait,
 };
 
 const CODE: &str = "E_ASYNC_UNPROVEN";
@@ -241,7 +241,7 @@ pub(super) fn check(
         .map(|s| s.target.clone())
         .collect();
     let mut errors = Vec::new();
-    let mut unit_roots = Vec::new();
+    let mut typed_roots = Vec::new();
     for key in keys {
         let f = &project.functions[&key];
         if project.continuation(&key).is_some()
@@ -255,6 +255,7 @@ pub(super) fn check(
             // LaunchResumable has already proved the complete legacy body.
             continue;
         }
+        let mut blame = f.span;
         let proof = if !starts.contains(&key)
             || project.continuation(&key).is_some()
             || f.is_pub
@@ -269,20 +270,23 @@ pub(super) fn check(
         {
             Err("expected a private, directly started, non-generic async free function".into())
         } else {
-            prove_body(project, f)
+            prove_body(project, f, &mut blame)
         };
         match proof {
             Ok(plan) => {
-                if let Some(unit) = plan.as_ref().filter(|p| p.unit_await.is_some()) {
-                    unit_roots.push(crate::scoped_failure::Root {
+                if let Some(checked) = &plan {
+                    typed_roots.push(crate::scoped_failure::Root {
                         module: f.module,
                         span: f.span,
                         target: key.clone(),
-                        resume_sites: unit.unit_sites().map(|u| u.await_id).collect(),
+                        resume_sites: match &checked.child_start {
+                            Some(child) => vec![child.await_id],
+                            None => checked.unit_sites().map(|u| u.await_id).collect(),
+                        },
                     });
                 } else {
-                    // The int32 pair still has two closed forms: scalar
-                    // arithmetic and one terminal match with observation.
+                    // A private scalar producer is a separate failure root,
+                    // never a synchronous call from its suspended consumer.
                     project.fallible_task_functions.insert(key.clone());
                 }
                 if let Some(plan) = plan {
@@ -291,7 +295,7 @@ pub(super) fn check(
             }
             Err(message) => errors.push(Diagnostic::error_code(
                 Some(project.modules[f.module].source.clone()),
-                f.span,
+                blame,
                 CODE,
                 message,
             )),
@@ -310,8 +314,8 @@ pub(super) fn check(
     crate::ir::AsyncTimerObserver::claim(project)?;
     crate::ir::AsyncLocalDeadline::claim(project, scope_starts)?;
     crate::ir::check_typed_drain(project, drain_starts)?;
-    if !unit_roots.is_empty() {
-        let closure = crate::scoped_failure::check(project, unit_roots)?;
+    if !typed_roots.is_empty() {
+        let closure = crate::scoped_failure::check(project, typed_roots)?;
         project.fallible_task_functions.extend(closure);
         for timer in project.async_timer_observers.values() {
             if !timer.matches(project) {
@@ -335,7 +339,7 @@ pub(super) fn check(
     Ok(())
 }
 
-fn prove_body(project: &CheckedProject, f: &FnDef) -> Result<Option<ContinuationPlan>, String> {
+fn prove_body(project: &CheckedProject, f: &FnDef, blame: &mut Span) -> Result<Option<ContinuationPlan>, String> {
     let body = &f.body.as_ref().ok_or("missing async body")?.stmts;
     if matches!(f.params.first(), Some((_, Type::Task))) {
         return prove_unit(project, f, body).map(Some);
@@ -364,105 +368,10 @@ fn prove_body(project: &CheckedProject, f: &FnDef) -> Result<Option<Continuation
         let unit = prove_unit_pair(project, f, &body[2..])?;
         return ContinuationPlan::for_unit_deadline(project, f, unit).map(Some);
     }
-    let slots = match f.params.as_slice() {
-        [_] => vec![ResumeSlot::Scalar],
-        [_, (_, Type::Channel(ty))] if **ty == I32 => vec![ResumeSlot::Scalar, ResumeSlot::Channel],
-        _ => return Err("a consumer accepts int32 and at most one Channel<int32>".into()),
-    };
-    let [Stmt::Let {
-        name: child,
-        mutable: false,
-        ty: None,
-        init: start,
-        ..
-    }, Stmt::Let {
-        name: outcome,
-        mutable: false,
-        ty: None,
-        init: wait,
-        ..
-    }, Stmt::Let {
-        name: result,
-        mutable: false,
-        init: matched,
-        ..
-    }, Stmt::Expr(observe)] = body.as_slice()
-    else {
-        return Err("expected one immutable local child, immediate await, exhaustive outcome match and observation".into());
-    };
-    let Some(AsyncStart {
-        target,
-        result: AsyncOutput::Int32,
-    }) = project.async_start(start.id)
-    else {
-        return Err("await requires a newly created int32 child in this scope".into());
-    };
-    let ExprKind::Call { args, .. } = &start.kind else {
-        return Err("missing child call".into());
-    };
-    let [arg] = args.as_slice() else {
-        return Err("expected one child argument".into());
-    };
-    if project.types[arg.id as usize] != I32 || !scalar(project, arg, Some(input), false) {
-        return Err("the child argument must be the int32 input or a literal".into());
-    }
-    let Res::Compute { op } = project.resolutions[wait.id as usize] else {
-        return Err("missing checked await".into());
-    };
-    if !matches!(op.bind(wait)?, Inputs::AwaitChildI32(operand) if local(project,operand,child))
-        || !matches!(&project.types[wait.id as usize], Type::PayloadEnum(key) if key == TaskOutcomeCase::KEY)
-    {
-        return Err("await the exact newly produced child, not a status or Join result".into());
-    }
-    let plan = MatchPlan::checked(matched, &project.resolutions).ok_or("missing outcome match")?;
-    if !local(project, plan.subject, outcome) || project.types[matched.id as usize] != I32 {
-        return Err("match the delivered outcome directly into an int32 binding".into());
-    }
-    let mut mask = 0;
-    for arm in plan.arms() {
-        let PatternPlan::PayloadCase(case, binding) = arm.pattern else {
-            return Err("match all three TaskOutcome cases explicitly".into());
-        };
-        if arm.guard.is_some()
-            || case.enum_key() != TaskOutcomeCase::KEY
-            || case.owner_module() != f.module
-            || !scalar(project, arm.result, binding, false)
-        {
-            return Err(
-                "each outcome arm must select its int32 payload or a literal without guards".into(),
-            );
-        }
-        mask |= 1 << case.ordinal();
-    }
-    if mask != 0b111 {
-        return Err("missing terminal outcome case".into());
-    }
-    let observation = Call::lower(observe, &project.resolutions[observe.id as usize])
-        .ok_or("missing observation call")?;
-    let valid_target = match observation.target {
-        CallTarget::Builtin("Io.Println") => true,
-        CallTarget::BuiltinMethod {
-            name: "TrySend",
-            receiver,
-        } => f
-            .params
-            .get(1)
-            .is_some_and(|(name, _)| local(project, receiver, name)),
-        _ => false,
-    };
-    if !valid_target || !matches!(observation.arguments(), [v] if local(project,v,result)) {
-        return Err(
-            "observe the matched int32 using Io.Println or the captured channel's TrySend".into(),
-        );
-    }
-    let child = ChildStart {
-        producer: start.id,
-        target: target.clone(),
-        binding: child.clone(),
-        await_id: wait.id,
-        operand: arg.id,
-    };
-    ContinuationPlan::for_typed_child(child, slots, wait, body.len()).map(Some)
+    ChildStart::prove(project, f).map(Some).map_err(|(at, message)| {
+        *blame = at;
+        message.to_owned()
+    })
 }
 
 /// A direct Unit graph cannot borrow the legacy launcher's admission.

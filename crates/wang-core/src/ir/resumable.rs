@@ -647,7 +647,11 @@ impl ContinuationPlan {
         end: usize,
     ) -> Result<Self, String> {
         let mut sites = Vec::new();
-        Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT, 1..end, 0, None)?;
+        let first = child.ordinal().checked_add(1).ok_or("invalid child ordinal")?;
+        if first >= end || wait.id != child.await_id {
+            return Err("missing checked child delivery".into());
+        }
+        Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT, first..end, 0, None)?;
         Ok(Self {
             sites,
             slots,

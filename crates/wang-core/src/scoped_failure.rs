@@ -24,7 +24,7 @@ pub(crate) fn check(
     let mut diagnostics = Vec::new();
     for root in roots {
         let unit = project.continuation(&root.target)
-            .filter(|plan| plan.unit_await.is_some()).map(|plan| (root.module, plan));
+            .filter(|plan| plan.unit_await.is_some() || plan.child_start.is_some()).map(|plan| (root.module, plan));
         let mut scan = Scan {
             unit,
             entry: false,
@@ -43,7 +43,9 @@ pub(crate) fn check(
                 None => Err("missing checked function".into()),
             };
             if let Err(why) = result {
-                let (code, name) = if unit.is_some() {
+                let (code, name) = if unit.is_some_and(|(_, plan)| plan.child_start.is_some()) {
+                    ("E_ASYNC_UNPROVEN", "ordinary int32 child consumer")
+                } else if unit.is_some() {
                     ("E_ASYNC_UNPROVEN", "ordinary Unit observer")
                 } else if !root.resume_sites.is_empty() {
                     ("E_TASK_RESUME_UNPROVEN", "Task.LaunchResumable")
@@ -78,7 +80,7 @@ struct Scan<'a> {
     todo: Vec<String>,
     resume_sites: &'a [crate::ast::ExprId],
     deadline_start: Option<&'a crate::ir::DeadlineStart>,
-    // Keep the Unit restriction through synchronous helpers; only the
+    // Keep typed restrictions through synchronous helpers; only the
     // outer worker owns the site's checked, non-executable patterns.
     unit: Option<(usize, &'a crate::ir::ContinuationPlan)>,
     entry: bool,
@@ -193,6 +195,20 @@ impl Scan<'_> {
         let ty = &self.project.types[e.id as usize];
         let res = &self.project.resolutions[e.id as usize];
         if let Some((_, plan)) = self.unit {
+            if let Some(child) = &plan.child_start {
+                if self.entry && e.id == child.producer {
+                    // Only this exact asynchronous edge has its own checked
+                    // producer frame. The argument is still caller code.
+                    let argument = child.checked_argument(self.project, e)
+                        .ok_or("the child call no longer matches its validated start")?;
+                    return self.expr(argument, false);
+                }
+                if matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::KEY)
+                    && (!self.entry || child.subject_id() != e.id)
+                {
+                    return Err("a child delivery cannot escape its terminal match".into());
+                }
+            }
             if matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::UNIT_KEY)
                 && (!self.entry || !plan.unit_sites().any(|u| u.subject_id == e.id))
             {
@@ -368,7 +384,17 @@ impl Scan<'_> {
                         }
                         true
                     }
-                    _ => false,
+                    _ => match self.unit.and_then(|(m, p)| p.child_start.as_ref().map(|c| (m,c))) {
+                        Some((module, child)) if self.entry && e.id == child.match_id() => {
+                            if self.resume_sites != [child.await_id]
+                                || !child.matches_projection(self.project, module, e)
+                            {
+                                return Err("child terminal patterns no longer match the checked await".into());
+                            }
+                            true
+                        }
+                        _ => false,
+                    },
                 };
                 self.expr(subject, false)?;
                 for arm in arms {
