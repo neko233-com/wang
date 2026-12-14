@@ -55,7 +55,7 @@ static int fs_case_transfer_locked(FsTaskRec *t, const FsCaseLease *lease) {
     }
     if (fs_case.fault || !fs_case_open_locked() || (p && fs_task_cancel_requested(p))) return 0;
     t->case_is_child = p != 0;
-    t->case_returned = t->case_notified = 0;
+    t->case_returned = t->case_notified = t->case_timer_pending = 0;
     t->case_claim = 0;
     t->case_notify_next = 0;
     if (p) ++p->children;

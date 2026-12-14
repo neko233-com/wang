@@ -3587,6 +3587,10 @@ impl<'a> AotCompiler<'a> {
                 };
                 self.emit_task_spawn(builder, state, &key, &[], None, launch)
             }
+            #[cfg(test)]
+            CallTarget::Builtin("Task.AfterMs") if self.has_linked_case_image() => {
+                self.emit_case_deadline(builder, state, call_expr, args)
+            }
             CallTarget::Builtin(name) => {
                 let result = self.builtin_call(builder, state, name, args, plan.assertion()?)?;
                 if self.expr_type(call_expr.id)? == Type::Json {
