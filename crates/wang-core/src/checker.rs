@@ -640,6 +640,13 @@ pub(crate) fn check_with_watch_bodies(
     if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExprContext {
+    Value,
+    FixedFieldReceiver,
+    Float64OperandHint,
+}
+
 struct Checker {
     modules: Vec<ModuleUnit>,
     entry: usize,
@@ -2318,11 +2325,11 @@ impl Checker {
     // ------------------------------------------------------------------
 
     fn check_expr(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
-        self.check_expr_context(e, expected, false)
+        self.check_expr_context(e, expected, ExprContext::Value)
     }
 
-    fn check_expr_context(&mut self, e: &Expr, expected: Option<&Type>, fixed_field_receiver: bool) -> Type {
-        let actual = self.check_expr_inner(e, expected);
+    fn check_expr_context(&mut self, e: &Expr, expected: Option<&Type>, context: ExprContext) -> Type {
+        let actual = self.check_expr_inner(e, expected, context);
         if generic_class::carries_instance_type(&actual)
             && (!matches!(actual, Type::Struct(_)) || self.in_global_init || self.async_depth > 0)
         {
@@ -2330,7 +2337,7 @@ impl Checker {
             return self.reject_generic_class_use(e.span,
                 "inferred generic classes cannot escape into aggregates, globals or async code");
         }
-        if matches!(&actual, Type::FixedFieldArray(_)) && !fixed_field_receiver {
+        if matches!(&actual, Type::FixedFieldArray(_)) && context != ExprContext::FixedFieldReceiver {
             self.error_code(self.current_module, e.span, "E_FIXED_ARRAY_CONTEXT",
                 "inline array fields must be read with an immediate literal index");
             self.set_type(e.id, Type::Error);
@@ -2392,6 +2399,13 @@ impl Checker {
             self.set_type(e.id, Type::Error);
             return Type::Error;
         }
+        // This hint is for choosing operand types, not a request to promote an
+        // independently typed binary32 operand before selecting the operator.
+        let expected = expected.filter(|ty| {
+            !(context == ExprContext::Float64OperandHint
+                && actual == Type::Float(FloatTy::F32)
+                && **ty == Type::Float(FloatTy::F64))
+        });
         if let Some(exp) = expected {
             self.coerce(e, actual, exp)
         } else {
@@ -2400,7 +2414,7 @@ impl Checker {
         }
     }
 
-    fn check_expr_inner(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
+    fn check_expr_inner(&mut self, e: &Expr, expected: Option<&Type>, context: ExprContext) -> Type {
         let module = self.current_module;
         match &e.kind {
             ExprKind::Int(v) => Type::LitInt(*v),
@@ -2522,7 +2536,13 @@ impl Checker {
                     self.set_type(expr.id, Type::Int(IntTy::I64));
                     return Type::LitInt(n.wrapping_neg());
                 }
-                let ty = self.check_expr(expr, expected);
+                // Forward a binary operand hint through an exact sign change.
+                // Standalone unary operations still use the original context.
+                let ty = if *op == UnOp::Neg && context == ExprContext::Float64OperandHint {
+                    self.check_expr_context(expr, expected, context)
+                } else {
+                    self.check_expr(expr, expected)
+                };
                 match op {
                     UnOp::Neg => {
                         if !ty.is_numeric() {
@@ -2648,7 +2668,12 @@ impl Checker {
                 }
             }
             ExprKind::Index { base, index } => {
-                let base_ty = self.check_expr_context(base, None, matches!(base.kind, ExprKind::Field { .. }));
+                let context = if matches!(base.kind, ExprKind::Field { .. }) {
+                    ExprContext::FixedFieldReceiver
+                } else {
+                    ExprContext::Value
+                };
+                let base_ty = self.check_expr_context(base, None, context);
                 if let Type::FixedFieldArray(shape) = base_ty {
                     return self.check_fixed_field_index(e, index, shape);
                 }
@@ -2961,23 +2986,30 @@ impl Checker {
     }
 
     fn check_numeric_operands(
+        &mut self, left: &Expr, right: &Expr, expected: Option<&Type>,
+    ) -> (Type, Type) {
+        self.check_numeric_operands_context(left, right, expected, ExprContext::Value)
+    }
+
+    fn check_numeric_operands_context(
         &mut self,
         left: &Expr,
         right: &Expr,
         expected: Option<&Type>,
+        mode: ExprContext,
     ) -> (Type, Type) {
         let wide = |expr: &Expr| matches!(expr.kind, ExprKind::WideInt(_));
         // Only a pure, otherwise untyped leaf can defer its check. This
         // does not change executable operand order or the defaults of
         // ordinary literals.
         if wide(left) && !wide(right) {
-            let rt = self.check_expr(right, expected);
+            let rt = self.check_expr_context(right, expected, mode);
             let context = if rt == Type::UInt(UIntTy::U64) { Some(&rt) } else { expected };
-            return (self.check_expr(left, context), rt);
+            return (self.check_expr_context(left, context, mode), rt);
         }
-        let lt = self.check_expr(left, expected);
+        let lt = self.check_expr_context(left, expected, mode);
         let context = if wide(right) && lt == Type::UInt(UIntTy::U64) { Some(&lt) } else { expected };
-        let rt = self.check_expr(right, context);
+        let rt = self.check_expr_context(right, context, mode);
         (lt, rt)
     }
 
@@ -3029,7 +3061,14 @@ impl Checker {
         }
         // Arithmetic. Propagate the expected type to help literals.
         let operand_expected = expected.filter(|t| t.is_numeric() || **t == Type::Str);
-        let (lt, rt) = self.check_numeric_operands(left, right, operand_expected);
+        let mode = if operand_expected == Some(&Type::Float(FloatTy::F64))
+            && crate::ir::Float32Arithmetic::for_operator(op).is_some()
+        {
+            ExprContext::Float64OperandHint
+        } else {
+            ExprContext::Value
+        };
+        let (lt, rt) = self.check_numeric_operands_context(left, right, operand_expected, mode);
         if op == BinOp::Add && (lt == Type::Str || rt == Type::Str) {
             if lt == Type::Str && rt == Type::Str {
                 return Type::Str;

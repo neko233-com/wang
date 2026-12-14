@@ -43,7 +43,7 @@ pub use crate::layout::ValueFieldKind;
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{
     boolean_integer_bits, canonical_f64_bits, float_remainder, Division, DivisionResult, DivisorRepair,
-    Float32Cast, FloatRelation,
+    Float32Arithmetic, Float32Cast, FloatRelation,
     NumericTrap, F64_INFINITY_BITS, F64_MAGNITUDE_BITS, F64_QUIET_NAN_BITS,
 };
 pub use sequence::{
@@ -341,6 +341,7 @@ pub enum Code {
     Constant(i64),
     Unary(UnOp),
     Binary(BinOp),
+    Float32Arithmetic(Float32Arithmetic),
     /// If the first value equals this flag, return it and skip the second.
     StopOn(bool),
     Cast,
@@ -356,6 +357,7 @@ pub enum Inputs<'a> {
     Constant(i64),
     Unary(UnOp, &'a Expr),
     Binary(BinOp, &'a Expr, &'a Expr),
+    Float32Arithmetic(Float32Arithmetic, &'a Expr, &'a Expr),
     StopOn(bool, &'a Expr, &'a Expr),
     Cast(&'a Expr),
     BooleanToInteger(&'a Expr),
@@ -404,9 +406,16 @@ impl Compute {
             ExprKind::Binary { op: BinOp::And, .. } => Code::StopOn(false),
             ExprKind::Binary { op: BinOp::Or, .. } => Code::StopOn(true),
             ExprKind::Binary { op, left, right } => {
-                let folded =
-                    integer.and_then(|i| i.arithmetic(*op, constant(left)?, constant(right)?).ok());
-                folded.map_or(Code::Binary(*op), Code::Constant)
+                if let Some(binary32) = (*ty == Type::Float(FloatTy::F32))
+                    .then(|| Float32Arithmetic::for_operator(*op))
+                    .flatten()
+                {
+                    Code::Float32Arithmetic(binary32)
+                } else {
+                    let folded =
+                        integer.and_then(|i| i.arithmetic(*op, constant(left)?, constant(right)?).ok());
+                    folded.map_or(Code::Binary(*op), Code::Constant)
+                }
             }
             _ => return None,
         };
@@ -421,6 +430,9 @@ impl Compute {
             (Code::Unary(op), ExprKind::Unary { expr, .. }) => Inputs::Unary(op, expr),
             (Code::Binary(op), ExprKind::Binary { left, right, .. }) => {
                 Inputs::Binary(op, left, right)
+            }
+            (Code::Float32Arithmetic(op), ExprKind::Binary { left, right, .. }) => {
+                Inputs::Float32Arithmetic(op, left, right)
             }
             (Code::StopOn(stop), ExprKind::Binary { left, right, .. }) => {
                 Inputs::StopOn(stop, left, right)
@@ -451,6 +463,7 @@ impl Compute {
             Code::Cast | Code::BooleanToInteger | Code::ToFloat32(_) => "cast",
             Code::AwaitSync => "await.sync",
             Code::AwaitTaskJoin(_) => "await.task.join.sync",
+            Code::Float32Arithmetic(op) => op.opcode(),
             Code::Binary(op) => match op {
                 Add => "add",
                 Sub => "sub",

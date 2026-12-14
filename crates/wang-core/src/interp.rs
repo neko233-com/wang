@@ -1857,6 +1857,14 @@ impl<H: Host> Vm<H> {
                         }
                         self.binary_values(module, expr.span, bin, lhs, rhs, &ty)
                     }
+                    Inputs::Float32Arithmetic(op, left, right) => {
+                        let lhs = self.eval(module, scopes, left)?;
+                        let rhs = self.eval(module, scopes, right)?;
+                        let (Value::Float(a), Value::Float(b)) = (lhs, rhs) else {
+                            return Err(RuntimeError::new(module, expr.span, "invalid checked binary32 operands"));
+                        };
+                        Ok(Value::Float(op.evaluate(a, b)))
+                    }
                     Inputs::Unary(op, inner) => {
                         let value = self.eval(module, scopes, inner)?;
                         match op {

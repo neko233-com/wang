@@ -1,0 +1,113 @@
+class Float32Operands {
+    order: int64;
+}
+
+fn record_float32(trace: Float32Operands, position: int64, value: float32) -> float32 {
+    trace.order = trace.order * 10 + position;
+    return value;
+}
+
+fn rounded_return(a: float32, b: float32) -> float64 {
+    return a + b;
+}
+
+fn rounded_subtract(a: float32, b: float32) -> float64 {
+    return a - b;
+}
+
+fn rounded_negated_operand(a: float32, b: float32) -> float64 {
+    return (-a) - b;
+}
+
+fn rounded_multiply(a: float32, b: float32) -> float64 {
+    return a * b;
+}
+
+fn rounded_divide(a: float32, b: float32) -> float64 {
+    return a / b;
+}
+
+fn consume_float64(n: float64) -> float64 {
+    return n;
+}
+
+fn wide_after_inner_add(a: float32, b: float32, c: float64) -> float64 {
+    let inferred = (a + b) + c;
+    return inferred;
+}
+
+fn genuinely_wide(a: float32, b: float64) -> float64 {
+    return a + b;
+}
+
+fn wide_literal(a: float32) -> float64 {
+    return a + 1.0;
+}
+
+fn two_rounding_steps(a: float32, b: float32, c: float32) -> float64 {
+    return (a * b) + c;
+}
+
+fn genuine_float64_steps(a: float64, b: float64, c: float64) -> float64 {
+    return (a * b) + c;
+}
+
+@test
+fn wider_consumers_see_already_rounded_values() {
+    let big: float32 = 16777216.0;
+    let one: float32 = 1.0;
+    let neg_one: float32 = -1.0;
+    let wide_big: float64 = 16777216.0;
+    let stored: float64 = big + one;
+    let passed = consume_float64(big + one);
+    AssertEq(Math.Float64ToBits(rounded_return(big, one)), 4715268809856909312);
+    AssertEq(Math.Float64ToBits(rounded_subtract(big, neg_one)), 4715268809856909312);
+    AssertEq(Math.Float64ToBits(rounded_negated_operand(big, one)), 13938640846711685120);
+    AssertEq(Math.Float64ToBits(stored), 4715268809856909312);
+    AssertEq(Math.Float64ToBits(passed), 4715268809856909312);
+    AssertEq(Math.Float64ToBits(wide_after_inner_add(big, one, -wide_big)), 0);
+    AssertEq(Math.Float64ToBits(genuinely_wide(big, 1.0)), 4715268810125344768);
+    AssertEq(Math.Float64ToBits(wide_literal(big)), 4715268810125344768);
+
+    let trace = new Float32Operands { order: 0 };
+    let ordered: float64 = record_float32(trace, 1, big) + record_float32(trace, 2, one);
+    AssertEq(trace.order, 12);
+    AssertEq(Math.Float64ToBits(ordered), 4715268809856909312);
+}
+
+@test
+fn rounded_float32_arithmetic_keeps_ieee_edges_without_fusing() {
+    // (1 + 2^-23)(1 - 2^-23) rounds to 1 in binary32; the next add
+    // cancels to +0. Actual binary64 arithmetic keeps the -2^-46 residual.
+    let hi = Math.Float32FromBits(1065353217);
+    let lo = Math.Float32FromBits(1065353214);
+    let minus_one: float32 = -1.0;
+    AssertEq(Math.Float64ToBits(two_rounding_steps(hi, lo, minus_one)), 0);
+    AssertEq(Math.Float64ToBits(genuine_float64_steps(hi, lo, minus_one)), 13623388872795750400);
+
+    let neg_min = Math.Float32FromBits(2147483649);
+    let pos_min = Math.Float32FromBits(1);
+    let max = Math.Float32FromBits(2139095039);
+    let half: float32 = 0.5;
+    let two: float32 = 2.0;
+    let zero: float32 = 0.0;
+    AssertEq(Math.Float64ToBits(rounded_multiply(neg_min, half)), 9223372036854775808);
+    AssertEq(Math.Float64ToBits(rounded_multiply(pos_min, two)), 3940649673949184000);
+    AssertEq(Math.Float64ToBits(rounded_multiply(max, two)), 9218868437227405312);
+    AssertEq(Math.Float64ToBits(rounded_divide(max, half)), 9218868437227405312);
+    AssertEq(Math.Float64ToBits(rounded_divide(neg_min, two)), 9223372036854775808);
+    AssertEq(Math.Float64ToBits(rounded_divide(zero, zero)), 9221120237041090560);
+}
+
+fn main() {
+    wider_consumers_see_already_rounded_values();
+    rounded_float32_arithmetic_keeps_ieee_edges_without_fusing();
+    let big: float32 = 16777216.0;
+    let one: float32 = 1.0;
+    let two: float32 = 2.0;
+    let half: float32 = 0.5;
+    Io.Println(Math.Float64ToBits(rounded_return(big, one)));
+    Io.Println(Math.Float64ToBits(wide_after_inner_add(big, one, -16777216.0)));
+    Io.Println(Math.Float64ToBits(rounded_multiply(Math.Float32FromBits(2147483649), half)));
+    Io.Println(Math.Float64ToBits(rounded_multiply(Math.Float32FromBits(2139095039), two)));
+}

@@ -2772,6 +2772,23 @@ impl<'a> AotCompiler<'a> {
                         }
                         result
                     }
+                    Inputs::Float32Arithmetic(op, left, right) => {
+                        use wang_core::ir::Float32Arithmetic;
+                        let lhs = self.expr(builder, state, left)?;
+                        let rhs = self.expr(builder, state, right)?;
+                        if [lhs, rhs].into_iter().any(|v| builder.func.dfg.value_type(v) != types::F64) {
+                            return Err("AOT invalid checked binary32 operands".into());
+                        }
+                        let a = builder.ins().fdemote(types::F32, lhs);
+                        let b = builder.ins().fdemote(types::F32, rhs);
+                        let rounded = match op {
+                            Float32Arithmetic::Add => builder.ins().fadd(a, b),
+                            Float32Arithmetic::Sub => builder.ins().fsub(a, b),
+                            Float32Arithmetic::Mul => builder.ins().fmul(a, b),
+                            Float32Arithmetic::Div => builder.ins().fdiv(a, b),
+                        };
+                        builder.ins().fpromote(types::F64, rounded)
+                    }
                     Inputs::BooleanToInteger(inner) => {
                         let raw = self.expr(builder, state, inner)?;
                         if !matches!(builder.func.dfg.value_type(raw), types::I8 | types::I64) {

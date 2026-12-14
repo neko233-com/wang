@@ -37,6 +37,48 @@ impl Float32Cast {
     }
 }
 
+/// A checked scalar operator whose result is rounded in binary32 before it
+/// enters the existing binary64 value carrier.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Float32Arithmetic {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+impl Float32Arithmetic {
+    pub(crate) fn for_operator(op: BinOp) -> Option<Self> {
+        Some(match op {
+            BinOp::Add => Self::Add,
+            BinOp::Sub => Self::Sub,
+            BinOp::Mul => Self::Mul,
+            BinOp::Div => Self::Div,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn opcode(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Sub => "sub",
+            Self::Mul => "mul",
+            Self::Div => "div",
+        }
+    }
+
+    pub(crate) fn evaluate(self, left: f64, right: f64) -> f64 {
+        let (a, b) = (left as f32, right as f32);
+        let rounded = match self {
+            Self::Add => a + b,
+            Self::Sub => a - b,
+            Self::Mul => a * b,
+            Self::Div => a / b,
+        };
+        f64::from(rounded)
+    }
+}
+
 /// Both bit patterns fit without alteration in every fixed integer width.
 pub const fn boolean_integer_bits(value: bool) -> i64 {
     value as i64

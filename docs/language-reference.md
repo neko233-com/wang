@@ -151,7 +151,7 @@ let shader = r"vec3 p = position;";
 | `byte` | `uint8` 的别名 |
 | `byte[]` / `bytes` | 可变字节缓冲，按引用传递；不是普通数组 `[byte]`。只有 byte 支持后缀空方括号。见 [binary](binary.md) |
 | `rune` | `int32` 的别名，表示 Unicode 码点 |
-| `float` `float32` `float64` | `float` 为 64 位。传给浮点参数的整数字面量按数值转换；`float32` 表达式和复合赋值逐步舍入，不延迟到存储时才舍入。 |
+| `float` `float32` `float64` | `float` 为 64 位。传给浮点参数的整数字面量按数值转换；已定型的 `float32` 四则运算按步舍入，再进行外层 `float64` 提升，不延迟到存储；既有复合赋值仍按写回类型舍入。见[数值语义](numeric-failure-edges.md)。 |
 | `string` | UTF-8 字符串 |
 | `json` | 动态 JSON 值（见 [`./stdlib.md`](./stdlib.md)） |
 | `any` | 动态类型：可装箱值可隐式装入，取出必须显式 `as` 下转 |
