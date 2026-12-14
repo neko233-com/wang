@@ -73,7 +73,7 @@ try {
     git archive --format=tar --output=$tar $sha
     $contextDir = [IO.Directory]::CreateDirectory("$evidence/image").FullName
     tar -xf $tar -C $contextDir --strip-components 2 scripts/kiri-ci/Dockerfile
-    Kiri build --platform linux/amd64 --iidfile $imageIdFile $contextDir
+    Kiri build --platform linux/amd64 --load --iidfile $imageIdFile $contextDir
     $image = (Get-Content -LiteralPath $imageIdFile -Raw).Trim()
     if ($image -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Expected local image ID.' }
     $server = Kiri info --format '{{.OSType}}/{{.Architecture}} {{.ServerVersion}}'
