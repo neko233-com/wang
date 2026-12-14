@@ -3878,6 +3878,37 @@ impl<'a> AotCompiler<'a> {
         if let Some(assertion) = assertion {
             return self.assertion_value(builder, state, assertion);
         }
+        if matches!(name, "Math.Float64ToBits" | "Math.Float64FromBits") {
+            use wang_core::ir::{F64_INFINITY_BITS, F64_MAGNITUDE_BITS, F64_QUIET_NAN_BITS};
+
+            let [arg] = args else {
+                return Err(format!("AOT `{name}` expects one argument"));
+            };
+            let to_bits = name == "Math.Float64ToBits";
+            let raw = self.expr(builder, state, arg)?;
+            let carrier = if to_bits { types::F64 } else { types::I64 };
+            if builder.func.dfg.value_type(raw) != carrier {
+                return Err(format!("AOT `{name}` received an incompatible scalar carrier"));
+            }
+            let bits = if to_bits {
+                builder.ins().bitcast(types::I64, MemFlagsData::new(), raw)
+            } else {
+                raw
+            };
+            let magnitude = builder.ins().band_imm_s(bits, F64_MAGNITUDE_BITS as i64);
+            let is_nan = builder.ins().icmp_imm_u(
+                IntCC::UnsignedGreaterThan,
+                magnitude,
+                F64_INFINITY_BITS as i64,
+            );
+            let quiet_nan = builder.ins().iconst(types::I64, F64_QUIET_NAN_BITS as i64);
+            let bits = builder.ins().select(is_nan, quiet_nan, bits);
+            return Ok(if to_bits {
+                bits
+            } else {
+                builder.ins().bitcast(types::F64, MemFlagsData::new(), bits)
+            });
+        }
         if matches!(name, "Math.Float32ToBits" | "Math.Float32FromBits") {
             let [arg] = args else {
                 return Err(format!("AOT `{name}` expects one argument"));

@@ -326,6 +326,8 @@ fn main() {
 | `Math.Pi` | — | `float64` | 圆周率常量 | 无参 |
 | `Math.Float32ToBits` | `x: float32` | `uint32` | IEEE-754 binary32 位解释，不是数值转换 | 数值 NaN 返回 0x7fc00000 |
 | `Math.Float32FromBits` | `bits: uint32` | `float32` | IEEE-754 binary32 位解释，不是数值转换 | NaN 解释为静默 NaN |
+| `Math.Float64ToBits` | `x: float64` | `uint64` | IEEE-754 binary64 位解释，保留有限值、无穷、次正规值和零的符号 | 数值 NaN 返回 0x7ff8000000000000 |
+| `Math.Float64FromBits` | `bits: uint64` | `float64` | IEEE-754 binary64 位解释，不是数值转换 | NaN 解释为正向静默 NaN；原始载荷应留在整数或字节中 |
 | `Math.Abs` | `x: float64` | `float64` | 浮点绝对值 | |
 | `Math.Iabs` | `x: int64` | `int64` | 整数绝对值（wrapping abs） | |
 | `Math.Min` | `a`, `b: float64` | `float64` | 浮点较小值 | |

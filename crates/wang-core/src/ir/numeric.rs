@@ -127,13 +127,21 @@ impl FloatRelation {
     }
 }
 
+/// Canonical numeric binary64 encoding shared with native bitcast lowering.
+pub const F64_MAGNITUDE_BITS: u64 = 0x7fff_ffff_ffff_ffff;
+pub const F64_INFINITY_BITS: u64 = 0x7ff0_0000_0000_0000;
+pub const F64_QUIET_NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
+
+pub const fn canonical_f64_bits(bits: u64) -> u64 {
+    if (bits & F64_MAGNITUDE_BITS) > F64_INFINITY_BITS {
+        F64_QUIET_NAN_BITS
+    } else {
+        bits
+    }
+}
+
 /// Rust's binary64 remainder is the VM oracle. Normalize only NaN payloads
 /// so native and VM agree when the resulting bits are observed.
 pub fn float_remainder(dividend: f64, divisor: f64) -> f64 {
-    let result = dividend % divisor;
-    if result.is_nan() {
-        f64::from_bits(0x7ff8_0000_0000_0000)
-    } else {
-        result
-    }
+    f64::from_bits(canonical_f64_bits((dividend % divisor).to_bits()))
 }

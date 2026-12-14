@@ -1313,6 +1313,18 @@ pub fn call_builtin<H: Host>(
         "Io.Flush" => Ok(Value::Void),
         "Io.ReadBytes" => io_read_bytes(vm, &args, module, span),
         "Io.WriteBytes" => io_write_bytes(vm, &args, module, span),
+        "Math.Float64ToBits" => {
+            let Value::Float(value) = arg(&args, 0, module, span)? else {
+                return Err(err(module, span, "Math.Float64ToBits expects float64"));
+            };
+            Ok(Value::UInt(crate::ir::canonical_f64_bits(value.to_bits())))
+        }
+        "Math.Float64FromBits" => {
+            let Value::UInt(bits) = arg(&args, 0, module, span)? else {
+                return Err(err(module, span, "Math.Float64FromBits expects uint64"));
+            };
+            Ok(Value::Float(f64::from_bits(crate::ir::canonical_f64_bits(bits))))
+        }
         "Math.Float32ToBits" => {
             let Value::Float(value) = arg(&args, 0, module, span)? else {
                 return Err(err(module, span, "Math.Float32ToBits expects float32"));

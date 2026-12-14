@@ -1,0 +1,58 @@
+fn exact_roundtrip(word: uint64) {
+    AssertEq(Math.Float64ToBits(Math.Float64FromBits(word)), word);
+}
+
+@test
+fn finite_boundaries_zeros_and_infinities_keep_their_exact_words() {
+    exact_roundtrip(0);
+    exact_roundtrip((-9223372036854775807 - 1) as uint64);
+    exact_roundtrip(1);
+    exact_roundtrip((-9223372036854775807) as uint64);
+    exact_roundtrip(4503599627370495);
+    exact_roundtrip(4503599627370496);
+    exact_roundtrip(4609434218613702656);
+    exact_roundtrip(9218868437227405311);
+    exact_roundtrip((-4503599627370497) as uint64);
+    exact_roundtrip(9218868437227405312);
+    exact_roundtrip((-4503599627370496) as uint64);
+    AssertEq(Math.Float64FromBits(4609434218613702656), 1.5);
+    AssertEq(Math.Float64ToBits(-0.0), (-9223372036854775807 - 1) as uint64);
+    AssertEq(Math.Float64ToBits(5e-324), 1 as uint64);
+    Assert(Math.Float64FromBits(9218868437227405312) > 1.7976931348623157e308);
+    Assert(Math.Float64FromBits((-4503599627370496) as uint64) < -1.7976931348623157e308);
+}
+
+@test
+fn numeric_nan_is_quiet_canonical_and_does_not_mutate_the_input_word() {
+    let word: uint64 = (-1407374883553214) as uint64;
+    let positive = Math.Float64FromBits(9218868437227405313);
+    let negative = Math.Float64FromBits(word);
+    Assert(positive != positive);
+    Assert(negative != negative);
+    AssertEq(Math.Float64ToBits(positive), 9221120237041090560 as uint64);
+    AssertEq(Math.Float64ToBits(negative), 9221120237041090560 as uint64);
+    AssertEq(word, (-1407374883553214) as uint64);
+}
+
+class BitcastCounter {
+    calls: int32;
+}
+
+fn float_arg(counter: BitcastCounter) -> float64 {
+    counter.calls += 1;
+    return -0.0;
+}
+
+fn word_arg(counter: BitcastCounter) -> uint64 {
+    counter.calls += 1;
+    return 4609434218613702656;
+}
+
+@test
+fn each_operand_runs_once() {
+    let counter = new BitcastCounter { calls: 0 };
+    AssertEq(Math.Float64ToBits(float_arg(counter)), (-9223372036854775807 - 1) as uint64);
+    AssertEq(counter.calls, 1);
+    AssertEq(Math.Float64FromBits(word_arg(counter)), 1.5);
+    AssertEq(counter.calls, 2);
+}

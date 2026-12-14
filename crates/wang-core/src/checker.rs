@@ -3887,6 +3887,18 @@ impl Checker {
                 }
                 Type::Str
             }
+            "Math.Float64ToBits" => simple(
+                self,
+                args,
+                &[Type::Float(FloatTy::F64)],
+                Type::UInt(crate::types::UIntTy::U64),
+            ),
+            "Math.Float64FromBits" => simple(
+                self,
+                args,
+                &[Type::UInt(crate::types::UIntTy::U64)],
+                Type::Float(FloatTy::F64),
+            ),
             "Math.Float32ToBits" => simple(
                 self,
                 args,

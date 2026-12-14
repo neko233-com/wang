@@ -32,7 +32,10 @@ pub use constant_call::{
 pub use constructor::{ConstructorPlan, FieldInitializer};
 pub use field::{CheckedMember, FieldPlan, FieldSlot, ValueFieldKind};
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
-pub use numeric::{float_remainder, Division, DivisionResult, DivisorRepair, FloatRelation, NumericTrap};
+pub use numeric::{
+    canonical_f64_bits, float_remainder, Division, DivisionResult, DivisorRepair, FloatRelation,
+    NumericTrap, F64_INFINITY_BITS, F64_MAGNITUDE_BITS, F64_QUIET_NAN_BITS,
+};
 pub use sequence::{
     IndexKind, IndexPlan, IndexStorage, SequenceEqualityItem, SequenceEqualityPlan, SequenceKind,
     SequenceLiteralPlan, UnsupportedSequenceEquality,
