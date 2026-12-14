@@ -1,0 +1,7 @@
+## Checked selector
+
+The supported target is a Task-valued checked match on the signed induction variable modulo two equaling zero, with exactly one unguarded true and false arm and no run-time expressions in either operand other than direct captured parameter reads. It is permitted only at the counted loop's leading checked Task join and needs at least two trips. The bound proves this exact predicate free of side effects and traps. The true arm owns the existing even slot and the false arm specifies an independently authenticated odd slot.
+
+The existing private selector word keeps all previous bits unchanged: 0..15 site slots, 16..19 authenticated captures, 20..23 range bound. New bits 24..27 identify the repeat PC and 28..29 its odd slot; bits 30 and above must be zero. Native validates that a new selector belongs to the single authenticated repeat PC, that both slots are distinct Task slots, and that both handle values are distinct before allocation/registration. VM checks actual handle identity before task publication. An old descriptor keeps all new bits zero.
+
+Selection is one arithmetic lookup from the remaining repeat budget: entry uses the original budget, each checked self rearm consumes one unit before registering, and outer convergence does not use the alternate descriptor. Scope, field layout, intrusive waiter ownership, parent cancellation and ordinary masks/cleanup remain unchanged.

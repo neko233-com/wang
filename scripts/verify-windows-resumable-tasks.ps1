@@ -56,7 +56,7 @@ $previous = $env:WANG_AOT_CC
 try {
     foreach ($mode in 'VM', 'PE', 'Hosted') {
         $env:WANG_AOT_CC = if ($mode -eq 'Hosted') { '1' } else { $null }
-        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers', 'branch_scope_race', 'graph', 'graph_workers', 'nested_graph', 'nested_workers', 'counted_loop', 'guarded_break', 'accumulator', 'loop_workers') {
+        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers', 'branch_scope_race', 'graph', 'graph_workers', 'nested_graph', 'nested_workers', 'counted_loop', 'guarded_break', 'accumulator', 'loop_workers', 'alternating_workers') {
             $stem = "resumable_task_$spec"
             $source = "$fixtures/$stem.wang"
             $app = $exe
@@ -186,14 +186,15 @@ try {
                 } finally { Stop-Child $proc }
                 continue
             }
-            if ($spec -in 'branch_workers', 'graph_workers', 'nested_workers', 'loop_workers') {
+            if ($spec -in 'branch_workers', 'graph_workers', 'nested_workers', 'loop_workers', 'alternating_workers') {
                 $graph = $spec -eq 'graph_workers'
                 $nested = $spec -eq 'nested_workers'
                 $loop = $spec -eq 'loop_workers'
-                $orders = if ($nested -or $loop) { 'true' } else { 'true', 'false' }
+                $alternate = $spec -eq 'alternating_workers'
+                $orders = if ($nested -or $loop -or $alternate) { 'true' } else { 'true', 'false' }
                 foreach ($arm in $orders) {
                     $state = [IO.Directory]::CreateDirectory("$work/$mode-$spec-$arm").FullName
-                    $prefix = if ($graph) { 'graph' } elseif ($nested) { 'nested' } elseif ($loop) { 'loop' } else { 'branch' }
+                    $prefix = if ($graph) { 'graph' } elseif ($nested) { 'nested' } elseif ($loop) { 'loop' } elseif ($alternate) { 'alternating' } else { 'branch' }
                     $falseFlag = if ($graph) { 'graph-right-first' } else { 'branch-take-false' }
                     if ($arm -eq 'false') { [IO.File]::WriteAllText("$state/$falseFlag", '') }
                     $proc = Launch $app $arguments $state
@@ -215,6 +216,9 @@ try {
                         } elseif ($loop) {
                             $markers = 'loop target pending', '1'
                             $gates = 'step', 'final'
+                        } elseif ($alternate) {
+                            $markers = 'even target pending', 'odd target pending', 'alternating exit pending'
+                            $gates = 'even', 'odd', 'final'
                         } else {
                             $markers = 'choice committed', "$arm arm completed"
                             $gates = 'selected', 'final'
@@ -224,6 +228,10 @@ try {
                             if ($loop -and $epoch -eq 2) {
                                 Read-Marker $proc '0'
                                 Read-Marker $proc '10'
+                            }
+                            if ($alternate -and $epoch -eq 2) { Read-Marker $proc '-10' }
+                            if ($alternate -and $epoch -eq 3) {
+                                foreach ($result in '11', '-12', '13') { Read-Marker $proc $result }
                             }
                             Read-Marker $proc $markers[$epoch - 1]
                             $deadline = [Diagnostics.Stopwatch]::StartNew()
@@ -241,7 +249,7 @@ try {
                             [IO.File]::WriteAllText("$state/$prefix-release-$($gates[$epoch - 1])", '')
                         }
                         $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
-                        $terminal = if ($graph) { 'graph converged' } elseif ($nested) { 'nested converged' } elseif ($loop) { 'loop converged' } else { 'branch convergence completed' }
+                        $terminal = if ($graph) { 'graph converged' } elseif ($nested) { 'nested converged' } elseif ($loop) { 'loop converged' } elseif ($alternate) { 'alternating converged' } else { 'branch convergence completed' }
                         if ($got.Out -cne ($terminal + $lf) -or $got.Err.Length -ne 0) {
                             throw "$mode $spec $arm output after convergence: $($got.Out) / $($got.Err)"
                         }

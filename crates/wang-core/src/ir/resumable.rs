@@ -5,13 +5,14 @@ use std::{
 };
 
 use crate::{
-    ast::{Expr, ExprId, ExprKind, Stmt},
+    ast::{BinOp, Expr, ExprId, ExprKind, Stmt},
     checker::{settle_literal, CheckedProject, FnDef, Res},
     types::Type,
 };
 
 use super::{
-    executable_body, Body, Call, CallTarget, Inputs, Instruction, Jump, LoopId, Place, Statement,
+    executable_body, Body, Call, CallTarget, Inputs, Instruction, Jump, LoopId, MatchPlan,
+    PatternPlan, Place, Statement,
 };
 
 pub const RESUME_SLOTS: usize = 4;
@@ -162,6 +163,7 @@ pub struct ResumeSite {
     pub pc: ResumePc,
     pub await_id: ExprId,
     pub task_slot: usize,
+    pub alternate_task_slot: Option<usize>,
     pub edge: ResumeEdge,
     pub incoming_mask: i64,
     pub new_spill_mask: i64,
@@ -259,6 +261,23 @@ impl ContinuationPlan {
         self.sites.get(pc.number() - 1)
     }
 
+    pub(crate) fn select_task_slot(&self, pc: ResumePc, budget: i64) -> Option<usize> {
+        let site = self.site(pc)?;
+        let Some(alternate) = site.alternate_task_slot else {
+            return Some(site.task_slot);
+        };
+        let trips = self.counted_loop.as_ref()?.trips;
+        if !(0..trips).contains(&budget) {
+            return None;
+        }
+        let iteration = trips - 1 - budget;
+        Some(if iteration % 2 == 0 {
+            site.task_slot
+        } else {
+            alternate
+        })
+    }
+
     /// Immutable 8×8 adjacency mask. The scheduler must never register a
     /// PC not permitted by the generated step's checked outgoing edges.
     pub fn packed_edges(&self) -> i64 {
@@ -271,15 +290,24 @@ impl ContinuationPlan {
         edges
     }
 
-    /// Two bits per site select a captured target, followed by four bits
-    /// authenticating Task captures and four bits for a checked loop bound.
+    /// Bits 0..16 select captured targets; then four authentication bits,
+    /// four trip-bound bits, four alternate-PC bits and two alternate-slot bits.
+    /// Old descriptors have zeros in the last six bits.
     pub fn packed_targets(&self) -> i64 {
         let mask = self.slots.iter().enumerate().fold(0, |bits, (slot, kind)| {
             bits | (i64::from(*kind == ResumeSlot::Task) << slot)
         });
         let trips = self.counted_loop.as_ref().map_or(0, |loop_| loop_.trips);
         let metadata = (mask | (trips << RESUME_SLOTS)) << (2 * MAX_RESUME_SITES);
-        self.sites.iter().fold(metadata, |bits, site| {
+        let selector = self
+            .sites
+            .iter()
+            .find_map(|site| {
+                site.alternate_task_slot
+                    .map(|alternate| ((site.pc.number() as i64) << 24) | ((alternate as i64) << 28))
+            })
+            .unwrap_or(0);
+        self.sites.iter().fold(metadata | selector, |bits, site| {
             bits | (site.task_slot as i64) << (2 * (site.pc.number() - 1))
         })
     }
@@ -562,13 +590,18 @@ impl ContinuationPlan {
                     let exit = body.stmts.get(i + 1).and_then(Self::await_binding)
                         .ok_or("a resumable range must converge at the immediately following top-level await")?;
                     let lexical = ResumeRegion::range(i);
-                    let again = Self::push_site(
-                        project,
-                        worker,
+                    let first_pc = ResumePc::from_index(sites.len())
+                        .ok_or("at most eight checked Task awaits are allowed")?;
+                    let task = Self::checked_task(project, first_pc, first)?;
+                    let (primary, alternate) =
+                        Self::loop_selection(project, worker, task, var, *trips)?;
+                    let again = Self::push_captured_site(
                         sites,
                         first,
                         lexical,
                         0..iteration.stmts.len(),
+                        primary,
+                        alternate,
                     )?;
                     let exit = Self::push_site(project, worker, sites, exit, region, i + 1..i + 2)?;
                     let source = &mut sites[cursor.number() - 1];
@@ -686,11 +719,26 @@ impl ContinuationPlan {
     ) -> Result<ResumePc, String> {
         let pc = ResumePc::from_index(sites.len())
             .ok_or("at most eight checked Task awaits are allowed")?;
-        let task_slot = Self::check_site(project, worker, pc, init)?;
+        let task = Self::checked_task(project, pc, init)?;
+        let slot = Self::capture_index(project, worker, task)?;
+        Self::push_captured_site(sites, init, region, range, slot, None)
+    }
+
+    fn push_captured_site(
+        sites: &mut Vec<ResumeSite>,
+        init: &Expr,
+        region: ResumeRegion,
+        range: Range<usize>,
+        task_slot: usize,
+        alternate_task_slot: Option<usize>,
+    ) -> Result<ResumePc, String> {
+        let pc = ResumePc::from_index(sites.len())
+            .ok_or("at most eight checked Task awaits are allowed")?;
         sites.push(ResumeSite {
             pc,
             await_id: init.id,
             task_slot,
+            alternate_task_slot,
             region,
             range,
             edge: ResumeEdge::Stop,
@@ -796,12 +844,11 @@ impl ContinuationPlan {
         Ok(written)
     }
 
-    fn check_site(
+    fn checked_task<'a>(
         project: &CheckedProject,
-        worker: &FnDef,
         pc: ResumePc,
-        init: &Expr,
-    ) -> Result<usize, String> {
+        init: &'a Expr,
+    ) -> Result<&'a Expr, String> {
         let error = if pc == ResumePc::FIRST {
             "first binding must be a checked Task join await"
         } else {
@@ -816,15 +863,100 @@ impl ContinuationPlan {
         let Inputs::AwaitTaskJoin(join) = op.bind(init)? else {
             return Err(error.into());
         };
-        let ExprKind::Ident(name) = &join.task.kind else {
-            return Err("awaited Task must be a captured parameter".into());
+        Ok(join.task)
+    }
+
+    fn capture_index(
+        project: &CheckedProject,
+        worker: &FnDef,
+        task: &Expr,
+    ) -> Result<usize, String> {
+        let error = "awaited Task must be a captured parameter";
+        let ExprKind::Ident(name) = &task.kind else {
+            return Err(error.into());
         };
-        let task_slot = worker
+        if !matches!(project.resolutions[task.id as usize], Res::None) {
+            return Err(error.into());
+        }
+        worker
             .params
             .iter()
             .position(|(param, ty)| param == name && *ty == Type::Task)
-            .ok_or("awaited Task must be a captured parameter")?;
-        Ok(task_slot)
+            .ok_or_else(|| error.into())
+    }
+
+    fn loop_selection(
+        project: &CheckedProject,
+        worker: &FnDef,
+        task: &Expr,
+        induction: &str,
+        trips: i64,
+    ) -> Result<(usize, Option<usize>), String> {
+        let Some(choices) = MatchPlan::lower(task) else {
+            return Self::capture_index(project, worker, task).map(|slot| (slot, None));
+        };
+        // Prove that the expression the scheduler replaces is pure. On the
+        // checked nonnegative induction range modulo two cannot trap.
+        let eq = |expr: &Expr, want: BinOp| match project.resolutions[expr.id as usize] {
+            Res::Compute { op } => match op.bind(expr).ok()? {
+                Inputs::Binary(kind, ..) if kind == want => Some(op),
+                _ => None,
+            },
+            _ => None,
+        };
+        let proof = || {
+            if project.types[choices.subject.id as usize] != Type::Bool {
+                return None;
+            }
+            let Inputs::Binary(BinOp::Eq, remainder, zero) =
+                eq(choices.subject, BinOp::Eq)?.bind(choices.subject).ok()?
+            else {
+                return None;
+            };
+            let mod_op = eq(remainder, BinOp::Mod)?;
+            let Inputs::Binary(BinOp::Mod, index, divisor) = mod_op.bind(remainder).ok()? else {
+                return None;
+            };
+            if !matches!(mod_op.integer, Some(super::Integer::Signed(_)))
+                || !matches!(&index.kind, ExprKind::Ident(name) if name == induction)
+                || !matches!(project.resolutions[index.id as usize], Res::None)
+                || !matches!(divisor.kind, ExprKind::Int(2))
+                || !matches!(zero.kind, ExprKind::Int(0))
+            {
+                return None;
+            }
+            Some(())
+        };
+        if proof().is_none() {
+            return Err("alternating Task selection requires a checked match on the induction variable % 2 == 0".into());
+        }
+        if trips < 2 {
+            return Err("alternating Task selection requires at least two iterations".into());
+        }
+        let mut slots = [None; 2];
+        for arm in choices.arms() {
+            let PatternPlan::Constant(test) = arm.pattern else {
+                return Err(
+                    "alternating Task selection requires exactly true and false arms".into(),
+                );
+            };
+            let ExprKind::Bool(value) = test.kind else {
+                return Err("alternating Task selection requires two boolean arms".into());
+            };
+            if arm.guard.is_some() || slots[usize::from(value)].is_some() {
+                return Err(
+                    "alternating Task selection does not allow guards or duplicate arms".into(),
+                );
+            }
+            slots[usize::from(value)] = Some(Self::capture_index(project, worker, arm.result)?);
+        }
+        let [Some(odd), Some(even)] = slots else {
+            return Err("alternating Task selection needs both boolean arms".into());
+        };
+        if even == odd {
+            return Err("alternating waits require two distinct captured Task parameters".into());
+        }
+        Ok((even, Some(odd)))
     }
 
     pub(crate) fn slot(ty: &Type) -> Option<ResumeSlot> {

@@ -1396,6 +1396,14 @@ impl<H: Host> Vm<H> {
                 }
                 slots[index] = Some(captured);
             }
+            if let Some((primary, alternate)) = plan.sites.iter().find_map(|site| {
+                site.alternate_task_slot.map(|alternate| (site.task_slot, alternate))
+            }) {
+                match (&targets[primary], &targets[alternate]) {
+                    (Some(a), Some(b)) if !Arc::ptr_eq(a, b) => {}
+                    _ => return Err(RuntimeError::new(module, span, "alternating waits require distinct captured Task handles")),
+                }
+            }
             let awaited = targets[plan.sites[0].task_slot].clone().ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?;
             let (id, cancel) = crate::builtins::create_task_state(None, self.current_task, scheduler.identity());
             if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, targets, id, cancel) {

@@ -140,6 +140,129 @@ fn independently_selected_branch_groups_share_an_eight_pc_graph() {
 }
 
 #[test]
+fn alternating_task_selection_rejects_unproved_selectors_and_slots() {
+    let dir = Scratch::new();
+    for (trips, subject, arms, reason) in [
+        (
+            4,
+            "i % 3 == 0",
+            "true => left, false => right,",
+            "induction variable % 2 == 0",
+        ),
+        (
+            4,
+            "i == 0",
+            "true => left, false => right,",
+            "induction variable % 2 == 0",
+        ),
+        (
+            4,
+            "i % 2 == 0",
+            "true => left, false => left,",
+            "two distinct captured Task parameters",
+        ),
+        (
+            4,
+            "i % 2 == 0",
+            "true => through(left), false => right,",
+            "awaited Task must be a captured parameter",
+        ),
+        (
+            4,
+            "i % 2 == 0",
+            "true if (i == 0) => left, true => left, false => right,",
+            "does not allow guards",
+        ),
+        (
+            1,
+            "i % 2 == 0",
+            "true => left, false => right,",
+            "requires at least two iterations",
+        ),
+    ] {
+        fs::write(
+            dir.0.join("entry.wang"),
+            format!(
+                r#"
+                fn empty() {{}}
+                fn through(task: Task) -> Task {{ return task; }}
+                async fn worker(left: Task, right: Task) {{
+                    let first = await left.Join();
+                    for i in 0..{trips} {{
+                        let ready = await Task.Join(match ({subject}) {{ {arms} }});
+                    }}
+                    let done = await right.Join();
+                }}
+                fn main() {{
+                    let a = Task.Launch(empty);
+                    let b = Task.Launch(empty);
+                    Task.LaunchResumable(worker, a, b);
+                }}
+            "#
+            ),
+        )
+        .unwrap();
+        let output = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            doc["diagnostics"].as_array().unwrap().iter().any(|diag| {
+                diag["code"] == "E_TASK_RESUME_UNPROVEN"
+                    && diag["message"].as_str().is_some_and(|m| m.contains(reason))
+            }),
+            "{reason}: {doc}"
+        );
+    }
+}
+
+#[test]
+fn alternating_task_registration_refuses_aliasing_actual_handles() {
+    let dir = Scratch::new();
+    fs::write(
+        dir.0.join("entry.wang"),
+        r#"
+        fn empty() {}
+        async fn worker(left: Task, right: Task) {
+            let first = await left.Join();
+            Io.Println("must not execute worker");
+            for i in 0..2 {
+                let ready = await Task.Join(match (i % 2 == 0) { true => left, false => right, });
+            }
+            let done = await right.Join();
+        }
+        fn main() {
+            let t = Task.Launch(empty);
+            Assert(t.Join());
+            Task.LaunchResumable(worker, t, t);
+            Io.Println("must not publish a handle");
+        }
+    "#,
+    )
+    .unwrap();
+    let vm = wang(&dir.0, &["run", "entry.wang"]);
+    assert!(!vm.status.success() && vm.stdout.is_empty(), "{vm:?}");
+    assert!(
+        String::from_utf8_lossy(&vm.stderr).contains("distinct captured Task handles"),
+        "{vm:?}"
+    );
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        let build = wang(&dir.0, &["build", "entry.wang", "-o", "pe", "--no-plugins"]);
+        assert!(build.status.success(), "{build:?}");
+        let native = bounded(Command::new(dir.0.join("pe/entry.exe")).current_dir(&dir.0));
+        assert!(
+            !native.status.success() && native.stdout.is_empty(),
+            "{native:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&native.stderr).contains("cannot register resumable Task"),
+            "{native:?}"
+        );
+    }
+}
+
+#[test]
 fn checked_resume_accumulator_keeps_ordered_typed_stores() {
     verify_case(
         include_str!("support/resumable_task_accumulator.wang"),

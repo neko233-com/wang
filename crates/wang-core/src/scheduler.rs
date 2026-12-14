@@ -137,6 +137,11 @@ impl ResumeJob {
         }
         match result {
             Ok(Ok(Some(next))) => {
+                let budget = self.repeat_budget - i64::from(next == self.pc);
+                if budget < 0 {
+                    self.discard(true);
+                    return;
+                }
                 let key = format!("m{}::{}", self.module, self.name);
                 let target = self
                     .program
@@ -145,20 +150,14 @@ impl ResumeJob {
                         plan.site(self.pc)
                             .is_some_and(|site| site.edge.permits(next))
                     })
-                    .and_then(|plan| plan.site(next))
-                    .and_then(|site| self.targets.get(site.task_slot))
+                    .and_then(|plan| plan.select_task_slot(next, budget))
+                    .and_then(|slot| self.targets.get(slot))
                     .and_then(Clone::clone);
                 let Some(target) = target else {
                     self.discard(true);
                     return;
                 };
-                if next == self.pc {
-                    if self.repeat_budget == 0 {
-                        self.discard(true);
-                        return;
-                    }
-                    self.repeat_budget -= 1;
-                }
+                self.repeat_budget = budget;
                 self.pc = next;
                 crate::builtins::register_resume(target, self.id, self);
             }
@@ -978,6 +977,99 @@ mod resume_tests {
             }
             task_finish(ids[2]);
         }
+    }
+
+    #[test]
+    fn alternating_repeat_parks_on_only_one_target_under_inherited_cancel() {
+        let scheduler = Scheduler::new(1, Arc::default());
+        let project = build_sources(
+            "main.wang",
+            &[(
+                "main.wang".into(),
+                r#"
+            async fn worker(first: Task, left: Task, right: Task, last: Task) {
+                let start = await first.Join();
+                for i in 0..4 {
+                    let ready = await Task.Join(match (i % 2 == 0) {
+                        true => left,
+                        false => right,
+                    });
+                }
+                let exit = await last.Join();
+                Panic("cancelled alternating frame reached convergence");
+            }
+            fn declare(first: Task, left: Task, right: Task, last: Task) {
+                Task.LaunchResumable(worker, first, left, right, last);
+            }
+            fn main() {}
+        "#
+                .into(),
+            )],
+        )
+        .unwrap();
+        let plan = project.continuation("m0::worker").unwrap();
+        assert_eq!(
+            plan.sites.len(),
+            3,
+            "two handles must not duplicate the loop PC"
+        );
+        let pc = plan.sites[1].pc;
+        for (remaining, expected) in [(3, 1), (2, 2), (1, 1), (0, 2)] {
+            assert_eq!(plan.select_task_slot(pc, remaining), Some(expected));
+        }
+
+        let task_ids: [i64; 4] =
+            std::array::from_fn(|_| create_task_state(None, None, scheduler.identity()).0);
+        let parent = create_task_state(None, None, scheduler.identity()).0;
+        let (waiting, cancel) = create_task_state(None, Some(parent), scheduler.identity());
+        task_finish(parent);
+        let captures = task_ids.map(|id| Some(SendValue::from_value(&task_object(id)).unwrap()));
+        let targets = task_ids.map(|id| {
+            Some(resume_target(&task_object(id), scheduler.identity(), 0, Span::default()).unwrap())
+        });
+        let first = targets[0].as_ref().unwrap().clone();
+        let frame = scheduler
+            .prepare_resume(
+                project,
+                0,
+                "worker".into(),
+                captures,
+                targets,
+                waiting,
+                cancel,
+            )
+            .unwrap();
+        register_resume(first, waiting, frame);
+
+        let snapshot = |terminal, active, inactive| {
+            task_finish(terminal);
+            let (sender, witness) = mpsc::channel();
+            scheduler.enqueue(Work::Probe(Box::new(move || sender.send(()).unwrap())));
+            witness.recv_timeout(TIMEOUT).unwrap();
+            assert_eq!(probe_resume(active).0, 1);
+            assert_eq!(probe_resume(inactive).0, 0);
+            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+            assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
+            assert_eq!(probe_scope(parent), (1, true, false));
+        };
+        snapshot(task_ids[0], task_ids[1], task_ids[2]);
+        snapshot(task_ids[1], task_ids[2], task_ids[1]);
+        assert!(cancel_resume_probe(parent));
+        let deadline = Instant::now() + TIMEOUT;
+        while scheduler.state.pending.load(Ordering::SeqCst) != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "alternating ticket failed to drain"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(probe_resume(waiting), (0, true, false));
+        assert_eq!(probe_resume(parent), (0, true, false));
+        assert_eq!(probe_resume(task_ids[2]), (0, false, false));
+        assert_eq!(probe_resume(task_ids[3]), (0, false, false));
+        assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+        task_finish(task_ids[2]);
+        task_finish(task_ids[3]);
     }
 
     #[test]

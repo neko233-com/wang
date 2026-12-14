@@ -15,20 +15,28 @@
 #define WANG_RESUME_TASK_MASK(layout) (((layout) >> WANG_RESUME_SELECTOR_BITS) & 15u)
 #define WANG_RESUME_TRIP_BITS 4
 #define WANG_RESUME_MAX_TRIPS 8
-#define WANG_RESUME_TRIPS(layout) ((layout) >> (WANG_RESUME_SELECTOR_BITS + WANG_RESUME_CAPTURES))
+#define WANG_RESUME_TRIPS(layout) (((layout) >> (WANG_RESUME_SELECTOR_BITS + WANG_RESUME_CAPTURES)) & 15u)
+#define WANG_RESUME_ALT_PC_SHIFT (WANG_RESUME_SELECTOR_BITS + WANG_RESUME_CAPTURES + WANG_RESUME_TRIP_BITS)
+#define WANG_RESUME_ALT_PC(layout) (((layout) >> WANG_RESUME_ALT_PC_SHIFT) & 15u)
+#define WANG_RESUME_ALT_SLOT_SHIFT (WANG_RESUME_ALT_PC_SHIFT + 4)
+#define WANG_RESUME_ALT_SLOT(layout) (((layout) >> WANG_RESUME_ALT_SLOT_SHIFT) & 3u)
+#define WANG_RESUME_LAYOUT_BITS (WANG_RESUME_ALT_SLOT_SHIFT + 2)
 static int wang_resume_has_edge(unsigned long long edges, long long sites, long long from, long long to) {
     if (from < 1 || from > sites || to < from || to > sites) return 0;
     return (int)((edges >> ((from - 1) * WANG_RESUME_SITES + to - 1)) & 1u);
 }
 
 static int wang_resume_valid_plan(long long sites, unsigned long long layout, unsigned long long edges) {
-    if (sites < 1 || sites > WANG_RESUME_SITES) return 0;
+    if (sites < 1 || sites > WANG_RESUME_SITES || (layout >> WANG_RESUME_LAYOUT_BITS)) return 0;
     if (WANG_RESUME_TRIPS(layout) > WANG_RESUME_MAX_TRIPS) return 0;
+    unsigned alternate_pc = (unsigned)WANG_RESUME_ALT_PC(layout);
+    unsigned alternate_slot = (unsigned)WANG_RESUME_ALT_SLOT(layout);
+    if (alternate_pc == 1 || alternate_pc > (unsigned)sites || (!alternate_pc && alternate_slot)) return 0;
     unsigned selectors = (unsigned)layout & ((1u << WANG_RESUME_SELECTOR_BITS) - 1);
     if (selectors >> (sites * 2)) return 0;
     unsigned mask = (unsigned)WANG_RESUME_TASK_MASK(layout);
     unsigned visited = 1;
-    int repeats = 0;
+    unsigned repeat_pc = 0;
     const unsigned columns = (1u << sites) - 1;
     for (long long pc = 1; pc <= WANG_RESUME_SITES; ++pc) {
         unsigned row = (unsigned)(edges >> ((pc - 1) * WANG_RESUME_SITES)) & ((1u << WANG_RESUME_SITES) - 1);
@@ -40,13 +48,37 @@ static int wang_resume_valid_plan(long long sites, unsigned long long layout, un
         unsigned current = 1u << (pc - 1);
         if (row & current) {
             row &= ~current;
-            if (repeats || !row || WANG_RESUME_TRIPS(layout) == 0) return 0;
-            repeats = 1;
+            if (repeat_pc || !row || WANG_RESUME_TRIPS(layout) == 0) return 0;
+            repeat_pc = (unsigned)pc;
         }
         if (!(visited & current) || (row & ~(columns & ~((1u << pc) - 1)))) return 0;
         visited |= row;
     }
-    return repeats == (WANG_RESUME_TRIPS(layout) != 0);
+    if ((repeat_pc != 0) != (WANG_RESUME_TRIPS(layout) != 0)) return 0;
+    if (alternate_pc) {
+        if (alternate_pc != repeat_pc || WANG_RESUME_TRIPS(layout) < 2) return 0;
+        if (!(mask & (1u << alternate_slot))
+            || alternate_slot == WANG_RESUME_SLOT(layout, alternate_pc)) return 0;
+    }
+    return 1;
+}
+
+/* The repeat winner consumes one unit before deciding where to park; entry
+ * has not consumed any units. No frame can be on both target lists. */
+static unsigned wang_resume_selected_slot(unsigned layout, unsigned pc, unsigned remaining) {
+    if (WANG_RESUME_ALT_PC(layout) == pc
+        && ((WANG_RESUME_TRIPS(layout) - 1u - remaining) & 1u)) {
+        return WANG_RESUME_ALT_SLOT(layout);
+    }
+    return WANG_RESUME_SLOT(layout, pc);
+}
+
+static int wang_resume_distinct(unsigned long long layout, long long a0, long long a1,
+                                long long a2, long long a3) {
+    unsigned pc = (unsigned)WANG_RESUME_ALT_PC(layout);
+    if (!pc) return 1;
+    const long long captures[WANG_RESUME_CAPTURES] = {a0, a1, a2, a3};
+    return captures[WANG_RESUME_SLOT(layout, pc)] != captures[WANG_RESUME_ALT_SLOT(layout)];
 }
 
 static int wang_resume_can_park(unsigned long long edges, long long sites, long long from,
@@ -1992,7 +2024,7 @@ static void fs_resume_discard_batch(FsResume *discard) {
 /* Caller owns the heap gate, and there is no predecessor callback that can
  * still use the intrusive link. A closed target bypasses the wait list. */
 static FsTaskRec *fs_resume_target(FsResume *frame) {
-    return (FsTaskRec *)(fs_size_t)frame->slots[WANG_RESUME_SLOT(frame->targets, frame->pc)];
+    return (FsTaskRec *)(fs_size_t)frame->slots[wang_resume_selected_slot(frame->targets, (unsigned)frame->pc, frame->remaining)];
 }
 
 static void fs_resume_arm(FsResume *frame, FsResume **ready) {
@@ -2060,7 +2092,8 @@ static void fs_dispatch_resumes(FsResume *ready) {
 
 fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
-    if (!wang_resume_valid_plan(sites, (fs_u64)targets, (fs_u64)edges)) return 0;
+    if (!wang_resume_valid_plan(sites, (fs_u64)targets, (fs_u64)edges)
+        || !wang_resume_distinct((fs_u64)targets, a0, a1, a2, a3)) return 0;
     FsTaskRec *task = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (task == 0) return 0;
     FsResume *frame = (FsResume *)wang_rt_alloc(sizeof(FsResume));
@@ -3442,7 +3475,7 @@ static void wang_task_finish(WTask *task, WResume **ready) {
 /* Caller holds target mutex then pool gate. The old queue/park link has
  * already been claimed, so the same frame and lifetime ticket can re-arm. */
 static WTask *wang_resume_target(WResume *frame, int64_t pc) {
-    return (WTask *)(intptr_t)frame->slots[WANG_RESUME_SLOT(frame->targets, pc)];
+    return (WTask *)(intptr_t)frame->slots[wang_resume_selected_slot(frame->targets, (unsigned)pc, frame->remaining)];
 }
 
 static void wang_resume_arm(WResume *frame, WResume **ready) {
@@ -3781,7 +3814,8 @@ static WTask *wang_task(int64_t handle) {
 
 int64_t wang_task_spawn_resumable(int64_t entry, int64_t sites, int64_t targets, int64_t edges,
                                   int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
-    if (!wang_resume_valid_plan(sites, (uint64_t)targets, (uint64_t)edges)) return 0;
+    if (!wang_resume_valid_plan(sites, (uint64_t)targets, (uint64_t)edges)
+        || !wang_resume_distinct((uint64_t)targets, a0, a1, a2, a3)) return 0;
     int64_t captures[WANG_RESUME_CAPTURES] = {a0, a1, a2, a3};
     wang_pool_init();
     w_mutex_lock(&wang_pool.mu);
