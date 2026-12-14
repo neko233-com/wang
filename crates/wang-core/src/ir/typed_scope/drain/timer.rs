@@ -1,6 +1,8 @@
 //! A single Task parameter does not grant admission. The observer must
 //! borrow an exact timer created by a checked lexical root window.
 mod root;
+#[cfg(test)]
+mod tests;
 use super::*;
 use crate::ir::{resumable::TimerStep, Inputs};
 use root::Window;
