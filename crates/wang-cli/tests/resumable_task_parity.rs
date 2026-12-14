@@ -805,3 +805,133 @@ fn unsupported_runtime_targets_are_explicit_errors() {
     assert!(!dir.0.join("web/bundle.json").exists());
     assert!(!dir.0.join("linux/entry").exists());
 }
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn after_ms_ordinary_wang_can_join_resume_cancel_inherit_and_drain() {
+    verify_case(
+        include_str!("support/task_after_ms.wang"),
+        b"zero ready\ndeadline ready\ndeadline cancelled\nscope drained\nmain released final handle\ndeadline ready\n",
+        b"",
+    );
+    verify_case(
+        include_str!("support/task_after_ms_capacity.wang"),
+        b"bounded deadline capacity and restart\n",
+        b"",
+    );
+}
+
+#[test]
+fn after_ms_check_refuses_dynamic_literals_async_and_global_initializers() {
+    let dir = Scratch::new();
+    for (source, message) in [
+        (
+            "fn main() { var delay: int32 = 1; Task.AfterMs(delay); }",
+            "requires one int32 literal",
+        ),
+        ("fn main() { Task.AfterMs(-1); }", "requires one int32 literal"),
+        ("fn main() { Task.AfterMs(60001); }", "requires one int32 literal"),
+        ("fn main() { Task.AfterMs(1.5); }", "requires one int32 literal"),
+        ("fn main() { Task.AfterMs(); }", "requires one int32 literal"),
+        (
+            "async fn later() { Task.AfterMs(0); } fn main() {}",
+            "only allowed directly inside ordinary non-initializer functions",
+        ),
+        (
+            "let deadline = Task.AfterMs(0); fn main() {}",
+            "only allowed directly inside ordinary non-initializer functions",
+        ),
+    ] {
+        fs::write(dir.0.join("entry.wang"), source).unwrap();
+        let check = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(check.status.code(), Some(1), "{source}: {check:?}");
+        let json: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+        assert!(
+            json["diagnostics"].as_array().unwrap().iter().any(|diag| {
+                diag["code"] == "E_TASK_DEADLINE"
+                    && diag["message"].as_str().is_some_and(|value| value.contains(message))
+            }),
+            "{source}: {json}",
+        );
+    }
+    fs::write(
+        dir.0.join("entry.wang"),
+        r#"
+        fn end() {}
+        fn schedule() { Task.AfterMs(0); }
+        async fn observer(t: Task) {
+            let ready = await t.Join();
+            schedule();
+        }
+        fn main() {
+            let t = Task.Launch(end);
+            Task.LaunchResumable(observer, t);
+            Task.LaunchFallible(schedule);
+        }
+        "#,
+    )
+    .unwrap();
+    let check = wang(&dir.0, &["check", "entry.wang", "--json"]);
+    assert!(!check.status.success(), "{check:?}");
+    let json: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    for code in ["E_TASK_RESUME_UNPROVEN", "E_TASK_FAILURE_UNPROVEN"] {
+        assert!(json["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d["code"] == code
+                && d["message"].as_str().is_some_and(|msg| msg.contains("builtin `Task.AfterMs`"))
+        }), "{code}: {json}");
+    }
+}
+
+#[test]
+fn after_ms_unsupported_routes_reject_before_native_object_or_wasm_emission() {
+    let dir = Scratch::new();
+    fs::write(
+        dir.0.join("entry.wang"),
+        "fn main() { let due = Task.AfterMs(0); Assert(due.Join()); }",
+    )
+    .unwrap();
+    for (args, message, output) in [
+        (
+            vec!["run", "entry.wang", "--watch"],
+            "does not support hot reload",
+            "not-built",
+        ),
+        (
+            vec!["build", "entry.wang", "--target", "wasm", "-o", "web"],
+            "unavailable for WebAssembly",
+            "web",
+        ),
+        (
+            vec!["build-bin", "entry.wang", "--target", "x86_64-unknown-linux-musl", "--no-plugins", "-o", "linux"],
+            "requires the default self-linked Windows x64 MSVC backend",
+            "linux/entry.o",
+        ),
+    ] {
+        let got = wang(&dir.0, &args);
+        assert!(!got.status.success(), "{args:?}: {got:?}");
+        let text = String::from_utf8_lossy(&got.stderr);
+        assert!(text.contains(message), "{args:?}: {text}");
+        assert!(!dir.0.join(output).exists());
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        let hosted = bounded(
+            Command::new(env!("CARGO_BIN_EXE_wang"))
+                .current_dir(&dir.0)
+                .args(["build", "entry.wang", "--no-plugins", "-o", "hosted"])
+                .env("WANG_AOT_CC", "1"),
+        );
+        assert!(!hosted.status.success(), "{hosted:?}");
+        assert!(
+            String::from_utf8_lossy(&hosted.stderr).contains("hosted and other targets are not supported"),
+            "{hosted:?}"
+        );
+        assert!(!dir.0.join("hosted/entry.obj").exists());
+
+        let plugins = wang(&dir.0, &["build", "entry.wang", "-o", "plugins"]);
+        assert!(!plugins.status.success(), "{plugins:?}");
+        assert!(String::from_utf8_lossy(&plugins.stderr).contains("pass --no-plugins"), "{plugins:?}");
+        assert!(!dir.0.join("plugins/entry.obj").exists());
+    }
+}

@@ -469,6 +469,7 @@ struct Runtime {
     task_spawn_scoped: RuntimeId,
     task_spawn_fallible: RuntimeId,
     task_spawn_resumable: RuntimeId,
+    task_after_ms: RuntimeId,
     task_spawn_detached: RuntimeId,
     task_drain: RuntimeId,
     task_cancel: RuntimeId,
@@ -693,6 +694,7 @@ impl Runtime {
                 &[ptr, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64],
                 &[types::I64],
             )?,
+            task_after_ms: declare("wang_task_after_ms", &[types::I64], &[types::I64])?,
             task_spawn_detached: declare(
                 "wang_task_spawn_detached",
                 &[types::I64, types::I64],
@@ -1067,6 +1069,19 @@ impl<'a> AotCompiler<'a> {
             return Err("Task.LaunchResumable native execution is only supported on Windows x64 MSVC".into());
         }
         let cross = target != host;
+        if program.uses_deadline_tasks() {
+            if cross
+                || target.operating_system != OperatingSystem::Windows
+                || target.architecture != target_lexicon::Architecture::X86_64
+                || target.environment != target_lexicon::Environment::Msvc
+                || std::env::var_os("WANG_AOT_CC").is_some()
+            {
+                return Err("Task.AfterMs requires the default self-linked Windows x64 MSVC backend; hosted and other targets are not supported".into());
+            }
+            if plugins {
+                return Err("Task.AfterMs does not support plugin/hot execution; pass --no-plugins".into());
+            }
+        }
         let mut flag_builder = settings::builder();
         if fast_compile {
             flag_builder
@@ -4421,6 +4436,21 @@ impl<'a> AotCompiler<'a> {
             let [task] = args else { return Err("AOT Task.Join requires one argument".into()); };
             let receiver = self.expr(builder, state, task)?;
             return self.task_method(builder, state, "Join", receiver, &[]);
+        }
+        if name == "Task.AfterMs" {
+            let [duration] = args else { return Err("AOT Task.AfterMs requires one argument".into()); };
+            let ms = self.expr(builder, state, duration)?;
+            let task = self.call_runtime(builder, self.runtime.task_after_ms, &[ms])
+                .ok_or("Task.AfterMs returned no handle")?;
+            let failed = builder.ins().icmp_imm_s(IntCC::Equal, task, 0);
+            let reject = builder.create_block();
+            let done = builder.create_block();
+            builder.ins().brif(failed, reject, &[], done, &[]);
+            builder.switch_to_block(reject);
+            self.emit_fail(builder, "cannot register deadline Task")?;
+            builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
+            builder.switch_to_block(done);
+            return Ok(task);
         }
         if name == "Task.LaunchResumable" {
             return self.emit_resume_launch(builder, state, args);

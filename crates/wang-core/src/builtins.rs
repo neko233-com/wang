@@ -445,7 +445,7 @@ fn wake_cancelled_resumes() {
     let affected: Vec<_> = dormant_resumes().lock().expect("dormant index poisoned")
         .values().filter(|waiter| waiter.cancel.is_cancelled()).cloned().collect();
     for waiter in affected { waiter.cancel(); }
-    #[cfg(all(target_os = "windows", test))]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     crate::scheduler::notify_timer_cancellation();
 }
 
@@ -1479,6 +1479,10 @@ pub fn call_builtin<H: Host>(
         "Channel.Select" => {
             let channels = arg(&args, 0, module, span)?;
             channel_select(vm, &channels, module, span)
+        }
+        "Task.AfterMs" => {
+            let delay = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            vm.launch_deadline(module, delay, span)
         }
         "Task.LaunchResumable" => {
             let mut args = args.into_iter();

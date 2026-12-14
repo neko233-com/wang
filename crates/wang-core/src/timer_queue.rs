@@ -53,6 +53,8 @@ struct State<T> {
     deadlines: Deadlines<T>,
     running: bool,
     thread: Option<thread::JoinHandle<()>>,
+    #[cfg(test)]
+    sleeping_on: Option<Instant>,
     // A reactor may own a ticket after it is unlinked and before publishing
     // terminal outcome. It still counts against the service admission cap.
     active: usize,
@@ -70,6 +72,8 @@ impl<T: DeadlineTicket> TimerQueue<T> {
                 deadlines: Deadlines { queue: Vec::new() },
                 running: false,
                 thread: None,
+                #[cfg(test)]
+                sleeping_on: None,
                 active: 0,
             }),
             changed: Condvar::new(),
@@ -104,9 +108,13 @@ impl<T: DeadlineTicket> TimerQueue<T> {
                 }
             }
         }
+        // A parent's cancellation may already have sent its notification
+        // before this ticket was linked. A cancelled tail must also wake
+        // the reactor, even when it leaves an unrelated head unchanged.
+        let cancelled = ticket.cancelled();
         let changed = state.deadlines.add(at, ticket);
         state.active += 1;
-        if changed {
+        if changed || cancelled {
             self.changed.notify_all();
         }
         Ok(())
@@ -154,11 +162,19 @@ impl<T: DeadlineTicket> TimerQueue<T> {
             };
             // Idle waiters share this Condvar. Register/cancel notifies all
             // so none can consume the earliest-head notification.
+            #[cfg(test)]
+            {
+                state.sleeping_on = Some(next);
+            }
             state = self
                 .changed
                 .wait_timeout(state, next.saturating_duration_since(Instant::now()))
                 .expect("deadline queue poisoned")
                 .0;
+            #[cfg(test)]
+            {
+                state.sleeping_on = None;
+            }
         }
     }
 }
@@ -252,6 +268,27 @@ mod tests {
         assert_eq!((id, cancelled), (32, false));
         assert_ne!(reactor, thread::current().id());
         assert_eq!(done.recv_timeout(TIMEOUT).unwrap(), (33, false, reactor));
+        let bound = Instant::now() + TIMEOUT;
+        while queue.state.lock().unwrap().sleeping_on != Some(later) {
+            assert!(
+                Instant::now() < bound,
+                "reactor never reached its far-future wait"
+            );
+            thread::yield_now();
+        }
+        // The parent cancellation happened before this dormant child was
+        // linked; no subsequent cancellation pulse can rescue it.
+        queue
+            .register(
+                later + Duration::from_millis(1),
+                Ticket {
+                    id: 35,
+                    flag: Arc::new(AtomicBool::new(true)),
+                    done: send.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(done.recv_timeout(TIMEOUT).unwrap(), (35, true, reactor));
         held.store(true, Ordering::SeqCst);
         queue.cancellation_changed();
         for id in 0..32 {

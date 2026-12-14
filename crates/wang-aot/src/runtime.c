@@ -1833,7 +1833,6 @@ static FsResume *fs_dormant_resumes = 0;
 static FsTaskRec *fs_task_registry = 0; /* handled tasks already live for the process */
 #define WANG_MAX_RESUMABLE_TASKS 256
 
-#if defined(WANG_PRIVATE_TIMER_PROBE)
 extern fs_handle CreateEventA(fs_ptr attributes, fs_bool manual, fs_bool signalled, const char *name);
 extern fs_bool SetEvent(fs_handle handle);
 extern fs_dword WaitForSingleObject(fs_handle handle, fs_dword ms);
@@ -1850,16 +1849,13 @@ static void fs_deadline_join_stopped(void) {
         fs_deadline_thread = 0;
     }
 }
-#endif
 
 void wang_task_drain(void) {
     for (;;) {
         fs_heap_enter();
         fs_i64 remaining = fs_pending_workers;
-#if defined(WANG_PRIVATE_TIMER_PROBE)
         if (remaining == 0 && fs_deadline_signal == 0) fs_deadline_join_stopped();
         else if (fs_deadline_signal != 0) ++remaining;
-#endif
         fs_heap_leave();
         if (!remaining) return;
         Sleep(1);
@@ -1895,9 +1891,7 @@ static void fs_resume_unindex(FsResume *frame) {
 }
 
 static FsResume *fs_resume_collect_cancelled(void) {
-#if defined(WANG_PRIVATE_TIMER_PROBE)
     if (fs_deadline_signal != 0) SetEvent(fs_deadline_signal);
-#endif
     FsResume *discard = 0;
     for (FsResume *frame = fs_dormant_resumes; frame != 0;) {
         FsResume *next = frame->next_dormant;
@@ -2128,9 +2122,11 @@ static void fs_dispatch_resumes(FsResume *ready) {
     }
 }
 
-#if defined(WANG_PRIVATE_TIMER_PROBE)
 #include "deadline_runtime_fs.inc"
-#endif
+
+fs_i64 wang_task_after_ms(fs_i64 delay) {
+    return fs_deadline_schedule(delay);
+}
 
 fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {

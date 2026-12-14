@@ -643,6 +643,22 @@ impl<H: Host> Vm<H> {
                 "Task.LaunchResumable does not support hot reload",
             )]);
         }
+        if project.uses_deadline_tasks()
+            && !cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+        {
+            return Err(vec![Diagnostic::error_code(
+                None, Span::default(), "E_TASK_DEADLINE_TARGET",
+                "Task.AfterMs requires the Windows x64 MSVC VM",
+            )]);
+        }
+        if preserve_hot && (project.uses_deadline_tasks()
+            || self.project.as_deref().is_some_and(CheckedProject::uses_deadline_tasks))
+        {
+            return Err(vec![Diagnostic::error_code(
+                None, Span::default(), "E_TASK_DEADLINE_TARGET",
+                "Task.AfterMs does not support hot reload",
+            )]);
+        }
         // Check before migrating state or evaluating any initializer.
         if let Some(allowed) = &self.allowed_modules {
             let denied: Vec<_> = referenced_modules(&project)
@@ -1346,6 +1362,31 @@ impl<H: Host> Vm<H> {
             let parallelism = std::thread::available_parallelism().map_or(1, |n| n.get());
             crate::scheduler::Scheduler::new(parallelism, self.fs_grants.clone())
         }).clone()
+    }
+
+    pub(crate) fn launch_deadline(
+        &mut self,
+        module: usize,
+        delay: i64,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        self.require_committed_effect(PublicationEffect::Worker, module, span)?;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            let ms = u64::try_from(delay).ok()
+                .filter(|ms| *ms <= crate::checker::TASK_DEADLINE_MAX_MS as u64)
+                .ok_or_else(|| RuntimeError::new(module, span, "invalid Task.AfterMs delay"))?;
+            let scheduler = self.ensure_scheduler();
+            let now = std::time::Instant::now();
+            let at = now.checked_add(std::time::Duration::from_millis(ms))
+                .ok_or_else(|| RuntimeError::new(module, span, "invalid Task.AfterMs deadline"))?;
+            Ok(crate::builtins::task_object(scheduler.schedule_deadline(self.current_task, at)))
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        {
+            let _ = delay;
+            Err(RuntimeError::new(module, span, "Task.AfterMs requires the Windows x64 MSVC VM"))
+        }
     }
 
     pub(crate) fn launch_resumable(

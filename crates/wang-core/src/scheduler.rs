@@ -38,7 +38,7 @@ pub(crate) struct Scheduler {
     workers: AtomicUsize,
     resumable: AtomicUsize,
     identity: u64,
-    #[cfg(all(target_os = "windows", test))]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     timers: std::sync::OnceLock<Arc<TimerQueue>>,
 }
 
@@ -187,17 +187,17 @@ impl ResumeJob {
     }
 }
 
-#[cfg(all(target_os = "windows", test))]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 type TimerQueue = crate::timer_queue::TimerQueue<TimerTicket>;
 
-#[cfg(all(target_os = "windows", test))]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 struct TimerTicket {
     id: i64,
     cancel: Arc<crate::builtins::TaskCancellation>,
     _pending: FinishGuard,
 }
 
-#[cfg(all(target_os = "windows", test))]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 impl crate::timer_queue::DeadlineTicket for TimerTicket {
     fn cancelled(&self) -> bool {
         self.cancel.is_cancelled()
@@ -208,14 +208,14 @@ impl crate::timer_queue::DeadlineTicket for TimerTicket {
     }
 }
 
-#[cfg(all(target_os = "windows", test))]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 fn timer_services() -> &'static Mutex<Vec<std::sync::Weak<TimerQueue>>> {
     static SERVICES: std::sync::OnceLock<Mutex<Vec<std::sync::Weak<TimerQueue>>>> =
         std::sync::OnceLock::new();
     SERVICES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-#[cfg(all(target_os = "windows", test))]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn notify_timer_cancellation() {
     let live = {
         let mut services = timer_services().lock().expect("timer service index poisoned");
@@ -262,7 +262,7 @@ impl Scheduler {
             workers: AtomicUsize::new(workers),
             resumable: AtomicUsize::new(0),
             identity: NEXT_SCHEDULER.fetch_add(1, Ordering::Relaxed),
-            #[cfg(all(target_os = "windows", test))]
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             timers: std::sync::OnceLock::new(),
         })
     }
@@ -271,14 +271,13 @@ impl Scheduler {
         self.identity
     }
 
-    #[cfg(all(target_os = "windows", test))]
-    fn schedule_deadline(self: &Arc<Self>, parent: Option<i64>, at: std::time::Instant) -> i64 {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn schedule_deadline(self: &Arc<Self>, parent: Option<i64>, at: std::time::Instant) -> i64 {
         let service = self.timers.get_or_init(|| {
             let service = TimerQueue::new();
-            timer_services()
-                .lock()
-                .expect("timer service index poisoned")
-                .push(Arc::downgrade(&service));
+            let mut services = timer_services().lock().expect("timer service index poisoned");
+            services.retain(|service| service.strong_count() != 0);
+            services.push(Arc::downgrade(&service));
             service
         });
         let (task, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
@@ -458,7 +457,7 @@ impl Scheduler {
                 .wait(guard)
                 .expect("scheduler wait poisoned");
         }
-        #[cfg(all(target_os = "windows", test))]
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             drop(guard);
             if let Some(service) = self.timers.get() {
@@ -1063,7 +1062,7 @@ mod resume_tests {
     }
 
 
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     fn private_deadlines_feed_the_vm_task_scope_and_resume_queue() {
         let scheduler = Scheduler::new(1, Arc::default());

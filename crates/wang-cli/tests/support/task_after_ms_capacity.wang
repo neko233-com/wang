@@ -1,0 +1,24 @@
+fn bounded_owner(armed: Channel<int>) {
+    for i in 0..256 {
+        let pending = Task.AfterMs(60000);
+        Assert(!pending.IsDone());
+    }
+    let refused = Task.AfterMs(60000);
+    Assert(refused.IsDone());
+    Assert(refused.IsFailed());
+    Assert(!refused.Join());
+    armed.Send(1);
+}
+
+fn main() {
+    let armed: Channel<int> = Channel.Create(1);
+    let parent = Task.Launch(bounded_owner, armed);
+    armed.Receive();
+    Assert(!parent.IsDone());
+    Assert(parent.Cancel());
+    Assert(!parent.Join());
+    Assert(parent.IsFailed());
+    let restarted = Task.AfterMs(0);
+    Assert(restarted.Join());
+    Io.Println("bounded deadline capacity and restart");
+}

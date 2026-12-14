@@ -461,6 +461,8 @@ pub struct CheckedProject {
     pub reflection: Reflection,
 }
 
+pub(crate) const TASK_DEADLINE_MAX_MS: i64 = 60_000;
+
 impl CheckedProject {
     /// Layout verified for the current checked project.
     pub fn value_layout(&self, key: &str) -> Option<&crate::layout::ValueLayout> {
@@ -473,6 +475,12 @@ impl CheckedProject {
 
     pub fn uses_resumable_tasks(&self) -> bool {
         !self.resumable_tasks.is_empty()
+    }
+
+    pub fn uses_deadline_tasks(&self) -> bool {
+        self.resolutions.iter().any(|res| {
+            matches!(res, Res::Builtin { name } if name == "Task.AfterMs")
+        })
     }
     /// Checked free-function frames that can receive a scoped Panic return.
     pub fn may_unwind_fallible_task(&self, key: &str) -> bool {
@@ -4064,6 +4072,20 @@ impl Checker {
                 }
                 self.reject_explicit_task_target(args.first());
                 Type::Task
+            }
+            "Task.AfterMs" => {
+                let issue = "E_TASK_DEADLINE";
+                if self.in_global_init || self.async_depth > 0 {
+                    self.error_code(module, span, issue,
+                        "Task.AfterMs is only allowed directly inside ordinary non-initializer functions");
+                }
+                if !matches!(args, [arg] if matches!(arg.kind,
+                    ExprKind::Int(ms) if (0..=TASK_DEADLINE_MAX_MS).contains(&ms)))
+                {
+                    self.error_code(module, span, issue,
+                        "Task.AfterMs requires one int32 literal between 0 and 60000 milliseconds");
+                }
+                simple(self, args, &[Type::Int(IntTy::I32)], Type::Task)
             }
             "Task.LaunchResumable" => {
                 let issue = "E_TASK_RESUME_UNPROVEN";

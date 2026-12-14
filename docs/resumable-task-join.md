@@ -31,7 +31,29 @@ fn main() {
 - **资源边界。** 每个调度器/原生进程最多 256 个在途固定帧；所有阶段共用一个容量及排空票据。超限返回已失败的、没有运行副作用的 Task。首次分配失败不能返回有效句柄，直接报告运行错误；Win64 线程/队列 admission 失败会清理已交接捕获后发布失败。任务句柄登记仍保留到进程结束；这不是 Task/Channel 句柄回收、零分配池，或任意等待环检测。
 - **目标。** 多线程 VM 与 Windows x64 MSVC Cranelift（默认独立 PE 及显式宿主）。WebAssembly、其他原生目标和热更新实验入口显式拒绝，不回退到阻塞。普通 `await`、调用 async 函数及其他 Task 启动方式均不变。任意悬挂点、通用跨点活局部值、任意作用域组合与单线程异步调度仍为计划。
 
+## 受检定时任务
+
+`Task.AfterMs(40)` 返回一个没有用户函数体的 `Task`。它在单调时钟到期后完成，从有句柄的任务内调用时挂接到该作用域，父任务直接取消或绑定令牌取消会唤醒定时服务并撤销其等候。0 毫秒只表示可立即投递，调用返回时不保证 `IsDone()`；同一截止时刻按注册顺序处理，不以内联方式运行用户函数。
+
+~~~wang
+async fn after(deadline: Task) {
+    let ready = await deadline.Join();
+    if ready { Io.Println("deadline ready"); }
+}
+fn main() {
+    let deadline = Task.AfterMs(40);
+    let observed = Task.LaunchResumable(after, deadline);
+    Assert(observed.Join());
+}
+~~~
+
+每个 VM 调度器或独立 PE 进程只用一个按需创建的定时服务，最后一个截止记录处理完就关闭。256 个在途定时任务共用该服务；超限的新任务立即以失败终态返回，`Join()` 返回 `false` 且 `IsFailed()` 返回 `true`。正常到期返回 `true`；取消也返回 `false`，但由 `IsCancelled()` 区分。定时任务没有自己的 worker；普通同步 `Join()` 仍会阻塞调用者，使用现有 `Task.LaunchResumable` 才能让等候者也释放 worker。单个已完成句柄并不要求另外保留定时记录或系统线程。
+
+只允许在普通同步函数内直接使用 0–60,000 毫秒的有符号 `int32` 字面量。不接受动态时长、直接全局初始化、直接 async 调用或从受检可失败/续体调用闭包创建计时器。Windows x64 MSVC VM 可直接运行；原生用 `wang build --no-plugins` 走默认自链接。显式 Hosted、其他目标、Wasm、插件和热更拒绝。阻塞 `Time.SleepMs` 与普通 async 行为不变。
+
 ## 验收
+
+- `cargo test -p wang-cli --test resumable_task_parity after_ms_`：实际 VM 与自链接 PE 运行普通 Wang 源码，校验 0/40 毫秒、到期/取消/继承取消、第 257 个定时任务的拒绝和进程排空；普通检查或构建前拒绝未承诺路径。`pwsh -NoProfile -File scripts/verify-windows-private-deadlines.ps1`：固定时钟顺序、单一服务、尾部挂入时取消信号已被消费的竞争、真实正时限和 native 线程占用。
 
 - 只复验有限选择：在 PowerShell 会话中运行 `./scripts/verify-windows-resumable-tasks.ps1 -Wang target/debug/wang.exe -Fixtures scheduled_workers -Modes VM,PE`。两个实际捕获按第二、第二、第一、第一顺序选择，验证重复就绪、三个门控休眠阶段及父取消，无需重跑整套专项门禁。
 

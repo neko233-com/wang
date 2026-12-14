@@ -5,6 +5,7 @@
 
 extern fs_bool ReadFile(fs_handle file, fs_ptr buffer, fs_dword size, fs_dword *read, fs_ptr overlapped);
 static fs_i64 child;
+static fs_i64 late_child;
 static unsigned false_results;
 static unsigned other_results;
 
@@ -19,6 +20,29 @@ static void owner(fs_ptr ignored) {
     fs_i64 result = fs_deadline_schedule(60000);
     fs_heap_enter();
     child = result;
+    fs_heap_leave();
+}
+
+/* Schedule after an inherited cancellation's original pulse has already
+ * driven the monitor back to an unrelated far-future head. */
+static void cancelled_before_registration(fs_ptr ignored) {
+    (void)ignored;
+    fs_heap_enter();
+    fs_u64 before = fs_deadline_test_waits;
+    fs_heap_leave();
+    if (!wang_task_cancel((fs_i64)(fs_size_t)fs_cur_task())) return;
+    fs_u64 until = GetTickCount64() + 5000;
+    int reactor_rearmed = 0;
+    while (!reactor_rearmed && GetTickCount64() < until) {
+        fs_heap_enter();
+        reactor_rearmed = fs_deadline_test_waits > before;
+        fs_heap_leave();
+        if (!reactor_rearmed) Sleep(1); /* only the fixture observes the gate */
+    }
+    if (!reactor_rearmed) return;
+    fs_i64 result = fs_deadline_schedule(60000);
+    fs_heap_enter();
+    late_child = result;
     fs_heap_leave();
 }
 
@@ -78,6 +102,10 @@ fs_i32 main(fs_i32 argc, char **argv) {
     EXPECT(body_returned && child && !wang_task_done(parent) && !wang_task_done(child));
     EXPECT(wang_task_cancel(parent) && !wang_task_join(parent) && !wang_task_join(child));
     EXPECT(wang_task_cancelled(parent) && wang_task_cancelled(child));
+
+    fs_i64 late = wang_task_spawn_scoped((fs_i64)(fs_size_t)cancelled_before_registration, 0, 0);
+    EXPECT(late && !wang_task_join(late) && late_child && wang_task_cancelled(late_child));
+    EXPECT(!wang_task_done(holds[1]));
 
     for (unsigned i = 1; i < 64; ++i) EXPECT(wang_task_cancel(holds[i]) && !wang_task_join(holds[i]));
     wang_task_drain();
