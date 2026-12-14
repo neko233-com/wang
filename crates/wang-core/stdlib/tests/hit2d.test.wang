@@ -128,3 +128,127 @@ fn inconsistent_table_backing_rejects_before_read() {
     AssertEq(hit2d.locate(huge, 0, 1, 0, 3, 3, p), -1);
     AssertEq(hit2d.locate(empty, 0, 1, 0, 3, 3, p), -1);
 }
+
+fn square(t: soa.Int32Table, row: int32, low: int32, high: int32, reverse: bool) {
+    set_xy(t, row, low, low);
+    set_xy(t, row + 2, high, high);
+    if (reverse) {
+        set_xy(t, row + 1, low, high);
+        set_xy(t, row + 3, high, low);
+    } else {
+        set_xy(t, row + 1, high, low);
+        set_xy(t, row + 3, low, high);
+    }
+}
+
+@test
+fn rings_close_independently_and_ignore_winding() {
+    let t = soa.int32_table(14, 3);
+    set_xy(t, 0, 1, 10);
+    square(t, 1, 0, 12, false);
+    square(t, 5, 4, 8, false);
+    square(t, 9, 5, 7, true);
+    set_xy(t, 13, 6, 6);
+    let two: [int32] = [4, 4];
+    let three: List<int32> = [4, 4, 4];
+    let bridge = hit2d.point(1, 10);
+    let center = hit2d.point(6, 6);
+    // A single contour creates a bridge. The original API still does this.
+    AssertEq(hit2d.locate(t, 0, 1, 1, 8, 8, bridge), 2);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 8, two, 8, bridge), 1);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 8, two, 8, center), 0);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 12, three, 12, center), 1);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 12, three, 12, hit2d.point(4, 6)), 2);
+    AssertEq(hit2d.locate_rings(t, 1, 0, 1, 12, three, 12, hit2d.point(6, 7)), 2);
+    square(t, 5, 4, 8, true);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 8, two, 8, center), 0);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 12, three, 12, center), 1);
+    // Reorder all three: no special outer-ring slot.
+    square(t, 1, 5, 7, false);
+    square(t, 9, 0, 12, true);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 12, three, 12, center), 1);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 12, three, 12, bridge), 1);
+}
+
+@test
+fn rings_overlap_is_not_union_and_real_edges_take_precedence() {
+    let t = soa.int32_table(8, 2);
+    let sizes: [int32] = [4, 4];
+    square(t, 0, 0, 8, false);
+    square(t, 4, 4, 12, true);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 8, sizes, 8, hit2d.point(6, 6)), 0);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 8, sizes, 8, hit2d.point(6, 4)), 2);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 8, sizes, 8, hit2d.point(4, 8)), 2);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 8, sizes, 8, hit2d.point(10, 10)), 1);
+    square(t, 4, 0, 8, true);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 8, sizes, 8, hit2d.point(6, 6)), 0);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 8, sizes, 8, hit2d.point(0, 5)), 2);
+}
+
+@test
+fn rings_support_int32_extremes_and_unequal_sizes() {
+    let t = soa.int32_table(11, 2);
+    square(t, 0, -2147483648, 2147483647, false);
+    set_xy(t, 4, -2, -2);
+    set_xy(t, 5, 2, -2);
+    set_xy(t, 6, -2, 2);
+    let two: [int32] = [4, 3];
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 7, two, 7, hit2d.point(-1, -1)), 0);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 7, two, 7, hit2d.point(0, 0)), 2);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 7, two, 7, hit2d.point(2147483646, 2147483646)), 1);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 7, two, 7, hit2d.point(-2147483648, 0)), 2);
+    square(t, 7, 3, 9, true);
+    let disjoint: [int32] = [3, 4];
+    AssertEq(hit2d.locate_rings(t, 0, 1, 4, 7, disjoint, 7, hit2d.point(1, 1)), 0);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 4, 7, disjoint, 7, hit2d.point(-1, -1)), 1);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 4, 7, disjoint, 7, hit2d.point(5, 5)), 1);
+}
+
+@test
+fn rings_reject_bad_partitions_before_budget_or_a_first_edge() {
+    let t = soa.int32_table(9, 2);
+    square(t, 1, 0, 12, false);
+    square(t, 5, 4, 8, false);
+    let before = Crypto.HexEncode(t.data);
+    let p = hit2d.point(0, 0);
+    let sizes: List<int32> = List.New();
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 8, sizes, 7, p), -1);
+    sizes.Push(4);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 4, sizes, 4, p), 2);
+    sizes.Push(2);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 6, sizes, 6, p), -1);
+    sizes.Set(1, 2147483647);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 8, sizes, 7, p), -1);
+    sizes.Set(1, -2147483648);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 8, sizes, 8, p), -1);
+    sizes.Set(1, 3);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 8, sizes, 7, p), -1);
+    sizes.Set(1, 4);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 8, sizes, 7, p), -2);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 8, sizes, 8, p), 2);
+    AssertEq(sizes.Len(), 2);
+    AssertEq(sizes.Get(0), 4);
+    AssertEq(sizes.Get(1), 4);
+    AssertEq(Crypto.HexEncode(t.data), before);
+}
+
+@test
+fn rings_reject_malformed_tables_and_windows() {
+    let t = soa.int32_table(8, 2);
+    let p = hit2d.point(0, 0);
+    let sizes: [int32] = [4, 4];
+    let short = new soa.Int32Table { rows: 8, columns: 2, data: Bytes.New(63) };
+    let huge = new soa.Int32Table { rows: 2147483647, columns: 2, data: Bytes.New(0) };
+    let empty = new soa.Int32Table { rows: 8, columns: 0, data: Bytes.New(0) };
+    AssertEq(hit2d.locate_rings(short, 0, 1, 0, 8, sizes, 0, p), -1);
+    AssertEq(hit2d.locate_rings(huge, 0, 1, 0, 8, sizes, 8, p), -1);
+    AssertEq(hit2d.locate_rings(empty, 0, 1, 0, 8, sizes, 8, p), -1);
+    AssertEq(hit2d.locate_rings(t, 1, 1, 0, 8, sizes, 8, p), -1);
+    AssertEq(hit2d.locate_rings(t, -1, 1, 0, 8, sizes, 8, p), -1);
+    AssertEq(hit2d.locate_rings(t, 0, 2, 0, 8, sizes, 8, p), -1);
+    AssertEq(hit2d.locate_rings(t, 0, 1, -1, 8, sizes, 8, p), -1);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 8, sizes, 8, p), -1);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 2147483647, 8, sizes, 8, p), -1);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 1, 2147483647, sizes, 8, p), -1);
+    AssertEq(hit2d.locate_rings(t, 0, 1, 0, 8, sizes, -1, p), -1);
+}
