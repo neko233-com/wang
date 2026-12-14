@@ -78,3 +78,30 @@ with the single shared Unit fixture and checker changes present.
 - Enabled targeted groups: checked Unit/retained int32/archive groups passed 4, 3, and 4; scheduler/terminal group passed 5 including the guarded VM Unit scope/cancellation test. Same migrated fixture completed 100 ready-versus-cancel iterations in source VM, cold archive with loose source removed, and a fresh self-linked Win64 PE. All used its original completion/single-delivery predicates and each-iteration Arc baseline assertion.
 - Two pinned historical readers rejected the actual generated archive before installation: ABI 2 at the compatibility gate, and the prior private signed-int32 ABI 3 through semantic recheck. The rebuild of this same source with the experimental capability off passed scoped checker/archive tests, rejected ABI 3 before install and ran the unchanged legacy race in VM and fresh PE.
 - Time-bounded groups had no newly residual Wang processes. The C probe and VM scheduler tests cover the distinct outcomes and drain, but a distinct user-level three-way nominal observer on actual Win64 PE remains open. These are selected Windows groups, not the complete Phase A, retained fixture census, full gate, or permission to enable on main.
+
+## B1: historical one-site reader refusal only
+
+The isolated ABIs remain unchanged. On Foshan, take a **copy** of the Phase A
+single-file `resumable_task_join.wanglib` from `772d513` and replace only its
+source JSON token with System.Text.Json serialization of the shared checker's
+`typed_unit_two_joins.wang.txt`. Use an otherwise empty directory. SHA-256:
+
+- Previous enabled reader: `8FF8240A5F4E762C3C00D375CD9ECA3F5160AF05C779F5EB87BCA4D45394A86F`.
+- Original archive: `7DBA468CC1D788C002F91D1CB0D14B95F29D3449C1D36AF7C998A862AF789C4B`.
+- B1 source: `6D07999F2CED784B7B22C8D31EE40B19302F7500A855AF11D4AC64EF2EC549DD`.
+- Modified copy: `F1DBFC481E490FF98D8DCF616B32DF68342C58849CD728F3AEF42629FDA094E5`.
+
+`wang run two.wanglib` exited 1 with empty stdout and no installation.
+The ABI matched. The older checker rejected `drain_two`, `final_trap`,
+`partial` and `work` during source recheck, each with:
+
+```text
+[E_ASYNC_UNPROVEN] expected a Task, a channel or integer Arc, and at most two checked value captures
+```
+
+The private Windows Job had a 15-second deadline. The owned process exited,
+the Job was empty and all hashes were verified again. This is not a B1
+execution result. The candidate adds one in-process reproof to the existing
+`--test typed_async_archive` group: verify each wait and its own operand,
+ordinary spill identities and masks, then rebind a renamed second capture
+and reject a second wait targeting slot zero instead.
