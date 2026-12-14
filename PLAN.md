@@ -31,7 +31,7 @@
 
 - **构建入口**：默认严格 Cranelift；移除 auto 回退，VM 仅显式选择。[Windows 本地验证](openspec/changes/strict-native-build-bin/verification.md) 不代表移动端或 BlackEngine 已迁移。
 
-[本地语言候选 9768bb3 证据](docs/validation/language-9768bb3.md)；[历史验收记录](docs/validation/foundation-69a39d0.md)：只对候选 `69a39d0` 及所列平台有效。全仓逐项身份比对不等于 G1 中所有能力都已有正反例。
+[双平台本机门禁 c817ca8 证据](docs/validation/local-ci-c817ca8.md)；[本地语言候选 9768bb3 证据](docs/validation/language-9768bb3.md)；[历史验收记录](docs/validation/foundation-69a39d0.md)：只对候选 `69a39d0` 及所列平台有效。全仓逐项身份比对不等于 G1 中所有能力都已有正反例。
 
 - **F1 / B02 / F5**：共享一元、普通二元、布尔短路、转换、同步 await 和 SIMD 指令；整数常量折叠与执行共用回绕规则。[边界回归](tests/typed-operators.test.wang)。两端已从[同一语句 IR](docs/executable-statement-flow.md)执行条件分支、循环和局部作用域；[调用操作数](docs/checked-call-execution.md)、[存储与复合赋值顺序](docs/checked-store-execution.md)、[匹配](docs/checked-match-execution.md)、[构造字段顺序](docs/checked-constructor-execution.md)、[数值失败规则](docs/numeric-failure-edges.md)、缓冲区文本、[序列与索引](docs/checked-sequence-execution.md)和[字段读取](docs/checked-field-reads.md)已接入两端；浮点余数、已检查的任务等待也复用 VM/Cranelift 的语义。具体同类型标量数组和 List 的相等比较、Fallible 可达控制与写入证明也复用已检查计划。通用异常清理和完整泛型实例 IR 仍待完成。
 - **F2 / F3**：[SoA](docs/soa.md) 共享缓冲区与批量运算，固定种子 233 的[粒子回放](examples/particle_replay.wang)按 10,000 帧独立预期和双端输出验收。不是任意应用的确定性保证。SoA 的校验窗口不复制负载，且在计算偏移前拒绝越列。显式所有权检查新增[本地移动数据流](tests/f2-ownership-move-liveness.test.wang)与[输入借用逃逸检查](docs/ownership-model.md)；不允许无合法默认值的全局句柄在未初始化时读到 void。推断数值数组校验宽度；可证明没有别名的浅类可用显式 take 顺序转移，或用 var 可变借用并保留调用方所有权。全局初始化按共享依赖图先运行依赖；直接辅助调用链提前读取必须初始化的值会被拒绝。显式借用写保护只覆盖已知可达路径。固定 binary32 列独立测到 100 万项为 4,000,000 字节有效负载，不代表通用数组布局。内联 Option<bool> 与 Result<int32,int32> 使用受检构造和穷尽匹配；不覆盖一般泛型负载或传播语法。任意调用保留、跨线程借用、紧密数组和 arena 生命周期仍待完成。
