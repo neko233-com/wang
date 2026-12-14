@@ -535,3 +535,13 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - 同一 Windows 候选通过清单 6 项、包注册 2 项、WAV VM 和 PE 各 8 项；两项规范严格通过，没有新增自有 Wang 残留。未跑整仓、跨平台或 GitHub Actions。
 - [ ] 根错误清理的顶层命名宿主入口 H1 仍默认关闭。原型定向通过，不等同 HTTP 独立请求域，也未合入产品。
 - [ ] C2c 的两个观察句柄按序发布、叶错误聚合和独立兄弟收尾仍在隔离开发；不能宣称完整 scope 已迁移。
+
+### Foshan 第十六批局部交付
+
+按 §0，能力域估算 80／72／65／75／0，即 **总进度 57.91%，Windows 核心 75.91%，其他四平台正式验收 0%**。基础契约仍 1/25，不将隔离实验计作主线。
+
+- [x] [多成员构建默认分别保存库](openspec/changes/isolate-implicit-workspace-libraries/verification.md)：同名包默认输出到各成员自己的 build 目录；目录冲突在钩子和写入之前拒绝。实际两份归档及清单各与显式目录输出逐字节一致，没有覆盖或运行生成物。
+- [x] [纯 Wang CRC32 与 CRC32C 局部提速](openspec/changes/accelerate-checksum-windows/verification.md)：校验值、增量写入、合并和 PNG 字节保持不变。旧版相同编译器的 Foshan x64 PE 暖身交错对照中，两种 CRC 的中位耗时约从 51.5 ms 降至 31 ms，固定 PNG 用例从 61.3 ms 降至 38.9 ms；只代表这批本机输入和配置。
+- 同一 Windows 局部组：工作区 7 项，checksum 与 PNG 的 VM 和 Win64 PE 各 6 项，实际图集产物保留历史字节摘要；两项 OpenSpec 严格通过，无新增自有 Wang 残留。未跑整仓、跨平台或 GitHub Actions。
+- [ ] C2c 双观察者、单一预期错误与独立兄弟收尾在隔离环境三条 Windows 路径已通过；实验仍关闭，C3 祖先环尚需联合验收。
+- [ ] 同一 VM 的 H2 请求域仅在隔离原型通过合成测试；默认关闭，未开网络端口，未验证原生测试路径。

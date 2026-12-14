@@ -6,4 +6,4 @@
 ## 2. Local acceptance
 
 - [x] 2.1 Strict specification validation and filtered Windows command tests.
-- [ ] 2.2 Check the integrated CLI in a fresh caller directory against explicit-output reference files. Do not execute the generated programs.
+- [x] 2.2 Check the integrated CLI in a fresh caller directory against explicit-output reference files. Do not execute the generated programs.
