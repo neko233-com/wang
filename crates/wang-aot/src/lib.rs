@@ -36,6 +36,9 @@ mod logging;
 mod patterns;
 mod pointer;
 mod reflection;
+mod simd;
+mod value_struct;
+mod linq;
 
 const RUNTIME_C: &str = include_str!("runtime.c");
 const RUNTIME_TYPES_C: &str = include_str!("runtime_types.c");
@@ -157,6 +160,7 @@ enum ClTy {
     I8,
     I64,
     F64,
+    I32x4,
 }
 
 impl ClTy {
@@ -165,6 +169,7 @@ impl ClTy {
             ClTy::I8 => types::I8,
             ClTy::I64 => types::I64,
             ClTy::F64 => types::F64,
+            ClTy::I32x4 => types::I32X4,
         }
     }
 }
@@ -321,9 +326,11 @@ fn drop_op(ty: &Type) -> Option<i64> {
 }
 
 fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
+    simd::check_type(ty)?;
     Ok(Some(match ty {
         Type::Void => return Ok(None),
         Type::Bool => ClTy::I8,
+        Type::Int32x4 => ClTy::I32x4,
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
         Type::Str | Type::Ptr => ClTy::I64,
@@ -337,6 +344,17 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         ))
         }
     }))
+}
+
+fn zero_value(builder: &mut FunctionBuilder, ty: ClType) -> Value {
+    match ty {
+        types::F64 => builder.ins().f64const(0.0),
+        types::I32X4 => {
+            let zero = builder.ins().iconst(types::I32, 0);
+            builder.ins().splat(types::I32X4, zero)
+        }
+        _ => builder.ins().iconst(ty, 0),
+    }
 }
 
 fn symbol_for(key: &str) -> String {
@@ -355,18 +373,24 @@ fn is_method_key(key: &str) -> bool {
     key.split("::").count() == 3
 }
 
-fn signature_for(f: &FnDef, call_conv: CallConv) -> Result<Signature, String> {
-    let mut sig = Signature::new(call_conv);
+fn signature_for(f: &FnDef, compiler: &AotCompiler<'_>) -> Result<Signature, String> {
+    if f.is_extern && (compiler.is_value_type(&f.ret) || f.params.iter().any(|(_, t)| compiler.is_value_type(t))) {
+        return Err(format!("AOT does not support value structs in extern function `{}`", f.key));
+    }
+    if f.is_extern && (f.ret.contains_int32x4() || f.params.iter().any(|(_, t)| t.contains_int32x4())) {
+        return Err(format!("AOT does not support int32x4 in extern function `{}`", f.key));
+    }
+    let mut sig = Signature::new(compiler.call_conv);
     if is_method_key(&f.key) {
         // The receiver (`self`) is an implicit first parameter.
         sig.params.push(AbiParam::new(types::I64));
     }
     for (name, ty) in &f.params {
-        let ct = cl_type(ty)?
+        let ct = compiler.register_type(ty)?
             .ok_or_else(|| format!("AOT function `{}` has a void parameter `{}`", f.name, name))?;
         sig.params.push(AbiParam::new(ct.ir()));
     }
-    if let Some(ct) = cl_type(&f.ret)? {
+    if let Some(ct) = compiler.register_type(&f.ret)? {
         sig.returns.push(AbiParam::new(ct.ir()));
     }
     Ok(sig)
@@ -447,6 +471,7 @@ struct Runtime {
     task_ctx_new: RuntimeId,
     task_spawn: RuntimeId,
     task_spawn_detached: RuntimeId,
+    task_drain: RuntimeId,
     task_cancel: RuntimeId,
     task_join: RuntimeId,
     task_done: RuntimeId,
@@ -459,6 +484,7 @@ struct Runtime {
     cancel_check: RuntimeId,
     sleep_ms: RuntimeId,
     now_ms: RuntimeId,
+    thread_id: RuntimeId,
     fail: RuntimeId,
     test_run: RuntimeId,
     hex_encode: RuntimeId,
@@ -481,6 +507,7 @@ struct Runtime {
     os_args: RuntimeId,
     b64_encode: RuntimeId,
     b64_decode: RuntimeId,
+    compress: RuntimeId,
     uuid_new: RuntimeId,
     uuid_v7: RuntimeId,
     plugin: Option<RuntimeId>,
@@ -650,6 +677,7 @@ impl Runtime {
             )?,
             task_cancel: declare("wang_task_cancel", &[types::I64], &[types::I64])?,
             task_join: declare("wang_task_join", &[types::I64], &[types::I64])?,
+            task_drain: declare("wang_task_drain", &[], &[])?,
             task_done: declare("wang_task_done", &[types::I64], &[types::I64])?,
             task_completed: declare("wang_task_completed", &[types::I64], &[types::I64])?,
             task_cancelled: declare("wang_task_cancelled", &[types::I64], &[types::I64])?,
@@ -660,6 +688,7 @@ impl Runtime {
             cancel_check: declare("wang_cancel_check", &[], &[types::I64])?,
             sleep_ms: declare("wang_sleep_ms", &[types::I64], &[])?,
             now_ms: declare("wang_now_ms", &[], &[types::I64])?,
+            thread_id: declare("wang_thread_id", &[], &[types::I64])?,
             fail: declare("wang_fail", &[ptr, types::I64], &[])?,
             test_run: declare("wang_test_run", &[ptr, ptr], &[types::I32])?,
             hex_encode: declare("wang_hex_encode", &[ptr], &[ptr])?,
@@ -703,6 +732,7 @@ impl Runtime {
             os_args: declare("wang_os_args", &[], &[ptr])?,
             b64_encode: declare("wang_b64_encode", &[ptr], &[ptr])?,
             b64_decode: declare("wang_b64_decode", &[ptr], &[ptr])?,
+            compress: declare("wang_compress", &[types::I64, ptr], &[ptr])?,
             uuid_new: declare("wang_uuid_new", &[], &[ptr])?,
             uuid_v7: declare("wang_uuid_v7", &[], &[ptr])?,
             plugin: if plugins {
@@ -1090,7 +1120,7 @@ impl<'a> AotCompiler<'a> {
 
     fn declare_functions(&mut self) -> Result<(), String> {
         for f in self.reachable.clone() {
-            let sig = signature_for(&f, self.call_conv)?;
+            let sig = signature_for(&f, self)?;
             let id = self
                 .module
                 .declare_function(&symbol_for(&f.key), Linkage::Export, &sig)
@@ -1151,6 +1181,7 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn compile(mut self) -> Result<(Vec<u8>, String, MetadataEvidence), String> {
+        self.check_register_storage()?;
         let mut keys: Vec<_> = self.program.globals.values()
             .filter(|g| !self.pruned_modules.contains_key(&g.module))
             .map(|g| &g.key).collect();
@@ -1223,7 +1254,7 @@ impl<'a> AotCompiler<'a> {
             index = 1;
         }
         for (name, ty) in &f.params {
-            let Some(ct) = cl_type(ty)? else {
+            let Some(ct) = self.register_type(ty)? else {
                 continue;
             };
             let param = builder.block_params(entry)[index];
@@ -1254,11 +1285,8 @@ impl<'a> AotCompiler<'a> {
         builder: &mut FunctionBuilder,
         ty: &Type,
     ) -> Result<(), String> {
-        if let Some(ct) = cl_type(ty)? {
-            let zero = match ct {
-                ClTy::F64 => builder.ins().f64const(0.0),
-                _ => builder.ins().iconst(ct.ir(), 0),
-            };
+        if let Some(ct) = self.register_type(ty)? {
+            let zero = zero_value(builder, ct.ir());
             builder.ins().return_(&[zero]);
         } else {
             builder.ins().return_(&[]);
@@ -1359,6 +1387,7 @@ impl<'a> AotCompiler<'a> {
                     ))
                 }
             };
+            self.drain_workers(&mut builder);
             builder.ins().return_(&[code]);
             builder.seal_all_blocks();
             builder.finalize(self.module.target_config());
@@ -1417,6 +1446,7 @@ impl<'a> AotCompiler<'a> {
                 let run = self.runtime_ref(test_run_id, builder.func);
                 let call = builder.ins().call(run, &[name_ptr, fn_addr]);
                 let status = builder.inst_results(call)[0];
+                self.drain_workers(&mut builder);
                 acc = builder.ins().bor(acc, status);
             }
             builder.ins().return_(&[acc]);
@@ -1627,6 +1657,14 @@ impl<'a> AotCompiler<'a> {
         Ok(id)
     }
 
+    fn drain_workers(&mut self, builder: &mut FunctionBuilder) {
+        // A dropped handle does not detach its task from the process lifetime.
+        if [self.runtime.task_spawn_detached, self.runtime.task_spawn].into_iter()
+            .any(|id| matches!(id, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some())) {
+            self.call_runtime(builder, self.runtime.task_drain, &[]);
+        }
+    }
+
     fn emit_task_spawn(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -1642,6 +1680,9 @@ impl<'a> AotCompiler<'a> {
         let mut values = Vec::new();
         let params = self.program.functions.get(key).ok_or("unknown task function")?.params.clone();
         for (arg, (_, ty)) in args.iter().zip(&params) {
+            if ty.contains_int32x4() || self.expr_type(arg.id)?.contains_int32x4() {
+                return Err("AOT cannot pass int32x4 through task slots".into());
+            }
             let value = self.expr(builder, state, arg)?;
             if matches!(ty, Type::Arc(_)) {
                 values.push(self.own_result(builder, arg, value, 222)?);
@@ -1725,7 +1766,9 @@ impl<'a> AotCompiler<'a> {
         };
         let lhs = self.expr(builder, state, target)?;
         let rhs = self.expr(builder, state, value)?;
-        self.binary(builder, lhs, &self.expr_type(target.id)?, bin, rhs, &self.expr_type(value.id)?, false)
+        let ty = self.expr_type(target.id)?;
+        let result = self.binary(builder, lhs, &ty, bin, rhs, &self.expr_type(value.id)?, false)?;
+        Ok(Self::round_scalar(builder, result, matches!(ty, Type::Float(wang_core::types::FloatTy::F32))))
     }
 
     fn compile_stmt(
@@ -1737,7 +1780,7 @@ impl<'a> AotCompiler<'a> {
         match stmt {
             Stmt::Let { name, init, .. } => {
                 let ty = self.expr_type(init.id)?;
-                let Some(ct) = cl_type(&ty)? else {
+                let Some(ct) = self.register_type(&ty)? else {
                     return Err("AOT cannot bind a void value".to_string());
                 };
                 let value = self.expr(builder, state, init)?;
@@ -1763,7 +1806,7 @@ impl<'a> AotCompiler<'a> {
                 match &target.kind {
                     ExprKind::Ident(name) => {
                         let var = state.lookup(name);
-                        let target_ct = cl_type(&self.expr_type(target.id)?)?.unwrap_or(ClTy::I64);
+                        let target_ct = self.register_type(&self.expr_type(target.id)?)?.unwrap_or(ClTy::I64);
                         let address = if var.is_none() {
                             let Some(Res::Global { module, name }) = self.program.resolutions.get(target.id as usize) else {
                                 return Err(format!("AOT cannot assign unknown variable `{}`", name));
@@ -1835,6 +1878,9 @@ impl<'a> AotCompiler<'a> {
                         let Type::Struct(key) = base_ty else {
                             return Err(format!("AOT field write on non-struct `{}`", base_ty));
                         };
+                        if self.is_value_key(&key) {
+                            return Err(format!("AOT cannot assign to immutable value field `{key}.{name}`"));
+                        }
                         let def_idx = self.struct_field_index(&key, name)?;
                         let field_ty = self.struct_field_type(&key, name);
                         let idx_v = builder.ins().iconst(types::I64, def_idx as i64);
@@ -1980,6 +2026,8 @@ impl<'a> AotCompiler<'a> {
             Stmt::Return { value, .. } => {
                 if let Some(value) = value {
                     let raw = self.expr(builder, state, value)?;
+                    let ret = builder.func.signature.returns.first().map(|p| p.value_type);
+                    simd::check_abi(builder, raw, ret == Some(types::I32X4))?;
                     let out = match self.expr_type(value.id)? {
                         Type::Bool => self.as_bool(builder, raw),
                         _ => raw,
@@ -2013,6 +2061,17 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
+    // The internal call carrier is f64. Round at the checked expression
+    // boundary, not just when the final result is packed into a value struct.
+    fn round_scalar(builder: &mut FunctionBuilder, value: Value, single: bool) -> Value {
+        if single && builder.func.dfg.value_type(value) == types::F64 {
+            let rounded = builder.ins().fdemote(types::F32, value);
+            builder.ins().fpromote(types::F64, rounded)
+        } else {
+            value
+        }
+    }
+
     fn expr(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -2020,7 +2079,29 @@ impl<'a> AotCompiler<'a> {
         expr: &Expr,
     ) -> Result<Value, String> {
         let ty = self.expr_type(expr.id)?;
+        simd::check_type(&ty)?;
+        let vector = ty == Type::Int32x4 || self.is_value_type(&ty);
+        let single = matches!(ty, Type::Float(wang_core::types::FloatTy::F32));
+        let value = self.lower_expr(builder, state, expr, ty)?;
+        // Coercion to any or an erased generic can change the checked type
+        // without changing the produced register. Never pass it to an i64 slot.
+        simd::check_abi(builder, value, vector)?;
+        Ok(Self::round_scalar(builder, value, single))
+    }
+
+    fn lower_expr(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        expr: &Expr,
+        ty: Type,
+    ) -> Result<Value, String> {
         match &expr.kind {
+            // Contextual typing can already have resolved an integer literal
+            // to float. Materialise that value, never reinterpret its bits.
+            ExprKind::Int(value) if matches!(ty, Type::Float(_)) => {
+                Ok(builder.ins().f64const(*value as f64))
+            }
             ExprKind::Int(value) => Ok(builder.ins().iconst(types::I64, *value)),
             ExprKind::EnumVariant { value, .. } => {
                 Ok(builder.ins().iconst(types::I64, *value))
@@ -2198,6 +2279,9 @@ impl<'a> AotCompiler<'a> {
             Some(Res::StructCtor { key }) => key.clone(),
             _ => return Err("AOT cannot resolve struct literal".to_string()),
         };
+        if self.is_value_key(&key) {
+            return self.value_literal(builder, state, &key, fields);
+        }
         let def_count = self.struct_field_count(&key);
         let count = builder.ins().iconst(types::I64, def_count as i64);
         let obj = self
@@ -2226,6 +2310,9 @@ impl<'a> AotCompiler<'a> {
         builder: &mut FunctionBuilder,
         key: &str,
     ) -> Result<Value, String> {
+        if self.is_value_key(key) {
+            return Err(format!("AOT cannot construct value struct `{key}` via reflection"));
+        }
         let field_count = self.struct_field_count(key);
         let count = builder.ins().iconst(types::I64, field_count as i64);
         let obj = self
@@ -2287,6 +2374,9 @@ impl<'a> AotCompiler<'a> {
         let Type::Struct(key) = base_ty else {
             return Err(format!("AOT field access on non-struct `{}`", base_ty));
         };
+        if self.is_value_key(&key) {
+            return self.value_field(builder, obj, &key, name);
+        }
         let idx = self.struct_field_index(&key, name)?;
         let idx_v = builder.ins().iconst(types::I64, idx as i64);
         let slot = self
@@ -2378,6 +2468,7 @@ impl<'a> AotCompiler<'a> {
         }
         for item in items {
             let mut v = self.expr(builder, state, item)?;
+            simd::check_abi(builder, v, false)?;
             let ty = self.expr_type(item.id)?;
             let target = element_ty.clone().unwrap_or_else(|| ty.clone());
             if matches!(target, Type::Float(_) | Type::LitFloat(_))
@@ -2433,6 +2524,7 @@ impl<'a> AotCompiler<'a> {
                     // float parameter (`fn f(x: float64)` called with `3`), so
                     // the native call must insert the same conversion.
                     let arg_ty = self.expr_type(arg.id)?;
+                    simd::check_abi(builder, v, expected == types::I32X4)?;
                     let coerced = if expected == types::F64
                         && matches!(
                             arg_ty,
@@ -2461,6 +2553,7 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             Some(Res::Method { name }) => {
+                self.reject_vector_args(name, args)?;
                 let ExprKind::Field { base, .. } = &_callee.kind else {
                     return Err("invalid AOT method call".to_string());
                 };
@@ -2540,6 +2633,7 @@ impl<'a> AotCompiler<'a> {
                         .get(i + 1)
                         .map(|p| p.value_type)
                         .unwrap_or(types::I64);
+                    simd::check_abi(builder, v, expected == types::I32X4)?;
                     values.push(self.coerce_sig_arg(builder, v, expected));
                 }
                 if sig.params.len() != values.len() {
@@ -2594,13 +2688,10 @@ impl<'a> AotCompiler<'a> {
                         .get(i + 1)
                         .map(|p| p.value_type)
                         .unwrap_or(types::I64);
+                    simd::check_abi(builder, v, expected == types::I32X4)?;
                     values.push(self.coerce_sig_arg(builder, v, expected));
                 }
-                let zero = if ret_ty == types::F64 {
-                    builder.ins().f64const(0.0)
-                } else {
-                    builder.ins().iconst(ret_ty, 0)
-                };
+                let zero = zero_value(builder, ret_ty);
                 let merge = builder.create_block();
                 builder.append_block_param(merge, ret_ty);
                 let last = candidates.len() - 1;
@@ -2707,6 +2798,7 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             ClTy::I64 => self.store_slot(builder, value),
+            ClTy::I32x4 => value,
         }
     }
 
@@ -2860,6 +2952,9 @@ impl<'a> AotCompiler<'a> {
         recv_ty: &Type,
         args: &[Expr],
     ) -> Result<Value, String> {
+        if matches!(name, "Where" | "Map" | "Any" | "All" | "First" | "Count") {
+            return self.linq_method(builder, name, receiver, recv_ty, args);
+        }
         let vals = self.eval_args(builder, state, args)?;
         let zero = builder.ins().iconst(types::I64, 0);
         match name {
@@ -3177,6 +3272,15 @@ impl<'a> AotCompiler<'a> {
             if self.pruned_names.contains(&namespace) {
                 return Err(format!("AOT: builtin module `{namespace}` is pruned from the product; reference to `{name}` cannot be compiled"));
             }
+        }
+        if args.iter().any(|a| self.program.types.get(a.id as usize).is_some_and(|ty| self.is_value_type(ty))) {
+            return Err(format!("AOT builtin `{name}` cannot accept value structs"));
+        }
+        if name.starts_with("Simd.") {
+            return self.simd_call(builder, state, name, args);
+        }
+        if !matches!(name, "Io.Println" | "Io.Print" | "AssertEq" | "AssertNe") {
+            self.reject_vector_args(name, args)?;
         }
         if matches!(name, "Rc.New" | "Arc.New") {
             let payload = self.ownership_payload(builder, state, &args[0])?;
@@ -3506,9 +3610,20 @@ impl<'a> AotCompiler<'a> {
             self.call_runtime(builder, self.runtime.panic_str, &[v]);
             return Ok(builder.ins().iconst(types::I64, 0));
         }
-        if name == "Len" && self.expr_type(args[0].id)? == Type::Json {
-            let doc = self.expr(builder, state, &args[0])?;
-            return self.json_method(builder, state, "Len", doc, &[]);
+        if name == "Len" {
+            let [arg] = args else { return Err("AOT Len requires one argument".into()); };
+            let value = self.expr(builder, state, arg)?;
+            let id = match self.expr_type(arg.id)? {
+                Type::Str => self.runtime.str_len,
+                Type::List(_) | Type::Array(_) => self.runtime.list_len,
+                Type::Map(_, _) => self.runtime.map_len,
+                Type::Set(_) => self.runtime.set_len,
+                Type::Queue(_) => self.runtime.queue_len,
+                Type::Json => return self.json_method(builder, state, "Len", value, &[]),
+                other => return Err(format!("AOT Len does not support `{other}`")),
+            };
+            return self.call_runtime(builder, id, &[value])
+                .ok_or_else(|| "AOT Len returned no value".into());
         }
         if name == "ToString" {
             let v = self.expr(builder, state, &args[0])?;
@@ -3587,6 +3702,11 @@ impl<'a> AotCompiler<'a> {
             self.emit_cancel_check(builder, state)?;
             return Ok(builder.ins().iconst(types::I64, 0));
         }
+        if name == "Thread.Id" {
+            return self
+                .call_runtime(builder, self.runtime.thread_id, &[])
+                .ok_or_else(|| "AOT Thread.Id returned no value".to_string());
+        }
         if name == "Time.NowMs" {
             return self
                 .call_runtime(builder, self.runtime.now_ms, &[])
@@ -3609,6 +3729,20 @@ impl<'a> AotCompiler<'a> {
                 None
             };
             return self.emit_task_spawn(builder, state, &key, &args[fn_pos + 1..], token, true);
+        }
+        if name.starts_with("Compress.") {
+            let op = match name {
+                "Compress.GzipBase64" => 0,
+                "Compress.GunzipBase64" => 1,
+                "Compress.ZlibBase64" => 2,
+                "Compress.UnzlibBase64" => 3,
+                _ => return Err(format!("AOT does not support `{name}`")),
+            };
+            let [arg] = args else { return Err(format!("AOT `{name}` requires one argument")); };
+            let value = self.expr(builder, state, arg)?;
+            let op = builder.ins().iconst(types::I64, op);
+            return self.call_runtime(builder, self.runtime.compress, &[op, value])
+                .ok_or_else(|| format!("AOT `{name}` returned no value"));
         }
         if name == "Crypto.HexEncode" || name == "Crypto.HexDecode" {
             let Some(arg) = args.first() else {
@@ -3775,13 +3909,12 @@ impl<'a> AotCompiler<'a> {
         }
         let value = self.expr(builder, state, &args[0])?;
         let ty = self.expr_type(args[0].id)?;
-        let string_list = matches!(&ty, Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t)
-            if **t == Type::Str);
+        let sequence = matches!(&ty, Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_));
         let func = match (&ty, println) {
-            (_, true) if string_list => self.runtime.println_str,
-            (_, false) if string_list => self.runtime.print_str,
-            (Type::Str | Type::Json, true) => self.runtime.println_str,
-            (Type::Str | Type::Json, false) => self.runtime.print_str,
+            (_, true) if sequence => self.runtime.println_str,
+            (_, false) if sequence => self.runtime.print_str,
+            (Type::Str | Type::Json | Type::Int32x4, true) => self.runtime.println_str,
+            (Type::Str | Type::Json | Type::Int32x4, false) => self.runtime.print_str,
             (Type::Float(_) | Type::LitFloat(_), true) => self.runtime.println_float,
             (Type::Float(_) | Type::LitFloat(_), false) => self.runtime.print_float,
             (Type::Bool, true) => self.runtime.println_bool,
@@ -3797,13 +3930,16 @@ impl<'a> AotCompiler<'a> {
         };
         let value = if matches!(ty, Type::Bool) {
             self.bool_widen(builder, value)
-        } else if string_list || ty == Type::Json {
+        } else if sequence || matches!(ty, Type::Json | Type::Int32x4) {
             self.to_string(builder, value, &ty)?
         } else {
             value
         };
         let callee = self.runtime_ref(func, builder.func);
         builder.ins().call(callee, &[value]);
+        if ty == Type::Int32x4 || sequence {
+            self.free_rt(builder, value);
+        }
         Ok(builder.ins().iconst(types::I64, 0))
     }
 
@@ -3817,6 +3953,17 @@ impl<'a> AotCompiler<'a> {
         rhs_ty: &Type,
         inplace: bool,
     ) -> Result<Value, String> {
+        if self.is_value_type(lhs_ty) || self.is_value_type(rhs_ty) {
+            return Err("AOT does not support binary operators on value structs".into());
+        }
+        if *lhs_ty == Type::Int32x4 || *rhs_ty == Type::Int32x4 {
+            if lhs_ty != rhs_ty || !matches!(op, BinOp::Eq | BinOp::Ne) {
+                return Err("AOT int32x4 only supports == and !=; use Simd for arithmetic".into());
+            }
+            let mask = builder.ins().icmp(IntCC::Equal, lhs, rhs);
+            let equal = builder.ins().vall_true(mask);
+            return Ok(if op == BinOp::Eq { equal } else { builder.ins().icmp_imm_s(IntCC::Equal, equal, 0) });
+        }
         if matches!(lhs_ty, Type::Json) && matches!(rhs_ty, Type::Json) && matches!(op, BinOp::Eq | BinOp::Ne) {
             let eq = self.call_runtime(builder, self.runtime.json_equal, &[lhs, rhs])
                 .ok_or_else(|| "AOT JSON comparison returned no value".to_string())?;
@@ -4127,9 +4274,13 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let func = match ty {
             Type::Str => return Ok(value),
+            Type::Int32x4 => return self.vector_string(builder, value),
             Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) if **t == Type::Str => {
                 return self.call_runtime(builder, self.runtime.string_list_display, &[value])
                     .ok_or_else(|| "AOT string list display returned no value".into());
+            }
+            Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => {
+                return self.sequence_string(builder, value, t);
             }
             Type::Json => {
                 let raw = self.call_runtime(builder, self.runtime.json_raw, &[value])
@@ -4274,6 +4425,10 @@ fn collect_calls_block(block: &AstBlock, program: &CheckedProject, calls: &mut B
 }
 
 fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSet<String>) {
+    // A named query callback is an identifier, not a Call expression.
+    if let Some(Res::FnRef { module, name }) = program.resolutions.get(expr.id as usize) {
+        calls.insert(format!("m{}::{}", module, name));
+    }
     match &expr.kind {
         ExprKind::Call { callee, args } => {
             if let Some(Res::Fn { module, name, .. } | Res::FnRef { module, name }
@@ -4645,6 +4800,7 @@ fn link(
         .replace("#include \"posix_server.inc\"", include_str!("posix_server.inc"))
         .replace("#include \"json_parse.inc\"", include_str!("json_parse.inc"))
         .replace("#include \"bytes_runtime.inc\"", include_str!("bytes_runtime.inc"))
+        .replace("#include \"compress_runtime.inc\"", include_str!("compress_runtime.inc"))
         .replace("#include \"ownership_runtime.inc\"", include_str!("ownership_runtime.inc"))
         .replace("#include \"server_runtime.inc\"", include_str!("server_runtime.inc"));
     let mut hash = DefaultHasher::new();
@@ -5124,6 +5280,49 @@ fn copy_host_runtime(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn in_memory_build(source: &str) -> Build {
+        let program = wang_core::driver::build_sources(
+            "main.wang",
+            &[("main.wang".into(), source.into())],
+        ).unwrap();
+        Build {
+            program,
+            allowed_modules: None,
+            pruned_modules: BTreeSet::new(),
+            files: Vec::new(),
+            root: PathBuf::new(),
+            name: "registers".into(),
+            single_file: true,
+        }
+    }
+
+    #[test]
+    fn value_struct_calls_do_not_import_object_storage() {
+        let build = in_memory_build(r#"
+            struct Sample { x: float32; id: int32; y: float32; }
+            fn swap(v: Sample) -> Sample {
+                return new Sample { y: v.x, id: v.id, x: v.y };
+            }
+            fn main() {
+                var p = new Sample { id: -3, x: 1.5, y: 2.5 };
+                let original = p;
+                p = swap(p);
+                Io.Println(p.x);
+                Io.Println(original.y);
+                Io.Println(p.id);
+            }
+        "#);
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = format!("m{}::swap", build.program.entry);
+        let sig = &compiler.funcs[&key].1;
+        assert_eq!(sig.params[0].value_type, types::I32X4);
+        assert_eq!(sig.returns[0].value_type, types::I32X4);
+        let (object, _, _) = compiler.compile().unwrap();
+        for symbol in ["wang_obj_new", "wang_obj_get", "wang_obj_set"] {
+            assert!(!object.windows(symbol.len()).any(|s| s == symbol.as_bytes()), "{symbol}");
+        }
+    }
 
     #[test]
     fn test_annotation_recognizes_case_variants() {

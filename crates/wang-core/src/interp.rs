@@ -13,7 +13,7 @@ use crate::host::Host;
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
 use crate::types::{FloatTy, Type};
-use crate::value::{values_equal, Obj, Value};
+use crate::value::{values_equal, Int32x4, Obj, Value};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::net::NetRegistry;
@@ -1407,6 +1407,25 @@ impl<H: Host> Vm<H> {
                 }
                 let target = self.eval(module, scopes, base)?;
                 match target {
+                    Value::Record(bits) => {
+                        let Type::Struct(key) = self.expr_type(base.id) else {
+                            return Err(RuntimeError::new(module, expr.span, "missing value struct type"));
+                        };
+                        let field = self.project.as_ref()
+                            .and_then(|p| p.structs.get(&key))
+                            .filter(|s| s.is_value)
+                            .and_then(|s| s.fields.iter().enumerate().find(|(_, (n, _, _))| n == name));
+                        match field {
+                            Some((i, (_, Type::Int(_), _))) if i < bits.len() => {
+                                Ok(Value::Int(i64::from(bits[i] as i32)))
+                            }
+                            Some((i, (_, Type::Float(FloatTy::F32), _))) if i < bits.len() => {
+                                Ok(Value::Float(f64::from(f32::from_bits(bits[i]))))
+                            }
+                            _ => Err(RuntimeError::new(module, expr.span,
+                                format!("invalid value struct field `{name}`"))),
+                        }
+                    }
                     Value::Obj(obj) => obj.borrow().get(name).cloned().ok_or_else(|| {
                         RuntimeError::new(
                             module,
@@ -1490,7 +1509,8 @@ impl<H: Host> Vm<H> {
                     RuntimeError::new(module, expr.span, format!("unknown struct `{}`", key))
                 })?;
                 let mut values: Vec<(String, Value)> = Vec::new();
-                for (field_name, _, _) in &def.fields {
+                let mut bits = [0u32; 4];
+                for (index, (field_name, ty, _)) in def.fields.iter().enumerate() {
                     let value_expr = fields.iter().find(|(n, _)| n == field_name);
                     let value = if let Some((_, e)) = value_expr {
                         self.eval(module, scopes, e)?
@@ -1501,7 +1521,22 @@ impl<H: Host> Vm<H> {
                             format!("missing field `{}`", field_name),
                         ));
                     };
-                    values.push((field_name.clone(), value));
+                    if def.is_value {
+                        let slot = bits.get_mut(index).ok_or_else(|| {
+                            RuntimeError::new(module, expr.span, "too many value struct fields")
+                        })?;
+                        *slot = match (ty, value) {
+                            (Type::Int(_), Value::Int(n)) => n as u32,
+                            (Type::Float(FloatTy::F32), Value::Float(n)) => (n as f32).to_bits(),
+                            _ => return Err(RuntimeError::new(module, expr.span,
+                                format!("invalid value for field `{field_name}`"))),
+                        };
+                    } else {
+                        values.push((field_name.clone(), value));
+                    }
+                }
+                if def.is_value {
+                    return Ok(Value::Record(bits));
                 }
                 Ok(Value::obj(Obj {
                     key,
@@ -1834,7 +1869,7 @@ fn int_value(v: i64, ty: &Type) -> Value {
     match ty {
         Type::UInt(u) => Value::UInt(u.wrap(v as u64)),
         Type::Int(i) => Value::Int(i.wrap(v)),
-        Type::Float(_) => Value::Float(v as f64),
+        Type::Float(_) => float_value(v as f64, ty),
         _ => Value::Int(v),
     }
 }
@@ -1895,6 +1930,7 @@ fn checked_any_cast(
         Type::Any | Type::TypeParam => true,
         Type::Void => matches!(value, Value::Void),
         Type::Bool => matches!(value, Value::Bool(_)),
+        Type::Int32x4 => matches!(value, Value::Int32x4(_)),
         Type::Int(target) => match &value {
             Value::Int(v) => *v == target.wrap(*v),
             Value::UInt(v) => *v <= target.max() as u64,
@@ -1977,6 +2013,7 @@ fn default_value(ty: &Type) -> Value {
         Type::Void => Value::Void,
         Type::Bool => Value::Bool(false),
         Type::Int(t) => Value::Int(t.wrap(0)),
+        Type::Int32x4 => Value::Int32x4(Int32x4::default()),
         Type::UInt(t) => Value::UInt(t.wrap(0)),
         Type::Float(_) => Value::Float(0.0),
         Type::Str => Value::str(""),

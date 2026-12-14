@@ -122,11 +122,11 @@ wasm32 下 `wang func` MUST 入队延迟任务，不创建线程、不阻塞页�
 - 约束 3：`capacity == 0` 当前按 1 处理，不是严格 rendezvous；`Channel.Unlimited()` 容量为 1,000,000；`Channel.Select` 只返回就绪下标，不消费值。
 - 约束 4：取消 MUST 设置共享 `AtomicBool`；worker VM 在每条语句、`while`/`for` 循环与阻塞 `send`/`receive` 处检查，命中后返回 `coroutine cancelled`。已取消任务 MUST NOT 打印失败日志。
 - 约束 5：native `Task.Join` 使用 `Condvar` 等待；wasm32 `Task.Join` 先 `drain_coroutines()`，仍不能完成时报 “would block”，不得卡死浏览器。
-- 约束 6（边界）：通道 registry 不回收；普通 class / Map / Set 负载不能跨协程传递；匿名闭包不能作为 `Task.Launch` 目标；Cranelift AOT 与 wang2cpp AOT 尚未生成这些运行时类型，`build-bin` 会自动回退到自包含 VM 包。
+- 约束 6（边界）：通道 registry 不回收；普通 class / Map / Set 负载不能跨协程传递；匿名闭包不能作为 `Task.Launch` 目标；不支持的原生用法应显式报错。
 
 ### Requirement: R7-thread-info — 线程探测与让出 [implemented]
 
-运行时 MUST 提供 `Thread.Id()`、`Thread.AvailableParallelism()` 与 `Thread.YieldNow()`，native / wasm / wang2cpp AOT 三端同签名。
+运行时 MUST 提供 `Thread.Id()`、`Thread.AvailableParallelism()` 与 `Thread.YieldNow()`，VM 与 wasm 同签名，原生支持范围见下。
 
 #### Scenario: R7-thread-info 场景
 - **Given** native `examples/thread.wang`，**When** 运行，**Then** 主线程与两个 `wang func` worker 输出不同的 `Thread.Id()`，且 `available_parallelism() >= 1`。
@@ -134,14 +134,14 @@ wasm32 下 `wang func` MUST 入队延迟任务，不创建线程、不阻塞页�
 
 **R7-thread-info 约束与验证依据**
 
-- 依据：`builtins.rs`（native / wasm32 分支）、`checker.rs` 命名空间与签名、`wang2cpp_runtime.hpp` 同名 builtin
+- 依据：`builtins.rs`（native / wasm32 分支）、`checker.rs` 命名空间与签名、`wang-aot/src/runtime.c` 的 `wang_thread_id`
 - 约束 1：`Thread.Id()` native 返回调度器 worker id（主线程 `1`，worker 从 `2` 起）；同一 worker 上的不同协程 MAY 返回相同 id。wasm32 恒为 `0`。
 - 约束 2：`Thread.AvailableParallelism()` native 返回工作线程池大小；池未创建时取系统可用并行度，失败回退 `1`；wasm32 恒为 `1`。
 - 约束 3：`Thread.YieldNow()` native 调用 OS yield；wasm32 排空 `wang func` 队列，是协作让出点。
-- 约束 4：`build-bin` 的 Cranelift AOT 核心子集尚未覆盖 `thread.*`，遇到时构建期显式报错；完整 native 覆盖走 `build-cpp` / 解释器。`build-cpp` 的 `wang func` 也使用固定工作线程池。
+- 约束 4：Cranelift `Thread.Id` 主线程为 1，其他工作线程从 2 开始，托管线程池按工作线程复用标识；其余未实现的 `Thread` 操作显式拒绝。
 
 ### Requirement: R8-try-send — 非阻塞尝试发送
-解释器、Cranelift native、wang2cpp 和自举编译器 MUST 在同一互斥区检查容量并在成功时将值准确入队一次。满或已关闭时立即返回 false，不等待消费者，不丢弃队首或写入被拒的值。
+解释器、Cranelift native 和自举编译器 MUST 在同一互斥区检查容量并在成功时将值准确入队一次。满或已关闭时立即返回 false，不等待消费者，不丢弃队首或写入被拒的值。
 
 #### Scenario: 容量一
 - **WHEN** 空通道连续尝试发送 41 和 42，取出后尝试发送 43 再关闭

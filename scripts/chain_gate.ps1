@@ -14,7 +14,7 @@
     2 check (+ --ownership, + --profile via a temp fixture manifest)
     3 run                      -> capture stdout bytes + exit code
     4 build-bin --backend native --no-plugins -> run exe, byte-compare stdout
-    5 build-cpp                -> run exe, byte-compare stdout
+    5 build                -> run exe, byte-compare stdout
     6 build --target wasm      -> three files, bundle.json, wasm magic, node smoke
     7 build-lib + hot reload   -> archive magic/header, one-shot consume, watch swap
     8 run again                -> byte-compare with step 3 (invariant)
@@ -188,7 +188,7 @@ Write-Output ("entry:   {0}" -f $Entry)
 Write-Output ("wang:    {0}" -f $WangBin)
 Write-Output ("work:    {0}" -f $work)
 if ($ListOnly) {
-    Write-Output 'steps: format | check (+ownership,+profile) | run | build-bin | build-cpp | wasm | build-lib+hotreload | run-again'
+    Write-Output 'steps: format | check (+ownership,+profile) | run | build-bin | build | wasm | build-lib+hotreload | run-again'
     exit 0
 }
 if (-not (Test-Path -LiteralPath $WangBin -PathType Leaf)) { throw "wang compiler not found: $WangBin" }
@@ -281,19 +281,19 @@ if ($r.Exit -eq 0 -and -not $r.TimedOut -and $null -ne $aotExe) {
     Fail-Step '04 build-bin native AOT' ("build exit {0}; stdout={1}; stderr={2}" -f $r.Exit, $r.Out.Trim(), $r.Err.Trim())
 }
 
-# --- 5. build-cpp (wang2cpp) ------------------------------------------------
-$cppDir = Join-Path $work 'cpp'
-$r = Invoke-Cap -Exe $WangBin -Argv @('build-cpp', $Entry, '-o', $cppDir) -Seconds $TimeoutSec -WorkDir $repo
-$cppExe = Find-Exe -Dir $cppDir
-if ($r.Exit -ne 0 -or $r.TimedOut -or $null -eq $cppExe) {
+# --- 5. build (Cranelift) ------------------------------------------------
+$defaultDir = Join-Path $work 'default'
+$r = Invoke-Cap -Exe $WangBin -Argv @('build', $Entry, '-o', $defaultDir) -Seconds $TimeoutSec -WorkDir $repo
+$defaultExe = Find-Exe -Dir $defaultDir
+if ($r.Exit -ne 0 -or $r.TimedOut -or $null -eq $defaultExe) {
     $errText = if ($r.Err.Trim()) { $r.Err } else { $r.Out }
-    Skip-Step '05 build-cpp (wang2cpp)' 'C++ toolchain unavailable' $errText
+    Fail-Step '05 build (Cranelift)' $errText
 } else {
-    $rc = Invoke-Cap -Exe $cppExe -Argv @() -Seconds $TimeoutSec -WorkDir $cppDir
+    $rc = Invoke-Cap -Exe $defaultExe -Argv @() -Seconds $TimeoutSec -WorkDir $defaultDir
     if ($rc.Exit -eq 0 -and (Compare-Bytes $runBytes $rc.OutBytes)) {
-        Pass-Step '05 build-cpp (wang2cpp)' ("built {0}; run stdout byte-identical to step 3 ({1} byte(s), sha256={2})" -f (Split-Path -Leaf $cppExe), $rc.OutBytes.Length, (Get-Sha256 $rc.OutBytes))
+        Pass-Step '05 build (Cranelift)' ("built {0}; run stdout byte-identical to step 3 ({1} byte(s), sha256={2})" -f (Split-Path -Leaf $defaultExe), $rc.OutBytes.Length, (Get-Sha256 $rc.OutBytes))
     } else {
-        Fail-Step '05 build-cpp (wang2cpp)' ("build ok but run differs: exit {0}; {1}; stdout={2}" -f $rc.Exit, (First-Diff $runBytes $rc.OutBytes), $rc.Out.Trim())
+        Fail-Step '05 build (Cranelift)' ("build ok but run differs: exit {0}; {1}; stdout={2}" -f $rc.Exit, (First-Diff $runBytes $rc.OutBytes), $rc.Out.Trim())
     }
 }
 

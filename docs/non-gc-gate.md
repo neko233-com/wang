@@ -98,14 +98,14 @@ gap probes:
 
 ## 5. 口径冲突（诚实标注，未替任何一方背书）
 
-- `docs/aot.md` §GC、`docs/parity.md` C20、`openspec/specs/gc-memory/spec.md` R3 仍写 wang2cpp 后端“保留旧 `w_gc_collect` trial-deletion，属 `[blocked]` 待对齐”；但本脚本在当前 checkout 里 `rg` 扫 `crates/` 与全仓源码文件类型均 **0 命中**。两者不矛盾：文档描述的是后端对齐状态，源码扫描只证明当前源码里没有这些符号。**未验证** wang2cpp 产物二进制是否仍含 collector 符号，因此不把该 `[blocked]` 改成 PASS。
+- 旧扫描未核验当时的 C++ 产物符号。该后端已删除；当前源码扫描仍不能替代 Cranelift 最终产物的符号检查。
 - `BlackEngine/AGENTS.md` 写“AOT 不支持顶层 `var` 全局”（指代历史踩坑：全局 XOR 表 lazy 初始化在 native 下每次重建）。当前 `target/debug/wang.exe` 实测 scalar 与 `List` 两种顶层 `var` 都与解释器输出一致。可能是已修复，也可能是触发条件不同；本页只报实测，不断言该文档过时。
 
 ## 6. 未验证 / [blocked] 清单
 
 - 未跑全量测试套件（按并行子 agent 纪律），未跑 release 构建；本页数字只对 `target/debug/wang.exe` 有效。
 - `[blocked]` native/wasm 侧的存活槽位与 RSS 测量：无分析端点。
-- 未验证 wang2cpp 二进制符号、未验证 `wang bench --alloc`（该子命令当前不存在于 `--help`）。
+- 未验证 `wang bench --alloc`（取证时 `--help` 中无此子命令）。
 - `[planned]` 环回收、arena 语句、零隐式分配检查、双模式 parity、完整所有权检查——均为缺口，不是“已实现”。
 
 ## 7. 相关规格

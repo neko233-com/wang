@@ -13,7 +13,7 @@
 | N1-mode-switch | `--gc=off` 与模块级 `#nogc` | [planned] |
 | N2-arena | `arena { }` 作用域与 `arena.alloc` | [planned] |
 | N3-no-implicit-alloc | 隐式堆分配编译期拒绝 | [planned] |
-| N4-value-types | `struct` 值语义与切片视图零拷贝 | [planned] |
+| N4-value-types | `struct` 值语义与切片视图零拷贝 | [partial]：仅 1–4 个 `int32` / `float32` 字段的不可变值结构；通用零拷贝切片另行验收 |
 | N5-boundary | `@gc` 逃逸与 arena→GC 深拷贝 | [planned] |
 | N6-determinism | 每帧分配量可测、帧时间可预测 | [planned] |
 | N7-parity | 同源码在两种模式下行为一致（除分配策略） | [planned] |

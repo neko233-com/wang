@@ -10,7 +10,7 @@ Wang 是為遊戲用戶端、後端服務和開發工具設計的程式語言。
 
 ## 從原始碼建置
 
-準備 Rust stable、Git 和平台的 C/C++ 工具鏈，在含有下列功能的原始碼目錄以 PowerShell 7 執行。後續範例沿用同一個終端機的 `$wang`。
+準備 Rust stable、Git 和平台的 C 工具鏈，在含有下列功能的原始碼目錄以 PowerShell 7 執行。後續範例沿用同一個終端機的 `$wang`。
 
 ```powershell
 cargo build --locked --release -p wang-cli
@@ -84,7 +84,9 @@ fn main() {
 
 ## 原生建置與熱更新
 
-`build-bin --backend native` 使用 Cranelift；`--backend vm` 封裝直譯器；`build-cpp` 需要 C++ 編譯器。用 `build-lib` 產生的 `.wanglib` 需要支援熱更新的宿主，`hot var` 可保留指定狀態，不會替換任意原生程式碼。
+`build-bin --backend native` 使用唯一的原生程式碼產生後端 Cranelift；`--backend vm` 封裝直譯器。`int32x4` 可同時處理四個整數，內建套件 `soa` 則按欄儲存資料。
+
+用 `build-lib` 產生的 `.wanglib` 需要支援熱更新的宿主，`hot var` 可保留指定狀態，不會替換任意原生程式碼。
 
 Wasm [experimental]。參考計數不回收循環參考。發布前請在目標平台核對輸出和退出碼。
 

@@ -3,7 +3,7 @@
 ## Purpose
 
 > 范围：`wang build --target wasm` 打包产物、wang-wasm C ABI 导出、内嵌运行时、bundle.json 模块集、浏览器 Host 桥接、浏览器不支持能力边界；JS SDK 与值映射的未落地项。
-> 不含：解释器 Host 抽象（见 [`../interpreter/spec.md`](../interpreter/spec.md) R5）、原生 AOT（见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md)）、网络能力细节（见 stdlib-network capability）。
+> 不含：解释器 Host 抽象（见 [`../interpreter/spec.md`](../interpreter/spec.md) R5）、原生 AOT（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)）、网络能力细节（见 stdlib-network capability）。
 > 实现：`crates/wang-core/src/wasm_bundle.rs`、`crates/wang-wasm/src/lib.rs`、`crates/wang-core/assets/wang_wasm.wasm`、`builtins.rs` 的 wasm32 cfg 分支。
 
 ## 总览
@@ -68,7 +68,7 @@ Wasm 产物 MUST 内嵌编译到 wasm32 的 Wang 解释器运行时。
 
 - 依据：`crates/wang-core/src/wasm_bundle.rs`（`EMBEDDED_RUNTIME: include_bytes!("../assets/wang_wasm.wasm")`；`locate_runtime` 依次查 `WANG_WASM_RUNTIME` 环境变量、可执行文件同目录 `wang_wasm.wasm`、`target/wasm32-unknown-unknown/release/wang_wasm.wasm`）
 - 探测命令：`target\debug\wang.exe build examples\hello.wang --target wasm -o <dir>` 后查看 `<dir>\wang_wasm.wasm` 大小（本机约 926 KB / 948910 字节）。
-- 约束：路线 B（wang2cpp + Emscripten）未采用；wasm32 下不依赖 OS 线程，协程与网络在运行时内被排除（见 R5）。
+- 约束：Wasm `[experimental]` 复用解释器，不通过原生代码生成后端。wasm32 下不依赖 OS 线程；调度与网络边界见 R5。
 
 ### Requirement: R4-browser-host — index.html 加载、Host 导入与编辑器回写 [implemented]（截至 2026-12-06 22:10 构建实测）
 

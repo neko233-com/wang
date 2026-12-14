@@ -128,8 +128,9 @@ $pluginsDir = Join-Path $work 'bin-plugins'
 $nopluginsDir = Join-Path $work 'bin-noplugins'
 $stubSrc = Join-Path $fx 'stub.wang'
 Copy-Item (Join-Path $repo 'examples\hotpatch\stub.wang') $stubSrc -Force
-& $wang build-cpp $stubSrc -o $pluginsDir | Out-Host
-& $wang build-cpp $stubSrc -o $nopluginsDir --no-plugins | Out-Host
+if ($IsWindows) { throw "Windows native plugin host unavailable; use the hosted Linux reload gate" }
+& $wang build $stubSrc -o $pluginsDir | Out-Host
+& $wang build $stubSrc -o $nopluginsDir --no-plugins | Out-Host
 
 $pluginsExe = Get-ChildItem $pluginsDir -Filter *.exe | Select-Object -First 1
 $nopluginsExe = Get-ChildItem $nopluginsDir -Filter *.exe | Select-Object -First 1

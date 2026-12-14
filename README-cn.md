@@ -4,7 +4,7 @@
 
 英文和简体中文版提供完整参考，其余版本覆盖构建、脚本、依赖、测试和部署。[已发布版本](https://github.com/neko233-com/wang/releases)可能不包含下文的脚本命令。
 
-Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本身设计**的编程语言。同一门语言、同一套工具链、同一套心智模型：开发期用解释器快速迭代，交付期用 `wang build-bin` 出 Cranelift AOT 原生二进制，用 `wang build-cpp` 编译或导出 C++17，业务代码用 `.wanglib` 做模块级热替换。WebAssembly web bundle 是可选的实验性目标，不是主推交付路径。
+Wang 是一门**为游戏客户端、游戏后端和游戏引擎设计**的编程语言。开发时用解释器快速迭代，交付时用 Cranelift 编译原生二进制，业务逻辑用 `.wanglib` 做模块级热替换。WebAssembly 是可选的实验性目标（`[experimental]`）。
 
 - 官网与下载：[wang.neko233.com](https://wang.neko233.com)
 - [实现语言与自托管路线](docs/implementation-policy.md)：Rust 写语言，Linux 使用静态 musl。“自托管”指用 Wang 编写自己的内置库、官方二方库、工具和 App，不要求重写编译器和底层运行时。
@@ -24,7 +24,7 @@ Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本�
 
 Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**的写法，补上 Java/C# 那种**注解元数据**，并让**热替换、AOT、解释执行成为同一门语言的三种形态**，而不是三条互不相干的管线；WebAssembly 是叠加上去的可选实验输出。
 
-一句话定位：**C# 进行 Go 化**。用 `class` 代替 Go 的 `struct` 概念，但用法和 Go 一样简单；不支持 C# `partial`；不引入框架专属魔法；不为了热更再学第二门脚本语言。
+需要共享同一个对象时用 `class`，需要传递小型数值副本时用 `struct`。两者都不依赖特定框架，也不要求为了热更再学第二门脚本语言。
 
 **不做历史兼容。** 字段声明只认 `;` 结束，逗号分隔字段写法被拒绝。类型名只认 Go 全称：`int`、`int64`、`uint`、`byte`、`float64`、`string`、`bool`；`i32` / `i64` / `f64` 这类短名被拒绝。格式化命令是 `wang format`，没有 `fmt` 子命令。
 
@@ -32,7 +32,7 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 
 ### 1. 游戏客户端
 
-- 面向桌面与移动端的 AOT 原生二进制，运行时体积小。
+- 桌面原生二进制配小型运行时；移动宿主打包和设备验证单独验收。
 - 解释器 + `.wanglib` 支撑开发期热重载与业务层热修复。
 - Java 风格注解可标在 class / field / method / global 上，`reflect.*` 在运行时读取，用于对象注册、序列化、UI 绑定、编辑器工具。
 - UI/GPU 不进入语言核心。BlackEngine-Editor 使用独立的纯 Wang 库 `wang-gui`，已验证 Windows x64 原生 AOT。
@@ -53,11 +53,11 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 ## 设计原则
 
 1. **语法小、可读性高。** 一个声明尽量只有一种显然写法，避免 C# 级仪式感。
-2. **`class` 是唯一对象声明。** 概念上替代 Go `struct`，字段访问和构造保持简单；不支持 `partial`。
+2. **从类型判断复制行为。** `class` 保存对象引用，可定义方法；`struct` 按值复制，字段只读。两者都用 `new T { ... }` 构造，不支持 `partial`。
 3. **注解是元数据，不是宏。** `@name(key = value)` 可标 class / field / method / global；`reflect.*` 读取。不做编译期代码生成。
 4. **开放 Git 依赖，不需要私人 registry。** 依赖就是机器能访问的 Git 仓库：公网 GitHub、内网 GitLab、Gitea、本地 path 都行；支持 tag / branch / path。
 5. **多后端，一套语义。** 解释器是基准；AOT 与 Wasm 必须对齐。差异是 bug，不是“后端特性”。
-6. **平台边界必须显式。** AOT 或 Wasm 无法降低某个构造时，构建必须打印具体原因。`build-bin` 随后要么失败，要么在非交叉构建中回退到自包含 VM 包；回退信息始终出现在 stderr，绝不静默。
+6. **平台边界必须显式。** 原生后端不支持的语言特性直接报错。只有符合条件的工具链故障，才能让 `build-bin --backend auto` 在输出诊断后切换到 VM 包。
 7. **体积要小。** release CLI 预算 8 MiB；游戏客户端和后端 sidecar 不应该为浏览器级运行时付费。
 8. **不要隐藏 GC 停顿。** 当前仅引用计数，无 tracing/循环收集器；环引用为设计内泄漏。长期向值类型、所有权/借用、arena 收敛。
 
@@ -82,22 +82,23 @@ wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
 | 解释执行 | `wang run app.wang` | `wang-core` VM | 开发、工具、热重载 | `[implemented]` |
 | 脚本 | `wang script -e CODE` / `wang script FILE` | `wang-core` VM | 短代码、文件、逐行管道 | `[implemented]` |
 | watch 热重载 | `wang run app.wang --watch` | 语句安全点换入新 program | gameplay / 后端迭代 | `[implemented]` |
-| 快速原生 AOT 二进制 | `wang build-bin app.wang` | Cranelift 生成机器码 + 小型 C 运行时 | 服务端、网关、工具、单文件交付 | `[implemented: 核心子集]` |
-| 旧 VM 自包含包 | `wang build-bin app.wang --vm`（或 `--backend vm`） | Wang VM + 内嵌 `.wanglib` 负载 | 兼容 AOT 尚未覆盖的语言特性 | `[implemented]` |
-| native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp 生成 C++ + 平台链接器 | 游戏宿主和原生应用 | `[正式维护]` |
+| 原生 AOT 二进制 | `wang build app.wang --target native` 或 `wang build-bin app.wang --backend native` | Cranelift 机器码 + 小型 C 运行时 | 服务端、工具、原生应用 | `[implemented: 核心子集]` |
+| VM 自包含包 | `wang build-bin app.wang --backend vm` | Wang VM + 内嵌 `.wanglib` 负载 | 需要解释器的程序 | `[implemented]` |
 | Wasm bundle | `wang build app.wang --target wasm` | 内嵌 Wasm 运行时 | 浏览器 playground、Web 实验 | `[experimental: 可选，本轮不维护]` |
 | 热更模块 | `wang build-lib app.wang` | VM 装载源码归档 | 业务热替换 | `[implemented]` |
 | AOT 宿主 + 热更插件 | `WANG_PLUGIN=room.wanglib app.exe` | 内嵌 `wang_host` 的 AOT 二进制 | 单文件发布 AOT、热更业务模块 | `[partial: 仅整模块替换]` |
 
-`wang build-bin` 有两条后端，用 `--backend` 选择（默认 `auto`）：
+**Cranelift 是唯一的原生代码生成后端。** `wang build --target native` 直接生成目标文件并链接运行时。`wang build-bin` 还能选择打包策略：
 
-- `auto`：先走原生 AOT；程序不在 AOT 子集内时打印原因并回退到 VM 包。
+- `auto`（默认）：先试原生 AOT。只有未指定 `--target` 或 `--prune` 的本机构建遇到可回退的工具链错误时，才会打印原因并改打 VM 包。不支持的语言特性一律报错。
 - `native`：仅 AOT；遇到无法降低的构造直接报错，不回退 VM。
-- `vm`：直接打包“运行时 + 内嵌 `.wanglib` 负载”（旧参数 `--vm` 仍兼容）。
+- `vm`：直接打包运行时与 `.wanglib`，不做原生编译。
 
-原生路径把 Wang 降到 Cranelift IR，发射目标文件并与 `crates/wang-aot/src/runtime.c` 链接；不内嵌 `.wanglib`，也不启动 VM。原生子集覆盖标量、字符串、函数、`let`/`var`、赋值、`if`/`else`、`while`、`for`、`break`/`continue`、`return`、调用、字符串插值、cast、`io.print*`、`time.*`、`wang func`、`task.launch`、`Channel<T>`、`Task`、`Cancellation` 与协作取消。Channel 和 Task 跑在可增长的 M:N 原生工作池上，不是每个任务一条 OS 线程。class、集合、方法、`async`/`await`、`channel.select`、反射和大多数标准库命名空间会在构建期明确报错。
+对照解释器输出时使用 `--backend native`。原生产物直接执行机器码，可选的插件宿主另行加载 `.wanglib`。详见[原生能力](docs/aot-cranelift.md)和[宿主集成](docs/aot.md)。能生成归档不代表已完成[移动端实机验证](docs/mobile-hot-update.md)。
 
-`build-cpp` 和 `build --target native` 使用正式的 wang2cpp 后端，`--emit-cpp` 用于[游戏宿主集成](docs/aot.md#consumers)。Cranelift 用 `build-bin --backend native`，打包解释器用 `build-bin --backend vm`。[移动端热更](docs/mobile-hot-update.md)的嵌入式 VM 不替代游戏 APK 的原生编译。
+### 显式 SIMD 与列式存储
+
+`int32x4` 是四个有符号 32 位整数构成的向量，大小和对齐均为 16 字节。`Simd.Add`、`Simd.Sub`、`Simd.Mul` 逐通道回绕。`Simd.Load` 和 `Simd.Store` 允许未对齐的字节偏移，访问前检查完整的 16 字节范围。Wang 编写的内置包 [soa](docs/soa.md) 用 `bytes` 按列存储数据。[粒子示例](examples/soa.wang)展示了如何每批更新四行，再用标量处理剩余行。
 
 ### 热插件与极致性能
 
@@ -105,10 +106,10 @@ AOT 二进制默认开启插件宿主。CLI 在构建时读取当前平台的 `w
 
 传 `--no-plugins` 会把 bootstrap 和内嵌宿主一起编译掉。高性能网关、延迟敏感服务建议使用：没有 `dlopen`、没有解压、没有解释器、也没有插件负载。代价是该二进制无法在运行期加载 `.wanglib` 业务模块。本机 debug 实测：内嵌宿主约 8.91 MB，`--no-plugins` 约 0.14 MB；零工具链的 `vm` 包约 25.48 MB（内嵌整个 debug 运行时）。
 
-交叉编译使用 Cranelift 目标查询加目标 C 工具链。设置 `TARGET_CC`（例如 `x86_64-linux-gnu-gcc`）或 `CC_<清洗后的 triple>`：
+交叉编译需要目标平台的 C 工具链。设置 `TARGET_CC`（例如 `x86_64-linux-musl-gcc`）或 `CC_<清洗后的 triple>`：
 
-```bash
-wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
+```powershell
+wang build-bin app.wang --backend native --target x86_64-unknown-linux-musl --no-plugins
 ```
 
 交叉构建当前必须加 `--no-plugins`，因为插件宿主与平台绑定。本机构建在 Windows 用 MSVC，在 macOS/Linux 用系统 `cc`。
@@ -133,7 +134,35 @@ wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
 
 ## 语言能力
 
-已实现并实机验证：
+### 值结构与函数契约 [部分支持]
+
+将下面的代码保存为 `point.wang`，即可配合 [CLI 查询示例](#cli) 查看布局。
+
+```wang
+struct Vector3 {
+    x: float32;
+    y: float32;
+    z: float32;
+}
+
+@Pure
+@NoAlloc
+fn twice(n: int32) -> int32 { return n + n; }
+
+fn main() {
+    let p = new Vector3 { x: 1.0, y: 2.0, z: 3.0 };
+    var q = p;
+    q = new Vector3 { x: 9.0, y: p.y, z: p.z };
+    Io.Println(p.x);
+    Io.Println(twice(3));
+}
+```
+
+重新赋值后，`p.x` 仍是 1.0。值结构限 1–4 个 `int32` 或 `float32` 字段，构造时逐一初始化，绑定、传参、返回均复制。可以整体替换 `var`，不能改写单个字段。`Vector3` 大小为 12 字节、对齐为 4 字节，不会因为后端使用向量寄存器而变成 16 字节。暂不支持嵌套、装箱、存入集合或全局变量、经 FFI 传递。类对象布局不公开。
+
+`@Pure`、`@NoAlloc`、`@NoBlock`、`@NoPanic`、`@Deterministic` 适用于受限的普通函数。检查器沿直接调用链检查源码，无法证明就报错，不保证宿主运行时行为。见[函数契约](docs/effects.md)和[语言基础](docs/foundation.md)。
+
+### 其他语言特性
 
 - `fn`、`class`、字段、隐式 `self` 方法、`new Class { ... }`。
 - `interface` + `implements` + 运行时动态分派，支持跨模块 `module.Interface`。
@@ -143,11 +172,11 @@ wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
 - `Channel<T>` / `Task` / `CancellationToken`，Kotlin 风格工厂与方法：`channel.create/buffered/unlimited/rendezvous/select`、`send/trySend/receive/tryReceive/receiveOr/close`、`task.launch/launch_with/cancel/join/isDone/isCompleted/isCancelled`、`cancel.token/cancel/isCancelled/throwIfCancelled`。取消在语句、循环与阻塞通道操作处协作检查。
 - `thread.id` / `thread.available_parallelism` / `thread.yield_now` 运行时探测；wasm 分别返回 `0` / `1` / 协作让出。不开放裸线程创建 `thread.create`。
 - UFCS 扩展方法：首参数接收该类型的自由函数，可直接写成 `value.method(...)`。
-- 数组 / List 支持 LINQ 风格 `where` / `map` / `any` / `all` / `count` / `first`，谓词使用命名函数引用；匿名 lambda 为 `[planned]`。
+- 数组 / List 支持 LINQ 风格 `Where` / `Map` / `Any` / `All` / `Count` / `First`，谓词使用命名函数引用；匿名 lambda 为 `[planned]`。
 - `async fn` / `await` 语法 + 确定性同步求值；真正的状态机、调度器、取消、超时为 `[planned]`。
 - 内置泛型容器：`List<T>`、`Map<K, V>`、`Set<T>`、`Queue<T>`，以及零包装只读视图 `ReadOnlyList<T>` / `ReadOnlyMap<K, V>` / `ReadOnlySet<T>`。
-- `any` 是显式顶层类型：隐式上转，显式 `as` 下转并做运行期校验；`reflect.is_type` 用于探测。泛型擦除使用独立的内部占位类型。
-- 首字母大写 public，小写模块私有；显式 `pub` 作为小写 API 的逃生口。字段默认公开、直接读写，`readonly` 控制初始化后不可变。
+- 可装箱的类型能隐式上转为 `any`，显式 `as` 下转时做运行期校验。值结构和 `int32x4` 不可装箱。
+- 首字母大写 public，小写模块私有；显式 `pub` 可公开小写 API。字段默认公开，类字段可用 `readonly` 限制初始化后的写入。
 - `as` 转换、字符串插值、原始字符串、数组。
 - 引用计数即时回收无环值；无 tracing GC、无循环收集器。环引用为设计内泄漏，待所有权/arena 模型落地。
 
@@ -155,8 +184,8 @@ wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
 
 - `class Box<T>` / `class Pair<T, U>` 与泛型函数 `fn identity<T>(value: T) -> T` 按类型擦除在解释器与 AOT 运行；约束与单态化特化为 `[planned]`。
 - 闭包 / 一等函数为 `[planned]`。
-- `enum` + `match`、`Result`/`Option`、完整错误处理模型为 `[planned]`。
-- 所有权/借用/arena 为 `[planned]`；当前运行时是 `Rc<RefCell<...>>` 引用计数（无收集器），环引用为设计内泄漏。
+- 整数枚举与 `match` 部分支持。完整的 `Result`/`Option` 错误处理模型为 `[planned]`。
+- 所有权检查需显式启用（`wang check --ownership`）。完整借用模型为 `[planned]`，环引用不会自动回收。
 - Go 风格指针（`*T`、`&value`、`*pointer`）为 `[planned]`；当前用 class 的引用语义承载共享可变对象。
 - 按设计不支持 `partial` class。
 
@@ -216,14 +245,14 @@ wang add mathlib --git https://github.com/example/mathlib --tag v0.2.0
 | `os` | env、args、platform、时钟、stdio、locale | 可用 | 部分 | 可用 |
 | `json` / `yaml` | 解析、序列化、路径访问 | 可用 | 可用 | 可用 |
 | `net` | TCP / UDP | 可用 | 报错 | 可用 |
-| `ws` | WebSocket 客户端/服务端（`ws://`） | 可用 | 报错 | 可用（`ws://`） |
+| `ws` | WebSocket 客户端/服务端（`ws://`） | 可用 | 报错 | `[unsupported]` |
 | `reflect` | 注解/类型元数据 | 可用 | 可用 | 可用 |
 | `log` | 级别、JSON Lines、滚动文件 | 可用 | 仅 console | 可用 |
 | `uuid` | UUID v4 / v7 | 可用 | 可用 | 可用 |
-| `crypto` | SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex | 可用 | 可用 | 可用 |
-| `compress` | gzip / zlib（Base64 承载） | 可用 | 可用 | 可用（stored DEFLATE） |
-| `http` | HTTP 客户端 + 阻塞 HTTP/1.1 服务端（`http://`；AOT 拒绝 TLS） | 可用 | 报错 | `[partial]` AOT `http://` 客户端与 `http.serve` |
-| `thread` | `id`、`available_parallelism`、`yield_now` | 可用 | 可用（`0` / `1` / FIFO 让出） | 可用（`build-cpp`） |
+| `crypto` | SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex | 可用 | 可用 | `[partial]` |
+| `compress` | gzip / zlib（Base64 承载） | 可用 | 可用 | `[partial]` 仅 stored DEFLATE，不解码固定或动态 Huffman 块 |
+| `http` | HTTP 客户端 + 阻塞 HTTP/1.1 服务端（`http://`） | 可用 | 报错 | `[unsupported]` |
+| `thread` | `id`、`available_parallelism`、`yield_now` | 可用 | 可用（`0` / `1` / FIFO 让出） | `[unsupported]` |
 
 `uuid.new` / `uuid.v7` 当前使用 VM 进程内随机源，**不是密码学安全随机源（CSPRNG）**。不要用于密钥、令牌或安全敏感标识；CSPRNG 版本为 `[planned]`。
 
@@ -233,7 +262,7 @@ wang add mathlib --git https://github.com/example/mathlib --tag v0.2.0
 
 `wang test <dir>` 递归发现 `*.test.wang` 文件（跳过 `target`、`build`、`build-*`、`dist`、`node_modules`、`.git`、`.worktrees`），并行执行其中的 `@test` 函数；传单个文件保留历史单文件形态。`@skip` 可跳过测试且不算失败。当前断言面是 `assert`、`assert_eq`、`assert_ne`、`panic`。`mock.set/get/has/clear` 提供每个 VM 独立的值注册表；接口替换负责行为替身。自动 mock 生成仍为 `[planned]`，因为它需要函数值/闭包。
 
-`wang test --native` 改用原生 AOT 二进制跑同一批 `*.test.wang`；原生后端降低不了的构造显式计入 `unsupported`，不静默回退解释器。当前普查：仓库内 24 个测试文件全部 `unsupported`，原因是 Cranelift 后端只降低标量类型、字符串、控制流、调用、`io.print*`、`time.*`、协程/Channel/Task；容器、JSON 值、具名结构体、数组、class/interface 形态都卡在类型系统面。随原生后端类型系统落地，该状态会逐步推进；本文不声称任何用例在 `--native` 下通过。
+`wang test --native` 用 Cranelift 编译并运行同一批 `*.test.wang`。无法编译的文件计入 `unsupported`，不算通过，也不回退到解释器。
 
 `wang check`、`wang build`、`wang test` 加 `--all` 可处理当前 `wang.project.toml` 工作区的全部成员；不加则按单包工程处理当前目录。清单支持 `[workspace] members`、`[modules] allow/deny/profiles` 门禁，以及 `[build]` 生命周期 `before` / `after` / `on_fail` 钩子（钩子失败中止主操作；主操作失败时跑 `on_fail`）。`wang new <path> --template plugin` 脚手架出带构建钩子的插件包；`wang get --update` 重新解析依赖并刷新 `wang.lock`，锁文件固定解析后的 commit。
 
@@ -265,7 +294,7 @@ fn mock_replaces_dependency() {
 {"status": 200, "headers": {"content-type": "text/plain"}, "body": "..."}
 ```
 
-它是纯 `http://` 的 HTTP/1.1 客户端，支持重定向。`http.serve(port, "handler")` 是阻塞式 HTTP/1.1 服务端：命名的 handler 收到原始请求文本，返回完整响应或返回 body 由运行时包成 200 文本响应。解释器与 AOT 都支持；AOT 要求端口为整数字面量、handler 在同一程序内声明。`https://` / `wss://` 在 AOT 代码生成阶段显式拒绝。提供基础路由 helper（`http.method/path/query/header/response`）；暂无路由表、连接池调参、streaming、HTTP/2。`crypto` 覆盖可组合基础原语，并提供 PBKDF2-HMAC-SHA-256 口令派生；Argon2/bcrypt 适配为 `[planned]`。`compress` 用 Base64 字符串承载二进制，因为语言还没有一等公民 `bytes` 类型。
+它是纯 `http://` 的 HTTP/1.1 客户端，支持重定向。`http.serve(port, "handler")` 是阻塞式 HTTP/1.1 服务端：命名的 handler 收到原始请求文本，返回完整响应或返回 body 由运行时包成 200 文本响应。这些 HTTP API 需要解释器；原生 TCP/UDP 支持不等于提供 HTTP 或 TLS。提供基础路由 helper（`http.method/path/query/header/response`）；暂无路由表、连接池调参、streaming、HTTP/2。`crypto` 覆盖可组合基础原语，并提供 PBKDF2-HMAC-SHA-256 口令派生；Argon2/bcrypt 适配为 `[planned]`。`compress` 用 Base64 字符串承载二进制。
 
 ## 官方库
 
@@ -320,7 +349,7 @@ fn main() {
 | [`wang-cache`](https://github.com/neko233-com/wang-cache) | implemented | 可用 | 进程内 TTL 缓存 |
 | [`wang-guava`](https://github.com/neko233-com/wang-guava) | implemented | 可用 | Guava 风格字符串、前置条件、集合、Stopwatch、令牌桶限流 |
 | [`wang-dborm`](https://github.com/neko233-com/wang-dborm) | partial | 连接池/builder 可用；wire 未实现 | 连接池、Session、Repository SQL builder；仅内存驱动 |
-| [`wang-mysql`](https://github.com/neko233-com/wang-mysql) | partial | Linux x86_64 VM/native/C++ | 本地工作树实测文本查询、参数绑定、二进制结果与事务；不支持 TLS 或 SHA-2 完整认证 |
+| [`wang-mysql`](https://github.com/neko233-com/wang-mysql) | partial | Linux x86_64 VM/native | 本地工作树实测文本查询、参数绑定、二进制结果与事务；不支持 TLS 或 SHA-2 完整认证 |
 
 每个外部库都按 Go module 的方式消费，可写 tag 或本地路径：
 
@@ -335,7 +364,6 @@ redis = { git = "https://github.com/neko233-com/wang-redis", tag = "v0.1.0" }
 wang task test-builtin                # 内置包测试
 wang task test-libraries              # 清单全量 VM 测试，缺库即失败
 wang task native-libraries            # 同上，使用 native
-wang task aot-libraries               # 比较外部库 C++ 与 VM 冒烟输出
 ```
 
 目录清单在 `libraries/libraries.json`（27 条）；用法、状态与库规则见
@@ -404,8 +432,7 @@ Release 构建 AOT（`--backend native --no-plugins`）与同机 Go 对比；完
 - Channel 往返（10 万次，一个回显 task）：Go 的 1.48×。
 - 朴素字符串拼接 + 插值：Go 的 7.36×；这是当前支持路径里最弱的一项，且 workload
   刻意反复整串复制（两侧都是二次方复杂度）。
-- `List<T>` / `Map<K,V>` 与 `json` 值类型在 native AOT 后端为 unsupported；这些行是
-  `[unsupported]`，没有把解释器数字抄进 AOT 单元格。
+- 历史基准表中标有 `[unsupported]` 的项目没有 AOT 实测数据，不代表当前支持范围。
 - 关插件 AOT 二进制 0.14 MB，对照 Go 1.59 MB（JSON 密集型 Go 二进制 2.60 MB）。
 
 ## UI 与 GPU
@@ -504,7 +531,7 @@ curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v1.0.0
 
 ## 从源码构建
 
-环境：Rust stable；`build-bin` 需要 C 工具链（Windows MSVC；Unix `cc`），`build-cpp` 需要 MSVC 或 `c++`；交叉编译另需 `TARGET_CC`；Wasm 冒烟需要 Node.js。
+环境：Rust stable、编译运行时所需的 C 工具链（Windows 用 MSVC，Unix 用 `cc`）。交叉编译另需目标平台编译器；可选的 Wasm 冒烟需要 Node.js。
 
 ```powershell
 cargo build
@@ -516,24 +543,25 @@ cargo build
 .\target\debug\wang.exe format examples --check
 ```
 
-快速原生 AOT 二进制（Cranelift；不经过 wang2cpp，不内嵌 VM）：
+Cranelift 原生 AOT 二进制与显式 VM 打包：
 
 ```powershell
-.\target\debug\wang.exe build-bin examples\hello.wang -o build
+.\target\debug\wang.exe build examples\hello.wang --target native -o build
 .\build\hello.exe
 
 # 高性能网关：编译掉插件 bootstrap
-.\target\debug\wang.exe build-bin examples\hello.wang -o build\gateway --no-plugins
+.\target\debug\wang.exe build-bin --backend native examples\hello.wang -o build\gateway --no-plugins
 
-# AOT 子集之外的程序：旧 VM 包
-.\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --vm
+# 显式打包解释器
+.\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --backend vm
 ```
 
-wang2cpp 正式 C++17 后端：
+用解释器和原生产物运行同一个 SIMD 示例：
 
 ```powershell
-.\target\debug\wang.exe build-cpp examples\tour.wang -o build\cpp
-.\build\cpp\tour.exe
+.\target\debug\wang.exe run examples\soa.wang
+.\target\debug\wang.exe build-bin examples\soa.wang --backend native --no-plugins -o build\simd
+.\build\simd\soa.exe
 ```
 
 Wasm（可选实验目标，本轮不维护）：
@@ -554,14 +582,25 @@ WebSocket 双进程回显：
 
 ## CLI
 
+用上面的 `point.wang` 做静态查询，无需运行入口。以下命令对应当前源码，以[语言基础与验收状态](docs/foundation.md)为准，不代表旧版 CLI 已具备这些功能。
+
+```powershell
+wang check point.wang --json
+wang layout point.wang --type Vector3 --json
+wang symbols point.wang --json
+wang ir point.wang --json
+wang capabilities --json
+```
+
+同一检查工程中，不同模块的同名类型要按类型键区分，不能只看显示名。类型键和布局指纹都不是持久存档 ID。`ir` 只展示带类型的语句控制流图，供工具观察分支、循环和返回路径，不能直接执行，也没有替代 Cranelift 后端。
+
 | 命令 | 用途 | 状态 |
 |---|---|---|
 | `wang run [PATH]` | 解释执行；`-w/--watch` | `[implemented]` |
 | `wang check [PATH]` | 解析 + 类型检查 | `[implemented]` |
 | `wang format [PATH]` | 保守格式化；`--check` | `[implemented]` |
 | `wang build [PATH]` | `--target native\|wasm`、`--mode server\|app\|lib`、`--all` 工作区成员 | `[implemented]`（wasm `[experimental]`） |
-| `wang build-bin [PATH]` | Cranelift AOT 二进制；`--backend auto\|native\|vm`、`--no-plugins`、`--target <triple>`、`--vm` 旧包 | `[implemented: 核心子集]` |
-| `wang build-cpp [PATH]` | wang2cpp 原生二进制；`--emit-cpp`、`--mode server\|app` | `[正式维护]` |
+| `wang build-bin [PATH]` | Cranelift AOT 二进制；`--backend auto\|native\|vm`、`--no-plugins`、`--target <triple>` | `[implemented: 核心子集]` |
 | `wang build-lib [PATH]` | `.wanglib` 归档；`--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | 函数 profile；`--json` | `[implemented]` |
 | `wang analysis [PATH]` | 堆/栈/profile/错误；`--serve` | `[implemented]` |
@@ -590,8 +629,6 @@ wang/
 │   │       ├── checker.rs      # 类型检查 + 反射元数据
 │   │       ├── interp.rs       # VM、reload、profiler/analysis 钩子
 │   │       ├── builtins.rs     # 标准库分派
-│   │       ├── codegen.rs      # wang2cpp：生成 C++ 并链接 native
-│   │       ├── wang2cpp_runtime.hpp
 │   │       ├── wanglib.rs      # .wanglib 打包/打开
 │   │       ├── manifest.rs     # wang.toml / wang.lock / Git 缓存
 │   │       ├── net.rs          # TCP/UDP/WebSocket
@@ -605,7 +642,8 @@ wang/
 │   ├── wang-cli/src/main.rs    # CLI 入口
 │   ├── wang-aot/src/lib.rs     # Cranelift AOT 后端（build-bin）
 │   ├── wang-aot/src/runtime.c # 原生字符串/打印/插件运行时
-│   ├── wang-cli/src/bundle.rs  # 旧 --vm trailer + 内嵌负载
+│   ├── wang-aot/src/simd.rs   # int32x4 运算与字节缓冲区读写
+│   ├── wang-cli/src/bundle.rs  # VM bundle trailer + 内嵌负载
 │   └── wang-wasm/src/lib.rs    # Wasm ABI 导出
 ├── examples/                   # hello、tour、class、coroutine、mn、linq、thread、tests、async、gc、interface、logging、ws...
 ├── docs/                       # 语言参考、stdlib、AOT、Wasm、热更、打包...
@@ -652,7 +690,7 @@ fn main() {
 见 [1.0.0 稳定性计划](PLAN.md)与[逐项缺口清单](docs/roadmap.md)。语言版本取自 Cargo workspace，不是业务包版本或插件 ABI。
 
 1. 恢复可重建环境，修复格式化崩溃，拦截不完整的测试结果。
-2. 补齐原生覆盖缺口，逐项比较解释器、Cranelift 与 wang2cpp 的输出、诊断和状态。
+2. 逐项比较解释器与 Cranelift 的输出、诊断和状态，补齐原生覆盖缺口。
 3. 验证内存、并发、带负载热更、宿主隔离及目标平台的打包和回滚。
 
 语言扩展和引擎演进单独规划，不替代稳定性验收。
@@ -660,7 +698,7 @@ fn main() {
 ## 已知限制（不要忽略）
 
 - `1.0.0` 工作区包含本文所述解释器、AOT 子集、嵌入 ABI 与工具链；它不是生产引擎，下列若干后端面仍是 `[planned]` / `[partial]`。
-- AOT 暂不支持 HTTPS、`wss://` 与 TLS 版 `http.serve`；这些会显式报错。AOT 已支持 `net.tcp_*` / `net.udp_*`、`ws.listen` / `ws.accept` / `ws.connect`（`ws://`）/ `ws.send` / `ws.recv`、`http://` 的 `http.get` / `http.post`、`http.serve`（字面量端口 + 同程序 handler），以及 `uuid.*`、`crypto.*`、`compress.*` 往返（stored DEFLATE）。
+- 原生网络支持仍有限，不能从解释器的结果推断 WebSocket 或 TLS 可用。部署前请按目标平台核对 [AOT 说明](docs/aot-cranelift.md)。
 - Wasm 没有网络，也没有并行调度；`wang func` 是单线程 FIFO 任务队列，`time.sleep_ms` 是协作让出点，不是真实延迟。
 - `.wanglib` 是整模块替换，不是按函数替换；AOT 宿主解释器默认内嵌在可执行文件里，`--no-plugins` 可完全移除。
 - `app` 打包模式仍是控制台程序，没有窗口/GPU 宿主。
@@ -675,7 +713,7 @@ fn main() {
 - `docs/stdlib.md` — 标准库签名与示例。
 - `docs/benchmarks.md` — Wang vs Go：AOT 计算、协程、Channel、内存与二进制体积。
 - `docs/libraries.md` — 官方库清单、依赖写法与边界。
-- `docs/aot.md` — wang2cpp 与 native 边界。
+- `docs/aot.md` — Cranelift 与宿主集成边界。
 - `docs/interface.md` — interface 与动态分派。
 - `docs/logging.md` — 官方日志。
 - `docs/docker.md` — 容器工作流。

@@ -6,8 +6,8 @@ Wang uses one command surface for three delivery shapes. The profile is
 explicit, recorded in build metadata, and never guessed from the source.
 
 ```powershell
-wang build-cpp . --mode server -o build/server
-wang build-cpp . --mode app    -o build/app
+wang build . --mode server -o build/server
+wang build . --mode app    -o build/app
 wang build-lib .              -o build/app.wanglib
 ```
 
@@ -15,22 +15,22 @@ wang build-lib .              -o build/app.wanglib
 
 | Mode | Output | Compiler / archive settings | Intended use |
 |---|---|---|---|
-| `server` | native executable (`build-cpp`) | C++17, `-O2`, `-DNDEBUG`, `-DWANG_MODE_SERVER`, linker dead-code folding (`/OPT:REF /OPT:ICF` on MSVC) | TCP/UDP/WebSocket services, headless workers |
-| `app` | native executable (`build-cpp`) | C++17, `-O2`, `-DNDEBUG`, `-DWANG_MODE_APP`, same linker folding | Desktop clients; the define is reserved for the native window/GPU host |
+| `server` | native executable (`build`) | Cranelift, default mode | Headless workers and services |
+| `app` | native executable (`build`) | Cranelift, `app` in the manifest | Applications |
 | `lib` | `.wanglib` source archive | interpreted, archive target `server` / `android` / `ios` | Business-code hot update |
 
 `wang build-bin` accepts `--mode server|app` and records it in
 `wang.pack.json`. It has two backends, selected by `--backend auto|native|vm`
 (default `auto`):
 
-- **native** — Cranelift AOT object + host toolchain link (`target: "bin-aot"`).
-  Requires an MSVC / C toolchain on the build machine.
+- **native** — Cranelift AOT object + native link (`target: "bin-aot"`).
+  Windows x64 can use the in-tree PE linker. Other targets need a suitable toolchain.
 - **vm** — legacy runtime + embedded `.wanglib` payload bundle (`target: "bin"`).
   Zero toolchain; the program still runs on the interpreter.
 
-`--no-plugins` compiles out the hot-plugin bootstrap for maximum gateway
-performance. `wang build --target native` is an alias for `build-cpp`;
-`wang build --mode lib` is a convenience alias for `build-lib`.
+`wang build` and `wang build --target native` force Cranelift for applications.
+Use `--no-plugins` to omit the plugin bootstrap. A bundled host alone is not
+evidence of working hot reload. `wang build --mode lib` writes a `.wanglib`.
 
 ### Backend failure semantics
 
@@ -49,7 +49,7 @@ Every native or wasm build writes `wang.pack.json` next to the artifact:
   "format": "wang-pack/1",
   "package": "hello",
   "mode": "server",
-  "target": "native",
+  "target": "bin-aot",
   "source_files": 1,
   "entry_module": 0
 }
@@ -63,16 +63,13 @@ not change runtime behavior.
 
 VM bundles use an exclusively created staging file in the destination directory. Concurrent builds of `app.exe` and `app.bin` do not share a temporary path. A failed replacement leaves the previous destination intact.
 
-- `server` and `app` currently produce the same executable shape. The only
-  difference is the compile-time `WANG_MODE_*` define and metadata; the native
-  window/GPU host is not linked yet. This is **not** a claim that desktop
-  windowing works.
+- `server` and `app` produce the same executable shape with different mode
+  metadata. Selecting `app` does not link a native window or GPU host.
 - `lib` is source-interpreted. It is not a native static library and cannot hide
   source from the archive.
 - The vm bundle embeds the whole `wang` runtime beside the `.wanglib` payload,
   so its size tracks the runtime binary; it needs no compiler, linker or
   sibling runtime file at build or run time.
-- `--emit-cpp` writes the generated C++ and skips the compiler; it also skips
-  `wang.pack.json` because no artifact is produced.
+- Native executables are not embeddable source files. See the [BlackEngine migration note](aot.md#consumers).
 - Cross-compilation still follows [`cross-compilation.md`](cross-compilation.md):
   Linux release binaries must be built with Rust musl targets.

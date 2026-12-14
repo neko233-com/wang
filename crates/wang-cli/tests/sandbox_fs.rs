@@ -1,4 +1,5 @@
-//! Standalone VM and C++ children operate on independent, disposable roots.
+//! Source and archive children operate on independent, disposable roots.
+mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -89,7 +90,7 @@ fn make_links(root: &Path) -> bool {
 }
 
 #[test]
-fn cpp_files_match_vm_and_never_traverse_redirects() {
+fn source_and_archive_never_traverse_redirects() {
     let serial = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let temp = std::env::temp_dir().join(format!("wang-fs-{}-{serial}", std::process::id()));
     fs::create_dir(&temp).unwrap();
@@ -202,26 +203,19 @@ fn main() {
 }
 "#).unwrap();
     let compiler = env!("CARGO_BIN_EXE_wang");
-    let built = Command::new(compiler).current_dir(dir)
-        .args(["build-cpp", "files.wang", "--no-plugins", "-o", "bin"]).output().unwrap();
-    assert!(built.status.success(), "{built:?}");
-    for backend in ["vm", "cpp"] {
+    let archive = support::build_archive(dir, "files.wang");
+    for (backend, input) in [("vm", dir.join("files.wang")), ("archive", archive)] {
         let root = dir.join(format!("{backend} 数据"));
         fs::create_dir(&root).unwrap();
         #[cfg(unix)]
         let root = root.canonicalize().unwrap();
-        let mut command = if backend == "vm" {
-            let mut cmd = Command::new(compiler);
-            cmd.args(["run", "files.wang", "--"]);
-            cmd
-        } else {
-            Command::new(dir.join("bin").join(format!("files{}", std::env::consts::EXE_SUFFIX)))
-        };
+        let mut command = Command::new(compiler);
+        command.arg("run").arg(input).arg("--");
         if make_links(&root) { command.arg("links"); }
         let output = command.current_dir(dir).env("WANG_SANDBOX", &root).output().unwrap();
         assert!(output.status.success(), "{backend}: {output:?}");
         assert_eq!(output.stdout, b"files ok\n");
-        assert!(output.stderr.is_empty(), "{backend}: {output:?}");
+        assert!(support::app_stderr(&output.stderr, backend == "archive").is_empty(), "{backend}: {output:?}");
         assert_eq!(fs::read(dir.join("outside/keep")).unwrap(), b"keep");
         assert_eq!(fs::read_dir(dir.join("outside")).unwrap().count(), 1);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);

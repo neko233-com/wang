@@ -1,12 +1,14 @@
 # 编译链端到端门禁（chain gate）
 
-> 事实口径：本文只记录 `scripts\chain_gate.ps1` 实跑过的输出与实测环境。未跑过的写 `未验证`；缺能力的写 `[blocked] 原因`。
+> 以下是旧提交的历史证据，不是当前命令清单。现有第 5 步使用 `wang build` 直接生成 Cranelift 可执行文件，见 [当前入口](aot.md)。
+
+> 历史记录：下表仅反映旧版脚本的运行结果，源码导出已删除。当前 [chain_gate.ps1](../scripts/chain_gate.ps1) 与旧记录的步骤和计数不能直接比较。
 > 实测日期：2026-12-11。编译器：`target\debug\wang.exe`，`wang 1.0.0`。入口：`examples\hello.wang`。
 
 ## 怎么跑
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\chain_gate.ps1
+pwsh -NoProfile -File .\scripts\chain_gate.ps1
 # 可选：-Entry <路径>  -WangBin <wang.exe>  -TimeoutSec 120  -ListOnly
 ```
 

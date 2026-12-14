@@ -1,5 +1,5 @@
 #requires -Version 7.5
-# Compare native C++17 output with the interpreter in separate working folders.
+# Compare default Cranelift output with the interpreter in separate working folders.
 param([string]$Wang = "$PSScriptRoot/../target/release/wang.exe")
 $ErrorActionPreference = 'Stop'
 $cli = (Get-Item -LiteralPath $Wang).FullName
@@ -16,19 +16,19 @@ function Snapshot([string]$Folder,[string]$Exe,[string[]]$Arguments) {
 function Lines($File) {
     return @([IO.File]::ReadAllLines($File) -replace '^\d{4}-\d\d-\d\dT\S+ ','') -join [char]10
 }
-$samples = 'integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine'
+$samples = 'integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine'
 foreach ($name in $samples) {
     $file = if ($name.EndsWith('.test')) { "$root/tests/$name.wang" } else { "$root/examples/$name.wang" }
     $out = "$work/$name"
     Snapshot "$out/vm" $cli @('run',$file)
-    & $cli build-cpp $file -o "$out/bin" >"$out/compile.log"
+    & $cli build $file -o "$out/bin" >"$out/compile.log"
     if ($LASTEXITCODE) { throw "Compilation failed: $file" }
     $exe = if ($IsWindows) {
         Get-ChildItem -LiteralPath "$out/bin" -Filter '*.exe' -File
     } else {
-        # codegen::sanitize_file replaces the dot in e.g. call-arguments.test.
-        $stem = $name -creplace '[^a-zA-Z0-9_-]', '_'
-        Get-ChildItem -LiteralPath "$out/bin" -File | Where-Object { $_.Name -ceq $stem }
+        Get-ChildItem -LiteralPath "$out/bin" -File | Where-Object {
+            $_.UnixFileMode -band [IO.UnixFileMode]::UserExecute -and $_.Extension -ne '.json'
+        }
     }
     $exe = @($exe)
     if ($exe.Count -ne 1) { throw "Expected one native executable: $out/bin" }
@@ -51,4 +51,18 @@ foreach ($name in $samples) {
     if ($name -eq 'logging' -and (Lines "$out/vm/build/logs/app.log") -cne (Lines "$out/aot/build/logs/app.log")) { throw 'Log file mismatch' }
     "$name ok"
 }
-"AOT consistency: $($samples.Count) samples passed; $work"
+# Worker order and IDs vary, but no detached work may vanish on main return.
+$out = "$work/mn"
+& $cli build "$root/examples/mn.wang" --no-plugins -o "$out/bin"
+if ($LASTEXITCODE) { throw 'Compilation failed: mn' }
+$program = if ($IsWindows) { "$out/bin/mn.exe" } else { "$out/bin/mn" }
+Snapshot "$out/aot" $program @()
+$lines = [IO.File]::ReadAllLines("$out/aot/stdout")
+$ids = foreach ($line in $lines) {
+    if ($line -cmatch '^worker (\d+) thread=([1-9]\d*)$') { [int]$Matches[1] }
+    elseif ($line -cne 'main end') { throw "Unexpected worker output: $line" }
+}
+if ($lines.Count -ne 33 -or (($ids | Sort-Object) -join ',') -cne ((0..31) -join ',')) {
+    throw "Missing or duplicated workers: $out"
+}
+"AOT consistency: $($samples.Count) samples and 32 workers passed; $work"

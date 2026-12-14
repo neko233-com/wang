@@ -75,7 +75,7 @@ if (Test-Path $cli) {
         & $cli build-lib examples/tour.wang -o build/tour.wanglib
         Expect (& $cli run build/tour.wanglib) ((& $cli run examples/tour.wang) -join [char]10)
     }
-    Gate 'Darwin C++ parity' { pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang $cli }
+    Gate 'Darwin Cranelift parity' { pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang $cli }
     Gate 'Darwin native suite' { & $cli test . --native --strict -q -j 4 }
     Gate 'Darwin script benchmarks' {
         cargo build --release --locked -p wang-cli --target $target

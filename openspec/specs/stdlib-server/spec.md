@@ -89,7 +89,7 @@
 
 - 约束 1（零拷贝）：帧收发复用 `Net.TcpSendBytes` / `Net.TcpRecvInto`；通路内 MUST NOT 产生中间 `String`。`frame`/`pack_i64` 产出的 `byte[]` 是显式打包缓冲，不属于字符串中转。
 - 约束 2（帧完整性）：worker 内 `read_exact` 收满 4 字节头再收满 payload；EOF / 重置 / 写失败即断开该连接，不向其它连接传播错误。
-- 约束 3（AOT 边界）：Windows x64 与 Linux x86_64 Cranelift 已接入帧与服务生命周期；wang2cpp [blocked]。
+- 约束 3（AOT 边界）：Windows x64 与 Linux x86_64 Cranelift 已接入帧与服务生命周期；其他目标需独立验证。
 
 回归证据：
 

@@ -52,6 +52,21 @@ impl AotCompiler<'_> {
             "Log.SetMaxLines" => "wang_log_set_max_lines",
             "Log.SetClock" => "wang_log_set_clock",
             "Log.Level" => return self.log_runtime(builder, "wang_log_level", &[], true),
+            "Log.InfoFields" | "Log.Event" => {
+                // Evaluate the level, literal message and JSON root exactly once,
+                // even when the current level will suppress the record.
+                let values = self.eval_args(builder, state, args)?;
+                let (level, message, fields) = match values.as_slice() {
+                    &[message, fields] => (builder.ins().iconst(types::I64, 0), message, fields),
+                    &[level, message, fields] => (level, message, fields),
+                    _ => return Err(format!("AOT invalid arguments for `{name}`")),
+                };
+                let result = self.log_runtime(
+                    builder, "wang_log_event", &[level, message, fields], false,
+                )?;
+                self.release_log_literals(builder, state, args, &values);
+                return Ok(result);
+            }
             // Records are written synchronously, as in the interpreter.
             "Log.Flush" => return Ok(builder.ins().iconst(types::I64, 0)),
             _ => {

@@ -34,4 +34,4 @@ fn main() {
 
 纯 Wang [源码](../crates/wang-core/stdlib/checksum.wang)。增量写入按字节线性扫描，工作状态不随总长度增长。CRC 在创建时生成 256 个余数和小型异或表；合并通过多项式平方处理后缀长度，计算次数随长度对数增长。Adler-32 不创建 CRC 表，合并为常数次模运算。没有使用 CPU 专用加速指令，吞吐待测。
 
-只用 Bytes、List 和语言算术，不依赖 binary、Crypto、Net、Sys 或文件权限。无全局初始化或反射根，未导入不应进入应用模块图。解释器、归档、native、C++、平台与实际产物裁剪留到集中验收，Wasm 为实验项。见[测试向量和切分用例](../crates/wang-core/stdlib/tests/checksum.test.wang)。
+只用 Bytes、List 和语言算术，不依赖 binary、Crypto、Net、Sys 或文件权限。无全局初始化或反射根，未导入不应进入应用模块图。解释器、归档、native、平台与实际产物裁剪留到集中验收，Wasm 为实验项。见[测试向量和切分用例](../crates/wang-core/stdlib/tests/checksum.test.wang)。

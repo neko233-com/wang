@@ -2,9 +2,9 @@
 
 ## Purpose
 
-> 范围：`wang build --mode`、`wang build-cpp --mode`、`wang build-bin --mode`、`wang build-lib` 的产物形态、编译选项与 `wang.pack.json` 元数据。
+> 范围：`wang build --mode`、`wang build-bin --mode`、`wang build-lib` 的产物形态、编译选项与 `wang.pack.json` 元数据。
 > 不含：交叉编译目标矩阵（见 [`../distribution/spec.md`](../distribution/spec.md)）、`.wanglib` 装载语义（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md)）。
-> 实现：`crates/wang-cli/src/main.rs::cmd_build` / `cmd_build_bin` / `cmd_build_lib`、`crates/wang-core/src/codegen.rs::BuildMode`。
+> 实现：`crates/wang-cli/src/main.rs::cmd_build` / `cmd_build_bin` / `cmd_build_lib`、`validate_binary_mode`。
 
 ## 总览
 
@@ -22,34 +22,27 @@
 
 ### Requirement: R1-modes — 三个打包模式与 CLI 入口 [implemented]
 
-`wang build` MUST 接受 `--mode server|app|lib`；`wang build-cpp` MUST 接受 `--mode server|app`；`wang build-bin` MUST 接受 `--mode server|app`，但当前只记录元数据、不产生 AOT 编译差异；`wang build-lib` MUST 继续作为 `.wanglib` 的专用入口。未知模式 MUST 报 `unknown build mode` 并以非 0 退出。
+`wang build` MUST 接受 `--mode server|app|lib`；`wang build-bin` MUST 接受 `--mode server|app`，但当前只记录元数据、不产生 AOT 编译差异；`wang build-lib` MUST 继续作为 `.wanglib` 的专用入口。未知模式 MUST 报 `unknown build mode` 并以非 0 退出。
 
 #### Scenario: R1-modes 场景
-- **Given** `examples/hello.wang`，**When** `wang build-cpp examples/hello.wang --mode server -o build/server`，**Then** 生成 `build/server/hello.exe` 与 `build/server/wang.pack.json`。
-- **Given** 同一文件，**When** `wang build-cpp examples/hello.wang --mode app -o build/app`，**Then** 生成 app 模式元数据，二进制可运行。
+- **Given** `examples/hello.wang`，**When** `wang build examples/hello.wang --mode server -o build/server`，**Then** 生成 `build/server/hello.exe` 与 `build/server/wang.pack.json`。
+- **Given** 同一文件，**When** `wang build examples/hello.wang --mode app -o build/app`，**Then** 生成 app 模式元数据，二进制可运行。
 - **Given** `--mode nonsense`，**When** 构建，**Then** stderr 含 `unknown build mode`，退出码非 0。
 - **Given** `--mode lib --target wasm`，**When** 构建，**Then** 报 `lib packaging writes a .wanglib; use --target native`。
 
 **R1-modes 约束与验证依据**
 
-- 依据：`main.rs` 的 `Command::Build` / `Command::BuildCpp` / `Command::BuildBin` / `Command::BuildLib`；`codegen::BuildMode::parse`
+- 依据：`main.rs` 的 `Command::Build` / `Command::BuildBin` / `Command::BuildLib`；`validate_binary_mode`
 - 约束：模式名大小写不敏感，内部归一化为小写；`build --mode lib` 且 `--target` 非 `native` 时 MUST 报错，不得静默产出错误格式。
 - 约束：`build-bin` 的默认模式是 `server`；`build-bin --mode lib` MUST 显式拒绝并提示 `build-lib`。
 
-### Requirement: R2-native-flags — server / app 的编译与链接选项 [implemented]
+### Requirement: R2-native-flags — server / app 原生模式
 
-`build-cpp`（以及 `build --target native`）的 native 构建 MUST 使用 C++17、`-O2`、`-DNDEBUG`，并按模式追加 `-DWANG_MODE_SERVER` 或 `-DWANG_MODE_APP`；MSVC MUST 追加 `/OPT:REF /OPT:ICF` 链接折叠；非 Windows 宿主 MUST 追加 `-s` 去除符号。`build-bin` MUST NOT 应用这些 C++ 编译选项，因为该路径不生成 C++。
+`build` 和 `build --target native` MUST 直接使用 Cranelift，与 `build-bin --backend native` 共享严格后端、模块策略及产物清单。server 和 app 仅区分元数据，不注入窗口宿主。不支持的程序 MUST 失败，不能回退 VM。
 
-#### Scenario: R2-native-flags 场景
-- **Given** Windows + MSVC，**When** `wang build-cpp examples/hello.wang --mode server`，**Then** `.build.bat` 含 `-DWANG_MODE_SERVER` 与 `/OPT:REF`，产物运行输出 `hello wang, total = 10`。
-- **Given** Unix 宿主与 `CXX=c++`，**When** app 构建，**Then** 编译参数含 `-DWANG_MODE_APP` 与 `-s`。
-
-**R2-native-flags 约束与验证依据**
-
-- 依据：`codegen.rs::build_native_mode` 的 MSVC `.build.bat` 与 Unix `c++` 分支
-- 约束：Windows 路径 MUST 去掉 `\\?\` 前缀；`/Fo` MUST 指向具体 `.obj`，不得以反斜杠结尾。
-- 约束：app 模式当前不链接窗口/GPU 宿主，`WANG_MODE_APP` 只是预留编译期开关；文档不得描述为已支持桌面窗口。
-- 约束：`--emit-cpp` MUST 只写 `.cpp`，不调用编译器，也不写 `wang.pack.json`。
+#### Scenario: R2-native-flags 默认原生构建
+- **WHEN** 执行 `wang build examples/hello.wang --mode app`
+- **THEN** 清单包含 `bin-aot` 和 `app`，程序输出 `hello wang, total = 10`。
 
 ### Requirement: R3-lib-archive — lib 模式写入 `.wanglib` [implemented]
 
@@ -64,9 +57,9 @@
 
 ### Requirement: R4-manifest — `wang.pack.json` 元数据 [implemented]
 
-除 `--emit-cpp` 外，`main.rs::write_pack_manifest` MUST 用 `serde_json` 写入 UTF-8 清单，含 `format = "wang-pack/1"`、`package`、`mode`、`target`、`source_files`、`entry_module`。清单只用于构建追溯，不得作为运行时授权或安全边界。
+`main.rs::write_pack_manifest` MUST 用 `serde_json` 写入 UTF-8 清单，含 `format = "wang-pack/1"`、`package`、`mode`、`target`、`source_files`、`entry_module`。清单只用于构建追溯，不得作为运行时授权或安全边界。
 
-- `build-cpp`、wasm、`build-bin` MUST 在输出目录写 `wang.pack.json`。target 分别为 `native`、`wasm`、`bin`（VM）或 `bin-aot`（Cranelift）。
+- `build`、wasm、`build-bin` MUST 在输出目录写 `wang.pack.json`。target 分别为 `bin-aot`、`wasm`、`bin`（VM）或 `bin-aot`（Cranelift）。
 - `.wanglib` 构建 MUST 在归档旁写 `<stem>.pack.json`，target 为 `wanglib-<target>`。
 
 #### Scenario: R4-manifest 场景
@@ -81,7 +74,7 @@
 
 模式差异 MUST 只影响构建产物、编译选项与元数据，不得改变语言语义；同一源码在 server / app 下的 stdout 与退出码 MUST 一致（窗口宿主接入后仍须保持）。
 
-- 依据：`codegen.rs` 仅改变 define 与链接选项；解释器路径不读取模式
+- 依据：`main.rs` 的模式只改变打包元数据；解释器路径不读取模式
 - 约束：不得用模式隐式开启未实现语法或改变类型检查。
 - 约束：app 模式在窗口/GPU 宿主完成前 MUST 继续是可运行的控制台程序，不得产出无法启动的空壳。
 - 约束：新增模式前 MUST 先补本规格、docs 与验收命令。

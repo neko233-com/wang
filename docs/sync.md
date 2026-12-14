@@ -14,17 +14,17 @@
 既有 `Task.Launch` 承担；`std.sync` 负责**跨任务共享状态的互斥与可见性**，
 不提供新的调度器。
 
-### 三端支持矩阵
+### 后端支持矩阵
 
-| 原语 | 解释器（VM） | Cranelift native | wang2cpp (`build-cpp`) |
-|---|---|---|---|
-| `Mutex` / `RwLock` | [implemented] | [implemented] | [partial] 未对齐，见 §6 |
-| `Semaphore` | [implemented] | [implemented] | [partial] 未对齐 |
-| `CondVar` | [implemented] | [implemented] | [partial] 未对齐 |
-| `Once` | [implemented] | [implemented] | [partial] 未对齐 |
-| `WaitGroup` | [implemented] | [implemented] | [partial] 未对齐 |
-| `Barrier` | [implemented] | [implemented] | [partial] 未对齐 |
-| `AtomicI64` / `AtomicBool` | [implemented] | [implemented] | [partial] 未对齐 |
+| 原语 | 解释器（VM） | Cranelift native |
+|---|---|---|
+| `Mutex` / `RwLock` | [implemented] | [implemented] |
+| `Semaphore` | [implemented] | [implemented] |
+| `CondVar` | [implemented] | [implemented] |
+| `Once` | [implemented] | [implemented] |
+| `WaitGroup` | [implemented] | [implemented] |
+| `Barrier` | [implemented] | [implemented] |
+| `AtomicI64` / `AtomicBool` | [implemented] | [implemented] |
 
 - **解释器为单线程语义**：VM 本身仍是协作调度；解释器后端把这些原语落在进程内
   Rust `std::sync` / 原子量上，但不保证跨任务的真实并行加速。阻塞在宿主调用里的
@@ -35,8 +35,6 @@
 - **Windows x64 Cranelift native**：`sync_runtime.c` 用 Win32 `HANDLE`（互斥体 / 信号量 / 事件）保护对象，
   计数器与原子量由进程内全局门锁串行；纯 freestanding、自声明 extern，不引入 Windows 头，
   也不依赖 Wang JSON 层。不调用 `Interlocked*` 导出符号。
-- **wang2cpp**：本包当前**未在 wang2cpp 后端对齐**；在该后端调用 `sys.sync_*` 属
-  未实现，必须显式报错，不得静默成功。详见 §6。
 
 ### 解释器语义标注（必读）
 
@@ -204,8 +202,6 @@ b.cas(expected, desired, order)    // bool
 
 ## 6. 未对齐与 `[planned]`
 
-- **wang2cpp**：`sys.sync_*` 未在 `wang2cpp_runtime.hpp` / C++ 生成路径对齐；
-  在该后端必须显式报未实现，当前标 `[partial] 仅解释器 + Cranelift native`。
 - **并行分派**：`par_for(n, fn)` 与 `parallel(range)` 迭代器**未实现** `[planned]`。
   阻塞项：Wang 值模型尚未暴露一等闭包捕获；真实扇出目前用 `Task.Launch` 发起、
   用 `WaitGroup`/`Channel` 会合。语言补齐闭包值后再落地内置线程池迭代器。

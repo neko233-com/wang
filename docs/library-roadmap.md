@@ -216,9 +216,9 @@ pub class Player {
 ## 9. 验收清单（每库复用）
 
 ```powershell
-wang test libraries\<lib>\tests\test_<x>.wang -j 4
+wang test libraries\<lib>\tests -j 4
 wang run libraries\<lib>\tests\smoke.wang
-wang build-cpp libraries\<lib>\tests\smoke.wang -o build\aot-<lib>
+wang build libraries\<lib>\tests\smoke.wang -o build\aot-<lib>
 build\aot-<lib>\smoke.exe
 ```
 

@@ -43,7 +43,7 @@ ok(hl.looksLikeWang(sample) === true, "Wang sample not detected");
 ok(hl.looksLikeWang("$ wang run player.wang\nhello wang\ntotal=42") === false, "shell transcript detected as Wang");
 ok(hl.looksLikeWang("curl -fsSL https://wang.neko233.com/install.sh | sh") === false, "install command detected as Wang");
 ok(hl.looksLikeWang('{"hp":100,"name":"Neko"}') === false, "JSON detected as Wang");
-ok(hl.looksLikeWang("wang build-cpp examples/hello.wang -o build") === false, "CLI command detected as Wang");
+ok(hl.looksLikeWang("wang build examples/hello.wang -o build") === false, "CLI command detected as Wang");
 
 const html = hl.highlight(sample, { lineNumbers: true });
 ok(html.startsWith('<span class="ln">1</span>'), "line numbers must start at 1");

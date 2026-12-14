@@ -3,7 +3,7 @@
 ## Purpose
 
 > 范围：`wang.toml [modules]` 声明、profile 选择、check 阶段拒绝、可达性裁剪、产物证明、运行时 capability 断言、`.wanglib` 插件 capability gating。
-> 不含：内置包自身实现（见 `stdlib-platform` / `stdlib-network`）、AOT 代码生成内部（见 `aot-wang2cpp` / `aot-plugin-host`）。
+> 不含：内置包自身实现（见 `stdlib-platform` / `stdlib-network`）、AOT 代码生成内部（见 [原生构建](../build-profiles/spec.md) / `aot-plugin-host`）。
 > 实现现状基线：2026-12-08。
 
 ## 总览

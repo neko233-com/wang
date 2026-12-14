@@ -49,7 +49,7 @@
       <div class="hero-copy">
         <p class="eyebrow"><span class="eyebrow-line"></span> System language for games · v1.0</p>
         <h1><span>WANG</span><br><em>一门语言<br>从客户端跑到后端。</em></h1>
-        <p class="hero-sub">为游戏而生的系统语言。开发期解释执行、运行中热重载；上线走 Cranelift AOT 或 wang2cpp。WebAssembly 为可选实验目标。像 Go 一样简单，像 C# 一样能表达。</p>
+        <p class="hero-sub">为游戏而生的系统语言。开发时用解释器热重载，交付时用 Cranelift 编译原生二进制。用 <code>int32x4</code> 和内置 <code>soa</code> 包批量更新游戏数据。</p>
 
         <div class="hero-download" id="heroDownload">
           <div class="os-tabs" role="tablist" aria-label="选择操作系统">
@@ -153,7 +153,7 @@
       <div class="section-head reveal">
         <p class="section-no">01 / 执行模型</p>
         <h2>写一次，<br>在三个地方跑。</h2>
-        <p class="section-lede">解释器不是 AOT 的补丁，AOT 也不是解释器的翻版。三端从同一条语义基线长出来：同一份 .wang，同样的输出，同样的错误。</p>
+        <p class="section-lede">解释器定义语言语义，Cranelift 负责原生编译。WebAssembly 是可选实验目标，支持范围单独标注。</p>
       </div>
 
       <div class="pipeline reveal">
@@ -166,9 +166,9 @@
         <div class="pipeline-arrow"><span></span><i>same semantics</i></div>
         <article class="pipeline-node">
           <span class="node-tag">SHIP</span>
-          <h3>Cranelift 与 wang2cpp 双后端</h3>
-          <p><code>build-bin --backend native</code> 生成原生机器码；<code>build-cpp</code> 可编译或导出 C++17，供游戏宿主集成。两条路径均正式维护。</p>
-          <code>wang build-bin game.wang</code>
+          <h3>Cranelift 原生编译</h3>
+          <p>唯一的原生后端，直接生成机器码并链接运行时。指定原生模式后，遇到不支持的特性会报错，不会改打 VM 包。</p>
+          <code>wang build game.wang --target native</code>
         </article>
         <div class="pipeline-arrow"><span></span><i>same source</i></div>
         <article class="pipeline-node">
@@ -180,9 +180,9 @@
       </div>
 
       <div class="proof-grid reveal">
-        <div class="proof"><strong>7 / 7</strong><span>tour 示例输出行，解释器与 AOT 逐字节一致</span></div>
-        <div class="proof"><strong>4</strong><span>hello / tour / async / coroutine / Channel / Task 已在 native 解释器与 AOT 实跑</span></div>
-        <div class="proof"><strong>0</strong><span>运行时依赖：静态单文件，拷过去就能执行</span></div>
+        <div class="proof"><strong>4</strong><span><code>int32x4</code> 一次处理四个有符号整数</span></div>
+        <div class="proof"><strong>16 B</strong><span>向量大小与对齐，支持未对齐的字节读写</span></div>
+        <div class="proof"><strong>SoA</strong><span><a href="/docs/#simd">内置列式存储与 SIMD 示例</a></span></div>
         <div class="proof"><strong>MIT</strong><span>编译器、运行时、标准库全部开源</span></div>
       </div>
     </section>
@@ -264,7 +264,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
           </div>
           <div class="point">
             <span class="point-icon">→</span>
-            <div><h3>扩展方法与集合查询</h3><p>自由函数首参数即接收者，直接写成 <code>value.method()</code>；<code>where</code> / <code>map</code> / <code>any</code> / <code>all</code> / <code>count</code> / <code>first</code> 用命名函数引用，解释器与 AOT 同行为。</p></div>
+            <div><h3>扩展方法与集合查询</h3><p>自由函数首参数即接收者，直接写成 <code>value.method()</code>；<code>where</code> / <code>map</code> / <code>any</code> / <code>all</code> / <code>count</code> / <code>first</code> 用命名函数引用。</p></div>
           </div>
         </div>
       </div>
@@ -288,7 +288,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
         <article class="std-card reveal">
           <span class="std-no">01</span>
           <h3>TCP · UDP · WebSocket</h3>
-          <p>回环、长连接、房间服。TCP/UDP 已有 examples/net.wang 实跑；WebSocket 客户端与服务端已通 <code>ws://</code> 回显。<code>wss://</code> / <code>https://</code> 在 AOT 编译期显式拒绝，不会静默产出坏二进制。</p>
+          <p>用 TCP/UDP 构建房间服。WebSocket 回显示例使用解释器，不能据此推断原生后端支持 WebSocket 或 TLS。</p>
           <code>net.tcp_listen("127.0.0.1:7000")</code>
         </article>
         <article class="std-card reveal">
@@ -306,7 +306,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
         <article class="std-card reveal">
           <span class="std-no">03</span>
           <h3>并行测试</h3>
-          <p>函数上加 <code>@test</code>；<code>wang test &lt;dir&gt;</code> 递归发现 <code>*.test.wang</code> 并分线程执行。<code>--native</code> 走原生 AOT 跑测试，降低不了的构造计入 <code>unsupported</code>，不回退解释器；当前仓库 24 个测试文件在原生后端全部 unsupported（Cranelift 仅支持标量类型）。</p>
+          <p>函数上加 <code>@test</code>；<code>wang test &lt;dir&gt;</code> 递归发现 <code>*.test.wang</code>。<code>--native</code> 用 Cranelift 编译同一批测试，无法编译的文件计入 <code>unsupported</code>，不回退解释器。</p>
           <code>wang test examples -j 8</code>
         </article>
         <article class="std-card reveal">
@@ -330,7 +330,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
         <article class="std-card reveal">
           <span class="std-no">07</span>
           <h3>interface 契约</h3>
-          <p>名义接口，显式 <code>implements</code>。类方法签名在编译期校验，调用按运行时类分派；解释器与 wang2cpp 都支持。</p>
+          <p>名义接口，显式 <code>implements</code>。类方法签名在编译期校验，调用按运行时类分派。</p>
           <code>class Circle implements Shape</code>
         </article>
         <article class="std-card reveal">
@@ -377,7 +377,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
         </article>
       </div>
 
-      <p class="section-lede">状态说明（<code>v1.0.0</code>，按 <code>main</code> 分支计）：解释器、Cranelift AOT、热重载（迁移矩阵 + 能力门禁）、注解反射、泛型容器、协程、Git tag 包管理、内置 <code>fs</code>/<code>os</code>、嵌入 C ABI、<code>pprof</code>/<code>analysis</code>、server/app/lib 打包已落地。Wasm 为可选实验目标，本轮不维护。自研链接器进行中：native 仍依赖宿主 C 工具链，Windows x64 干净 PATH 硬验收未达成；零工具链交付是 <code>vm</code> 包（约 25.48 MB），native <code>--no-plugins</code> 约 0.14 MB。性能（release AOT 对 Go）：递归 1.00× 持平、循环落后 2.13×、Channel 1.48×、字符串 7.36×；<code>List</code>/<code>Map</code>/<code>JSON</code> 在原生后端 unsupported。HTTPS/TLS、Unity WebGL 嵌入、跨进程文件锁、OTLP 网络导出仍为 blocked / planned / partial。</p>
+      <p class="section-lede">这里展示的是源码工作区的能力，不代表每个发行包都包含这些功能。原生编译只使用 Cranelift，具体支持范围见<a href="/docs/#build">构建说明</a>。WebAssembly 为可选实验目标；移动宿主集成、跨平台链接和设备运行分别验收。</p>
 
       <div class="cta-band reveal">
         <div><p class="section-no">IN YOUR BROWSER</p><h3>不用装，先跑一段。</h3><p>官方 playground 由 wang-wasm 驱动，编辑器、stdout、退出码都是真实运行时。</p></div>
@@ -449,7 +449,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
         </article>
       </div>
 
-      <p class="section-lede">状态说明：清单 <code>libraries.json</code> 共 27 条；<code>wang test libraries</code> 169 个测试通过，本轮 13 个新入库库在 AOT 下与解释器逐字节匹配。<code>wang-otel</code> 是监控入口（counter / gauge / histogram / span / OTLP-ish JSON 序列化），OTLP/HTTP 网络导出为 <code>[partial]</code>；<code>wang-bytemsg233</code>、<code>wang-qcp</code> 是无 <code>wang.toml</code> 的 Go 仓库对应的 Wang 侧子集实现，不是上游 SDK 移植。mysql / dborm 的 SQL builder 与 pool/session AOT 通过，wire client 未打通前保持 partial。清单与规则见 <code>docs/libraries.md</code>。</p>
+      <p class="section-lede">官方二方库按独立仓库维护。清单见 <code>libraries/libraries.json</code>，验收时分别运行解释器与 Cranelift 原生测试；缺失仓库不计为通过。依赖写法和支持范围见 <code>docs/libraries.md</code>。</p>
 
       <div class="cta-band reveal">
         <div><p class="section-no">SYNC</p><h3>一条命令拉齐官方库。</h3><p>不是 submodule。已有工作区不被覆盖，缺失远端只警告不破坏本地仓库。</p></div>

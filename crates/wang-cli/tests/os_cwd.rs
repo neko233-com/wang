@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
-use wang_core::{codegen::generate_with_plugins, driver::build_sources};
+mod support;
 
 struct Fixture(PathBuf);
 
@@ -14,29 +14,9 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn cpp_directory_bridge_shares_only_path_checks() {
-    let emit = |body: &str| {
-        let files = [("main.wang".to_string(), format!("fn main() {{ {body} }}"))];
-        let project = build_sources("main.wang", &files).unwrap();
-        generate_with_plugins(&project, false).unwrap()
-    };
-    let query = emit("Sys.OsCwd();");
-    assert!(!query.contains("namespace cpp_path {"));
-    assert!(!query.contains("#define WANG_CPP_OS_SET_CWD"));
-    let cwd = emit(r#"Sys.OsSetCwd(".");"#);
-    assert!(cwd.contains("#define WANG_CPP_OS_SET_CWD"));
-    assert!(cwd.contains("namespace cpp_path {"));
-    assert!(!cwd.contains("namespace cpp_fs {"));
-    assert!(!cwd.contains("w_fs_builtin("));
-    let both = emit(r#"Sys.OsSetCwd("."); Sys.FsReadText("marker");"#);
-    assert_eq!(both.matches("namespace cpp_path {").count(), 1);
-    assert!(both.contains("namespace cpp_fs {"));
-}
-
-#[test]
-fn cpp_cwd_matches_vm_for_isolated_and_default_roots() {
+fn source_and_archive_cwd_match_for_isolated_and_default_roots() {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("wang-cpp-cwd-{}-{stamp}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("wang-cwd-{}-{stamp}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let fixture = Fixture(dir);
     let dir = &fixture.0;
@@ -116,20 +96,11 @@ fn main() {
 }
 "#).unwrap();
     let wang = env!("CARGO_BIN_EXE_wang");
-    let build = Command::new(wang).current_dir(dir).env_remove("WANG_SANDBOX")
-        .args(["build-cpp", "cwd_probe.wang", "--no-plugins", "-o", "cpp"])
-        .output().unwrap();
-    assert!(build.status.success(), "{build:?}");
-    let app = dir.join("cpp").join(format!("cwd_probe{}", std::env::consts::EXE_SUFFIX));
+    let archive = support::build_archive(dir, "cwd_probe.wang");
     for explicit in [true, false] {
-        for cpp in [false, true] {
-            let mut command = if cpp {
-                Command::new(&app)
-            } else {
-                let mut c = Command::new(wang);
-                c.arg("run").arg(&source).arg("--");
-                c
-            };
+        for input in [&source, &archive] {
+            let mut command = Command::new(wang);
+            command.arg("run").arg(input).arg("--");
             if explicit {
                 command.current_dir(dir).env("WANG_SANDBOX", &root);
             } else {
@@ -138,9 +109,9 @@ fn main() {
             command.arg(&outside);
             if links { command.arg("links"); }
             let run = command.output().unwrap();
-            assert!(run.status.success(), "cpp={cpp} explicit={explicit}: {run:?}");
+            assert!(run.status.success(), "input={input:?} explicit={explicit}: {run:?}");
             assert_eq!(run.stdout, b"cwd ok\n");
-            assert!(run.stderr.is_empty(), "{run:?}");
+            assert!(support::app_stderr(&run.stderr, input == &archive).is_empty(), "{run:?}");
             assert!(!root.join("absent").exists());
         }
     }

@@ -1,0 +1,50 @@
+import soa;
+
+fn twice(value: int32x4) -> int32x4 {
+    return Simd.Mul(value, Simd.Int32x4(2, 2, 2, 2));
+}
+
+@test
+fn value_layout_and_wrap() {
+    let original = Simd.Int32x4(-2147483648, -1, 0, 2147483647);
+    var copy = original;
+    copy = Simd.Add(copy, Simd.Int32x4(-1, 1, -1, 1));
+    AssertEq(Simd.SizeOf(copy), 16);
+    AssertEq(Simd.AlignOf(copy), 16);
+    AssertEq(Simd.Lane(copy, 0), 2147483647);
+    AssertEq(Simd.Lane(copy, 1), 0);
+    AssertEq(Simd.Lane(copy, 2), -1);
+    AssertEq(Simd.Lane(copy, 3), -2147483648);
+    Assert(original != copy);
+    Assert(twice(original) == Simd.Int32x4(0, -2, 0, -2));
+    Assert(Simd.Sub(copy, original) == Simd.Int32x4(-1, 1, -1, 1));
+}
+
+@test
+fn dense_columns_and_scalar_tail() {
+    let table = soa.int32_table(5, 2);
+    AssertEq(table.data.Len(), 40);
+    table.store4(1, 0, Simd.Int32x4(1, -2, 3, -4));
+    table.set(0, 4, 9);
+    let snapshot = table.load4(1, 0);
+    table.set(1, 0, 77);
+    table.store4(0, 0, twice(snapshot));
+    AssertEq(table.get(0, 3), -8);
+    AssertEq(table.get(0, 4), 9);
+    AssertEq(table.get(1, 0), 77);
+    AssertEq(table.get(1, 4), 0);
+    AssertEq(Crypto.HexEncode(table.data), "02000000fcffffff06000000f8ffffff090000004d000000feffffff03000000fcffffff00000000");
+    AssertEq(soa.int32_table(0, 2).data.Len(), 0);
+}
+
+@test
+fn unaligned_snapshot() {
+    let raw = Bytes.New(18);
+    let value = Simd.Int32x4(1, -1, 2, -2);
+    Simd.Store(raw, 1, value);
+    let copy = Simd.Load(raw, 1);
+    raw[1] = 3;
+    Assert(value == copy);
+    AssertEq(raw[0], 0);
+    AssertEq(raw[17], 0);
+}

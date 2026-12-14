@@ -43,7 +43,7 @@
   var TYPES = {
     void: 1, bool: 1, i8: 1, i16: 1, i32: 1, i64: 1, u8: 1, u16: 1, u32: 1, u64: 1,
     f32: 1, f64: 1, float: 1, float32: 1, float64: 1, double: 1,
-    int: 1, int8: 1, int16: 1, int32: 1, int64: 1, uint: 1, uint8: 1, uint16: 1,
+    int: 1, int8: 1, int16: 1, int32: 1, int32x4: 1, int64: 1, uint: 1, uint8: 1, uint16: 1,
     uint32: 1, uint64: 1, byte: 1, bytes: 1, rune: 1, string: 1, json: 1, any: 1,
     List: 1, Map: 1, Set: 1, Queue: 1, ReadOnlyList: 1, ReadOnlyMap: 1, ReadOnlySet: 1
   };
@@ -51,7 +51,7 @@
     io: 1, fs: 1, os: 1, env: 1, proc: 1, json: 1, yaml: 1, toml: 1, math: 1,
     time: 1, random: 1, net: 1, ws: 1, reflect: 1, list: 1, map: 1, set: 1,
     queue: 1, str: 1, log: 1, uuid: 1, crypto: 1, compress: 1, http: 1,
-    datetime: 1, cron: 1, cli: 1, stopwatch: 1, table: 1, redis: 1, cache: 1,
+    Simd: 1, Io: 1, Bytes: 1, soa: 1, datetime: 1, cron: 1, cli: 1, stopwatch: 1, table: 1, redis: 1, cache: 1,
     guava: 1, dborm: 1, mysql: 1, gc: 1
   };
   var BUILTIN_FNS = { panic: 1, assert: 1, assert_eq: 1, assert_ne: 1 };

@@ -27,13 +27,24 @@
 
 ## Requirements
 
+### Requirement: Packed int32 vector values
+The checker MUST distinguish int32x4 values from scalars. Each vector MUST contain four int32 lanes with a 16-byte payload and alignment. VM arithmetic MUST wrap per lane and Cranelift MUST lower the same operations to native vector IR. Values copy on assignment, argument passing and return. No implicit scalar conversion is permitted. Vector fields, globals, boxing, collections, interface, extern, entry and task slots are forbidden.
+
+#### Scenario: Vector arithmetic
+- **WHEN** a program calls Simd.Int32x4 and applies Simd.Add, Simd.Sub or Simd.Mul
+- **THEN** Simd.Lane reads the new signed lane without modifying any input, and Simd.SizeOf and Simd.AlignOf report 16.
+
+#### Scenario: Invalid lane
+- **WHEN** Simd.Lane uses a nonliteral index or an index outside 0 through 3
+- **THEN** type checking fails before execution.
+
 ### Requirement: R1-primitive-types — 原始类型全表 [implemented]
 
-类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；它们没有兼容别名，诊断需给出对应全称。未列出的名字 MUST 解析为错误类型并产出诊断。
+类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int32x4`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；它们没有兼容别名，诊断需给出对应全称。未列出的名字 MUST 解析为错误类型并产出诊断。
 
 #### Scenario: R1-primitive-types 场景
 - **Given** 源码 `var n: int = 0;`，**When** 执行 `wang check examples\hello.wang` 所在包，**Then** 类型解析通过。
-- **Given** 源码 `var n: int32 = 0;`，**When** 检查，**Then** 诊断报未知类型，`int32` 不在 `from_name` 表内。
+- **Given** 源码 `var n: int32 = 0;`，**When** 检查，**Then** 类型解析通过。
 
 **R1-primitive-types 约束与验证依据**
 
@@ -47,7 +58,7 @@
 #### Scenario: R2-container-types 场景
 - **Given** `let xs: List<int> = List.New();`，**When** 运行 `examples\tour.wang`，**Then** 输出 `list len=5`，容器元素按 `int` 收窄。
 - **Given** `let scores: Map<string, int> = Map.New(); scores.set("wang", 100);`，**When** 运行，**Then** `scores.get("wang")` 返回 `100`。
-- **Given** `struct P { x: float64, y: float64 }`，**When** 检查，**Then** 结构体登记键为模块限定的 `P`，`Type::Struct(key)` 参与字面量构造校验（见 R6）。
+- **Given** `struct P { x: float32; y: float32; }`，**When** 检查，**Then** 结构体登记键为模块限定的 `P`，`Type::Struct(key)` 参与字面量构造校验（见 R6）。
 
 **R2-container-types 约束与验证依据**
 
@@ -123,7 +134,7 @@
 
 **R8-user-generic-class 约束与验证依据**
 
-- 依据：`crates/wang-core/src/parser.rs`（`parse_struct` 解析 `type_params`）、`ast.rs`（`StructDecl.type_params`）、`checker.rs`（`generic_params` 与 `Type::TypeParam`）、`interp.rs` / `codegen.rs` 的擦除路径
+- 依据：`crates/wang-core/src/parser.rs`（`parse_struct` 解析 `type_params`）、`ast.rs`（`StructDecl.type_params`）、`checker.rs`（`generic_params` 与 `Type::TypeParam`）、`interp.rs` / `wang-aot/src/lib.rs` 的擦除路径
 - 约束：当前是类型擦除，不做单态化；`T` 字段与返回值在检查期按 `Type::TypeParam`（内部擦除占位）处理，用户可见的 `any` 是另一条显式动态类型路径，不得混用。
 - 约束：类型参数约束、trait/interface bound 不在本需求；泛型函数见 R9。
 - 约束：泛型实例化仍走 `openspec/changes/<change-id>/` 流程扩展。
@@ -161,7 +172,7 @@
 - `Reflect.IsType(value, "T")` SHALL 作为下转前探测；支持原始类型、容器、`ReadOnly*`、类名、接口名与 `"any"`。
 - 内部泛型擦除占位 MUST 使用 `Type::TypeParam`，不得复用 `Type::Any`；`TypeParam` 保持双向兼容。
 
-- 依据：`crates/wang-core/src/types.rs`（`Type::Any` / `Type::TypeParam`）、`checker.rs`（`assignable` / `castable`）、`interp.rs`（`cast_value` / `checked_any_cast`）、`codegen.rs`（`w_cast_checked` / `w_cast_object` / `w_cast_interface`）、`builtins.rs`（`Reflect.IsType`）
+- 依据：`crates/wang-core/src/types.rs`（`Type::Any` / `Type::TypeParam`）、`checker.rs`（`assignable` / `castable`）、`interp.rs`（`cast_value` / `checked_any_cast`）、`builtins.rs`（`Reflect.IsType`）
 - 回归：`any_requires_an_explicit_downcast`、`any_does_not_flow_back_implicitly`、`any_downcast_is_checked_at_runtime`；`build/design-test.wang` 与 `build/design-iface.wang` 解释器/AOT 输出一致。
 
 ### Requirement: R11-readonly-field — `readonly` 字段 [implemented]
@@ -178,7 +189,7 @@ class 字段 SHALL 支持 `readonly name: Type;`：
 - 初始化后任何赋值/复合赋值 MUST 在检查期报 `field ... is readonly`。
 - 当前约束在共享 checker 完成；AOT 与解释器都不会执行非法赋值。`Reflect.FieldSet` 在解释器与 AOT 生成代码中也会拒绝 readonly 字段，与直接赋值一致。
 
-- 依据：`ast.rs`（`FieldDecl.readonly`）、`lexer.rs`（`Readonly`）、`parser.rs`（字段解析）、`checker.rs`（`StructDef.readonly_fields` 与赋值检查）、`builtins.rs` / `wang2cpp_runtime.hpp`（反射写入校验）
+- 依据：`ast.rs`（`FieldDecl.readonly`）、`lexer.rs`（`Readonly`）、`parser.rs`（字段解析）、`checker.rs`（`StructDef.readonly_fields` 与赋值检查）、`builtins.rs`（反射写入校验）
 - 回归：`readonly_fields_are_immutable_after_construction`、`readonly_fields_cannot_be_mutated_through_reflect`。
 
 ### Requirement: R12-read-only-collections — 只读集合契约 [implemented]
@@ -202,5 +213,12 @@ class 字段 SHALL 支持 `readonly name: Type;`：
 - 运行时 MUST 复用同一个 `List/Map/Set` 值，不增加包装；AOT 与 Wasm 同一行为。
 - 只读契约是内建类型，不是用户可声明的 `interface`；用户可声明接口仍走 `interface` 语法。
 
-- 依据：`types.rs`（`ReadOnlyList/Map/Set`）、`checker.rs`（`assignable`、`check_method` 只读表、索引读取、`check_linq_method`）、`interp.rs` / `codegen.rs` 默认值
+- 依据：`types.rs`（`ReadOnlyList/Map/Set`）、`checker.rs`（`assignable`、`check_method` 只读表、索引读取、`check_linq_method`）、`interp.rs` / `wang-aot/src/lib.rs` 默认值
 - 回归：`read_only_collections_expose_queries_but_reject_mutation`。
+
+### Requirement: Column-oriented int32 storage
+The built-in Wang package soa MUST group rows by column in a contiguous little-endian byte buffer. Simd.Load and Simd.Store MUST accept unaligned byte offsets, check the complete 16-byte window before access and copy by value. Invalid shapes, columns, rows and lane blocks MUST fail without modifying adjacent columns.
+
+#### Scenario: A tail is not a full vector
+- **WHEN** a column of five rows is followed by another column
+- **THEN** reading row four as a scalar succeeds, but a vector starting there fails even when the backing buffer has room.

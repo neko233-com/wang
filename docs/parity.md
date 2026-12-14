@@ -2,7 +2,7 @@
 
 > 快照：2026-12-10，Windows x64，debug CLI `wang 1.0.0`。
 > B4 / C6 后续源码状态：普通 JSON 根替换、路径方法与复制语义已写待验，见 [JSON](json.md)。原快照中 C++ 缺失 `Json.Set` 的错误保留作历史对照。
-> 后续源码变更（已写待验）：wang2cpp 参数、平台、时钟、标准流和文件读写见 [os](os.md) 与 [fs](fs.md)。下表 C5 等为历史探针结果，不是新候选的实测结论。
+> 历史列 C 对应已删除的后端，旧命令及修复清单不再适用。当前构建见[迁移说明](aot.md)，参数与文件行为见 [os](os.md) 和 [fs](fs.md)。
 > 探针目录：`build/parity/`（gitignored，不提交）；输出留档 `build/parity/out/`。
 > 规格：[`../openspec/specs/parity/spec.md`](../openspec/specs/parity/spec.md)。
 
@@ -16,7 +16,7 @@
 |---|---|---|
 | I | 解释器 | `wang run <file>.wang` |
 | N | Cranelift native AOT | `wang build-bin <file>.wang --backend native` |
-| C | wang2cpp AOT（正式维护） | `wang build-cpp <file>.wang` |
+| C | wang2cpp AOT（历史） | `wang build-cpp <file>.wang` |
 | W | Wasm | `wang build <file>.wang --target wasm` + Node 冒烟 |
 
 单元格四态：`一致` / `不一致: <描述>` / `显式拒绝: <错误文本>` / `未实现: [planned]`。

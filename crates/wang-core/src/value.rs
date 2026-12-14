@@ -5,6 +5,16 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value as JsonValue;
 
+/// Fixed layout of the vector payload, independent of the VM's tagged Value.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Int32x4(pub [i32; 4]);
+
+const _: () = {
+    assert!(std::mem::size_of::<Int32x4>() == 16);
+    assert!(std::mem::align_of::<Int32x4>() == 16);
+};
+
 #[derive(Clone, Debug)]
 pub struct Obj {
     pub key: String,
@@ -113,6 +123,10 @@ pub enum Value {
     Void,
     Bool(bool),
     Int(i64),
+    Int32x4(Int32x4),
+    /// Inline field bits in declaration order. The checked expression carries
+    /// the nominal type; these values never escape to erased or object slots.
+    Record([u32; 4]),
     UInt(u64),
     Float(f64),
     Str(Rc<str>),
@@ -231,6 +245,8 @@ impl Value {
             Value::Void => "void".to_string(),
             Value::Bool(_) => "bool".to_string(),
             Value::Int(_) => "int".to_string(),
+            Value::Int32x4(_) => "int32x4".to_string(),
+            Value::Record(_) => "value struct".to_string(),
             Value::UInt(_) => "uint".to_string(),
             Value::Float(_) => "float64".to_string(),
             Value::Str(_) => "string".to_string(),
@@ -259,6 +275,8 @@ impl Value {
             Value::Void => String::new(),
             Value::Bool(v) => v.to_string(),
             Value::Int(v) => v.to_string(),
+            Value::Int32x4(Int32x4([a, b, c, d])) => format!("int32x4({a}, {b}, {c}, {d})"),
+            Value::Record(_) => "<value struct>".to_string(),
             Value::UInt(v) => v.to_string(),
             Value::Float(v) => format_float(*v),
             Value::Str(s) => s.to_string(),
@@ -449,6 +467,7 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
         (Value::Void, Value::Void) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Int32x4(a), Value::Int32x4(b)) => a == b,
         (Value::UInt(a), Value::UInt(b)) => a == b,
         (Value::Float(a), Value::Float(b)) => a == b,
         (Value::Int(a), Value::UInt(b)) => *a >= 0 && *a as u64 == *b,
@@ -566,6 +585,19 @@ mod ownership_tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
+
+    #[test]
+    fn int32x4_clones_copy_all_lanes_and_reject_erasure() {
+        let original = Value::Int32x4(Int32x4([i32::MIN, -1, 0, i32::MAX]));
+        assert!(Shared::from_value(&original).is_err());
+        let mut copy = original.clone();
+        assert!(values_equal(&original, &copy));
+        let Value::Int32x4(v) = &mut copy else { panic!("expected vector") };
+        v.0[0] = 42;
+        assert!(!values_equal(&original, &copy));
+        assert_eq!(original.display(), "int32x4(-2147483648, -1, 0, 2147483647)");
+        assert!(original.as_i64().is_none());
+    }
 
     #[test]
     fn rc_count_clone_weak_then_drop_releases_once() {

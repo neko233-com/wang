@@ -27,4 +27,4 @@ fn main() {
 - 流式输入每条流新建 `validator()`。按顺序调用 `feed(chunk)`；true 表示到目前为止没有错误，可能还在等后续字节。输入结束必须调用 `finish()`，多次调用结果相同，未闭合序列此时失败。首次错误保留，此后 feed 返回 false。已成功结束后 feed 也返回 false，不会更改已结束的结果。
 - `completed()` 与 `error_at()` 返回 int64，分别为已完成的标量数和从流开头计算的首个坏序列位置；无错误为 -1。校验器仅保存计数和续字节条件，不保存输入引用。整段及分块均线性扫描，额外状态为常数。
 
-[实现](../crates/wang-core/stdlib/utf8.wang) · [边界与分块用例](../crates/wang-core/stdlib/tests/utf8.test.wang)。只用 Wang 及 Bytes 原语，不依赖 uri、文件、网络、反射或全局初始化。按需导入，未引用时不应进入应用模块图；宿主体积另验。解释器、归档、native、C++ 和六目标待集中验收，Wasm 为实验项。
+[实现](../crates/wang-core/stdlib/utf8.wang) · [边界与分块用例](../crates/wang-core/stdlib/tests/utf8.test.wang)。只用 Wang 及 Bytes 原语，不依赖 uri、文件、网络、反射或全局初始化。按需导入，未引用时不应进入应用模块图；宿主体积另验。解释器、归档、native 和六目标待集中验收，Wasm 为实验项。

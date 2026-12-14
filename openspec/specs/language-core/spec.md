@@ -74,7 +74,7 @@ implements import in interface let new pub readonly return struct true val var w
 - **THEN** 拒绝将关键字当作变量名。
 
 ### Requirement: Nominal integer enum constants
-The checker MUST register all enum declarations before resolving signatures, require at least one explicitly valued variant, and reject duplicate names and values. VM, source archives, wang2cpp and Cranelift MUST use the same signed integer representation for a resolved constant without executing its qualifier.
+The checker MUST register all enum declarations before resolving signatures, require at least one explicitly valued variant, and reject duplicate names and values. VM, source archives and Cranelift MUST use the same signed integer representation for a resolved constant without executing its qualifier.
 
 #### Scenario: Forward and imported access
 - **WHEN** a function uses a later local enum or an exported enum through `alias.Type.Variant`
@@ -143,6 +143,14 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 ### Requirement: R7-decl-class — class / struct 与成员 [implemented]，方法体内运算 [partial]
 
 `class` 与 `struct` MUST 解析为同一 AST 节点 `StructDecl`；类体内 MUST 支持字段（`name: Type;` 或 `readonly name: Type;`）与方法（`fn name(params) -> Ret { ... }`）。字段分隔符 MUST 只接受 `;`；字段位置写 `,` MUST 报 `field separator must be \`;\`, not \`,\``。结构体字面量 `new T { f: v, ... }` 条目之间用 `,` 分隔。
+
+#### Scenario: 小型值结构与引用类
+- **WHEN** `struct Point { x: int32; y: float32; }` 以 `new Point { x: 7, y: 2.5 }` 初始化，并经局部绑定、普通函数参数和返回值传递
+- **THEN** 检查器 MUST 保留名义类型，解释器与原生后端 MUST 按字段声明顺序求值并按值复制。所有字段只读，允许 `var` 整体重新赋值；原值不受影响。`class` 的对象引用语义不变。
+
+#### Scenario: 值结构的表示与边界
+- **WHEN** 使用 `struct` 而不是 `class` 声明类型
+- **THEN** AST 与检查器定义 MUST 保留 `is_value`。仅接受 1–4 个 `int32` 或 `float32` 字段，每个字段必须恰好初始化一次。内部使用四个 32 位槽位，未用槽位清零；此表示不是外部 ABI。拒绝泛型结构、方法、接口实现、嵌套、字段写入、全局、容器、装箱、类型擦除、跨任务、入口和 FFI 签名。值结构不参与对象反射，不支持直接比较、打印或插值；请逐字段访问。
 
 #### Scenario: R7-decl-class 场景
 - **Given** `class A { n: int; fn get() -> int { return self.n; } }` 与 `let a = new A { n: 7 };`，**When** 运行 `Io.Println("v={a.get()}")`，**Then** 输出 `v=7`。
@@ -328,7 +336,7 @@ Windows 自研链接器 MUST 在生成 EXE 之前拒绝未解析的内部 wang_ 
 - **THEN** 链接失败并提示更新资产，不能产生加载失败的可执行文件。
 
 ### Requirement: Contextual match expressions
-Wang MUST recognize `match (subject) { pattern [if (guard)] => expression, ... }` as a value expression without reserving the identifier `match`. VM, archives, wang2cpp and Cranelift SHALL preserve a single subject evaluation, ordered pattern/guard tests, and evaluation of only the winning expression. All arms participate in type checking and retention analysis.
+Wang MUST recognize `match (subject) { pattern [if (guard)] => expression, ... }` as a value expression without reserving the identifier `match`. VM, archives and Cranelift SHALL preserve a single subject evaluation, ordered pattern/guard tests, and evaluation of only the winning expression. All arms participate in type checking and retention analysis.
 
 #### Scenario: Exhaustiveness and reachability
 - **WHEN** matching a boolean or nominal enum without a wildcard

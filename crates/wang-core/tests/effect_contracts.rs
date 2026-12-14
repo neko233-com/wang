@@ -1,0 +1,125 @@
+use wang_core::driver::build_sources;
+use wang_core::source::Diagnostic;
+
+fn reject(source: &str, code: &str) -> Diagnostic {
+    let text = format!("{source}\nfn main() {{}}");
+    let files = [("main.wang".into(), text)];
+    let errors = build_sources("main.wang", &files).err().expect(source);
+    assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+    let error = errors.into_iter().next().unwrap();
+    assert_eq!(error.code.as_deref(), Some(code), "{source}: {error:?}");
+    error
+}
+
+#[test]
+fn verified_calls_include_unannotated_helpers_and_local_mutation() {
+    let main = r#"
+        import "maths.wang" as m;
+        @NoAlloc @NoBlock @Pure @Deterministic @NoPanic
+        fn score(n: int32) -> int32 {
+            var result = m.Twice(n);
+            if (n > 0) { result += m.Twice(1); }
+            return result;
+        }
+        @NoAlloc @NoPanic
+        fn first(v: int32x4) -> int32 {
+            return Simd.Lane(Simd.Add(v, v), 0);
+        }
+        @Custom("keep") fn main() { Io.Println(score(5)); }
+    "#;
+    let helper = "pub fn Twice(x: int32) -> int32 { return x + x; }";
+    let files = [
+        ("main.wang".into(), main.into()),
+        ("maths.wang".into(), helper.into()),
+    ];
+    build_sources("main.wang", &files).expect("scalar computations must be provable");
+}
+
+#[test]
+fn ordinary_calls_are_resolved_by_module_not_spelling() {
+    let main = r#"import "other.wang" as dep;
+fn work() {}
+fn middle() { dep.Run(); }
+@Pure fn unused() { middle(); }
+fn main() {}
+"#;
+    let other = "pub fn Run() { work(); } fn work() { Io.Println(7); }";
+    let files = [
+        ("main.wang".into(), main.into()),
+        ("other.wang".into(), other.into()),
+    ];
+    let errors = build_sources("main.wang", &files).err().expect("hidden IO");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let d = &errors[0];
+    assert_eq!(d.code.as_deref(), Some("E_EFFECT_UNPROVEN"), "{d:?}");
+    assert_eq!(d.span.unwrap().start as usize, main.find("@Pure").unwrap());
+    assert!(d.file.as_ref().unwrap().path.ends_with("main.wang"));
+    for name in ["unused", "middle", "Run", "work", "Io.Println"] {
+        assert!(d.message.contains(name), "{d:?}");
+    }
+}
+
+#[test]
+fn reject_unsupported_promises_targets_and_arguments() {
+    for name in ["MainThread", "ThreadSafe", "HotReloadable"] {
+        reject(&format!("@{name} fn f() {{}}"), "E_EFFECT_UNSUPPORTED");
+    }
+    for source in [
+        "@Pure var global: int32 = 0;",
+        "@NoBlock class C { x: int32; }",
+        "class C { @NoPanic x: int32; }",
+        "class C { @Pure fn read() -> int32 { return 1; } }",
+        "@NoAlloc extern fn foreign() -> int32;",
+        "@Pure async fn later() {}",
+        "@Pure fn identity<T>(x: T) -> T { return x; }",
+    ] {
+        reject(source, "E_EFFECT_TARGET");
+    }
+    reject("@NoAlloc(true) fn f() {}", "E_EFFECT_ARGUMENTS");
+}
+
+#[test]
+fn hidden_effects_in_arguments_branches_and_cycles_are_not_proofs() {
+    for source in [
+        r#"@NoAlloc fn f() { let text = "bytes"; }"#,
+        "@NoBlock fn f() { if (false) { Time.SleepMs(1); } }",
+        "@NoBlock fn f() { while (false) {} }",
+        "@Pure fn f() { var n = 0; if (true) { n += 1; } else { Io.Println(n); } }",
+        "var x: int32 = 0; @Pure fn f() { x = 1; }",
+        "var x: int32 = 0; @Deterministic fn f() -> int32 { return x; }",
+        "fn take(x: int64) {} @Deterministic fn f() { take(Time.NowMs()); }",
+        "@Deterministic fn f(n: float64) -> float64 { return n; }",
+        "@NoPanic fn f(x: int32) -> int32 { return 1 / x; }",
+        "@NoPanic fn f(x: int32) { var y = x; y %= x; }",
+        "@NoPanic fn f() { g(); } fn g() { f(); }",
+        "extern fn foreign(); @Pure fn f() { foreign(); }",
+    ] {
+        reject(source, "E_EFFECT_UNPROVEN");
+    }
+}
+
+#[test]
+fn the_cache_does_not_transfer_proofs_between_effects() {
+    let text = "@Pure @NoPanic fn f(x: int32) -> int32 { return 10 / x; }";
+    let d = reject(text, "E_EFFECT_UNPROVEN");
+    assert!(d.message.contains("@NoPanic"));
+    assert_eq!(
+        d.span.unwrap().start as usize,
+        text.find("@NoPanic").unwrap()
+    );
+}
+
+#[test]
+fn call_depth_is_checked_even_for_previously_proven_subtrees() {
+    let mut source = String::from("@Pure fn leaf() {}");
+    for i in 1..=64 {
+        let callee = if i == 1 {
+            "leaf".into()
+        } else {
+            format!("f{}", i - 1)
+        };
+        source.push_str(&format!("\n@Pure fn f{i}() {{ {callee}(); }}"));
+    }
+    let d = reject(&source, "E_EFFECT_UNPROVEN");
+    assert!(d.message.contains("64 functions"), "{d:?}");
+}

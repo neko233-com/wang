@@ -4,7 +4,7 @@
 
 > 范围：接口声明语法、显式实现校验、接口值可赋值性、解释器/AOT 的运行时类分派、容器中的接口值。
 > 不含：接口字段、默认方法体、泛型接口、结构化类型（鸭子类型）；这些需要独立规格。
-> 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`ast.rs`、`checker.rs`、`interp.rs`、`codegen.rs`、`wang2cpp_runtime.hpp`；示例 `examples/interface.wang`；文档 [`../../../docs/interface.md`](../../../docs/interface.md)。
+> 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`ast.rs`、`checker.rs`、`interp.rs`、`crates/wang-aot/src/lib.rs`；示例 `examples/interface.wang`；文档 [`../../../docs/interface.md`](../../../docs/interface.md)。
 
 ## 总览
 
@@ -13,7 +13,7 @@
 | R1-syntax | 接口声明与 `implements` 语法 | [implemented] |
 | R2-checking | 实现完整性、类型命名空间与可赋值性 | [implemented] |
 | R3-dispatch | 解释器按运行时类键分派 | [implemented] |
-| R4-aot | wang2cpp 接口分派与解释器一致 | [implemented] |
+| R4-aot | Cranelift 接口分派与解释器一致 | [partial] |
 | R5-container | 接口值进入 `List` 等容器 | [implemented] |
 | R6-boundaries | 不支持的接口形态 | [planned] |
 
@@ -60,14 +60,14 @@
 - **Given** `Shape s = Circle { r: 2.0 }`，**When** `s.area()`，**Then** 调用 `Circle::area` 并输出 `12.56636`。
 - **Given** 同一接口变量先后指向 `Circle` 与 `Rect`，**When** 调用 `area()`，**Then** 两次分别走各自实现。
 
-### Requirement: R4-aot — wang2cpp 接口分派与解释器一致 [implemented]
+### Requirement: R4-aot — Cranelift 接口分派与解释器一致 [partial]
 
-wang2cpp MUST 为每个接口方法生成按 `recv.cls` 匹配实现类的分派辅助函数；AOT 产物的接口调用结果 MUST 与解释器逐字节一致。
+Cranelift MUST 按接收对象的运行时类型 ID 分派到对应类方法。AOT 产物的接口调用结果 MUST 与解释器逐字节一致。值类型 `struct` 不参与类接口分派。
 
-- 依据：`codegen.rs::emit_interface_dispatch` / `interface_helper`、`wang2cpp_runtime.hpp`
+- 依据：`crates/wang-aot/src/lib.rs` 的 `Res::InterfaceMethod` 和 `type_id_of`、`runtime_types.c` 的对象类型标记。
 - 约束：分派辅助 MUST 覆盖检查期收集到的全部实现类；遗漏实现类视为代码生成缺陷。
 - 约束：AOT 产物不得把接口调用静态绑定到某个具体类。
-- 实测：`examples/interface.wang` 解释器与 AOT 均输出 `circle:12.56636` / `rect:12.0`。
+- 验收样例：`examples/interface.wang`；以本轮解释器输出为准，不复用其他后端的历史结果。
 
 #### Scenario: R4-aot 场景
 - **Given** `examples/interface.wang`，**When** `wang build --target native` 并运行产物，**Then** stdout 与 `wang run` 一致，退出码 0。
@@ -76,9 +76,9 @@ wang2cpp MUST 为每个接口方法生成按 `recv.cls` 匹配实现类的分派
 
 `List<T>` MUST 接受实现了 `T` 接口的类实例；`list.get(index)` MUST 返回接口类型的值；对取出的值调用接口方法 MUST 继续按运行时类分派。
 
-- 依据：`checker.rs`（容器元素可赋值性走 `assignable_to`）、`builtins.rs`（`List.get/set`）、`interp.rs` / `codegen.rs`（容器元素保留对象类键）
+- 依据：`checker.rs`（容器元素可赋值性走 `assignable_to`）、`builtins.rs`（`List.get/set`）、`interp.rs` / `crates/wang-aot/src/lib.rs`（容器元素保留对象类型信息）
 - 约束：`list.get` 越界 MUST 报 `get index out of bounds`；`list.set` 越界 MUST 报 `set index out of bounds`。
-- 实测：`List<Shape>` 装入 `Circle`，`list.get(0).area()` 在解释器与 AOT 均输出 `area=12.56636`。
+- 验收：`List<Shape>` 装入 `Circle`，取回后调用 `area()`，解释器与原生程序按实际类分派，逐字节比较结果。
 
 #### Scenario: R5-container 场景
 - **Given** `var shapes: List<Shape> = []; shapes.push(Circle { r: 2.0 });`，**When** `shapes.get(0).area()`，**Then** 输出 `12.56636`。

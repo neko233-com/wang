@@ -1,0 +1,51 @@
+// soa: dense int32 columns in a single little-endian buffer.
+import binary;
+
+fn byte_count(rows: int32, columns: int32) -> int32 {
+    if (rows < 0 || columns < 1) {
+        Panic("soa: invalid shape");
+        return 0;
+    }
+    if (rows > 536870911 / columns) {
+        Panic("soa: table too large");
+        return 0;
+    }
+    return rows * columns * 4;
+}
+
+pub class Int32Table {
+    readonly rows: int32;
+    readonly columns: int32;
+    readonly data: bytes;
+
+    fn offset(column: int32, row: int32, width: int32) -> int32 {
+        if (column < 0 || column >= self.columns || row < 0 || row > self.rows - width) {
+            Panic("soa: column or row out of bounds");
+        }
+        if (self.data.Len() != byte_count(self.rows, self.columns)) {
+            Panic("soa: inconsistent buffer size");
+        }
+        return (column * self.rows + row) * 4;
+    }
+
+    pub fn get(column: int32, row: int32) -> int32 {
+        return binary.read_signed_le(self.data, self.offset(column, row, 1), 4) as int32;
+    }
+
+    pub fn set(column: int32, row: int32, value: int32) {
+        binary.write_signed_le(self.data, self.offset(column, row, 1), 4, value as int64);
+    }
+
+    pub fn load4(column: int32, row: int32) -> int32x4 {
+        return Simd.Load(self.data, self.offset(column, row, 4));
+    }
+
+    pub fn store4(column: int32, row: int32, value: int32x4) {
+        Simd.Store(self.data, self.offset(column, row, 4), value);
+    }
+}
+
+pub fn int32_table(rows: int32, columns: int32) -> Int32Table {
+    let size = byte_count(rows, columns);
+    return new Int32Table { rows: rows, columns: columns, data: Bytes.New(size) };
+}

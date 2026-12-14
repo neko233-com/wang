@@ -1,0 +1,28 @@
+import fs;
+
+@test
+fn structured_events_use_literal_messages_and_sorted_fields() {
+    let dir = fs.temp_dir("structured-log");
+    let path = dir + "/events.log";
+    Log.Configure(path, "info", 1048576, 2);
+    Log.SetLogger("game");
+    Log.SetClock(0);
+    Log.SetMaxLines(0);
+    Log.SetAppender("file");
+    let fields = Json.Parse(r#"{"z":{"y":false,"a":1},"name":"猫"}"#);
+    Log.Event("debug", "filtered", fields);
+    Log.InfoFields(r#"joined {}"#, fields);
+    Log.Event("warning", "empty", Json.Parse(r#"{}"#));
+    Log.InfoFields("list", Json.Parse("[1,null]"));
+    Log.SetFormat("json");
+    Log.Event("ERROR", "left", fields);
+    Log.Flush();
+    let stamp = "1970-01-01T00:00:00.000Z ";
+    let joined = r#"INFO  [game] joined {} name="猫" z={"a":1,"y":false}"#;
+    let left = r#"{"timestamp":"1970-01-01T00:00:00.000Z","level":"ERROR","logger":"game","message":"left","fields":{"name":"猫","z":{"a":1,"y":false}},"stack":null,"code":null,"span":null}"#;
+    let expected = stamp + joined + "\n" + stamp + "WARN  [game] empty\n" + stamp + "INFO  [game] list fields=[1,null]\n" + left + "\n";
+    AssertEq(fs.read_text(path), expected);
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
+}

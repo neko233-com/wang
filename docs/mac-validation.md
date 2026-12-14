@@ -24,7 +24,7 @@ pwsh -NoProfile -File scripts/verify-wang-mac.ps1 -ZigPath (Get-Command zig).Sou
 
 1. 在 build/wang-随机值 下查看 cargo.log 和 files.txt，确认只传工作区编译、样例与测试需要的源文件、配置、库索引、资源及 Linux CLI。打包使用工作树，含未提交源码，不含 .git、Windows 编译目录或库仓库。远端比对 SHA-256 后解包。
 2. 仅在约定父目录创建本次唯一目录。Kiri 用 `docker --context kiri` 独立验证 Linux x86_64、静态产物、脚本、hello 和全仓解释器；不切换默认引擎。若 Linux 门禁失败，单独记录后继续原生验证。
-3. macOS 先确认 Darwin arm64。编译当前代码、运行 Rust 工作区、全仓 VM、串并行向量、脚本冒烟、wanglib、C++ 输出对拍、严格 native。任一门禁失败不算全绿，包括 unsupported；Docker 不替代 Darwin。 最后以原生 Release CLI 重跑五组引擎基准；结果带回本机同一报告目录的 samples.json、summary.csv、comparison.svg。
+3. macOS 先确认 Darwin arm64。编译当前代码、运行 Rust 工作区、全仓 VM、串并行向量、脚本冒烟、wanglib、Cranelift 输出对拍、严格 native。任一门禁失败不算全绿，包括 unsupported；Docker 不替代 Darwin。 最后以原生 Release CLI 重跑五组引擎基准；结果带回本机同一报告目录的 samples.json、summary.csv、comparison.svg。
 4. 查看本机报告目录下的 platform.log 和 status.txt。检查各 gate、退出码及 Cleaned 标记。清理前校验目录路径、所有者和 inode。仅清理本次目录、容器以及本次拉取且标识未变化的镜像；不执行全局清理。意外断网、终止等情况必须人工复核残留。
 
 Windows/Linux/macOS CI 同步加入[脚本冒烟](../scripts/script-smoke.ps1)，macOS 另跑全仓 VM。此处没有代替 macOS Intel、发布安装验证或六目标分发矩阵。

@@ -10,7 +10,7 @@ Wang adalah bahasa pemrograman untuk aplikasi klien gim, layanan server, dan ala
 
 ## Membangun dari kode sumber
 
-Pasang Rust stabil, Git, dan perangkat C/C++ untuk sistem Anda. Buka PowerShell 7 di direktori utama salinan repositori yang memuat fitur ini. Jalankan semua contoh dalam sesi yang sama.
+Pasang Rust stabil, Git, dan perangkat C untuk sistem Anda. Buka PowerShell 7 di direktori utama salinan repositori yang memuat fitur ini. Jalankan semua contoh dalam sesi yang sama.
 
 ```powershell
 cargo build --locked --release -p wang-cli
@@ -84,7 +84,9 @@ Simpan contoh ini sebagai `score.test.wang`. Jalur berkas menentukan grup. Gunak
 
 ## Distribusi dan penggantian modul
 
-`build-bin --backend native` memakai Cranelift. `--backend vm` menyertakan mesin virtual, sedangkan `build-cpp` memerlukan kompilator C++. Aplikasi induk yang mendukungnya dapat mengganti modul `.wanglib` hasil `build-lib`. `hot var` mempertahankan status yang dipilih, bukan mengganti sembarang kode native.
+`build-bin --backend native` menggunakan Cranelift, satu-satunya penghasil kode native. `--backend vm` menyertakan mesin virtual. Tipe `int32x4` memproses empat bilangan bulat sekaligus, sedangkan paket bawaan `soa` menyimpan data per kolom.
+
+Aplikasi induk yang mendukungnya dapat mengganti modul `.wanglib` hasil `build-lib`. `hot var` mempertahankan status yang dipilih, bukan mengganti sembarang kode native.
 
 Wasm berstatus [experimental]. Penghitungan referensi tidak membebaskan siklus referensi. Periksa keluaran dan kode keluar di setiap platform tujuan.
 

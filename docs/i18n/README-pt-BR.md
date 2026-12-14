@@ -10,7 +10,7 @@ Wang é uma linguagem de programação para clientes de jogos, serviços de back
 
 ## Compilar a partir do código-fonte
 
-Instale o Rust estável, o Git e as ferramentas de C/C++ da sua plataforma. Abra o PowerShell 7 na raiz de uma cópia do repositório que contenha esses recursos. Mantenha a mesma sessão para os próximos exemplos.
+Instale o Rust estável, o Git e as ferramentas de C da sua plataforma. Abra o PowerShell 7 na raiz de uma cópia do repositório que contenha esses recursos. Mantenha a mesma sessão para os próximos exemplos.
 
 ```powershell
 cargo build --locked --release -p wang-cli
@@ -84,7 +84,9 @@ Salve o exemplo em `score.test.wang`. O caminho define o grupo. Use `-j 8` para 
 
 ## Distribuição e atualização em tempo de execução
 
-`build-bin --backend native` usa o Cranelift. `--backend vm` inclui a máquina virtual e `build-cpp` requer um compilador C++. Um aplicativo hospedeiro compatível pode trocar módulos `.wanglib` gerados por `build-lib`. `hot var` preserva o estado selecionado, mas não substitui código nativo arbitrário.
+`build-bin --backend native` usa o Cranelift, o único gerador de código nativo. `--backend vm` inclui a máquina virtual. O tipo `int32x4` permite processar quatro inteiros de uma vez, e o pacote integrado `soa` armazena os dados por coluna.
+
+Um aplicativo hospedeiro compatível pode trocar módulos `.wanglib` gerados por `build-lib`. `hot var` preserva o estado selecionado, mas não substitui código nativo arbitrário.
 
 Wasm é [experimental]. A contagem de referências não libera ciclos. Confira a saída e o código de saída em cada plataforma de destino.
 

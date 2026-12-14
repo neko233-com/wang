@@ -117,18 +117,11 @@ v2 c=4 hp=120 level=3 label=v2-room extra=7
 
 此时 stdout 不出现坏包的 `bad` 输出，v2 继续服务，进程 PID 不变。
 
-### 1.7 插件宿主与体积对比 [implemented 于 wang2cpp 路径；build-bin LLVM 后端 blocked]
+### 1.7 原生插件宿主的边界
 
-- AOT 二进制默认内嵌/旁置插件宿主；`WANG_PLUGIN` 存在时引导 `wang_host.dll`（Windows）/ `libwang_host.dylib` / `libwang_host.so` 装载 `.wanglib`，`WANG_PLUGIN_ONCE=1` 只装一次，默认 watch。
-- `--no-plugins` 不旁置宿主，无插件引导代码路径。
-- 2026-12-07 debug 构建实测（`examples/hotpatch/stub.wang`，`build-cpp`）：
+支持插件引导的 Cranelift hosted runtime 可在设置 `WANG_PLUGIN` 时装载 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只装一次。`--no-plugins` 关闭原生插件引导。Windows x64 自链接 PE 的 freestanding 入口不能仅凭宿主字节已嵌入就判为支持热替换。
 
-| 产物 | exe | 宿主 | 合计 |
-|---|---|---|---|
-| 默认（含宿主） | 0.54 MB | 8.75 MB（wang_host.dll，debug） | 9.29 MB |
-| `--no-plugins` | 0.54 MB | 无 | 0.54 MB |
-
-> [blocked] `build-bin` 的 LLVM/native 后端在当前仓库命中无关限制 “AOT does not support mutable globals yet”（AOT 车道并行改动中）；上表体积与插件引导来自 `build-cpp`（wang2cpp）路径。VM bundle（`--vm`/runtime 回退）不内嵌宿主，不读 `WANG_PLUGIN`。
+验收要观察**同一进程**执行 v1、接收更新、执行 v2，并检查退出码。VM 直接重载与原生宿主引导是不同测试，不能互相代替。见 [Cranelift 插件说明](aot-cranelift.md)。
 
 `.wanglib` 是源码归档 + 解释执行，不是二进制；ABI 当前为 2，magic 为 `WANGLIB\x01` 后接 JSON header（entry/files/links/required/policy）。
 

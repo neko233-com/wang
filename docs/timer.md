@@ -54,4 +54,4 @@ fn main() {
 
 ## 消费和验收
 
-[房间示例](../examples/room_timers/README.md) 处理重连与分帧清理。[回归用例](../crates/wang-core/stdlib/tests/timer.test.wang) 覆盖预算、时钟、改期、容量、溢出和周期合并。无系统权限、初始化副作用或反射保留项；归档只需 timer 和 heap，拒绝 heap 将导致传递导入失败。未使用时两包均可不导入。解释器、native、wang2cpp、归档、最终产物裁剪和六个发布目标待集中验收；Wasm 为实验目标。
+[房间示例](../examples/room_timers/README.md) 处理重连与分帧清理。[回归用例](../crates/wang-core/stdlib/tests/timer.test.wang) 覆盖预算、时钟、改期、容量、溢出和周期合并。无系统权限、初始化副作用或反射保留项；归档只需 timer 和 heap，拒绝 heap 将导致传递导入失败。未使用时两包均可不导入。解释器、native、归档、最终产物裁剪和六个发布目标待集中验收；Wasm 为实验目标。

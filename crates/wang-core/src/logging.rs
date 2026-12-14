@@ -14,7 +14,7 @@
 //!
 //! The timestamp source is injectable (`set_clock`) so tests pin a fixed
 //! clock and produce byte-identical output across repeated runs and across
-//! the interpreter / native AOT / wang2cpp backends.
+//! the interpreter / native AOT backends.
 
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};

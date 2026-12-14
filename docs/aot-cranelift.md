@@ -1,14 +1,14 @@
-# Cranelift AOT：`wang build-bin`
+# Cranelift AOT：`wang build` 与 `wang build-bin`
 
-> 已写待验：只读反射元数据（含混合动态参数）、字符串数组显示和[反射裁剪证据](native-retention.md)。修改了 `runtime_types.c`，集中验收须先重建目标运行时；不能直接用旧预编译对象。wang2cpp 同为正式维护后端，独立验收。
+> 已写待验：只读反射元数据（含混合动态参数）、字符串数组显示和[反射裁剪证据](native-retention.md)。修改了 `runtime_types.c`，集中验收须先重建目标运行时；不能直接用旧预编译对象。
 
-> 当前 Windows x64 测试口径见 [测试运行器](testing.md) 和 [稳定计划](../PLAN.md)。以下各日期普查保留作历史快照。原生测试与 wang2cpp 是不同后端；Windows 上 `build-cpp -o build/app` 接受正斜杠，调用 MSVC 前统一为本地路径并保留 UNC。
+> 当前 Windows x64 测试口径见 [测试运行器](testing.md) 和 [稳定计划](../PLAN.md)。以下各日期普查保留作历史快照，不代表当前可用命令。
 
 2026-12-13，Windows x64 原生测试：`fs.normalize` 使用沙箱路径解析；`fs.join` 从根拼接相对路径并消解点段，末尾的 `..` 不留下多余分隔符；`io.read` 与 `Reader.read_chunk` 的请求上限均截到 1–1,048,576 字节。修改 `runtime_types.c` 后，先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force` 重建对象，再重新编译 CLI 后验证。
 
 > 状态：**[implemented: core subset]**。`wang build-bin` 有两条互斥后端：**native**（Cranelift 发射目标文件 + 链接原生可执行文件）与 **vm**（运行时 + 内嵌 `.wanglib` 载荷，解释执行）。后端由 `--backend auto|native|vm` 选择，默认 `auto`。
 >
-> `wang build-cpp`（wang2cpp → C++）仍是覆盖完整语言面的原生后端，见 [`./aot.md`](./aot.md)。本文只描述 `crates/wang-aot` 与 `crates/wang-cli/src/bundle.rs`。
+> `wang build` 与 `wang build --target native` 的 server/app 模式只走 Cranelift，不走 `auto` 降级。旧源码导出已删除，见[迁移说明及 BlackEngine 风险](aot.md#consumers)。
 
 ## 0. 两条后端路径与边界
 
@@ -16,7 +16,7 @@
 |---|---|---|
 | 产物 | 单文件原生可执行文件 | 当前 `wang` 运行时副本 + 尾部 `.wanglib` 载荷 + 固定 trailer |
 | 执行方式 | 机器码直跑，无解释器 | 启动时读 trailer，负载交给内置 VM 解释执行 |
-| 工具链依赖 | 宿主 C/C++ 工具链：Windows 走 MSVC（`vcvars64.bat` → `cl`），其它平台走 `cc` / `$CC`，交叉走 `TARGET_CC` | **零工具链**：不调用任何编译器、链接器，也不依赖同目录运行时文件；只读取 `current_exe()` |
+| 工具链依赖 | Windows x64 自链接 PE 可用内置目标文件；其余平台依赖目标工具链（MSVC、`cc` / `$CC` 或 `TARGET_CC`） | **零工具链**：不调用编译器、链接器，不依赖同目录运行时文件；读取 `current_exe()` |
 | 语言覆盖 | 本文 3.1 子集；3.2 特性构建期报错 | 完整语言面（与解释器一致） |
 | 性能定位 | 接近原生；无解释器分派与堆值装箱成本 | 解释器级别；启动与内存成本等于运行时本身 |
 | 产物体积（本机 debug，hello，见 §7） | 0.14 MB（`--no-plugins`）/ 8.91 MB（内嵌宿主） | 25.48 MB（内嵌整个 debug 运行时） |
@@ -40,7 +40,7 @@ Go 式 AOT 的核心不是“把源码塞进可执行文件”，而是：
 
 旧的 `build-bin` 是 “wang 运行时 + 尾部 `.wanglib`”：启动时读 trailer，把负载交给 VM。它打包快、语言覆盖完整，但不是 AOT，内存和启动成本都是解释器成本。
 
-Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / ELF / Mach-O 目标文件，再链接一个小型 C 运行时。没有 C++ 代码生成，没有 wang2cpp。
+Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / ELF / Mach-O 目标文件，再链接一个小型 C 运行时。不经过 C++ 代码生成。
 
 ## 2. 流水线
 
@@ -99,9 +99,9 @@ AOT（Cranelift）后端走 bump arena / 所有权模型，**没有可达性追�
 
 - 与解释器一致的部分：无环对象由引用计数即时释放；`reachable`/存活对象计数、子对象保留等断言在两端口径相同。
 - 历史差异：旧 `cycle collected` 输出随收集器一并废弃；不再有“native 恒为 0”的并列口径。
-- 测试口径：涉及旧环回收的用例已随收集器删除；若需 C++ 侧遗留 trial-deletion 行为，仅 wang2cpp 后端保留（`[blocked]` 待对齐）。
+- 测试口径：涉及旧环回收的用例已随收集器删除，环引用应由应用主动断开。
 
-遇到不支持的特性时，native 后端在构建期返回 `UnsupportedFeature` 错误（消息形如 `AOT does not support ...`）。这类错误**不可降级**：CLI 不会把它藏进 VM bundle，直接失败；要跑该程序需显式 `--backend vm`，或走 `build-cpp`（wang2cpp，完整语言面，需要 C++ 工具链）。`--target` 交叉构建失败同样直接上报。
+遇到不支持的特性时，native 后端在构建期返回 `UnsupportedFeature` 错误（消息形如 `AOT does not support ...`）。这类错误**不可降级**：CLI 不会把它藏进 VM bundle，直接失败；要跑该程序需显式 `--backend vm`，或用 `wang run` 解释执行。`--target` 交叉构建失败同样直接上报。
 
 ### 3.3 错误分类（供 CLI 判定是否降级）
 
@@ -160,13 +160,13 @@ pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full
 
 两端各发现 56,126 项，包含 `tests/eval_order.test.wang`、`tests/array_parity.test.wang`、`tests/selfhost_project.test.wang`、`tests/json_paths.test.wang`、`tests/replace_unicode.test.wang` 各 2 项、`tests/selfhost_compile.test.wang` 10 项和 `tests/native_string_order.test.wang` 1 项。Windows freestanding 的 `wang_str_cmp` 按无符号 UTF-8 字节逐一比较，共同前缀相等再看长度；不在内嵌零字节处停止。旧实现把高位为 1 的字节当成负数，导致自举编译器将清单中的中文误判为控制字符。
 
-字符串 `Replace` 使用非重叠匹配。空查找串在首尾及每个 Unicode 标量之间插入，空输入只插入一次。此前 Cranelift 和 C++ 在查找空串时直接返回原文，现与 VM 和自举 C 一致；回归入口为 `tests/replace_unicode.test.wang`。普通 JSON 的路径、代理对和基本格式化通过，不代表原生后端已覆盖所有浮点边界。
+字符串 `Replace` 使用非重叠匹配。空查找串在首尾及每个 Unicode 标量之间插入，空输入只插入一次。Cranelift 在查找空串时不再直接返回原文，现与 VM 和自举 C 一致；回归入口为 `tests/replace_unicode.test.wang`。普通 JSON 的路径、代理对和基本格式化通过，不代表原生后端已覆盖所有浮点边界。
 
-独立的 `selfhost/gates/compile.ps1` 在 VM、Cranelift 和 C++ 比对求值顺序、缓冲区及数组消费者，并检查三个非法 `Substr` 和七个数组错误场景的退出码、诊断和空 stdout。这里的 C++ 回归不等于对整个仓库执行 C++ 测试。
+独立的 `selfhost/gates/compile.ps1` 对照 VM、Cranelift 和子集编译器产物。求值顺序、缓冲区、数组以及错误场景的诊断和退出码按实际运行后端分别记账。
 
 Linux 使用 `pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full -Libraries 'wang-redis,wang-mysql,wang-cache,wang-guava'`。先跑仓库套件，再为编译器重建创建独立副本，避免二次发现内置包测试。省略 `-Libraries` 不复制独立库，不能与含库结果直接比较。
 
-本次包含集合回归 4 项、binary 内置包 4 项及当前四个独立库的 29 项，不同检出范围的总数不可直接比较。Windows 和 Linux 的 VM、Cranelift、wang2cpp 均运行了 `tests/collection_parity.test.wang` 所覆盖的四组断言：只读别名、集合清空与快照、GetOr 默认值及类型槽、环形队列跨界扩容。Windows 自研链接器遇到未定义的 `wang_` 内部符号会在链接阶段提示重建资产，不再把它们列入 kernel32 的导入表。改动 C 运行时后先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重建目标文件再构建 CLI。
+本次包含集合回归 4 项、binary 内置包 4 项及当前四个独立库的 29 项，不同检出范围的总数不可直接比较。历史记录：Windows 和 Linux 的 VM、Cranelift、旧版 wang2cpp 均运行了 `tests/collection_parity.test.wang` 所覆盖的四组断言：只读别名、集合清空与快照、GetOr 默认值及类型槽、环形队列跨界扩容。Windows 自研链接器遇到未定义的 `wang_` 内部符号会在链接阶段提示重建资产，不再把它们列入 kernel32 的导入表。改动 C 运行时后先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重建目标文件再构建 CLI。
 
 仅代表当前被选中的测试。macOS ARM64 完成 Rust 交叉检查及两个 C 运行时翻译单元的 Mach-O 目标编译，没有在 Mac 上运行。Linux 静态 musl 产物未验证成功加载动态库。
 
@@ -356,7 +356,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 ## 5. 插件：默认开启，可编译关闭
 
-以下是 **hosted runtime** 的插件启动流程。Windows x64 自链接 PE 的 freestanding 版本仍是占位入口，直接执行原生 main；追加宿主字节不等于已加载插件。Windows 热更示例使用 wang2cpp 与同目录的 wang_host.dll。验收时用 [进程内替换脚本](../scripts/verify-player-reload.ps1) 核对 v1 输出、v2 入队、同一进程实际运行 v2 并正常退出，不以入队通知单独判定成功。
+以下是 **hosted runtime** 的插件启动流程。Windows x64 自链接 PE 的 freestanding 版本仍是占位入口，直接执行原生 main；追加宿主字节不等于已加载插件。验收时用 [进程内替换脚本](../scripts/verify-player-reload.ps1) 核对 v1 输出、v2 入队、同一进程实际运行 v2 并正常退出，不以入队通知单独判定成功。
 
 1. 构建时读取 CLI 旁边的 `wang_host` 运行时，追加到可执行文件尾部（`[host][u64 长度]["WANGHOST"]`）；不生成巨型 C 数组，构建缓存仍然很小。
 2. 启动时读 `WANG_PLUGIN`；未设置时直接执行 AOT `main`，不解压任何文件。
@@ -526,7 +526,7 @@ Windows 的 `wang_win_os`、`wang_win_fs`、`wang_win_exec`、`wang_win_sync`、
 - 不支持的 `class` 在 `native`/`auto` 后端显式失败，不静默降级出 VM 包；
 - `--backend vm` 仍能产出 VM 包并运行；
 - `build-bin --mode lib` 拒绝；
-- `build-cpp --no-plugins` 不复制宿主。
+- `build` 默认与显式 `--target native` 都生成 `bin-aot`，禁用插件后运行实物，核对读写、工作目录、标准流及退出码；旧命令和源码导出选项必须拒绝（新增用例待验）。
 
 `crates/wang-cli/src/bundle.rs` 单测覆盖：载荷逐字节往返（含非 UTF8/ NUL 二进制）、纯运行时无载荷、损坏 trailer 拒绝、零长度载荷拒绝、bundle 套 bundle 替换旧 trailer、trailer 单独存在不构成 bundle、运行时与产物同路径拒绝。
 

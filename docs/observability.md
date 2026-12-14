@@ -7,7 +7,7 @@ library. This page states what is implemented per backend; anything marked
 
 ## Capability matrix
 
-| Signal | Interpreter | AOT native (`build-cpp`) | Wasm | Status |
+| Signal | Interpreter | AOT native (`build --target native`) | Wasm | Status |
 |---|---|---|---|---|
 | Function-level inclusive wall-time sampling | Yes, merged across scheduler workers | No instrumentation | No | `[implemented]` (interpreter only) |
 | `wang pprof` text report | Yes | n/a | n/a | `[implemented]` |

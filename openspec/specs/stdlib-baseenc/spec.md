@@ -32,4 +32,4 @@ The package MUST validate each (offset, length) byte window without wrapping, me
 #### Scenario: Distribution and policy
 
 - **WHEN** an app imports only `baseenc` through an alias
-- **THEN** package authorization uses its original name, the archive requires only that package, and VM, Cranelift and wang2cpp consume the same Wang source
+- **THEN** package authorization uses its original name, the archive requires only that package, and the VM and Cranelift consume the same Wang source

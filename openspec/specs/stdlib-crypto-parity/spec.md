@@ -25,7 +25,7 @@
 | 需求 | 主题 | 状态 |
 |---|---|---|
 | C1-api-shape | API 与 Go `crypto/*` 一一对应 | [planned] |
-| C2-hash | SHA-1/256/512、MD5（仅兼容） | [implemented] |
+| C2-hash | SHA-1/256/512、MD5（仅兼容） | [partial] Cranelift 支持 SHA-1/256；不得推断 SHA-512 和 MD5 可用 |
 | C3-mac-kdf | HMAC-SHA256、PBKDF2-SHA256（hex 语义与解释器一致） | [implemented] |
 | C4-aead | AES-256-GCM、ChaCha20-Poly1305 | [planned]（P0 / P2） |
 | C5-random | CSPRNG `crypto.random_bytes(n)` | [planned]（P0） |
@@ -33,7 +33,7 @@
 | C7-x509 | 证书 DER 解析与链校验 | [planned]（P2） |
 | C8-subtle | 恒定时间比较 `crypto.constant_time_eq` | [planned]（P0） |
 | C9-no-thirdparty | 不引入 OpenSSL/mbedTLS 等外部运行时 | [planned] |
-| C10-vectors | Go 生成的 NIST/RFC 向量，四后端逐字节一致 | [planned] |
+| C10-vectors | Go 生成的 NIST/RFC 向量；解释器与 Cranelift 逐字节比较，Wasm 单列 | [planned] |
 
 **约束**
 

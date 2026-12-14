@@ -37,4 +37,4 @@ fn main() {
 - 只接受已转义的 ASCII 路径、查询和片段。%HH 在此仅检查形状，解码为文本时才检查 UTF-8。主机为 ASCII 字母、数字和连字符构成的点分标签（单标签 1–63 字节，连字符不能位于两端，可有末尾根点），纯数字和点仅接受无多余前导零的四段 IPv4；方括号 IPv6 支持压缩和末尾 IPv4。不支持区标识、用户信息、IDNA 转换、其他协议或浏览器容错。
 - 错误码：bad_base、unsupported_scheme、missing_authority、userinfo、bad_host、bad_port（必须为 0–65535 的十进制数字）、bad_character、bad_escape。解析通过不代表允许跳转或请求；应用需按自身规则限制来源、请求字节数及字段数量。
 
-[Wang 实现](../crates/wang-core/stdlib/uri.wang) · [边界用例](../crates/wang-core/stdlib/tests/uri.test.wang)。只依赖 [utf8](utf8.md) 及 Bytes、List、Panic 等原语，无全局初始化副作用、反射根、文件或网络权限。输入与输出占用随文本长度增长，并非流式请求读取器。模块策略须允许传递导入 utf8；不导入 uri 不应保留其模块，实际链接体积另验。解释器、归档、native、C++ 和六目标待集中验收，Wasm 为实验项。
+[Wang 实现](../crates/wang-core/stdlib/uri.wang) · [边界用例](../crates/wang-core/stdlib/tests/uri.test.wang)。只依赖 [utf8](utf8.md) 及 Bytes、List、Panic 等原语，无全局初始化副作用、反射根、文件或网络权限。输入与输出占用随文本长度增长，并非流式请求读取器。模块策略须允许传递导入 utf8；不导入 uri 不应保留其模块，实际链接体积另验。解释器、归档、native 和六目标待集中验收，Wasm 为实验项。

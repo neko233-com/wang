@@ -80,7 +80,7 @@
 
 - native 解释器：R1–R4 全部可用（R2/R4 按上述限制标注）。
 - native AOT（Cranelift `build-bin`，Windows x64）：`Sys.FsSeek` 已对齐 `SetFilePointerEx`；open/read/write/close/stat 复用既有 C 运行时镜像；`writev`/`readv`/watch 原语经 Wang 层既有原语工作。
-- wang2cpp（`build-cpp`）：`Sys.FsSeek` 未在 C++ 运行时镜像，触达时显式报 `not implemented by the wang2cpp runtime yet`，不静默成功。
+- 其他原生平台按目标分别验收 `Sys.FsSeek` 和各个流原语，未支持的操作必须显式报错，不得只返回成功信封。
 - Wasm：`sys.*` 返回 `Unsupported` 信封。
 - 平台不支持时 MUST 显式错误，不能静默返回空值。
 

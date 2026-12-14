@@ -1,0 +1,23 @@
+fn compression_roundtrip(text: string) {
+    AssertEq(Compress.GunzipBase64(Compress.GzipBase64(text)), text);
+    AssertEq(Compress.UnzlibBase64(Compress.ZlibBase64(text)), text);
+}
+
+@test
+fn compress_empty_and_unicode() {
+    AssertEq(Len("王🙂A"), 3);
+    compression_roundtrip("");
+    compression_roundtrip("王🙂A");
+}
+
+@test
+fn compress_stored_block_boundaries() {
+    var data = "x";
+    while (Len(data) < 65536) {
+        data = data + data;
+    }
+    compression_roundtrip(data.Substr(0, 65535));
+    compression_roundtrip(data);
+    // Split one UTF-8 character across the first DEFLATE block boundary.
+    compression_roundtrip(data.Substr(0, 65534) + "王");
+}

@@ -107,8 +107,8 @@ let shader = r"vec3 p = position;";
 | `enum` | 显式整数枚举，见 §4.7 | `[partial]` 双后端待集中验收 |
 | `async` | 标记异步函数（顶层函数与类内方法均可） | `[implemented]`，见 §13 |
 | `await` | 异步求值表达式前缀，仅在 async 上下文合法 | `[implemented]`，见 §13 |
-| `struct` | 声明结构体（与 `class` 同一 AST 节点，兼容别名） | `[implemented]` |
-| `class` | 声明带行为的实体类型 | `[implemented]` |
+| `struct` | 声明按值复制、字段只读的小型数值结构，见 §5.3 | `[partial]` |
+| `class` | 声明引用类型，可定义字段与方法 | `[implemented]` |
 | `extern` | 声明外部函数（无函数体，以 `;` 结束） | `[implemented]` |
 | `pub` | 标记顶层项跨模块可见 | `[implemented]` |
 | `let` | 声明不可变绑定 | `[implemented]` |
@@ -142,14 +142,15 @@ let shader = r"vec3 p = position;";
 | `void` | 无返回值 / 无结果 |
 | `bool` | 布尔 |
 | `int` `int8` `int16` `int32` `int64` | 有符号整数；`int` 为 64 位 |
+| `int32x4` | 四路有符号整数向量，不隐式转换为标量；见文末「定长向量与列布局」 |
 | `uint` `uint8` `uint16` `uint32` `uint64` | 无符号整数；`uint` 为 64 位 |
 | `byte` | `uint8` 的别名 |
 | `byte[]` / `bytes` | 可变字节缓冲，按引用传递；不是普通数组 `[byte]`。只有 byte 支持后缀空方括号。见 [binary](binary.md) |
 | `rune` | `int32` 的别名，表示 Unicode 码点 |
-| `float` `float32` `float64` | 浮点；`float` 为 64 位 |
+| `float` `float32` `float64` | `float` 为 64 位。传给浮点参数的整数字面量按数值转换；`float32` 表达式和复合赋值逐步舍入，不延迟到存储时才舍入。 |
 | `string` | UTF-8 字符串 |
 | `json` | 动态 JSON 值（见 [`./stdlib.md`](./stdlib.md)） |
-| `any` | 顶层动态类型：任何值可隐式装入，取出必须显式 `as` 下转 |
+| `any` | 动态类型：可装箱值可隐式装入，取出必须显式 `as` 下转 |
 
 类型名只有表中列出的全称。`i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` 等短名不解析，检查期报 `unknown type` 并提示对应全称（如 `i64` → `int64`）。`build-bin`、解释器与 AOT 使用同一套类型解析。
 
@@ -165,7 +166,9 @@ let shader = r"vec3 p = position;";
 | `ReadOnlyList<T>` | 只读列表契约；`List<T>` / `[T]` 可赋值进来，拒绝 `push/pop/set/insert/remove/clear` |
 | `ReadOnlyMap<K, V>` | 只读映射契约；`Map<K, V>` 可赋值进来，拒绝 `set/remove/clear` |
 | `ReadOnlySet<T>` | 只读集合契约；`Set<T>` 可赋值进来，拒绝 `add/remove/clear` |
-| 结构体名 | 用户定义类型，内部以 `m0::Vec2` 形式的全限定键存储 |
+| 类型名 | 用户声明的 `class`、`struct`、接口或枚举，按声明身份区分 |
+
+**名称与类型键。** 两个模块可以各自声明 `Point`。即使显示名、字段和布局相同，它们也不是同一类型。`wang symbols` 中的 `qualified_name`（如 `m0::Point`）用于在本次工程内定位声明；`type_id` 是类型键，区分类型类别、限定声明，并递归编码容器元素、键值或函数签名中的类型。不要把显示名当作类型键，也不要将模块编号、类型键或布局指纹当作跨构建稳定的存档 ID。见[语言基础](foundation.md)。
 
 ### 4.3 字面量类型与泛型边界
 
@@ -224,7 +227,7 @@ fn main() {
 
 `any` 是显式的顶层动态类型，不是泛型擦除的内部占位符。规则：
 
-- 任何具体类型可隐式赋给 `any`：`let boxed: any = player;`
+- 类实例等可装箱的值可隐式赋给 `any`：`let boxed: any = player;`。值结构和 `int32x4` 不能装入 `any`，也不能通过 `as` 从 `any` 取出。
 - `any` 不能隐式流回具体类型：`let hp: int = boxed;` 是类型错误。
 - 下转必须显式 `as`：`let player = boxed as Player;`
 - 下转在运行时校验真实类型。类型不匹配时解释器、AOT、Wasm 都抛 `cannot cast ...`，不会静默变成 `0` 或空值。
@@ -355,7 +358,36 @@ extern fn native_add(a: int, b: int) -> int;
 
 ### 5.3 类与结构体
 
-`class` 与 `struct` 解析为同一个 AST 节点（`StructDecl`，含 `fields` 与 `methods`）。Wang 统一用 `class` 作为数据类型概念，`struct` 是兼容写法；新代码全部写 `class`，见 [`./style-guide.md`](./style-guide.md)。
+**共享对象用 `class`，独立数值副本用 `struct`。** 两者都用 `new T { ... }` 构造，但绑定、传参和返回时，前者传递对象引用，后者复制字段值。以下例子可保存为 `point.wang` 配合 §18 的查询命令使用。
+
+```wang
+struct Vector3 {
+    x: float32;
+    y: float32;
+    z: float32;
+}
+
+fn shift(p: Vector3) -> Vector3 {
+    return new Vector3 { x: p.x + 1.0, y: p.y, z: p.z };
+}
+
+fn main() {
+    let p = new Vector3 { x: 1.0, y: 2.0, z: 3.0 };
+    var q = p;
+    q = shift(q);
+    Io.Println(p.x);  // 1.0
+    Io.Println(q.x);  // 2.0
+}
+```
+
+值结构目前支持以下范围：
+
+- 必须有 1–4 个字段，类型只写 `int32` 或 `float32`。构造时必须显式初始化每个字段且仅一次。初始化表达式按字段声明顺序求值，即使字面量中的顺序不同。
+- 字段公开且只读。`var q` 可以整体重新赋值，不能写 `q.x = 2.0;`。按字段比较或打印；整值比较、打印、插值、装箱和反射构造不支持。
+- 可作局部值和普通同步非泛型函数的参数或返回值。不能声明方法、泛型结构或实现接口；不支持嵌套、存入类字段、全局、集合或泛型，也不能经入口、任务、接口、异步或外部函数签名传递。
+- 逻辑布局按声明顺序排布，每字段 4 字节，整体对齐 4 字节。`Vector3` 的三个字段偏移分别为 0、4、8，大小为 12 字节。后端寄存器中未使用的字节不计入大小；这不是 C ABI 或序列化格式。
+
+如果需要共享状态、方法、引用字段或递归数据结构，请改用类：
 
 ```wang
 class Point {
@@ -376,9 +408,9 @@ class Player {
 }
 ```
 
-字段声明以 `;` 结束；旧代码的 `,` 仍被解析器接受，但新代码与文档统一用 `;`。
+字段声明以 `;` 结束，初始化条目之间用 `,` 分隔。
 
-自引用类型（如树节点、双向关系）可直接写 `class Node { children: List<Node> }`：检查器先登记类型名再解析字段类型，因此 `List<Node>` / `Node` 字段在同类内可见。示例见 `examples/gc.wang`。
+自引用类型（如树节点、双向关系）可直接写 `class Node { children: List<Node>; }`：检查器先登记类型名再解析字段类型，因此 `List<Node>` / `Node` 字段在同类内可见。示例见 `examples/gc.wang`。
 
 #### 5.3.1 接口 `interface` 与 `implements`
 
@@ -404,7 +436,7 @@ fn measure(shape: Shape) -> float64 {
 - `implements A, B` 支持多个接口；跨模块写 `alias.Interface`。
 - 类必须实现接口声明的全部方法，参数与返回类型必须一致。
 - 只有显式 `implements` 的类值才能赋给接口参数；这是名义接口，不是 Go 的结构化匹配。
-- 接口调用按运行时类动态分派；解释器与 wang2cpp 都支持。
+- 接口调用按运行时类动态分派；解释器与原生后端均有支持。
 - 接口不能 `new`，没有字段。完整规则见 [`./interface.md`](./interface.md)。
 
 ### 5.4 字段
@@ -412,7 +444,7 @@ fn measure(shape: Shape) -> float64 {
 - 字段写法 `name: Type`，每个字段以分号 `;` 结束。字段位置写逗号 `,` 报 `field separator must be \`;\`, not \`,\``；缺结束符报 `` expected `;` after field ``。
 - 字段可挂注解（`FieldDecl.annotations`）。
 - 字段访问：`p.name`；索引访问见 §8.4。
-- 字段默认公开，直接读写，不需要 `getX()/setX()`。字段前写 `pub` 会显式报错（不支持字段可见性），方法前的 `pub` 可省略。
+- 字段默认公开，类字段默认可写，值结构字段始终只读。字段前写 `pub` 会显式报错（不支持字段可见性），方法前的 `pub` 可省略。
 - 不可变字段写 `readonly name: Type;`。`new Class { ... }` 初始化允许赋值，之后任何赋值（含复合赋值）检查期报 `field ... is readonly`。
 - `readonly` 是编译期约束；需要对外暴露只读视图时优先用 `ReadOnlyList` / `ReadOnlyMap` / `ReadOnlySet` 或返回副本。
 
@@ -491,13 +523,26 @@ pub fn lowercase_but_public() -> int { return 3; }
 ```wang
 @version("1")
 @system(phase = "update", order = 10)
-struct Enemy {
+class Enemy {
     @replicated(rate = 20)
     hp: int;
 }
 ```
 
-可标注目标：class/struct、字段、函数、全局变量（AST 中分别挂在 `StructDecl` / `FieldDecl` / `FnDecl` / `GlobalDecl` 上）。注解在运行期通过 `reflect.*` 读取，见 §10。
+普通注解可标注类型、字段、函数和全局变量。对象反射不包含值结构，详见 §11。
+
+### 5.9 编译期函数契约 [部分支持]
+
+```wang
+fn twice(n: int32) -> int32 { return n + n; }
+
+@NoAlloc @NoBlock @Pure @Deterministic @NoPanic
+fn score(n: int32) -> int32 { return twice(n) + 1; }
+```
+
+这些无参注解只用于普通同步非泛型函数，分别检查 Wang 层的分配、阻塞、外部状态依赖、确定性与可能失败的操作。检查器沿直接调用链分析函数体，包括未标注的 `twice`。即使 `score` 没有被入口调用，也要满足契约。
+
+检查范围是保守子集。例如 `@NoPanic` 拒绝除法和取模，`@NoBlock` 拒绝循环，`@Deterministic` 拒绝浮点。当前不接受值结构、动态分派、递归或 FFI；不能证明时报 `E_EFFECT_UNPROVEN`。`@MainThread`、`@ThreadSafe`、`@HotReloadable` 会被明确拒绝。完整边界与诊断见[编译期效果契约](effects.md)。
 
 ## 6. 语句
 
@@ -759,7 +804,7 @@ fn main(args: [string]) {
 
 ## 11. 注解与反射
 
-注解在编译期保留进工程元数据，运行期通过 `reflect` 命名空间查询（`[implemented]`，依据 `checker.rs` 元数据注册与 `builtins.rs`）。
+类、字段、函数和全局的注解可在运行期通过 `Reflect` 查询。值结构不进入对象反射表；查询字段偏移、大小或对齐请使用 §18 的 `wang layout`，不要用 `Reflect.New` 构造值结构。
 
 | 函数 | 用途 |
 |---|---|
@@ -887,7 +932,7 @@ fn main() {
 - `Task.Launch` 接受模块级函数引用；匿名闭包尚未支持。
 - native 的 `join()` 会占用当前 worker；在并行度为 1 的池里，协程 join 自己启动的另一个协程会死锁。主流程 join 不受影响。
 - Channel registry 目前不回收；长期运行且频繁创建通道的进程需要复用通道或等待后续 GC 集成。
-- Cranelift `build-bin` 已原生 lowering `Channel` / `Task` / `Cancellation` 与 `Task.Launch`（见 [`aot-cranelift.md`](aot-cranelift.md)）。仍不支持的语言构造返回结构化的 `UnsupportedFeature`：`--backend auto` 会打印一行原因并显式降级到自包含 VM 包（`--backend vm`），`--backend native` 直接失败，不会静默产出解释器级产物。`build-cpp`（wang2cpp）已生成这些运行时类型：`Channel` 用互斥锁 + 条件变量，`Task` 复用工作线程池，循环与阻塞通道操作带协作取消检查。
+- Cranelift `build-bin` 已原生 lowering `Channel` / `Task` / `Cancellation` 与 `Task.Launch`（见 [`aot-cranelift.md`](aot-cranelift.md)）。不支持的语言构造必须报错，不能通过 VM 回退掩盖。
 
 ## 13. 异步 async/await
 
@@ -990,15 +1035,16 @@ error: `await` is only allowed inside an `async fn`
 | 能力 | 状态 | 说明 / 依据 |
 |---|---|---|
 | 语法解析 / 类型检查 / 解释执行 | `[implemented]` | `examples/hello.wang`、`examples/tour.wang` 实机通过 |
-| class/struct + 字段 + 注解 | `[implemented]` | `examples/class.wang` |
+| class + 字段 + 注解 | `[implemented]` | `examples/class.wang` |
+| struct 数值副本 | `[partial]` | 仅限 1–4 个 `int32` / `float32` 字段；见 §5.3 与 [回归用例](../tests/value-struct.test.wang) |
 | class 方法（隐式 self，形参参与运算） | `[implemented]` | 21:25 实测 `dbl=8`、`add=3`，回归测试 `class_methods_dispatch_with_field_mutation`，见 §5.5 |
 | 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
 | 模块级热卸载 / 增量装载 | `[partial]` | loader 全量重解析 + VM 重装，无按模块替换 |
 | `wang func` 协程 | `[implemented]`（基础） | native 为可增长 M:N 工作线程池（运行到完成，`Task.Join` 阻塞时扩容；通道/休眠阻塞仍占用 worker）；wasm32 为单线程 FIFO 协作队列；`Channel` / `Task` / `CancellationToken` 与协作取消已接入，见 §12 / §12.1 |
 | `async/await` | `[implemented]`（语法 + 确定性求值） | `async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 可用；`await` 仅 async 上下文合法；并发仍用 `wang func`；状态机 / 调度器 / 取消 / 组合子 `[planned]`，见 §13 |
-| AOT / wang2cpp（native） | `[implemented]`（native） | `wang build-cpp` 产出可执行文件并跑通 hello/class/coroutine/tour/gc/interface/logging 七类；确定性输出逐字节一致、logging 去时间戳、coroutine 按事件集合比对，见 [`./aot.md`](./aot.md)。`wang build-bin` 默认走 Cranelift AOT（核心子集），`--vm` 保留旧运行时包 |
-| Wasm 目标 | `[implemented]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |
+| Cranelift AOT | `[partial]` | `wang build` 与 `wang build-bin --backend native` 均严格生成原生可执行文件；`build-bin --backend vm` 显式打包解释器。见 [AOT](aot.md)。 |
+| Wasm 目标 | `[experimental]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |
 | 并行测试 `wang test` | `[implemented]`（基础） | `@test` 收集 + `-j` 并发，见 §14 |
 | Taskfile 式 `wang task` | `[implemented]`（基础） | 根目录 `wang.tasks.toml` + `{{vars}}` / `{{args}}` 展开，任意子目录向上定位，见 §14 |
 | `as` 类型转换 | `[implemented]` | 解释器 / AOT / Wasm 实测，见 §7.6 |
@@ -1046,11 +1092,11 @@ fn main() {
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `where` | `fn(T) -> bool` | 同容器 `T` |
-| `map` | `fn(T) -> R` | 同容器 `R` |
-| `any` / `all` | `fn(T) -> bool` | `bool` |
-| `count` | 无 / `fn(T) -> bool` | `int` |
-| `first` | 无 / `fn(T) -> bool` | `T` |
+| `Where` | `fn(T) -> bool` | 同容器 `T` |
+| `Map` | `fn(T) -> R` | 同容器 `R` |
+| `Any` / `All` | `fn(T) -> bool` | `bool` |
+| `Count` | 无 / `fn(T) -> bool` | `int32` |
+| `First` | 无 / `fn(T) -> bool` | `T` |
 
 ```wang
 fn is_even(n: int) -> bool {
@@ -1063,32 +1109,53 @@ fn square(n: int) -> int {
 
 fn main() {
     let xs: List<int> = List.New();
-    xs.push(1);
-    xs.push(2);
-    xs.push(3);
-    xs.push(4);
-    let evens = xs.where(is_even);
+    xs.Push(1);
+    xs.Push(2);
+    xs.Push(3);
+    xs.Push(4);
+    let evens = xs.Where(is_even);
     Io.Println(evens);
-    Io.Println(evens.map(square));
-    Io.Println(xs.count(is_even));
+    Io.Println(evens.Map(square));
+    Io.Println(xs.Count(is_even));
 }
 ```
 
 边界：
 
-- 谓词是**命名函数引用**，不是匿名 lambda；`xs.where(x => x > 0)` 当前不支持（闭包 `[planned]`）。
-- 函数引用不可捕获局部变量，不能作为 `go` 参数。
-- `build-cpp` 会把命名谓词内联为循环；`build-bin`（Cranelift）尚不支持 `List` 与函数值。
+- 谓词是**命名函数引用**，不是匿名 lambda；`xs.Where(x => x > 0)` 当前不支持（闭包 `[planned]`）。
+- 函数引用不可捕获局部变量，不能作为 `wang func` 的参数传递。
+- 原生路径将命名函数查询编译为循环，不提供任意函数值装箱。
 
 ## 18. 参考命令
 
-```text
+以下查询以 §5.3 的 `point.wang` 为例，不运行 `main`、全局初始化表达式或构建钩子。每条命令输出一个 JSON 文档，先用 `format` 判断版本。前四条查询失败时退出码非零，检查 `ok` 和 `diagnostics`；`check --json` 不与 `--all` 或 `--error-format` 混用。
+
+| 命令 | 输出格式 | 用途与边界 |
+|---|---|---|
+| `wang check point.wang --json` | `wang-check/1` | 模块数、函数数和诊断；可加 `--ownership` 启用所有权检查 |
+| `wang layout point.wang --type Vector3 --json` | `wang-layout/1` | 逻辑数据大小、对齐、字段偏移与 `layout_hash`。省略 `--type` 列出值结构和 `int32x4`。类对象布局不公开 |
+| `wang symbols point.wang --json` | `wang-symbols/1` | 模块和声明，含符号身份、限定名、类型键和源码范围。短名有歧义时把 `qualified_name`（例如 `m0::Vector3`）传给 `layout --type` |
+| `wang ir point.wang --json` | `wang-ir/1` | 带类型的语句控制流图（`checked-statement-cfg`），可观察分支、回边、循环出口和返回。不是可执行字节码，不替代后端，也不承诺块编号稳定 |
+| `wang capabilities --json` | `wang-capabilities/1` | 当前编译器版本与能力清单，不探测本机工具链或硬件 |
+
+布局指纹包含字段名、字段类型、偏移、大小和对齐等信息。同一布局可以属于不同的名义类型，不能据此判定两个类型可以互换。详细约定见[语言基础](foundation.md)。
+
+其他常用命令：
+
+```powershell
 wang run examples/hello.wang
 wang check examples/hello.wang
-wang test examples/tests.wang -j 2
+wang test tests/value-struct.test.wang -j 2
+wang test tests/value-struct.test.wang --native
 wang task --list
 wang build examples/hello.wang --target native -o build
 wang version
 ```
 
 > 注意：仓库根目录本身不是包（无 `wang.toml`、无 `src/main.wang`），`wang check .` 会失败；检查示例请直接给文件路径。CLI 全量子命令见 [`./packages.md`](./packages.md)。
+
+## 定长向量与列布局
+
+`int32x4` 是按值复制的 4 路有符号整数，不是 `List<int32>`。例：`let v = Simd.Int32x4(1, 2, 3, 4);`。可用于局部变量、普通函数及方法的直接参数或返回值、打印、插值和整体相等比较。使用 `Simd.Add/Sub/Mul` 逐路回绕运算，`Simd.Lane(v, 2)` 读取第三路（下标必须为 0–3 字面量）。载荷大小与对齐均为 16 字节，布局查询也会对参数求值一次。
+
+向量不能存入类或值结构字段、全局、集合、泛型、`any`，不能通过接口、任务槽、入口或 extern 签名传递。自定义数值记录使用 §5.3 的 `struct`，它和向量有不同的布局与运算规则。需要持久保存大量向量时，用 [soa 分列存储](soa.md) 或 [Simd.Load / Store](stdlib.md) 访问小端字节窗口。

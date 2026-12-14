@@ -24,7 +24,7 @@
 
 ### Requirement: R1-value-sharing — 值共享与拷贝语义 [implemented]
 
-MUST 按 `value.rs` 的枚举表示实现赋值与传参：`Str` 为 `Rc<str>`（不可变字符串共享）；`Json/Array/List/Map/Set/Queue/Obj` 为 `Rc<RefCell<内部容器>>`（可变容器共享内部对象）；整数、浮点、布尔、`Void` 为值拷贝。
+MUST 按 `value.rs` 的枚举表示实现赋值与传参：`Str` 为 `Rc<str>`（不可变字符串共享）；`Json/Array/List/Map/Set/Queue/Obj` 为 `Rc<RefCell<内部容器>>`（可变容器共享内部对象）；整数、浮点、布尔、`Void`、`int32x4` 和紧凑 `struct` 按值复制。
 
 - 依据：`value.rs::Value` 各变体、`Value::str` 构造器
 - 约束 1：容器赋值与传参 MUST 共享同一 `RefCell`：对别名一侧 `push/set/put`，另一侧通过同一引用可见；当前不存在深拷贝内置操作。
@@ -50,7 +50,7 @@ MUST 按 `value.rs` 的枚举表示实现赋值与传参：`Str` 为 `Rc<str>`�
 
 ### Requirement: R3-cycle-collect — 循环引用回收 [removed]
 
-三个后端 MUST 使用无循环收集器的引用计数模型。
+解释器和 Cranelift 原生运行时 MUST 遵守无循环收集器的内存管理约束，不能把值结构当作受引用计数管理的类实例。
 
 #### Scenario: R3-cycle-collect 场景（新口径）
 - **Given** 两个列表 `a`、`b` 互 push 对方并丢弃，**When** 作用域退出，**Then** 无收集器回收该环；其 `Rc` 计数保持 ≥ 1，槽位存活至进程结束（leak by design）。
@@ -59,13 +59,13 @@ MUST 按 `value.rs` 的枚举表示实现赋值与传参：`Str` 为 `Rc<str>`�
 
 **R3-cycle-collect 约束与验证依据**
 
-trial-deletion 循环收集器已在三端（解释器 / native AOT / wang2cpp）全部拆除：`collect_cycles` / `Live` 边分析 / 根标记 / 容器 `clear()` 断环路径从解释器移除；native AOT 的 `wang_gc_collect` 桩与 Runtime 接线删除；`wang2cpp_runtime.hpp` 的 `w_gc_collect` trial-deletion 函数、`WHeapRegistry` 注册表、`w_track_*` 跟踪函数与 `gc.collect` 分派臂一并删除。运行时不再扫描引用、不做 mark-sweep、不打断环。
+解释器与 Cranelift 原生运行时都不使用 trial-deletion 循环收集器。不扫描引用、不做 mark-sweep，不通过清空容器打断环；引用环仍可能泄漏。紧凑 `struct` 是值，不是堆上引用对象。
 
 - 现状：无环垃圾仍由 `Rc` 引用计数即时回收；**互相引用形成的环引用是设计内泄漏（leak by design）**，进程存活期间不会被回收，直到 VM 销毁。
-- 依据：`value.rs` 仅保留被动弱槽注册表（`HEAP`，仅供 `wang analysis` 读存活槽位诊断，不遍历边、不清容器）；旧符号 `collect_cycles` / `GcStats` / `Live` / `heap_pointer` / `w_gc_collect` / `w_track_array` / `w_track_object` / `WHeapRegistry` 已从 `crates/` 三端移除。`examples/gc.wang` 经解释器与 `build-cpp` 产物逐字节一致复核。
+- 依据：`value.rs` 仅保留供 `wang analysis` 读取存活槽位的被动弱槽注册表，不遍历边、不清容器；`examples/gc.wang` MUST 分别在解释器与严格原生模式下运行，比较输出与退出码。
 - 约束 1：本切片 MUST NOT 引入新的 tracing GC、栈扫描或堆压缩；所有权/借用/arena 模型属 S1/S2/S3，不在本轮范围。
 - 约束 2：环引用的回收策略（显式 `rc/arc` 弱引用、帧 arena、所有权检查）在 S1/S2 落地前，文档 MUST 标 `planned`，不得宣称已自动回收。
-- 约束 3：三端口径一致——解释器、native AOT、wang2cpp 均不存在 trial-deletion 收集器；任何后端若重新出现引用跟踪/标记清扫代码，视为回退。
+- 约束 3：解释器和 Cranelift 原生运行时 MUST 均不含 trial-deletion 收集器；任何后端若重新出现引用跟踪或标记清扫代码，视为回退。
 
 ### Requirement: R4-hot-lifetime — 热更与全局持有下的对象存活 [implemented]
 
@@ -96,7 +96,7 @@ S0 移除了收集器 API 与自动触发路径：
 
 - `gc.collect` 不再是内置函数：解释器 `builtins.rs` 分派臂与 `checker.rs` 签名/命名空间登记均已删除；源码调用 `gc.collect()` 在 check 阶段按未知内置/命名空间报错，不静默回退成空操作。
 - 分配阈值（旧 `ALLOCATED` 计数 + `GC_THRESHOLD = 4096` 自动清扫）整套删除；`track()` 只登记弱槽供分析诊断，不再计数、不触发任何收集。
-- native AOT 的 `wang_gc_collect` 运行时桩与 Runtime 接线一并删除；`wang2cpp` 遗留的 `w_gc_collect` 函数、堆注册表与 `gc.collect` 分派臂已删除（三端一致，见 R3 约束 3）。
+- Cranelift 原生运行时不提供 `wang_gc_collect` 桩。调用已移除的 `gc.collect` 必须显式失败，不得当成空操作。
 
 - 依据：`value.rs`（无 `ALLOCATED` / `GC_THRESHOLD` / `collect_cycles`）、`builtins.rs`（无 `gc.collect` 臂）、`checker.rs`（无 `"gc"` 命名空间）、`wang-aot/src/lib.rs` 与 `runtime_types.c`（无 `wang_gc_collect`）
 - 约束 1：MUST NOT 重新引入隐藏的自动清扫阈值；无环回收只来自 `Rc` 强计数归零。

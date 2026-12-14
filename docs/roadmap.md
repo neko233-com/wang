@@ -1,5 +1,7 @@
 # Wang 1.0.0 能力缺口与验收路线图
 
+> 基础重构以 [25 项契约](foundation.md) 和 [主线 F0–F5](../PLAN.md) 为准。以下历史顺序与计数用于定位旧缺口，不代表当前版本状态。
+
 > 最新执行入口为 [Wang 语言项目总计划](../PLAN.md)。本页保留历史问题及验收条件；每个独立 PR 验证通过后合入 main。以下既有测试数字不代表正在修改的候选。
 > [长期架构决策](implementation-policy.md)：优先解决真实业务。“自托管”指 Wang 自己编写库、工具和 App。正式语言底座用 Rust，Linux 静态 musl；不要求编译器和运行时改写。
 
@@ -38,11 +40,11 @@
 
 | ID · 优先级 · 负责 | 能力 | 缺口或待裁决点 → 最小验收 |
 |---|---|---|
-| B01 P0 W2 | [parity](../openspec/specs/parity/spec.md) | 执行 PLAN F02/F03、N01–N06；补 Cranelift 独立能力矩阵，区分 VM 包、native 和 C++。同输入比较状态、字节、退出码和诊断；不得用 C++ 通过数证明 native |
-| B02 P0 W2 | [aot-wang2cpp](../openspec/specs/aot-wang2cpp/spec.md) | 复测标准库、参数借用与逃逸、数组、日志、反射、扩展和游戏宿主；覆盖 MSVC、GCC、Clang、Android NDK、Xcode、Web 工具链及运行结果。 |
+| B01 P0 W2 | [parity](../openspec/specs/parity/spec.md) | 区分解释器源码、VM 归档和 Cranelift；同输入比较状态、字节、退出码和诊断。VM 包不算原生通过 |
+| B02 P0 W2 | [原生构建迁移](aot.md#consumers) | 复测 Cranelift 标准库、参数借用与逃逸、数组、日志、反射和扩展。BlackEngine 旧玩家固定 `8cd2191`，宿主迁移后另验真实打包、快照和重载 |
 | B03 P0 W4 | [hot-reload-modules](../openspec/specs/hot-reload-modules/spec.md) | 整包替换已有基础；验证嵌套新增字段零值、默认值、删除告警、类型冲突、旧函数消失、并发活跃帧和切换失败保留旧状态。单模块增量及迁移钩子为 P2 |
 | B04 P0 W4 | [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md) | 固定归档头、大小上限、目标、ABI、依赖闭包和能力策略；损坏、截断、错误目标、签名或完整性失败不得安装。合法归档与源码结果一致 |
-| B05 P0 W4 | [aot-plugin-host](../openspec/specs/aot-plugin-host/spec.md) | 分别验证 Cranelift、wang2cpp 宿主及 `--no-plugins`；核验宿主负载来源、签名、ABI、在途请求和卸载时序。拒载时旧实例可继续服务，不能把内嵌 VM 称作原生插件执行 |
+| B05 P0 W4 | [aot-plugin-host](../openspec/specs/aot-plugin-host/spec.md) | 分别验证 Cranelift 插件宿主及 `--no-plugins`；核验宿主负载来源、签名、ABI、在途请求和卸载时序。拒载时旧实例可继续服务，不能把内嵌 VM 称作原生插件执行 |
 | B06 P0 W5 | [module-gating](../openspec/specs/module-gating/spec.md) | 配置继承、deny 优先、profile 透传、反射/动态入口与装载二次检查；负例触发 `E_MODULE_DENIED` 或明确装载拒绝，跨实例授权不互串 |
 | B07 P1 W3 | [module-trimming](../openspec/specs/module-trimming/spec.md) | 分开证明不可调用和产物中不存在；比较模块清单、初始化器、数据、能力域依赖及体积，可达引用被裁项必须构建失败 |
 | B08 P0 W3 | [ffi-dllimport](../openspec/specs/ffi-dllimport/spec.md) | 区分 FFI `ptr` 与未开放的通用 `*T`。校验实际参数、返回值、布局、调用约定、字符串生存期和未绑定 extern 间接调用；不支持的 ABI 明确拒绝，不伪造 0 |
@@ -59,10 +61,10 @@
 | S02 P0 W5 | [stdlib-fs](../openspec/specs/stdlib-fs/spec.md) | 跨 VM/worker 授权、路径规范化、链接与替换竞争、同目录原子写、失败清理；越界与未授权分开诊断，旧文件不被破坏。跨进程锁、完整 locale 和宿主 VFS 为 P2 |
 | S03 P0 W5 | [stdlib-io](../openspec/specs/stdlib-io/spec.md) | N03：Reader/Writer 句柄、短读写、seek、flush、EOF、关闭幂等、错误后回收。补轮询、文件观察与分散读写边界；重复打开关闭无句柄增长 |
 | S04 P0 W1 | [stdlib-sync](../openspec/specs/stdlib-sync/spec.md) | N06：屏障代际、锁竞争、超时、原子 CAS、Once、等待组；多轮验证计数准确、写者可前进和失败可退出 |
-| S05 P0 W2 | [stdlib-network](../openspec/specs/stdlib-network/spec.md) | TCP/UDP/WS 分客户端和服务端做回环，断连、拆包、半关闭、超时、端口复用、句柄回收和非文本载荷均有断言；区分 native、C++ 及 TLS 拒绝面 |
+| S05 P0 W2 | [stdlib-network](../openspec/specs/stdlib-network/spec.md) | TCP/UDP/WS 分客户端和服务端做回环，断连、拆包、半关闭、超时、端口复用、句柄回收和非文本载荷均有断言；区分解释器、native 及 TLS 拒绝面 |
 | S06 P1 W2 | [stdlib-server](../openspec/specs/stdlib-server/spec.md) | N01 后验帧长限制、畸形帧、慢客户端、并发上限、背压、请求取消与优雅停服；队列有界，单连接失败不拖垮服务。集群接口为 P2 |
 | S07 P1 W2 | [stdlib-serialization](../openspec/specs/stdlib-serialization/spec.md) | JSON/YAML 重复键、数字精度、转义、深度限制、空值、非法输入和往返；普通对象不擅自承诺有序，错误不返回伪造空对象 |
-| S08 P0 W2 | [json-order](../openspec/specs/json-order/spec.md) | N04：独立有序模型的插入、覆盖、嵌套和往返；三端同序列化字节，普通 JSON 行为不被改写 |
+| S08 P0 W2 | [json-order](../openspec/specs/json-order/spec.md) | N04：独立有序模型的插入、覆盖、嵌套和往返；VM 与 Cranelift 的序列化字节一致，普通 JSON 行为不被改写 |
 | S09 P1 W2 | [stdlib-platform](../openspec/specs/stdlib-platform/spec.md) | 覆盖数学边界、Unicode 索引、空搜索串 Replace、时间、随机、UUID、压缩、HTTP 明文与错误路径。区分 stored DEFLATE 和通用解压；HTTPS/WSS 不支持时必须显式拒绝，不允许明文降级 |
 | S10 P1 W2 | [stdlib-crypto-parity](../openspec/specs/stdlib-crypto-parity/spec.md) | 已公开哈希、HMAC、编码接口逐算法跑标准向量与负例；分清非安全随机和密码学随机。Go 全量对等、密钥格式扩展为 P2 |
 | S11 P1 W6 | [logging](../openspec/specs/logging/spec.md) | 级别、结构化字段、并发写入、滚动、磁盘满、权限不足和退出刷新；捕获控制台和文件，去时间戳后比对，日志不得包含凭证 |
@@ -82,7 +84,7 @@
 
 ## 5. 跨规格缺口（不另造已实现的规格）
 
-- **X01 P1 · W6 官方库**：[清单](../libraries/libraries.json)有 27 个外部库，不能据此声称 27 个均通过。当前工作区只有 redis/mysql/cache/guava 四个子目录；[任务配置](../wang.tasks.toml)的两条库任务也没有覆盖全部清单。先清点仓库、tag/commit 和缺失项，再逐库登记解释器、native、C++ 与真实服务端结果。先前记录的 `wang-orm` 缺失与 `wang-redis` API 差异需复测，禁止直接在主仓提交子库内容。
+- **X01 P1 · W6 官方库**：[清单](../libraries/libraries.json)有 27 个外部库，不能据此声称 27 个均通过。当前工作区只有 redis/mysql/cache/guava 四个子目录；[任务配置](../wang.tasks.toml)的两条库任务也没有覆盖全部清单。先清点仓库、tag/commit 和缺失项，再逐库登记解释器、native 与真实服务端结果。先前记录的 `wang-orm` 缺失与 `wang-redis` API 差异需复测，禁止直接在主仓提交子库内容。
 - **X02 P1 · W6 对外承诺**：清单中 8 个 partial 分开验收：`wang-orm` 关系与迁移；`wang-pg` TLS 与扩展查询；`wang-mysql` TLS、完整 SHA-2 认证和流式大结果；`wang-kafka` 传输与客户端；`wang-bytemsg233` 编解码与 schema；`wang-qcp` UDP、重传和会话；`wang-otel` 真网络导出；`wang-http` 网络与流式边界。P1 是核实承诺、补回归和标清边界，未承诺的协议扩展为 P2。Redis 不把 RESP2 子集称作完整客户端。
 - **X03 P1 · W5/W6 内置包**：注册表、源码、目录和测试必须同步。新增纯 Wang [bigint](bigint.md)、[decimal](decimal.md) 与受限工程导入策略已写待验。保留原始十包回归；完整时区库和终端事件循环为 P2。
 - **X04 P1 · 集成**：把 PLAN 的严格检查接入日常验证，存档失败样本、跨平台差异、性能历史与版本迁移说明。建立缺陷级别、受影响版本、安全修复通知及撤回机制。Rust 格式化和 clippy 先独立治理存量，再提议收紧门禁，不宣称已通过。

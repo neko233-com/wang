@@ -59,6 +59,7 @@
       <a href="#platform-stdlib">UUID / 密码学 / 压缩 / HTTP</a>
       <a href="#fs-os">内置 fs 与 os</a>
       <a href="#docker">容器与移动端</a>
+      <a href="#simd">SIMD 与列式存储</a>
       <a href="#build">AOT 与 Wasm</a>
       <a href="#packaging">打包模式</a>
       <a href="#embed">嵌入 C ABI</a>
@@ -80,7 +81,7 @@
         <p>一份 <code>.wang</code>，三种执行方式，一个语义基线。下面是能直接跑的最小闭环，不是概念稿。</p>
       </div>
 
-      <p class="doc-note">本页描述 <code>main</code> 分支，对应 <code>v1.0.0</code>。解释器、Cranelift AOT、热重载迁移矩阵与能力门禁、注解反射、泛型容器、协程、Git 包管理、内置 <code>fs</code>/<code>os</code>、嵌入 C ABI、<code>pprof</code>/<code>analysis</code>、server/app/lib 打包已落地；标 <code>[planned]</code> / <code>[partial]</code> / <code>[blocked]</code> 的条目尚未生产可用。Wasm 为可选实验目标。</p>
+      <p class="doc-note">本页描述 <code>1.0.0</code> 源码工作区，不代表已发布版本。解释器是语义基准，Cranelift 是唯一原生后端。WebAssembly 为可选实验目标；标有 <code>[planned]</code> / <code>[partial]</code> / <code>[blocked]</code> 的条目尚未生产可用。</p>
 
       <section id="install" class="docs-section">
         <h2>安装</h2>
@@ -132,8 +133,8 @@ heal -&gt; 120</code></pre>
             <tr><td><code>wang run file.wang</code></td><td>解释执行；<code>--watch</code> 运行中热重载</td></tr>
             <tr><td><code>wang run app.wanglib</code></td><td>装载归档执行；<code>--watch</code> 热替换</td></tr>
             <tr><td><code>wang check</code></td><td>解析 + 类型检查，不执行</td></tr>
-            <tr><td><code>wang build-bin</code></td><td><code>--backend auto|native|vm</code>（默认 auto）；原生 Cranelift AOT 或回退 VM 包，<code>--no-plugins</code> 极致性能</td></tr>
-            <tr><td><code>wang build-cpp</code></td><td>wang2cpp→ C++ → 平台原生二进制</td></tr>
+            <tr><td><code>wang build-bin</code></td><td><code>--backend auto|native|vm</code>（默认 auto）；原生编译或 VM 自包含包。<code>--no-plugins</code> 移除原生插件宿主。</td></tr>
+            <tr><td><code>wang build --target native</code></td><td>用 Cranelift 编译原生二进制，不自动改打 VM 包。</td></tr>
             <tr><td><code>wang build-lib</code></td><td>打包 <code>.wanglib</code> 源码归档</td></tr>
             <tr><td><code>wang build --target wasm</code></td><td>WebAssembly web bundle（可选实验目标，本轮不维护）</td></tr>
             <tr><td><code>wang build --mode server|app|lib</code></td><td>按交付场景选择打包模式；<code>--all</code> 处理 <code>wang.project.toml</code> 工作区全部成员</td></tr>
@@ -200,7 +201,7 @@ io.println(<span class="str">"hp={p.hp}"</span>);
 }
 
 <span class="kw">fn</span> <span class="fn">measure</span>(shape: <span class="type">Shape</span>) -&gt; <span class="type">float64</span> { <span class="kw">return</span> shape.area(); }</code></pre>
-        <p class="doc-note">解释器与 wang2cpp 都支持；接口方法不能带函数体，接口不能 <code>new</code>。完整规则见仓库 <code>docs/interface.md</code>。</p>
+        <p class="doc-note">接口方法不能带函数体，接口不能 <code>new</code>。完整规则见仓库 <code>docs/interface.md</code>。</p>
       </section>
 
       <section id="annotations" class="docs-section">
@@ -273,7 +274,7 @@ io.println(ro.len()); <span class="comment">// 2；ro.push(...) 编译错误</sp
 }
 
 io.println(<span class="str">"wang"</span>.shout()); <span class="comment">// WANG!</span></code></pre>
-        <p>数组与 <code>List&lt;T&gt;</code> 支持 <code>where</code> / <code>map</code> / <code>any</code> / <code>all</code> / <code>count</code> / <code>first</code>，谓词是命名函数引用；解释器、wang2cpp AOT 与 Wasm 同一套语义。</p>
+        <p>数组与 <code>List&lt;T&gt;</code> 支持 <code>where</code> / <code>map</code> / <code>any</code> / <code>all</code> / <code>count</code> / <code>first</code>，谓词是命名函数引用。</p>
         <pre><code><span class="kw">fn</span> <span class="fn">is_even</span>(n: <span class="type">int</span>) -&gt; <span class="type">bool</span> { <span class="kw">return</span> n % <span class="num">2</span> == <span class="num">0</span>; }
 <span class="kw">fn</span> <span class="fn">double</span>(n: <span class="type">int</span>) -&gt; <span class="type">int</span> { <span class="kw">return</span> n * <span class="num">2</span>; }
 
@@ -344,7 +345,7 @@ wang run app.wanglib --watch</code></pre>
 log.info(<span class="str">"server started"</span>);
 log.info_fields(<span class="str">"player joined"</span>, json.parse(<span class="str">r#"{"player":"Neko","level":42}"#</span>));</code></pre>
         <pre class="term"><code><span class="t-out">2026-12-06T15:47:49.745Z INFO  player joined level=42 player="Neko"</span></code></pre>
-        <p class="doc-note">native 解释器与 wang2cpp 都写文件；wasm 只有 console，传文件路径会显式报错。</p>
+        <p class="doc-note">解释器和 Cranelift 原生程序可写日志文件；Wasm 只有 console，传文件路径会显式报错。</p>
       </section>
 
       <section id="docker" class="docs-section">
@@ -360,25 +361,40 @@ wang build-lib . --target ios -o build/ios/game.wanglib</code></pre>
         <p class="doc-note">归档头记录 target；业务代码解释执行，不注入原生机器码。JNI / Objective-C 宿主桥接由 App 侧实现，平台合规边界见 <code>docs/mobile-hot-update.md</code>。</p>
       </section>
 
+      <section id="simd" class="docs-section">
+        <h2>显式 SIMD 与列式存储</h2>
+        <p><code>struct</code> 是按值复制的不可变记录，首期限定 1–4 个 <code>int32</code> 或 <code>float32</code> 字段。<code>class</code> 仍是引用对象。三个 <code>float32</code> 字段的逻辑大小为 12 字节、对齐 4 字节，不等同于内部寄存器宽度。</p>
+        <p>用 <code>wang layout examples/value_layout.wang --type Vector3 --json</code> 查看字段偏移。<code>wang capabilities --json</code> 列出编译器支持边界；<code>wang ir</code> 是语句控制流视图，不是可执行字节码。</p>
+        <p><code>int32x4</code> 是按值传递的四通道有符号整数向量，大小与对齐均为 16 字节。<code>Simd.Add</code>、<code>Simd.Sub</code>、<code>Simd.Mul</code> 对每个通道独立进行 32 位回绕运算。<code>Simd.Lane(v, 2)</code> 读取第三个通道；索引必须是 0 到 3 的整数字面量。</p>
+        <p>内置包 <code>soa</code> 按列存储数据，无需添加依赖。下例将四个位置同时加上速度，<code>load4</code> 和 <code>store4</code> 的参数依次为列号、起始行号。行数不是四的倍数时，尾部用 <code>get</code> / <code>set</code> 逐行处理，见 <code>examples/soa.wang</code>。</p>
+        <pre><code data-lang="wang">import soa;
+
+fn main() {
+    let positions = soa.int32_table(4, 1);
+    positions.store4(0, 0, Simd.Int32x4(0, 1, 2, 3));
+    let velocity: int32x4 = Simd.Int32x4(10, 10, 10, 10);
+    let next = Simd.Add(positions.load4(0, 0), velocity);
+    positions.store4(0, 0, next);
+    Io.Println(positions.load4(0, 0)); // int32x4(10, 11, 12, 13)
+}</code></pre>
+        <p class="doc-note"><code>Simd.Load(data, offset)</code> 与 <code>Simd.Store(data, offset, v)</code> 在 <code>bytes</code> 上读写连续 16 字节，采用小端顺序，允许未对齐。偏移为负或剩余空间不足时先报错，不会部分写入。向量可用于局部变量、参数与返回值，不可直接作为全局变量、类字段或容器元素。</p>
+      </section>
+
       <section id="build" class="docs-section">
         <h2>AOT 与 WebAssembly</h2>
-        <h3>Cranelift AOT（默认）</h3>
-        <pre><code>wang build-bin examples/hello.wang -o build
+        <h3>Cranelift 原生 AOT</h3>
+        <pre><code>wang build examples/hello.wang --target native -o build
 ./build/hello
 
 # 高性能网关：编译掉插件 bootstrap
-wang build-bin examples/hello.wang -o build/gateway --no-plugins</code></pre>
-        <p><code>build-bin</code> 用 <code>--backend auto|native|vm</code> 选择后端（默认 auto：先试原生 AOT，失败回退 VM 包）。原生路径把 <code>CheckedProject</code> 降到 Cranelift IR，发射目标文件并与 C 运行时链接，启动不解析源码、不启动 VM。当前覆盖标量、字符串、函数、控制流、调用、插值、<code>io.print*</code>、<code>time.*</code>、<code>wang func</code>、<code>task.launch</code>、<code>Channel</code>/<code>Task</code>/<code>Cancellation</code> 与协作取消；Channel/Task 跑在可增长 M:N 工作池上。class、容器、async/await、<code>channel.select</code> 等未覆盖特性构建期明确报错。</p>
+wang build-bin examples/hello.wang --backend native -o build/gateway --no-plugins</code></pre>
+        <p><code>wang build --target native</code> 和 <code>wang build-bin --backend native</code> 都使用 Cranelift 生成目标文件并链接运行时，不会回退到解释器。<code>build-bin</code> 默认选择 <code>auto</code>：仅当本机构建未指定 <code>--target</code> 和 <code>--prune</code>，且遇到可回退的工具链故障时，才会打印诊断并改打 VM 包。语言特性不支持时直接报错。</p>
         <p class="doc-note"><b>插件：</b>默认开启，宿主直接嵌进可执行文件，产物仍是单文件。设置 <code>WANG_PLUGIN</code> 后按需解压宿主导入并监听 <code>.wanglib</code>；不设置时直接执行 AOT <code>main</code>，不解压任何文件。<code>--no-plugins</code> 会连宿主字节一起移除，适合延迟敏感网关。原生函数级热替换、签名与活跃帧安全切换仍待补。</p>
-        <p class="doc-note"><b>链接器现状：</b>自研静态链接器进行中，native 路径仍经宿主 C 工具链链接；Windows x64 干净 PATH（PATH 上无 <code>cl</code>/<code>cc</code>/<code>rustc</code>/<code>lld</code>）硬验收尚未达成。零工具链交付今天是 <code>vm</code> 包（约 25.48 MB）；native <code>--no-plugins</code> 二进制约 0.14 MB。六目标状态表以 <code>docs/aot-cranelift.md</code> 为准，不要按“全平台已端到端链接”理解。</p>
-        <h3>wang2cpp：正式 C++17 后端</h3>
-        <pre><code>wang build-cpp examples/tour.wang -o build
-./build/tour</code></pre>
-        <p><code>build --target native</code> 也调用 wang2cpp。<code>build-cpp --emit-cpp</code> 生成游戏宿主所需的 C++17 源码。另一个正式原生后端 Cranelift 使用 <code>build-bin --backend native</code>。VM 热更新与游戏宿主打包分别验收。</p>
-        <h3>旧 VM 包</h3>
-        <pre><code>wang build-bin examples/tour.wang -o build/vm --vm
+        <p class="doc-note"><b>跨平台构建：</b>指定 <code>--target</code> 三元组，交叉构建加 <code>--no-plugins</code> 并配置目标 C 工具链。Linux 发布目标使用 musl。能生成目标文件不等于已完成链接或设备验证。</p>
+        <h3>自包含 VM 包</h3>
+        <pre><code>wang build-bin examples/tour.wang -o build/vm --backend vm
 ./build/vm/tour</code></pre>
-        <p><code>--vm</code> 复制 Wang 运行时并追加 <code>.wanglib</code> 负载；仅用于 AOT 子集之外、又不想引入 C++ 工具链的场景。</p>
+        <p><code>--backend vm</code> 显式打包 Wang 运行时与 <code>.wanglib</code>，适合需要解释器的程序。它不是另一种原生编译器。</p>
         <h3>WebAssembly（可选实验目标，本轮不维护）</h3>
         <pre><code>wang build examples/tour.wang --target wasm -o site/playground
 node tests/wasm_smoke.mjs site/playground</code></pre>
@@ -415,7 +431,7 @@ wang add github.com/neko233-com/wang-ecs@v0.1.0</code></pre>
         <pre><code><span class="comment">// wang.toml</span>
 [dependencies]
 redis = { git = <span class="str">"https://github.com/neko233-com/wang-redis"</span>, tag = <span class="str">"v0.1.0"</span> }</code></pre>
-        <p>本地开发用 <code>path</code> 依赖。清单 <code>libraries.json</code> 共 27 条；<code>wang test libraries</code> 169 个测试通过，本轮 13 个新入库库在 AOT 下与解释器逐字节匹配。<code>wang-otel</code> 是监控入口（counter / gauge / histogram / span / OTLP-ish JSON 序列化），OTLP/HTTP 网络导出为 <code>[partial]</code>；<code>wang-bytemsg233</code>、<code>wang-qcp</code> 是无 <code>wang.toml</code> 的 Go 仓库对应的 Wang 侧子集实现，不是上游 SDK 移植。mysql / dborm 的 SQL builder 与 pool/session AOT 通过，wire client 未打通前保持 partial。</p>
+        <p>本地开发用 <code>path</code> 依赖。<code>libraries/libraries.json</code> 列出独立仓库，清单条数不等于已验证数量。全量验收需逐库比较解释器与 Cranelift 原生产物；还未检出的库不能计入通过。</p>
         <pre><code>.\scripts\sync-libraries.ps1          <span class="comment"># clone missing</span>
 .\scripts\sync-libraries.ps1 -Pull    <span class="comment"># fetch + fast-forward</span></code></pre>
         <p>内置包 datetime / cron / cli 测试通过；外部库测试与 AOT smoke 状态见 <code>docs/libraries.md</code>。完整规则见同一份文档。</p>
@@ -423,7 +439,7 @@ redis = { git = <span class="str">"https://github.com/neko233-com/wang-redis"</s
 
       <section id="platform-stdlib" class="docs-section">
         <h2>UUID、密码学、压缩与 HTTP</h2>
-        <p>四个平台库是官方命名空间，不靠第三方拼装。纯计算部分解释器与 Wasm 可用；AOT 已内置 <code>uuid</code>/<code>crypto</code>/<code>compress</code>，并支持 <code>http://</code> 客户端与 <code>http.serve</code>。HTTPS/TLS 仍在 AOT 编译期显式拒绝，不会静默产出坏二进制。</p>
+        <p>下列示例面向解释器。原生网络当前以 TCP/UDP 为主，不能从解释器的 HTTP 示例推断 Cranelift 已提供 HTTP 或 TLS 支持。</p>
         <pre><code><span class="kw">let</span> id = uuid.new();                         <span class="comment">// v4</span>
 <span class="kw">let</span> ordered = uuid.v7();                     <span class="comment">// time-ordered</span>
 <span class="kw">let</span> digest = crypto.sha256(<span class="str">"abc"</span>);       <span class="comment">// hex</span>
@@ -431,7 +447,7 @@ redis = { git = <span class="str">"https://github.com/neko233-com/wang-redis"</s
 <span class="kw">let</span> packed = compress.gzip_base64(<span class="str">"hello"</span>);
 <span class="kw">let</span> res = http.get(<span class="str">"http://example.com/"</span>);
 io.println(json.as_i64(json.get(res, <span class="str">"status"</span>)));</code></pre>
-        <p class="doc-note"><code>http.get</code> / <code>http.post</code> 返回 <code>{status, headers, body}</code>；<code>http.serve(port, "handler")</code> 是最小阻塞式 HTTP/1.1 服务端，handler 收原始请求并返回响应文本；解释器与 AOT 都可用（AOT 要求字面量端口与同程序 handler）。<code>http.method/path/query/header/response</code> 提供基础路由 helper；没有路由表/HTTP2/streaming。密码哈希提供 PBKDF2-HMAC-SHA-256，Argon2/bcrypt 适配仍为 <code>[planned]</code>。<code>uuid.*</code> 当前用 VM 进程 RNG（AOT 用 <code>std::mt19937_64</code>），不是 CSPRNG，不可用于密钥/令牌。</p>
+        <p class="doc-note"><code>http.get</code> / <code>http.post</code> 返回 <code>{status, headers, body}</code>；<code>http.serve(port, "handler")</code> 是最小阻塞式 HTTP/1.1 服务端，handler 收原始请求并返回响应文本。<code>http.method/path/query/header/response</code> 提供基础路由 helper；没有路由表/HTTP2/streaming。密码哈希提供 PBKDF2-HMAC-SHA-256，Argon2/bcrypt 适配仍为 <code>[planned]</code>。<code>uuid.*</code> 当前用 VM 进程 RNG，不是 CSPRNG，不可用于密钥/令牌。</p>
       </section>
 
       <section id="fs-os" class="docs-section">
@@ -476,7 +492,7 @@ wang analysis examples/hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 
     assert(<span class="num">1</span> + <span class="num">1</span> == <span class="num">2</span>);
 }</code></pre>
         <pre><code>wang test examples -j 8</code></pre>
-        <p>目录下递归发现 <code>*.test.wang</code>（跳过 <code>target</code> / <code>build</code> / <code>dist</code> 等目录）；<code>--all</code> 跑 <code>wang.project.toml</code> 工作区全部成员。<code>--native</code> 用原生 AOT 二进制跑同一批测试文件，编译不了的构造显式计入 <code>unsupported</code>，不静默回退解释器。当前普查：仓库内 24 个测试文件在原生后端全部 <code>unsupported</code>，原因是 Cranelift 后端仅降低标量类型、字符串、控制流、调用与少量内置调用；容器、JSON 值、具名结构体、数组与 class/interface 形态卡在类型系统面。<code>wang.tasks.toml</code> 提供 Taskfile 式任务：<code>wang task check</code>、<code>build</code>、<code>test</code>、<code>build-wasm</code>、<code>wasm-runtime</code>。</p>
+        <p>目录下递归发现 <code>*.test.wang</code>（跳过 <code>target</code> / <code>build</code> / <code>dist</code> 等目录）；<code>--all</code> 跑 <code>wang.project.toml</code> 工作区全部成员。<code>--native</code> 用原生 AOT 二进制跑同一批测试文件，编译不了的构造显式计入 <code>unsupported</code>，不静默回退解释器。<code>wang.tasks.toml</code> 提供 Taskfile 式任务：<code>wang task check</code>、<code>build</code>、<code>test</code>、<code>build-wasm</code>、<code>wasm-runtime</code>。</p>
         <p>mock 支持 <code>mock.set/get/has/clear</code> 值注册表，以及“接口 + 假类”替换：真实类与假类实现同一个 <code>interface</code>，测试注入假类；<code>examples/mock.test.wang</code> 可直接跑。自动 mock 生成器还没实现。</p>
       </section>
 
@@ -485,14 +501,14 @@ wang analysis examples/hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 
         <div class="table-wrap"><table>
           <thead><tr><th>能力</th><th>状态</th><th>说明</th></tr></thead>
           <tbody>
-            <tr><td>解释器 / CLI</td><td><span class="tag done">implemented</span></td><td>run / check / test / task / build-bin / build-cpp / build-lib</td></tr>
-            <tr><td>wang2cpp AOT</td><td><span class="tag done">implemented</span></td><td>hello / class / tour / gc / interface / logging / coroutine 已实跑</td></tr>
+            <tr><td>解释器 / CLI</td><td><span class="tag done">implemented</span></td><td>run / check / test / task / build-bin / build-lib</td></tr>
+            <tr><td>Cranelift AOT</td><td><span class="tag part">partial</span></td><td>原生机器码；<code>int32x4</code> 支持显式向量运算与字节读写，语言覆盖以原生测试为准。</td></tr>
             <tr><td>WebAssembly</td><td><span class="tag part">experimental</span></td><td>可选实验目标，本轮不维护；hello / tour / async / coroutine 曾在 Node 实测；单线程 FIFO 协程；浏览器需 HTTP</td></tr>
             <tr><td>运行中热重载</td><td><span class="tag done">implemented</span></td><td>安全点整工程换入；.wanglib 整包卸载/装载；v1→v2 字段级 + v1→v3 大版本迁移矩阵；并发安全；297 次热更 0 失败、PID 不变；依赖被禁模块的包装载时被拒绝</td></tr>
             <tr><td>.wanglib</td><td><span class="tag done">implemented</span></td><td>打包 / 装载 / 热替换；旧模块卸载、新模块接管；ABI=1</td></tr>
             <tr><td>注解与反射</td><td><span class="tag done">implemented</span></td><td>class / field / method / global</td></tr>
             <tr><td>interface 契约</td><td><span class="tag done">implemented</span></td><td>implements、签名校验、运行时类分派；解释器 + AOT</td></tr>
-            <tr><td>test / mock</td><td><span class="tag part">partial</span></td><td>@test 并行 + @skip + assert/assert_eq/assert_ne；mock 走接口假类；自动 mock 生成器 planned。<code>--native</code> 当前 24 个仓库测试文件全部 unsupported（Cranelift 仅降低标量类型）</td></tr>
+            <tr><td>test / mock</td><td><span class="tag part">partial</span></td><td>@test 并行 + @skip + assert/assert_eq/assert_ne；mock 走接口假类；自动 mock 生成器 planned。<code>--native</code> 单独报告未支持的用例文件。</td></tr>
             <tr><td>wang format</td><td><span class="tag done">implemented</span></td><td>4 空格缩进 / --check / 解析前置校验 / 多行字面量逐字节保留</td></tr>
             <tr><td>官方日志</td><td><span class="tag done">implemented</span></td><td>级别 / JSON Lines / 滚动；native + AOT 文件，wasm console</td></tr>
             <tr><td>wang pprof</td><td><span class="tag done">implemented</span></td><td>解释器 inclusive 调用表；文本 / wang-pprof/1 JSON</td></tr>
@@ -501,7 +517,7 @@ wang analysis examples/hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 
             <tr><td>内置 fs / os</td><td><span class="tag done">implemented</span></td><td>沙箱根 + 读/写/删/遍历 capability token；越界 <code>SandboxViolation</code>；临时文件+重命名原子写；symlink 默认不跟随；跨进程文件锁、locale 系统 API 为 partial，宿主 VFS 为 planned</td></tr>
             <tr><td>嵌入 C ABI</td><td><span class="tag done">implemented</span></td><td>9 个 <code>wang_embed_*</code> 函数，<code>abi_version=1</code>；多实例 / domain 重载 / 单线程协作调度 8/8 测试；<code>wang_embed.dll</code> 3.58 MB；容器值跨 C 边界与真实 Unity WebGL 构建为 blocked / planned</td></tr>
             <tr><td>工作区工程</td><td><span class="tag done">implemented</span></td><td><code>wang.project.toml</code>：<code>[workspace] members</code>、<code>[modules] allow/deny/profiles</code>、<code>[build] before/after/on_fail</code>；<code>wang new --template plugin</code>；<code>wang.lock</code> 固定 commit，<code>wang get --update</code> 刷新</td></tr>
-            <tr><td>自研链接器</td><td><span class="tag plan">in progress</span></td><td>native 仍链接宿主 C 工具链；Windows x64 干净 PATH 硬验收未达成；零工具链交付为 vm 包约 25.48 MB，native <code>--no-plugins</code> 约 0.14 MB；六目标表以 <code>docs/aot-cranelift.md</code> 为准</td></tr>
+            <tr><td>自研链接器</td><td><span class="tag plan">in progress</span></td><td>各平台工具链要求和六目标状态见 <code>docs/aot-cranelift.md</code>。</td></tr>
             <tr><td>server / app / lib 打包</td><td><span class="tag done">implemented</span></td><td>模式编译选项与 wang.pack.json；app 窗口宿主 planned</td></tr>
             <tr><td>wangui 原生 UI</td><td><span class="tag part">partial</span></td><td>独立仓库与 demo 已通；Wang 宿主绑定未实现</td></tr>
             <tr><td>wang docker</td><td><span class="tag part">partial</span></td><td>init / build / run 已接线；Docker 运行未实测</td></tr>

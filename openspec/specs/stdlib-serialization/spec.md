@@ -131,7 +131,7 @@ Wang 原生 `Map` 以 `Vec<(Value, Value)>` 存储，MUST 保持插入顺序；j
 - **THEN** Json 路径按原序读出记录，字符串不被注释截断或转换为数字，缩进错误和重复键被拒绝。
 
 ### Requirement: R9-json-scalar-kinds — 标量类型与有符号整数
-解释器、native 与 wang2cpp 的 `Json.Type` MUST 区分 `bool`、`int` 与 `float`。JSON 整数在有符号 64 位范围内 MUST 可精确解析、读取和写回；负零字面量 `-0` 按解释器视为浮点数。
+解释器与 Cranelift 原生程序 的 `Json.Type` MUST 区分 `bool`、`int` 与 `float`。JSON 整数在有符号 64 位范围内 MUST 可精确解析、读取和写回；负零字面量 `-0` 按解释器视为浮点数。
 
 #### Scenario: 业务数量与数字边界
 - **WHEN** 读取数组 `[true,1,1.0,1e0,-0,-9223372036854775808,9223372036854775807]`

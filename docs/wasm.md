@@ -5,7 +5,7 @@
 > 状态口径：Wasm 在本仓库是**可选 / 实验性目标**，不是主推交付路径；本轮不维护
 > 兼容性与体积优化。下列记录反映 2026-12-06 Node 实测过的产物形态，后续改动以
 > 解释器 / native AOT 为准。`[planned]` 的部分是目标设计，不得当作已有能力。
-> 嵌入 API 见 [`./embedding.md`](./embedding.md)；原生 AOT 见 [`./aot.md`](./aot.md)；规格归属 `openspec/specs/wasm-target/spec.md`（规划路径）。
+> 嵌入 API 见 [`./embedding.md`](./embedding.md)；原生 AOT 见 [Cranelift](aot-cranelift.md)；规格归属 `openspec/specs/wasm-target/spec.md`（规划路径）。
 
 ## 1. 现状 [experimental：可选，本轮不维护]（截至 2026-12-06 22:10 构建实测）
 
@@ -27,7 +27,7 @@ wang wasm: serve it with `python -m http.server -d <dir>` and open http://localh
 | 产物 | 用途 |
 |---|---|
 | `index.html` | 页面加载入口：实例化 wasm、加载 `bundle.json` 与 `wang_wasm.wasm`，提供控制台/输出挂载点 |
-| `wang_wasm.wasm` | 编译后的解释器运行时（路线 ①，解释器 + checker + loader + builtins 整体编入 wasm32），当前内嵌运行时约 1142 KB |
+| `wang_wasm.wasm` | 编译后的解释器运行时（解释器 + checker + loader + builtins 整体编入 wasm32），当前内嵌运行时约 1142 KB |
 | `bundle.json` | 模块集清单：`{"format": "wang-bundle/1", "entry": "<入口模块>", "files": [{"name": "...", "source": "..."}]}`，描述本次打包的全部 Wang 源码 |
 
 ### 1.1 `wang-wasm` C ABI 导出
@@ -50,14 +50,9 @@ wang wasm: serve it with `python -m http.server -d <dir>` and open http://localh
 - 多目标优化（体积裁剪、未引用元数据剔除、分包加载）；
 - 单函数调用 `wang_call` 与编译/运行分离的句柄复用 `wang_compile`。
 
-## 2. 两条编译路线与取舍
+## 2. 编译路线 [experimental]
 
-| 路线 | 做法 | 优点 | 代价 | 状态 |
-|---|---|---|---|---|
-| ① 解释器编入 wasm32 | 把 `wang-core` 解释器整体编译为 `wasm32-unknown-unknown`，浏览器内加载脚本源码并解释执行 | 复用已实现的解释器语义；脚本可在浏览器内动态加载、热更友好；与 native 解释器共享同一份检查/执行代码 | Wasm 体积偏大；执行速度受解释层限制；重型计算不适合 | **首期落地路线（已出产物）** |
-| ② wang2cpp → emscripten | 走 AOT 路线生成 C++，再经 emscripten 编成 wasm | 执行性能接近原生；去除解释层后单脚本体积可控 | 构建链复杂；失去浏览器内动态装载脚本的能力；调通周期长 | AOT 稳定后的后续路线，未开工 |
-
-两条路线共享同一套 Wang 语义规格，不在 Wasm 侧另定义行为。
+`wang build --target wasm` 把 Wang 源码交给浏览器内的解释器。解释器由 `wang-core` 编译为 `wasm32-unknown-unknown`，共用检查与执行语义，支持动态加载脚本。代价是解释器包体和执行开销；这不是 Cranelift 直接生成 WebAssembly。
 
 ## 3. 产物结构与浏览器加载
 
@@ -147,7 +142,7 @@ const result = rt.call('score', [10, 20]);
 | `Thread.Id` / `Thread.AvailableParallelism` | 分别恒为 `0` / `1` | `builtins.rs` | 用于单线程能力探测，不暴露浏览器 Worker 数 |
 | 原生线程 / 进程环境变量直读 | 不可用 | `host.rs` 默认实现读进程环境 | 由 JS 注入受控参数表 |
 
-> 说明：`json` / `yaml` / `math` / `random` / 容器与字符串方法不依赖原生线程或文件系统，路线 ① 下随解释器编入 wasm32，行为与 native 解释器对齐。S0 后无收集器、无 `gc.collect`、无分配阈值自动清扫；`HEAP` 弱槽注册表仍是线程本地（每个 wasm 实例一份），仅供 `wang analysis` 读存活诊断。
+> 说明：`json` / `yaml` / `math` / `random` / 容器与字符串方法不依赖原生线程或文件系统，随解释器编入 wasm32，行为与 native 解释器对齐。S0 后无收集器、无 `gc.collect`、无分配阈值自动清扫；`HEAP` 弱槽注册表仍是线程本地（每个 wasm 实例一份），仅供 `wang analysis` 读存活诊断。
 
 ### 5.1 Web / Unity WebGL 单线程模型
 
@@ -164,8 +159,7 @@ Unity WebGL 接入方式：把 `wang_wasm.wasm` 与 `bundle.json` 作为 Streami
 
 ## 6. 与其他目标的关系
 
-- 与解释器（native）：路线 ① 编译的是同一份 `wang-core` 检查与执行代码，语义差异应止于宿主行为（第 4、5 节）。
-- 与 AOT：浏览器内高性能场景的后续路线是 wang2cpp → emscripten，见 [`./aot.md`](./aot.md)。
+- 与解释器（native）：编译的是同一份 `wang-core` 检查与执行代码，语义差异应止于宿主行为（第 4、5 节）。
 - 与热更：浏览器内重新运行源码即重载脚本；hot 全局的保留语义与 native 进程内重载一致，见 [`./hot-reload.md`](./hot-reload.md)。
 
 ## 7. 验收现状

@@ -16,14 +16,14 @@
   </g>
   <text x="240" y="181" fill="#f1efe8" font-family="Inter,Segoe UI,sans-serif" font-size="96" font-weight="750" letter-spacing="14">WANG</text>
   <text x="78" y="318" fill="#f1efe8" font-family="Inter,PingFang SC,Microsoft YaHei,sans-serif" font-size="54" font-weight="650" letter-spacing="-2">为游戏而生的一门语言</text>
-  <text x="80" y="378" fill="#c9c6bd" font-family="Inter,PingFang SC,Microsoft YaHei,sans-serif" font-size="25">解释执行 · wang2cpp AOT · WebAssembly · 运行中热重载</text>
+  <text x="80" y="378" fill="#c9c6bd" font-family="Inter,PingFang SC,Microsoft YaHei,sans-serif" font-size="25">解释执行 · Cranelift AOT · 显式 SIMD · 运行中热重载</text>
   <g font-family="SFMono-Regular,Consolas,monospace" font-size="20" fill="#7e807f">
     <text x="80" y="486">$ wang run game.wang</text>
     <text x="80" y="520" fill="#c8ff4d">[wang] published new program in 3 ms</text>
   </g>
   <g transform="translate(920 96)" font-family="SFMono-Regular,Consolas,monospace" font-size="16" fill="#7e807f">
     <text x="0" y="0" fill="#c8ff4d">INTERPRETER</text>
-    <text x="0" y="30">WANG2CPP</text>
+    <text x="0" y="30">CRANELIFT</text>
     <text x="0" y="60">WASM</text>
     <text x="0" y="90">HOT RELOAD</text>
     <text x="0" y="120">ASYNC</text>

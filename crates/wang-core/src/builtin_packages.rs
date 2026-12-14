@@ -36,6 +36,11 @@ const PACKAGES: &[BuiltinPackage] = &[
         source: include_str!("../stdlib/bigint.wang"),
     },
     BuiltinPackage {
+        name: "soa",
+        version: env!("CARGO_PKG_VERSION"),
+        source: include_str!("../stdlib/soa.wang"),
+    },
+    BuiltinPackage {
         name: "binary",
         version: env!("CARGO_PKG_VERSION"),
         source: include_str!("../stdlib/binary.wang"),
@@ -187,6 +192,7 @@ mod tests {
     fn builtins_are_named_and_non_empty() {
         assert!(lookup("baseenc").is_some());
         assert!(lookup("bigint").is_some());
+        assert!(lookup("soa").is_some());
         assert!(lookup("binary").is_some());
         assert!(lookup("framing").is_some());
         assert!(lookup("checksum").is_some());

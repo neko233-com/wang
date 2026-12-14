@@ -1,5 +1,28 @@
 # 标准库函数表
 
+## 显式向量与布局
+
+机器向量寄存器和固定对齐不能由普通 Wang 容器表达。无权限、无 I/O 的 `Simd` 原语按引用启用，不引入外部运行时或 C++。`int32x4` 是四个连续有符号 32 位整数，按参数顺序排列，载荷 16 字节、对齐 16 字节；并非对整个 VM 标签值或堆对象的大小承诺。
+
+- `Simd.Int32x4(a: int32, b: int32, c: int32, d: int32) -> int32x4` 按值构造。
+- `Simd.Add(a: int32x4, b: int32x4) -> int32x4`；`Simd.Sub`、`Simd.Mul` 同签名，逐通道 32 位回绕，不修改输入。
+- `Simd.Lane(v: int32x4, index: int32) -> int32` 要求 0..3 的整数字面量；`Simd.SizeOf(v: int32x4) -> int32` 和 `Simd.AlignOf(v: int32x4) -> int32` 都返回 16。
+- `Simd.Load(data: bytes, offset: int32) -> int32x4` 与 `Simd.Store(data: bytes, offset: int32, value: int32x4) -> void`：普通 Wang 无法直接发出向量访存指令。连续 16 字节，小端，允许未对齐；负偏移或空间不足时先报错，不部分写入。列和行的边界由 Wang 内置包 [soa](soa.md) 检查。
+
+```wang
+fn main() {
+    let data = Bytes.New(17);
+    Simd.Store(data, 1, Simd.Int32x4(1, 2, 3, 4));
+    let copy = Simd.Load(data, 1);
+    data[1] = 0;
+    AssertEq(Simd.Lane(copy, 0), 1);
+}
+```
+
+`Simd.SizeOf` 和 `Simd.AlignOf` 只接受 `int32x4` 值，不是通用的类型反射接口。自定义 `struct Vector3 { x: float32; y: float32; z: float32; }` 的逻辑大小是 12 字节，对齐 4 字节。用 `wang layout point.wang --type Vector3 --json` 查询声明所在文件，不要用 16 字节的 `Simd.Store` 覆盖 12 字节的记录。类型键与布局指纹的区别见[语言基础](foundation.md)。
+
+[编译期效果契约](effects.md)的内置函数检查只接受上述构造、算术、取通道和布局查询原语。缓冲区读写 `Simd.Load` / `Simd.Store` 不在可证明范围内；无 I/O 不意味着一定满足 `@Pure` 或 `@NoPanic`。
+
 > **实现规则**：[内置库必须用 Wang 编写](implementation-policy.md)，源码位于 `crates/wang-core/stdlib/`。下表同时记录现有宿主命名空间和原语，不表示这些实现已全部迁移到 Wang。新增可由 Wang 表达的算法和库逻辑不得塞进后端。
 
 > 源码依据：`crates/wang-core/src/builtins.rs`（`call_builtin` / `call_method` 分派）、`checker.rs`（签名与检查规则）。
@@ -122,7 +145,7 @@
 | `parse_i32` | `s: string` | `int32` | 解析为 32 位有符号整数 | 失败报错 `cannot parse ... as int32`；无 `str.` 前缀 |
 | `parse_i64` | `s: string` | `int64` | 解析为 64 位有符号整数 | 失败报错 `cannot parse ... as int64` |
 | `parse_f64` | `s: string` | `float64` | 解析为浮点 | 失败报错 `cannot parse ... as float64` |
-| `to_string` | `v` | `string` | 把任意值按显示形式转字符串 | 等价调用值的 `display` |
+| `ToString` | `v` | `string` | 将支持的值按显示形式转字符串 | 值结构请逐字段转换；向量可用 `Io.Println` 或插值 |
 
 测试框架：`@test` + `wang test`，支持 `-j` 并行与 `@skip`；断言用 `assert` / `assert_eq` / `assert_ne` / `panic`。mock 当前有两层：`Mock.Set/get/has/clear` 按名称替换显式读取的测试值；接口替身用“接口 + 假类”（`examples/mock.wang`）。自动 mock 生成器仍未实现。
 
@@ -324,7 +347,7 @@
 
 ## 7.5 `log` 日志
 
-详见 [`logging.md`](./logging.md)。解释器端 [implemented]；wang2cpp 与 Cranelift native 均已镜像最小面（四级/占位符/双格式/固定时钟/条数滚动/二进制写），file appender 下三端逐字节对齐；大小滚动、console 镜像、结构化字段为 [partial]/[planned]。
+详见 [`logging.md`](./logging.md)。解释器端 [implemented]；Cranelift native 已镜像最小面（四级/占位符/双格式/固定时钟/条数滚动/二进制写），file appender 下比较 VM 与原生输出；大小滚动、console 镜像、结构化字段为 [partial]/[planned]。
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
@@ -353,11 +376,11 @@
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `Thread.Id` | — | `int64` | 当前逻辑线程 id | native 进程内唯一；wasm32 恒为 `0` |
+| `Thread.Id` | — | `int64` | 当前逻辑线程 id | 主线程 1，工作线程从 2 开始，同一线程可处理多项任务；wasm32 恒为 `0` |
 | `Thread.AvailableParallelism` | — | `int64` | 可用并行度 | native 取系统值，取不到返回 `1`；wasm32 恒为 `1` |
 | `Thread.YieldNow` | — | `void` | 让出当前线程 | native 调用 OS yield；wasm32 排空 `wang func` 队列 |
 
-`thread.*` 在 native 解释器、`build-cpp` AOT 与 Cranelift `build-bin`（Windows x64）可用；`thread.spawn` 走 Win32 `CreateThread`，堆分配带临界区，跨线程安全。
+`thread.*` 在 native 解释器与 Cranelift `build-bin`（Windows x64）可用；`thread.spawn` 走 Win32 `CreateThread`，堆分配带临界区，跨线程安全。
 
 ### 8.2 `channel`、`task`、`cancel`
 
@@ -413,7 +436,7 @@ fn main() {
 ## 9. `net` 网络（仅 native）
 
 句柄（handle）为整数标识；`Net.Close` 释放句柄。wasm 运行时整组不可用。
-Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x86_64 musl 的 TCP/UDP 回环。其他平台需独立验证。`build-cpp` 的文本接口不代表可用字节视图；详见 [网络边界](net.md)。
+Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x86_64 musl 的 TCP/UDP 回环。其他平台需独立验证。文本接口不代表可用字节视图；详见 [网络边界](net.md)。
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
@@ -470,6 +493,8 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 
 目标名约定：类型用类型名（`Player`）；方法用 `Class.method`（`Player.heal`）。
 
+这里的对象接口面向 `class`。`struct` 是只读数值记录，不进入对象反射表；不能通过 `Reflect.New` 构造、`Reflect.FieldSet` 修改或用 `Reflect.TypeOf` 探测记录值。需要静态声明与字段布局时使用 [`wang symbols` 和 `wang layout`](language-reference.md#18-参考命令)。
+
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
 | `Reflect.TypeOf` | `value` | `string` | 值的运行时类型名 | |
@@ -481,10 +506,10 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 | `Reflect.Get` | `target: string`, `anno: string`, `key: string` | `string` | 取注解命名参数值；位置参数以 `"0"` `"1"` 为键 | |
 | `Reflect.FieldAnnotations` | `target: string`, `field: string` | `[string]` | 字段级注解名数组 | 源码补充，见 `examples/class.wang` |
 | `Reflect.FieldGet` | `target: string`, `field: string`, `anno: string`, `key: string` | `string` | 取字段注解参数值 | 源码补充 |
-| `Reflect.New` | `target: string` | 对象 | 按类型名创建实例，字段取零值（int 0 / float 0.0 / bool false / string "" / 容器空 / 其他 nil） | AOT 可用；同名字段类型取首个匹配 |
+| `Reflect.New` | `target: string` | 对象 | 按类名创建实例，字段取零值（int 0 / float 0.0 / bool false / string "" / 容器空 / 其他 nil） | AOT 要求类名为编译期字符串字面量 |
 | `Reflect.FieldSet` | `obj`, `field: string`, `value` | `bool` | 按字段名写值；字段不存在返回 `false`，不抛错 | AOT 可用 |
 
-**只读元数据（Cranelift / wang2cpp 已写待验）**：`Kind`、`Fields`、`Annotations`、`Has`、`Get`、`FieldType`、`FieldAnnotations`、`FieldGet` 按检查器快照查询，未命中返回空串、空数组或 `false`。支持字面量、变量及混合实参。调用副作用按顺序发生，不能因静态折叠跳过，数组每次独立。不会因此开放任意方法调用或动态类型构造。见[语言参考](language-reference.md)与[裁剪说明](native-retention.md)。
+**只读元数据（Cranelift 已写待验）**：`Kind`、`Fields`、`Annotations`、`Has`、`Get`、`FieldType`、`FieldAnnotations`、`FieldGet` 按检查器快照查询，未命中返回空串、空数组或 `false`。支持字面量、变量及混合实参。调用副作用按顺序发生，不能因静态折叠跳过，数组每次独立。不会因此开放任意方法调用或动态类型构造。见[语言参考](language-reference.md)与[裁剪说明](native-retention.md)。
 
 ## 12. 容器构造函数
 
@@ -716,7 +741,7 @@ reachable children=1
 plain len=2
 ```
 
-边界：运行时不扫描栈/堆引用、不做 mark-sweep、不移动或压缩对象；避免在长期运行的对象图中制造环引用。wang2cpp 后端仍保留旧 `w_gc_collect` trial-deletion 实现，属待对齐遗留（`[blocked]`），不得写成三端一致。
+边界：运行时不扫描栈/堆引用、不做 mark-sweep、不移动或压缩对象；避免在长期运行的对象图中制造环引用。
 
 ## 15. `uuid`
 
@@ -763,7 +788,7 @@ fn main() {
 }
 ```
 
-AOT 已内置 SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex 的 C++ 实现；`wang build-cpp` 可生成原生二进制。实现位于 `wang2cpp_runtime.hpp`，不依赖外部 crypto 库。PBKDF2 用于口令派生；Argon2/bcrypt 适配仍为 `[planned]`，需要额外实现或绑定。
+原生后端的 `Compress` 支持 gzip/zlib stored DEFLATE 及 Base64 往返，检查块长度和校验和，拒绝固定/动态 Huffman 块。解释器采用完整压缩库，不能假设编码字节逐字节相同，或原生端能解开所有外部流。
 
 ## 17. `compress` 压缩
 

@@ -282,9 +282,6 @@ fn csvstream_is_standalone_and_the_archive_keeps_its_policy() {
     let pkg = wanglib::open_bytes(&wanglib::encode_for(&build, "app").unwrap()).unwrap();
     assert_eq!(pkg.required, vec!["csvstream"]);
     assert_eq!(pkg.program.modules.len(), 2);
-    let cpp = wang_core::codegen::generate_with_plugins(&pkg.program, false).unwrap();
-    assert!(!cpp.contains("namespace cpp_os"));
-    assert!(!cpp.contains("namespace cpp_fs"));
     let mut vm = Vm::new(BufferHost::new());
     vm.set_allowed_modules(build.allowed_modules.as_ref());
     vm.load(pkg.program, false).unwrap();
@@ -331,9 +328,6 @@ fn timer_archive_keeps_only_its_real_dependency_and_enforces_transitive_policy()
     let pkg = wanglib::open_bytes(&wanglib::encode_for(&build, "server").unwrap()).unwrap();
     assert_eq!(pkg.program.modules.len(), 3);
     assert_eq!(pkg.required, vec!["timer", "heap"]);
-    let cpp = wang_core::codegen::generate_with_plugins(&pkg.program, false).unwrap();
-    assert!(!cpp.contains("namespace cpp_os"));
-    assert!(!cpp.contains("namespace cpp_fs"));
     let mut vm = Vm::new(BufferHost::new());
     vm.set_allowed_modules(build.allowed_modules.as_ref());
     vm.load(pkg.program, false).unwrap();
@@ -359,28 +353,6 @@ fn timer_rejects_invalid_construction() {
         let errors = vm.run().expect_err(args);
         assert!(errors.iter().any(|d| d.message.contains(reason)), "{args}: {errors:?}");
     }
-}
-
-#[test]
-fn cpp_embeds_the_file_bridge_only_for_resolved_file_calls() {
-    let generate = |src: &str| {
-        let program = build_sources("main.wang", &[("main.wang".into(), src.into())]).unwrap();
-        wang_core::codegen::generate_with_plugins(&program, false).unwrap()
-    };
-    let small = generate(r#"import flags; fn main() { let p = flags.parser("Sys.FsReadText"); }"#);
-    assert!(!small.contains("namespace cpp_fs"));
-    assert!(!small.contains("w_fs_builtin("));
-    assert!(!small.contains("namespace cpp_os"));
-    let process = generate(r#"import os; fn main() { os.args(); }"#);
-    assert!(!process.contains("namespace cpp_fs"));
-    assert!(process.contains(r#"w_os_builtin("Sys.OsArgs""#));
-    let direct = generate(r#"fn main() { Sys.FsReadText("data"); }"#);
-    assert!(direct.contains("namespace cpp_fs"));
-    assert!(!direct.contains("namespace cpp_os"));
-    assert!(direct.contains(r#"w_fs_builtin("Sys.FsReadText""#));
-    let consumer = generate(r#"import fs; fn main() { fs.write_text_atomic("data", "ok"); }"#);
-    assert_eq!(consumer.matches("inline WValue w_fs_builtin(").count(), 1);
-    assert!(consumer.contains(r#"w_fs_builtin("Sys.FsWriteTextAtomic""#));
 }
 
 #[test]

@@ -538,10 +538,12 @@ static void ls_write_console(const char *line, ls_u64 len, ls_i64 level) {
 
 /* ---- record entry point ------------------------------------------------- */
 
-static void ls_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i64 argc) {
+static void ls_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i64 argc,
+                      const char *fields, ls_u64 fields_len) {
     if (!ls_enabled(level)) return;
     if (tmpl == 0) { LS_FAIL("missing log template"); return; }
-    ls_u64 placeholders = ls_count_placeholders(tmpl);
+    /* Structured events take a literal message, not a format template. */
+    ls_u64 placeholders = fields ? 0 : ls_count_placeholders(tmpl);
     if ((ls_i64)placeholders != argc) {
         char msg[512];
         ls_u64 p = 0;
@@ -560,7 +562,7 @@ static void ls_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i6
         if (!args[i]) { LS_FAIL("missing log argument"); return; }
         msg_cap += args[i]->len;
     }
-    ls_u64 line_cap = 256 + (lg_logger_len + msg_cap) * (lg_format == 1 ? 6 : 1);
+    ls_u64 line_cap = 256 + fields_len + (lg_logger_len + msg_cap) * (lg_format == 1 ? 6 : 1);
     char *msg = (char *)ls_alloc(msg_cap);
     char *line = (char *)ls_alloc(line_cap);
     if (!msg || !line) {
@@ -571,7 +573,7 @@ static void ls_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i6
     }
     ls_u64 mp = 0, ai = 0;
     for (ls_u64 i = 0; i < tmpl->len; ++i) {
-        if (i + 1 < tmpl->len && tmpl->data[i] == '{' && tmpl->data[i + 1] == '}') {
+        if (placeholders && i + 1 < tmpl->len && tmpl->data[i] == '{' && tmpl->data[i + 1] == '}') {
             ls_append(msg, &mp, msg_cap, args[ai]->data, args[ai]->len);
             ++ai;
             ++i;
@@ -599,7 +601,10 @@ static void ls_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i6
         ls_append_char(line, &lp, line_cap, ',');
         ls_append_cstr(line, &lp, line_cap, "\"message\":");
         ls_json_escape(line, &lp, line_cap, msg, mp);
-        ls_append_cstr(line, &lp, line_cap, ",\"fields\":null,\"stack\":null,\"code\":null,\"span\":null");
+        ls_append_cstr(line, &lp, line_cap, ",\"fields\":");
+        if (fields) ls_append(line, &lp, line_cap, fields, fields_len);
+        else ls_append_cstr(line, &lp, line_cap, "null");
+        ls_append_cstr(line, &lp, line_cap, ",\"stack\":null,\"code\":null,\"span\":null");
         ls_append_char(line, &lp, line_cap, '}');
     } else {
         ls_append(line, &lp, line_cap, stamp, ls_strlen(stamp));
@@ -610,6 +615,10 @@ static void ls_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i6
         ls_append(line, &lp, line_cap, lg_logger, lg_logger_len);
         ls_append_cstr(line, &lp, line_cap, "] ");
         ls_append(line, &lp, line_cap, msg, mp);
+        if (fields_len) {
+            ls_append_char(line, &lp, line_cap, ' ');
+            ls_append(line, &lp, line_cap, fields, fields_len);
+        }
     }
     ls_append_char(line, &lp, line_cap, '\n');
 
@@ -651,6 +660,20 @@ ls_i64 wang_log_enabled(ls_i64 level) {
 
 void wang_log_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i64 argc) {
     ls_lock();
-    ls_record(level, tmpl, args, argc);
+    ls_record(level, tmpl, args, argc, 0, 0);
+    ls_unlock();
+}
+
+extern char *wang_log_render_fields(ls_i64 root, ls_i64 as_json, ls_i64 *len);
+
+void wang_log_event(WangStrL *severity, WangStrL *message, ls_i64 root) {
+    ls_lock();
+    ls_i64 level = severity ? ls_level_code(severity) : LS_INFO;
+    if (ls_enabled(level)) {
+        ls_i64 len = 0;
+        char *fields = wang_log_render_fields(root, lg_format, &len);
+        ls_record(level, message, 0, 0, fields, (ls_u64)len);
+        ls_free(fields);
+    }
     ls_unlock();
 }

@@ -146,41 +146,41 @@ try {
     )) {
         Capture "$log-ref" @($wang,'run',$case.src)
         Capture "$log-host-native-link" @($wang,'build-bin',$case.src,'--backend','native','--no-plugins','-o',"$prefix/host-native")
-        Capture "$log-host-cpp-link" @($wang,'build-cpp',$case.src,'-o',"$prefix/host-cpp")
-        foreach ($backend in 'native','cpp') {
+        Capture "$log-host-default-link" @($wang,'build',$case.src,'-o',"$prefix/host-default")
+        foreach ($backend in 'native','default') {
             Capture "$log-host-$backend" @("$prefix/host-$backend/$($case.stem)$ext")
             EqualBytes "$log-ref" "$log-host-$backend"
         }
-        "PASS VM/native/C++ $($case.src)"
+        "PASS VM/explicit native/default build $($case.src)"
     }
     . "$PSScriptRoot/json-input.ps1"
     Test-JsonInput
     $bounds = 'selfhost/gates/fixtures/substr_bounds/main.wang'
     Capture "$log-bounds-native-link" @($wang,'build-bin',$bounds,'--backend','native','--no-plugins','-o',"$prefix/bounds-native")
-    Capture "$log-bounds-cpp-link" @($wang,'build-cpp',$bounds,'-o',"$prefix/bounds-cpp")
+    Capture "$log-bounds-default-link" @($wang,'build',$bounds,'-o',"$prefix/bounds-default")
     foreach ($mode in 'start','length','past') {
         $reason = if ($mode -eq 'past') { 'substr start is out of bounds' } else { 'substr start and length must be non-negative' }
         Capture "$log-bounds-vm" @($wang,'run',$bounds,'--',$mode) $reason
-        foreach ($backend in 'native','cpp') {
+        foreach ($backend in 'native','default') {
             Capture "$log-bounds-$backend" @("$prefix/bounds-$backend/main$ext",$mode) $reason
         }
-        "PASS VM/native/C++ rejected Substr: $mode"
+        "PASS VM/explicit native/default build rejected Substr: $mode"
     }
     Capture "$log-build" @($wang, 'build-bin', $front, '--backend', 'native', '--no-plugins', '-o', $prefix)
     $arrayBounds = 'selfhost/gates/fixtures/array_bounds/main.wang'
     Capture "$log-array-native-link" @($wang,'build-bin',$arrayBounds,'--backend','native','--no-plugins','-o',"$prefix/array-native")
-    Capture "$log-array-cpp-link" @($wang,'build-cpp',$arrayBounds,'-o',"$prefix/array-cpp")
+    Capture "$log-array-default-link" @($wang,'build',$arrayBounds,'-o',"$prefix/array-default")
     Capture "$log-array-bounds.c" @($compiler,$arrayBounds,'c')
     Link "$log-array-bounds.c"
     $arrayCases = 'read','write','get','set','insert','remove','pop'
     foreach ($mode in $arrayCases) {
         $reason = if ($mode -eq 'pop') { 'pop from empty list' } else { 'out of bounds' }
         Capture "$log-array-vm" @($wang,'run',$arrayBounds,'--',$mode) $reason
-        foreach ($backend in 'native','cpp') {
+        foreach ($backend in 'native','default') {
             Capture "$log-array-$backend" @("$prefix/array-$backend/main$ext",$mode) $reason
         }
         Capture "$log-array-run" @("$prefix/app$ext",$mode) $reason
-        "PASS VM/native/C++/bootstrap rejected array: $mode"
+        "PASS VM/explicit native/default build/bootstrap rejected array: $mode"
     }
     . "$PSScriptRoot/domains.ps1"
     Test-DomainErrors $compiler

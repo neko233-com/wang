@@ -1,11 +1,11 @@
 //! Self-contained binary bundles for `wang build-bin`.
 //!
 //! The output is the current Wang runtime executable followed by a `.wanglib`
-//! payload and a fixed trailer. No C/C++ compiler, linker, wang2cpp or any
+//! payload and a fixed trailer. No C/C++ compiler, linker or any
 //! sibling runtime file is involved: the bundle only reads `current_exe()`
 //! at startup. The runtime detects its own trailer and executes the embedded
-//! program on the interpreter, so `build-cpp` / the Cranelift native path
-//! remain the native-performance backends.
+//! program on the interpreter, so the Cranelift native path
+//! remains the native-performance backend.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};

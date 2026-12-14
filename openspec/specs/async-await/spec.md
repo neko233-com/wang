@@ -4,7 +4,7 @@
 
 > 范围：异步函数声明、`await` 表达式、作用域规则；未来状态机、调度器、组合子、取消超时与跨模块热更续接。
 > 不含：并发执行流（见 [`../coroutines/spec.md`](../coroutines/spec.md)）、值与所有权模型（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）、热更全局保留（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)）。
-> 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`checker.rs`、`ast.rs`、`interp.rs`、`codegen.rs`；样例 `examples/async.wang`。
+> 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`checker.rs`、`ast.rs`、`interp.rs`；样例 `examples/async.wang`。
 
 ## 总览
 
@@ -41,7 +41,7 @@
 
 `await expr` MUST 立即同步求值：解释器与代码生成均把 `Await(inner)` 按普通内层表达式求值；不切换线程、不挂起执行流、不注册回调、不分配 Future 对象。
 
-- 依据：`interp.rs`（`ExprKind::Await(inner) => self.eval(...)`）、`codegen.rs`（`ExprKind::Await(inner) => self.expr(inner)`）
+- 依据：`interp.rs` 对 `ExprKind::Await` 同步求值。`crates/wang-aot/src/lib.rs` 当前显式拒绝 `await`，不得把解释器结果当作原生支持。
 - 约束 1（强制）：v0.1 的同步 `await` MUST NOT 被描述为异步或并发原语；`await` 在此阶段不产生独立执行流。
 - 约束 2：并发 MUST 仍通过 [`../coroutines/spec.md`](../coroutines/spec.md) 的 `go` 表达；不得用 `await` 替代 `go`。
 - 约束 3：求值结果与直接调用被 await 的函数一致；嵌套 `await` 逐层同步返回，无挂起点。
@@ -72,10 +72,10 @@
 
 **R4-state-machine-scheduler 约束与验证依据**
 
-- 依据：MainAgent 产品需求（2026-12-06，参照 Rust Future / ETTask）；当前解释器与 AOT 均为直通求值，无状态机生成、无调度器、无池化结构
+- 当前解释器直通求值；Cranelift 对 `await` 报未支持。异步状态机、专用调度器与池化均为目标，不是现状。
 - 约束 1：状态机生成不得引入 tracing GC 依赖；存活状态 MUST 由 Future 句柄与调度器显式管理（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）。
 - 约束 2：调度模型（M:N 还是线程池）与 [`../coroutines/spec.md`](../coroutines/spec.md) R6 的调度器取舍一并定稿。
-- 约束 3：状态机局部变量布局 MUST 可被 AOT 与解释器两端对齐（见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md) R4）。
+- 约束 3：未来的状态机在 AOT 与解释器上 MUST 保持局部变量语义一致，按[差分验收](../parity/spec.md)验证。
 
 ### Requirement: R5-combinators-cancel — Future 组合子、取消与超时 [planned]
 

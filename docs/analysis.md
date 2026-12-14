@@ -83,7 +83,7 @@ exits so an agent can collect the final snapshot. `0` closes immediately.
 - Heap counts are tracked `Rc` container/object slots, not OS RSS and not
   individual bytes.
 - Profile is inclusive wall time. Builtins are attributed to their caller.
-- AOT (`wang2cpp`) and wasm do not expose this endpoint yet; only the
+- AOT (Cranelift) and wasm do not expose this endpoint yet; only the
   interpreter does.
 - The endpoint is plain TCP and has no authentication. Bind to loopback or a
   trusted network only.

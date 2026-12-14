@@ -1,8 +1,8 @@
 # Dot-sourced by compile.ps1. Feed the same runtime arguments to the interpreter
-# and generated C++ instead of relying on a compile-time JSON constant.
+# and native execution instead of relying on a compile-time JSON constant.
 function Test-JsonInput {
     $source = 'selfhost/gates/fixtures/json_input/main.wang'
-    Capture "$log-json-link" @($wang,'build-cpp',$source,'-o',"$prefix/json-input")
+    Capture "$log-json-link" @($wang,'build',$source,'-o',"$prefix/json-input")
     $exe = "$prefix/json-input/main$ext"
     foreach ($params in @(
         @{args=@('{"x":["\u4e2d\ud83d\ude42",null],"z":1}','x[1]')}
@@ -11,8 +11,8 @@ function Test-JsonInput {
         @{args=@('{"a":[1,2]}','a.0')}
     )) {
         Capture "$log-json-ref" (@($wang,'run',$source,'--') + $params.args)
-        Capture "$log-json-cpp" (@($exe) + $params.args)
-        EqualBytes "$log-json-ref" "$log-json-cpp"
+        Capture "$log-json-native" (@($exe) + $params.args)
+        EqualBytes "$log-json-ref" "$log-json-native"
     }
     $invalid = @('1e-', 'true false', '[1,]', '"\ud800"', '"\udfff"', '"\uZZZZ"', '"\c"', '01', ('['*128+'0'+']'*128))
     foreach ($inputText in $invalid) {
@@ -21,5 +21,5 @@ function Test-JsonInput {
     }
     Capture "$log-json-range" @($exe,'[1]','[1]') 'json array index out of bounds'
     Capture "$log-json-parent" @($exe,'true','key') 'json path parent is not an object'
-    "PASS JSON escapes, control bytes, nested removal and $($invalid.Count) malformed inputs (VM/C++)"
+    "PASS JSON escapes, control bytes, nested removal and $($invalid.Count) malformed inputs (VM/Cranelift)"
 }

@@ -1,0 +1,67 @@
+struct Sample {
+    id: int32;
+    x: float32;
+    count: int32;
+    scale: float32;
+}
+
+class MutableCounter {
+    count: int32;
+}
+
+fn duplicate_sample(value: Sample) -> Sample {
+    return value;
+}
+
+fn pack_scalar(x: float32) -> Sample {
+    return new Sample { id: 0, x: x, count: 1, scale: 3 };
+}
+
+@test
+fn integer_literal_converts_numerically_before_record_packing() {
+    let p = pack_scalar(2);
+    AssertEq(p.x, 2.0);
+    AssertEq(p.scale, 3.0);
+    let big = pack_scalar(16777216);
+    let one = pack_scalar(1);
+    let result = pack_scalar((big.x + one.x) - big.x);
+    AssertEq(result.x, 0.0);
+    var n = big.x;
+    n += one.x;
+    AssertEq(n - big.x, 0.0);
+}
+
+fn increment_sample(value: Sample) -> Sample {
+    return new Sample {
+        id: value.id,
+        x: value.x,
+        count: value.count + 1,
+        scale: value.scale
+    };
+}
+
+fn increment_counter(value: MutableCounter) {
+    value.count += 1;
+}
+
+@test
+fn record_assignments_and_calls_copy_fields() {
+    let original = new Sample { count: 7, scale: 2.5, id: -2147483648, x: 16777217.0 };
+    var copy = original;
+    let saved = duplicate_sample(copy);
+    copy = increment_sample(copy);
+    AssertEq(original.count, 7);
+    AssertEq(saved.count, 7);
+    AssertEq(copy.count, 8);
+    AssertEq(copy.id, -2147483648);
+    AssertEq(copy.x, 16777216.0);
+    AssertEq(copy.scale, 2.5);
+    AssertEq(increment_sample(copy).count, 9);
+}
+
+@test
+fn class_parameters_still_share_their_object() {
+    let counter = new MutableCounter { count: 7 };
+    increment_counter(counter);
+    AssertEq(counter.count, 8);
+}

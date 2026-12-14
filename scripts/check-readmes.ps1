@@ -29,7 +29,7 @@ foreach ($path in $files) {
     $other=@($files | Where-Object { $_ -cne $path })
     if (Compare-Object $other $targets -CaseSensitive) { throw "Language menu mismatch: $path" }
     if (!$local) { continue }
-    foreach ($word in '--input','--each','--strict','hot var','wang.lock','[experimental]','.wanglib','--backend native','--backend vm','build-cpp') {
+    foreach ($word in '--input','--each','--strict','hot var','wang.lock','[experimental]','.wanglib','--backend native','--backend vm','int32x4') {
         if (!$doc.Contains($word)) { throw "$path missing $word" }
     }
     $snippets=@([regex]::Matches($doc,'(?ms)^\x60{3}(?:powershell|wang)\n(.*?)^\x60{3}$') | ForEach-Object { $_.Groups[1].Value })

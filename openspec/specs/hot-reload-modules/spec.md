@@ -94,7 +94,7 @@
 - 迁移发生在装载阶段、新工程初始化表达式执行之前；被保留的字段跳过 v2 初始化表达式。
 
 - 依据：`crates/wang-core/src/interp.rs`（`migrate_object`、`field_default`、`value_from_annotation`）、`crates/wang-core/tests/hotswap.rs`、`examples/hotpatch/v1.wang` / `v2.wang`
-- 约束：新增字段无 `@default` 时取 `default_value(ty)`；struct 类型新字段当前零值为 `Void`（嵌套对象字段的构造迁移属 [planned]）；不做引用身份保持，迁移产物为克隆。
+- 约束：类实例新增字段无 `@default` 时取 `default_value(ty)`；类引用字段当前零值为 `Void`（嵌套对象字段的构造迁移属 [planned]）。不做引用身份保持，迁移产物为克隆。紧凑 `struct` 不允许作为全局变量或类字段，不属于该迁移路径。
 
 ### Requirement: R5c-migration-matrix — 字段/标量迁移矩阵 [implemented]（2026-12-08 单测实测）
 
@@ -192,10 +192,10 @@
 
 目标契约：AOT 产物与 wasm 包 SHALL 具备进程内热更（AOT 原生代码替换、wasm 模块实例替换），复用同一套 `hot var` 保留语义。
 
-- 依据：`crates/wang-core/src/codegen.rs`（AOT 无模块集重载接口）、`crates/wang-wasm/src/lib.rs`（单实例 VM，无重装入口）
-- 约束：当前热更只在解释器进程内生效；AOT `.wanglib` 装载与 wasm 包替换未实现，见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md) R5 与 [`../wasm-target/spec.md`](../wasm-target/spec.md) R6。
+- 依据：`crates/wang-aot/src/lib.rs`、`crates/wang-host/src/lib.rs`（原生入口与插件 VM）、`crates/wang-wasm/src/lib.rs`（单实例 VM）。
+- 约束：桌面原生程序可选的 [VM 插件宿主](../aot-plugin-host/spec.md)负责 `.wanglib` 整包替换；这不是原生机器码替换，也不代表 [Wasm 实例替换](../wasm-target/spec.md)已实现。
 #### Scenario: R10-aot-hot-reload 场景（目标）
-- **Given** 运行中的 AOT 可执行文件，**When** 替换补丁包，**Then** 不重启进程换装并保留 hot 状态；当前必须重启。
+- **Given** 运行中的原生可执行文件，**When** 请求替换编译进主程序的机器码，**Then** 目标是在不重启时保留热状态；当前该路径仍需重启，与替换 `.wanglib` 区分。
 
 ### Requirement: R11-use-cases — 后端 / 客户端热修场景 API [planned]
 

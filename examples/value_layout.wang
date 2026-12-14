@@ -1,0 +1,16 @@
+struct Vector3 {
+    x: float32;
+    y: float32;
+    z: float32;
+}
+
+fn translated(v: Vector3) -> Vector3 {
+    return new Vector3 { x: v.x + 1.0, y: v.y, z: v.z };
+}
+
+fn main() {
+    let original = new Vector3 { x: 1.0, y: 2.0, z: 3.0 };
+    let moved = translated(original);
+    Io.Println(original.x);
+    Io.Println(moved.x);
+}

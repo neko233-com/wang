@@ -260,31 +260,27 @@ wang clean
 |---|---|---|
 | `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `Os.Args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
 | `wang check [PATH] [--all]` | 只做解析 + 类型检查，打印 module/function/struct 计数；`--all` 遍历工作区成员并汇总 | `[implemented]` |
-| `wang build-bin [PATH]` | 默认 Cranelift AOT；`--backend auto\|native\|vm` 选后端；`--vm` 为 `--backend vm` 旧别名；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
-| `wang build-cpp [PATH]` | wang2cpp 生成 C++ 并链接原生可执行文件 | `[implemented]`（native）；`--emit-cpp` 可只出 `.cpp`，见 §8.3 |
+| `wang build-bin [PATH]` | 默认 Cranelift AOT；`--backend auto\|native\|vm` 选后端；`--vm` 为 `--backend vm` 别名；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
 | `wang build-lib [PATH]` | 打包 `.wanglib` 源码归档（解释执行承载） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib`，见 §8.4 |
-| `wang build [PATH]` | 按 `--target native\|wasm` 分流构建；参数含 `--target`、`-o`、`--emit-cpp` | native `[implemented]`；wasm `[implemented]`（bundle 三件套），见 §8 |
+| `wang build [PATH] [--all]` | 默认 `--target native` 强制 Cranelift，`--all` 遍历工作区成员并汇总 | native `[partial]`；wasm `[experimental]`，见 §8 |
 | `wang test [PATH] [FILTER] [--all]` | 收集 `@test` 函数，按 `-j/--jobs` 并发执行；`--all` 遍历工作区成员并汇总 | `[implemented]`（基础）；探测 `target\debug\wang.exe test examples\tests.wang -j 2` |
-| `wang build [PATH] [--all]` | 按 `--target native\|wasm` 分流；`--all` 遍历工作区成员并汇总 | native `[implemented]`；wasm `[implemented]` |
 | `wang task [NAME]` | 读取根目录 `wang.tasks.toml`，支持依赖与 `{{vars}}` 展开 | `[implemented]`（基础）；探测 `target\debug\wang.exe task --list` |
 
 > 仓库根目录当前不是包（无 `wang.toml`、无 `src/main.wang`），对根目录跑 `wang check .` 会失败；检查请直接给文件路径。
 
 ## 8. 构建与交付形态
 
-> 状态时间锚点：截至 2026-12-06 构建实测；每条结论附可复制探测命令。
-> 规格：[`../openspec/specs/aot-wang2cpp/spec.md`](../openspec/specs/aot-wang2cpp/spec.md)、[`../openspec/specs/wanglib-packaging/spec.md`](../openspec/specs/wanglib-packaging/spec.md)。
+> 原生构建见 [Cranelift](aot-cranelift.md)，源码归档见 [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md)。旧源码导出调用方请先读[迁移说明](aot.md#consumers)。
 
 ### 8.1 三种交付形态
 
 | 形态 | 说明 | 状态 |
 |---|---|---|
 | Cranelift AOT（`build-bin`，默认） | `CheckedProject` → Cranelift IR → 目标文件 → C 运行时 → 平台链接；启动不解析源码，不启动 VM | `[implemented: core subset]` |
-| 旧 VM 自包含包（`build-bin --vm`） | 复制 Wang 运行时，把 `.wanglib` 负载和 trailer 追加到文件尾；启动时由 VM 装载执行 | `[implemented]` |
-| 原生二进制（`build-cpp`） | wang2cpp 生成 C++，再由本机 C++ 编译器产出可执行文件；覆盖完整语言面 | `[implemented]`（native） |
+| VM 自包含包（`build-bin --backend vm`） | 复制 Wang 运行时，把 `.wanglib` 负载和 trailer 追加到文件尾；启动时由 VM 装载执行 | `[implemented]` |
 | `.wanglib` 库包 | **源码归档 + 解释执行**；运行期由解释器/宿主装载，用于热替换 | `[implemented]`（打包 + 装载） |
 
-`build-bin` 的默认路径是真正的 AOT，不是“运行时 + 负载”。它编译的是从 `main` 可达的函数，遇到不支持的特性会构建期报错。`--vm` 才是旧的自包含包；需要完整语言面时用 `build-cpp`。
+`build` 的原生应用从 `main` 编译可达函数，不启动 VM 解释源码；不支持的特性会构建期报错。`build-bin` 可以显式选用 VM 自包含包。
 
 ### 8.2 Cranelift AOT（`build-bin`）
 
@@ -293,7 +289,7 @@ wang build-bin examples/hello.wang -o build\bin
 build\bin\hello.exe
 ```
 
-默认插件宿主开启，并嵌入可执行文件，产物仍是单文件；设置 `WANG_PLUGIN` 时才按需解压加载。高性能网关用：
+插件引导能力取决于目标运行时；嵌入宿主字节不等于支持热替换，详见 [Cranelift 插件说明](aot-cranelift.md)。不需要插件时显式禁用：
 
 ```text
 wang build-bin examples/hello.wang -o build\gateway --no-plugins
@@ -309,23 +305,23 @@ wang build-bin examples/tour.wang -o build\vm --vm
 
 交叉编译：
 
-```text
-set TARGET_CC=x86_64-linux-gnu-gcc
-wang build-bin examples/hello.wang -o build/linux --target x86_64-unknown-linux-gnu --no-plugins
+```powershell
+$env:TARGET_CC = 'x86_64-linux-musl-gcc'
+wang build-bin examples/hello.wang --backend native -o build/linux --target x86_64-unknown-linux-musl --no-plugins
 ```
 
 实现与支持子集见 [`./aot-cranelift.md`](./aot-cranelift.md)。缓存位于 `<out>/.wang-aot/`：`runtime.c` 与按 triple/插件开关区分的运行时目标文件会复用，用户程序每次重新发射对象文件。
 
-`--vm` 的 trailer 格式仍保留：payload + 8 字节小端 payload 长度 + 16 字节 magic。magic 为 `WANGBIN\x01`（9 字节）后补 7 个零字节，总计 16 字节。仅 `--vm` 路径使用该格式。
+VM 包的 trailer 格式为：payload + 8 字节小端 payload 长度 + 16 字节 magic。magic 为 `WANGBIN\x01`（9 字节）后补 7 个零字节，总计 16 字节。原生程序不使用该格式。
 
-### 8.3 原生二进制 AOT（`build-cpp`）
+### 8.3 本机应用（`build`）
 
-```text
-wang build-cpp examples/hello.wang -o build\cpp
-wang build-cpp examples/hello.wang --emit-cpp -o build\cpp
+```powershell
+wang build examples/hello.wang --no-plugins -o build/hello
+wang build examples/hello.wang --target native --mode app --no-plugins -o build/app
 ```
 
-`--emit-cpp` 只生成 C++ 源码；不带该参数时继续调用平台链接器。`wang build --target native` 保留为 `build-cpp` 的兼容别名。验收口径不变：AOT 产物与解释器对同一程序的输出逐值一致。
+两条命令都只用 Cranelift，不会回退到 VM 包。检查 `wang.pack.json` 的 `target` 为 `bin-aot`，并实际运行产物，逐项核对解释器输出与退出码。
 
 ### 8.4 `.wanglib` 打包、装载与热更语义
 
@@ -363,7 +359,6 @@ yaml engine=wang
 
 | 命令 | 形态 | 状态 |
 |---|---|---|
-| `wang build-bin` | Cranelift AOT 原生二进制；`--vm` 才是运行时+`.wanglib` 旧包 | `[implemented: core subset]` |
-| `wang build-cpp` | wang2cpp 生成 C++ + 本机 C++ 编译器 | `[implemented]`（native） |
+| `wang build-bin` | `auto` 先试 Cranelift，`--backend vm` 选自包含解释器包 | `[implemented: core subset]` |
 | `wang build-lib` | `.wanglib` 源码归档 | `[implemented]` |
-| `wang build` | 按 `--target native\|wasm` 分流；`native` 为 `build-cpp` 兼容别名 | native `[implemented]`；wasm `[implemented]`（bundle：`index.html` / `wang_wasm.wasm` / `bundle.json`） |
+| `wang build` | `native` 为默认，强制 Cranelift；`wasm` 生成浏览器包 | native `[partial]`；wasm `[experimental]` |

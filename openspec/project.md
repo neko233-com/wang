@@ -3,14 +3,20 @@
 > 本文件是 Wang 语言规格体系的入口。任何语法、语义、运行时、工具链改动，先改规格，再改代码。
 > 事实来源：`crates/wang-core/src/*` 与 `crates/wang-cli/src/main.rs` 的实际实现（2026-12 基线）。
 
+## 0. 规格治理
+
+统一入口：[基础规范](specs/foundation/spec.md) · [效应契约](specs/effect-contracts/spec.md) · [25 项决策与验收](../docs/foundation.md)。对所有能力使用同一模板：用途和非目标、涉及的契约 ID、状态与平台、输入及成本、正常语义、拒绝语义、兼容/迁移、验证证据。每条 MUST 至少有可执行正例；可能拒绝的路径另有负例。源码、文档与规格冲突时先登记差异，不能通过删除真实验收遮蔽缺口。
+
+决策优先级：当前用户授权的破坏性变更 → 基础规范 → 具体能力规范 → 使用文档。变更提案、归档、旧测试次数和未来计划不是现役接口。跨能力冲突须同步修订，不能默默保留两个默认后端或两个类型定义。
+
 ## 1. 项目是什么
 
 **长期架构约束**：见 [实现语言与自托管路线](../docs/implementation-policy.md)。业务优先。“自托管”指 Wang 用自身语言实现内置标准库、官方二方库、工具和 App，不指改写语言本身。正式底座用 Rust，Linux 静态 musl；代码生成、平台抽象、内存分配、JIT（如有）及底层运行时允许保留原生实现。
 
 Wang 是面向游戏行业的**同一门语言全栈**方案：客户端与后端用同一种语法、同一套标准库、同一套热更模型。
-设计取舍明确吸收 Go（简单、协程、包管理）与 Java（注解即元数据、类即对象）的优点：
+设计取舍明确吸收 Go（简单、协程、包管理）与 Java（普通注解是元数据，效应注解要验证）的优点：
 
-- `class` 取代 Go 的 `struct` 概念，`struct` 保留为兼容别名，降低理解成本
+- `struct` 为有限定布局的值，`class` 为引用对象，两者不再兼容别名；Cranelift 是唯一原生后端。
 - 注解（`@name(k = v)`）可标在 class / field / fn / global，编译期保留，运行期通过 `reflect.*` 读取
 - `interface` + `implements` 显式契约，调用按运行时类动态分派
 - 内置容器泛型 `List<T>` / `Map<K, V>` / `Set<T>` / `Queue<T>`
@@ -44,7 +50,7 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 | 2 | `type-system-generics` | 类型、隐式转换、容器泛型、struct 字面量 | `types.rs` `checker.rs` |
 | 3 | `annotations-reflection` | 注解语法、元数据保留、`reflect.*` | `ast.rs` `checker.rs` `builtins.rs` |
 | 4 | `interpreter` | VM 执行、值语义、错误与退出码 | `interp.rs` `value.rs` |
-| 5 | `aot-wang2cpp` | 正式 C++17 导出、宿主集成与语义对齐 | `codegen.rs`、`wang2cpp_runtime.hpp` |
+| 5 | `aot-wang2cpp` | 已退役的 C++ 导出接口和拒绝行为 | `wang-cli/src/main.rs` |
 | 6 | `wasm-target` | wasm32 目标与浏览器包 | `wasm_bundle.rs`、`crates/wang-wasm` |
 | 7 | `hot-reload-modules` | `hot var`、进程内热重载、模块热装卸 | `interp.rs` `loader.rs` `wang-cli/src/main.rs` |
 | 8 | `package-registry-git` | `wang.toml`、git tag 依赖、`wang.lock`、缓存 | `manifest.rs` `loader.rs` |
@@ -60,17 +66,17 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 | 18 | `wanglib-packaging` | `.wanglib` 包结构、build-lib、装载/卸载语义 | `wanglib.rs` |
 | 19 | `ownership-memory` | 值类型 / 所有权 / 显式堆与 arena，逐步替换引用计数 | `value.rs`（现状 `Rc<RefCell>`） |
 | 20 | `distribution` | 官网、下载、安装器、交叉编译矩阵、draft release | `site/` `scripts/install.*` `.github/workflows/release.yml` |
-| 21 | `interfaces-contracts` | `interface`、`implements`、接口动态分派 | `lexer.rs` `parser.rs` `checker.rs` `interp.rs` `codegen.rs` |
-| 22 | `logging` | `log` 命名空间、级别、结构化字段、滚动文件 | `logging.rs` `builtins.rs` `wang2cpp_runtime.hpp` |
+| 21 | `interfaces-contracts` | `interface`、`implements`、接口动态分派 | `lexer.rs` `parser.rs` `checker.rs` `interp.rs` `wang-aot/src/lib.rs` |
+| 22 | `logging` | `log` 命名空间、级别、结构化字段、滚动文件 | `logging.rs` `builtins.rs` |
 | 23 | `container-workflows` | `wang docker` 生成与调用 Docker | `wang-cli/src/main.rs` |
 | 24 | `mobile-hot-update` | Android/iOS `.wanglib` target 与平台合规 | `wanglib.rs` `wang-cli/src/main.rs` |
-| 25 | `build-profiles` | `server` / `app` / `lib` 打包模式与元数据 | `wang-cli/src/main.rs` `codegen.rs` |
+| 25 | `build-profiles` | `server` / `app` / `lib` 打包模式与元数据 | `wang-cli/src/main.rs` `wang-aot/src/lib.rs` |
 | 26 | `profiler` | `wang pprof` 解释器函数级性能分析 | `profiler.rs` `interp.rs` `wang-cli/src/main.rs` |
 | 27 | `runtime-analysis` | `wang analysis` 在线堆/栈/性能/错误分析 | `analysis.rs` `interp.rs` `value.rs` `wang-cli/src/main.rs` |
 | 28 | `stdlib-platform` | `uuid` / `crypto` / `compress` / `http` 客户端 | `builtins.rs` `checker.rs` |
-| 29 | `aot-plugin-host` | AOT 宿主内嵌 VM 与 `.wanglib` 插件槽（目标） | `codegen.rs` `wanglib.rs`（未来 host） |
-| 30 | `extensions` | UFCS 扩展方法：自由函数首参数接收者 | `checker.rs` `interp.rs` `codegen.rs` |
-| 31 | `linq` | 集合查询与命名函数引用 | `checker.rs` `builtins.rs` `codegen.rs` `wang2cpp_runtime.hpp` |
+| 29 | `aot-plugin-host` | AOT 宿主内嵌 VM 与 `.wanglib` 插件槽（目标） | `wang-aot/src/lib.rs` `wanglib.rs`（未来 host） |
+| 30 | `extensions` | UFCS 扩展方法：自由函数首参数接收者 | `checker.rs` `interp.rs` `wang-aot/src/lib.rs` |
+| 31 | `linq` | 集合查询与命名函数引用 | `checker.rs` `builtins.rs` `wang-aot/src/lib.rs` |
 | 32 | `ffi-dllimport` | 动态库与 C ABI 类型映射 | `ffi_abi.rs` `ffi_loader.rs` |
 | 33 | `gc-free-mode` | 引擎热路径内存约束 | `value.rs` `interp.rs` |
 | 34 | `json-order` | 独立的有序对象模型 | `json_order.rs` |

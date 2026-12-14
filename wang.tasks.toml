@@ -60,17 +60,12 @@ cmds = ["pwsh -NoProfile -File scripts/verify-libraries.ps1 -Wang {{WANG}} -Mode
 desc = "Build and run AOT smoke tests for built-in packages and external libraries"
 deps = ["build"]
 cmds = [
-    "{{WANG}} build-cpp examples\\stdlib_datetime_cron.wang -o build\\aot-lib-stdlib-datetime-cron",
+    "{{WANG}} build examples\\stdlib_datetime_cron.wang -o build\\aot-lib-stdlib-datetime-cron",
     "build\\aot-lib-stdlib-datetime-cron\\stdlib_datetime_cron.exe",
-    "{{WANG}} build-cpp examples\\stdlib_cli.wang -o build\\aot-lib-stdlib-cli",
+    "{{WANG}} build examples\\stdlib_cli.wang -o build\\aot-lib-stdlib-cli",
     "build\\aot-lib-stdlib-cli\\stdlib_cli.exe",
-    "pwsh -NoProfile -File scripts/verify-libraries.ps1 -Wang {{WANG}} -Mode cpp",
+    "pwsh -NoProfile -File scripts/verify-libraries.ps1 -Wang {{WANG}} -Mode aot",
 ]
-
-[tasks.cpp-host]
-desc = "Compile, link and execute the wang2cpp host ABI probe"
-deps = ["build"]
-cmds = ["pwsh -NoProfile -File scripts/verify-cpp-host.ps1 -Wang {{WANG}}"]
 
 [tasks.test-native]
 desc = "Run every *.test.wang through native AOT binaries (no interpreter fallback)"

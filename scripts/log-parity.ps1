@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Deterministic log parity harness: run one sample `.wang` on the interpreter,
-    Cranelift native (`build-bin --backend native`) and wang2cpp (`build-cpp`),
+    Cranelift native (`build-bin --backend native`),
     then compare produced log files and captured console streams by SHA256 and
     byte length.
 
@@ -100,18 +100,7 @@ $native = Invoke-Backend 'native' {
     & $exe.FullName 1> (Join-Path $dir 'stdout.txt') 2> (Join-Path $dir 'stderr.txt')
 }
 
-# --- wang2cpp --------------------------------------------------------------
-$cpp = Invoke-Backend 'cpp' {
-    param($dir, $samplePath)
-    $binDir = Join-Path $dir 'cpp'
-    & $wangExe build-cpp $samplePath -o $binDir
-    $exe = Get-ChildItem -LiteralPath $binDir -Filter '*.exe' -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if (-not $exe) { throw 'wang2cpp exe not produced' }
-    & $exe.FullName 1> (Join-Path $dir 'stdout.txt') 2> (Join-Path $dir 'stderr.txt')
-}
-
-$backends = @($interp, $native, $cpp)
+$backends = @($interp, $native)
 
 function Get-HashInfo([string]$path) {
     if (-not $path -or -not (Test-Path -LiteralPath $path)) { return $null }

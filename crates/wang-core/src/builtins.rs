@@ -15,7 +15,7 @@ use crate::host::Host;
 use crate::interp::{RuntimeError, SendValue, Vm};
 use crate::logging::{self, Appender, Format, Level};
 use crate::source::Span;
-use crate::value::{values_equal, ArenaRefInner, FnValue, MemView, Obj, Value};
+use crate::value::{values_equal, ArenaRefInner, FnValue, Int32x4, MemView, Obj, Value};
 use base64::Engine as _;
 use flate2::write::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
 use flate2::Compression;
@@ -934,6 +934,63 @@ fn serve_http<H: Host>(
     Ok(Value::Void)
 }
 
+fn call_simd(name: &str, args: &[Value], module: usize, span: Span) -> R<Value> {
+    let bounds = || err(module, span, format!("{name}: byte range out of bounds"));
+    let window = |offset: i64| -> R<std::ops::Range<usize>> {
+        let start = usize::try_from(offset).map_err(|_| bounds())?;
+        let end = start.checked_add(std::mem::size_of::<Int32x4>()).ok_or_else(bounds)?;
+        Ok(start..end)
+    };
+    match (name, args) {
+        ("Simd.Load", [Value::Bytes(data), Value::Int(offset)]) => {
+            let data = data.borrow();
+            let bytes = data.get(window(*offset)?).ok_or_else(bounds)?;
+            let (chunks, _) = bytes.as_chunks::<4>();
+            let lanes = std::array::from_fn(|i| i32::from_le_bytes(chunks[i]));
+            Ok(Value::Int32x4(Int32x4(lanes)))
+        }
+        ("Simd.Store", [Value::Bytes(data), Value::Int(offset), Value::Int32x4(v)]) => {
+            let mut data = data.borrow_mut();
+            // Validate the entire unaligned window before touching the first byte.
+            let bytes = data.get_mut(window(*offset)?).ok_or_else(bounds)?;
+            for (dst, lane) in bytes.chunks_exact_mut(4).zip(v.0) {
+                dst.copy_from_slice(&lane.to_le_bytes());
+            }
+            Ok(Value::Void)
+        }
+        ("Simd.Int32x4", [Value::Int(a), Value::Int(b), Value::Int(c), Value::Int(d)]) => {
+            let lane = |n: i64| {
+                i32::try_from(n).map_err(|_| err(module, span, "lane does not fit in `int32`"))
+            };
+            let lanes = [lane(*a)?, lane(*b)?, lane(*c)?, lane(*d)?];
+            Ok(Value::Int32x4(Int32x4(lanes)))
+        }
+        ("Simd.Add" | "Simd.Sub" | "Simd.Mul", [Value::Int32x4(a), Value::Int32x4(b)]) => {
+            let op: fn(i32, i32) -> i32 = match name {
+                "Simd.Add" => i32::wrapping_add,
+                "Simd.Sub" => i32::wrapping_sub,
+                _ => i32::wrapping_mul,
+            };
+            let lanes = std::array::from_fn(|i| op(a.0[i], b.0[i]));
+            Ok(Value::Int32x4(Int32x4(lanes)))
+        }
+        ("Simd.Lane", [Value::Int32x4(v), Value::Int(index)]) => {
+            let lane = usize::try_from(*index)
+                .ok()
+                .and_then(|i| v.0.get(i))
+                .ok_or_else(|| err(module, span, "`Simd.Lane` index must be in 0..3"))?;
+            Ok(Value::Int(i64::from(*lane)))
+        }
+        ("Simd.SizeOf", [Value::Int32x4(_)]) => {
+            Ok(Value::Int(std::mem::size_of::<Int32x4>() as i64))
+        }
+        ("Simd.AlignOf", [Value::Int32x4(_)]) => {
+            Ok(Value::Int(std::mem::align_of::<Int32x4>() as i64))
+        }
+        _ => Err(err(module, span, format!("invalid arguments to `{name}`"))),
+    }
+}
+
 pub fn call_builtin<H: Host>(
     vm: &mut Vm<H>,
     name: &str,
@@ -967,6 +1024,10 @@ pub fn call_builtin<H: Host>(
         "Io.Flush" => Ok(Value::Void),
         "Io.ReadBytes" => io_read_bytes(vm, &args, module, span),
         "Io.WriteBytes" => io_write_bytes(vm, &args, module, span),
+        "Simd.Int32x4" | "Simd.Add" | "Simd.Sub" | "Simd.Mul" | "Simd.Lane"
+        | "Simd.SizeOf" | "Simd.AlignOf" | "Simd.Load" | "Simd.Store" => {
+            call_simd(name, &args, module, span)
+        }
         "Math.Abs" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.abs(),
         )),

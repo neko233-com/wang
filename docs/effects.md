@@ -1,0 +1,48 @@
+# 编译期效果契约
+
+效果契约是普通同步函数上的检查要求，不是优化提示。类型检查成功后，编译器会检查所有已加载模块中的标注，包含未被 `main` 引用的函数。无法证明即拒绝，不能依靠 VM 回退绕过。
+
+```wang
+fn twice(n: int32) -> int32 {
+    return n + n;
+}
+
+@NoAlloc @NoBlock @Pure @Deterministic @NoPanic
+pub fn score(n: int32) -> int32 {
+    var result = twice(n);
+    if (n > 0) { result += 1; }
+    return result;
+}
+```
+
+局部变量允许修改。上例中 `twice` 不需要重复标注；检查器沿着解析后的函数标识检查实际函数体，而不是信任注解或根据名称猜测。把 `Time.SleepMs(1);` 放入 `twice` 也会使 `score` 的契约检查失败，错误定位在相应注解上，消息包含调用路径。检查同样覆盖实参、字符串插值、短路运算的右侧和条件分支。
+
+## 可证明的范围
+
+| 契约 | 检查内容 | 保守拒绝示例 |
+|---|---|---|
+| `@NoAlloc` | 不创建 Wang 堆对象或动态缓冲区 | 字符串值和插值、数组、对象构造 |
+| `@NoBlock` | 不进入等待、调度、阻塞调用 | 休眠、锁、通道以及尚未证明进度的循环 |
+| `@Pure` | 只依赖输入与局部值，不读写外部状态 | 全局变量、I/O、修改调用者对象 |
+| `@Deterministic` | 给定相同输入，结果不依赖时间、环境、调度或随机源 | 时钟、随机数、浮点运算 |
+| `@NoPanic` | 不含已知的 Wang 运行时失败路径 | 除法、取模（含复合赋值）、断言、索引 |
+
+首版采用共同白名单，因此某些实际上安全的函数也会被拒绝：
+
+- 接受普通、同步、非泛型的命名函数，支持跨模块直接调用。基础值是整数、布尔、枚举及 `int32x4`。除各自限制外也允许浮点和字符串。允许局部赋值、算术、比较、条件、返回；循环不在 `@NoBlock` 范围内。
+- 内置调用只允许 `Simd.Int32x4`、`Simd.Add`、`Simd.Sub`、`Simd.Mul`、`Simd.Lane`、`Simd.SizeOf`、`Simd.AlignOf`。不包括读写缓冲区的 `Simd.Load` 和 `Simd.Store`。
+- 不接受全局状态、方法与动态分派、FFI、任务、聚合类型、下标、类型转换或模式匹配。递归和超过 64 个函数的直接调用链也拒绝。所有限制均应用到未标注的被调用者。
+- 契约针对 Wang 函数体，不涵盖调用方求实参的开销、模块初始化、VM 管理帧的内部存储、宿主资源耗尽或已有调用栈。它们不承诺硬实时、零机器指令开销或跨线程安全。`@Pure` 本身不保证函数一定返回或不会失败。
+
+## 诊断与验证
+
+名称区分大小写，契约不接受参数。多个契约独立检查。其他用户注解保持原语义。
+
+| 诊断码 | 原因 |
+|---|---|
+| `E_EFFECT_UNPROVEN` | 函数或其传递调用不在证明范围内 |
+| `E_EFFECT_TARGET` | 标在类型、字段、方法、全局、extern、泛型或异步函数等不支持的位置 |
+| `E_EFFECT_ARGUMENTS` | 传入了位置参数或命名参数 |
+| `E_EFFECT_UNSUPPORTED` | `@MainThread`、`@ThreadSafe`、`@HotReloadable` 目前无法保证，明确拒绝 |
+
+保存上例为 `score.wang` 后可用 `wang check score.wang` 检查。正反例见 [effect_contracts.rs](../crates/wang-core/tests/effect_contracts.rs)，规格见 [effect-contracts](../openspec/specs/effect-contracts/spec.md)。

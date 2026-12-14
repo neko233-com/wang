@@ -1,0 +1,31 @@
+fn even_value(n: int) -> bool {
+    return n % 2 == 0;
+}
+
+fn increment_value(n: int) -> int {
+    return n + 1;
+}
+
+@test
+fn query_named_callbacks() {
+    let xs: List<int> = List.New();
+    Assert(xs.All(even_value));
+    Assert(!xs.Any(even_value));
+    xs.Push(1);
+    xs.Push(2);
+    xs.Push(4);
+    AssertEq(xs.Count(even_value), 2);
+    AssertEq(xs.First(even_value), 2);
+    let ys = xs.Where(even_value).Map(increment_value);
+    AssertEq(ys.First(), 3);
+    AssertEq(ys[1], 5);
+    Assert(!xs.All(even_value));
+    Assert(xs.Any(even_value));
+}
+
+@test
+fn thread_identity_is_stable() {
+    let current = Thread.Id();
+    Assert(current > 0);
+    AssertEq(Thread.Id(), current);
+}

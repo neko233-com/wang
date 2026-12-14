@@ -12,7 +12,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# 主线：Cranelift 和 wang2cpp 各自对照解释器，禁止 VM 回退冒充。
+# 主线：Cranelift对照解释器，禁止 VM 回退冒充。
 
 jobs:
   check:
@@ -67,19 +67,15 @@ jobs:
       - name: Cargo build (release)
         run: cargo build --workspace --release
 
-      - name: Consume wang2cpp exports with standalone, shared and replacement hosts
+      - name: Check column layout and value semantics in VM and native
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $wang = if ($IsWindows) { './target/release/wang.exe' } else { './target/release/wang' }
-          $options = @{ Wang = $wang }
-          if ($IsMacOS) { $options.AppleMobile = $true }
-          if ($IsLinux) {
-            $ndk = $env:ANDROID_NDK_HOME
-            if (!$ndk) { $ndk = $env:ANDROID_NDK_LATEST_HOME }
-            if (!$ndk) { throw 'Install Android NDK for the C++ player link gate' }
-            $options.AndroidNdk = $ndk
-          }
-          & ./scripts/verify-cpp-host.ps1 @options
+          $suite = 'crates/wang-core/stdlib/tests/soa.test.wang'
+          & $wang test $suite --strict
+          & $wang test $suite --native --strict
 
       - name: Check Wang Script pipes and arguments
         shell: pwsh
@@ -210,7 +206,7 @@ jobs:
           echo "$out"
           echo "$out" | grep -q 'server room-42 generation=1'
 
-      - name: Assert Cranelift AOT without wang2cpp or a C++ compiler
+      - name: Assert Cranelift AOT without VM fallback
         run: |
           CARGO_PROFILE_DEV_DEBUG=0 cargo build -p wang-host
           CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin 2>/dev/null
@@ -262,12 +258,6 @@ jobs:
           cargo run -p wang-cli -- build examples/mn.wang --target wasm -o dist-wasm-mn 2>/dev/null
           node tests/wasm_smoke.mjs dist-wasm-mn
 
-      # --emit-cpp 在生成 .cpp 后即返回，不调用 C++ 编译器，本步骤无需 g++。
-      - name: Assert `--emit-cpp` generates hello.cpp
-        run: |
-          cargo run -p wang-cli -- build-cpp examples/hello.wang -o dist-cpp --emit-cpp 2>/dev/null
-          test -f dist-cpp/hello.cpp
-
   aot:
     name: Cranelift consistency (ubuntu)
     needs: check
@@ -293,8 +283,8 @@ jobs:
             }
           }
 
-  wang2cpp:
-    name: wang2cpp consistency (ubuntu)
+  native-examples:
+    name: Default build and native examples (ubuntu)
     needs: check
     runs-on: ubuntu-latest
     defaults:
@@ -313,34 +303,32 @@ jobs:
       - name: Build release CLI
         run: cargo build --release -p wang-cli
 
-      - name: Ensure C++ compiler
-        run: command -v g++ || (sudo apt-get update && sudo apt-get install -y g++)
-
-      - name: AOT consistency across seven samples
-        run: bash scripts/verify-aot.sh ./target/release/wang
+      - name: Compare default native samples with VM
+        shell: pwsh
+        run: ./scripts/verify-aot.ps1 -Wang ./target/release/wang
 
       - name: Built-in packages agree between interpreter and AOT
         run: |
           ./target/release/wang run examples/stdlib_datetime_cron.wang > /tmp/builtin-interp.txt
-          ./target/release/wang build-cpp examples/stdlib_datetime_cron.wang -o dist-aot-builtin
+          ./target/release/wang build examples/stdlib_datetime_cron.wang -o dist-aot-builtin
           ./dist-aot-builtin/stdlib_datetime_cron > /tmp/builtin-aot.txt
           diff -u /tmp/builtin-interp.txt /tmp/builtin-aot.txt
           ./target/release/wang run examples/stdlib_cli.wang > /tmp/cli-interp.txt
-          ./target/release/wang build-cpp examples/stdlib_cli.wang -o dist-aot-cli
+          ./target/release/wang build examples/stdlib_cli.wang -o dist-aot-cli
           ./dist-aot-cli/stdlib_cli > /tmp/cli-aot.txt
           diff -u /tmp/cli-interp.txt /tmp/cli-aot.txt
 
       - name: AOT LINQ and M:N goroutines
         run: |
           ./target/release/wang run examples/linq.wang > /tmp/linq-interp.txt
-          ./target/release/wang build-cpp examples/linq.wang -o dist-aot-linq
+          ./target/release/wang build examples/linq.wang -o dist-aot-linq
           ./dist-aot-linq/linq > /tmp/linq-aot.txt
           diff -u /tmp/linq-interp.txt /tmp/linq-aot.txt
-          ./target/release/wang build-cpp examples/mn.wang -o dist-aot-mn
+          ./target/release/wang build examples/mn.wang -o dist-aot-mn
           ./dist-aot-mn/mn > /tmp/mn-aot.txt
           test "$(grep -c '^worker ' /tmp/mn-aot.txt)" = "32"
           grep -q '^main end$' /tmp/mn-aot.txt
-          ./target/release/wang build-cpp examples/stdlib_ext.wang -o dist-aot-stdlib
+          ./target/release/wang build examples/stdlib_ext.wang -o dist-aot-stdlib
           ./dist-aot-stdlib/stdlib_ext | grep -q '^stdlib ext ok$'
 
   windows-msi:

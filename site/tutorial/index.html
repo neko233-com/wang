@@ -60,7 +60,7 @@
       <div class="docs-hero">
         <p class="section-no">WANG TUTORIAL · 30 MIN</p>
         <h1>Wang 快速入门</h1>
-        <p>从第一行输出到可热更新的原生二进制。每节都有可运行代码和预期输出，按顺序读即可，不需要先学 Rust 或 C++。</p>
+        <p>从第一行输出到可热更新的原生二进制。每节都有可运行代码和预期输出，按顺序读即可，无需先学其他语言。</p>
       </div>
 
       <section id="install" class="docs-section">
@@ -275,7 +275,7 @@ fn test_strings() {
 }</code></pre>
         <pre class="term"><code>$ wang test hello.test.wang -j 8
 result: 2 passed, 0 skipped, 0 failed, 2 total</code></pre>
-        <p><code>-j</code> 控制并行度；加 <code>@skip</code> 可以临时跳过用例。<code>wang test --native</code> 用原生 AOT 二进制跑测试，降低不了的构造计入 <code>unsupported</code> 且不回退解释器；当前仓库 24 个测试文件在原生后端全部 unsupported（Cranelift 仅支持标量类型）。测试是发布门禁的一部分，改语言语义前先跑一遍。</p>
+        <p><code>-j</code> 控制并行度，<code>@skip</code> 临时跳过用例。<code>wang test --native</code> 用 Cranelift 编译同一批测试；无法编译的文件计入 <code>unsupported</code>，不回退解释器。</p>
       </section>
 
       <section id="coroutine" class="docs-section">
@@ -347,21 +347,18 @@ true</code></pre>
 
       <section id="build" class="docs-section">
         <h2>11 · 打包与热更新</h2>
-        <p>开发时直接 <code>run</code>，保存文件后加 <code>--watch</code> 即可在安全点换入新代码；发布时有三种构建路径，按场景选。</p>
+        <p>开发时用 <code>run --watch</code> 热重载，发布时按场景选择原生程序、VM 自包含包或源码归档。</p>
         <pre><code># 解释执行，改文件自动热重载
 wang run game.wang --watch
 
-# 默认 Cranelift AOT：直接生成原生机器码，不启动 VM
-wang build-bin game.wang -o dist/game
+# 严格原生模式：Cranelift 直接生成机器码
+wang build game.wang --target native -o dist/game
 
 # 高性能网关：编译掉插件 bootstrap
-wang build-bin game.wang -o dist/gateway --no-plugins
+wang build-bin game.wang --backend native -o dist/gateway --no-plugins
 
-# 旧 VM 包：运行时 + 内嵌 .wanglib（AOT 子集之外的程序）
-wang build-bin game.wang -o dist/vm --vm
-
-# 完整语言面的原生 AOT：wang2cpp 生成 C++，再调用平台编译器
-wang build-cpp game.wang -o dist/native
+# VM 自包含包：运行时 + 内嵌 .wanglib
+wang build-bin game.wang -o dist/vm --backend vm
 
 # 源码归档：可被宿主装载、卸载、热替换
 wang build-lib game.wang -o dist/game.wanglib
@@ -369,7 +366,7 @@ wang build-lib game.wang -o dist/game.wanglib
 # Web / Unity WebGL（可选实验目标，本轮不维护）：单线程 VM + 协作式 wang func 队列
 wang build game.wang --target wasm -o dist/web
 node tests/wasm_smoke.mjs dist/web</code></pre>
-        <p><code>build-bin</code> 默认走 Cranelift AOT，覆盖标量、字符串、函数、控制流、调用、插值、<code>io.print*</code>、<code>time.*</code>、<code>wang func</code>、<code>task.launch</code>、<code>Channel</code>/<code>Task</code>/<code>Cancellation</code> 与协作取消；Channel/Task 使用可增长的 M:N 原生工作池。class、容器、async/await、<code>channel.select</code> 等未覆盖特性会在构建期打印原因，非交叉构建回退到自包含 VM 包，<code>--target</code> 交叉构建直接失败。需要完整语言面时用 <code>build-cpp</code>，需要旧行为时加 <code>--vm</code>。自研链接器进行中：native 仍链接宿主 C 工具链，Windows x64 干净 PATH 硬验收尚未达成；零工具链交付是 <code>vm</code> 包（约 25.48 MB），native <code>--no-plugins</code> 约 0.14 MB。</p>
+        <p>Cranelift 是唯一的原生后端。使用 <code>--backend native</code> 时，编译失败会直接报错。<code>build-bin</code> 默认的 <code>auto</code> 只会在本机构建遇到符合条件的工具链错误时打印诊断并改打 VM 包，不会掩盖不支持的语言特性。试试<a href="/docs/#simd">向量与列式存储示例</a>，用 <code>int32x4</code> 和内置 <code>soa</code> 包批量更新粒子位置。</p>
         <p>AOT 默认开启热插件，并把 <code>wang_host</code> 直接嵌进可执行文件，所以产物仍然是单文件：设置 <code>WANG_PLUGIN</code> 后才按需解压宿主并装载 <code>.wanglib</code> 业务模块；不设置时直接执行 AOT <code>main</code>，不解压任何文件。追求网关极致性能时加 <code>--no-plugins</code>，二进制里不再有 <code>dlopen</code>、宿主字节和解释器。</p>
         <p>Wasm 是可选实验目标，产物为单线程 VM，<code>wang func</code> 使用 FIFO 协作队列；不要在里面做阻塞式文件、网络或长 CPU 循环。兼容性与体积优化本轮不维护。</p>
         <p>桌面 app 可用独立的 <code>wangui</code> 原生 UI 库；游戏服务端用 <code>--mode server</code>，桌面应用用 <code>--mode app</code>。具体参数见 <a href="/docs/#packaging">打包模式</a>。</p>

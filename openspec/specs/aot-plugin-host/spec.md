@@ -2,14 +2,14 @@
 
 ## Purpose
 
-> 状态：`[partial]`。桌面宿主运行时已实现（`crates/wang-host` + AOT bootstrap），Cranelift `build-bin` 默认把宿主嵌入可执行文件；移动端与签名仍为 `[planned]`。
-> 背景：当前 AOT（wang2cpp）产物是独立原生程序；`.wanglib` 装载/替换只在解释器与宿主嵌入路径可用。要实现“发布 AOT，同时热更业务模块”，AOT 宿主必须内嵌一个与 AOT 语义一致的 VM 插件加载器。
+> 状态：`[partial]`。宿主库 `crates/wang-host` 与 hosted AOT bootstrap 分别验收。构建时携带宿主不等于链接器接通了装载入口；移动端与签名仍为 `[planned]`。
+> 背景：Cranelift 是唯一原生后端。原生程序的机器码与内嵌 VM 加载的 `.wanglib` 是两条独立的执行路径。替换模块不会改写原生机器码。
 
 ## 总览
 
 | 需求 | 主题 | 状态 |
 |---|---|---|
-| R1-slot | AOT 宿主模块槽与 `.wanglib` 装载 | `[implemented]`（桌面 cdylib） |
+| R1-slot | AOT 宿主模块槽与 `.wanglib` 装载 | `[partial]`（桌面 cdylib） |
 | R2-state | `hot var` 状态迁移 | `[implemented]`（VM 语句边界） |
 | R3-integrity | 包 ABI 版本、签名/校验和 | `[partial]` |
 | R4-safety | 活跃帧保护、两阶段切换与失败回滚 | `[partial]` |
@@ -18,17 +18,17 @@
 ## 已实现（桌面）
 
 - `crates/wang-host` 是 `cdylib`，导出 `wang_host_run` / `wang_host_run_watch` / `wang_host_abi_version`；使用 `wang-core` 的 `Vm`、`StdHost`、`wanglib::open`。
-- `wang-aot` 生成的 AOT `main` 在入口检查 `WANG_PLUGIN`：默认把 `wang_host` 字节数组嵌入可执行文件，启动时按需解压并通过 `LoadLibraryA`（Unix `dlopen`）加载，校验 ABI，然后安装并运行 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只跑一次，默认 watch。未设置 `WANG_PLUGIN` 时不解压、不加载宿主。
-- wang2cpp 的 `build_native_mode` 仍把 `wang_host.dll` / `libwang_host.so` / `.dylib` 复制到 AOT 输出目录（可用 `WANG_HOST_RUNTIME` 覆盖来源）。
-- 实测：`build-bin` 默认产出单文件 `hello.exe`（约 3.6 MiB，无伴随 DLL）+ `WANG_PLUGIN=tour.wanglib WANG_PLUGIN_ONCE=1` 输出了 tour 的 7 行，退出码 0；未设置插件时仍执行 hello。`--no-plugins` 约 140 KiB。
+- hosted 运行时的 `wang_plugin_bootstrap` 检查 `WANG_PLUGIN`，按需通过 `LoadLibraryA` 或 `dlopen` 加载 `wang_host`，校验 ABI 后执行整包。`WANG_PLUGIN_ONCE=1` 只跑一次，默认 watch。未设置 `WANG_PLUGIN` 时执行原生入口。Windows x64 自研链接器所用 freestanding bootstrap 目前只返回 -1，不可计作宿主装载通过。
+- `wang build --target native` 与 `wang build-bin --backend native` 共用 Cranelift。宿主能力须按链接器和目标单独验证。`--no-plugins` 产物不得加载外部模块，也不应因 `WANG_PLUGIN` 被设置而改变原生入口行为。
+- 验收：以同一份源码构建启用和关闭插件宿主的程序。分别记录默认入口、设置 `WANG_PLUGIN` 和 `WANG_PLUGIN_ONCE=1` 时的输出与退出码。仅能构建程序，不算插件装载或状态迁移通过。
 
 ## Requirements
 
-### Requirement: R1-slot — AOT 宿主模块槽 [implemented]（桌面）
+### Requirement: R1-slot — AOT 宿主模块槽 [partial]（桌面 hosted）
 
 AOT 宿主 SHALL 在启动时通过 `WANG_PLUGIN` 安装 `.wanglib`，并通过 `wang_host_run_watch` 监听整包替换；`WANG_PLUGIN_ONCE=1` 只安装一次。`.wanglib` MUST 在装载前完成 ABI/目标检查；不兼容必须拒绝并返回诊断。显式 `install/replace/uninstall/list` C ABI 为后续扩展。 目标匹配规则和线程回收见 [移动宿主 R6](../mobile-hot-update/spec.md)。
 
-- 依据（目标）：`crates/wang-core/src/codegen.rs`、`crates/wang-core/src/wanglib.rs`、未来的 `aot_host` crate
+- 依据：`crates/wang-aot/src/lib.rs`、`crates/wang-aot/src/runtime.c`、`crates/wang-host/src/lib.rs`、`crates/wang-core/src/wanglib.rs`。
 - 约束：AOT 产物不得依赖外部 `wang` CLI 才能热更。
 - 约束：模块槽至少支持一个业务模块；多模块隔离为后续扩展。
 

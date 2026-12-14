@@ -12,7 +12,7 @@
 | R1-function-ref | 命名函数引用 | [implemented]（无捕获） |
 | R2-query-methods | 集合查询方法 | [implemented] |
 | R3-type-check | 谓词与映射签名校验 | [implemented] |
-| R4-backends | 解释器 / wasm / wang2cpp | [implemented] |
+| R4-backends | 解释器 / wasm / Cranelift | [implemented] |
 | R5-lambda | 匿名 lambda / 闭包 | [planned] |
 
 ## Requirements
@@ -52,7 +52,7 @@
 | `count` | 无可选谓词 / `fn(T) -> bool` | `int` |
 | `first` | 无可选谓词 / `fn(T) -> bool` | `T` |
 
-- 依据：`checker.rs::check_linq_method`、`builtins.rs::call_list_method`、`codegen.rs::linq_call`、`wang2cpp_runtime.hpp` 的 `w_method`。
+- 依据：`checker.rs::check_linq_method`、`builtins.rs::call_list_method`、`wang-aot/src/linq.rs`。
 - 约束：`where` / `map` 保持容器种类：数组进数组出，List 进 List 出。
 - 约束：`first` 在空集合或无匹配时 MUST 报错，不返回零值。
 - 约束：`count()` 无参返回长度；`count(pred)` 返回匹配数。
@@ -69,14 +69,14 @@
 - **WHEN** where 的谓词不返回 bool
 - **THEN** 检查期拒绝调用。
 
-### Requirement: R4-backends — 解释器 / wasm / wang2cpp [implemented]
+### Requirement: R4-backends — 解释器 / wasm / Cranelift [implemented]
 
 本项 MUST 遵守以下行为与支持边界：
 
 - 解释器：`Value::Fn` + `Vm::call_function` 逐元素调用。
 - wasm：同解释器，单线程 FIFO 上下文内执行。
-- wang2cpp：谓词必须是**命名模块函数**；代码生成期内联为循环，不构造通用函数值。
-- `build-bin`（Cranelift）当前不支持 `List` 与函数值，LINQ 不可用；不得回退到 VM 并声称 AOT 成功。
+- Cranelift：谓词必须是**命名模块函数**；代码生成期内联为循环，不构造通用函数值。
+- 原生查询不支持任意装箱函数值；不得回退到 VM 并声称 AOT 成功。
 
 #### Scenario: 解释器执行 where
 

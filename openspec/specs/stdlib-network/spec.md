@@ -4,19 +4,19 @@
 
 > 范围：`net` 命名空间 12 个函数与 `ws` 命名空间 6 个函数的参数、返回类型、错误语义与资源释放。
 > 不含：异步/协程化调度（见 [`../coroutines/spec.md`](../coroutines/spec.md)）、wasm 目标的网络桥接（见 [`../wasm-target/spec.md`](../wasm-target/spec.md)）。
-> 实现：`crates/wang-core/src/net.rs`、`crates/wang-core/src/builtins.rs::net_call`；AOT 实现：`crates/wang-core/src/wang2cpp_runtime.hpp`（`w_net_*` / `w_ws_*`）。
+> 实现：`crates/wang-core/src/net.rs`、`crates/wang-core/src/builtins.rs`；原生 TCP/UDP 见 `crates/wang-aot/src/lib.rs`、`runtime_types.c` 和 `posix_net.inc`。WebSocket 的原生支持单独验收。
 
 ## 总览
 
 | 需求 | 主题 | 状态 |
 |---|---|---|
 | R1-net-api | `net.*` 12 函数签名与句柄模型 | [implemented]（native + AOT） |
-| R2-ws-api | `ws.*` 6 函数签名，客户端 + 服务端，`ws/wss` | [implemented]（native + AOT `ws://`；TLS `wss://` 仅 native） |
+| R2-ws-api | WebSocket 客户端与服务端 | [partial] 解释器实现；Cranelift 未实现 |
 | R3-wasm-unavailable | wasm32 目标调用 MUST 失败 | [implemented] |
 | R4-blocking-model | 阻塞式同步调用模型 | [implemented]；异步 [planned] |
 | R5-error-semantics | 连接/超时/句柄错误诊断形式 | [implemented] |
 | R6-resource-release | 句柄关闭与注册表回收 | [implemented]；关闭幂等性 [partial] |
-| R7-byte-api | 字节级零拷贝收发原语（TCP + UDP） | 解释器、Windows x64 和 Linux x86_64 native；wang2cpp 另计 |
+| R7-byte-api | 字节级零拷贝收发原语（TCP + UDP） | 解释器、Windows x64 和 Linux x86_64 native |
 
 ---
 
@@ -52,12 +52,12 @@
 - 约束 2：`max` 上限被钳制：TCP 为 `1..=16*1024*1024`，UDP 为 `1..=65535`；低于 1 按 1 处理。
 - 约束 3：`set_timeout` 仅支持 `TcpStream` 与 `UdpSocket`；监听器、WebSocket 句柄调用 MUST 报 `handle {id} does not support timeouts`；`ms <= 0` 表示清除读超时（永久阻塞）。
 
-### Requirement: R2-ws-api — `ws.*` 6 函数签名，客户端 + 服务端 [implemented]（native + AOT `ws://`）
+### Requirement: R2-ws-api — WebSocket 客户端与服务端 [partial]
 
-WebSocket 的客户端和服务端 MUST 使用以下签名和错误约定。
+解释器的 WebSocket 客户端和服务端 MUST 使用以下签名和错误约定。Cranelift 暂未接入 WebSocket；构建时必须显式拒绝，不能将 TCP 互通记作 WebSocket 支持。
 
 #### Scenario: R2-ws-api 场景
-- **Given** 本地存在 WebSocket 服务，**When** 解释器或 AOT 产物执行 `let c = WebsocketConnect("ws://127.0.0.1:8080/"); WebsocketSend(c, "hello");`，**Then** 连接与发送成功；`WebsocketDisconnect(c)` 后该句柄不再可用。
+- **Given** 本地存在 WebSocket 服务，**When** 解释器执行 `let c = WebsocketConnect("ws://127.0.0.1:8080/"); WebsocketSend(c, "hello");`，**Then** 连接与发送成功；`WebsocketDisconnect(c)` 后该句柄不再可用。
 - **Given** `let l = WebsocketListen("127.0.0.1:0"); let c = WebsocketAccept(l);`，**When** 客户端完成握手并发送文本，**Then** `WebsocketRecv(c)` 返回该文本，`WebsocketSend(c, ...)` 可回写。
 - **Given** 对不存在的地址调用 `WebsocketConnect("ws://127.0.0.1:1/")`，**When** 求值，**Then** 运行期诊断以 `websocket connect` 开头。
 
@@ -72,7 +72,7 @@ WebSocket 的客户端和服务端 MUST 使用以下签名和错误约定。
 | `WebsocketRecv` | `handle: int` | 文本 `string`；Binary 帧按 UTF-8 lossy 解码；Close 帧返回空串 |
 | `WebsocketDisconnect` | `handle: int` | `void`（复用 `Net.Close` 注册表移除；监听句柄同样可关） |
 
-- 依据：`net.rs::ws_listen/ws_accept/ws_connect/ws_send/ws_recv`、`NetHandle::WsListener`、`builtins.rs`（`WebsocketListen` / `WebsocketAccept` 分派；`WebsocketDisconnect` 与 `Net.Close` 同一分派臂）、`checker.rs` 签名；AOT 为 `wang2cpp_runtime.hpp` 的 `w_ws_*`（仅 `ws://`，`wss://` 显式拒绝）
+- 依据：`net.rs::ws_listen/ws_accept/ws_connect/ws_send/ws_recv`、`NetHandle::WsListener`、`builtins.rs`（`WebsocketListen` / `WebsocketAccept` 分派；`WebsocketDisconnect` 与 `Net.Close` 同一分派臂）、`checker.rs` 签名。
 - 约束 1：`WebsocketRecv` 内部循环自动回 Pong 应答 Ping 帧；遇到 Close 帧返回空串而非错误；`local_addr`/`peer_addr` 对 WS 连接句柄返回空串，对监听句柄返回本地地址。
 - 约束 2：传输基于 tungstenite 0.24；客户端启用 `rustls-tls-webpki-roots`，并显式安装 `rustls::crypto::ring` provider；`wss://` 用 webpki 根证书校验；握手失败诊断前缀为 `websocket connect {url}:`。
 - 约束 3：`WebsocketAccept` 接受 TCP 连接后调用 `tungstenite::accept` 完成 HTTP Upgrade 握手；握手失败 MUST 返回 `websocket accept on handle {id}: {e}`，不 panic。
@@ -156,7 +156,7 @@ WebSocket 的客户端和服务端 MUST 使用以下签名和错误约定。
 - 约束 2（窗口校验）：`off < 0`、`len < 0`、`off + len > 缓冲长度` MUST 报 `recv_into range {off}..{off+len} out of bounds (buffer length {cap})`；非 `byte[]` / `memview` 实参 MUST 报 `expected `byte[]` or `memview`, found `{type}``。
 - 约束 3（部分 IO）：send 侧 `write_all` 写满视图后返回；recv 侧单次系统调用返回多少即返回多少，调用方负责按帧循环收满。TCP EOF 返回 `0`；UDP 数据报超出窗口按窗口长度截断。
 - 约束 4（错误前缀）：连接 / IO / 句柄错误沿用 R5 既有前缀与文案。
-- 约束 5（AOT 边界）：Windows x64 与 Linux x86_64 native MUST 直接访问缓冲窗口；其他目标、wang2cpp 和 Wasm 的可用性分别验收，禁止静默回退解释器。
+- 约束 5（AOT 边界）：Windows x64 与 Linux x86_64 native MUST 直接访问缓冲窗口；其他目标和实验性 Wasm 的可用性分别验收，禁止静默回退解释器。
 - 约束 6（配套时钟）：`Time.NowUs` 返回进程启动起单调微秒数（native 基于 `Instant`；wasm32 退化为毫秒 ×1000），专供微秒级延迟基准；不替代 `Time.NowMs`。
 
 回归证据：

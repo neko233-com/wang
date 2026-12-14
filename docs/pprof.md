@@ -54,5 +54,5 @@ are merged into the report instead of being dropped by per-VM isolation.
 ## Related
 
 - Call depth limit and runtime errors: [`language-reference.md`](language-reference.md)
-- AOT parity: the profiler is interpreter-only today; wang2cpp output is not
+- AOT parity: the profiler is interpreter-only today; Cranelift output is not
   instrumented.

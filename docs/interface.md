@@ -36,7 +36,7 @@ fn describe(shape: Shape) -> string {
 - A class value is assignable to an interface parameter only when the class
   declares `implements` for that interface.
 - Calls through an interface use dynamic dispatch on the runtime class key.
-  The interpreter and wang2cpp both dispatch to the concrete class method.
+  The interpreter dispatches to the concrete class method.
 - Interfaces cannot be constructed with `new`; they have no fields.
 - A type name cannot be both a class and an interface in the same module.
 
@@ -45,8 +45,6 @@ fn describe(shape: Shape) -> string {
 The checker records an `InterfaceMethod` resolution carrying the interface key
 and method name. At runtime the receiver is a class object whose key identifies
 its concrete class; the interpreter forms `<class>::<method>` and invokes it.
-wang2cpp emits one dispatch helper per interface method with an `if` chain over
-every class in the program that implements the interface.
 
 ## Current boundaries
 

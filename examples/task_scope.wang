@@ -1,0 +1,12 @@
+fn child() {
+    Time.SleepMs(20);
+    Io.Println("completed");
+}
+
+fn parent() {
+    let handle = Task.Launch(child);
+}
+
+fn main() {
+    wang func parent();
+}

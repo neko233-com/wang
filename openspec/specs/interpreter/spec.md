@@ -3,7 +3,7 @@
 ## Purpose
 
 > 范围：`Vm` API、运行时值表示、作用域与 `self` 注入、运行期错误与调用栈、Host 注入点、退出码契约。
-> 不含：类型检查（见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md)）、热更保留策略（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)）、AOT 对齐（见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md)）。
+> 不含：类型检查（见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md)）、热更保留策略（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)）、AOT 对齐（见 [`../parity/spec.md`](../parity/spec.md)）。
 > 实现：`crates/wang-core/src/interp.rs`、`value.rs`、`host.rs`。
 
 ## 总览
@@ -39,7 +39,7 @@
 
 ### Requirement: R2-value-repr — 运行时值全量表示 [implemented]
 
-运行时值 MUST 为 `Value` 枚举：`Void`、`Bool(bool)`、`Int(i64)`、`UInt(u64)`、`Float(f64)`、`Str(Rc<str>)`、`Json(Rc<RefCell<serde_json::Value>>)`、`Array`、`List`、`Map`、`Set`、`Queue`、`Obj(Rc<RefCell<Obj>>)`；容器内部为 `Rc<RefCell<..>>` 共享可变结构。
+运行时值 MUST 为 `Value` 枚举，包含 `Record([u32; 4])`、`Int32x4`、`Void`、`Bool(bool)`、`Int(i64)`、`UInt(u64)`、`Float(f64)`、`Str(Rc<str>)`、`Json(Rc<RefCell<serde_json::Value>>)`、`Array`、`List`、`Map`、`Set`、`Queue`、`Obj(Rc<RefCell<Obj>>)`；容器内部为 `Rc<RefCell<..>>` 共享可变结构。`struct` 使用不可变 `Record`，按声明顺序保存字段位型；内部未用槽不计入数据布局。
 
 #### Scenario: R2-value-repr 场景
 - **Given** `let xs = [1, 2, 3];`，**When** 求值并 `Reflect.TypeOf(xs)`，**Then** 返回 `array`；`display()` 渲染为 `[1, 2, 3]`。
@@ -48,8 +48,8 @@
 **R2-value-repr 约束与验证依据**
 
 - 依据：`crates/wang-core/src/value.rs`（`Value`、`Obj { key, name, fields }`、`type_name`、`display`）
-- 约束：`Value::Int` 运行期恒为 `i64` 位宽，位宽语义由检查期回绕保证（见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md) R4）；`Map` 内部为 `Vec<(Value, Value)>` 保留插入序；`Queue` 内部为 `VecDeque`；结构体对象 `Obj` 以 `key` 关联类型定义。
-- 约束：相等比较 `values_equal` 为结构化比较，深度上限 32，遇环返回 `false`；当前为引用计数，无循环回收（见 gc-memory capability）。
+- 约束：`Value::Int` 运行期恒为 `i64` 位宽，位宽语义由检查期回绕保证（见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md) R4）；`Map` 内部为 `Vec<(Value, Value)>` 保留插入序；`Queue` 内部为 `VecDeque`；类实例 `Obj` 以 `key` 关联类型定义。
+- 约束：相等比较 `values_equal` 为结构化比较，深度上限 32，遇环返回 `false`；当前为引用计数，无循环回收（见 gc-memory capability）。 值结构当前只允许逐字段比较，不支持整体相等比较。
 
 ### Requirement: R3-scopes-self — 作用域链与 `self` 注入 [implemented]
 
@@ -123,12 +123,12 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 
 ### Requirement: R9-semantic-parity — 与 AOT 产物的语义一致 [implemented]（有验收方式，截至 2026-12-06 构建实测）
 
-同一 `.wang` 程序在解释器与 AOT 产物下，确定性 stdout、退出码 MUST 逐字节一致；解释器的类型回绕、字符串插值、容器顺序、JSON/YAML 动态值行为是 AOT 对齐的基准。AOT 已可执行该双跑对比，验收方式见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md) R4/R6。
+同一 `.wang` 在解释器与严格原生产物下的确定性 stdout MUST 逐字节一致，退出码 MUST 一致。类型回绕、字符串插值、容器顺序和动态值行为以解释器为准。不支持的特性明确拒绝，见[差分验收](../parity/spec.md)。
 
 #### Scenario: R9-semantic-parity 场景
 - **Given** `examples\hello.wang`、`examples\class.wang`、`examples\tour.wang`，**When** 分别以解释器与 AOT 产物运行并 diff，**Then** 三次 stdout 逐字节相等、退出码均为 `0`（本机实测 MATCH）；`examples\coroutine.wang` 两端均可跑通，行序随调度变化。
 
 **R9-semantic-parity 约束与验证依据**
 
-- 依据：`crates/wang-core/src/interp.rs`（语义基准）、`crates/wang-core/src/codegen.rs` + `wang2cpp_runtime.hpp`（AOT 对齐实现）；探测命令：`target\debug\wang.exe run examples\tour.wang` 与 `build-aot\tour.exe` 输出对比（命令对见 aot spec R4）。
+- 依据：`crates/wang-core/src/interp.rs`、`crates/wang-aot/src/lib.rs`。对照 `wang run examples/tour.wang` 与 `wang build-bin examples/tour.wang --backend native -o build/aot` 生成的本机可执行文件，不能用 VM 包替代。
 - 约束：解释器当前的已知缺口（无循环 GC、协程无结构化生命周期）不得被 AOT 复制，需在对齐清单中单独标注；`go` 协程输出行序受调度影响，不纳入逐字节 diff；时序相关输出（`Time.NowMs`、随机数）排除在对比外。

@@ -196,6 +196,9 @@ impl Parser {
                 let start = self.advance().span;
                 // Library-binding form: `extern "kernel32.dll" { fn ...; }`.
                 if let TokenKind::Str(parts) = self.peek().clone() {
+                    if !annotations.is_empty() {
+                        self.error(start, "annotations on an extern DLL block are not supported");
+                    }
                     let dll = self.str_parts_text(parts);
                     self.advance();
                     self.expect(&TokenKind::LBrace, "expected `{` after extern DLL name");
@@ -465,6 +468,7 @@ impl Parser {
     }
 
     fn parse_struct(&mut self, is_pub: bool, annotations: Vec<Annotation>) -> StructDecl {
+        let is_value = self.at(&TokenKind::Struct);
         let start = if self.at(&TokenKind::Class) {
             self.advance().span
         } else {
@@ -563,6 +567,7 @@ impl Parser {
             .span;
         StructDecl {
             name: name.clone(),
+            is_value,
             is_pub: exported_name(&name, is_pub),
             annotations,
             type_params,

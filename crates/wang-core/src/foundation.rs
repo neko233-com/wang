@@ -1,0 +1,161 @@
+//! Contract inventory for the CLI. A partial contract is not a platform pass.
+#[derive(serde::Serialize)]
+pub struct Contract {
+    id: &'static str,
+    priority: &'static str,
+    status: &'static str,
+    scope: &'static str,
+}
+
+pub const CONTRACTS: &[Contract] = &[
+    Contract {
+        id: "types",
+        priority: "P0",
+        status: "partial",
+        scope: "mN::Name 只在当前检查图内唯一；结构化 Type::key 递归保留类别和限定名。",
+    },
+    Contract {
+        id: "memory",
+        priority: "P0",
+        status: "partial",
+        scope: "显式 Rc/Arc/Weak、Arena；ownership 为可选检查，安全性未闭合。",
+    },
+    Contract {
+        id: "layout",
+        priority: "P0",
+        status: "partial",
+        scope: "struct 支持 1–4 个 int32/float32；class 仍为引用；layout 可查。",
+    },
+    Contract {
+        id: "ir",
+        priority: "P0",
+        status: "partial",
+        scope: "已检查 AST 共享，ir 命令提供语句级 CFG 只读视图。",
+    },
+    Contract {
+        id: "generics",
+        priority: "P0",
+        status: "partial",
+        scope: "仍有 TypeParam 擦除；值结构和向量禁止进入该边界。",
+    },
+    Contract {
+        id: "nullability",
+        priority: "P0",
+        status: "planned",
+        scope: "尚无统一非空数据流证明或 T? 语法。",
+    },
+    Contract {
+        id: "errors",
+        priority: "P0",
+        status: "partial",
+        scope: "有 Diagnostic、Panic 和部分包的结果信封。",
+    },
+    Contract {
+        id: "memory-order",
+        priority: "P0",
+        status: "partial",
+        scope: "已有互斥、通道及受限原子操作，未证明所有数据竞争。",
+    },
+    Contract {
+        id: "runtime",
+        priority: "P0",
+        status: "partial",
+        scope: "VM 用 Rust，AOT 用 C 胶合；共享检查规则和布局，未统一执行。",
+    },
+    Contract {
+        id: "reload",
+        priority: "P0",
+        status: "partial",
+        scope: "已有 hot var 和字段迁移，非通用原生函数替换。",
+    },
+    Contract {
+        id: "numbers",
+        priority: "P0",
+        status: "partial",
+        scope: "整数收窄回绕与 int32x4 逐路回绕；浮点跨平台仍有限制。",
+    },
+    Contract {
+        id: "abi",
+        priority: "P0",
+        status: "partial",
+        scope: "有嵌入 ABI 和受限 FFI，值结构不跨 v1。",
+    },
+    Contract {
+        id: "modules",
+        priority: "P0",
+        status: "partial",
+        scope: "清单、锁文件、权限策略和模块级裁剪。",
+    },
+    Contract {
+        id: "strings",
+        priority: "P0",
+        status: "partial",
+        scope: "区分 string 与 bytes，提供字符长度和字节操作。",
+    },
+    Contract {
+        id: "containers",
+        priority: "P0",
+        status: "partial",
+        scope: "已有 bytes 和按列连续 int32；通用 List 不能保证紧密存储。",
+    },
+    Contract {
+        id: "simd",
+        priority: "P0",
+        status: "partial",
+        scope: "int32x4，按值复制、未对齐小端窗口、逐路运算。",
+    },
+    Contract {
+        id: "views",
+        priority: "P0",
+        status: "partial",
+        scope: "已有 bytes 和受限视图，Simd.Load 返回快照而非借用。",
+    },
+    Contract {
+        id: "determinism",
+        priority: "P0",
+        status: "partial",
+        scope: "@Deterministic 为保守子集检查，不是全平台确定性模式。",
+    },
+    Contract {
+        id: "tasks",
+        priority: "P0",
+        status: "partial",
+        scope: "已有 wang func、Task、取消和进程退出等待；async 未共享完整状态机。",
+    },
+    Contract {
+        id: "schema",
+        priority: "P0",
+        status: "partial",
+        scope: "归档有版本，尚无统一持久化 SchemaId 和 FieldId。",
+    },
+    Contract {
+        id: "capabilities",
+        priority: "P0",
+        status: "partial",
+        scope: "模块门控、文件沙箱等按宿主有差异。",
+    },
+    Contract {
+        id: "const-eval",
+        priority: "P1",
+        status: "planned",
+        scope: "暂无统一的常量求值引擎。",
+    },
+    Contract {
+        id: "observability",
+        priority: "P1",
+        status: "partial",
+        scope: "有解释器分析；原生分配跟踪和调试符号未闭合。",
+    },
+    Contract {
+        id: "incremental",
+        priority: "P1",
+        status: "partial",
+        scope: "有文件图和局部缓存，非全链路增量。",
+    },
+    Contract {
+        id: "agent",
+        priority: "P1",
+        status: "partial",
+        scope: "有版本化 check/layout/symbols/ir/capabilities JSON。",
+    },
+];

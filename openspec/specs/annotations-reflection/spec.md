@@ -36,7 +36,7 @@
 
 ### Requirement: R2-annotation-targets — 可挂载目标与方法 public [implemented]
 
-注解 MUST 可挂在 class/struct、字段、函数、全局声明四类目标上；class 方法作为 `FnDecl` 同样可挂注解，且方法默认 public。
+注解 MUST 可挂在 `class`、类字段、函数、全局声明四类目标上；类方法作为 `FnDecl` 同样可挂注解。`struct` 是独立的紧凑值类型，不进入可反射的类表；不得经 `Reflect.New` 构造或经反射修改值字段。
 
 - 依据：`crates/wang-core/src/ast.rs`（`StructDecl.annotations`、`FieldDecl.annotations`、`FnDecl.annotations`、`GlobalDecl.annotations`）、`parser.rs`（方法强制 `is_pub = true`）
 - 约束：方法注解登记在 `MetaFn` 上，反射目标名形如 `Class.method`（如 `Player.buff`）；`pub` 可出现在注解之前或之后（见 language-core R6）。
@@ -66,7 +66,7 @@
 - 约束：反射查找支持前缀 `type:` / `fn:` / `global:`；无前缀时按 type → fn → global 顺序回退匹配。
 
 #### Scenario: R4-meta-retained 场景
-- **Given** `@version("1") struct Player { ... }`，**When** 程序通过 `wang run` 加载后调用 `Reflect.Annotations("Player")`，**Then** 返回数组含 `version`，证明注解从检查期保留到了运行期。
+- **Given** `@version("1") class Player { ... }`，**When** 程序通过 `wang run` 加载后调用 `Reflect.Annotations("Player")`，**Then** 返回数组含 `version`，证明注解从检查期保留到了运行期。
 
 ### Requirement: R5-reflect-api — `reflect.*` 读取 API 全表 [implemented]
 
@@ -124,7 +124,7 @@ MUST 提供字段级读取：`Reflect.FieldType(target, field)` 返回字段类�
 
 ### Requirement: R9-projection — 两个原生后端对齐解释器的只读元数据语义
 
-Cranelift 与 wang2cpp MUST 对 Reflect.Kind、Fields、Annotations、Has、Get、FieldType、FieldAnnotations 和 FieldGet 使用与解释器相同的目标顺序、类型/函数/全局前缀、检查器键、字段顺序及注解参数规则。支持混用字符串字面量和动态表达式。每个动态实参从左到右只求值一次，即使命中不可能；每次返回独立数组。未命中分别为空串、空数组、false。重复同名注解的读取只看第一次，枚举仍保留重复和顺序。位置键允许前导零和单个正号；命名 value 优先于首个位置值。 字符串数组直接输出或插值时使用方括号，元素之间用逗号和一个空格分隔。
+Cranelift MUST 对 Reflect.Kind、Fields、Annotations、Has、Get、FieldType、FieldAnnotations 和 FieldGet 使用与解释器相同的目标顺序、类型/函数/全局前缀、检查器键、字段顺序及注解参数规则。支持混用字符串字面量和动态表达式。每个动态实参从左到右只求值一次，即使命中不可能；每次返回独立数组。未命中分别为空串、空数组、false。重复同名注解的读取只看第一次，枚举仍保留重复和顺序。位置键允许前导零和单个正号；命名 value 优先于首个位置值。 字符串数组直接输出或插值时使用方括号，元素之间用逗号和一个空格分隔。
 
 #### Scenario: 未命中仍有副作用
 - **WHEN** 固定为不存在的类型且字段、注解、键由带计数的函数提供

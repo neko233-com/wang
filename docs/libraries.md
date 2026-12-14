@@ -17,6 +17,7 @@ same Wang source is used by the interpreter, native AOT, Wasm bundles, and
 
 | Package | Import | Source | Tests | Status |
 |---|---|---|---|---|
+| [soa](soa.md) | `import soa;` | `crates/wang-core/stdlib/soa.wang` | `crates/wang-core/stdlib/tests/soa.test.wang` | int32 columns, VM + native; Wasm not verified |
 | `bigint` | `import bigint;` | `crates/wang-core/stdlib/bigint.wang` | `crates/wang-core/stdlib/tests/bigint.test.wang` | partial (written, not run) |
 | `decimal` | `import decimal;` | `crates/wang-core/stdlib/decimal.wang` | `crates/wang-core/stdlib/tests/decimal.test.wang` | partial (written, not run) |
 | `yamlconfig` | `import yamlconfig;` | `crates/wang-core/stdlib/yamlconfig.wang` | `crates/wang-core/stdlib/tests/yamlconfig.test.wang` | partial (written, not run) |
@@ -203,12 +204,13 @@ wang task aot-libraries
 All three external gates read the same 27-entry catalog. Each reports every
 absent checkout and continues with the rest, then fails if any entry was
 missing or failed. The VM and native suites require actual passing tests.
-The wang2cpp gate builds each smoke program in a fresh directory, locates
+For parallel worktrees, `scripts/verify-libraries.ps1 -LibraryRoot <checkout-directory>` can point at the existing independent library checkouts without changing the catalog.
+The default Cranelift build gate builds each smoke program in a fresh directory, locates
 the generated executable rather than assuming its name, and compares its
 stdout byte for byte with the VM. Prefer hex for protocol frames and explicit
 JSON scalar extraction when printing smoke output.
 
-2026-12-13 local working trees (not new tags):
+Historical results before removal of the C++ exporter (not current verification): 2026-12-13 local working trees (not new tags):
 
 | Library | Strict tests, each of VM and native on Windows x64 and Linux x86_64 | Windows wang2cpp smoke |
 |---|---:|---|

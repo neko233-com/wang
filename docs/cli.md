@@ -51,6 +51,6 @@ fn main() {
 AOT smoke：
 
 ```powershell
-.\target\debug\wang.exe build-cpp examples\stdlib_cli.wang -o build\aot-lib-stdlib-cli
+.\target\debug\wang.exe build examples\stdlib_cli.wang -o build\aot-lib-stdlib-cli
 .\build\aot-lib-stdlib-cli\stdlib_cli.exe
 ```

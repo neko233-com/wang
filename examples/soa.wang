@@ -1,0 +1,25 @@
+import soa;
+
+// One column for position, one for velocity; handle the tail without padding.
+fn main() {
+    let particles = soa.int32_table(5, 2);
+    var i: int32 = 0;
+    while (i < particles.rows) {
+        particles.set(0, i, i);
+        particles.set(1, i, 10);
+        i += 1;
+    }
+    i = 0;
+    while (particles.rows - i >= 4) {
+        let x = particles.load4(0, i);
+        let velocity = particles.load4(1, i);
+        particles.store4(0, i, Simd.Add(x, velocity));
+        i += 4;
+    }
+    while (i < particles.rows) {
+        particles.set(0, i, particles.get(0, i) + particles.get(1, i));
+        i += 1;
+    }
+    Io.Println(particles.load4(0, 0));
+    Io.Println(particles.get(0, 4));
+}

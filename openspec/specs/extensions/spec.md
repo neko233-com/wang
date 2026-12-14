@@ -3,7 +3,7 @@
 ## Purpose
 
 > 范围：`value.method(args)` 在类型没有内置/用户方法时，回退解析到“首参数接收该类型”的模块级自由函数。
-> 显式扩展使用普通注解和导入；解释器、Cranelift 和 wang2cpp 均需覆盖。R6–R7 已写待验。
+> 显式扩展使用普通注解和导入；解释器与 Cranelift 均需覆盖。R6–R7 已写待验。
 > 不含：闭包、函数值、`extend Type { ... }` 声明块；这些仍是后续能力。
 
 ## 总览
@@ -13,7 +13,7 @@
 | R1-declaration | 自由函数首参数作为接收者 | [implemented] |
 | R2-resolution | 方法解析顺序与回退 | [implemented] |
 | R3-visibility | 可见性与歧义 | [implemented] |
-| R4-backends | 解释器 / wasm / wang2cpp | [implemented] |
+| R4-backends | 解释器与 Cranelift 扩展调用；Wasm 单列实验目标 | [partial] |
 | R5-no-extend-block | 不引入 `extend` 块语法 | [implemented]（明确非目标） |
 | R6 / R7 | 显式语言扩展插件、脚手架和 native 调用 | 已写待验 |
 
@@ -46,7 +46,7 @@ fn greet(player: Player) -> string {
 2. 结构体用户方法 / 接口方法。
 3. 扩展函数回退。
 
-- 依据：`checker.rs::check_call` 的 `check_method` 之后调用 `check_extension`；`interp.rs` 的 `Res::Extension` 分支；`codegen.rs` 的 `Res::Extension` 分支。
+- 依据：`checker.rs::check_call` 的 `check_method` 之后调用 `check_extension`；`interp.rs` 的 `Res::Extension` 分支；`crates/wang-aot/src/lib.rs` 的 `Res::Extension` 分支。
 - 约束：扩展函数不得覆盖同名内置方法；要覆盖必须换名或改内置表。
 - 约束：调用语法与普通方法一致，不引入 `::` 或额外关键字。
 
@@ -66,18 +66,18 @@ fn greet(player: Player) -> string {
 - **WHEN** 同优先级扩展候选冲突
 - **THEN** 报告歧义。
 
-### Requirement: R4-backends — 解释器 / wasm / wang2cpp [implemented]
+### Requirement: R4-backends — 解释器与 Cranelift 的扩展调用 [partial]
 
 本项 MUST 遵守以下行为与支持边界：
 
 - 解释器：`Res::Extension` 求值接收者后拼到实参首位，调用目标模块函数。
-- wasm：同解释器，单线程执行。
-- wang2cpp：生成目标函数调用，接收者作为第 0 个实参。
+- Wasm [experimental]：复用解释器，支持范围单独验收。
+- Cranelift MUST 生成对解析后函数的直接调用，接收者作为第 0 个实参。
 - Cranelift 的直接调用与裁剪见 R6；不承诺所有接收者类型。
 
-#### Scenario: 用 wang2cpp 编译扩展调用
+#### Scenario: 原生编译扩展调用
 
-- **WHEN** 用 wang2cpp 编译扩展调用
+- **WHEN** 用 `wang build-bin --backend native` 编译受支持的扩展调用
 - **THEN** 接收者作为第一个实参。
 
 ### Requirement: R5-no-extend-block — 不引入 `extend` 块语法 [implemented]
@@ -98,7 +98,7 @@ fn greet(player: Player) -> string {
 
 用户 MUST 能用普通 Wang 包中的 `@extension` 或 `@extension("Alias")` 给已有接收者增加方法。声明必须是有接收者和 Wang 函数体的公开同步非泛型自由函数，最多一个注解，别名是单个合法非关键字标识符。函数上的非法声明报 E_EXTENSION_DECL。方法别名替代该函数的隐式 UFCS 名，原函数仍可限定调用，其他自由函数的 UFCS 保持原规则。仅自身和直接导入该模块的文件可用显式扩展；清单依赖、传递导入和导入别名不扩大可见性。
 
-常规方法优先，本文件扩展优先于导入，同级冲突 MUST 报 E_EXTENSION_AMBIGUOUS 并给出可限定调用的候选。解释器、归档、Cranelift 与 wang2cpp 对支持类型复用已解析函数键，接收者及实参按顺序各求值一次；原生可达性包含所调用的实现而非整个插件，不依赖热更宿主。
+常规方法优先，本文件扩展优先于导入，同级冲突 MUST 报 E_EXTENSION_AMBIGUOUS 并给出可限定调用的候选。解释器、归档与 Cranelift 对支持类型复用已解析函数键，接收者及实参按顺序各求值一次；原生可达性包含所调用的实现而非整个插件，不依赖热更宿主。
 
 #### Scenario: 用户扩展与别名
 - **WHEN** A 直接导入 B，B 导入提供 `@extension("Tag") pub fn label(text: string)` 的 C

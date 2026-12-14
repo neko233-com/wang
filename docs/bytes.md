@@ -114,7 +114,7 @@ memview index 3 out of bounds (view length 3)
 ## 8. 后端边界
 
 - **解释器**：本 revision 的 `byte[]` / `memview` 全部能力在解释器实现。
-- **native AOT（Cranelift）[partial]**：Windows x64 已覆盖分配、索引、独立切片、共享视图、UTF-8 校验、hex 解码、含 NUL 与非 UTF-8 数据的文件往返和 TCP/UDP 回环。此结论不延伸到 wang2cpp 或 Wasm。
+- **native AOT（Cranelift）[partial]**：Windows x64 已覆盖分配、索引、独立切片、共享视图、UTF-8 校验、hex 解码、含 NUL 与非 UTF-8 数据的文件往返和 TCP/UDP 回环。此结论不延伸到 Wasm。
 - **Linux x86_64 musl**：Kiri 内的 native `tests/conformance/buffers` 六组共 6,144 条通过。`fs.read_byte_buf` 按长度读取，不做 UTF-8 校验；`bytes.test.wang` 覆盖 NUL 与无效 UTF-8 文件往返。`tests/native-network.test.wang` 覆盖 TCP/UDP 字节与子视图，纯内存操作不引用文件或网络入口。
 - **wasm**：触及即显式报不可用；wasm 冒烟本就是可选门禁。
 

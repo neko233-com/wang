@@ -65,6 +65,6 @@ fn main() {
 - `overflow`：第十个字节大于 1（含继续标志），超出 64 位。
 - `non_canonical`：本可缩短的编码，例如 80 00。
 
-实现只用 Wang 和 Bytes、Panic 等原语，不依赖套接字或 framing。变长操作最多处理十字节，复制线性扫描且不分配临时缓冲。分块与限额策略见 [framing](framing.md)，实用示例见[库存变动](../examples/stock_delta.wang)。解释器、归档、C++、native 和目标平台仍待集中验收。
+实现只用 Wang 和 Bytes、Panic 等原语，不依赖套接字或 framing。变长操作最多处理十字节，复制线性扫描且不分配临时缓冲。分块与限额策略见 [framing](framing.md)，实用示例见[库存变动](../examples/stock_delta.wang)。解释器、归档、native 和目标平台仍待集中验收。
 
 测试入口：`crates/wang-core/stdlib/tests/binary.test.wang`，负例见 `crates/wang-core/tests/language.rs`。

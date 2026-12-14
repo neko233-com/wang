@@ -1,3 +1,5 @@
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -72,7 +74,7 @@ fn assert_import(report: &serde_json::Value, file: &str, package: Option<&str>, 
     }
 }
 
-/// Compare the interpreter, a source archive, explicit Cranelift and wang2cpp.
+/// Compare the interpreter, a source archive and explicit Cranelift.
 /// Do not let an auto fallback or a runtime plugin mask missing AOT support.
 fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
     let invoke = |args: &[&str]| {
@@ -101,18 +103,16 @@ fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
         .current_dir(dir).output().unwrap();
     assert!(native.status.success(), "{native:?}");
     assert_eq!(native.stdout, expected);
-    invoke(&["build-cpp", "main.wang", "--mode", "app", "--no-plugins", "-o", "cpp"]);
-    let mut units = std::fs::read_dir(dir.join("cpp")).unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "cpp"));
-    let unit = units.next().expect("missing C++ translation unit");
-    assert!(units.next().is_none());
-    let executable = unit.with_file_name(format!("{}{}",
-        unit.file_stem().unwrap().to_str().unwrap(), std::env::consts::EXE_SUFFIX));
-    let cpp = Command::new(executable).current_dir(dir).output().unwrap();
-    assert!(cpp.status.success(), "{cpp:?}");
-    assert_eq!(cpp.stdout, expected);
+    assert_eq!(doc["target"], "bin-aot");
     doc
+}
+
+#[test]
+fn nested_arguments_and_aliases_match_across_artifacts() {
+    let project = AppScratch(scratch("call-arguments"));
+    let dir = &project.0;
+    std::fs::write(dir.join("main.wang"), include_str!("../../../tests/call-arguments.test.wang")).unwrap();
+    compare_vm_archive_native(dir, b"a long source string outside inline storage|1|2|3\n");
 }
 
 #[test]
@@ -382,12 +382,23 @@ pub class Hidden { name: string; }
     assert_eq!(run.stdout, b"false\n");
 }
 
-fn build_cpp_app(dir: &Path, entry: &str, stem: &str) -> PathBuf {
-    let build = wang().current_dir(dir)
-        .args(["build-cpp", entry, "--no-plugins", "-o", "cpp"])
-        .output().unwrap();
-    assert!(build.status.success(), "{build:?}");
-    dir.join("cpp").join(format!("{stem}{}", std::env::consts::EXE_SUFFIX))
+#[derive(Debug)]
+enum App<'a> {
+    Run(&'a Path),
+    Native(&'a Path),
+}
+
+impl App<'_> {
+    fn command(&self) -> Command {
+        match self {
+            Self::Run(path) => {
+                let mut command = wang();
+                command.arg("run").arg(path).arg("--");
+                command
+            }
+            Self::Native(exe) => Command::new(exe),
+        }
+    }
 }
 
 #[test]
@@ -419,16 +430,9 @@ fn main() {
     Io.Println(doc);
 }
 "#).unwrap();
-    let exercise = |exe: Option<&Path>| {
+    let exercise = |exe: App<'_>| {
         let run = |args: &[&str]| {
-            let mut command = if let Some(path) = exe {
-                Command::new(path)
-            } else {
-                let mut vm = wang();
-                vm.args(["run", "probe.wang", "--"]);
-                vm
-            };
-            command.current_dir(dir).args(args).output().unwrap()
+            exe.command().current_dir(dir).args(args).output().unwrap()
         };
         let ok = run(&[]);
         assert!(ok.status.success(), "{exe:?}: {ok:?}");
@@ -447,16 +451,16 @@ fn main() {
             assert!(String::from_utf8_lossy(&bad.stderr).contains(message), "{exe:?}: {bad:?}");
         }
     };
-    exercise(None);
-    let cpp = build_cpp_app(dir, "probe.wang", "probe");
-    exercise(Some(&cpp));
+    exercise(App::Run(Path::new("probe.wang")));
+    let archive = support::build_archive(dir, "probe.wang");
+    exercise(App::Run(&archive));
     if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
         let build = wang().current_dir(dir)
             .args(["build-bin", "probe.wang", "--backend=native", "--no-plugins", "-o", "native"])
             .output().unwrap();
         assert!(build.status.success(), "{build:?}");
         let exe = dir.join("native").join(format!("probe{}", std::env::consts::EXE_SUFFIX));
-        exercise(Some(&exe));
+        exercise(App::Native(&exe));
     }
 }
 
@@ -474,7 +478,6 @@ fn check_standalone_app(name: &str, source: &str, expected: &[u8]) {
         .output().unwrap();
     assert!(archive.status.success(), "{archive:?}");
     check(wang().args(["run", "probe.wanglib"]));
-    check(&mut Command::new(build_cpp_app(dir, "probe.wang", "probe")));
     if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
         let build = wang().current_dir(dir)
             .args(["build-bin", "probe.wang", "--backend=native", "--no-plugins", "-o", "native"])
@@ -551,8 +554,6 @@ fn room_timers_use_identical_frame_budgets_across_artifacts() {
         .output().unwrap();
     assert!(archive.status.success(), "{archive:?}");
     check(wang().args(["run", "room.wanglib"]));
-    let cpp = build_cpp_app(dir, ".", "room-timers");
-    check(&mut Command::new(cpp));
     if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
         let build = wang().current_dir(dir)
             .args(["build-bin", ".", "--backend=native", "--no-plugins", "-o", "native"])
@@ -577,16 +578,9 @@ fn order_report_cli_contract() {
     std::fs::write(dir.join("mixed.csv"), csv.replace("CNY,0002", "USD,0002")).unwrap();
     std::fs::write(dir.join("broken.csv"), format!("{}\r\nCNY,\"incomplete", csv.trim_end())).unwrap();
     std::fs::write(dir.join("bad.yaml"), ledger.replace("quantity: 1", "quantity: 1.5")).unwrap();
-    let exercise = |exe: Option<&Path>, dest: &str| {
+    let exercise = |exe: App<'_>, dest: &str| {
         let run = |args: &[&str], code: i32| {
-            let mut c = if let Some(path) = exe {
-                Command::new(path)
-            } else {
-                let mut vm = wang();
-                vm.args(["run", ".", "--"]);
-                vm
-            };
-            let out = c.current_dir(dir).env_remove("WANG_SANDBOX").args(args).output().unwrap();
+            let out = exe.command().current_dir(dir).env_remove("WANG_SANDBOX").args(args).output().unwrap();
             assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
             if code != 0 {
                 assert!(out.stdout.is_empty());
@@ -625,23 +619,23 @@ fn order_report_cli_contract() {
         assert!(!dir.join("invalid.json").exists());
         (compact, pretty, saved)
     };
-    let expected = exercise(None, "vm output.json");
-    let cpp = build_cpp_app(dir, ".", "order-report");
-    assert_eq!(exercise(Some(&cpp), "报表 output.json"), expected);
+    let expected = exercise(App::Run(Path::new(".")), "vm output.json");
+    let archive = support::build_archive(dir, ".");
+    assert_eq!(exercise(App::Run(&archive), "报表 output.json"), expected);
     if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
         let build = wang().current_dir(dir)
             .args(["build-bin", ".", "--backend=native", "--no-plugins", "-o", "out"])
             .output().unwrap();
         assert!(build.status.success(), "{build:?}");
         let exe = dir.join("out").join(format!("order-report{}", std::env::consts::EXE_SUFFIX));
-        assert_eq!(exercise(Some(&exe), "native output.json"), expected);
+        assert_eq!(exercise(App::Native(&exe), "native output.json"), expected);
     }
 }
 
 #[test]
-fn cpp_app_io_respects_the_same_sandbox_as_the_vm() {
+fn source_and_archive_observe_the_same_app_io_sandbox() {
     use std::fs;
-    let project = AppScratch(scratch("cpp-app-io"));
+    let project = AppScratch(scratch("app-io"));
     let dir = &project.0;
     // Never run os.exit inside the test runner. The child exercises the
     // real argv, permission state, output streams and OS exit status.
@@ -714,8 +708,8 @@ fn main() {
 }
 "#).unwrap();
     fs::write(dir.join("outside"), b"keep").unwrap();
-    let cpp = build_cpp_app(dir, "probe.wang", "probe");
-    for backend in ["vm", "cpp"] {
+    let archive = support::build_archive(dir, "probe.wang");
+    for (backend, input) in [("vm", Path::new("probe.wang")), ("archive", archive.as_path())] {
         let root = dir.join(format!("{backend} 数据"));
         fs::create_dir_all(root.join("directory")).unwrap();
         #[cfg(unix)]
@@ -723,13 +717,7 @@ fn main() {
         let sibling = root.with_file_name(format!("{backend} 数据-other"));
         fs::write(&sibling, b"untouched").unwrap();
         fs::write(root.join("invalid"), [0xff_u8]).unwrap();
-        let mut command = if backend == "vm" {
-            let mut vm = wang();
-            vm.args(["run", "probe.wang", "--"]);
-            vm
-        } else {
-            Command::new(&cpp)
-        };
+        let mut command = App::Run(input).command();
         command.current_dir(dir).env("WANG_SANDBOX", &root)
             .env("WANG_APP_IO_FIXTURE", "测试=a b").env_remove("WANG_APP_IO_MISSING")
             .env("LC_ALL", "C").env("LC_MESSAGES", "fallback").args(["数据 report", ""]).arg(&sibling);
@@ -756,7 +744,7 @@ fn main() {
         let result = command.output().unwrap();
         assert_eq!(result.status.code(), Some(7), "{backend}: {result:?}");
         assert_eq!(result.stdout, b"output\n");
-        assert_eq!(result.stderr, b"error\n");
+        assert_eq!(support::app_stderr(&result.stderr, backend == "archive"), b"error\n");
         assert_eq!(fs::read(dir.join("outside")).unwrap(), b"keep");
         assert_eq!(fs::read(&sibling).unwrap(), b"untouched");
         let data = root.join("数据 report");
@@ -1062,18 +1050,109 @@ fn build_bin_rejects_lib_mode() {
 }
 
 #[test]
-fn build_cpp_rejects_lib_mode() {
-    let hello = repo_root().join("examples").join("hello.wang");
-    let out = wang()
-        .arg("build-cpp")
-        .arg(&hello)
-        .arg("--mode")
-        .arg("LIB")
-        .output()
-        .expect("run wang build-cpp");
-    assert!(!out.status.success(), "build-cpp --mode lib must fail");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("build-lib"), "{stderr}");
+fn build_defaults_and_explicit_native_produce_cranelift_apps() {
+    let project = AppScratch(scratch("native-build"));
+    let dir = &project.0;
+    // Exercise FS and OS in child processes; each gets a fresh default sandbox.
+    std::fs::write(dir.join("main.wang"), r#"
+import fs;
+import os;
+fn main() {
+    fs.write_text_atomic("marker", "old");
+    fs.write_text_atomic("marker", "new");
+    os.set_cwd("child");
+    Assert(os.cwd().EndsWith("child"));
+    AssertEq(fs.read_text("marker"), "new");
+    fs.revoke("read");
+    AssertEq(Json.AsString(Json.Get(fs.read_text_result("marker"), "kind")), "PermissionDenied");
+    fs.grant("read");
+    AssertEq(Json.AsString(Json.Get(fs.read_text_result("../outside"), "kind")), "SandboxViolation");
+    os.stdio_write("stdout", "output\n");
+    os.stdio_write("stderr", "error\n");
+    os.exit(7);
+}
+"#).unwrap();
+    let exercise = |label: &str, program: App<'_>| {
+        let root = dir.join(label);
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        let output = program.command().current_dir(&root)
+            .env_remove("WANG_SANDBOX").env_remove("WANG_PLUGIN").output().unwrap();
+        assert_eq!(output.status.code(), Some(7), "{label}: {output:?}");
+        assert_eq!(output.stdout, b"output\n");
+        assert_eq!(support::app_stderr(&output.stderr, label == "archive"), b"error\n");
+        assert_eq!(std::fs::read(root.join("marker")).unwrap(), b"new");
+        assert!(!root.join("child/marker").exists());
+    };
+    exercise("source", App::Run(&dir.join("main.wang")));
+    exercise("archive", App::Run(&support::build_archive(dir, "main.wang")));
+    for (label, mode) in [("default", "server"), ("native", "app")] {
+        let out = dir.join(format!("dist-{label}"));
+        let mut command = wang();
+        command.current_dir(dir).args(["build", "main.wang"]);
+        if label == "native" {
+            command.args(["--target", "native", "--mode", "app"]);
+        }
+        let build = command.args(["--no-plugins", "-o"]).arg(&out).output().unwrap();
+        assert!(build.status.success(), "{label}: {build:?}");
+        let doc: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(out.join("wang.pack.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(doc["target"], "bin-aot");
+        assert_eq!(doc["mode"], mode);
+        let report = module_report(&doc);
+        assert_eq!(report["plugins"], false);
+        let exe = out.join(report["image"]["file"].as_str().unwrap());
+        assert_eq!(report["image"]["bytes"], std::fs::metadata(&exe).unwrap().len());
+        exercise(label, App::Native(&exe));
+    }
+}
+
+#[test]
+fn invalid_column_and_vector_windows_fail_in_vm_and_native() {
+    let project = AppScratch(scratch("column-bounds"));
+    let dir = &project.0;
+    for (expr, message) in [
+        ("soa.int32_table(-1, 2)", "invalid shape"),
+        ("soa.int32_table(536870912, 2)", "table too large"),
+        ("soa.int32_table(5, 2).load4(0, 2)", "column or row out of bounds"),
+        ("soa.int32_table(5, 2).store4(0, 3, v)", "column or row out of bounds"),
+        ("soa.int32_table(5, 2).get(2, 0)", "column or row out of bounds"),
+        ("Simd.Load(Bytes.New(16), -1)", "byte range out of bounds"),
+        ("Simd.Store(Bytes.New(16), 1, v)", "byte range out of bounds"),
+    ] {
+        std::fs::write(dir.join("main.wang"), format!(
+            "import soa; fn main() {{ let v = Simd.Int32x4(1, 2, 3, 4); {expr}; }}"
+        )).unwrap();
+        let vm = wang().current_dir(dir).args(["run", "main.wang"]).output().unwrap();
+        let build = wang().current_dir(dir).args(["build", "main.wang", "--no-plugins", "-o", "bin"])
+            .output().unwrap();
+        assert!(build.status.success(), "{expr}: {build:?}");
+        let doc: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.join("bin/wang.pack.json")).unwrap(),
+        ).unwrap();
+        let exe = dir.join("bin").join(module_report(&doc)["image"]["file"].as_str().unwrap());
+        let native = Command::new(exe).current_dir(dir).output().unwrap();
+        for result in [vm, native] {
+            assert!(!result.status.success(), "{expr}: {result:?}");
+            assert!(String::from_utf8_lossy(&result.stderr).contains(message), "{expr}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn removed_cpp_entry_points_are_rejected() {
+    let project = AppScratch(scratch("removed-backend"));
+    let dir = &project.0;
+    std::fs::write(dir.join("main.wang"), "fn main() {}").unwrap();
+    for (args, removed) in [
+        (&["build-cpp", "main.wang"][..], "build-cpp"),
+        (&["build", "main.wang", "--emit-cpp"][..], "--emit-cpp"),
+    ] {
+        let output = wang().current_dir(dir).args(args).args(["-o", "out"]).output().unwrap();
+        assert!(!output.status.success(), "{args:?} should be rejected");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(removed), "{output:?}");
+        assert!(!dir.join("out").exists(), "unexpected build for {args:?}");
+    }
 }
 
 #[test]

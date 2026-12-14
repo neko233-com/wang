@@ -1,16 +1,14 @@
 # `Log` 官方日志包
 
-2026-12-12 Windows x64：wang2cpp 的 severity 先归一化再分流；pattern 记录追加结构化字段，例如 `level=42 player="Neko"`。在 `examples/logging.wang` 去除时间戳后，stdout、stderr、日志文件均与解释器一致。这不表示 Cranelift 已支持 `InfoFields`。
+> 新增原生结构化字段对照（待集中验收）。示例见 [logging.wang](../examples/logging.wang)，固定时钟回归见 [structured-log.test.wang](../tests/structured-log.test.wang)。
 
 `Log` 是零托管运行时依赖的结构化日志门面：层级过滤、`{}` 占位符、可选结构化字段、console / file / rolling-file appender、两种输出格式。所有格式化与滚动由运行时自身实现，不引入任何日志 crate。
 
-> 状态：**解释器端 [implemented]**；**wang2cpp（C++ 运行时）** 与 **Cranelift native AOT** 均已镜像最小面：四级入口（debug/info/warn/error）、`{}` 占位符校验、pattern+json 双格式、固定时钟注入、条数/大小滚动与确定性命名、二进制写（纯 LF），文件 appender 下的历史三端比对见下。当前 native Windows x64 还支持 Trace。
+> 状态：**解释器端 [implemented]**；**Cranelift native AOT** 已覆盖最小集合：四级入口（debug/info/warn/error）、`{}` 占位符校验、pattern+json 双格式、固定时钟注入、条数/大小滚动与确定性命名、二进制写（纯 LF），文件 appender 下的历史三端比对见下。当前 native Windows x64 还支持 Trace。
 >
 > 本轮收口：`max_bytes` 按**写入字节数**滚动，解释器 + native 实测通过（用例 `size_based_rotation_respects_byte_budget`，断言每个滚动文件 ≤ 上限字节、文件数 ≥ 2、无半行）；native console 镜像已接（`WriteFile` 二进制写，warn/error → stderr，其余 → stdout，UTF-8 无 BOM）。
 >
-> 仍未对齐项：
-> - **结构化字段键序**：`Log.InfoFields`/`Log.Event` 未做插入序对齐。解释器 `serde_json::Map` 与 w2cpp `std::map` 都在解析期按键排序，插入序已丢失；不开全局 `preserve_order`。native 侧 `wang_log_record` 无 fields 句柄，`Log.InfoFields`/`Log.Event` 代码生成期报 unsupported。本轮已落地独立保序模型 `json_order`（见 `docs/json.md`），旧 `json.*` 与日志 fixture 未改，既有 8 文件哈希**无需重新基线**。
-> - **报错 span**：运行期/日志错误文本未在三端统一拼入 `<相对路径>:<line>:<col>`；解释器诊断可在独立行渲染 `--> path:line:col`，w2cpp/native 失败路径不携带源码位置。
+> 已知边界：普通 JSON 对象按键排序，不承诺插入顺序；独立保序模型见 [json](json.md)。解释器会报告源码位置，原生运行时错误暂不携带源码 span。
 >
 > 门禁实测（debug CLI）：解释器 `log.test.wang` 5/5；native `log.test.wang` 5/5。`Log` 是 builtin 命名空间（同 `Json` / `Math`），无 `stdlib/log.wang` 门面：Wang 无变参函数，无法在 `.wang` 侧干净包装可变占位符参数。`scripts/log-parity.ps1` 仍含旧版小写调用，不作为本次验收依据。
 
@@ -50,6 +48,18 @@ error: runtime error: log message has 2 placeholder(s) `{}` but 1 argument(s)
 > ```wang
 > Log.Info("player \{} scored \{}", "Neko", 427);
 > ```
+
+## 结构化字段
+
+`Log.InfoFields(message, fields)` 使用 INFO；`Log.Event(level, message, fields)` 接收动态级别。两者都把消息当作字面文本，`{}` 不触发占位符替换。参数先求值一次；低于阈值时跳过字段渲染与写入。
+
+```wang
+let fields = Json.Parse(r#"{"player":"Neko","level":42}"#);
+Log.InfoFields("player joined", fields);
+Log.Event("warning", "player left", fields);
+```
+
+pattern 在消息后追加 `level=42 player="Neko"`。空对象不留尾空格；数组或标量写成 `fields=<紧凑 JSON>`。JSON 布局的 `fields` 保留原始值类型，不把对象再编码成字符串。对象键按普通 JSON 的字典序输出，嵌套对象也排序。
 
 ## 两种输出格式
 
@@ -116,11 +126,11 @@ $fixture = 'tests/native-log.test.wang'
 | stdout（INFO、TRACE） | 243 | `7AE4E104836E4D815DD032B4FB14643B1F56D9397F04C1D084843E85705F6026` |
 | stderr（WARN、ERROR） | 198 | `D15CB57C1CC09CEC27FE1F1AEE9F21677B5B317F06D4DE8D3F5146A9B592C6CF` |
 
-native 占位符参数支持字符串、布尔、整数、浮点数；容器、JSON 和结构化字段在代码生成期报错。参数表达式求值一次，通过级别检查后才按需转成字符串；不再限制四个参数或静默截断 4096 字节以上的记录。当前 Windows 文件输出使用 ANSI 路径 API，只接收无 NUL 的 ASCII 路径（最长 1999 字节），logger 名称最多 255 个 UTF-8 字节。超限或非法级别、格式、appender 显式失败。native 配置为进程级状态，未对齐解释器的线程局部配置；此处仅验证单线程日志。
+native 占位符参数支持字符串、布尔、整数、浮点数；结构化 JSON 使用 `Log.InfoFields` / `Log.Event` 的独立参数，不当作占位符传入。参数表达式求值一次，通过级别检查后才按需转成字符串；不再限制四个参数或静默截断 4096 字节以上的记录。当前 Windows 文件输出使用 ANSI 路径 API，只接收无 NUL 的 ASCII 路径（最长 1999 字节），logger 名称最多 255 个 UTF-8 字节。超限或非法级别、格式、appender 显式失败。native 配置为进程级状态，未对齐解释器的线程局部配置；此处仅验证单线程日志。
 
 ## 历史三端逐字节比对（固定时钟 `1765372800000`）
 
-以下为此前记录，不代表本轮重新验证了 wang2cpp。
+以下为历史三端数据。旧后端已删除，当前 [日志对照脚本](../scripts/log-parity.ps1) 只比较解释器与 Cranelift。
 
 同一用例、同一时钟，解释器 / wang2cpp / Cranelift native 三端产出四文件 SHA256 全 match（三列哈希一致）。
 

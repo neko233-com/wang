@@ -1635,6 +1635,34 @@ slot_t wang_json_raw(slot_t root) {
     return root ? *(slot_t *)(intptr_t)root : 0;
 }
 
+/* Log.Event / InfoFields borrow the JSON root. Only the rendered byte buffer
+ * escapes; the caller frees it after writing both sinks. */
+char *wang_log_render_fields(int64_t root, int64_t as_json, int64_t *len) {
+    slot_t value = wang_json_raw(root);
+    TStrBuf b = {0, 0, 0};
+    t_buf_reserve(&b, 128);
+    if (as_json) {
+        t_j_write(&b, value, 1);
+    } else if (t_json_kind(value) == T_JSON_OBJECT) {
+        WangMap *m = (WangMap *)(intptr_t)value;
+        int64_t *order = t_json_sorted_keys(m);
+        for (int64_t i = 0; i < m->len; ++i) {
+            const WangMapEntry *entry = &m->entries[order[i]];
+            const TWangStr *key = (const TWangStr *)(intptr_t)entry->key;
+            if (i) t_buf_putc(&b, ' ');
+            if (key && key->len) t_buf_puts(&b, key->data, (int64_t)key->len);
+            t_buf_putc(&b, '=');
+            t_j_write(&b, entry->val, 1);
+        }
+        if (order) t_free(order);
+    } else {
+        t_buf_puts(&b, "fields=", 7);
+        t_j_write(&b, value, 1);
+    }
+    *len = b.len;
+    return b.d;
+}
+
 static int t_json_equal(slot_t a, slot_t b) {
     if (a == b) return 1;
     int kind = t_json_kind(a);
@@ -2825,29 +2853,46 @@ static int t_b64_val(char c) {
     return -1;
 }
 
-int64_t wang_b64_decode(int64_t h) {
-    TWangStr *s = (TWangStr *)(intptr_t)h;
-    int64_t n = s == 0 ? 0 : (int64_t)s->len;
-    const char *in = s ? s->data : "";
-    unsigned char *buf = (unsigned char *)t_alloc((t_u64)n + 1u);
-    int64_t o = 0;
-    int acc = 0, bits = 0;
-    for (int64_t i = 0; i < n; ++i) {
-        char c = in[i];
-        if (c == '=') break;
-        int v = t_b64_val(c);
-        if (v < 0) continue;
-        acc = (acc << 6) | v;
+/* STANDARD base64, including canonical padding and zero trailing bits.
+ * Keep this binary-safe for compressed payloads; the caller owns the result. */
+static TWangStr *t_decode_base64(const TWangStr *s) {
+    t_u64 n = s ? s->len : 0;
+    if (n % 4 != 0) return 0;
+    if (!n) return t_wstr_new("", 0);
+    const char *in = s->data;
+    int pad = in[n - 1] == '=' ? (in[n - 2] == '=' ? 2 : 1) : 0;
+    t_u64 end = n - pad;
+    if ((pad == 1 && (t_b64_val(in[end - 1]) & 3)) ||
+        (pad == 2 && (t_b64_val(in[end - 1]) & 15))) return 0;
+    TWangStr *out = t_wstr_new(0, (int64_t)(n / 4 * 3 - pad));
+    if (!out) return 0;
+    uint32_t acc = 0;
+    int bits = 0;
+    t_u64 o = 0;
+    for (t_u64 i = 0; i < end; ++i) {
+        int v = t_b64_val(in[i]);
+        if (v < 0) {
+            t_free(out->data);
+            t_free(out);
+            return 0;
+        }
+        acc = (acc << 6) | (uint32_t)v;
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
-            buf[o++] = (unsigned char)((acc >> bits) & 0xFF);
+            out->data[o++] = (char)(acc >> bits);
         }
     }
-    TWangStr *out = (TWangStr *)t_alloc(sizeof(TWangStr));
-    out->data = (char *)buf;
-    out->len = (t_u64)o;
-    out->cap = (t_u64)o;
+    return out;
+}
+
+int64_t wang_b64_decode(int64_t h) {
+    TWangStr *out = t_decode_base64((TWangStr *)(intptr_t)h);
+    if (!out) {
+        const char msg[] = "crypto.base64_decode: invalid Base64";
+        wang_fail(msg, sizeof(msg) - 1);
+        return 0;
+    }
     return (int64_t)(intptr_t)out;
 }
 
@@ -5516,6 +5561,7 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
 
 #endif
 #include "bytes_runtime.inc"
+#include "compress_runtime.inc"
 
 /* As in String::from_utf8_lossy, replace an ill-formed prefix once, not
  * once per continuation byte. A valid prefix ending at EOF is also lossy. */

@@ -179,8 +179,8 @@ Wang MUST 提供不依赖外部库的 binary 包，在 byte[] 的指定偏移读
 - **WHEN** 在非零偏移写入三字节小端和八字节有符号大端字段，或将带 NUL 及非 UTF-8 的子视图编码成十六进制
 - **THEN** 字节序、符号及窗口外内容与独立已知向量一致，错误宽度和值不能被截断。
 
-### Requirement: B11-cpp-bytes — C++ 字节缓冲和 TCP 窗口
-wang2cpp MUST 支持字节字面量、固定缓冲、拷贝切片、共享子视图、UTF-8 严格转换和 TCP 字节窗口收发。发送循环写完，TCP 接收只写指定区间，返回本次实际字节数。
+### Requirement: B11-native-bytes — 字节缓冲和 TCP 窗口 [partial]
+在 B7 和 Linux hosted 条款指定的平台，Cranelift MUST 支持字节字面量、固定缓冲、拷贝切片、共享子视图、UTF-8 严格转换和 TCP 字节窗口收发。发送循环写完，TCP 接收只写指定区间，返回本次实际字节数。
 
 #### Scenario: 二进制传输
 - **WHEN** 切片与子视图分别被写入，或 TCP 收到含零字节的帧

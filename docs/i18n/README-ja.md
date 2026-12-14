@@ -10,7 +10,7 @@ Wang はゲームクライアント、バックエンド、開発ツール向け
 
 ## ソースからビルドする
 
-Rust stable、Git、OS に合った C/C++ ツールチェーンを用意します。以下の機能を含むリポジトリのルートで PowerShell 7 を開き、同じセッションで例を実行してください。
+Rust stable、Git、OS に合った C ツールチェーンを用意します。以下の機能を含むリポジトリのルートで PowerShell 7 を開き、同じセッションで例を実行してください。
 
 ```powershell
 cargo build --locked --release -p wang-cli
@@ -84,7 +84,9 @@ fn main() {
 
 ## 配布とホットリロード
 
-`build-bin --backend native` は Cranelift を使い、`--backend vm` は VM を同梱します。`build-cpp` には C++ コンパイラーが必要です。`build-lib` が生成する `.wanglib` は対応ホストでモジュール単位に交換できます。`hot var` は指定した状態を保持しますが、任意のネイティブコードは置換できません。
+`build-bin --backend native` は唯一のネイティブコード生成バックエンドである Cranelift を使います。`--backend vm` は VM を同梱します。`int32x4` で 4 個の整数を一度に処理でき、組み込みパッケージ `soa` でデータを列ごとに格納できます。
+
+`build-lib` が生成する `.wanglib` は対応ホストでモジュール単位に交換できます。`hot var` は指定した状態を保持しますが、任意のネイティブコードは置換できません。
 
 Wasm は [experimental] です。参照カウントでは循環参照を回収できません。配布先で出力と終了コードを確認してください。
 

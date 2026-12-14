@@ -153,7 +153,7 @@ pwsh -NoProfile -File ./scripts/verify-hosted-linux.ps1 -Full -Conformance
 
 宿主 Cranelift 种子曾在泛型特化时错误复用来自 `base.label` 的字符串，导致生成 IR 或 C 时崩溃。现在仅在局部缓冲区保持独占时原地追加，读取后保守地按共享处理；分支和循环通过 SSA 传递标记。字符串插值首段若是借用值，也会先复制。回归覆盖字段、集合、循环快照、右侧调用、重复引用和中文插值。
 
-入口门禁还用宿主 VM、Cranelift 和 C++ 分别执行 `tests/json_paths.test.wang`、`tests/replace_unicode.test.wang`、`tests/eval_order.test.wang`、`tests/channel_try.test.wang`、`tests/bool_slot.test.wang`、`tests/string_alias.test.wang`、`selfhost/gates/fixtures/buffers/main.wang` 和 `selfhost/gates/fixtures/arrays/main.wang`，比对 stdout 原始字节。`fixtures/array_bounds` 的七例在三个宿主后端及种子、第三代生成的程序上分别验证，覆盖大下标读写、Get、Set、Insert、Remove 和空 Pop。`fixtures/substr_bounds/main.wang` 覆盖负起点、负长度和起点越界，均要求退出 1、诊断原因正确且 stdout 为空。`fixtures/json_input` 对照 VM 和 C++ 的运行时 JSON 参数：转义、控制字符、路径删除、9 种非法文档及 2 个非法删除操作。Linux 完整门禁需要 G++，由临时容器安装。
+入口门禁还用宿主 VM 和 Cranelift 分别执行 `tests/json_paths.test.wang`、`tests/replace_unicode.test.wang`、`tests/eval_order.test.wang`、`tests/channel_try.test.wang`、`tests/bool_slot.test.wang`、`tests/string_alias.test.wang`、`selfhost/gates/fixtures/buffers/main.wang` 和 `selfhost/gates/fixtures/arrays/main.wang`，比对 stdout 原始字节。`fixtures/array_bounds` 的七例在两个宿主后端及种子、第三代生成的程序上分别验证，覆盖大下标读写、Get、Set、Insert、Remove 和空 Pop。`fixtures/substr_bounds/main.wang` 覆盖负起点、负长度和起点越界，均要求退出 1、诊断原因正确且 stdout 为空。`fixtures/json_input` 的验收范围为运行时 JSON 参数：转义、控制字符、路径删除、9 种非法文档及 2 个非法删除操作。
 
 1. `compile.ps1` 在 VM 和 native 下分别运行编译器，核对十三个样例的 IR、C 和最终标准输出，再检查 71 个编译负例的退出码、诊断与空 stdout、5 个链接与入口错误以及 16 个生成程序运行时错误。
 2. `rebuild.ps1` 复制编译器、解释器、自解析工具、十个包和测试输入源码到独立工作目录，不复制宿主程序或预生成 C。编译器运行时禁用工具搜索路径，C 编译和链接由外层脚本执行。以 `selfhost/project/wang.toml` 驱动三代，第一代的 C 还要和直接指定 `selfhost/compile.wang` 时一致。种子生成第一代，第一代生成第二代，第二代生成第三代。每轮使用相同工具、选项及编译路径，比较 C 和本机二进制的字节。

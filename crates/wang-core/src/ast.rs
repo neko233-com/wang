@@ -69,6 +69,8 @@ pub struct Param {
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub name: String,
+    /// `struct` stores a copyable record; `class` stores an object reference.
+    pub is_value: bool,
     pub is_pub: bool,
     pub annotations: Vec<Annotation>,
     pub type_params: Vec<String>,

@@ -31,6 +31,7 @@ pub fn is_builtin_namespace(name: &str) -> bool {
     matches!(
         name,
         "Io" | "Math"
+            | "Simd"
             | "Time"
             | "Thread"
             | "Random"
@@ -135,6 +136,7 @@ pub struct StructDef {
     pub key: String,
     pub module: usize,
     pub name: String,
+    pub is_value: bool,
     pub type_params: Vec<String>,
     pub implements: Vec<String>,
     pub fields: Vec<(String, Type, Vec<Annotation>)>,
@@ -188,6 +190,9 @@ impl InterfaceDef {
 }
 
 fn types_compatible(left: &Type, right: &Type) -> bool {
+    if matches!(left, Type::Int32x4) || matches!(right, Type::Int32x4) {
+        return left == right;
+    }
     left == right
         || matches!(left, Type::Any | Type::TypeParam | Type::Error)
         || matches!(right, Type::Any | Type::TypeParam | Type::Error)
@@ -482,7 +487,10 @@ pub fn check(
     {
         return Err(checker.diagnostics);
     }
-    Ok(checker.finish())
+    let project = checker.finish();
+    let mut diagnostics = crate::layout::check(&project);
+    diagnostics.extend(crate::effects::check(&project));
+    if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
 }
 
 struct Checker {
@@ -564,18 +572,18 @@ impl Checker {
                 self.register_enum(*mid, decl.clone());
             }
         }
-        for (mid, item) in &items {
-            self.index_extensions(*mid, item);
-            if let Item::Interface(decl) = item {
-                self.register_interface(*mid, decl.clone());
-            }
-        }
         // Prefill empty struct skeletons across every module before resolving
         // field types, so a struct in module B can reference a struct imported
         // from module A regardless of load order.
         for (mid, item) in &items {
             if let Item::Struct(decl) = item {
                 self.prefill_struct_skeleton(*mid, decl);
+            }
+        }
+        for (mid, item) in &items {
+            self.index_extensions(*mid, item);
+            if let Item::Interface(decl) = item {
+                self.register_interface(*mid, decl.clone());
             }
         }
         for (mid, item) in items {
@@ -708,7 +716,7 @@ impl Checker {
                 );
                 continue;
             }
-            let params = method
+            let params: Vec<_> = method
                 .params
                 .iter()
                 .map(|param| (param.name.clone(), self.resolve_type(&param.ty, module)))
@@ -718,6 +726,12 @@ impl Checker {
                 .as_ref()
                 .map(|ty| self.resolve_type(ty, module))
                 .unwrap_or(Type::Void);
+            if self.is_record(&ret) || params.iter().any(|(_, ty)| self.is_record(ty)) {
+                self.error(module, method.span, "interface signatures cannot use a value struct");
+            }
+            if ret.contains_int32x4() || params.iter().any(|(_, ty)| ty.contains_int32x4()) {
+                self.error(module, method.span, "`int32x4` is not supported in interface signatures");
+            }
             methods.push(FnDef {
                 key: format!("{}::{}", key, method.name),
                 module,
@@ -754,7 +768,26 @@ impl Checker {
         }
     }
 
+    fn is_record(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Struct(key) if self.structs.get(key).is_some_and(|s| s.is_value))
+    }
+
+    // Explicit nested types are checked in resolve_type. These wrappers can
+    // also be inferred from expressions with no annotation.
+    fn wraps_record(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) | Type::Rc(t) | Type::Arc(t) => {
+                self.is_record(t)
+            }
+            Type::Fn(params, ret) => self.is_record(ret) || params.iter().any(|t| self.is_record(t)),
+            _ => false,
+        }
+    }
+
     fn assignable_to(&self, from: &Type, to: &Type) -> bool {
+        if self.is_record(from) || self.is_record(to) {
+            return from == to;
+        }
         if assignable(from, to) {
             return true;
         }
@@ -775,6 +808,7 @@ impl Checker {
     fn prefill_struct_skeleton(&mut self, module: usize, decl: &StructDecl) {
         let key = format!("m{}::{}", module, decl.name);
         if self.enums.contains_key(&key) || self.structs.contains_key(&key) {
+            self.error(module, decl.span, format!("duplicate type `{}` in this module", decl.name));
             return;
         }
         self.structs.insert(
@@ -783,6 +817,7 @@ impl Checker {
                 key: key.clone(),
                 module,
                 name: decl.name.clone(),
+                is_value: decl.is_value,
                 type_params: decl.type_params.clone(),
                 implements: Vec::new(),
                 fields: Vec::new(),
@@ -796,6 +831,14 @@ impl Checker {
 
     fn register_struct(&mut self, module: usize, decl: StructDecl) {
         let key = format!("m{}::{}", module, decl.name);
+        if decl.is_value {
+            if !(1..=4).contains(&decl.fields.len()) {
+                self.error(module, decl.span, "value struct requires 1 to 4 fields");
+            }
+            if !decl.type_params.is_empty() || !decl.methods.is_empty() || !decl.implements.is_empty() {
+                self.error(module, decl.span, "value struct cannot have generics, methods or interfaces");
+            }
+        }
         if self.enums.contains_key(&key) || self.interfaces.contains_key(&key) {
             self.error(
                 module,
@@ -812,6 +855,7 @@ impl Checker {
                 key: key.clone(),
                 module,
                 name: decl.name.clone(),
+                is_value: decl.is_value,
                 type_params: decl.type_params.clone(),
                 implements: Vec::new(),
                 fields: Vec::new(),
@@ -833,10 +877,21 @@ impl Checker {
                 );
                 continue;
             }
-            if field.readonly {
+            if decl.is_value || field.readonly {
                 readonly_fields.push(field.name.clone());
             }
             let ty = self.resolve_type(&field.ty, module);
+            if decl.is_value && !matches!(&field.ty.kind,
+                TypeRefKind::Named { module: None, name, args }
+                    if args.is_empty() && matches!(name.as_str(), "int32" | "float32"))
+            {
+                self.error(module, field.span, "value struct fields must be `int32` or `float32`");
+            } else if self.is_record(&ty) {
+                self.error(module, field.span, "class fields cannot contain a value struct");
+            }
+            if ty.contains_int32x4() {
+                self.error(module, field.span, "class fields cannot contain `int32x4`");
+            }
             if ty == Type::Void {
                 self.error(module, field.span, "struct fields cannot have type `void`");
             }
@@ -853,6 +908,7 @@ impl Checker {
                 key: key.clone(),
                 module,
                 name: decl.name.clone(),
+                is_value: decl.is_value,
                 type_params: decl.type_params.clone(),
                 implements,
                 fields,
@@ -918,8 +974,8 @@ impl Checker {
                     .params
                     .iter()
                     .zip(&required.params)
-                    .all(|((_, a), (_, b))| types_compatible(a, b));
-            if !params_match || !types_compatible(&actual.ret, &required.ret) {
+                    .all(|((_, a), (_, b))| !self.is_record(a) && types_compatible(a, b));
+            if !params_match || self.is_record(&actual.ret) || !types_compatible(&actual.ret, &required.ret) {
                 self.error(
                     module,
                     span,
@@ -980,6 +1036,16 @@ impl Checker {
             .map(|t| self.resolve_type(t, module))
             .unwrap_or(Type::Void);
         self.generic_params = outer;
+        if (decl.body.is_none() || !method_type_params.is_empty() || decl.is_async)
+            && (self.is_record(&ret) || params.iter().any(|(_, ty)| self.is_record(ty)))
+        {
+            self.error(module, decl.span, "value struct requires a concrete synchronous method");
+        }
+        if decl.body.is_none()
+            && (ret.contains_int32x4() || params.iter().any(|(_, ty)| ty.contains_int32x4()))
+        {
+            self.error(module, decl.span, "`int32x4` is not supported in extern signatures");
+        }
         self.functions.insert(
             key.clone(),
             FnDef {
@@ -1037,6 +1103,17 @@ impl Checker {
             .unwrap_or(Type::Void);
         self.generic_params.clear();
         let is_extern = decl.body.is_none();
+        if (is_extern || (module == self.entry && decl.name == "main")
+            || !decl.type_params.is_empty() || decl.is_async)
+            && (self.is_record(&ret) || params.iter().any(|(_, ty)| self.is_record(ty)))
+        {
+            self.error(module, decl.span, "value struct cannot cross extern, entry, generic or async signatures");
+        }
+        if (is_extern || (module == self.entry && decl.name == "main"))
+            && (ret.contains_int32x4() || params.iter().any(|(_, ty)| ty.contains_int32x4()))
+        {
+            self.error(module, decl.span, "`int32x4` is not supported in extern or entry signatures");
+        }
         if let Some(body) = &decl.body {
             if let Some(last) = decl.params.last() {
                 let _ = last;
@@ -1133,6 +1210,12 @@ impl Checker {
             if ty == Type::Void {
                 self.error(g.module, g.span, "global initializer cannot produce `void`");
             }
+            if self.is_record(&ty) || self.is_record(&g.ty) {
+                self.error(g.module, g.span, "globals cannot contain a value struct");
+            }
+            if ty.contains_int32x4() || g.ty.contains_int32x4() {
+                self.error(g.module, g.span, "globals cannot contain `int32x4`");
+            }
             if let Some(global) = self.globals.get_mut(&g.key) {
                 global.ty = if ty == Type::Void {
                     g.ty.clone()
@@ -1200,7 +1283,8 @@ impl Checker {
 
     fn finish(&mut self) -> CheckedProject {
         let mut reflection = Reflection::default();
-        let mut structs: Vec<StructDef> = self.structs.values().cloned().collect();
+        // Dynamic object construction and field setters only apply to classes.
+        let mut structs: Vec<StructDef> = self.structs.values().filter(|s| !s.is_value).cloned().collect();
         structs.sort_by(|a, b| a.key.cmp(&b.key));
         for s in &structs {
             reflection.types.push(MetaType {
@@ -1289,6 +1373,14 @@ impl Checker {
         match &tr.kind {
             TypeRefKind::Array(inner) => {
                 let inner_ty = self.resolve_type(inner, module);
+                if self.is_record(&inner_ty) {
+                    self.error(module, tr.span, "arrays cannot contain a value struct");
+                    return Type::Error;
+                }
+                if inner_ty.contains_int32x4() {
+                    self.error(module, tr.span, "arrays cannot contain `int32x4`");
+                    return Type::Error;
+                }
                 if inner_ty == Type::Void || inner_ty.is_error() {
                     Type::Error
                 } else {
@@ -1314,6 +1406,14 @@ impl Checker {
                     }
                     let resolved: Vec<Type> =
                         args.iter().map(|a| self.resolve_type(a, module)).collect();
+                    if resolved.iter().any(|ty| self.is_record(ty)) {
+                        self.error(module, tr.span, "value struct cannot be a generic type argument");
+                        return Type::Error;
+                    }
+                    if resolved.iter().any(Type::contains_int32x4) {
+                        self.error(module, tr.span, "`int32x4` cannot be a generic type argument");
+                        return Type::Error;
+                    }
                     if resolved.iter().any(|t| t.is_error() || t == &Type::Void) {
                         return Type::Error;
                     }
@@ -1673,7 +1773,13 @@ impl Checker {
                     // arithmetic operation. Keep the concrete result type for
                     // evaluation (including script tail expressions).
                     let expected = (self.current_ret != Type::Any).then(|| self.current_ret.clone());
-                    self.check_expr(v, expected.as_ref());
+                    let actual = self.check_expr(v, expected.as_ref());
+                    if self.current_ret == Type::Any && self.is_record(&actual) {
+                        self.error(self.current_module, v.span, "cannot return a value struct as `any`");
+                    }
+                    if self.current_ret == Type::Any && actual.contains_int32x4() {
+                        self.error(self.current_module, v.span, "cannot return `int32x4` as `any`");
+                    }
                 } else {
                     self.error(
                         self.current_module,
@@ -1690,7 +1796,19 @@ impl Checker {
                         "`wang func` expects a function call, e.g. `wang func worker(1);`",
                     );
                 }
-                self.check_expr(call, None);
+                let result = self.check_expr(call, None);
+                if let ExprKind::Call { callee, args } = &call.kind {
+                    let record_receiver = matches!(&callee.kind, ExprKind::Field { base, .. }
+                        if self.types.get(base.id as usize).is_some_and(|t| self.is_record(t)));
+                    if record_receiver || self.is_record(&result) || self.has_record_arg(args) {
+                        self.error(self.current_module, *span, "cannot pass a value struct through task slots");
+                    }
+                    let vector_receiver = matches!(&callee.kind, ExprKind::Field { base, .. }
+                        if self.types.get(base.id as usize).is_some_and(Type::contains_int32x4));
+                    if vector_receiver || result.contains_int32x4() || self.has_vector_arg(args) {
+                        self.error(self.current_module, *span, "cannot pass `int32x4` through task slots");
+                    }
+                }
             }
             Stmt::Block(b) => self.check_block(b, true),
         }
@@ -1855,6 +1973,18 @@ impl Checker {
 
     fn check_expr(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
         let actual = self.check_expr_inner(e, expected);
+        if self.wraps_record(&actual) {
+            self.error(self.current_module, e.span, format!("cannot store a value struct in `{actual}`"));
+            self.set_type(e.id, Type::Error);
+            return Type::Error;
+        }
+        // Inference can create arrays, references or function values without
+        // passing through resolve_type. Only direct 128-bit slots are supported.
+        if actual != Type::Int32x4 && actual.contains_int32x4() {
+            self.error(self.current_module, e.span, format!("cannot store `int32x4` in `{actual}`"));
+            self.set_type(e.id, Type::Error);
+            return Type::Error;
+        }
         if let Some(exp) = expected {
             self.coerce(e, actual, exp)
         } else {
@@ -1873,6 +2003,9 @@ impl Checker {
                 for seg in segs {
                     if let StrSeg::Expr(inner) = seg {
                         let ty = self.check_expr(inner, None);
+                        if self.is_record(&ty) {
+                            self.error(module, inner.span, "cannot interpolate a value struct; use its fields");
+                        }
                         if ty == Type::Void {
                             self.error(
                                 module,
@@ -1943,6 +2076,14 @@ impl Checker {
                 ty
             }
             ExprKind::Unary { op, expr } => {
+                // Check the signed literal as a whole: -2147483648 fits an
+                // int32 lane even though its positive magnitude does not.
+                if let (UnOp::Neg, ExprKind::Int(n), None | Some(Type::Int(_))) =
+                    (op, &expr.kind, expected)
+                {
+                    self.set_type(expr.id, Type::Int(IntTy::I64));
+                    return Type::LitInt(n.wrapping_neg());
+                }
                 let ty = self.check_expr(expr, expected);
                 match op {
                     UnOp::Neg => {
@@ -2240,6 +2381,10 @@ impl Checker {
             ExprKind::Cast { expr, ty } => {
                 let target = self.resolve_type(ty, module);
                 let source = self.check_expr(expr, None);
+                if self.is_record(&source) || self.is_record(&target) {
+                    self.error(module, e.span, "value struct casts are not supported");
+                    return Type::Error;
+                }
                 if !source.is_error() && !target.is_error() && !castable(&source, &target) {
                     self.error(
                         module,
@@ -2402,6 +2547,10 @@ impl Checker {
     }
 
     fn check_equality(&mut self, span: Span, lt: &Type, rt: &Type, left: &Expr, right: &Expr) {
+        if self.is_record(lt) || self.is_record(rt) {
+            self.error(self.current_module, span, "compare value struct fields individually");
+            return;
+        }
         if lt.is_error() || rt.is_error() {
             return;
         }
@@ -2800,6 +2949,10 @@ impl Checker {
                 return Some(Type::Error);
             }
         };
+        if self.is_record(recv) || self.is_record(&f.params[0].1) {
+            self.error(module, span, "value struct cannot be an extension receiver");
+            return Some(Type::Error);
+        }
         if f.params.len() - 1 != args.len() {
             self.error(
                 module,
@@ -3248,6 +3401,14 @@ impl Checker {
         }
     }
 
+    fn has_record_arg(&self, args: &[Expr]) -> bool {
+        args.iter().any(|arg| self.types.get(arg.id as usize).is_some_and(|t| self.is_record(t)))
+    }
+
+    fn has_vector_arg(&self, args: &[Expr]) -> bool {
+        args.iter().any(|arg| self.types.get(arg.id as usize).is_some_and(Type::contains_int32x4))
+    }
+
     fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> Option<Type> {
         let module = self.current_module;
         let simple = |checker: &mut Checker, args: &[Expr], params: &[Type], ret: Type| -> Type {
@@ -3320,6 +3481,42 @@ impl Checker {
                     }
                 }
                 Type::Str
+            }
+            "Simd.Int32x4" => {
+                let params = [const { Type::Int(IntTy::I32) }; 4];
+                simple(self, args, &params, Type::Int32x4)
+            }
+            "Simd.Load" => {
+                simple(self, args, &[Type::Bytes, Type::Int(IntTy::I32)], Type::Int32x4)
+            }
+            "Simd.Store" => simple(
+                self,
+                args,
+                &[Type::Bytes, Type::Int(IntTy::I32), Type::Int32x4],
+                Type::Void,
+            ),
+            "Simd.Add" | "Simd.Sub" | "Simd.Mul" => {
+                simple(self, args, &[Type::Int32x4, Type::Int32x4], Type::Int32x4)
+            }
+            "Simd.Lane" => {
+                if let Some(index) = args.get(1) {
+                    if !matches!(index.kind, ExprKind::Int(0..=3)) {
+                        self.error(
+                            module,
+                            index.span,
+                            "`Simd.Lane` requires an integer literal index in 0..3",
+                        );
+                    }
+                }
+                simple(
+                    self,
+                    args,
+                    &[Type::Int32x4, Type::Int(IntTy::I32)],
+                    Type::Int(IntTy::I32),
+                )
+            }
+            "Simd.SizeOf" | "Simd.AlignOf" => {
+                simple(self, args, &[Type::Int32x4], Type::Int(IntTy::I32))
             }
             "Math.Abs" | "Math.Sqrt" | "Math.Floor" | "Math.Ceil" | "Math.Round" | "Math.Sin"
             | "Math.Cos" | "Math.Tan" | "Math.Log" | "Math.Exp" => simple(
@@ -3497,7 +3694,18 @@ impl Checker {
             ),
             // Dynamic instance construction; the concrete type is named at
             // runtime, so the checker can only say "some object".
-            "Reflect.New" => simple(self, args, &[Type::Str], Type::Any),
+            "Reflect.New" => {
+                if let Some(Expr { kind: ExprKind::Str(parts), .. }) = args.first() {
+                    if let [StrSeg::Text(target)] = parts.as_slice() {
+                        if self.structs.values().any(|s| s.is_value && &s.name == target)
+                            && !self.structs.values().any(|s| !s.is_value && &s.name == target)
+                        {
+                            self.error(module, span, "Reflect.New cannot construct a value struct");
+                        }
+                    }
+                }
+                simple(self, args, &[Type::Str], Type::Any)
+            }
             "Reflect.FieldSet" => {
                 simple(self, args, &[Type::Any, Type::Str, Type::Any], Type::Bool)
             }
@@ -3830,6 +4038,15 @@ impl Checker {
             }
             _ => return None,
         };
+        if self.has_record_arg(args) {
+            self.error(module, span, format!("`{name}` cannot accept a value struct; use its fields"));
+        }
+        if !name.starts_with("Simd.")
+            && !matches!(name, "Io.Print" | "Io.Println" | "AssertEq" | "AssertNe")
+            && self.has_vector_arg(args)
+        {
+            self.error(module, span, format!("`{name}` cannot accept `int32x4` arguments"));
+        }
         Some(ret)
     }
 }
@@ -3849,6 +4066,7 @@ fn assignable(from: &Type, to: &Type) -> bool {
     use Type::*;
     match (from, to) {
         (a, b) if a == b => true,
+        (Int32x4, _) | (_, Int32x4) => false,
         // `any` is a top type: values flow into it implicitly, but a downcast
         // needs an explicit checked `as`. Generic erasure stays bidirectional.
         (_, Any) => true,
@@ -3881,6 +4099,9 @@ fn assignable(from: &Type, to: &Type) -> bool {
 fn castable(from: &Type, to: &Type) -> bool {
     if from == to {
         return true;
+    }
+    if from.contains_int32x4() || to.contains_int32x4() {
+        return false;
     }
     // Dynamic values do not carry an enum identity. Do not let an
     // arbitrary integer become a nominal variant via `any`.

@@ -101,7 +101,8 @@ foreach ($pair in @(
 $pluginsDir = Join-Path $work 'bin-plugins'
 $stubSrc = Join-Path $fx 'stub.wang'
 Copy-Item (Join-Path $repo 'examples\hotpatch\stub.wang') $stubSrc -Force
-& $wang build-cpp $stubSrc -o $pluginsDir | Out-Host
+if ($IsWindows) { throw "Windows native plugin host unavailable; use the hosted Linux reload gate" }
+& $wang build $stubSrc -o $pluginsDir | Out-Host
 $pluginsExe = Get-ChildItem $pluginsDir -Filter *.exe | Select-Object -First 1
 Check ($null -ne $pluginsExe) 'AOT stub built with plugins'
 Check (Test-Path (Join-Path $pluginsDir 'wang_host.dll')) 'plugins: wang_host.dll copied beside exe'

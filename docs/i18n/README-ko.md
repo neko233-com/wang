@@ -10,7 +10,7 @@ Wang은 게임 클라이언트와 서버, 개발 도구를 위한 프로그래�
 
 ## 소스에서 빌드하기
 
-Rust stable, Git, 운영체제에 맞는 C/C++ 도구를 설치하세요. 아래 기능이 포함된 저장소의 루트에서 PowerShell 7을 열고 같은 세션에서 예제를 실행하세요.
+Rust stable, Git, 운영체제에 맞는 C 도구를 설치하세요. 아래 기능이 포함된 저장소의 루트에서 PowerShell 7을 열고 같은 세션에서 예제를 실행하세요.
 
 ```powershell
 cargo build --locked --release -p wang-cli
@@ -84,7 +84,9 @@ fn main() {
 
 ## 배포와 핫 리로드
 
-`build-bin --backend native`는 Cranelift를 사용하고 `--backend vm`은 VM을 포함합니다. `build-cpp`에는 C++ 컴파일러가 필요합니다. `build-lib`로 만든 `.wanglib`는 지원하는 호스트에서 모듈 단위로 교체합니다. `hot var`로 선택한 상태를 유지할 수 있지만 임의의 네이티브 코드를 교체할 수는 없습니다.
+`build-bin --backend native`는 유일한 네이티브 코드 생성 백엔드인 Cranelift를 사용합니다. `--backend vm`은 VM을 포함합니다. `int32x4`는 정수 네 개를 한 번에 처리하고 내장 패키지 `soa`는 데이터를 열 단위로 저장합니다.
+
+`build-lib`로 만든 `.wanglib`는 지원하는 호스트에서 모듈 단위로 교체합니다. `hot var`로 선택한 상태를 유지할 수 있지만 임의의 네이티브 코드를 교체할 수는 없습니다.
 
 Wasm은 [experimental]입니다. 참조 계수 방식은 순환 참조를 회수하지 않습니다. 배포할 플랫폼에서 출력과 종료 코드를 확인하세요.
 

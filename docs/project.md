@@ -73,7 +73,7 @@ on_fail = "scripts/on_fail.wang"
 - 钩子脚本路径相对包根解析；脚本本身也是 Wang 程序，`fn main()` 返回非零整数即失败，运行时错误同样失败。
 - 钩子失败透传退出码：`before` 失败 → 中止后续；主操作失败 → 先跑 `on_fail`，再返回原始错误；`after` 失败 → 返回钩子错误。
 - **只允许 Wang 脚本**；不提供、也不允许在 `wang.toml` 里塞外部 shell 命令。
-- 挂载点：`build`（含 `build-cpp` / `build` native）、`test`、打包（`build-bin`、`build-lib`）。`check` 不挂钩子。
+- 挂载点：`build`、`test`、打包（`build-bin`、`build-lib`）。`check` 不挂钩子。
 
 示例脚本 `scripts/before.wang`：
 

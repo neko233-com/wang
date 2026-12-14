@@ -2,7 +2,7 @@
 .SYNOPSIS
     Order-preserving JSON parity harness: run one sample `.wang` built on
     `json.order.*` across the interpreter, Cranelift native (`build-bin
-    --backend native`) and wang2cpp (`build-cpp`), then compare the captured
+    --backend native`), then compare the captured
     console streams by SHA256 and byte length.
 
 .DESCRIPTION
@@ -17,8 +17,6 @@
       - interpreter: implemented, order-preserving round trip.
       - native:       `json.order.*` is rejected at codegen (unsupported)
                       until the shared C json slice matches f64/string semantics.
-      - wang2cpp:     still routes object members through an ordered map;
-                      `json.order.*` parity not yet wired.
 
 .EXAMPLE
     pwsh scripts\json-parity.ps1
@@ -123,20 +121,7 @@ $native = Invoke-Backend 'native' {
     if ($LASTEXITCODE -ne 0) { throw "native exe exited with $LASTEXITCODE" }
 }
 
-# --- wang2cpp --------------------------------------------------------------
-$cpp = Invoke-Backend 'cpp' {
-    param($dir, $samplePath)
-    $binDir = Join-Path $dir 'cpp'
-    & $wangExe build-cpp $samplePath -o $binDir
-    if ($LASTEXITCODE -ne 0) { throw 'wang2cpp build rejected json.order.*' }
-    $exe = Get-ChildItem -LiteralPath $binDir -Filter '*.exe' -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if (-not $exe) { throw 'wang2cpp exe not produced' }
-    & $exe.FullName 1> (Join-Path $dir 'stdout.txt') 2> (Join-Path $dir 'stderr.txt')
-    if ($LASTEXITCODE -ne 0) { throw "wang2cpp exe exited with $LASTEXITCODE" }
-}
-
-$backends = @($interp, $native, $cpp)
+$backends = @($interp, $native)
 
 function Get-HashInfo([string]$path) {
     if (-not $path -or -not (Test-Path -LiteralPath $path)) { return $null }

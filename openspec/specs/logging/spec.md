@@ -19,16 +19,16 @@
 
 **logging 约束与验证依据**
 
-**状态（截至本轮实测）**
+**后端范围**
 
-| 能力 | 解释器 | wang2cpp | Cranelift native |
-|---|---|---|---|
-| 层级 trace/debug/info/warn/error | [implemented] | [implemented] 五级别入口 + 级别门控 | [implemented] debug/info/warn/error 入口 + 级别门控（trace 码透传） |
-| `{}` 占位符 + 个数校验 | [implemented] | [implemented] 个数不符运行期报错（正文一致，前缀不同；无源码 span） | [implemented] 个数不符 `wang_fail` 退出 1，正文一致；无源码 span |
-| pattern / json 双格式 | [implemented] | [implemented] 固定布局 + 8 字段有序 JSON，两格式四文件与解释器逐字节 match | [implemented] 同左，两格式四文件三端 SHA256 全 match |
-| console / file / rolling-file appender | [implemented] | [implemented] file 条数/大小滚动已对齐；console 已镜像 | [implemented] file 条数/大小滚动已对齐；console 已镜像（WriteFile 二进制写，warn/error 走 stderr，其余 stdout）；`max_bytes` 按写入字节滚动，解释器 + native 实测通过 |
-| 固定时钟注入 + 确定性双跑字节一致 | [implemented] | [implemented] 固定时钟注入，条数滚动序列/命名/内容与解释器一致 | [implemented] 固定时钟注入；civil-from-days 自算，无 CRT |
-| `info_fields` / `event` 结构化字段、`stack`/`code`/`span` 采集 | [partial] 字段透传；**键序未保序**：底层 `serde_json::Map` 默认 BTreeMap，解析期已丢插入序；保留位不采集 | [partial] 字段经 `w_json_write` 渲染；对象存 `std::map`，同样按键排序；未保序 | [planned] 未接线：`wang_log_record` 无 fields 对象句柄，代码生成期 `info_fields`/`event` 报 unsupported |
+| 能力 | 解释器 | Cranelift native |
+|---|---|---|
+| trace/debug/info/warn/error 与级别过滤 | [implemented] | [implemented] |
+| `{}` 占位符和计数校验 | [implemented] | [implemented] 数量不符时运行期报错，无源码 span |
+| pattern / json 双格式 | [implemented] | [implemented] 固定布局与八字段 JSON |
+| console / file / rolling-file | [implemented] | [implemented] 条数和字节滚动；warn/error 走 stderr，其余 stdout |
+| 固定时钟注入 | [implemented] | [implemented] |
+| `Log.InfoFields` / `Log.Event` | [implemented] 普通 JSON 排序 | [partial] 已写待验，不采集 stack/code/span |
 
 **接口**
 
@@ -54,7 +54,7 @@ Log.Flush()
 **MUST**
 
 1. 级别顺序 `trace < debug < info < warn < error < off`；低于阈值的记录不做格式化、不写 sink。
-2. 占位符 `{}` 个数必须等于后续参数个数；不匹配时运行期报错，错误信息同时给出占位符数与参数数。
+2. 在普通级别模板调用中，占位符 `{}` 个数必须等于后续参数个数；不匹配时运行期报错，错误信息同时给出占位符数与参数数。
 3. 级别被过滤时不得先在调用侧拼接消息字符串。
 4. pattern 默认布局 `%d %-5level [%logger] %msg%n`；json 一行一对象，字段固定为
    `timestamp` / `level` / `logger` / `message` / `fields` / `stack` / `code` / `span`，
@@ -68,10 +68,22 @@ Log.Flush()
 
 - `stack` / `code` / `span` 为保留字段，当前不采集。
 - 固定时钟仅测试入口可用；生产读宿主时钟。
-- 跨后端字节一致以解释器为基准；最小面（四级 + 占位符 + 固定时钟 + 双格式 + 条数/大小滚动 + 二进制写）三端已对齐；其余未对齐项不得写成已支持。
-- **结构化字段键序（未做）**：要求按插入序输出，但解释器 `serde_json::Map` 与 w2cpp `std::map` 都在解析期按键排序，插入序已丢失；不允许为日志单独开全局 `preserve_order`。要做到插入序，需先把 Wang json 对象换成保序数据模型（独立切片），在此之前 `info_fields`/`event` 不得声称键序对齐。
-- **native 字段绑定（未做）**：Cranelift native 的 `wang_log_record` 只收字符串槽位，缺少 runtime 值→JSON 序列化器与 fields 句柄传参；`info_fields`/`event` 在 native 代码生成期显式报 unsupported。
-- **报错 span（未做）**：运行期/日志错误文本尚未在三端统一拼入 `<相对路径>:<line>:<col>`；解释器诊断已能在独立行渲染 `--> path:line:col`，w2cpp/native 失败路径不携带源码位置。栈帧展开属独立切片。
+- 跨后端字节一致以解释器为基准。不承诺普通 JSON 保留插入顺序，不为日志单独开启全局 `preserve_order`。
+- 原生运行期错误暂不附加源码位置；栈帧展开单独验收。
+
+### Requirement: 结构化日志
+
+解释器和 Cranelift MUST 把 `Log.InfoFields` 视为 INFO 记录，并使用 `Log.Event` 的动态级别。参数从左到右求值一次；门控通过后才渲染字段。结构化消息中的 `{}` MUST 原样保留。
+
+#### Scenario: pattern 记录结构化值
+
+- **WHEN** 使用 pattern 记录带 JSON 字段的事件
+- **THEN** 对象按键字典序渲染为空格分隔的 `key=<紧凑 JSON>`，嵌套对象也排序；空对象不追加空格，非对象追加 `fields=<紧凑 JSON>`。
+
+#### Scenario: JSON 保持类型及原始记录语义
+
+- **WHEN** 使用 JSON 格式记录带嵌套对象或数组的事件
+- **THEN** `fields` MUST 是该 JSON 值本身而不是转义后的 JSON 字符串；时间戳、级别、流向和文件滚动与同级普通记录采用相同规则。
 
 ### Requirement: Hosted Linux 日志
 Linux hosted native MUST 支持级别过滤、占位符、固定时钟、pattern 与 JSON、UTF-8 文件路径、按条数和字节轮换。过滤前求值但不过早格式化。记录写入与轮换须互斥，stdout 和 stderr 的原始字节必须与固定时钟下的解释器输出一致。

@@ -1442,8 +1442,10 @@ void wang_print_str(const WangStr *s) {
 }
 
 void wang_println_str(const WangStr *s) {
+    fs_heap_enter();
     wang_print_str(s);
     fs_write("\n", 1);
+    fs_heap_leave();
 }
 
 void wang_print_int(fs_i64 value) {
@@ -1677,6 +1679,7 @@ extern fs_bool CloseHandle(fs_handle h);
 typedef void (*fs_task_entry)(fs_ptr);
 
 typedef struct FsTaskRec {
+    fs_i64 worker_id;
     fs_handle thread;
     fs_task_entry entry;
     fs_ptr ctx;
@@ -1692,12 +1695,28 @@ extern fs_dword TlsAlloc(void);
 extern fs_bool TlsSetValue(fs_dword slot, fs_ptr value);
 extern fs_ptr TlsGetValue(fs_dword slot);
 static fs_dword fs_task_tls = 0xFFFFFFFFu;
+static fs_i64 fs_pending_workers = 0;
+
+void wang_task_drain(void) {
+    for (;;) {
+        fs_heap_enter();
+        fs_i64 remaining = fs_pending_workers;
+        fs_heap_leave();
+        if (!remaining) return;
+        Sleep(1);
+    }
+}
 
 static FsTaskRec *fs_cur_task(void) {
     if (fs_task_tls == 0xFFFFFFFFu) {
         return 0;
     }
     return (FsTaskRec *)TlsGetValue(fs_task_tls);
+}
+
+fs_i64 wang_thread_id(void) {
+    FsTaskRec *t = fs_cur_task();
+    return t ? t->worker_id : 1;
 }
 
 static int fs_task_token_cancelled(FsTaskRec *t) {
@@ -1740,18 +1759,34 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     if (t == 0) {
         return 0;
     }
+    /* Allocate the TLS slot before any worker starts, not competitively
+     * inside the trampolines. Freestanding workers have one task each. */
+    static fs_i64 next_worker_id = 2;
+    fs_heap_enter();
+    if (fs_task_tls == 0xFFFFFFFFu) fs_task_tls = TlsAlloc();
+    t->worker_id = next_worker_id++;
+    fs_heap_leave();
+    if (fs_task_tls == 0xFFFFFFFFu) {
+        wang_rt_free(t);
+        return 0;
+    }
     t->entry = (fs_task_entry)(fs_size_t)entry;
     t->ctx = ctx;
     t->done = 0;
     t->cancelled = 0;
     t->tok = tok;
     t->detached = detached;
+    /* Publish the thread handle before the child can dispose of its record. */
+    fs_heap_enter();
     t->thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)t, 0, 0);
     if (t->thread == 0) {
+        fs_heap_leave();
         wang_rt_free(t);
         return 0;
     }
-    return (fs_i64)(fs_size_t)t;
+    ++fs_pending_workers;
+    fs_heap_leave();
+    return detached ? 1 : (fs_i64)(fs_size_t)t;
 }
 
 fs_i64 wang_task_spawn(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
@@ -1803,9 +1838,6 @@ fs_i64 wang_task_cancelled(fs_i64 h) {
 
 static fs_dword fs_task_tramp(fs_ptr raw) {
     FsTaskRec *t = (FsTaskRec *)raw;
-    if (fs_task_tls == 0xFFFFFFFFu) {
-        fs_task_tls = TlsAlloc();
-    }
     if (fs_task_tls != 0xFFFFFFFFu) {
         TlsSetValue(fs_task_tls, (fs_ptr)t);
     }
@@ -1814,11 +1846,14 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     if (fs_task_tls != 0xFFFFFFFFu) {
         TlsSetValue(fs_task_tls, (fs_ptr)0);
     }
+    fs_heap_enter();
     if (t->detached) {
         CloseHandle(t->thread);
         wang_rt_free(t->ctx);
         wang_rt_free(t);
     }
+    --fs_pending_workers;
+    fs_heap_leave();
     return 0;
 }
 
@@ -2215,9 +2250,19 @@ void wang_print_str(const WangStr *s) {
 }
 
 void wang_println_str(const WangStr *s) {
+#if defined(_WIN32)
+    _lock_file(stdout);
+#else
+    flockfile(stdout);
+#endif
     wang_print_str(s);
     fputc('\n', stdout);
     fflush(stdout);
+#if defined(_WIN32)
+    _unlock_file(stdout);
+#else
+    funlockfile(stdout);
+#endif
 }
 
 void wang_print_int(int64_t value) {
@@ -2639,6 +2684,7 @@ typedef struct WChannel {
 } WChannel;
 
 typedef struct WTask {
+    int detached;
     WMutex mu;
     WCond cv;
     WToken *token;
@@ -2650,11 +2696,15 @@ typedef struct WTask {
 
 #if defined(_WIN32)
 __declspec(thread) static WTask *wang_current_task = NULL;
+__declspec(thread) static int64_t wang_worker_id = 1;
 __declspec(thread) static int wang_cancel_pending = 0;
 #else
 static _Thread_local WTask *wang_current_task = NULL;
+static _Thread_local int64_t wang_worker_id = 1;
 static _Thread_local int wang_cancel_pending = 0;
 #endif
+
+int64_t wang_thread_id(void) { return wang_worker_id; }
 
 static void wang_pool_grow_if_blocked(void);
 
@@ -2869,6 +2919,7 @@ typedef struct WPoolNode {
 } WPoolNode;
 
 typedef struct WPool {
+    int64_t pending;
     WMutex mu;
     WCond cv;
     WPoolNode *head;
@@ -2910,11 +2961,40 @@ static DWORD WINAPI wang_pool_worker(LPVOID raw);
 static void *wang_pool_worker(void *raw);
 #endif
 
+void wang_task_drain(void) {
+    wang_pool_init();
+    w_mutex_lock(&wang_pool.mu);
+    while (wang_pool.pending != 0)
+        w_cond_wait(&wang_pool.cv, &wang_pool.mu, 1000);
+    w_mutex_unlock(&wang_pool.mu);
+}
+
+static void wang_pool_run(WPoolNode *node) {
+    WTask *task = node->task;
+    free(node);
+    wang_task_run(task);
+    if (task->detached) {
+#if defined(_WIN32)
+        DeleteCriticalSection(&task->mu);
+#else
+        pthread_cond_destroy(&task->cv);
+        pthread_mutex_destroy(&task->mu);
+#endif
+        free(task->ctx);
+        free(task->token);
+        free(task);
+    }
+    w_mutex_lock(&wang_pool.mu);
+    if (--wang_pool.pending == 0) w_cond_broadcast(&wang_pool.cv);
+    w_mutex_unlock(&wang_pool.mu);
+}
+
 static void wang_pool_spawn_worker_locked(void) {
     if (wang_pool.threads >= 1024) return;
     wang_pool.threads += 1;
+    void *id = (void *)(uintptr_t)(wang_pool.threads + 1);
 #if defined(_WIN32)
-    HANDLE thread = CreateThread(NULL, 0, wang_pool_worker, NULL, 0, NULL);
+    HANDLE thread = CreateThread(NULL, 0, wang_pool_worker, id, 0, NULL);
     if (thread == NULL) {
         wang_pool.threads -= 1;
         return;
@@ -2922,7 +3002,7 @@ static void wang_pool_spawn_worker_locked(void) {
     CloseHandle(thread);
 #else
     pthread_t thread;
-    if (pthread_create(&thread, NULL, wang_pool_worker, NULL) != 0) {
+    if (pthread_create(&thread, NULL, wang_pool_worker, id) != 0) {
         wang_pool.threads -= 1;
         return;
     }
@@ -2932,7 +3012,7 @@ static void wang_pool_spawn_worker_locked(void) {
 
 #if defined(_WIN32)
 static DWORD WINAPI wang_pool_worker(LPVOID raw) {
-    (void)raw;
+    wang_worker_id = (int64_t)(uintptr_t)raw;
     for (;;) {
         w_mutex_lock(&wang_pool.mu);
         while (wang_pool.head == NULL) {
@@ -2945,14 +3025,13 @@ static DWORD WINAPI wang_pool_worker(LPVOID raw) {
         if (wang_pool.head == NULL) wang_pool.tail = NULL;
         wang_pool.queued -= 1;
         w_mutex_unlock(&wang_pool.mu);
-        wang_task_run(node->task);
-        free(node);
+        wang_pool_run(node);
     }
     return 0;
 }
 #else
 static void *wang_pool_worker(void *raw) {
-    (void)raw;
+    wang_worker_id = (int64_t)(uintptr_t)raw;
     for (;;) {
         w_mutex_lock(&wang_pool.mu);
         while (wang_pool.head == NULL) {
@@ -2965,8 +3044,7 @@ static void *wang_pool_worker(void *raw) {
         if (wang_pool.head == NULL) wang_pool.tail = NULL;
         wang_pool.queued -= 1;
         w_mutex_unlock(&wang_pool.mu);
-        wang_task_run(node->task);
-        free(node);
+        wang_pool_run(node);
     }
     return NULL;
 }
@@ -2985,6 +3063,7 @@ static void wang_pool_submit(WTask *task) {
     }
     wang_pool.tail = node;
     wang_pool.queued += 1;
+    ++wang_pool.pending;
     if (wang_pool.idle == 0 && wang_pool.threads < 32) {
         wang_pool_spawn_worker_locked();
     } else {
@@ -3013,7 +3092,7 @@ int64_t wang_task_ctx_new(int64_t n, int64_t a0, int64_t a1, int64_t a2, int64_t
     return (int64_t)(intptr_t)ctx;
 }
 
-int64_t wang_task_spawn(int64_t entry, int64_t ctx, int64_t token_handle) {
+static int64_t wang_submit_task(int64_t entry, int64_t ctx, int64_t token_handle, int detached) {
     WTask *task = (WTask *)calloc(1, sizeof(WTask));
     if (task == NULL) wang_runtime_error("out of memory creating task");
     w_mutex_init(&task->mu);
@@ -3021,12 +3100,17 @@ int64_t wang_task_spawn(int64_t entry, int64_t ctx, int64_t token_handle) {
     task->token = token_handle == 0 ? (WToken *)calloc(1, sizeof(WToken)) : wang_token(token_handle);
     task->entry = (void (*)(void *))(intptr_t)entry;
     task->ctx = (void *)(intptr_t)ctx;
+    task->detached = detached;
     wang_pool_submit(task);
-    return (int64_t)(intptr_t)task;
+    return detached ? 1 : (int64_t)(intptr_t)task;
+}
+
+int64_t wang_task_spawn(int64_t entry, int64_t ctx, int64_t token_handle) {
+    return wang_submit_task(entry, ctx, token_handle, 0);
 }
 
 int64_t wang_task_spawn_detached(int64_t entry, int64_t ctx) {
-    return wang_task_spawn(entry, ctx, 0);
+    return wang_submit_task(entry, ctx, 0, 1);
 }
 
 static WTask *wang_task(int64_t handle) {

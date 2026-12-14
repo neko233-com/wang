@@ -25,7 +25,7 @@ wang run tools/retention -- --why m0 build/hello/wang.pack.json
 
 ## 默认清单字段
 
-成功的原生构建在 `wang.pack.json`（`format = "wang-pack/1"`、`target = "bin-aot"`）里附加 `retention` 对象，不嵌入用户程序。VM（含自动降级）、C++、Wasm 和归档不生成这个对象。每次成功打包重写清单，不合并旧报告。失败构建的目录不能作为新证据。清单含模块文件名和依赖关系，属于构建资料，不随产品默认发布。
+成功的原生构建在 `wang.pack.json`（`format = "wang-pack/1"`、`target = "bin-aot"`）里附加 `retention` 对象，不嵌入用户程序。VM（含自动降级）、Wasm 和归档不生成这个对象。每次成功打包重写清单，不合并旧报告。失败构建的目录不能作为新证据。清单含模块文件名和依赖关系，属于构建资料，不随产品默认发布。
 
 | retention 字段 | 语义 |
 |---|---|

@@ -1,0 +1,114 @@
+use serde_json::Value;
+use std::{fs, path::PathBuf, process::Command, time::SystemTime};
+
+struct Case(PathBuf);
+impl Case {
+    fn new(source: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "wang-inspect-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("main.wang"), source).unwrap();
+        Self(path)
+    }
+    fn query(&self, args: &[&str], ok: bool) -> Value {
+        let run = Command::new(env!("CARGO_BIN_EXE_wang"))
+            .current_dir(&self.0)
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(run.status.success(), ok, "{run:?}");
+        assert!(run.stderr.is_empty(), "{run:?}");
+        serde_json::from_slice(&run.stdout).unwrap()
+    }
+}
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn inspect_layout_distinguishes_data_from_reference_and_registers() {
+    let c=Case::new("struct Vector3 { x: float32; y: float32; z: float32; } class Player { id: int; } fn main(){ Panic(\"query ran code\"); }");
+    let args = ["layout", "main.wang", "--type", "Vector3"];
+    let doc = c.query(&args, true);
+    assert_eq!(doc, c.query(&args, true));
+    assert_eq!(doc["format"], "wang-layout/1");
+    let row = &doc["types"][0];
+    assert_eq!(row["size"], 12);
+    assert_eq!(row["align"], 4);
+    assert_eq!(row["fields"][2]["offset"], 8);
+    assert_eq!(
+        c.query(&["layout", "main.wang", "--type", "int32x4"], true)["types"][0]["align"],
+        16
+    );
+    assert_eq!(
+        c.query(&["layout", "main.wang", "--type", "Player"], false)["ok"],
+        false
+    );
+    fs::write(
+        c.0.join("main.wang"),
+        "struct Vector3 { y: float32; x: float32; z: float32; } fn main(){}",
+    )
+    .unwrap();
+    assert_ne!(
+        row["layout_hash"],
+        c.query(&args, true)["types"][0]["layout_hash"]
+    );
+}
+
+#[test]
+fn ambiguous_names_require_qualification() {
+    let c = Case::new(r#"import "a.wang" as a; import "b.wang" as b; fn main() {}"#);
+    for file in ["a.wang", "b.wang"] {
+        fs::write(c.0.join(file), "pub struct Point { x: int32; }").unwrap();
+    }
+    let list = c.query(&["symbols", "main.wang"], true);
+    let points: Vec<_> = list["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["name"] == "Point")
+        .collect();
+    assert_eq!(points.len(), 2);
+    assert_ne!(points[0]["type_id"], points[1]["type_id"]);
+    c.query(&["layout", "main.wang", "--type", "Point"], false);
+    let key = points[0]["qualified_name"].as_str().unwrap();
+    let doc = c.query(&["layout", "main.wang", "--type", key], true);
+    assert_eq!(doc["types"][0]["type_id"], points[0]["type_id"]);
+}
+
+#[test]
+fn inspect_typed_cfg_and_single_diagnostic_document() {
+    let c=Case::new("fn main(){var i = 1; while (i < 10) { i += 1; if (i == 2) { continue; } break; } return; }");
+    let doc = c.query(&["ir", "main.wang"], true);
+    let blocks = doc["functions"]["m0::main"]["blocks"].as_array().unwrap();
+    let find = |op: &str| blocks.iter().find(|x| x["op"] == op).unwrap();
+    let target = |op: &str| find(op)["successors"][0].as_u64().unwrap() as usize;
+    assert_eq!(blocks[target("continue")]["op"], "while");
+    assert_eq!(blocks[target("break")]["op"], "return");
+    assert_eq!(find("while")["inputs"][0]["type_id"], "bool");
+    assert_eq!(c.query(&["check", "main.wang"], true)["ok"], true);
+    fs::write(c.0.join("main.wang"), "fn main(){ unknown(); }").unwrap();
+    let error = c.query(&["check", "main.wang"], false);
+    assert!(!error["diagnostics"].as_array().unwrap().is_empty());
+    let caps = c.query(&["capabilities"], true);
+    let contracts = caps["contracts"].as_array().unwrap();
+    assert_eq!(contracts.len(), 25);
+    assert_eq!(
+        contracts.iter().filter(|r| r["priority"] == "P0").count(),
+        21
+    );
+    let spec = include_str!("../../../docs/foundation.md");
+    for r in contracts {
+        assert!(spec.contains(r["scope"].as_str().unwrap()));
+    }
+}

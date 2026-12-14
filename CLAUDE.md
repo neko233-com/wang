@@ -1,7 +1,5 @@
-Read [AGENTS.md](AGENTS.md), [implementation policy](docs/implementation-policy.md) and [PLAN.md](PLAN.md) first. Prioritize business needs. In this project, “自托管” (formerly “自举”) means writing libraries and apps in Wang, not rewriting the compiler or runtime.
+# Wang agent entry point
 
-## OpenSpec
+[AGENTS.md](AGENTS.md) is the shared contribution contract for all agents. Read the [implementation policy](docs/implementation-policy.md), [foundation matrix](docs/foundation.md), [plan](PLAN.md), [spec index](openspec/project.md) and [validation runbook](docs/developer-gates.md) before editing.
 
-- Read `openspec/project.md` and the relevant `openspec/specs/<capability>/spec.md` first.
-- Use `openspec new change <id>`, `openspec status --change <id>` and `openspec instructions <artifact> --change <id>` for proposals, designs, deltas and tasks. Keep ownership and dependencies explicit.
-- Run `openspec validate --all --strict` and the repository gates. Archive with `openspec archive <id>` only after verification. Never depend on the CLI at build or runtime.
+Do not maintain a separate set of language rules here. Distinguish planned architecture from executable support. Never infer ABI or schema compatibility from display names, layout hashes or successful compilation. Use versioned inspection commands; require VM and strict native evidence for language changes. Only reviewed, green PRs may enter main.

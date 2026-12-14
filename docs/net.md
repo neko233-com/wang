@@ -114,8 +114,7 @@ Wang 分析器当前**没有暴露堆分配计数器**，无法给出逐次分�
 | 解释器 TCP 字节收发 | [implemented] | `Net.TcpSendBytes` / `Net.TcpRecvInto`，本机回显实测通过。 |
 | 解释器 UDP 字节收发 | [implemented] | `Net.UdpSendBytes` / `Net.UdpRecvInto`，回环单播实测通过。 |
 | native AOT（Cranelift / `build-bin` native） | Windows x64、Linux x86_64 musl 实测 | TCP/UDP 直接读写字节和子视图。Windows 将 WSAEMSGSIZE 的已接收前缀作为截断消息返回，后续数据报独立。macOS 原生未实测。 |
-| wang2cpp（`build-cpp`） | [blocked] | 字节缓冲的 C++ 侧承载与分派未接线；同受 `byte[]` AOT 能力缺口限制。 |
-| WebSocket `ws.*` | 不变 | `ws://` 可用；`wss://` / TLS 在 AOT 路径必须显式报错，不得静默成功。字节通路不覆盖 WS 帧。 |
+| WebSocket `ws.*` | native 不支持 | `ws://` 的解释器结果不能作为 Cranelift 证据；原生调用必须显式拒绝。字节通路不覆盖 WS 帧。 |
 | WebAssembly 运行时 | 不可用 | `net.*` 整组在 wasm32 目标返回 `is not available in the WebAssembly runtime`。 |
 | 非阻塞 / IO 多路复用 | [planned] | 无 `poll` / 事件循环 / 就绪队列；当前全部阻塞。 |
 | 真实分配计数 | [planned] | 分析器缺分配事件埋点，当前仅代理对比。 |

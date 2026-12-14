@@ -8,7 +8,7 @@
 
 ## 沙箱模型
 
-- **沙箱根**：默认进程 cwd；环境变量 `WANG_SANDBOX` 非空时覆盖。解释器在首次访问时固定规范根，避免将 Windows 短目录名当作另一个目录；UNC 共享路径保留双反斜杠前缀。
+- **沙箱根**：默认进程 cwd；解释器与 POSIX 原生运行时在 `WANG_SANDBOX` 非空时使用它，Windows x64 自链接程序不读该变量。解释器在首次访问时固定规范根，避免将 Windows 短目录名当作另一个目录；UNC 共享路径保留双反斜杠前缀。
 - **规范化**：剥离 Windows `\\?\` 扩展前缀；词法折叠 `.` / `..`；绝对路径（盘符、UNC、`/`）单独判定。
 - **containment 校验**：
   - 词法规范化后的路径必须位于沙箱根之下，否则 `SandboxViolation`。
@@ -167,7 +167,7 @@ fn main() {
 
 `import os;` 的 `os.exec(program, argv, cwd)` 调用 `Sys.Exec`，返回 `{code, stdout, stderr}`，不是文件操作信封。原生 AOT 用 `CreateProcessW` 启动受信任的可执行文件，不拼接 shell 脚本。空工作目录表示继承；参数按 Windows CRT 规则转义，可包含空参数、空格、引号与尾随反斜线。子进程标准输入接 NUL，标准输出和错误分别读入 UTF-8 字符串；非零退出码照实返回。启动失败时 `code = -1` 且 `stderr` 含诊断，具体措辞可能不同于解释器。
 
-这个原生分支不支持直接执行 `.bat` / `.cmd`，拒绝内嵌 NUL 和过长命令行。每条输出流限制为 16 MiB；超限继续排空管道，最终显式返回 `-1`，不将截断数据当作成功。没有超时机制。子进程和 `Fs.Exists` 不受 `fs` 能力令牌约束，仅适合可信本地工具。此处不承诺其他平台、Wasm 或 wang2cpp 行为。
+这个原生分支不支持直接执行 `.bat` / `.cmd`，拒绝内嵌 NUL 和过长命令行。每条输出流限制为 16 MiB；超限继续排空管道，最终显式返回 `-1`，不将截断数据当作成功。没有超时机制。子进程和 `Fs.Exists` 不受 `fs` 能力令牌约束，仅适合可信本地工具。此处不承诺其他平台或 Wasm 行为。
 
 ## 回归
 
@@ -183,23 +183,19 @@ fn main() {
 
 此处只隔离令牌，不把同一进程中的 VM 当成隔离不可信代码的安全边界。文件句柄注册表、根路径配置、咨询锁和进程环境并未随令牌拆分；不影响独立 AOT 游戏进程或 Wasm。用 `cargo test -p wang-core --test fs_grants` 复验。
 
-## wang2cpp 独立程序文件接口（已写待验）
+## 文件接口的验收范围
 
-[文件桥接](../crates/wang-core/src/wang2cpp_fs.hpp) 只在工程解析到 `Sys.Fs*` 时加入生成的 C++17 源码。按桥接模块选择不等于每个函数或最终机器码均已裁剪。对照入口是 [cpp_fs.rs](../crates/wang-cli/tests/cpp_fs.rs)，两份独立临时根目录分别运行 VM 与 C++。以下为待集中验收的实现范围，不代表实测通过：
+- [sandbox_fs.rs](../crates/wang-cli/tests/sandbox_fs.rs) 在临时根目录分别运行源码和归档，核对文件内容、权限错误、路径越界、链接和临时文件清理；另以原生程序检查递归删除沙箱根时不触及子文件。Windows 缺乏创建链接权限时，未执行分支不算通过。
+- [cli_tools.rs](../crates/wang-cli/tests/cli_tools.rs) 的 `build_defaults_and_explicit_native_produce_cranelift_apps` 对照 VM、归档和 Cranelift：同目录原子替换、切换工作目录后仍从固定根读取、撤销读取权限、拒绝越界、标准流及退出码。新增检查待集中验收。
+- 不要由源码和归档通过推断原生沙箱等价。[POSIX 运行时](../crates/wang-aot/src/posix_fs.inc) 读取 `WANG_SANDBOX`；[Windows x64 自链接运行时](../crates/wang-aot/src/runtime_types.c) 使用 `GetCurrentDirectoryA` 固定首次访问时的工作目录。后者不使用这个环境变量，非 ASCII 路径及错误细节要单独验证。
 
-| 操作 | 授权与边界 |
-|---|---|
-| `root`、`normalize`、`join`、`is_absolute` | `join` 仅做词法组合，不能用于证明路径有权限；`normalize` 检查沙箱与现有祖先。测试用 `set_root_for_test` 不开放。 |
-| 文本、hex 与原始字节、`stat`、`lstat`、`exists` | 读取要求 read；文本、hex、原始字节写入及文本追加要求 write。普通写不建父目录；非法 hex 在截断前拒绝。 |
-| 创建目录、临时文件/目录、复制、重命名、链接 | 临时前缀只接受单段，独占创建在根下的 `.wang-tmp`。复制要求来源 read 和目标 write，当前按文件整体读入后写出，不承诺复制权限位或时间戳；重命名需要 write。 |
-| `walk`、`remove`、`remove_all` | 遍历要求 traverse，按名称排序的深度优先相对路径。删除要求 delete；递归操作不进入链接，禁止删除或重命名沙箱根。 |
-| 流与锁 | 打开时检查读写授权；读块大小限制为 1–1048576 字节，按块替换非法 UTF-8，读到零字节才表示 EOF。二进制载荷使用字节接口。锁按路径字符串在进程内互斥，使用独立锁文件，打开锁会截断该文件。 |
+## 命令行参数
 
-- `read_text` 要求有效 UTF-8，非法字节返回 `IoError`。撤销 read 后，解释器和 C++ 的 `Sys.FsExists` 均返回 `PermissionDenied`；有权限但路径缺失或拒绝解析时返回成功的 false。需要区分原因时用 `fs.read_text_result`。
-- 根由 `WANG_SANDBOX` 或当前目录确定。POSIX 使用根目录描述符和逐段 `openat`，Windows 使用宽路径和目录句柄、拒绝重解析点。读写不经过符号链接或链接祖先。不承诺防御其他进程并发改动目录树。
-- 原子替换会创建缺失父目录，独占创建同目录暂存，写完并同步后再替换，异常时清理暂存。它允许替换已有文件，不提供“仅当目标不存在时才创建”的并发语义。没有目录项断电持久性保证。
-- 回归入口：`crates/wang-cli/tests/cli_tools.rs` 的 `cpp_app_io_respects_the_same_sandbox_as_the_vm` 及 `order_report_cli_contract`。Windows 创建符号链接受权限限制，未执行链接分支时不可作为该项验收证据。
+`os.args()` 不含可执行文件名。以下 PowerShell 7 示例要求两次都输出 `argv ok`，覆盖带空格的参数和空参数：
 
-## C++ 命令行参数
-
-`os.args()` 通过 `Sys.OsArgs()` 返回实参数组，不包括可执行文件名。Windows 和 Linux 的 wang2cpp 产物复用 `Os.Args()` 捕获的 argv，不再固定返回空数组。复核时在 pwsh 里用 `wang run tests/cpp_args.wang -- 3306 'a b' ''`，再用同样的三个参数调用 `wang build-cpp tests/cpp_args.wang -o build/args` 生成的程序，两者都应输出 `argv ok`。
+```powershell
+wang run tests/native_args.wang -- 3306 'a b' ''
+wang build tests/native_args.wang --no-plugins -o build/args
+$exe = if ($IsWindows) { './build/args/native_args.exe' } else { './build/args/native_args' }
+& $exe 3306 'a b' ''
+```

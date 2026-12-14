@@ -4,7 +4,7 @@
 
 English and Simplified Chinese include the full reference. Other editions cover building, scripting, packages, tests, and deployment. Check [published releases](https://github.com/neko233-com/wang/releases) before installing: older binaries may lack the script commands below.
 
-Wang is a game-first programming language for **client, backend, and eventually the engine itself**. One language, one toolchain, one mental model: fast iteration through an interpreter, Cranelift AOT binaries through `wang build-bin`, C++17 export via `wang build-cpp`, and `.wanglib` modules for business-code hot replacement. A WebAssembly web bundle exists as an optional, experimental target; it is not a primary delivery path.
+Wang is a game-first programming language for **clients, backends, and game engines**. Iterate in the interpreter, compile native binaries with Cranelift, and package reloadable business logic as `.wanglib` modules. WebAssembly is an optional `[experimental]` target.
 
 - Website and downloads: [wang.neko233.com](https://wang.neko233.com)
 - [Implementation policy](docs/implementation-policy.md): Rust powers the language, with static musl on Linux. Wang is used for built-in libraries, official external libraries, tools and applications. Rewriting the compiler or low-level runtime in Wang is not a requirement.
@@ -24,7 +24,7 @@ Game teams usually pay for the same feature twice:
 
 Wang is an attempt to take the simple, readable shape of Go, add the metadata model people expect from Java/C#, and make **hot replacement, AOT, and interpretation the same language rather than three unrelated pipelines**; WebAssembly is an optional experimental output on top.
 
-The intended shape is: **C# Go-ified**. Classes replace Go structs, but the usage stays as simple as Go. No `partial` classes. No framework-specific magic. No second scripting language for hot update.
+Choose `class` when callers should share an object and `struct` when they should receive a copy of a small numeric record. Neither needs a framework or a separate scripting language for hot updates.
 
 **No historical compatibility.** Field declarations are terminated by `;` only; comma-separated field syntax is rejected. Type names use Go full names only — `int`, `int64`, `uint`, `byte`, `float64`, `string`, `bool`; short names like `i32` / `i64` / `f64` are rejected. The formatter command is `wang format` (there is no `fmt` subcommand).
 
@@ -32,7 +32,7 @@ The intended shape is: **C# Go-ified**. Classes replace Go structs, but the usag
 
 ### 1. Game clients
 
-- AOT native binaries for desktop and mobile, with a small runtime.
+- Desktop native binaries with a small runtime. Mobile host packaging and device validation are separate milestones.
 - Interpreter and `.wanglib` for development-time reload and business-layer patching.
 - Java-style annotations on classes, fields, methods, and globals; reflection reads them at runtime for registration, serialization, UI binding, and tooling.
 - UI/GPU code stays outside the language core. BlackEngine-Editor uses the standalone, all-Wang `wang-gui` library (Windows x64 native AOT verified).
@@ -53,11 +53,11 @@ The long-term goal is not “a scripting language attached to Unity”. It is a 
 ## Design principles
 
 1. **Small grammar, high readability.** Prefer one obvious way to write a declaration. Avoid C#-level ceremony.
-2. **`class` is the only object declaration.** It replaces Go `struct` conceptually, while keeping field access and construction simple. No `partial` classes.
+2. **Make copying explicit in the type.** Classes carry identity and methods. Value structs have read-only fields. Both use `new T { ... }`; there are no `partial` declarations.
 3. **Annotations are metadata, not macros.** `@name(key = value)` can decorate classes, fields, methods, and globals; `reflect.*` reads the metadata. No compile-time code generation.
 4. **Open Git dependencies, no private registry required.** A dependency is any Git repository reachable by the machine: public GitHub, internal GitLab, Gitea, or a local path. Tags, branches, and paths are supported.
 5. **Multiple execution backends, one semantics.** The interpreter is the reference. AOT and Wasm must match it; differences are bugs, not “backend-specific behavior”.
-6. **Explicit platform boundaries.** If AOT or Wasm cannot lower a construct, the build prints the exact reason. `build-bin` then either fails or, for a native build without `--target`, falls back to the self-contained VM bundle; the fallback is always visible in stderr, never silent.
+6. **Explicit platform boundaries.** Unsupported language features fail the build. Only eligible toolchain errors can trigger a VM bundle in `build-bin --backend auto`, with a diagnostic on stderr.
 7. **Small binaries matter.** The release CLI has an 8 MiB budget. Game clients and backend sidecars should not pay for a browser-sized runtime.
 8. **No hidden GC pauses.** The current runtime is reference counted only, with no tracing or cycle collector; reference cycles are a documented leak. The long-term direction is value types, ownership/borrowing, and arenas where possible.
 
@@ -82,22 +82,23 @@ Use `wang script --check FILE` to check without running. A bare final expression
 | Interpreted source | `wang run app.wang` | `wang-core` VM | development, tools, hot reload | `[implemented]` |
 | Script | `wang script -e CODE` / `wang script FILE` | `wang-core` VM | short programs and line-oriented pipelines | `[implemented]` |
 | Watch mode | `wang run app.wang --watch` | VM reload at statement boundary | gameplay/backend iteration | `[implemented]` |
-| Fast native AOT binary | `wang build-bin app.wang` | Cranelift-generated machine code + small C runtime | servers, gateways, tools, single-file delivery | `[implemented: core subset]` |
-| Legacy VM bundle | `wang build-bin app.wang --vm` (or `--backend vm`) | Wang runtime with an embedded `.wanglib` payload | compatibility and maximum language coverage | `[implemented]` |
-| Native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp-generated C++ + platform linker | engine integration and native apps | `[maintained]` |
+| Native AOT binary | `wang build app.wang --target native` or `wang build-bin app.wang --backend native` | Cranelift machine code + small C runtime | servers, tools, native apps | `[implemented: core subset]` |
+| Self-contained VM bundle | `wang build-bin app.wang --backend vm` | Wang runtime with embedded `.wanglib` payload | programs that need the interpreter | `[implemented]` |
 | Wasm bundle | `wang build app.wang --target wasm` | embedded Wasm runtime | browser playground, web experiments | `[experimental: optional, not maintained this cycle]` |
 | Hot module archive | `wang build-lib app.wang` | source archive loaded by the VM | business hot replacement | `[implemented]` |
 | AOT host + hot plugin | `WANG_PLUGIN=room.wanglib app.exe` | AOT binary with embedded `wang_host` | ship one AOT file, patch business modules; v1→v2 / v1→v3 migration matrix + capability gating | `[partial: whole-module swap only]` |
 
-`wang build-bin` has two backends, selected by `--backend` (default `auto`):
+**Cranelift is the only native code generator.** `wang build --target native` compiles directly to an object file and links it with the runtime. `wang build-bin` also lets you select the packaging policy:
 
-- `auto` — try the native AOT path first; if the program is outside the AOT subset, print the reason and fall back to the VM bundle.
+- `auto` (default) — try native first. Only a toolchain error on a host build without `--target` or `--prune` can trigger a VM bundle. Unsupported features are errors.
 - `native` — AOT only; fail loudly if a construct is not lowered. No VM fallback.
-- `vm` — bundle the Wang runtime plus the embedded `.wanglib` payload directly (legacy `--vm` flag still accepted).
+- `vm` — bundle the runtime and `.wanglib` directly, without native compilation.
 
-The native path lowers Wang to Cranelift IR, emits a native object, and links with `crates/wang-aot/src/runtime.c`; it does not embed a `.wanglib` and does not start a VM. The native slice covers scalar values, strings, functions, `let`/`var`, assignment, `if`/`else`, `while`, `for`, `break`/`continue`, `return`, calls, string interpolation, casts, `io.print*`, `time.*`, `wang func`, `task.launch`, `Channel<T>`, `Task`, `Cancellation` and cooperative cancellation. Channels and tasks run on a growable native M:N worker pool, not one OS thread per task. Classes, collections, methods, `async`/`await`, `channel.select`, reflection and most standard-library namespaces fail loudly at build time.
+Select `--backend native` when comparing output against the interpreter. The executable starts in native code; the optional plugin host loads `.wanglib` modules separately. See [native coverage](docs/aot-cranelift.md) and [host integration](docs/aot.md). Building an archive does not establish [mobile device support](docs/mobile-hot-update.md).
 
-`build-cpp` and `build --target native` use wang2cpp, a maintained backend. Use `--emit-cpp` for the [engine integration contract](docs/aot.md#consumers). Use `build-bin --backend native` for Cranelift, `build-bin --backend vm` for VM bundles, and the [embedded VM](docs/mobile-hot-update.md) for mobile hot updates. Packaging an archive does not establish device support.
+### Explicit SIMD and column storage
+
+`int32x4` holds four signed 32-bit lanes in a 16-byte, 16-byte-aligned value. `Simd.Add`, `Simd.Sub`, and `Simd.Mul` wrap per lane. `Simd.Load` and `Simd.Store` accept unaligned byte offsets and check all 16 bytes before access. The built-in [soa](docs/soa.md) package stores columns in Wang `bytes` buffers. See [examples/soa.wang](examples/soa.wang) for a four-row update with a scalar tail.
 
 ### Hot plugins and maximum-performance builds
 
@@ -105,10 +106,10 @@ AOT binaries enable the plugin host by default. The CLI reads the platform `wang
 
 Pass `--no-plugins` to compile out the bootstrap and the embedded host entirely. This is the recommended mode for high-performance gateways and latency-sensitive services: no `dlopen`, no extraction, no interpreter, no plugin payload. The trade-off is that the resulting binary cannot load `.wanglib` business modules at runtime. Local debug measurements: the native binary with the embedded host is about 8.91 MB, `--no-plugins` is about 0.14 MB, and the zero-toolchain `vm` bundle is about 25.48 MB (full debug runtime embedded).
 
-Cross-compilation uses Cranelift target lookup plus a target C toolchain. Set `TARGET_CC` (for example `x86_64-linux-gnu-gcc`) or `CC_<sanitized-triple>`, then run:
+Cross-compilation needs a target C toolchain. Set `TARGET_CC` (for example `x86_64-linux-musl-gcc`) or `CC_<sanitized-triple>`, then run:
 
-```bash
-wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
+```powershell
+wang build-bin app.wang --backend native --target x86_64-unknown-linux-musl --no-plugins
 ```
 
 Cross builds require `--no-plugins` today because the plugin host is platform-specific. Native builds use MSVC on Windows and the system `cc` on macOS/Linux.
@@ -134,7 +135,35 @@ Boundary: the embedded host still interprets the replaceable `.wanglib` module; 
 
 ## Language surface
 
-Implemented and exercised:
+### Value structs and function contracts [partial]
+
+Save this as `point.wang` to try the [compiler queries](#cli):
+
+```wang
+struct Vector3 {
+    x: float32;
+    y: float32;
+    z: float32;
+}
+
+@Pure
+@NoAlloc
+fn twice(n: int32) -> int32 { return n + n; }
+
+fn main() {
+    let p = new Vector3 { x: 1.0, y: 2.0, z: 3.0 };
+    var q = p;
+    q = new Vector3 { x: 9.0, y: p.y, z: p.z };
+    Io.Println(p.x);
+    Io.Println(twice(3));
+}
+```
+
+`p.x` stays 1.0. A struct has one to four `int32` or `float32` fields, initialized exactly once and copied on assignment, argument passing and return. Replace the whole value instead of writing a field. `Vector3` has size 12 and alignment 4; its internal register does not turn it into a 16-byte SIMD type. Structs cannot be nested, boxed, stored in containers or globals, or passed through FFI. Class layouts are opaque.
+
+The checker follows ordinary function calls for `@Pure`, `@NoAlloc`, `@NoBlock`, `@NoPanic` and `@Deterministic`. It rejects an unproven contract. These are source-level checks on a limited subset, not runtime guarantees. See [function contracts](docs/effects.md) and [language foundations](docs/foundation.md).
+
+### Other language features
 
 - `fn`, `class`, fields, methods with implicit `self`, `new Class { ... }`.
 - `interface` + `implements` + runtime dispatch, including cross-module interfaces.
@@ -144,11 +173,11 @@ Implemented and exercised:
 - `Channel<T>`, `Task`, and `CancellationToken` with Kotlin-style factories and methods: `channel.create/buffered/unlimited/rendezvous/select`, `send/trySend/receive/tryReceive/receiveOr/close`, `task.launch/launch_with/cancel/join/isDone/isCompleted/isCancelled`, `cancel.token/cancel/isCancelled/throwIfCancelled`. Cancellation is cooperative at statement, loop, and blocking-channel checkpoints.
 - `thread.id`, `thread.available_parallelism`, and `thread.yield_now` for runtime/thread probing; wasm reports `0` / `1` / cooperative yield. There is no raw `thread.create`.
 - UFCS extension methods: a free function whose first parameter accepts the receiver is callable as `value.method(...)`.
-- LINQ-style `where` / `map` / `any` / `all` / `count` / `first` on arrays and lists, using named function references (anonymous lambdas are `[planned]`).
+- LINQ-style `Where` / `Map` / `Any` / `All` / `Count` / `First` on arrays and lists, using named function references (anonymous lambdas are `[planned]`).
 - `async fn` / `await` syntax with deterministic synchronous evaluation. A real state machine, scheduler, cancellation, and timeouts are `[planned]`.
 - Built-in generic containers: `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`, plus zero-wrapper read-only views `ReadOnlyList<T>` / `ReadOnlyMap<K, V>` / `ReadOnlySet<T>`.
-- `any` as an explicit top type: implicit upcast, explicit `as` downcast with runtime checks; `reflect.is_type` for probing. Generic type erasure uses a separate internal placeholder.
-- Uppercase names are public, lowercase names are module-private; explicit `pub` remains an escape hatch. Fields are public and directly accessible, with `readonly` for immutability after construction.
+- `any` supports implicit upcasts and checked `as` downcasts for boxable types. Neither value structs nor `int32x4` can be boxed.
+- Uppercase names are public, lowercase names are module-private; explicit `pub` remains an escape hatch. Fields are public; `readonly` prevents changes to a class field after construction.
 - Built-in `stopwatch` package: chained start/stop/reset/restart, laps, seconds and float seconds.
 - `as` casts, string interpolation, raw strings, arrays.
 - Reference counting for acyclic values; no tracing GC and no cycle collector. Reference cycles are a documented leak pending the ownership/arena model.
@@ -157,8 +186,8 @@ Known language gaps:
 
 - `class Box<T>` / `class Pair<T, U>` and generic functions such as `fn identity<T>(value: T) -> T` parse and run with type erasure in the interpreter and AOT. Constraints and monomorphized specialization are `[planned]`.
 - Closures / first-class functions are `[planned]`.
-- `enum` + `match`, `Result`/`Option`, and a full error-handling model are `[planned]`.
-- Ownership/borrowing/arenas are `[planned]`; the current runtime is `Rc<RefCell<...>>` plus cycle collection.
+- Integer enums and `match` have partial support. A full `Result`/`Option` error model is `[planned]`.
+- Ownership checking is opt-in (`wang check --ownership`). A full borrowing model is `[planned]`; reference cycles are not collected.
 - Go-style pointers (`*T`, `&value`, `*pointer`) are `[planned]`; shared mutable objects use class reference semantics today.
 - No `partial` classes, by design.
 
@@ -218,14 +247,14 @@ The standard library is intentionally split by platform. See `docs/stdlib.md` fo
 | `os` | env, args, platform, clock, stdio, locale | yes | partial | yes |
 | `json` / `yaml` | parse, serialize, path access | yes | yes | yes |
 | `net` | TCP / UDP | yes | error | yes |
-| `ws` | WebSocket client/server (`ws://`) | yes | error | yes (`ws://`) |
+| `ws` | WebSocket client/server (`ws://`) | yes | error | `[unsupported]` |
 | `reflect` | annotation/type metadata | yes | yes | yes |
 | `log` | levels, JSON Lines, rolling file | yes | console only | yes |
 | `uuid` | UUID v4 / v7 | yes | yes | yes |
-| `crypto` | SHA-256/512, HMAC-SHA-256, PBKDF2-HMAC-SHA-256, Base64, Hex | yes | yes | yes |
-| `compress` | gzip/zlib via Base64 | yes | yes | yes (stored DEFLATE) |
-| `http` | HTTP client + blocking HTTP/1.1 server (`http://`; TLS rejected in AOT) | yes | error | `[partial]` AOT `http://` client and `http.serve` |
-| `thread` | `id`, `available_parallelism`, `yield_now` | yes | yes (`0` / `1` / FIFO yield) | yes (`build-cpp`) |
+| `crypto` | SHA-256/512, HMAC-SHA-256, PBKDF2-HMAC-SHA-256, Base64, Hex | yes | yes | `[partial]` |
+| `compress` | gzip/zlib via Base64 | yes | yes | `[partial]` stored DEFLATE only; no fixed/dynamic Huffman decoding |
+| `http` | HTTP client + blocking HTTP/1.1 server (`http://`) | yes | error | `[unsupported]` |
+| `thread` | `id`, `available_parallelism`, `yield_now` | yes | yes (`0` / `1` / FIFO yield) | `[unsupported]` |
 
 `uuid.new` / `uuid.v7` currently use the VM's process RNG, **not a CSPRNG**. Do not use them for secrets, tokens, or security-sensitive identifiers; CSPRNG-backed UUIDs are `[planned]`.
 
@@ -235,7 +264,7 @@ The standard library is intentionally split by platform. See `docs/stdlib.md` fo
 
 `wang test <dir>` recursively discovers `*.test.wang` files (skipping `target`, `build`, `build-*`, `dist`, `node_modules`, `.git`, `.worktrees`) and runs their `@test`-annotated functions in parallel; passing a file keeps the historical single-file shape. `@skip` excludes a test without failing the run. The assertion surface is `assert`, `assert_eq`, `assert_ne`, and `panic`. `mock.set/get/has/clear` provides a per-VM value registry; interface substitution covers behavioral doubles. Automatic mock generation is `[planned]` because it needs function values/closures.
 
-`wang test --native` compiles the discovered `*.test.wang` files through the native AOT binary instead of the interpreter; constructs the native backend cannot lower are counted as `unsupported`, never silently re-run on the VM. Current survey: all 24 repository test files come back `unsupported`, because the Cranelift backend only lowers scalar types, strings, control flow, calls, `io.print*`, `time.*`, coroutines/channels/tasks; containers, JSON values, named structs, arrays, and class/interface shapes block at the type surface. This status is expected to move as the type system lands in the native backend; no test is claimed passing under `--native` here.
+`wang test --native` compiles and runs the same `*.test.wang` files with Cranelift. Files that cannot be lowered count as `unsupported`, never as passing tests or interpreter runs.
 
 Add `--all` to `wang check`, `wang build`, or `wang test` to process every member of the surrounding `wang.project.toml` workspace; without it, the CLI treats the current directory as a single-package project. The manifest declares `[workspace] members`, `[modules] allow/deny/profiles` gating, and a `[build]` lifecycle with `before` / `after` / `on_fail` hooks (hook failures abort the operation; `on_fail` runs when the main operation fails). `wang new <path> --template plugin` scaffolds a plugin package with build hooks; `wang get --update` re-resolves dependencies and refreshes `wang.lock`, which pins the resolved commit.
 
@@ -267,7 +296,7 @@ fn mock_replaces_dependency() {
 {"status": 200, "headers": {"content-type": "text/plain"}, "body": "..."}
 ```
 
-They are HTTP/1.1 clients over plain `http://`, with redirect following. `http.serve(port, "handler")` is a blocking HTTP/1.1 server: the named handler receives the raw request text and returns either a full response or a body that is wrapped in a 200 text response. Native interpreter and AOT both support it; AOT requires an integer literal port and a handler declared in the same program. `https://` / `wss://` are rejected explicitly at AOT codegen. Low-level routing helpers (`http.method/path/query/header/response`) are available; there is no route table, connection-pool tuning, streaming, or HTTP/2 yet. `crypto` covers composable primitives plus PBKDF2-HMAC-SHA-256 password derivation; Argon2/bcrypt adapters are `[planned]`. `compress` returns Base64 strings because the language does not yet have a first-class `bytes` type.
+They are HTTP/1.1 clients over plain `http://`, with redirect following. `http.serve(port, "handler")` is a blocking HTTP/1.1 server: the named handler receives the raw request text and returns either a full response or a body that is wrapped in a 200 text response. These HTTP APIs require the interpreter; native TCP/UDP is not an HTTP or TLS implementation. Low-level routing helpers (`http.method/path/query/header/response`) are available; there is no route table, connection-pool tuning, streaming, or HTTP/2 yet. `crypto` covers composable primitives plus PBKDF2-HMAC-SHA-256 password derivation; Argon2/bcrypt adapters are `[planned]`. `compress` returns Base64 strings.
 
 ## Official libraries
 
@@ -323,7 +352,7 @@ vendored here; the parent tracks only the catalog and sync scripts.
 | [`wang-cache`](https://github.com/neko233-com/wang-cache) | implemented | yes | In-process TTL cache |
 | [`wang-guava`](https://github.com/neko233-com/wang-guava) | implemented | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
 | [`wang-dborm`](https://github.com/neko233-com/wang-dborm) | partial | pool/builder yes; wire no | Connection pool, sessions, repository SQL builder; in-memory driver only |
-| [`wang-mysql`](https://github.com/neko233-com/wang-mysql) | partial | Linux x86_64 VM/native/C++ | Local working tree: text queries, bound parameters, binary rows, transactions; no TLS or full SHA-2 authentication |
+| [`wang-mysql`](https://github.com/neko233-com/wang-mysql) | partial | Linux x86_64 VM/native | Local working tree: text queries, bound parameters, binary rows, transactions; no TLS or full SHA-2 authentication |
 
 Each external library is consumed like a Go module, with a tag or a local path:
 
@@ -338,7 +367,6 @@ redis = { git = "https://github.com/neko233-com/wang-redis", tag = "v0.1.0" }
 wang task test-builtin                # builtin package tests
 wang task test-libraries              # VM tests, require every catalog checkout
 wang task native-libraries            # native tests, same checkout requirement
-wang task aot-libraries               # compare external C++ smoke with VM output
 ```
 
 The catalog lives in `libraries/libraries.json` (27 entries); usage, status, and library
@@ -412,9 +440,7 @@ full tables and caveats are in `docs/benchmarks.md`.
 - Naive string concat + interpolation: 7.36× of Go; this is the weakest
   supported native path and the workload deliberately repeats whole-string
   copies (quadratic on both sides).
-- `List<T>` / `Map<K,V>` and the `json` value type are unsupported on the native
-  AOT backend; those rows are `[unsupported]`, no interpreter number was copied
-  into the AOT cell.
+- The historical `[unsupported]` rows were not measured with AOT. They are not a current support matrix.
 - AOT binary with plugins disabled is 0.14 MB against 1.59 MB for the Go
   counterpart (2.60 MB for the JSON-heavy Go binary).
 
@@ -522,7 +548,7 @@ curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v1.0.0
 
 ## Build from source
 
-Requirements: Rust stable, a C/C++ toolchain (`build-bin` uses MSVC on Windows and `cc` on Unix; `build-cpp` uses MSVC or `c++`), and Node.js for Wasm smoke tests. Cross builds additionally need `TARGET_CC`.
+Requirements: Rust stable, a C toolchain for the runtime (MSVC on Windows, `cc` on Unix), and Node.js for optional Wasm smoke tests. Cross builds additionally need a target C compiler.
 
 ```powershell
 cargo build
@@ -534,24 +560,25 @@ cargo build
 .\target\debug\wang.exe format examples --check
 ```
 
-Fast native AOT binary (Cranelift; no wang2cpp, no embedded VM):
+Native AOT binary (Cranelift) and explicit VM bundle:
 
 ```powershell
-.\target\debug\wang.exe build-bin examples\hello.wang -o build
+.\target\debug\wang.exe build examples\hello.wang --target native -o build
 .\build\hello.exe
 
 # Maximum-performance gateway build: compile out the plugin bootstrap
-.\target\debug\wang.exe build-bin examples\hello.wang -o build\gateway --no-plugins
+.\target\debug\wang.exe build-bin --backend native examples\hello.wang -o build\gateway --no-plugins
 
-# Legacy VM bundle for programs outside the AOT subset
-.\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --vm
+# Bundle the interpreter explicitly
+.\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --backend vm
 ```
 
-Native C++17 backend (wang2cpp):
+Run the same SIMD example in the interpreter and the native executable:
 
 ```powershell
-.\target\debug\wang.exe build-cpp examples\tour.wang -o build\cpp
-.\build\cpp\tour.exe
+.\target\debug\wang.exe run examples\soa.wang
+.\target\debug\wang.exe build-bin examples\soa.wang --backend native --no-plugins -o build\simd
+.\build\simd\soa.exe
 ```
 
 Wasm (optional experimental target, not maintained this cycle):
@@ -572,6 +599,18 @@ WebSocket two-process echo:
 
 ## CLI
 
+Inspect the [example above](#value-structs-and-function-contracts-partial) without running its entry point. These queries target the current source tree; check [foundation status](docs/foundation.md) before relying on them in a released CLI.
+
+```powershell
+wang check point.wang --json
+wang layout point.wang --type Vector3 --json
+wang symbols point.wang --json
+wang ir point.wang --json
+wang capabilities --json
+```
+
+Use the type key, not the display name, to distinguish same-named declarations in different modules of one checked project. Neither type keys nor layout fingerprints are persistent schema IDs. `ir` shows a typed statement control-flow graph for inspection; it is not executable IR and does not replace Cranelift.
+
 | Command | Purpose | Status |
 |---|---|---|
 | `wang run [PATH]` | interpreted execution; `-w/--watch` | `[implemented]` |
@@ -579,8 +618,7 @@ WebSocket two-process echo:
 | `wang format [PATH]` | conservative formatter; `--check` | `[implemented]` |
 | `wang editor --offset N [--rename NAME]` | read source on stdin, locate a symbol or validate a local rename using UTF-16 offsets | `[partial]` |
 | `wang build [PATH]` | `--target native\|wasm`, `--mode server\|app\|lib`, `--all` workspace members | `[implemented]` (wasm `[experimental]`) |
-| `wang build-bin [PATH]` | Cranelift AOT binary; `--backend auto\|native\|vm`, `--no-plugins`, `--target <triple>`, `--vm` legacy bundle | `[implemented: core subset]` |
-| `wang build-cpp [PATH]` | wang2cpp native binary; `--emit-cpp`, `--mode server\|app` | `[maintained]` |
+| `wang build-bin [PATH]` | Cranelift AOT binary; `--backend auto\|native\|vm`, `--no-plugins`, `--target <triple>` | `[implemented: core subset]` |
 | `wang build-lib [PATH]` | `.wanglib` archive; `--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | function profile; `--json` | `[implemented]` |
 | `wang analysis [PATH]` | heap/stack/profile/errors; `--serve` | `[implemented]` |
@@ -609,8 +647,6 @@ wang/
 │   │       ├── checker.rs      # type checker + reflection metadata
 │   │       ├── interp.rs       # VM, reload, profiler/analysis hooks
 │   │       ├── builtins.rs     # stdlib dispatch
-│   │       ├── codegen.rs      # wang2cpp: C++ generation + native link
-│   │       ├── wang2cpp_runtime.hpp
 │   │       ├── wanglib.rs      # .wanglib pack/open
 │   │       ├── manifest.rs     # wang.toml / wang.lock / Git cache
 │   │       ├── net.rs          # TCP/UDP/WebSocket
@@ -624,7 +660,8 @@ wang/
 │   ├── wang-cli/src/main.rs    # CLI entry
 │   ├── wang-aot/src/lib.rs     # Cranelift AOT backend (build-bin)
 │   ├── wang-aot/src/runtime.c # native string/print/plugin runtime
-│   ├── wang-cli/src/bundle.rs  # legacy --vm trailer + embedded payload
+│   ├── wang-aot/src/simd.rs   # int32x4 arithmetic and byte-buffer access
+│   ├── wang-cli/src/bundle.rs  # VM bundle trailer + embedded payload
 │   └── wang-wasm/src/lib.rs    # Wasm ABI exports
 ├── examples/                   # hello, tour, class, coroutine, mn, linq, thread, tests, async, gc, interface, logging, ws...
 ├── docs/                       # language reference, stdlib, AOT, Wasm, hot reload, packaging...
@@ -671,7 +708,7 @@ Known boundary: `for` currently supports `for i in 0..n` only; there is no for-e
 See the [1.0.0 stability plan](PLAN.md) and [capability checklist](docs/roadmap.md). The version comes from the Cargo workspace, not a project's package version or a plugin ABI.
 
 1. Restore reproducible builds, prevent formatter crashes, and reject incomplete test runs.
-2. Close native coverage gaps and compare results, errors, and state across the interpreter, Cranelift and wang2cpp.
+2. Close native coverage gaps by comparing output, errors, and state between the interpreter and Cranelift.
 3. Verify memory use, concurrency, hot reload under load, host isolation, packaging, and rollback on supported platforms.
 
 Language extensions and engine work are separate from the stability decision.
@@ -679,7 +716,7 @@ Language extensions and engine work are separate from the stability decision.
 ## Known limitations (do not ignore)
 
 - The `1.0.0` workspace contains the interpreter, AOT subset, embed ABI, and toolchain described here; it is not a production engine and several backend surfaces below are still `[planned]` / `[partial]`.
-- AOT does not support HTTPS, `wss://`, or `http.serve` over TLS yet; these fail explicitly. AOT supports `net.tcp_*` / `net.udp_*`, `ws.listen` / `ws.accept` / `ws.connect` over `ws://` / `ws.send` / `ws.recv`, `http.get` / `http.post` over `http://`, `http.serve` (literal port + named handler), plus `uuid.*`, `crypto.*`, and the `compress.*` round-trip (stored DEFLATE) in the generated C++ runtime.
+- Native network coverage is partial. Do not infer WebSocket or TLS support from interpreter results. Check the target-specific [AOT notes](docs/aot-cranelift.md) before deploying.
 - Wasm has no networking and no parallel scheduling. `wang func` is a single-threaded FIFO task queue; `time.sleep_ms` is a cooperative yield point, not a real delay.
 - `.wanglib` replacement is whole-module, not per-function. The AOT host interpreter is embedded in the executable by default; `--no-plugins` removes it.
 - `app` packaging mode is still a console binary; no window/GPU host.
@@ -694,7 +731,7 @@ Language extensions and engine work are separate from the stability decision.
 - `docs/stdlib.md` — standard library signatures and examples.
 - `docs/benchmarks.md` — Wang vs Go: AOT compute, coroutines, channels, memory and binary size.
 - `docs/libraries.md` — official library catalog, dependency syntax, and boundaries.
-- `docs/aot.md` — wang2cpp and native boundaries.
+- `docs/aot.md` — Cranelift and host integration boundaries.
 - `docs/interface.md` — interfaces and dynamic dispatch.
 - `docs/logging.md` — official logger.
 - `docs/docker.md` — container workflow.

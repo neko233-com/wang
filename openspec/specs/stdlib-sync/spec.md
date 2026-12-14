@@ -2,7 +2,7 @@
 
 ## Purpose
 
-> 范围：内置包 `std.sync` 的签名、后端分层、内存序口径、超时与死锁边界、三端可用面。
+> 范围：内置包 `std.sync` 的签名、后端分层、内存序口径、超时与死锁边界、按目标区分的可用面。
 > 实现：`crates/wang-core/src/builtins.rs`（解释器 Rust `std::sync`/原子量后端与全局表）、
 > `crates/wang-core/src/builtin_packages.rs`（注册）、`crates/wang-core/stdlib/sync.wang`（门面）；
 > native：`crates/wang-aot/src/sync_runtime.c`、`crates/wang-aot/src/lib.rs`（opcode 100–133）、
@@ -17,7 +17,7 @@
 | R3-atomic | AtomicI64 / AtomicBool：load/store/add/sub/cas | [implemented]（解释器 + Cranelift native） |
 | R4-order | 内存序档位接收与实际语义 | [implemented]，内部一律 SeqCst；弱序优化显式拒绝 |
 | R5-timeout | 阻塞原语超时退出，不挂死进程 | [implemented] |
-| R6-backend | 三端分层与未对齐标注 | [partial]：解释器 + native 对齐；wang2cpp 未对齐 |
+| R6-backend | 后端与平台分层 | [partial]：解释器与原生按平台验收 |
 | R7-parallel | `par_for(n, fn)` / `parallel(range)` 并行迭代器 | [planned]（缺一等闭包捕获） |
 
 ## Requirements
@@ -95,14 +95,14 @@
 - **WHEN** 等待超过指定上界
 - **THEN** 返回失败。
 
-### Requirement: R6-backend — 三端分层 [partial]
+### Requirement: R6-backend — 后端与平台分层 [partial]
 
 - 解释器：原语落在进程内 Rust `std::sync` / 原子量；VM 仍协作调度，**不具备真实并行**，
   跨任务阻塞会合在固定 worker 池下属尽力而为；文档 MUST 显式标注该单线程语义。
-- Cranelift native：`sync_runtime.c` 用 Win32 `HANDLE`（互斥体 / 信号量 / 事件）保护对象，
+- Windows x64 Cranelift：`sync_runtime.c` 用 Win32 `HANDLE`（互斥体 / 信号量 / 事件）保护对象，
   计数器与原子量由进程内全局门锁串行；freestanding、自声明 extern，不引入 Windows 头与 JSON 层。
   不调用 `Interlocked*` 导出符号（x64 上这些是编译器内建，非 kernel32 导出）。
-- wang2cpp：`sys.sync_*` 当前**未对齐**；该后端必须显式报未实现，不得静默成功。
+- Linux hosted 原生同步见下文 POSIX 条款。其他目标必须逐项验证，未实现的同步原语不得静默成功。
 
 #### Scenario: 在协作式 VM 中使用同步原语
 

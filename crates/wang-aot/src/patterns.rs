@@ -58,7 +58,7 @@ impl AotCompiler<'_> {
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState,
         subject: &Expr, arms: &[MatchArm], result_ty: &Type,
     ) -> Result<Value, String> {
-        let ct = cl_type(result_ty)?.ok_or("AOT match requires a result value")?;
+        let ct = self.register_type(result_ty)?.ok_or("AOT match requires a result value")?;
         let ty = self.expr_type(subject.id)?;
         let input = self.expr(builder, state, subject)?;
         let join = builder.create_block();

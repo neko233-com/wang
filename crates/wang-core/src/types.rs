@@ -123,6 +123,8 @@ pub enum Type {
     Void,
     Bool,
     Int(IntTy),
+    /// Packed four-lane signed integer, not a scalar numeric type.
+    Int32x4,
     UInt(UIntTy),
     Float(FloatTy),
     Str,
@@ -189,6 +191,7 @@ impl Type {
             "int8" => Type::Int(IntTy::I8),
             "int16" => Type::Int(IntTy::I16),
             "int32" => Type::Int(IntTy::I32),
+            "int32x4" => Type::Int32x4,
             "int64" => Type::Int(IntTy::I64),
             "uint" => Type::UInt(UIntTy::U64),
             "uint8" => Type::UInt(UIntTy::U8),
@@ -224,6 +227,23 @@ impl Type {
         self.is_int() || self.is_float()
     }
 
+    /// Inspect structural types; nominal class fields need their project definitions.
+    pub fn contains_int32x4(&self) -> bool {
+        match self {
+            Type::Int32x4 => true,
+            Type::Array(t) | Type::List(t) | Type::Set(t) | Type::Queue(t)
+            | Type::ReadOnlyList(t) | Type::ReadOnlySet(t) | Type::Channel(t)
+            | Type::Rc(t) | Type::Arc(t) | Type::Weak(t) | Type::ArenaRef(t) => t.contains_int32x4(),
+            Type::Map(k, v) | Type::ReadOnlyMap(k, v) => {
+                k.contains_int32x4() || v.contains_int32x4()
+            }
+            Type::Fn(params, ret) => {
+                ret.contains_int32x4() || params.iter().any(Type::contains_int32x4)
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_literal(&self) -> bool {
         matches!(self, Type::LitInt(_) | Type::LitFloat(_))
     }
@@ -232,9 +252,48 @@ impl Type {
         matches!(self, Type::Error)
     }
 
-    /// A stable identifier for the type used in diagnostics and struct keys.
+    /// Canonical within one checked project, never a persistent schema ID.
+    /// Display deliberately strips module qualifiers; identity must not.
     pub fn key(&self) -> String {
-        self.to_string()
+        use Type::*;
+        let unary = |tag: &str, t: &Type| format!("{tag}<{}>", t.key());
+        match self {
+            Struct(k) => format!("nominal:{}:{k}", k.len()),
+            Enum(k) => format!("enum:{}:{k}", k.len()),
+            Fn(args, ret) => format!("fn({})->{}", args.iter().map(Type::key).collect::<Vec<_>>().join(","), ret.key()),
+            Map(k, v) => format!("map<{},{}>", k.key(), v.key()),
+            ReadOnlyMap(k, v) => format!("readonly-map<{},{}>", k.key(), v.key()),
+            Array(t) => unary("array", t),
+            List(t) => unary("list", t),
+            Set(t) => unary("set", t),
+            Queue(t) => unary("queue", t),
+            ReadOnlyList(t) => unary("readonly-list", t),
+            ReadOnlySet(t) => unary("readonly-set", t),
+            Channel(t) => unary("channel", t),
+            Rc(t) => unary("rc", t),
+            Arc(t) => unary("arc", t),
+            Weak(t) => unary("weak", t),
+            ArenaRef(t) => unary("arena-ref", t),
+            LitInt(n) => format!("lit-int:{n}"),
+            LitFloat(bits) => format!("lit-float:{bits:016x}"),
+            Int(t) => t.name().into(),
+            UInt(t) => t.name().into(),
+            Float(t) => t.name().into(),
+            Void => "void".into(),
+            Bool => "bool".into(),
+            Int32x4 => "int32x4".into(),
+            Str => "string".into(),
+            Json => "json".into(),
+            Bytes => "bytes".into(),
+            MemView => "memview".into(),
+            Arena => "arena".into(),
+            Task => "task".into(),
+            Cancellation => "cancellation".into(),
+            Ptr => "ptr".into(),
+            Any => "any".into(),
+            TypeParam => "erased-param".into(),
+            Error => "error".into(),
+        }
     }
 
     pub fn display_name(&self) -> String {
@@ -251,6 +310,7 @@ impl fmt::Display for Type {
             Type::Void => write!(f, "void"),
             Type::Bool => write!(f, "bool"),
             Type::Int(t) => write!(f, "{}", t.name()),
+            Type::Int32x4 => write!(f, "int32x4"),
             Type::UInt(t) => write!(f, "{}", t.name()),
             Type::Float(t) => write!(f, "{}", t.name()),
             Type::Str => write!(f, "string"),
@@ -309,6 +369,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identity_survives_nested_short_name_collisions() {
+        let a = Type::Struct("m1::Player".into());
+        let b = Type::Struct("m2::Player".into());
+        assert_eq!(a.display_name(), b.display_name());
+        let nested = |ty| Type::Fn(vec![Type::List(Box::new(ty))], Box::new(Type::Void));
+        assert_ne!(nested(a).key(), nested(b).key());
+        assert_ne!(Type::LitInt(1).key(), Type::LitFloat(1.0f64.to_bits()).key());
+    }
+
+    #[test]
     fn go_style_type_aliases_resolve() {
         assert_eq!(Type::from_name("int"), Some(Type::Int(IntTy::I64)));
         assert_eq!(Type::from_name("int32"), Some(Type::Int(IntTy::I32)));
@@ -318,6 +388,16 @@ mod tests {
         assert_eq!(Type::from_name("rune"), Some(Type::Int(IntTy::I32)));
         assert_eq!(Type::from_name("float"), Some(Type::Float(FloatTy::F64)));
         assert_eq!(Type::from_name("float64"), Some(Type::Float(FloatTy::F64)));
+    }
+
+    #[test]
+    fn vector_type_is_not_a_scalar_and_is_visible_in_composites() {
+        let vector = Type::from_name("int32x4").unwrap();
+        assert_eq!(vector.to_string(), "int32x4");
+        assert!(!vector.is_numeric());
+        let f = Type::Fn(vec![Type::List(Box::new(vector))], Box::new(Type::Void));
+        assert!(f.contains_int32x4());
+        assert!(!Type::Int(IntTy::I32).contains_int32x4());
     }
 
     #[test]

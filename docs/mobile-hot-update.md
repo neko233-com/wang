@@ -5,7 +5,7 @@ The unit of delivery is a platform-tagged `.wanglib` archive, interpreted by the
 embedded Wang VM. Business code can be replaced wholesale without shipping a new
 native binary.
 
-This path does not use wang2cpp or replace executable machine code. An archive
+This path loads interpreted source; it does not replace machine code. An archive
 alone is not an app or a device test. For each host, verify the target, load v1,
 call it, replace with v2 preserving hot state, reject an incompatible update,
 and call v2 again. Record Android and iOS results separately.
@@ -78,11 +78,9 @@ iOS:
   and Objective-C host bridges are application code and are not generated yet.
 - iOS cannot download executable code; updates must stay within Apple's
   interpreted-code rules and the app's declared purpose.
-- The VM route described here is not the existing BlackEngine player build.
-  BlackEngine's Android packer uses `build-cpp --emit-cpp --no-plugins` and
-  compiles the player with the NDK into `libblackengine.so`. Its iOS packer
-  also consumes C++ output. Neither is evidence of a VM migration.
+- BlackEngine's existing Android and iOS player builds require generated C++
+  and have **not** migrated to this VM host. Pin their Wang CLI to `8cd2191`
+  until those build scripts change. A native executable cannot substitute for
+  an embeddable translation unit. See the [dependency inventory](aot.md#consumers).
 - The offline Wang Playground APK runs bundled WebAssembly in a WebView.
-  It does not invoke the C++ backend or exercise the mobile VM host.
-- wang2cpp is a maintained production target. Keep C++ export and VM reload
-  independently tested. See the [dependency inventory](aot.md#consumers).
+  It does not exercise the mobile VM host.

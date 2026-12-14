@@ -6,7 +6,7 @@
 ## Requirements
 
 ### Requirement: Independent service and utility packages
-官方外部库 MUST 在独立仓库维护，不能内置 Redis、MySQL 或 Kafka 协议。目录测试采用 *.test.wang 和严格模式；未检出库和无测试不能作为通过。分别记录 VM、native、wang2cpp 及真实服务互通证据。
+官方外部库 MUST 在独立仓库维护，不能内置 Redis、MySQL 或 Kafka 协议。目录测试采用 *.test.wang 和严格模式；未检出库和无测试不能作为通过。分别记录 VM、Cranelift 原生程序及真实服务互通证据。缺少源码的库继续阻塞全量发布，不能用可用子集冒充全量。
 
 #### Scenario: 本地工作树与发布版本
 - **WHEN** 子仓库工作树已修改但未发布

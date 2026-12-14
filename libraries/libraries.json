@@ -114,6 +114,16 @@
       "description": "Signed arbitrary-precision arithmetic and radix conversion in Wang; pending verification"
     },
     {
+      "name": "soa",
+      "source": "crates/wang-core/stdlib/soa.wang",
+      "tests": "crates/wang-core/stdlib/tests/soa.test.wang",
+      "status": "partial",
+      "aot": true,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "Column-major int32 storage, scalar access and four-lane value loads and stores"
+    },
+    {
       "name": "binary",
       "source": "crates/wang-core/stdlib/binary.wang",
       "tests": "crates/wang-core/stdlib/tests/binary.test.wang",

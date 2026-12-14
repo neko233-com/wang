@@ -147,4 +147,4 @@ cmds = ["./tools/gen.sh"]
 - 约束 1：`before` 在主操作前执行，失败即中止；`after` 在主操作成功后执行；`on_fail` 在主操作失败后执行，其失败不覆盖原始错误。
 - 约束 2：钩子脚本 `fn main()` 返回非零整数或运行时报错即失败，退出码透传；钩子脚本缺失 MUST 显式报错。
 - 约束 3：MUST NOT 支持外部 shell 命令；钩子只能是 Wang 源码文件。
-- 约束 4：挂载点为 `build`（含 `build-cpp` / `build` native）、`test`、`build-bin`、`build-lib`；`check` 不挂钩子。
+- 约束 4：挂载点为 `build`（含 Cranelift 原生入口）、`test`、`build-bin`、`build-lib`；`check` 不挂钩子。

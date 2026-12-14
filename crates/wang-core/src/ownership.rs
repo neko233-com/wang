@@ -333,7 +333,7 @@ fn moved_ident(expr: &Expr) -> Option<&str> {
 
 fn is_owning_expr(project: &CheckedProject, expr: &Expr) -> bool {
     match project.types.get(expr.id as usize) {
-        Some(Type::Struct(_)) => true,
+        Some(Type::Struct(key)) => !project.structs.get(key).is_some_and(|def| def.is_value),
         Some(Type::List(_))
         | Some(Type::Map(_, _))
         | Some(Type::Set(_))
@@ -343,11 +343,10 @@ fn is_owning_expr(project: &CheckedProject, expr: &Expr) -> bool {
     }
 }
 
-/// True when `name` resolves to a class/struct definition with methods, i.e.
-/// an owning object handle rather than a plain record.
+/// Classes are owning handles, even without methods. Value structs copy.
 pub fn is_owning_struct(project: &CheckedProject, name: &str) -> bool {
     project
         .structs
         .values()
-        .any(|def: &StructDef| def.name == name || def.key == name)
+        .any(|def: &StructDef| !def.is_value && (def.name == name || def.key == name))
 }

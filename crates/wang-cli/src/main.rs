@@ -17,6 +17,7 @@ use wang_core::source::{render_diagnostics, render_diagnostics_json};
 use wang_core::Vm;
 
 mod bundle;
+mod inspect;
 mod native_test;
 mod retention;
 mod script;
@@ -25,7 +26,7 @@ mod script;
 #[command(
     name = "wang",
     version,
-    about = "Wang 鈥?a game-first programming language with AOT, interpreter, hot reload and Wasm"
+    about = "Wang: a game-first programming language with Cranelift AOT and a reference VM"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -70,6 +71,26 @@ enum Command {
         /// Analyze the program under the single-owner (no-GC) model.
         #[arg(long)]
         ownership: bool,
+        /// Produce a single versioned document, including diagnostics.
+        #[arg(long, conflicts_with_all = ["all", "error_format"])]
+        json: bool,
+    },
+    /// Inspect logical value layouts, not VM object or C ABI sizes.
+    Layout {
+        #[command(flatten)]
+        input: inspect::Input,
+        /// Short type name or project-qualified key, e.g. m0::Vector3.
+        #[arg(long = "type")]
+        ty: Option<String>,
+    },
+    /// List checked declarations and their project-local identities.
+    Symbols(inspect::Input),
+    /// Inspect typed statement control flow (not executable bytecode).
+    Ir(inspect::Input),
+    /// Report compiler contracts and their implementation limits.
+    Capabilities {
+        #[arg(long)]
+        json: bool,
     },
     /// Inspect a symbol in a stdin buffer at a zero-based UTF-16 offset.
     Editor {
@@ -86,24 +107,6 @@ enum Command {
         /// Only report files that would change; does not write.
         #[arg(long)]
         check: bool,
-    },
-    /// Build a native executable or export C++17 for a platform host (wang2cpp).
-    BuildCpp {
-        #[arg(default_value = ".")]
-        path: PathBuf,
-        /// Output directory.
-        #[arg(long, short = 'o')]
-        out: Option<PathBuf>,
-        /// Only emit the generated C++ source, do not compile it.
-        #[arg(long)]
-        emit_cpp: bool,
-        /// Packaging profile: server or app (lib is produced by `build-lib`
-        /// or `build --mode lib`).
-        #[arg(long, default_value = "server")]
-        mode: String,
-        /// Compile without the hot-plugin host for maximum AOT performance.
-        #[arg(long)]
-        no_plugins: bool,
     },
     /// Build a native AOT executable with the Cranelift backend.
     /// The hot-plugin host is embedded by default; `--no-plugins` removes it
@@ -156,19 +159,16 @@ enum Command {
         #[arg(long, default_value = "server")]
         target: String,
     },
-    /// Build with wang2cpp or generate an experimental WebAssembly bundle.
+    /// Build with Cranelift or generate an experimental WebAssembly bundle.
     Build {
         #[arg(default_value = ".")]
         path: PathBuf,
-        /// `native` (wang2cpp + C++ compiler) or `wasm`. For Cranelift use build-bin.
+        /// `native` (Cranelift, no VM fallback) or `wasm`.
         #[arg(long, default_value = "native")]
         target: String,
         /// Output directory.
         #[arg(long, short = 'o')]
         out: Option<PathBuf>,
-        /// Only emit the generated C++ source, do not compile it.
-        #[arg(long)]
-        emit_cpp: bool,
         /// Packaging profile: server, app or lib. `lib` writes a `.wanglib`.
         #[arg(long, default_value = "server")]
         mode: String,
@@ -375,9 +375,17 @@ fn main() {
         Command::Run { path, watch, args, profile, error_format } => {
             cmd_run(&path, watch, args, profile.as_deref(), &error_format)
         }
-        Command::Check { path, all, profile, error_format, ownership } => {
+        Command::Check { path, all, profile, error_format, ownership, json } => {
+            if json {
+                inspect::query(inspect::Input { path, profile, json }, inspect::View::Check(ownership));
+                return;
+            }
             cmd_check(&path, all, profile.as_deref(), &error_format, ownership)
         }
+        Command::Layout { input, ty } => return inspect::query(input, inspect::View::Layout(ty)),
+        Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
+        Command::Ir(input) => return inspect::query(input, inspect::View::Ir),
+        Command::Capabilities { json } => return inspect::capabilities(json),
         Command::Editor { offset, rename } => (|| -> Result<(), String> {
             let text = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
             let index = wang_core::editor::Index::new(&text)?;
@@ -387,20 +395,6 @@ fn main() {
             Ok(())
         })(),
         Command::Format { path, check } => cmd_format(&path, check),
-        Command::BuildCpp {
-            path,
-            out,
-            emit_cpp,
-            mode,
-            no_plugins,
-        } => {
-            let mode = mode.to_ascii_lowercase();
-            if mode == "lib" {
-                Err("`build-cpp` only supports --mode server or app; use `build-lib` for .wanglib".to_string())
-            } else {
-                cmd_build(&path, "native", out.as_deref(), emit_cpp, &mode, !no_plugins, false, None, "text")
-            }
-        }
         Command::BuildBin {
             path,
             out,
@@ -433,7 +427,6 @@ fn main() {
             path,
             target,
             out,
-            emit_cpp,
             mode,
             no_plugins,
             all,
@@ -443,7 +436,6 @@ fn main() {
             &path,
             &target,
             out.as_deref(),
-            emit_cpp,
             &mode,
             !no_plugins,
             all,
@@ -1260,7 +1252,7 @@ fn cmd_build_bin(
                 .to_string(),
         );
     }
-    wang_core::codegen::BuildMode::parse(&mode)?;
+    validate_binary_mode(&mode)?;
     let project = Project::discover(path)?;
     with_lifecycle(&project, || {
         cmd_build_bin_inner(
@@ -1391,7 +1383,6 @@ fn cmd_build(
     path: &Path,
     target: &str,
     out: Option<&Path>,
-    emit_cpp: bool,
     mode: &str,
     plugins: bool,
     all: bool,
@@ -1399,10 +1390,10 @@ fn cmd_build(
     _error_format: &str,
 ) -> Result<(), String> {
     if !all {
-        return cmd_build_one(path, target, out, emit_cpp, mode, plugins, module_profile);
+        return cmd_build_one(path, target, out, mode, plugins, module_profile);
     }
     run_workspace(path, |member| {
-        cmd_build_one(&member.root, target, out, emit_cpp, mode, plugins, module_profile)
+        cmd_build_one(&member.root, target, out, mode, plugins, module_profile)
     })
 }
 
@@ -1410,7 +1401,6 @@ fn cmd_build_one(
     path: &Path,
     target: &str,
     out: Option<&Path>,
-    emit_cpp: bool,
     mode: &str,
     plugins: bool,
     module_profile: Option<&str>,
@@ -1418,7 +1408,7 @@ fn cmd_build_one(
     let project = Project::discover(path)?;
     validate_profile(&project, module_profile)?;
     with_lifecycle(&project, || {
-        cmd_build_inner(path, target, out, emit_cpp, mode, plugins, module_profile)
+        cmd_build_inner(path, target, out, mode, plugins, module_profile)
     })
 }
 
@@ -1426,7 +1416,6 @@ fn cmd_build_inner(
     path: &Path,
     target: &str,
     out: Option<&Path>,
-    emit_cpp: bool,
     mode: &str,
     plugins: bool,
     module_profile: Option<&str>,
@@ -1436,22 +1425,15 @@ fn cmd_build_inner(
         if !matches!(target, "native") {
             return Err("lib packaging writes a .wanglib; use --target native".to_string());
         }
-        return cmd_build_lib(path, out, "server");
+        return cmd_build_lib_inner(path, out, "server");
     }
-    let profile = wang_core::codegen::BuildMode::parse(&mode)?;
-    let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
+    validate_binary_mode(&mode)?;
     match target {
-        "native" => {
-            wang_core::codegen::build_native_mode_with_plugins(&build, out, emit_cpp, profile, plugins)?;
-            if !emit_cpp {
-                let dir = out
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| build.root.join("build"));
-                write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "native", None)?;
-            }
-            Ok(())
-        }
+        "native" => cmd_build_bin_inner(
+            path, out, &mode, None, false, plugins, None, "native", false, &[], module_profile,
+        ),
         "wasm" | "web" => {
+            let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
             wang_core::wasm_bundle::build_wasm(&build, out)?;
             let dir = out
                 .map(|p| p.to_path_buf())
@@ -1460,6 +1442,13 @@ fn cmd_build_inner(
             Ok(())
         }
         other => Err(format!("unknown build target `{}` (use native or wasm)", other)),
+    }
+}
+
+fn validate_binary_mode(mode: &str) -> Result<(), String> {
+    match mode {
+        "server" | "app" => Ok(()),
+        _ => Err(format!("unknown build mode `{mode}` (use server, app or use `build-lib` for lib)")),
     }
 }
 

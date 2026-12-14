@@ -1,4 +1,4 @@
-struct Bag {
+class Bag {
     name: string;
     xs: List<int64>;
     scores: Map<string, int64>;

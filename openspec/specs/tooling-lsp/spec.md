@@ -3,7 +3,7 @@
 ## Purpose
 
 > 范围：`wang` 命令行子命令、诊断输出契约、VSCode 扩展现状、语言服务器目标契约与格式化规划。
-> 不含：测试运行器内部行为（见 [`../testing-runner/spec.md`](../testing-runner/spec.md)）、任务运行器内部行为（见 [`../task-runner/spec.md`](../task-runner/spec.md)）、AOT 生成细节（见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md)）。
+> 不含：测试运行器内部行为（见 [`../testing-runner/spec.md`](../testing-runner/spec.md)）、任务运行器内部行为（见 [`../task-runner/spec.md`](../task-runner/spec.md)）、AOT 生成细节（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)）。
 > 实现：`crates/wang-cli/src/main.rs`、`crates/wang-core/src/source.rs`、`editors/vscode/`。
 
 ## 总览
@@ -39,10 +39,9 @@ CLI 基于 clap 派生，MUST 提供以下子命令：
 | `wang run [PATH]` | `-w/--watch`、`-- args...` | [implemented] | `cmd_run` 解释器执行；watch 进程内重载 |
 | `wang script` | `-e`、`-f`、`--each`、`--check`、`--profile`、`--error-format`、`-- args...` | [implemented] | 见 R9，独立语句入口与逐行模式 |
 | `wang check [PATH]` | — | [implemented] | `cmd_check`，打印 module/function/struct 计数 |
-| `wang build-bin [PATH]` | `-o`、`--mode server\|app`、`--runtime PATH` | [implemented] | `cmd_build_bin`；复制运行时并追加 `.wanglib` + trailer，不调用 wang2cpp / C++ 编译器（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R7） |
-| `wang build-cpp [PATH]` | `-o`、`--emit-cpp`、`--mode server\|app` | [implemented] | `cmd_build` 的 native 路径；wang2cpp 生成 C++ 并调用宿主编译器（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)） |
+| `wang build-bin [PATH]` | `-o`、`--mode server\|app`、`--backend auto\|native\|vm`、`--target`、`--runtime`、`--no-plugins`、`--prune` | [implemented] | `cmd_build_bin`；严格 native 调用 Cranelift，vm 生成自包含包。默认 auto 只有在工具链错误且没有指定目标或裁剪时才允许显式回退，语言特性缺失必须报错。 |
 | `wang build-lib [PATH]` | `-o`、`--target server\|android\|ios` | [implemented] | `cmd_build_lib` → `wanglib::pack_for` 产出带 target 头的 `.wanglib` 源码归档（非二进制），可被 `wang run` 装载（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R2/R3） |
-| `wang build [PATH]` | `--target native\|wasm`、`-o`、`--emit-cpp`、`--mode server\|app\|lib` | 兼容入口；native/wasm 均 [implemented] | 分流 `codegen::build_native_mode` / `wasm_bundle::build_wasm`；`--mode lib` 等价 `build-lib`（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)） |
+| `wang build [PATH]` | `--target native\|wasm`、`-o`、`--mode server\|app\|lib`、`--all` | 原生 [implemented]，Wasm [experimental] | 原生程序使用严格 Cranelift，`--mode lib` 等价 `build-lib`；见[构建模式](../build-profiles/spec.md)。 |
 | `wang test [PATH] [FILTER]` | `-j/--jobs`（默认 4）、`-v` | [partial] | 见 testing-runner R1–R4 |
 | `wang task [NAME]` | `--list`、`-- args` | [partial] | 见 task-runner R1–R6 |
 | `wang new PATH` | `--lib` | [implemented] | `cmd_new` 生成 `wang.toml`、`src/`、`.gitignore` |
@@ -58,7 +57,7 @@ CLI 基于 clap 派生，MUST 提供以下子命令：
 - 依据：`crates/wang-cli/src/main.rs::Command` 枚举与各 `cmd_*` 函数
 - 约束 1：编译失败时 CLI MUST 先渲染诊断，再以退出码 1 结束；`main` 中非 0 返回码直接 `exit(code)`。
 - 约束 2：`PATH` 缺省为 `.`；仓库根非 Wang 包时 `check .` 失败（见 [`../language-core/spec.md`](../language-core/spec.md) R1），示例命令 MUST 用文件路径或包目录。
-- 约束 3：Windows 上调用 `cl` / `cmd` 前 MUST 去掉 `\\?\` canonicalize 前缀；`/Fo` 参数 MUST 是完整文件名，不得以反斜杠结尾。macOS / Linux 使用 `CXX` 指定的 C++ 编译器。交叉编译宿主 MUST 用 Rust musl 目标。
+- 约束 3：Windows 调用 MSVC 时路径必须去掉扩展前缀；`/Fo` 必须指向完整文件名。Cranelift 的 hosted 链接使用目标平台 C 工具链；交叉编译通过 `TARGET_CC` 或 `CC_<triple>` 配置。Linux 发布目标 MUST 使用 Rust 静态 musl。
 
 ### Requirement: R2-diagnostics — 诊断渲染契约 [implemented]
 
