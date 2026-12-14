@@ -7,14 +7,39 @@ use crate::builtins::{probe_task_registry, task_mark_failed, ResumeJoin, TaskOut
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stop {
     Complete,
-    SecondPredicate,
-    SecondWait,
-    TailQueued,
+    FaultAt(usize),
+    CancelWaiting(usize),
+    CancelQueued(usize),
 }
 
-fn check(p: &Arc<CheckedProject>, owner_value: Option<i64>, first: TaskOutcome, stop: Stop) {
+enum Spill {
+    Bool(bool),
+    Int(i64),
+    Retained,
+}
+
+struct Route<'a> {
+    name: &'static str,
+    owner_value: Option<i64>,
+    subjects: [TaskOutcome; 4],
+    // Expected PC, task slot and spill layout are independent of the checker.
+    path: &'a [(usize, usize)],
+    masks: &'a [i64],
+    layout: &'a [Spill],
+    stop: Stop,
+}
+
+fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
+    let Route {
+        name,
+        owner_value,
+        subjects,
+        path,
+        masks,
+        layout,
+        stop,
+    } = route;
     let owned = owner_value.is_some();
-    let name = if owned { "chain" } else { "graph" };
     let key = format!("m0::{name}");
     let plan = p.continuation(&key).unwrap();
     assert!(plan
@@ -51,23 +76,9 @@ fn check(p: &Arc<CheckedProject>, owner_value: Option<i64>, first: TaskOutcome, 
         pending,
         None,
     );
-    let left = first == TaskOutcome::Completed;
-    let selected = if left { 1 } else { 2 };
-    let other = 3 - selected;
     let mut done = [false; 4];
-    let mut path = vec![
-        (1, 0),
-        (1 + selected, selected),
-        (4, 0),
-        (4 + other, other),
-        (7, if owned { 0 } else { 3 }),
-    ];
-    if owned {
-        path.push((8, 0));
-    }
-
-    for (pc, slot) in path {
-        // A repeated read of the terminal first target must already be
+    for &(pc, slot) in path {
+        // A repeated read of the terminal target must already be
         // queued. Otherwise exactly the next selected task has one waiter.
         assert_eq!(pool.workers.load(Ordering::SeqCst), 1);
         assert_eq!(pool.state.pending.load(Ordering::SeqCst), 1);
@@ -79,20 +90,13 @@ fn check(p: &Arc<CheckedProject>, owner_value: Option<i64>, first: TaskOutcome, 
                 "PC{pc} target {i}"
             );
         }
-        let used = match (owned, pc) {
-            (_, 1) => 0,
-            (true, 2..=4) => 3,
-            (true, 5..=7) => 6,
-            (true, 8) => 7,
-            (false, 2..=4) => 1,
-            (false, 5..=7) => 2,
-            _ => unreachable!(),
-        };
-        let strong = if owned {
-            2 + usize::from(used >= 3) + usize::from(used >= 6)
-        } else {
-            1
-        };
+        let mask = masks[pc - 1];
+        let retained = layout
+            .iter()
+            .enumerate()
+            .filter(|(i, item)| mask & (1 << *i) != 0 && matches!(item, Spill::Retained))
+            .count();
+        let strong = 1 + usize::from(owned) + retained;
         assert_eq!(
             Arc::strong_count(&owner),
             strong,
@@ -100,16 +104,14 @@ fn check(p: &Arc<CheckedProject>, owner_value: Option<i64>, first: TaskOutcome, 
         );
         if !done[slot] {
             assert!(pool.rx.lock().unwrap().try_recv().is_err());
-            if slot == other && stop == Stop::SecondWait {
+            if stop == Stop::CancelWaiting(pc) {
                 assert!(cancel_resume_probe(job));
                 break;
             }
-            if slot == 0 {
-                match first {
-                    TaskOutcome::Completed => {}
-                    TaskOutcome::Cancelled => assert!(cancel_resume_probe(ids[0])),
-                    TaskOutcome::Failed => task_mark_failed(ids[0]),
-                }
+            match subjects[slot] {
+                TaskOutcome::Completed => {}
+                TaskOutcome::Cancelled => assert!(cancel_resume_probe(ids[slot])),
+                TaskOutcome::Failed => task_mark_failed(ids[slot]),
             }
             task_finish(ids[slot]);
             done[slot] = true;
@@ -122,54 +124,44 @@ fn check(p: &Arc<CheckedProject>, owner_value: Option<i64>, first: TaskOutcome, 
         assert!(pool.rx.lock().unwrap().try_recv().is_err());
         assert_eq!(frame.id, job);
         assert_eq!(frame.pc.number(), pc);
-        assert_eq!(
-            *outcome,
-            if slot == 0 {
-                first
-            } else {
-                TaskOutcome::Completed
-            }
-        );
+        assert_eq!(*outcome, subjects[slot]);
         let site = plan.site(frame.pc).unwrap();
         assert_eq!(site.task_slot, slot);
         assert_eq!(plan.unit_site(frame.pc).unwrap().await_id, site.await_id);
-        assert_eq!(site.incoming_mask, (1_i64 << used) - 1);
+        assert_eq!(site.incoming_mask, mask);
         assert!(matches!(&frame.captures[slot],Some(SendValue::Handle {id,..}) if *id==ids[slot]));
         let actual =
             resume_target(&task_object(ids[slot]), pool.identity(), 0, Span::default()).unwrap();
         assert!(Arc::ptr_eq(frame.targets[slot].as_ref().unwrap(), &actual));
         for (i, spill) in frame.spills.iter().enumerate() {
-            if i >= used {
+            if mask & (1 << i) == 0 {
                 assert!(spill.is_none());
                 continue;
             }
             assert!(
-                match (owned, i, spill) {
-                    (true, 1 | 4, Some(SendValue::Arc(held))) => Arc::ptr_eq(held, &owner),
-                    (true, 2, Some(SendValue::Int(n))) => *n == value,
-                    (true, 5, Some(SendValue::Int(n))) => *n == value * 2,
-                    (true, 0 | 3 | 6, Some(SendValue::Bool(v)))
-                    | (false, 0 | 1, Some(SendValue::Bool(v))) => *v == left,
+                match (&layout[i], spill) {
+                    (Spill::Retained, Some(SendValue::Arc(held))) => Arc::ptr_eq(held, &owner),
+                    (Spill::Int(want), Some(SendValue::Int(n))) => n == want,
+                    (Spill::Bool(want), Some(SendValue::Bool(v))) => v == want,
                     _ => false,
                 },
                 "stale or non-projectable spill {i} at PC{pc}"
             );
         }
-        // Cancel a ready frame after the second arm has retired its locals.
-        if pc == 7 && stop == Stop::TailQueued {
+        if stop == Stop::CancelQueued(pc) {
             assert!(cancel_resume_probe(job));
         }
         assert!(pool.enqueue(work));
         held = hold_worker(&pool, Some(held));
-        if (pc == 4 && stop == Stop::SecondPredicate) || (pc == 7 && stop == Stop::TailQueued) {
+        if stop == Stop::FaultAt(pc) || stop == Stop::CancelQueued(pc) {
             break;
         }
     }
 
-    let cancelled = matches!(stop, Stop::SecondWait | Stop::TailQueued);
+    let cancelled = matches!(stop, Stop::CancelWaiting(_) | Stop::CancelQueued(_));
     assert_eq!(
         probe_resume(job),
-        (0, cancelled, stop == Stop::SecondPredicate)
+        (0, cancelled, matches!(stop, Stop::FaultAt(_)))
     );
     assert_eq!(probe_scope(job), (0, true, true));
     assert_eq!(Arc::strong_count(&owner), 1);
@@ -180,8 +172,8 @@ fn check(p: &Arc<CheckedProject>, owner_value: Option<i64>, first: TaskOutcome, 
             probe_resume(*id),
             (
                 0,
-                i == 0 && first == TaskOutcome::Cancelled,
-                i == 0 && first == TaskOutcome::Failed
+                done[i] && subjects[i] == TaskOutcome::Cancelled,
+                done[i] && subjects[i] == TaskOutcome::Failed
             )
         );
         assert_eq!(probe_scope(*id).2, done[i]);
@@ -197,11 +189,61 @@ fn check(p: &Arc<CheckedProject>, owner_value: Option<i64>, first: TaskOutcome, 
     held.send(()).unwrap();
 }
 
+fn checked(text: &str) -> Arc<CheckedProject> {
+    build_sources("main.wang", &[("main.wang".into(), text.into())]).unwrap()
+}
+
+fn check(p: &Arc<CheckedProject>, owner_value: Option<i64>, first: TaskOutcome, stop: Stop) {
+    use Spill::{Bool, Int, Retained};
+    let owned = owner_value.is_some();
+    let value = owner_value.unwrap_or_default();
+    let left = first == TaskOutcome::Completed;
+    let selected = if left { 1 } else { 2 };
+    let other = 3 - selected;
+    let mut path = vec![
+        (1, 0),
+        (1 + selected, selected),
+        (4, 0),
+        (4 + other, other),
+        (7, if owned { 0 } else { 3 }),
+    ];
+    if owned {
+        path.push((8, 0));
+    }
+
+    let chain = [
+        Bool(left),
+        Retained,
+        Int(value),
+        Bool(left),
+        Retained,
+        Int(value * 2),
+        Bool(left),
+    ];
+    let scalar = [Bool(left), Bool(left)];
+    let mut subjects = [TaskOutcome::Completed; 4];
+    subjects[0] = first;
+    probe(
+        p,
+        Route {
+            name: if owned { "chain" } else { "graph" },
+            owner_value,
+            subjects,
+            path: &path,
+            masks: if owned {
+                &[0, 7, 7, 7, 63, 63, 63, 127]
+            } else {
+                &[0, 1, 1, 1, 3, 3, 3]
+            },
+            layout: if owned { &chain } else { &scalar },
+            stop,
+        },
+    );
+}
+
 #[test]
 #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
 fn p01_unit_graph_rearms_only_the_chosen_task_and_releases_both_owners() {
-    let checked =
-        |text: &str| build_sources("main.wang", &[("main.wang".into(), text.into())]).unwrap();
     let chain = checked(include_str!(
         "../../../tests/support/typed_unit_graph.wang.txt"
     ));
@@ -216,14 +258,18 @@ fn p01_unit_graph_rearms_only_the_chosen_task_and_releases_both_owners() {
         check(&graph, None, first, Stop::Complete);
         check(&chain, Some(41), first, Stop::Complete);
     }
-    check(
-        &chain,
-        Some(-7),
-        TaskOutcome::Completed,
-        Stop::SecondPredicate,
-    );
+    check(&chain, Some(-7), TaskOutcome::Completed, Stop::FaultAt(4));
     for first in [TaskOutcome::Completed, TaskOutcome::Cancelled] {
-        check(&chain, Some(64), first, Stop::SecondWait);
-        check(&chain, Some(64), first, Stop::TailQueued);
+        check(
+            &chain,
+            Some(64),
+            first,
+            Stop::CancelWaiting(if first == TaskOutcome::Completed {
+                6
+            } else {
+                5
+            }),
+        );
+        check(&chain, Some(64), first, Stop::CancelQueued(7));
     }
 }
