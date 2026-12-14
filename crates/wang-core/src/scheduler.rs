@@ -807,28 +807,163 @@ mod resume_tests {
     const TIMEOUT: Duration = Duration::from_secs(10);
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    // Hold the only worker, then release it up to the next explicit
+    // barrier. The harness observes queued jobs but never executes them.
+    fn hold_worker(scheduler: &Scheduler, previous: Option<mpsc::Sender<()>>) -> mpsc::Sender<()> {
+        let (enter, entered) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        scheduler.enqueue(Work::Probe(Box::new(move || {
+            enter.send(()).unwrap();
+            proceed.recv_timeout(TIMEOUT).unwrap();
+        })));
+        if let Some(previous) = previous {
+            previous.send(()).unwrap();
+        }
+        entered.recv_timeout(TIMEOUT).unwrap();
+        release
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_unit_await_observes_only_the_named_target_after_scope_drain() {
+        use crate::builtins::{probe_task_registry, task_mark_failed, ResumeJoin, TaskOutcome};
+        use crate::Value;
+        assert!(crate::ir::TYPED_ASYNC_ENABLED);
+        let source = r#"
+            fn upstream() {}
+            async fn observe(target: Task, out: Channel<int32>) {
+                let result = await target;
+                let code: int32 = match (result) {
+                    TaskOutcome.Ready() => 1,
+                    TaskOutcome.Cancelled() => 2,
+                    TaskOutcome.Failed() => 3
+                };
+                out.TrySend(code);
+            }
+            fn count(out: Channel<int32>) -> int64 { return out.Len(); }
+            fn read(out: Channel<int32>) -> int32 { return out.Receive(); }
+            fn main() {
+                let target = Task.Launch(upstream);
+                let out: Channel<int32> = Channel.Create(1);
+                BEFORE
+                let waiting = observe(target, out);
+                AFTER
+            }
+        "#;
+        let check = |before: &str, after: &str| {
+            let source = source.replace("BEFORE", before).replace("AFTER", after);
+            build_sources("main.wang", &[("main.wang".into(), source)]).unwrap()
+        };
+        let project = check("", "");
+        for (mode, terminal, code) in [
+            ("ready", TaskOutcome::Completed, 1),
+            ("cancel target", TaskOutcome::Cancelled, 2),
+            ("fail target", TaskOutcome::Failed, 3),
+            ("cancel waiter", TaskOutcome::Completed, 0),
+            ("cycle", TaskOutcome::Completed, 0),
+            ("wrong payload", TaskOutcome::Completed, 0),
+        ] {
+            let scheduler = Scheduler::new(1, Arc::default());
+            let (scope, flag) = create_task_state(None, None, scheduler.identity());
+            let held = hold_worker(&scheduler, None);
+            let mut vm = Vm::new(crate::host::BufferHost::default());
+            vm.attach_scheduler(scheduler.clone());
+            vm.mark_worker();
+            vm.enter_task(Some(scope), flag);
+            vm.load(project.clone(), false).unwrap();
+            vm.run_function(0, "main", vec![]).unwrap();
+            task_finish(scope);
+            let next = || scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+            let launch = next();
+            let Work::Ordinary(job) = &launch else { panic!("expected the upstream job"); };
+            let target = job.task_id.unwrap();
+            assert_eq!(probe_scope(scope), (1, true, false));
+            assert_eq!(probe_resume(target).0, 1);
+            // Direct capture registration must not queue a second Start.
+            // The only worker is then free to run the target and our probe.
+            assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
+            let (child, _) = create_task_state(None, Some(target), scheduler.identity());
+            scheduler.enqueue(launch);
+            let held = hold_worker(&scheduler, Some(held));
+            assert_eq!(probe_scope(target), (1, true, false));
+            assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
+            if terminal != TaskOutcome::Completed {
+                assert!(cancel_resume_probe(child));
+            }
+            if terminal == TaskOutcome::Failed {
+                task_mark_failed(child);
+            }
+            task_finish(child);
+            let mut ready = next();
+            let Work::Resumed(frame, ResumeDelivery::Ready(delivery)) = &mut ready
+                else { panic!("expected one captured Unit result"); };
+            assert_eq!(*delivery, ResumeJoin::Terminal(terminal));
+            let waiting = frame.id;
+            let out = frame.captures[1].clone().unwrap().into_value();
+            assert_eq!(probe_resume(target).0, 0);
+            assert_eq!(probe_scope(scope), (1, true, false));
+            match mode {
+                "cancel waiter" => assert!(cancel_resume_probe(waiting)),
+                // Inject protocol faults after registration. Neither a cycle
+                // nor a signed result is a nominal Unit terminal value.
+                "cycle" => *delivery = ResumeJoin::Cycle,
+                "wrong payload" => *delivery = ResumeJoin::ReadyI32(1),
+                _ => {}
+            }
+            scheduler.enqueue(ready);
+            held.send(()).unwrap();
+            let stop = Instant::now() + TIMEOUT;
+            while scheduler.state.pending.load(Ordering::SeqCst) != 0 {
+                assert!(Instant::now() < stop, "Unit scope did not drain");
+                std::thread::yield_now();
+            }
+            let status = (0, mode == "cancel waiter", matches!(mode, "cycle" | "wrong payload"));
+            assert_eq!(probe_resume(waiting), status);
+            assert_eq!(probe_resume(scope), status);
+            assert_eq!(probe_task_registry(scheduler.identity()), (0, 4, 0, 0));
+            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+            assert!(matches!(vm.run_function(0, "count", vec![out.clone()]).unwrap(),
+                Value::Int(n) if n == i64::from(code != 0)));
+            if code != 0 {
+                assert!(matches!(vm.run_function(0, "read", vec![out]).unwrap(),
+                    Value::Int(n) if n == code));
+            }
+        }
+
+        // A completed target also goes through the same ready gate.
+        let early = check("Assert(target.Join());",
+            "Assert(waiting.Join()); AssertEq(out.Len(), 1); AssertEq(out.Receive(), 1);");
+        for stale in [false, true] {
+            let mut program = (*early).clone();
+            if stale {
+                let plan = program.resumable_tasks.get_mut("m0::observe").unwrap();
+                plan.unit_await.as_mut().unwrap().operand = plan.sites[0].await_id;
+            }
+            let scheduler = Scheduler::new(1, Arc::default());
+            let mut vm = Vm::new(crate::host::BufferHost::default());
+            vm.attach_scheduler(scheduler.clone());
+            vm.load(Arc::new(program), false).unwrap();
+            let result = vm.run();
+            if stale {
+                assert!(result.unwrap_err().iter().any(|e| e.message.contains("invalid checked async start")));
+            } else {
+                assert_eq!(result.unwrap(), 0);
+            }
+            // Stale operand metadata fails before allocating the waiter.
+            assert_eq!(probe_task_registry(scheduler.identity()), (0, if stale { 1 } else { 2 }, 0, 0));
+            assert!(vm.run_function(0, "observe", vec![]).is_err());
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
     fn p01_direct_async_child_runs_once_and_resumes_after_drain() {
         use crate::builtins::{ResumeJoin, TaskOutcome};
         use crate::Value;
         assert!(crate::ir::TYPED_ASYNC_ENABLED, "rebuild the isolated typed VM first");
-
-        // Hold the only worker, then release it up to the next explicit
-        // barrier. The harness observes queued jobs but never executes them.
-        fn hold(scheduler: &Scheduler, previous: Option<mpsc::Sender<()>>) -> mpsc::Sender<()> {
-            let (enter, entered) = mpsc::channel();
-            let (release, proceed) = mpsc::channel();
-            scheduler.enqueue(Work::Probe(Box::new(move || {
-                enter.send(()).unwrap();
-                proceed.recv_timeout(TIMEOUT).unwrap();
-            })));
-            if let Some(previous) = previous {
-                previous.send(()).unwrap();
-            }
-            entered.recv_timeout(TIMEOUT).unwrap();
-            release
-        }
 
         let source = r#"
             async fn score(n: int32) -> int32 { return EXPR; }
@@ -861,7 +996,7 @@ mod resume_tests {
             vm.attach_scheduler(scheduler.clone());
             vm.mark_worker(); // the harness controls drain, not run_function
             vm.load(project.clone(), false).unwrap();
-            let held = hold(&scheduler, None);
+            let held = hold_worker(&scheduler, None);
             vm.run_function(0, "main", vec![]).unwrap();
             let next = || scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
             let launch = next();
@@ -885,7 +1020,7 @@ mod resume_tests {
                 }
             }
             scheduler.enqueue(launch);
-            let mut held = hold(&scheduler, Some(held));
+            let mut held = hold_worker(&scheduler, Some(held));
             if mode != "capacity" {
                 let start = next();
                 let Work::Resumed(frame, ResumeDelivery::Start) = &start else { panic!("child not queued"); };
@@ -899,7 +1034,7 @@ mod resume_tests {
                     assert!(cancel_resume_probe(child));
                 }
                 scheduler.enqueue(start);
-                held = hold(&scheduler, Some(held));
+                held = hold_worker(&scheduler, Some(held));
                 assert_eq!(probe_scope(child), (1, true, false));
                 assert_eq!(probe_resume(child).0, 1);
                 assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
