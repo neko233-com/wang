@@ -1078,3 +1078,192 @@ fn cold_scope_reproves_a_bound_observer_and_both_parent_launch_modes() {
     assert!(error.contains("bundle is missing entry"), "{error}");
     assert_eq!(check(&original.program, "child", "token"), ids);
 }
+
+#[test]
+fn cold_drain_reproves_one_nested_start_before_its_announcement() {
+    use wang_core::ast::{Expr, ExprId, ExprKind, Stmt};
+    use wang_core::ir::{Call, CallTarget, ResumeEdge, ResumePc, ResumeSlot};
+
+    const DRAIN: &str = include_str!("support/typed_unit_scope_drain.wang.txt");
+    if !TYPED_ASYNC_ENABLED {
+        let bytes = image(&serde_json::json!({
+            "format":"wanglib/1", "abi":3, "name":"probe", "version":"1",
+            "entry":"entry.wang", "files":[{"name":"entry.wang", "source":DRAIN}]
+        }));
+        let error = open_bytes(&bytes).err().unwrap();
+        assert!(
+            error.starts_with(".wanglib ABI 3 is not supported"),
+            "{error}"
+        );
+        return;
+    }
+
+    fn call<'a>(p: &'a CheckedProject, e: &'a Expr) -> Call<'a> {
+        Call::lower(e, &p.resolutions[e.id as usize]).unwrap()
+    }
+
+    fn check(p: &CheckedProject, prefix: &str) -> Vec<ExprId> {
+        let key = |role: &str| format!("m{}::{prefix}_{role}", p.entry);
+        let scope = &p.functions[&key("scope")];
+        let parent = &p.functions[&key("parent")];
+        let leaf = &p.functions[&key("leaf")];
+        let proof = p.async_drain_for(&scope.key).unwrap();
+        assert!(proof.matches(p));
+        assert_eq!(proof.scope_key(), scope.key);
+        assert_eq!(proof.parent_key(), parent.key);
+        assert_eq!(proof.leaf_key(), leaf.key);
+        for f in [parent, leaf] {
+            assert_eq!(p.async_drain_for(&f.key).unwrap().scope_key(), scope.key);
+        }
+
+        let main = &p.functions[&p.main_key().unwrap()];
+        let [.., Stmt::Let { init: target, .. }, Stmt::Expr(ready), Stmt::Expr(launch), Stmt::Expr(received), _, _] =
+            main.body.as_ref().unwrap().stmts.as_slice()
+        else {
+            panic!("missing target/ready/scope/announcement sequence")
+        };
+        let job = call(p, launch);
+        assert!(matches!(
+            job.target,
+            CallTarget::Builtin("Task.LaunchScoped")
+        ));
+        let worker = &job.arguments()[0];
+        assert!(
+            matches!(&p.resolutions[worker.id as usize], Res::FnRef {module, name}
+            if *module == scope.module && name == &scope.name)
+        );
+        assert_eq!(proof.worker_ref(), worker.id);
+        let gate = &call(p, target).arguments()[2];
+        assert!(matches!(&gate.kind, ExprKind::Ident(n) if n == "gate"));
+        assert_eq!(proof.target_gate(), gate.id);
+        let ready_recv = &call(p, ready).arguments()[0];
+        let announce_recv = &call(p, received).arguments()[0];
+
+        let [Stmt::Expr(parent_start)] = scope.body.as_ref().unwrap().stmts.as_slice() else {
+            panic!("expected one discarded parent handle")
+        };
+        let Stmt::If { then_block, .. } = &parent.body.as_ref().unwrap().stmts[2] else {
+            panic!("missing Ready projection branch")
+        };
+        let [Stmt::Expr(leaf_start), Stmt::Expr(announce)] = then_block.stmts.as_slice() else {
+            panic!("expected one start then one announcement")
+        };
+        let [capture] = call(p, leaf_start).arguments() else {
+            panic!("leaf arity")
+        };
+        assert!(matches!(&capture.kind, ExprKind::Ident(name) if name == &parent.params[1].0));
+        let CallTarget::BuiltinMethod {
+            name: "TrySend",
+            receiver,
+        } = call(p, announce).target
+        else {
+            panic!("not a channel announcement")
+        };
+        assert!(matches!(&receiver.kind, ExprKind::Ident(name) if name == &parent.params[2].0));
+
+        let mut ids = vec![worker.id, gate.id, capture.id, receiver.id];
+        for (id, expr) in [
+            (proof.target_launch(), target),
+            (proof.ready_receive(), ready_recv),
+            (proof.launch(), launch),
+            (proof.receive(), announce_recv),
+            (proof.parent_start(), parent_start),
+            (proof.leaf_start(), leaf_start),
+            (proof.announce(), announce),
+        ] {
+            assert_eq!(id, expr.id);
+            assert_eq!(p.async_drain_site(id).unwrap().scope_key(), scope.key);
+            ids.push(id);
+        }
+        // PC1 waits on slot 0 in each frame. Only the resumed child edge
+        // forwards the parent's distinct slot 1 to the leaf.
+        for (start, f, targets) in [(parent_start, parent, 0x30000), (leaf_start, leaf, 0x10000)] {
+            let edge = p.async_start(start.id).unwrap();
+            assert_eq!(edge.target, f.key);
+            assert_eq!(edge.result, AsyncOutput::Unit);
+            let plan = p.continuation(&f.key).unwrap();
+            let [site] = plan.sites.as_slice() else {
+                panic!("single wait")
+            };
+            assert_eq!(
+                (site.pc, site.task_slot, site.edge),
+                (ResumePc::FIRST, 0, ResumeEdge::Stop)
+            );
+            assert_eq!(plan.packed_targets(), targets);
+            let unit = plan.unit_await.as_ref().unwrap();
+            assert!(unit.matches(p, f, plan));
+            assert_eq!(unit.binding, f.params[0].0);
+            assert_eq!(unit.await_id, site.await_id);
+            if f.key == parent.key {
+                assert_eq!(
+                    plan.slots,
+                    [ResumeSlot::Task, ResumeSlot::Task, ResumeSlot::Channel]
+                );
+                assert_eq!(
+                    (proof.await_id(), proof.operand()),
+                    (unit.await_id, unit.operand)
+                );
+            } else {
+                assert_eq!(plan.slots, [ResumeSlot::Task]);
+            }
+            ids.extend([unit.await_id, unit.operand]);
+        }
+        assert_eq!(
+            ids.iter().collect::<std::collections::HashSet<_>>().len(),
+            ids.len()
+        );
+        ids
+    }
+
+    let bytes = encode_for(&build(DRAIN), "server").unwrap();
+    let mut header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.files.len(), 1);
+    header.entry = "cold-drain/main.wang".into();
+    header.files[0].name = header.entry.clone();
+    let original = open_bytes(&image(&header)).unwrap();
+    let old = check(&original.program, "drain");
+    header.files[0].source =
+        format!("fn extra() -> int {{ return 5; }}\n{DRAIN}").replace("drain_", "next_");
+    let next = open_bytes(&image(&header)).unwrap();
+    let fresh = check(&next.program, "next");
+    assert!(old.iter().zip(&fresh).all(|(a, b)| a != b));
+    let old_key = format!("m{}::drain_scope", original.program.entry);
+    assert!(!original
+        .program
+        .async_drain_for(&old_key)
+        .unwrap()
+        .matches(&next.program));
+
+    // Admission only. No VM is created, and no invalid input is installed.
+    let source = DRAIN.replace("\r\n", "\n");
+    for (before, after) in [
+        ("drain_leaf(target);", "drain_leaf(started);"),
+        ("if ready {", "if !ready {"),
+        (
+            "drain_leaf(target);\n        announced.TrySend(1);",
+            "announced.TrySend(1); drain_leaf(target);",
+        ),
+        (
+            "announced.TrySend(1);",
+            "announced.TrySend(1); announced.TrySend(1);",
+        ),
+        (
+            "let announced: Channel<int> = Channel.Create(1);",
+            "let announced: Channel<int> = Channel.Create(2);",
+        ),
+        ("Task.LaunchScoped(drain_scope,", "Task.Launch(drain_scope,"),
+        (
+            "drain_scope, started, target,",
+            "drain_scope, target, started,",
+        ),
+    ] {
+        header.files[0].source = source.replace(before, after);
+        assert_ne!(header.files[0].source, source);
+        let error = open_bytes(&image(&header)).err().expect(after);
+        assert!(error.contains("E_ASYNC_UNPROVEN"), "{after}: {error}");
+    }
+    header.files.clear();
+    let error = open_bytes(&image(&header)).err().expect("missing source");
+    assert!(error.contains("bundle is missing entry"), "{error}");
+    assert_eq!(check(&original.program, "drain"), old);
+}
