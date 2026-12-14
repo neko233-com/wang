@@ -8,6 +8,18 @@
  * this private RS + label + newline only next to a verified result row. */
 #define WANG_TEST_ROW "\036wang-test/1\ntest "
 
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+#if WANG_PRIVATE_SERIAL_I32_V1 != 1 || !defined(WANG_FREESTANDING) || !defined(_WIN32) || !(defined(_M_X64) || defined(__x86_64__))
+#error "Serial i32 V1 requires the private freestanding Win64 x64 object"
+#endif
+#if defined(WANG_FS_CASE_V1) || defined(WANG_FS_CASE_LINKED_V2)
+#error "Serial i32 V1 has no case admission or notification lease"
+#endif
+#define WANG_RESUME_I32_VALUE (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 2)
+#define WANG_RESUME_I32_KIND (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 1)
+enum { FS_CHILD_READY = 1, FS_CHILD_CANCELLED = 2, FS_CHILD_FAILED = 3 };
+#endif
+
 /* Fixed private layout shared with the generated continuation ABI. Targets
  * are authenticated captures; the immutable selector uses two bits per PC. */
 #define WANG_RESUME_SITES 8
@@ -1916,6 +1928,9 @@ struct FsResume {
     fs_i64 pc;
     FsResumeDelivery delivery;
     int admitted;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    FsTaskRec *observed_i32; /* nonescaping, never in the task registry */
+#endif
 };
 
 struct FsTaskRec {
@@ -1940,6 +1955,12 @@ struct FsTaskRec {
     FsResume *waiters;
 
     FsTaskRec *registry_next;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    fs_i32 i32_pins; /* scheduler + observer for private leaves only */
+    fs_i32 i32_staged;
+    fs_i32 i32_value;
+    struct FsSerial *serial;
+#endif
 #if defined(WANG_FS_CASE_V1)
     fs_u64 case_epoch;
     FsTaskRec *case_next;
@@ -2051,6 +2072,18 @@ static int fs_task_cancel_requested(FsTaskRec *t) {
 }
 
 /* Target terminal publication and the dormancy claim share this heap lock. */
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+static void fs_resume_park_locked(FsResume *frame, FsTaskRec *target) {
+    frame->next = target->waiters;
+    frame->target_link = &target->waiters;
+    if (frame->next != 0) frame->next->target_link = &frame->next;
+    target->waiters = frame;
+    frame->next_dormant = fs_dormant_resumes;
+    frame->dormant_link = &fs_dormant_resumes;
+    if (frame->next_dormant != 0) frame->next_dormant->dormant_link = &frame->next_dormant;
+    fs_dormant_resumes = frame;
+}
+#endif
 static void fs_resume_unindex(FsResume *frame) {
     *frame->dormant_link = frame->next_dormant;
     if (frame->next_dormant != 0) frame->next_dormant->dormant_link = frame->dormant_link;
@@ -2087,6 +2120,35 @@ static FsResumeDelivery fs_resume_terminal(const FsTaskRec *target) {
     return FS_RESUME_COMPLETED;
 }
 
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+/* No case membership here: retirement needs only the scheduler and
+ * observer pins. Both releases happen under the existing heap gate. */
+static void fs_release_i32(FsTaskRec *child) {
+    if (--child->i32_pins == 0) {
+        fs_free_unlocked(child->serial);
+        fs_free_unlocked(child);
+    }
+}
+
+static int fs_serial_claim_locked(FsResume *frame, FsTaskRec *target);
+static void fs_serial_retire_locked(FsResume *frame, int failed, FsResume **ready);
+
+static void fs_serial_publish_locked(FsResume *frame, FsTaskRec *target) {
+    /* The terminal winner owns this waiter. On mismatch leave WAITING;
+     * the worker refuses it before reading any snapshot or running Wang. */
+    if (!fs_serial_claim_locked(frame, target)) return;
+    frame->delivery = fs_resume_terminal(target);
+    if (frame->delivery == FS_RESUME_COMPLETED) {
+        frame->slots[WANG_RESUME_I32_KIND] = FS_CHILD_READY;
+        frame->slots[WANG_RESUME_I32_VALUE] = target->i32_value;
+    } else {
+        frame->slots[WANG_RESUME_I32_KIND] =
+            frame->delivery == FS_RESUME_CANCELLED ? FS_CHILD_CANCELLED : FS_CHILD_FAILED;
+        frame->slots[WANG_RESUME_I32_VALUE] = 0;
+    }
+}
+#endif
+
 #if defined(WANG_FS_CASE_LINKED_V2)
 static void fs_task_finish_batch(FsTaskRec *t, FsResume **ready, FsCaseBatch *batch) {
 #else
@@ -2096,11 +2158,18 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
     while (t->body_finished && t->children == 0) {
         t->terminal_failed = t->body_failed || t->child_failed;
         t->terminal_cancelled = !t->terminal_failed && (t->child_cancelled || fs_task_cancel_requested(t));
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+        if (t->i32_pins && !t->terminal_cancelled && !t->i32_staged) t->terminal_failed = 1;
+#endif
         FsResume *waiter = t->waiters;
         t->waiters = 0;
         while (waiter != 0) {
             FsResume *next = waiter->next;
             fs_resume_unindex(waiter);
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+            if (waiter->task->serial) fs_serial_publish_locked(waiter, t);
+            else
+#endif
             waiter->delivery = fs_resume_terminal(t);
             waiter->next = *ready;
             *ready = waiter;
@@ -2116,6 +2185,9 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
         parent->child_cancelled |= t->terminal_cancelled;
         parent->child_failed |= t->terminal_failed;
         t->parent = 0;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+        if (t->i32_pins) fs_release_i32(t); /* scheduler, after last descendant */
+#endif
         t = parent;
     }
 }
@@ -2238,6 +2310,10 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->child_failed = 0;
     t->terminal_failed = 0;
     t->deadline_reason = 0;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    t->serial = 0;
+    t->i32_pins = t->i32_staged = t->i32_value = 0;
+#endif
     t->waiters = 0;
 
     t->registry_next = 0;
@@ -2327,6 +2403,14 @@ static void fs_dispatch_resumes(FsResume *ready);
  * delivery enters only the generated capture release block, never the body. */
 static void fs_resume_discard(FsResume *frame, int failed, FsResume **ready) {
     FsTaskRec *task = frame->task;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    if (task->serial) {
+        fs_heap_enter();
+        fs_serial_retire_locked(frame, failed, ready);
+        fs_heap_leave();
+        return;
+    }
+#endif
 #if defined(WANG_FS_CASE_LINKED_V2)
     if (task->case_epoch) {
         fs_case_frame_discard(frame, failed);
@@ -2410,9 +2494,16 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
     }
 }
 
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+#include "serial_i32_fs.inc"
+#endif
+
 static fs_dword fs_resume_tramp(fs_ptr raw) {
     FsResume *frame = (FsResume *)raw;
     FsTaskRec *task = frame->task;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    if (task->serial) return fs_serial_worker(frame);
+#endif
 #if defined(WANG_FS_CASE_LINKED_V2)
     int owned = task->case_epoch != 0;
     int tls = (!owned || fs_case_frame_entry(task, frame)) && TlsSetValue(fs_task_tls, (fs_ptr)task);
@@ -2520,6 +2611,9 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     wang_memset(frame->slots, 0, sizeof(frame->slots));
     frame->pc = starts ? 0 : 1;
     frame->delivery = starts ? FS_RESUME_START : FS_RESUME_WAITING;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    frame->observed_i32 = 0;
+#endif
     frame->slots[0] = a0;
     frame->slots[1] = a1;
     frame->slots[2] = a2;

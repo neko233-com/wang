@@ -12,6 +12,17 @@ mod windows_pair;
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    // Project the same private, compile-time dialect as the checked IR. This
+    // is not an asset selector and never installs an experimental runtime.
+    println!("cargo:rustc-check-cfg=cfg(wang_p01_typed_async)");
+    println!("cargo:rerun-if-env-changed=WANG_P01_TYPED_ASYNC");
+    match env::var_os("WANG_P01_TYPED_ASYNC") {
+        None => {}
+        Some(flag) if flag.is_empty() => {}
+        Some(flag) if flag == "1" => println!("cargo:rustc-cfg=wang_p01_typed_async"),
+        Some(_) => panic!("WANG_P01_TYPED_ASYNC must be unset, empty or exactly 1"),
+    }
+
     let assets = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("assets");
     println!("cargo:rerun-if-changed={}", assets.display());
     let names = asset_manifest::discover(&assets)
