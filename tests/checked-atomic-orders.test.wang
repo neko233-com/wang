@@ -1,0 +1,176 @@
+import sync;
+
+fn ok(reply: json) -> bool {
+    return Json.AsBool(Json.Get(reply, "ok"));
+}
+
+fn int_value(reply: json) -> int64 {
+    Assert(ok(reply));
+    return Json.AsI64(Json.Get(reply, "value"));
+}
+
+fn bool_value(reply: json) -> bool {
+    Assert(ok(reply));
+    return Json.AsBool(Json.Get(reply, "value"));
+}
+
+fn reject(reply: json, operation: string) {
+    Assert(!ok(reply));
+    AssertEq(Json.AsString(Json.Get(reply, "kind")), "InvalidArgument");
+    AssertEq(Json.AsString(Json.Get(reply, "message")), "invalid memory order for atomic " + operation);
+    AssertEq(Json.AsString(Json.Get(reply, "path")), "");
+}
+
+@test
+fn all_five_orders_apply_only_to_legal_operations() {
+    let a = int_value(Sys.SyncAtomI64New(7));
+    let b = int_value(Sys.SyncAtomBoolNew(false));
+    let orders: [string] = ["relaxed", "acquire", "release", "acq_rel", "seq_cst"];
+    var i: int = 0;
+    while i < 5 {
+        let order = orders[i];
+        let load_a = Sys.SyncAtomI64Load(a, order);
+        let load_b = Sys.SyncAtomBoolLoad(b, order);
+        if order == "release" || order == "acq_rel" {
+            reject(load_a, "load");
+            reject(load_b, "load");
+        } else {
+            AssertEq(int_value(load_a), 7);
+            AssertEq(bool_value(load_b), false);
+        }
+
+        let store_a = Sys.SyncAtomI64Store(a, 9, order);
+        let store_b = Sys.SyncAtomBoolStore(b, true, order);
+        if order == "acquire" || order == "acq_rel" {
+            reject(store_a, "store");
+            reject(store_b, "store");
+            AssertEq(int_value(Sys.SyncAtomI64Load(a, "seq_cst")), 7);
+            AssertEq(bool_value(Sys.SyncAtomBoolLoad(b, "seq_cst")), false);
+        } else {
+            Assert(ok(store_a));
+            Assert(ok(store_b));
+            AssertEq(int_value(Sys.SyncAtomI64Load(a, "seq_cst")), 9);
+            AssertEq(bool_value(Sys.SyncAtomBoolLoad(b, "seq_cst")), true);
+            Assert(ok(Sys.SyncAtomI64Store(a, 7, "seq_cst")));
+            Assert(ok(Sys.SyncAtomBoolStore(b, false, "seq_cst")));
+        }
+
+        AssertEq(int_value(Sys.SyncAtomI64Add(a, 2, order)), 7);
+        AssertEq(int_value(Sys.SyncAtomI64Sub(a, 2, order)), 9);
+        AssertEq(bool_value(Sys.SyncAtomI64Cas(a, 8, 11, order)), false);
+        AssertEq(bool_value(Sys.SyncAtomI64Cas(a, 7, 11, order)), true);
+        AssertEq(int_value(Sys.SyncAtomI64Load(a, "seq_cst")), 11);
+        Assert(ok(Sys.SyncAtomI64Store(a, 7, "seq_cst")));
+
+        AssertEq(bool_value(Sys.SyncAtomBoolCas(b, true, false, order)), false);
+        AssertEq(bool_value(Sys.SyncAtomBoolCas(b, false, true, order)), true);
+        AssertEq(bool_value(Sys.SyncAtomBoolLoad(b, "seq_cst")), true);
+        Assert(ok(Sys.SyncAtomBoolStore(b, false, "seq_cst")));
+        i += 1;
+    }
+}
+
+fn reject_for_all_atoms(a: int64, b: int64, order: string) {
+    reject(Sys.SyncAtomI64Load(a, order), "load");
+    reject(Sys.SyncAtomI64Store(a, 23, order), "store");
+    reject(Sys.SyncAtomI64Add(a, 23, order), "read-modify-write");
+    reject(Sys.SyncAtomI64Sub(a, 23, order), "read-modify-write");
+    reject(Sys.SyncAtomI64Cas(a, 11, 23, order), "read-modify-write");
+    reject(Sys.SyncAtomBoolLoad(b, order), "load");
+    reject(Sys.SyncAtomBoolStore(b, true, order), "store");
+    reject(Sys.SyncAtomBoolCas(b, false, true, order), "read-modify-write");
+    AssertEq(int_value(Sys.SyncAtomI64Load(a, "seq_cst")), 11);
+    AssertEq(bool_value(Sys.SyncAtomBoolLoad(b, "seq_cst")), false);
+}
+
+class OrderReads {
+    calls: int;
+}
+
+fn mark_order(counter: OrderReads, order: string) -> string {
+    counter.calls += 1;
+    return order;
+}
+
+@test
+fn unknown_order_is_not_a_silent_seq_cst_fallback() {
+    let a = int_value(Sys.SyncAtomI64New(11));
+    let b = int_value(Sys.SyncAtomBoolNew(false));
+    reject_for_all_atoms(a, b, "typo");
+    reject_for_all_atoms(a, b, "");
+    reject_for_all_atoms(a, b, "Seq_Cst");
+    reject_for_all_atoms(a, b, "relaxed ");
+    reject_for_all_atoms(a, b, "seq_cst\0");
+
+    let counter = new OrderReads { calls: 0 };
+    reject(Sys.SyncAtomI64Cas(a, 11, 23, mark_order(counter, "bad")), "read-modify-write");
+    AssertEq(bool_value(Sys.SyncAtomBoolCas(b, false, true, mark_order(counter, "release"))), true);
+    AssertEq(counter.calls, 2);
+    AssertEq(int_value(Sys.SyncAtomI64Load(a, "seq_cst")), 11);
+    AssertEq(bool_value(Sys.SyncAtomBoolLoad(b, "seq_cst")), true);
+}
+
+fn wait_for_signal(handle: int64, value: bool) -> bool {
+    var tries: int = 0;
+    while tries < 1000 {
+        if bool_value(Sys.SyncAtomBoolLoad(handle, "acquire")) == value {
+            return true;
+        }
+        Time.SleepMs(1);
+        tries += 1;
+    }
+    return false;
+}
+
+fn publish(data: int64, ready: int64) {
+    var i: int64 = 1;
+    while i <= 16 {
+        if !wait_for_signal(ready, false) {
+            return;
+        }
+        Assert(ok(Sys.SyncAtomI64Store(data, i * 37, "relaxed")));
+        if i % 2 == 0 {
+            AssertEq(bool_value(Sys.SyncAtomBoolCas(ready, false, true, "acq_rel")), true);
+        } else {
+            Assert(ok(Sys.SyncAtomBoolStore(ready, true, "release")));
+        }
+        i += 1;
+    }
+}
+
+@test
+fn acquire_observes_concurrent_release_before_join() {
+    let data = int_value(Sys.SyncAtomI64New(0));
+    let ready = int_value(Sys.SyncAtomBoolNew(false));
+    let sender = Task.Launch(publish, data, ready);
+    var i: int64 = 1;
+    while i <= 16 {
+        Assert(wait_for_signal(ready, true));
+        AssertEq(int_value(Sys.SyncAtomI64Load(data, "relaxed")), i * 37);
+        Assert(ok(Sys.SyncAtomBoolStore(ready, false, "release")));
+        i += 1;
+    }
+    Assert(sender.Join());
+}
+
+@test
+fn public_wrappers_keep_default_and_explicit_orders() {
+    let a = sync.atomic_i64(11);
+    let flag = sync.atomic_bool(false);
+    a.store(17, "release");
+    AssertEq(a.load("acquire"), 17);
+    AssertEq(a.add(2, "acq_rel"), 17);
+    AssertEq(a.sub(2, "relaxed"), 19);
+    AssertEq(a.cas(17, 11, "seq_cst"), true);
+    flag.store(true, "release");
+    AssertEq(flag.load("acquire"), true);
+    AssertEq(flag.cas(true, false, "seq_cst"), true);
+}
+
+fn main() {
+    all_five_orders_apply_only_to_legal_operations();
+    unknown_order_is_not_a_silent_seq_cst_fallback();
+    acquire_observes_concurrent_release_before_join();
+    public_wrappers_keep_default_and_explicit_orders();
+    Io.Println("ordered atomics: 16 publications");
+}

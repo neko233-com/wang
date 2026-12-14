@@ -8,18 +8,14 @@
 /* Freestanding: no <windows.h>. Every kernel32 symbol used below is  */
 /* a real kernel32 export (HANDLE-based). The Interlocked* helpers are */
 /* NOT referenced: on x64 those are compiler intrinsics, not DLL       */
-/* exports, and calling them by name would add a missing entry point  */
-/* (0xC0000139). Shared counters are guarded by a process-local gate  */
-/* mutex instead.                                                      */
-/*                                                                     */
-/* Memory ordering: every atomic operation is issued under a full     */
-/* SeqCst fence. relaxed / acquire / release elision is NOT performed. */
+/* exports. Non-atomic counters keep their process-local gate. Atomic */
+/* int64/bool payloads instead use aligned C11 atomics, compiled with  */
+/* the Windows MSVC C11 atomics flags for this translation unit only. */
 /* ------------------------------------------------------------------ */
 
+#include <stdatomic.h>
+
 typedef long t_long;
-typedef long long t_i64;
-typedef long long int64_t;
-typedef unsigned long long uint64_t;
 
 #define T_SYNC_MAX 256
 #define T_WAIT_OBJECT_0 0ul
@@ -34,10 +30,15 @@ typedef struct {
     t_long l1;         /* readers / latch */
     t_long l2;         /* active writer / wait-group count */
     t_long rw_waiting; /* writers queued for admission, under the RW gate */
-    t_i64 v;           /* atomic i64 value */
+    // Published once by atomic creation; independent of the generic slot.
+    atomic_int atom_kind;
+    atomic_ullong atom_value;
 } TSync;
 
 static TSync g_sync[T_SYNC_MAX];
+_Static_assert(sizeof(uint64_t) == sizeof(unsigned long long), "64-bit atomics required");
+_Static_assert(_Alignof(TSync) >= 8 && offsetof(TSync, atom_value) % 8 == 0,
+               "naturally aligned atomic payload required");
 
 extern void *CreateMutexA(void *sec, int own, const char *name);
 extern void *CreateSemaphoreA(void *sec, t_long init, t_long max, const char *name);
@@ -51,7 +52,7 @@ extern void Sleep(unsigned long ms);
 extern unsigned long long GetTickCount64(void);
 extern unsigned long GetCurrentThreadId(void);
 
-/* Process-local gate protecting plain counters / atomic slots. */
+/* Process-local gate protecting allocation and plain counters. */
 static void *g_gate = 0;
 
 extern void AcquireSRWLockExclusive(void *lock);
@@ -75,7 +76,7 @@ static int64_t sync_alloc(int kind) {
             g_sync[i].l1 = 0;
             g_sync[i].l2 = 0;
             g_sync[i].rw_waiting = 0;
-            g_sync[i].v = 0;
+
             gate_unlock();
             return i + 1;
         }
@@ -413,94 +414,73 @@ int64_t syncrt_barrier_wait(int64_t id, int64_t timeout_ms) {
     return 0;
 }
 
-/* ---- Atomic int64 --------------------------------------------------- */
+/* ---- Ordered int64 and bool atomics ---------------------------------- */
+
+static int64_t syncrt_atom_new(int kind, uint64_t initial) {
+    int64_t id = sync_alloc(kind);
+    if (id < 0) { return -1; }
+    TSync *s = &g_sync[id - 1];
+    atomic_store_explicit(&s->atom_value, initial, memory_order_relaxed);
+    /* Handles are never reused. Publish the initialized payload only once. */
+    atomic_store_explicit(&s->atom_kind, kind, memory_order_release);
+    return id;
+}
 
 int64_t syncrt_atom_i64_new(int64_t v) {
-    int64_t id = sync_alloc(8);
-    if (id < 0) { return -1; }
-    g_sync[id - 1].v = v;
-    return id;
+    return syncrt_atom_new(8, (uint64_t)v);
 }
-
-int64_t syncrt_atom_i64_load(int64_t id) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return 0; }
-    gate_lock();
-    t_i64 v = s->v;
-    gate_unlock();
-    return v;
-}
-
-void syncrt_atom_i64_store(int64_t id, int64_t v) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return; }
-    gate_lock();
-    s->v = v;
-    gate_unlock();
-}
-
-/* Fetch-add: returns the previous value. */
-int64_t syncrt_atom_i64_add(int64_t id, int64_t delta) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return 0; }
-    gate_lock();
-    t_i64 old = s->v;
-    s->v = (t_i64)((uint64_t)old + (uint64_t)delta);
-    gate_unlock();
-    return old;
-}
-
-/* Fetch-sub: returns the previous value. */
-int64_t syncrt_atom_i64_sub(int64_t id, int64_t delta) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return 0; }
-    gate_lock();
-    t_i64 old = s->v;
-    s->v = (t_i64)((uint64_t)old - (uint64_t)delta);
-    gate_unlock();
-    return old;
-}
-
-int syncrt_atom_i64_cas(int64_t id, int64_t expected, int64_t desired) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return 0; }
-    gate_lock();
-    int ok = s->v == expected ? 1 : 0;
-    if (ok) { s->v = desired; }
-    gate_unlock();
-    return ok;
-}
-
-/* ---- Atomic bool --------------------------------------------------- */
 
 int64_t syncrt_atom_bool_new(int64_t v) {
-    int64_t id = sync_alloc(9);
-    if (id < 0) { return -1; }
-    g_sync[id - 1].l1 = v != 0 ? 1 : 0;
-    return id;
+    return syncrt_atom_new(9, v != 0);
 }
 
-int64_t syncrt_atom_bool_load(int64_t id) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return 0; }
-    return s->l1 != 0 ? 1 : 0;
+/* Runtime bridge has already checked the order against the operation.
+ * Codes: relaxed 0, acquire 1, release 2, acq_rel 3, seq_cst 4. */
+static memory_order syncrt_atom_order(int order) {
+    switch (order) {
+        case 0: return memory_order_relaxed;
+        case 1: return memory_order_acquire;
+        case 2: return memory_order_release;
+        case 3: return memory_order_acq_rel;
+        default: return memory_order_seq_cst;
+    }
 }
 
-void syncrt_atom_bool_store(int64_t id, int64_t v) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return; }
-    gate_lock();
-    s->l1 = v != 0 ? 1 : 0;
-    gate_unlock();
-}
-
-int syncrt_atom_bool_cas(int64_t id, int64_t expected, int64_t desired) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return 0; }
-    gate_lock();
-    int want = expected != 0 ? 1 : 0;
-    int ok = s->l1 == want ? 1 : 0;
-    if (ok) { s->l1 = desired != 0 ? 1 : 0; }
-    gate_unlock();
-    return ok;
+int syncrt_atom_ordered(int op, int64_t id, uint64_t a, uint64_t b,
+                        int order, uint64_t *result) {
+    if (id <= 0 || id > T_SYNC_MAX) { return 0; }
+    TSync *s = &g_sync[id - 1];
+    int is_bool = op >= 131;
+    if (atomic_load_explicit(&s->atom_kind, memory_order_acquire) != (is_bool ? 9 : 8)) {
+        return 0;
+    }
+    if (is_bool) {
+        a = a != 0;
+        b = b != 0;
+    }
+    memory_order requested = syncrt_atom_order(order);
+    switch (op) {
+        case 125: case 131:
+            *result = atomic_load_explicit(&s->atom_value, requested);
+            break;
+        case 126: case 132:
+            atomic_store_explicit(&s->atom_value, a, requested);
+            break;
+        case 127:
+            *result = atomic_fetch_add_explicit(&s->atom_value, a, requested);
+            break;
+        case 128:
+            *result = atomic_fetch_sub_explicit(&s->atom_value, a, requested);
+            break;
+        case 129: case 133: {
+            memory_order failure = requested == memory_order_release ? memory_order_relaxed
+                                 : requested == memory_order_acq_rel ? memory_order_acquire : requested;
+            unsigned long long expected = a;
+            *result = atomic_compare_exchange_strong_explicit(
+                &s->atom_value, &expected, b, requested, failure);
+            break;
+        }
+        default: return 0;
+    }
+    return 1;
 }

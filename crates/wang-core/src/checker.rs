@@ -4843,6 +4843,45 @@ impl Checker {
                     _ => Type::Void,
                 }
             }
+            "Sys.SyncAtomI64New" | "Sys.SyncAtomBoolNew" | "Sys.SyncAtomI64Load"
+            | "Sys.SyncAtomI64Store" | "Sys.SyncAtomI64Add" | "Sys.SyncAtomI64Sub"
+            | "Sys.SyncAtomI64Cas" | "Sys.SyncAtomBoolLoad" | "Sys.SyncAtomBoolStore"
+            | "Sys.SyncAtomBoolCas" => {
+                const I: Type = Type::Int(IntTy::I64);
+                const B: Type = Type::Bool;
+                const S: Type = Type::Str;
+                let expected: &[Type] = match name {
+                    "Sys.SyncAtomI64New" => &[I],
+                    "Sys.SyncAtomBoolNew" => &[B],
+                    "Sys.SyncAtomI64Load" | "Sys.SyncAtomBoolLoad" => &[I, S],
+                    "Sys.SyncAtomBoolStore" => &[I, B, S],
+                    "Sys.SyncAtomBoolCas" => &[I, B, B, S],
+                    "Sys.SyncAtomI64Cas" => &[I, I, I, S],
+                    _ => &[I, I, S],
+                };
+                if args.len() != expected.len() {
+                    self.error(module, span, format!(
+                        "`{name}` expects {} arguments", expected.len()
+                    ));
+                }
+                for (index, arg) in args.iter().enumerate() {
+                    // Prove the raw carrier, without coercing erased types to
+                    // the order string or the signed/bool atomic operands.
+                    let actual = self.check_expr(arg, None);
+                    let Some(ty) = expected.get(index) else { continue };
+                    let valid = actual == *ty
+                        || matches!((ty, &actual), (Type::Int(_), Type::Int(_) | Type::LitInt(_)));
+                    if !valid && !actual.is_error() {
+                        let message = if *ty == Type::Str {
+                            format!("`{name}` requires a concrete `string` memory order, found `{actual}`")
+                        } else {
+                            format!("`{name}` expects `{ty}` for argument {}, found `{actual}`", index + 1)
+                        };
+                        self.error(module, arg.span, message);
+                    }
+                }
+                Type::Json
+            }
             name if name.starts_with("Sys.") => {
                 for arg in args {
                     self.check_expr(arg, None);

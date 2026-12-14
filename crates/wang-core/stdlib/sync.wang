@@ -7,10 +7,9 @@
 //   - The interpreter runs on a process-local `std::sync` backend but the VM
 //     itself remains cooperatively scheduled; see `docs/sync.md` for the
 //     single-threaded-semantics note and the memory-ordering status.
-//   - Ordering strings are accepted for API parity. Both backends perform
-//     every atomic operation under a sequentially consistent (SeqCst) fence;
-//     relaxed/acquire/release elision is NOT implemented and must not be
-//     relied upon.
+//   - Atomics take an explicit order string; use "seq_cst" by default.
+//     The VM and Windows x64 check the operation/order pairing and apply it.
+//     See docs/sync.md for accepted orders and the hosted POSIX boundary.
 
 fn envelope_ok(result: json) -> bool {
     return Json.AsBool(Json.Get(result, "ok"));

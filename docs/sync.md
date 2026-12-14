@@ -1,6 +1,6 @@
 # `std.sync` — 语言原生并发原语
 
-> Cranelift 已接入 `Sys.Sync*` 的运行时分派。CAS 的第 4 个顺序实参仍求值，底层沿用强序；不是对全部弱内存序优化的承诺。
+> VM 与 Windows x64 原生程序都检查并应用 `AtomicI64` / `AtomicBool` 的内存序。CAS 的第 4 个实参仍按源码顺序求值一次，并传入原生运行库。
 
 > 内置包（非外挂库）：门面在 `crates/wang-core/stdlib/sync.wang`，宿主原语在
 > `crates/wang-core/src/builtins.rs`（解释器 / Rust `std::sync` 后端）与
@@ -137,23 +137,23 @@ b.cas(expected, desired, order)    // bool
 
 ## 3. 内存序口径
 
-`order` 参数接受 `"relaxed"` / `"acquire"` / `"release"` / `"acq_rel"` /
-`"seq_cst"`，但**两端后端内部一律按 SeqCst 执行**：
+默认选择 `"seq_cst"`（顺序一致）。现有接口仍要求显式传 `order`；没有省略参数或别名。名称区分大小写，不忽略空格或 NUL 字节。
 
-| 档位 | 接收参数 | 实际语义 |
-|---|---|---|
-| `"seq_cst"` | 是 | SeqCst（实现即此档） |
-| `"acquire"` | 是 | 内部按 SeqCst；未做 acquire 弱化 |
-| `"release"` | 是 | 内部按 SeqCst；未做 release 弱化 |
-| `"acq_rel"` | 是 | 内部按 SeqCst；未做 acq_rel 弱化 |
-| `"relaxed"` | 是 | 内部按 SeqCst；未做 relaxed 消除 |
+| 操作 | 允许的 `order` |
+|---|---|
+| `load` | `"relaxed"`、`"acquire"`、`"seq_cst"` |
+| `store` | `"relaxed"`、`"release"`、`"seq_cst"` |
+| `add` / `sub` / `cas` | 上述全部，以及 `"acq_rel"` |
 
-**显式拒绝（不假装支持）**：
+CAS 是强比较交换。成功时使用指定顺序；失败只读不写，`"release"` 时按 `"relaxed"`，
+`"acq_rel"` 时按 `"acquire"`，其余沿用指定顺序。未知名称或操作不允许的顺序返回
+`InvalidArgument`，不读取或修改原子值；Wang 门面将此错误作为 panic 报告。
 
-- 不提供任何基于弱内存序的重排优化；调用方不得假设 `relaxed` 可脱离配对的
-  acquire/release 而单独消除栅栏。
-- 不提供释放一致性（RCU）、不提供序无关读（dependency-ordered）等更弱模型。
-- 若未来放开弱序，必须先在本文件与对应 spec 中更新档位矩阵与双方后端证据。
+发布可使用 release 写与观察到该值的 acquire 读配对；relaxed 只保证操作本身的原子性，不建立数据发布关系。
+x64 对读改写可能使用比请求更强的机器指令。不开放 consume、依赖序或更改其它共享内存规则。
+NEKO233 的源码 VM 和 MSVC Win64 原生已实测；hosted POSIX 原生的既有进程内锁实现未改，
+不据此承诺其弱序行为或同样的参数检查。Windows 从源码重建此运行库需要支持 C11 atomics
+的 MSVC（已实测 VS2022 14.44）；只有同步编译单元启用这两个选项。默认原生产物用预编译 COFF，自链与执行不需要安装编译器。
 
 ## 4. 错误与超时行为
 

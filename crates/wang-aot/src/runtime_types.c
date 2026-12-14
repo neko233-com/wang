@@ -3694,15 +3694,9 @@ extern int syncrt_wg_wait(int64_t id, int64_t timeout_ms);
 extern int64_t syncrt_barrier_new(int64_t parties);
 extern int64_t syncrt_barrier_wait(int64_t id, int64_t timeout_ms);
 extern int64_t syncrt_atom_i64_new(int64_t v);
-extern int64_t syncrt_atom_i64_load(int64_t id);
-extern void syncrt_atom_i64_store(int64_t id, int64_t v);
-extern int64_t syncrt_atom_i64_add(int64_t id, int64_t delta);
-extern int64_t syncrt_atom_i64_sub(int64_t id, int64_t delta);
-extern int syncrt_atom_i64_cas(int64_t id, int64_t expected, int64_t desired);
 extern int64_t syncrt_atom_bool_new(int64_t v);
-extern int64_t syncrt_atom_bool_load(int64_t id);
-extern void syncrt_atom_bool_store(int64_t id, int64_t v);
-extern int syncrt_atom_bool_cas(int64_t id, int64_t expected, int64_t desired);
+extern int syncrt_atom_ordered(int op, int64_t id, uint64_t a, uint64_t b,
+                               int order, uint64_t *result);
 
 #define T_SYS_MAX_HANDLES 64
 #define T_SYS_PATH 1024
@@ -4653,16 +4647,59 @@ slot_t wang_win_sync(int64_t op, slot_t a, slot_t b, slot_t c) {
         case 122: return t_sys_ok(t_json_int(syncrt_barrier_new(ai)));
         case 123: return t_sys_ok(t_json_int(syncrt_barrier_wait(ai, bi)));
         case 124: return t_sys_ok(t_json_int(syncrt_atom_i64_new(ai)));
-        case 125: return t_sys_ok(t_json_int(syncrt_atom_i64_load(ai)));
-        case 126: syncrt_atom_i64_store(ai, bi); return t_sys_ok(0);
-        case 127: return t_sys_ok(t_json_int(syncrt_atom_i64_add(ai, bi)));
-        case 128: return t_sys_ok(t_json_int(syncrt_atom_i64_sub(ai, bi)));
-        case 129: return t_sys_ok(t_json_bool(syncrt_atom_i64_cas(ai, bi, ci)));
         case 130: return t_sys_ok(t_json_int(syncrt_atom_bool_new(ai)));
-        case 131: return t_sys_ok(t_json_bool(syncrt_atom_bool_load(ai)));
-        case 132: syncrt_atom_bool_store(ai, bi); return t_sys_ok(0);
-        case 133: return t_sys_ok(t_json_bool(syncrt_atom_bool_cas(ai, bi, ci)));
         default: return t_sys_err("InvalidState", "unknown sync operation", "");
+    }
+}
+
+/* Codes must match syncrt_atom_order in the Windows atomic runtime. Compare
+ * explicit lengths: a trailing zero byte is not part of any order name. */
+static int t_win_atomic_order(slot_t raw) {
+    static const struct { const char *name; size_t len; } names[] = {
+        { "relaxed", 7 }, { "acquire", 7 }, { "release", 7 },
+        { "acq_rel", 7 }, { "seq_cst", 7 }
+    };
+    const t_sys_wstr *s = t_sys_arg_str(raw);
+    if (s != 0 && s->data != 0) {
+        for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); ++i) {
+            if (s->len == names[i].len && memcmp(s->data, names[i].name, s->len) == 0) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+/* Separate private bridge because CAS has four operands. The generic syscall
+ * ABI and the hosted POSIX bridge do not change. */
+slot_t wang_win_atomic(int64_t op, slot_t id, slot_t a, slot_t b, slot_t raw_order) {
+    int order = t_win_atomic_order(raw_order);
+    switch (op) {
+        case 125: case 131:
+            if (order < 0 || order == 2 || order == 3) {
+                return t_sys_err("InvalidArgument", "invalid memory order for atomic load", "");
+            }
+            break;
+        case 126: case 132:
+            if (order < 0 || order == 1 || order == 3) {
+                return t_sys_err("InvalidArgument", "invalid memory order for atomic store", "");
+            }
+            break;
+        case 127: case 128: case 129: case 133:
+            if (order < 0) {
+                return t_sys_err("InvalidArgument", "invalid memory order for atomic read-modify-write", "");
+            }
+            break;
+        default: return t_sys_err("InvalidState", "unknown atomic operation", "");
+    }
+    uint64_t result = 0;
+    if (!syncrt_atom_ordered((int)op, id, (uint64_t)a, (uint64_t)b, order, &result)) {
+        return t_sys_err("InvalidState", "unknown atomic handle", "");
+    }
+    switch (op) {
+        case 126: case 132: return t_sys_ok(0);
+        case 125: case 127: case 128: return t_sys_ok(t_json_int((int64_t)result));
+        default: return t_sys_ok(t_json_bool(result != 0));
     }
 }
 

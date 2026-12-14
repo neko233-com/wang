@@ -4270,20 +4270,28 @@ impl<'a> AotCompiler<'a> {
             if name == "Fs.Exists" && self.expr_type(args[0].id)? != Type::Str {
                 return Err("AOT Fs.Exists expects a string path".into());
             }
+            let platform = self.module.isa().triple().operating_system;
+            let windows = platform == OperatingSystem::Windows;
+            let win_atomic = windows && matches!(op, 125..=129 | 131..=133);
             let zero = builder.ins().iconst(types::I64, 0);
-            let mut slots = [zero; 3];
-            // The fourth CAS argument is the memory-order expression.
-            // Evaluate it for side effects; the runtime always uses SeqCst.
+            let mut slots = [zero; 4];
             for (i, arg) in args.iter().enumerate() {
                 let v = self.expr(builder, state, arg)?;
-                if let Some(slot) = slots.get_mut(i) {
-                    *slot = self.coerce_sig_arg(builder, v, types::I64);
+                if i < 3 || win_atomic {
+                    slots[i] = self.coerce_sig_arg(builder, v, types::I64);
                 }
+            }
+            if win_atomic {
+                let order = slots[arity - 1];
+                slots[arity - 1] = zero;
+                let dispatch = self.hosted_import("wang_win_atomic", &[types::I64; 5], &[types::I64])?;
+                let op_value = builder.ins().iconst(types::I64, op);
+                return self
+                    .call_runtime(builder, dispatch, &[op_value, slots[0], slots[1], slots[2], order])
+                    .ok_or_else(|| format!("AOT `{name}` returned no value"));
             }
             // A single switch references every platform feature, so even a
             // clock read used to require file, network and sync imports.
-            let platform = self.module.isa().triple().operating_system;
-            let windows = platform == OperatingSystem::Windows;
             let symbol = match op {
                 206..=209 => "wang_frame_codec",
                 200..=205 => if windows { "wang_win_server" } else { "wang_posix_server" },
@@ -6010,7 +6018,7 @@ fn link(
         defines.push("WANG_HOST_APPENDED");
     }
     runtime_cache::materialize(&runtime_obj, &source, |from, to| {
-        compile_c(from, to, &defines, target, cross)
+        compile_c(from, to, &defines, target, cross, "")
     })?;
     /* Lane-owned type/runtime helpers: separate obj until the in-tree
      * self-linker merges multiple objects. */
@@ -6024,7 +6032,7 @@ fn link(
     let stem = format!("runtime_types_{:016x}", hash.finish());
     let rt_types_obj = cache.join(format!("{stem}.{obj_ext}"));
     runtime_cache::materialize(&rt_types_obj, &source, |from, to| {
-        compile_c(from, to, &[], target, cross)
+        compile_c(from, to, &[], target, cross, "")
     })?;
 
     if cross {
@@ -6217,16 +6225,20 @@ fn cross_link(
 }
 
 #[cfg(windows)]
+const WINDOWS_SYNC_C11: &str = " /std:c11 /experimental:c11atomics";
+
+#[cfg(windows)]
 fn windows_sync_object(cache: &Path, target: &Triple) -> Result<PathBuf, AotError> {
     let source = include_str!("sync_runtime.c");
     let mut hash = DefaultHasher::new();
     source.hash(&mut hash);
     target.to_string().hash(&mut hash);
     runtime_c_flags(target).hash(&mut hash);
+    WINDOWS_SYNC_C11.hash(&mut hash);
     let stem = format!("runtime_sync_{:016x}", hash.finish());
     let object = cache.join(format!("{stem}.obj"));
     runtime_cache::materialize(&object, source, |from, to| {
-        compile_c(from, to, &[], target, false)
+        compile_c(from, to, &[], target, false, WINDOWS_SYNC_C11)
     })?;
     Ok(object)
 }
@@ -6237,6 +6249,7 @@ fn compile_c(
     defines: &[&str],
     target: &Triple,
     cross: bool,
+    _windows_flags: &str,
 ) -> Result<(), AotError> {
     if cross {
         let cc = target_cc(target);
@@ -6280,7 +6293,7 @@ fn compile_c(
             .map(|define| format!(" /D{}", define))
             .collect::<String>();
         let script = format!(
-            "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /O2 /TC{} /c \"{}\" /Fo:\"{}\"\r\n",
+            "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /O2 /TC{_windows_flags}{} /c \"{}\" /Fo:\"{}\"\r\n",
             plain(&vcvars),
             define,
             plain(source),

@@ -3750,10 +3750,8 @@ fn json_remove(value: &mut JsonValue, path: &[JsonPath]) -> Result<(), String> {
 //
 // The interpreter runs these on a process-local Rust `std::sync` backend. The
 // VM itself is still cooperatively scheduled on worker VMs; these primitives
-// guard shared tables/channels between tasks. Ordering arguments are accepted
-// for API parity but the interpreter always uses `SeqCst` internally: there
-// is no weak-memory reordering optimization to expose, and no caller may rely
-// on relaxed/acquire/release elision.
+// guard shared tables/channels between tasks. The int64/bool syscall boundary
+// checks the supplied ordering before applying it to the Rust atomic value.
 // ============================================================================
 
 #[derive(Default)]
@@ -4420,6 +4418,66 @@ fn sys_i64(value: &Value) -> Result<i64, SysErr> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum AtomicAccess {
+    Load,
+    Store,
+    ReadModifyWrite,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AtomicAccess {
+    fn order(self, args: &[Value], index: usize) -> Result<Ordering, SysErr> {
+        let parsed = match args.get(index) {
+            Some(Value::Str(order)) => match order.as_ref() {
+                "relaxed" => Some(Ordering::Relaxed),
+                "acquire" if !matches!(self, Self::Store) => Some(Ordering::Acquire),
+                "release" if !matches!(self, Self::Load) => Some(Ordering::Release),
+                "acq_rel" if matches!(self, Self::ReadModifyWrite) => Some(Ordering::AcqRel),
+                "seq_cst" => Some(Ordering::SeqCst),
+                _ => None,
+            },
+            _ => None,
+        };
+        parsed.ok_or_else(|| {
+            let operation = match self {
+                Self::Load => "load",
+                Self::Store => "store",
+                Self::ReadModifyWrite => "read-modify-write",
+            };
+            SysErr {
+                kind: "InvalidArgument",
+                message: format!("invalid memory order for atomic {operation}"),
+                path: String::new(),
+            }
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn atomic_cas_failure(success: Ordering) -> Ordering {
+    match success {
+        Ordering::Release => Ordering::Relaxed,
+        Ordering::AcqRel => Ordering::Acquire,
+        stronger => stronger,
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod atomic_order_tests {
+    use super::{Ordering, atomic_cas_failure};
+
+    #[test]
+    fn cas_mismatch_uses_only_the_load_component() {
+        assert_eq!(atomic_cas_failure(Ordering::Relaxed), Ordering::Relaxed);
+        assert_eq!(atomic_cas_failure(Ordering::Acquire), Ordering::Acquire);
+        assert_eq!(atomic_cas_failure(Ordering::Release), Ordering::Relaxed);
+        assert_eq!(atomic_cas_failure(Ordering::AcqRel), Ordering::Acquire);
+        assert_eq!(atomic_cas_failure(Ordering::SeqCst), Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sys_call_sync<H: Host>(
     _vm: &mut Vm<H>,
     op: &str,
@@ -4683,47 +4741,54 @@ fn sys_call_sync<H: Host>(
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncAtomI64Load" => {
+                let order = AtomicAccess::Load.order(args, 1)?;
                 let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let Some(a) = sync_atoms_i64().lock().unwrap().get(&id).cloned() else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
                 };
-                Ok(sys_ok(JsonValue::from(a.load(Ordering::SeqCst))))
+                Ok(sys_ok(JsonValue::from(a.load(order))))
             }
             "Sys.SyncAtomI64Store" => {
+                let order = AtomicAccess::Store.order(args, 2)?;
                 let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let v = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(a) = sync_atoms_i64().lock().unwrap().get(&id).cloned() else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
                 };
-                a.store(v, Ordering::SeqCst);
+                a.store(v, order);
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.SyncAtomI64Add" => {
+                let order = AtomicAccess::ReadModifyWrite.order(args, 2)?;
                 let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let delta = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(a) = sync_atoms_i64().lock().unwrap().get(&id).cloned() else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
                 };
-                let old = a.fetch_add(delta, Ordering::SeqCst);
+                let old = a.fetch_add(delta, order);
                 Ok(sys_ok(JsonValue::from(old)))
             }
             "Sys.SyncAtomI64Sub" => {
+                let order = AtomicAccess::ReadModifyWrite.order(args, 2)?;
                 let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let delta = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(a) = sync_atoms_i64().lock().unwrap().get(&id).cloned() else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
                 };
-                let old = a.fetch_sub(delta, Ordering::SeqCst);
+                let old = a.fetch_sub(delta, order);
                 Ok(sys_ok(JsonValue::from(old)))
             }
             "Sys.SyncAtomI64Cas" => {
+                let order = AtomicAccess::ReadModifyWrite.order(args, 3)?;
                 let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let expected = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let desired = as_i64(&arg(args, 2, module, span)?, module, span)?;
                 let Some(a) = sync_atoms_i64().lock().unwrap().get(&id).cloned() else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
                 };
-                let ok = a.compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+                let ok = a
+                    .compare_exchange(expected, desired, order, atomic_cas_failure(order))
+                    .is_ok();
                 Ok(sys_ok(JsonValue::Bool(ok)))
             }
 
@@ -4735,29 +4800,34 @@ fn sys_call_sync<H: Host>(
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncAtomBoolLoad" => {
+                let order = AtomicAccess::Load.order(args, 1)?;
                 let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let Some(a) = sync_atoms_bool().lock().unwrap().get(&id).cloned() else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
                 };
-                Ok(sys_ok(JsonValue::Bool(a.load(Ordering::SeqCst))))
+                Ok(sys_ok(JsonValue::Bool(a.load(order))))
             }
             "Sys.SyncAtomBoolStore" => {
+                let order = AtomicAccess::Store.order(args, 2)?;
                 let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let v = as_bool(&arg(args, 1, module, span)?, module, span)?;
                 let Some(a) = sync_atoms_bool().lock().unwrap().get(&id).cloned() else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
                 };
-                a.store(v, Ordering::SeqCst);
+                a.store(v, order);
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.SyncAtomBoolCas" => {
+                let order = AtomicAccess::ReadModifyWrite.order(args, 3)?;
                 let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let expected = as_bool(&arg(args, 1, module, span)?, module, span)?;
                 let desired = as_bool(&arg(args, 2, module, span)?, module, span)?;
                 let Some(a) = sync_atoms_bool().lock().unwrap().get(&id).cloned() else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
                 };
-                let ok = a.compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+                let ok = a
+                    .compare_exchange(expected, desired, order, atomic_cas_failure(order))
+                    .is_ok();
                 Ok(sys_ok(JsonValue::Bool(ok)))
             }
 

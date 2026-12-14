@@ -111,6 +111,7 @@ New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
 
 # /Brepro: reproducible COFF (no TimeDateStamp, no embedded build hash).
 # Individual COFF functions and global data are the self-linker's GC units.
+# Only the Windows sync translation unit opts into MSVC C11 atomics.
 $clFlags = '/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c'
 
 # The freestanding runtime object also needs the real x64 `__chkstk`/`_chkstk`
@@ -126,15 +127,17 @@ foreach ($entry in $sources) {
     }
     Write-Host "[build-aot-runtime] compiling $($entry.Source)"
 
+    $entryFlags = $clFlags
+    if ($entry.Source -eq $syncSource) { $entryFlags += ' /std:c11 /experimental:c11atomics' }
     if ($ready) {
-        $flags = $clFlags.Split(' ')
+        $flags = $entryFlags.Split(' ')
         & $cl @flags $entry.Source "/Fo$($entry.Object)"
         if ($LASTEXITCODE) { throw "cl failed for $($entry.Source) (exit $LASTEXITCODE)" }
     } else {
         # Drive cl through a temp .bat that calls vcvars first, mirroring the
         # Windows AOT link path. /Fo points at the concrete .obj file.
         $bat = Join-Path $env:TEMP ("wang-runtime-{0}.bat" -f [guid]::NewGuid().ToString('N'))
-        $script = "@echo off`r`ncall `"$vcvars`" >nul`r`ncl $clFlags /c `"$($entry.Source)`" /Fo:`"$($entry.Object)`"`r`n"
+        $script = "@echo off`r`ncall `"$vcvars`" >nul`r`ncl $entryFlags /c `"$($entry.Source)`" /Fo:`"$($entry.Object)`"`r`n"
         Set-Content -LiteralPath $bat -Value $script -Encoding ASCII
 
         try {
