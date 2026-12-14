@@ -1,6 +1,8 @@
 //! The fixture is source data only. This group never launches a Wang task.
 #[path = "support/checked_unit_external_timer.rs"]
 mod checked_unit_external_timer;
+#[path = "support/checked_unit_local_deadline.rs"]
+mod checked_unit_local_deadline;
 #[path = "support/checked_unit_parity.rs"]
 mod checked_unit_parity;
 #[path = "support/checked_unit_scheduled.rs"]
