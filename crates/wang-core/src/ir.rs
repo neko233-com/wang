@@ -14,6 +14,7 @@ mod constructor;
 mod field;
 mod matching;
 mod numeric;
+mod packed_record;
 mod propagation;
 mod propagation_temps;
 pub use propagation::ResultPropagation;
@@ -39,6 +40,8 @@ pub use constant_call::{
 };
 pub use constructor::{ConstructorPlan, FieldInitializer};
 pub use field::{CheckedMember, FieldPlan, FieldSlot, FixedFieldIndex};
+pub use packed_record::{packed_record_init, packed_record_read, PackedRecordInit, PackedRecordLayout, PackedRecordRead, PACKED_INDEX_ERROR};
+pub(crate) use packed_record::{PackedDecl, PackedRecords, MAX_PACKED_ROWS};
 pub use crate::layout::ValueFieldKind;
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{

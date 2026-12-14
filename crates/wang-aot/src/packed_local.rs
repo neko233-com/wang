@@ -1,0 +1,90 @@
+//! Private exact-size stack rows for checked immutable packed record locals.
+use super::*;
+use cranelift_codegen::ir::{StackSlotData, StackSlotKind, TrapCode};
+use wang_core::ir::{PackedRecordInit, PackedRecordRead, PACKED_INDEX_ERROR};
+
+impl AotCompiler<'_> {
+    pub(super) fn init_packed_local(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        id: u32,
+        plan: PackedRecordInit<'_>,
+    ) -> Result<(), String> {
+        if state.packed_local.is_some() || state.fallible_task_frame {
+            return Err("invalid checked packed local frame".into());
+        }
+        let layout = plan.layout;
+        let word_ptr = self.module.target_config().pointer_type();
+        let slot = builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            layout.bytes() as u32,
+            layout.align().trailing_zeros() as u8,
+        ));
+        for (row, item) in plan.items.iter().enumerate() {
+            let value = self.expr(builder, state, item)?;
+            if builder.func.dfg.value_type(value) != types::I32X4 {
+                return Err("invalid checked packed local record carrier".into());
+            }
+            for lane in 0..layout.row_words() {
+                let word = builder.ins().extractlane(value, lane as u8);
+                let offset = row * layout.stride() + lane * std::mem::size_of::<u32>();
+                builder
+                    .ins()
+                    .stack_store(word_ptr, word, slot, offset as i32);
+            }
+        }
+        state.packed_local = Some((id, slot));
+        Ok(())
+    }
+
+    pub(super) fn read_packed_local(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        plan: PackedRecordRead<'_>,
+    ) -> Result<Value, String> {
+        let (id, slot) = state
+            .packed_local
+            .ok_or("missing checked packed local stack slot")?;
+        if id != plan.declaration || state.fallible_task_frame {
+            return Err("invalid checked packed local stack read".into());
+        }
+        let layout = plan.layout;
+        let index = self.expr(builder, state, plan.index)?;
+        if builder.func.dfg.value_type(index) != types::I64 {
+            return Err("invalid checked packed local index carrier".into());
+        }
+        let outside = builder.ins().icmp_imm_u(
+            IntCC::UnsignedGreaterThanOrEqual,
+            index,
+            layout.rows() as i64,
+        );
+        let fail = builder.create_block();
+        let read = builder.create_block();
+        builder.ins().brif(outside, fail, &[], read, &[]);
+        builder.switch_to_block(fail);
+        self.emit_fail(builder, PACKED_INDEX_ERROR)?;
+        builder
+            .ins()
+            .trap(TrapCode::user(1).expect("valid trap code"));
+        builder.switch_to_block(read);
+
+        let word_ptr = self.module.target_config().pointer_type();
+        let base = builder.ins().stack_addr(word_ptr, slot, 0);
+        let stride = builder.ins().iconst(types::I64, layout.stride() as i64);
+        let offset = builder.ins().imul(index, stride);
+        let address = builder.ins().iadd(base, offset);
+        let mut value = zero_value(builder, types::I32X4);
+        for lane in 0..layout.row_words() {
+            let bits = builder.ins().load(
+                types::I32,
+                MemFlagsData::trusted(),
+                address,
+                (lane * std::mem::size_of::<u32>()) as i32,
+            );
+            value = builder.ins().insertlane(value, bits, lane as u8);
+        }
+        Ok(value)
+    }
+}

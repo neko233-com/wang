@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 mod register;
+mod packed_local;
 
 use crate::analysis::AnalysisSink;
 use crate::builtins::TaskCancellation;
@@ -292,6 +293,7 @@ pub struct Vm<H: Host> {
     mocks: HashMap<String, Value>,
     call_depth: usize,
     register_words: Vec<i64>,
+    packed_local_words: packed_local::PackedLocalWords,
     profiler: Option<Profiler>,
     profiler_tag: String,
     analysis: Option<AnalysisSink>,
@@ -337,6 +339,7 @@ impl<H: Host> Vm<H> {
             mocks: HashMap::new(),
             call_depth: 0,
             register_words: Vec::new(),
+            packed_local_words: Default::default(),
             profiler: None,
             profiler_tag: "main".to_string(),
             analysis: None,
@@ -1282,7 +1285,10 @@ impl<H: Host> Vm<H> {
             };
             scopes[0].insert(name.clone(), value);
         }
-        self.exec_block(f.module, &mut scopes, body, false)
+        let parent = self.packed_local_words.enter();
+        let outcome = self.exec_block(f.module, &mut scopes, body, false);
+        self.packed_local_words.leave(parent);
+        outcome
     }
 
     fn observe_statement(&mut self) {
@@ -1352,6 +1358,22 @@ impl<H: Host> Vm<H> {
         let span = instruction.span;
         match &instruction.op {
             Statement::Bind { name, init } => {
+                let project = self.project.as_deref()
+                    .ok_or_else(|| RuntimeError::new(module, init.span, "missing checked binding project"))?;
+                if let Some(plan) = crate::ir::packed_record_init(project, init)
+                    .map_err(|e| RuntimeError::new(module, init.span, e))?
+                {
+                    self.packed_local_words.reserve(init.id, plan.layout)
+                        .ok_or_else(|| RuntimeError::new(module, init.span, "invalid packed local frame"))?;
+                    for (index, item) in plan.items.iter().enumerate() {
+                        let Value::Record(value) = self.eval(module, scopes, item)? else {
+                            return Err(RuntimeError::new(module, item.span, "invalid packed local record"));
+                        };
+                        self.packed_local_words.initialize(init.id, plan.layout, index as i64, value)
+                            .ok_or_else(|| RuntimeError::new(module, item.span, "invalid packed local initializer row"))?;
+                    }
+                    return Ok(Flow::Normal);
+                }
                 let value = self.eval(module, scopes, init)?;
                 scopes
                     .last_mut()
@@ -1966,6 +1988,16 @@ impl<H: Host> Vm<H> {
             ExprKind::Index { .. } => {
                 let project = self.project.as_deref()
                     .ok_or_else(|| RuntimeError::new(module, expr.span, "no project for checked indexing"))?;
+                if let Some(plan) = crate::ir::packed_record_read(project, expr)
+                    .map_err(|e| RuntimeError::new(module, expr.span, e))?
+                {
+                    let Value::Int(index) = self.eval(module, scopes, plan.index)? else {
+                        return Err(RuntimeError::new(module, plan.index.span, "expected signed packed record index"));
+                    };
+                    return self.packed_local_words.read(plan.declaration, plan.layout, index)
+                        .map(Value::Record)
+                        .ok_or_else(|| RuntimeError::new(module, expr.span, crate::ir::PACKED_INDEX_ERROR));
+                }
                 if let Some(fixed) = FixedFieldIndex::lower(project, expr)
                     .map_err(|e| RuntimeError::new(module, expr.span, e))?
                 {

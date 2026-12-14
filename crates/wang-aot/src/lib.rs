@@ -49,6 +49,7 @@ mod logging;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
+mod packed_local;
 mod pointer;
 mod reflection;
 mod simd;
@@ -904,6 +905,7 @@ struct FnState {
     cancel_block: Option<Block>,
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
+    packed_local: Option<(u32, cranelift_codegen::ir::StackSlot)>,
     /// String/handle values this statement lowering allocated itself (string
     /// literals and interpolation results). They are freed as soon as a
     /// consuming operation copies them, so loops no longer accumulate one
@@ -921,6 +923,7 @@ impl FnState {
             cancel_block: None,
             fallible_task_frame: false,
             ready_await: None,
+            packed_local: None,
             temps: HashSet::new(),
         }
     }
@@ -2387,6 +2390,9 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<(), String> {
         match stmt {
             Statement::Bind { name, init } => {
+                if let Some(plan) = wang_core::ir::packed_record_init(self.program, init)? {
+                    return self.init_packed_local(builder, state, init.id, plan);
+                }
                 let ty = self.expr_type(init.id)?;
                 let Some(ct) = self.register_type(&ty)? else {
                     return Err("AOT cannot bind a void value".to_string());
@@ -2864,6 +2870,9 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             ExprKind::Index { .. } => {
+                if let Some(plan) = wang_core::ir::packed_record_read(self.program, expr)? {
+                    return self.read_packed_local(builder, state, plan);
+                }
                 if let Some(fixed) = FixedFieldIndex::lower(self.program, expr)? {
                     let packed = self.expr(builder, state, fixed.receiver)?;
                     return self.value_scalar(builder, packed, fixed.slot);

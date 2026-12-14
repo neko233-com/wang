@@ -1,0 +1,68 @@
+struct Pair {
+    x: float32;
+    y: float32;
+}
+
+struct Point {
+    xy: Pair;
+    layer: int32;
+}
+
+var trace: int = 0;
+
+fn mark(tag: int32) -> int32 {
+    trace = trace * 10 + (tag as int);
+    return tag;
+}
+
+fn index_once(index: int) -> int {
+    trace = trace * 10 + 9;
+    return index;
+}
+
+fn octet(index: int) -> Point {
+    let rows: [Point; 8] = [
+    new Point { xy: new Pair { x: 1.0, y: -1.0 }, layer: 1 },
+    new Point { xy: new Pair { x: 2.0, y: -2.0 }, layer: 2 },
+    new Point { xy: new Pair { x: 3.0, y: -3.0 }, layer: 3 },
+    new Point { xy: new Pair { x: 4.0, y: -4.0 }, layer: 4 },
+    new Point { xy: new Pair { x: 5.0, y: -5.0 }, layer: 5 },
+    new Point { xy: new Pair { x: 6.0, y: -6.0 }, layer: 6 },
+    new Point { xy: new Pair { x: 7.0, y: -7.0 }, layer: 7 },
+    new Point { xy: new Pair { x: 8.0, y: -8.0 }, layer: 8 },
+    ];
+    return rows[index];
+}
+
+fn duet(index: int) -> Point {
+    let rows: [Point; 2] = [
+    new Point { xy: new Pair { x: 4.0, y: -4.0 }, layer: mark(1) },
+    new Point { xy: octet(7).xy, layer: mark(2) },
+    ];
+    return rows[index_once(index)];
+}
+
+@test
+fn logical_rows_keep_order_and_value_identity() {
+    trace = 0;
+    let first = duet(0);
+    AssertEq(trace, 129);
+    AssertEq(first.xy.x, 4.0);
+    AssertEq(first.xy.y, -4.0);
+    AssertEq(first.layer, 1);
+    trace = 0;
+    var copied = duet(1);
+    AssertEq(trace, 129);
+    AssertEq(copied.xy.x, 8.0);
+    AssertEq(copied.xy.y, -8.0);
+    AssertEq(copied.layer, 2);
+    copied = octet(3);
+    AssertEq(copied.layer, 4);
+    AssertEq(copied.xy.x, 4.0);
+    AssertEq(first.layer, 1);
+}
+
+fn main() {
+    logical_rows_keep_order_and_value_identity();
+    Io.Println(trace);
+}

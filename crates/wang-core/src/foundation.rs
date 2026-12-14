@@ -24,7 +24,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "layout",
         priority: "P0",
         status: "partial",
-        scope: "struct 可嵌套或内联固定数组字段，共最多 4 个 int32/float32 标量；class 为引用；布局可查。",
+        scope: "struct 可嵌套或内联固定数组字段，共最多 4 个 int32/float32 标量；class 为引用；布局可查。不可变局部记录数组按逻辑步幅存放。",
     },
     Contract {
         id: "ir",
@@ -96,7 +96,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "containers",
         priority: "P0",
         status: "partial",
-        scope: "已有 bytes 和按列连续 int32；通用 List 不能保证紧密存储。",
+        scope: "已有 bytes、按列连续 int32 和受限局部紧密记录数组；通用 List 不能保证紧密存储。",
     },
     Contract {
         id: "simd",

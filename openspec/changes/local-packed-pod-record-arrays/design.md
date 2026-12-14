@@ -1,0 +1,7 @@
+## Design
+
+Bind one explicit outer lexical `let [Record; N]` with 1 through 8 independently checked same-nominal record constructor expressions. This is a checked place, not a general expression value. A binding may only be read with direct signed indexing; the result is an ordinary copy of Record. The initializer and index expressions retain exact checked IDs and evaluation order. The known layout is finalized after existing nominal ValueLayout checking, with exact logical row stride/align and bounds.
+
+The VM only copies row words into invocation-scoped storage in a reusable flat buffer; the normal frame truncates after return or error. No generally accessible Value array/tag or per-element allocation. Native code puts the exact logical footprint in a sized 4-aligned stack slot, explicitly stores and loads only active 32-bit words, and restores zero padding to the temporary record carrier. Dynamic offset is computed after a checked signed-index bounds test. No boxes, references, pointers or schema representation escape. Initializers evaluate left-to-right; a dynamic index is evaluated once.
+
+Existing generic arrays, record field arrays and class/Any/schema/FFI remain unchanged. Whole-array reading, rebind, writes, escaping, nonrecord and mixed nominal elements, nested declarations, async/generic and active scoped failure/continuation paths are expressly rejected. When a source operation is outside this sublanguage it must not silently select a dynamic array implementation.

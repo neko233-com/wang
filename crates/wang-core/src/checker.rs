@@ -2,6 +2,7 @@ mod extensions;
 mod initialization;
 mod initialization_order;
 mod inline_array;
+mod packed_local;
 mod patterns;
 mod generic_class;
 mod specialization;
@@ -468,6 +469,7 @@ pub struct CheckedProject {
     pub functions: HashMap<String, FnDef>,
     pub structs: HashMap<String, StructDef>,
     pub(crate) value_layouts: HashMap<String, crate::layout::ValueLayout>,
+    pub(crate) packed_records: crate::ir::PackedRecords,
     pub interfaces: HashMap<String, InterfaceDef>,
     pub enums: HashMap<String, EnumDef>,
     pub globals: HashMap<String, GlobalDef>,
@@ -540,6 +542,7 @@ impl CheckedProject {
 struct VarInfo {
     ty: Type,
     mutable: bool,
+    packed: Option<ExprId>,
 }
 
 pub fn check(
@@ -579,6 +582,9 @@ pub(crate) fn check_with_watch_bodies(
         diagnostics: Vec::new(),
         current_module: entry,
         scopes: Vec::new(),
+        packed_records: Default::default(),
+        packed_function: None,
+        packed_declared: false,
         current_ret: Type::Void,
         loop_depth: 0,
         in_global_init: false,
@@ -603,6 +609,9 @@ pub(crate) fn check_with_watch_bodies(
     let resume_roots = std::mem::take(&mut checker.resume_roots);
     let mut project = checker.finish();
     let mut diagnostics = crate::layout::check(&mut project);
+    if diagnostics.is_empty() {
+        diagnostics.extend(project.packed_records.finish(&project.value_layouts, &project.modules));
+    }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
@@ -627,6 +636,14 @@ pub(crate) fn check_with_watch_bodies(
     match crate::scoped_failure::check(&project, failure_roots) {
         Ok(functions) => project.fallible_task_functions = functions,
         Err(diagnostics) => return Err(diagnostics),
+    }
+    for decl in project.packed_records.declarations.values() {
+        if project.fallible_task_functions.contains(&decl.function) {
+            diagnostics.push(Diagnostic::error_code(
+                Some(project.modules[decl.module].source.clone()), decl.span,
+                "E_PACKED_LOCAL_CONTEXT", "packed local arrays are not supported in scoped failure or resume bodies",
+            ));
+        }
     }
     diagnostics.extend(crate::hot_schema::check(&project));
     diagnostics.extend(crate::effects::check(&project));
@@ -662,6 +679,9 @@ struct Checker {
     allowed: Option<std::collections::BTreeSet<String>>,
     current_module: usize,
     scopes: Vec<HashMap<String, VarInfo>>,
+    packed_records: crate::ir::PackedRecords,
+    packed_function: Option<String>,
+    packed_declared: bool,
     current_ret: Type,
     loop_depth: usize,
     in_global_init: bool,
@@ -1538,6 +1558,10 @@ impl Checker {
         self.loop_depth = 0;
         self.in_global_init = false;
         self.async_depth = usize::from(f.is_async);
+        self.packed_function = (!f.is_async && !f.is_extern && f.type_params.is_empty()
+            && f.generic_instance.is_none() && f.annotations.is_empty()
+            && f.key == format!("m{}::{}", f.module, f.name)).then(|| f.key.clone());
+        self.packed_declared = false;
         self.scopes.clear();
         self.scopes.push(HashMap::new());
         if let Some((owner, _)) = f.key.rsplit_once("::") {
@@ -1657,6 +1681,7 @@ impl Checker {
             functions: self.functions.clone(),
             structs: self.structs.clone(),
             value_layouts: HashMap::new(),
+            packed_records: self.packed_records.clone(),
             interfaces: self.interfaces.clone(),
             enums: self.enums.clone(),
             globals: self.globals.clone(),
@@ -1910,7 +1935,7 @@ impl Checker {
                 );
                 return;
             }
-            scope.insert(name.to_string(), VarInfo { ty, mutable });
+            scope.insert(name.to_string(), VarInfo { ty, mutable, packed: None });
         }
     }
 
@@ -1955,6 +1980,10 @@ impl Checker {
                 init,
                 span,
             } => {
+                if let Some(annotation) = ty.as_ref().filter(|ty| matches!(ty.kind, TypeRefKind::FixedArray { .. })) {
+                    self.check_packed_local(name, *mutable, annotation, init, *span);
+                    return;
+                }
                 let declared = ty
                     .as_ref()
                     .map(|t| self.resolve_type(t, self.current_module));
@@ -2179,6 +2208,11 @@ impl Checker {
     }
 
     fn check_lvalue(&mut self, e: &Expr) -> Type {
+        if self.packed_binding(e).is_some() || matches!(&e.kind,
+            ExprKind::Index { base, .. } if self.packed_binding(base).is_some())
+        {
+            return self.reject_packed_use(e);
+        }
         let module = self.current_module;
         match &e.kind {
             ExprKind::Ident(name) => {
@@ -2457,6 +2491,9 @@ impl Checker {
             ExprKind::BytesLit(_) => Type::Bytes,
             ExprKind::Ident(name) => {
                 if let Some(local) = self.lookup_local(name) {
+                    if local.packed.is_some() {
+                        return self.reject_packed_use(e);
+                    }
                     return local.ty.clone();
                 }
                 if let Some(ty) = self.lookup_global(module, name).map(|g| g.ty.clone()) {
@@ -2668,6 +2705,9 @@ impl Checker {
                 }
             }
             ExprKind::Index { base, index } => {
+                if let Some(row) = self.check_packed_index(e, base, index) {
+                    return row;
+                }
                 let context = if matches!(base.kind, ExprKind::Field { .. }) {
                     ExprContext::FixedFieldReceiver
                 } else {
@@ -3319,6 +3359,9 @@ impl Checker {
     // ------------------------------------------------------------------
 
     fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Type>) -> Type {
+        if self.packed_binding(callee).is_some() {
+            return self.reject_packed_use(callee);
+        }
         let module = self.current_module;
         if self.result_try_args(call).is_some() {
             self.error_code(module, call.span, "E_RESULT_PROPAGATION_CONTEXT",
