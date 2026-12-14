@@ -131,6 +131,9 @@ uint64_t create_session(WangEngine* vm) {
 #ifdef WANG_BE_WGL_PROBE
 #include "blackengine-windows-wgl.inc"
 #endif
+#ifdef WANG_BE_COOKED_PLAYER
+#include "blackengine-windows-player.inc"
+#endif
 
 void game_probe(WangEngine* vm, const std::filesystem::path& path,
                 [[maybe_unused]] const std::vector<float>& geometry) {
@@ -263,12 +266,16 @@ static int run_probe(int argc, wchar_t** argv) {
 
 #ifdef WANG_BE_WGL_PROBE
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+#ifdef WANG_BE_COOKED_PLAYER
+    return run_cooked_player();
+#else
     int argc = 0;
     auto** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return 1;
     const int result = run_probe(argc, argv);
     LocalFree(argv);
     return result;
+#endif
 }
 #else
 int wmain(int argc, wchar_t** argv) { return run_probe(argc, argv); }

@@ -33,9 +33,17 @@ pwsh -NoProfile -File tests/blackengine-windows-embed.ps1 -BlackEngine <已授�
 
 NEKO233，RTX 5070 Ti / OpenGL 4.6。192×192 实际 GPU 帧，96 个顶点，16,098 个像素不是清屏色；Demo3D 轨道输入后 5,153 个像素改变，重置后整帧 BGRA 回到初始值。这证明真实 Wang 数据贯通原来的 WGL 呈现边界；**不**证明原 Windows player 脚本、完整项目资源、D3D12、可见交互、打包或安装已迁移。
 
+## 已通过：带真实项目资源的独立 Windows Embed 玩家
+
+`pwsh -NoProfile -File tests/blackengine-windows-embed.ps1 -BlackEngine <已授权的本机检出目录> -CookedPlayer` 从 BlackEngine 原始 gameplay graph 的默认组调用原 `cook-scene.ps1`、`cook-texture.ps1` 及现有配对校验。用 MSVC 生成独立 GUI EXE，把原 10 模块模板玩法归档、实际 BE2（21,678 三角，actor 0–4）以及真实双层 BTX2（8×8×2）链接为 PE RCDATA。成品在仅含 `BlackEngineEmbedPlayer.exe` 与 `wang_embed.dll` 的隔离目录运行，无命令行资源路径、外部缓存、模板源码、生成的 Wang C++ 或已安装播放器。
+
+原版键盘映射接收仅投递给自己的隐藏 HWND 的右键、空格、R；原版 WGL 回读实际 320×320 像素。24 tick 后角色 x=1.92，走动改变 1,815 个像素；拾取计 1 分且隐藏目标姿态，改变 1,116 个像素；重置后 BGRA 与初始画面完全一致，程序正常退出。这是有界桌面 GPU 原型，不是运行已有 BlackEngine player、可见窗口操作、完整输入设备覆盖、音频、发行、更新或安装验收。产物仍是**本机 Windows 原生宿主 + Wang VM**。
+
 ## 接下来需要消费者仓库一起改的边界
 
 - 正式接口应由工程声明名称、签名和版本，替换 `Select-String` 搜索 `fn_m0__*` 判断功能/配置的做法。C ABI 的运行时函数查找不替代公开签名和工程能力验证。
 - `BEGameCreate/Destroy/Speed/Frame` 可以分别映射到 Wang 函数、同引擎句柄与独立释放。定长 frame 已用一个真实模板实测，但可选 sprites 的八元组、particles 和 duo 仍缺证据；不能把小型帧的逐项读取结论外推到这些热路径。先验证真实工程输入行为，再根据测量决定是否为大批量数据增加有界缓冲拷贝。
 - `BEGameSnapshot/Restore` 是消费者自身的 BES1/配置/哈希协议。Embed 句柄不是保存格式，也不保证成功替换后旧对象自行迁移。必须由消费者明确选择热状态来源、保留已有快照兼容承诺并验证成功换代与失败回退；不能把 Wang 的可移植标量记录直接当 BES1。
-- 现有 player 的资源打包、WGL/D3D12 接入、可见窗口生命周期、签名验证、实际 EXE/MSI 与真实游戏回放仍归 BlackEngine。这个探针不替代它们，也不验证 Hub、Editor、其他平台或移动设备。
+- 在单独授权的 BlackEngine 工作树修改 `tools/windows/build.ps1`：去掉 `build-cpp --emit-cpp` 及生成符号探测，改为产出 `.wanglib`、独立编译宿主、嵌入明确的资源并携带匹配 DLL。迁移 `emit-host.ps1` 的状态、override、时钟及场景调用，`tools/emit-game.ps1` 的 frame 与可选入口；复用已验证的 WGL/键盘生成器。
+- 发布与开发预览要分开：`tools/build-reload.ps1`、`tools/windows/emit-game-loader.ps1` 与 `tools/game-snapshot.ps1` 还绑定旧 DLL 所有权和 BES1。`tools/emit-particles.ps1` 和 `tools/windows/emit-sync-session.ps1` 也依赖旧生成值，不在此切片。正式 MSI 必须验证 EXE/DLL 同版本的安装、升级、卸载、资源与签名；旧快照必须原样读写或提供经过验证的正式迁移。
+- 现有 player 的资源打包、WGL/D3D12 接入、可见窗口生命周期、签名验证、实际 EXE/MSI 与真实游戏回放仍归 BlackEngine。这个原型不替代它们，也不验证 Hub、Editor、其他平台或移动设备。

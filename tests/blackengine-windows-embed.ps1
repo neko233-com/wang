@@ -5,13 +5,15 @@ param(
     [string] $Wang = './target/debug/wang.exe',
     [string] $Embed = './target/debug/wang_embed.dll',
     [switch] $Gameplay,
-    [switch] $Wgl
+    [switch] $Wgl,
+    [switch] $CookedPlayer
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (!$IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
     throw 'Use a Windows x64 MSVC developer pwsh.'
 }
+if ($CookedPlayer) { $Gameplay = $true; $Wgl = $true }
 if ($Wgl -and !$Gameplay) { throw 'The hidden WGL probe requires the real -Gameplay poses.' }
 $root = Split-Path -Parent $PSScriptRoot
 $consumer = (Get-Item -LiteralPath $BlackEngine).FullName
@@ -26,9 +28,10 @@ try {
     $archive = Join-Path $output 'windows_player.wanglib'
     # Compile the consumer's actual entry and transitive sources; nothing is
     # copied or generated in the consumer repository.
-    & $cli build-lib $source -o $archive
+    if (!$CookedPlayer) { & $cli build-lib $source -o $archive }
 
-    $exe = Join-Path $output 'player-smoke.exe'
+    $name = if ($CookedPlayer) { 'BlackEngineEmbedPlayer.exe' } else { 'player-smoke.exe' }
+    $exe = Join-Path $output $name
     Copy-Item -LiteralPath $library -Destination (Join-Path $output 'wang_embed.dll')
     $compile = @('/nologo','/std:c++17','/EHsc',"/I$(Join-Path $root 'examples/embed')",
                 "/Fo$(Join-Path $output 'host.obj')","/Fe$exe")
@@ -50,8 +53,15 @@ try {
         # presentation adapter. Frame count mode deliberately disables journals.
         & (Join-Path $consumer 'tools/windows/emit-log.ps1') -Unit $unit
         & (Join-Path $consumer 'tools/windows/emit-wgl.ps1') -Unit $unit
+        if ($CookedPlayer) {
+            Add-Content -LiteralPath $unit -Encoding utf8NoBOM -Value '#define WANG_BE_COOKED_PLAYER 1'
+            $keys = & (Join-Path $consumer 'tools/keyboard-map.ps1') -Map $null
+            & (Join-Path $consumer 'tools/windows/emit-keyboard.ps1') -Unit $unit -KeyboardMap $keys
+        }
         Add-Content -LiteralPath $unit -Encoding utf8NoBOM -Value '#include "blackengine-windows-embed.cpp"'
-        & cl.exe @compile /W3 "/I$PSScriptRoot" $unit $imports /link /MACHINE:X64 /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib
+        if (!$CookedPlayer) {
+            & cl.exe @compile /W3 "/I$PSScriptRoot" $unit $imports /link /MACHINE:X64 /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib
+        }
     }
     else {
         & cl.exe @compile /W4 /WX (Join-Path $PSScriptRoot 'blackengine-windows-embed.cpp') $imports /link /MACHINE:X64
@@ -93,15 +103,51 @@ try {
         & $exe $archive $gameArchive
         return
     }
+    if ($CookedPlayer) {
+        $plan = & (Join-Path $consumer 'tools/read-graph.ps1') -Graph (Join-Path $consumer 'assets/gameplay.graph.json')
+        $mesh = Join-Path $output 'arena.bemesh'
+        $tex = Join-Path $output 'arena.betex'
+        $oldCompiler = $env:WANG_EXE
+        try {
+            $env:WANG_EXE = $cli
+            & (Join-Path $consumer 'tools/cook-scene.ps1') -Scene $plan.Selected.scene -Tint $plan.Selected.rgb -OutFile $mesh
+            & (Join-Path $consumer 'tools/cook-texture.ps1') -Texture $plan.Selected.texture -OutFile $tex
+        }
+        finally {
+            $env:WANG_EXE = $oldCompiler
+        }
+        & (Join-Path $consumer 'tools/update-player.ps1') -Scene -ValidatePayload ([IO.File]::ReadAllBytes($mesh)) -PairedTexture ([IO.File]::ReadAllBytes($tex))
+        Push-Location -LiteralPath $output
+        try {
+            @('301 RCDATA "arena.betex"','303 RCDATA "arena.bemesh"','311 RCDATA "demo3d-gameplay.wanglib"') |
+                Set-Content -LiteralPath player.rc -Encoding ascii
+            & rc.exe /nologo /fo player.res player.rc
+            & cl.exe @compile /W3 "/I$PSScriptRoot" $unit $imports player.res /link /MACHINE:X64 /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib
+        }
+        finally {
+            Pop-Location
+        }
+    }
+    $runDir = $output
+    if ($CookedPlayer) {
+        # Prove the executable has no startup dependency on the staged source,
+        # loose archive or cooked assets: only the executable and DLL are present.
+        $runDir = (New-Item -ItemType Directory -Path (Join-Path $output 'isolated-run')).FullName
+        Copy-Item -LiteralPath $exe -Destination (Join-Path $runDir $name)
+        Copy-Item -LiteralPath $library -Destination (Join-Path $runDir 'wang_embed.dll')
+        $exe = Join-Path $runDir $name
+    }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $exe
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
-    $start.WorkingDirectory = $output
+    $start.WorkingDirectory = $runDir
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $start.ArgumentList.Add($archive)
-    $start.ArgumentList.Add($gameArchive)
+    if (!$CookedPlayer) {
+        $start.ArgumentList.Add($archive)
+        $start.ArgumentList.Add($gameArchive)
+    }
     $process = [Diagnostics.Process]::Start($start)
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
