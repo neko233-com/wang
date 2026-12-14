@@ -102,8 +102,49 @@ impl UnitAwait {
             (3, [(_, Task), (_, Task), (_, arc), (_, Type::Bool)]) if owner(arc) => {
                 Some(&[0, 1, 0])
             }
+            (8, [(_, Task)]) => Some(&[0; 8]),
             _ => None,
         }
+    }
+
+    /// The one-capture route is a separate capacity proof, not permission
+    /// for arbitrary 4..8-site graphs. Verify the actual transfer prefixes,
+    /// including the final projection which never enters a spill slot.
+    pub(super) fn valid_spill_profile(project: &CheckedProject, plan: &ContinuationPlan) -> bool {
+        if !plan.is_single_target_sequence() {
+            return true;
+        }
+        const ADDED: [usize; 8] = [3, 2, 2, 2, 1, 1, 1, 0];
+        if plan.sites.len() != ADDED.len() || plan.spills.len() != RESUME_SPILLS {
+            return false;
+        }
+        let mut first = 0;
+        for (site, count) in plan.sites.iter().zip(ADDED) {
+            let Some(unit) = plan.unit_site(site.pc) else {
+                return false;
+            };
+            let end = first + count;
+            let incoming = (1i64 << first) - 1;
+            let outgoing = (1i64 << end) - 1;
+            if project.types.get(unit.match_id as usize) != Some(&Type::Bool)
+                || site.incoming_mask != incoming
+                || site.new_spill_mask != (incoming ^ outgoing)
+                || site.outgoing_mask != outgoing
+                || site.writeback_mask != 0
+            {
+                return false;
+            }
+            let Some(writes) = plan.spills.get(first..end) else {
+                return false;
+            };
+            if let [flag, integers @ ..] = writes {
+                if flag.ty != Type::Bool || integers.iter().any(|s| s.ty != Type::Int(IntTy::I32)) {
+                    return false;
+                }
+            }
+            first = end;
+        }
+        first == plan.spills.len()
     }
 
     fn expression_ids(&self) -> [ExprId; 4] {
@@ -164,6 +205,7 @@ impl UnitAwait {
             || plan.counted_loop.is_some()
             || plan.spills.len() > RESUME_SPILLS
             || plan.unit_sites().count() != plan.sites.len()
+            || !Self::valid_spill_profile(project, plan)
             || worker.params.len() != plan.slots.len()
             || worker
                 .params

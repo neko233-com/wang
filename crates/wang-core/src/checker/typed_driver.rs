@@ -49,7 +49,12 @@ fn private_driver(f: &FnDef) -> bool {
 
 impl Obligations {
     pub(super) fn prove(mut self, project: &mut CheckedProject) -> Result<(), Vec<Diagnostic>> {
-        if self.starts.is_empty() {
+        let mut drains = project
+            .resumable_tasks
+            .iter()
+            .filter(|(_, plan)| plan.is_single_target_sequence())
+            .peekable();
+        if self.starts.is_empty() && drains.peek().is_none() {
             return Ok(());
         }
         let error = |span, message: &str| {
@@ -60,6 +65,31 @@ impl Obligations {
                 message,
             )]
         };
+        // A full-capacity observer deliberately discards its handle. The
+        // one bare start belongs to the root body itself, not a helper,
+        // detached main invocation, nested region or named local.
+        for (key, _) in drains {
+            let mut starts = project
+                .async_starts
+                .iter()
+                .filter(|(_, start)| start.target == *key);
+            let direct = starts.next().is_some_and(|(&id, _)| {
+                project
+                    .main_key()
+                    .and_then(|entry| project.functions[&entry].body.as_ref())
+                    .is_some_and(|body| {
+                        body.stmts
+                            .iter()
+                            .any(|stmt| matches!(stmt, Stmt::Expr(e) if e.id == id))
+                    })
+            });
+            if !direct || starts.next().is_some() {
+                return Err(error(
+                    project.functions[key].span,
+                    "a single-target Unit sequence needs one discarded direct call in main",
+                ));
+            }
+        }
         let mut drivers = Calls::new();
         // Only an immutable, root-level binding in a private synchronous
         // function can transfer this launch obligation to the enclosing main.
@@ -121,7 +151,7 @@ impl Obligations {
             if name == "main" {
                 return Err(error(
                     project.functions[&key].span,
-                    "main owns a synchronous driver and cannot itself be called or passed as a value",
+                    "main owns a checked drain and cannot itself be called or passed as a value",
                 ));
             }
             let Some(calls) = drivers.get_mut(&key) else {
