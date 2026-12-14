@@ -1,0 +1,7 @@
+pub enum Tag {
+    Ready = 303,
+}
+
+pub let Total: int = 804;
+
+pub let Marker: string = "field-prune-marker-21f4036d";

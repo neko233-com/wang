@@ -3,6 +3,7 @@
 //! bytes are payload: e.g. three float32 fields occupy bytes 0..12, not 0..16.
 //! The unused register lanes stay zero and are not part of the data layout.
 use super::*;
+use wang_core::checker::StructDef;
 use wang_core::layout::{value_layout, ValueLayout};
 use wang_core::types::{FloatTy, IntTy};
 
@@ -25,12 +26,8 @@ impl AotCompiler<'_> {
         cl_type(ty)
     }
 
-    fn register_layout(&self, key: &str) -> Result<ValueLayout, String> {
-        let def = self
-            .program
-            .structs
-            .get(key)
-            .ok_or("missing value struct definition")?;
+    fn register_layout(&self, def: &StructDef) -> Result<ValueLayout, String> {
+        let key = &def.key;
         let layout = value_layout(def)?;
         // Do not silently reinterpret a future layout as four packed words.
         if !(1..=4).contains(&layout.fields.len())
@@ -55,7 +52,7 @@ impl AotCompiler<'_> {
         plan: ConstructorPlan<'_>,
     ) -> Result<Value, String> {
         let key = &plan.definition.key;
-        let layout = self.register_layout(key)?;
+        let layout = self.register_layout(plan.definition)?;
         let mut packed = zero_value(builder, types::I32X4);
         for init in plan.initializers() {
             let init = init?;
@@ -101,19 +98,21 @@ impl AotCompiler<'_> {
         &self,
         builder: &mut FunctionBuilder,
         packed: Value,
-        key: &str,
+        definition: &StructDef,
         name: &str,
+        slot: FieldSlot<'_>,
     ) -> Result<Value, String> {
-        let layout = self.register_layout(key)?;
+        let key = &definition.key;
+        let layout = self.register_layout(definition)?;
         let field = layout
             .fields
-            .iter()
-            .find(|field| field.name == name)
+            .get(slot.index)
+            .filter(|field| field.name == name)
             .ok_or_else(|| format!("AOT missing field `{key}.{name}`"))?;
         let bits = builder.ins().extractlane(packed, (field.offset / 4) as u8);
-        match self.struct_field_type(key, name) {
-            Type::Int(IntTy::I32) => Ok(builder.ins().sextend(types::I64, bits)),
-            Type::Float(FloatTy::F32) => {
+        match slot.value_kind() {
+            Some(ValueFieldKind::Int32) => Ok(builder.ins().sextend(types::I64, bits)),
+            Some(ValueFieldKind::Float32) => {
                 let float = builder.ins().bitcast(types::F32, MemFlagsData::new(), bits);
                 Ok(builder.ins().fpromote(types::F64, float))
             }

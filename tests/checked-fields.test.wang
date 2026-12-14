@@ -1,0 +1,57 @@
+import "fixtures/checked-field-reads/first.wang" as a;
+import "fixtures/checked-field-reads/second.wang" as b;
+import "fixtures/checked-field-reads/unused.wang" as unused;
+
+var receiver_count: int = 0;
+
+fn touch_a() -> a.Cell {
+    receiver_count += 1;
+    Io.Println("class a");
+    return a.Shared;
+}
+
+fn touch_b() -> b.Cell {
+    receiver_count += 1;
+    Io.Println("class b");
+    return b.Shared;
+}
+
+fn vector() -> b.Pair {
+    receiver_count += 1;
+    Io.Println("record");
+    return new b.Pair { weight: 2.5, key: -7 };
+}
+
+@test
+fn checked_reads() {
+    let first = touch_a().score;
+    AssertEq(first, 31);
+    Io.Println(first);
+    let second = touch_b().score;
+    AssertEq(second, 61);
+    Io.Println(second);
+    let pair = vector();
+    AssertEq(pair.key, -7);
+    AssertEq(pair.weight, 2.5);
+    Io.Println(pair.key);
+    Io.Println(pair.weight);
+    Io.Println(a.Tag.Ready);
+    Io.Println(b.Tag.Ready);
+    let before_switch = a.Total + a.Switch();
+    AssertEq(before_switch, 14);
+    AssertEq(a.Total, 30);
+    Io.Println(before_switch);
+    Io.Println(a.Total);
+    let alias = touch_a();
+    alias.score += 5;
+    AssertEq(a.Shared.score, 36);
+    Io.Println(a.Shared.score);
+    let a = new b.Cell { score: 91, ratio: 1.25 };
+    AssertEq(a.score, 91);
+    Io.Println(a.score);
+    AssertEq(receiver_count, 4);
+}
+
+fn main() {
+    checked_reads();
+}

@@ -10,10 +10,10 @@ use crate::ast::*;
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::host::Host;
 use crate::ir::{
-    executable_body, Body, Call, CallTarget, ConstructorPlan, FloatRelation, IndexKind,
+    executable_body, Body, Call, CallTarget, ConstructorPlan, FieldPlan, FloatRelation, IndexKind,
     IndexOutOfBounds, IndexPlan, Instruction, IntegerArithmeticError, Jump, MatchPlan, NumericTrap,
     PatternPlan, Place, SequenceKind, SequenceLiteralPlan, Statement, StoreValue, TextOperand,
-    TextPlan,
+    TextPlan, ValueFieldKind,
 };
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
@@ -1342,50 +1342,47 @@ impl<H: Host> Vm<H> {
                 "range expressions are only valid in `for` loops",
             )),
             ExprKind::Call { .. } => self.eval_call(module, scopes, expr),
-            ExprKind::Field { base, name } => {
-                let res = self.resolution(expr.id);
-                if let Res::EnumVariant { value, .. } = &res {
-                    return Ok(Value::Int(*value));
-                }
-                if let Res::Global { module, name } = res {
-                    let key = format!("m{}::{}", module, name);
-                    return self.globals.get(&key).cloned().ok_or_else(|| {
-                        RuntimeError::new(module, expr.span, format!("unknown global `{}`", name))
-                    });
-                }
-                let target = self.eval(module, scopes, base)?;
-                match target {
-                    Value::Record(bits) => {
-                        let Type::Struct(key) = self.expr_type(base.id) else {
-                            return Err(RuntimeError::new(module, expr.span, "missing value struct type"));
-                        };
-                        let field = self.project.as_ref()
-                            .and_then(|p| p.structs.get(&key))
-                            .filter(|s| s.is_value)
-                            .and_then(|s| s.fields.iter().enumerate().find(|(_, (n, _, _))| n == name));
-                        match field {
-                            Some((i, (_, Type::Int(_), _))) if i < bits.len() => {
-                                Ok(Value::Int(i64::from(bits[i] as i32)))
-                            }
-                            Some((i, (_, Type::Float(FloatTy::F32), _))) if i < bits.len() => {
-                                Ok(Value::Float(f64::from(f32::from_bits(bits[i]))))
-                            }
-                            _ => Err(RuntimeError::new(module, expr.span,
-                                format!("invalid value struct field `{name}`"))),
+            ExprKind::Field { .. } => {
+                let project = self.project.as_deref()
+                    .ok_or_else(|| RuntimeError::new(module, expr.span, "no program loaded"))?;
+                let plan = FieldPlan::lower(project, expr)
+                    .map_err(|message| RuntimeError::new(module, expr.span, message))?;
+                match plan {
+                    FieldPlan::EnumConstant { value, .. } => Ok(Value::Int(value)),
+                    FieldPlan::Global { module, name } => {
+                        let key = format!("m{module}::{name}");
+                        self.globals.get(&key).cloned().ok_or_else(|| {
+                            RuntimeError::new(module, expr.span, format!("unknown global `{name}`"))
+                        })
+                    }
+                    FieldPlan::Instance(member) => {
+                        // Keep only the source operand and scalar slot metadata
+                        // over evaluation, never a stale project definition.
+                        let (base, name, slot) = (member.receiver, member.name, member.record_slot());
+                        match self.eval(module, scopes, base)? {
+                            Value::Record(bits) => match slot {
+                                Some((i, ValueFieldKind::Int32)) if i < bits.len() => {
+                                    Ok(Value::Int(i64::from(bits[i] as i32)))
+                                }
+                                Some((i, ValueFieldKind::Float32)) if i < bits.len() => {
+                                    Ok(Value::Float(f64::from(f32::from_bits(bits[i]))))
+                                }
+                                _ => Err(RuntimeError::new(
+                                    module, expr.span, format!("invalid value struct field `{name}`"),
+                                )),
+                            },
+                            Value::Obj(obj) => obj.borrow().get(name).cloned().ok_or_else(|| {
+                                RuntimeError::new(
+                                    module, expr.span, format!("object has no field `{name}`"),
+                                )
+                            }),
+                            other => Err(RuntimeError::new(
+                                module,
+                                expr.span,
+                                format!("cannot read field `{name}` from `{}`", other.type_name()),
+                            )),
                         }
                     }
-                    Value::Obj(obj) => obj.borrow().get(name).cloned().ok_or_else(|| {
-                        RuntimeError::new(
-                            module,
-                            expr.span,
-                            format!("object has no field `{}`", name),
-                        )
-                    }),
-                    other => Err(RuntimeError::new(
-                        module,
-                        expr.span,
-                        format!("cannot read field `{}` from `{}`", name, other.type_name()),
-                    )),
                 }
             }
             ExprKind::Index { .. } => {

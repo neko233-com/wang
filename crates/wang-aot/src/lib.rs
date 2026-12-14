@@ -29,6 +29,7 @@ use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
 use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
+use wang_core::ir::{CheckedMember, FieldPlan, FieldSlot, ValueFieldKind};
 use wang_core::ir::{
     executable_body, Body, BufferText, Call, CallTarget, ConstructorPlan, Division, DivisionResult,
     FloatRelation, IndexPlan, IndexStorage, Inputs, Integer, Jump, LoopId, MatchPlan, NumericTrap,
@@ -2242,19 +2243,23 @@ impl<'a> AotCompiler<'a> {
                 self.match_value(builder, state, plan, &ty)
             }
             ExprKind::Range { .. } => Err("AOT ranges are only supported in `for`".to_string()),
-            ExprKind::Field { base, name } => {
-                if let Some(Res::EnumVariant { module, value }) = self.program.resolutions.get(expr.id as usize) {
-                    if let Some(name) = self.pruned_modules.get(module) {
-                        return Err(format!("AOT: module `{name}` is pruned from the product; enum constant cannot be compiled"));
+            ExprKind::Field { .. } => {
+                let plan = FieldPlan::lower(self.program, expr)
+                    .map_err(|error| format!("AOT {error}"))?;
+                match plan {
+                    FieldPlan::EnumConstant { module, value } => {
+                        if let Some(name) = self.pruned_modules.get(&module) {
+                            return Err(format!("AOT: module `{name}` is pruned from the product; enum constant cannot be compiled"));
+                        }
+                        Ok(builder.ins().iconst(types::I64, value))
                     }
-                    return Ok(builder.ins().iconst(types::I64, *value));
+                    FieldPlan::Global { module, name } => {
+                        let address = self.global_address(builder, &format!("m{module}::{name}"))?;
+                        let ct = cl_type(&ty)?.ok_or("void global")?;
+                        Ok(builder.ins().load(ct.ir(), MemFlagsData::trusted(), address, 0))
+                    }
+                    FieldPlan::Instance(member) => self.field_access(builder, state, member),
                 }
-                if let Some(Res::Global { module, name }) = self.program.resolutions.get(expr.id as usize) {
-                    let address = self.global_address(builder, &format!("m{module}::{name}"))?;
-                    let ct = cl_type(&ty)?.ok_or("void global")?;
-                    return Ok(builder.ins().load(ct.ir(), MemFlagsData::trusted(), address, 0));
-                }
-                self.field_access(builder, state, base, name)
             }
             ExprKind::Index { .. } => {
                 let plan = IndexPlan::lower(expr, &self.program.types)
@@ -2292,14 +2297,6 @@ impl<'a> AotCompiler<'a> {
             .iter()
             .position(|(n, _, _)| n == name)
             .ok_or_else(|| format!("AOT struct `{}` has no field `{}`", def.name, name))
-    }
-
-    fn struct_field_type(&self, key: &str, name: &str) -> Type {
-        self.program
-            .structs
-            .get(key)
-            .and_then(|def| def.field_type(name).cloned())
-            .unwrap_or(Type::Void)
     }
 
     fn slot_from_value(
@@ -2432,24 +2429,20 @@ impl<'a> AotCompiler<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        base: &Expr,
-        name: &str,
+        member: CheckedMember<'_, '_>,
     ) -> Result<Value, String> {
-        let base_ty = self.expr_type(base.id)?;
-        let obj = self.expr(builder, state, base)?;
-        let Type::Struct(key) = base_ty else {
-            return Err(format!("AOT field access on non-struct `{}`", base_ty));
-        };
-        if self.is_value_key(&key) {
-            return self.value_field(builder, obj, &key, name);
+        let obj = self.expr(builder, state, member.receiver)?;
+        let field = member.slot().ok_or_else(|| {
+            format!("AOT struct `{}` has no field `{}`", member.definition.name, member.name)
+        })?;
+        if member.definition.is_value {
+            return self.value_field(builder, obj, member.definition, member.name, field);
         }
-        let idx = self.struct_field_index(&key, name)?;
-        let idx_v = builder.ins().iconst(types::I64, idx as i64);
+        let idx = builder.ins().iconst(types::I64, field.index as i64);
         let slot = self
-            .call_runtime(builder, self.runtime.obj_get, &[obj, idx_v])
+            .call_runtime(builder, self.runtime.obj_get, &[obj, idx])
             .ok_or_else(|| "AOT obj_get returned no slot".to_string())?;
-        let field_ty = self.struct_field_type(&key, name);
-        Ok(self.value_from_slot(builder, slot, &field_ty))
+        Ok(self.value_from_slot(builder, slot, field.ty))
     }
 
     // See bytes_runtime.inc. Buffers and views use the binary-safe (data,len)

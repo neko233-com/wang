@@ -1,0 +1,15 @@
+pub class Cell {
+    score: int;
+    ratio: float64;
+}
+
+pub struct Pair {
+    key: int32;
+    weight: float32;
+}
+
+pub enum Tag {
+    Ready = 90,
+}
+
+pub let Shared: Cell = new Cell { score: 61, ratio: 1.0 };

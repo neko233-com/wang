@@ -7,6 +7,7 @@ use crate::Span;
 
 mod call;
 mod constructor;
+mod field;
 mod matching;
 mod numeric;
 mod sequence;
@@ -18,6 +19,7 @@ mod text;
 pub use text::{BufferText, TextOperand, TextPlan};
 pub use call::{Call, CallTarget, SpawnTargetError};
 pub use constructor::{ConstructorPlan, FieldInitializer};
+pub use field::{CheckedMember, FieldPlan, FieldSlot, ValueFieldKind};
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{float_remainder, Division, DivisionResult, DivisorRepair, FloatRelation, NumericTrap};
 pub use sequence::{IndexKind, IndexPlan, IndexStorage, SequenceKind, SequenceLiteralPlan};
