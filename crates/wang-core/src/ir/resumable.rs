@@ -305,7 +305,7 @@ impl ContinuationPlan {
     /// A missing projection on a typed graph is invalid, never a legacy Join.
     pub fn unit_site(&self, pc: ResumePc) -> Option<&super::UnitAwait> {
         let first = self.unit_await.as_ref()?;
-        if pc == ResumePc::FIRST { Some(first) } else { self.unit_tail.get(pc.number() - 2) }
+        if pc == ResumePc::FIRST { Some(first) } else { self.unit_tail.get(pc.number().checked_sub(2)?) }
     }
 
     pub(crate) fn unit_sites(&self) -> impl Iterator<Item = &super::UnitAwait> {
@@ -582,9 +582,9 @@ impl ContinuationPlan {
         pairs: Vec<(usize, super::UnitAwait)>,
     ) -> Result<Self, String> {
         let body = &worker.body.as_ref().ok_or("missing Unit body")?.stmts;
-        if !super::UnitAwait::admits_captures(worker, pairs.len())
-            || !matches!(pairs.first(), Some((0, _)))
-        {
+        let route = super::UnitAwait::route(worker, pairs.len())
+            .ok_or("unsupported Unit capture or suspension layout")?;
+        if !matches!(pairs.first(), Some((0, _))) {
             return Err("unsupported Unit capture or suspension layout".into());
         }
         let slots = worker.params.iter().map(|(_, ty)| Self::slot(ty))
@@ -595,13 +595,14 @@ impl ContinuationPlan {
             let wait = body.get(ordinal).and_then(Self::await_binding).ok_or("missing Unit wait")?;
             let ExprKind::Await(task) = &wait.kind else { return Err("missing Unit operand".into()); };
             let slot = Self::capture_index(project, worker, task)?;
-            if slot != sites.len() || wait.id != unit.await_id || task.id != unit.operand {
-                return Err("Unit waits must observe their captured Task parameters in order".into());
+            let index = sites.len();
+            if route.get(index) != Some(&slot) || wait.id != unit.await_id || task.id != unit.operand {
+                return Err("Unit waits must observe the certified Task slot for each PC".into());
             }
             let pc = Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT,
                 ordinal..body.len(), slot, None)?;
-            if slot > 0 {
-                let previous = &mut sites[slot - 1];
+            if index > 0 {
+                let previous = &mut sites[index - 1];
                 previous.range.end = ordinal;
                 previous.edge = ResumeEdge::Jump(pc);
             }

@@ -1,6 +1,7 @@
 mod extensions;
 mod initialization;
 mod typed_async;
+mod typed_driver;
 mod initialization_order;
 mod inline_array;
 mod packed_local;
@@ -488,6 +489,7 @@ pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, (String, CheckedTaskLeafLink)>,
     async_starts: std::collections::BTreeMap<ExprId, crate::ir::AsyncStart>,
+    async_driver_calls: typed_driver::Calls,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
@@ -638,6 +640,7 @@ pub(crate) fn check_with_watch_bodies(
         checked_task_leaf_candidates: Vec::new(),
         async_depth: 0,
         async_entry: false,
+        driver_obligations: Default::default(),
         async_starts: Default::default(),
         generic_params: std::collections::HashSet::new(),
         scalar_specialization: Default::default(),
@@ -721,6 +724,7 @@ pub(crate) fn check_with_watch_bodies(
     }
     if crate::ir::TYPED_ASYNC_ENABLED {
         typed_async::check(&mut project)?;
+        checker.driver_obligations.prove(&mut project)?;
     }
     let mut checked_leaves = HashMap::new();
     for (site, key, link) in checked_task_leaf_candidates {
@@ -793,6 +797,7 @@ struct Checker {
     checked_task_leaf_candidates: Vec<(ExprId, String, CheckedTaskLeafLink)>,
     async_depth: usize,
     async_entry: bool,
+    driver_obligations: typed_driver::Obligations,
     async_starts: std::collections::BTreeMap<ExprId, crate::ir::AsyncStart>,
     generic_params: std::collections::HashSet<String>,
     scalar_specialization: specialization::ScalarSpecialization,
@@ -1784,6 +1789,7 @@ impl Checker {
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
             async_starts: std::mem::take(&mut self.async_starts),
+            async_driver_calls: Default::default(),
             resumable_tasks: HashMap::new(),
             const_eval_returns: HashMap::new(),
             modules,

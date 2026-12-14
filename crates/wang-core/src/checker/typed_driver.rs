@@ -1,0 +1,157 @@
+//! A synchronous helper does not own a new queue or scope. Collect the
+//! unshadowed source edges while lexical scopes are available, then certify
+//! *all* references after every worker and its cleanup graph have been proved.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) type Calls = BTreeMap<String, BTreeSet<ExprId>>;
+
+#[derive(Default)]
+pub(super) struct Obligations {
+    pub(super) starts: BTreeMap<ExprId, Span>,
+    pub(super) main_calls: BTreeSet<ExprId>,
+}
+
+impl CheckedProject {
+    pub fn is_async_driver(&self, key: &str) -> bool {
+        self.async_driver_calls.contains_key(key)
+    }
+
+    /// The ID belongs to the invocation, not the callee identifier, the
+    /// worker start inside the driver, or another call to a similar function.
+    pub fn is_async_driver_call(&self, id: ExprId, module: usize, name: &str) -> bool {
+        module == self.entry
+            && !self.async_driver_calls.is_empty()
+            && matches!(self.resolutions.get(id as usize),
+                Some(Res::Fn {module: owner, name: target, is_extern: false, ..})
+                    if *owner == module && target == name)
+            && self
+                .async_driver_calls
+                .get(&format!("m{module}::{name}"))
+                .is_some_and(|calls| calls.contains(&id))
+    }
+}
+
+fn private_driver(f: &FnDef) -> bool {
+    !f.is_async
+        && !f.is_extern
+        && !f.is_pub
+        && f.name != "main"
+        && f.key == format!("m{}::{}", f.module, f.name)
+        && f.ret == Type::Void
+        && matches!(f.params.as_slice(), [(_, Type::Int(IntTy::I64))])
+        && f.annotations.is_empty()
+        && f.type_params.is_empty()
+        && f.generic_instance.is_none()
+        && f.mutable_params.is_empty()
+        && f.take_params.is_empty()
+}
+
+impl Obligations {
+    pub(super) fn prove(mut self, project: &mut CheckedProject) -> Result<(), Vec<Diagnostic>> {
+        if self.starts.is_empty() {
+            return Ok(());
+        }
+        let error = |span, message: &str| {
+            vec![Diagnostic::error_code(
+                Some(project.modules[project.entry].source.clone()),
+                span,
+                "E_ASYNC_UNPROVEN",
+                message,
+            )]
+        };
+        let mut drivers = Calls::new();
+        // Only an immutable, root-level binding in a private synchronous
+        // function can transfer this launch obligation to the enclosing main.
+        for f in project
+            .functions
+            .values()
+            .filter(|f| f.module == project.entry && private_driver(f))
+        {
+            let Some(body) = &f.body else { continue };
+            for stmt in &body.stmts {
+                let Stmt::Let {
+                    init,
+                    mutable: false,
+                    ty: None,
+                    ..
+                } = stmt
+                else {
+                    continue;
+                };
+                if self.starts.remove(&init.id).is_none() {
+                    continue;
+                }
+                let proved = project
+                    .async_start(init.id)
+                    .and_then(|start| project.continuation(&start.target))
+                    .is_some_and(|plan| plan.unit_await.is_some() && plan.sites.len() == 3);
+                if !proved || drivers.insert(f.key.clone(), BTreeSet::new()).is_some() {
+                    return Err(error(
+                        init.span,
+                        "a synchronous driver must bind exactly one three-site Unit observer",
+                    ));
+                }
+            }
+        }
+        if let Some((_, span)) = self.starts.first_key_value() {
+            return Err(error(
+                *span,
+                "a non-main Unit start requires a private synchronous (int) driver and a root let",
+            ));
+        }
+
+        // Index every resolved reference, including code after a return,
+        // uncalled helpers, callbacks, spawn and Task.Launch operands.
+        for (index, resolution) in project.resolutions.iter().enumerate() {
+            let (module, name) = match resolution {
+                Res::Fn { module, name, .. }
+                | Res::FnRef { module, name }
+                | Res::Extension { module, name }
+                | Res::ReadWindow {
+                    module,
+                    reader: name,
+                } => (*module, name),
+                _ => continue,
+            };
+            if module != project.entry {
+                continue;
+            }
+            let key = format!("m{module}::{name}");
+            if name == "main" {
+                return Err(error(
+                    project.functions[&key].span,
+                    "main owns a synchronous driver and cannot itself be called or passed as a value",
+                ));
+            }
+            let Some(calls) = drivers.get_mut(&key) else {
+                continue;
+            };
+            let id = index as ExprId;
+            if !matches!(
+                resolution,
+                Res::Fn {
+                    is_extern: false,
+                    ..
+                }
+            ) || !self.main_calls.contains(&id)
+            {
+                return Err(error(
+                    project.functions[&key].span,
+                    "a synchronous driver requires an unshadowed direct statement in main",
+                ));
+            }
+            calls.insert(id);
+        }
+        for (key, calls) in &drivers {
+            if calls.is_empty() {
+                return Err(error(
+                    project.functions[key].span,
+                    "a synchronous driver is not called by main",
+                ));
+            }
+        }
+        project.async_driver_calls = drivers;
+        Ok(())
+    }
+}

@@ -57,9 +57,8 @@ impl ChildStart {
     }
 }
 
-/// A captured Unit task is neither a deadline created in a start step nor
-/// a child producing an int32. This proof binds its first and only resume
-/// to the same checked local in both backends.
+/// Each captured Unit observation binds one PC to one checked local. The
+/// same Task may recur, but no expression identity or ticket may recur.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitAwait {
     pub binding: String,
@@ -70,36 +69,45 @@ pub struct UnitAwait {
 }
 
 impl UnitAwait {
-    /// Captured Unit frames use the existing four fixed lanes. The second
-    /// dependency is allowed only together with its own authenticated PC.
-    pub(crate) fn admits_captures(worker: &FnDef, sites: usize) -> bool {
-        let [(_, Type::Task), (_, handle), rest @ ..] = worker.params.as_slice() else {
-            return false;
-        };
+    /// The checked source and both backends use one capture/PC certificate.
+    /// A target slot is not a statement index: the third site may re-observe
+    /// slot zero with a new delivery. Never infer this from handle equality.
+    pub(super) fn route(worker: &FnDef, sites: usize) -> Option<&'static [usize]> {
+        use Type::Task;
         let owner = |ty: &Type| matches!(ty,Type::Arc(t) if **t == Type::Int(IntTy::I64));
+        let channel = |ty: &Type| matches!(ty,Type::Channel(t) if **t == Type::Int(IntTy::I64));
         let scalar = |ty: &Type| ContinuationPlan::slot(ty) == Some(ResumeSlot::Scalar);
-        if sites == 2 {
-            if *handle != Type::Task {
-                return false;
+        match (sites, worker.params.as_slice()) {
+            (1, [(_, Task), (_, handle), rest @ ..])
+                if (owner(handle)
+                    || matches!(handle, Type::Channel(t) if matches!(**t, Type::Int(IntTy::I32 | IntTy::I64))))
+                    && rest.len() <= 2
+                    && rest
+                        .iter()
+                        .enumerate()
+                        .all(|(i, (_, ty))| scalar(ty) || (i == 0 && owner(ty))) =>
+            {
+                Some(&[0])
             }
-            let channel = |ty: &Type| matches!(ty,Type::Channel(t) if **t == Type::Int(IntTy::I64));
-            return match rest {
-                [(_, output)] => channel(output),
-                [(_, output), (_, extra)] => {
-                    (channel(output) && owner(extra))
-                        || (owner(output) && *extra == Type::Int(IntTy::I64))
-                }
-                _ => false,
-            };
+            (2, [(_, Task), (_, Task), (_, output)]) if channel(output) => Some(&[0, 1]),
+            (2, [(_, Task), (_, Task), (_, output), (_, extra)])
+                if (channel(output) && owner(extra))
+                    || (owner(output) && *extra == Type::Int(IntTy::I64)) =>
+            {
+                Some(&[0, 1])
+            }
+            (3, [(_, Task), (_, Task), (_, Task), (_, output)]) if channel(output) => {
+                Some(&[0, 1, 2])
+            }
+            (3, [(_, Task), (_, Task), (_, arc), (_, Type::Bool)]) if owner(arc) => {
+                Some(&[0, 1, 0])
+            }
+            _ => None,
         }
-        sites == 1
-            && (owner(handle)
-                || matches!(handle,Type::Channel(t) if matches!(**t,Type::Int(IntTy::I32 | IntTy::I64))))
-            && rest.len() <= 2
-            && rest
-                .iter()
-                .enumerate()
-                .all(|(index, (_, ty))| scalar(ty) || (index == 0 && owner(ty)))
+    }
+
+    fn expression_ids(&self) -> [ExprId; 4] {
+        [self.await_id, self.operand, self.match_id, self.subject_id]
     }
 
     /// Only this exact, payload-free nominal match has no runtime pattern
@@ -155,7 +163,6 @@ impl UnitAwait {
             || plan.deadline_start.is_some()
             || plan.counted_loop.is_some()
             || plan.spills.len() > RESUME_SPILLS
-            || !Self::admits_captures(worker, plan.sites.len())
             || plan.unit_sites().count() != plan.sites.len()
             || worker.params.len() != plan.slots.len()
             || worker
@@ -166,6 +173,9 @@ impl UnitAwait {
         {
             return false;
         }
+        let Some(route) = Self::route(worker, plan.sites.len()) else {
+            return false;
+        };
         let Ok(Some(body)) = executable_body(project, worker) else {
             return false;
         };
@@ -181,8 +191,9 @@ impl UnitAwait {
                 return false;
             };
             let incoming = (1i64 << spill_count) - 1;
+            let ids = unit.expression_ids();
             if site.pc.number() != index + 1
-                || site.task_slot != index
+                || route.get(index) != Some(&site.task_slot)
                 || site.region != ResumeRegion::ROOT
                 || site.range.start != start
                 || site.alternate_task.is_some()
@@ -190,12 +201,13 @@ impl UnitAwait {
                 || site.incoming_mask != incoming
                 || site.writeback_mask != 0
                 || site.await_id != unit.await_id
-                || !matches!(worker.params.get(index),Some((name, Type::Task)) if name == &unit.binding)
-                || (index > 0
-                    && (unit.await_id == self.await_id
-                        || unit.operand == self.operand
-                        || unit.match_id == self.match_id
-                        || unit.subject_id == self.subject_id))
+                || !matches!(worker.params.get(site.task_slot),Some((name, Type::Task)) if name == &unit.binding)
+                || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
+                || plan
+                    .unit_sites()
+                    .take(index)
+                    .flat_map(Self::expression_ids)
+                    .any(|old| ids.contains(&old))
                 || !unit.matches_step(project, worker, step)
             {
                 return false;
