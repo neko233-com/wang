@@ -378,8 +378,8 @@ fn prove_unit(
     let mut pairs = Vec::new();
     for (ordinal, statement) in body.iter().enumerate() {
         if matches!(statement, Stmt::Let {init,..} if matches!(init.kind,ExprKind::Await(_))) {
-            if pairs.len() == 3 {
-                return Err("at most three sequential captured Unit awaits are supported".into());
+            if pairs.len() == crate::ir::MAX_RESUME_SITES {
+                return Err("a Unit continuation exceeds eight suspension sites".into());
             }
             let unit = prove_unit_pair(project, f, &body[ordinal..])?;
             pairs.push((ordinal, unit));

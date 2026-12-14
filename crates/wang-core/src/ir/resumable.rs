@@ -308,6 +308,10 @@ impl ContinuationPlan {
         if pc == ResumePc::FIRST { Some(first) } else { self.unit_tail.get(pc.number().checked_sub(2)?) }
     }
 
+    pub(crate) fn is_single_target_sequence(&self) -> bool {
+        self.unit_await.is_some() && self.slots == [ResumeSlot::Task]
+    }
+
     pub(crate) fn unit_sites(&self) -> impl Iterator<Item = &super::UnitAwait> {
         self.unit_await.iter().chain(self.unit_tail.iter())
     }
@@ -608,7 +612,11 @@ impl ContinuationPlan {
             }
             units.push(unit);
         }
-        Self::finish_regions(project, worker, slots, sites, None, units)
+        let plan = Self::finish_regions(project, worker, slots, sites, None, units)?;
+        if !super::UnitAwait::valid_spill_profile(project, &plan) {
+            return Err("a single-target Unit sequence requires its checked twelve-slot bool/int32 profile".into());
+        }
+        Ok(plan)
     }
 
     pub(crate) fn for_typed_child(
