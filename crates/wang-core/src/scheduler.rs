@@ -96,6 +96,8 @@ pub(crate) struct ResumeJob {
     spills: [Option<SendValue>; crate::ir::RESUME_SPILLS],
     #[cfg(test)]
     after_step: Option<(usize, mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    after_owned_deadline: Option<mpsc::Sender<i64>>,
     id: i64,
     cancel: Arc<crate::builtins::TaskCancellation>,
     ticket: FinishGuard,
@@ -172,7 +174,17 @@ impl ResumeJob {
             vm.load_resume_project(self.program.clone());
             if let Some(permit) = self.permit.take() { permit.install(&mut vm); }
             match delivery {
-                ResumeDelivery::Start => vm.run_resume_start(self.module, &self.name, &self.captures),
+                ResumeDelivery::Start => {
+                    let result = vm.run_resume_start(self.module, &self.name, &self.captures);
+                    if crate::ir::TYPED_ASYNC_ENABLED && matches!(&result, Ok(ResumeStep::Deadline(_))) {
+                        // Only the scoped local producer has a grant. Carry the
+                        // same one back on its own frame, never on the timer.
+                        if let Some(grant) = vm.take_deadline_grant() {
+                            self.permit = Some(grant);
+                        }
+                    }
+                    result
+                }
                 ResumeDelivery::Ready(value) => vm.run_resume_step(
                     self.module, &self.name, self.pc, value, &self.captures, &mut self.spills,
                 ).map(|next| {
@@ -205,6 +217,12 @@ impl ResumeJob {
                     if self.cancel.is_cancelled() { self.discard(false); return; }
                     let scheduler = self.ticket.0.clone();
                     let produced = scheduler.produce_deadline(Some(self.id), delay);
+                    #[cfg(test)]
+                    if matches!(self.permit, Some(crate::interp::ResumePermit::Deadline(_))) {
+                        if let Some(sender) = self.after_owned_deadline.take() {
+                            let _ = sender.send(produced);
+                        }
+                    }
                     self.await_produced(produced);
                 }
                 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -497,6 +515,8 @@ impl Scheduler {
             ticket: FinishGuard(self.clone(), true),
             #[cfg(test)]
             after_step: None,
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            after_owned_deadline: None,
         }))
     }
 

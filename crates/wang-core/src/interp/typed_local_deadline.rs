@@ -74,18 +74,28 @@ impl<H: Host> Vm<H> {
     // PC0 produces a linked child. PC1 consumes register_resume's terminal
     // delivery for that child, *not* a Task loaded from scalar capture 0.
     pub(super) fn local_deadline_worker(
-        &self,
+        &mut self,
         p: &CheckedProject,
         key: &str,
         producer: ExprId,
         slots: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
+        start: bool,
     ) -> bool {
-        crate::ir::TYPED_ASYNC_ENABLED
-            && self.in_worker
-            && self.current_task.is_some()
-            && captures(slots).is_some()
-            && p.async_local_deadline_for(key)
-                .is_some_and(|d| d.producer() == producer && d.matches(p))
+        let Some(d) = p.async_local_deadline_for(key) else {
+            return false;
+        };
+        if !crate::ir::TYPED_ASYNC_ENABLED
+            || !self.in_worker
+            || self.current_task.is_none()
+            || d.producer() != producer
+            || !d.matches(p)
+        {
+            return false;
+        }
+        match d.scope() {
+            Some(s) => self.check_deadline_child(p, s, slots, start),
+            None => self.deadline_child.is_none() && captures(slots).is_some(),
+        }
     }
 
     pub(super) fn receive_local_deadline(

@@ -1203,3 +1203,171 @@ fn p01_unit_graph_local_deadline_signals_are_bound_to_real_activations() {
         close_timers(pool, barrier, total);
     }
 }
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn p01_unit_graph_scoped_deadline_owns_only_its_reported_activation() {
+    use crate::{
+        builtins::{call_builtin, handle_id, scope_handoff_available},
+        value::Value,
+    };
+    let p = checked(include_str!(
+        "../../../tests/support/typed_unit_local_deadline_workers.wang.txt"
+    ));
+    let s = p
+        .async_local_deadline_for("m0::activate")
+        .unwrap()
+        .scope()
+        .unwrap();
+    for mode in [
+        "cancel",
+        "root error",
+        "lost",
+        "capacity",
+        "missing grant",
+        "own timer",
+        "missing wake grant",
+    ] {
+        let pool = Scheduler::new(1, Arc::default());
+        let mut barrier = hold_worker(&pool, None);
+        let mut vm = Vm::new(crate::host::BufferHost::new());
+        vm.attach_scheduler(pool.clone());
+        vm.load(p.clone(), false).unwrap();
+        assert!(vm
+            .call_function(p.entry, "scene", vec![], Span::default())
+            .is_err());
+        let mut make = || {
+            call_builtin(
+                &mut vm,
+                "Channel.Create",
+                vec![Value::Int(1)],
+                0,
+                Span::default(),
+            )
+            .unwrap()
+        };
+        let report = make();
+        let effects = make();
+        let owner = Arc::new(Mutex::new(Shared::Int(233)));
+        let run = |vm: &mut Vm<_>, site| vm.probe_deadline_scope(site, &owner, &effects, &report);
+        let other = pool.produce_deadline(None, 60000);
+        let service = run(&mut vm, s.service()).unwrap();
+        let parent = run(&mut vm, s.launch()).unwrap();
+        if mode == "lost" {
+            assert!(cancel_resume_probe(parent));
+        }
+        if mode == "capacity" {
+            assert_eq!(
+                pool.resumable
+                    .swap(crate::ir::MAX_RESUMABLE_TASKS, Ordering::SeqCst),
+                0
+            );
+        }
+        barrier = hold_worker(&pool, Some(barrier));
+        let mut total = 3;
+        if mode == "lost" {
+            assert_eq!(probe_resume(parent), (0, true, false));
+            assert!(run(&mut vm, s.receive()).is_err());
+            await_timer_check(|| probe_scope(service).2);
+            assert_eq!(probe_resume(service), (0, true, false));
+        } else {
+            let child = run(&mut vm, s.receive()).unwrap();
+            total += 1;
+            assert_ne!(parent, child);
+            assert_ne!(child, service);
+            if mode == "capacity" {
+                assert_eq!(
+                    pool.resumable.swap(0, Ordering::SeqCst),
+                    crate::ir::MAX_RESUMABLE_TASKS
+                );
+                assert_eq!(probe_resume(child), (0, false, true));
+                assert_eq!(probe_resume(parent), (0, false, true));
+            } else {
+                assert_eq!(probe_scope(parent), (1, true, false));
+                let mut start = pool.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                let Work::Resumed(frame, ResumeDelivery::Start) = &mut start else {
+                    panic!("expected PC0")
+                };
+                assert_eq!(frame.id, child);
+                assert!(matches!(
+                    frame.permit,
+                    Some(crate::interp::ResumePermit::Deadline(_))
+                ));
+                let (send, timer) = mpsc::channel();
+                frame.after_owned_deadline = Some(send);
+                if mode == "missing grant" {
+                    drop(frame.permit.take());
+                }
+                assert!(pool.enqueue(start));
+                barrier = hold_worker(&pool, Some(barrier));
+                if mode == "missing grant" {
+                    assert_eq!(probe_resume(child), (0, false, true));
+                    assert_eq!(probe_resume(parent), (0, false, true));
+                } else {
+                    total += 1;
+                    let owned = timer.recv_timeout(TIMEOUT).unwrap();
+                    assert_ne!(owned, service);
+                    assert_ne!(owned, other);
+                    assert_eq!(probe_resume(owned), (1, false, false));
+                    assert_eq!(probe_scope(child), (1, false, false));
+                    assert_eq!(probe_task_registry(pool.identity()), (5, 0, 2, 0));
+                    assert_eq!(vm.probe_deadline_links(), 2);
+                    if matches!(mode, "own timer" | "missing wake grant") {
+                        // The actual descendant's cancellation, not an injected
+                        // wake, delivers the nominal Cancelled arm at PC1.
+                        assert!(cancel_resume_probe(owned));
+                        let mut wake = pool.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                        let Work::Resumed(
+                            frame,
+                            ResumeDelivery::Ready(ResumeJoin::Terminal(TaskOutcome::Cancelled)),
+                        ) = &mut wake
+                        else {
+                            panic!("missing PC1 cancellation")
+                        };
+                        assert_eq!(frame.id, child);
+                        assert!(matches!(
+                            frame.permit,
+                            Some(crate::interp::ResumePermit::Deadline(_))
+                        ));
+                        if mode == "missing wake grant" {
+                            drop(frame.permit.take());
+                        }
+                        assert!(pool.enqueue(wake));
+                        barrier = hold_worker(&pool, Some(barrier));
+                    } else if mode == "root error" {
+                        let err = run(&mut vm, s.receive()).unwrap_err();
+                        assert!(err.message.contains("invalid checked deadline handoff"));
+                        await_timer_check(|| probe_scope(service).2);
+                        assert_eq!(probe_resume(service), (0, true, false));
+                    } else {
+                        assert!(cancel_resume_probe(parent));
+                    }
+                    await_timer_check(|| probe_scope(parent).2);
+                    assert_eq!(probe_resume(owned), (0, true, false));
+                    let rejected = mode == "missing wake grant";
+                    assert_eq!(probe_resume(child), (0, !rejected, rejected));
+                    assert_eq!(probe_resume(parent), (0, !rejected, rejected));
+                }
+            }
+            if mode != "root error" {
+                assert_eq!(vm.probe_deadline_links(), 1);
+                assert!(
+                    !probe_scope(service).2,
+                    "scope touched the independent timer"
+                );
+                assert!(cancel_resume_probe(service));
+            }
+            assert!(scope_handoff_available(
+                handle_id(&report, "Channel").unwrap()
+            ));
+        }
+        assert_eq!(Arc::strong_count(&owner), 1);
+        assert!(scope_handoff_available(
+            handle_id(&effects, "Channel").unwrap()
+        ));
+        assert!(!probe_scope(other).2);
+        assert!(cancel_resume_probe(other));
+        drop(vm);
+        close_timers(pool, barrier, total);
+    }
+}
