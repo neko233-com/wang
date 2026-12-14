@@ -1,0 +1,11 @@
+pub enum Contact {
+    Pending(),
+    OnGround(bool),
+    LayerMask(uint32),
+    Correction(int32),
+}
+
+pub enum Grounding {
+    Unknown(),
+    Sampled(bool),
+}

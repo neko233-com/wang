@@ -116,7 +116,7 @@ impl Checker {
         let proof = (|| {
             let (case, args) = candidate?;
             if case.enum_key() != key { return None; }
-            let binding = match (case.carries_int32(), args.as_slice()) {
+            let binding = match (case.lane().ty().is_some(), args.as_slice()) {
                 (false, []) => None,
                 (true, [arg]) => {
                     let ExprKind::Ident(name) = &arg.kind else { return None };
@@ -219,15 +219,15 @@ impl Checker {
                 }
             }
             if let MatchPattern::Constant(value) = &arm.pattern {
-                if let Some(Res::PayloadPattern { binding: Some((name, at)), .. }) =
+                if let Some(Res::PayloadPattern { case, binding: Some((name, at)) }) =
                     self.resolutions.get(value.id as usize).cloned()
                 {
                     if self.lookup_local(&name).is_some() {
                         self.error_code(module, at, "E_PAYLOAD_ENUM_PATTERN",
                             format!("payload binding {name} cannot shadow a visible local or parameter"));
-                    } else {
+                    } else if let Some(payload) = case.lane().ty() {
                         self.scopes.push(HashMap::new());
-                        self.declare(&name, Type::Int(IntTy::I32), false, at);
+                        self.declare(&name, payload, false, at);
                         payload_scope = true;
                     }
                 }

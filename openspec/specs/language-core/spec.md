@@ -465,7 +465,7 @@ A same-module value enum with explicit parenthesized unit and int32 cases SHALL 
 
 ### Requirement: Direct source-file imports of named payload enums
 
-A source-visible named unit/int32 payload enum SHALL be usable through a checked relative source-file import in the project. Qualified type names, case constructors and case patterns SHALL identify the loaded declaration, not the alias or declaration shape. The VM and native backend SHALL consume the same checked case. Calls carrying named enum values SHALL obey the source-only checked call restriction below; no host or native export ABI is introduced.
+A source-visible named payload enum SHALL be usable through a checked relative source-file import in the project. Qualified type names, case constructors and case patterns SHALL identify the loaded declaration, not the alias or declaration shape. The VM and native backend SHALL consume the same checked case. Calls carrying named enum values SHALL obey the source-only checked call restriction below; no host or native export ABI is introduced.
 
 #### Scenario: State shared by independent source modules
 
@@ -484,7 +484,7 @@ A source-visible named unit/int32 payload enum SHALL be usable through a checked
 
 ### Requirement: Source-only direct calls carrying named payload enums
 
-An unannotated synchronous source-public free function SHALL admit one named unit/int32 enum family in its checked signature, with other slots Boolean or numeric. A cross-file call SHALL prove a direct local quoted import of the function and visibility of the exact enum on both sides. The checked call SHALL pass by value without providing host, FFI, native export, task, callable-value or erased access.
+An unannotated synchronous source-public free function SHALL admit one supported named payload enum family in its checked signature, with other slots Boolean or numeric. A cross-file call SHALL prove a direct local quoted import of the function and visibility of the exact enum on both sides. The checked call SHALL pass by value without providing host, FFI, native export, task, callable-value or erased access.
 
 #### Scenario: Third-module motion transitions
 
@@ -500,3 +500,22 @@ An unannotated synchronous source-public free function SHALL admit one named uni
 
 - **WHEN** an existing C embedding call attempts to invoke a published Wang source signature carrying a named enum
 - **THEN** it returns the existing unsupported-value status before invoking the body or touching the output. Native linkage remains local to the compiled product; an uncalled declaration is not a retention root.
+
+### Requirement: Exact Boolean and uint32 case payloads
+
+A named value enum SHALL accept explicit unit cases and exact bool, int32, or uint32 payload cases in its existing private carrier. It SHALL check constructor arity and types, numeric literal range, and the nominal case before binding a typed payload. This SHALL not widen storage, erasure, package, task, host, FFI or archive contracts.
+
+#### Scenario: Unobserved and false sensor samples differ
+
+- **WHEN** a named enum carries a unit pending state and a sampled bool, including false
+- **THEN** source, rechecked archive and default Windows PE distinguish their tags and bind a Boolean only after the matched case test; a guarded match keeps its normal lazy order and requires unguarded exhaustiveness.
+
+#### Scenario: All contact-layer bits survive a call
+
+- **WHEN** a source-public checked call transfers and returns a named state carrying a uint32 contact-layer mask
+- **THEN** zero, bit 31 and the max uint32 value retain their original type and value, while an existing int32 case still preserves its signed minimum.
+
+#### Scenario: Wrong widths and carriers are refused
+
+- **WHEN** source supplies a Boolean case with an integer, a uint32 case with a typed value of another width or a negative or out-of-range literal, or declares an unsupported payload type
+- **THEN** the checker rejects the source before either backend can evaluate a case.

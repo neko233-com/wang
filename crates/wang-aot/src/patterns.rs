@@ -2,7 +2,7 @@
 //! have effects and an unmatched list may be shorter than either end pattern.
 use super::*;
 use cranelift_codegen::ir::TrapCode;
-use wang_core::ir::{PatternIndex, PatternLength, PatternPlan, PayloadCase};
+use wang_core::ir::{PatternIndex, PatternLength, PatternPlan};
 
 fn require(builder: &mut FunctionBuilder, test: Value, miss: Block) {
     let pass = builder.create_block();
@@ -28,12 +28,8 @@ impl AotCompiler<'_> {
                 if !matches!(ty, Type::PayloadEnum(key) if key == case.enum_key()) {
                     return Err("invalid checked named enum case".into());
                 }
-                let matched = if case.carries_int32() {
-                    let tag = builder.ins().ushr_imm_u(subject, PayloadCase::SHIFT);
-                    builder.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(case.ordinal()) + 1)
-                } else {
-                    builder.ins().icmp_imm_s(IntCC::Equal, subject, case.tag_word() as i64)
-                };
+                let tag = builder.ins().band_imm_u(subject, case.tag_mask() as i64);
+                let matched = builder.ins().icmp_imm_s(IntCC::Equal, tag, case.tag_word() as i64);
                 require(builder, matched, miss);
             }
             PatternPlan::Constant(e) => {
@@ -113,13 +109,16 @@ impl AotCompiler<'_> {
                 builder.def_var(slot, payload);
                 true
             } else if let PatternPlan::PayloadCase(case, Some(name)) = arm.pattern {
-                if !case.carries_int32() {
-                    return Err("checked unit case has no payload".into());
-                }
-                let ty = Type::Int(wang_core::types::IntTy::I32);
-                let payload = Self::normalize_number(builder, input, &ty);
+                let ty = case.lane().ty().ok_or("checked unit case has no payload")?;
+                let ct = cl_type(&ty)?.ok_or("checked named case has no payload register")?;
+                let payload = if ty == Type::Bool {
+                    // The matched case has proved that the low byte is 0 or 1.
+                    builder.ins().ireduce(types::I8, input)
+                } else {
+                    Self::normalize_number(builder, input, &ty)
+                };
                 state.push_scope();
-                let slot = state.bind_typed(builder, name, ClTy::I64, ty);
+                let slot = state.bind_typed(builder, name, ct, ty);
                 builder.def_var(slot, payload);
                 true
             } else {

@@ -1,0 +1,74 @@
+import "./fixtures/b05-typed-payload-lanes/sensor.wang" as state;
+import "fixtures/b05-typed-payload-lanes/sensor.wang" as also;
+import "fixtures/b05-typed-payload-lanes/physics.wang" as physics;
+
+fn ground_code(value: state.Contact) -> int32 {
+    return match (value) {
+        state.Contact.Pending() => -1,
+        also.Contact.OnGround(flag) if (flag) => 1,
+        also.Contact.OnGround(_) => 0,
+        _ => -2,
+    };
+}
+
+fn correction(value: also.Contact) -> int32 {
+    return match (value) {
+        state.Contact.Correction(steps) => steps,
+        _ => 0,
+    };
+}
+
+fn one_boolean(value: state.Grounding) -> int32 {
+    return match (value) {
+        also.Grounding.Unknown() => -1,
+        also.Grounding.Sampled(sample) if (sample) => 1,
+        also.Grounding.Sampled(_) => 0,
+    };
+}
+
+fn exercise(emit: bool) {
+    let pending = state.Contact.Pending();
+    let off = physics.step(physics.Sample(false));
+    let on = physics.step(physics.Sample(true));
+    let zero = also.Contact.LayerMask(0);
+    let high_arg: uint32 = 0x80000000;
+    let high = physics.MakeMask(high_arg);
+    let full = also.Contact.LayerMask(4294967295);
+    let delta = state.Contact.Correction(-2147483648);
+    let boolean_only = physics.GroundOnly(false);
+
+    AssertEq(ground_code(pending), -1);
+    AssertEq(ground_code(off), 0);
+    AssertEq(ground_code(on), 1);
+    Assert(physics.HasMask(zero));
+    Assert(!physics.HasMask(pending));
+    Assert(!physics.HasMask(off));
+    let zero_word: uint32 = 0;
+    let full_word: uint32 = 4294967295;
+    AssertEq(physics.ReadMask(zero), zero_word);
+    AssertEq(physics.ReadMask(high), high_arg);
+    AssertEq(physics.ReadMask(full), full_word);
+    AssertEq(correction(delta), -2147483648);
+    AssertEq(one_boolean(boolean_only), 0);
+    AssertEq(physics.Trace(), 123123);
+    if emit {
+        Io.Println(ground_code(pending));
+        Io.Println(ground_code(off));
+        Io.Println(ground_code(on));
+        Io.Println(physics.ReadMask(zero));
+        Io.Println(physics.ReadMask(high));
+        Io.Println(physics.ReadMask(full));
+        Io.Println(correction(delta));
+        Io.Println(one_boolean(boolean_only));
+        Io.Println(physics.Trace());
+    }
+}
+
+@test
+fn bool_and_unsigned_lanes_keep_their_typed_gameplay_values() {
+    exercise(false);
+}
+
+fn main() {
+    exercise(true);
+}

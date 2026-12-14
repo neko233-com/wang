@@ -1,0 +1,50 @@
+import "sensor.wang" as model;
+
+var trace: int32 = 0;
+
+fn Sample(grounded: bool) -> model.Contact {
+    trace = trace * 10 + 1;
+    return model.Contact.OnGround(grounded);
+}
+
+fn wants_snap(grounded: bool) -> bool {
+    trace = trace * 10 + 3;
+    return grounded;
+}
+
+pub fn step(value: model.Contact) -> model.Contact {
+    trace = trace * 10 + 2;
+    return match (value) {
+        model.Contact.OnGround(grounded) if (wants_snap(grounded)) => model.Contact.OnGround(true),
+        model.Contact.OnGround(grounded) => model.Contact.OnGround(grounded),
+        model.Contact.Pending() => value,
+        model.Contact.LayerMask(_) => value,
+        model.Contact.Correction(_) => value,
+    };
+}
+
+fn MakeMask(value: uint32) -> model.Contact {
+    return model.Contact.LayerMask(value);
+}
+
+fn ReadMask(value: model.Contact) -> uint32 {
+    return match (value) {
+        model.Contact.LayerMask(bits) => bits,
+        _ => 0,
+    };
+}
+
+fn HasMask(value: model.Contact) -> bool {
+    return match (value) {
+        model.Contact.LayerMask(_) => true,
+        _ => false,
+    };
+}
+
+fn GroundOnly(value: bool) -> model.Grounding {
+    return model.Grounding.Sampled(value);
+}
+
+fn Trace() -> int32 {
+    return trace;
+}

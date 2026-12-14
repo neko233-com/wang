@@ -1,22 +1,56 @@
-//! Checked named case descriptor and internal machine-word codec.
+//! Checked named case descriptor and its private machine word.
 use std::sync::Arc;
 
+use crate::types::{SumPayload, SumWidth, Type};
 use crate::Value;
+
+/// The closed set of named case lanes. Reuse scalar widths without
+/// adopting the Option/Result layout, tag or nominal identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayloadLane {
+    Unit,
+    Bool,
+    Int32,
+    UInt32,
+}
+
+impl PayloadLane {
+    const fn scalar(self) -> Option<SumPayload> {
+        match self {
+            Self::Unit => None,
+            Self::Bool => Some(SumPayload::Bool),
+            Self::Int32 => Some(SumPayload::Signed(SumWidth::W32)),
+            Self::UInt32 => Some(SumPayload::Unsigned(SumWidth::W32)),
+        }
+    }
+
+    pub fn ty(self) -> Option<Type> {
+        self.scalar().map(SumPayload::ty)
+    }
+
+    pub fn mask(self) -> u64 {
+        self.scalar().map_or(0, SumPayload::mask)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayloadCase {
     owner_module: usize,
     enum_key: Arc<str>,
     ordinal: u8,
-    carries_int32: bool,
+    lane: PayloadLane,
 }
 
 impl PayloadCase {
-    pub const SHIFT: i64 = 32;
-    pub const LANE_MASK: u64 = u32::MAX as u64;
+    const SHIFT: u32 = 32;
     pub(crate) const MAX_CASES: usize = 16;
 
-    pub(crate) fn new(owner_module: usize, enum_key: &str, ordinal: usize, carries_int32: bool) -> Option<Self> {
+    pub(crate) fn new(
+        owner_module: usize,
+        enum_key: &str,
+        ordinal: usize,
+        lane: PayloadLane,
+    ) -> Option<Self> {
         if ordinal >= Self::MAX_CASES {
             return None;
         }
@@ -24,7 +58,7 @@ impl PayloadCase {
             owner_module,
             enum_key: Arc::from(enum_key),
             ordinal: ordinal as u8,
-            carries_int32,
+            lane,
         })
     }
 
@@ -40,36 +74,52 @@ impl PayloadCase {
         self.ordinal
     }
 
-    pub fn carries_int32(&self) -> bool {
-        self.carries_int32
+    pub fn lane(&self) -> PayloadLane {
+        self.lane
     }
 
     pub fn tag_word(&self) -> u64 {
         (u64::from(self.ordinal) + 1) << Self::SHIFT
     }
 
+    /// Compare both the ordinal and the canonical padding (all 32 lower
+    /// bits for unit, the unused 31 lower bits for bool).
+    pub fn tag_mask(&self) -> u64 {
+        !self.lane.mask()
+    }
+
     pub(crate) fn encode(&self, payload: Option<Value>) -> Option<Value> {
-        let lane = match (self.carries_int32, payload) {
-            (false, None) => 0,
-            (true, Some(Value::Int(value))) => i32::try_from(value).ok()? as u32,
+        let lane = match (self.lane, payload) {
+            (PayloadLane::Unit, None) => 0,
+            (PayloadLane::Bool, Some(Value::Bool(value))) => u64::from(value),
+            (PayloadLane::Int32, Some(Value::Int(value))) => u64::from(i32::try_from(value).ok()? as u32),
+            (PayloadLane::UInt32, Some(Value::UInt(value))) => u64::from(u32::try_from(value).ok()?),
             _ => return None,
         };
         Some(Value::PayloadEnum(
             self.enum_key.clone(),
-            self.tag_word() | u64::from(lane),
+            self.tag_word() | lane,
         ))
     }
 
     pub(crate) fn matches(&self, value: &Value) -> bool {
         matches!(value, Value::PayloadEnum(key, word) if key == &self.enum_key
-            && *word & !Self::LANE_MASK == self.tag_word()
-            && (self.carries_int32 || *word & Self::LANE_MASK == 0))
+            && *word & self.tag_mask() == self.tag_word())
     }
 
     pub(crate) fn payload(&self, value: &Value) -> Option<Value> {
         let Value::PayloadEnum(_, word) = value else {
             return None;
         };
-        (self.carries_int32 && self.matches(value)).then(|| Value::Int(*word as i32 as i64))
+        if !self.matches(value) {
+            return None;
+        }
+        let bits = *word & self.lane.mask();
+        Some(match self.lane {
+            PayloadLane::Unit => return None,
+            PayloadLane::Bool => Value::Bool(bits != 0),
+            PayloadLane::Int32 => Value::Int(i64::from(bits as i32)),
+            PayloadLane::UInt32 => Value::UInt(bits),
+        })
     }
 }

@@ -1,7 +1,22 @@
 //! Closed named value enums. Source type checks are nominal; the
 //! private word codec is shared only after the case and type have been proved.
 use super::*;
-use crate::ir::PayloadCase;
+use crate::ir::{PayloadCase, PayloadLane};
+
+fn payload_lane(signature: Option<&EnumCaseSignature>) -> Option<PayloadLane> {
+    match signature? {
+        EnumCaseSignature::Unit => Some(PayloadLane::Unit),
+        EnumCaseSignature::Value(TypeRef {
+            kind: TypeRefKind::Named { module: None, name, args }, ..
+        }) if args.is_empty() => match name.as_str() {
+            "bool" => Some(PayloadLane::Bool),
+            "int32" => Some(PayloadLane::Int32),
+            "uint32" => Some(PayloadLane::UInt32),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// A package link (or any edge without ordinary file provenance) quarantines
 /// its target graph for imported named enums. A second quoted alias cannot
@@ -66,17 +81,15 @@ impl Checker {
                 .any(|v| matches!(v.case_signature, Some(EnumCaseSignature::Unit)))
         {
             self.error_code(module, decl.span, "E_PAYLOAD_ENUM_DECL",
-                "a named value enum needs 2–16 unannotated cases, including a unit and an int32 case, and a non-intrinsic name");
+                "a named value enum needs 2–16 unannotated cases, including a unit and a typed payload case, and a non-intrinsic name");
         }
         let mut has_value = false;
         for variant in &decl.variants {
-            match &variant.case_signature {
-                Some(EnumCaseSignature::Unit) => {}
-                Some(EnumCaseSignature::Value(ty)) if matches!(&ty.kind,
-                    TypeRefKind::Named { module: None, name, args }
-                        if name == "int32" && args.is_empty()) => { has_value = true; }
-                _ => self.error_code(module, variant.span, "E_PAYLOAD_ENUM_DECL",
-                    "use explicit Case() or Case(int32); integral values and other payload types cannot mix here"),
+            match payload_lane(variant.case_signature.as_ref()) {
+                Some(PayloadLane::Unit) => {}
+                Some(_) => has_value = true,
+                None => self.error_code(module, variant.span, "E_PAYLOAD_ENUM_DECL",
+                    "use explicit Case(), Case(bool), Case(int32) or Case(uint32); other payload types and integral enum values are unsupported here"),
             }
         }
         if !has_value {
@@ -84,7 +97,7 @@ impl Checker {
                 module,
                 decl.span,
                 "E_PAYLOAD_ENUM_DECL",
-                "a named value enum needs an exact int32 payload case",
+                "a named value enum needs a bool, int32 or uint32 payload case",
             );
         }
     }
@@ -147,14 +160,17 @@ impl Checker {
                 return Some(Err(()));
             }
         }
-        let case = self.enums[&key].variants.iter().enumerate()
+        let Some((ordinal, variant)) = self.enums[&key].variants.iter().enumerate()
             .find(|(_, variant)| variant.name == *name)
-            .and_then(|(ordinal, variant)| PayloadCase::new(
-                owner, &key, ordinal, matches!(variant.case_signature, Some(EnumCaseSignature::Value(_))),
-            ));
-        Some(case.ok_or_else(|| self.error_code(
-            self.current_module, callee.span, "E_PAYLOAD_ENUM_CASE", "unknown named payload enum case",
-        )))
+        else {
+            self.error_code(self.current_module, callee.span,
+                "E_PAYLOAD_ENUM_CASE", "unknown named payload enum case");
+            return Some(Err(()));
+        };
+        let Some(lane) = payload_lane(variant.case_signature.as_ref()) else {
+            return Some(Err(())); // rejected at the declaration
+        };
+        Some(PayloadCase::new(owner, &key, ordinal, lane).ok_or(()))
     }
 
     pub(super) fn check_payload_constructor(
@@ -165,7 +181,8 @@ impl Checker {
     ) -> Option<Type> {
         let module = self.current_module;
         let Ok(case) = self.resolve_payload_case(callee)? else { return Some(Type::Error) };
-        if args.len() != usize::from(case.carries_int32()) {
+        let expected = case.lane().ty();
+        if args.len() != usize::from(expected.is_some()) {
             self.error_code(
                 module,
                 call.span,
@@ -174,21 +191,18 @@ impl Checker {
             );
             return Some(Type::Error);
         }
-        if let [payload] = args {
-            let ty = self.check_expr(payload, None);
-            let int32 = Type::Int(IntTy::I32);
-            if matches!(ty, Type::LitInt(_)) {
-                if self.coerce(payload, ty, &int32).is_error() {
+        if let (Some(expected), [payload]) = (expected, args) {
+            // Check the operand before supplying a numeric context, so a
+            // negative literal is not first interpreted as unsigned negation.
+            let actual = self.check_expr(payload, None);
+            if matches!(actual, Type::LitInt(_)) && matches!(expected, Type::Int(_) | Type::UInt(_)) {
+                if self.coerce(payload, actual, &expected).is_error() {
                     return Some(Type::Error);
                 }
-            } else if ty != int32 {
-                if !ty.is_error() {
-                    self.error_code(
-                        module,
-                        payload.span,
-                        "E_PAYLOAD_ENUM_VALUE",
-                        "a named payload case requires an exact int32 value",
-                    );
+            } else if actual != expected {
+                if !actual.is_error() {
+                    self.error_code(module, payload.span, "E_PAYLOAD_ENUM_VALUE",
+                        format!("a named payload case requires an exact {expected} value"));
                 }
                 return Some(Type::Error);
             }

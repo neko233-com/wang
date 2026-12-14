@@ -3350,14 +3350,19 @@ impl<'a> AotCompiler<'a> {
             CallTarget::PayloadCase(case) => {
                 self.require_payload_module(case)?;
                 let tag = builder.ins().iconst(types::I64, case.tag_word() as i64);
-                match (case.carries_int32(), plan.arguments()) {
-                    (false, []) => Ok(tag),
-                    (true, [arg]) => {
-                        let payload = self.expr(builder, state, arg)?;
-                        if builder.func.dfg.value_type(payload) != types::I64 {
+                match (case.lane().ty(), plan.arguments()) {
+                    (None, []) => Ok(tag),
+                    (Some(ty), [arg]) => {
+                        if self.expr_type(arg.id)? != ty {
                             return Err("invalid checked named enum payload type".into());
                         }
-                        let lane = builder.ins().band_imm_u(payload, wang_core::ir::PayloadCase::LANE_MASK as i64);
+                        let value = self.expr(builder, state, arg)?;
+                        let wide = match (ty == Type::Bool, builder.func.dfg.value_type(value)) {
+                            (true, types::I8) => builder.ins().uextend(types::I64, value),
+                            (false, types::I64) => value,
+                            _ => return Err("invalid checked named enum payload register".into()),
+                        };
+                        let lane = builder.ins().band_imm_u(wide, case.lane().mask() as i64);
                         Ok(builder.ins().bor(tag, lane))
                     }
                     _ => Err("invalid checked named enum constructor".into()),

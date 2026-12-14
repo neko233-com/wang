@@ -14,7 +14,7 @@ mod constructor;
 mod field;
 mod matching;
 mod payload_enum;
-pub use payload_enum::PayloadCase;
+pub use payload_enum::{PayloadCase, PayloadLane};
 mod numeric;
 mod packed_record;
 mod propagation;
