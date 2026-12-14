@@ -1,6 +1,8 @@
 //! Exercise only the production Win64 lowering, under a private Job for every image.
 #![cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 
+#[path = "support/direct_strong_observers.rs"]
+mod direct_strong_observers;
 #[allow(dead_code)]
 mod support;
 #[path = "../src/native_test/windows_job.rs"]
@@ -85,8 +87,22 @@ fn build(dir: &Path) -> PathBuf {
     let pe = object::File::parse(bytes.as_slice()).unwrap();
     assert_eq!(pe.format(), BinaryFormat::Pe);
     assert_eq!(pe.architecture(), Architecture::X86_64);
-    eprintln!("scalar text PE SHA-256 {:X}", Sha256::digest(&bytes));
+    eprintln!("Win64 PE SHA-256 {:X}", Sha256::digest(&bytes));
     exe
+}
+
+fn memstats(stderr: &[u8]) -> (&str, u64, u64) {
+    let stderr = std::str::from_utf8(stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let line = stderr.trim_end().strip_prefix("wang-memstats ").unwrap();
+    let counts: BTreeMap<_, _> = line
+        .split_ascii_whitespace()
+        .map(|entry| {
+            let (key, value) = entry.split_once('=').unwrap();
+            (key, value.parse::<u64>().unwrap())
+        })
+        .collect();
+    (line, counts["alloc_n"], counts["free_n"])
 }
 
 fn sample(dir: &Path, exe: &Path, rounds: u64) -> (u64, u64) {
@@ -103,18 +119,7 @@ fn sample(dir: &Path, exe: &Path, rounds: u64) -> (u64, u64) {
     let native = run(dir, exe, &rounds.to_string(), true);
     assert_eq!(native.stdout, expected.as_bytes());
 
-    let stderr = std::str::from_utf8(&native.stderr).unwrap();
-    assert_eq!(stderr.lines().count(), 1, "{stderr}");
-    let line = stderr.trim_end().strip_prefix("wang-memstats ").unwrap();
-    let counts: BTreeMap<_, _> = line
-        .split_ascii_whitespace()
-        .map(|entry| {
-            let (key, value) = entry.split_once('=').unwrap();
-            (key, value.parse::<u64>().unwrap())
-        })
-        .collect();
-    let allocated = counts["alloc_n"];
-    let freed = counts["free_n"];
+    let (line, allocated, freed) = memstats(&native.stderr);
     let outstanding = allocated.checked_sub(freed).unwrap();
     assert!(freed > 0);
     eprintln!(
