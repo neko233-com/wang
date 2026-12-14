@@ -47,7 +47,7 @@ fn private_driver(f: &FnDef) -> bool {
         && f.take_params.is_empty()
 }
 
-// Only the four-Task selection may be bound by main itself. The retained
+// The owner-free selection and signed accumulator bind in main. The retained
 // variant's launch is unique to a private driver. Only the nested form
 // needs two independent flags; its signature never blesses a simpler graph.
 fn select_owner<'a>(
@@ -116,7 +116,11 @@ fn select_owner<'a>(
     if !owned {
         return (root.key == main && root.params.is_empty()).then_some((id, None));
     }
-    let signature = if plan.is_unit_range() {
+    let signature = if plan.is_unit_accumulator() {
+        // The three-Task kernel returned above. The retained byte accumulator
+        // has a single immutable driver start, never the read-only guard's ABI.
+        matches!(root.params.as_slice(), [(_, Type::Int(IntTy::I64))])
+    } else if plan.is_unit_range() {
         // Do not borrow the three-site linear driver's permission. Even
         // when the signatures coincide this range owns its sole start.
         match root.params.as_slice() {
