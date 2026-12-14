@@ -135,6 +135,11 @@ const PACKAGES: &[BuiltinPackage] = &[
         version: env!("CARGO_PKG_VERSION"),
         source: include_str!("../stdlib/yamlconfig.wang"),
     },
+    BuiltinPackage {
+        name: "png",
+        version: env!("CARGO_PKG_VERSION"),
+        source: include_str!("../stdlib/png.wang"),
+    },
 ];
 
 pub fn lookup(name: &str) -> Option<&'static BuiltinPackage> {

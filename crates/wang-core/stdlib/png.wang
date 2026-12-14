@@ -1,0 +1,112 @@
+// png: deterministic, non-interlaced RGBA8 with stored DEFLATE blocks.
+import binary;
+import checksum;
+
+pub class Encoded {
+    ok: bool;
+    code: string;
+    data: bytes;
+}
+
+fn rejected(code: string) -> Encoded {
+    return new Encoded { ok: false, code: code, data: Bytes.New(0) };
+}
+
+// Each scanline starts with one filter byte. Reject before multiplying:
+// even int64 cannot hold a full image for every pair of int32 dimensions.
+pub fn encoded_len_rgba8(width: int32, height: int32) -> int32 {
+    if (width < 1 || height < 1) { return -1; }
+    let scan = (width as int64) * 4 + 1;
+    if ((height as int64) > 2147483647 / scan) { return -1; }
+    let raw = scan * (height as int64);
+    let blocks = (raw + 4095) / 4096;
+    // Signature 8 + IHDR 25 + IDAT framing 12 + zlib 6 + IEND 12.
+    let total = 63 + raw + blocks * 5;
+    if (total > 2147483647) { return -1; }
+    return total as int32;
+}
+
+// Frame a completed payload in place. The PNG CRC covers type + data only.
+fn finish_chunk(out: bytes, at: int32, tag: bytes, length: int32, crc: checksum.Crc32) {
+    binary.write_be(out, at, 4, length);
+    binary.copy(out, at + 4, tag, 0, 4);
+    crc.reset();
+    crc.write_window(out, at + 4, 4 + length);
+    binary.write_be(out, at + 8 + length, 4, crc.sum());
+}
+
+// The block boundary can land inside a pixel or directly after a filter.
+// Write into the final IDAT storage, never materializing an extra scanline.
+fn write_zlib(out: bytes, pixels: bytes, offset: int32, row_bytes: int32, height: int32, stride: int32) {
+    let adler = checksum.new_adler32();
+    out[41] = 120;
+    out[42] = 1;
+    var pos: int32 = 43;
+    var row: int32 = 0;
+    var column: int32 = 0;
+    let scan = row_bytes + 1;
+    var remaining = scan * height;
+    while (remaining > 0) {
+        var count = remaining;
+        if (count > 4096) {
+            count = 4096;
+            out[pos] = 0;
+        } else {
+            out[pos] = 1;
+        }
+        binary.write_le(out, pos + 1, 2, count);
+        binary.write_le(out, pos + 3, 2, 65535 - count);
+        pos += 5;
+        let start = pos;
+        let end = start + count;
+        while (pos < end) {
+            if (column == 0) {
+                out[pos] = 0;
+                pos += 1;
+                column = 1;
+            }
+            var take = scan - column;
+            if (take > end - pos) { take = end - pos; }
+            if (take > 0) {
+                let src = offset + row * stride + (column - 1);
+                binary.copy(out, pos, pixels, src, take);
+                column += take;
+                pos += take;
+            }
+            if (column == scan) {
+                column = 0;
+                row += 1;
+            }
+        }
+        adler.write_window(out, start, count);
+        remaining -= count;
+    }
+    binary.write_be(out, pos, 4, adler.sum());
+}
+
+pub fn encode_rgba8(pixels: bytes, offset: int32, width: int32, height: int32, stride: int32, max_bytes: int32) -> Encoded {
+    if (max_bytes < 0) { return rejected("invalid_limit"); }
+    if (width < 1 || height < 1) { return rejected("invalid_dimensions"); }
+    let size = encoded_len_rgba8(width, height);
+    if (size < 0) { return rejected("too_large"); }
+    let row_bytes = width * 4;
+    if (stride < row_bytes) { return rejected("invalid_stride"); }
+    if (offset < 0 || offset > pixels.Len() - row_bytes) { return rejected("invalid_window"); }
+    if (height - 1 > (pixels.Len() - offset - row_bytes) / stride) { return rejected("invalid_window"); }
+    if (size > max_bytes) { return rejected("limit_exceeded"); }
+
+    let out = Bytes.New(size);
+    let crc = checksum.new_crc32();
+    out[0] = 137;
+    binary.copy(out, 1, b"PNG\r\n\u{1a}\n", 0, 7);
+    binary.write_be(out, 16, 4, width);
+    binary.write_be(out, 20, 4, height);
+    out[24] = 8;
+    out[25] = 6;
+    // The remaining IHDR bytes (compression, filter and interlace) are zero.
+    finish_chunk(out, 8, b"IHDR", 13, crc);
+    write_zlib(out, pixels, offset, row_bytes, height, stride);
+    finish_chunk(out, 33, b"IDAT", size - 57, crc);
+    finish_chunk(out, size - 12, b"IEND", 0, crc);
+    return new Encoded { ok: true, code: "", data: out };
+}

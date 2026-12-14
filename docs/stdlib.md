@@ -129,6 +129,7 @@ fn main() {
 | framing | `import framing;` | 三种长度前缀、帧上限与分块解码（已写待验） | [framing.md](./framing.md) |
 | baseenc | `import baseenc;` | Base32 / Base32hex / Base64 / Base64URL 严格字节编解码（已写待验） | [baseenc.md](./baseenc.md) |
 | checksum | `import checksum;` | CRC-32、CRC-32C、Adler-32 与分块合并（已写待验） | [checksum.md](./checksum.md) |
+| png | `import png;` | 限额、可复现的 RGBA8 PNG 输出，固定存储块，不含解码 | [png.md](./png.md) |
 | utf8 | `import utf8;` | Unicode 标量编解码与跨块校验（已写待验） | [utf8.md](./utf8.md) |
 | uri | `import uri;` | HTTP 引用解析、转义与有序表单（已写待验） | [uri.md](./uri.md) |
 | csvstream | `import csvstream;` | 分块读写分隔文本、引号与记录限额（已写待验） | [csvstream.md](./csvstream.md) |
