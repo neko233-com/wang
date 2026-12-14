@@ -354,3 +354,148 @@ fn cold_two_unit_waits_rebind_both_operands_and_only_spill_ordinary_values() {
     assert!(error.contains("E_ASYNC_UNPROVEN"), "{error}");
     check(&original.program, "second");
 }
+
+#[test]
+fn cold_unit_chain_reproves_the_third_slot_and_the_repeated_capture() {
+    use std::collections::HashSet;
+    use wang_core::ast::ExprKind;
+    use wang_core::ir::{executable_body, Inputs, ResumeEdge, Statement};
+    use wang_core::types::{IntTy, Type};
+
+    const CHAIN: &str = include_str!("support/typed_unit_chain.wang.txt");
+    if !TYPED_ASYNC_ENABLED {
+        let bytes = image(&serde_json::json!({
+            "format": "wanglib/1", "abi": 3, "name": "probe", "version": "1",
+            "entry": "entry.wang", "files": [{"name": "entry.wang", "source": CHAIN}]
+        }));
+        let error = open_bytes(&bytes).err().unwrap();
+        assert!(
+            error.starts_with(".wanglib ABI 3 is not supported"),
+            "{error}"
+        );
+        return;
+    }
+
+    fn check(project: &CheckedProject, last: &str) {
+        // A synchronous helper call in main is not itself a worker launch.
+        assert!(project.is_async_driver(&format!("m{}::drive", project.entry)));
+        let (mut drivers, mut starts) = (0, 0);
+        for (index, resolution) in project.resolutions.iter().enumerate() {
+            let Res::Fn { module, name, .. } = resolution else {
+                continue;
+            };
+            let id = index as wang_core::ast::ExprId;
+            if name == "drive" {
+                assert!(project.is_async_driver_call(id, *module, name));
+                assert!(project.async_start(id).is_none());
+                drivers += 1;
+            } else if name == "chain" {
+                assert!(!project.is_async_driver_call(id, *module, "drive"));
+                assert_eq!(project.async_start(id).unwrap().result, AsyncOutput::Unit);
+                starts += 1;
+            }
+        }
+        assert_eq!((drivers, starts), (2, 1));
+        for (function, slots, targets, live) in [
+            ("chain", [0, 1, 2], 0x70024, 15),
+            ("spill_failure", [0, 1, 0], 0x30004, 31),
+        ] {
+            let key = format!("m{}::{function}", project.entry);
+            let worker = &project.functions[&key];
+            let body = executable_body(project, worker).unwrap().unwrap();
+            let plan = project.continuation(&key).unwrap();
+            assert!(plan
+                .unit_await
+                .as_ref()
+                .unwrap()
+                .matches(project, worker, plan));
+            let [one, two, three] = plan.sites.as_slice() else {
+                panic!("expected three waits")
+            };
+            assert_eq!(one.edge, ResumeEdge::Jump(two.pc));
+            assert_eq!(two.edge, ResumeEdge::Jump(three.pc));
+            assert_eq!(three.edge, ResumeEdge::Stop);
+            assert_eq!(
+                (plan.packed_targets(), plan.packed_edges()),
+                (targets, 0x402)
+            );
+            let mut ids = HashSet::new();
+            let mut incoming = 0;
+            for (index, site) in plan.sites.iter().enumerate() {
+                let slot = slots[index];
+                let outgoing = [3, live, live][index];
+                assert_eq!(site.pc.number(), index + 1);
+                assert_eq!(site.task_slot, slot);
+                assert_eq!(
+                    (site.incoming_mask, site.new_spill_mask, site.outgoing_mask),
+                    (incoming, outgoing ^ incoming, outgoing)
+                );
+                incoming = outgoing;
+                let unit = plan.unit_site(site.pc).unwrap();
+                let Statement::Bind { init, .. } = &site.instructions(body).unwrap()[0].op else {
+                    panic!("missing wait binding")
+                };
+                let Res::Compute { op } = project.resolutions[init.id as usize] else {
+                    panic!("missing checked await")
+                };
+                let Inputs::AwaitUnit(task) = op.bind(init).unwrap() else {
+                    panic!("not a captured Unit wait")
+                };
+                // PC3 may use PC1's capture, but never its expression or proof.
+                assert!(ids.insert(init.id) && ids.insert(task.id));
+                assert_eq!(
+                    (site.await_id, unit.await_id, unit.operand),
+                    (init.id, init.id, task.id)
+                );
+                assert_eq!(unit.binding, worker.params[slot].0);
+                assert!(matches!(&task.kind, ExprKind::Ident(name) if name == &unit.binding));
+            }
+
+            let scalar = Type::Int(IntTy::I64);
+            let spills: Vec<_> = plan
+                .spills
+                .iter()
+                .map(|s| (s.binding.as_str(), &s.ty))
+                .collect();
+            if function == "chain" {
+                assert_eq!(worker.params[2].0, last);
+                assert_eq!(
+                    spills,
+                    [
+                        ("a", &Type::Bool),
+                        ("x", &scalar),
+                        ("b", &Type::Bool),
+                        ("y", &scalar)
+                    ]
+                );
+            } else {
+                let owner = &worker.params[2].1;
+                assert_eq!(
+                    spills,
+                    [
+                        ("a", &Type::Bool),
+                        ("held1", owner),
+                        ("b", &Type::Bool),
+                        ("held2", owner),
+                        ("saved", &scalar)
+                    ]
+                );
+            }
+        }
+    }
+
+    let bytes = encode_for(&build(CHAIN), "server").unwrap();
+    let original = open_bytes(&bytes).unwrap();
+    check(&original.program, "third");
+    let mut header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.files.len(), 1);
+    header.files[0].source = format!("fn extra() -> int {{ return 5; }}\n{CHAIN}")
+        .replacen("third: Task", "last_task: Task", 1)
+        .replacen("await third;", "await last_task;", 1);
+    check(&open_bytes(&image(&header)).unwrap().program, "last_task");
+
+    header.files[0].source = CHAIN.replacen("await third;", "await second;", 1);
+    let error = open_bytes(&image(&header)).err().unwrap();
+    assert!(error.contains("E_ASYNC_UNPROVEN"), "{error}");
+    check(&original.program, "third");
+}

@@ -105,3 +105,35 @@ execution result. The candidate adds one in-process reproof to the existing
 `--test typed_async_archive` group: verify each wait and its own operand,
 ordinary spill identities and masks, then rebind a renamed second capture
 and reject a second wait targeting slot zero instead.
+
+## B2: previous two-site reader, negative control only
+
+Use the existing `af3df87` typed reader and a **copy** of its one-file
+`resumable_task_two_joins.wanglib`. In a fresh folder without loose Wang
+source, replace only the JSON source token using System.Text.Json serialization
+of the shared `typed_unit_chain.wang.txt`. The reader still sees ABI 3.
+
+SHA-256:
+
+- B1 reader: `9B4F0DA52CA1F35BD7731326DF0BDC1C84901CC08A4DD1F1C31BCEE4CD4E9D14`.
+- B1 template: `47359F7F90886AB8C39DA1BC73B4B7F9F69C62CB2507174F9B0B797345F26A60`.
+- B2 source: `B5F436C42DC1E440A88E130EAFA15890B4C90C0860ABAE3B9484FDCED6738B0B`.
+- Modified copy: `C3FA9A9A3C230D57892A6A1FD2D89A537593D5D0CBBD12F3121E62C4D59C0851`.
+
+The historical `wang run chain.wanglib` exited 1 with empty stdout and no
+installation. Source recheck failed at the call from `drive` to `chain`,
+`resumable_task_two_joins.wang:49:18`:
+
+```text
+[E_ASYNC_UNPROVEN] only main may start a unit consumer and only that consumer may start an int32 child
+```
+
+It did not reach PC3 validation. The private Windows Job had a 15-second
+deadline; the process was reaped, the Job verified empty, and all four
+hashes verified again.
+
+This does not demonstrate a successful B2 writer, load or runtime execution.
+The separate `typed_async_archive` group now includes both three-site
+schedules: 0→1→2 with scalar spills and 0→1→0 with distinct Arc clones.
+The third projection must be rebuilt after a source edit, never reused from
+the checked plan for the previous bytes.
