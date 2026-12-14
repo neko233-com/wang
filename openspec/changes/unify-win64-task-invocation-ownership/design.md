@@ -1,6 +1,6 @@
 ## Context
 
-当前 `crates/wang-aot/src/lib.rs::emit_task_spawn` 对 Win64 的 `Ordinary(Some(target))` 调用 `ordinary_task.rs::OrdinaryCapturePlan::checked`，按槽计算 retain/move。先前实参的 Arc 还没有逐个进入失败清理栈。原生测试 `emit_test_main` 逐例重置 mock、初始化全局、调用 `wang_test_run`，之后无条件 `drain_workers`。测试断言先失败、负责放行的语句未执行时，等待全局 pending 可能阻断首错返回。
+设计基线的 `crates/wang-aot/src/lib.rs::emit_task_spawn` 对 Win64 的 `Ordinary(Some(target))` 调用 `ordinary_task.rs::OrdinaryCapturePlan::checked`，按槽计算 retain/move。先前实参的 Arc 还没有逐个进入失败清理栈。原生测试 `emit_test_main` 逐例重置 mock、初始化全局、调用 `wang_test_run`，之后无条件 `drain_workers`。测试断言先失败、负责放行的语句未执行时，等待全局 pending 可能阻断首错返回。
 
 ### 证据的适用边界
 
@@ -21,6 +21,8 @@
 ### 1. 可独立合并的首批：替换分类器，不替换 ABI
 
 在 `crates/wang-aot/src/ordinary_task.rs` 内将既有分类器收敛为私有 `InvocationPlan`，而非新增平行表。输入须来自实际启动变体、已解析 FnRef、同一目标定义及有序实参。记录变体/链接策略、目标身份、有效长度和每项的实参 ID、确切类型、取得方式、释放方式；编译期 ID 不进入二进制协议。区分“不在本批”与“目标、元数据或类型矛盾”；后者不得降级成标量。计划不持有运行时值或动态域。
+
+W1 中 `InvocationPlan::checked` 绑定原启动变体、目标定义、原实参切片和整组获取方式。`Some` 表示有序槽全部受检（含空槽组），`None` 表示整组沿用原发射，`Err` 表示原有参数约束失败或真实的元数据矛盾。`Task.Launch` 没有用形参类型强制改写实参类型：`int32` 变量或字面量传给 `int64` 形参不是目标签名损坏。此时整组 `None`，相邻 Arc 仍走既有借用规则。FnRef 记录的函数签名与定义不一致则拒绝。
 
 `emit_task_spawn` 在求值前构造一次，按原顺序遍历有效项，保持原始槽编码、retain 次数和调用符号。第一批仅替换已有分类结果的来源，未覆盖的现有合法程序保持原路径；不新增释放、不改变默认接受集。正式消费协议要求整次启动证明齐全，未覆盖时明确拒绝该协议，不能部分打包再退回旧协议。拒绝的是迁移资格，不是给旧程序增加语言限制。
 

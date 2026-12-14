@@ -2246,29 +2246,19 @@ impl<'a> AotCompiler<'a> {
         token: Option<Value>,
         launch: TaskLaunch<'_>,
     ) -> Result<Value, String> {
-        use ordinary_task::{CaptureOwner, OrdinaryCapturePlan};
+        use ordinary_task::CaptureOwner;
 
-        if args.len() > 4 {
-            return Err("AOT task launch supports at most 4 arguments".to_string());
-        }
-        let mut values = Vec::new();
-        let worker = self.program.functions.get(key).ok_or("unknown task function")?;
-        let checked = match launch {
-            TaskLaunch::Ordinary(Some(target)) if targets::is_win64_msvc(self.module.isa().triple()) => {
-                OrdinaryCapturePlan::checked(self.program, target, worker, args)
-            }
-            _ => None,
-        };
-        let params = worker.params.clone();
-        if params.len() != args.len() {
-            return Err("AOT task parameter mismatch".into());
-        }
-        for (index, (arg, (_, ty))) in args.iter().zip(&params).enumerate() {
+        let project = self.program;
+        let plan = ordinary_task::InvocationPlan::checked(
+            project, key, args, launch, targets::is_win64_msvc(self.module.isa().triple()),
+        )?;
+        let mut values = Vec::with_capacity(args.len());
+        for (arg, ty, owner) in plan.slots() {
             if ty.contains_simd128() || self.expr_type(arg.id)?.contains_simd128() {
                 return Err("AOT cannot pass int32x4 through task slots".into());
             }
             let value = self.expr(builder, state, arg)?;
-            match checked.as_ref().map(|plan| plan.slots()[index]) {
+            match owner {
                 Some(CaptureOwner::RetainArc) => {
                     values.push(self.own(builder, 221, value, None));
                     continue;
@@ -2309,7 +2299,7 @@ impl<'a> AotCompiler<'a> {
         let ptr = self.module.target_config().pointer_type();
         let entry = builder.ins().func_addr(ptr, thunk_ref);
         let token = token.unwrap_or(zero);
-        let (id, spawn_args) = match launch {
+        let (id, spawn_args) = match plan.launch {
             TaskLaunch::Detached => (self.runtime.task_spawn_detached, vec![entry, ctx]),
             TaskLaunch::Ordinary(_) => (self.runtime.task_spawn, vec![entry, ctx, token]),
             TaskLaunch::CheckedLeaf => (self.runtime.task_spawn_checked_leaf, vec![entry, ctx]),

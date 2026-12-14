@@ -1,12 +1,12 @@
-## 1. 设计证据（本次仅文档）
+## 1. 设计证据
 
 - [x] 1.1 对照 W20 现有 Win64 发射和用例收尾，标明 N2a/b/c 三份隔离证据的适用范围及不可移植的试验代码。
 - [x] 1.2 区分静态捕获计划、一次性交接、动态域票、Task 观察记录，列清首批文件和后续拒绝边界。
 
-## 2. 最小独立合并批（未实现）
+## 2. 最小独立合并批（W1 源码候选，验收另列）
 
-- [ ] 2.1 `crates/wang-aot/src/ordinary_task.rs`：由现有分类器生成唯一不可变计划，保存实际启动变体、目标、实参顺序/同型与获取和释放策略。区分不在范围与矛盾元数据，移除重复分类逻辑。
-- [ ] 2.2 `crates/wang-aot/src/lib.rs::emit_task_spawn`：在原有 Win64 普通入口消费，输出槽、符号及引用操作不变。不得另建发射器或仅在测试中读取计划。
+- [x] 2.1 `crates/wang-aot/src/ordinary_task.rs`：由现有分类器生成唯一不可变计划，保存实际启动变体、目标、实参顺序/同型与获取和释放策略。区分不在范围与矛盾元数据，移除重复分类逻辑。
+- [x] 2.2 `crates/wang-aot/src/lib.rs::emit_task_spawn`：在原有 Win64 普通入口消费，输出槽、符号及引用操作不变。不得另建发射器或仅在测试中读取计划。
 - [ ] 2.3 Windows 组 W1：0/4 参数、借用/构造/普通函数返回、同值多次捕获、错误目标/序号/类型、5 参数、Channel/Clone 和非普通变体边界；核对既有受检 VM 与新生成默认 PE 输出、引用数和槽顺序，确认没有新增运行时导入或对象更新。
 
 ## 3. 真实交接与用例域（未实现）
@@ -24,17 +24,17 @@
 
 ## 复核入口
 
-本次只检查本变更：
+本变更格式：
 
 ```powershell
 openspec validate unify-win64-task-invocation-ownership --type change --strict --no-interactive
 ```
 
-下列为后续 Windows 局部组入口，**本提案未执行**。每组使用独占工作目录、有硬截止且先归属后启动的 Job，核对实际用例数、退出码、原始诊断和零残留。W2–W5 的新增过滤器与最小文件须随实现提供，不能拿下列已有回归作为替代。
+下列为 Windows 局部组入口，结果须另行记录。每组使用独占工作目录、有硬截止且先归属后启动的 Job，核对实际用例数、退出码、原始诊断和零残留。W2–W5 的新增过滤器与最小文件须随实现提供，不能拿下列已有回归作为替代。
 
 ```powershell
-# W1：已有计划和顺序对照
-cargo test --locked --offline -j 2 -p wang-aot --lib ordinary_plan_classifies_exact_operands_without_claiming_legacy_channel_or_clone
+# W1：计划、元数据拒绝和顺序/宽度兼容对照
+cargo test --locked --offline -j 2 -p wang-aot --lib ordinary_plan_
 cargo test --locked --offline -j 2 -p wang-cli --test resumable_task_parity checked_ordinary_task_
 # W3：已有原生首错与帧边界对照
 cargo test --locked --offline -j 2 -p wang-cli --test native_first_failure
