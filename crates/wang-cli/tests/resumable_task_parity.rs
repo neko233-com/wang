@@ -823,6 +823,58 @@ fn after_ms_ordinary_wang_can_join_resume_cancel_inherit_and_drain() {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[test]
+fn after_ms_only_root_drains_even_when_the_handle_is_dropped() {
+    let dir = Scratch::new();
+    fs::write(
+        dir.0.join("entry.wang"),
+        include_str!("support/task_after_ms_root_drain.wang"),
+    )
+    .unwrap();
+
+    // The Wang fixture checks a genuinely pending task before dropping its
+    // last visible handle. Timing is secondary to the emitted drain call.
+    let deadline_lower_bound = Duration::from_millis(750);
+    let expected = b"timer-body-returning\n";
+    let started = Instant::now();
+    let vm = wang(&dir.0, &["run", "entry.wang"]);
+    assert!(started.elapsed() >= deadline_lower_bound, "VM exited before the deadline: {vm:?}");
+    assert_eq!(vm.status.code(), Some(0), "{vm:?}");
+    assert_eq!(vm.stdout, expected);
+    assert!(vm.stderr.is_empty(), "{vm:?}");
+
+    let build = wang(&dir.0, &["build", "entry.wang", "-o", "pe", "--no-plugins"]);
+    assert!(build.status.success(), "{build:?}");
+    let pack: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("pe/wang.pack.json")).unwrap()).unwrap();
+    assert_eq!(pack["target"], "bin-aot");
+    assert!(pack["retention"]["pe_runtime"].is_object());
+    let started = Instant::now();
+    let native = bounded(Command::new(dir.0.join("pe/entry.exe")).current_dir(&dir.0));
+    assert!(started.elapsed() >= deadline_lower_bound, "PE exited before the deadline: {native:?}");
+    assert_eq!(native.status.code(), Some(0), "{native:?}");
+    assert_eq!(native.stdout, expected);
+    assert!(native.stderr.is_empty(), "{native:?}");
+
+    let symbol_present = |object: &[u8], name: &[u8]| {
+        object.windows(name.len()).any(|candidate| candidate == name)
+    };
+    let timer = b"wang_task_after_ms\0";
+    let drain = b"wang_task_drain\0";
+    let root_object = fs::read(dir.0.join("pe/entry.obj")).unwrap();
+    assert!(symbol_present(&root_object, timer));
+    assert!(symbol_present(&root_object, drain));
+
+    // An unrelated program still has no reason to pull in scheduler code.
+    fs::write(dir.0.join("plain.wang"), "fn main() { Io.Println(\"plain\"); }\n").unwrap();
+    let plain = wang(&dir.0, &["build", "plain.wang", "-o", "plain", "--no-plugins"]);
+    assert!(plain.status.success(), "{plain:?}");
+    let plain_object = fs::read(dir.0.join("plain/plain.obj")).unwrap();
+    assert!(!symbol_present(&plain_object, timer));
+    assert!(!symbol_present(&plain_object, drain));
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
 fn after_ms_runtime_i32_has_explicit_bounds_failure_without_unstructured_trap() {
     verify_case(
         include_str!("support/task_after_ms_dynamic.wang"),

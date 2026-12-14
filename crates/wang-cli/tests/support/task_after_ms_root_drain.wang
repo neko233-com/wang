@@ -1,0 +1,9 @@
+fn submit_deadline() {
+    let deadline = Task.AfterMs(900);
+    Assert(!deadline.IsDone());
+}
+
+fn main() {
+    submit_deadline();
+    Io.Println("timer-body-returning");
+}
