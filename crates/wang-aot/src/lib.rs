@@ -56,6 +56,7 @@ mod typed_drain;
 mod typed_failure;
 mod typed_ancestor;
 mod typed_select_scope;
+mod typed_scheduled;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -2267,17 +2268,20 @@ impl<'a> AotCompiler<'a> {
         } else {
             plan.packed_targets()
         };
+        let scheduled = typed_scheduled::consume_start(self.program, state, key, typed, scoped, targets)?;
         if typed_unit::conditional(self.program, key)
-            && (scoped != self.program.async_select_scope_for(key).is_some()
+            && ((!scheduled && scoped != self.program.async_select_scope_for(key).is_some())
                 || worker.key != key || captures.iter().zip(&worker.params).any(|(arg, (_, ty))|
                 !matches!(arg.kind, ExprKind::Ident(_)) || self.program.types.get(arg.id as usize) != Some(ty)))
         {
             return Err("conditional Unit requires its checked direct captures".into());
         }
-        if !scoped && typed_scope::private_graph_member(self.program, key) {
+        if !scheduled && !scoped && typed_scope::private_graph_member(self.program, key) {
             return Err("nested start outside its certified owner".into());
         }
-        let targets = if scoped {
+        let targets = if scheduled && scoped {
+            targets | typed_scope::CHILD
+        } else if scoped {
             typed_scope::child_marker(typed, &plan, targets)?
         } else if typed && plan.slots == [ResumeSlot::Task, ResumeSlot::RetainedArc, ResumeSlot::Channel] {
             return Err("bound Unit child requires its checked parent".into());
@@ -2485,7 +2489,9 @@ impl<'a> AotCompiler<'a> {
             } else {
                 self.require_handoff_value(builder, state, ctx, "cannot allocate scoped parent context")?;
                 permit.write_descriptor(builder, ctx, token);
-                if permit.is_selection() {
+                if permit.is_scheduled() {
+                    self.bind_scheduled_entry(builder, key, ctx)?;
+                } else if permit.is_selection() {
                     self.bind_select_seed(builder, state, key, ctx)?;
                 } else if permit.is_pair() {
                     self.bind_sibling_entry(builder, key, ctx)?;
@@ -3647,6 +3653,9 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
+        if let Some(proof) = self.program.async_scheduled_site(call_expr.id) {
+            return self.emit_scheduled_call(builder, state, call_expr, plan, proof);
+        }
         if let Some(proof) = self.program.async_select_scope_site(call_expr.id) {
             return self.emit_select_scope_call(builder, state, call_expr, plan, proof);
         }

@@ -7,7 +7,7 @@ use wang_core::ir::{AsyncOutput, ContinuationPlan, ResumeSlot, TYPED_ASYNC_ENABL
 // Win64 consumes both markers before publishing the respective tickets.
 // Real cancellation tokens are aligned pointer values, never -1.
 pub(super) const PARENT: i64 = -1;
-const CHILD: i64 = 1 << 44;
+pub(super) const CHILD: i64 = 1 << 44;
 const TOKEN_MODE: i64 = 1 << 12;
 // Same tagged descriptor, not a second launcher. This exact map means
 // [first Task, nested target, announcement], with no token or owner.
@@ -16,10 +16,13 @@ const PAIR_ROLES: i64 = (1 << 13) | 1 | (4 << 3) | (2 << 6);
 // [ready, selves, children, answer]; no delegation permit for the child.
 const ANCESTOR_ROLES: i64 = (1 << 13) | 1 | (3 << 3) | (4 << 6);
 const SELECT_ROLES: i64 = (1 << 13) | 1 | (3 << 3);
+// No channel, token or retained owner; four borrowed Task arguments.
+const SCHEDULED_ROLES: i64 = 1 << 13;
 pub(super) const SIBLING_ENTRY: i32 = 9 * 8;
 
 pub(super) fn private_graph_member(project: &CheckedProject, key: &str) -> bool {
-    project.async_drain_for(key).is_some()
+    project.async_scheduled_for(key).is_some()
+        || project.async_drain_for(key).is_some()
         || project.async_failure_for(key).is_some()
         || project.async_ancestor_for(key).is_some()
         || project.async_select_scope_for(key).is_some()
@@ -70,6 +73,30 @@ impl Launch {
         source: &Expr,
         plan: Call<'_>,
     ) -> Result<Self, String> {
+        if let Some(s) = project.async_scheduled_site(source.id) {
+            let (CallTarget::Builtin("Task.Launch"), [reference, _, _, _, _]) =
+                (plan.target, plan.arguments())
+            else {
+                return Err("invalid scheduled owner launch".into());
+            };
+            let Some(Res::FnRef { module, name }) = project.resolutions.get(reference.id as usize)
+            else {
+                return Err("missing scheduled owner reference".into());
+            };
+            if s.launch() != source.id
+                || s.worker_ref() != reference.id
+                || format!("m{module}::{name}") != s.parent_key()
+                || !s.matches(project)
+            {
+                return Err("invalid scheduled owner proof".into());
+            }
+            return Ok(Self {
+                site: source.id,
+                reference: reference.id,
+                token: None,
+                roles: SCHEDULED_ROLES,
+            });
+        }
         if let Some(scope) = project.async_select_scope_site(source.id) {
             let (CallTarget::Builtin("Task.LaunchScoped"), [reference, _, _, _, _]) =
                 (plan.target, plan.arguments())
@@ -224,6 +251,10 @@ impl Launch {
         self.roles == 0
     }
 
+    pub(super) fn is_scheduled(&self) -> bool {
+        self.roles == SCHEDULED_ROLES
+    }
+
     pub(super) fn is_selection(&self) -> bool {
         self.roles == SELECT_ROLES
     }
@@ -259,6 +290,19 @@ pub(super) fn check_entry(
     key: &str,
     permit: Option<&Launch>,
 ) -> Result<(), String> {
+    if let Some(s) = project.async_scheduled_for(key) {
+        return permit
+            .is_some_and(|p| {
+                key == s.parent_key()
+                    && p.is_scheduled()
+                    && !p.tokenized()
+                    && p.site == s.launch()
+                    && p.reference == s.worker_ref()
+                    && s.matches(project)
+            })
+            .then_some(())
+            .ok_or_else(|| "unauthorized scheduled Task entry".into());
+    }
     if let Some(scope) = project.async_select_scope_for(key) {
         return permit
             .is_some_and(|p| {
