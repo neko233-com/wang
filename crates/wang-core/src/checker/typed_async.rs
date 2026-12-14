@@ -59,9 +59,22 @@ impl Checker {
             }
             return actual;
         }
-        // Only a plain main owns the root-drain obligation here. Dropping
-        // the returned observer handle does not detach the scheduled work.
+        // Dropping a handle never transfers ownership away from its scope.
         let captured = matches!(worker.params.first(), Some((_, Type::Task)));
+        // A bare call in a non-entry function is only a provisional
+        // obligation. Both edges must belong to the same closed scoped
+        // graph; neither a helper nor an async frame may shed a handle
+        // merely by spelling the call as a statement.
+        let nested = context == ExprContext::AsyncDiscard
+            && !self.async_entry
+            && self.current_module == self.entry
+            && self.current_ret == Type::Void
+            && worker.ret == Type::Void
+            && matches!(
+                (self.async_depth, worker.params.as_slice()),
+                (0, [(_, Type::Task), (_, Type::Task), (_, Type::Channel(_))])
+                    | (1, [(_, Type::Task)])
+            );
         let discard = context == ExprContext::AsyncDiscard
             && self.async_entry
             && captured
@@ -82,7 +95,7 @@ impl Checker {
             && worker.ret == Type::Void;
         if self.in_global_init
             || (bound_observer && !scoped)
-            || (context != ExprContext::AsyncBinding && !discard && !scoped)
+            || (context != ExprContext::AsyncBinding && !discard && !scoped && !nested)
             || *module != self.current_module
             || self
                 .allowed
@@ -92,7 +105,7 @@ impl Checker {
             || self.lookup_global(*module, name).is_some()
             || !matches!(&expr.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if n == name))
         {
-            return self.reject_async(expr.span, "an ordinary async start needs Task capability and a private, unshadowed direct binding (only a captured Unit observer may discard its handle in main)");
+            return self.reject_async(expr.span, "an ordinary async start needs Task capability and a private, unshadowed direct binding (discard only in main or on a proved scoped edge)");
         }
         if captured {
             let ExprKind::Call { args, .. } = &expr.kind else {
@@ -111,6 +124,10 @@ impl Checker {
         }
         let result = match AsyncResult::of(worker) {
             Some(AsyncResult::Unit) if self.async_entry => AsyncOutput::Unit,
+            Some(AsyncResult::Unit) if nested => {
+                self.drain_starts.insert(expr.id, expr.span);
+                AsyncOutput::Unit
+            }
             Some(AsyncResult::Unit) if scoped => {
                 self.scope_starts.insert(expr.id, expr.span);
                 AsyncOutput::Unit
@@ -180,7 +197,10 @@ impl Checker {
 
 /// Prove the entire body before recording any executable typed root. In
 /// particular, no ordinary evaluator may be selected for a rejected shape.
-pub(super) fn check(project: &mut CheckedProject) -> Result<(), Vec<Diagnostic>> {
+pub(super) fn check(
+    project: &mut CheckedProject,
+    drain_starts: std::collections::BTreeMap<ExprId, Span>,
+) -> Result<(), Vec<Diagnostic>> {
     let mut keys: Vec<_> = project
         .functions
         .values()
@@ -253,9 +273,23 @@ pub(super) fn check(project: &mut CheckedProject) -> Result<(), Vec<Diagnostic>>
     if !errors.is_empty() {
         return Err(errors);
     }
+    // The parent cleanup scan may follow precisely one certified launch
+    // edge. Its child still gets its own independent, full closure scan.
+    crate::ir::check_typed_drain(project, drain_starts)?;
     if !unit_roots.is_empty() {
         let closure = crate::scoped_failure::check(project, unit_roots)?;
         project.fallible_task_functions.extend(closure);
+        if let Some(drain) = project.async_drain.as_deref() {
+            if !drain.matches(project) {
+                let worker = &project.functions[drain.parent_key()];
+                return Err(vec![Diagnostic::error_code(
+                    Some(project.modules[worker.module].source.clone()),
+                    worker.span,
+                    CODE,
+                    "the nested Unit drain lost its checked continuation or cleanup graph",
+                )]);
+            }
+        }
     }
     Ok(())
 }
