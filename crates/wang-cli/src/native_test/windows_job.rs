@@ -12,17 +12,18 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    SetHandleInformation, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, GENERIC_READ,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    SetHandleInformation, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA,
+    GENERIC_READ, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
@@ -88,6 +89,40 @@ impl Job {
             ))?;
         }
         Ok(info.ActiveProcesses)
+    }
+
+    // The root's process handle may be signaled just before its Job accounting
+    // retires. One slot suffices: two or more members imply a non-root, and
+    // zero or just the original PID still has to cross the zero-active fence.
+    fn has_descendant(&self, root_id: u32) -> io::Result<bool> {
+        if self.active()? == 0 {
+            return Ok(false);
+        }
+        let mut list = JOBOBJECT_BASIC_PROCESS_ID_LIST::default();
+        // SAFETY: one-element ABI buffer; never index a partial result. IDs
+        // are compared within this Job only and never used to open handles.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectBasicProcessIdList,
+                (&raw mut list).cast(),
+                size_of_val(&list) as u32,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            let e = io::Error::last_os_error();
+            return if e.raw_os_error() == Some(ERROR_MORE_DATA as i32) {
+                Ok(true)
+            } else {
+                Err(e)
+            };
+        }
+        Ok(match list.NumberOfProcessIdsInList {
+            0 => false,
+            1 => list.ProcessIdList[0] != root_id as usize,
+            _ => true,
+        })
     }
 
     fn terminate(&self) -> io::Result<()> {
@@ -199,7 +234,7 @@ impl<'a> Image<'a> {
         job: &Job,
         out: OwnedHandle,
         err: OwnedHandle,
-    ) -> io::Result<(OwnedHandle, OwnedHandle)> {
+    ) -> io::Result<(OwnedHandle, OwnedHandle, u32)> {
         let exe = std::path::absolute(self.exe)?;
         let app = wide(exe.as_os_str())?;
         let mut command = std::ffi::OsString::from("\"");
@@ -304,6 +339,7 @@ impl<'a> Image<'a> {
             Ok((
                 OwnedHandle::from_raw_handle(pi.hProcess),
                 OwnedHandle::from_raw_handle(pi.hThread),
+                pi.dwProcessId,
             ))
         }
     }
@@ -312,7 +348,7 @@ impl<'a> Image<'a> {
         let job = Job::new()?;
         let (stdout, out) = Stream::pipe()?;
         let (stderr, err) = Stream::pipe()?;
-        let (process, thread) = self.create(&job, out, err)?;
+        let (process, thread, root_id) = self.create(&job, out, err)?;
         // No parent copy of a write handle survives create(). From this point
         // on every error is a supervised outcome, not a lost partial capture.
         let mut child = Running {
@@ -323,7 +359,7 @@ impl<'a> Image<'a> {
             buf: vec![0; 64 * 1024],
         };
         let mut issues = Vec::new();
-        if let Err(e) = child.drive(thread, budget) {
+        if let Err(e) = child.drive(thread, root_id, budget) {
             issues.push(e.to_string());
             if let Err(e) = child.job.terminate() {
                 issues.push(format!("cannot terminate owned Job: {e}"));
@@ -363,7 +399,12 @@ impl Running {
         Ok(out || err)
     }
 
-    fn drive(&mut self, thread: OwnedHandle, budget: Option<Duration>) -> io::Result<()> {
+    fn drive(
+        &mut self,
+        thread: OwnedHandle,
+        root_id: u32,
+        budget: Option<Duration>,
+    ) -> io::Result<()> {
         let mut member = 0;
         let start;
         // SAFETY: both are live handles obtained for this invocation. Never
@@ -402,7 +443,7 @@ impl Running {
         }
         // Do not wait on EOF behind a surviving writer. The file owns all
         // descendants and the generated image is required to outlive them.
-        if self.job.active()? != 0 {
+        if self.job.has_descendant(root_id)? {
             return Err(io::Error::other(
                 "native image exited with live descendants",
             ));
