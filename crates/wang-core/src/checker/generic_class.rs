@@ -72,6 +72,13 @@ impl Checker {
     /// The prefilled declaration is metadata only; no erased methods enter
     /// the checked function table, even when an unproven class is unused.
     pub(super) fn register_generic_class(&mut self, key: &str, decl: &StructDecl) {
+        let module = self.structs[key].module;
+        for method in &decl.methods {
+            if let Some(marker) = method.annotations.iter().find(|annotation| annotation.name == "Specialize") {
+                self.error_code(module, marker.span, "E_GENERIC_DECL",
+                    "@Specialize requires a non-generic receiver; inferred generic classes only support a direct getter");
+            }
+        }
         let Some(template) = prove_template(decl) else { return };
         let def = self.structs.get_mut(key).expect("prefilled generic class");
         def.fields = vec![(template.field.clone(),
