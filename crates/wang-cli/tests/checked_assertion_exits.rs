@@ -136,7 +136,7 @@ fn a_legacy_detached_task_keeps_its_existing_backend_failure_behavior() {
     let scratch = Scratch::new();
     scratch.program(
         r#"
-fn worker() { Assert(false); }
+fn worker() { AssertNe(1, 1); }
 fn force_proof() { let task = Task.LaunchFallible(worker); task.Join(); }
 fn main() {
     let legacy = Task.Launch(worker);
@@ -150,7 +150,7 @@ fn main() {
     assert_eq!(vm.stdout, b"true\nfalse\n");
     assert_eq!(
         vm.stderr,
-        b"[wang] coroutine `worker` failed: runtime error: assertion failed\n"
+        b"[wang] coroutine `worker` failed: runtime error: assertion failed: `1` == `1`\n"
     );
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -158,7 +158,7 @@ fn main() {
         let native = run_native(&scratch.0);
         assert_eq!(native.status.code(), Some(1), "{native:?}");
         assert!(native.stdout.is_empty());
-        assert_eq!(native.stderr, b"wang: assertion failed\n");
+        assert_eq!(native.stderr, b"wang: assertion failed: values are equal\n");
     }
 }
 

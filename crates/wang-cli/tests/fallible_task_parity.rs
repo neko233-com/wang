@@ -159,7 +159,8 @@ fn fallible_compilation_does_not_change_ordinary_call_fatality() {
     fs::write(
         dir.0.join("entry.wang"),
         r#"
-        fn worker() { Panic("legacy-panic"); }
+        fn fail() { Panic("legacy-panic"); }
+        fn worker() { fail(); }
         fn main() {
             if Time.NowMs() < 0 {
                 Task.LaunchFallible(worker);
