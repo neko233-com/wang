@@ -32,13 +32,19 @@ $scoped = @{
         stdout = 'false','true','false','true'
         stderr = @()
     }
+    'scoped-index' = @{
+        file = 'tests/index-task-traps.test.wang'
+        stdout = 'parent completed'
+        stderr = @('wang: task panic: array index out of bounds') * 4 +
+            'wang: task panic: byte[] index out of bounds','wang: task panic: memview index out of bounds'
+    }
     'scoped-numeric' = @{
         file = 'tests/numeric-task-traps.test.wang'
         stdout = 'parent completed'
         stderr = 'wang: task panic: division by zero','wang: task panic: division by zero','wang: task panic: cannot compare NaN'
     }
 }
-$samples = 'typed-operators.test','float-remainder.test','async','particle_replay','integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine','scoped-fallible','scoped-call-cancel','scoped-join-boundary','scoped-numeric'
+$samples = 'typed-operators.test','float-remainder.test','async','particle_replay','integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine','scoped-fallible','scoped-call-cancel','scoped-join-boundary','scoped-numeric','scoped-index'
 foreach ($name in $samples) {
     $contract = $scoped[$name]
     $file = if ($contract) { "$root/$($contract.file)" }

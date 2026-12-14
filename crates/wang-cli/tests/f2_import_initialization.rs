@@ -1,20 +1,15 @@
+#[allow(dead_code)]
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Project(PathBuf);
 
 impl Project {
     fn new(case: &str) -> Self {
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("wang-global-{case}-{}-{time}", std::process::id()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(support::exclusive_temp_dir(&format!("global-{case}")))
     }
 
     fn write(&self, name: &str, text: &str) {
