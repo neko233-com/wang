@@ -18,10 +18,20 @@ fn space(c: string) -> bool {
     return c == " " || c == "\t";
 }
 
+// Only SP and TAB separate tokens. Keep other Unicode spaces as data.
+// All indices belong to text.Split(""), including compact mapping columns.
+fn layout_slice(text: string, chars: [string], start: int32, end: int32) -> string {
+    var left = start;
+    var right = end;
+    while (left < right && space(chars[left])) { left += 1; }
+    while (right > left && space(chars[right - 1])) { right -= 1; }
+    if (left == 0 && right == chars.Len()) { return text; }
+    return text.Substr(left, right - left);
+}
+
 // Only a quote beginning a scalar/key starts a quoted span. In particular,
 // neither the apostrophe in "don't" nor the hash in a URL begins syntax.
-fn boundary(text: string, comment: bool, line: int32) -> int32 {
-    let chars = text.Split("");
+fn boundary(chars: [string], comment: bool, line: int32) -> int32 {
     var i: int32 = 0;
     var quote = "";
     var start = true;
@@ -106,7 +116,7 @@ fn scalar(s: string, line: int32, number_text: bool) -> json {
         if (s.StartsWith("+")) { return Json.Parse(s.Substr(1, s.Len() - 1)); }
         return Json.Parse(s);
     }
-    if (boundary(s, false, line) >= 0) { fail(line, "unexpected mapping separator"); }
+    if (boundary(s.Split(""), false, line) >= 0) { fail(line, "unexpected mapping separator"); }
     return Json.FromString(plain_text(s, line));
 }
 
@@ -164,27 +174,29 @@ fn dash(s: string) -> bool {
 fn item(stack: List<Frame>, column: int32, text: string, line: int32, number_text: bool) {
     var indent = column;
     var rest = text;
+    var chars = rest.Split("");
     // "- key: value" is a sequence item whose mapping starts at key.
     // Keep that column so following keys must align exactly.
     while (dash(rest)) {
         let list = begin_item(stack, indent, true, line);
-        let tail = rest.Substr(1, rest.Len() - 1).Trim();
+        let tail = layout_slice(rest, chars, 1, chars.Len());
         if (tail == "") { return; }
-        if (!dash(tail) && boundary(tail, false, line) < 0) {
+        chars = tail.Split("");
+        if (!dash(tail) && boundary(chars, false, line) < 0) {
             attach(list, scalar(tail, line, number_text));
             return;
         }
         indent += rest.Len() - tail.Len();
         rest = tail;
     }
-    let split = boundary(rest, false, line);
+    let split = boundary(chars, false, line);
     if (split <= 0) { fail(line, "expected mapping key"); }
-    let key = plain_text(rest.Substr(0, split).Trim(), line);
+    let key = plain_text(layout_slice(rest, chars, 0, split), line);
     let obj = begin_item(stack, indent, false, line);
     if (obj.keys.Has(key)) { fail(line, "duplicate key " + key); }
     obj.keys.Set(key, true);
     obj.key = key;
-    let value = rest.Substr(split + 1, rest.Len() - split - 1).Trim();
+    let value = layout_slice(rest, chars, split + 1, chars.Len());
     if (value != "") { attach(obj, scalar(value, line, number_text)); }
 }
 
@@ -208,9 +220,9 @@ fn parse_document(text: string, number_text: bool) -> json {
         var indent: int32 = 0;
         while (indent < chars.Len() && chars[indent] == " ") { indent += 1; }
         if (indent < chars.Len() && chars[indent] == "\t") { fail(i, "tab indentation"); }
-        let end = boundary(raw, true, i);
-        var row = raw.Trim();
-        if (end >= 0) { row = raw.Substr(0, end).Trim(); }
+        var end = boundary(chars, true, i);
+        if (end < 0) { end = chars.Len(); }
+        let row = layout_slice(raw, chars, indent, end);
         if (row == "") { continue; }
         if (ended) { fail(i, "content after document end"); }
         if (row == "---") {
@@ -225,7 +237,7 @@ fn parse_document(text: string, number_text: bool) -> json {
         }
         if (row.StartsWith("--- ") || row.StartsWith("... ")) { fail(i, "invalid document marker"); }
         if (single) { fail(i, "content after scalar"); }
-        if (stack.Len() == 0 && !dash(row) && boundary(row, false, i) < 0) {
+        if (stack.Len() == 0 && !dash(row) && boundary(row.Split(""), false, i) < 0) {
             if (indent != 0) { fail(i, "indented root"); }
             result = scalar(row, i, number_text);
             single = true;

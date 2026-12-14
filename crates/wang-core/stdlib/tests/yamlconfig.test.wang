@@ -193,3 +193,57 @@ fn initial_bom_counts_toward_raw_budgets() {
     Assert(empty.ok);
     AssertEq(Json.Type(empty.value), "null");
 }
+
+@test
+fn layout_preserves_plain_unicode_edges_and_comment_boundaries() {
+    exact_text(yamlconfig.parse("\u{3000}茶🙂\u{3000} \t# title"), "\u{3000}茶🙂\u{3000}");
+    exact_text(yamlconfig.parse("\u{00a0}"), "\u{00a0}");
+    let cfg = yamlconfig.parse("label:\t \u{00a0}A\u{2009}\t # note\nname: x\u{00a0}#y\nquoted: ' \u{3000} '\t");
+    exact_text(Json.Get(cfg, "label"), "\u{00a0}A\u{2009}");
+    exact_text(Json.Get(cfg, "name"), "x\u{00a0}#y");
+    exact_text(Json.Get(cfg, "quoted"), " \u{3000} ");
+}
+
+@test
+fn types_require_the_whole_plain_scalar() {
+    let text = "enabled: true\u{00a0}\nprice: \u{3000}4.20\nempty: null\u{2009}\ncount:\t12\t\nflag: true\t";
+    let cfg = yamlconfig.parse(text);
+    exact_text(Json.Get(cfg, "enabled"), "true\u{00a0}");
+    exact_text(Json.Get(cfg, "price"), "\u{3000}4.20");
+    exact_text(Json.Get(cfg, "empty"), "null\u{2009}");
+    AssertEq(Json.AsI64(Json.Get(cfg, "count")), 12);
+    Assert(Json.AsBool(Json.Get(cfg, "flag")));
+    let exact = yamlconfig.parse_number_text(text, text.Len(), 32);
+    Assert(exact.ok);
+    exact_text(Json.Get(exact.value, "enabled"), "true\u{00a0}");
+    exact_text(Json.Get(exact.value, "price"), "\u{3000}4.20");
+    exact_text(Json.Get(exact.value, "empty"), "null\u{2009}");
+    exact_text(Json.Get(exact.value, "count"), "12");
+    Assert(Json.AsBool(Json.Get(exact.value, "flag")));
+}
+
+@test
+fn literal_key_edges_are_distinct_and_do_not_shift_columns() {
+    let data = yamlconfig.parse("\u{feff}k: a\nk\u{00a0} \t: b\n\u{3000}k: c");
+    AssertEq(Json.Len(data), 3);
+    exact_text(Json.Get(data, "k"), "a");
+    exact_text(Json.Get(data, "k\u{00a0}"), "b");
+    exact_text(Json.Get(data, "\u{3000}k"), "c");
+    let seq = "- \u{3000}标题: 茶\u{00a0}  # label\n  标题: 4.20\n- \u{00a0}🙂\u{3000}";
+    let parsed = yamlconfig.parse_number_text(seq, seq.Len(), 32);
+    Assert(parsed.ok);
+    exact_text(Json.Get(parsed.value, "[0].\u{3000}标题"), "茶\u{00a0}");
+    exact_text(Json.Get(parsed.value, "[0].标题"), "4.20");
+    exact_text(Json.Get(parsed.value, "[1]"), "\u{00a0}🙂\u{3000}");
+}
+
+@test
+fn raw_unicode_space_budget_precedes_layout_and_retries() {
+    let text = "a: 1\r\nb:\t🙂\u{00a0} #";
+    refused(yamlconfig.parse_number_text(text, 12, 6), "document_too_long", 0);
+    refused(yamlconfig.parse_number_text(text, 13, 6), "line_too_long", 2);
+    let parsed = yamlconfig.parse_number_text(text, 13, 7);
+    Assert(parsed.ok);
+    exact_text(Json.Get(parsed.value, "a"), "1");
+    exact_text(Json.Get(parsed.value, "b"), "🙂\u{00a0}");
+}
