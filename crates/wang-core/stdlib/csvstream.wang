@@ -64,14 +64,18 @@ pub class Reader {
     chars: List<string>;
     fields: List<string>;
 
-    fn reject(batch: Batch, code: string) -> Batch {
-        self.failure = code;
+    fn report_failure(batch: Batch, code: string) -> Batch {
         batch.ok = false;
         batch.code = code;
         batch.record = self.number;
         batch.column = (self.fields.Len() as int64) + 1;
         if (code == "too_many_columns") { batch.column += 1; }
         return batch;
+    }
+
+    fn reject(batch: Batch, code: string) -> Batch {
+        self.failure = code;
+        return self.report_failure(batch, code);
     }
 
     fn end_field() {
@@ -93,7 +97,7 @@ pub class Reader {
     pub fn feed(chunk: string) -> Batch {
         let batch = empty_batch();
         if (self.failure != "") { return self.reject(batch, self.failure); }
-        if (self.finished) { return self.reject(batch, "finished"); }
+        if (self.finished) { return self.report_failure(batch, "finished"); }
         let symbols = chunk.Split("");
         var i: int32 = 0;
         while (i < symbols.Len()) {

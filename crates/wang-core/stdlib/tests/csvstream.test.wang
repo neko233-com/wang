@@ -150,6 +150,38 @@ fn failure(batch: csvstream.Batch, code: string, record: int64, column: int64) {
     AssertEq(batch.rows.Len(), 0);
 }
 
+fn assert_clean_csv_end(batch: csvstream.Batch) {
+    Assert(batch.ok);
+    AssertEq(batch.code, "");
+    AssertEq(batch.record, 0);
+    AssertEq(batch.column, 0);
+    AssertEq(batch.rows.Len(), 0);
+}
+
+@test
+fn csv_late_feed_does_not_replace_successful_finish() {
+    let decoder = csvstream.reader(",", 2, 64, 3);
+    let first = decoder.feed("0001,Scout\r\n0002,\"Village, east\"");
+    Assert(first.ok);
+    AssertEq(first.rows.Len(), 1);
+    let tail = decoder.finish();
+    Assert(tail.ok);
+    AssertEq(tail.rows.Len(), 1);
+    AssertEq(tail.rows.Get(0).fields.Join("|"), "0002|Village, east");
+    assert_clean_csv_end(decoder.finish());
+    failure(decoder.feed("0003,Archivist\r\n"), "finished", 3, 1);
+    assert_clean_csv_end(decoder.finish());
+    failure(decoder.feed(""), "finished", 3, 1);
+    assert_clean_csv_end(decoder.finish());
+    AssertEq(first.rows.Get(0).fields.Join("|"), "0001|Scout");
+    AssertEq(tail.rows.Get(0).fields.Join("|"), "0002|Village, east");
+
+    let empty = csvstream.reader(",", 2, 64, 3);
+    assert_clean_csv_end(empty.finish());
+    failure(empty.feed(""), "finished", 1, 1);
+    assert_clean_csv_end(empty.finish());
+}
+
 @test
 fn csv_limits_include_syntax_but_not_outer_crlf() {
     let d = csvstream.reader(",", 2, 5, 2);
@@ -161,6 +193,8 @@ fn csv_limits_include_syntax_but_not_outer_crlf() {
     let small = csvstream.reader(",", 2, 4, 1);
     Assert(small.feed("a,\"b").ok);
     failure(small.feed("\""), "record_too_long", 1, 2);
+    failure(small.finish(), "record_too_long", 1, 2);
+    failure(small.feed("a,b\r\n"), "record_too_long", 1, 2);
     failure(csvstream.parse("x,y\n,,", ",", 2, 3, 2), "too_many_columns", 2, 3);
     failure(csvstream.parse("abc\n1234", ",", 2, 3, 2), "record_too_long", 2, 1);
 }
@@ -182,4 +216,5 @@ fn csv_bad_quotes_and_terminal_errors() {
     Assert(open.feed("\nb").ok);
     failure(open.finish(), "unterminated_quote", 2, 2);
     failure(open.feed("\""), "unterminated_quote", 2, 2);
+    failure(open.finish(), "unterminated_quote", 2, 2);
 }
