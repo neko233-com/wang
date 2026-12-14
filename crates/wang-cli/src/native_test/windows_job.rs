@@ -35,6 +35,12 @@ use windows_sys::Win32::System::Threading::{
     STARTUPINFOEXW,
 };
 
+#[cfg(all(test, target_env = "msvc"))]
+#[allow(dead_code)] // Integration crates also import this file by path.
+pub(super) mod control {
+    include!("windows_job/control.rs");
+}
+
 const CLEANUP: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(2);
 
@@ -135,6 +141,8 @@ struct Stream {
     reader: OwnedHandle,
     bytes: Vec<u8>,
     done: bool,
+    #[cfg(all(test, target_env = "msvc"))]
+    eof: bool,
 }
 
 impl Stream {
@@ -148,6 +156,8 @@ impl Stream {
                     reader: OwnedHandle::from_raw_handle(read),
                     bytes: Vec::new(),
                     done: false,
+                    #[cfg(all(test, target_env = "msvc"))]
+                    eof: false,
                 },
                 OwnedHandle::from_raw_handle(write),
             ))
@@ -168,6 +178,10 @@ impl Stream {
             let error = io::Error::last_os_error();
             self.done = true;
             return if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) {
+                #[cfg(all(test, target_env = "msvc"))]
+                {
+                    self.eof = true;
+                }
                 Ok(false)
             } else {
                 Err(error)
@@ -217,6 +231,8 @@ pub(super) struct Image<'a> {
     pub tail: &'a str,
     pub cwd: Option<&'a Path>,
     pub environment: Option<&'a [u16]>,
+    #[cfg(all(test, target_env = "msvc"))]
+    fixture: Option<&'a control::Ports>,
 }
 
 impl<'a> Image<'a> {
@@ -226,6 +242,8 @@ impl<'a> Image<'a> {
             tail: "",
             cwd: None,
             environment: None,
+            #[cfg(all(test, target_env = "msvc"))]
+            fixture: None,
         }
     }
 
@@ -277,6 +295,13 @@ impl<'a> Image<'a> {
             out.as_raw_handle(),
             err.as_raw_handle(),
         ];
+        // Only the test harness can supply the fixed, private adapter.
+        // Normal images retain NUL stdin and the original three handles.
+        #[cfg(all(test, target_env = "msvc"))]
+        let stdio = match self.fixture {
+            None => stdio.to_vec(),
+            Some(port) => port.allowlist(stdio[1], stdio[2]),
+        };
         let jobs = [job.0.as_raw_handle()];
         let mut size = 0;
         // SAFETY: size probe takes a null list and reports ERROR_INSUFFICIENT_BUFFER.
@@ -292,7 +317,7 @@ impl<'a> Image<'a> {
         unsafe {
             check(InitializeProcThreadAttributeList(list, 2, 0, &mut size))?;
             let attrs = Attributes(list);
-            for h in stdio {
+            for &h in &stdio {
                 check(SetHandleInformation(
                     h,
                     HANDLE_FLAG_INHERIT,
@@ -361,6 +386,8 @@ impl<'a> Image<'a> {
             stdout,
             stderr,
             buf: vec![0; 64 * 1024],
+            #[cfg(all(test, target_env = "msvc"))]
+            probe: None,
         };
         let mut issues = Vec::new();
         if let Err(e) = child.drive(thread, root_id, budget) {
@@ -385,6 +412,8 @@ struct Running {
     stdout: Stream,
     stderr: Stream,
     buf: Vec<u8>,
+    #[cfg(all(test, target_env = "msvc"))]
+    probe: Option<control::Drain>,
 }
 
 impl Running {
@@ -400,6 +429,11 @@ impl Running {
     fn pump(&mut self) -> io::Result<bool> {
         let out = self.stdout.pump(&mut self.buf)?;
         let err = self.stderr.pump(&mut self.buf)?;
+        #[cfg(all(test, target_env = "msvc"))]
+        if let Some(probe) = &mut self.probe {
+            let more = probe.pump()?;
+            return Ok(out || err || more);
+        }
         Ok(out || err)
     }
 
@@ -423,6 +457,10 @@ impl Running {
                 return Err(io::Error::other("missing native test Job membership"));
             }
             start = Instant::now();
+            #[cfg(all(test, target_env = "msvc"))]
+            if let Some(probe) = &mut self.probe {
+                probe.admitted(root_id)?;
+            }
             match ResumeThread(thread.as_raw_handle()) {
                 1 => (),
                 u32::MAX => return Err(io::Error::last_os_error()),
@@ -474,7 +512,10 @@ impl Running {
                 }
             }
             let active = self.job.active();
-            if status.is_some() && matches!(active, Ok(0)) && self.stdout.done && self.stderr.done {
+            let drained = self.stdout.done && self.stderr.done;
+            #[cfg(all(test, target_env = "msvc"))]
+            let drained = drained && self.probe.as_ref().is_none_or(|p| p.done());
+            if status.is_some() && matches!(active, Ok(0)) && drained {
                 break;
             }
             if start.elapsed() >= CLEANUP {
