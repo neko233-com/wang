@@ -83,7 +83,7 @@ impl<'a> DefaultConstructor<'a> {
         // Preserve that choice rather than depending on HashMap iteration order.
         let definition = definitions
             .clone()
-            .filter(|def| !def.is_value && def.name == target)
+            .filter(|def| !def.is_value && def.generic_instance.is_none() && def.name == target)
             .min_by(|a, b| a.key.cmp(&b.key))
             .ok_or_else(|| {
                 if definitions

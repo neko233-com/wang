@@ -1746,7 +1746,12 @@ pub fn call_builtin<H: Host>(
             let Value::Obj(handle) = &obj else {
                 return Err(err(module, span, "reflect.field_set expects an object"));
             };
-            let class_name = handle.borrow().name.clone();
+            let borrowed = handle.borrow();
+            let class_name = borrowed.name.clone();
+            if crate::checker::is_generic_class_instance_key(&borrowed.key) {
+                return Err(err(module, span, "inferred generic classes cannot be mutated through reflection"));
+            }
+            drop(borrowed);
             if let Some(project) = vm.project() {
                 if let Some(def) = project
                     .structs

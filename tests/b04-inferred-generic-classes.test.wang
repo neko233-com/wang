@@ -1,0 +1,23 @@
+class Holder<T> {
+    readonly value: T;
+
+    fn get() -> T {
+        return self.value;
+    }
+}
+
+@test
+fn constructor_infers_actual_field_and_getter_types() {
+    let number = new Holder { value: 1.25 };
+    let boolean = new Holder { value: false };
+    let text = new Holder { value: "neko" };
+    let second = new Holder { value: 2.5 };
+    AssertEq(number.value, number.get());
+    AssertEq(number.get(), 1.25);
+    AssertEq(second.get(), 2.5);
+    AssertEq(boolean.get(), false);
+    AssertEq(text.get(), "neko");
+    Io.Println(number.get());
+    Io.Println(boolean.get());
+    Io.Println(text.get());
+}

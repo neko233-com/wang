@@ -101,7 +101,7 @@ fn symbols(p: &CheckedProject) -> Value {
         rows.push(json!({"kind":kind, "symbol_id":format!("{kind}:{key}"),
             "qualified_name":key, "name":name, "type_id":ty, "start":span.start, "end":span.end}));
     };
-    for d in p.structs.values() {
+    for d in p.structs.values().filter(|d| d.generic_instance.is_none()) {
         add(
             if d.is_value { "struct" } else { "class" },
             &d.key,

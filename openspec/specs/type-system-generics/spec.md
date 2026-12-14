@@ -17,7 +17,7 @@
 | R5-let-inference | `let` 类型推断 | [implemented] |
 | R6-struct-literal | 结构体字面量字段完整性校验 | [implemented] |
 | R7-method-param-ty | 方法参数类型参与运算 | [implemented]（截至 2026-12-06 21:25，缺回归测试） |
-| R8-user-generic-class | 用户自定义泛型 class | [implemented]（类型擦除） |
+| R8-user-generic-class | 用户自定义泛型 class | [partial]（单只读字段、局部构造推断） |
 | R9-user-generic-function | 用户自定义泛型函数 | [partial]（返回裸槽位的普通自由函数默认检查并实例化） |
 | R10-any | 顶层 `any` 与显式下转 | [implemented] |
 | R11-readonly-field | `readonly` 字段 | [implemented] |
@@ -138,20 +138,21 @@ A value struct MAY embed other value structs up to sixteen levels and four total
 - **Given** 方法 `fn dbl(x: int) -> int { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 返回 `8`；`fn add(a: int, b: int) -> int { return a + b; }` 调用 `add(1, 2)` 返回 `3`（21:25 基线实测）。
 - **Given** `examples\class.wang` 的 `heal` / `buff`，**When** 执行 `wang run examples\class.wang`，**Then** 输出 `heal -> 120`、`buff -> 240`（`self.hp` 与参数 `amount` / `mult` 参与加减乘均正常）。
 
-### Requirement: R8-user-generic-class — 用户自定义泛型 class [implemented]（类型擦除）
+### Requirement: R8-user-generic-class — 由只读字段推断泛型类 [partial]
 
-目标契约：语言 SHALL 允许 `class Box<T>` / `class Pair<T, U>` 形式的用户自定义泛型类型；类型参数在检查期登记、按类型擦除执行，解释器与 AOT MUST 输出一致。
+单类型参数、单个只读字段的泛型类 MUST 按限定声明和构造实参类型生成具体实例。VM 与 Cranelift MUST 复用受检的具体字段和直接 getter；未证实的类形状和动态边界 MUST 拒绝，不得按擦除对象执行。
 
-#### Scenario: R8-user-generic-class 场景（当前已通过）
-- **Given** `class Box<T> { value: T, fn get() -> T { return self.value; } }` 与 `let b: Box<int> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行 `Io.Println(b.get())`，**Then** 都输出 `42`。
-- **Given** `class Pair<T, U> { first: T, second: U, }`，**When** 实例化 `Pair<int, int>`，**Then** 检查与执行成功。
+#### Scenario: 已知字段决定对象和方法类型
 
-**R8-user-generic-class 约束与验证依据**
+- **WHEN** 用 `new Box { value: 1.25 }` 构造声明 `readonly value:T` 的类，并调用其直接 getter
+- **THEN** 读取的类型为 float64，VM 和原生程序同样输出 1.25，无需返回值强制转换。
 
-- 依据：`crates/wang-core/src/parser.rs`（`parse_struct` 解析 `type_params`）、`ast.rs`（`StructDecl.type_params`）、`checker.rs`（`generic_params` 与 `Type::TypeParam`）、`interp.rs` / `wang-aot/src/lib.rs` 的擦除路径
-- 约束：当前是类型擦除，不做单态化；`T` 字段与返回值在检查期按 `Type::TypeParam`（内部擦除占位）处理，用户可见的 `any` 是另一条显式动态类型路径，不得混用。
-- 约束：类型参数约束、trait/interface bound 不在本需求；泛型函数见 R9。
-- 约束：泛型实例化仍走 `openspec/changes/<change-id>/` 流程扩展。
+#### Scenario: 拒绝原本被擦除的类型不匹配
+
+- **WHEN** 用 int32 字段构造对象，再把 getter 的结果赋给 bool，或把对象传给 any
+- **THEN** 普通检查拒绝错误赋值与动态逃逸。
+
+此范围仅限同步局部推断，允许省略 getter；显式类型实参、可变/多字段、接口、通用方法和约束仍未完成。回归见 `generic_classes.rs` 和 `b04-inferred-generic-classes.test.wang`。
 
 ### Requirement: R9-user-generic-function — 用户自定义自由函数的限定类型槽
 
@@ -167,7 +168,7 @@ A value struct MAY embed other value structs up to sixteen levels and four total
 - **WHEN** 上述函数声明返回 T 却写成 `return right`
 - **THEN** 检查器在返回表达式上报告 `E_GENERIC_SLOT`，即使实参偶然同型。
 
-其他普通签名和泛型类仍保留擦除。显式类型实参、约束和通用递归实例化尚未实现。回归见 `specialized_generics.rs` 和 `examples/generics.wang`。
+其他普通函数签名仍保留擦除。显式类型实参、约束和通用递归实例化尚未实现。回归见 `specialized_generics.rs` 和 `examples/generics.wang`。
 
 ### Requirement: R10-any — 顶层 `any` 与显式下转 [implemented]
 

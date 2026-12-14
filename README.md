@@ -181,7 +181,7 @@ The checker follows ordinary function calls for `@Pure`, `@NoAlloc`, `@NoBlock`,
 
 Known language gaps:
 
-- Plain free functions such as `fn identity<T>(value: T) -> T` infer concrete checked instances without erasure. Generic classes and other ordinary signatures still use erasure; constraints and general specialization are not complete.
+- Plain free functions such as `fn identity<T>(value: T) -> T` infer concrete checked instances without erasure. Single-field readonly generic classes can infer exact instances from their constructor; unsupported class shapes fail instead of erasing. Some other function signatures still use erasure.
 - Closures / first-class functions are `[planned]`.
 - Integer enums and `match` have partial support. A full `Result`/`Option` error model is `[planned]`.
 - Ownership checking is opt-in (`wang check --ownership`). A full borrowing model is `[planned]`; reference cycles are not collected.
@@ -698,7 +698,7 @@ fn main() {
 }
 ```
 
-Known boundary: `for` currently supports `for i in 0..n` only; there is no for-each. Generic classes still use erasure. Supported free functions (`fn identity<T>(value: T) -> T`) infer concrete instances shared by the interpreter and AOT; constraints are not open yet. Built-in containers are generic.
+Known boundary: `for` currently supports `for i in 0..n` only; there is no for-each. Supported free functions (`fn identity<T>(value: T) -> T`) and one-field readonly generic classes infer concrete instances shared by the interpreter and AOT; general constraints are not open yet. Built-in containers are generic.
 
 ## Status and roadmap
 

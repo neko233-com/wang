@@ -135,7 +135,7 @@ struct Decl<'a> {
 
 fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
     let mut result = Vec::new();
-    for def in project.structs.values() {
+    for def in project.structs.values().filter(|def| def.generic_instance.is_none()) {
         result.push(Decl {
             kind: if def.is_value { "struct" } else { "class" },
             name: &def.name,

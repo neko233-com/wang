@@ -215,10 +215,10 @@ fn main() {
 }
 
 #[test]
-fn user_generic_class_erases_type_params() {
+fn generic_class_constructor_infers_a_private_checked_type() {
     let source = r#"
 class Box<T> {
-    value: T;
+    readonly value: T;
 
     fn get() -> T {
         return self.value;
@@ -226,7 +226,7 @@ class Box<T> {
 }
 
 fn main() {
-    let b: Box<int> = new Box { value: 42 };
+    let b = new Box { value: 42 };
     Io.Println(b.get());
 }
 "#;

@@ -19,7 +19,7 @@ pub(super) fn plain_template_slots(decl: &FnDecl) -> Option<&[String]> {
     }
 }
 
-fn bare_slot(params: &[String], ty: &TypeRef) -> Option<usize> {
+pub(super) fn bare_slot(params: &[String], ty: &TypeRef) -> Option<usize> {
     match &ty.kind {
         TypeRefKind::Named { module: None, name, args } if args.is_empty() => {
             params.iter().position(|parameter| parameter == name)

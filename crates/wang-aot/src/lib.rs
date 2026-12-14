@@ -361,7 +361,9 @@ fn zero_value(builder: &mut FunctionBuilder, ty: ClType) -> Value {
 
 fn symbol_for(key: &str) -> String {
     if let Some((_, name)) = key.rsplit_once("::") {
-        if wang_core::checker::is_scalar_instance_name(name) {
+        if wang_core::checker::is_scalar_instance_name(name)
+            || wang_core::checker::is_generic_class_instance_key(key)
+        {
             use std::fmt::Write as _;
             // Reserve a distinct native prefix and encode the key including
             // the nominal owner, with no collision after sanitizing names.
@@ -4090,6 +4092,9 @@ impl<'a> AotCompiler<'a> {
             let value_ty = self.expr_type(args[2].id)?;
             let slot = self.slot_from_value(builder, value, &value_ty);
             if let (Type::Struct(key), Some(field)) = (&obj_ty, field.as_ref()) {
+                if wang_core::checker::is_generic_class_instance_key(key) {
+                    return Err("inferred generic classes cannot be mutated through reflection".into());
+                }
                 if let Ok(idx) = self.struct_field_index(key, field) {
                     let idx_v = builder.ins().iconst(types::I64, idx as i64);
                     self.call_runtime(builder, self.runtime.obj_set, &[obj, idx_v, slot]);
@@ -6674,6 +6679,57 @@ mod tests {
         assert!(!object.symbols().any(|s| {
             s.name().is_ok_and(|n| n.trim_start_matches('_') == "wang_bits_f64")
         }));
+    }
+
+    #[test]
+    fn generic_class_getters_use_private_concrete_receiver_signatures() {
+        use cranelift_object::object::{self, Object, ObjectSymbol, SymbolScope};
+
+        let build = in_memory_build(r#"
+            class Holder<T> {
+                readonly field:T;
+                fn get()->T { return self.field; }
+            }
+            fn main() {
+                let a = new Holder { field:1.25 };
+                let b = new Holder { field:true };
+                let c = new Holder { field:"neko" };
+                Io.Println(a.get());
+                Io.Println(b.get());
+                Io.Println(c.get());
+            }
+        "#);
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        assert!(!compiler.funcs.contains_key("m0::Holder::get"));
+        let instances: Vec<_> = compiler.program.structs.values()
+            .filter(|s| s.generic_instance.is_some()).collect();
+        assert_eq!(instances.len(), 3);
+        for def in instances {
+            let key = format!("{}::get", def.key);
+            let getter = &compiler.program.functions[&key];
+            assert_eq!(getter.ret, def.fields[0].1);
+            let carrier = match getter.ret {
+                Type::Bool => types::I8,
+                Type::Float(_) => types::F64,
+                Type::Str => types::I64,
+                ref other => panic!("nonconcrete getter {other}"),
+            };
+            let (id, sig) = &compiler.funcs[&key];
+            assert_eq!(sig.params.len(), 1);
+            assert_eq!(sig.params[0].value_type, types::I64);
+            assert_eq!(sig.returns[0].value_type, carrier);
+            assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
+        }
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(object.format(), object::BinaryFormat::Coff);
+        let symbols: Vec<_> = object.symbols().filter(|s| {
+            s.name().is_ok_and(|n| n.trim_start_matches('_').starts_with("wang_specialized_"))
+        }).collect();
+        assert_eq!(symbols.len(), 3);
+        assert!(symbols.iter().all(|s| s.is_definition() && s.scope() == SymbolScope::Compilation));
     }
 
     #[test]

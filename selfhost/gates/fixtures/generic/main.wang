@@ -7,7 +7,7 @@ fn choose<L, R>(left: L, right: R) -> R {
 }
 
 class Holder<T> {
-    item: T;
+    readonly item: T;
 
     fn get() -> T {
         return self.item;

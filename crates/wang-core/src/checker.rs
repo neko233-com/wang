@@ -2,9 +2,11 @@ mod extensions;
 mod initialization;
 mod initialization_order;
 mod patterns;
+mod generic_class;
 mod specialization;
 mod sum;
 
+pub use generic_class::is_generic_class_instance_key;
 pub use specialization::{is_scalar_instance_name, GenericInstance, SCALAR_INSTANCE_LIMIT};
 mod window;
 
@@ -161,6 +163,7 @@ pub struct StructDef {
     pub name: String,
     pub is_value: bool,
     pub type_params: Vec<String>,
+    pub generic_instance: Option<GenericInstance>,
     pub implements: Vec<String>,
     pub fields: Vec<(String, Type, Vec<Annotation>)>,
     pub readonly_fields: Vec<String>,
@@ -560,6 +563,7 @@ pub fn check(
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
         scalar_specialization: Default::default(),
+        class_specialization: Default::default(),
         checking_channel_payload: false,
         allowed: allowed.cloned(),
     };
@@ -635,6 +639,7 @@ struct Checker {
     async_depth: usize,
     generic_params: std::collections::HashSet<String>,
     scalar_specialization: specialization::ScalarSpecialization,
+    class_specialization: generic_class::ClassSpecialization,
     checking_channel_payload: bool,
 }
 
@@ -917,6 +922,9 @@ impl Checker {
     }
 
     fn assignable_to(&self, from: &Type, to: &Type) -> bool {
+        if generic_class::carries_instance_type(from) || generic_class::carries_instance_type(to) {
+            return from == to;
+        }
         if self.is_record(from) || self.is_record(to) {
             return from == to;
         }
@@ -951,6 +959,7 @@ impl Checker {
                 name: decl.name.clone(),
                 is_value: decl.is_value,
                 type_params: decl.type_params.clone(),
+                generic_instance: None,
                 implements: Vec::new(),
                 fields: Vec::new(),
                 readonly_fields: Vec::new(),
@@ -979,6 +988,10 @@ impl Checker {
             );
             return;
         }
+        if !decl.is_value && !decl.type_params.is_empty() {
+            self.register_generic_class(&key, &decl);
+            return;
+        }
         // Register the name before resolving field types so self-referential
         // classes such as `class Node { children: List<Node> }` resolve.
         self.structs.insert(
@@ -989,6 +1002,7 @@ impl Checker {
                 name: decl.name.clone(),
                 is_value: decl.is_value,
                 type_params: decl.type_params.clone(),
+                generic_instance: None,
                 implements: Vec::new(),
                 fields: Vec::new(),
                 readonly_fields: Vec::new(),
@@ -1047,6 +1061,7 @@ impl Checker {
                 name: decl.name.clone(),
                 is_value: decl.is_value,
                 type_params: decl.type_params.clone(),
+                generic_instance: None,
                 implements,
                 fields,
                 readonly_fields,
@@ -1513,7 +1528,8 @@ impl Checker {
     fn finish(&mut self) -> CheckedProject {
         let mut reflection = Reflection::default();
         // Dynamic object construction and field setters only apply to classes.
-        let mut structs: Vec<StructDef> = self.structs.values().filter(|s| !s.is_value).cloned().collect();
+        let mut structs: Vec<StructDef> = self.structs.values()
+            .filter(|s| !s.is_value && s.generic_instance.is_none()).cloned().collect();
         structs.sort_by(|a, b| a.key.cmp(&b.key));
         for s in &structs {
             reflection.types.push(MetaType {
@@ -1634,6 +1650,9 @@ impl Checker {
             } => {
                 if qualifier.is_none() && self.generic_params.contains(name) {
                     return Type::TypeParam;
+                }
+                if let Some(problem) = self.generic_class_type_reference(module, qualifier.as_deref(), name, tr.span) {
+                    return problem;
                 }
                 if let Some(family) = qualifier.is_none().then(|| InlineFamily::from_namespace(name)).flatten() {
                     let key = format!("m{module}::{name}");
@@ -2249,6 +2268,13 @@ impl Checker {
 
     fn check_expr(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
         let actual = self.check_expr_inner(e, expected);
+        if generic_class::carries_instance_type(&actual)
+            && (!matches!(actual, Type::Struct(_)) || self.in_global_init || self.async_depth > 0)
+        {
+            self.set_type(e.id, Type::Error);
+            return self.reject_generic_class_use(e.span,
+                "inferred generic classes cannot escape into aggregates, globals or async code");
+        }
         if let Some(family) = actual.inline_sum() {
             let context = if self.in_global_init { Some("global initializers") }
                 else if self.async_depth > 0 { Some("async functions") }
@@ -2635,6 +2661,9 @@ impl Checker {
                         return Type::Error;
                     }
                 };
+                if !self.structs[&key].type_params.is_empty() {
+                    return self.check_generic_class_constructor(&key, e, fields);
+                }
                 let def = self.structs.get(&key).cloned().unwrap();
                 let mut seen = Vec::new();
                 for (fname, value) in fields {
@@ -2679,6 +2708,9 @@ impl Checker {
                     && target == Type::UInt(UIntTy::U64))
                     .then_some(&target);
                 let source = self.check_expr(expr, literal_context);
+                if generic_class::carries_instance_type(&source) || generic_class::carries_instance_type(&target) {
+                    return self.reject_generic_class_use(e.span, "inferred generic class casts are not supported");
+                }
                 if source.restores_erased_channel(&target) {
                     return self.reject_channel_erasure(expr.span, &source, &target);
                 }
@@ -2768,6 +2800,13 @@ impl Checker {
         if actual.is_error() || expected.is_error() {
             self.set_type(e.id, expected.clone());
             return expected.clone();
+        }
+        if actual != *expected && (generic_class::carries_instance_type(&actual)
+            || generic_class::carries_instance_type(expected))
+        {
+            self.set_type(e.id, Type::Error);
+            return self.reject_generic_class_use(e.span,
+                "an inferred generic class cannot change its concrete instance or cross a dynamic boundary");
         }
         if actual.restores_erased_channel(expected) {
             self.set_type(e.id, Type::Error);
@@ -4700,6 +4739,12 @@ impl Checker {
             }
             _ => return None,
         };
+        if args.iter().filter_map(|arg| self.types.get(arg.id as usize))
+            .any(generic_class::carries_instance_type)
+        {
+            return Some(self.reject_generic_class_use(span,
+                "builtins cannot accept inferred generic class handles; use their concrete fields"));
+        }
         if self.has_record_arg(args) {
             self.error(module, span, format!("`{name}` cannot accept a value struct; use its fields"));
         }

@@ -36,7 +36,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "generics",
         priority: "P0",
         status: "partial",
-        scope: "返回类型参数的普通自由函数以限定声明和槽位推断单双参数实例，不做擦除；其他签名及泛型类仍有擦除。",
+        scope: "普通自由函数按限定槽位实例化，单只读字段泛型类按构造实参实例化，均不回退擦除；部分普通函数签名仍有擦除。",
     },
     Contract {
         id: "nullability",
