@@ -204,7 +204,11 @@ impl Checker {
 pub(super) fn check(
     project: &mut CheckedProject,
     drain_starts: std::collections::BTreeMap<ExprId, Span>,
+    scope_starts: &mut std::collections::BTreeMap<ExprId, Span>,
 ) -> Result<(), Vec<Diagnostic>> {
+    // Diagnose a proved cycle at the await itself, before any tentative
+    // Unit plan is built. No authorization is installed in this pass.
+    let ancestor = crate::ir::AsyncAncestor::prepare(project, scope_starts)?;
     let mut keys: Vec<_> = project
         .functions
         .values()
@@ -276,6 +280,9 @@ pub(super) fn check(
     }
     if !errors.is_empty() {
         return Err(errors);
+    }
+    if let Some(path) = ancestor {
+        path.finish(project)?;
     }
     // The parent cleanup scan may follow precisely one certified launch
     // edge. Its child still gets its own independent, full closure scan.

@@ -2,7 +2,10 @@
 //! static edge identity, not a ticket to run a callback or resume a frame.
 //! A backend still needs the current job's one-use permit and a Ready
 //! delivery at exactly this PC before it can admit the nested child.
+mod ancestor;
 mod failure;
+mod handoff;
+pub use ancestor::AsyncAncestor;
 pub use failure::AsyncFailure;
 
 #[cfg(test)]
@@ -78,7 +81,7 @@ impl CheckedProject {
     }
 
     pub fn async_drain_for(&self, key: &str) -> Option<&AsyncDrain> {
-        if self.async_failure.is_some() {
+        if self.async_failure.is_some() || self.async_ancestor.is_some() {
             return None;
         }
         let edge = self.async_drain.as_deref()?;
@@ -88,7 +91,7 @@ impl CheckedProject {
     }
 
     pub fn async_drain_site(&self, id: ExprId) -> Option<&AsyncDrain> {
-        if self.async_failure.is_some() {
+        if self.async_failure.is_some() || self.async_ancestor.is_some() {
             return None;
         }
         let d = self.async_drain.as_deref()?;
@@ -154,6 +157,7 @@ impl AsyncDrain {
     pub fn matches(&self, p: &CheckedProject) -> bool {
         TYPED_ASYNC_ENABLED
             && p.async_failure.is_none()
+            && p.async_ancestor.is_none()
             && p.async_drain.as_deref() == Some(self)
             && Self::prove(p).as_ref() == Some(self)
             && [self.parent_key(), self.leaf_key()].into_iter().all(|key| {
@@ -271,9 +275,9 @@ fn checked_body<T: PartialEq>(
             Stmt::Let { mutable: false, .. } | Stmt::Expr(_) => true,
             Stmt::If {
                 then_block,
-                else_block: None,
+                else_block,
                 ..
-            } => immutable(then_block),
+            } => immutable(then_block) && else_block.as_ref().is_none_or(immutable),
             _ => false,
         })
     }
@@ -430,16 +434,9 @@ fn ready_tail<'a>(
     worker: &FnDef,
     ops: &'a [Instruction],
 ) -> Option<(Delivery, &'a [Instruction])> {
-    let plan = p.continuation(&worker.key)?;
-    let site = plan.unit_site(ResumePc::FIRST)?;
-    if !matches!(plan.sites.as_slice(), [s] if s.pc == ResumePc::FIRST && s.task_slot == 0) {
-        return None;
-    }
     let [wait, projected, branch] = ops else {
         return None;
     };
-    let (outcome, suspended) = binding(wait)?;
-    let (result, matched) = binding(projected)?;
     let Statement::Branch {
         condition,
         if_true,
@@ -448,6 +445,27 @@ fn ready_tail<'a>(
     else {
         return None;
     };
+    Some((
+        ready_delivery(p, worker, wait, projected, condition)?,
+        &if_true.instructions,
+    ))
+}
+
+/// Verify the exact nominal projection, not merely a compatible bool.
+fn ready_delivery(
+    p: &CheckedProject,
+    worker: &FnDef,
+    wait: &Instruction,
+    projected: &Instruction,
+    condition: &Expr,
+) -> Option<Delivery> {
+    let plan = p.continuation(&worker.key)?;
+    let site = plan.unit_site(ResumePc::FIRST)?;
+    if !matches!(plan.sites.as_slice(), [s] if s.pc == ResumePc::FIRST && s.task_slot == 0) {
+        return None;
+    }
+    let (outcome, suspended) = binding(wait)?;
+    let (result, matched) = binding(projected)?;
     let ExprKind::Await(task) = &suspended.kind else {
         return None;
     };
@@ -479,13 +497,10 @@ fn ready_tail<'a>(
             return None;
         }
     }
-    Some((
-        Delivery {
-            site: site.clone(),
-            guard: condition.id,
-        },
-        &if_true.instructions,
-    ))
+    Some(Delivery {
+        site: site.clone(),
+        guard: condition.id,
+    })
 }
 
 fn create_channel<'a>(
@@ -522,22 +537,7 @@ fn prerequisites<'a>(
     gate: &str,
     [done, join, waiting, ready_assert]: [&'a Instruction; 4],
 ) -> Option<Prerequisites<'a>> {
-    let (started, empty) = binding(done)?;
-    let [empty_ref] = builtin(p, empty, "Task.Launch")? else {
-        return None;
-    };
-    let (joined, []) = method(p, assertion(p, join, "Assert")?, "Join")? else {
-        return None;
-    };
-    if local_name(p, joined, &Type::Task)? != started
-        || p.types.get(empty.id as usize) != Some(&Type::Task)
-    {
-        return None;
-    }
-    checked_body(p, callback(p, empty_ref)?, false, &[], |body| {
-        body.is_empty().then_some(())
-    })?;
-
+    let (started, [empty, joined]) = handoff::stable_task(p, done, join)?;
     let (target, gated) = binding(waiting)?;
     let [gated_ref, source, block] = builtin(p, gated, "Task.Launch")? else {
         return None;
@@ -565,8 +565,8 @@ fn prerequisites<'a>(
     Some(Prerequisites {
         started,
         target_name: target,
-        empty: empty.id,
-        joined: joined.id,
+        empty,
+        joined,
         target: gated.id,
         target_args: [gated_ref.id, source.id, block.id],
         ready,
@@ -634,7 +634,12 @@ pub(crate) fn check_typed_drain(
     let roles: Vec<_> = p
         .resumable_tasks
         .iter()
-        .filter(|(_, plan)| plan.requires_nested_drain())
+        .filter(|(key, plan)| {
+            plan.requires_nested_drain()
+                && !p
+                    .async_ancestor_for(key)
+                    .is_some_and(|a| a.child_key() == key.as_str())
+        })
         .map(|(key, _)| key)
         .collect();
     let Some(span) = starts.values().next().copied().or_else(|| {
@@ -654,7 +659,7 @@ pub(crate) fn check_typed_drain(
             message,
         )]
     };
-    if starts.len() != 2 || roles.len() != 2 {
+    if p.async_ancestor.is_some() || starts.len() != 2 || roles.len() != 2 {
         return Err(invalid());
     }
     if roles

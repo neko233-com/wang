@@ -298,6 +298,15 @@ impl Scan<'_> {
                     CallTarget::Builtin("Arc.New") if local => {}
                     CallTarget::BuiltinMethod { name, receiver } if match &self.project.types[receiver.id as usize] {
                         Type::Task | Type::Channel(_) if self.resume_sites.is_empty() => true,
+                        // Only this already-proved owner can be joined synchronously:
+                        // it must return false before waiting. Walk the receiver too.
+                        Type::Task if name == "Join" && self.entry => self.unit.is_some_and(|(_, plan)| {
+                            self.project.async_ancestor_site(e.id).is_some_and(|a| {
+                                a.join() == e.id && a.join_receiver() == receiver.id
+                                    && self.resume_sites == [a.await_id()]
+                                    && self.project.continuation(a.child_key()) == Some(plan)
+                            })
+                        }),
                         Type::Task => matches!(name, "IsDone" | "IsCompleted" | "IsCancelled" | "IsFailed"),
                         Type::Channel(_) => name == "TrySend",
                         Type::Arc(_) => matches!(name, "Get" | "StrongCount") || (name == "Clone" && local),
