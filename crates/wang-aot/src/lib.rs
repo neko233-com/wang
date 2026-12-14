@@ -49,6 +49,7 @@ mod musl_test_runtime;
 mod native_case_tests;
 mod logging;
 mod ordinary_task;
+use ordinary_task::packet::{Packets, Thunk as TaskThunk};
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -1074,6 +1075,7 @@ struct AotCompiler<'a> {
     thunks: String,
     thunk_count: u32,
     thunk_ids: HashMap<String, FuncId>,
+    packets: Option<Box<Packets>>,
     resume_thunk_ids: HashMap<String, FuncId>,
     test_mode: bool,
     test_entries: Vec<(String, String)>,
@@ -1086,6 +1088,19 @@ impl<'a> AotCompiler<'a> {
         target: Option<&str>,
         test_entries: Vec<(String, String)>,
         fast_compile: bool,
+    ) -> Result<Self, String> {
+        Self::configured(build, plugins, target, test_entries, fast_compile, false)
+    }
+
+    // Packet imports can only be requested by an internal, fresh test build.
+    // The public compiler constructor never enables them.
+    fn configured(
+        build: &'a Build,
+        plugins: bool,
+        target: Option<&str>,
+        test_entries: Vec<(String, String)>,
+        fast_compile: bool,
+        owned_packets: bool,
     ) -> Result<Self, String> {
         let program = build.program.as_ref();
         let pruned_names: HashSet<_> = build.pruned_modules.iter()
@@ -1110,6 +1125,14 @@ impl<'a> AotCompiler<'a> {
         let cross = target != host;
         let local_win64 = !cross && is_win64_msvc(&target);
         let hosted_win64_leaf = local_win64 && std::env::var_os("WANG_AOT_CC").is_some();
+        let packets = if owned_packets {
+            if !test_mode || !local_win64 || hosted_win64_leaf || plugins || fast_compile {
+                return Err("owned packets require self-linked Win64 native tests".into());
+            }
+            Some(Packets::new(program, &test_entries)?)
+        } else {
+            None
+        };
         if hosted_win64_leaf && program.checked_task_leaf_workers()
             .any(|(_, link)| link == CheckedTaskLeafLink::Unlinked)
         {
@@ -1191,6 +1214,7 @@ impl<'a> AotCompiler<'a> {
             thunks: String::new(),
             thunk_count: 0,
             thunk_ids: HashMap::new(),
+            packets,
             resume_thunk_ids: HashMap::new(),
             test_mode,
             test_entries,
@@ -1895,8 +1919,12 @@ impl<'a> AotCompiler<'a> {
         builder.inst_results(call).first().copied()
     }
 
-    fn task_thunk(&mut self, key: &str) -> Result<FuncId, String> {
-        if let Some(id) = self.thunk_ids.get(key) {
+    fn task_thunk(&mut self, key: &str, mode: TaskThunk) -> Result<FuncId, String> {
+        let cache = match mode {
+            TaskThunk::Raw => &self.thunk_ids,
+            TaskThunk::PacketV1 => &self.packets.as_ref().ok_or("missing packet policy")?.thunks,
+        };
+        if let Some(id) = cache.get(key) {
             return Ok(*id);
         }
         let f = self
@@ -1916,6 +1944,9 @@ impl<'a> AotCompiler<'a> {
         let ptr = self.module.target_config().pointer_type();
         let mut sig = Signature::new(self.call_conv);
         sig.params.push(AbiParam::new(ptr));
+        if mode == TaskThunk::PacketV1 {
+            sig.params.push(AbiParam::new(types::I32));
+        }
         // Defined in this object: the in-tree linker has no C compilation step,
         // so emitting the trampoline as C text (the old `thunks` string) left
         // `wang_task_thunk_N` as an unresolved import and the image refused to
@@ -1961,12 +1992,21 @@ impl<'a> AotCompiler<'a> {
                 };
                 args.push(value);
             }
+            let invoke = builder.create_block();
+            let release = builder.create_block();
+            if mode == TaskThunk::PacketV1 {
+                // Admission and TLS failures have no current worker. A release
+                // disposition must not read TLS or enter the user function.
+                let action = builder.block_params(block)[1];
+                let run = builder.ins().icmp_imm_s(IntCC::Equal, action, 1);
+                let check = builder.create_block();
+                builder.ins().brif(run, check, &[], release, &[]);
+                builder.switch_to_block(check);
+            }
             // A task cancelled before it starts still owns its Arc arguments.
             let flag = self.call_runtime(&mut builder, self.runtime.cancel_check, &[])
                 .expect("cancel check returns a flag");
             let cancelled = builder.ins().icmp_imm_s(IntCC::NotEqual, flag, 0);
-            let invoke = builder.create_block();
-            let release = builder.create_block();
             builder.ins().brif(cancelled, release, &[], invoke, &[]);
             builder.switch_to_block(invoke);
             let tref = self.module.declare_func_in_func(target, builder.func);
@@ -1985,7 +2025,11 @@ impl<'a> AotCompiler<'a> {
         self.module
             .define_function(id, &mut ctx)
             .map_err(|e| format!("cannot define AOT task thunk `{}`: {:?}", name, e))?;
-        self.thunk_ids.insert(key.to_string(), id);
+        let cache = match mode {
+            TaskThunk::Raw => &mut self.thunk_ids,
+            TaskThunk::PacketV1 => &mut self.packets.as_mut().ok_or("missing packet policy")?.thunks,
+        };
+        cache.insert(key.to_string(), id);
         Ok(id)
     }
 
@@ -2251,18 +2295,31 @@ impl<'a> AotCompiler<'a> {
         let plan = ordinary_task::InvocationPlan::checked(
             project, key, args, launch, targets::is_win64_msvc(self.module.isa().triple()),
         )?;
+        let packet = self.packet_imports(&plan)?;
+        if packet.is_some() && token.is_some() {
+            return Err("owned ordinary invocation cannot carry a cancellation token".into());
+        }
+        let prefix = state.drops.len();
         let mut values = Vec::with_capacity(args.len());
         for (arg, ty, owner) in plan.slots() {
             if ty.contains_simd128() || self.expr_type(arg.id)?.contains_simd128() {
                 return Err("AOT cannot pass int32x4 through task slots".into());
             }
+            let before = state.drops.len();
             let value = self.expr(builder, state, arg)?;
+            if packet.is_some() && state.drops.len() != before {
+                return Err("unbalanced task argument cleanup ledger".into());
+            }
             match owner {
-                Some(CaptureOwner::RetainArc) => {
-                    values.push(self.own(builder, 221, value, None));
-                    continue;
-                }
-                Some(CaptureOwner::MoveArcNew | CaptureOwner::MoveArcResult) => {
+                Some(claim @ (CaptureOwner::RetainArc | CaptureOwner::MoveArcNew | CaptureOwner::MoveArcResult)) => {
+                    let value = if claim == CaptureOwner::RetainArc {
+                        self.own(builder, 221, value, None)
+                    } else {
+                        value
+                    };
+                    if packet.is_some() {
+                        self.stage_packet_arc(builder, state, value)?;
+                    }
                     values.push(value);
                     continue;
                 }
@@ -2290,10 +2347,13 @@ impl<'a> AotCompiler<'a> {
         for i in 0..4 {
             ctx_args.push(*values.get(i).unwrap_or(&zero));
         }
+        if let Some(imports) = packet {
+            return self.consume_packet(builder, state, imports, key, ctx_args, prefix);
+        }
         let ctx = self
             .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
             .ok_or_else(|| "AOT task context allocation returned no value".to_string())?;
-        let thunk = self.task_thunk(key)?;
+        let thunk = self.task_thunk(key, TaskThunk::Raw)?;
         let thunk_ref = self.module.declare_func_in_func(thunk, builder.func);
         let ptr = self.module.target_config().pointer_type();
         let entry = builder.ins().func_addr(ptr, thunk_ref);
