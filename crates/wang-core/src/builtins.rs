@@ -274,7 +274,6 @@ pub(crate) struct TaskSlot {
     state: Mutex<TaskState>,
     finished: Condvar,
     cancel: Arc<TaskCancellation>,
-    parent: Option<Arc<TaskSlot>>,
     #[cfg(not(target_arch = "wasm32"))]
     scheduler: u64,
 }
@@ -291,6 +290,8 @@ enum TaskOutcome {
 struct TaskState {
     // None is running; a terminal result is immutable.
     terminal: Option<TaskOutcome>,
+    // The child owns its parent's one-shot notification until publication.
+    parent: Option<Arc<TaskSlot>>,
     children: usize,
     body_finished: bool,
     outcome: TaskOutcome,
@@ -363,10 +364,9 @@ pub(crate) fn create_task_state(
         parent: parent.as_ref().map(|p| Arc::clone(&p.cancel)),
     });
     let slot = Arc::new(TaskSlot {
-        state: Mutex::new(TaskState::default()),
+        state: Mutex::new(TaskState { parent, ..TaskState::default() }),
         finished: Condvar::new(),
         cancel: Arc::clone(&cancel),
-        parent,
         #[cfg(not(target_arch = "wasm32"))]
         scheduler,
     });
@@ -419,6 +419,7 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
         }
         let outcome = state.outcome;
         state.terminal = Some(outcome);
+        let parent = state.parent.take();
         #[cfg(not(target_arch = "wasm32"))]
         let waiters = std::mem::take(&mut state.waiters);
         drop(state);
@@ -430,7 +431,7 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
         // Only the child publishing its terminal result drops the parent's
         // ticket: no worker needs to park while its descendants execute.
         child = Some(outcome);
-        task = slot.parent.clone();
+        task = parent;
     }
 }
 
@@ -572,7 +573,7 @@ fn task_slot(id: i64, module: usize, span: Span) -> R<Arc<TaskSlot>> {
 }
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub(crate) fn probe_task_registry(scheduler: u64) -> (usize, usize) {
+pub(crate) fn probe_task_registry(scheduler: u64) -> (usize, usize, usize, usize) {
     // Release the table lock before inspecting individual records; the
     // fixture samples only channel-gated or fully drained states.
     let slots: Vec<_> = task_table()
@@ -582,10 +583,19 @@ pub(crate) fn probe_task_registry(scheduler: u64) -> (usize, usize) {
         .filter(|slot| slot.scheduler == scheduler)
         .cloned()
         .collect();
-    let terminal = slots.iter().filter(|slot| {
-        slot.state.lock().expect("task state poisoned").terminal.is_some()
-    }).count();
-    (slots.len() - terminal, terminal)
+    let mut terminal = 0;
+    let mut live_links = 0;
+    let mut terminal_links = 0;
+    for slot in &slots {
+        let state = slot.state.lock().expect("task state poisoned");
+        if state.terminal.is_some() {
+            terminal += 1;
+            terminal_links += usize::from(state.parent.is_some());
+        } else {
+            live_links += usize::from(state.parent.is_some());
+        }
+    }
+    (slots.len() - terminal, terminal, live_links, terminal_links)
 }
 
 fn task_is_done(id: i64) -> bool {

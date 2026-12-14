@@ -1,4 +1,5 @@
 #requires -Version 7.4
+param([switch]$ScopeEdges)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
@@ -61,10 +62,19 @@ try {
     if ($buildCli.Out) { $buildCli.Out.TrimEnd() }
     $target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $root 'target' }
     $wang = Join-Path $target 'debug/wang.exe'
+    $nl = [string][char]10
     $source = Join-Path $root 'crates/wang-core/tests/fixtures/ordinary_task_lifecycle.wang'
-    $expected = "task-lifecycle-held$([char]10)task-lifecycle-return$([char]10)"
+    $expected = "task-lifecycle-held${nl}task-lifecycle-return${nl}"
+    $diagnostic = ''
+    if ($ScopeEdges) {
+        # Keep the ordinary generated object's name stable for the private linker.
+        $source = Join-Path $base 'ordinary_task_lifecycle.wang'
+        Copy-Item -LiteralPath (Join-Path $root 'crates/wang-core/tests/fixtures/ordinary_task_scope_edges.wang') -Destination $source
+        $expected = "task-scope-held${nl}task-scope-leaf-finished${nl}task-scope-return${nl}"
+        $diagnostic = "wang: task panic: task-scope-edge-failure${nl}"
+    }
     $vm = Invoke-ProbeProcess $wang @('run', $source) 15
-    if ($vm.Out -cne $expected -or $vm.Err -cne '') {
+    if ($vm.Out -cne $expected -or $vm.Err -cne $diagnostic) {
         throw "Invalid ordinary source VM output: $($vm.Out)$($vm.Err)"
     }
 
@@ -75,7 +85,7 @@ try {
         throw "The ordinary build was not a self-linked PE: $($compiled.Out)$($compiled.Err)"
     }
     $native = Invoke-ProbeProcess (Join-Path $ordinary 'ordinary_task_lifecycle.exe') @() 15
-    if ($native.Out -cne $expected -or $native.Err -cne '') {
+    if ($native.Out -cne $expected -or $native.Err -cne $diagnostic) {
         throw "Invalid default PE output: $($native.Out)$($native.Err)"
     }
 
@@ -98,7 +108,10 @@ try {
         throw 'The observed PE must use the same generated Wang COFF as the default PE.'
     }
     $probe = Invoke-ProbeProcess (Join-Path $base 'private_task_lifecycle.exe') @() 15
-    $metrics = "task-lifecycle/1 held pending=1 running=1 terminal=0$([char]10)task-lifecycle/1 drained pending=0 running=0 terminal=129$([char]10)"
+    $metrics = "task-lifecycle/1 held pending=1 running=1 terminal=0${nl}task-lifecycle/1 drained pending=0 running=0 terminal=129${nl}"
+    if ($ScopeEdges) {
+        $metrics = "task-scope/1 held live=2 terminal=0${nl}task-scope/1 leaf-finished live=1 terminal=0${nl}${diagnostic}task-scope/1 drained live=0 terminal=0${nl}"
+    }
     if ($probe.Out -cne $expected -or $probe.Err -cne $metrics) {
         throw "Invalid observed PE stdout or private metrics: $($probe.Out)$($probe.Err)"
     }

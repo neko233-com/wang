@@ -707,13 +707,14 @@ mod resume_tests {
     #[ignore = "ordinary Task fixture is run by the private harness with a process watchdog"]
     fn private_ordinary_task_lifecycle_vm_baseline() {
         fn snapshot(scheduler: &Scheduler) -> (usize, usize, usize) {
-            let (running, terminal) = crate::builtins::probe_task_registry(scheduler.identity());
+            let (running, terminal, _, _) = crate::builtins::probe_task_registry(scheduler.identity());
             (scheduler.state.pending.load(Ordering::SeqCst), running, terminal)
         }
 
         struct Observer {
             scheduler: Arc<Scheduler>,
             held: Vec<(usize, usize, usize)>,
+            scope_links: Vec<(usize, usize)>,
             stdout: String,
             stderr: String,
         }
@@ -723,6 +724,9 @@ mod resume_tests {
                 self.stdout.push_str(text);
                 if text == "task-lifecycle-held\n" {
                     self.held.push(snapshot(&self.scheduler));
+                } else if matches!(text, "task-scope-held\n" | "task-scope-leaf-finished\n") {
+                    let (_, _, live, terminal) = crate::builtins::probe_task_registry(self.scheduler.identity());
+                    self.scope_links.push((live, terminal));
                 }
             }
 
@@ -734,6 +738,7 @@ mod resume_tests {
         let mut vm = Vm::new(Observer {
             scheduler: scheduler.clone(),
             held: Vec::new(),
+            scope_links: Vec::new(),
             stdout: String::new(),
             stderr: String::new(),
         });
@@ -748,6 +753,28 @@ mod resume_tests {
         assert!(host.stderr.is_empty(), "{}", host.stderr);
         assert_eq!(host.held, [(1, 1, 0)]);
         assert_eq!(snapshot(&scheduler), (0, 0, 129));
+
+        // A live ancestor remains attached while a completed leaf alias is
+        // already observable. Both samples are held by source-owned channels.
+        let scoped = Scheduler::new(4, Arc::default());
+        let mut vm = Vm::new(Observer {
+            scheduler: scoped.clone(),
+            held: Vec::new(),
+            scope_links: Vec::new(),
+            stdout: String::new(),
+            stderr: String::new(),
+        });
+        vm.attach_scheduler(scoped.clone());
+        let name = "ordinary_task_scope_edges.wang";
+        let source = include_str!("../tests/fixtures/ordinary_task_scope_edges.wang");
+        let project = build_sources(name, &[(name.into(), source.into())]).unwrap();
+        vm.load(project, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        let host = vm.host();
+        assert_eq!(host.stdout, "task-scope-held\ntask-scope-leaf-finished\ntask-scope-return\n");
+        assert_eq!(host.scope_links, [(2, 0), (1, 0)]);
+        assert_eq!(scoped.state.pending.load(Ordering::SeqCst), 0);
+        assert_eq!(crate::builtins::probe_task_registry(scoped.identity()), (0, 7, 0, 0));
     }
 
     // The harness owns all three terminal events and never calls a blocking

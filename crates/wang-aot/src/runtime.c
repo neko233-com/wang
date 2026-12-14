@@ -1961,7 +1961,7 @@ fs_i64 wang_thread_id(void) {
     return t ? t->worker_id : 1;
 }
 
-/* Called with the heap lock; the ancestor chain is immutable. */
+/* The heap lock protects ancestor links through terminal publication. */
 static int fs_task_cancel_requested(FsTaskRec *t) {
     for (; t != 0; t = t->parent) {
         if (t->requested || (t->tok != 0 && *(fs_i64 *)(fs_size_t)t->tok != 0)) return 1;
@@ -2014,11 +2014,13 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
             waiter = next;
         }
         t->done = 1;
-        if (t->parent == 0) return;
-        t->parent->children--;
-        t->parent->child_cancelled |= t->terminal_cancelled;
-        t->parent->child_failed |= t->terminal_failed;
-        t = t->parent;
+        FsTaskRec *parent = t->parent;
+        if (parent == 0) return;
+        parent->children--;
+        parent->child_cancelled |= t->terminal_cancelled;
+        parent->child_failed |= t->terminal_failed;
+        t->parent = 0;
+        t = parent;
     }
 }
 
@@ -2327,9 +2329,14 @@ fs_i64 wang_task_join(fs_i64 h) {
     if (t == 0) {
         return 0;
     }
+    fs_heap_enter();
     for (FsTaskRec *caller = fs_cur_task(); caller != 0; caller = caller->parent) {
-        if (caller == t) return 0; /* this waiter is itself part of the target */
+        if (caller == t) {
+            fs_heap_leave();
+            return 0; /* this waiter is itself part of the target */
+        }
     }
+    fs_heap_leave();
     /* The trampoline owns the OS handle; multiple joiners only read state. */
     for (;;) {
         fs_heap_enter();
