@@ -48,7 +48,7 @@ struct Sibling {
 
 impl CheckedProject {
     pub fn async_failure_for(&self, key: &str) -> Option<&AsyncFailure> {
-        if self.async_drain.is_some() || self.async_ancestor.is_some() {
+        if !self.protocols_agree() {
             return None;
         }
         let f = self.async_failure.as_deref()?;
@@ -58,7 +58,7 @@ impl CheckedProject {
     }
 
     pub fn async_failure_site(&self, id: ExprId) -> Option<&AsyncFailure> {
-        if self.async_drain.is_some() || self.async_ancestor.is_some() {
+        if !self.protocols_agree() {
             return None;
         }
         let f = self.async_failure.as_deref()?;
@@ -141,7 +141,7 @@ impl AsyncFailure {
             .any(|(s, expected)| (s.id, s.channel, expected) == (send, receiver, operand))
     }
 
-    fn sites(&self) -> [ExprId; 12] {
+    pub(super) fn sites(&self) -> [ExprId; 12] {
         let [send_a, send_b] = self.sends();
         let [receive_a, receive_b] = self.receives();
         [
@@ -162,8 +162,7 @@ impl AsyncFailure {
 
     pub fn matches(&self, p: &CheckedProject) -> bool {
         TYPED_ASYNC_ENABLED
-            && p.async_drain.is_none()
-            && p.async_ancestor.is_none()
+            && p.composition_matches()
             && p.async_failure.as_deref() == Some(self)
             && Self::prove(p).as_ref() == Some(self)
             && p.functions
@@ -183,7 +182,7 @@ impl AsyncFailure {
     }
 
     pub(super) fn prove(p: &CheckedProject) -> Option<Self> {
-        let (driver, call) = driver_entry(p)?;
+        let (driver, call) = driver_entry(p, Driver::Failure)?;
         let root = checked_body(p, p.functions.get(&driver)?, false, &[], |ops| {
             Root::prove(p, ops)
         })?;

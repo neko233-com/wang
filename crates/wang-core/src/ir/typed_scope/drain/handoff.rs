@@ -4,37 +4,63 @@ use super::*;
 use crate::ast::UnOp;
 use crate::ir::Inputs;
 
-pub(super) fn driver_entry(p: &CheckedProject) -> Option<(String, ExprId)> {
+pub(super) enum Driver {
+    Failure,
+    Ancestor,
+}
+
+pub(super) fn driver_entry(p: &CheckedProject, role: Driver) -> Option<(String, ExprId)> {
     let entry = p.functions.get(&p.main_key()?)?;
     checked_body(p, entry, false, &[], |ops| {
-        let [only] = ops else { return None };
-        let e = evaluate(only)?;
-        let ExprKind::Call { callee, args } = &e.kind else {
-            return None;
-        };
-        let Res::Fn {
-            module,
-            name,
-            is_extern: false,
-            dll: None,
-            take_params,
-            mutable_params,
-        } = p.resolutions.get(e.id as usize)?
-        else {
-            return None;
-        };
-        if *module != p.entry
-            || name == "main"
-            || !args.is_empty()
-            || !mutable_params.is_empty()
-            || !take_params.is_empty()
-            || p.types.get(e.id as usize) != Some(&Type::Void)
-            || !matches!(&callee.kind,ExprKind::Ident(n) if n==name)
-        {
-            return None;
+        if let [only] = ops {
+            return direct(p, only, None);
         }
-        Some((format!("m{module}::{name}"), e.id))
+        let prefix = composition::Prefix::read(p, ops)?;
+        Some(match role {
+            Driver::Failure => prefix.failure,
+            Driver::Ancestor => prefix.ancestor,
+        })
     })
+}
+
+pub(super) fn direct(
+    p: &CheckedProject,
+    op: &Instruction,
+    mode: Option<i64>,
+) -> Option<(String, ExprId)> {
+    let e = evaluate(op)?;
+    let ExprKind::Call { callee, args } = &e.kind else {
+        return None;
+    };
+    let Res::Fn {
+        module,
+        name,
+        is_extern: false,
+        dll: None,
+        take_params,
+        mutable_params,
+    } = p.resolutions.get(e.id as usize)?
+    else {
+        return None;
+    };
+    if *module != p.entry
+        || name == "main"
+        || !match (args.as_slice(), mode) {
+            ([], None) => true,
+            ([value], Some(n)) => {
+                matches!(value.kind, ExprKind::Int(v) if v == n)
+                    && matches!(p.resolutions.get(value.id as usize), Some(Res::None))
+            }
+            _ => false,
+        }
+        || !mutable_params.is_empty()
+        || !take_params.is_empty()
+        || p.types.get(e.id as usize) != Some(&Type::Void)
+        || !matches!(&callee.kind,ExprKind::Ident(n) if n==name)
+    {
+        return None;
+    }
+    Some((format!("m{module}::{name}"), e.id))
 }
 
 pub(super) fn stable_task<'a>(
