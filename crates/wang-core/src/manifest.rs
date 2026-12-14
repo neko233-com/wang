@@ -393,23 +393,18 @@ pub(crate) fn resolve_dependency_with_lock(
 fn resolve_git_with_lock(
     root: &Path, name: &str, dep: &Dependency, git: &str, update: bool, lock: Option<&LockFile>,
 ) -> Result<PathBuf, String> {
+    // Validate the selected key before cloning, checking out or refreshing
+    // the cache. Never let lock row order choose which revision is built.
+    let pin = lock.map(|lock| lock.git_entry(name, git)).transpose()?.flatten();
     let target = resolve_dependency(root, dep)?;
     if update {
         refresh_to_tip(&target, dep.tag.as_deref().or(dep.branch.as_deref()))?;
         return Ok(target);
     }
-    let Some(lock) = lock else {
+    let Some(commit) = pin.and_then(|package| package.commit.as_deref()) else {
         return Ok(target);
     };
-    let Some(commit) = lock
-        .packages
-        .iter()
-        .find(|package| package.name == name && package.git.as_deref() == Some(git))
-        .and_then(|package| package.commit.clone())
-    else {
-        return Ok(target);
-    };
-    ensure_commit(&target, &commit)?;
+    ensure_commit(&target, commit)?;
     // The declared tag/branch may have moved since the lock was written.
     // Warn but keep the pinned revision; advancing requires `wang get --update`.
     let reference = dep.tag.as_deref().or(dep.branch.as_deref());
@@ -617,6 +612,41 @@ struct LockPackage {
     commit: Option<String>,
 }
 
+fn ambiguous_git_pin(name: &str) -> String {
+    // The Git URL may contain credentials; report the key shape, not its value.
+    format!("ambiguous wang.lock entries for dependency {name}; keep one row per dependency name and Git origin")
+}
+
+impl LockFile {
+    fn git_entry(&self, name: &str, git: &str) -> Result<Option<&LockPackage>, String> {
+        let mut rows = self.packages.iter().filter(|row| {
+            row.name == name && row.git.as_deref() == Some(git)
+        });
+        let first = rows.next();
+        if rows.next().is_some() {
+            return Err(ambiguous_git_pin(name));
+        }
+        Ok(first)
+    }
+
+    fn encode(&self) -> Result<String, String> {
+        // This format has no parent-package namespace. Do not write a
+        // transitive conflict that the very next build would reject.
+        let mut keys = HashSet::new();
+        for row in &self.packages {
+            if let Some(git) = &row.git {
+                if !keys.insert((&row.name, git)) {
+                    return Err(ambiguous_git_pin(&row.name));
+                }
+            }
+        }
+        toml::to_string_pretty(self).map_err(|e| format!("cannot serialize wang.lock: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod lock_selection;
+
 /// Clone every dependency (recursively) and write `wang.lock` with commit
 /// pins. Public tags need no registry and no authentication.
 ///
@@ -644,8 +674,7 @@ pub fn resolve_all(project: &Project, update: bool) -> Result<Vec<PathBuf>, Stri
             version: LOCK_VERSION,
             packages: lock,
         };
-        let text = toml::to_string_pretty(&lock_file)
-            .map_err(|e| format!("cannot serialize wang.lock: {}", e))?;
+        let text = lock_file.encode()?;
         std::fs::write(project.root.join("wang.lock"), text)
             .map_err(|e| format!("cannot write wang.lock: {}", e))?;
     }
@@ -663,6 +692,11 @@ fn resolve_all_inner(
 ) -> Result<bool, String> {
     let mut has_git = false;
     for (name, dep) in &manifest.dependencies {
+        let git = dep.git.as_deref().filter(|_| dep.path.is_none());
+        let existing = match (git, existing_lock) {
+            (Some(git), Some(lock)) => lock.git_entry(name, git)?,
+            _ => None,
+        };
         let dep_root = resolve_dependency_locked(root, name, dep, update)?;
         let dep_manifest = visited.insert(dep_root.clone())
             .then(|| Manifest::load(&dep_root)).transpose()?;
@@ -675,30 +709,14 @@ fn resolve_all_inner(
             has_git |= dep.git.is_some();
         }
         let Some(dep_manifest) = dep_manifest else { continue };
-        let commit = if dep.git.is_some() {
-            let head = git_head(&dep_root).ok();
-            if !update {
-                let pinned = existing_lock
-                    .and_then(|lock| {
-                        lock.packages
-                            .iter()
-                            .find(|package| {
-                                package.name.as_str() == name.as_str()
-                                    && package.git.as_deref() == dep.git.as_deref()
-                            })
-                            .and_then(|package| package.commit.clone())
-                    });
-                pinned.or(head)
-            } else {
-                head
-            }
-        } else {
-            None
-        };
+        let commit = git.and_then(|_| {
+            let pinned = existing.filter(|_| !update).and_then(|row| row.commit.clone());
+            pinned.or_else(|| git_head(&dep_root).ok())
+        });
         lock.push(LockPackage {
             name: name.clone(),
-            git: dep.git.clone(),
-            tag: dep.tag.clone().or_else(|| dep.branch.clone()),
+            git: git.map(str::to_owned),
+            tag: git.and_then(|_| dep.tag.clone().or_else(|| dep.branch.clone())),
             commit,
         });
         packages.push(dep_root.clone());
