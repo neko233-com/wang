@@ -1,0 +1,7 @@
+pub fn scan(view: memview) -> int32 {
+    var result: int32 = 0;
+    for index in 0..view.Len() {
+        result = result * 31 + (view[index] as int32);
+    }
+    return result;
+}

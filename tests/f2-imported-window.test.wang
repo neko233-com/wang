@@ -1,0 +1,40 @@
+import "fixtures/f2-imported-window/weighted/reader.wang" as histogram;
+import "fixtures/f2-imported-window/head/reader.wang" as first_byte;
+
+var trace: int32 = 0;
+
+fn start_at() -> int64 {
+    trace = trace * 10 + 1;
+    return 1;
+}
+
+fn stop_at() -> int64 {
+    trace = trace * 10 + 2;
+    return 3;
+}
+
+fn scan(view: memview) -> int32 {
+    return view.Len() - 1;
+}
+
+@test
+fn direct_imported_readers_are_nominal_scoped_and_ordered() {
+    let owner = b"ABCD";
+    trace = 0;
+    AssertEq(Bytes.WithReadWindow(owner, start_at(), stop_at(), histogram.scan), 2113);
+    AssertEq(trace, 12);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 2, first_byte.scan), 67);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 2, scan), 0);
+
+    owner.Set(1, 90);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 3, histogram.scan), 2857);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 2, first_byte.scan), 91);
+    AssertEq(Bytes.WithReadWindow(owner, owner.Len(), owner.Len(), histogram.scan), 0);
+    AssertEq(owner.Get(1), 90);
+    AssertEq(owner.Get(2), 67);
+}
+
+fn main() {
+    direct_imported_readers_are_nominal_scoped_and_ordered();
+    Io.Println("direct imported read windows passed");
+}

@@ -23,32 +23,56 @@ impl Checker {
         self.check_expr(start, Some(&signed));
         self.check_expr(end, Some(&signed));
 
-        let ExprKind::Ident(name) = &reader.kind else {
+        let target = match &reader.kind {
+            ExprKind::Ident(name) if !self.is_local(name) => Some((module, name, false)),
+            ExprKind::Field { base, name } => match &base.kind {
+                ExprKind::Ident(alias) => {
+                    let shadow = format!("m{module}::{alias}");
+                    if self.is_local(alias)
+                        || self.globals.contains_key(&shadow)
+                        || self.functions.contains_key(&shadow)
+                    {
+                        None
+                    } else {
+                        self.modules[module]
+                            .aliases
+                            .get(alias)
+                            .map(|&target| (target, name, true))
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((target, name, imported)) = target else {
             return self.window_error(
                 reader.span,
-                "window reader must be the name of a same-module function",
+                "window reader must be a direct function name or an unshadowed import alias.reader, not a function value",
             );
         };
-        let key = format!("m{module}::{name}");
-        let valid_reader = !self.is_local(name)
-            && self.functions.get(&key).is_some_and(|f| {
-                !f.is_extern
-                    && !f.is_async
-                    && f.body.is_some()
-                    && f.type_params.is_empty()
-                    && f.annotations.is_empty()
-                    && f.take_params.is_empty()
-                    && f.mutable_params.is_empty()
-                    && matches!(f.params.as_slice(), [(_, Type::MemView)])
-                    && f.ret == Type::Int(IntTy::I32)
-            });
+        let key = format!("m{target}::{name}");
+        let valid_reader = self.functions.get(&key).is_some_and(|f| {
+            (!imported || f.is_pub)
+                && !f.is_extern
+                && !f.is_async
+                && f.body.is_some()
+                && f.type_params.is_empty()
+                && f.annotations.is_empty()
+                && f.take_params.is_empty()
+                && f.mutable_params.is_empty()
+                && matches!(f.params.as_slice(), [(_, Type::MemView)])
+                && f.ret == Type::Int(IntTy::I32)
+        });
         if !valid_reader {
-            return self.window_error(reader.span, "window reader must be a plain same-module fn(memview) -> int32, not a function value");
+            return self.window_error(
+                reader.span,
+                "window reader must be a plain synchronous fn(memview) -> int32 (pub when imported)",
+            );
         }
         self.set_res(
             id,
             Res::ReadWindow {
-                module,
+                module: target,
                 reader: name.clone(),
             },
         );
