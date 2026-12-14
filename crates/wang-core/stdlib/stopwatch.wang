@@ -1,7 +1,7 @@
-// wang-stopwatch — monotonic millisecond stopwatch, Guava-style chaining.
+// wang-stopwatch — millisecond stopwatch, Guava-style chaining.
 //
 // This is a built-in package: `import stopwatch;` needs no wang.toml entry.
-// The clock is the host monotonic-ish millisecond source, so AOT, interpreter
+// The clock is the host Time.NowMs() source, so AOT, interpreter
 // and browser all share one API.
 
 pub class Stopwatch {
@@ -12,10 +12,11 @@ pub class Stopwatch {
 
     pub fn start() -> Stopwatch {
         if !self.running {
+            // While stopped, started_at is the frozen end of the last run.
+            // Carry only its unclaimed tail, not the time spent paused.
+            let pending = self.started_at - self.last_lap;
             self.started_at = Time.NowMs();
-            if self.last_lap == 0 {
-                self.last_lap = self.started_at;
-            }
+            self.last_lap = self.started_at - pending;
             self.running = true;
         }
         return self;
@@ -23,7 +24,9 @@ pub class Stopwatch {
 
     pub fn stop() -> Stopwatch {
         if self.running {
-            self.accumulated += Time.NowMs() - self.started_at;
+            let now = Time.NowMs();
+            self.accumulated += now - self.started_at;
+            self.started_at = now;
             self.running = false;
         }
         return self;
@@ -58,7 +61,10 @@ pub class Stopwatch {
     }
 
     pub fn lap_ms() -> int64 {
-        let now = Time.NowMs();
+        var now = self.started_at;
+        if self.running {
+            now = Time.NowMs();
+        }
         let since = now - self.last_lap;
         self.last_lap = now;
         return since;
