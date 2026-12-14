@@ -3367,8 +3367,8 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             if owned_temporaries.binary_search(&i).is_ok() {
-                // The scope proof verified integer Rc/Arc ownership and
-                // that the call only copies scalar payloads from it.
+                // The checked observer cannot retain this integer Rc/Arc.
+                // Stage its actual value before evaluating the next operand.
                 state.drops.push((value, 222));
             }
             values.push(value);
@@ -3397,6 +3397,11 @@ impl<'a> AotCompiler<'a> {
         match plan.target {
             CallTarget::Function { module, name, .. }
             | CallTarget::Extension { module, name, .. } => {
+                if let Some(proof) = wang_core::ir::checked_direct_temporary_call(self.program, call_expr) {
+                    return self.emit_direct_call(
+                        builder, state, proof.call, proof.module, proof.name, &proof.owned,
+                    );
+                }
                 self.emit_direct_call(builder, state, plan, module, name, &[])
             }
             CallTarget::ReadWindow { module, reader } => {

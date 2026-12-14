@@ -22,6 +22,7 @@ fn lower(source: &str) -> (Function, HashMap<String, FuncId>) {
         .imports
         .into_iter()
         .filter_map(|entry| entry.bound.map(|id| (entry.name, id)))
+        .chain(compiler.funcs.into_iter().map(|(key, (id, _))| (key, id)))
         .collect();
     (body, imports)
 }
@@ -92,6 +93,123 @@ fn rejected_float_window_has_no_control_flow_to_the_simd_store() {
         ))));
 }
 
+fn ownership_op(body: &Function, own: FuncId, inst: Inst) -> Option<i64> {
+    if !calls(body, inst, own) {
+        return None;
+    }
+    let ValueDef::Result(value, _) = body.dfg.value_def(body.dfg.inst_args(inst)[0]) else {
+        return None;
+    };
+    match body.dfg.insts[value] {
+        InstructionData::UnaryImm {
+            opcode: Opcode::Iconst,
+            imm,
+        } => Some(imm.bits()),
+        _ => None,
+    }
+}
+
+#[test]
+fn direct_strong_observers_use_the_same_owners_on_success_and_checked_exit() {
+    for invocation in [
+        "observe(saved.Clone(), saved, tick(), Rc.New(3))",
+        "saved.Clone().observe(saved, tick(), Rc.New(3))",
+    ] {
+        // Healthy calls only: inspect both edges of each generated recovery
+        // check without making the Wang program fail.
+        let (body, ids) = lower(&format!(
+            r#"
+            var visits: int32 = 0;
+            fn tick() -> int32 {{ visits += 1; return visits; }}
+            fn observe(a: Arc<int32>, b: Arc<int32>, n: int32, c: Rc<int32>) -> int32 {{
+                return a.Get() + b.Get() + n + c.Get();
+            }}
+            @test fn caller() {{
+                let saved: Arc<int32> = Arc.New(7);
+                let total = {invocation};
+            }}
+            "#
+        ));
+        let op = |i| ownership_op(&body, ids["wang_ownership"], i);
+        let arg = |i: Inst, n: usize| body.dfg.resolve_aliases(body.dfg.inst_args(i)[n]);
+        let mut block = body.layout.blocks().next().unwrap();
+        let mut visited = HashSet::new();
+        let mut live = Vec::new();
+        let mut events = Vec::new();
+        let mut tick = None;
+        let mut observed = false;
+        loop {
+            assert!(visited.insert(block));
+            let mut staged = None;
+            let mut poll = false;
+            for i in body.layout.block_insts(block) {
+                if let Some(code) = op(i) {
+                    events.push(code);
+                    match code {
+                        220 | 221 => {
+                            if code == 221 {
+                                assert_eq!(arg(i, 1), live[0]);
+                            }
+                            live.push(body.dfg.inst_results(i)[0]);
+                        }
+                        222 => assert_eq!(Some(arg(i, 1)), live.pop()),
+                        _ => panic!("unexpected ownership operation {code}"),
+                    }
+                } else if calls(&body, i, ids["m0::tick"]) {
+                    assert!(tick.replace(body.dfg.inst_results(i)[0]).is_none());
+                    staged = Some(2); // lexical owner and completed first clone
+                } else if calls(&body, i, ids["m0::observe"]) {
+                    assert!(!observed);
+                    observed = true;
+                    assert_eq!(live.len(), 3);
+                    assert_eq!(
+                        [arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3)],
+                        [live[1], live[0], tick.unwrap(), live[2]]
+                    );
+                    staged = Some(1); // normal call cleanup leaves only saved
+                } else if calls(&body, i, ids["wang_test_failure_pending"]) {
+                    assert!(!poll);
+                    if let Some(count) = staged {
+                        assert_eq!(live.len(), count);
+                    }
+                    poll = true;
+                }
+            }
+            let next = destinations(&body, block);
+            if next.is_empty() {
+                assert!(staged.is_none() && !poll);
+                let last = body.layout.last_inst(block).unwrap();
+                assert_eq!(body.dfg.insts[last].opcode(), Opcode::Return);
+                break;
+            }
+            assert!(poll && next.len() == 2);
+            if let Some(count) = staged {
+                assert_eq!(live.len(), count);
+                let failure = next[0];
+                let mut expected = live.iter().rev();
+                for i in body.layout.block_insts(failure) {
+                    if body.dfg.insts[i].opcode() == Opcode::Call {
+                        assert_eq!(op(i), Some(222));
+                        assert_eq!(Some(arg(i, 1)), expected.next().copied());
+                    }
+                }
+                assert!(expected.next().is_none());
+                let exit = destinations(&body, failure);
+                assert_eq!(exit.len(), 1);
+                assert!(body
+                    .layout
+                    .block_insts(exit[0])
+                    .all(|i| body.dfg.insts[i].opcode() != Opcode::Call));
+                let last = body.layout.last_inst(exit[0]).unwrap();
+                assert_eq!(body.dfg.insts[last].opcode(), Opcode::Return);
+            }
+            block = next[1];
+        }
+        assert!(observed && live.is_empty());
+        assert_eq!(events, [220, 221, 220, 222, 222, 222]);
+    }
+}
+
 #[test]
 fn failed_case_releases_only_the_initialized_owner() {
     let (body, imports) = lower(
@@ -104,21 +222,7 @@ fn failed_case_releases_only_the_initialized_owner() {
         }
     "#,
     );
-    let own_op = |inst: Inst| {
-        if !calls(&body, inst, imports["wang_ownership"]) {
-            return None;
-        }
-        let ValueDef::Result(value, _) = body.dfg.value_def(body.dfg.inst_args(inst)[0]) else {
-            return None;
-        };
-        match body.dfg.insts[value] {
-            InstructionData::UnaryImm {
-                opcode: Opcode::Iconst,
-                imm,
-            } => Some(imm.bits()),
-            _ => None,
-        }
-    };
+    let own_op = |inst| ownership_op(&body, imports["wang_ownership"], inst);
     let allocated: Vec<_> = body
         .layout
         .blocks()
