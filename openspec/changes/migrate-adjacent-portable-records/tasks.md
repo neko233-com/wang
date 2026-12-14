@@ -6,5 +6,5 @@
 
 ## 2. Evidence
 
-- [ ] 2.1 Check the current Windows x64 DLL and independent C consumer, including both explicit adjacent calls, strict read controls, live handles and merged size limit.
-- [ ] 2.2 Validate the change and portable-records specification strictly.
+- [x] 2.1 Check the current Windows x64 DLL and independent C consumer, including both explicit adjacent calls, strict read controls, live handles and merged size limit.
+- [x] 2.2 Validate the change and portable-records specification strictly.
