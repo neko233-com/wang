@@ -463,6 +463,7 @@ impl Reflection {
 #[derive(Clone, Debug)]
 pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
+    ordinary_failure_sites: std::collections::BTreeMap<ExprId, String>,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
@@ -514,6 +515,16 @@ impl CheckedProject {
     /// Checked free-function frames that can receive a scoped Panic return.
     pub fn may_unwind_fallible_task(&self, key: &str) -> bool {
         self.fallible_task_functions.contains(key)
+    }
+
+    /// Exact resolved ordinary launch site and its checked worker.
+    pub fn ordinary_failure_leaf(&self, site: ExprId) -> Option<&str> {
+        self.ordinary_failure_sites.get(&site).map(String::as_str)
+    }
+
+    /// Worker names used to emit potential failure return edges, not launch permission.
+    pub fn ordinary_failure_workers(&self) -> impl Iterator<Item = &str> {
+        self.ordinary_failure_sites.values().map(String::as_str)
     }
 
     /// The full checked order, before optional native pruning or VM hot-slot preservation.
@@ -593,6 +604,7 @@ pub(crate) fn check_with_watch_bodies(
         in_global_init: false,
         failure_roots: Vec::new(),
         resume_roots: Vec::new(),
+        ordinary_failure_candidates: Vec::new(),
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
         scalar_specialization: Default::default(),
@@ -610,6 +622,7 @@ pub(crate) fn check_with_watch_bodies(
     }
     let mut failure_roots = std::mem::take(&mut checker.failure_roots);
     let resume_roots = std::mem::take(&mut checker.resume_roots);
+    let ordinary_failure_candidates = std::mem::take(&mut checker.ordinary_failure_candidates);
     let mut project = checker.finish();
     let mut diagnostics = crate::layout::check(&mut project);
     if diagnostics.is_empty() {
@@ -639,6 +652,16 @@ pub(crate) fn check_with_watch_bodies(
     match crate::scoped_failure::check(&project, failure_roots) {
         Ok(functions) => project.fallible_task_functions = functions,
         Err(diagnostics) => return Err(diagnostics),
+    }
+    let mut checked_ordinary = HashMap::new();
+    for (site, key) in ordinary_failure_candidates {
+        let proved = *checked_ordinary.entry(key.clone()).or_insert_with(|| {
+            project.functions.get(&key)
+                .is_some_and(|worker| crate::ordinary_failure_leaf::check(&project, worker))
+        });
+        if proved {
+            project.ordinary_failure_sites.insert(site, key);
+        }
     }
     for decl in project.packed_records.declarations.values() {
         if project.fallible_task_functions.contains(&decl.function) {
@@ -690,6 +713,7 @@ struct Checker {
     in_global_init: bool,
     failure_roots: Vec<crate::scoped_failure::Root>,
     resume_roots: Vec<crate::scoped_failure::Root>,
+    ordinary_failure_candidates: Vec<(ExprId, String)>,
     async_depth: usize,
     generic_params: std::collections::HashSet<String>,
     scalar_specialization: specialization::ScalarSpecialization,
@@ -1675,6 +1699,7 @@ impl Checker {
             .collect();
         CheckedProject {
             fallible_task_functions: std::collections::BTreeSet::new(),
+            ordinary_failure_sites: std::collections::BTreeMap::new(),
             resumable_tasks: HashMap::new(),
             const_eval_returns: HashMap::new(),
             modules,
@@ -4337,6 +4362,13 @@ impl Checker {
                     self.check_expr(arg, None);
                 }
                 self.reject_explicit_task_target(args.first());
+                if !self.in_global_init && self.async_depth == 0 {
+                    if let [target] = args {
+                        if let Some(Res::FnRef { module, name }) = self.resolutions.get(target.id as usize) {
+                            self.ordinary_failure_candidates.push((id, format!("m{module}::{name}")));
+                        }
+                    }
+                }
                 Type::Task
             }
             "Task.AfterMs" => {

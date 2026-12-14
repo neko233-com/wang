@@ -1040,13 +1040,13 @@ fn main() {
 
 **显式任务失败**
 
-`Task.LaunchFallible` 只接收闭合的同步 Wang 自由函数调用图。检查器拒绝不能证明返回清理的 FFI、动态分发、回调以及不受支持的所有权临时值。显式 `Panic(string)`、`Assert` / `AssertEq` / `AssertNe` 失败、整数除零（含取余和复合赋值）、有序浮点比较遇到 NaN 和已检查的索引读取越界进入此失败路径：当前任务停止继续求值，输出一条原始消息，清理受支持的局部值并发布失败。从父任务看到 `Join() == false` 和 `IsFailed() == true`，兄弟任务不被取消。断言参数从左到右各执行一次；若前一参数先失败，只记录该失败，不再计算后面的参数或断言。任务外和普通任务的断言行为不变；可恢复任务仍不接受断言，外部异常仍不在范围内。
+`Task.LaunchFallible` 只接收闭合的同步 Wang 自由函数调用图。检查器拒绝不能证明返回清理的 FFI、动态分发、回调以及不受支持的所有权临时值。显式 `Panic(string)`、`Assert` / `AssertEq` / `AssertNe` 失败、整数除零（含取余和复合赋值）、有序浮点比较遇到 NaN 和已检查的索引读取越界进入此失败路径：当前任务停止继续求值，输出一条原始消息，清理受支持的局部值并发布失败。从父任务看到 `Join() == false` 和 `IsFailed() == true`，兄弟任务不被取消。断言参数从左到右各执行一次；若前一参数先失败，只记录该失败，不再计算后面的参数或断言。任务外和未通过任何受检失败证明的调用保留原断言路径；可恢复任务仍不接受断言，外部异常仍不在范围内。
 
-**普通任务错误的当前差异** `[partial]`
+**受检普通叶任务** `[partial]`
 
-在 Windows 已验证的 `Panic` 和断言失败示例中，普通 `Task.Launch` 和 `Task.LaunchScoped` 的源代码 VM 会写出错误，但仍记录为完成，`Join()` 为 `true`；默认独立原生程序会以退出码 1 结束，调用方观测不到终态。因此不能用普通任务的 `IsCompleted()` 来证明任务体没有报错，也不能把原生进程退出当作 `IsFailed()`。需要可观察的失败、且确实要加入任务树时，使用受检的 `Task.LaunchFallible`；它不是不挂接的 `Task.Launch` 的等价替换。
+在 Windows x64 MSVC 的源代码 VM 和默认自链接原生程序中，普通 `Task.Launch(worker)` 可为一个具名、无实参、同步且返回 `void` 的受检叶函数报告失败。第一批只证明直接 `Panic`（固定文本）或 `Assert`（受检布尔值），以及简单局部值、词法分支、返回和局部整数 Arc 的清理。不包括调用其他函数、跨任务操作或外部异常。失败只报告一次，在发布终态前清理已初始化的值，之后 `Join()` 为 `false`、`IsFailed()` 为 `true`。普通任务仍不挂接父任务，失败不会改变父任务的终态。
 
-这不是长期的后端差异契约。见[实测记录](../openspec/changes/plan-checked-task-terminal-failure/verification.md)和[统一计划](../openspec/changes/plan-checked-task-terminal-failure/design.md)。计划先证明两端都能完成清理，再发布统一失败终态；作用域挂接、协作取消和失败是三件不同的事。
+证明绑定到具体的普通启动位置，不会扩展到函数别名、普通直接调用或其他启动方式。未通过证明的普通启动仍走旧路径：源代码 VM 可能记录错误却把 Task 标为完成，独立原生程序可能在调用方观测终态前退出。Windows 显式宿主链接不执行已受检的这一批调用；其他平台保留原行为。需要挂接任务树并使用更宽的受检同步闭包时，用 `Task.LaunchFallible`，它不是不挂接的 `Task.Launch` 的等价替换。见[当前验证](../openspec/changes/recover-checked-ordinary-task-leaves/verification.md)与[剩余统一计划](../openspec/changes/plan-checked-task-terminal-failure/design.md)。
 
 **取消语义**
 

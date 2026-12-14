@@ -157,6 +157,114 @@ fn checked_ordinary_task_capture_plan_preserves_existing_native_edges() {
     );
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn windows_checked_ordinary_leaf_publishes_failure_without_linking() {
+    verify_case(
+        include_str!("support/checked_ordinary_task_leaf.wang"),
+        b"parent saw unlinked failure\ncaller saw assertion failure\nordinary leaf returned\nordinary leaves checked\n",
+        b"wang: task panic: ordinary leaf panic\nwang: task panic: assertion failed\n",
+    );
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn windows_checked_ordinary_leaf_drops_only_initialized_arc_slots() {
+    const TEMPLATE: &str = r#"
+        fn worker() {
+            let value: int64 = 11;
+            BEFORE
+            Assert(false);
+            let never: Arc<int64> = Arc.New(value);
+            Io.Println("BAD-later-owner");
+        }
+
+        fn main() {
+            let task = Task.Launch(worker);
+            Assert(!task.Join() && task.IsFailed() && !task.IsCancelled());
+            Io.Println("failure drained");
+        }
+    "#;
+
+    let stats = |before| {
+        let source = TEMPLATE.replace("BEFORE", before);
+        let dir = Scratch::new();
+        fs::write(dir.0.join("entry.wang"), source).unwrap();
+        let build = wang(&dir.0, &["build", "entry.wang", "-o", "pe", "--no-plugins"]);
+        assert!(build.status.success(), "{build:?}");
+        let native = bounded(Command::new(dir.0.join("pe/entry.exe"))
+            .current_dir(&dir.0).env("WANG_AOT_MEMSTATS", "1"));
+        assert_eq!(native.status.code(), Some(0), "{native:?}");
+        assert_eq!(native.stdout, b"failure drained\n", "{native:?}");
+        let stderr = String::from_utf8(native.stderr).unwrap();
+        let (error, counters) = stderr.trim_end().split_once("\nwang-memstats ").unwrap();
+        assert_eq!(error, "wang: task panic: assertion failed");
+        counters.split_whitespace().map(|field| {
+            let (name, value) = field.split_once('=').unwrap();
+            (name.to_owned(), value.parse::<u64>().unwrap())
+        }).collect::<std::collections::HashMap<_, _>>()
+    };
+
+    let control = stats("");
+    let initialized = stats("let live: Arc<int64> = Arc.New(value);");
+    // The freestanding allocator accounts reused blocks and fresh blocks
+    // differently in byte counters. Compare exact allocation/free calls.
+    assert_eq!(initialized["alloc_n"], control["alloc_n"] + 1, "{initialized:?} vs {control:?}");
+    assert_eq!(initialized["free_n"], control["free_n"] + 1, "{initialized:?} vs {control:?}");
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn windows_checked_ordinary_leaf_does_not_change_alias_or_direct_call() {
+    const TEMPLATE: &str = r#"
+        fn worker() { Panic("ordinary invocation control"); }
+        fn main() {
+            let checked = Task.Launch(worker);
+            Assert(!checked.Join() && checked.IsFailed());
+            Io.Println("checked failure observed");
+            AFTER
+        }
+    "#;
+    let dir = Scratch::new();
+    let entry = dir.0.join("entry.wang");
+    fs::write(&entry, TEMPLATE.replace("AFTER", "worker();")).unwrap();
+    let direct_vm = wang(&dir.0, &["run", "entry.wang"]);
+    assert_eq!(direct_vm.status.code(), Some(1), "{direct_vm:?}");
+    assert_eq!(direct_vm.stdout, b"checked failure observed\n", "{direct_vm:?}");
+    let vm_detail = String::from_utf8_lossy(&direct_vm.stderr);
+    assert_eq!(vm_detail.matches("wang: task panic: ").count(), 1, "{direct_vm:?}");
+    assert!(vm_detail.contains("runtime error: ordinary invocation control"), "{direct_vm:?}");
+
+    let build = wang(&dir.0, &["build", "entry.wang", "-o", "pe", "--no-plugins"]);
+    assert!(build.status.success(), "{build:?}");
+    let direct_pe = bounded(Command::new(dir.0.join("pe/entry.exe")).current_dir(&dir.0));
+    assert_eq!(direct_pe.status.code(), Some(1), "{direct_pe:?}");
+    assert_eq!(direct_pe.stdout, b"checked failure observed\n", "{direct_pe:?}");
+    assert_eq!(direct_pe.stderr,
+        b"wang: task panic: ordinary invocation control\nwang: ordinary invocation control\n", "{direct_pe:?}");
+
+    let hosted = bounded(Command::new(env!("CARGO_BIN_EXE_wang")).current_dir(&dir.0)
+        .args(["build", "entry.wang", "-o", "hosted", "--no-plugins"])
+        .env("WANG_AOT_CC", "unused-compiler-override"));
+    assert!(!hosted.status.success(), "{hosted:?}");
+    assert!(String::from_utf8_lossy(&hosted.stderr)
+        .contains("checked ordinary task leaves require the default Windows x64 MSVC self-linker"), "{hosted:?}");
+
+    fs::write(&entry, TEMPLATE.replace("AFTER", r#"
+        let alias = worker;
+        let legacy = Task.Launch(alias);
+        Assert(legacy.Join() && legacy.IsCompleted() && !legacy.IsFailed());
+        Io.Println("alias kept ordinary behavior");
+    "#)).unwrap();
+    let alias_vm = wang(&dir.0, &["run", "entry.wang"]);
+    assert_eq!(alias_vm.status.code(), Some(0), "{alias_vm:?}");
+    assert_eq!(alias_vm.stdout, b"checked failure observed\nalias kept ordinary behavior\n", "{alias_vm:?}");
+    assert_eq!(alias_vm.stderr, b"wang: task panic: ordinary invocation control\n[wang] coroutine `worker` failed: runtime error: ordinary invocation control\n", "{alias_vm:?}");
+    let alias_aot = wang(&dir.0, &["build", "entry.wang", "-o", "alias-pe", "--no-plugins"]);
+    assert!(!alias_aot.status.success(), "{alias_aot:?}");
+    assert!(String::from_utf8_lossy(&alias_aot.stderr).contains("AOT cannot resolve variable `worker`"), "{alias_aot:?}");
+}
+
 #[test]
 fn dormant_task_receives_exact_terminal_result_and_releases_captures() {
     verify_case(

@@ -1,0 +1,45 @@
+fn panic_leaf() {
+    let value: int64 = 17;
+    let owner: Arc<int64> = Arc.New(value);
+    Panic("ordinary leaf panic");
+    Io.Println("BAD-panic-continuation");
+}
+
+fn assert_leaf() {
+    let value: int64 = 21;
+    let owner: Arc<int64> = Arc.New(value);
+    let valid = false;
+    Assert(valid);
+    let later: Arc<int64> = Arc.New(value);
+    Io.Println("BAD-assert-continuation");
+}
+
+fn success_leaf() {
+    let value: int64 = 42;
+    if true {
+        let owner: Arc<int64> = Arc.New(value);
+        Assert(true);
+        Io.Println("ordinary leaf returned");
+        return;
+    }
+}
+
+fn scoped_parent() {
+    let child = Task.Launch(panic_leaf);
+    Assert(!child.Join() && child.IsDone() && child.IsFailed() && !child.IsCompleted() && !child.IsCancelled());
+    Assert(!child.Cancel());
+    Io.Println("parent saw unlinked failure");
+}
+
+fn main() {
+    let parent = Task.LaunchScoped(scoped_parent);
+    Assert(parent.Join() && parent.IsCompleted() && !parent.IsFailed());
+
+    let failure = Task.Launch(assert_leaf);
+    Assert(!failure.Join() && failure.IsFailed() && !failure.IsCancelled());
+    Io.Println("caller saw assertion failure");
+
+    let success = Task.Launch(success_leaf);
+    Assert(success.Join() && success.IsCompleted() && !success.IsFailed());
+    Io.Println("ordinary leaves checked");
+}

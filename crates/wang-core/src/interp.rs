@@ -2176,6 +2176,21 @@ impl<H: Host> Vm<H> {
                 let right = self.eval(module, scopes, pair.right)?;
                 crate::builtins::channel_select_pair(self, &left, &right, module, span)
             }
+            CallTarget::Builtin("Task.Launch")
+                if cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+                    && self.project.as_ref().and_then(|project| project.ordinary_failure_leaf(expr.id)).is_some() =>
+            {
+                let [target] = plan.arguments() else {
+                    return Err(RuntimeError::new(module, span, "invalid checked ordinary task leaf"));
+                };
+                let function = self.eval(module, scopes, target)?;
+                if !matches!(&function, Value::Fn(f) if self.project.as_ref().and_then(|project|
+                    project.ordinary_failure_leaf(expr.id)) == Some(format!("m{}::{}", f.module, f.name).as_str()))
+                {
+                    return Err(RuntimeError::new(module, span, "invalid checked ordinary task worker"));
+                }
+                self.launch_task(module, function, Vec::new(), None, false, true, span)
+            }
             CallTarget::Builtin(name) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;
                 if name == "Reflect.FieldSet" {

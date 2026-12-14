@@ -476,6 +476,7 @@ struct Runtime {
     task_spawn: RuntimeId,
     task_spawn_scoped: RuntimeId,
     task_spawn_fallible: RuntimeId,
+    task_spawn_checked_leaf: RuntimeId,
     task_spawn_resumable: RuntimeId,
     channel_select_pair: RuntimeId,
     task_after_ms: RuntimeId,
@@ -699,6 +700,9 @@ impl Runtime {
                 &[types::I64, types::I64, types::I64],
                 &[types::I64],
             )?,
+            task_spawn_checked_leaf: declare(
+                "wang_task_spawn_checked_leaf", &[types::I64, types::I64], &[types::I64],
+            )?,
             task_spawn_resumable: declare(
                 "wang_task_spawn_resumable",
                 &[ptr, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64],
@@ -892,6 +896,7 @@ struct LoopTargets {
 enum TaskLaunch<'a> {
     Detached,
     Ordinary(Option<&'a Expr>),
+    CheckedLeaf,
     Scoped,
     Fallible,
 }
@@ -1039,6 +1044,7 @@ impl NativeBuild {
 struct AotCompiler<'a> {
     retained_by: BTreeMap<String, RetainedBy>,
     program: &'a CheckedProject,
+    ordinary_failure_workers: HashSet<&'a str>,
     pruned_names: HashSet<String>,
     pruned_modules: HashMap<usize, String>,
     metadata: MetadataEvidence,
@@ -1088,6 +1094,12 @@ impl<'a> AotCompiler<'a> {
             return Err("Task.LaunchResumable native execution is only supported on Windows x64 MSVC".into());
         }
         let cross = target != host;
+        let ordinary_failure_workers: HashSet<_> = if !cross && is_win64_msvc(&target) {
+            program.ordinary_failure_workers().collect()
+        } else { HashSet::new() };
+        if !ordinary_failure_workers.is_empty() && std::env::var_os("WANG_AOT_CC").is_some() {
+            return Err("checked ordinary task leaves require the default Windows x64 MSVC self-linker".into());
+        }
         if program.uses_channel_pair_select()
             && (cross
                 || target.operating_system != OperatingSystem::Windows
@@ -1142,6 +1154,7 @@ impl<'a> AotCompiler<'a> {
         let runtime = Runtime::catalog(module.target_config().pointer_type(), call_conv, plugins)?;
         let mut compiler = Self {
             program,
+            ordinary_failure_workers,
             pruned_names,
             pruned_modules,
             module,
@@ -1359,7 +1372,8 @@ impl<'a> AotCompiler<'a> {
         }
         let cancel_bb = builder.create_block();
         state.cancel_block = Some(cancel_bb);
-        state.fallible_task_frame = self.program.may_unwind_fallible_task(&f.key);
+        state.fallible_task_frame = self.program.may_unwind_fallible_task(&f.key)
+            || self.ordinary_failure_workers.contains(f.key.as_str());
         let method = is_method_key(&f.key);
         let mut index = 0usize;
         if method {
@@ -2149,7 +2163,7 @@ impl<'a> AotCompiler<'a> {
         if [
             self.runtime.task_spawn_detached, self.runtime.task_spawn,
             self.runtime.task_spawn_scoped, self.runtime.task_spawn_fallible,
-            self.runtime.task_spawn_resumable, self.runtime.task_after_ms,
+            self.runtime.task_spawn_checked_leaf, self.runtime.task_spawn_resumable, self.runtime.task_after_ms,
         ].into_iter()
             .any(|id| matches!(id, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some())) {
             self.call_runtime(builder, self.runtime.task_drain, &[]);
@@ -2231,6 +2245,7 @@ impl<'a> AotCompiler<'a> {
         let (id, spawn_args) = match launch {
             TaskLaunch::Detached => (self.runtime.task_spawn_detached, vec![entry, ctx]),
             TaskLaunch::Ordinary(_) => (self.runtime.task_spawn, vec![entry, ctx, token]),
+            TaskLaunch::CheckedLeaf => (self.runtime.task_spawn_checked_leaf, vec![entry, ctx]),
             TaskLaunch::Scoped => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
             TaskLaunch::Fallible => (self.runtime.task_spawn_fallible, vec![entry, ctx, token]),
         };
@@ -3336,6 +3351,16 @@ impl<'a> AotCompiler<'a> {
                     types::I64, layout.tag(wang_core::types::InlineVariant::Some) as i64,
                 );
                 self.bytes_call(builder, 13, &[*buffer, *index, some])
+            }
+            CallTarget::Builtin("Task.Launch") if self.program.ordinary_failure_leaf(call_expr.id)
+                .is_some_and(|key| self.ordinary_failure_workers.contains(key)) =>
+            {
+                let [target] = args else { return Err("invalid checked ordinary task leaf".into()); };
+                let key = self.fn_key_of(target).ok_or("missing checked ordinary task worker")?;
+                if self.program.ordinary_failure_leaf(call_expr.id) != Some(key.as_str()) {
+                    return Err("checked ordinary task worker mismatch".into());
+                }
+                self.emit_task_spawn(builder, state, &key, &[], None, TaskLaunch::CheckedLeaf)
             }
             CallTarget::Builtin(name) => {
                 let result = self.builtin_call(builder, state, name, args, plan.assertion()?)?;
@@ -6593,6 +6618,83 @@ mod tests {
             &[("main.wang".into(), source.into())],
         ).unwrap();
         Build::from_checked(program, PathBuf::new(), "registers", "0.1.0")
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn checked_ordinary_leaf_ir_releases_exact_initialized_owner_before_return() {
+        use cranelift_codegen::ir::{ExternalName, Inst, InstructionData, Opcode, ValueDef};
+
+        let build = in_memory_build(r#"
+            fn worker() {
+                let value: int64 = 11;
+                let before: Arc<int64> = Arc.New(value);
+                Assert(false);
+                let after: Arc<int64> = Arc.New(value);
+            }
+            fn main() { let task = Task.Launch(worker); task.Join(); }
+        "#);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        assert!(compiler.ordinary_failure_workers.contains("m0::worker"));
+        let f = compiler.program.functions["m0::worker"].clone();
+        let (id, sig) = compiler.funcs["m0::worker"].clone();
+        let mut body = cranelift_codegen::ir::Function::with_name_signature(
+            UserFuncName::user(0, id.as_u32()), sig,
+        );
+        let mut context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut body, &mut context);
+        compiler.compile_function_body(&mut builder, &mut FnState::new(), &f, None).unwrap();
+        builder.seal_all_blocks();
+        builder.finalize(compiler.module.target_config());
+
+        let bound = |id| match id {
+            RuntimeId::Slot(slot) => compiler.runtime.imports[slot].bound.unwrap(),
+            RuntimeId::Bound(id) => id,
+        };
+        let own = bound(compiler.runtime.own_call);
+        let record = bound(compiler.runtime.task_record_panic);
+        let calls = |inst: Inst, id: FuncId| match &body.dfg.insts[inst] {
+            InstructionData::Call { func_ref, .. } => match &body.dfg.ext_funcs[*func_ref].name {
+                ExternalName::User(name) => body.params.user_named_funcs()[*name].index == id.as_u32(),
+                _ => false,
+            },
+            _ => false,
+        };
+        let own_op = |inst: Inst| {
+            if !calls(inst, own) { return None; }
+            let ValueDef::Result(value, _) = body.dfg.value_def(body.dfg.inst_args(inst)[0]) else {
+                return None;
+            };
+            match body.dfg.insts[value] {
+                InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(imm.bits()),
+                _ => None,
+            }
+        };
+
+        let mut allocations = body.layout.blocks().flat_map(|b| body.layout.block_insts(b))
+            .filter(|&inst| own_op(inst) == Some(220));
+        let first = allocations.next().unwrap();
+        let later = allocations.next().unwrap();
+        assert!(allocations.next().is_none());
+        let failure = body.layout.blocks().find(|&b| {
+            body.layout.block_insts(b).any(|inst| calls(inst, record))
+        }).unwrap();
+        let terminator = body.layout.last_inst(failure).unwrap();
+        assert_eq!(body.dfg.insts[terminator].opcode(), Opcode::Brif);
+        let destinations = |inst: Inst| body.dfg.insts[inst]
+            .branch_destination(&body.dfg.jump_tables, &body.dfg.exception_tables);
+        let cleanup = destinations(terminator)[0].block(&body.dfg.value_lists);
+        let releases: Vec<_> = body.layout.block_insts(cleanup).filter(|&inst| calls(inst, own)).collect();
+        assert_eq!(releases.len(), 1);
+        let drop = releases[0];
+        assert_eq!(own_op(drop), Some(222));
+        let handle = body.dfg.resolve_aliases(body.dfg.inst_args(drop)[1]);
+        assert_eq!(handle, body.dfg.inst_results(first)[0]);
+        assert_ne!(handle, body.dfg.inst_results(later)[0]);
+        let jump = body.layout.last_inst(cleanup).unwrap();
+        assert_eq!(body.dfg.insts[jump].opcode(), Opcode::Jump);
+        let exit = destinations(jump)[0].block(&body.dfg.value_lists);
+        assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return);
     }
 
     #[test]

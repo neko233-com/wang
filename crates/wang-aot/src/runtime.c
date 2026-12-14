@@ -2056,7 +2056,9 @@ fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     return (fs_ptr)ctx;
 }
 
-static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int scoped) {
+enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
+
+static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
     FsTaskRec *t = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (t == 0) {
         return 0;
@@ -2078,12 +2080,12 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->terminal_cancelled = 0;
     t->tok = tok;
     t->detached = detached;
-    FsTaskRec *parent = scoped ? fs_cur_task() : 0;
+    FsTaskRec *parent = (mode & FS_TASK_LINKED) ? fs_cur_task() : 0;
     t->parent = parent != 0 && !parent->detached ? parent : 0;
     t->children = 0;
     t->body_finished = 0;
     t->child_cancelled = 0;
-    t->fallible = scoped == 2;
+    t->fallible = (mode & FS_TASK_FALLIBLE) != 0;
     t->body_failed = 0;
     t->child_failed = 0;
     t->terminal_failed = 0;
@@ -2114,11 +2116,16 @@ fs_i64 wang_task_spawn(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
 }
 
 fs_i64 wang_task_spawn_scoped(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
-    return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, tok, 1);
+    return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, tok, FS_TASK_LINKED);
 }
 
 fs_i64 wang_task_spawn_fallible(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
-    return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, tok, 2);
+    return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, tok, FS_TASK_LINKED | FS_TASK_FALLIBLE);
+}
+
+/* Used only by the compiler-verified ordinary zero-capture leaf. */
+fs_i64 wang_task_spawn_checked_leaf(fs_i64 e, fs_i64 ctx) {
+    return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, 0, FS_TASK_FALLIBLE);
 }
 
 fs_i64 wang_task_spawn_detached(fs_i64 e, fs_i64 ctx) {
