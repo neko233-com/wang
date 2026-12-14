@@ -204,6 +204,14 @@ impl UnitAwait {
         worker: &FnDef,
         plan: &ContinuationPlan,
     ) -> bool {
+        if plan.deadline_start.is_some() {
+            // No captured Task slot exists on this route. The owner,
+            // producer, delay and terminal arm must be proved together.
+            return plan.unit_await.as_ref() == Some(self)
+                && project.continuation(&worker.key) == Some(plan)
+                && project.async_local_deadline_for(&worker.key)
+                    .is_some_and(|d| d.matches_worker(project, worker));
+        }
         if !TYPED_ASYNC_ENABLED
             || !worker.is_async
             || worker.ret != Type::Void
@@ -218,7 +226,6 @@ impl UnitAwait {
                 && !project.async_ancestor_for(&worker.key)
                     .is_some_and(|a| a.child_key() == worker.key.as_str()))
             || plan.child_start.is_some()
-            || plan.deadline_start.is_some()
             // General loops are still denied. Only a reconstructed typed
             // range can own a repeat, and that proof itself needs a loop.
             || plan.counted_loop.is_some() != plan.is_unit_range()

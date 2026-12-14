@@ -407,7 +407,7 @@ impl ContinuationPlan {
         if slot_types.len() > RESUME_SLOTS {
             return Err("resumable capture exceeds fixed slots".into());
         }
-        if let Some(plan) = Self::local_deadline(project, worker, &slot_types)? {
+        if let Some(plan) = Self::local_deadline(project, worker, &slot_types, None)? {
             return Ok(plan);
         }
         let mut sites = Vec::new();
@@ -664,8 +664,19 @@ impl ContinuationPlan {
         })
     }
 
+    /// A produced Task is not a selected capture. Reuse the existing
+    /// one-shot start/PC boundary, not the general captured Unit route.
+    pub(crate) fn for_unit_deadline(
+        project: &CheckedProject, worker: &FnDef, unit: super::UnitAwait,
+    ) -> Result<Self, String> {
+        let slots = worker.params.iter().map(|(_, t)| Self::slot(t))
+            .collect::<Option<Vec<_>>>().ok_or("invalid local deadline captures")?;
+        Self::local_deadline(project, worker, &slots, Some(unit))?
+            .ok_or_else(|| "missing local deadline producer".into())
+    }
+
     fn local_deadline(
-        project: &CheckedProject, worker: &FnDef, slots: &[ResumeSlot],
+        project: &CheckedProject, worker: &FnDef, slots: &[ResumeSlot], unit: Option<super::UnitAwait>,
     ) -> Result<Option<Self>, String> {
         let src = &worker.body.as_ref().ok_or("worker has no body")?.stmts;
         let produces_deadline = |init: &Expr| matches!(
@@ -686,7 +697,7 @@ impl ContinuationPlan {
         }
         let ExprKind::Call { args, .. } = &init.kind else { return Err("missing checked deadline producer".into()); };
         let [delay] = args.as_slice() else { return Err("missing checked deadline duration".into()); };
-        if project.types[delay.id as usize] != Type::Int(crate::types::IntTy::I32)
+        if project.types.get(delay.id as usize) != Some(&Type::Int(crate::types::IntTy::I32))
             || !Self::deadline_operand(project, delay)
         {
             return Err("locally produced deadline requires a checked int32 scalar duration".into());
@@ -695,7 +706,7 @@ impl ContinuationPlan {
             let Stmt::Expr(expr) = stmt else {
                 return Err("deadline start only allows straight-line literal print effects before its local Task".into());
             };
-            let Some(call) = Call::lower(expr, &project.resolutions[expr.id as usize]) else {
+            let Some(call) = project.resolutions.get(expr.id as usize).and_then(|r| Call::lower(expr, r)) else {
                 return Err("invalid checked deadline prologue".into());
             };
             if !matches!(call.target, CallTarget::Builtin("Io.Print" | "Io.Println"))
@@ -708,9 +719,24 @@ impl ContinuationPlan {
         let start = ordinal + 1;
         let wait = src.get(start).and_then(Self::await_binding)
             .ok_or("locally produced deadline must be joined by the immediately following binding")?;
-        let task = Self::checked_task(project, ResumePc::FIRST, wait)?;
+        let task = if let Some(u) = &unit {
+            let Some(Res::Compute { op }) = project.resolutions.get(wait.id as usize) else {
+                return Err("missing checked local Unit await".into());
+            };
+            let Inputs::AwaitUnit(task) = op.bind(wait)? else {
+                return Err("the local deadline must supply a typed Unit result".into());
+            };
+            if super::AsyncLocalDeadline::candidate(worker, project.entry) != Some(init.id)
+                || ordinal != 1 || u.binding != *name || u.await_id != wait.id || u.operand != task.id
+            {
+                return Err("wrong local Unit producer or suspension".into());
+            }
+            task
+        } else {
+            Self::checked_task(project, ResumePc::FIRST, wait)?
+        };
         if !matches!(&task.kind, ExprKind::Ident(binding) if binding == name)
-            || !matches!(project.resolutions[task.id as usize], Res::None)
+            || !matches!(project.resolutions.get(task.id as usize), Some(Res::None))
         {
             return Err("the first await must join the local deadline exactly once".into());
         }
@@ -722,7 +748,7 @@ impl ContinuationPlan {
             spills: Vec::new(),
             counted_loop: None,
             child_start: None,
-            unit_await: None,
+            unit_await: unit,
             unit_tail: Vec::new(),
             unit_select: None,
             unit_graph: None,
@@ -735,7 +761,7 @@ impl ContinuationPlan {
     fn deadline_operand(project: &CheckedProject, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Int(_) | ExprKind::WideInt(_) => true,
-            ExprKind::Ident(_) => matches!(project.resolutions[expr.id as usize], Res::None),
+            ExprKind::Ident(_) => matches!(project.resolutions.get(expr.id as usize), Some(Res::None)),
             ExprKind::Unary { op: UnOp::Neg, expr } => Self::deadline_operand(project, expr),
             ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, left, right } =>
                 Self::deadline_operand(project, left) && Self::deadline_operand(project, right),

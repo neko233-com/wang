@@ -9,6 +9,8 @@ mod handoff;
 mod scheduled;
 mod timer;
 pub use timer::AsyncTimerObserver;
+mod local_deadline;
+pub use local_deadline::AsyncLocalDeadline;
 mod selection;
 pub use ancestor::AsyncAncestor;
 pub use failure::AsyncFailure;

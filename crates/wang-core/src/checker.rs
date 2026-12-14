@@ -494,6 +494,7 @@ pub struct CheckedProject {
     pub(crate) async_select_scope: Option<Box<crate::ir::AsyncSelectScope>>,
     pub(crate) async_scheduled: Option<Box<crate::ir::AsyncScheduled>>,
     pub(crate) async_timer_observers: std::collections::BTreeMap<String,crate::ir::AsyncTimerObserver>,
+    pub(crate) async_local_deadline: Option<Box<crate::ir::AsyncLocalDeadline>>,
     pub(crate) async_drain: Option<Box<crate::ir::AsyncDrain>>,
     pub(crate) async_failure: Option<Box<crate::ir::AsyncFailure>>,
     pub(crate) async_ancestor: Option<Box<crate::ir::AsyncAncestor>>,
@@ -648,6 +649,7 @@ pub(crate) fn check_with_watch_bodies(
         async_depth: 0,
         async_entry: false,
         unit_selector_operand: None,
+        unit_deadline_init: None,
         driver_obligations: Default::default(),
         scope_starts: Default::default(),
         drain_starts: Default::default(),
@@ -698,11 +700,25 @@ pub(crate) fn check_with_watch_bodies(
     if !resume_errors.is_empty() {
         return Err(resume_errors);
     }
+    // A direct deadline worker is proved after the old Join-only roots.
+    // Defer just its own producer, never all AfterMs calls inside async.
+    let mut local_deadline = None;
     if !deferred_async_deadlines.is_empty() {
         let producers: std::collections::BTreeSet<_> = project.resumable_tasks.values()
             .filter_map(|plan| plan.deadline_start.as_ref().map(|start| start.producer)).collect();
         for (operand, module, span) in deferred_async_deadlines {
             if !producers.contains(&operand) {
+                if crate::ir::TYPED_ASYNC_ENABLED && local_deadline.is_none()
+                    && module == project.entry
+                    && project.async_starts.values().any(|start| {
+                        start.result == crate::ir::AsyncOutput::Unit
+                            && project.functions.get(&start.target)
+                                .and_then(|f| crate::ir::AsyncLocalDeadline::candidate(f, project.entry)) == Some(operand)
+                    })
+                {
+                    local_deadline = Some((operand, module, span));
+                    continue;
+                }
                 resume_errors.push(Diagnostic::error_code(
                     Some(project.modules[module].source.clone()), span, "E_TASK_DEADLINE",
                     "Task.AfterMs is only allowed directly inside ordinary non-initializer functions or a proven local deadline continuation",
@@ -734,6 +750,17 @@ pub(crate) fn check_with_watch_bodies(
     }
     if crate::ir::TYPED_ASYNC_ENABLED {
         typed_async::check(&mut project, checker.drain_starts, &mut checker.scope_starts)?;
+        match (local_deadline, project.async_local_deadline.as_deref()) {
+            (None, None) => {}
+            (Some((id, _, _)), Some(proof)) if proof.producer() == id && proof.matches(&project) => {}
+            (Some((_, module, span)), _) => return Err(vec![Diagnostic::error_code(
+                Some(project.modules[module].source.clone()), span, "E_TASK_DEADLINE",
+                "local timer does not belong to a checked typed deadline activation",
+            )]),
+            (None, Some(_)) => return Err(vec![Diagnostic::error_plain(
+                "typed deadline activation has no checked producer",
+            )]),
+        }
         crate::ir::check_typed_scopes(&mut project, checker.scope_starts)?;
         checker.driver_obligations.prove(&mut project)?;
     }
@@ -811,6 +838,8 @@ struct Checker {
     async_entry: bool,
     // Only the exact lexical range selector may be typed before its full IR proof.
     unit_selector_operand: Option<ExprId>,
+    // Only the exact immutable local in a candidate may acquire a provisional Unit result.
+    unit_deadline_init: Option<ExprId>,
     driver_obligations: typed_driver::Obligations,
     scope_starts: std::collections::BTreeMap<ExprId, Span>,
     drain_starts: std::collections::BTreeMap<ExprId, Span>,
@@ -1692,6 +1721,7 @@ impl Checker {
         } else {
             None
         };
+        self.unit_deadline_init = crate::ir::AsyncLocalDeadline::candidate(f, self.entry);
         self.packed_function = plain_free.then(|| f.key.clone());
         self.payload_function = plain_free;
         self.packed_declared = false;
@@ -1815,6 +1845,7 @@ impl Checker {
             async_select_scope: None,
             async_scheduled: None,
             async_timer_observers: Default::default(),
+            async_local_deadline: None,
             async_drain: None,
             async_failure: None,
             async_ancestor: None,
@@ -2189,7 +2220,13 @@ impl Checker {
                     );
                 }
                 let output = if crate::ir::TYPED_ASYNC_ENABLED {
-                    self.async_starts.get(&init.id).map(|s| s.result)
+                    if self.unit_deadline_init == Some(init.id)
+                        && matches!(&self.resolutions[init.id as usize], Res::Builtin { name } if name == "Task.AfterMs")
+                    {
+                        Some(crate::ir::AsyncOutput::Unit)
+                    } else {
+                        self.async_starts.get(&init.id).map(|s| s.result)
+                    }
                 } else {
                     None
                 };

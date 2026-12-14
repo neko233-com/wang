@@ -305,6 +305,7 @@ pub(super) fn check(
     // A root timer receipt must be established before considering the
     // same one-Task layout as a nested child. No general exemption.
     crate::ir::AsyncTimerObserver::claim(project)?;
+    crate::ir::AsyncLocalDeadline::claim(project)?;
     crate::ir::check_typed_drain(project, drain_starts)?;
     if !unit_roots.is_empty() {
         let closure = crate::scoped_failure::check(project, unit_roots)?;
@@ -355,6 +356,10 @@ fn prove_body(project: &CheckedProject, f: &FnDef) -> Result<Option<Continuation
             );
         }
         return Ok(None);
+    }
+    if crate::ir::AsyncLocalDeadline::candidate(f, project.entry).is_some() {
+        let unit = prove_unit_pair(project, f, &body[2..])?;
+        return ContinuationPlan::for_unit_deadline(project, f, unit).map(Some);
     }
     let slots = match f.params.as_slice() {
         [_] => vec![ResumeSlot::Scalar],
