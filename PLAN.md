@@ -448,3 +448,12 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] [进度条大计数边界](openspec/changes/saturate-cli-progress/verification.md)：增减先夹到 `[0,total]`，百分比和宽度按确切整数截断，不溢出；正常有效范围显示不变。VM 和原生 PE 都复验原 256 项矩阵与 9 项手写用例。
 - Foshan 合批局部验收：工程发现 5 项、CLI VM 和默认 Win64 PE 各 265 项全部通过；两项规范严格检查通过，未新增 Wang 残留。不代表全量、跨平台或发布签收。
 - [ ] 隔离分支的 Unit 用例已验证源码、冷归档、Win64 PE 各 100 次完成/取消竞争并每轮 Arc 回基线，三种名义终态另由实际 VM/PE 单项验证；未启用或推送该实验，下一批仍需迁移多种捕获、容量和失败闭包。
+
+### Foshan 第七批局部交付
+
+按 §0，能力域估算 78／71／56／68／0，即 **总进度 54.29%，Windows 核心 74.42%，其他四平台本轮正式验收 0%**。完整基础契约仍为 1/25，未将 B1 设计或隔离异步算作主线交付。
+
+- [x] [库构建沿用所选模块策略](openspec/changes/preserve-library-build-profile/verification.md)：`build --mode lib --profile` 与 `check --profile` 按同一配置判定。未知或拒绝 profile 不产生包；默认专用构建行为及归档格式不变。
+- [x] [RPC 回复预算和连接收尾](openspec/changes/bound-rpc-replies/verification.md)：显式受限调用可分别报告预算和提前结束；无效预算可以在发送前重试，读到超预算或不完整回复按测试范围收尾，重复关闭无害。保留旧 `call` 成功及既有报错语义，不延伸到原语直接抛出的所有 I/O 结果。
+- Foshan 合批局部验收：构建模块策略 4 项，回环 RPC 源码 VM 和默认 Win64 PE 各 10 项，无失败或不支持；两项规范严格校验，无新增 Wang 残留。不执行被拒绝归档，不访问外部服务，未运行整仓、跨平台或 GitHub Actions。
+- [ ] B1 多等待点仍在隔离树。需验证两个 PC 各自认证、同一 Task 可在不同站点观察、spill 与清理和真实冷归档；不改主线默认。
