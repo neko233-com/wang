@@ -1069,3 +1069,137 @@ fn p01_unit_graph_timer_aborts_only_unclaimed_production_on_error_or_swap() {
         close_timers(pool, barrier, 2);
     }
 }
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn p01_unit_graph_local_deadline_signals_are_bound_to_real_activations() {
+    use crate::{
+        builtins::{call_builtin, handle_id, scope_handoff_available},
+        value::Value,
+    };
+    let program = checked(include_str!(
+        "../../../tests/support/typed_unit_local_deadline.wang.txt"
+    ));
+    for mode in ["normal", "cancel start", "cancel queued", "reject final"] {
+        let pool = Scheduler::new(1, Arc::default());
+        let mut barrier = hold_worker(&pool, None);
+        let mut vm = Vm::new(crate::host::BufferHost::new());
+        vm.attach_scheduler(pool.clone());
+        vm.load(program.clone(), false).unwrap();
+        let mut make = || {
+            call_builtin(
+                &mut vm,
+                "Channel.Create",
+                vec![Value::Int(1)],
+                0,
+                Span::default(),
+            )
+            .unwrap()
+        };
+        let channel = make();
+        let other = make();
+        let channel_id = handle_id(&channel, "Channel").unwrap();
+        let payload = Arc::new(Mutex::new(Shared::Int(233)));
+        let mut total = 0;
+        for i in 0..3 {
+            let run = |vm: &mut Vm<_>, index, receive| {
+                vm.probe_local_deadline(index, receive, &channel, &payload)
+            };
+            assert!(run(&mut vm, (i + 1) % 3, false).is_err());
+            if i != 0 {
+                assert!(vm.probe_local_deadline(i, false, &other, &payload).is_err());
+                assert!(vm
+                    .probe_local_deadline(
+                        i,
+                        false,
+                        &channel,
+                        &Arc::new(Mutex::new(Shared::Int(233)))
+                    )
+                    .is_err());
+            }
+            let reject = mode == "reject final" && i == 2;
+            if reject {
+                assert_eq!(
+                    pool.resumable
+                        .swap(crate::ir::MAX_RESUMABLE_TASKS, Ordering::SeqCst),
+                    0
+                );
+            }
+            let task = run(&mut vm, i, false).unwrap();
+            total += 1;
+            if reject {
+                assert_eq!(
+                    pool.resumable.swap(0, Ordering::SeqCst),
+                    crate::ir::MAX_RESUMABLE_TASKS
+                );
+                assert_eq!(probe_resume(task), (0, false, true));
+                assert!(run(&mut vm, i, true)
+                    .unwrap_err()
+                    .message
+                    .contains("without a signal"));
+                break;
+            }
+            assert_eq!(Arc::strong_count(&payload), 2);
+            assert!(run(&mut vm, i, false).is_err());
+            assert!(run(&mut vm, i, true).is_err());
+            if mode == "cancel start" {
+                assert!(cancel_resume_probe(task));
+            }
+            barrier = hold_worker(&pool, Some(barrier));
+            if mode != "cancel start" {
+                total += 1;
+                let wake = pool.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                let Work::Resumed(frame, ResumeDelivery::Ready(ResumeJoin::Terminal(outcome))) =
+                    &wake
+                else {
+                    panic!("missing owned timer delivery")
+                };
+                assert_eq!(frame.id, task);
+                assert_eq!(frame.pc.number(), 1);
+                assert_eq!(
+                    *outcome,
+                    if i == 2 {
+                        TaskOutcome::Failed
+                    } else {
+                        TaskOutcome::Completed
+                    }
+                );
+                assert!(frame.targets.iter().all(Option::is_none));
+                assert!(frame.spills.iter().all(Option::is_none));
+                assert!(
+                    matches!(&frame.captures[2],Some(SendValue::Arc(owner)) if Arc::ptr_eq(owner,&payload))
+                );
+                assert!(pool.enqueue(wake));
+                if mode == "cancel queued" {
+                    assert!(cancel_resume_probe(task));
+                }
+                barrier = hold_worker(&pool, Some(barrier));
+            }
+            assert_eq!(probe_scope(task), (0, true, true));
+            assert_eq!(Arc::strong_count(&payload), 1);
+            if mode.starts_with("cancel") {
+                assert_eq!(probe_resume(task), (0, true, false));
+                assert!(run(&mut vm, i, true)
+                    .unwrap_err()
+                    .message
+                    .contains("without a signal"));
+                break;
+            }
+            assert_eq!(probe_resume(task), (0, false, i == 2));
+            assert!(run(&mut vm, (i + 1) % 3, true).is_err());
+            assert!(vm.probe_local_deadline(i, true, &other, &payload).is_err());
+            assert_eq!(
+                run(&mut vm, i, true).unwrap(),
+                if i == 2 { -1 } else { 233 }
+            );
+            assert!(run(&mut vm, i, true).is_err());
+        }
+        assert!(vm
+            .probe_local_deadline(0, false, &channel, &payload)
+            .is_err());
+        assert!(scope_handoff_available(channel_id));
+        assert_eq!(Arc::strong_count(&payload), 1);
+        drop(vm);
+        close_timers(pool, barrier, total);
+    }
+}
