@@ -1,0 +1,271 @@
+//! Structured, executable statement control flow. Expression operands keep
+//! their checked IDs; the existing typed expression engine consumes them.
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use crate::ast::{self, AssignOp, Expr};
+use crate::checker::{CheckedProject, FnDef};
+use crate::{Span, Type};
+
+use super::Integer;
+
+/// A lexical region. Only the outermost region shares the parameter scope.
+/// Falling out of a child region leaves its locals before taking the next edge.
+#[derive(Debug)]
+pub struct Body {
+    pub span: Span,
+    pub instructions: Box<[Instruction]>,
+}
+
+#[derive(Debug)]
+pub struct Instruction {
+    pub span: Span,
+    pub op: Statement,
+}
+
+#[derive(Debug)]
+pub enum Statement {
+    Bind {
+        name: String,
+        init: Expr,
+    },
+    Assign {
+        target: Expr,
+        op: AssignOp,
+        value: Expr,
+    },
+    Evaluate(Expr),
+    Spawn(Expr),
+    Scope(Body),
+    Branch {
+        condition: Expr,
+        if_true: Body,
+        if_false: Option<Body>,
+    },
+    While {
+        id: LoopId,
+        condition: Expr,
+        body: Body,
+    },
+    Range {
+        id: LoopId,
+        binding: String,
+        bounds: RangeBounds,
+        body: Body,
+    },
+    Jump(Jump),
+    Return(Option<Expr>),
+}
+
+/// Function-local, opaque control-flow destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct LoopId(usize);
+
+/// Continue targets a while condition or a range step, never a range init.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Jump {
+    Break(LoopId),
+    Continue(LoopId),
+}
+
+impl Jump {
+    pub fn loop_id(self) -> LoopId {
+        match self {
+            Self::Break(id) | Self::Continue(id) => id,
+        }
+    }
+}
+
+/// An exclusive integer range. Evaluate start, then end, before iteration.
+/// The checked integer representation controls comparison and binding type.
+#[derive(Debug)]
+pub struct RangeBounds {
+    pub start: Expr,
+    pub end: Expr,
+    pub integer: Integer,
+}
+
+impl RangeBounds {
+    pub fn less_than(&self, current: i64, end: i64) -> bool {
+        match self.integer {
+            Integer::Unsigned(_) => (current as u64) < (end as u64),
+            Integer::Signed(_) => current < end,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LowerError {
+    pub span: Span,
+    message: &'static str,
+}
+
+impl fmt::Display for LowerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid checked statement IR: {}", self.message)
+    }
+}
+
+/// Cloning a checked definition shares its IR, even before initialization.
+/// A newly checked or reloaded definition owns a new cache.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FunctionBody(Arc<OnceLock<Result<Body, LowerError>>>);
+
+pub fn executable_body<'a>(
+    project: &CheckedProject,
+    function: &'a FnDef,
+) -> Result<Option<&'a Body>, LowerError> {
+    let Some(source) = &function.body else {
+        return Ok(None);
+    };
+    function
+        .statements
+        .0
+        .get_or_init(|| Body::lower(project, source))
+        .as_ref()
+        .map(Some)
+        .map_err(|error| *error)
+}
+
+impl Body {
+    pub(crate) fn lower(project: &CheckedProject, source: &ast::Block) -> Result<Self, LowerError> {
+        Lowerer {
+            types: &project.types,
+            next: 0,
+        }
+        .block(source, None)
+    }
+}
+
+struct Lowerer<'a> {
+    types: &'a [Type],
+    next: usize,
+}
+
+impl Lowerer<'_> {
+    fn block(
+        &mut self,
+        source: &ast::Block,
+        enclosing_loop: Option<LoopId>,
+    ) -> Result<Body, LowerError> {
+        let instructions = source
+            .stmts
+            .iter()
+            .map(|stmt| self.instruction(stmt, enclosing_loop))
+            .collect::<Result<_, _>>()?;
+        Ok(Body {
+            span: source.span,
+            instructions,
+        })
+    }
+
+    fn loop_id(&mut self) -> LoopId {
+        let id = LoopId(self.next);
+        self.next += 1;
+        id
+    }
+
+    fn condition(&self, expr: &Expr) -> Result<Expr, LowerError> {
+        if self.types.get(expr.id as usize) != Some(&Type::Bool) {
+            return Err(LowerError {
+                span: expr.span,
+                message: "branch condition is not bool",
+            });
+        }
+        Ok(expr.clone())
+    }
+
+    fn instruction(
+        &mut self,
+        source: &ast::Stmt,
+        enclosing_loop: Option<LoopId>,
+    ) -> Result<Instruction, LowerError> {
+        use ast::Stmt;
+        let (span, op) = match source {
+            Stmt::Let { name, init, span, .. } => (
+                *span,
+                Statement::Bind {
+                    name: name.clone(),
+                    init: init.clone(),
+                },
+            ),
+            Stmt::Assign { target, op, value, span } => (
+                *span,
+                Statement::Assign {
+                    target: target.clone(),
+                    op: *op,
+                    value: value.clone(),
+                },
+            ),
+            Stmt::Expr(expr) => (expr.span, Statement::Evaluate(expr.clone())),
+            Stmt::Spawn { call, span } => (*span, Statement::Spawn(call.clone())),
+            Stmt::Block(child) => (
+                child.span,
+                Statement::Scope(self.block(child, enclosing_loop)?),
+            ),
+            Stmt::If { cond, then_block, else_block, span } => (
+                *span,
+                Statement::Branch {
+                    condition: self.condition(cond)?,
+                    if_true: self.block(then_block, enclosing_loop)?,
+                    if_false: else_block
+                        .as_ref()
+                        .map(|block| self.block(block, enclosing_loop))
+                        .transpose()?,
+                },
+            ),
+            Stmt::While { cond, body, span } => {
+                let id = self.loop_id();
+                (
+                    *span,
+                    Statement::While {
+                        id,
+                        condition: self.condition(cond)?,
+                        body: self.block(body, Some(id))?,
+                    },
+                )
+            }
+            Stmt::For { var, start, end, body, span } => {
+                let id = self.loop_id();
+                let integer = self
+                    .types
+                    .get(start.id as usize)
+                    .and_then(Integer::of)
+                    .filter(|integer| self.types.get(end.id as usize) == Some(&integer.ty()))
+                    .ok_or(LowerError {
+                        span: *span,
+                        message: "range bounds lack a common integer type",
+                    })?;
+                (
+                    *span,
+                    Statement::Range {
+                        id,
+                        binding: var.clone(),
+                        bounds: RangeBounds {
+                            start: start.clone(),
+                            end: end.clone(),
+                            integer,
+                        },
+                        body: self.block(body, Some(id))?,
+                    },
+                )
+            }
+            Stmt::Break(span) | Stmt::Continue(span) => {
+                let id = enclosing_loop.ok_or(LowerError {
+                    span: *span,
+                    message: "loop transfer has no destination",
+                })?;
+                (
+                    *span,
+                    Statement::Jump(if matches!(source, Stmt::Break(_)) {
+                        Jump::Break(id)
+                    } else {
+                        Jump::Continue(id)
+                    }),
+                )
+            }
+            Stmt::Return { value, span } => (*span, Statement::Return(value.clone())),
+        };
+        Ok(Instruction { span, op })
+    }
+}

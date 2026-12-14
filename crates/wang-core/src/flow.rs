@@ -1,7 +1,10 @@
-//! Inspection IR: one typed statement or control decision per block.
-//! Expressions remain checked expression IDs. This is not SSA or executable bytecode.
-use crate::ast::{Block, Expr, Stmt};
+//! Inspection projection of the same structured statement IR consumed by
+//! both execution backends. This JSON is not an execution format.
+use std::collections::HashMap;
+
+use crate::ast::{Block, Expr};
 use crate::checker::{CheckedProject, Res};
+use crate::ir::{Body, Jump, LoopId, Statement};
 use crate::Span;
 use serde::Serialize;
 
@@ -36,6 +39,7 @@ pub struct Graph {
 struct Builder<'a> {
     project: &'a CheckedProject,
     blocks: Vec<Node>,
+    loop_edges: HashMap<LoopId, (usize, usize)>,
 }
 
 impl Builder<'_> {
@@ -83,69 +87,53 @@ impl Builder<'_> {
 
     // Reverse construction lets every normal edge point at an already-built
     // continuation. A loop reserves its condition first to allow back edges.
-    fn block(
-        &mut self,
-        body: &Block,
-        mut next: usize,
-        loop_edges: Option<(usize, usize)>,
-    ) -> usize {
-        for stmt in body.stmts.iter().rev() {
-            next = match stmt {
-                Stmt::Let { init, span, .. } => self.node("bind", *span, &[init], vec![next]),
-                Stmt::Assign {
-                    target,
-                    value,
-                    span,
-                    ..
-                } => self.node("assign", *span, &[target, value], vec![next]),
-                Stmt::Expr(e) => self.node("eval", e.span, &[e], vec![next]),
-                Stmt::Spawn { call, span } => self.node("spawn", *span, &[call], vec![next]),
-                Stmt::Block(child) => self.block(child, next, loop_edges),
-                Stmt::Return { value, span } => {
-                    self.node("return", *span, &value.iter().collect::<Vec<_>>(), vec![])
+    fn block(&mut self, body: &Body, mut next: usize) -> usize {
+        for instruction in body.instructions.iter().rev() {
+            let span = instruction.span;
+            next = match &instruction.op {
+                Statement::Bind { init, .. } => self.node("bind", span, &[init], vec![next]),
+                Statement::Assign { target, value, .. } => {
+                    self.node("assign", span, &[target, value], vec![next])
                 }
-                Stmt::Break(span) => self.node(
-                    "break",
-                    *span,
-                    &[],
-                    vec![loop_edges.expect("checked break").1],
-                ),
-                Stmt::Continue(span) => self.node(
-                    "continue",
-                    *span,
-                    &[],
-                    vec![loop_edges.expect("checked continue").0],
-                ),
-                Stmt::If {
-                    cond,
-                    then_block,
-                    else_block,
-                    span,
+                Statement::Evaluate(expr) => self.node("eval", span, &[expr], vec![next]),
+                Statement::Spawn(call) => self.node("spawn", span, &[call], vec![next]),
+                Statement::Scope(child) => self.block(child, next),
+                Statement::Return(value) => {
+                    self.node("return", span, &value.iter().collect::<Vec<_>>(), vec![])
+                }
+                Statement::Jump(Jump::Break(id)) => {
+                    self.node("break", span, &[], vec![self.loop_edges[id].1])
+                }
+                Statement::Jump(Jump::Continue(id)) => {
+                    self.node("continue", span, &[], vec![self.loop_edges[id].0])
+                }
+                Statement::Branch {
+                    condition,
+                    if_true,
+                    if_false,
                 } => {
-                    let yes = self.block(then_block, next, loop_edges);
-                    let no = else_block
-                        .as_ref()
-                        .map_or(next, |b| self.block(b, next, loop_edges));
-                    self.node("branch", *span, &[cond], vec![yes, no])
+                    let yes = self.block(if_true, next);
+                    let no = if_false.as_ref().map_or(next, |b| self.block(b, next));
+                    self.node("branch", span, &[condition], vec![yes, no])
                 }
-                Stmt::While { cond, body, span } => {
-                    let head = self.node("while", *span, &[cond], vec![]);
-                    let yes = self.block(body, head, Some((head, next)));
+                Statement::While {
+                    id,
+                    condition,
+                    body,
+                } => {
+                    let head = self.node("while", span, &[condition], vec![]);
+                    self.loop_edges.insert(*id, (head, next));
+                    let yes = self.block(body, head);
                     self.blocks[head].successors = vec![yes, next];
                     head
                 }
-                Stmt::For {
-                    start,
-                    end,
-                    body,
-                    span,
-                    ..
-                } => {
-                    let head = self.node("range-test", *span, &[], vec![]);
-                    let step = self.node("range-step", *span, &[], vec![head]);
-                    let yes = self.block(body, step, Some((step, next)));
+                Statement::Range { id, bounds, body, .. } => {
+                    let head = self.node("range-test", span, &[], vec![]);
+                    let step = self.node("range-step", span, &[], vec![head]);
+                    self.loop_edges.insert(*id, (step, next));
+                    let yes = self.block(body, step);
                     self.blocks[head].successors = vec![yes, next];
-                    self.node("range-init", *span, &[start, end], vec![head])
+                    self.node("range-init", span, &[&bounds.start, &bounds.end], vec![head])
                 }
             }
         }
@@ -153,10 +141,12 @@ impl Builder<'_> {
     }
 }
 
-pub fn lower(project: &CheckedProject, body: &Block) -> Graph {
+pub fn lower(project: &CheckedProject, source: &Block) -> Graph {
+    let body = Body::lower(project, source).expect("checked function body");
     let mut builder = Builder {
         project,
         blocks: Vec::new(),
+        loop_edges: HashMap::new(),
     };
     let end = builder.node(
         "exit",
@@ -167,7 +157,7 @@ pub fn lower(project: &CheckedProject, body: &Block) -> Graph {
         &[],
         vec![],
     );
-    let entry = builder.block(body, end, None);
+    let entry = builder.block(&body, end);
     Graph {
         entry,
         blocks: builder.blocks,

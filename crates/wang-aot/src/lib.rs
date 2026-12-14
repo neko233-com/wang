@@ -26,10 +26,10 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{default_libcall_names, DataDescription, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
-use wang_core::ast::{AssignOp, BinOp, Block as AstBlock, Expr, ExprKind, Stmt, StrSeg, UnOp};
+use wang_core::ast::{AssignOp, BinOp, Expr, ExprKind, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
-use wang_core::ir::{compound, Inputs, Integer};
+use wang_core::ir::{compound, executable_body, Body, Inputs, Integer, Jump, LoopId, Statement};
 use wang_core::types::Type;
 
 mod linker;
@@ -829,7 +829,7 @@ struct FnState {
     // actual path across branch joins and loop backedges.
     unique_strings: HashMap<u32, Variable>,
     drops: Vec<(Value, i64)>,
-    loops: Vec<LoopTargets>,
+    loops: Vec<(LoopId, LoopTargets)>,
     cancel_block: Option<Block>,
     /// String/handle values this statement lowering allocated itself (string
     /// literals and interpolation results). They are freed as soon as a
@@ -1086,7 +1086,7 @@ impl<'a> AotCompiler<'a> {
             if let Some(name) = self.pruned_modules.get(&f.module) {
                 return Err(format!("AOT: module `{name}` is pruned from the product; reachable function `{key}` cannot be linked"));
             }
-            if let Some(body) = &f.body {
+            if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {
                 let mut calls = BTreeSet::new();
                 collect_calls_block(body, self.program, &mut calls);
                 for call in calls {
@@ -1241,7 +1241,7 @@ impl<'a> AotCompiler<'a> {
             let var = state.bind(builder, name, ct);
             builder.def_var(var, param);
         }
-        if let Some(body) = &f.body {
+        if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {
             self.compile_block(builder, state, body)?;
         }
         let block = builder.current_block().expect("function block");
@@ -1465,15 +1465,15 @@ impl<'a> AotCompiler<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        block: &AstBlock,
+        block: &Body,
     ) -> Result<(), String> {
         let start = state.drops.len();
-        for stmt in &block.stmts {
+        for instruction in &block.instructions {
             if is_terminated(builder) {
                 break;
             }
             state.temps.clear();
-            self.compile_stmt(builder, state, stmt)?;
+            self.compile_stmt(builder, state, &instruction.op)?;
         }
         if !is_terminated(builder) { self.cleanup(builder, state, start); }
         state.drops.truncate(start);
@@ -1749,10 +1749,10 @@ impl<'a> AotCompiler<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        stmt: &Stmt,
+        stmt: &Statement,
     ) -> Result<(), String> {
         match stmt {
-            Stmt::Let { name, init, .. } => {
+            Statement::Bind { name, init } => {
                 let ty = self.expr_type(init.id)?;
                 let Some(ct) = self.register_type(&ty)? else {
                     return Err("AOT cannot bind a void value".to_string());
@@ -1771,9 +1771,7 @@ impl<'a> AotCompiler<'a> {
                     state.mark_unique(builder, var, state.temps.contains(&value));
                 }
             }
-            Stmt::Assign {
-                target, op, value, ..
-            } => {
+            Statement::Assign { target, op, value } => {
                 if drop_op(&self.expr_type(value.id)?).is_some() {
                     return Err("AOT does not support ownership reassignment".into());
                 }
@@ -1874,19 +1872,14 @@ impl<'a> AotCompiler<'a> {
                     _ => return Err("AOT only supports assignment to locals, fields and indexes".to_string()),
                 }
             }
-            Stmt::Expr(expr) => {
+            Statement::Evaluate(expr) => {
                 let value = self.expr(builder, state, expr)?;
                 if let Some(op) = drop_op(&self.expr_type(expr.id)?) {
                     if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Match { .. }) { self.own(builder, op, value, None); }
                 }
             }
-            Stmt::If {
-                cond,
-                then_block,
-                else_block,
-                ..
-            } => {
-                let raw = self.expr(builder, state, cond)?;
+            Statement::Branch { condition, if_true, if_false } => {
+                let raw = self.expr(builder, state, condition)?;
                 let condition = self.as_bool(builder, raw);
                 let then_bb = builder.create_block();
                 let else_bb = builder.create_block();
@@ -1894,34 +1887,37 @@ impl<'a> AotCompiler<'a> {
                 builder.ins().brif(condition, then_bb, &[], else_bb, &[]);
                 builder.switch_to_block(then_bb);
                 state.push_scope();
-                self.compile_block(builder, state, then_block)?;
+                self.compile_block(builder, state, if_true)?;
                 state.pop_scope();
                 jump_if_open(builder, merge_bb);
                 builder.switch_to_block(else_bb);
-                if let Some(else_block) = else_block {
+                if let Some(if_false) = if_false {
                     state.push_scope();
-                    self.compile_block(builder, state, else_block)?;
+                    self.compile_block(builder, state, if_false)?;
                     state.pop_scope();
                 }
                 jump_if_open(builder, merge_bb);
                 builder.switch_to_block(merge_bb);
             }
-            Stmt::While { cond, body, .. } => {
+            Statement::While { id, condition, body } => {
                 let header = builder.create_block();
                 let body_bb = builder.create_block();
                 let exit = builder.create_block();
                 builder.ins().jump(header, &[]);
                 builder.switch_to_block(header);
-                let raw = self.expr(builder, state, cond)?;
+                let raw = self.expr(builder, state, condition)?;
                 let condition = self.as_bool(builder, raw);
                 builder.ins().brif(condition, body_bb, &[], exit, &[]);
                 builder.switch_to_block(body_bb);
                 self.emit_cancel_check(builder, state)?;
-                state.loops.push(LoopTargets {
-                    cleanup_from: state.drops.len(),
-                    break_block: exit,
-                    continue_block: header,
-                });
+                state.loops.push((
+                    *id,
+                    LoopTargets {
+                        cleanup_from: state.drops.len(),
+                        break_block: exit,
+                        continue_block: header,
+                    },
+                ));
                 state.push_scope();
                 self.compile_block(builder, state, body)?;
                 state.pop_scope();
@@ -1929,20 +1925,13 @@ impl<'a> AotCompiler<'a> {
                 jump_if_open(builder, header);
                 builder.switch_to_block(exit);
             }
-            Stmt::For {
-                var,
-                start,
-                end,
-                body,
-                ..
-            } => {
-                let start_value = self.expr(builder, state, start)?;
-                let end_value = self.expr(builder, state, end)?;
-                let index_var = state.bind(builder, var, ClTy::I64);
-                builder.def_var(index_var, start_value);
-                let end_name = format!("__aot_end_{}", var);
-                let end_var = state.bind(builder, &end_name, ClTy::I64);
-                builder.def_var(end_var, end_value);
+            Statement::Range { id, binding, bounds, body } => {
+                let start = self.expr(builder, state, &bounds.start)?;
+                let end = self.expr(builder, state, &bounds.end)?;
+                // The limit dominates the entire loop. The induction variable
+                // is not in the source namespace outside the loop body.
+                let index_var = builder.declare_var(types::I64);
+                builder.def_var(index_var, start);
                 let header = builder.create_block();
                 let body_bb = builder.create_block();
                 let step_bb = builder.create_block();
@@ -1950,48 +1939,56 @@ impl<'a> AotCompiler<'a> {
                 builder.ins().jump(header, &[]);
                 builder.switch_to_block(header);
                 let current = builder.use_var(index_var);
-                let limit = builder.use_var(end_var);
-                let condition = builder.ins().icmp(IntCC::SignedLessThan, current, limit);
+                let comparison = match bounds.integer {
+                    Integer::Signed(_) => IntCC::SignedLessThan,
+                    Integer::Unsigned(_) => IntCC::UnsignedLessThan,
+                };
+                let condition = builder.ins().icmp(comparison, current, end);
                 builder.ins().brif(condition, body_bb, &[], exit, &[]);
                 builder.switch_to_block(body_bb);
                 self.emit_cancel_check(builder, state)?;
-                state.loops.push(LoopTargets {
-                    cleanup_from: state.drops.len(),
-                    break_block: exit,
-                    continue_block: step_bb,
-                });
+                state.loops.push((
+                    *id,
+                    LoopTargets {
+                        cleanup_from: state.drops.len(),
+                        break_block: exit,
+                        continue_block: step_bb,
+                    },
+                ));
+                state.push_scope();
+                state
+                    .scopes
+                    .last_mut()
+                    .expect("range binding scope")
+                    .insert(binding.clone(), (index_var, bounds.integer.ty()));
                 state.push_scope();
                 self.compile_block(builder, state, body)?;
+                state.pop_scope();
                 state.pop_scope();
                 state.loops.pop();
                 jump_if_open(builder, step_bb);
                 builder.switch_to_block(step_bb);
                 let current = builder.use_var(index_var);
-                let one = builder.ins().iconst(types::I64, 1);
-                let next = builder.ins().iadd(current, one);
+                let next = builder.ins().iadd_imm_s(current, 1);
                 builder.def_var(index_var, next);
                 builder.ins().jump(header, &[]);
                 builder.switch_to_block(exit);
             }
-            Stmt::Break(_) => {
-                let target = state
+            Statement::Jump(jump) => {
+                let (_, targets) = state
                     .loops
-                    .last()
-                    .ok_or_else(|| "AOT `break` outside a loop".to_string())?
-                    .break_block;
-                self.cleanup(builder, state, state.loops.last().unwrap().cleanup_from);
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| *id == jump.loop_id())
+                    .ok_or_else(|| "AOT loop transfer has no active IR target".to_string())?;
+                let target = match jump {
+                    Jump::Break(_) => targets.break_block,
+                    Jump::Continue(_) => targets.continue_block,
+                };
+                self.cleanup(builder, state, targets.cleanup_from);
                 builder.ins().jump(target, &[]);
             }
-            Stmt::Continue(_) => {
-                let target = state
-                    .loops
-                    .last()
-                    .ok_or_else(|| "AOT `continue` outside a loop".to_string())?
-                    .continue_block;
-                self.cleanup(builder, state, state.loops.last().unwrap().cleanup_from);
-                builder.ins().jump(target, &[]);
-            }
-            Stmt::Return { value, .. } => {
+            Statement::Return(value) => {
                 if let Some(value) = value {
                     let raw = self.expr(builder, state, value)?;
                     let ret = builder.func.signature.returns.first().map(|p| p.value_type);
@@ -2011,7 +2008,7 @@ impl<'a> AotCompiler<'a> {
                     builder.ins().return_(&[]);
                 }
             }
-            Stmt::Spawn { call, .. } => {
+            Statement::Spawn(call) => {
                 let ExprKind::Call { callee: _, args } = &call.kind else {
                     return Err("`wang func` expects a call".to_string());
                 };
@@ -2020,7 +2017,7 @@ impl<'a> AotCompiler<'a> {
                     .ok_or_else(|| "AOT `wang func` requires a named function".to_string())?;
                 self.emit_task_spawn(builder, state, &key, args, None, false)?;
             }
-            Stmt::Block(block) => {
+            Statement::Scope(block) => {
                 state.push_scope();
                 self.compile_block(builder, state, block)?;
                 state.pop_scope();
@@ -4416,46 +4413,37 @@ fn literal_string(expr: &Expr) -> Option<String> {
     None
 }
 
-fn collect_calls_block(block: &AstBlock, program: &CheckedProject, calls: &mut BTreeSet<String>) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Let { init, .. } => collect_calls_expr(init, program, calls),
-            Stmt::Assign { target, value, .. } => {
+fn collect_calls_block(block: &Body, program: &CheckedProject, calls: &mut BTreeSet<String>) {
+    for instruction in &block.instructions {
+        match &instruction.op {
+            Statement::Bind { init, .. } => collect_calls_expr(init, program, calls),
+            Statement::Assign { target, value, .. } => {
                 collect_calls_expr(target, program, calls);
                 collect_calls_expr(value, program, calls);
             }
-            Stmt::Expr(expr) => collect_calls_expr(expr, program, calls),
-            Stmt::If {
-                cond,
-                then_block,
-                else_block,
-                ..
-            } => {
-                collect_calls_expr(cond, program, calls);
-                collect_calls_block(then_block, program, calls);
-                if let Some(block) = else_block {
+            Statement::Evaluate(expr) => collect_calls_expr(expr, program, calls),
+            Statement::Branch { condition, if_true, if_false } => {
+                collect_calls_expr(condition, program, calls);
+                collect_calls_block(if_true, program, calls);
+                if let Some(block) = if_false {
                     collect_calls_block(block, program, calls);
                 }
             }
-            Stmt::While { cond, body, .. } => {
-                collect_calls_expr(cond, program, calls);
+            Statement::While { condition, body, .. } => {
+                collect_calls_expr(condition, program, calls);
                 collect_calls_block(body, program, calls);
             }
-            Stmt::For {
-                start, end, body, ..
-            } => {
-                collect_calls_expr(start, program, calls);
-                collect_calls_expr(end, program, calls);
+            Statement::Range { bounds, body, .. } => {
+                collect_calls_expr(&bounds.start, program, calls);
+                collect_calls_expr(&bounds.end, program, calls);
                 collect_calls_block(body, program, calls);
             }
-            Stmt::Return {
-                value: Some(value), ..
-            } => collect_calls_expr(value, program, calls),
+            Statement::Return(Some(value)) => collect_calls_expr(value, program, calls),
             // Match emit_task_spawn: the checked call, not an arbitrary
             // identically named function from another module, owns the edge.
-            Stmt::Spawn { call, .. } => collect_calls_expr(call, program, calls),
-            Stmt::Block(block) => collect_calls_block(block, program, calls),
-            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return { value: None, .. } => {}
+            Statement::Spawn(call) => collect_calls_expr(call, program, calls),
+            Statement::Scope(block) => collect_calls_block(block, program, calls),
+            Statement::Jump(_) | Statement::Return(None) => {}
         }
     }
 }

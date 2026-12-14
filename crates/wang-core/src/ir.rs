@@ -1,9 +1,15 @@
-//! Executable operations shared by the VM and native lowering. The statement
-//! graph in `flow` is a read-only projection, not an execution format.
+//! Executable checked instructions shared by the VM and native lowering.
+//! The JSON graph in `flow` is a read-only projection of statement IR.
 use crate::ast::{AssignOp, BinOp, Expr, ExprKind, UnOp};
 use crate::checker::Res;
 use crate::types::{IntTy, Type, UIntTy};
 use crate::Span;
+
+mod statement;
+pub(crate) use statement::FunctionBody;
+pub use statement::{
+    executable_body, Body, Instruction, Jump, LoopId, LowerError, RangeBounds, Statement,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SimdOp {

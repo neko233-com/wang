@@ -9,6 +9,7 @@ use crate::analysis::AnalysisSink;
 use crate::ast::*;
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::host::Host;
+use crate::ir::{executable_body, Body, Instruction, Jump, Statement};
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
 use crate::types::{FloatTy, Type};
@@ -76,8 +77,7 @@ impl RuntimeError {
 
 enum Flow {
     Normal,
-    Break,
-    Continue,
+    Jump(Jump),
     Return(Value),
 }
 
@@ -787,7 +787,9 @@ impl<H: Host> Vm<H> {
             let value = args.get(i).cloned().unwrap_or(Value::Void);
             scopes[0].insert(name.clone(), value);
         }
-        let body = f.body.as_ref().unwrap();
+        let body = executable_body(self.project.as_deref().expect("loaded project"), f)
+            .map_err(|e| RuntimeError::new(f.module, e.span, e.to_string()))?
+            .ok_or_else(|| RuntimeError::new(f.module, f.span, "function has no body"))?;
         let analysis = self.analysis.clone();
         if let Some(sink) = &analysis {
             sink.enter(&f.key);
@@ -821,7 +823,7 @@ impl<H: Host> Vm<H> {
         Ok(match flow {
             Flow::Return(v) => v,
             Flow::Normal => Value::Void,
-            Flow::Break | Flow::Continue => {
+            Flow::Jump(_) => {
                 return Err(RuntimeError::new(
                     f.module,
                     f.span,
@@ -835,51 +837,41 @@ impl<H: Host> Vm<H> {
         &mut self,
         module: usize,
         scopes: &mut Vec<HashMap<String, Value>>,
-        block: &Block,
+        block: &Body,
         push_scope: bool,
     ) -> Result<Flow, RuntimeError> {
         if push_scope {
             scopes.push(HashMap::new());
         }
-        let mut result = Flow::Normal;
-        for stmt in &block.stmts {
-            if self.is_cancelled() {
-                if push_scope {
-                    scopes.pop();
+        let result = (|| {
+            for instruction in &block.instructions {
+                self.check_cancelled(module, block.span)?;
+                match self.exec_stmt(module, scopes, instruction)? {
+                    Flow::Normal => {}
+                    flow => return Ok(flow),
                 }
-                return Err(RuntimeError::new(
-                    module,
-                    block.span,
-                    "coroutine cancelled",
-                ));
-            }
-            match self.exec_stmt(module, scopes, stmt)? {
-                Flow::Normal => {}
-                flow => {
-                    result = flow;
-                    break;
-                }
-            }
-            if self.analysis.is_some() {
-                self.analysis_stmts = self.analysis_stmts.wrapping_add(1);
-                if self.analysis_stmts % 16 == 0 {
-                    if let Some(sink) = &self.analysis {
-                        sink.set_heap(crate::value::heap_live_count());
+                if self.analysis.is_some() {
+                    self.analysis_stmts = self.analysis_stmts.wrapping_add(1);
+                    if self.analysis_stmts % 16 == 0 {
+                        if let Some(sink) = &self.analysis {
+                            sink.set_heap(crate::value::heap_live_count());
+                        }
                     }
                 }
             }
-        }
+            Ok(Flow::Normal)
+        })();
         if push_scope {
             scopes.pop();
         }
-        Ok(result)
+        result
     }
 
     fn exec_stmt(
         &mut self,
         module: usize,
         scopes: &mut Vec<HashMap<String, Value>>,
-        stmt: &Stmt,
+        instruction: &Instruction,
     ) -> Result<Flow, RuntimeError> {
         if let Some(program) = self.take_pending_reload() {
             match self.load(program, true) {
@@ -898,8 +890,9 @@ impl<H: Host> Vm<H> {
                 }
             }
         }
-        match stmt {
-            Stmt::Let { name, init, .. } => {
+        let span = instruction.span;
+        match &instruction.op {
+            Statement::Bind { name, init } => {
                 let value = self.eval(module, scopes, init)?;
                 scopes
                     .last_mut()
@@ -907,12 +900,7 @@ impl<H: Host> Vm<H> {
                     .insert(name.clone(), value);
                 Ok(Flow::Normal)
             }
-            Stmt::Assign {
-                target,
-                op,
-                value,
-                span,
-            } => {
+            Statement::Assign { target, op, value } => {
                 let target_ty = self.expr_type(target.id);
                 let new_value = if *op == AssignOp::Set {
                     self.eval(module, scopes, value)?
@@ -920,114 +908,81 @@ impl<H: Host> Vm<H> {
                     let left = self.eval(module, scopes, target)?;
                     let right = self.eval(module, scopes, value)?;
                     let bin = crate::ir::compound(*op).expect("compound assignment");
-                    self.binary_values(module, *span, bin, left, right, &target_ty)?
+                    self.binary_values(module, span, bin, left, right, &target_ty)?
                 };
                 self.assign(module, scopes, target, new_value)?;
                 Ok(Flow::Normal)
             }
-            Stmt::Expr(e) => {
+            Statement::Evaluate(e) => {
                 self.eval(module, scopes, e)?;
                 Ok(Flow::Normal)
             }
-            Stmt::Spawn { call, span } => {
-                self.spawn_coroutine(module, scopes, call, *span)?;
+            Statement::Spawn(call) => {
+                self.spawn_coroutine(module, scopes, call, span)?;
                 Ok(Flow::Normal)
             }
-            Stmt::If {
-                cond,
-                then_block,
-                else_block,
-                ..
-            } => {
-                let cond_value = self.eval(module, scopes, cond)?;
-                if cond_truthy(&cond_value, module, cond.span)? {
-                    self.exec_block(module, scopes, then_block, true)
-                } else if let Some(else_block) = else_block {
-                    self.exec_block(module, scopes, else_block, true)
+            Statement::Branch { condition, if_true, if_false } => {
+                let value = self.eval(module, scopes, condition)?;
+                if cond_truthy(&value, module, condition.span)? {
+                    self.exec_block(module, scopes, if_true, true)
+                } else if let Some(if_false) = if_false {
+                    self.exec_block(module, scopes, if_false, true)
                 } else {
                     Ok(Flow::Normal)
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Statement::While { id, condition, body } => {
                 loop {
-                    self.check_cancelled(module, cond.span)?;
-                    let value = self.eval(module, scopes, cond)?;
-                    if !cond_truthy(&value, module, cond.span)? {
+                    self.check_cancelled(module, condition.span)?;
+                    let value = self.eval(module, scopes, condition)?;
+                    if !cond_truthy(&value, module, condition.span)? {
                         break;
                     }
                     match self.exec_block(module, scopes, body, true)? {
-                        Flow::Normal | Flow::Continue => {}
-                        Flow::Break => break,
-                        Flow::Return(v) => return Ok(Flow::Return(v)),
+                        Flow::Normal => {}
+                        Flow::Jump(Jump::Continue(target)) if target == *id => {}
+                        Flow::Jump(Jump::Break(target)) if target == *id => break,
+                        flow => return Ok(flow),
                     }
                 }
                 Ok(Flow::Normal)
             }
-            Stmt::For {
-                var,
-                start,
-                end,
-                body,
-                span,
-            } => {
-                let start_val = self.eval(module, scopes, start)?;
-                let end_val = self.eval(module, scopes, end)?;
-                let ty = self.expr_type(start.id);
-                match ty {
-                    Type::UInt(u) => {
-                        let mut i = start_val.as_u64().unwrap_or(0);
-                        let end = end_val.as_u64().unwrap_or(0);
-                        while i < end {
-                            self.check_cancelled(module, *span)?;
-                            scopes.push(HashMap::new());
-                            scopes
-                                .last_mut()
-                                .unwrap()
-                                .insert(var.clone(), Value::UInt(u.wrap(i)));
-                            let flow = self.exec_block(module, scopes, body, true)?;
-                            scopes.pop();
-                            match flow {
-                                Flow::Normal | Flow::Continue => {}
-                                Flow::Break => break,
-                                Flow::Return(v) => return Ok(Flow::Return(v)),
-                            }
-                            i = i.wrapping_add(1);
-                        }
+            Statement::Range { id, binding, bounds, body } => {
+                let start = self.eval(module, scopes, &bounds.start)?;
+                let end = self.eval(module, scopes, &bounds.end)?;
+                let mut index = start.as_i64().ok_or_else(|| {
+                    RuntimeError::new(module, bounds.start.span, "range start is not an integer")
+                })?;
+                let end = end.as_i64().ok_or_else(|| {
+                    RuntimeError::new(module, bounds.end.span, "range end is not an integer")
+                })?;
+                while bounds.less_than(index, end) {
+                    self.check_cancelled(module, span)?;
+                    scopes.push(HashMap::from([(
+                        binding.clone(),
+                        int_value(index, &bounds.integer.ty()),
+                    )]));
+                    let flow = self.exec_block(module, scopes, body, true);
+                    scopes.pop();
+                    match flow? {
+                        Flow::Normal => {}
+                        Flow::Jump(Jump::Continue(target)) if target == *id => {}
+                        Flow::Jump(Jump::Break(target)) if target == *id => break,
+                        flow => return Ok(flow),
                     }
-                    _ => {
-                        let mut i = start_val.as_i64().unwrap_or(0);
-                        let end = end_val.as_i64().unwrap_or(0);
-                        while i < end {
-                            self.check_cancelled(module, *span)?;
-                            scopes.push(HashMap::new());
-                            scopes
-                                .last_mut()
-                                .unwrap()
-                                .insert(var.clone(), Value::Int(i));
-                            let flow = self.exec_block(module, scopes, body, true)?;
-                            scopes.pop();
-                            match flow {
-                                Flow::Normal | Flow::Continue => {}
-                                Flow::Break => break,
-                                Flow::Return(v) => return Ok(Flow::Return(v)),
-                            }
-                            i = i.wrapping_add(1);
-                        }
-                    }
+                    index = index.wrapping_add(1);
                 }
-                let _ = span;
                 Ok(Flow::Normal)
             }
-            Stmt::Break(_) => Ok(Flow::Break),
-            Stmt::Continue(_) => Ok(Flow::Continue),
-            Stmt::Return { value, .. } => {
+            Statement::Jump(jump) => Ok(Flow::Jump(*jump)),
+            Statement::Return(value) => {
                 let value = match value {
                     Some(e) => self.eval(module, scopes, e)?,
                     None => Value::Void,
                 };
                 Ok(Flow::Return(value))
             }
-            Stmt::Block(block) => self.exec_block(module, scopes, block, true),
+            Statement::Scope(block) => self.exec_block(module, scopes, block, true),
         }
     }
 

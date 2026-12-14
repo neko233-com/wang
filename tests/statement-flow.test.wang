@@ -1,0 +1,117 @@
+fn record(trace: List<int>, n: int) -> int {
+    trace.Push(n);
+    return n;
+}
+
+fn select_return(trace: List<int>, branch: bool) -> int {
+    if (branch && record(trace, 1) == 1) {
+        {
+            return record(trace, 2);
+        }
+    } else {
+        return record(trace, 3);
+    }
+}
+
+@test
+fn branches_return_and_skip_operands() {
+    let trace: List<int> = List.New();
+    AssertEq(select_return(trace, true), 2);
+    AssertEq(select_return(trace, false), 3);
+    AssertEq(trace.Len(), 3);
+    AssertEq(trace.Get(0), 1);
+    AssertEq(trace.Get(1), 2);
+    AssertEq(trace.Get(2), 3);
+}
+
+@test
+fn nested_break_continue_target_the_right_loop() {
+    let trace: List<int> = List.New();
+    var counter = 0;
+    var tally = 0;
+    while (record(trace, counter) < 4) {
+        counter += 1;
+        if (counter == 1) {
+            continue;
+        }
+        for i in 0..4 {
+            if (i == 0) {
+                continue;
+            }
+            if (i == 3) {
+                break;
+            }
+            tally += counter * 10 + i;
+        }
+        if (counter == 3) {
+            break;
+        }
+    }
+    AssertEq(tally, 106);
+    AssertEq(trace.Len(), 3);
+    AssertEq(trace.Get(0), 0);
+    AssertEq(trace.Get(1), 1);
+    AssertEq(trace.Get(2), 2);
+}
+
+@test
+fn range_bounds_evaluate_once_and_binding_does_not_escape() {
+    let trace: List<int> = List.New();
+    var i = 99;
+    var sum = 0;
+    for i in record(trace, 1)..record(trace, 4) {
+        {
+            let i = 20;
+            AssertEq(i, 20);
+        }
+        sum += i;
+    }
+    AssertEq(i, 99);
+    AssertEq(sum, 6);
+    for i in record(trace, 8)..record(trace, 8) {
+        Assert(false);
+    }
+    AssertEq(trace.Len(), 4);
+    AssertEq(trace.Get(0), 1);
+    AssertEq(trace.Get(1), 4);
+    AssertEq(trace.Get(2), 8);
+    AssertEq(trace.Get(3), 8);
+}
+
+@test
+fn unsigned_ranges_compare_across_the_sign_bit() {
+    let center = 9223372036854775807 as uint64;
+    let first = center - 1;
+    let limit = center + 2;
+    var count = 0;
+    for cursor in first..limit {
+        AssertEq(cursor, first + (count as uint64));
+        count += 1;
+    }
+    AssertEq(count, 3);
+    let max = (-1) as uint64;
+    let last_pair = max - 2;
+    for cursor in last_pair..max {
+        Assert(cursor < max);
+        count += 1;
+    }
+    AssertEq(count, 5);
+    let zero: uint64 = 0;
+    for cursor in max..zero {
+        Assert(false);
+    }
+    let narrow: int8 = 126;
+    for cursor in narrow..127 {
+        AssertEq(cursor, 126);
+        count += 1;
+    }
+    AssertEq(count, 6);
+}
+
+fn main() {
+    branches_return_and_skip_operands();
+    nested_break_continue_target_the_right_loop();
+    range_bounds_evaluate_once_and_binding_does_not_escape();
+    unsigned_ranges_compare_across_the_sign_bit();
+    Io.Println("statement flow: 4 scenarios");
+}
