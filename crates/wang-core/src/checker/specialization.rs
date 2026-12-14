@@ -505,17 +505,30 @@ impl Checker {
             ));
             return Type::Error;
         }
-        let mut inferred: [Option<Type>; 2] = [None, None];
+        let mut operands = Vec::new();
+        let mut integer_context: [Option<Type>; 2] = [None, None];
         for ((arg, (_, ty)), slot) in args.iter().zip(&template.params).zip(&slots.params) {
             let Some(slot) = *slot else {
                 self.check_expr(arg, Some(ty));
                 continue;
             };
             let actual = self.check_expr(arg, None);
-            let concrete = settle_literal(actual.clone());
             if actual.is_error() {
                 return Type::Error;
             }
+            if matches!(actual, Type::Int(_) | Type::UInt(_)) && integer_context[slot].is_none() {
+                integer_context[slot] = Some(actual.clone());
+            }
+            operands.push((arg, slot, actual));
+        }
+        // Only a concrete operand can anchor its slot's literal width, no
+        // matter where it occurs. Slots with just literals keep their defaults.
+        let mut inferred: [Option<Type>; 2] = [None, None];
+        for (arg, slot, actual) in operands {
+            let concrete = match (&actual, &integer_context[slot]) {
+                (Type::LitInt(_), Some(context)) => context.clone(),
+                _ => settle_literal(actual.clone()),
+            };
             if !slots.domain.accepts(&concrete)
                 || inferred[slot].as_ref().is_some_and(|previous| *previous != concrete)
             {
@@ -525,8 +538,8 @@ impl Checker {
                 ));
                 return Type::Error;
             }
-            if actual != concrete {
-                self.coerce(arg, actual, &concrete);
+            if actual != concrete && self.coerce(arg, actual, &concrete).is_error() {
+                return Type::Error;
             }
             inferred[slot] = Some(concrete);
         }

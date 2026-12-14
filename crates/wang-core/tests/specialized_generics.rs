@@ -455,3 +455,51 @@ fn plain_generic_result_does_not_convert_between_distinct_slots() {
         rejects(&source, code);
     }
 }
+
+#[test]
+fn integer_literals_reuse_only_the_concrete_width_of_the_same_slot() {
+    let project = check(r#"
+        fn pick<T,U>(other:U, a:T, b:T) -> T { return b; }
+        fn main() {
+            let score:int8 = 12;
+            Io.Println(pick(7, score, -128));
+            Io.Println(pick(8, 127, score));
+            Io.Println(pick(9, 2, 3));
+            Io.Println(pick(10, 2147483648, 2147483649));
+        }
+    "#).unwrap();
+    let instances: Vec<_> = project.functions.values()
+        .filter_map(|f| f.generic_instance.as_ref())
+        .map(|instance| instance.concrete_types.clone())
+        .collect();
+    assert_eq!(instances.len(), 3);
+    for width in [IntTy::I8, IntTy::I32, IntTy::I64] {
+        assert!(instances.contains(&vec![Type::Int(width), Type::Int(IntTy::I32)]));
+    }
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "-128\n12\n3\n2147483649\n");
+}
+
+#[test]
+fn contextual_integer_literals_do_not_expand_the_existing_scalar_domains() {
+    let decl = "fn sum<T>(a:T,b:T)->T { return a+b; }";
+    for tail in [
+        "let q:int8=0; let wide:int32=1; sum(q,wide);",
+        "let q:int8=0; let u:uint8=1; sum(q,u);",
+        "let q:int8=0; sum(q,1.0);",
+        "sum(1,2147483648);",
+    ] {
+        rejects(&format!("{decl} fn main() {{ {tail} }}"), "E_GENERIC_INFERENCE");
+    }
+    for (tail, expected) in [
+        ("let q:int8=0; sum(q,128);", "integer literal `128` does not fit in `int8`"),
+        ("let q:int8=0; sum(-129,q);", "integer literal `-129` does not fit in `int8`"),
+        ("let q:uint8=0; sum(-1,q);", "integer literal `-1` does not fit in `uint8`"),
+        ("let q:uint8=0; sum(q,256);", "integer literal `256` does not fit in `uint8`"),
+    ] {
+        let ds = check(&format!("{decl} fn main() {{ {tail} }}")).unwrap_err();
+        assert!(ds.iter().any(|d| d.message.contains(expected)), "{tail}: {ds:?}");
+    }
+}

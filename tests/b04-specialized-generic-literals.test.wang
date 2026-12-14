@@ -1,0 +1,49 @@
+fn add_delta<T>(left: T, right: T) -> T {
+    return left + right;
+}
+
+fn same_code<T>(left: T, right: T) -> bool {
+    return left == right;
+}
+
+class LaneChoice {
+    prefer_first: bool;
+
+    @Specialize
+    fn Pick<T>(first: T, second: T) -> T {
+        if (self.prefer_first) { return first; }
+        return second;
+    }
+}
+
+@test
+fn checked_generic_literals_keep_exact_integer_lanes() {
+    let signed: int8 = 127;
+    let minimum: int8 = -128;
+    let unsigned: uint8 = 255;
+    let zero: uint8 = 0;
+    let wide: uint64 = 18446744073709551615;
+    let wide_one: uint64 = 1;
+    let choice = new LaneChoice { prefer_first: true };
+    AssertEq(add_delta(signed, 1), minimum);
+    AssertEq(add_delta(1, signed), minimum);
+    AssertEq(add_delta(-1, minimum), signed);
+    AssertEq(add_delta(unsigned, 1), zero);
+    AssertEq(add_delta(2, wide), wide_one);
+    Assert(same_code(255, unsigned));
+    Assert(same_code(minimum, -128));
+    AssertEq(choice.Pick(-128, signed), minimum);
+    AssertEq(choice.Pick(signed, 1), signed);
+    AssertEq(add_delta(4, 5), 9);
+}
+
+fn main() {
+    checked_generic_literals_keep_exact_integer_lanes();
+    let signed: int8 = 127;
+    let unsigned: uint8 = 255;
+    let wide: uint64 = 18446744073709551615;
+    Io.Println(add_delta(signed, 1));
+    Io.Println(add_delta(1, unsigned));
+    Io.Println(add_delta(wide, 2));
+    Io.Println(same_code(unsigned, 255));
+}
