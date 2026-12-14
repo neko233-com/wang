@@ -36,6 +36,15 @@ pub(crate) struct ReadyGuard {
 }
 
 impl ReadyGuard {
+    pub(super) fn new(ready: i64, gate: i64, target: i64, worker: (usize, String)) -> Self {
+        Self {
+            ready,
+            gate,
+            target,
+            worker,
+            complete: false,
+        }
+    }
     pub(crate) fn matches(
         &self,
         task: Option<i64>,
@@ -68,6 +77,18 @@ pub(crate) enum JobPermit {
     Observer(ScopePermit),
     Gated(ReadyGuard),
     Drain(DrainPermit),
+    Failure(typed_failure::Entry),
+    FailureGate(ReadyGuard),
+}
+
+impl JobPermit {
+    pub(crate) fn private_failure_gate(&self) -> Option<i64> {
+        match self {
+            Self::FailureGate(guard) => Some(guard.gate),
+            Self::Failure(entry) => entry.sibling_gate(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,7 +105,8 @@ pub(crate) struct DrainPermit {
     program: std::sync::Weak<CheckedProject>,
     launch: ExprId,
     task: i64,
-    slots: [i64; 3],
+    tasks: [i64; 2],
+    announcement: Option<i64>,
     phase: Phase,
 }
 
@@ -106,7 +128,68 @@ fn slot(value: &Option<SendValue>, kind: &str) -> Option<i64> {
     }
 }
 
+// Both shapes have one PC1 delivery from slot 0 and may forward only
+// slot 1. Only the drain shape also carries an announcement channel.
+#[derive(Clone, Copy)]
+pub(super) struct NestedEdge<'a> {
+    launch: ExprId,
+    pub(super) parent: &'a str,
+    parent_start: ExprId,
+    leaf: &'a str,
+    leaf_start: ExprId,
+    pub(super) await_id: ExprId,
+    pub(super) operand: ExprId,
+    announces: bool,
+}
+
+impl<'a> NestedEdge<'a> {
+    pub(super) fn lookup(p: &'a CheckedProject, key: &str) -> Option<Self> {
+        if let Some(d) = p.async_drain_for(key) {
+            return Some(Self {
+                launch: d.launch(),
+                parent: d.parent_key(),
+                parent_start: d.parent_start(),
+                leaf: d.leaf_key(),
+                leaf_start: d.leaf_start(),
+                await_id: d.await_id(),
+                operand: d.operand(),
+                announces: true,
+            });
+        }
+        let f = p.async_failure_for(key)?;
+        Some(Self {
+            launch: f.launch(),
+            parent: f.parent_key(),
+            parent_start: f.parent_start(),
+            leaf: f.leaf_key(),
+            leaf_start: f.leaf_start(),
+            await_id: f.await_id(),
+            operand: f.operand(),
+            announces: false,
+        })
+    }
+}
+
 impl DrainPermit {
+    pub(super) fn branch(
+        p: &Arc<CheckedProject>,
+        launch: ExprId,
+        task: i64,
+        tasks: [i64; 2],
+    ) -> Self {
+        Self {
+            program: Arc::downgrade(p),
+            launch,
+            task,
+            tasks,
+            announcement: None,
+            phase: Phase::Entered,
+        }
+    }
+
+    pub(super) fn matches_edge(&self, edge: NestedEdge<'_>) -> bool {
+        self.launch == edge.launch && self.announcement.is_some() == edge.announces
+    }
     pub(super) fn belongs_to(&self, program: &CheckedProject) -> bool {
         std::ptr::eq(self.program.as_ptr(), program)
     }
@@ -122,7 +205,11 @@ impl DrainPermit {
             || task != Some(self.task)
             || self.launch != proof.launch()
             || key != proof.scope_key()
-            || roles(args) != Some(self.slots)
+            || self.announcement.is_none()
+            || roles(args)
+                != self
+                    .announcement
+                    .map(|id| [self.tasks[0], self.tasks[1], id])
         {
             return false;
         }
@@ -131,9 +218,12 @@ impl DrainPermit {
     }
 
     fn captures_match(&self, captures: &[Option<SendValue>; RESUME_SLOTS]) -> bool {
-        slot(&captures[0], "Task") == Some(self.slots[0])
-            && slot(&captures[1], "Task") == Some(self.slots[1])
-            && slot(&captures[2], "Channel") == Some(self.slots[2])
+        slot(&captures[0], "Task") == Some(self.tasks[0])
+            && slot(&captures[1], "Task") == Some(self.tasks[1])
+            && match self.announcement {
+                Some(id) => slot(&captures[2], "Channel") == Some(id),
+                None => captures[2].is_none(),
+            }
             && captures[3..].iter().all(Option::is_none)
     }
 
@@ -162,12 +252,22 @@ impl DrainPermit {
     }
 
     pub(super) fn registered(&mut self, child: i64) {
-        self.phase = Phase::Registered(child);
+        self.phase = if self.announcement.is_some() {
+            Phase::Registered(child)
+        } else {
+            // The branch owns this leaf through its ordinary drain link.
+            Phase::Published
+        };
     }
 }
 
 impl Drop for DrainPermit {
     fn drop(&mut self) {
+        // A branch grant never owns the two-observer channel. In particular
+        // a capacity-failed branch still has a publishable Failed observer.
+        let Some(announcement) = self.announcement else {
+            return;
+        };
         if self.phase != Phase::Published {
             let leaf = match self.phase {
                 Phase::Registered(id) => Some(id),
@@ -175,7 +275,7 @@ impl Drop for DrainPermit {
             };
             // This private sender is gone. No cancellation of the unrelated
             // target: closing the announcement lets the root release its gate.
-            builtins::abort_scope_handoff(self.task, self.slots[2], leaf);
+            builtins::abort_scope_handoff(self.task, announcement, leaf);
         }
     }
 }
@@ -185,7 +285,8 @@ impl<H: Host> Vm<H> {
         match permit {
             Some(JobPermit::Observer(permit)) => self.scope_permit = Some(permit),
             Some(JobPermit::Drain(permit)) => self.drain_permit = Some(permit),
-            Some(JobPermit::Gated(guard)) => return Some(guard),
+            Some(JobPermit::Failure(job)) => self.failure_job = Some(job),
+            Some(JobPermit::Gated(guard) | JobPermit::FailureGate(guard)) => return Some(guard),
             None => {}
         }
         None
@@ -223,7 +324,9 @@ impl<H: Host> Vm<H> {
                 return Err(invalid());
             }
             let channel = self.eval(module, scopes, receiver)?;
-            if handle_id(&channel, "Channel") != Some(permit.slots[2]) {
+            if permit.announcement.is_none()
+                || handle_id(&channel, "Channel") != permit.announcement
+            {
                 return Err(invalid());
             }
             let value = self.eval(module, scopes, one)?;
@@ -344,7 +447,8 @@ impl<H: Host> Vm<H> {
                 program: Arc::downgrade(&p),
                 launch: d.launch(),
                 task: id,
-                slots,
+                tasks: [slots[0], slots[1]],
+                announcement: Some(slots[2]),
                 phase: Phase::Queued,
             })
         } else {
@@ -357,13 +461,12 @@ impl<H: Host> Vm<H> {
                 observed_ready: false,
                 observed_announcement: false,
             });
-            JobPermit::Gated(ReadyGuard {
+            JobPermit::Gated(ReadyGuard::new(
                 ready,
                 gate,
-                target: id,
-                worker: (function.module, function.name.clone()),
-                complete: false,
-            })
+                id,
+                (function.module, function.name.clone()),
+            ))
         };
         if !pool.submit_task(
             p,
@@ -386,7 +489,7 @@ impl<H: Host> Vm<H> {
 
     pub(super) fn drain_frame_entry(
         &mut self,
-        d: &AsyncDrain,
+        d: NestedEdge<'_>,
         key: &str,
         site: Option<ExprId>,
         slots: &[Option<SendValue>; RESUME_SLOTS],
@@ -395,21 +498,20 @@ impl<H: Host> Vm<H> {
     ) -> Result<Option<DrainPermit>, RuntimeError> {
         let invalid = || RuntimeError::new(module, span, "invalid nested drain child admission");
         let permit = self.drain_permit.as_ref().ok_or_else(invalid)?;
-        if self.current_task != Some(permit.task) || !self.in_worker || permit.launch != d.launch()
-        {
+        if self.current_task != Some(permit.task) || !self.in_worker || !permit.matches_edge(d) {
             return Err(invalid());
         }
-        if key == d.parent_key()
-            && site == Some(d.parent_start())
+        if key == d.parent
+            && site == Some(d.parent_start)
             && permit.phase == Phase::Entered
             && permit.captures_match(slots)
         {
             return Ok(self.drain_permit.take());
         }
-        if key == d.leaf_key()
-            && site == Some(d.leaf_start())
+        if key == d.leaf
+            && site == Some(d.leaf_start)
             && permit.phase == Phase::Ready
-            && slot(&slots[0], "Task") == Some(permit.slots[1])
+            && slot(&slots[0], "Task") == Some(permit.tasks[1])
             && slots[1..].iter().all(Option::is_none)
         {
             return Ok(None);
