@@ -43,9 +43,11 @@ wang test --all
 - **没有** `wang.project.toml` 时，`--all` 与省略它行为一致，保留命令指定的文件或目录。例如 `wang check tools/probe.wang --all` 检查该文件，`wang build tools/probe.wang --all --mode lib` 也不会改用清单的默认入口。`wang test tests/unit --all --list-groups` 仅列出该子树内的测试组，子目录本身无需是包。
 - 若要操作整个普通包，请显式指定包目录。找到工作区时，`--all` 仍以声明的成员为准；工作区清单损坏会报错，不会退回单包。
 
-### 显式输出目录
+### 工作区输出目录
 
-`wang build --all -o out` 选中多个成员时，`out` 是共同的输出根。每个成员拥有不同的子目录：工作区根成员写入 `out/workspace-root`，其余成员写入 `out/member-<sha256>`。摘要使用规范化的工作区相对路径（用 `/` 分隔，不含绝对路径或包名）。成员同名不影响位置，重复构建使用同一位置；命令按成员打印 `member output (<relative-path>): <dir>`，可据此获取产物。输出映射冲突、成员规范路径不在工作区内或目标槽位不是普通目录时，在执行任何成员钩子前报错。没有 `-o`、工作区仅有一个成员或没有工作区时，原来路径不变。
+`wang build --all -o out` 选中多个成员时，`out` 是共同的输出根。每个成员拥有不同的子目录：工作区根成员写入 `out/workspace-root`，其余成员写入 `out/member-<sha256>`。摘要使用规范化的工作区相对路径（用 `/` 分隔，不含绝对路径或包名）。成员同名不影响位置，重复构建使用同一位置；命令按成员打印 `member output (<relative-path>): <dir>`，可据此获取产物。输出映射冲突、成员规范路径不在工作区内或目标槽位不是普通目录时，在执行任何成员钩子前报错。工作区仅有一个成员或没有工作区时，原来路径不变。
+
+`wang build --all --mode lib` 选中多个成员且没有 `-o` 时，每份库和清单写入各自的 `<成员根>/build/`，不再共用调用目录的 `build/`。例如根成员和 `apps/child` 都叫 `sample`，将在 `build/` 和 `apps/child/build/` 分别得到 `sample.wanglib` 和 `sample.pack.json`。想集中收集产物时用 `-o out`。隐式目录也在所有成员钩子前检查，拒绝规范路径越界、重复或已有的非普通输出目录。单成员、单包、`build-lib` 以及默认的原生和 Web 输出路径不变。
 
 ### 1.3 边界
 

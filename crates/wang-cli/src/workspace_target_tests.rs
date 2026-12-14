@@ -39,6 +39,25 @@ impl Fixture {
         fixture
     }
 
+    fn library_pair() -> Self {
+        let f = Self::new();
+        f.workspace("[workspace]\nmembers = ['.']\n");
+        for (member, version) in [("", "1.0.0"), ("unit", "2.0.0")] {
+            let dir = f.0.join(member);
+            fs::write(
+                dir.join("wang.toml"),
+                format!("[package]\nname='pair'\nversion='{version}'\nentry='main.wang'\n"),
+            )
+            .unwrap();
+            fs::write(
+                dir.join("main.wang"),
+                format!("fn main() {{ Io.Println(\"{version}\"); }}"),
+            )
+            .unwrap();
+        }
+        f
+    }
+
     fn check(&self, path: &str, all: bool) -> Result<(), String> {
         cmd_check(&self.0.join(path), all, None, "text", false)
     }
@@ -86,11 +105,19 @@ impl Drop for Fixture {
             "chosen.wang",
             "broken.wang",
             "unit/one.test.wang",
+            "unit/wang.toml",
+            "unit/main.wang",
+            "unit/build",
             "other.test.wang",
             "probe.wanglib",
             "probe.pack.json",
         ] {
             let _ = fs::remove_file(self.0.join(leaf));
+        }
+        for dir in [self.0.join("build"), self.0.join("unit/build")] {
+            let _ = fs::remove_file(dir.join("pair.wanglib"));
+            let _ = fs::remove_file(dir.join("pair.pack.json"));
+            let _ = fs::remove_dir(dir);
         }
         let _ = fs::remove_dir(self.0.join("unit"));
         let _ = fs::remove_dir(&self.0);
@@ -152,6 +179,79 @@ fn real_workspace_still_selects_declared_members_for_all_three_commands() {
 
     f.workspace("[workspace]\nmembers = []\n");
     f.check("broken.wang", true).unwrap();
+}
+
+#[test]
+fn implicit_workspace_libraries_match_independent_member_builds() {
+    let f = Fixture::library_pair();
+    let mut ws = wang_core::project::discover(&f.0).unwrap().unwrap();
+    let plan = super::workspace_output::plan(&ws, None, "native", "LiB").unwrap();
+    assert_eq!(plan.len(), 2);
+    for member in &ws.members {
+        assert_eq!(
+            plan[&member.root],
+            fs::canonicalize(&member.root).unwrap().join("build")
+        );
+    }
+    cmd_build(&f.0, "native", None, "LiB", false, true, None, "text").unwrap();
+    for (member, version) in [("", "1.0.0"), ("unit", "2.0.0")] {
+        let dir = f.0.join(member).join("build");
+        let archive = dir.join("pair.wanglib");
+        let sidecar = dir.join("pair.pack.json");
+        let package = wanglib::open(&archive).unwrap();
+        assert_eq!(package.package_version.as_deref(), Some(version));
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+        assert_eq!(metadata["package_version"], version);
+        f.build(member, false).unwrap();
+        for (local, reference) in [(archive, "probe.wanglib"), (sidecar, "probe.pack.json")] {
+            assert_eq!(
+                fs::read(local).unwrap(),
+                fs::read(f.0.join(reference)).unwrap()
+            );
+        }
+    }
+
+    // Explicit slots and other default targets keep their old contracts.
+    let out = f.0.join("out");
+    let slots = super::workspace_output::plan(&ws, Some(&out), "native", "lib").unwrap();
+    assert_eq!(slots[&ws.members[0].root], out.join("workspace-root"));
+    assert!(slots[&ws.members[1].root].starts_with(&out));
+    for (target, mode) in [("native", "server"), ("wasm", "app"), ("web", "server")] {
+        assert!(super::workspace_output::plan(&ws, None, target, mode)
+            .unwrap()
+            .is_empty());
+    }
+    ws.members.pop();
+    assert!(super::workspace_output::plan(&ws, None, "native", "lib")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn implicit_library_preflight_rejects_blocked_or_duplicate_slots_before_writes() {
+    let f = Fixture::library_pair();
+    // This hook does not exist: preflight must fail before even looking it up.
+    fs::write(
+        f.0.join("wang.toml"),
+        "[package]\nname='pair'\nentry='main.wang'\n[build]\nbefore='missing.wang'\n",
+    )
+    .unwrap();
+    let blocked = f.0.join("unit/build");
+    fs::write(&blocked, "keep").unwrap();
+    let err = cmd_build(&f.0, "native", None, "lib", false, true, None, "text").unwrap_err();
+    assert!(err.contains("not a plain directory"), "{err}");
+    assert_eq!(fs::read_to_string(&blocked).unwrap(), "keep");
+    assert!(!f.0.join("build").try_exists().unwrap());
+
+    let mut ws = wang_core::project::discover(&f.0).unwrap().unwrap();
+    ws.members[1].root = fs::canonicalize(&f.0).unwrap();
+    let err = super::workspace_output::plan(&ws, None, "native", "lib").unwrap_err();
+    assert!(err.contains("workspace output collision"), "{err}");
+    ws.root = f.0.join("unit");
+    let err = super::workspace_output::plan(&ws, None, "native", "lib").unwrap_err();
+    assert!(err.contains("outside workspace root"), "{err}");
+    assert!(!f.0.join("build").try_exists().unwrap());
 }
 
 #[test]
