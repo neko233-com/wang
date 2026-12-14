@@ -73,8 +73,10 @@ enum ResumeDelivery {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-enum ResumeStep {
+pub(crate) enum ResumeStep {
     Deadline(i64),
+    ChildI32 { module: usize, name: String, argument: i32 },
+    CompleteI32(i32),
     Await(Option<crate::ir::ResumePc>),
 }
 
@@ -113,16 +115,33 @@ impl ResumeJob {
     }
 
     pub(crate) fn discard(self: Box<Self>, failed: bool) {
+        self.finish(if failed { Err(()) } else { Ok(None) });
+    }
+
+    fn finish(self: Box<Self>, result: Result<Option<i32>, ()>) {
         drop(self.captures);
         drop(self.spills);
         drop(self.targets);
         let mut ticket = self.ticket;
         ticket.release_slot();
-        if failed {
-            crate::builtins::task_mark_failed(self.id);
+        match result {
+            Ok(Some(value)) => crate::builtins::task_finish_i32(self.id, value),
+            Ok(None) => crate::builtins::task_finish(self.id),
+            Err(()) => {
+                crate::builtins::task_mark_failed(self.id);
+                crate::builtins::task_finish(self.id);
+            }
         }
-        crate::builtins::task_finish(self.id);
         drop(ticket);
+    }
+
+    fn await_produced(self: Box<Self>, id: i64) {
+        let value = crate::builtins::task_object(id);
+        let scheduler = self.ticket.0.identity();
+        match crate::builtins::resume_target(&value, scheduler, self.module, crate::Span::default()) {
+            Ok(target) => crate::builtins::register_resume(target, self.id, self),
+            Err(_) => self.discard(true),
+        }
     }
 
     fn execute(mut self: Box<Self>, delivery: ResumeDelivery, index: usize) {
@@ -144,7 +163,7 @@ impl ResumeJob {
             vm.set_fallible_task(true);
             vm.load_resume_project(self.program.clone());
             match delivery {
-                ResumeDelivery::Start => vm.run_deadline_start(self.module, &self.name, &self.captures).map(ResumeStep::Deadline),
+                ResumeDelivery::Start => vm.run_resume_start(self.module, &self.name, &self.captures),
                 ResumeDelivery::Ready(value) => vm.run_resume_step(
                     self.module, &self.name, self.pc, value, &self.captures, &mut self.spills,
                 ).map(ResumeStep::Await),
@@ -170,15 +189,26 @@ impl ResumeJob {
                     if self.cancel.is_cancelled() { self.discard(false); return; }
                     let scheduler = self.ticket.0.clone();
                     let produced = scheduler.produce_deadline(Some(self.id), delay);
-                    let value = crate::builtins::task_object(produced);
-                    match crate::builtins::resume_target(&value, scheduler.identity(), self.module, crate::Span::default()) {
-                        Ok(target) => crate::builtins::register_resume(target, self.id, self),
-                        Err(_) => self.discard(true),
-                    }
+                    self.await_produced(produced);
                 }
                 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
                 { let _ = delay; self.discard(true); }
             }
+            Ok(Ok(ResumeStep::ChildI32 { module, name, argument })) => {
+                if self.cancel.is_cancelled() {
+                    self.discard(false);
+                    return;
+                }
+                // One pool, scope, frame budget and admission-failure path
+                // for both the producer and its non-blocking consumer.
+                let child = self.ticket.0.admit_resume(
+                    self.program.clone(), module, name,
+                    [Some(SendValue::Int(i64::from(argument))), None, None, None],
+                    std::array::from_fn(|_| None), Some(self.id), None,
+                );
+                self.await_produced(child);
+            }
+            Ok(Ok(ResumeStep::CompleteI32(value))) => self.finish(Ok(Some(value))),
             Ok(Ok(ResumeStep::Await(Some(next)))) => {
                 let budget = self.repeat_budget - i64::from(next == self.pc);
                 if budget < 0 {
@@ -385,6 +415,30 @@ impl Scheduler {
             crate::timer_queue::DeadlineTicket::finish(ticket);
         }
         task
+    }
+
+    pub(crate) fn admit_resume(
+        self: &Arc<Self>,
+        program: Arc<CheckedProject>,
+        module: usize,
+        name: String,
+        captures: [Option<SendValue>; crate::ir::RESUME_SLOTS],
+        targets: [Option<Arc<crate::builtins::TaskSlot>>; crate::ir::RESUME_SLOTS],
+        parent: Option<i64>,
+        awaited: Option<Arc<crate::builtins::TaskSlot>>,
+    ) -> i64 {
+        let (id, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
+        if let Some(frame) = self.prepare_resume(program, module, name, captures, targets, id, cancel) {
+            if let Some(target) = awaited {
+                crate::builtins::register_resume(target, id, frame);
+            } else {
+                frame.begin();
+            }
+        } else {
+            crate::builtins::task_mark_failed(id);
+            crate::builtins::task_finish(id);
+        }
+        id
     }
 
     pub(crate) fn prepare_resume(
@@ -752,6 +806,151 @@ mod resume_tests {
 
     const TIMEOUT: Duration = Duration::from_secs(10);
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_direct_async_child_runs_once_and_resumes_after_drain() {
+        use crate::builtins::{ResumeJoin, TaskOutcome};
+        use crate::Value;
+        assert!(crate::ir::TYPED_ASYNC_ENABLED, "rebuild the isolated typed VM first");
+
+        // Hold the only worker, then release it up to the next explicit
+        // barrier. The harness observes queued jobs but never executes them.
+        fn hold(scheduler: &Scheduler, previous: Option<mpsc::Sender<()>>) -> mpsc::Sender<()> {
+            let (enter, entered) = mpsc::channel();
+            let (release, proceed) = mpsc::channel();
+            scheduler.enqueue(Work::Probe(Box::new(move || {
+                enter.send(()).unwrap();
+                proceed.recv_timeout(TIMEOUT).unwrap();
+            })));
+            if let Some(previous) = previous {
+                previous.send(()).unwrap();
+            }
+            entered.recv_timeout(TIMEOUT).unwrap();
+            release
+        }
+
+        let source = r#"
+            async fn score(n: int32) -> int32 { return EXPR; }
+            async fn consume(n: int32, out: Channel<int32>) {
+                let child = score(n);
+                let outcome = await child;
+                let result: int32 = match (outcome) {
+                    TaskOutcome.Ready(value) => value,
+                    TaskOutcome.Cancelled() => -1,
+                    TaskOutcome.Failed() => -2,
+                };
+                out.TrySend(result);
+            }
+            fn count(out: Channel<int32>) -> int64 { return out.Len(); }
+            fn read(out: Channel<int32>) -> int32 { return out.Receive(); }
+            fn main() {
+                let out: Channel<int32> = Channel.Create(1);
+                let job = consume(ARG, out);
+            }
+        "#;
+        for (mode, n) in [
+            ("ready", i32::MIN), ("ready", 0), ("ready", i32::MAX),
+            ("cancel child", 7), ("fail child", 0), ("cancel waiter", 9), ("capacity", 8),
+        ] {
+            let body = if mode == "fail child" { "n / n" } else { "n" };
+            let text = source.replace("EXPR", body).replace("ARG", &n.to_string());
+            let project = build_sources("main.wang", &[("main.wang".into(), text)]).unwrap();
+            let scheduler = Scheduler::new(1, Arc::default());
+            let mut vm = Vm::new(crate::host::BufferHost::default());
+            vm.attach_scheduler(scheduler.clone());
+            vm.mark_worker(); // the harness controls drain, not run_function
+            vm.load(project.clone(), false).unwrap();
+            let held = hold(&scheduler, None);
+            vm.run_function(0, "main", vec![]).unwrap();
+            let next = || scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+            let launch = next();
+            let Work::Resumed(frame, ResumeDelivery::Start) = &launch else { panic!("consumer not queued"); };
+            let parent = frame.id;
+            assert_eq!(frame.name, "consume");
+            let out = frame.captures[1].clone().unwrap().into_value();
+            assert!(vm.run_function(0, "score", vec![Value::Int(1)]).is_err());
+            assert!(vm.run_function(0, "consume", vec![Value::Int(1), out.clone()]).is_err());
+            assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
+
+            let mut reserved = Vec::new();
+            if mode == "capacity" {
+                for _ in 1..crate::ir::MAX_RESUMABLE_TASKS {
+                    let (id, cancel) = create_task_state(None, None, scheduler.identity());
+                    reserved.push(scheduler.prepare_resume(
+                        project.clone(), 0, "score".into(),
+                        std::array::from_fn(|_| None), std::array::from_fn(|_| None),
+                        id, cancel,
+                    ).unwrap());
+                }
+            }
+            scheduler.enqueue(launch);
+            let mut held = hold(&scheduler, Some(held));
+            if mode != "capacity" {
+                let start = next();
+                let Work::Resumed(frame, ResumeDelivery::Start) = &start else { panic!("child not queued"); };
+                let child = frame.id;
+                assert_eq!(frame.name, "score");
+                assert_eq!(probe_scope(parent), (1, false, false));
+                assert_eq!(probe_resume(child).0, 1);
+                assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 2);
+                let (descendant, _) = create_task_state(None, Some(child), scheduler.identity());
+                if mode == "cancel child" {
+                    assert!(cancel_resume_probe(child));
+                }
+                scheduler.enqueue(start);
+                held = hold(&scheduler, Some(held));
+                assert_eq!(probe_scope(child), (1, true, false));
+                assert_eq!(probe_resume(child).0, 1);
+                assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
+                assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 1);
+                task_finish(descendant);
+                assert_eq!(probe_scope(child), (0, true, true));
+            }
+            for frame in reserved {
+                frame.discard(false);
+            }
+            let ready = next();
+            let Work::Resumed(frame, ResumeDelivery::Ready(result)) = &ready else { panic!("missing result"); };
+            assert_eq!(frame.id, parent);
+            let expected = match mode {
+                "cancel child" => ResumeJoin::Terminal(TaskOutcome::Cancelled),
+                "fail child" | "capacity" => ResumeJoin::Terminal(TaskOutcome::Failed),
+                _ => ResumeJoin::ReadyI32(n),
+            };
+            assert_eq!(*result, expected);
+            assert_eq!(probe_scope(parent), (0, false, false));
+            if mode == "cancel waiter" {
+                assert!(cancel_resume_probe(parent));
+            }
+            scheduler.enqueue(ready);
+            held.send(()).unwrap();
+            let stop = Instant::now() + TIMEOUT;
+            while scheduler.state.pending.load(Ordering::SeqCst) != 0 {
+                assert!(Instant::now() < stop, "typed scope did not drain");
+                std::thread::yield_now();
+            }
+            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+            assert_eq!(probe_scope(parent), (0, true, true));
+            assert_eq!(probe_resume(parent), (
+                0, matches!(mode, "cancel child" | "cancel waiter"), matches!(mode, "fail child" | "capacity")
+            ));
+            let emitted = mode != "cancel waiter";
+            assert!(matches!(vm.run_function(0, "count", vec![out.clone()]).unwrap(),
+                Value::Int(count) if count == i64::from(emitted)));
+            if emitted {
+                let expected = match mode {
+                    "cancel child" => -1,
+                    "fail child" | "capacity" => -2,
+                    _ => i64::from(n),
+                };
+                assert!(matches!(vm.run_function(0, "read", vec![out]).unwrap(),
+                    Value::Int(value) if value == expected));
+            }
+        }
+    }
+
     #[test]
     fn p01_vm_join_delivery_cannot_fall_back_or_be_replayed() {
         use crate::{ast::Stmt, checker::Res, ir::Code, Value};
@@ -767,12 +966,21 @@ mod resume_tests {
             fn declare(first: Task, last: Task, owner: Arc<int64>, output: Channel<int64>) {
                 Task.LaunchResumable(worker, first, last, owner, output);
             }
-            async fn ordinary(target: Task) -> bool { return await target.Join(); }
+            ORDINARY_JOIN
             fn output() -> Channel<int64> { return Channel.Create(1); }
             fn count(output: Channel<int64>) -> int64 { return output.Len(); }
             fn main() {}
         "#;
-        let base = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        // The guarded dialect rejects a synchronous async declaration.
+        // Keep the direct Join control there and the legacy await control
+        // in default builds; neither is a resumed VM.
+        let ordinary = if crate::ir::TYPED_ASYNC_ENABLED {
+            "fn ordinary(target: Task) -> bool { return target.Join(); }"
+        } else {
+            "async fn ordinary(target: Task) -> bool { return await target.Join(); }"
+        };
+        let text = source.replace("ORDINARY_JOIN", ordinary);
+        let base = build_sources("main.wang", &[("main.wang".into(), text)]).unwrap();
         let key = "m0::worker";
         for fault in ["none", "wrong ID", "sync", "missing", "replay"] {
             // Inject a stale plan or body *after* checking. Both targets
