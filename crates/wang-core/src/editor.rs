@@ -15,6 +15,8 @@ pub struct Symbol {
     pub offsets: Vec<usize>,
     #[serde(skip)]
     ty: Option<String>,
+    #[serde(skip)]
+    named_payload: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -29,7 +31,9 @@ struct Builder {
     index: Index,
     // Byte positions of tokens, including interpolated expressions.
     tokens: Vec<(usize, String)>,
-    scopes: Vec<HashMap<String, usize>>,
+    // None hides an unresolved pattern name from outer lexical lookup.
+    scopes: Vec<HashMap<String, Option<usize>>>,
+    pattern_locals: HashMap<(u32, u32), String>,
     owner: Option<String>,
 }
 
@@ -79,6 +83,41 @@ pub fn highlights(text: &str) -> Vec<(usize, usize, &'static str)> {
     result
 }
 
+/// Compiler expression IDs are rebased during checking. Source ranges, unlike
+/// those IDs, refer to the same binding tokens in the original parsed buffer.
+fn checked_pattern_locals(
+    file: &std::sync::Arc<SourceFile>,
+    module: &ModuleAst,
+) -> HashMap<(u32, u32), String> {
+    use crate::checker::{check, ModuleUnit, Res};
+
+    if module.items.iter().any(|item| matches!(item, Item::Import(_)))
+        || !module.items.iter().any(|item| matches!(item, Item::Enum(e)
+            if e.variants.iter().any(|case| case.case_signature.is_some())))
+    {
+        return HashMap::new();
+    }
+    let unit = ModuleUnit {
+        id: 0,
+        path: file.display_path(),
+        source: file.clone(),
+        ast: module.clone(),
+        aliases: HashMap::new(),
+        source_file_aliases: HashSet::new(),
+        package_root: ".".into(),
+        is_dep: false,
+    };
+    let Ok(project) = check(vec![unit], 0, None) else {
+        return HashMap::new();
+    };
+    project.resolutions.iter().filter_map(|resolution| {
+        let Res::PayloadPattern { case, binding: Some((_, span)) } = resolution else {
+            return None;
+        };
+        Some(((span.start, span.end), case.lane().ty()?.to_string()))
+    }).collect()
+}
+
 impl Index {
     pub fn new(text: &str) -> Result<Self, String> {
         let file = SourceFile::new("editor.wang", text);
@@ -111,6 +150,9 @@ impl Index {
             }
         }
         b.tokens.sort_unstable();
+        if b.index.names.contains("match") {
+            b.pattern_locals = checked_pattern_locals(&file, &module);
+        }
         for item in &module.items {
             match item {
                 Item::Fn(f) => b.declare(&f.name, "function", f.span, ty(&f.ret), None)?,
@@ -197,6 +239,7 @@ impl Index {
                 || tokens.len() != 2
                 || !matches!(&tokens[0].kind,K::Ident(n) if n==name)
                 || name == "self"
+                || (name == "_" && symbol.named_payload)
                 || Type::from_name(name).is_some()
                 || crate::checker::is_builtin_namespace(name)
                 || (name != symbol.name && self.names.contains(name))
@@ -270,7 +313,7 @@ impl Builder {
             .ok_or_else(|| format!("Missing declaration: {name}"))?;
         let key = owner.map_or_else(|| name.to_owned(), |o| format!("{o}.{name}"));
         let id = self.index.symbols.len();
-        if self.scopes.last_mut().unwrap().insert(key, id).is_some() {
+        if self.scopes.last_mut().unwrap().insert(key, Some(id)).is_some() {
             return Err(format!("Ambiguous declaration: {name}"));
         }
         self.index.symbols.push(Symbol {
@@ -278,12 +321,13 @@ impl Builder {
             kind,
             offsets: vec![start],
             ty,
+            named_payload: self.pattern_locals.contains_key(&(span.start, span.end)),
         });
         Ok(())
     }
 
     fn reference(&mut self, key: &str, offset: usize) -> Option<String> {
-        let id = *self.scopes.iter().rev().find_map(|scope| scope.get(key))?;
+        let id = (*self.scopes.iter().rev().find_map(|scope| scope.get(key))?)?;
         let symbol = &mut self.index.symbols[id];
         symbol.offsets.push(offset);
         symbol.ty.clone()
@@ -294,7 +338,7 @@ impl Builder {
             TypeRefKind::Array(t) | TypeRefKind::FixedArray { element: t, .. } => self.type_ref(t),
             TypeRefKind::Named { module, name, args } => {
                 if module.is_none() {
-                    if let Some(&id) = self.scopes[0].get(name) {
+                    if let Some(&Some(id)) = self.scopes[0].get(name) {
                         let s = &mut self.index.symbols[id];
                         if matches!(s.kind, "class" | "enum" | "interface") {
                             s.offsets.push(t.span.start as usize);
@@ -388,6 +432,40 @@ impl Builder {
         Ok(())
     }
 
+    /// A named case pattern is spelled like a call, but its argument is not
+    /// an expression use. Never link an unproven binding to an outer name.
+    fn enter_arm(&mut self, pattern: &MatchPattern, subject: Option<&str>) -> bool {
+        match pattern {
+            MatchPattern::InlineSum { variant, binding: Some((name, span)) } => {
+                self.scopes.push(HashMap::new());
+                let payload = inline_payload_name(subject, *variant);
+                let _ = self.declare(name, "local", *span, payload, None);
+                true
+            }
+            MatchPattern::Constant(Expr { kind: ExprKind::Call { callee, args }, .. }) => {
+                self.expr(callee);
+                let [Expr { kind: ExprKind::Ident(name), span, .. }] = args.as_slice() else {
+                    return false;
+                };
+                if name == "_" {
+                    return false;
+                }
+                self.scopes.push(HashMap::new());
+                if let Some(ty) = self.pattern_locals.get(&(span.start, span.end)).cloned() {
+                    if self.declare(name, "local", *span, Some(ty), None).is_ok() {
+                        return true;
+                    }
+                }
+                self.scopes.last_mut().unwrap().insert(name.clone(), None);
+                true
+            }
+            _ => {
+                pattern.visit(&mut |e| { self.expr(e); });
+                false
+            }
+        }
+    }
+
     fn expr(&mut self, e: &Expr) -> Option<String> {
         match &e.kind {
             ExprKind::Ident(s) if s == "self" => return self.owner.clone(),
@@ -456,15 +534,7 @@ impl Builder {
                 let subject_ty = self.expr(subject);
                 let mut result = None;
                 for arm in arms {
-                    arm.pattern.visit(&mut |e| { self.expr(e); });
-                    let scoped = if let MatchPattern::InlineSum { variant, binding: Some((name, span)) } = &arm.pattern {
-                        self.scopes.push(HashMap::new());
-                        let payload = inline_payload_name(subject_ty.as_deref(), *variant);
-                        let _ = self.declare(name, "local", *span, payload, None);
-                        true
-                    } else {
-                        false
-                    };
+                    let scoped = self.enter_arm(&arm.pattern, subject_ty.as_deref());
                     if let Some(guard) = &arm.guard { self.expr(guard); }
                     let ty = self.expr(&arm.result);
                     if scoped { self.scopes.pop(); }
@@ -528,6 +598,89 @@ mod tests {
         assert_eq!(member.offsets.len(), 2);
         let b = idx.query(src.find("(b)").unwrap() + 1, Some("ok")).unwrap();
         assert_eq!(b.offsets.len(), 3);
+    }
+
+    fn occurrences(text: &str, word: &str) -> Vec<usize> {
+        text.match_indices(word)
+            .map(|(start, _)| text[..start].encode_utf16().count())
+            .collect()
+    }
+
+    #[test]
+    fn named_payload_rename_tracks_guard_and_result_in_utf16() {
+        let src = "// 🐾\r\nenum Motion { Idle(), Move(int32) } fn speed(m: Motion) -> int32 { return match (m) { Motion.Move(raw) if (raw > 0) => raw, _ => 0 }; } fn main() {}";
+        let index = Index::new(src).unwrap();
+        let expected = occurrences(src, "raw");
+        for &at in &expected {
+            let symbol = index.query(at, Some("velocity")).unwrap();
+            assert_eq!(symbol.kind, "local");
+            assert_eq!(symbol.ty.as_deref(), Some("int32"));
+            assert_eq!(symbol.offsets, expected);
+            for bad in ["_", "m", "Move", "fn"] {
+                assert!(index.query(at, Some(bad)).is_err());
+            }
+        }
+        let mut renamed = src.encode_utf16().collect::<Vec<_>>();
+        for &at in expected.iter().rev() {
+            renamed.splice(at..at + 3, "velocity".encode_utf16());
+        }
+        let after = String::from_utf16(&renamed).unwrap();
+        let new_index = Index::new(&after).unwrap();
+        assert_eq!(new_index.query(expected[0], None).unwrap().offsets, occurrences(&after, "velocity"));
+        assert_eq!(index.query(expected[0], None).unwrap().offsets, expected);
+    }
+
+    #[test]
+    fn named_payload_same_spelling_in_two_arms_does_not_merge() {
+        let src = r#"enum Motion { Idle(), Move(int32) }
+            fn report() -> string {
+                let motion = Motion.Move(7);
+                return match (motion) {
+                    Motion.Move(raw) if (raw > 0) => "🐾{raw}",
+                    Motion.Move(raw) => "{raw}",
+                    Motion.Idle() => "raw"
+                };
+            }"#;
+        let index = Index::new(src).unwrap();
+        let raw = occurrences(src, "raw");
+        assert_eq!(index.query(raw[1], Some("speed")).unwrap().offsets, raw[..3]);
+        assert_eq!(index.query(raw[4], Some("speed")).unwrap().offsets, raw[3..5]);
+        assert!(index.query(raw[5], None).is_err());
+    }
+
+    #[test]
+    fn named_payload_constructor_arguments_and_discard_are_not_bindings() {
+        let src = "enum Flag { Idle(), Set(bool) } fn flag(value: bool) -> bool { \
+            let state = Flag.Set(value); return match (state) { \
+            Flag.Set(_) => value, Flag.Idle() => false }; }";
+        let index = Index::new(src).unwrap();
+        let args = occurrences(src, "value");
+        let arg = index.query(args[1], Some("enabled")).unwrap();
+        assert_eq!(arg.kind, "parameter");
+        assert_eq!(arg.offsets, args);
+        let case = occurrences(src, "Set");
+        let variant = index.query(case[2], None).unwrap();
+        assert_eq!(variant.kind, "variant");
+        assert_eq!(variant.offsets, case);
+        assert!(index.query(case[2], Some("Changed")).is_err());
+        assert!(index.query(src.find('_').unwrap(), None).is_err());
+    }
+
+    #[test]
+    fn unproven_named_payload_never_resolves_to_an_outer_symbol() {
+        for prefix in ["", "import \"missing.wang\" as unknown; "] {
+            let case = if prefix.is_empty() { "Other" } else { "Motion" };
+            let src = format!("{prefix}enum Motion {{ Idle(), Move(int32) }} \
+                enum Other {{ Idle(), Move(int32) }} var raw: int32 = 0; \
+                fn score(m: Motion) -> int32 {{ return match (m) {{ \
+                {case}.Move(raw) if (raw > 0) => raw, _ => raw }}; }}");
+            let index = Index::new(&src).unwrap();
+            let raw = occurrences(&src, "raw");
+            assert_eq!(index.query(raw[0], None).unwrap().offsets, [raw[0], raw[4]]);
+            for &at in &raw[1..4] {
+                assert!(index.query(at, None).is_err());
+            }
+        }
     }
 
     #[test]
