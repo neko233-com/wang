@@ -67,7 +67,6 @@ struct Job {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy)]
 enum ResumeDelivery {
     Start,
     Ready(crate::builtins::ResumeJoin),
@@ -116,6 +115,7 @@ impl ResumeJob {
     pub(crate) fn discard(self: Box<Self>, failed: bool) {
         drop(self.captures);
         drop(self.spills);
+        drop(self.targets);
         let mut ticket = self.ticket;
         ticket.release_slot();
         if failed {
@@ -130,6 +130,11 @@ impl ResumeJob {
             self.discard(false);
             return;
         }
+        #[cfg(test)]
+        let step = match &delivery {
+            ResumeDelivery::Start => 0,
+            ResumeDelivery::Ready(_) => self.pc.number(),
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut vm = Vm::<StdHost>::new(StdHost::new());
             vm.attach_scheduler(self.ticket.0.clone());
@@ -150,10 +155,7 @@ impl ResumeJob {
             && self
                 .after_step
                 .as_ref()
-                .is_some_and(|(pc, ..)| *pc == match delivery {
-                    ResumeDelivery::Start => 0,
-                    ResumeDelivery::Ready(_) => self.pc.number(),
-                })
+                .is_some_and(|(pc, ..)| *pc == step)
         {
             let (_, arrived, release) = self.after_step.take().unwrap();
             arrived.send(()).expect("test observer alive");
@@ -749,6 +751,95 @@ mod resume_tests {
     use std::time::{Duration, Instant};
 
     const TIMEOUT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn p01_vm_join_delivery_cannot_fall_back_or_be_replayed() {
+        use crate::{ast::Stmt, checker::Res, ir::Code, Value};
+
+        let source = r#"
+            async fn worker(first: Task, last: Task, owner: Arc<int64>, output: Channel<int64>) {
+                let a = await first.Join();
+                let held = owner.Clone();
+                let b = await last.Join();
+                let extra = true;
+                if a && b && extra { output.TrySend(held.Get()); }
+            }
+            fn declare(first: Task, last: Task, owner: Arc<int64>, output: Channel<int64>) {
+                Task.LaunchResumable(worker, first, last, owner, output);
+            }
+            async fn ordinary(target: Task) -> bool { return await target.Join(); }
+            fn output() -> Channel<int64> { return Channel.Create(1); }
+            fn count(output: Channel<int64>) -> int64 { return output.Len(); }
+            fn main() {}
+        "#;
+        let base = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let key = "m0::worker";
+        for fault in ["none", "wrong ID", "sync", "missing", "replay"] {
+            // Inject a stale plan or body *after* checking. Both targets
+            // finish normally, so a silent blocking retry would succeed.
+            let mut project = (*base).clone();
+            let sites = &mut project.resumable_tasks.get_mut(key).unwrap().sites;
+            let id = sites[1].await_id;
+            match fault {
+                "none" => {}
+                "wrong ID" => sites[1].await_id = sites[0].await_id,
+                "sync" => {
+                    let Res::Compute { op } = &mut project.resolutions[id as usize] else {
+                        panic!("expected a checked await");
+                    };
+                    op.code = Code::AwaitSync;
+                }
+                "missing" | "replay" => {
+                    let worker = project.functions.get_mut(key).unwrap();
+                    let stmts = &mut worker.body.as_mut().unwrap().stmts;
+                    let (src, dst) = if fault == "missing" { (3, 2) } else { (2, 3) };
+                    let Stmt::Let { init: replacement, .. } = stmts[src].clone() else { unreachable!() };
+                    let Stmt::Let { init, .. } = &mut stmts[dst] else { unreachable!() };
+                    *init = replacement;
+                    worker.statements = Default::default();
+                }
+                _ => unreachable!(),
+            }
+            let scheduler = Scheduler::new(1, Arc::default());
+            let mut vm = Vm::new(crate::host::BufferHost::default());
+            vm.attach_scheduler(scheduler.clone());
+            vm.mark_worker(); // the harness, not run_function, drives the two target gates
+            vm.load(Arc::new(project), false).unwrap();
+            let output = vm.run_function(0, "output", vec![]).unwrap();
+            let owner = Arc::new(Mutex::new(Shared::Int(17)));
+            let new_task = |parent| create_task_state(None, parent, scheduler.identity());
+            let (parent, flag) = new_task(None);
+            let first = new_task(None).0;
+            let last = new_task(None).0;
+            let target = resume_target(&task_object(last), scheduler.identity(), 0, Span::default()).unwrap();
+            vm.enter_task(Some(parent), flag);
+            vm.run_function(0, "declare", vec![
+                task_object(first), task_object(last), Value::Arc(owner.clone()), output.clone(),
+            ]).unwrap();
+            task_finish(parent);
+            task_finish(first);
+            let (send, recv) = mpsc::channel();
+            scheduler.enqueue(Work::Probe(Box::new(move || send.send(()).unwrap())));
+            recv.recv_timeout(TIMEOUT).unwrap();
+            assert_eq!(probe_resume(last).0, 1);
+            assert_eq!(probe_scope(parent), (1, true, false));
+            assert_eq!(Arc::strong_count(&owner), 3); // observer, capture and spill
+            task_finish(last);
+            scheduler.wait();
+            let failed = fault != "none";
+            assert_eq!(probe_resume(parent), (0, false, failed), "{fault}");
+            assert_eq!(probe_scope(parent), (0, true, true));
+            assert_eq!(probe_resume(last), (0, false, false));
+            assert_eq!(Arc::strong_count(&target), 2); // registry and observer
+            assert_eq!(Arc::strong_count(&owner), 1);
+            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+            assert!(matches!(vm.run_function(0, "count", vec![output]).unwrap(),
+                Value::Int(n) if n == i64::from(!failed)));
+            assert!(matches!(vm.run_function(0, "ordinary", vec![task_object(last)]).unwrap(),
+                Value::Bool(true)));
+        }
+    }
 
     // Inspect the actual queue while its sole worker is held, then put the
     // exact item back. No production observation hook or timing race.

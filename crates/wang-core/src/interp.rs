@@ -287,6 +287,15 @@ impl ReloadPolicy {
     }
 }
 
+/// A resumed VM must never mistake a spent or missing delivery for an
+/// ordinary await. Each worker step owns a fresh, non-cloneable slot.
+#[cfg(not(target_arch = "wasm32"))]
+enum AwaitDelivery {
+    Ordinary,
+    Armed(ExprId, crate::builtins::ResumeJoin),
+    Closed,
+}
+
 pub struct Vm<H: Host> {
     project: Option<Arc<CheckedProject>>,
     host: H,
@@ -306,7 +315,7 @@ pub struct Vm<H: Host> {
     current_task: Option<i64>,
     fallible_task: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    ready_await: Option<(ExprId, crate::builtins::ResumeJoin)>,
+    await_delivery: AwaitDelivery,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
@@ -352,7 +361,7 @@ impl<H: Host> Vm<H> {
             current_task: None,
             fallible_task: false,
             #[cfg(not(target_arch = "wasm32"))]
-            ready_await: None,
+            await_delivery: AwaitDelivery::Ordinary,
             rng_state: seed | 1,
             #[cfg(not(target_arch = "wasm32"))]
             fs_grants: Arc::default(),
@@ -407,11 +416,11 @@ impl<H: Host> Vm<H> {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn load_resume_project(&mut self, project: Arc<CheckedProject>) {
         // Known transitive callees cannot access globals. Do not replay
         // unrelated initializers on wake; the native resume entry never does.
         debug_assert!(self.in_worker && self.project.is_none() && project.uses_resumable_tasks());
+        self.await_delivery = AwaitDelivery::Closed; // a deadline start has no Join delivery
         self.project = Some(project);
     }
 
@@ -486,9 +495,16 @@ impl<H: Host> Vm<H> {
                     scope.insert(spill.binding.clone(), value.clone().expect("checked spill mask").into_value());
                 }
             }
-            self.ready_await = Some((site.await_id, result));
             let instructions = site.instructions(body)
                 .ok_or_else(|| RuntimeError::new(module, worker.span, "invalid checked resume region"))?;
+            if site.pc != pc || !matches!(
+                instructions.first(),
+                Some(Instruction { op: Statement::Bind { init, .. }, .. })
+                    if init.id == site.await_id && matches!(init.kind, ExprKind::Await(_))
+            ) {
+                return Err(RuntimeError::new(module, worker.span, "invalid checked resume binding"));
+            }
+            self.await_delivery = AwaitDelivery::Armed(site.await_id, result);
             let guard = iteration.and_then(|(loop_, _)| loop_.break_at);
             let break_target = guard.map(|ordinal| {
                 site.loop_break_target(body, ordinal)
@@ -497,7 +513,11 @@ impl<H: Host> Vm<H> {
             let mut broke = false;
             for (ordinal, instruction) in instructions.iter().enumerate() {
                 self.check_cancelled(module, instruction.span)?;
-                match self.exec_stmt(module, &mut scopes, instruction)? {
+                let flow = self.exec_stmt(module, &mut scopes, instruction)?;
+                if ordinal == 0 && !matches!(self.await_delivery, AwaitDelivery::Closed) {
+                    return Err(RuntimeError::new(module, instruction.span, "unclaimed resume delivery"));
+                }
+                match flow {
                     Flow::Normal => {}
                     Flow::Jump(crate::ir::Jump::Break(target))
                         if guard == Some(ordinal) && break_target == Some(target) =>
@@ -548,7 +568,7 @@ impl<H: Host> Vm<H> {
             }
             Ok(Some(next))
         })();
-        self.ready_await = None;
+        self.await_delivery = AwaitDelivery::Closed;
         result.map_err(|mut e| {
             e.trace.push(TraceFrame { function: name.to_owned(), module, span: Span::default() });
             vec![e.diagnostic(&project)]
@@ -1937,20 +1957,29 @@ impl<H: Host> Vm<H> {
                 };
                 let ty = op.integer.map_or(ty, |i| i.ty());
                 let inputs = op.bind(expr).map_err(|e| RuntimeError::new(module, expr.span, e))?;
+                #[cfg(not(target_arch = "wasm32"))]
+                if matches!(expr.kind, ExprKind::Await(_))
+                    && !matches!(self.await_delivery, AwaitDelivery::Ordinary)
+                {
+                    let invalid = || RuntimeError::new(module, expr.span, "invalid checked resume delivery");
+                    let Inputs::AwaitTaskJoin(join) = inputs else { return Err(invalid()); };
+                    self.check_cancelled(module, join.join_span)?;
+                    let AwaitDelivery::Armed(id, delivery) =
+                        std::mem::replace(&mut self.await_delivery, AwaitDelivery::Closed)
+                    else { return Err(invalid()); };
+                    if id != expr.id || ty != Type::Bool {
+                        return Err(invalid());
+                    }
+                    // The checked Join alone projects the frozen outcome to bool.
+                    return Ok(Value::Bool(matches!(
+                        delivery,
+                        crate::builtins::ResumeJoin::Terminal(crate::builtins::TaskOutcome::Completed)
+                    )));
+                }
                 match inputs {
                     Inputs::Constant(bits) => Ok(int_value(bits, &ty)),
                     Inputs::AwaitSync(inner) => self.eval(module, scopes, inner),
                     Inputs::AwaitTaskJoin(join) => {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if self.ready_await.is_some_and(|(id, _)| id == expr.id) {
-                            self.check_cancelled(module, join.join_span)?;
-                            // Join is the boolean consumer, not the terminal publication gate.
-                            let (_, delivery) = self.ready_await.take().expect("checked result");
-                            return Ok(Value::Bool(matches!(
-                                delivery,
-                                crate::builtins::ResumeJoin::Terminal(crate::builtins::TaskOutcome::Completed)
-                            )));
-                        }
                         let task = self.eval(module, scopes, join.task)?;
                         crate::builtins::call_task_method(self, "Join", &task, module, join.join_span)
                     }
