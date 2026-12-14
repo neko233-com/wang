@@ -128,11 +128,14 @@ uint64_t create_session(WangEngine* vm) {
     return session;
 }
 
-#if defined(WANG_BE_GPU_PROBE) && !defined(WANG_BE_D3D12)
+#if defined(WANG_BE_GPU_PROBE) && !defined(WANG_BE_D3D12) && !defined(WANG_BE_SPRITE_PLAYER)
 #include "blackengine-windows-wgl.inc"
 #endif
-#ifdef WANG_BE_COOKED_PLAYER
+#if defined(WANG_BE_COOKED_PLAYER) || defined(WANG_BE_SPRITE_PLAYER)
 #include "blackengine-windows-player.inc"
+#endif
+#ifdef WANG_BE_SPRITE_PLAYER
+#include "blackengine-windows-sprites.inc"
 #endif
 
 void game_probe(WangEngine* vm, const std::filesystem::path& path,
@@ -157,7 +160,7 @@ void game_probe(WangEngine* vm, const std::filesystem::path& path,
     require(read_frame(vm, playing, 1, 128) == spawn, "soft reset");
     require(walked[1] == 0.0F && pickup[11] == 100.0F, "host-owned copies changed");
 
-#if defined(WANG_BE_GPU_PROBE) && !defined(WANG_BE_D3D12)
+#if defined(WANG_BE_GPU_PROBE) && !defined(WANG_BE_D3D12) && !defined(WANG_BE_SPRITE_PLAYER)
     wgl_probe(vm, playing, geometry);
 #endif
     // Measure only the transfer: handle acquisition, length, 68 indexed
@@ -268,6 +271,8 @@ static int run_probe(int argc, wchar_t** argv) {
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #ifdef WANG_BE_COOKED_PLAYER
     return run_cooked_player();
+#elif defined(WANG_BE_SPRITE_PLAYER)
+    return run_sprite_player();
 #else
     int argc = 0;
     auto** argv = CommandLineToArgvW(GetCommandLineW(), &argc);

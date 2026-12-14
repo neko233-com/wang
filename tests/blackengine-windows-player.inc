@@ -35,6 +35,7 @@ size_t different_pixels(const std::vector<BYTE>& a, const std::vector<BYTE>& b) 
     return count;
 }
 
+#ifndef WANG_BE_SPRITE_PLAYER
 int run_cooked_player() {
     try {
         require(wang_embed_abi_version() == WANG_EMBED_ABI_VERSION, "wrong Embed ABI");
@@ -169,3 +170,4 @@ int run_cooked_player() {
         return 1;
     }
 }
+#endif
