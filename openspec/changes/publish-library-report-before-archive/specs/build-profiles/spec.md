@@ -14,6 +14,11 @@ The ordinary `build-lib` and `build --mode lib` paths SHALL prepare the required
 - **WHEN** the existing Windows report is a reparse point, a non-file or a multiply linked file
 - **THEN** publication SHALL refuse that report before overwriting its contents or committing the archive.
 
+#### Scenario: A report exceeds the rollback budget
+
+- **WHEN** either the intended report or an existing report exceeds 16 MiB (16,777,216 bytes)
+- **THEN** publication SHALL identify the over-limit report and fail without changing either output. It SHALL check the intended length before reserving the report and the existing length through the reserved handle before allocating or reading the backup.
+
 #### Scenario: The final replacement fails
 
 - **WHEN** the archive rename fails after report preparation

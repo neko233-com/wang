@@ -540,6 +540,38 @@ mod publication_tests {
     }
 
     #[test]
+    fn library_pair_bounds_both_reports_before_backup_or_creation() {
+        use std::io::Read;
+
+        const OVERSIZED: usize = 16 * 1024 * 1024 + 1;
+        let case = Case::new();
+        let out = case.0.join("artifact.wanglib");
+        let report = out.with_extension("pack.json");
+        fs::write(&out, b"old archive").unwrap();
+
+        let err = publish_archive(&out, b"next", Some(&vec![0; OVERSIZED])).unwrap_err();
+        assert!(err.contains("new pack report exceeds 16 MiB"), "{err}");
+        assert!(err.contains("artifact.pack.json"));
+        assert_eq!(fs::read(&out).unwrap(), b"old archive");
+        assert_eq!(case.names(), ["artifact.wanglib"]);
+
+        // Extend by length, without writing or reading a large report buffer.
+        let mut old = File::create_new(&report).unwrap();
+        old.write_all(b"old").unwrap();
+        old.set_len(OVERSIZED as u64).unwrap();
+        drop(old);
+        let err = publish_archive(&out, b"next", Some(b"new")).unwrap_err();
+        assert!(err.contains("existing pack report exceeds 16 MiB"), "{err}");
+        assert!(err.contains("artifact.pack.json"));
+        assert_eq!(fs::read(&out).unwrap(), b"old archive");
+        assert_eq!(fs::metadata(&report).unwrap().len(), OVERSIZED as u64);
+        let mut prefix = [0; 3];
+        File::open(&report).unwrap().read_exact(&mut prefix).unwrap();
+        assert_eq!(&prefix, b"old");
+        assert_eq!(case.names(), ["artifact.pack.json", "artifact.wanglib"]);
+    }
+
+    #[test]
     fn successful_replace_preserves_an_existing_legacy_sibling() {
         let case = Case::new();
         let out = case.0.join("artifact.wanglib");
