@@ -1,0 +1,1718 @@
+diff --git a/crates/wang-aot/src/lib.rs b/crates/wang-aot/src/lib.rs
+index 0e0b0d2a..9ba14667 100644
+--- a/crates/wang-aot/src/lib.rs
++++ b/crates/wang-aot/src/lib.rs
+@@ -313,11 +313,14 @@ fn is_handle_type(ty: &Type) -> bool {
+ }
+ 
+ // Ownership operations, shared with ownership_runtime.inc.
++const PRIVATE_ASYNC_I32_DROP: i64 = -101;
++
+ fn drop_op(ty: &Type) -> Option<i64> {
+     match ty {
+         Type::Rc(_) | Type::Arc(_) => Some(222),
+         Type::InlineSum(layout) if layout.owns_rc() => Some(222),
+         Type::Weak(_) => Some(224),
++        Type::AsyncReceiptI32 => Some(PRIVATE_ASYNC_I32_DROP),
+         Type::ArenaRef(_) => Some(233),
+         Type::Arena => Some(234),
+         _ => None,
+@@ -481,6 +484,10 @@ struct Runtime {
+     task_spawn_fallible: RuntimeId,
+     task_spawn_checked_leaf: RuntimeId,
+     task_spawn_resumable: RuntimeId,
++    private_async_start_i32: RuntimeId,
++    private_async_task_i32: RuntimeId,
++    private_async_snapshot_i32: RuntimeId,
++    private_async_release_i32: RuntimeId,
+     channel_select_pair: RuntimeId,
+     task_after_ms: RuntimeId,
+     task_deadline_failure_code: RuntimeId,
+@@ -711,6 +718,14 @@ impl Runtime {
+                 &[ptr, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64],
+                 &[types::I64],
+             )?,
++            private_async_start_i32: declare(
++                "wang_private_async_start_i32",
++                &[ptr, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64],
++                &[types::I64],
++            )?,
++            private_async_task_i32: declare("wang_private_async_task_i32", &[types::I64], &[types::I64])?,
++            private_async_snapshot_i32: declare("wang_private_async_snapshot_i32", &[types::I64], &[types::I64])?,
++            private_async_release_i32: declare("wang_private_async_release_i32", &[types::I64], &[])?,
+             channel_select_pair: declare(
+                 "wang_channel_select_pair", &[types::I64, types::I64], &[types::I64],
+             )?,
+@@ -1118,6 +1133,9 @@ impl<'a> AotCompiler<'a> {
+         {
+             return Err("Channel.Select requires default self-linked Windows x64 MSVC with --no-plugins; hosted and other targets are unsupported".into());
+         }
++        if program.uses_private_async_i32() && (cross || !local_win64 || hosted_win64_leaf || plugins || test_mode) {
++            return Err("private typed async requires default Windows x64 MSVC self-link without plugins or test harness".into());
++        }
+         if program.uses_deadline_tasks() {
+             if cross
+                 || target.operating_system != OperatingSystem::Windows
+@@ -1470,6 +1488,20 @@ impl<'a> AotCompiler<'a> {
+             for instruction in site.instructions(body).ok_or("invalid checked resume region")? {
+                 if is_terminated(builder) { break; }
+                 state.temps.clear();
++                if let Statement::Return(Some(value)) = &instruction.op {
++                    if plan.return_i32 == Some(value.id) {
++                        self.emit_cancel_check(builder, state)?;
++                        let value = self.expr(builder, state, value)?;
++                        self.emit_task_failure_check(builder, state)?;
++                        self.emit_cancel_check(builder, state)?;
++                        self.cleanup(builder, state, 0);
++                        let bits = builder.ins().band_imm_u(value, 0xffff_ffff);
++                        let action = builder.ins().iadd_imm_s(bits, 1i64 << 32);
++                        builder.ins().store(MemFlagsData::trusted(), action, raw, Self::RESUME_ACTION);
++                        builder.ins().return_(&[value]);
++                        break;
++                    }
++                }
+                 self.compile_stmt(builder, state, &instruction.op)?;
+             }
+             if !is_terminated(builder) {
+@@ -1526,6 +1558,9 @@ impl<'a> AotCompiler<'a> {
+                 self.emit_default_return(builder, &f.ret)?;
+             }
+             for _ in 0..depth { state.pop_scope(); }
++        } else if f.is_private_async_i32() {
++            self.emit_fail(builder, "private typed async worker is continuation-only")?;
++            builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
+         } else if self.program.continuation(&f.key).is_some_and(|plan| plan.deadline_start.is_some()) {
+             // A direct checked caller is prohibited by the compiler. Defend
+             // against accidental ordinary entry without emitting a blocking body.
+@@ -1771,7 +1806,11 @@ impl<'a> AotCompiler<'a> {
+ 
+     fn cleanup(&mut self, builder: &mut FunctionBuilder, state: &FnState, start: usize) {
+         for &(handle, op) in state.drops[start..].iter().rev() {
+-            self.own(builder, op, handle, None);
++            if op == PRIVATE_ASYNC_I32_DROP {
++                self.call_runtime(builder, self.runtime.private_async_release_i32, &[handle]);
++            } else {
++                self.own(builder, op, handle, None);
++            }
+         }
+     }
+ 
+@@ -2131,11 +2170,19 @@ impl<'a> AotCompiler<'a> {
+     fn emit_resume_launch(
+         &mut self, builder: &mut FunctionBuilder, state: &mut FnState, args: &[Expr],
+     ) -> Result<Value, String> {
+-        use wang_core::ir::{ResumeSlot, RESUME_SLOTS};
+         let (worker, captures) = args.split_first().ok_or("missing checked async worker")?;
+         let key = self.fn_key_of(worker).ok_or("unresolved resumable worker")?;
+-        let plan = self.program.continuation(&key).cloned().ok_or("missing checked resume plan")?;
+-        let params = self.program.functions[&key].params.clone();
++        self.emit_resume_target(builder, state, &key, captures, false)
++    }
++
++    fn emit_resume_target(
++        &mut self, builder: &mut FunctionBuilder, state: &mut FnState, key: &str, captures: &[Expr],
++        typed: bool,
++    ) -> Result<Value, String> {
++        use wang_core::ir::{ResumeSlot, RESUME_SLOTS};
++        let plan = self.program.continuation(key).cloned().ok_or("missing checked resume plan")?;
++        if typed != plan.return_i32.is_some() { return Err("invalid checked typed continuation entry".into()); }
++        let params = self.program.functions[key].params.clone();
+         if captures.len() != plan.slots.len() { return Err("resumable capture count mismatch".into()); }
+         let zero = builder.ins().iconst(types::I64, 0);
+         let mut values = [zero; RESUME_SLOTS];
+@@ -2174,13 +2221,14 @@ impl<'a> AotCompiler<'a> {
+                 values[i] = self.own(builder, 221, values[i], None);
+             }
+         }
+-        let thunk = self.resume_thunk(&key)?;
++        let thunk = self.resume_thunk(key)?;
+         let thunk = self.module.declare_func_in_func(thunk, builder.func);
+         let entry = builder.ins().func_addr(self.module.target_config().pointer_type(), thunk);
+         let count = builder.ins().iconst(types::I64, plan.sites.len() as i64);
+         let targets = builder.ins().iconst(types::I64, plan.packed_targets());
+         let edges = builder.ins().iconst(types::I64, plan.packed_edges());
+-        let task = self.call_runtime(builder, self.runtime.task_spawn_resumable,
++        let launch = if typed { self.runtime.private_async_start_i32 } else { self.runtime.task_spawn_resumable };
++        let task = self.call_runtime(builder, launch,
+             &[entry, count, targets, edges, values[0], values[1], values[2], values[3]])
+             .ok_or("resumable registration returned no handle")?;
+         let failed = builder.ins().icmp_imm_s(IntCC::Equal, task, 0);
+@@ -2208,6 +2256,7 @@ impl<'a> AotCompiler<'a> {
+             self.runtime.task_spawn_detached, self.runtime.task_spawn,
+             self.runtime.task_spawn_scoped, self.runtime.task_spawn_fallible,
+             self.runtime.task_spawn_checked_leaf, self.runtime.task_spawn_resumable, self.runtime.task_after_ms,
++            self.runtime.private_async_start_i32,
+         ].into_iter()
+             .any(|id| matches!(id, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some())) {
+             self.call_runtime(builder, self.runtime.task_drain, &[]);
+@@ -3347,6 +3396,8 @@ impl<'a> AotCompiler<'a> {
+         let plan = self.call_plan(call_expr)?;
+         let args = plan.arguments();
+         match plan.target {
++            CallTarget::PrivateAsyncI32 { module, name } =>
++                self.emit_resume_target(builder, state, &format!("m{module}::{name}"), args, true),
+             CallTarget::Function { module, name, .. }
+             | CallTarget::Extension { module, name, .. } => {
+                 self.emit_direct_call(builder, state, plan, module, name, &[])
+@@ -3452,6 +3503,14 @@ impl<'a> AotCompiler<'a> {
+                 let recv_ty = self.expr_type(base.id)?;
+                 let receiver = self.expr(builder, state, base)?;
+                 match recv_ty {
++                    Type::AsyncReceiptI32 if name == "Snapshot" => self.call_runtime(
++                        builder, self.runtime.private_async_snapshot_i32, &[receiver])
++                        .ok_or_else(|| "missing checked typed snapshot value".into()),
++                    Type::AsyncReceiptI32 => {
++                        let handle = self.call_runtime(builder, self.runtime.private_async_task_i32, &[receiver])
++                            .ok_or("missing checked private observation Task")?;
++                        self.task_method(builder, state, name, handle, args)
++                    }
+                     ref ty if drop_op(ty).is_some() => {
+                         let op = match (ty, name) {
+                             (Type::Rc(_) | Type::Arc(_), "Clone") => 221,
+@@ -5738,6 +5797,7 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
+             };
+             match plan.target {
+                 CallTarget::Function { module, name, .. }
++                | CallTarget::PrivateAsyncI32 { module, name }
+                 | CallTarget::Extension { module, name, .. }
+                 | CallTarget::ReadWindow { module, reader: name } => {
+                     calls.insert(format!("m{module}::{name}"));
+diff --git a/crates/wang-aot/src/runtime.c b/crates/wang-aot/src/runtime.c
+index 21a696c7..e34f2202 100644
+--- a/crates/wang-aot/src/runtime.c
++++ b/crates/wang-aot/src/runtime.c
+@@ -1846,6 +1846,18 @@ typedef fs_i64 (*fs_resume_entry)(fs_ptr, fs_i64, fs_i64);
+ 
+ typedef struct FsTaskRec FsTaskRec;
+ typedef struct FsResume FsResume;
++/* Private same-toolchain prototype; the Task record keeps the producer pin
++ * only until final publication. No user-supplied status numbers. */
++typedef struct {
++    FsTaskRec *task;
++    fs_u64 word;
++    unsigned pins;
++} FsAsyncI32;
++#define FS_ASYNC_PENDING (1ull << 32)
++#define FS_ASYNC_READY (2ull << 32)
++#define FS_ASYNC_CANCELLED (3ull << 32)
++#define FS_ASYNC_FAILED (4ull << 32)
++#define FS_RESUME_COMPLETE_I32 (1ull << 32)
+ struct FsResume {
+     FsTaskRec *task;
+     FsResume *next;
+@@ -1883,6 +1895,7 @@ struct FsTaskRec {
+     fs_i32 terminal_failed;
+     fs_i32 deadline_reason;
+     FsResume *waiters;
++    FsAsyncI32 *async_i32;
+ 
+     FsTaskRec *registry_next;
+ };
+@@ -2000,11 +2013,27 @@ static FsResume *fs_resume_collect_cancelled(void) {
+     return discard;
+ }
+ 
++static void fs_async_i32_unpin(FsAsyncI32 *completion) {
++    if (--completion->pins == 0) fs_free_unlocked(completion);
++}
++
+ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
+     t->body_finished = 1;
+     while (t->body_finished && t->children == 0) {
+         t->terminal_failed = t->body_failed || t->child_failed;
+         t->terminal_cancelled = !t->terminal_failed && (t->child_cancelled || fs_task_cancel_requested(t));
++        FsAsyncI32 *completion = t->async_i32;
++        if (completion != 0) {
++            if (t->terminal_failed) completion->word = FS_ASYNC_FAILED;
++            else if (t->terminal_cancelled) completion->word = FS_ASYNC_CANCELLED;
++            else if ((completion->word >> 32) == 0) completion->word |= FS_ASYNC_READY;
++            else {
++                t->terminal_failed = 1; /* no proved normal scalar exit */
++                completion->word = FS_ASYNC_FAILED;
++            }
++            t->async_i32 = 0;
++            fs_async_i32_unpin(completion);
++        }
+         FsResume *waiter = t->waiters;
+         t->waiters = 0;
+         while (waiter != 0) {
+@@ -2093,6 +2122,7 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
+     t->terminal_failed = 0;
+     t->deadline_reason = 0;
+     t->waiters = 0;
++    t->async_i32 = 0;
+ 
+     t->registry_next = 0;
+     /* Publish the thread handle and parent ticket before completion. */
+@@ -2216,8 +2246,13 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
+     CloseHandle(task->thread);
+     task->thread = 0;
+     int cancelled = fs_task_cancel_requested(task);
+-    int can_park = start ? produced != 0
+-        : wang_resume_can_park(frame->edges, frame->sites, frame->pc, action, &frame->remaining);
++    int typed = task->async_i32 != 0;
++    int completed_i32 = typed && ((fs_u64)action >> 32) == (FS_RESUME_COMPLETE_I32 >> 32);
++    if (completed_i32 && !cancelled && !task->body_failed) {
++        task->async_i32->word = (fs_u32)action; /* staged, still Pending */
++    }
++    int can_park = !typed && (start ? produced != 0
++        : wang_resume_can_park(frame->edges, frame->sites, frame->pc, action, &frame->remaining));
+     int suspended = can_park && !cancelled && !task->body_failed;
+     if (suspended) {
+         frame->pc = start ? 1 : action;
+@@ -2227,7 +2262,7 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
+     fs_heap_leave();
+     if (!suspended) {
+         int failed = start ? action != 0 && (!duration_ok || (!produced && !cancelled))
+-            : action != 0 && !can_park;
++            : action != 0 && !can_park && !completed_i32;
+         fs_resume_discard(frame, !tls || failed, &ready);
+     }
+     fs_dispatch_resumes(ready);
+@@ -2269,9 +2304,10 @@ fs_i64 wang_task_deadline_failure_code(fs_i64 handle) {
+     return result;
+ }
+ 
+-fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
+-                                  fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
++static fs_i64 fs_task_spawn_resume(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
++                                    fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3, int typed) {
+     int starts = (fs_u64)targets == WANG_RESUME_PRODUCED_DEADLINE;
++    if (typed && (starts || sites != 1 || edges != 0)) return 0;
+     if (starts ? sites != 1 || edges != 0
+         : !wang_resume_valid_plan(sites, (fs_u64)targets, (fs_u64)edges)
+           || !wang_resume_distinct((fs_u64)targets, a0, a1, a2, a3)) return 0;
+@@ -2282,9 +2318,21 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
+         wang_rt_free(task);
+         return 0;
+     }
++    FsAsyncI32 *completion = typed ? (FsAsyncI32 *)wang_rt_alloc(sizeof(FsAsyncI32)) : 0;
++    if (typed && completion == 0) {
++        wang_rt_free(frame);
++        wang_rt_free(task);
++        return 0;
++    }
+     /* Arena allocation is not assumed to be zero initialized. */
+     wang_memset(task, 0, sizeof(*task));
+     task->fallible = 1;
++    task->async_i32 = completion;
++    if (completion != 0) {
++        completion->task = task;
++        completion->word = FS_ASYNC_PENDING;
++        completion->pins = 2; /* unreturned lexical observer + active producer */
++    }
+     frame->task = task;
+     frame->entry = (fs_resume_entry)(fs_size_t)entry;
+     wang_memset(frame->slots, 0, sizeof(frame->slots));
+@@ -2305,6 +2353,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
+         while (target != 0 && target != (FsTaskRec *)(fs_size_t)frame->slots[slot]) target = target->registry_next;
+         if (target == 0) {
+             fs_heap_leave();
++            if (completion != 0) wang_rt_free(completion);
+             wang_rt_free(frame);
+             wang_rt_free(task);
+             return 0; /* ownership has not transferred */
+@@ -2328,7 +2377,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
+         FsResume *ready = 0;
+         fs_resume_discard(frame, 1, &ready);
+         fs_dispatch_resumes(ready);
+-        return (fs_i64)(fs_size_t)task;
++        return (fs_i64)(fs_size_t)(completion != 0 ? (fs_ptr)completion : (fs_ptr)task);
+     }
+     /* Existing captured awaits already have a shared TLS slot. A produced
+      * deadline can instead be the very first ready Task in this process. */
+@@ -2340,7 +2389,37 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
+     else fs_resume_arm(frame, &ready);
+     fs_heap_leave();
+     fs_dispatch_resumes(ready);
+-    return (fs_i64)(fs_size_t)task;
++    return (fs_i64)(fs_size_t)(completion != 0 ? (fs_ptr)completion : (fs_ptr)task);
++}
++
++fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
++                                  fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
++    return fs_task_spawn_resume(entry, sites, targets, edges, a0, a1, a2, a3, 0);
++}
++
++fs_i64 wang_private_async_start_i32(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
++                                     fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
++    return fs_task_spawn_resume(entry, sites, targets, edges, a0, a1, a2, a3, 1);
++}
++
++fs_i64 wang_private_async_task_i32(fs_i64 receipt) {
++    FsAsyncI32 *completion = (FsAsyncI32 *)(fs_size_t)receipt;
++    return (fs_i64)(fs_size_t)completion->task;
++}
++
++fs_i64 wang_private_async_snapshot_i32(fs_i64 receipt) {
++    FsAsyncI32 *completion = (FsAsyncI32 *)(fs_size_t)receipt;
++    fs_heap_enter();
++    fs_u64 word = completion->word;
++    fs_heap_leave();
++    return (fs_i64)((word >> 32) == 0 ? FS_ASYNC_PENDING : word);
++}
++
++void wang_private_async_release_i32(fs_i64 receipt) {
++    FsAsyncI32 *completion = (FsAsyncI32 *)(fs_size_t)receipt;
++    fs_heap_enter();
++    fs_async_i32_unpin(completion);
++    fs_heap_leave();
+ }
+ 
+ fs_i64 wang_task_cancel(fs_i64 h) {
+diff --git a/crates/wang-cli/tests/resumable_task_parity.rs b/crates/wang-cli/tests/resumable_task_parity.rs
+index 9c7cd43b..4f9d8112 100644
+--- a/crates/wang-cli/tests/resumable_task_parity.rs
++++ b/crates/wang-cli/tests/resumable_task_parity.rs
+@@ -1384,3 +1384,64 @@ fn channel_select_pair_unavailable_routes_fail_before_emitting_an_artifact() {
+         assert!(!dir.0.join("hosted/entry.obj").exists());
+     }
+ }
++
++#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
++#[test]
++fn private_typed_ordinary_async_vm_archive_and_default_pe() {
++    const SOURCE: &str = include_str!("support/private_typed_async_i32.wang");
++    let dir = Scratch::new();
++    let path = dir.0.join("entry.wang");
++    fs::write(&path, SOURCE).unwrap();
++    let cli = |args: &[&str], enabled: bool, hosted: bool| {
++        let mut cmd = Command::new(env!("CARGO_BIN_EXE_wang"));
++        cmd.current_dir(&dir.0).args(args).env_remove("WANG_PRIVATE_ASYNC_PROBE").env_remove("WANG_AOT_CC");
++        if enabled { cmd.env("WANG_PRIVATE_ASYNC_PROBE", "1"); }
++        if hosted { cmd.env("WANG_AOT_CC", "clang"); }
++        bounded(&mut cmd)
++    };
++    let expected = b"frame rendered\n-2147483648\n0\n2147483647\ncancelled without a result\nfailed without a result\nunobserved wave still ran\n";
++    let error = b"wang: task panic: division by zero\n";
++    let vm = cli(&["run", "entry.wang"], true, false);
++    assert_eq!(vm.status.code(), Some(0), "{vm:?}");
++    assert_eq!(vm.stdout, expected, "{vm:?}");
++    assert_eq!(vm.stderr, error, "{vm:?}");
++
++    let library = cli(&["build-lib", "entry.wang", "-o", "result.wanglib"], true, false);
++    assert!(library.status.success(), "{library:?}");
++    let archive = cli(&["run", "result.wanglib"], true, false);
++    assert_eq!(archive.status.code(), Some(0), "{archive:?}");
++    assert_eq!(archive.stdout, expected, "{archive:?}");
++    assert_eq!(archive.stderr, [b"[wanglib] installed entry v0.1.0 (1 module(s), entry entry.wang)\n".as_slice(), error].concat());
++
++    let build = cli(&["build", "entry.wang", "-o", "pe", "--no-plugins"], true, false);
++    assert!(build.status.success(), "{build:?}");
++    let pack: serde_json::Value =
++        serde_json::from_slice(&fs::read(dir.0.join("pe/wang.pack.json")).unwrap()).unwrap();
++    assert_eq!(pack["target"], "bin-aot");
++    assert!(pack["retention"]["pe_runtime"].is_object());
++    let pe = bounded(Command::new(dir.0.join("pe/entry.exe")).current_dir(&dir.0));
++    assert_eq!(pe.status.code(), Some(0), "{pe:?}");
++    assert_eq!(pe.stdout, expected, "{pe:?}");
++    assert_eq!(pe.stderr, error, "{pe:?}");
++
++    let unavailable = cli(&["check", "entry.wang"], false, false);
++    assert!(!unavailable.status.success(), "{unavailable:?}");
++    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("E_PRIVATE_ASYNC_PROBE"), "{unavailable:?}");
++    let host = cli(&["build", "entry.wang", "-o", "forbidden", "--no-plugins"], true, true);
++    assert!(!host.status.success(), "{host:?}");
++    assert!(String::from_utf8_lossy(&host.stderr).contains("private typed async requires default"), "{host:?}");
++    assert!(!dir.0.join("forbidden/wang.pack.json").exists());
++
++    for unsupported in [
++        SOURCE.replace("    if !already_ready {", "    let alias = prepared;\n    if !already_ready {"),
++        SOURCE.replace("    let prepared = prepare_wave(assets, wave, owner, events);",
++            "    let prepared = Task.LaunchResumable(prepare_wave, assets, wave, owner, events);"),
++        SOURCE.replace("    let prepared = prepare_wave(assets, wave, owner, events);",
++            "    var prepared = prepare_wave(assets, wave, owner, events);"),
++    ] {
++        fs::write(&path, unsupported).unwrap();
++        let blocked = cli(&["check", "entry.wang"], true, false);
++        assert!(!blocked.status.success(), "{blocked:?}");
++        assert!(String::from_utf8_lossy(&blocked.stderr).contains("E_PRIVATE_ASYNC_PROBE"), "{blocked:?}");
++    }
++}
+diff --git a/crates/wang-cli/tests/support/private_typed_async_i32.md b/crates/wang-cli/tests/support/private_typed_async_i32.md
+new file mode 100644
+index 00000000..9ca72ca1
+--- /dev/null
++++ b/crates/wang-cli/tests/support/private_typed_async_i32.md
+@@ -0,0 +1,16 @@
++# Detached Windows typed-async prototype (not a release API)
++
++This experiment targets only an exact private, nongeneric ordinary call to a named async function with one captured Task wait, a straight-line checked final region, and one signed int32 return. The fixture marker additionally requires WANG_PRIVATE_ASYNC_PROBE=1 and the only native route is default self-linked Win64 without plugins. It is not a new published syntax, portable ABI, default async-semantic change, or second scheduler.
++
++The exact call resolution owns a shared continuation plan. The existing scope/ready queue owns one active frame and drain ticket. A normal signed value is staged only on the checked return (after local cleanup); dormant, abort, and failed continuations never expose a value. Stage and snapshot use different internal tags. Pending, Ready(int32), Cancelled and Failed are the four checked variants of the fixture's private named scalar enum, never public integer status values. There is no blocking fallback. An explicit observer Join is still a deliberately blocking, ordinary caller operation.
++
++One lexical observer and one active producer pin own the scalar completion cell. Drop of the observer leaves the existing scoped task running. The terminal gate freezes the cell before waiter notification, including completion cascades from descendants; failure wins over cancellation and either discards a staged value. The producer pin is then retired. The permanent Task registry identity is unchanged. This proves neither general Task reclamation nor allocator OOM behavior, and it does not commit to this native cell layout or arm naming.
++
++Use only the detached Windows checkout:
++- cargo test -p wang-core --lib private_typed_completion_is_frozen_after_cleanup_and_drain --offline
++- cargo test -p wang-cli --test resumable_task_parity private_typed_ordinary_async_vm_archive_and_default_pe --offline
++- pwsh -NoProfile -File scripts/verify-windows-private-typed-async.ps1 -Wang target/debug/wang.exe
++
++The private tests check real source VM, checked source archive and fresh self-linked PE, signed extrema and zero, legacy opt-in exclusion, typed observation across held and ready source gates, rejected aliases and mutable bindings, no inline ready delivery in the single-worker VM, native parked process thread IDs, and no new retained completion cell across native accepted and capacity-denied outcomes. The counted native result compares alloc_n/free_n against the same scheduler with an ordinary void continuation. It is not a measurement of retained Task records, combined bytes or generic owned results.
++
++A follow-on needs a reviewed nominal delivery policy, a coherent language-edition migration of existing synchronous async methods and test/main entries, typed consuming await edges and broader liveness, accepted ownership across typed continuations, and separately earned platform/effect evidence. N06 and C02 are not closed.
+diff --git a/crates/wang-cli/tests/support/private_typed_async_i32.wang b/crates/wang-cli/tests/support/private_typed_async_i32.wang
+new file mode 100644
+index 00000000..3cda6811
+--- /dev/null
++++ b/crates/wang-cli/tests/support/private_typed_async_i32.wang
+@@ -0,0 +1,138 @@
++enum __PrivateAsyncPollI32 {
++    Pending(),
++    Ready(int32),
++    Cancelled(),
++    Failed(),
++}
++
++fn load_assets(started: Channel<int>, gate: Channel<int>) {
++    started.Send(1);
++    gate.Receive();
++}
++
++@__wang_private_async_i32
++async fn prepare_wave(assets: Task, wave: int32, owner: Arc<int64>, events: Channel<int64>) -> int32 {
++    let loaded = await assets.Join();
++    let local = owner.Clone();
++    let checked = 1 / (local.Get() - 18);
++    events.TrySend((wave as int64) + checked + 1);
++    return wave;
++}
++
++fn assert_pending(snapshot: __PrivateAsyncPollI32) {
++    Assert(match (snapshot) {
++        __PrivateAsyncPollI32.Pending() => true,
++        __PrivateAsyncPollI32.Ready(_) => false,
++        __PrivateAsyncPollI32.Cancelled() => false,
++        __PrivateAsyncPollI32.Failed() => false,
++    });
++}
++
++fn verify_value(snapshot: __PrivateAsyncPollI32, expected: int32) {
++    Assert(match (snapshot) {
++        __PrivateAsyncPollI32.Ready(value) => value == expected,
++        __PrivateAsyncPollI32.Pending() => false,
++        __PrivateAsyncPollI32.Cancelled() => false,
++        __PrivateAsyncPollI32.Failed() => false,
++    });
++}
++
++fn check_success(wave: int32, already_ready: bool) {
++    let started: Channel<int> = Channel.Create(1);
++    let gate: Channel<int> = Channel.Create(1);
++    let events: Channel<int64> = Channel.Create(1);
++    let owner: Arc<int64> = Arc.New(17);
++    let refs = owner.StrongCount();
++    let assets = Task.Launch(load_assets, started, gate);
++    AssertEq(started.Receive(), 1);
++    if already_ready {
++        gate.Send(1);
++        Assert(assets.Join());
++    }
++    let prepared = prepare_wave(assets, wave, owner, events);
++    if !already_ready {
++        assert_pending(prepared.Snapshot());
++        AssertEq(events.Len(), 0);
++        Io.Println("frame rendered");
++        gate.Send(1);
++    }
++    Assert(prepared.Join());
++    verify_value(prepared.Snapshot(), wave);
++    verify_value(prepared.Snapshot(), wave);
++    AssertEq(events.Receive(), wave as int64);
++    AssertEq(events.Len(), 0);
++    AssertEq(owner.StrongCount(), refs);
++    Io.Println(wave);
++}
++
++fn check_cancelled() {
++    let started: Channel<int> = Channel.Create(1);
++    let gate: Channel<int> = Channel.Create(1);
++    let events: Channel<int64> = Channel.Create(1);
++    let owner: Arc<int64> = Arc.New(17);
++    let refs = owner.StrongCount();
++    let assets = Task.Launch(load_assets, started, gate);
++    AssertEq(started.Receive(), 1);
++    let prepared = prepare_wave(assets, 88, owner, events);
++    assert_pending(prepared.Snapshot());
++    Assert(prepared.Cancel());
++    Assert(!prepared.Join());
++    Assert(match (prepared.Snapshot()) {
++        __PrivateAsyncPollI32.Cancelled() => true,
++        _ => false,
++    });
++    Assert(!assets.IsDone());
++    gate.Send(1);
++    Assert(assets.Join());
++    AssertEq(events.Len(), 0);
++    AssertEq(owner.StrongCount(), refs);
++    Io.Println("cancelled without a result");
++}
++
++fn check_failed() {
++    let started: Channel<int> = Channel.Create(1);
++    let gate: Channel<int> = Channel.Create(1);
++    let events: Channel<int64> = Channel.Create(1);
++    let owner: Arc<int64> = Arc.New(18);
++    let refs = owner.StrongCount();
++    let assets = Task.Launch(load_assets, started, gate);
++    AssertEq(started.Receive(), 1);
++    let prepared = prepare_wave(assets, 99, owner, events);
++    assert_pending(prepared.Snapshot());
++    gate.Send(1);
++    Assert(assets.Join());
++    Assert(!prepared.Join());
++    Assert(match (prepared.Snapshot()) {
++        __PrivateAsyncPollI32.Failed() => true,
++        _ => false,
++    });
++    AssertEq(events.Len(), 0);
++    AssertEq(owner.StrongCount(), refs);
++    Io.Println("failed without a result");
++}
++
++fn check_drop_without_cancel() {
++    let started: Channel<int> = Channel.Create(1);
++    let gate: Channel<int> = Channel.Create(1);
++    let events: Channel<int64> = Channel.Create(1);
++    let owner: Arc<int64> = Arc.New(17);
++    let assets = Task.Launch(load_assets, started, gate);
++    AssertEq(started.Receive(), 1);
++    {
++        let prepared = prepare_wave(assets, 42, owner, events);
++        assert_pending(prepared.Snapshot());
++    }
++    gate.Send(1);
++    AssertEq(events.Receive(), 42);
++    Assert(assets.Join());
++    Io.Println("unobserved wave still ran");
++}
++
++fn main() {
++    check_success(-2147483648, false);
++    check_success(0, true);
++    check_success(2147483647, true);
++    check_cancelled();
++    check_failed();
++    check_drop_without_cancel();
++}
+diff --git a/crates/wang-cli/tests/support/private_typed_async_i32_control.wang b/crates/wang-cli/tests/support/private_typed_async_i32_control.wang
+new file mode 100644
+index 00000000..5bbc6aa0
+--- /dev/null
++++ b/crates/wang-cli/tests/support/private_typed_async_i32_control.wang
+@@ -0,0 +1,25 @@
++fn gate_for_wave(armed: Channel<int>, gate: Channel<int>) {
++    armed.Send(1);
++    gate.Receive();
++}
++
++async fn synthesize_wave(assets: Task, wave: int32) {
++    let ready = await assets.Join();
++}
++fn main() {
++    let armed: Channel<int> = Channel.Create(1);
++    let gate: Channel<int> = Channel.Create(1);
++    let assets = Task.Launch(gate_for_wave, armed, gate);
++    AssertEq(armed.Receive(), 1);
++    for i in 0..257 {
++        let future = Task.LaunchResumable(synthesize_wave, assets, 42);
++        if i == 256 {
++            Assert(future.IsFailed());
++        } else {
++            Assert(!future.IsDone());
++        }
++    }
++    gate.Send(1);
++    Assert(assets.Join());
++    Io.Println("scope drained");
++}
+diff --git a/crates/wang-cli/tests/support/private_typed_async_i32_held.wang b/crates/wang-cli/tests/support/private_typed_async_i32_held.wang
+new file mode 100644
+index 00000000..bb958817
+--- /dev/null
++++ b/crates/wang-cli/tests/support/private_typed_async_i32_held.wang
+@@ -0,0 +1,69 @@
++enum __PrivateAsyncPollI32 {
++    Pending(),
++    Ready(int32),
++    Cancelled(),
++    Failed(),
++}
++
++fn load_assets(started: Channel<int>, gate: Channel<int>) {
++    started.Send(1);
++    gate.Receive();
++}
++
++@__wang_private_async_i32
++async fn prepare_wave(assets: Task, wave: int32, owner: Arc<int64>, events: Channel<int64>) -> int32 {
++    let loaded = await assets.Join();
++    let local = owner.Clone();
++    let checked = 1 / (local.Get() - 18);
++    events.TrySend((wave as int64) + checked + 1);
++    return wave;
++}
++
++fn assert_pending(snapshot: __PrivateAsyncPollI32) {
++    Assert(match (snapshot) {
++        __PrivateAsyncPollI32.Pending() => true,
++        __PrivateAsyncPollI32.Ready(_) => false,
++        __PrivateAsyncPollI32.Cancelled() => false,
++        __PrivateAsyncPollI32.Failed() => false,
++    });
++}
++
++fn verify_value(snapshot: __PrivateAsyncPollI32, expected: int32) {
++    Assert(match (snapshot) {
++        __PrivateAsyncPollI32.Ready(value) => value == expected,
++        __PrivateAsyncPollI32.Pending() => false,
++        __PrivateAsyncPollI32.Cancelled() => false,
++        __PrivateAsyncPollI32.Failed() => false,
++    });
++}
++
++fn main() {
++    let started: Channel<int> = Channel.Create(1);
++    let gate: Channel<int> = Channel.Create(1);
++    let events: Channel<int64> = Channel.Create(1);
++    let owner: Arc<int64> = Arc.New(17);
++    let refs = owner.StrongCount();
++    let assets = Task.Launch(load_assets, started, gate);
++    AssertEq(started.Receive(), 1);
++    Io.Println("asset loader held");
++    while !Fs.Exists("begin-async") {
++        Time.SleepMs(2);
++    }
++    let future = prepare_wave(assets, 42, owner, events);
++    assert_pending(future.Snapshot());
++    AssertEq(events.Len(), 0);
++    Io.Println("ordinary call returned while parked");
++    while !Fs.Exists("cancel-async") {
++        Time.SleepMs(2);
++    }
++    Assert(future.Cancel() && !future.Join());
++    Assert(match (future.Snapshot()) {
++        __PrivateAsyncPollI32.Cancelled() => true,
++        _ => false,
++    });
++    gate.Send(1);
++    Assert(assets.Join());
++    AssertEq(events.Len(), 0);
++    AssertEq(owner.StrongCount(), refs);
++    Io.Println("cancelled; no wave emitted");
++}
+diff --git a/crates/wang-cli/tests/support/private_typed_async_i32_typed.wang b/crates/wang-cli/tests/support/private_typed_async_i32_typed.wang
+new file mode 100644
+index 00000000..9edee2f4
+--- /dev/null
++++ b/crates/wang-cli/tests/support/private_typed_async_i32_typed.wang
+@@ -0,0 +1,39 @@
++fn gate_for_wave(armed: Channel<int>, gate: Channel<int>) {
++    armed.Send(1);
++    gate.Receive();
++}
++
++enum __PrivateAsyncPollI32 {
++    Pending(),
++    Ready(int32),
++    Cancelled(),
++    Failed(),
++}
++@__wang_private_async_i32
++async fn synthesize_wave(assets: Task, wave: int32) -> int32 {
++    let ready = await assets.Join();
++    return wave;
++}
++fn main() {
++    let armed: Channel<int> = Channel.Create(1);
++    let gate: Channel<int> = Channel.Create(1);
++    let assets = Task.Launch(gate_for_wave, armed, gate);
++    AssertEq(armed.Receive(), 1);
++    for i in 0..257 {
++        let future = synthesize_wave(assets, 42);
++        if i == 256 {
++            Assert(match (future.Snapshot()) {
++                __PrivateAsyncPollI32.Failed() => true,
++                _ => false,
++            });
++        } else {
++            Assert(match (future.Snapshot()) {
++                __PrivateAsyncPollI32.Pending() => true,
++                _ => false,
++            });
++        }
++    }
++    gate.Send(1);
++    Assert(assets.Join());
++    Io.Println("scope drained");
++}
+diff --git a/crates/wang-core/src/builtins.rs b/crates/wang-core/src/builtins.rs
+index bbafdbc0..907196b2 100644
+--- a/crates/wang-core/src/builtins.rs
++++ b/crates/wang-core/src/builtins.rs
+@@ -286,6 +286,59 @@ enum TaskOutcome {
+     Failed,
+ }
+ 
++/// Private fixed-width completion. Only the existing terminal state gate can
++/// stage/freeze it; the returned receipt owns the other Arc.
++#[cfg(not(target_arch = "wasm32"))]
++#[derive(Debug)]
++pub struct AsyncCompletionI32 {
++    task: i64,
++    word: std::sync::atomic::AtomicU64,
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum AsyncSnapshotI32 {
++    Pending,
++    Ready(i32),
++    Cancelled,
++    Failed,
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++impl AsyncSnapshotI32 {
++    pub(crate) const fn word(self) -> u64 {
++        match self {
++            Self::Pending => 1 << 32,
++            Self::Ready(value) => (2 << 32) | (value as u32 as u64),
++            Self::Cancelled => 3 << 32,
++            Self::Failed => 4 << 32,
++        }
++    }
++
++    fn from_word(word: u64) -> Self {
++        match word >> 32 {
++            0 | 1 => Self::Pending,
++            2 => Self::Ready(word as u32 as i32),
++            3 => Self::Cancelled,
++            4 => Self::Failed,
++            _ => unreachable!("checked completion tag"),
++        }
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++impl AsyncCompletionI32 {
++    pub(crate) fn task(&self) -> i64 { self.task }
++
++    pub(crate) fn snapshot(&self) -> AsyncSnapshotI32 {
++        // Same gate as existing Done/Join; scalar and terminal status are a
++        // single observation even if a reader races child/ancestor wakeup.
++        let record = task_record(self.task).expect("live ordinary task observation");
++        let _guard = record.state.lock().expect("task state poisoned");
++        AsyncSnapshotI32::from_word(self.word.load(Ordering::Relaxed))
++    }
++}
++
+ #[derive(Default)]
+ struct TaskState {
+     // None is running; a terminal result is immutable.
+@@ -298,7 +351,8 @@ struct TaskState {
+     deadline_failure: Option<crate::ir::DeadlineFailure>,
+     #[cfg(not(target_arch = "wasm32"))]
+     waiters: HashMap<i64, Arc<ResumeRegistration>>,
+-
++    #[cfg(not(target_arch = "wasm32"))]
++    async_completion: Option<Arc<AsyncCompletionI32>>,
+ }
+ 
+ pub(crate) struct TaskCancellation {
+@@ -377,15 +431,33 @@ pub(crate) fn create_task_state(
+     (id, cancel)
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn async_observer_i32(id: i64) -> Arc<AsyncCompletionI32> {
++    let record = task_record(id).expect("new ordinary task");
++    let mut state = record.state.lock().expect("task state poisoned");
++    assert!(!state.body_finished && state.terminal.is_none() && state.async_completion.is_none());
++    let observer = Arc::new(AsyncCompletionI32 {
++        task: id,
++        word: std::sync::atomic::AtomicU64::new(AsyncSnapshotI32::Pending.word()),
++    });
++    state.async_completion = Some(observer.clone()); // producer pin, before any admission/delivery
++    observer
++}
++
+ pub(crate) fn task_finish(id: i64) {
+-    task_finish_with(id, |_, _| {});
++    task_finish_with(id, None, |_, _| {});
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn task_finish_i32(id: i64, value: i32) {
++    task_finish_with(id, Some(value), |_, _| {});
+ }
+ 
+ #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+ pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadCompletion) -> Option<u8> {
+     use crate::local_io::ReadCompletion;
+     let mut value = None;
+-    task_finish_with(id, |cancelled, state| {
++    task_finish_with(id, None, |cancelled, state| {
+         if !cancelled {
+             match result {
+                 ReadCompletion::Byte(byte) => value = Some(byte),
+@@ -396,7 +468,9 @@ pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadComplet
+     value
+ }
+ 
+-fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState)) {
++fn task_finish_with(id: i64, value: Option<i32>, mut before_publish: impl FnMut(bool, &mut TaskState)) {
++    #[cfg(target_arch = "wasm32")]
++    let _ = value;
+     let mut task = task_record(id);
+     let mut child = None;
+     while let Some(slot) = task {
+@@ -405,7 +479,14 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
+             state.children -= 1;
+             state.outcome = state.outcome.max(outcome);
+         } else {
++            if state.body_finished { return; }
+             state.body_finished = true;
++            #[cfg(not(target_arch = "wasm32"))]
++            if let (Some(value), Some(completion)) = (value, &state.async_completion) {
++                // Tag zero is private staged payload; snapshots still see
++                // Pending until the entire task scope has published.
++                completion.word.store(value as u32 as u64, Ordering::Relaxed);
++            }
+         }
+         if !state.body_finished || state.children != 0 || state.terminal.is_some() {
+             return;
+@@ -417,6 +498,23 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
+         if child.is_none() {
+             before_publish(cancelled, &mut state);
+         }
++        #[cfg(not(target_arch = "wasm32"))]
++        if let Some(completion) = state.async_completion.take() {
++            let snapshot = match state.outcome {
++                TaskOutcome::Completed => {
++                    let staged = completion.word.load(Ordering::Relaxed);
++                    if staged >> 32 == 0 {
++                        AsyncSnapshotI32::Ready(staged as u32 as i32)
++                    } else {
++                        state.outcome = TaskOutcome::Failed;
++                        AsyncSnapshotI32::Failed // no checked scalar was produced
++                    }
++                }
++                TaskOutcome::Cancelled => AsyncSnapshotI32::Cancelled,
++                TaskOutcome::Failed => AsyncSnapshotI32::Failed,
++            };
++            completion.word.store(snapshot.word(), Ordering::Relaxed);
++        }
+         let outcome = state.outcome;
+         state.terminal = Some(outcome);
+         let parent = state.parent.take();
+@@ -1675,7 +1773,7 @@ pub fn call_builtin<H: Host>(
+         "Task.LaunchResumable" => {
+             let mut args = args.into_iter();
+             let function = args.next().ok_or_else(|| err(module, span, "expected an async worker"))?;
+-            vm.launch_resumable(module, function, args, span)
++            vm.launch_resumable(module, function, args, span, false)
+         }
+         "Task.Launch" | "Task.LaunchScoped" | "Task.LaunchFallible" => {
+             let function = arg(&args, 0, module, span)?;
+diff --git a/crates/wang-core/src/checker.rs b/crates/wang-core/src/checker.rs
+index 2447036c..7198a0a0 100644
+--- a/crates/wang-core/src/checker.rs
++++ b/crates/wang-core/src/checker.rs
+@@ -155,6 +155,9 @@ pub struct FnDef {
+ }
+ 
+ impl FnDef {
++    pub fn is_private_async_i32(&self) -> bool {
++        self.annotations.iter().any(|a| a.name == "__wang_private_async_i32")
++    }
+     pub fn is_specialization_template(&self) -> bool {
+         self.has_qualified_generic_slots()
+             || self.annotations.iter().any(|a| a.name == specialization::MARKER)
+@@ -255,6 +258,7 @@ pub struct GlobalDef {
+ 
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum Res {
++    PrivateAsyncI32 { module: usize, name: String },
+     None,
+     PayloadConstructor(crate::ir::PayloadCase),
+     PayloadPattern { case: crate::ir::PayloadCase, binding: Option<(String, Span)> },
+@@ -518,6 +522,10 @@ impl CheckedProject {
+         self.resumable_tasks.get(key)
+     }
+ 
++    pub fn uses_private_async_i32(&self) -> bool {
++        self.resolutions.iter().any(|r| matches!(r, Res::PrivateAsyncI32 { .. }))
++    }
++
+     pub fn uses_resumable_tasks(&self) -> bool {
+         !self.resumable_tasks.is_empty()
+     }
+@@ -664,7 +672,12 @@ pub(crate) fn check_with_watch_bodies(
+     let mut resume_errors = Vec::new();
+     for mut root in resume_roots {
+         let worker = &project.functions[&root.target];
+-        match crate::ir::ContinuationPlan::check(&project, worker) {
++        let plan = if worker.is_private_async_i32() {
++            crate::ir::ContinuationPlan::check_i32(&project, worker)
++        } else {
++            crate::ir::ContinuationPlan::check(&project, worker)
++        };
++        match plan {
+             Ok(plan) => {
+                 root.resume_sites = plan.sites.iter().map(|site| site.await_id).collect();
+                 project.resumable_tasks.insert(root.target.clone(), plan);
+@@ -746,6 +759,8 @@ pub(crate) fn check_with_watch_bodies(
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ enum ExprContext {
+     Value,
++    AsyncReceiptBind,
++    AsyncReceiptReceiver,
+     FixedFieldReceiver,
+     Float64OperandHint,
+ }
+@@ -1635,6 +1650,18 @@ impl Checker {
+ 
+     fn check_function_body(&mut self, f: &FnDef, mut watch: Option<&mut WatchBodyCheck<'_>>) {
+         let is_template = f.is_specialization_template();
++        if f.is_private_async_i32() && (!cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
++            || std::env::var_os("WANG_PRIVATE_ASYNC_PROBE").as_deref() != Some(std::ffi::OsStr::new("1"))
++            || !f.is_async || f.is_pub || f.is_extern || f.name == "main"
++            || f.annotations.len() != 1 || !f.annotations[0].args.is_empty()
++            || f.key != format!("m{}::{}", f.module, f.name)
++            || f.ret != Type::Int(IntTy::I32) || !f.type_params.is_empty()
++            || !f.take_params.is_empty() || !f.mutable_params.is_empty())
++        {
++            self.error_code(f.module, f.span, "E_PRIVATE_ASYNC_PROBE",
++                "private experiment requires an enabled, private named async int32 worker");
++            return;
++        }
+         if f.body.is_none() || (is_template && !self.scalar_specialization.is_verified(&f.key)) {
+             return;
+         }
+@@ -2108,7 +2135,8 @@ impl Checker {
+                 let inferred = if let Some(args) = self.result_try_args(init) {
+                     self.check_result_try(init, args, declared.as_ref())
+                 } else {
+-                    self.check_expr(init, declared.as_ref())
++                    let mode = if !*mutable && declared.is_none() { ExprContext::AsyncReceiptBind } else { ExprContext::Value };
++                    self.check_expr_context(init, declared.as_ref(), mode)
+                 };
+                 let final_ty = settle_literal(declared.unwrap_or(inferred));
+                 if *mutable && final_ty.direct_inline_sum().is_some_and(InlineSum::owns_rc) {
+@@ -2481,6 +2509,17 @@ impl Checker {
+ 
+     fn check_expr_context(&mut self, e: &Expr, expected: Option<&Type>, context: ExprContext) -> Type {
+         let actual = self.check_expr_inner(e, expected, context);
++        if actual == Type::AsyncReceiptI32 {
++            let use_allowed = (context == ExprContext::AsyncReceiptBind
++                && matches!(&self.resolutions[e.id as usize], Res::PrivateAsyncI32 { .. }))
++                || (context == ExprContext::AsyncReceiptReceiver && matches!(&e.kind, ExprKind::Ident(_)));
++            if !use_allowed {
++                self.error_code(self.current_module, e.span, "E_PRIVATE_ASYNC_PROBE",
++                    "typed receipt may only be initialized by the exact call in an inferred let and observed as a local receiver");
++                self.set_type(e.id, Type::Error);
++                return Type::Error;
++            }
++        }
+         if actual.contains_payload_enum()
+             && (self.in_global_init || !self.payload_function || !matches!(actual, Type::PayloadEnum(_)))
+         {
+@@ -2642,6 +2681,11 @@ impl Checker {
+                 }
+                 let fn_key = format!("m{}::{}", module, name);
+                 if let Some(f) = self.functions.get(&fn_key).cloned() {
++                    if f.is_private_async_i32() {
++                        self.error_code(module, e.span, "E_PRIVATE_ASYNC_PROBE",
++                            "private typed async worker requires an exact ordinary named call");
++                        return Type::Error;
++                    }
+                     if !f.take_params.is_empty() {
+                         self.error_code(module, e.span, "E_TAKE_TARGET",
+                             "a function with take parameters must be invoked by a direct call");
+@@ -3590,6 +3634,11 @@ impl Checker {
+                     if let Some(&target) = self.modules[module].aliases.get(alias) {
+                         let key = format!("m{}::{}", target, name);
+                         if let Some(f) = self.functions.get(&key).cloned() {
++                            if f.is_private_async_i32() {
++                                self.error_code(module, callee.span, "E_PRIVATE_ASYNC_PROBE",
++                                    "private typed async worker cannot use a module alias");
++                                return Type::Error;
++                            }
+                             if !self.check_payload_direct_call(&f, Some(alias), callee.span) {
+                                 return Type::Error;
+                             }
+@@ -3626,7 +3675,7 @@ impl Checker {
+                     }
+                 }
+             }
+-            let base_ty = self.check_expr(base, None);
++            let base_ty = self.check_expr_context(base, None, ExprContext::AsyncReceiptReceiver);
+             if base_ty.is_error() {
+                 return Type::Error;
+             }
+@@ -3680,6 +3729,27 @@ impl Checker {
+         if let ExprKind::Ident(name) = &callee.kind {
+             let key = format!("m{}::{}", module, name);
+             if let Some(f) = self.functions.get(&key).cloned() {
++                if f.is_private_async_i32() {
++                    if !self.payload_function || self.in_global_init || self.is_local(name)
++                        || self.allowed.as_ref().is_some_and(|allowed| !allowed.contains("Task")) {
++                        self.error_code(module, call.span, "E_PRIVATE_ASYNC_PROBE",
++                            "private typed async invocation requires an ordinary synchronous caller and exact unshadowed worker");
++                        return Type::Error;
++                    }
++                    self.check_call_args(&f, args, call.span);
++                    for (capture, (_, ty)) in args.iter().zip(&f.params) {
++                        if crate::ir::ContinuationPlan::slot(ty).is_none()
++                            || !crate::ir::ContinuationPlan::pure_capture(capture, &self.resolutions[capture.id as usize]) {
++                            self.error_code(module, capture.span, "E_PRIVATE_ASYNC_PROBE",
++                                "unsupported private typed async capture");
++                        }
++                    }
++                    self.set_res(call.id, Res::PrivateAsyncI32 { module, name: name.clone() });
++                    self.resume_roots.push(crate::scoped_failure::Root {
++                        module, span: call.span, target: key, resume_sites: Vec::new(),
++                    });
++                    return Type::AsyncReceiptI32;
++                }
+                 if !self.check_payload_direct_call(&f, None, callee.span) {
+                     return Type::Error;
+                 }
+@@ -3848,6 +3918,30 @@ impl Checker {
+             }
+         }
+         let (param_tys, ret): (Vec<Type>, Type) = match &recv {
++            Type::AsyncReceiptI32 => match name {
++                "Join" | "Cancel" => (vec![], Type::Bool),
++                "Snapshot" => {
++                    let key = format!("m{module}::__PrivateAsyncPollI32");
++                    let valid = self.enums.get(&key).is_some_and(|def| !def.is_pub &&
++                        def.variants.iter().map(|v| (v.name.as_str(), payload_enum::payload_lane(v.case_signature.as_ref()))).eq([
++                            ("Pending", Some(crate::ir::PayloadLane::Unit)),
++                            ("Ready", Some(crate::ir::PayloadLane::Int32)),
++                            ("Cancelled", Some(crate::ir::PayloadLane::Unit)),
++                            ("Failed", Some(crate::ir::PayloadLane::Unit)),
++                        ]));
++                    if !valid {
++                        self.error_code(module, span, "E_PRIVATE_ASYNC_PROBE",
++                            "snapshot requires the four checked private nominal cases");
++                        return Some(Type::Error);
++                    }
++                    (vec![], Type::PayloadEnum(key))
++                }
++                _ => {
++                    self.error_code(module, span, "E_PRIVATE_ASYNC_PROBE",
++                        "unknown private async receipt observation");
++                    return Some(Type::Error);
++                }
++            },
+             Type::ReadOnlyList(inner) => match name {
+                 "Len" => (vec![], Type::Int(IntTy::I32)),
+                 "Get" => (vec![Type::Int(IntTy::I32)], (**inner).clone()),
+diff --git a/crates/wang-core/src/checker/payload_enum.rs b/crates/wang-core/src/checker/payload_enum.rs
+index 617b77ec..7611c1e3 100644
+--- a/crates/wang-core/src/checker/payload_enum.rs
++++ b/crates/wang-core/src/checker/payload_enum.rs
+@@ -3,7 +3,7 @@
+ use super::*;
+ use crate::ir::{PayloadCase, PayloadLane};
+ 
+-fn payload_lane(signature: Option<&EnumCaseSignature>) -> Option<PayloadLane> {
++pub(super) fn payload_lane(signature: Option<&EnumCaseSignature>) -> Option<PayloadLane> {
+     match signature? {
+         EnumCaseSignature::Unit => Some(PayloadLane::Unit),
+         EnumCaseSignature::Value(TypeRef {
+diff --git a/crates/wang-core/src/interp.rs b/crates/wang-core/src/interp.rs
+index dd517328..8b034c98 100644
+--- a/crates/wang-core/src/interp.rs
++++ b/crates/wang-core/src/interp.rs
+@@ -450,7 +450,8 @@ impl<H: Host> Vm<H> {
+         &mut self, module: usize, name: &str, pc: crate::ir::ResumePc, result: bool,
+         captures: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
+         spills: &mut [Option<SendValue>; crate::ir::RESUME_SPILLS],
+-    ) -> Result<Option<crate::ir::ResumePc>, Vec<Diagnostic>> {
++    ) -> Result<crate::scheduler::ResumeStep, Vec<Diagnostic>> {
++        use crate::scheduler::ResumeStep;
+         let project = self.project.clone().expect("resumed project");
+         let result = (|| -> Result<_, RuntimeError> {
+             let key = format!("m{module}::{name}");
+@@ -505,12 +506,25 @@ impl<H: Host> Vm<H> {
+                         break;
+                     }
+                     Flow::Jump(_) => return Err(RuntimeError::new(module, instruction.span, "unproven resumed loop transfer")),
+-                    _ => return Ok(None),
++                    Flow::Return(value) => {
++                        if let Some(expected) = plan.return_i32 {
++                            if !matches!(&instruction.op, Statement::Return(Some(expr)) if expr.id == expected) {
++                                return Err(RuntimeError::new(module, instruction.span, "unchecked typed continuation return"));
++                            }
++                            let Value::Int(value) = value else {
++                                return Err(RuntimeError::new(module, instruction.span, "missing typed continuation scalar"));
++                            };
++                            let value = i32::try_from(value).map_err(|_| RuntimeError::new(
++                                module, instruction.span, "invalid typed continuation scalar"))?;
++                            return Ok(ResumeStep::Complete(Some(value)));
++                        }
++                        return Ok(ResumeStep::Complete(None));
++                    }
+                 }
+             }
+             let mut outgoing = site.outgoing_mask;
+             let next = match site.edge {
+-                crate::ir::ResumeEdge::Stop => return Ok(None),
++                crate::ir::ResumeEdge::Stop => return Ok(ResumeStep::Complete(None)),
+                 crate::ir::ResumeEdge::Jump(next) => next,
+                 crate::ir::ResumeEdge::Repeat { again, exit } => {
+                     let (control, index) = iteration.expect("checked loop stage");
+@@ -545,7 +559,7 @@ impl<H: Host> Vm<H> {
+                     *slot = None;
+                 }
+             }
+-            Ok(Some(next))
++            Ok(ResumeStep::Await(next))
+         })();
+         self.ready_await = None;
+         result.map_err(|mut e| {
+@@ -1126,6 +1140,9 @@ impl<H: Host> Vm<H> {
+         call_span: Span,
+         checked_direct_call: bool,
+     ) -> Result<Value, RuntimeError> {
++        if f.is_private_async_i32() {
++            return Err(RuntimeError::new(module, call_span, "private typed async workers cannot execute synchronously"));
++        }
+         if self.project.as_ref().and_then(|p| p.continuation(&f.key))
+             .is_some_and(|plan| plan.deadline_start.is_some())
+         {
+@@ -1633,11 +1650,12 @@ impl<H: Host> Vm<H> {
+         function: Value,
+         args: impl ExactSizeIterator<Item = Value>,
+         span: Span,
++        typed: bool,
+     ) -> Result<Value, RuntimeError> {
+         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
+         #[cfg(target_arch = "wasm32")]
+         {
+-            let _ = (function, args);
++            let _ = (function, args, typed);
+             Err(RuntimeError::new(module, span, "Task.LaunchResumable is not supported by the single-threaded WebAssembly runtime"))
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+@@ -1651,6 +1669,9 @@ impl<H: Host> Vm<H> {
+             if plan.slots.len() != args.len() || args.len() > crate::ir::RESUME_SLOTS {
+                 return Err(RuntimeError::new(module, span, "invalid resumable capture count"));
+             }
++            if typed != plan.return_i32.is_some() {
++                return Err(RuntimeError::new(module, span, "invalid checked typed continuation entry"));
++            }
+             let starts = plan.deadline_start.is_some();
+             // Captured awaits cannot select another scheduler. A checked start
+             // instead owns the producer and may initialize its first scheduler.
+@@ -1690,6 +1711,7 @@ impl<H: Host> Vm<H> {
+                 Some(targets[plan.sites[0].task_slot].clone().ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?)
+             };
+             let (id, cancel) = crate::builtins::create_task_state(None, self.current_task, scheduler.identity());
++            let observer = typed.then(|| crate::builtins::async_observer_i32(id));
+             if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, targets, id, cancel) {
+                 if let Some(awaited) = awaited {
+                     crate::builtins::register_resume(awaited, id, frame);
+@@ -1700,7 +1722,7 @@ impl<H: Host> Vm<H> {
+                 crate::builtins::task_mark_failed(id);
+                 crate::builtins::task_finish(id);
+             }
+-            Ok(crate::builtins::task_object(id))
++            Ok(observer.map_or_else(|| crate::builtins::task_object(id), Value::AsyncReceiptI32))
+         }
+     }
+ 
+@@ -2219,6 +2241,10 @@ impl<H: Host> Vm<H> {
+             return crate::builtins::apply_assertion(self, assertion.failure, &values, module, span);
+         }
+         match plan.target {
++            CallTarget::PrivateAsyncI32 { module: target, name } => {
++                let values = self.eval_args(module, scopes, plan.arguments().iter())?;
++                self.launch_resumable(module, Value::fn_ref(target, name), values.into_iter(), span, true)
++            }
+             CallTarget::Function { module: target, name, .. }
+             | CallTarget::Extension { module: target, name, .. } => {
+                 let values = plan.operands().enumerate().map(|(i, operand)| {
+@@ -2320,6 +2346,17 @@ impl<H: Host> Vm<H> {
+             CallTarget::BuiltinMethod { name, receiver } => {
+                 let receiver = self.eval(module, scopes, receiver)?;
+                 let values = self.eval_args(module, scopes, plan.arguments())?;
++                #[cfg(not(target_arch = "wasm32"))]
++                if let Value::AsyncReceiptI32(receipt) = &receiver {
++                    if name == "Snapshot" {
++                        let Type::PayloadEnum(key) = self.expr_type(expr.id) else {
++                            return Err(RuntimeError::new(module, span, "invalid checked async snapshot"));
++                        };
++                        return Ok(Value::PayloadEnum(key.into(), receipt.snapshot().word()));
++                    }
++                    return crate::builtins::call_task_method(self, name,
++                        &crate::builtins::task_object(receipt.task()), module, span);
++                }
+                 crate::builtins::call_method(self, name, receiver, values, module, span)
+             }
+             CallTarget::UserMethod { key, receiver } => {
+@@ -2657,6 +2694,12 @@ fn checked_any_cast(
+     span: Span,
+ ) -> Result<Value, RuntimeError> {
+     let ok = match ty {
++        Type::AsyncReceiptI32 => {
++            #[cfg(not(target_arch = "wasm32"))]
++            { matches!(value, Value::AsyncReceiptI32(_)) }
++            #[cfg(target_arch = "wasm32")]
++            { false }
++        }
+         Type::Any | Type::TypeParam => true,
+         Type::GenericSlot { .. } => false,
+         Type::Void => matches!(value, Value::Void),
+@@ -2815,7 +2858,7 @@ fn default_value(ty: &Type) -> Value {
+         Type::Any | Type::TypeParam => Value::Void,
+         Type::LitInt(v) => Value::Int(*v),
+         Type::LitFloat(bits) => Value::Float(f64::from_bits(*bits)),
+-        Type::GenericSlot { .. } | Type::Error => Value::Void,
++        Type::AsyncReceiptI32 | Type::GenericSlot { .. } | Type::Error => Value::Void,
+     }
+ }
+ 
+diff --git a/crates/wang-core/src/ir/call.rs b/crates/wang-core/src/ir/call.rs
+index ddc5f63f..5b3fb552 100644
+--- a/crates/wang-core/src/ir/call.rs
++++ b/crates/wang-core/src/ir/call.rs
+@@ -9,6 +9,7 @@ use crate::types::{InlineSum, InlineVariant, Type};
+ 
+ #[derive(Clone, Copy, Debug)]
+ pub enum CallTarget<'a> {
++    PrivateAsyncI32 { module: usize, name: &'a str },
+     Function {
+         module: usize,
+         name: &'a str,
+@@ -78,6 +79,7 @@ impl<'a> Call<'a> {
+             _ => None,
+         };
+         let target = match resolution {
++            Res::PrivateAsyncI32 { module, name } => CallTarget::PrivateAsyncI32 { module: *module, name },
+             Res::Fn { module, name, is_extern, .. } => CallTarget::Function {
+                 module: *module,
+                 name,
+@@ -138,7 +140,7 @@ impl<'a> Call<'a> {
+             | CallTarget::BuiltinMethod { receiver, .. }
+             | CallTarget::UserMethod { receiver, .. }
+             | CallTarget::InterfaceMethod { receiver, .. } => Some(receiver),
+-            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) | CallTarget::ReadWindow { .. } => None,
++            CallTarget::Function { .. } | CallTarget::PrivateAsyncI32 { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) | CallTarget::ReadWindow { .. } => None,
+         };
+         let args = match self.target {
+             CallTarget::Simd(op) => op.operands(self.args),
+diff --git a/crates/wang-core/src/ir/resumable.rs b/crates/wang-core/src/ir/resumable.rs
+index e030dbdf..77854843 100644
+--- a/crates/wang-core/src/ir/resumable.rs
++++ b/crates/wang-core/src/ir/resumable.rs
+@@ -279,6 +279,7 @@ pub struct ContinuationPlan {
+     pub spills: Vec<Spill>,
+     pub counted_loop: Option<ResumeLoop>,
+     pub deadline_start: Option<DeadlineStart>,
++    pub return_i32: Option<ExprId>,
+ }
+ 
+ fn scalar(ty: &Type) -> bool {
+@@ -526,9 +527,42 @@ impl ContinuationPlan {
+             spills,
+             counted_loop,
+             deadline_start: None,
++            return_i32: None,
+         })
+     }
+ 
++    /// One exact named return edge; no general async return/control-flow
++    /// rule can be inferred from the underlying void continuation graph.
++    pub(crate) fn check_i32(project: &CheckedProject, worker: &FnDef) -> Result<Self, String> {
++        use crate::types::IntTy;
++        if worker.ret != Type::Int(IntTy::I32) {
++            return Err("typed continuation requires an int32 output".into());
++        }
++        let mut plan = Self::check(project, worker)?;
++        if plan.sites.len() != 1 || plan.deadline_start.is_some() || plan.counted_loop.is_some()
++            || !plan.spills.is_empty() || plan.sites[0].region != ResumeRegion::ROOT
++            || plan.sites[0].edge != ResumeEdge::Stop {
++            return Err("typed continuation requires one captured Task await and one terminal stage".into());
++        }
++        let body = executable_body(project, worker).map_err(|error| error.to_string())?
++            .ok_or("missing checked typed continuation body")?;
++        let instructions = plan.sites[0].instructions(body)
++            .ok_or("missing checked typed terminal instructions")?;
++        let Some((last, before)) = instructions.split_last() else {
++            return Err("typed continuation has no return".into());
++        };
++        let Statement::Return(Some(value)) = &last.op else {
++            return Err("typed continuation must end in an explicit int32 return".into());
++        };
++        if project.types[value.id as usize] != Type::Int(IntTy::I32)
++            || !before.iter().all(|i| matches!(&i.op, Statement::Bind { .. } | Statement::Evaluate(_)))
++        {
++            return Err("typed continuation requires straight-line checked instructions before its int32 return".into());
++        }
++        plan.return_i32 = Some(value.id);
++        Ok(plan)
++    }
++
+     fn local_deadline(
+         project: &CheckedProject, worker: &FnDef, slots: &[ResumeSlot],
+     ) -> Result<Option<Self>, String> {
+@@ -587,6 +621,7 @@ impl ContinuationPlan {
+             spills: Vec::new(),
+             counted_loop: None,
+             deadline_start: Some(DeadlineStart { producer: init.id, binding: name.clone(), ordinal, operand: delay.id }),
++            return_i32: None,
+         }))
+     }
+ 
+diff --git a/crates/wang-core/src/scheduler.rs b/crates/wang-core/src/scheduler.rs
+index ff263cb7..73045234 100644
+--- a/crates/wang-core/src/scheduler.rs
++++ b/crates/wang-core/src/scheduler.rs
+@@ -74,9 +74,10 @@ enum ResumeDelivery {
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+-enum ResumeStep {
++pub(crate) enum ResumeStep {
+     Deadline(i64),
+-    Await(Option<crate::ir::ResumePc>),
++    Await(crate::ir::ResumePc),
++    Complete(Option<i32>),
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -114,6 +115,10 @@ impl ResumeJob {
+     }
+ 
+     pub(crate) fn discard(self: Box<Self>, failed: bool) {
++        self.complete(failed, None);
++    }
++
++    fn complete(self: Box<Self>, failed: bool, value: Option<i32>) {
+         drop(self.captures);
+         drop(self.spills);
+         let mut ticket = self.ticket;
+@@ -121,7 +126,11 @@ impl ResumeJob {
+         if failed {
+             crate::builtins::task_mark_failed(self.id);
+         }
+-        crate::builtins::task_finish(self.id);
++        if let Some(value) = value {
++            crate::builtins::task_finish_i32(self.id, value);
++        } else {
++            crate::builtins::task_finish(self.id);
++        }
+         drop(ticket);
+     }
+ 
+@@ -142,7 +151,7 @@ impl ResumeJob {
+                 ResumeDelivery::Start => vm.run_deadline_start(self.module, &self.name, &self.captures).map(ResumeStep::Deadline),
+                 ResumeDelivery::Ready(value) => vm.run_resume_step(
+                     self.module, &self.name, self.pc, value, &self.captures, &mut self.spills,
+-                ).map(ResumeStep::Await),
++                ),
+             }
+         }));
+         #[cfg(test)]
+@@ -177,7 +186,7 @@ impl ResumeJob {
+                 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+                 { let _ = delay; self.discard(true); }
+             }
+-            Ok(Ok(ResumeStep::Await(Some(next)))) => {
++            Ok(Ok(ResumeStep::Await(next))) => {
+                 let budget = self.repeat_budget - i64::from(next == self.pc);
+                 if budget < 0 {
+                     self.discard(true);
+@@ -202,7 +211,7 @@ impl ResumeJob {
+                 self.pc = next;
+                 crate::builtins::register_resume(target, self.id, self);
+             }
+-            Ok(Ok(ResumeStep::Await(None))) => self.discard(false),
++            Ok(Ok(ResumeStep::Complete(value))) => self.complete(false, value),
+             Ok(Err(diagnostics)) => {
+                 let failed = !self.cancel.is_cancelled();
+                 if failed {
+@@ -750,6 +759,112 @@ mod resume_tests {
+ 
+     const TIMEOUT: Duration = Duration::from_secs(10);
+ 
++    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
++    #[test]
++    fn private_typed_completion_is_frozen_after_cleanup_and_drain() {
++        use crate::builtins::{async_observer_i32, AsyncSnapshotI32, task_finish_i32};
++        use crate::ir::ContinuationPlan;
++
++        let name = "main.wang";
++        let mut program = build_sources(name, &[(name.into(), r#"
++            async fn worker(ready: Task, value: int32, owner: Arc<int64>) -> int32 {
++                let available = await ready.Join();
++                let hold = owner.Clone();
++                let checked = 1 / (hold.Get() - 18);
++                return value;
++            }
++            fn main() {}
++        "#.into())]).unwrap();
++        let project = Arc::get_mut(&mut program).unwrap();
++        let key = "m0::worker";
++        let plan = ContinuationPlan::check_i32(project, &project.functions[key]).unwrap();
++        assert!(plan.return_i32.is_some());
++        let resume_sites = plan.sites.iter().map(|site| site.await_id).collect();
++        project.resumable_tasks.insert(key.into(), plan);
++        project.fallible_task_functions = crate::scoped_failure::check(project, vec![
++            crate::scoped_failure::Root {
++                module: 0, span: Span::default(), target: key.into(), resume_sites,
++            },
++        ]).unwrap();
++
++        for (value, outcome, ready_before_registration) in [
++            (i32::MIN, AsyncSnapshotI32::Ready(i32::MIN), false),
++            (0, AsyncSnapshotI32::Ready(0), false),
++            (i32::MAX, AsyncSnapshotI32::Ready(i32::MAX), false),
++            (13, AsyncSnapshotI32::Cancelled, false),
++            (14, AsyncSnapshotI32::Failed, false),
++            (15, AsyncSnapshotI32::Cancelled, true),
++        ] {
++            let scheduler = Scheduler::new(1, Arc::default());
++            let (upstream, _) = create_task_state(None, None, scheduler.identity());
++            let (parent, _) = create_task_state(None, None, scheduler.identity());
++            let (task, cancel) = create_task_state(None, Some(parent), scheduler.identity());
++            let parent_observer = async_observer_i32(parent);
++            let observer = async_observer_i32(task);
++            let weak = Arc::downgrade(&observer);
++            assert_eq!(Arc::strong_count(&observer), 2); // caller + terminal producer only
++            let owned = Arc::new(Mutex::new(Shared::Int(if value == 14 { 18 } else { 17 })));
++            let input = task_object(upstream);
++            let captures = [
++                Some(SendValue::from_value(&input).unwrap()), Some(SendValue::Int(i64::from(value))),
++                Some(SendValue::Arc(owned.clone())), None,
++            ];
++            let target = resume_target(&input, scheduler.identity(), 0, Span::default()).unwrap();
++            let frame = scheduler.prepare_resume(
++                program.clone(), 0, "worker".into(), captures,
++                [Some(target.clone()), None, None, None], task, cancel,
++            ).unwrap();
++            let held_worker = ready_before_registration.then(|| {
++                let (arrive, entered) = mpsc::channel();
++                let (release, held) = mpsc::channel();
++                scheduler.enqueue(Work::Probe(Box::new(move || {
++                    arrive.send(()).unwrap();
++                    held.recv_timeout(TIMEOUT).unwrap();
++                })));
++                entered.recv_timeout(TIMEOUT).unwrap();
++                task_finish(upstream);
++                release
++            });
++            register_resume(target, task, frame);
++            task_finish_i32(parent, -8); // staged, but child still pending
++            assert_eq!(parent_observer.snapshot(), AsyncSnapshotI32::Pending);
++            assert_eq!(observer.snapshot(), AsyncSnapshotI32::Pending);
++            assert_eq!(probe_scope(parent), (1, true, false));
++            if held_worker.is_none() {
++                assert_eq!(probe_resume(upstream).0, 1);
++                let (sent, ran) = mpsc::channel();
++                scheduler.enqueue(Work::Probe(Box::new(move || sent.send(()).unwrap())));
++                ran.recv_timeout(TIMEOUT).unwrap(); // sole worker still runs unrelated ready work
++                assert_eq!(observer.snapshot(), AsyncSnapshotI32::Pending);
++            } else {
++                assert_eq!(probe_resume(upstream).0, 0);
++                // Already-ready result has queued, not run inline in the
++                // registration caller while the only worker is held.
++                assert_eq!(observer.snapshot(), AsyncSnapshotI32::Pending);
++            }
++            if outcome == AsyncSnapshotI32::Cancelled {
++                assert!(cancel_resume_probe(parent));
++            }
++            if let Some(release) = held_worker {
++                release.send(()).unwrap();
++            } else {
++                task_finish(upstream);
++            }
++            scheduler.wait();
++            assert_eq!(observer.snapshot(), outcome);
++            assert_eq!(parent_observer.snapshot(), match outcome {
++                AsyncSnapshotI32::Ready(_) => AsyncSnapshotI32::Ready(-8),
++                other => other,
++            });
++            assert_eq!(Arc::strong_count(&owned), 1);
++            assert_eq!(Arc::strong_count(&observer), 1);
++            assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 0);
++            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
++            drop(observer);
++            assert!(weak.upgrade().is_none());
++        }
++    }
++
+     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+     #[test]
+     #[ignore = "ordinary Task fixture is run by the private harness with a process watchdog"]
+diff --git a/crates/wang-core/src/types.rs b/crates/wang-core/src/types.rs
+index 896871a2..c5b2d7bb 100644
+--- a/crates/wang-core/src/types.rs
++++ b/crates/wang-core/src/types.rs
+@@ -421,6 +421,7 @@ pub enum Type {
+     ArenaRef(Box<Type>),
+     /// Kotlin-style structured concurrency handle.
+     Task,
++    AsyncReceiptI32,
+     /// Cooperative cancellation token.
+     Cancellation,
+     /// Raw FFI pointer (`ptr`). Only valid inside an `extern` DLL binding;
+@@ -644,6 +645,7 @@ impl Type {
+             MemView => "memview".into(),
+             Arena => "arena".into(),
+             Task => "task".into(),
++            AsyncReceiptI32 => "private-async-receipt-i32".into(),
+             Cancellation => "cancellation".into(),
+             Ptr => "ptr".into(),
+             Any => "any".into(),
+@@ -695,6 +697,7 @@ impl fmt::Display for Type {
+             Type::Arena => write!(f, "arena"),
+             Type::ArenaRef(inner) => write!(f, "arenaref<{}>", inner),
+             Type::Task => write!(f, "Task"),
++            Type::AsyncReceiptI32 => write!(f, "Task<int32>"),
+             Type::Cancellation => write!(f, "Cancellation"),
+             Type::Struct(key) => write!(f, "{}", key.rsplit("::").next().unwrap_or(key)),
+             Type::Enum(key) | Type::PayloadEnum(key) => write!(f, "enum {}", key.rsplit("::").next().unwrap_or(key)),
+diff --git a/crates/wang-core/src/value.rs b/crates/wang-core/src/value.rs
+index 67650eea..6e605422 100644
+--- a/crates/wang-core/src/value.rs
++++ b/crates/wang-core/src/value.rs
+@@ -211,6 +211,9 @@ pub enum Value {
+     PayloadEnum(Arc<str>, u64),
+     #[doc(hidden)]
+     LocalRcOption(LocalRcOption),
++    #[cfg(not(target_arch = "wasm32"))]
++    #[doc(hidden)]
++    AsyncReceiptI32(Arc<crate::builtins::AsyncCompletionI32>),
+     Int(i64),
+     Int32x4(Int32x4),
+     Float32x4(Float32x4),
+@@ -366,6 +369,8 @@ impl Value {
+ 
+     pub fn type_name(&self) -> String {
+         match self {
++            #[cfg(not(target_arch = "wasm32"))]
++            Value::AsyncReceiptI32(_) => "Task<int32>".into(),
+             Value::Void => "void".to_string(),
+             Value::Bool(_) => "bool".to_string(),
+             Value::InlineSum(value) => value.layout().to_string(),
+@@ -400,6 +405,8 @@ impl Value {
+ 
+     pub fn display(&self) -> String {
+         match self {
++            #[cfg(not(target_arch = "wasm32"))]
++            Value::AsyncReceiptI32(_) => "<private async receipt>".into(),
+             Value::Void => String::new(),
+             Value::Bool(v) => v.to_string(),
+             Value::PayloadEnum(key, _) => format!("enum {}", key.rsplit("::").next().unwrap_or(key)),
+diff --git a/scripts/verify-windows-private-typed-async.ps1 b/scripts/verify-windows-private-typed-async.ps1
+new file mode 100644
+index 00000000..25ba5547
+--- /dev/null
++++ b/scripts/verify-windows-private-typed-async.ps1
+@@ -0,0 +1,101 @@
++#requires -Version 7.4
++[CmdletBinding()]
++param([Parameter(Mandatory)][string]$Wang)
++$ErrorActionPreference = 'Stop'
++if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
++    throw 'Windows x64 required'
++}
++$exe = (Resolve-Path -LiteralPath $Wang).Path
++$repo = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
++$root = [IO.Directory]::CreateDirectory("$repo/build/private-typed-completion-verify/$([guid]::NewGuid().ToString('n'))").FullName
++$oldOptIn = $env:WANG_PRIVATE_ASYNC_PROBE
++$oldStats = $env:WANG_AOT_MEMSTATS
++function Run-Probe([string]$exe, [string]$dir, [string[]]$arguments) {
++    $s = [Diagnostics.ProcessStartInfo]::new($exe)
++    $s.WorkingDirectory = $dir
++    $s.UseShellExecute = $false
++    $s.CreateNoWindow = $true
++    $s.RedirectStandardOutput = $true
++    $s.RedirectStandardError = $true
++    $null = $s.Environment.Remove("WANG_AOT_CC")
++    foreach ($a in $arguments) { $s.ArgumentList.Add($a) }
++    $p = [Diagnostics.Process]::Start($s)
++    try {
++        $out = $p.StandardOutput.ReadToEndAsync()
++        $err = $p.StandardError.ReadToEndAsync()
++        if (!$p.WaitForExit(15000)) { $p.Kill($true); throw "Probe timeout: $exe $arguments" }
++        @{ exit = $p.ExitCode; out = $out.GetAwaiter().GetResult(); err = $err.GetAwaiter().GetResult() }
++    } finally { $p.Dispose() }
++}
++
++try {
++    $env:WANG_PRIVATE_ASYNC_PROBE = '1'
++    $env:WANG_AOT_MEMSTATS = $null
++    foreach ($case in @('held', 'typed', 'control')) {
++        $dir = [IO.Directory]::CreateDirectory((Join-Path $root $case)).FullName
++        Copy-Item -LiteralPath "$repo/crates/wang-cli/tests/support/private_typed_async_i32_$case.wang" -Destination "$dir/entry.wang"
++    }
++    function Build-Native([string]$case) {
++        $d = Join-Path $root $case
++        $out = "pe-" + [guid]::NewGuid().ToString('n').Substring(0,6)
++        $b = Run-Probe $exe $d @('build','entry.wang','-o',$out,'--no-plugins')
++        if ($b.exit -ne 0) { throw ($b | ConvertTo-Json -Compress) }
++        $pack = Get-Content (Join-Path $d "$out/wang.pack.json") -Raw | ConvertFrom-Json
++        if ($pack.target -ne 'bin-aot' -or !$pack.retention.pe_runtime) { throw 'Not a standalone native pack' }
++        Join-Path $d "$out/entry.exe"
++    }
++    function Read-Marker($Process) {
++        $line = $Process.StandardOutput.ReadLineAsync()
++        if (!$line.Wait(10000) -or $null -eq $line.Result) { throw 'Missing physical marker' }
++        return $line.Result
++    }
++    function Thread-Ids($Process) {
++        $Process.Refresh()
++        return @($Process.Threads | ForEach-Object Id | Sort-Object)
++    }
++    $heldroot = Join-Path $root 'held'
++    $h=Build-Native 'held'
++    $start = [Diagnostics.ProcessStartInfo]::new($h)
++    $start.WorkingDirectory = $heldroot
++    $start.UseShellExecute = $false
++    $start.CreateNoWindow = $true
++    $start.RedirectStandardOutput = $true
++    $start.RedirectStandardError = $true
++    $p = [Diagnostics.Process]::Start($start)
++    try {
++        $err=$p.StandardError.ReadToEndAsync()
++        if ((Read-Marker $p) -cne 'asset loader held') { throw 'Wrong baseline marker' }
++        $before = @(Thread-Ids $p)
++        if ($before.Count -ne 2) { throw "Unexpected baseline thread count $before" }
++        [IO.File]::WriteAllText((Join-Path $heldroot 'begin-async'),'')
++        if ((Read-Marker $p) -cne 'ordinary call returned while parked') { throw 'Checked call did not park' }
++        $after = @(Thread-Ids $p)
++        if (Compare-Object $before $after) { throw "The parked native result held a new worker: $before -> $after" }
++        [IO.File]::WriteAllText((Join-Path $heldroot 'cancel-async'),'')
++        if ((Read-Marker $p) -cne 'cancelled; no wave emitted' -or !$p.WaitForExit(10000) -or $p.ExitCode -ne 0) { throw 'Wrong cancel/drain result' }
++        if ($p.StandardOutput.ReadToEnd() -cne '' -or $err.Result -cne '') { throw 'Unexpected continuation or diagnostic' }
++    } finally {
++        if (!$p.HasExited) { $p.Kill($true) }
++        $p.Dispose()
++    }
++    $env:WANG_AOT_MEMSTATS='1'
++    $ctl=Run-Probe (Build-Native 'control') (Join-Path $root 'control') @()
++    $typed=Run-Probe (Build-Native 'typed') (Join-Path $root 'typed') @()
++    function Stats($r) {
++        if ($r.exit -ne 0 -or $r.out.Trim() -cne 'scope drained' -or $r.err -notmatch '^wang-memstats alloc_n=(\d+) alloc_bytes=\d+ free_n=(\d+) free_bytes=') {
++            throw ($r | ConvertTo-Json -Compress)
++        }
++        @{alloc=[int]$Matches[1]; free=[int]$Matches[2]; raw=$r.err}
++    }
++    $a=Stats $ctl
++    $b=Stats $typed
++    if (($b.alloc-$a.alloc) -ne 257 -or ($b.free-$a.free) -ne 257) {
++        throw (@{control=$a; typed=$b} | ConvertTo-Json -Depth 8)
++    }
++    @{physical_before=$before; physical_parked=$after; control=$a; typed=$b; difference=@{alloc=($b.alloc-$a.alloc);free=($b.free-$a.free)}} |
++        ConvertTo-Json -Depth 8 | Tee-Object -FilePath (Join-Path $root 'evidence.json')
++
++} finally {
++    $env:WANG_PRIVATE_ASYNC_PROBE = $oldOptIn
++    $env:WANG_AOT_MEMSTATS = $oldStats
++}

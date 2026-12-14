@@ -203,7 +203,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S84** [match 的空 Option 推断](openspec/changes/contextual-none-match-results/verification.md)：没有显式预期类型时，已受检的空 `Option.None()` 从其他一致的标量 `Option` 分支取得载荷类型，不依赖分支顺序，也不提前执行守卫或结果。单独／全空仍默认 `Option<bool>`；冲突类型及非法调用保留诊断。Windows 源码、归档和默认 PE 对拍一致。
 - [x] **S85** [私有命名载荷枚举](openspec/changes/execute-private-named-payload-enums/verification.md)：同模块私有同步函数支持 2–16 个 `Case()`／`Case(int32)` 变体、构造、传参与返回；受检匹配共用名义类型、标签、绑定和穷尽检查。Windows 源码、归档与默认 PE 一致；无打印对照中 Wang 原生堆分配计数为零。不开放公开 ABI、集合存储、异步传递或热更状态布局。
 - [x] **S86** [同一工程内导入命名载荷枚举](openspec/changes/import-local-named-payload-enums/verification.md)：受检的直接相对源码导入可以共享可见枚举的构造与匹配，同一声明的别名保持相同名义类型。Windows 源码、归档、默认 PE 输出一致，裁掉仍被使用的定义模块时拒绝生成。未开放跨模块载荷传参、包导入或宿主 ABI。
-- [x] **S87** [工作区测试归属](openspec/changes/scope-workspace-test-ownership/verification.md)：`test --all` 的 VM、原生和分组列举共享成员归属。父子各一条只运行两条；严格模式中无自有测试的父包失败，子包仍独立运行一次。普通目录／单文件、锁和依赖解析不变。
+- [x] **S87** [工作区测试归属](openspec/changes/archive/2026-12-14-scope-workspace-test-ownership/verification.md)：`test --all` 的 VM、原生和分组列举共享成员归属。父子各一条只运行两条；严格模式中无自有测试的父包失败，子包仍独立运行一次。普通目录／单文件、锁和依赖解析不变。
 - [x] **S88** [Wang 标准库的 float32 大小端字段](openspec/changes/binary32-endian-fields/verification.md)：四个纯 Wang 接口读写固定四字节，保留负零、次正规值和无穷；数值 NaN 规范化，原始位可用整数接口原样传输。Windows 源码、归档与默认 PE 一致，非法窗口拒绝写入，既有 float64 和整数接口不变。
 - [x] **S89** [同工程源码公开函数传递载荷枚举](openspec/changes/call-source-public-payload-enums/verification.md)：已受检的直接文件导入可同步按值传入及返回同一可见名义枚举，包括只返回枚举的工厂。Windows 源码、归档与默认 PE 一致；载荷函数保留编译内本地符号，C 宿主调用在副作用前拒绝。未开放包、宿主 ABI、任务或间接调用。
 - [x] **S90** [CSV 多行批量编码](openspec/changes/add-csvstream-batch-encoding/verification.md)：`encode_rows` 复用单行规则，保留行序、引号、Unicode、尾空列和 CRLF，空表输出空串；全部行只拼接一次。Windows 源码、归档、默认 PE 一致，非法参数仍拒绝，不修改读取器。
@@ -211,6 +211,15 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S92** [CSV 读取成功后的终态](openspec/changes/preserve-csvstream-finish-success/verification.md)：成功结束后迟到的非空或空输入仍报告 `finished` 和原位置，但之后再次结束仍是空成功。最后一行只产生一次，结束前真实语法、截断和限额错误仍保留。Windows 源码、归档与默认 PE 一致。
 - [x] **S93** [四路浮点有序比较与选择](openspec/changes/compare-select-float32x4/verification.md)：受检比较生成 `int32x4` 的 -1／0 掩码，任一路 NaN 先报错；选择按非零掩码取整路，保持实参从左到右各求值一次。Windows 源码、归档与默认 PE 对拍，NEKO233 实物反汇编确认打包比较／选择；未改变 ISA 选择或公开 ABI。
 - [x] **S94** [任务内创建本地计时等待](openspec/changes/resume-locally-produced-deadline/verification.md)：受检可恢复任务的起始片段只创建一次局部 int32 计时器，并在已发布作用域中挂起等待；等待期间不占工作线程，取消时清理计时与任务且不运行后续片段。Windows 源码、归档、默认 PE 及受控探针通过。未开放普通 async 入口迁移、任意任务生产或 I/O。
+- [x] **S95** [Win64 单调微秒与静默 SoA 观测](openspec/changes/observe-quiet-soa-frame-loop/verification.md)：默认 PE 支持现有 `Time.NowUs`，只在使用时保留 QPC/QPF；同一原生程序初始化与静默万帧计数相同，计时开销单列。这不是整个运行时零分配、硬实时保证或跨端验收。
+- [x] **S96** [整数实参的泛型推断](openspec/changes/infer-contextual-generic-integers/verification.md)：同一槽位的已知整数类型可为字面量提供上下文，保持准确的符号和位宽，与实参顺序无关。越界及不同实参类型仍拒绝；Windows 源码、归档与默认 PE 一致。
+- [x] **S97** [纯 Wang 总进度工具](openspec/changes/report-weighted-plan-progress/verification.md)：`tools/progress` 用明确评分计算各域加权估算，另列同 SHA 的自带 Windows 验收记录，不用通过数推算总进度。实际 Windows 源码、归档与默认 PE 输出一致。
+- [x] **S98** [直接执行的首个失败回归](crates/wang-cli/tests/native_first_failure.rs)：普通源码 VM 和默认 Win64 单独执行的程序在首个数值错误处停止，无后续参数或被调函数效果。只增强既有语义的回归证据，原生 `@test` 继续执行问题尚未关闭。
+- [x] **S99** [单次源码运行的 JSONL 诊断](openspec/changes/fix-source-run-jsonl/tasks.md)：显式 JSON 格式下源码单次运行的查找、检查、初始化与运行时错误可被逐行解析，保留程序输出与退出码；不改变 watch、归档或默认文本模式。
+- [x] **S100** [写入调用方缓冲区的 Wang 分帧](openspec/changes/write-framing-into-buffer/verification.md)：大小端定宽及 varint 前缀沿用原有线格式，短窗口失败不改写目标。Windows 源码、归档及默认 PE 对拍。
+- [x] **S101** [多成员工作区的显式输出隔离](openspec/changes/isolate-workspace-build-outputs/verification.md)：`build --all -o` 为成员分配确定性独立输出，包含同名包。工作钩子前拒绝不能使用的目标。普通单成员与默认输出保持不变。
+- [x] **S102** [归档热更仅在实际提交后报告生效](openspec/changes/confirm-archive-reload-commit/verification.md)：坏候选不报告生效并保留旧程序，后续合法候选提交时才报告。已验证 Windows 同一运行进程的行为；未重写迁移语义。
+- [x] **S103** [宿主模块路径消歧](openspec/changes/resolve-embed-module-paths/verification.md)：显式模块路径优先，短文件名只在唯一时可用；歧义立即拒绝并保留宿主输出与应用状态。真实 Windows C 入口验证；不改变 ABI 布局。
 
 ## 4. 语言先行的执行路线与开发约束
 
@@ -327,3 +336,22 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 ## 11. 如何关闭清单项
 
 记录唯一归属（例如 PLAN §3 S05、PLAN §2 numbers、roadmap L02，不用无前缀重编号）、规格场景、目标、工具链、精确提交/干净状态、CLI 和产物摘要、命令/种子、预期/实际/退出码、日志、回归用例与复核。仅核准真实证据对应的独立范围；部分完成继续拆小项而不勾总项。失败先保留现场，缩减复现，按受影响范围复验；缺环境、原型、前代提交或跳过项一律保留未勾。
+
+## 12. 换机接手清单（本轮十包后停止）
+
+本轮是交接点，不是 Windows 功能签收或五平台发布。当前总进度加权估算 **约 49%**，Windows 语言核心 **约 67%**，其余四个平台本轮正式验收 **0%**；按 §0 权重，最新能力域估分为 73／62／48／63／0，底座 **1/25** 项整体验收，未关闭的继续按 §2。不要把本机回归数量或 P01 私有原型记成正式功能完成。
+
+### 本轮交付与未完成
+
+- [x] P02 微秒时钟/安静 SoA、P03 独立原生首错回归、P04 Wang 调用方缓冲区分帧、P05 工作区输出隔离、P06 泛型字面量推断、P07 热更生效反馈、P08 宿主模块路径、P09 JSONL 诊断、P10 纯 Wang 进度工具：对应 §3 S95–S103，各有本机专项证据，在同一候选跑一次整仓验收后推送。
+- [x] P01 私有类型化异步原型的验证、源补丁和迁移说明已交接：[正式语义迁移说明](docs/ordinary-async-migration-proposal.md)、[源补丁和复验方法](docs/handoff/private-typed-async/README.md)。
+- [ ] P01 正式的普通异步启动和类型化 await：仍未合入产品路径。P03 原生测试进程内的失败传播仍未修复；独立 PE 的已有首错语义通过并不代表已解决测试进程的问题。
+
+### 下一台电脑的顺序
+
+1. **从远端 main 接手。** 在下一台机器获取 main（已有干净克隆用 git pull --ff-only），先用 git status --short 确认工作树干净；核对 HEAD 与远端。不要复制旧机器的 target、build、Git worktree 或缓存。按 AGENTS.md 准备仓库固定的 Rust/MSVC 与 PowerShell，再用对应源码脚本重建 Windows AOT 运行时；有疑问先跑相关 smoke，不需要为接手机械增加整仓回归。
+2. **先关闭普通异步的核心子集（§2 tasks、§5 C02）。** 用迁移清单把已证实同步的示例改成 fn 或显式阻塞操作，不留永久第二套语义。先实现类型化的直接排队/返回、一个受检等待与结果交接；源 VM、冷归档、实际 Win64 PE 均要证明成功、失败及取消，挂起不占 worker，作用域取消和子任务排空后才发布结果。再扩展跨 await 的局部、通道背压、真正异步 I/O 和热换在途帧；没有闭环不勾整项。原生测试的失败传播要能在原用例结束后运行下一例，同时保住首个错误；不得靠为每个正常用例启动进程来修复。
+3. **并行关闭 Windows 语言和运行时契约（§2、§5 B/C/D）。** 优先补通用值/引用与生命周期、泛型/反射、完整可执行 IR 和诊断、并发任务与原子序、真实热换代际回收/状态 schema、裁切/宿主 ABI 和确定性。每一项写明旧证据、剩余范围、受检正反例和可复验的真实 Windows 双端具体产物。NoAlloc、尾延迟和无追踪式 GC 停顿分别证明。
+4. **并行收口 Wang 源码的库与工具（§5 A/E/F/G）。** Rust 底座不自举；必要平台原语保留底层，其余标准库、官方二方库、上层工具和应用逻辑用 Wang 写，不能用薄包装充当迁移。按独立库的真实消费者、权限、构建/重建、裁切、离线锁、错误与恢复逐项补齐。工具先复用正式前端、版本化诊断和测试发现，已证的进度工具可用来计算估算。
+5. **Windows 完整签收后才开其他四端（§5 H、§8–10）。** 先同一候选收齐 Windows 功能、长稳、错误/取消、可复现制品与正式硬契约，再统一验证本机 macOS、Kiri/Docker Linux 静态 musl、iOS/Android ARM64 实机。Android 到时核对真实项目产物 ELF/包对齐与 16 KB 真机运行；iOS 分开核对当前 SDK/商店、目标部署和真机。只为游戏主机预留接口，不核验主机或 Web。签名、上架、发行仍需单独授权。
+6. **交付方式。** 并行工作包分别做专项，合批只跑一轮 Windows 本机 Stable 和必要的真实产物专项。成功后正常快进推送并复读远端，不使用日常 GitHub Actions；汇报总百分比、Windows 语言核心、其余平台验收和还没做完的事项。真发布专门重复验收，日常不反复跑整仓。
