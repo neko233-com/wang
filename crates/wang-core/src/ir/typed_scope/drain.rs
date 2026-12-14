@@ -5,6 +5,8 @@
 mod ancestor;
 mod failure;
 mod handoff;
+mod selection;
+pub use selection::AsyncSelectScope;
 pub use ancestor::AsyncAncestor;
 pub use failure::AsyncFailure;
 
