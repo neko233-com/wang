@@ -11,6 +11,8 @@ use wang_core::{
 
 #[path = "typed_async_serial_cases.rs"]
 mod cases;
+#[path = "checked_async_serial_argument.rs"]
+mod argument;
 
 const SERIAL: &str = include_str!("typed_async_serial.wang.txt");
 

@@ -45,6 +45,7 @@ enum Node {
     Binary(BinOp),
     Statements(usize),
     Branch(bool),
+    ArgumentChoice,
     Scope,
     Bind,
     Evaluate,
@@ -104,7 +105,45 @@ fn direct(f: &FnDef, module: usize, asynchronous: bool) -> bool {
         && f.key == format!("m{module}::{}", f.name)
 }
 
-fn start<'a>(p: &CheckedProject, e: &'a Expr) -> Option<(&'a Expr, String)> {
+struct Start<'a> {
+    argument: &'a Expr,
+    target: String,
+    choice: Option<MatchPlan<'a>>,
+}
+
+// A decision about the *value*, never about which producer to launch or
+// whether to suspend. The nominal outcome matches and the boolean selector
+// have disjoint plans. In particular no fallback can stand in for false.
+fn boolean_argument<'a>(p: &'a CheckedProject, arg: &'a Expr) -> Option<MatchPlan<'a>> {
+    let choice = MatchPlan::checked(arg, &p.resolutions)?;
+    if !matches!(p.resolutions.get(arg.id as usize), Some(Res::None))
+        || p.types.get(choice.subject.id as usize) != Some(&Type::Bool)
+    {
+        return None;
+    }
+    let mut covered = 0u8;
+    for arm in choice.arms() {
+        let PatternPlan::Constant(pattern) = arm.pattern else {
+            return None;
+        };
+        let ExprKind::Bool(value) = &pattern.kind else {
+            return None;
+        };
+        let bit = if *value { 1u8 } else { 2u8 };
+        if covered & bit != 0
+            || arm.guard.is_some()
+            || p.types.get(pattern.id as usize) != Some(&Type::Bool)
+            || !matches!(p.resolutions.get(pattern.id as usize), Some(Res::None))
+            || p.types.get(arm.result.id as usize) != Some(&I32)
+        {
+            return None;
+        }
+        covered |= bit;
+    }
+    (covered == 3).then_some(choice)
+}
+
+fn start<'a>(p: &'a CheckedProject, e: &'a Expr, after_first: bool) -> Option<Start<'a>> {
     let ExprKind::Call { callee, args } = &e.kind else {
         return None;
     };
@@ -132,15 +171,20 @@ fn start<'a>(p: &CheckedProject, e: &'a Expr) -> Option<(&'a Expr, String)> {
     {
         return None;
     }
-    match &arg.kind {
-        ExprKind::Ident(_) | ExprKind::Int(_) => {}
+    let choice = match &arg.kind {
+        ExprKind::Ident(_) | ExprKind::Int(_) => None,
         ExprKind::Unary {
             op: UnOp::Neg,
             expr,
-        } if matches!(expr.kind, ExprKind::Int(_)) => {}
+        } if matches!(expr.kind, ExprKind::Int(_)) => None,
+        ExprKind::Match { .. } if after_first => Some(boolean_argument(p, arg)?),
         _ => return None,
-    }
-    Some((arg, start.target.clone()))
+    };
+    Some(Start {
+        argument: arg,
+        target: start.target.clone(),
+        choice,
+    })
 }
 
 fn projection<'a>(p: &'a CheckedProject, module: usize, e: &'a Expr) -> Option<MatchPlan<'a>> {
@@ -261,9 +305,10 @@ fn install_next_layout(
 }
 
 impl ChildStart {
-    pub(crate) fn checked_argument<'a>(&self, p: &CheckedProject, e: &'a Expr) -> Option<&'a Expr> {
-        let (arg, target) = start(p, e)?;
-        (e.id == self.producer && arg.id == self.operand && target == self.target).then_some(arg)
+    pub(crate) fn checked_argument<'a>(&self, p: &'a CheckedProject, e: &'a Expr) -> Option<&'a Expr> {
+        let call = start(p, e, self.after_first)?;
+        (e.id == self.producer && call.argument.id == self.operand && call.target == self.target)
+            .then_some(call.argument)
     }
 
     pub(crate) fn matches_projection(&self, p: &CheckedProject, module: usize, e: &Expr) -> bool {
@@ -495,10 +540,22 @@ impl Flow<'_> {
                 "the child, delivery and result require separate fresh names",
             ));
         }
-        let (arg, target) = start(p, call).ok_or((
-            call.span,
-            "pass one checked int32 local or literal to a private child",
-        ))?;
+        let Start {
+            argument: arg,
+            target,
+            choice,
+        } = start(p, call, self.segment == 1).ok_or_else(|| {
+            let ExprKind::Call { args, .. } = &call.kind else {
+                return (call.span, "expected a private int32 child");
+            };
+            match args.as_slice() {
+                [arg] if matches!(arg.kind, ExprKind::Match { .. }) => (
+                    arg.span,
+                    "only the second child accepts an unguarded true/false int32 argument",
+                ),
+                _ => (call.span, "pass one checked int32 local or literal to a private child"),
+            }
+        })?;
         let producer = p
             .functions
             .get(&target)
@@ -516,7 +573,23 @@ impl Flow<'_> {
         }
         // This is a read in the previous synchronous region, not a read
         // after the upcoming cut. Repeated calls never re-own the leaf IDs.
-        self.scalar(arg, env, false)?;
+        if let Some(choice) = choice {
+            // Capture the union of both arms at the first cut. This walk is a
+            // proof only: keep the original lazy expression as the sole PC1
+            // operand; do not lower either arm to an eager temporary.
+            self.record(arg)?;
+            self.node(Node::ArgumentChoice);
+            self.scalar(choice.subject, env, false)?;
+            for arm in choice.arms() {
+                let PatternPlan::Constant(pattern) = arm.pattern else {
+                    return Err((arg.span, "missing checked boolean pattern"));
+                };
+                self.scalar(pattern, env, false)?;
+                self.scalar(arm.result, env, false)?;
+            }
+        } else {
+            self.scalar(arg, env, false)?;
+        }
         if self.helpers.insert(target.clone()) {
             self.leaf(producer)?;
         }

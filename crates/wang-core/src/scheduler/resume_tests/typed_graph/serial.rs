@@ -10,6 +10,8 @@ mod cases {
     include!("../../../../tests/support/typed_async_serial_cases.rs");
 }
 const SERIAL: &str = include_str!("../../../../tests/support/typed_async_serial.wang.txt");
+const ARGUMENT: &str =
+    include_str!("../../../../tests/support/typed_async_serial_argument.wang.txt");
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Control {
@@ -20,6 +22,8 @@ enum Control {
     CancelCommitted,
     AtCapacity,
     Trap,
+    Choice,
+    ChoiceTrap,
     SameLeaf,
     Full,
     Sparse,
@@ -63,6 +67,11 @@ fn check_layout(gate: Control, frame: &ResumeJob, seed: i64, first: i64) {
                 None
             ]
         )),
+        Control::Choice | Control::ChoiceTrap if pc == 1 => {
+            assert!(matches!(&values[3..], [Some(Int(a)), Some(Int(b)), ..]
+                if *a == 7 - seed && *b == seed - 4));
+            assert!(values[5..].iter().all(Option::is_none));
+        }
         Control::Sparse => {
             assert!(matches!(values[3], Some(Int(11))));
             assert!(values[4..].iter().all(Option::is_none));
@@ -77,6 +86,8 @@ fn serial(seed: i64, gate: Control, expected: &[i64], terminal: TaskOutcome) {
         Control::Full => cases::full(),
         Control::Sparse => cases::sparse(),
         Control::Trap => SERIAL.replace("x - 7;", "(x - 7) / (seed - 4);"),
+        Control::Choice => ARGUMENT.to_owned(),
+        Control::ChoiceTrap => ARGUMENT.replace("x > 20", "x <= 20"),
         Control::SameLeaf => {
             let (ratio, rest) = SERIAL.split_once("async fn scale(").unwrap();
             let (_, measure) = rest.split_once("async fn measure(").unwrap();
@@ -195,7 +206,7 @@ fn serial(seed: i64, gate: Control, expected: &[i64], terminal: TaskOutcome) {
     };
     assert!(matches!(read(),Value::Int(n) if n == expected[0]));
     assert!(matches!(read(), Value::Void));
-    let launched = !matches!(gate, Control::CancelStaged | Control::Trap);
+    let launched = !matches!(gate, Control::CancelStaged | Control::Trap | Control::ChoiceTrap);
     let second = if launched && gate != Control::AtCapacity {
         let child = next();
         let Work::Resumed(frame, ResumeDelivery::Start) = &child else {
@@ -212,8 +223,13 @@ fn serial(seed: i64, gate: Control, expected: &[i64], terminal: TaskOutcome) {
                 "scale"
             }
         );
+        let actual_argument = match (gate, seed) {
+            (Control::Choice, 4) => 21,
+            (Control::Choice, 7) => 28,
+            _ => expected[0] - 7,
+        };
         assert!(
-            matches!(&frame.captures, [Some(SendValue::Int(d)),None,None,None] if *d == expected[0]-7)
+            matches!(&frame.captures, [Some(SendValue::Int(d)),None,None,None] if *d == actual_argument)
         );
         assert!(frame.cancel.includes(&cancel));
         assert!(!cancel.is_cancelled());
@@ -321,6 +337,27 @@ fn p01_serial_drops_staging_or_drains_the_real_second_child() {
     serial(4, Control::CancelCommitted, &[28], Cancelled);
     serial(4, Control::Trap, &[28], Failed);
     serial(4, Control::AtCapacity, &[28, -166], Failed);
+}
+
+// Opposite arms contain a real divide by zero on the two successful inputs.
+// In the fault case PC1 has sent its first marker, but there must be no
+// second registration, queued activation, retained observer or fresh output.
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn s31_true_argument_avoids_the_false_trap() {
+    serial(4, Control::Choice, &[28, 46], TaskOutcome::Completed);
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn s31_false_argument_avoids_the_true_trap() {
+    serial(7, Control::Choice, &[14, 32], TaskOutcome::Completed);
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn s31_argument_fault_never_registers_or_replays() {
+    serial(4, Control::ChoiceTrap, &[28], TaskOutcome::Failed);
 }
 
 // Keep the first worker inside real Failed publication, after it enqueues
