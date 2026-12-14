@@ -194,9 +194,10 @@ pub fn build_sources_with_links(
             return Some(id);
         }
         // Count only active imports, not siblings or already-interned modules.
-        if depth >= 64 {
+        if depth >= loader::MAX_IMPORT_DEPTH {
             diagnostics.push(Diagnostic::error_plain(format!(
-                "E_ARCHIVE_DEPTH: import into `{name}` exceeds 64 modules"
+                "E_ARCHIVE_DEPTH: import into `{name}` exceeds {} modules",
+                loader::MAX_IMPORT_DEPTH,
             )));
             return None;
         }

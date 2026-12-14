@@ -11,6 +11,9 @@ use crate::source::{Diagnostic, SourceFile, Span};
 mod parse_cache;
 pub use parse_cache::{ParseCache, ParseStats};
 
+/// Maximum number of simultaneously loading modules, including the entry.
+pub(crate) const MAX_IMPORT_DEPTH: usize = 64;
+
 pub struct LoadedProject {
     pub modules: Vec<ModuleUnit>,
     pub entry: usize,
@@ -58,9 +61,9 @@ pub(crate) fn load_inner(
     loader.manifests.insert(root.clone(), project.manifest.clone());
     loader.watch_package_inputs(&root);
     let entry = if let Some((source, ast)) = script {
-        loader.register_module(&root, &project.manifest, source, ast, false)
+        loader.register_module(&root, &project.manifest, source, ast, false, 0)
     } else {
-        loader.load_module(&root, &project.manifest, &project.entry, !project.single_file)
+        loader.load_module(&root, &project.manifest, &project.entry, !project.single_file, 0)
     };
     let Some(entry) = entry else {
         if loader.diagnostics.is_empty() {
@@ -112,12 +115,29 @@ impl<'a> Loader<'a> {
         self.watch(root.join("wang.lock"), true);
     }
 
+    fn accept_depth(&mut self, path: &Path, depth: usize) -> bool {
+        if depth < MAX_IMPORT_DEPTH {
+            return true;
+        }
+        self.diagnostics.push(Diagnostic::error_code(
+            None,
+            Span::default(),
+            "E_IMPORT_DEPTH",
+            format!(
+                "import into {} exceeds {MAX_IMPORT_DEPTH} active modules",
+                crate::source::plain_path(path).display()
+            ),
+        ));
+        false
+    }
+
     fn load_module(
         &mut self,
         package_root: &Path,
         manifest: &Manifest,
         file: &Path,
         is_dep: bool,
+        depth: usize,
     ) -> Option<usize> {
         let canonical = match std::fs::canonicalize(file) {
             Ok(path) => path,
@@ -133,6 +153,9 @@ impl<'a> Loader<'a> {
         if let Some(&id) = self.by_path.get(&canonical) {
             return Some(id);
         }
+        if !self.accept_depth(&canonical, depth) {
+            return None;
+        }
         let text = match std::fs::read_to_string(&canonical) {
             Ok(text) => text,
             Err(e) => {
@@ -144,7 +167,7 @@ impl<'a> Loader<'a> {
                 return None;
             }
         };
-        self.load_module_source(package_root, manifest, canonical, text, is_dep)
+        self.load_module_source(package_root, manifest, canonical, text, is_dep, depth)
     }
 
     /// Load a module from source text. Used for files and for built-in
@@ -156,9 +179,13 @@ impl<'a> Loader<'a> {
         path: PathBuf,
         text: impl Into<String>,
         is_dep: bool,
+        depth: usize,
     ) -> Option<usize> {
         if let Some(&id) = self.by_path.get(&path) {
             return Some(id);
+        }
+        if !self.accept_depth(&path, depth) {
+            return None;
         }
         let text = text.into();
         let (source, ast, mut diagnostics) = if let Some(cache) = self.cache.as_deref_mut() {
@@ -169,7 +196,7 @@ impl<'a> Loader<'a> {
             (source, ast, diagnostics)
         };
         self.diagnostics.append(&mut diagnostics);
-        self.register_module(package_root, manifest, source, ast, is_dep)
+        self.register_module(package_root, manifest, source, ast, is_dep, depth)
     }
 
     fn register_module(
@@ -179,6 +206,7 @@ impl<'a> Loader<'a> {
         source: std::sync::Arc<SourceFile>,
         ast: ModuleAst,
         is_dep: bool,
+        depth: usize,
     ) -> Option<usize> {
         let path = source.path.clone();
         self.watch(path.clone(), false);
@@ -212,7 +240,7 @@ impl<'a> Loader<'a> {
                         Some(parent) => parent.join(path),
                         None => PathBuf::from(path),
                     };
-                    let Some(target_id) = self.load_module(package_root, manifest, &target, is_dep)
+                    let Some(target_id) = self.load_module(package_root, manifest, &target, is_dep, depth + 1)
                     else {
                         continue;
                     };
@@ -271,6 +299,7 @@ impl<'a> Loader<'a> {
                             builtin_path,
                             package.source,
                             true,
+                            depth + 1,
                         ) else {
                             continue;
                         };
@@ -322,7 +351,7 @@ impl<'a> Loader<'a> {
                         self.watch_package_inputs(&dep_root);
                         let dep_entry = dep_manifest.entry_path(&dep_root);
                         let Some(dep_id) =
-                            self.load_module(&dep_root, &dep_manifest, &dep_entry, true)
+                            self.load_module(&dep_root, &dep_manifest, &dep_entry, true, depth + 1)
                         else {
                             continue;
                         };

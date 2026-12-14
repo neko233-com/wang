@@ -369,3 +369,5 @@ yaml engine=wang
 源清单的 package.version 保存在归档与二进制清单的 package_version 中。
 旧归档的 version 字段始终表示打包工具链版本；缺少 package_version 的旧归档仍可读取。
 二进制清单另外有 compiler_version。ABI/target 校验独立于这两个版本字段，版本元数据不等于签名。
+
+源码与归档都允许最多 64 个正在装载的嵌套模块（含入口）。已装载的循环回引和兄弟模块不会额外累计层数；超过上限的源码在打包前诊断。
