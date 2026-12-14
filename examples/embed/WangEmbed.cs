@@ -82,7 +82,9 @@ namespace WangEmbed
         {
             if (v == null) return Void;
             var bytes = System.Text.Encoding.UTF8.GetBytes(v);
-            var ptr = Marshal.StringToHGlobalUTF8(v);
+            var ptr = Marshal.AllocHGlobal(checked(bytes.Length + 1));
+            Marshal.Copy(bytes, 0, ptr, bytes.Length);
+            Marshal.WriteByte(ptr, bytes.Length, 0);
             return new WangValue
             {
                 Kind = (int)WangValueKind.Str,
@@ -182,7 +184,7 @@ namespace WangEmbed
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         public static extern void wang_embed_set_error_cb(
-            IntPtr engine, WangErrorCbDelegate cb, IntPtr user);
+            IntPtr engine, WangErrorCbDelegate? cb, IntPtr user);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         public static extern int wang_embed_value_new_list(IntPtr engine, out ulong handle);
@@ -278,14 +280,18 @@ namespace WangEmbed
             }
         }
 
-        public WangStatus LoadBytecode(byte[] archive)
+        public WangStatus LoadBytecode(byte[] archive) => LoadArchive(archive, preserveHot: false);
+
+        private WangStatus LoadArchive(byte[] archive, bool preserveHot)
         {
             if (!IsValid) return WangStatus.Null;
             var ptr = Marshal.AllocHGlobal(archive.Length);
             try
             {
                 Marshal.Copy(archive, 0, ptr, archive.Length);
-                return (WangStatus)Native.wang_embed_load_bytecode(_handle, ptr, (nuint)archive.Length);
+                return (WangStatus)(preserveHot
+                    ? Native.wang_embed_hot_reload(_handle, ptr, (nuint)archive.Length)
+                    : Native.wang_embed_load_bytecode(_handle, ptr, (nuint)archive.Length));
             }
             finally
             {
@@ -354,9 +360,9 @@ namespace WangEmbed
             }
         }
 
-        public WangStatus HotReload(byte[] archive) => LoadBytecode(archive);
+        public WangStatus HotReload(byte[] archive) => LoadArchive(archive, preserveHot: true);
 
-        public void SetErrorCallback(WangErrorCbDelegate cb)
+        public void SetErrorCallback(WangErrorCbDelegate? cb)
         {
             if (!IsValid) return;
             if (cb != null) _keptDelegates.Add(cb);

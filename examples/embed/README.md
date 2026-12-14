@@ -28,6 +28,17 @@ cargo build -p wang-embed --release
 
 C# 侧无需第三方依赖；`.NET 6+` / Unity 2021+ 均可编译。
 
+## Windows x64 .NET 冒烟
+
+仓库根目录使用 MSVC Rust 和已安装的 .NET SDK 8+：
+
+```powershell
+cargo build --locked -p wang-cli -p wang-embed
+pwsh -NoProfile -File ./tests/embed-dotnet-hot-reload.ps1
+```
+
+脚本用当前 CLI 打包三代真实 `.wanglib`，让 .NET 进程按路径载入当前 Windows DLL。一个实例内 `HotReload` 保留热状态，拒绝不兼容版本并继续服务；只有显式 `LoadBytecode` 才重新初始化全局变量。也验证 C# UTF-8 入参。该测试不等于 Unity/IL2CPP、移动设备或 WebGL 验收。
+
 ## Unity 接入步骤（桌面 / 移动端）
 
 1. 按目标平台构建上面的原生库，放到 `Assets/Plugins/<平台目录>/`，在 Inspector 里勾选对应 CPU 与操作系统。

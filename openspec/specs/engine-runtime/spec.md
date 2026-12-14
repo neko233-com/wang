@@ -113,3 +113,12 @@
 - 约束 4：单线程模式 MUST 不阻塞宿主线程；OS 线程协程池 gating 与 wasm32 协作调度队列属于 core 侧后续项。
 - 已落地（宿主模拟测试）：多实例隔离、domain reload、结构化错误回调、宿主函数绑定、热更成功 / 失败回滚、单线程 host 阻塞降级。
 - 未落地：容器值映射、FS 沙箱路径 capability 拦截、WebGL wasm 宿主桥接与浏览器内逐值一致验证。
+
+### Requirement: ER-dotnet-hot-reload — C# host hot and cold loads are distinct
+
+The C# host wrapper MUST route `HotReload` to `wang_embed_hot_reload` and `LoadBytecode` to the cold `wang_embed_load_bytecode` entry point.
+
+#### Scenario: A .NET host loads three runtime versions in one engine
+- **WHEN** it hot-loads compatible code followed by an incompatible archive
+- **THEN** compatible hot state is retained and the incompatible archive leaves the last compatible state serving
+- **AND** an explicit subsequent cold load initializes the newly loaded globals from scratch
