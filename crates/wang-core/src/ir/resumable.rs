@@ -1308,3 +1308,47 @@ fn prove_selector(
         _ => None,
     }
 }
+
+// Mutate the project's own registered plan: passing an unrelated clone to
+// matches() would exercise only project equality, not the graph verifier.
+#[cfg(test)]
+#[test]
+fn unit_pair_rejects_corrupt_graph() {
+    const INPUT: &str = include_str!("../../tests/support/typed_unit_two_joins.wang.txt");
+    if !super::TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let p = crate::driver::build_sources("main.wang", &[("main.wang".into(), INPUT.into())]).unwrap();
+    let key = format!("m{}::work", p.entry);
+    let valid = |program: &CheckedProject| {
+        let plan = program.continuation(&key).unwrap();
+        plan.unit_await.as_ref().unwrap().matches(program, &program.functions[&key], plan)
+    };
+    assert!(valid(&p));
+    let faults: &[fn(&mut ContinuationPlan)] = &[
+        |p| p.unit_tail.clear(),
+        |p| p.unit_tail[0] = p.unit_await.as_ref().unwrap().clone(),
+        |p| p.unit_tail[0].operand = p.unit_await.as_ref().unwrap().operand,
+        |p| p.unit_tail[0].subject_id = p.unit_await.as_ref().unwrap().subject_id,
+        |p| p.unit_tail[0].match_id = p.unit_await.as_ref().unwrap().match_id,
+        |p| p.unit_tail[0].binding = "first".into(),
+        |p| p.sites[1].pc = ResumePc::FIRST,
+        |p| p.sites[1].task_slot = 0,
+        |p| p.sites[0].edge = ResumeEdge::Stop,
+        |p| p.sites[1].edge = ResumeEdge::Jump(ResumePc::FIRST),
+        |p| p.sites[0].range.end -= 1,
+        |p| p.sites[0].new_spill_mask = 3,
+        |p| p.sites[1].incoming_mask = 3,
+        |p| p.sites[1].outgoing_mask = 0,
+        |p| p.sites[1].writeback_mask = 1,
+        |p| p.slots[1] = ResumeSlot::Scalar,
+        |p| p.spills.swap(1, 2),
+        |p| p.spills[1].ty = Type::Bool,
+        |p| p.spills[1].mutable = true,
+    ];
+    for (index, fault) in faults.iter().enumerate() {
+        let mut changed = (*p).clone();
+        fault(changed.resumable_tasks.get_mut(&key).unwrap());
+        assert!(!valid(&changed), "accepted stale graph mutation {index}");
+    }
+}

@@ -277,3 +277,174 @@ fn retained_join_still_uses_the_status_projection() {
     };
     assert_eq!(op.opcode(), "await.task.join.sync");
 }
+
+const TWO_JOINS: &str = include_str!("support/typed_unit_two_joins.wang.txt");
+const TWO_RACE: &str = include_str!("support/typed_unit_two_race.wang.txt");
+const TWO_WORKERS: &str = include_str!("support/typed_unit_two_workers.wang.txt");
+
+#[test]
+fn unit_pair_maps_distinct_deliveries_and_ordinary_spills_even_for_repeated_handles() {
+    let cases: &[(&str, &[(&str, &[&str])], usize)] = &[
+        (
+            TWO_JOINS,
+            &[
+                ("work", &["first_ok", "retained", "saved"]),
+                ("partial", &["a", "held", "saved"]),
+                ("final_trap", &["a", "held", "saved"]),
+                ("drain_two", &["started"]),
+            ],
+            8,
+        ),
+        (TWO_RACE, &[("waiter", &["a", "held"])], 1),
+        (TWO_WORKERS, &[("middle", &["a", "retained"])], 1),
+    ];
+    assert!(TWO_JOINS.contains("work(immediate, immediate, out, owner)"));
+    for &(source, workers, count) in cases {
+        let result = check(source);
+        if !TYPED_ASYNC_ENABLED {
+            assert!(result.is_err());
+            continue;
+        }
+        let p = result.unwrap();
+        assert_eq!(
+            (0..p.resolutions.len() as ExprId)
+                .filter_map(|id| p.async_start(id))
+                .count(),
+            count
+        );
+        for &(name, bindings) in workers {
+            let key = format!("m{}::{name}", p.entry);
+            let worker = &p.functions[&key];
+            let plan = p.continuation(&key).unwrap();
+            let [first, second] = plan.sites.as_slice() else {
+                panic!("not a pair")
+            };
+            let a = plan.unit_site(first.pc).unwrap();
+            let b = plan.unit_site(second.pc).unwrap();
+            assert!(a.matches(&p, worker, plan));
+            assert_eq!(plan.unit_await.as_ref(), Some(a));
+            assert_ne!(a.await_id, b.await_id);
+            assert_ne!(a.operand, b.operand);
+            assert_eq!((&*a.binding, &*b.binding), ("first", "second"));
+            assert_eq!(first.edge, ResumeEdge::Jump(second.pc));
+            assert_eq!(second.edge, ResumeEdge::Stop);
+            assert_eq!((first.task_slot, second.task_slot), (0, 1));
+            assert_eq!((plan.packed_targets(), plan.packed_edges()), (0x30004, 2));
+            assert_eq!(
+                plan.spills
+                    .iter()
+                    .map(|s| s.binding.as_str())
+                    .collect::<Vec<_>>(),
+                bindings
+            );
+            assert!(plan
+                .spills
+                .iter()
+                .all(|s| !matches!(s.ty, Type::PayloadEnum(_))));
+            let mask = (1i64 << bindings.len()) - 1;
+            assert_eq!(
+                (
+                    first.incoming_mask,
+                    first.new_spill_mask,
+                    first.outgoing_mask
+                ),
+                (0, mask, mask)
+            );
+            assert_eq!(
+                (
+                    second.incoming_mask,
+                    second.new_spill_mask,
+                    second.outgoing_mask
+                ),
+                (mask, 0, mask)
+            );
+        }
+        if source == TWO_JOINS {
+            for helper in ["signed", "divide", "consume", "never"] {
+                assert!(p.may_unwind_fallible_task(&format!("m{}::{helper}", p.entry)));
+            }
+        }
+    }
+}
+
+#[test]
+fn unit_pair_keeps_all_twelve_spills_and_rejects_a_thirteenth() {
+    let marker = "let outcome_second_ok = await second;";
+    let prefix = (0..9)
+        .map(|i| format!("let s{i} = {i}; "))
+        .collect::<String>();
+    let source = TWO_JOINS.replace(marker, &format!("{prefix}{marker}"));
+    let result = check(&source);
+    if TYPED_ASYNC_ENABLED {
+        let p = result.unwrap();
+        let key = format!("m{}::work", p.entry);
+        let plan = p.continuation(&key).unwrap();
+        assert!(plan
+            .unit_await
+            .as_ref()
+            .unwrap()
+            .matches(&p, &p.functions[&key], plan));
+        assert_eq!(plan.spills.len(), 12);
+        assert_eq!(plan.spills[11].binding, "s8");
+        assert_eq!(plan.sites[1].incoming_mask, 4095);
+    } else {
+        assert!(result.is_err());
+    }
+    let excess = source.replace(marker, &format!("let s9 = 9; {marker}"));
+    assert!(check(&excess).is_err());
+}
+
+#[test]
+fn unit_pair_rejects_unproved_operands_transfers_cleanup_and_aliases() {
+    for (old, new) in [
+        (
+            "outcome_second_ok = await second;",
+            "outcome_second_ok = await first;",
+        ),
+        (
+            "outcome_first_ok = await first;",
+            "outcome_first_ok = await second;",
+        ),
+        (
+            "outcome_second_ok = await second;",
+            "outcome_second_ok = await second.Join();",
+        ),
+        (
+            "let outcome_second_ok",
+            "let third = await first; let outcome_second_ok",
+        ),
+        (
+            "let outcome_second_ok",
+            "let escaped = outcome_first_ok; let outcome_second_ok",
+        ),
+        (
+            "let outcome_second_ok",
+            "let copied = retained.Clone(); let outcome_second_ok",
+        ),
+        (
+            "let outcome_second_ok",
+            "var mutable = 1; let outcome_second_ok",
+        ),
+        ("match (outcome_second_ok)", "match (outcome_first_ok)"),
+        ("out.TrySend(saved);", "out.Send(saved);"),
+        (
+            "return 28 / divisor;",
+            "Time.SleepMs(1); return 28 / divisor;",
+        ),
+        (
+            "out.TrySend(signed(second_ok, saved + retained.Get()));",
+            "out.Send(saved);",
+        ),
+        (
+            "work(immediate, immediate, out, owner);",
+            "Task.LaunchResumable(work, immediate, immediate, out, owner);",
+        ),
+    ] {
+        let changed = TWO_JOINS.replace(old, new);
+        assert_ne!(changed, TWO_JOINS);
+        let errors = check(&changed).unwrap_err();
+        if TYPED_ASYNC_ENABLED {
+            assert!(errors.iter().any(|e| e.span.is_some()), "{new}: {errors:?}");
+        }
+    }
+}
