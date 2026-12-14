@@ -132,3 +132,12 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 
 - 依据：`crates/wang-core/src/interp.rs`、`crates/wang-aot/src/lib.rs`。对照 `wang run examples/tour.wang` 与 `wang build-bin examples/tour.wang --backend native -o build/aot` 生成的本机可执行文件，不能用 VM 包替代。
 - 约束：解释器当前的已知缺口（无循环 GC、协程无结构化生命周期）不得被 AOT 复制，需在对齐清单中单独标注；`go` 协程输出行序受调度影响，不纳入逐字节 diff；时序相关输出（`Time.NowMs`、随机数）排除在对比外。
+
+### Requirement: R10-windows-consumer-embed — Limited BlackEngine Windows player ABI evidence
+
+The repository MUST supply an opt-in Windows x64 probe that reads the requested BlackEngine checkout and uses only the published Embed ABI to run the archive's real base-player entries. It MUST not change the consumer checkout or rely on generated C++ or compiler-private layouts. This evidence does not cover actual BlackEngine packaging, project gameplay, graphics or successful state migration.
+
+#### Scenario: An independent host consumes the real Windows base-player entry
+- **WHEN** the current Wang CLI builds the real `src/windows_player.wang` into a source archive and an independently compiled Windows host loads it with the matching Embed DLL
+- **THEN** the host verifies opaque class calls and lifetime, integer transitions, float presentation time, and a bounded geometry sequence
+- **AND** rejection of a damaged archive does not stop the installed code from updating its existing class state

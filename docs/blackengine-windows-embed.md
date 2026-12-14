@@ -1,0 +1,29 @@
+# BlackEngine Windows：先迁移 Wang 调用边界
+
+截至本次 Windows x64 验证，BlackEngine 的 `tools/windows/build.ps1` 仍执行 `build-cpp --emit-cpp`，并让 `emit-host.ps1` / `emit-game.ps1` 向同一个生成翻译单元追加平台宿主和运行时胶合。仅换成 `wang build-bin` 不会生成它需要的声明、对象或可追加的源码。旧脚本在维护方迁移前仍须使用[固定旧工具](aot.md#consumers)。
+
+## 已通过：真实基础 player 源码 → Wang Embed ABI
+
+| 现有调用 | Windows 宿主的公开 ABI 调用 |
+|---|---|
+| `windows_init()` 的 `WValue.obj` | 对归档入口调用 Wang 源级名字 `windows_init`，取 `wang_embed_result_handle`；从 `wang_embed_value_get_key` 读出 `color`，结束后释放句柄。 |
+| `windows_update(state, data, missing)` | 同引擎内把 class 结果作为 `WANG_KIND_HANDLE` 回传，输入走带长度 UTF-8 和布尔值；验证合法 RGB24 写入、非法值保留、缺失重置。 |
+| `windows_step(...8 个 int64)` / `windows_angle(ms)` | 按值传递有符号 64 位输入，分别读打包后的 int64 与 float64；输入期限、事件与未消费 tick 的编码保持不变。 |
+| `windows_geometry()` 的 `WValue.arr` | 获取结果句柄、先校验长度，再通过索引逐项读取有限的 float64，复制进宿主自有的 float32 数组并释放。实测基准场景 1077 个数值；这里没有窗口、GPU 或每帧零拷贝承诺。 |
+| 拒绝损坏的安装候选 | 同一引擎调用 `wang_embed_hot_reload`，损坏归档被拒绝后，旧代码和原持有的 class 句柄仍可更新。旧冒烟脚本的成功 DLL 换代与快照迁移不是此结果。 |
+
+验证脚本读取另一个仓库的实际 `src/windows_player.wang` 及其依赖，不提交或替换消费者源码。Windows x64 MSVC 开发者 PowerShell：
+
+```powershell
+cargo build --locked -p wang-cli -p wang-embed
+pwsh -NoProfile -File tests/blackengine-windows-embed.ps1 -BlackEngine <已授权的本机检出目录>
+```
+
+脚本只把 `.wanglib`、独立探针 EXE 和匹配的 Wang DLL 写入 Wang 的 `target`。探针 C++17 自行编译，仅使用 [Wang Embed C ABI](embedding.md)，不生成 C++、不调用后端私有符号。这是**原生宿主中的 VM**，不是 BlackEngine 原生 AOT 或完整 player。
+
+## 接下来需要消费者仓库一起改的边界
+
+- 正式接口应由工程声明名称、签名和版本，替换 `Select-String` 搜索 `fn_m0__*` 判断功能/配置的做法。C ABI 的运行时函数查找不替代公开签名和工程能力验证。
+- `BEGameCreate/Destroy/Speed/Frame` 可以分别映射到 Wang 函数、同引擎句柄与独立释放。真实项目还有 **68 个**带边界检查的 frame 数值，以及可选 sprites 的八元组、particles 和 duo；不能把基础几何的逐项读取当每帧性能方案。先用真实项目固定输入验证帧行为和成本，再决定是否为热路径增加一次调用的有界缓冲拷贝。
+- `BEGameSnapshot/Restore` 是消费者自身的 BES1/配置/哈希协议。Embed 句柄不是保存格式，也不保证成功替换后旧对象自行迁移。必须由消费者明确选择热状态来源、保留已有快照兼容承诺并验证成功换代与失败回退；不能把 Wang 的可移植标量记录直接当 BES1。
+- 资源打包、WGL/D3D12、窗口生命周期、签名验证、实际 EXE/MSI 与真实游戏回放仍归 BlackEngine。这个探针不替代它们，也不验证 Hub、Editor、其他平台或移动设备。

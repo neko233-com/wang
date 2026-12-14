@@ -20,4 +20,6 @@ Wang 已删除 wang2cpp、`build-cpp` 和 `--emit-cpp`。没有兼容别名，�
 - Android 的 `tools/pack-apk.wang.ps1` 给生成代码追加平台适配，再用 NDK 构建 `libblackengine.so`。
 - iOS 的 `tools/pack-ios.ps1`、Windows 的 `tools/windows/build.ps1` 和 Web 的 `web/compile-game.ps1` 依赖源码导出。重载、快照和预算脚本也需迁移。
 
+Windows 已有[真实基础 player 源码的嵌入 ABI 探针及迁移映射](blackengine-windows-embed.md)，不等于现有 player 脚本、GPU 或安装包已迁移。
+
 迁移后须用真实游戏验证打包、宿主入口、状态读取和重载。现有[移动 VM 方案](mobile-hot-update.md)并未替这些脚本完成迁移。Wang 离线 Playground APK 使用 WebView + Wasm，不能作为 BlackEngine 的验证证据。
