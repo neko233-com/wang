@@ -1,21 +1,42 @@
 use serde_json::Value;
-use std::{fs, path::PathBuf, process::Command, time::SystemTime};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::SystemTime,
+};
 
 struct Case(PathBuf);
 impl Case {
     fn new(source: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "wang-inspect-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        fs::write(path.join("main.wang"), source).unwrap();
-        Self(path)
+        let tick = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self::new_at(source, tick)
     }
+
+    fn new_at(source: &str, tick: u128) -> Self {
+        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        for _ in 0..32 {
+            let slot = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("wang-inspect-{}-{tick}-{slot}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    let case = Self(path);
+                    fs::write(case.0.join("main.wang"), source).unwrap();
+                    return case;
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("cannot create Wang test directory: {error}"),
+            }
+        }
+        panic!("cannot reserve a distinct Wang test directory after 32 attempts");
+    }
+
     fn query(&self, args: &[&str], ok: bool) -> Value {
         let run = Command::new(env!("CARGO_BIN_EXE_wang"))
             .current_dir(&self.0)
@@ -32,6 +53,26 @@ impl Case {
 impl Drop for Case {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn concurrent_cases_have_exclusive_directories_at_the_same_clock_tick() {
+    let cases = std::thread::scope(|scope| {
+        (0..16)
+            .map(|_| scope.spawn(|| Case::new_at("fn main() {}", 0)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let paths: std::collections::HashSet<_> = cases.iter().map(|case| &case.0).collect();
+    assert_eq!(paths.len(), cases.len());
+    for case in &cases {
+        assert_eq!(
+            fs::read_to_string(case.0.join("main.wang")).unwrap(),
+            "fn main() {}"
+        );
     }
 }
 
