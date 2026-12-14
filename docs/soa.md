@@ -1,4 +1,4 @@
-# soa：按列保存 int32 数据
+# soa：按列保存 int32 与 binary32 数据
 
 `import soa;` 无需外部依赖。表是共享的可变对象，向量是可复制的值。完整程序见 [粒子位置更新](../examples/soa.wang)。
 
@@ -66,6 +66,19 @@ AssertEq(table.get(1, 2), 41);
 
 两者操作半开区间 `[start, start + count)`，先检查所有列、行数和缓冲区长度。失败返回 false，整表保持不变。末尾的空区间合法，但列号仍需有效。源、目标可为同一列，每行用更新前的值计算一次。完整四行用 SIMD；末尾 1–3 行只读写各自的四字节，乘加用 int64 中间结果按 2³² 取模再转回有符号范围。成本随 count 线性增长，不分配临时列；不保证跨线程原子性。
 
+## 定长 binary32 原始列
+
+`soa.float32_column(rows)` 申请一个由 Wang 持有的定长缓冲区。每行使用正好 4 个连续小端字节，初始位型为 0。`get_bits(row)` 与 `set_bits(row, uint32)` 直接读写 IEEE-754 binary32 位型，不把数字强制转换为整数；符号零、无穷、次正规数以及 NaN 的符号和负载均原样保留。
+
+```wang
+let column = soa.float32_column(1000000);
+column.set_bits(0, 1069547520); // 1.5 的 binary32 位型
+AssertEq(column.get_bits(0), 1069547520 as uint32);
+AssertEq(column.data.Len(), 4000000);
+```
+
+100 万行的有效负载是 4,000,000 字节，不包含列对象、缓冲区头部和 native 字节运行时使用的额外终止字节。越界行或伪造的长度在访问前报错。本节不代表 `[float32]` 改用相同物理布局，也不提供数值 float32 与位型间的转换。无需裸指针，原有 int32 列仍独立使用。
+
 ## 可复现的 10,000 帧粒子回放
 
 [particle_replay.wang](../examples/particle_replay.wang) 用 8 个粒子、四列 `x/y/vx/vy`，按行从种子 233 生成初始条件。每步按 `1, 2, 3` 周期推进整数时间。输出 `帧号:加权X:加权Y`，权重依次为 1 到 8。设第 n 帧的累计时间为 `t = 6 * (n / 3) + r * (r + 1) / 2`，其中 `r = n % 3`，除法取整数商。每帧分别断言两轴加权和为 `6617 + 55*t`、`-8726 - 43*t`，不能仅凭两个后端结果一致就通过。
@@ -83,4 +96,4 @@ if ((Get-Content "$out/vm.txt").Count -ne 10000) { throw 'Incomplete replay' }
 if ((Get-FileHash "$out/vm.txt").Hash -ne (Get-FileHash "$out/native.txt").Hash) { throw 'Replay mismatch' }
 ```
 
-这个摘要只覆盖固定输入的两轴加权和，不是所有状态的无碰撞校验。当前仅覆盖 int32 列和 int32x4 值，不代表浮点确定性、外部 C ABI、引擎实测或特定 CPU 加速倍数。
+这个摘要只覆盖固定输入的两轴加权和，不是所有状态的无碰撞校验。这项回放仅覆盖 int32 列和 int32x4 值，不代表浮点确定性、外部 C ABI、引擎实测或特定 CPU 加速倍数。

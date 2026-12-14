@@ -149,3 +149,39 @@ pub fn int32_table(rows: int32, columns: int32) -> Int32Table {
     let layout = int32_layout(rows, columns);
     return wrap_int32(layout, Bytes.New(layout.size));
 }
+
+// One owned, fixed byte buffer: one little-endian IEEE-754 binary32 word per row.
+// The bit interface does not widen to float64 or quiet/canonicalize NaNs.
+pub class Float32Column {
+    readonly rows: int32;
+    readonly data: bytes;
+
+    fn bit_offset(row: int32) -> int32 {
+        if (self.rows < 0 || self.rows > 536870911 || self.data.Len() != self.rows * 4) {
+            Panic("soa: invalid float32 column backing");
+            return -1;
+        }
+        if (row < 0 || row >= self.rows) {
+            Panic("soa: float32 row out of bounds");
+            return -1;
+        }
+        return row * 4;
+    }
+
+    pub fn get_bits(row: int32) -> uint32 {
+        let at = self.bit_offset(row);
+        if (at < 0) { return 0; }
+        return binary.read_le(self.data, at, 4) as uint32;
+    }
+
+    pub fn set_bits(row: int32, bits: uint32) {
+        let at = self.bit_offset(row);
+        if (at < 0) { return; }
+        binary.write_le(self.data, at, 4, bits as int64);
+    }
+}
+
+pub fn float32_column(rows: int32) -> Float32Column {
+    let size = byte_count(rows, 1);
+    return new Float32Column { rows: rows, data: Bytes.New(size) };
+}

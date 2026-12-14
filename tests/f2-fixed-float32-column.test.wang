@@ -1,0 +1,51 @@
+import soa;
+
+@test
+fn float32_raw_words_are_little_endian_and_lossless() {
+    let column = soa.float32_column(6);
+    column.set_bits(0, 1069547520);
+    column.set_bits(1, 2147483648);
+    column.set_bits(2, 1);
+    column.set_bits(3, 2139095040);
+    column.set_bits(4, 2139099700);
+    column.set_bits(5, 4290847557);
+    AssertEq(Crypto.HexEncode(column.data), "0000c03f00000080010000000000807f3412807f4523c1ff");
+    AssertEq(column.get_bits(0), 1069547520 as uint32);
+    AssertEq(column.get_bits(1), 2147483648 as uint32);
+    AssertEq(column.get_bits(2), 1 as uint32);
+    AssertEq(column.get_bits(3), 2139095040 as uint32);
+    AssertEq(column.get_bits(4), 2139099700 as uint32);
+    AssertEq(column.get_bits(5), 4290847557 as uint32);
+
+    var bits: uint32 = 233;
+    for i in 0..128 {
+        bits = bits * 1664525 + 1013904223;
+        column.set_bits(2, bits);
+        AssertEq(column.get_bits(2), bits);
+    }
+}
+
+@test
+fn a_million_float32_rows_use_four_million_payload_bytes() {
+    let column = soa.float32_column(1000000);
+    AssertEq(column.rows, 1000000);
+    AssertEq(column.data.Len(), 4000000);
+    AssertEq(column.get_bits(500000), 0 as uint32);
+    column.set_bits(999999, 4294967295);
+    AssertEq(column.get_bits(999999), 4294967295 as uint32);
+    AssertEq(column.get_bits(999998), 0 as uint32);
+    AssertEq(column.data.Get(3999995), 0);
+    AssertEq(column.data.Get(3999996), 255);
+    AssertEq(column.data.Get(3999999), 255);
+}
+
+@test
+fn float32_column_and_existing_int32_columns_use_separate_backing() {
+    let float_column = soa.float32_column(1);
+    let int_table = soa.int32_table(1, 1);
+    AssertEq(soa.float32_column(0).data.Len(), 0);
+    float_column.set_bits(0, 1069547520);
+    int_table.set(0, 0, -19);
+    AssertEq(float_column.get_bits(0), 1069547520 as uint32);
+    AssertEq(int_table.get(0, 0), -19);
+}
