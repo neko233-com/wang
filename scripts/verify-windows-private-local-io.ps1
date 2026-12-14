@@ -40,7 +40,8 @@ try {
     $p=[Diagnostics.Process]::Start($si)
     function Mark($wanted) {
         $line=$p.StandardOutput.ReadLineAsync()
-        if(!$line.Wait(5000) -or $line.Result -cne $wanted) {
+        if(!$line.Wait(5000)) { throw "timed out waiting for private I/O marker $wanted" }
+        if($line.Result -cne $wanted) {
             $detail=if($p.HasExited){"exit=$($p.ExitCode), stderr=$($p.StandardError.ReadToEnd())"}else{"running"}
             throw "expected $wanted / got $($line.Result): $detail"
         }
