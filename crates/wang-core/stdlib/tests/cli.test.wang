@@ -110,3 +110,72 @@ fn progress_zero_width_preserves_exact_percent() {
     bar.advance(1);
     AssertEq(cli.strip_ansi(bar.render()), "count [] 100%");
 }
+
+@test
+fn cursor_commands_do_not_consume_labels() {
+    let value = cli.clear_screen() + cli.hide_cursor() + "OK" + cli.show_cursor();
+    AssertEq(cli.strip_ansi(value), "OK");
+    AssertEq(cli.visible_len(value), 2);
+    AssertEq(cli.strip_ansi(cli.move_to(3, 12) + "茶" + cli.home()), "茶");
+    AssertEq(cli.strip_ansi(cli.hide_cursor() + cli.show_cursor()), "");
+}
+
+@test
+fn links_keep_visible_labels_and_original_styling() {
+    let label = "图🙂e\u{0301}";
+    let styled = cli.bold(cli.rgb_fg(label, 9, 11, 244));
+    let address = "https://example.test/图;m?query=HJK";
+    let link = cli.hyperlink(styled, address);
+    let original = link.AsBytes();
+    AssertEq(cli.strip_ansi("[" + link + "]"), "[" + label + "]");
+    AssertEq(cli.visible_len(link), 4);
+    AssertEq(link.AsBytes(), original);
+    AssertEq(cli.strip_ansi(cli.underline(link) + cli.hyperlink("", address)), label);
+    AssertEq(cli.strip_ansi(cli.hyperlink("A", "") + cli.hyperlink("B", address)), "AB");
+}
+
+@test
+fn unknown_or_incomplete_controls_stay_literal() {
+    let e = "\u{001b}";
+    let csi = e + "[31";
+    let osc = e + "]8;;https://example.test/";
+    AssertEq(cli.strip_ansi("A" + e), "A" + e);
+    AssertEq(cli.strip_ansi(csi), csi);
+    AssertEq(cli.strip_ansi(osc + "图"), osc + "图");
+    AssertEq(cli.strip_ansi(osc + e), osc + e);
+    AssertEq(cli.strip_ansi(osc + "\n" + e + "\\"), osc + "\n" + e + "\\");
+    AssertEq(cli.strip_ansi(e + "[?25xmessage"), e + "[?25xmessage");
+    AssertEq(cli.strip_ansi(e + "[1XHello"), e + "[1XHello");
+    AssertEq(cli.strip_ansi(osc + cli.red("OK")), osc + "OK");
+    AssertEq(cli.strip_ansi(csi + cli.bold("A")), csi + "A");
+    AssertEq(cli.strip_ansi(e + "[2Kdone"), "done");
+}
+
+@test
+fn padding_uses_one_scalar_gap_and_preserves_controls() {
+    let link = cli.hyperlink("🙂", "https://example.test/");
+    let styled = cli.hide_cursor() + link + cli.show_cursor();
+    AssertEq(cli.pad_right(styled, 4), styled + "   ");
+    AssertEq(cli.pad_left(styled, 4), "   " + styled);
+    AssertEq(cli.center(styled, 4), " " + styled + "  ");
+    AssertEq(cli.center(styled, 1), styled);
+    let low: int64 = -9223372036854775807 - 1;
+    AssertEq(cli.pad_right(styled, low), styled);
+    AssertEq(cli.pad_left(styled, low), styled);
+    AssertEq(cli.center(styled, low), styled);
+    AssertEq(cli.pad_right("\u{001b}[", 3), "\u{001b}[ ");
+    AssertEq(cli.strip_ansi(cli.pad_left(cli.hide_cursor(), 3)), "   ");
+    AssertEq(cli.visible_len(cli.center(styled, 257)), 257);
+}
+
+@test
+fn table_aligns_cursor_and_link_cells() {
+    let table = cli.table(["A", "B"], true);
+    let name = cli.hide_cursor() + cli.hyperlink(cli.cyan("茶"), "https://example.test/a") + cli.show_cursor();
+    table.add_row([name, "1"]);
+    table.add_row(["abc", "2"]);
+    let line = "+-----+---+";
+    let expected = line + "\n| A   | B |\n" + line + "\n| 茶   | 1 |\n| abc | 2 |\n" + line;
+    AssertEq(cli.strip_ansi(table.render()), expected);
+    AssertEq(cli.strip_ansi(table.render()), expected);
+}

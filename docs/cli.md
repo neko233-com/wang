@@ -20,6 +20,23 @@
 
 `[planned]`：raw 键盘事件、alternate-screen 生命周期、鼠标事件、Bubble Tea 式 `Program` 事件循环。Wang 当前没有一等函数值，`update/view` 循环要等函数值落地。
 
+## 可见标签和对齐
+
+`strip_ansi(text)` 去掉本包产生的完整样式、清屏、定位、显示和隐藏光标指令，以及 `hyperlink` 的起止标记；保留链接标签与周边文本。可以互相嵌套，例如：
+
+```wang
+let label = cli.hide_cursor() + cli.hyperlink(cli.bold("图🙂"), "https://example.test/a") + cli.show_cursor();
+AssertEq(cli.strip_ansi(label), "图🙂");
+AssertEq(cli.visible_len(label), 2);
+AssertEq(cli.strip_ansi(cli.center(label, 5)), " 图🙂  ");
+```
+
+- 长度按 Unicode 标量计数：汉字和单个表情各算一，组合附加符单独计数。不是字素数或终端的实际显示列数。表格使用相同规则。
+- 支持 ESC 加 `[`，接零个或多个 ASCII 数字或分号，再接 `m`、`H`、`J` 或 `K`；也支持 ESC 加 `[?25h` 或 `[?25l`。链接标记仅识别 ESC 加 `]8;;`、地址（可为空，不含 ASCII C0 控制字符或 DEL）和 ESC 加反斜杠。
+- 不完整、不认识的序列按字面保留当前 ESC，再从下一字节继续；后续完整指令仍能独立识别。**不能作为安全净化器**，不要把不可信文本或地址直接输出到终端。旧版本可能丢掉这些 ESC 或吞掉后续文字，升级后应检查依赖这种行为的日志处理代码。
+- `pad_left`、`pad_right`、`center` 保留原样式，只计算一次要补的空格数。居中余下的一个空格加在右侧。宽度非正或已足够时返回原文；若预计结果（含样式）的 UTF-8 字节数超过 2147483647，构造空格前触发 `Panic`。这是可表示范围，不是可用内存保证，调用方仍要限制实际输出大小。
+- 含 ESC 的输入使用 UTF-8 副本扫描；不增加模块依赖或终端操作。使用新版编译器重新构建程序和归档以获得修复。见 [Windows 局部验证](../openspec/changes/measure-cli-control-labels/verification.md)。
+
 ## 进度计数
 
 `cli.progress(total, width, label)` 从零开始。正总量下，`advance(amount)` 支持正负 int64：超过总量停在终点，撤回过多停在零点。触及任一端后仍可向相反方向移动。总量非正时保持零进度。
