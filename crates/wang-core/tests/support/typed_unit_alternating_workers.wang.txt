@@ -1,0 +1,85 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn score(ready: bool, i: int) -> int {
+    if ready { return 10 + i; }
+    return -10 - i;
+}
+
+fn mark_next(i: int) {
+    if i == 0 { Io.Println("odd target pending"); }
+    if i == 3 { Io.Println("alternating exit pending"); }
+}
+
+fn must(value: bool) {
+    if !value { Panic("invalid alternating delivery"); }
+}
+
+async fn alternate(first: Task, left: Task, right: Task, last: Task) {
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(start);
+    var sum = 0;
+    Io.Println("even target pending");
+    for i in 0..4 {
+        let outcome_ready = await match (i % 2 == 0) {
+            true => left,
+            false => right,
+        };
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        let value = score(ready, i);
+        sum += value;
+        Io.Println(value);
+        mark_next(i);
+    }
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(done && sum == 2);
+    Io.Println("alternating converged");
+}
+
+fn main() {
+    let ready: Channel<int> = Channel.Create(4);
+    let ga: Channel<int> = Channel.Create(1);
+    let gl: Channel<int> = Channel.Create(1);
+    let gr: Channel<int> = Channel.Create(1);
+    let gz: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let l = Task.Launch(gated, ready, gl);
+    let r = Task.Launch(gated, ready, gr);
+    let z = Task.Launch(gated, ready, gz);
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    let pending = alternate(a, l, r, z);
+    Io.Println("alternating baseline");
+    while !Fs.Exists("alternating-release-first") { Time.SleepMs(2); }
+    ga.Send(1);
+    while !Fs.Exists("alternating-release-even") { Time.SleepMs(2); }
+    Assert(l.Cancel());
+    Assert(!l.Join());
+    while !Fs.Exists("alternating-release-odd") { Time.SleepMs(2); }
+    Assert(!r.IsDone());
+    gr.Send(1);
+    while !Fs.Exists("alternating-release-final") { Time.SleepMs(2); }
+    gz.Send(1);
+    Assert(pending.Join());
+    Assert(a.Join());
+    Assert(r.Join());
+    Assert(z.Join());
+}
