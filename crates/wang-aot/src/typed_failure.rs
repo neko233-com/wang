@@ -275,7 +275,7 @@ fn unit_failure_private_entries_and_ordered_observers() {
     assert!(permit.is_pair() && !permit.is_sibling());
     assert!(compiler.fn_key_of(&root_plan.arguments()[0]).is_none());
     let body = executable_body(p, scope).unwrap().unwrap();
-    let [first, second] = body.instructions else {
+    let [first, second] = body.instructions.as_ref() else {
         panic!("not two sends")
     };
     let [Statement::Evaluate(a), Statement::Evaluate(b)] = [&first.op, &second.op] else {
