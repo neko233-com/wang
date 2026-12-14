@@ -2051,7 +2051,6 @@ impl<'a> AotCompiler<'a> {
         let plan = self.program.continuation(key).cloned().ok_or("AOT missing checked continuation")?;
         let f = self.program.functions.get(key).cloned().ok_or("AOT missing async worker")?;
         self.validate_child_plan(&f, &plan)?;
-        self.validate_unit_plan(&f, &plan)?;
         let ptr = self.module.target_config().pointer_type();
         let mut body_sig = self.funcs.get(key).ok_or("AOT missing emitted async worker")?.1.clone();
         body_sig.params.extend([AbiParam::new(types::I8), AbiParam::new(ptr)]);
@@ -2207,8 +2206,18 @@ impl<'a> AotCompiler<'a> {
         if typed != (plan.child_start.is_some() || plan.unit_await.is_some()) {
             return Err("typed consumer must use its checked direct start".into());
         }
-        let params = self.program.functions[key].params.clone();
-        if captures.len() != plan.slots.len() { return Err("resumable capture count mismatch".into()); }
+        let worker = &self.program.functions[key];
+        if captures.len() != plan.slots.len() || captures.len() != worker.params.len() || captures.len() > RESUME_SLOTS {
+            return Err("resumable capture count mismatch".into());
+        }
+        // Certify the Unit capture shape before reading or retaining arguments,
+        // including a repeated call that reuses an already emitted thunk.
+        let targets = if plan.unit_await.is_some() {
+            self.checked_unit_targets(worker, &plan)?
+        } else {
+            plan.packed_targets()
+        };
+        let params = worker.params.clone();
         let zero = builder.ins().iconst(types::I64, 0);
         let mut values = [zero; RESUME_SLOTS];
         for (i, (expr, (_, ty))) in captures.iter().zip(&params).enumerate() {
@@ -2251,11 +2260,6 @@ impl<'a> AotCompiler<'a> {
         let thunk = self.module.declare_func_in_func(thunk, builder.func);
         let entry = builder.ins().func_addr(self.module.target_config().pointer_type(), thunk);
         let count = builder.ins().iconst(types::I64, plan.sites.len() as i64);
-        let targets = if plan.unit_await.is_some() {
-            plan.packed_targets() | typed_unit::UNIT_FLAG
-        } else {
-            plan.packed_targets()
-        };
         let targets = builder.ins().iconst(types::I64, targets);
         let edges = builder.ins().iconst(types::I64, plan.packed_edges());
         let task = self.call_runtime(builder, self.runtime.task_spawn_resumable,
