@@ -78,9 +78,11 @@ impl Drop for Fixture {
             "wang.lock",
             "probe.wanglib",
             "probe.pack.json",
+            "also.json",
         ] {
             let _ = fs::remove_file(self.0.join(name));
         }
+        let _ = fs::remove_dir(self.archive());
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -184,4 +186,114 @@ fn main() { Io.Println(price.add("0.1", "0.2")); }"#,
     let first = checked_outputs(&fixture, &expected);
     cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false).unwrap();
     assert_eq!(checked_outputs(&fixture, &expected), first);
+}
+
+// The critical assertion concerns files only. Neither entry executes a
+// library, uses provenance, or starts the archive watcher.
+fn publish_pair(fixture: &Fixture, direct: bool) -> Result<(), String> {
+    if direct {
+        cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false)
+    } else {
+        fixture.build(None)
+    }
+}
+
+fn no_pair_staging(fixture: &Fixture) {
+    assert!(fs::read_dir(&fixture.0).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".wanglib-")));
+}
+
+#[cfg(windows)]
+#[test]
+fn library_pair_locked_report_preserves_the_archive_until_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for direct in [true, false] {
+        let fixture = Fixture::new("fn main() { let value = 11; }", "");
+        let manifest = fixture.archive().with_extension("pack.json");
+        publish_pair(&fixture, direct).unwrap();
+        let before = checked_outputs(&fixture, &["main.wang"]);
+        fs::write(
+            fixture.0.join("wang.toml"),
+            "[package]\nname='proof_b'\nentry='main.wang'\n",
+        )
+        .unwrap();
+        fs::write(fixture.0.join("main.wang"), "fn main() { let value = 22; }").unwrap();
+
+        let reader = fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&manifest)
+            .unwrap();
+        let err = publish_pair(&fixture, direct).unwrap_err();
+        assert!(err.contains("probe.pack.json"), "{err}");
+        assert_eq!(checked_outputs(&fixture, &["main.wang"]), before);
+        no_pair_staging(&fixture);
+        drop(reader);
+
+        publish_pair(&fixture, direct).unwrap();
+        let after = checked_outputs(&fixture, &["main.wang"]);
+        assert_ne!(after.0, before.0);
+        assert_ne!(after.1, before.1);
+        let report: serde_json::Value = serde_json::from_slice(&after.1).unwrap();
+        assert_eq!(report["package"], "proof_b");
+        assert_eq!(report["target"], "wanglib-server");
+        publish_pair(&fixture, !direct).unwrap();
+        assert_eq!(checked_outputs(&fixture, &["main.wang"]), after);
+        no_pair_staging(&fixture);
+    }
+}
+
+#[test]
+fn library_pair_failed_final_rename_restores_old_or_absent_report() {
+    for direct in [true, false] {
+        let fixture = Fixture::new("fn main() {}", "");
+        let out = fixture.archive();
+        let sidecar = out.with_extension("pack.json");
+        // An existing directory forces the final rename to fail after the
+        // sidecar is prepared, independently of platform sharing behavior.
+        fs::create_dir(&out).unwrap();
+        let err = publish_pair(&fixture, direct).unwrap_err();
+        assert!(
+            err.starts_with("cannot replace ") && err.contains("probe.wanglib"),
+            "{err}"
+        );
+        assert!(!sidecar.try_exists().unwrap());
+        no_pair_staging(&fixture);
+
+        for bytes in [vec![], b"old".to_vec(), vec![b'X'; 4096]] {
+            fs::write(&sidecar, &bytes).unwrap();
+            let err = publish_pair(&fixture, direct).unwrap_err();
+            assert!(
+                err.starts_with("cannot replace ") && !err.contains("additionally"),
+                "{err}"
+            );
+            assert!(out.is_dir());
+            assert_eq!(fs::read(&sidecar).unwrap(), bytes);
+            no_pair_staging(&fixture);
+        }
+        fs::remove_dir(&out).unwrap();
+        publish_pair(&fixture, direct).unwrap();
+        checked_outputs(&fixture, &["main.wang"]);
+        no_pair_staging(&fixture);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn library_pair_refuses_a_multiply_linked_report_before_publication() {
+    let fixture = Fixture::new("fn main() {}", "");
+    publish_pair(&fixture, true).unwrap();
+    let before = checked_outputs(&fixture, &["main.wang"]);
+    let manifest = fixture.archive().with_extension("pack.json");
+    let sibling = fixture.0.join("also.json");
+    fs::hard_link(&manifest, &sibling).unwrap();
+    fs::write(fixture.0.join("main.wang"), "fn main() { let value = 2; }").unwrap();
+    let err = publish_pair(&fixture, false).unwrap_err();
+    assert!(err.contains("more than one link"), "{err}");
+    assert_eq!(fs::read(&sibling).unwrap(), before.1);
+    assert_eq!(checked_outputs(&fixture, &["main.wang"]), before);
+    no_pair_staging(&fixture);
 }

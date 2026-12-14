@@ -809,9 +809,8 @@ fn cmd_build_lib_inner(
     module_profile: Option<&str>,
 ) -> Result<(), String> {
     let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
-    let archive = wang_core::wanglib::pack_for_target(&build, out, target)?;
-    let manifest = archive.with_extension("pack.json");
-    write_pack_manifest(&build, &manifest, "lib", &format!("wanglib-{}", target.tag()), None)?;
+    let report = pack_manifest(&build, "lib", &format!("wanglib-{}", target.tag()), None)?;
+    wang_core::wanglib::pack_for_target_with_manifest(&build, out, target, &report)?;
     Ok(())
 }
 
@@ -1624,13 +1623,12 @@ fn validate_binary_mode(mode: &str) -> Result<(), String> {
     }
 }
 
-fn write_pack_manifest(
+fn pack_manifest(
     build: &Build,
-    path: &Path,
     mode: &str,
     target: &str,
     retention: Option<serde_json::Value>,
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
     let mut doc = serde_json::json!({
         "format": "wang-pack/1",
         "package": build.name,
@@ -1645,11 +1643,22 @@ fn write_pack_manifest(
     if let Some(report) = retention {
         doc["retention"] = report;
     }
+    serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())
+}
+
+fn write_pack_manifest(
+    build: &Build,
+    path: &Path,
+    mode: &str,
+    target: &str,
+    retention: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let bytes = pack_manifest(build, mode, target, retention)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
     }
-    std::fs::write(path, serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?)
+    std::fs::write(path, bytes)
         .map_err(|e| format!("cannot write {}: {}", path.display(), e))
 }
 
