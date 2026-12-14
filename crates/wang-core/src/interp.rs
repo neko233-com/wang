@@ -13,6 +13,8 @@ mod typed_drain;
 #[cfg(not(target_arch = "wasm32"))]
 mod typed_failure;
 #[cfg(not(target_arch = "wasm32"))]
+mod typed_ancestor;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use typed_drain::{DrainPermit, JobPermit};
 
 use crate::analysis::AnalysisSink;
@@ -360,6 +362,31 @@ impl Drop for ScopePermit {
     }
 }
 
+// The queued callback and a suspended continuation have distinct grants.
+// Bind to the new Task before registration can enqueue an immediate Ready.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum ResumePermit {
+    Drain(DrainPermit),
+    Ancestor(typed_ancestor::Child),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ResumePermit {
+    pub(crate) fn bind_frame(&mut self, id: i64) {
+        match self {
+            Self::Drain(permit) => permit.bind_frame(id),
+            Self::Ancestor(permit) => permit.bind_frame(id),
+        }
+    }
+
+    pub(crate) fn install<H: Host>(self, vm: &mut Vm<H>) {
+        match self {
+            Self::Drain(permit) => vm.drain_permit = Some(permit),
+            Self::Ancestor(permit) => vm.ancestor_child = Some(permit),
+        }
+    }
+}
+
 pub struct Vm<H: Host> {
     project: Option<Arc<CheckedProject>>,
     host: H,
@@ -390,6 +417,12 @@ pub struct Vm<H: Host> {
     failure_root: Option<typed_failure::FailureRoot>,
     #[cfg(not(target_arch = "wasm32"))]
     failure_job: Option<typed_failure::Entry>,
+    #[cfg(not(target_arch = "wasm32"))]
+    ancestor_driver: Option<typed_ancestor::Driver>,
+    #[cfg(not(target_arch = "wasm32"))]
+    ancestor_parent: Option<typed_ancestor::Parent>,
+    #[cfg(not(target_arch = "wasm32"))]
+    ancestor_child: Option<typed_ancestor::Child>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
@@ -446,6 +479,12 @@ impl<H: Host> Vm<H> {
             failure_root: None,
             #[cfg(not(target_arch = "wasm32"))]
             failure_job: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ancestor_driver: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ancestor_parent: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ancestor_child: None,
             rng_state: seed | 1,
             #[cfg(not(target_arch = "wasm32"))]
             fs_grants: Arc::default(),
@@ -648,6 +687,16 @@ impl<H: Host> Vm<H> {
                 AwaitProjection::Join
             };
             if crate::ir::TYPED_ASYNC_ENABLED {
+                let ancestor = project.async_ancestor_for(&key).filter(|a| key == a.child_key());
+                if ancestor.is_some() || self.ancestor_child.is_some() {
+                    let (grant, a) = self.ancestor_child.as_mut().zip(ancestor).ok_or_else(invalid)?;
+                    if !self.in_worker || pc != crate::ir::ResumePc::FIRST || site.task_slot != 0
+                        || init.id != a.await_id() || operand.id != a.operand()
+                        || !grant.accept(&project, a, self.current_task, self.cancel_flag.as_ref(), captures, result)
+                    {
+                        return Err(invalid());
+                    }
+                }
                 let edge = typed_drain::NestedEdge::lookup(&project, &key)
                     .filter(|d| key == d.parent);
                 if edge.is_some() || self.drain_permit.is_some() {
@@ -1322,6 +1371,7 @@ impl<H: Host> Vm<H> {
             }
             if let Some(p) = project.as_deref() {
                 self.enter_failure_job(p, &key, &args, module, call_span)?;
+                self.enter_ancestor_job(p, &key, &args, module, call_span)?;
             }
             let scope = project.as_ref().and_then(|p| p.async_scope_parent(&key));
             match (&mut self.scope_permit, scope) {
@@ -1584,6 +1634,7 @@ impl<H: Host> Vm<H> {
         if self.call_depth == 2 {
             // Close only outstanding private waits before main drains workers.
             drop(self.failure_root.take());
+            drop(self.ancestor_driver.take());
         }
         self.packed_local_words.leave(parent);
         outcome
@@ -1985,7 +2036,13 @@ impl<H: Host> Vm<H> {
             };
             let drain = crate::ir::TYPED_ASYNC_ENABLED.then(|| typed_drain::NestedEdge::lookup(&program, &key)).flatten();
             let grant = match drain {
-                Some(edge) => self.drain_frame_entry(edge, &key, direct, &slots, module, span)?,
+                Some(edge) => self.drain_frame_entry(edge, &key, direct, &slots, module, span)?
+                    .map(ResumePermit::Drain),
+                None if crate::ir::TYPED_ASYNC_ENABLED => match program.async_ancestor_for(&key) {
+                    Some(a) => Some(ResumePermit::Ancestor(
+                        self.ancestor_frame_entry(a, &key, direct, &slots, module, span)?)),
+                    None => None,
+                },
                 None => None,
             };
             let nested_leaf = drain.is_some() && grant.is_none();
@@ -2619,6 +2676,9 @@ impl<H: Host> Vm<H> {
         #[cfg(not(target_arch = "wasm32"))]
         if crate::ir::TYPED_ASYNC_ENABLED {
             let project = self.project.as_deref().expect("checked call");
+            if project.async_ancestor_site(expr.id).is_some_and(|a| expr.id != a.start()) {
+                return self.eval_ancestor_call(module, scopes, expr, plan);
+            }
             if project.async_failure_site(expr.id).is_some_and(|f| {
                 expr.id != f.parent_start() && expr.id != f.leaf_start()
             }) {
