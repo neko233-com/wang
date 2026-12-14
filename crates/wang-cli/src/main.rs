@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use wang_core::analysis::{AnalysisSink, AnalysisState};
-use wang_core::driver::{build_project, Build, SourceWatchSession, WatchCheckStats};
+use wang_core::driver::{build_project, Build, SourceWatchError, SourceWatchSession, WatchCheckStats};
 use wang_core::checker::WatchBodyStats;
 use wang_core::loader::ParseStats;
 use wang_core::formatter::{format_source, validate_syntax};
@@ -559,55 +559,19 @@ fn compile_with_cache(
     module_profile: Option<&str>,
     session: Option<&mut SourceWatchSession>,
 ) -> Result<Build, ()> {
-    let project = match Project::discover(path) {
-        Ok(project) => project,
-        Err(e) => {
-            eprintln!("{}", e);
-            return Err(());
-        }
-    };
-    if let Err(e) = validate_profile(&project, module_profile) {
-        eprintln!("{}", e);
-        return Err(());
+    if let Some(session) = session {
+        return session.build_path(path, module_profile).map_err(|error| match error {
+            SourceWatchError::Setup(message) => eprintln!("{message}"),
+            SourceWatchError::Checked(diags) => print_diagnostics(&diags),
+        });
     }
-    let built = match session {
-        Some(session) => session.build_project(&project, module_profile),
-        None => build_project(&project, module_profile),
-    };
-    match built {
-        Ok(build) => Ok(build),
-        Err(diags) => {
-            print_diagnostics(&diags);
-            Err(())
-        }
-    }
+    let project = Project::discover(path).map_err(|e| eprintln!("{e}"))?;
+    validate_profile(&project, module_profile).map_err(|e| eprintln!("{e}"))?;
+    build_project(&project, module_profile).map_err(|diags| print_diagnostics(&diags))
 }
 
-/// Reject an unknown `--profile` name up front; lists the profiles declared
-/// in the manifest's `[modules.profiles]`.
 fn validate_profile(project: &Project, profile: Option<&str>) -> Result<(), String> {
-    let Some(name) = profile else {
-        return Ok(());
-    };
-    if project.manifest.modules.profiles.contains_key(name) {
-        return Ok(());
-    }
-    let available: Vec<&str> = project
-        .manifest
-        .modules
-        .profiles
-        .keys()
-        .map(|k| k.as_str())
-        .collect();
-    Err(format!(
-        "unknown module profile `{}`; available profiles: {}",
-        name,
-        if available.is_empty() {
-            "(none)".to_string()
-        } else {
-            available.join(", ")
-        }
-    ))
+    project.validate_profile(profile)
 }
 
 fn cmd_run(

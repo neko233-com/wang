@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use wang_core::driver::{build_project, build_project_cached, Build, SourceWatchSession, WatchCheckStats};
+use wang_core::driver::{build_project, build_project_cached, Build, SourceWatchError, SourceWatchSession, WatchCheckStats};
 use wang_core::loader::{ParseCache, ParseStats};
 use wang_core::manifest::{Dependency, Manifest, ModuleProfile, Project};
 use wang_core::{BufferHost, Vm};
@@ -431,6 +431,197 @@ fn main() { Io.Println(clean.value(dirty.get())); }
     assert_eq!(warm, cold);
     assert_eq!(session.body_stats().unwrap().replayed, 0);
     assert_eq!(output(global), "5\n");
+}
+
+fn root_manifest(entry: &str) -> String {
+    format!("[package]\nname = 'watch'\nentry = '{entry}.wang'\n")
+}
+
+fn root_entry_probe() -> Probe {
+    let root = Probe::new();
+    root.write("main.wang", "fn main() { Io.Println(1); }");
+    root.write("value.wang", "fn main() { Io.Println(2); }");
+    root.write("other.wang", "fn main() { Io.Println(3); }");
+    root
+}
+
+#[test]
+fn source_watch_root_first_capture_records_actual_entry_or_confirmed_absence() {
+    for present in [true, false] {
+        let root = root_entry_probe();
+        if present {
+            root.write("wang.toml", &root_manifest("main"));
+        }
+        let mut session = SourceWatchSession::default();
+        let initial = session.build_path(&root.0, None).unwrap();
+        root.write("wang.toml", &root_manifest("value"));
+        let old = session.snapshot_for_build(&initial, None);
+        let changed = old.recapture();
+        assert_ne!(old, changed, "lost first edit, present={present}");
+        let warm = session.build_path(&root.0, None).unwrap();
+        let settled = session.snapshot_for_build(&warm, Some(&changed));
+        assert_eq!(settled.recapture(), settled);
+        assert_eq!(output(initial), "1\n");
+        let cold = build_project(&Project::discover(&root.0).unwrap(), None).unwrap();
+        assert_eq!(output(cold), "2\n");
+        assert_eq!(output(warm), "2\n");
+    }
+}
+
+#[test]
+fn source_watch_root_restored_entry_respects_directory_and_explicit_file() {
+    for explicit in [false, true] {
+        let root = root_entry_probe();
+        let path = if explicit { root.0.join("main.wang") } else { root.0.clone() };
+        root.write("wang.toml", &root_manifest("main"));
+        let mut session = SourceWatchSession::default();
+        let initial = session.build_path(&path, None).unwrap();
+        let first = session.snapshot_for_build(&initial, None);
+        root.write("wang.toml", &root_manifest("value"));
+        let poll = first.recapture();
+        assert_ne!(first, poll);
+
+        // The poll and eventual disk agree, but discovery saw a different
+        // equal-length manifest. A file invocation still runs main.wang.
+        let manifest = root.0.join("wang.toml");
+        let stamp = fs::metadata(&manifest).unwrap().modified().unwrap();
+        root.write("wang.toml", &root_manifest("other"));
+        let middle = session.build_path(&path, None).unwrap();
+        assert_eq!(Arc::ptr_eq(&initial.program, &middle.program), explicit);
+        root.write("wang.toml", &root_manifest("value"));
+        fs::OpenOptions::new().write(true).open(&manifest).unwrap().set_modified(stamp).unwrap();
+        let baseline = session.snapshot_for_build(&middle, Some(&poll));
+        let restored = baseline.recapture();
+        assert_ne!(baseline, restored, "lost root restoration: explicit={explicit}");
+        let warm = session.build_path(&path, None).unwrap();
+        let settled = session.snapshot_for_build(&warm, Some(&restored));
+        assert_eq!(settled.recapture(), settled);
+        assert_eq!(output(initial), "1\n");
+        assert_eq!(output(middle), if explicit { "1\n" } else { "3\n" });
+        let cold = output(build_project(&Project::discover(&path).unwrap(), None).unwrap());
+        assert_eq!(cold, if explicit { "1\n" } else { "2\n" });
+        assert_eq!(output(warm), cold);
+    }
+}
+
+#[test]
+fn source_watch_root_setup_rejection_remembers_the_invalid_input_until_repair() {
+    let good = format!("{}[modules.profiles.dev]\n", root_manifest("main"));
+    for invalid in [
+        b"[package".to_vec(),
+        vec![0xff],
+        format!("{}[modules.profiles.other]\n", root_manifest("main")).into_bytes(),
+    ] {
+        let root = Probe::new();
+        root.write("main.wang", "fn main() {}");
+        root.write("wang.toml", &good);
+        let mut session = SourceWatchSession::default();
+        let initial = session.build_path(&root.0, Some("dev")).unwrap();
+        let old = session.snapshot_for_build(&initial, None);
+        let repaired = format!("{good}# edit\n");
+        root.write("wang.toml", &repaired);
+        let poll = old.recapture();
+        fs::write(root.0.join("wang.toml"), invalid).unwrap();
+        let bad = poll.recapture();
+        let ordinary_error = Project::discover(&root.0)
+            .and_then(|project| project.validate_profile(Some("dev"))).unwrap_err();
+        match session.build_path(&root.0, Some("dev")).err().unwrap() {
+            SourceWatchError::Setup(message) => assert_eq!(message, ordinary_error),
+            error => panic!("expected discovery/profile rejection: {error:?}"),
+        }
+        root.write("wang.toml", &repaired);
+        let failed = poll.after_failed_attempt(&initial.watch_paths, session.take_failed_watch());
+        assert_eq!(failed, bad, "unchanged bad input must not spin");
+        let retry = failed.recapture();
+        assert_eq!(retry, poll);
+        assert_ne!(retry, failed);
+        let recovered = session.build_path(&root.0, Some("dev")).unwrap();
+        let settled = session.snapshot_for_build(&recovered, Some(&retry));
+        assert_eq!(settled, settled.recapture());
+        assert!(Arc::ptr_eq(&initial.program, &recovered.program));
+        assert_eq!(session.check_stats(), WatchCheckStats { checks: 1, hits: 1 });
+    }
+}
+
+#[test]
+fn source_watch_root_checked_rejection_preserves_the_last_good_entry() {
+    for broken in ["fn main() {", "fn main() { missing_value; }"] {
+        let root = root_entry_probe();
+        root.write("other.wang", broken);
+        root.write("wang.toml", &root_manifest("main"));
+        let mut session = SourceWatchSession::default();
+        let initial = session.build_path(&root.0, None).unwrap();
+        let old = session.snapshot_for_build(&initial, None);
+        root.write("wang.toml", &root_manifest("value"));
+        let poll = old.recapture();
+        root.write("wang.toml", &root_manifest("other"));
+        let cold = build_project(&Project::discover(&root.0).unwrap(), None).err().unwrap();
+        match session.build_path(&root.0, None).err().unwrap() {
+            SourceWatchError::Checked(diags) => assert_eq!(diags[0].message, cold[0].message),
+            error => panic!("expected loader/checker rejection: {error:?}"),
+        }
+        root.write("wang.toml", &root_manifest("value"));
+        let failed = poll.after_failed_attempt(&initial.watch_paths, session.take_failed_watch());
+        let retry = failed.recapture();
+        assert_ne!(failed, retry);
+        let recovered = session.build_path(&root.0, None).unwrap();
+        let settled = session.snapshot_for_build(&recovered, Some(&retry));
+        assert_eq!(settled.recapture(), settled);
+        assert_eq!(output(initial), "1\n");
+        assert_eq!(output(recovered), "2\n");
+    }
+}
+
+#[test]
+fn source_watch_root_profile_denial_cannot_reuse_a_warm_import() {
+    let root = Probe::new();
+    root.write("main.wang", "import bigint as wide; fn main() {}");
+    let good = format!(
+        "{}[modules.profiles.dev]\nallow=['bigint','Bytes','List','Map','Panic','ToString','Assert']\n",
+        root_manifest("main")
+    );
+    root.write("wang.toml", &good);
+    let mut session = SourceWatchSession::default();
+    let initial = session.build_path(&root.0, Some("dev")).unwrap();
+    let old = session.snapshot_for_build(&initial, None);
+    root.write("wang.toml", &format!("{good}# update\n"));
+    let poll = old.recapture();
+    root.write("wang.toml", &format!("{good}deny=['bigint']\n"));
+    match session.build_path(&root.0, Some("dev")).err().unwrap() {
+        SourceWatchError::Checked(errors) => {
+            assert!(errors.iter().any(|e| e.code.as_deref() == Some("E_MODULE_DENIED")));
+        }
+        error => panic!("expected checked module denial: {error:?}"),
+    }
+    let failed = poll.after_failed_attempt(&initial.watch_paths, session.take_failed_watch());
+    assert_eq!(failed, failed.recapture());
+    root.write("wang.toml", &format!("{good}# update\n"));
+    assert_ne!(failed, failed.recapture());
+    let restored = session.build_path(&root.0, Some("dev")).unwrap();
+    assert!(Arc::ptr_eq(&initial.program, &restored.program));
+    assert_eq!(restored.allowed_modules, initial.allowed_modules);
+}
+
+#[test]
+fn source_watch_root_failed_nearer_manifest_cannot_expand_the_retry_graph() {
+    let root = Probe::new();
+    let nested = Probe(root.0.join("nested"));
+    fs::create_dir(&nested.0).unwrap();
+    root.write("wang.toml", &root_manifest("other"));
+    nested.write("main.wang", "fn main() { Io.Println(1); }");
+    let path = nested.0.join("main.wang");
+    let mut session = SourceWatchSession::default();
+    let initial = session.build_path(&path, None).unwrap();
+    let old = session.snapshot_for_build(&initial, None);
+    nested.write("main.wang", "fn main() { Io.Println(2); }");
+    nested.write("wang.toml", "[package");
+    let poll = old.recapture();
+    assert_ne!(old, poll);
+    assert!(matches!(session.build_path(&path, None), Err(SourceWatchError::Setup(_))));
+    let failed = poll.after_failed_attempt(&initial.watch_paths, session.take_failed_watch());
+    nested.write("wang.toml", &root_manifest("main"));
+    assert_eq!(failed.recapture(), failed, "setup failure added a new root");
+    assert_eq!(output(initial), "1\n");
 }
 
 #[test]

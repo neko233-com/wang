@@ -12,7 +12,7 @@ use crate::source::{Diagnostic, SourceFile};
 mod native_source;
 mod source_watch;
 pub use native_source::{build_native_source, CheckedNativeSource};
-pub use source_watch::{SourceWatchSession, SourceWatchSnapshot, WatchCheckStats};
+pub use source_watch::{SourceWatchError, SourceWatchSession, SourceWatchSnapshot, WatchCheckStats};
 
 pub struct Build {
     pub program: Arc<CheckedProject>,

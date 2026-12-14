@@ -27,11 +27,16 @@ struct ConfigInputs {
     // Polling evidence only. The loader still resolves and authorizes imports
     // every time; a comment edit does not invalidate a checked program.
     path_manifests: BTreeMap<PathBuf, Fingerprint>,
+    // Only path discovery can attest to root bytes. A supplied Project can
+    // be synthetic or have an explicit file overriding its package entry.
+    root_manifest: Option<(PathBuf, Fingerprint)>,
 }
 
 impl ConfigInputs {
     fn get(&self, path: &Path) -> Option<&Fingerprint> {
-        self.locks.get(path).or_else(|| self.path_manifests.get(path))
+        self.locks.get(path).or_else(|| self.path_manifests.get(path)).or_else(|| {
+            self.root_manifest.as_ref().filter(|(key, _)| key == path).map(|(_, value)| value)
+        })
     }
 }
 
@@ -41,6 +46,13 @@ struct LastCheck {
     policy: BuildPolicy,
     configs: ConfigInputs,
     body_proofs: Option<BodyProofs>,
+}
+
+/// Keep discovery/profile diagnostics distinct from loader/checker diagnostics.
+#[derive(Debug)]
+pub enum SourceWatchError {
+    Setup(String),
+    Checked(Vec<Diagnostic>),
 }
 
 /// One process-local filesystem source-watch session. Does not keep old
@@ -56,6 +68,7 @@ pub struct SourceWatchSession {
 }
 
 /// Actual inputs from a single failed watch attempt, not a checked graph.
+#[derive(Default)]
 pub struct FailedSourceWatch {
     paths: Vec<PathBuf>,
     sources: HashMap<PathBuf, Fingerprint>,
@@ -106,6 +119,49 @@ impl SourceWatchSession {
             .filter(|last| last.program.ptr_eq(&Arc::downgrade(&build.program)))
             .map(|last| &last.configs);
         SourceWatchSnapshot::with_configs(build, before, configs)
+    }
+
+    /// Discover on every attempt, retaining only the root observation from
+    /// this read. No manifest is reconstructed from a caller-supplied Project.
+    pub fn build_path(&mut self, path: &Path, profile: Option<&str>) -> Result<Build, SourceWatchError> {
+        self.failed_watch = None;
+        let mut receipt = None;
+        let mut observe = |root: &Path, bytes: Option<&[u8]>| {
+            if let Ok(root) = root.canonicalize() {
+                let value = match bytes {
+                    Some(bytes) => Fingerprint::Bytes(Sha256::digest(bytes).into()),
+                    None => Fingerprint::Unavailable(io::ErrorKind::NotFound),
+                };
+                receipt = Some((root.join("wang.toml"), value));
+            }
+        };
+        let result = Project::discover_observed(path, Some(&mut observe))
+            .map_err(SourceWatchError::Setup)
+            .and_then(|project| {
+                project.validate_profile(profile).map_err(SourceWatchError::Setup)?;
+                self.build_project(&project, profile).map_err(SourceWatchError::Checked)
+            });
+
+        if let Some((key, value)) = receipt {
+            match &result {
+                Ok(build) if key == build.root.join("wang.toml") => {
+                    if let Some(last) = &mut self.last {
+                        last.configs.root_manifest = Some((key, value));
+                    }
+                }
+                Err(_) => {
+                    // An unsuccessful discovery must not add another package
+                    // or a new ancestor to the live watch graph.
+                    let previous = self.last.as_ref().and_then(|last| last.configs.root_manifest.as_ref());
+                    if previous.is_some_and(|(path, _)| path == &key) {
+                        let failed = self.failed_watch.get_or_insert_with(FailedSourceWatch::default);
+                        failed.configs.root_manifest = Some((key, value));
+                    }
+                }
+                Ok(_) => {}
+            }
+        }
+        result
     }
 
     pub fn build_project(
@@ -317,6 +373,13 @@ impl SourceWatchSnapshot {
         }).collect();
         let mut missing_leaves = HashMap::new();
         if let Some(failed) = failed {
+            // Setup and early loader failures may not have any source paths.
+            // Update only a root already retained by the checked graph.
+            if let Some((key, value)) = &failed.configs.root_manifest {
+                if let Some(previous) = content.get_mut(key) {
+                    *previous = *value;
+                }
+            }
             for path in failed.paths {
                 let fingerprint = failed.configs.get(&path)
                     .or_else(|| failed.sources.get(&path))
