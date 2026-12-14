@@ -2971,13 +2971,25 @@ impl<'a> HotMigration<'a> {
             (Type::Json | Type::Any | Type::TypeParam, Value::Json(_)) => (&Type::Json, &Type::Json),
             _ => (prior, ty),
         };
-        let id = (address, source.clone(), target.clone());
+        // A read-only contract restricts access, not ownership. Resolve only
+        // the outer view against the actual backing tag, keeping both sets
+        // of type arguments so a changed element still has to migrate.
+        let storage = |contract: &Type| match (contract, old) {
+            (Type::ReadOnlyList(t), Value::Array(_)) => Type::Array(t.clone()),
+            (Type::ReadOnlyList(t), Value::List(_)) => Type::List(t.clone()),
+            (Type::ReadOnlyMap(k, v), Value::Map(_)) => Type::Map(k.clone(), v.clone()),
+            (Type::ReadOnlySet(t), Value::Set(_)) => Type::Set(t.clone()),
+            _ => contract.clone(),
+        };
+        let id = (address, storage(source), storage(target));
         if let Some(copy) = self.copies.get(&id) {
             return Ok(copy.clone());
         }
         // Only completed objects enter the cache. A back-edge fails at the
         // depth bound without leaking a provisional Rc cycle on rejection.
-        let value = self.convert(source, target, old, path, depth)?;
+        // Convert the same layout we cache. A view encountered first
+        // must not turn an array into a list for its mutable owner.
+        let value = self.convert(&id.1, &id.2, old, path, depth)?;
         self.copies.insert(id, value.clone());
         Ok(value)
     }
