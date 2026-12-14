@@ -11,6 +11,9 @@ use wang_core::{
     CheckedProject, Diagnostic, Type,
 };
 
+#[path = "support/checked_async_serial.rs"]
+mod serial;
+
 const SOURCE: &str = r#"
 async fn score(n:int32) -> int32 { return n; }
 async fn consume(n:int32) {
