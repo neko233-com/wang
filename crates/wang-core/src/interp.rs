@@ -10,8 +10,9 @@ use crate::ast::*;
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::host::Host;
 use crate::ir::{
-    executable_body, Body, Call, CallTarget, ConstructorPlan, FloatRelation, Instruction, Jump,
-    MatchPlan, PatternPlan, Place, Statement, StoreValue, TextOperand, TextPlan,
+    executable_body, Body, Call, CallTarget, ConstructorPlan, FloatRelation, IndexKind, IndexPlan,
+    Instruction, Jump, MatchPlan, PatternPlan, Place, SequenceKind, SequenceLiteralPlan, Statement,
+    StoreValue, TextOperand, TextPlan,
 };
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
@@ -1185,6 +1186,23 @@ impl<H: Host> Vm<H> {
         expr: &Expr,
     ) -> Result<Value, RuntimeError> {
         let ty = self.expr_type(expr.id);
+        let concrete_list = matches!(ty, Type::List(_));
+        let value = self.eval_checked(module, scopes, expr, ty)?;
+        // Existing aliases and legal erased conversions can supply an Array
+        // wrapper for a checked List. Retag the same storage, not its items.
+        Ok(match (concrete_list, value) {
+            (true, Value::Array(items)) => Value::List(items),
+            (_, value) => value,
+        })
+    }
+
+    fn eval_checked(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        expr: &Expr,
+        ty: Type,
+    ) -> Result<Value, RuntimeError> {
         match &expr.kind {
             ExprKind::Int(v) => Ok(int_value(*v, &ty)),
             ExprKind::Float(v) => Ok(float_value(*v, &ty)),
@@ -1351,12 +1369,16 @@ impl<H: Host> Vm<H> {
                     )),
                 }
             }
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { .. } => {
+                let plan = self.project.as_deref()
+                    .and_then(|p| IndexPlan::lower(expr, &p.types))
+                    .ok_or_else(|| RuntimeError::new(module, expr.span, "missing checked indexing plan"))?;
+                let (base, index, kind) = (plan.base, plan.index, plan.storage.kind());
                 let target = self.eval(module, scopes, base)?;
                 let idx = self.eval(module, scopes, index)?;
                 let i = idx.as_i64().unwrap_or(-1);
-                match target {
-                    Value::Array(items) | Value::List(items) => {
+                match (kind, target) {
+                    (IndexKind::Sequence, Value::Array(items) | Value::List(items)) => {
                         let items = items.borrow();
                         if i < 0 || i as usize >= items.len() {
                             return Err(RuntimeError::new(
@@ -1367,7 +1389,7 @@ impl<H: Host> Vm<H> {
                         }
                         Ok(items[i as usize].clone())
                     }
-                    Value::Bytes(data) => {
+                    (IndexKind::Bytes, Value::Bytes(data)) => {
                         let d = data.borrow();
                         if i < 0 || i as usize >= d.len() {
                             return Err(RuntimeError::new(
@@ -1378,7 +1400,7 @@ impl<H: Host> Vm<H> {
                         }
                         Ok(Value::Int(d[i as usize] as i64))
                     }
-                    Value::MemView(view) => {
+                    (IndexKind::View, Value::MemView(view)) => {
                         let d = view.data.borrow();
                         if i < 0 || i as usize >= view.len {
                             return Err(RuntimeError::new(
@@ -1392,19 +1414,25 @@ impl<H: Host> Vm<H> {
                         }
                         Ok(Value::Int(d[view.offset + i as usize] as i64))
                     }
-                    other => Err(RuntimeError::new(
+                    (_, other) => Err(RuntimeError::new(
                         module,
                         expr.span,
                         format!("cannot index `{}`", other.type_name()),
                     )),
                 }
             }
-            ExprKind::Array(items) => {
-                let mut values = Vec::with_capacity(items.len());
-                for item in items {
+            ExprKind::Array(_) => {
+                let plan = SequenceLiteralPlan::lower(expr, &ty).ok_or_else(|| {
+                    RuntimeError::new(module, expr.span, "missing checked sequence literal plan")
+                })?;
+                let mut values = Vec::with_capacity(plan.items.len());
+                for item in plan.items {
                     values.push(self.eval(module, scopes, item)?);
                 }
-                Ok(Value::array(values))
+                Ok(match plan.kind {
+                    SequenceKind::List => Value::list(values),
+                    SequenceKind::Array | SequenceKind::ReadOnlyList => Value::array(values),
+                })
             }
             ExprKind::StructLit { .. } => {
                 let project = self.project.clone().ok_or_else(|| {

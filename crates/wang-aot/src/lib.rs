@@ -31,8 +31,8 @@ use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
 use wang_core::ir::{
     executable_body, Body, BufferText, Call, CallTarget, ConstructorPlan, Division, DivisionResult,
-    FloatRelation, Inputs, Integer, Jump, LoopId, MatchPlan, NumericTrap, Place, Statement, Store,
-    StoreValue, TextOperand, TextPlan,
+    FloatRelation, IndexPlan, IndexStorage, Inputs, Integer, Jump, LoopId, MatchPlan, NumericTrap,
+    Place, SequenceKind, SequenceLiteralPlan, Statement, Store, StoreValue, TextOperand, TextPlan,
 };
 use wang_core::types::Type;
 
@@ -2242,8 +2242,16 @@ impl<'a> AotCompiler<'a> {
                 }
                 self.field_access(builder, state, base, name)
             }
-            ExprKind::Index { base, index } => self.index_access(builder, state, base, index),
-            ExprKind::Array(items) => self.array_literal(builder, state, expr, items),
+            ExprKind::Index { .. } => {
+                let plan = IndexPlan::lower(expr, &self.program.types)
+                    .ok_or("AOT missing checked indexing plan")?;
+                self.index_access(builder, state, plan)
+            }
+            ExprKind::Array(_) => {
+                let plan = SequenceLiteralPlan::lower(expr, &ty)
+                    .ok_or("AOT missing checked sequence literal plan")?;
+                self.array_literal(builder, state, plan)
+            }
             ExprKind::StructLit { .. } => {
                 let plan = ConstructorPlan::lower(self.program, expr)?;
                 self.struct_lit(builder, state, plan)
@@ -2460,31 +2468,25 @@ impl<'a> AotCompiler<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        base: &Expr,
-        index: &Expr,
+        plan: IndexPlan<'_, '_>,
     ) -> Result<Value, String> {
-        let base_ty = self.expr_type(base.id)?;
-        let h = self.expr(builder, state, base)?;
-        let i = self.expr(builder, state, index)?;
-        if matches!(base_ty, Type::Bytes | Type::MemView) {
-            return self.bytes_call(builder, 2, &[h, i]);
+        let base = self.expr(builder, state, plan.base)?;
+        let index = self.expr(builder, state, plan.index)?;
+        match plan.storage {
+            IndexStorage::Bytes | IndexStorage::View => self.bytes_call(builder, 2, &[base, index]),
+            IndexStorage::Sequence { element } => {
+                let slot = self.call_runtime(builder, self.runtime.list_get, &[base, index])
+                    .ok_or("AOT list_get returned no slot")?;
+                Ok(self.value_from_slot(builder, slot, element))
+            }
         }
-        let inner = match &base_ty {
-            Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => (**t).clone(),
-            other => return Err(format!("AOT indexing only supports lists/arrays, got `{}`", other)),
-        };
-        let slot = self
-            .call_runtime(builder, self.runtime.list_get, &[h, i])
-            .ok_or_else(|| "AOT list_get returned no slot".to_string())?;
-        Ok(self.value_from_slot(builder, slot, &inner))
     }
 
     fn array_literal(
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        expr: &Expr,
-        items: &[Expr],
+        plan: SequenceLiteralPlan<'_, '_>,
     ) -> Result<Value, String> {
         let h = self
             .call_runtime(builder, self.runtime.list_new, &[])
@@ -2492,11 +2494,8 @@ impl<'a> AotCompiler<'a> {
         // A mixed literal like `[1, 2.5, 3]` has a float element type while
         // individual items are integer literals; the interpreter stores them as
         // floats, so widen before boxing.
-        let mut element_ty = match self.expr_type(expr.id)? {
-            Type::Array(inner) | Type::List(inner) | Type::ReadOnlyList(inner) => Some(*inner),
-            _ => None,
-        };
-        let any_float = items.iter().any(|item| {
+        let mut element_ty = plan.element.cloned();
+        let any_float = plan.items.iter().any(|item| {
             matches!(
                 self.expr_type(item.id),
                 Ok(Type::Float(_)) | Ok(Type::LitFloat(_))
@@ -2510,7 +2509,7 @@ impl<'a> AotCompiler<'a> {
         {
             element_ty = Some(Type::Float(wang_core::types::FloatTy::F64));
         }
-        for item in items {
+        for item in plan.items {
             let mut v = self.expr(builder, state, item)?;
             simd::check_abi(builder, v, false)?;
             let ty = self.expr_type(item.id)?;
@@ -3437,11 +3436,13 @@ impl<'a> AotCompiler<'a> {
                     return Ok(builder.ins().select(live, tag, empty));
                 }
             }
+            let concrete_sequence = SequenceKind::of(&ty)
+                .and_then(|(kind, _)| kind.concrete_name());
             let simple = match ty {
                 Type::Struct(key) => key.rsplit("::").next().unwrap_or("").to_string(),
                 Type::Bytes => "byte[]".into(),
                 Type::MemView => "memview".into(),
-                _ => String::new(),
+                _ => concrete_sequence.unwrap_or("").to_string(),
             };
             return self.make_string(builder, simple.as_bytes());
         }

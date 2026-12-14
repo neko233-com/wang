@@ -1,0 +1,49 @@
+fn sequence_base(trace: List<int>, values: ReadOnlyList<int>) -> ReadOnlyList<int> {
+    trace.Push(1);
+    return values;
+}
+
+fn sequence_index(trace: List<int>, index: int) -> int {
+    trace.Push(2);
+    return index;
+}
+
+@test
+fn literal_and_new_sequence_labels_follow_checked_concrete_kind() {
+    let array: [int] = [1, 2];
+    let values: List<int> = [1, 2];
+    let empty: List<int> = List.New();
+    AssertEq(Reflect.TypeOf(array), "array");
+    AssertEq(Reflect.TypeOf(values), "list");
+    AssertEq(Reflect.TypeOf(empty), "list");
+    let alias = values;
+    alias[0] = 7;
+    AssertEq(values[0], 7);
+    AssertEq(array[0], 1);
+}
+
+@test
+fn typed_sequence_load_evaluates_receiver_and_index_once() {
+    let trace: List<int> = List.New();
+    let items: List<int> = [7, 9];
+    let observed = sequence_base(trace, items)[sequence_index(trace, 1)];
+    AssertEq(observed, 9);
+    AssertEq(trace.Len(), 2);
+    AssertEq(trace.Get(0), 1);
+    AssertEq(trace.Get(1), 2);
+    let bytes = b"abc";
+    let window = bytes.View().Sub(1, 2);
+    AssertEq(bytes[0], 97);
+    AssertEq(window[0], 98);
+}
+
+fn main() {
+    literal_and_new_sequence_labels_follow_checked_concrete_kind();
+    typed_sequence_load_evaluates_receiver_and_index_once();
+    let array: [int] = [1, 2];
+    let list: List<int> = [1, 2];
+    let empty: List<int> = List.New();
+    Io.Println(Reflect.TypeOf(array));
+    Io.Println(Reflect.TypeOf(list));
+    Io.Println(Reflect.TypeOf(empty));
+}

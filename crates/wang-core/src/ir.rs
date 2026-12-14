@@ -9,6 +9,7 @@ mod call;
 mod constructor;
 mod matching;
 mod numeric;
+mod sequence;
 mod statement;
 mod store;
 mod text;
@@ -17,6 +18,7 @@ pub use call::{Call, CallTarget, SpawnTargetError};
 pub use constructor::{ConstructorPlan, FieldInitializer};
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{Division, DivisionResult, DivisorRepair, FloatRelation, NumericTrap};
+pub use sequence::{IndexKind, IndexPlan, IndexStorage, SequenceKind, SequenceLiteralPlan};
 pub use store::{Place, Store, StoreValue, Update};
 pub(crate) use statement::FunctionBody;
 pub use statement::{
