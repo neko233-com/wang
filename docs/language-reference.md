@@ -1101,6 +1101,8 @@ fn main() {
 - `await expr`：异步求值表达式，可嵌套；`await` 的返回值可像普通表达式一样参与后续计算。
 - `async fn main`：入口函数同样可以是 async。
 
+有返回值的顶层 `async fn` 必须直接调用。比如 `async fn score(n:int32) -> int32 { return n; }` 可以写 `let value = score(7);`。不能把 `score` 保存成普通函数值或传给 `Task.Launch`、`Task.LaunchWith`，也不能写 `wang func score(7);`。这些入口无法保留异步结果，检查器会在目标处报 `E_ASYNC_RESULT_ERASURE`。若本意是同步回调，请改用 `fn`。现有 `Task.LaunchResumable` 仍只接受经过续体检查的无返回值异步函数；普通调用目前仍同步求值，不产生 `Task<int32>`。
+
 真实可跑示例：`examples/async.wang`
 
 ```wang

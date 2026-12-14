@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::ast::*;
-use crate::ir::SimdOp;
+use crate::ir::{AsyncResult, SimdOp};
 use crate::source::{Diagnostic, SourceFile, Span};
 use crate::types::{FloatTy, InlineFamily, InlineSum, InlineVariant, IntTy, SumPayload, SumWidth, Type, UIntTy};
 
@@ -746,6 +746,8 @@ pub(crate) fn check_with_watch_bodies(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExprContext {
     Value,
+    // Let LaunchResumable issue its own unit-only target diagnostic.
+    ResumableTarget,
     FixedFieldReceiver,
     Float64OperandHint,
 }
@@ -2289,6 +2291,8 @@ impl Checker {
                             });
                         if let Some(error) = target_error {
                             self.error(self.current_module, *span, error.message());
+                        } else {
+                            self.reject_erased_async_call(call);
                         }
                     }
                     if result.contains_payload_enum() || self.has_payload_arguments(args) {
@@ -2660,6 +2664,13 @@ impl Checker {
                     if f.has_payload_signature() {
                         return self.reject_payload_context(e.span,
                             "named payload enum functions cannot be used as callable values");
+                    }
+                    if context != ExprContext::ResumableTarget {
+                        if let Some(AsyncResult::Value(result)) = AsyncResult::of(&f) {
+                            self.error_code(module, e.span, "E_ASYNC_RESULT_ERASURE",
+                                format!("async function `{name}` returning `{result}` requires a direct call, not a function value"));
+                            return Type::Error;
+                        }
                     }
                     self.set_res(
                         e.id,
@@ -3716,8 +3727,18 @@ impl Checker {
         Type::Error
     }
 
+    fn reject_erased_async_call(&mut self, target: &Expr) {
+        let Some(AsyncResult::Value(result)) = self.resolutions.get(target.id as usize)
+            .and_then(|res| crate::ir::Call::lower(target, res))
+            .and_then(|call| call.async_result(&self.functions))
+        else { return };
+        self.error_code(self.current_module, target.span, "E_ASYNC_RESULT_ERASURE",
+            format!("this task launch cannot carry an async result of type `{result}`; call the function directly"));
+    }
+
     fn reject_explicit_task_target(&mut self, target: Option<&Expr>) {
         if let Some(target) = target {
+            self.reject_erased_async_call(target);
             let mode = match self.resolutions.get(target.id as usize) {
                 Some(Res::Fn { take_params, .. }) if !take_params.is_empty() => {
                     Some(("E_TAKE_TARGET", "a take call cannot be used as a task target"))
@@ -4567,15 +4588,16 @@ impl Checker {
                     self.error_code(module, span, issue, "Task.LaunchResumable cannot run in a global initializer");
                 }
                 if let Some((target, captures)) = args.split_first() {
-                    self.check_expr(target, None);
+                    self.check_expr_context(target, None, ExprContext::ResumableTarget);
                     let named = match self.resolutions.get(target.id as usize) {
                         Some(Res::FnRef { module, name }) =>
                             self.functions.get(&format!("m{module}::{name}")).cloned(),
                         _ => None,
                     };
-                    if let Some(worker) = named.filter(|f| !f.is_extern && f.is_async
+                    if let Some(worker) = named.filter(|f| !f.is_extern
+                        && AsyncResult::of(f) == Some(AsyncResult::Unit)
                         && f.type_params.is_empty() && f.take_params.is_empty()
-                        && f.mutable_params.is_empty() && f.ret == Type::Void)
+                        && f.mutable_params.is_empty())
                     {
                         self.check_call_args(&worker, captures, span);
                         for (capture, (_, ty)) in captures.iter().zip(&worker.params) {

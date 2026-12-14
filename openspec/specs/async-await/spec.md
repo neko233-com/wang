@@ -13,6 +13,7 @@
 | R1-syntax | `async fn`（含类内方法、`async fn main`）与 `await expr` 语法 | [implemented]（截至 2026-12-06 22:10 构建实测） |
 | R2-sync-eval | v0.1 确定性同步求值：不切线程、不挂起 | [implemented]（截至 2026-12-06 22:10 构建实测） |
 | R3-scope-rules | `await` 作用域规则与误用诊断 | [implemented] |
+| R3a-async-result | 保留具名异步函数声明的结果类型，拒绝丢弃结果的启动方式 | [implemented: checker] |
 | R4-state-machine-scheduler | 编译期状态机、调度器、对象池 / 零分配 | [planned] |
 | R5-combinators-cancel | Future 组合子、取消与超时 | [planned] |
 | R6-hot-continuation | 跨 `await` 点的模块热更续接 | [planned] |
@@ -67,6 +68,21 @@
 #### Scenario: R3-scope-rules 场景
 - **Given** 探针文件内容：`fn f() -> i32 { return 1; }` 与普通 `fn main() { let v = await f(); }`，**When** 执行 `wang check <probe.wang>`，**Then** 诊断原文为 `error: \`await\` is only allowed inside an \`async fn\``，并定位到 `await` 的 span。
 - **Given** `await` 一个返回 `void` 的函数，**When** 检查，**Then** 诊断含 `cannot await a `void` expression`。
+
+### Requirement: R3a-async-result — Protect the declared result of a named async function
+
+For a resolved Wang free-function call the checker SHALL distinguish a synchronous declaration from an async declaration with either a unit result or a declared value type. It SHALL use the qualified declaration before any contextual widening, without changing the order or number of call operands. This is not a new start or await operation.
+
+#### Scenario: A result would be lost at an untyped boundary
+
+- **WHEN** a non-void async free function is used as a function value, or a direct call to it is the target of `wang func`, `Task.Launch` or `Task.LaunchWith`
+- **THEN** checking SHALL report `E_ASYNC_RESULT_ERASURE` on that reference or call, identifying the declared result type
+
+#### Scenario: Unit and direct calls remain distinct
+
+- **WHEN** a direct call producing `int32` is assigned to an `int64` local, a synchronous function has the same short name in another module, or a unit worker is passed to `Task.LaunchResumable`
+- **THEN** the declared async result SHALL remain `int32`, the synchronous declaration SHALL NOT be treated as async, and the unit worker SHALL still require the existing continuation proof
+- **AND** a value-returning worker passed to `Task.LaunchResumable` SHALL retain the existing `E_TASK_RESUME_UNPROVEN` diagnostic
 
 ### Requirement: R4-state-machine-scheduler — 编译期状态机、调度器、对象池 / 零分配 [planned]
 
