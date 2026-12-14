@@ -1,0 +1,45 @@
+class FieldWriteProbe {
+    signed: int64;
+    unsigned: uint32;
+    value: float32;
+    active: bool;
+    label: string;
+}
+
+var effects: int32;
+
+fn target(value: FieldWriteProbe) -> FieldWriteProbe {
+    effects = effects * 10 + 1;
+    return value;
+}
+
+fn payload() -> int32 {
+    effects = effects * 10 + 2;
+    return 9;
+}
+
+@test
+fn literal_reflected_writes_use_the_declared_field() {
+    let probe = new FieldWriteProbe { signed: 7, unsigned: 0, value: 0.0, active: false, label: "initial" };
+    Assert(Reflect.FieldSet(target(probe), "signed", payload()));
+    AssertEq(effects, 12);
+    AssertEq(probe.signed, 9);
+    Assert(Reflect.FieldSet(probe, "unsigned", 4294967295));
+    AssertEq(probe.unsigned, 4294967295 as uint32);
+    Assert(Reflect.FieldSet(probe, "value", 0.1));
+    AssertEq(probe.value, 0.1 as float32);
+    Assert(Reflect.FieldSet(probe, "active", true));
+    Assert(probe.active);
+    Assert(Reflect.FieldSet(probe, "label", "updated"));
+    AssertEq(probe.label, "updated");
+
+    Assert(!Reflect.FieldSet(target(probe), "missing", payload()));
+    AssertEq(effects, 1212);
+    AssertEq(probe.signed, 9);
+    AssertEq(probe.label, "updated");
+}
+
+fn main() {
+    literal_reflected_writes_use_the_declared_field();
+    Io.Println("checked reflected field writes passed");
+}

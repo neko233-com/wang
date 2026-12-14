@@ -1,0 +1,5 @@
+## Decision
+
+A shared `FieldWrite` plan uses the actual checked class key and declaration slot, with distinct missing, readonly and writable outcomes. The checker keeps the receiver's class identity for this route and contextually checks the value against the declared type before either backend runs. Mutable scalar fields therefore preserve numeric width and precision according to the ordinary assignment rules. The VM verifies the receiver's nominal identity and uses the same slot; native packs the value for the slot's declared type and uses its existing object store. Neither uses a source short name to select the checked slot.
+
+Receiver then value evaluation happens once, including on a missing field. The Rust/Wang VM evaluates the literal selector as a pure string; AOT folds the same literal text through the shared plan. On a missing field no object store is emitted. Dynamic selectors, erased receivers and generic class instances do not enter this route. No new raw or foreign pointer behavior is verified; the legacy nullable Weak upgrade is unrelated.

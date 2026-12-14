@@ -529,7 +529,9 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 | `Reflect.FieldAnnotations` | `target: string`, `field: string` | `[string]` | 字段级注解名数组 | 源码补充，见 `examples/class.wang` |
 | `Reflect.FieldGet` | `target: string`, `field: string`, `anno: string`, `key: string` | `string` | 取字段注解参数值 | 源码补充 |
 | `Reflect.New` | `target: string` | 对象 | 仅当所有字段均有有效默认值时创建类实例：数值 0、bool false、空字符串、JSON null、空容器；动态 `any` 和 FFI 裸指针允许自身的空值 | AOT 要求类名字面量；类成员、枚举和所有权句柄等需用 `new 类名 { ... }` 显式初始化 |
-| `Reflect.FieldSet` | `obj`, `field: string`, `value` | `bool` | 按字段名写值；字段不存在返回 `false`，不抛错 | AOT 可用 |
+| `Reflect.FieldSet` | `obj`, `field: string`, `value` | `bool` | 按字段名写值；字段不存在返回 `false`，不修改对象 | 已检查的具体 class 和字面字段名支持 AOT |
+
+对于已检查的具体 class 和字面字段名，`Reflect.FieldSet` 按字段声明检查写入值，不能改写 `readonly` 字段。字段不存在时仍会先求值接收者和值，但不会写入其他字段。此规则不把动态字段名、擦除的接收者、未特化泛型或外部指针扩展成已证明的原生反射写入。
 
 **只读元数据（Cranelift 已写待验）**：`Kind`、`Fields`、`Annotations`、`Has`、`Get`、`FieldType`、`FieldAnnotations`、`FieldGet` 按检查器快照查询，未命中返回空串、空数组或 `false`。支持字面量、变量及混合实参。调用副作用按顺序发生，不能因静态折叠跳过，数组每次独立。不会因此开放任意方法调用或动态类型构造。见[语言参考](language-reference.md)与[裁剪说明](native-retention.md)。
 

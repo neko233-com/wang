@@ -4470,7 +4470,44 @@ impl Checker {
                 simple(self, args, &[Type::Str], Type::Any)
             }
             "Reflect.FieldSet" => {
-                simple(self, args, &[Type::Any, Type::Str, Type::Any], Type::Bool)
+                use crate::reflection::{literal, FieldWrite, FieldWriteSlot};
+                if let [receiver, field, value] = args {
+                    let receiver_ty = self.check_expr(receiver, None);
+                    self.check_expr(field, Some(&Type::Str));
+                    let slot = match &receiver_ty {
+                        Type::Struct(key) => self.lookup_struct(key)
+                            .and_then(|definition| FieldWrite::resolve(definition, &literal(field)?))
+                            .map(|plan| plan.slot),
+                        _ => None,
+                    };
+                    match slot {
+                        Some(FieldWriteSlot::Writable { ty, .. }) => {
+                            let ty = ty.clone();
+                            if ty == Type::Ptr || (!self.generic_params.is_empty() && ty != Type::Any) {
+                                self.error_code(module, value.span, "E_REFLECT_FIELD_WRITE",
+                                    "this reflected write requires a concrete Wang field value; use a typed field assignment");
+                            }
+                            self.check_expr(value, Some(&ty));
+                        }
+                        Some(FieldWriteSlot::Readonly(name)) => {
+                            let message = format!("field `{name}` is readonly");
+                            self.error(module, field.span, message);
+                            self.check_expr(value, Some(&Type::Any));
+                        }
+                        Some(FieldWriteSlot::Missing) => {
+                            self.check_expr(value, Some(&Type::Any));
+                        }
+                        None => {
+                            // Keep legacy erased/dynamic dispatch unchanged. Only a proved
+                            // concrete class and literal field gets the typed write plan.
+                            self.coerce(receiver, receiver_ty, &Type::Any);
+                            self.check_expr(value, Some(&Type::Any));
+                        }
+                    }
+                    Type::Bool
+                } else {
+                    simple(self, args, &[Type::Any, Type::Str, Type::Any], Type::Bool)
+                }
             }
             "Fs.ReadToString" => simple(self, args, &[Type::Str], Type::Str),
             "Fs.WriteString" => simple(self, args, &[Type::Str, Type::Str], Type::Void),

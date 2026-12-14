@@ -1,7 +1,9 @@
 //! Lower read-only metadata queries from a checked program. Do not treat
 //! metadata references as calls or capture the whole project in the binary.
 mod constructor;
+mod field_write;
 pub use constructor::{ConstructorError, DefaultConstructor, FieldDefault};
+pub use field_write::{FieldWrite, FieldWriteSlot};
 
 use std::collections::{BTreeMap, BTreeSet};
 

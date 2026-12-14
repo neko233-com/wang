@@ -4136,6 +4136,24 @@ impl<'a> AotCompiler<'a> {
             return self.default_struct(builder, plan);
         }
         if name == "Reflect.FieldSet" {
+            use wang_core::reflection::{FieldWrite, FieldWriteSlot};
+            if let Some(write) = FieldWrite::bind(self.program, args) {
+                let object = self.expr(builder, state, &args[0])?;
+                // The checked field name is a pure compile-time string literal.
+                let value = self.expr(builder, state, &args[2])?;
+                match write.slot {
+                    FieldWriteSlot::Missing => return Ok(builder.ins().iconst(types::I8, 0)),
+                    FieldWriteSlot::Readonly(field) => {
+                        return Err(format!("field `{field}` is readonly"));
+                    }
+                    FieldWriteSlot::Writable { index, ty, .. } => {
+                        let slot = self.slot_from_value(builder, value, ty);
+                        let index = builder.ins().iconst(types::I64, index as i64);
+                        self.call_runtime(builder, self.runtime.obj_set, &[object, index, slot]);
+                        return Ok(builder.ins().iconst(types::I8, 1));
+                    }
+                }
+            }
             if args.len() != 3 {
                 return Err("AOT `reflect.field_set` expects 3 arguments".to_string());
             }
