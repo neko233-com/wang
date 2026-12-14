@@ -61,7 +61,7 @@ fn main() {
 
 ## 内置包 utf8 与 uri（已写待验）
 
-- `import utf8;`：[UTF-8 字节与标量](utf8.md)。`width(point: int32) -> int32` 非标量返回 0；`encode(point: int32) -> bytes` 非标量返回空缓冲；`read(data: bytes, offset: int32) -> Scalar` 返回 point、size，失败为 -1、0。
+- `import utf8;`：[UTF-8 字节与标量](utf8.md)。`width(point: int32) -> int32` 非标量返回 0；`encode(point: int32) -> bytes` 非标量返回空缓冲；`read(data: bytes, offset: int32) -> Scalar` 返回 point、size，失败为 -1、0。 `put_scalar(data, offset, point)` 写入现有缓冲，失败返回 0 且不修改数据；`read_window(data, offset, length)` 和 `Validator.feed_window(chunk, offset, length)` 只消费指定字节窗口。
 - `valid(data: bytes) -> bool`、`first_error(data: bytes) -> int32`（成功 -1）、`count(data: bytes) -> int32`（失败 -1）。`validator() -> Validator`，`feed(chunk: bytes) / finish() -> bool`，`error_at() / completed() -> int64`。
 - `import uri;`：[HTTP 引用与表单](uri.md)，依赖 utf8。`escape(text: string) / form_escape(text: string) -> string`；`unescape(text: string) / form_unescape(text: string) -> Decoded`，字段为 ok、code、value。
 - `form(raw: string, max_pairs: int32) -> Form`，字段为 ok、code、pairs；`Form.values(key: string) -> List<string>`、`Form.text() -> string`、`Form.add(key: string, value: string)`。上限只在解析时生效，负数返回 invalid_limit。

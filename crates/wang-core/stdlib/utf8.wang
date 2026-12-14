@@ -7,21 +7,37 @@ pub fn width(point: int32) -> int32 {
     return 4;
 }
 
-pub fn encode(point: int32) -> bytes {
-    let n = width(point);
-    let data = Bytes.New(n);
-    if (n == 0) { return data; }
+fn fits(data: bytes, offset: int32, length: int32) -> bool {
+    if (offset < 0 || offset > data.Len()) { return false; }
+    return length >= 0 && length <= data.Len() - offset;
+}
+
+// The caller has checked both the scalar and the entire output window.
+fn write_scalar(data: bytes, offset: int32, point: int32, n: int32) {
     var i = n - 1;
     var rest = point;
     while (i > 0) {
-        data[i] = 128 + rest % 64;
+        data[offset + i] = 128 + rest % 64;
         rest = rest / 64;
         i -= 1;
     }
     if (n == 2) { rest += 192; }
     if (n == 3) { rest += 224; }
     if (n == 4) { rest += 240; }
-    data[0] = rest;
+    data[offset] = rest;
+}
+
+pub fn put_scalar(data: bytes, offset: int32, point: int32) -> int32 {
+    let n = width(point);
+    if (n == 0 || !fits(data, offset, n)) { return 0; }
+    write_scalar(data, offset, point, n);
+    return n;
+}
+
+pub fn encode(point: int32) -> bytes {
+    let n = width(point);
+    let data = Bytes.New(n);
+    if (n != 0) { write_scalar(data, 0, point, n); }
     return data;
 }
 
@@ -50,11 +66,16 @@ pub class Scalar {
 }
 
 pub fn read(data: bytes, offset: int32) -> Scalar {
+    if (offset < 0 || offset >= data.Len()) { return new Scalar { point: -1, size: 0 }; }
+    return read_window(data, offset, data.Len() - offset);
+}
+
+pub fn read_window(data: bytes, offset: int32, length: int32) -> Scalar {
     let result = new Scalar { point: -1, size: 0 };
-    if (offset < 0 || offset >= data.Len()) { return result; }
+    if (length == 0 || !fits(data, offset, length)) { return result; }
     var lead = data[offset] as int32;
     let n = sequence_size(lead);
-    if (n == 0 || n > data.Len() - offset) { return result; }
+    if (n == 0 || n > length) { return result; }
     var point = lead;
     if (n == 2) { point -= 192; }
     if (n == 3) { point -= 224; }
@@ -89,9 +110,14 @@ pub class Validator {
     }
 
     pub fn feed(chunk: bytes) -> bool {
-        if (self.closed || self.failed) { return false; }
-        var i: int32 = 0;
-        while (i < chunk.Len()) {
+        return self.feed_window(chunk, 0, chunk.Len());
+    }
+
+    pub fn feed_window(chunk: bytes, offset: int32, length: int32) -> bool {
+        if (self.closed || self.failed || !fits(chunk, offset, length)) { return false; }
+        var i = offset;
+        let end = offset + length;
+        while (i < end) {
             let c = chunk[i] as int32;
             if (self.remaining == 0) {
                 self.start = self.position;
