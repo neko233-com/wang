@@ -1021,11 +1021,11 @@ fn main() {
 | `Task.AfterMs(ms)` | [实验] Windows x64 MSVC 下用单调时钟建立可取消的定时任务；接收受检 `int32` 表达式，范围 0–60,000。原生用 `wang build --no-plugins`，见 [受检定时任务](resumable-task-join.md#受检定时任务) |
 | `Task.DeadlineFailureCode(task)` | [实验] 返回本定时任务的 `int32` 失败原因：0 无，1 时长越界，2 容量耗尽，3 服务不可用 |
 | `cancel() -> bool` | 只请求取消该任务，不取消共享令牌；已结束或已请求取消返回 `false` |
-| `join()` / `await() -> bool` | 等待结束；正常完成 `true`，取消或显式失败 `false` |
+| `join()` / `await() -> bool` | 等待终态；已记录为完成 `true`，取消或失败 `false` |
 | `isDone()` | 已结束 |
-| `isCompleted()` | 正常完成，未取消且未失败 |
+| `isCompleted()` | 终态被记录为完成，未取消且未记录失败；普通任务的当前限制见下 |
 | `isCancelled()` | 正在运行时有取消请求；结束后返回保存的结果 |
-| `isFailed()` | 已终结且有显式记录的 Panic 失败；不是取消 |
+| `isFailed()` | 终态被记录为失败；不是取消 |
 
 **CancellationToken**
 
@@ -1041,6 +1041,12 @@ fn main() {
 **显式任务失败**
 
 `Task.LaunchFallible` 只接收闭合的同步 Wang 自由函数调用图。检查器拒绝不能证明返回清理的 FFI、动态分发、回调以及不受支持的所有权临时值。显式 `Panic(string)`、`Assert` / `AssertEq` / `AssertNe` 失败、整数除零（含取余和复合赋值）、有序浮点比较遇到 NaN 和已检查的索引读取越界进入此失败路径：当前任务停止继续求值，输出一条原始消息，清理受支持的局部值并发布失败。从父任务看到 `Join() == false` 和 `IsFailed() == true`，兄弟任务不被取消。断言参数从左到右各执行一次；若前一参数先失败，只记录该失败，不再计算后面的参数或断言。任务外和普通任务的断言行为不变；可恢复任务仍不接受断言，外部异常仍不在范围内。
+
+**普通任务错误的当前差异** `[partial]`
+
+在 Windows 已验证的 `Panic` 和断言失败示例中，普通 `Task.Launch` 和 `Task.LaunchScoped` 的源代码 VM 会写出错误，但仍记录为完成，`Join()` 为 `true`；默认独立原生程序会以退出码 1 结束，调用方观测不到终态。因此不能用普通任务的 `IsCompleted()` 来证明任务体没有报错，也不能把原生进程退出当作 `IsFailed()`。需要可观察的失败、且确实要加入任务树时，使用受检的 `Task.LaunchFallible`；它不是不挂接的 `Task.Launch` 的等价替换。
+
+这不是长期的后端差异契约。见[实测记录](../openspec/changes/plan-checked-task-terminal-failure/verification.md)和[统一计划](../openspec/changes/plan-checked-task-terminal-failure/design.md)。计划先证明两端都能完成清理，再发布统一失败终态；作用域挂接、协作取消和失败是三件不同的事。
 
 **取消语义**
 
