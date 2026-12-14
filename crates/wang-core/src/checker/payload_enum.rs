@@ -38,6 +38,15 @@ pub(super) fn non_file_modules(modules: &[ModuleUnit]) -> HashSet<usize> {
 }
 
 impl EnumDef {
+    /// The declaration and its uses must share a checked nominal type key.
+    pub fn declared_type(&self) -> Type {
+        if self.is_payload() {
+            Type::PayloadEnum(self.key.clone())
+        } else {
+            Type::Enum(self.key.clone())
+        }
+    }
+
     pub(super) fn is_payload(&self) -> bool {
         self.variants
             .iter()
