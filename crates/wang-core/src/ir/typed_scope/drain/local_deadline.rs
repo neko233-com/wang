@@ -2,6 +2,8 @@
 //! caller. Its expression describes one PC0 operation. Only the terminal
 //! continuation may use the result; no Task value is exposed to the tail.
 mod root;
+#[cfg(test)]
+mod tests;
 use super::*;
 use crate::ast::{BinOp, MatchPattern, UnOp};
 use crate::ir::{ContinuationPlan, Inputs, Integer, ResumeEdge, ResumeRegion};
