@@ -13,6 +13,8 @@
 
 每个包根目录放一个 `wang.toml`，分 `[package]` 与 `[dependencies]` 两段。
 
+直接指定源文件时，入口始终是该文件，但包配置来自它最近的祖先清单（含所在目录）。例如在包根执行 `wang check src/tools/probe.wang`，或者进入 `src/tools` 后执行 `wang check probe.wang`，都会从同一个包根解析 `path` 依赖、验证 `wang.lock` 和检查模块权限。若 `src/wang.toml` 损坏，两者都会报告该清单，不跳过它使用更外层配置。直接给目录仍按指定目录查找工程。
+
 ### 1.1 `[package]` 字段
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
