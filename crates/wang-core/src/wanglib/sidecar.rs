@@ -5,11 +5,24 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
+fn check_report_size(bytes: u64, kind: &str) -> io::Result<()> {
+    if bytes > 16 * 1024 * 1024 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{kind} pack report exceeds 16 MiB ({bytes} bytes)"),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn commit(
     path: &Path,
     report: &[u8],
     publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    // A report published today must be eligible for rollback on the next build.
+    check_report_size(report.len() as u64, "new")
+        .map_err(|err| format!("cannot prepare {}: {err}", path.display()))?;
     let (mut file, previous) =
         reserve(path).map_err(|err| format!("cannot prepare {}: {err}", path.display()))?;
     if previous.as_deref() == Some(report) {
@@ -66,7 +79,10 @@ fn reserve(path: &Path) -> io::Result<(File, Option<Vec<u8>>)> {
         return Ok((file, None));
     }
     platform::check_existing(&file)?;
-    let size = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
+    // Obtain the bound from the reserved file, not the earlier path lookup.
+    let len = file.metadata()?.len();
+    check_report_size(len, "existing")?;
+    let size = usize::try_from(len).map_err(io::Error::other)?;
     let mut before = Vec::new();
     before.try_reserve_exact(size).map_err(io::Error::other)?;
     before.resize(size, 0);

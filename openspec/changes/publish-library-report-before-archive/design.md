@@ -11,4 +11,4 @@ R3 already uses a unique, same-directory staging file and a single replacement. 
 
 ## Trade-offs
 
-The old report, usually small, is buffered while the archive is staged. Existing reports must be readable and writable. Readers can observe a sharing error during the reservation. This is not a crash-consistent two-file transaction, a cross-process snapshot, an all-workspace rollback, or rollback of lifecycle hooks. A failure after a successful publish in a separate hook is outside this boundary.
+The old report is buffered while the archive is staged. Reject an incoming report over 16 MiB before reserving its path; reject an existing report over that same limit using the reserved handle before allocating or reading a backup. Both are pre-commit failures and require no report rollback. Existing reports must be readable and writable. Readers can observe a sharing error during the reservation. This is not a crash-consistent two-file transaction, a cross-process snapshot, an all-workspace rollback, or rollback of lifecycle hooks. A failure after a successful publish in a separate hook is outside this boundary.
