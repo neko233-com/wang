@@ -28,6 +28,8 @@ mod test_list;
 mod retention;
 mod script;
 mod workspace_output;
+#[cfg(test)]
+mod workspace_target_tests;
 
 #[derive(Parser)]
 #[command(
@@ -1226,7 +1228,8 @@ fn cmd_check(
     error_format: &str,
     ownership: bool,
 ) -> Result<(), String> {
-    if !all && error_format == "json" {
+    let workspace = requested_workspace(path, all)?;
+    if workspace.is_none() && error_format == "json" {
         // This stderr stream is one legacy record per line, not a mixture
         // of JSON rows and the generic terminal failure footer.
         if let Err(failure) = check_one(path, module_profile, ownership) {
@@ -1239,10 +1242,10 @@ fn cmd_check(
         check_one(path, module_profile, ownership)
             .map_err(|failure| failure.emit_with_summary(error_format))
     };
-    if !all {
-        return check(path);
+    match workspace {
+        Some(workspace) => run_workspace_members(&workspace, |member, _| check(&member.root)),
+        None => check(path),
     }
-    run_workspace(path, |member, _| check(&member.root))
 }
 
 fn check_one(
@@ -1549,12 +1552,8 @@ fn cmd_build(
     module_profile: Option<&str>,
     _error_format: &str,
 ) -> Result<(), String> {
-    if !all {
+    let Some(workspace) = requested_workspace(path, all)? else {
         return cmd_build_one(path, target, out, mode, plugins, module_profile);
-    }
-    let Some(workspace) = wang_core::project::discover(path)? else {
-        let project = Project::discover(path)?;
-        return cmd_build_one(&project.root, target, out, mode, plugins, module_profile);
     };
     let outputs = match out {
         Some(dir) if workspace.members.len() > 1 => workspace_output::plan(&workspace, dir)?,
@@ -1691,30 +1690,25 @@ fn cmd_test(
             Err(_) => runner(),
         }
     };
-    if all {
-        run_workspace(path, |member, roots| run(&member.root, roots))
-    } else {
-        run(path, None)
+    match requested_workspace(path, all)? {
+        Some(workspace) => run_workspace_members(&workspace, |member, roots| run(&member.root, Some(roots))),
+        None => run(path, None),
     }
 }
 
-/// Run `op` against every workspace member when `wang.project.toml` exists;
-/// otherwise run the single discovered package. Prints per-member status and a
-/// summary line; any member failure yields a non-zero exit.
-fn run_workspace(
-    path: &Path,
-    op: impl Fn(&Project, Option<&BTreeSet<PathBuf>>) -> Result<(), String>,
-) -> Result<(), String> {
-    let Some(workspace) = wang_core::project::discover(path)? else {
-        let project = Project::discover(path)?;
-        return op(&project, None);
-    };
-    run_workspace_members(&workspace, op)
+/// Only an actual workspace replaces the caller's file or directory with
+/// member roots. A test subtree need not even be a standalone package.
+fn requested_workspace(path: &Path, all: bool) -> Result<Option<wang_core::project::Workspace>, String> {
+    if all {
+        wang_core::project::discover(path)
+    } else {
+        Ok(None)
+    }
 }
 
 fn run_workspace_members(
     workspace: &wang_core::project::Workspace,
-    op: impl Fn(&Project, Option<&BTreeSet<PathBuf>>) -> Result<(), String>,
+    op: impl Fn(&Project, &BTreeSet<PathBuf>) -> Result<(), String>,
 ) -> Result<(), String> {
     if workspace.members.is_empty() {
         println!("workspace: no members found in {}", workspace.root.display());
@@ -1728,7 +1722,7 @@ fn run_workspace_members(
             .root
             .strip_prefix(&workspace.root)
             .unwrap_or(member.root.as_path());
-        match op(member, Some(&roots)) {
+        match op(member, &roots) {
             Ok(()) => {
                 ok += 1;
                 println!("member {} ({}) ... ok", member.name(), rel.display());

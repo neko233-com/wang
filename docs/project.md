@@ -40,7 +40,8 @@ wang test --all
 - 末尾打印汇总行：`workspace: <N> member(s), <M> ok, <K> failed`。
 - 任一成员失败，命令退出码非 0；其余成员仍继续跑完。
 - `wang test --all` 按已发现成员的目录划分测试文件。父成员不递归进入另一个已发现成员的根目录；子成员仍单独执行，VM、native 和 `--list-groups` 使用相同范围。严格模式中，父成员没有选中自有测试会失败，不能借子成员的测试通过。普通目录测试不受影响。
-- **没有** `wang.project.toml` 时，行为与单包完全一致（`Project::discover` 原路径不变）。
+- **没有** `wang.project.toml` 时，`--all` 与省略它行为一致，保留命令指定的文件或目录。例如 `wang check tools/probe.wang --all` 检查该文件，`wang build tools/probe.wang --all --mode lib` 也不会改用清单的默认入口。`wang test tests/unit --all --list-groups` 仅列出该子树内的测试组，子目录本身无需是包。
+- 若要操作整个普通包，请显式指定包目录。找到工作区时，`--all` 仍以声明的成员为准；工作区清单损坏会报错，不会退回单包。
 
 ### 显式输出目录
 

@@ -136,9 +136,19 @@ cmds = ["./tools/gen.sh"]
 - **AND** an invalid or colliding output mapping MUST fail before any member hook runs or any output is written; the CLI prints each chosen member output directory
 - **AND** without `-o`, with only one workspace member, or without a workspace, the existing output behavior remains unchanged.
 
+#### Scenario: No workspace preserves the exact command target
+- **WHEN** `--all` is requested and no surrounding `wang.project.toml` is found
+- **THEN** `check` and `build` MUST use the same explicit file or directory as without the flag, even when the manifest has a different default entry
+- **AND** `test` and its group listing MUST preserve the selected file or subtree and its relative group names, without requiring a standalone package there or selecting unrelated siblings
+
+#### Scenario: A discovered workspace takes precedence
+- **WHEN** `--all` finds a workspace above an explicitly selected source file
+- **THEN** the declared members MUST still determine the command targets
+- **AND** an invalid workspace manifest MUST report an error, not fall back to the ordinary command
+
 **R7-workspace 约束与验证依据**
 
-- 依据：`crates/wang-core/src/project.rs::discover` / `load_file` / `collect_projects`；CLI 包装在 `crates/wang-cli/src/main.rs::run_workspace`。
+- 依据：`crates/wang-core/src/project.rs::discover` / `load_file` / `collect_projects`；CLI 包装在 `crates/wang-cli/src/main.rs::requested_workspace` / `run_workspace_members`。
 - 约束 1：每个成员打印 `member <name> (<rel>) ... ok` 或 `... failed: <原因>`；末尾打印 `workspace: <N> member(s), <M> ok, <K> failed`。
 - 约束 2：任一成员失败 MUST 使命令退出码非 0；其余成员继续执行。
 - 约束 3：未命中 `wang.project.toml` 时 MUST 退化为单包行为，与无工作区时完全一致。
