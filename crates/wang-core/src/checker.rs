@@ -1,4 +1,5 @@
 mod extensions;
+mod initialization;
 mod patterns;
 
 use std::collections::HashMap;
@@ -519,6 +520,7 @@ pub fn check(
     let mut diagnostics = crate::layout::check(&project);
     diagnostics.extend(crate::effects::check(&project));
     diagnostics.extend(crate::ownership::check_explicit_take(&project));
+    diagnostics.extend(initialization::check(&project));
     if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
 }
 
@@ -1295,15 +1297,7 @@ impl Checker {
                     "a struct global needs an initializer (structs have no default value)",
                 );
             }
-            Type::MemView
-            | Type::Channel(_)
-            | Type::Task
-            | Type::Cancellation
-            | Type::Rc(_)
-            | Type::Arc(_)
-            | Type::Weak(_)
-            | Type::Arena
-            | Type::ArenaRef(_) => self.error_code(
+            _ if initialization::requires_initializer(ty) => self.error_code(
                 module,
                 span,
                 "E_GLOBAL_INIT_REQUIRED",

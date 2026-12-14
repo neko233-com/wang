@@ -1,0 +1,29 @@
+let zero_before_init: int = read_number();
+var number: int = 7;
+let earlier: memview = b"wang".View();
+let observed: int32 = through_helper();
+var later: memview = b"after".View();
+
+fn read_number() -> int {
+    return number;
+}
+
+fn through_helper() -> int32 {
+    later = b"temporary".View();
+    if (false && later.Len() > 0) {
+        return later.Len();
+    }
+    return read_earlier();
+}
+
+fn read_earlier() -> int32 {
+    return earlier.Len();
+}
+
+@test
+fn ready_globals_can_be_read_and_valid_defaults_keep_their_meaning() {
+    AssertEq(zero_before_init, 0);
+    AssertEq(number, 7);
+    AssertEq(observed, 4);
+    AssertEq(later.Len(), 5);
+}
