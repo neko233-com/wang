@@ -9,6 +9,10 @@ use wang_core::ir::{ContinuationPlan, ResumeEdge, ResumeSlot, TaskOutcomeCase, R
 const UNIT_FLAG: i64 = 1 << 40;
 const EXTRA_SHIFT: u32 = 41;
 const SLOT2_ARC: i64 = 1 << 43;
+// Reserved admission code 3: exactly one Task observed at all eight PCs.
+// This is not a count and must never enter the two-handle width arithmetic.
+const MAXIMUM_MARKER: i64 = UNIT_FLAG | (3 << EXTRA_SHIFT);
+const MAXIMUM_EDGES: i64 = 0x0080_4020_1008_0402;
 
 // These are private callback controls, not nominal tags, status Booleans
 // (0/1) or the existing release-only control (2). No spill lane is reserved.
@@ -66,6 +70,16 @@ impl AotCompiler<'_> {
             {
                 (0x30004, 0x402)
             }
+            (8, [Task])
+                if plan.spills.iter().all(|spill| {
+                    matches!(
+                        spill.ty,
+                        Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_)
+                    )
+                }) =>
+            {
+                (0x10000, MAXIMUM_EDGES)
+            }
             _ => return Err("invalid Unit continuation shape".into()),
         };
         if plan.spills.len() > RESUME_SPILLS {
@@ -95,7 +109,11 @@ impl AotCompiler<'_> {
         if plan.packed_targets() != targets || plan.packed_edges() != edges {
             return Err("invalid native Unit route".into());
         }
-        Ok(targets | capture_marker(&plan.slots)?)
+        let marker = match plan.slots.as_slice() {
+            [Task] if edges == MAXIMUM_EDGES => MAXIMUM_MARKER,
+            slots => capture_marker(slots)?,
+        };
+        Ok(targets | marker)
     }
 
     pub(super) fn bind_unit_delivery(
@@ -319,4 +337,59 @@ fn unit_chain_driver_is_local_and_only_accepts_checked_call_ids() {
     assert!(compiler.checked_direct_key(callee, plan).is_err());
     assert!(compiler.task_thunk(&key).is_err());
     assert!(!compiler.thunk_ids.contains_key(&key));
+}
+
+#[cfg(all(
+    test,
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc"
+))]
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 when building the compiler"]
+fn unit_maximum_keeps_all_twelve_spills_and_authenticates_every_pc() {
+    assert!(wang_core::ir::TYPED_ASYNC_ENABLED);
+    let build = crate::tests::in_memory_build(include_str!(
+        "../../wang-core/tests/support/typed_unit_sequence_limit.wang.txt"
+    ));
+    let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    let worker = &compiler.program.functions[&format!("m{}::maximum", compiler.program.entry)];
+    let plan = compiler.program.continuation(&worker.key).unwrap();
+    assert_eq!(plan.slots, [ResumeSlot::Task]);
+    assert_eq!(plan.sites.len(), 8);
+    assert_eq!(plan.spills.len(), 12);
+    assert_eq!(plan.packed_targets(), 0x10000);
+    assert_eq!(plan.packed_edges(), MAXIMUM_EDGES);
+    assert_eq!(
+        compiler.checked_unit_targets(worker, plan).unwrap(),
+        0x10000 | UNIT_FLAG | (3_i64 << EXTRA_SHIFT)
+    );
+
+    let mut saved = 0;
+    for (i, mask) in [7, 31, 127, 511, 1023, 2047, 4095, 4095]
+        .into_iter()
+        .enumerate()
+    {
+        let site = &plan.sites[i];
+        assert_eq!(site.task_slot, 0);
+        assert_eq!(site.incoming_mask, saved);
+        assert_eq!(site.new_spill_mask, mask ^ saved);
+        assert_eq!(site.outgoing_mask, mask);
+        saved = mask;
+        let mut wrong = plan.clone();
+        wrong.sites[i].task_slot = 1;
+        assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+        let mut wrong = plan.clone();
+        wrong.sites[i].incoming_mask ^= 1 << 11;
+        assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+    }
+    let mut wrong = plan.clone();
+    wrong.sites[7].await_id = wrong.sites[0].await_id;
+    assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+    let mut wrong = plan.clone();
+    wrong.sites[6].edge = ResumeEdge::Stop;
+    assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+    let mut wrong = plan.clone();
+    wrong.slots.push(ResumeSlot::Channel);
+    assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
 }

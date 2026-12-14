@@ -35,8 +35,11 @@
 #define WANG_RESUME_UNIT_PAIR (WANG_RESUME_UNIT_FLAG | (3ull << WANG_RESUME_SELECTOR_BITS) | (1ull << 2))
 #define WANG_RESUME_UNIT_CHAIN (WANG_RESUME_UNIT_PAIR | (4ull << WANG_RESUME_SELECTOR_BITS) | (2ull << 4))
 #define WANG_UNIT_CHAIN_EDGES ((1ull << 1) | (1ull << (WANG_RESUME_SITES + 2)))
-/* Admission only: bits 41..42 count captures after two mandatory handles;
- * bit 43 marks a non-null Arc at slot 2. In a pair the alternative at
+/* Seven forward edges, PC1->2 through PC7->8; the last row is empty. */
+#define WANG_UNIT_MAXIMUM_EDGES 0x0080402010080402ull
+/* Admission only: codes 0..2 in bits 41..42 count captures after two
+ * mandatory handles. Code 3 is a single Task on the eight-site route only.
+ * Bit 43 marks a non-null Arc at slot 2. In a pair the alternative at
  * slot 2 is a channel, with an optional non-null owner at slot 3. */
 #define WANG_UNIT_EXTRA_SHIFT (WANG_RESUME_LAYOUT_BITS + 3)
 #define WANG_UNIT_EXTRA_MASK (3ull << WANG_UNIT_EXTRA_SHIFT)
@@ -2330,6 +2333,7 @@ enum { FS_UNIT_READY = 3, FS_UNIT_CANCELLED = 4, FS_UNIT_FAILED = 5 };
 
 static int fs_unit_route(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
     return (targets == WANG_RESUME_CAPTURED_UNIT && sites == 1 && edges == 0)
+        || (targets == WANG_RESUME_CAPTURED_UNIT && sites == 8 && edges == WANG_UNIT_MAXIMUM_EDGES)
         || (targets == WANG_RESUME_UNIT_PAIR && sites == 2 && edges == 2)
         || (sites == 3 && edges == WANG_UNIT_CHAIN_EDGES &&
             (targets == WANG_RESUME_UNIT_CHAIN || targets == WANG_RESUME_UNIT_PAIR));
@@ -2479,8 +2483,13 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         unsigned extra = (unsigned)((layout & WANG_UNIT_EXTRA_MASK) >> WANG_UNIT_EXTRA_SHIFT);
         int owner = (layout & WANG_UNIT_SLOT2_ARC) != 0;
         fs_u64 route = layout & ~WANG_UNIT_ADMISSION_BITS;
-        if (!fs_unit_route(route, sites, (fs_u64)edges) || !entry || !a0 || !a1 ||
-            extra > 2 || (!extra && a2) || (extra < 2 && a3) || (owner && (!extra || !a2))) return 0;
+        if (!fs_unit_route(route, sites, (fs_u64)edges) || !entry || !a0) return 0;
+        if (sites == 8) {
+            /* Same selector word as the single wait, but no second handle.
+             * Never interpret the reserved code as three extra captures. */
+            if (extra != 3 || owner || a1 || a2 || a3) return 0;
+        } else if (!a1 || extra > 2 || (!extra && a2) || (extra < 2 && a3) ||
+                   (owner && (!extra || !a2))) return 0;
         if (sites == 3) {
             /* Task, Task, Task, Channel or Task, Task, Arc, bool. In the
              * latter PC3 reuses the first Task, not the retained Arc.
