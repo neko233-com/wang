@@ -1,5 +1,7 @@
 //! Native projection of one checked, scope-local signed child.
 //! The private worker PC is never a Wang function value or a Task handle.
+mod live;
+
 use super::*;
 use wang_core::ir::{
     AsyncOutput, ContinuationPlan, ResumeEdge, ResumePc, ResumeSlot, TaskOutcomeCase,
@@ -10,8 +12,8 @@ use wang_core::types::IntTy;
 const I32: Type = Type::Int(IntTy::I32);
 
 impl AotCompiler<'_> {
-    // No user spill is admitted in this plan. Keep the last two spill lanes
-    // separate from the initialized mask and the continuation action.
+    // The last two spill lanes belong exclusively to the typed result.
+    // Prefix locals never overlap these words, the mask, or the action.
     const CHILD_VALUE: i32 = Self::RESUME_MASK - 16;
     const CHILD_KIND: i32 = Self::RESUME_MASK - 8;
 
@@ -42,22 +44,23 @@ impl AotCompiler<'_> {
             _ => false,
         };
         if !TYPED_ASYNC_ENABLED
+            || child.live().len() > wang_core::ir::MAX_CHILD_SPILLS
             || !child.matches(self.program, f, plan)
             || plan.unit_await.is_some()
             || !captures
             || !f.is_async
             || f.ret != Type::Void
-            || !plan.spills.is_empty()
+            || site.region != wang_core::ir::ResumeRegion::ROOT
             || plan.counted_loop.is_some()
             || plan.deadline_start.is_some()
             || site.pc != ResumePc::FIRST
             || !matches!(site.edge, ResumeEdge::Stop)
             || site.await_id != child.await_id
             || site.alternate_task.is_some()
-            || site.incoming_mask != 0
+            || site.incoming_mask != child.live_mask()
             || site.new_spill_mask != 0
             || site.writeback_mask != 0
-            || site.outgoing_mask != 0
+            || site.outgoing_mask != child.live_mask()
             || plan.packed_targets() != RESUME_PRODUCED_I32
             || plan.packed_edges() != 0
         {
@@ -66,6 +69,7 @@ impl AotCompiler<'_> {
         let body = executable_body(self.program, f)
             .map_err(|e| e.to_string())?
             .ok_or("missing typed child caller body")?;
+        self.check_child_locals(child, plan, body)?;
         let arg = child
             .argument(body)
             .ok_or("typed child operand identity mismatch")?;
@@ -158,8 +162,7 @@ impl AotCompiler<'_> {
         if b.func.dfg.value_type(value) != types::I64 {
             return Err("bad typed child argument register".into());
         }
-        b.ins()
-            .store(MemFlagsData::trusted(), value, raw, Self::CHILD_VALUE);
+        self.save_child_locals(b, state, raw, child, value)?;
         let start = b.ins().iconst(types::I64, 1);
         b.ins()
             .store(MemFlagsData::trusted(), start, raw, Self::RESUME_ACTION);
