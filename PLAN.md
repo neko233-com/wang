@@ -174,6 +174,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S72** [普通 Task 捕获的编译计划](openspec/changes/plan-ordinary-task-captures/verification.md)：Win64 现用同一有序计划区分已核对标量、借用 Arc 保留和自有 Arc 转交；已有默认 PE 与本地目标对象逐字节不变。未调整拒绝、清理、回收或其它 Task 路径。
 - [x] **S73** [同型泛型标量比较](openspec/changes/specialize-checked-scalar-equality/verification.md)：有限普通泛型相等／不等按具体标量生成，Windows VM、归档和实际 PE 复用普通浮点比较，正确区分 NaN 并认正负零相等。拒绝不受支持的混宽等输入；不开放任意泛型。
 - [x] **S74** [Math.Round 的原始半值比较](openspec/changes/round-original-binary64-fraction/tasks.md)：比较原始小数部分，避免先加半值造成错进位；保留负零、不误改已为整数的大数。源码、归档与 Win64 PE 按位核对；不改其它 Math 或浮点提升规则。
+- [x] **S75** [CLI 归档监听按内容识别](openspec/changes/archive-watch-content-identity/verification.md)：Windows 上仅变更时间戳不会重启；修改同大小同时间戳的归档可生效，不兼容候选保留原状态，恢复可更新。只涉及 CLI 归档监听，不改变宿主／移动接口或保证总体热更开销。
 
 ## 4. 语言先行的执行路线与开发约束
 
