@@ -17,7 +17,7 @@
 
 ## 已实现（桌面）
 
-- `crates/wang-host` 是 `cdylib`，导出 `wang_host_run` / `wang_host_run_watch` / `wang_host_abi_version`；使用 `wang-core` 的 `Vm`、`StdHost`、`wanglib::open`。
+- `crates/wang-host` 是 `cdylib`，导出 `wang_host_run` / `wang_host_run_watch` / `wang_host_abi_version`；使用 `wang-core` 的 `Vm`、`StdHost` 与原生插件归档校验。
 - hosted 运行时的 `wang_plugin_bootstrap` 检查 `WANG_PLUGIN`，按需通过 `LoadLibraryA` 或 `dlopen` 加载 `wang_host`，校验 ABI 后执行整包。`WANG_PLUGIN_ONCE=1` 只跑一次，默认 watch。未设置 `WANG_PLUGIN` 时执行原生入口。Windows x64 自链接 PE 使用 Win32 引导同一 Rust 宿主 ABI，并独立验收。
 - `wang build --target native` 与 `wang build-bin --backend native` 共用 Cranelift。宿主能力须按链接器和目标单独验证。`--no-plugins` 产物不得加载外部模块，也不应因 `WANG_PLUGIN` 被设置而改变原生入口行为。
 - 验收：以同一份源码构建启用和关闭插件宿主的程序。分别记录默认入口、设置 `WANG_PLUGIN` 和 `WANG_PLUGIN_ONCE=1` 时的输出与退出码。仅能构建程序，不算插件装载或状态迁移通过。
@@ -35,6 +35,16 @@ AOT 宿主 SHALL 在启动时通过 `WANG_PLUGIN` 安装 `.wanglib`，并通过 
 #### Scenario: R1-slot 场景
 - **Given** AOT 服务进程已启动，**When** 设置 `WANG_PLUGIN=room.wanglib` 启动，**Then** 模块入口被执行并输出 `room-42`。
 - **Given** 同一槽已装载 v1，**When** 把 `room.wanglib` 替换为 v2，**Then** watcher 装载 v2，旧模块函数不可再调用。
+
+### Requirement: Native plugin archive content observation
+
+The native plugin watcher MUST use the exact archive bytes passed to its decoder for observation identity. It MUST keep the existing native-plugin admission checks and VM commit boundary. One-shot launch MUST NOT start an observer.
+
+#### Scenario: Preserve live state across ordinary archive observations
+- **WHEN** an embedded Win64 player observes a touched archive with identical bytes
+- **THEN** it MUST NOT restart the running plugin
+- **AND WHEN** a checked compatible replacement preserves length and modification time
+- **THEN** it MUST install it at the VM boundary, preserving hot state, and still reject a later incompatible candidate without replacing the running plugin
 
 ### Requirement: Windows x64 self-linked player bootstrap
 

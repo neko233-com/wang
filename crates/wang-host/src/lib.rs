@@ -17,7 +17,7 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use wang_core::host::StdHost;
 use wang_core::wanglib;
@@ -47,9 +47,14 @@ fn open_host(path: &Path) -> Result<wanglib::LibPackage, String> {
 }
 
 fn load_and_run(path: &Path, watch: bool) -> i32 {
-    let initial_stamp = modified(path);
-    let first = match open_host(path) {
-        Ok(package) => package,
+    let initial = if watch {
+        wanglib::ArchiveWatch::open_for_consumer(path, wanglib::ArchiveConsumer::NativePlugin)
+            .map(|(package, observer)| (package, Some(observer)))
+    } else {
+        open_host(path).map(|package| (package, None))
+    };
+    let (first, observer) = match initial {
+        Ok(initial) => initial,
         Err(error) => {
             report(error);
             return 2;
@@ -67,27 +72,26 @@ fn load_and_run(path: &Path, watch: bool) -> i32 {
         report(format!("load rejected: {:?}", diagnostics));
         return 3;
     }
-    if !watch {
+    let Some(mut observer) = observer else {
         return run(&mut vm);
-    }
+    };
     let slot = vm.reload_slot();
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     thread::scope(|scope| {
         let watcher = thread::Builder::new().name("wang-archive".into()).spawn_scoped(scope, move || {
             report(format!("watching {}; replace it to hot-swap", path.display()));
-            let mut last = initial_stamp;
+            let stopping = || !matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
             while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                 stopped.recv_timeout(Duration::from_millis(200))
             {
-                let latest = modified(path);
-                if latest == last { continue; }
-                last = latest;
-                if latest.is_none() { continue; }
-                match open_host(path) {
-                    Ok(package) => {
+                let next = observer.poll_until_stopped(path, stopping);
+                if stopping() { break; }
+                match next {
+                    Ok(Some(package)) => {
                         report(format!("queued replacement: {} v{}", package.name, package.display_version()));
                         Vm::<StdHost>::publish_reload(&slot, package.program);
                     }
+                    Ok(None) => {}
                     Err(error) => report(format!("hot-swap rejected: {error}")),
                 }
             }
@@ -117,11 +121,6 @@ fn run(vm: &mut Vm<StdHost>) -> i32 {
             4
         }
     }
-}
-
-fn modified(path: &Path) -> Option<(SystemTime, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
 }
 
 /// Install and run a `.wanglib` once.

@@ -1,0 +1,4 @@
+- [x] Witness both native-player metadata/content failures using the exact Windows baseline.
+- [x] Share immutable content observation with native target and cooperative shutdown preserved.
+- [x] Test the real bundled Win64 player, rejection/recovery and one-shot behavior.
+- [x] Validate and document the scoped specs and Windows evidence.

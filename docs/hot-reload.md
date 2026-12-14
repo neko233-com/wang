@@ -162,7 +162,7 @@ class Room {
 
 ### 1.7 原生插件宿主的边界
 
-Cranelift hosted runtime 与 Windows x64 自链接 PE 可在设置 `WANG_PLUGIN` 时装载 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只装一次。`--no-plugins` 关闭原生插件引导。Windows 的 [专门验证](../scripts/verify-windows-player.ps1) 用同一进程观察 v1、替换为 v2 后正常退出。这里替换的是 VM 插件，不会重写 AOT 机器码。原生插件宿主仍按 mtime 与长度观测，不使用 CLI 的内容指纹。
+Cranelift hosted runtime 与 Windows x64 自链接 PE 可在设置 `WANG_PLUGIN` 时装载 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只装一次。`--no-plugins` 关闭原生插件引导。Windows 的 [专门验证](../scripts/verify-windows-player.ps1) 用同一进程观察 v1、替换为 v2 后正常退出。这里替换的是 VM 插件，不会重写 AOT 机器码。默认监听模式与 CLI 共用归档内容观测，按实际解码的字节判断变化，保留原生宿主的部署目标校验。仅触碰时间戳不会重启；保留时间戳和长度的真实替换仍可生效。轮询读取整份归档，但未变化时不装入整份字节、不重做类型检查。Windows 本机实测兼容替换、不兼容回滚、后续恢复、退出与一次性装载；未测其它平台。
 
 验收要观察**同一进程**执行 v1、接收更新、执行 v2，并检查退出码。VM 直接重载与原生宿主引导是不同测试，不能互相代替。见 [Cranelift 插件说明](aot-cranelift.md)。
 

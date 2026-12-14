@@ -1,4 +1,4 @@
-//! Content observation for the interpreter CLI, not a package admission policy.
+//! Shared content observation for archive watchers, not a package admission policy.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -6,12 +6,13 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::{open_bytes, LibPackage};
+use super::{open_bytes_for_consumer, ArchiveConsumer, LibPackage};
 
 type Fingerprint = [u8; 32];
 
-/// One CLI archive observer; the last observed image is not a VM commit receipt.
+/// An archive observer; the last observed image is not a VM commit receipt.
 pub struct ArchiveWatch {
+    consumer: ArchiveConsumer,
     observed: Fingerprint,
     read_error: Option<io::ErrorKind>,
 }
@@ -19,14 +20,31 @@ pub struct ArchiveWatch {
 impl ArchiveWatch {
     /// Record the bytes actually checked at startup, not a later disk sample.
     pub fn open(path: &Path) -> Result<(LibPackage, Self), String> {
-        let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let package = decode(path, &bytes)?;
-        Ok((package, Self { observed: Sha256::digest(&bytes).into(), read_error: None }))
+        Self::open_for_consumer(path, ArchiveConsumer::Interpreter)
+    }
+
+    /// Check with the same consumer at startup and on subsequent polls.
+    pub fn open_for_consumer(
+        path: &Path,
+        consumer: ArchiveConsumer,
+    ) -> Result<(LibPackage, Self), String> {
+        let bytes = fs::read(path).map_err(|error| read_diagnostic(path, consumer, error))?;
+        let package = decode(path, consumer, &bytes)?;
+        Ok((package, Self { consumer, observed: Sha256::digest(&bytes).into(), read_error: None }))
     }
 
     /// Observe one poll, without rechecking or publishing identical images.
     pub fn poll(&mut self, path: &Path) -> Result<Option<LibPackage>, String> {
-        let image = match self.read_changed(path) {
+        self.poll_until_stopped(path, || false)
+    }
+
+    /// Cooperatively stop between reads. Does not interrupt OS I/O or checking.
+    pub fn poll_until_stopped(
+        &mut self,
+        path: &Path,
+        mut stopped: impl FnMut() -> bool,
+    ) -> Result<Option<LibPackage>, String> {
+        let image = match self.read_changed(path, &mut stopped) {
             Ok(image) => {
                 self.read_error = None;
                 image
@@ -37,56 +55,98 @@ impl ArchiveWatch {
                 if kind == io::ErrorKind::NotFound || previous == Some(kind) {
                     return Ok(None);
                 }
-                return Err(format!("cannot read {}: {error}", path.display()));
+                return Err(read_diagnostic(path, self.consumer, error));
             }
         };
         let Some((fingerprint, bytes)) = image else {
             return Ok(None);
         };
+        if stopped() {
+            return Ok(None);
+        }
         // A checked or rejected image is still the image observed. An
         // unavailable file never replaces this observation.
         self.observed = fingerprint;
-        decode(path, &bytes).map(Some)
+        decode(path, self.consumer, &bytes).map(Some)
     }
 
-    fn read_changed(&self, path: &Path) -> io::Result<Option<(Fingerprint, Vec<u8>)>> {
+    fn read_changed(
+        &self,
+        path: &Path,
+        stopped: &mut impl FnMut() -> bool,
+    ) -> io::Result<Option<(Fingerprint, Vec<u8>)>> {
+        if stopped() {
+            return Ok(None);
+        }
         if !fs::metadata(path)?.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular archive file"));
         }
-        read_changed_image(&mut File::open(path)?, self.observed)
+        read_changed_image(&mut File::open(path)?, self.observed, stopped)
     }
 }
 
-fn decode(path: &Path, bytes: &[u8]) -> Result<LibPackage, String> {
-    open_bytes(bytes).map_err(|error| format!("{}: {error}", path.display()))
+fn read_diagnostic(path: &Path, consumer: ArchiveConsumer, error: io::Error) -> String {
+    if consumer == ArchiveConsumer::NativePlugin {
+        format!("{}: {error}", path.display())
+    } else {
+        format!("cannot read {}: {error}", path.display())
+    }
 }
 
-fn read_changed_image(
-    file: &mut (impl Read + Seek),
-    observed: Fingerprint,
-) -> io::Result<Option<(Fingerprint, Vec<u8>)>> {
-    let mut hash = Sha256::new();
+fn decode(path: &Path, consumer: ArchiveConsumer, bytes: &[u8]) -> Result<LibPackage, String> {
+    open_bytes_for_consumer(bytes, consumer).map_err(|error| {
+        if consumer == ArchiveConsumer::NativePlugin {
+            error
+        } else {
+            format!("{}: {error}", path.display())
+        }
+    })
+}
+
+fn visit_chunks(
+    file: &mut impl Read,
+    stopped: &mut impl FnMut() -> bool,
+    mut visit: impl FnMut(&[u8]),
+) -> io::Result<bool> {
     let mut chunk = [0; 8192];
-    loop {
+    while !stopped() {
         let count = match file.read(&mut chunk) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             result => result?,
         };
         if count == 0 {
-            break;
+            return Ok(true);
         }
-        hash.update(&chunk[..count]);
+        visit(&chunk[..count]);
     }
-    if Fingerprint::from(hash.finalize()) == observed {
+    Ok(false)
+}
+
+fn read_changed_image(
+    file: &mut (impl Read + Seek),
+    observed: Fingerprint,
+    stopped: &mut impl FnMut() -> bool,
+) -> io::Result<Option<(Fingerprint, Vec<u8>)>> {
+    let mut hash = Sha256::new();
+    if !visit_chunks(file, stopped, |chunk| hash.update(chunk))?
+        || Fingerprint::from(hash.finalize()) == observed
+        || stopped()
+    {
         return Ok(None);
     }
 
     file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let mut hash = Sha256::new();
+    if !visit_chunks(file, stopped, |chunk| {
+        hash.update(chunk);
+        bytes.extend_from_slice(chunk);
+    })? {
+        return Ok(None);
+    }
     // An in-place writer can change the opened file after sampling. The
     // immutable bytes that will actually be decoded determine the identity.
-    let fingerprint = Sha256::digest(&bytes).into();
+    let fingerprint = hash.finalize().into();
     Ok((fingerprint != observed).then_some((fingerprint, bytes)))
 }
 
@@ -114,11 +174,52 @@ mod tests {
     fn identity_is_of_the_bytes_passed_to_the_decoder() {
         let old = Sha256::digest(b"current").into();
         let mut same = ChangedAtRewind(Cursor::new(b"sampled"), b"current");
-        assert!(read_changed_image(&mut same, old).unwrap().is_none());
+        assert!(read_changed_image(&mut same, old, &mut || false).unwrap().is_none());
 
         let mut different = ChangedAtRewind(Cursor::new(b"sampled"), b"later");
-        let (digest, bytes) = read_changed_image(&mut different, old).unwrap().unwrap();
+        let (digest, bytes) = read_changed_image(&mut different, old, &mut || false).unwrap().unwrap();
         assert_eq!(bytes, b"later");
         assert_eq!(digest, Fingerprint::from(Sha256::digest(b"later")));
+    }
+
+    #[test]
+    fn stopping_during_either_pass_discards_the_unfinished_observation() {
+        let old = Sha256::digest(b"current").into();
+        let data = [b'x'; 16_384];
+        let mut first_pass = Cursor::new(data);
+        let mut polls = 0;
+        let result = read_changed_image(&mut first_pass, old, &mut || {
+            polls += 1;
+            polls == 2
+        });
+        assert!(result.unwrap().is_none());
+        assert_eq!(first_pass.position(), 8192);
+
+        let mut second_pass = ChangedAtRewind(Cursor::new(b"sampled"), b"later");
+        let mut polls = 0;
+        let result = read_changed_image(&mut second_pass, old, &mut || {
+            polls += 1;
+            polls == 5
+        });
+        assert!(result.unwrap().is_none());
+        assert_eq!(second_pass.0.position(), b"later".len() as u64);
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn desktop_plugin_observer_uses_the_native_archive_target() {
+        let header = serde_json::json!({
+            "format": "wanglib/1", "abi": super::super::ABI_VERSION,
+            "name": "example", "version": "1", "target": "app", "entry": "main.wang",
+            "files": [{"name": "main.wang", "source": "fn main() {}"}],
+        });
+        let mut image = b"WANGLIB\x01".to_vec();
+        image.extend(serde_json::to_vec(&header).unwrap());
+        let path = Path::new("example.wanglib");
+        assert_eq!(decode(path, ArchiveConsumer::Interpreter, &image).unwrap().target, "app");
+        assert_eq!(
+            decode(path, ArchiveConsumer::NativePlugin, &image).err().unwrap(),
+            "E_ARCHIVE_TARGET: expected server, found app",
+        );
     }
 }
