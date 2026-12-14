@@ -124,7 +124,9 @@ Windows x64 专项命令在同一个源码 VM 和新生成的默认原生 PE 中
 pwsh -NoProfile -File scripts/verify-windows-particle-replay.ps1 -Wang ./target/debug/wang.exe
 ```
 
-结果只覆盖该样例的两轴加权和；不同粒子状态可能有相同加权和。它不证明任意游戏状态、浮点、调度、系统时钟、引擎或跨平台确定性。见 [Windows 专项记录](../openspec/changes/diagnose-particle-replay-first-frame/verification.md)。
+回放程序自身还会在输出每帧前核对 **8 行 × 4 列**。用独立固定的初值和速度按标量公式 `x₀ + t·vx₀`、`y₀ + t·vy₀` 求期望位置，并检查两列速度不变。每列读取从第 0、4 行开始的两个完整四行窗口，按 x、y、vx、vy 的列顺序和从 0 起的行号确定首处差异。失败时报帧、列、行、期望值和实际值，不输出失败帧。10,000 帧最多 30,000 个 tick，初始位置绝对值不超过 512，速度不超过 5；位置和加权和均在 int32 内，不依赖回绕。
+
+[逐帧状态核对](../openspec/changes/verify-particle-replay-state/verification.md)能发现同一轴上相互抵消的位置变化和最后一帧的速度变化。[原始记录比较器](../openspec/changes/diagnose-particle-replay-first-frame/verification.md)仍然只看两轴加权和。仅凭输出不能重建所有状态，也不能证明任意游戏、浮点、调度、系统时钟、引擎或跨平台确定性。
 
 ## Windows 帧内分配与用时观测
 
