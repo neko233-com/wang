@@ -70,6 +70,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 | [Windows 稳定批次 2e85dc0](https://github.com/neko233-com/wang/commit/2e85dc0d165d1f91dc65a73cdc94c183b2e76c5d) | NEKO233 x64：VM／默认 PE 按身份各 56,378，四个预期跳过、0 失败／不支持；一轮本机门禁，真实 C 和 .NET 均通过。 |
 | [Windows 稳定批次 9b16440](https://github.com/neko233-com/wang/commit/9b164404e42592a074839acb6100d0afc8c7aaac) | NEKO233 x64：VM／默认 PE 按身份各 56,378，四个预期跳过、0 失败／不支持，真实 C／.NET 与新增实际计时器、监听专项通过。 |
 | [Windows 稳定批次 df56498](https://github.com/neko233-com/wang/commit/df5649893271042602d0772c7598a1ff28f54102) | NEKO233 x64：VM／默认 PE 按身份各 56,379，四个预期跳过、0 失败／不支持，真实 C／.NET；新增同模块叶函数直调专项。 |
+| [Windows 稳定批次 010f0ff](https://github.com/neko233-com/wang/commit/010f0ff739ceb1599ed28f7f5f60942d6bc636bd) | NEKO233 x64：VM／默认 PE 按身份各 56,381，四个预期跳过、0 失败／不支持，真实 C／.NET、独立 Task 基线均通过。 |
 | [原生 MSI](docs/validation/windows-x64-compiler-msi-4b341e1.md)、[Hub](docs/validation/windows-x64-hub-views-4b341e1.md)、[Editor](docs/validation/windows-x64-editor-headless-4b341e1.md) | 证据精确绑定 4b341e1：Wang 编译器 x64 MSI 实际建包、只读解包并编译执行；Hub 无窗口实际项目视图；Editor 无窗口 VM / 原生各 42 项和直接生成 GUI PE。没有安装或真实窗口操作。 |
 
 - [x] **S01** 共用部分已检查执行计划：表达式基础运算、分支/循环、调用操作数、赋值次序、构造、模式/字段/序列、数值失败边、部分任务失败控制。见 [语句 IR](docs/executable-statement-flow.md)、[数值行为](docs/numeric-failure-edges.md)。
@@ -154,6 +155,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S60** [已定型 binary32 的四则运算](openspec/changes/preserve-checked-binary32-binary-width/tasks.md)：两个已定型 float32 的加减乘除先按 binary32 执行，外层提升不改变内层舍入。VM、归档和默认 Win64 PE 按位对照；真正混合宽度和字面量仍沿既有规则。不是 FMA、SIMD 或归约契约。
 - [x] **S61** [原生 UTF-8 错误位置](openspec/changes/native-utf8-byte-error-offset/verification.md)：字节缓冲或视图转换为字符串失败时，Windows VM 与实际 PE 报告同一个相对字节偏移；十六组无效对照，合法的 NUL、组合字符、补充平面字符保持原样。不是通用文件或字素契约。
 - [x] **S62** [Task 私有生命周期基线](openspec/changes/observe-private-task-lifecycle-baseline/verification.md)：普通任务的通道同步与根排空在 VM／同一 Wang 对象的 PE 上区分待完成工作与注册表终态；排空后无待处理工作、仍保留 129 条终态记录。不是活别名计数，也未实现回收。
+- [x] **S63** [万帧回放的首个可见分歧](openspec/changes/diagnose-particle-replay-first-frame/verification.md)：同一显式相位在源码 VM 与默认 Win64 PE 产生逐字节一致的 10,000 条坐标记录；不同相位定位第 1 帧，中途改动定位第 5,000 帧。仅验证样例可观察的加权坐标，不是通用状态确定性。
 
 ## 4. 语言先行的执行路线与开发约束
 
