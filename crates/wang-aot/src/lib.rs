@@ -5509,15 +5509,7 @@ mod tests {
             "main.wang",
             &[("main.wang".into(), source.into())],
         ).unwrap();
-        Build {
-            program,
-            allowed_modules: None,
-            pruned_modules: BTreeSet::new(),
-            files: Vec::new(),
-            root: PathBuf::new(),
-            name: "registers".into(),
-            single_file: true,
-        }
+        Build::from_checked(program, PathBuf::new(), "registers", "0.1.0")
     }
 
     #[test]
