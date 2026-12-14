@@ -364,29 +364,27 @@ fn structured_child_does_not_require_output_or_a_fixed_statement_count() {
 }
 
 #[test]
-fn structured_child_rejects_crossing_uses_at_the_exact_operand() {
-    if !TYPED_ASYNC_ENABLED {
-        return;
-    }
+fn structured_child_live_first_definition_in_each_region_and_helper_inputs() {
     for (old, new) in [
         ("=> value,", "=> twice,"),
         ("reading + 1", "reading + twice"),
         ("out.TrySend(reading);", "out.TrySend(twice);"),
         ("adjusted > 0", "adjusted > twice"),
     ] {
-        let source = PIPELINE.replace("\r\n", "\n").replace(old, new);
+        let source = PIPELINE.replace(old, new);
         assert_ne!(source, PIPELINE);
-        let pos = source.rfind("twice").unwrap();
-        let errors = check(&source).unwrap_err();
-        assert!(
-            errors
-                .iter()
-                .any(|d| d.code.as_deref() == Some("E_ASYNC_UNPROVEN")
-                    && d.span.is_some_and(
-                        |s| s.start as usize == pos && s.end as usize == pos + "twice".len()
-                    )),
-            "{new}: {errors:?}"
-        );
+        if !TYPED_ASYNC_ENABLED {
+            assert!(check(&source).is_err());
+            continue;
+        }
+        let p = check(&source).unwrap();
+        assert_live(&p, "measure", &[0]);
+    }
+    let moved = SILENT.replace("=> raw,", "=> moved,");
+    if TYPED_ASYNC_ENABLED {
+        assert_live(&check(&moved).unwrap(), "reduce", &[2]);
+    } else {
+        assert!(check(&moved).is_err());
     }
 }
 
@@ -418,7 +416,6 @@ fn structured_child_has_no_unchecked_preparation_arm_or_effect() {
             "return item * 3",
             "Time.SleepMs(1); return item * 3",
         ),
-        (SILENT, "=> raw,", "=> moved,"),
     ] {
         let changed = source.replace(old, new);
         assert_ne!(changed, source);
@@ -492,4 +489,236 @@ fn structured_child_rebuilds_cached_and_source_proofs_including_leaf_and_scalar_
     let mut stale = (*p).clone();
     stale.resolutions[child.await_id as usize] = Res::None;
     assert!(!child.matches(&stale, &stale.functions[&key], plan));
+}
+
+const MIXED: &str = include_str!("support/typed_async_live.wang.txt");
+const SPARSE: &str = include_str!("support/typed_async_sparse.wang.txt");
+const MIXED_LIVE: &[usize] = &[1, 2, 3, 4, 6, 7, 8, 9, 10, 11];
+
+fn assert_live(p: &CheckedProject, name: &str, ordinals: &[usize]) {
+    use wang_core::ir::{ResumeRegion, Statement, MAX_CHILD_SPILLS, RESUME_SPILLS};
+    use wang_core::types::IntTy;
+    assert_eq!(MAX_CHILD_SPILLS, RESUME_SPILLS - 2);
+    assert!(ordinals.len() <= MAX_CHILD_SPILLS);
+    let key = format!("m{}::{name}", p.entry);
+    let worker = &p.functions[&key];
+    let plan = p.continuation(&key).unwrap();
+    let child = plan.child_start.as_ref().unwrap();
+    let body = executable_body(p, worker).unwrap().unwrap();
+    let prefix = child.prefix(body).unwrap();
+    assert!(child.matches(p, worker, plan));
+    assert_eq!(plan.packed_targets(), RESUME_PRODUCED_I32);
+    assert_eq!(plan.packed_edges(), 0);
+    assert_eq!(child.live().len(), ordinals.len());
+    assert_eq!(plan.spills.len(), ordinals.len());
+    let [site] = plan.sites.as_slice() else {
+        panic!()
+    };
+    assert_eq!(site.pc, ResumePc::FIRST);
+    assert_eq!(site.edge, ResumeEdge::Stop);
+    assert_eq!(site.await_id, child.await_id);
+    let mask = (1i64 << ordinals.len()) - 1;
+    assert_eq!(child.live_mask(), mask);
+    assert_eq!((site.incoming_mask, site.outgoing_mask), (mask, mask));
+    assert_eq!((site.new_spill_mask, site.writeback_mask), (0, 0));
+    for (slot, &index) in ordinals.iter().enumerate() {
+        let Statement::Bind { name, init } = &prefix[index].op else {
+            panic!()
+        };
+        let selected = &child.live()[slot];
+        let spill = &plan.spills[slot];
+        assert_eq!((selected.ordinal, selected.init), (index, init.id));
+        assert_eq!(&selected.binding, name);
+        assert_eq!(selected.binding, spill.binding);
+        assert_eq!(selected.ty, spill.ty);
+        match &p.types[init.id as usize] {
+            Type::LitInt(v) if i32::try_from(*v).is_ok() => {
+                assert_eq!(spill.ty, Type::Int(IntTy::I32))
+            }
+            ty => assert_eq!(&spill.ty, ty),
+        }
+        assert!(matches!(spill.ty, Type::Bool | Type::Int(IntTy::I32)));
+        assert!(!spill.mutable);
+        assert_eq!(spill.region, ResumeRegion::ROOT);
+    }
+}
+
+#[test]
+fn structured_child_live_dense_union_ignores_initializer_dependencies_and_first_use_order() {
+    if !TYPED_ASYNC_ENABLED {
+        assert!(check(MIXED).is_err() && check(SPARSE).is_err());
+        return;
+    }
+    let full = check(MIXED).unwrap();
+    assert_live(&full, "measure", MIXED_LIVE);
+    let plan = full
+        .continuation(&format!("m{}::measure", full.entry))
+        .unwrap();
+    assert_eq!(plan.child_start.as_ref().unwrap().ordinal(), 12);
+    assert_eq!(
+        plan.spills
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (s.ty == Type::Bool).then_some(i))
+            .collect::<Vec<_>>(),
+        [1, 9]
+    );
+    assert_live(&check(SPARSE).unwrap(), "measure", &[11]);
+    assert_live(&check(PIPELINE).unwrap(), "measure", &[]);
+    let inferred = PIPELINE
+        .replace("let twice: int32 = seed * 2;", "let twice = 3;")
+        .replace("reading + 1", "reading + twice");
+    assert_live(&check(&inferred).unwrap(), "measure", &[0]);
+    // Thirteen prefix bindings still occupy only the selected words.
+    // Read in reverse and repeat, including the first and last usable bit.
+    for count in 0..=wang_core::ir::MAX_CHILD_SPILLS {
+        let mut expr = String::from("reading");
+        for i in (0..count).rev() {
+            expr.push_str(&format!(" + step{i} + step{i}"));
+        }
+        let changed = SPARSE.replace("reading + step11", &expr);
+        let p = check(&changed).unwrap();
+        assert_live(&p, "measure", &(0..count).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn structured_child_live_overflow_points_to_the_distinct_eleventh_read() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    // This final else executes after ten distinct reads on the lexical
+    // union. A preceding repeated use of floor must not exhaust the limit.
+    let source = MIXED
+        .replace("\r\n", "\n")
+        .replace("out.TrySend(floor);", "out.TrySend(floor + floor + base);");
+    let pos = source.rfind("base").unwrap();
+    let errors = check(&source).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E_ASYNC_UNPROVEN")
+                && d.span
+                    .is_some_and(|s| s.start as usize == pos && s.end as usize == pos + 4)),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn structured_child_live_resolves_lexical_definitions_not_strings_or_payload_names() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let local = PIPELINE.replace(
+        "out.TrySend(adjusted);",
+        "let twice: int32 = adjusted; out.TrySend(twice);",
+    );
+    assert_live(&check(&local).unwrap(), "measure", &[]);
+    let outer = local.replace("out.TrySend(reading);", "out.TrySend(twice);");
+    assert_live(&check(&outer).unwrap(), "measure", &[0]);
+    let init = local.replace(
+        "twice: int32 = adjusted;",
+        "twice: int32 = twice + adjusted;",
+    );
+    assert_live(&check(&init).unwrap(), "measure", &[0]);
+    let helper = SILENT.replace("item", "moved");
+    assert_live(&check(&helper).unwrap(), "reduce", &[]);
+    let shadow = PIPELINE.replace("Ready(value) => value", "Ready(twice) => twice");
+    let diagnostics = check(&shadow).unwrap_err();
+    assert!(diagnostics
+        .iter()
+        .any(|d| d.code.as_deref() == Some("E_PAYLOAD_ENUM_PATTERN") && d.span.is_some()));
+    for bad in [
+        MIXED.replace("let bias:", "var bias:"),
+        MIXED.replace("let even:", "var even:"),
+        MIXED.replace("let score:", "let extra = await request; let score:"),
+        MIXED.replace("let request =", "let owner = Arc.New(seed); let request ="),
+    ] {
+        let errors = check(&bad).unwrap_err();
+        assert!(errors.iter().any(|d| d.span.is_some()), "{errors:?}");
+    }
+}
+
+#[test]
+fn structured_child_live_rejects_mutated_masks_binding_types_and_use_edges() {
+    use wang_core::ast::Stmt;
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let p = check(MIXED).unwrap();
+    let key = format!("m{}::measure", p.entry);
+    let worker = &p.functions[&key];
+    let plan = p.continuation(&key).unwrap();
+    let child = plan.child_start.as_ref().unwrap();
+    for mode in 0..6 {
+        let mut bad = plan.clone();
+        match mode {
+            0 => bad.spills.swap(2, 3),
+            1 => bad.spills[0].ty = Type::Bool,
+            2 => bad.spills[0].mutable = true,
+            3 => bad.sites[0].writeback_mask = 1,
+            4 => bad.sites[0].incoming_mask |= 1 << 10,
+            _ => bad.sites[0].outgoing_mask = 0,
+        }
+        assert!(!child.matches(&p, worker, &bad));
+    }
+    // A fresh source with the same IDs, live set, order and mask, but
+    // different uses of two equally typed defs must invalidate warm IR.
+    let mut stale = (*p).clone();
+    let src = stale
+        .functions
+        .get_mut(&key)
+        .unwrap()
+        .body
+        .as_mut()
+        .unwrap();
+    let Stmt::If { then_block, .. } = src.stmts.last_mut().unwrap() else {
+        panic!()
+    };
+    let Stmt::Expr(call) = &mut then_block.stmts[0] else {
+        panic!()
+    };
+    let ExprKind::Call { args, .. } = &mut call.kind else {
+        panic!()
+    };
+    let ExprKind::Binary { left, right, .. } = &mut args[0].kind else {
+        panic!()
+    };
+    let ExprKind::Binary { right: other, .. } = &mut left.kind else {
+        panic!()
+    };
+    std::mem::swap(&mut other.kind, &mut right.kind);
+    assert!(!child.matches(&stale, &stale.functions[&key], plan));
+}
+
+#[test]
+fn structured_child_live_cold_rebuilds_each_layout_from_its_own_checked_source() {
+    use std::path::PathBuf;
+    use wang_core::driver::Build;
+    use wang_core::wanglib::{encode_for, open_bytes};
+
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let encode = |s: &str| {
+        let b = Build::from_checked(check(s).unwrap(), PathBuf::from("."), "live_probe", "1.0.0");
+        encode_for(&b, "server").unwrap()
+    };
+    // Neither original project is retained. Same entry, package name and
+    // version do not authorize sharing a frame across these ordinary loads.
+    let first = open_bytes(&encode(MIXED)).unwrap();
+    let other = open_bytes(&encode(SPARSE)).unwrap();
+    assert_live(&first.program, "measure", MIXED_LIVE);
+    assert_live(&other.program, "measure", &[11]);
+    let a = &first.program;
+    let b = &other.program;
+    let ak = format!("m{}::measure", a.entry);
+    let bk = format!("m{}::measure", b.entry);
+    let ap = a.continuation(&ak).unwrap();
+    let bp = b.continuation(&bk).unwrap();
+    let ac = ap.child_start.as_ref().unwrap();
+    let bc = bp.child_start.as_ref().unwrap();
+    assert!(!ac.matches(b, &b.functions[&bk], bp));
+    assert!(!bc.matches(a, &a.functions[&ak], ap));
+    assert!(!ac.matches(b, &b.functions[&bk], ap));
 }
