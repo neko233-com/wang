@@ -1,0 +1,68 @@
+import soa;
+
+fn exact_roundtrip(bits: uint32) {
+    let value = Math.Float32FromBits(bits);
+    AssertEq(Math.Float32ToBits(value), bits);
+}
+
+@test
+fn ieee_binary32_numeric_edges_are_exact() {
+    exact_roundtrip(0);
+    exact_roundtrip(2147483648);
+    exact_roundtrip(1);
+    exact_roundtrip(2147483649);
+    exact_roundtrip(8388607);
+    exact_roundtrip(8388608);
+    exact_roundtrip(1069547520);
+    exact_roundtrip(2139095039);
+    exact_roundtrip(4286578687);
+    exact_roundtrip(2139095040);
+    exact_roundtrip(4286578688);
+    AssertEq(Math.Float32FromBits(1069547520), 1.5);
+    AssertEq(Math.Float32ToBits(-0.0), 2147483648 as uint32);
+    Assert(Math.Float32FromBits(2139095040) > 3.4028234663852886e38 as float32);
+    Assert(Math.Float32FromBits(4286578688) < -3.4028234663852886e38 as float32);
+}
+
+@test
+fn numeric_nan_is_canonical_but_raw_payloads_survive() {
+    let column = soa.float32_column(2);
+    column.set_bits(0, 2139099700);
+    column.set_bits(1, 4290847557);
+    let a = Math.Float32FromBits(column.get_bits(0));
+    let b = Math.Float32FromBits(column.get_bits(1));
+    Assert(a != a);
+    Assert(b != b);
+    AssertEq(Math.Float32ToBits(a), 2143289344 as uint32);
+    AssertEq(Math.Float32ToBits(b), 2143289344 as uint32);
+    AssertEq(column.get_bits(0), 2139099700 as uint32);
+    AssertEq(column.get_bits(1), 4290847557 as uint32);
+}
+
+class F2BitcastCounter {
+    calls: int32;
+}
+
+fn make_value(counter: F2BitcastCounter) -> float32 {
+    counter.calls += 1;
+    return 1.5;
+}
+
+fn make_word(counter: F2BitcastCounter) -> uint32 {
+    counter.calls += 1;
+    return 1069547520;
+}
+
+@test
+fn numeric_bitcasts_evaluate_once_and_use_the_packed_column() {
+    let counter = new F2BitcastCounter { calls: 0 };
+    let data = soa.float32_column(2);
+    data.set_bits(0, Math.Float32ToBits(make_value(counter)));
+    AssertEq(counter.calls, 1);
+    data.set_bits(1, make_word(counter));
+    AssertEq(counter.calls, 2);
+    AssertEq(Math.Float32FromBits(data.get_bits(0)), 1.5);
+    AssertEq(Math.Float32FromBits(make_word(counter)), 1.5);
+    AssertEq(counter.calls, 3);
+    AssertEq(Crypto.HexEncode(data.data), "0000c03f0000c03f");
+}

@@ -324,6 +324,8 @@ fn main() {
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
 | `Math.Pi` | — | `float64` | 圆周率常量 | 无参 |
+| `Math.Float32ToBits` | `x: float32` | `uint32` | IEEE-754 binary32 位解释，不是数值转换 | 数值 NaN 返回 0x7fc00000 |
+| `Math.Float32FromBits` | `bits: uint32` | `float32` | IEEE-754 binary32 位解释，不是数值转换 | NaN 解释为静默 NaN |
 | `Math.Abs` | `x: float64` | `float64` | 浮点绝对值 | |
 | `Math.Iabs` | `x: int64` | `int64` | 整数绝对值（wrapping abs） | |
 | `Math.Min` | `a`, `b: float64` | `float64` | 浮点较小值 | |
@@ -344,6 +346,8 @@ fn main() {
 | `Math.Random` | — | `float64` | `[0,1)` 随机浮点 | 与 `Random.Float` 同源；native AOT 显式报 unsupported |
 
 > Cranelift native AOT 已支持 `Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`（经 msvcrt/libm，入参按解释器口径转 double、返回浮点），以及整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax`；`Math.Random` 在 native AOT 仍显式报 unsupported。
+
+两个 binary32 转换在 VM 和 Cranelift 上只计算一次参数，不调用 C 浮点库。保留有限值、次正规数、无穷和符号零；如需保留任意 NaN 的原始位型，请始终使用 uint32 与 [SoA 原始列](soa.md)，不要进入数值域。转换受 Math 模块策略约束。
 
 ## 7.5 `log` 日志
 

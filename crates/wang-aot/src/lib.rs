@@ -3323,6 +3323,37 @@ impl<'a> AotCompiler<'a> {
         if !matches!(name, "Io.Println" | "Io.Print" | "AssertEq" | "AssertNe") {
             self.reject_vector_args(name, args)?;
         }
+        if matches!(name, "Math.Float32ToBits" | "Math.Float32FromBits") {
+            let [arg] = args else {
+                return Err(format!("AOT `{name}` expects one argument"));
+            };
+            let to_bits = name == "Math.Float32ToBits";
+            let raw = self.expr(builder, state, arg)?;
+            let carrier = if to_bits { types::F64 } else { types::I64 };
+            if builder.func.dfg.value_type(raw) != carrier {
+                return Err(format!("AOT `{name}` received an incompatible scalar carrier"));
+            }
+            let bits = if to_bits {
+                let single = builder.ins().fdemote(types::F32, raw);
+                builder.ins().bitcast(types::I32, MemFlagsData::new(), single)
+            } else {
+                builder.ins().ireduce(types::I32, raw)
+            };
+            let magnitude = builder.ins().band_imm_s(bits, 0x7fff_ffff);
+            let is_nan = builder.ins().icmp_imm_u(
+                IntCC::UnsignedGreaterThan,
+                magnitude,
+                0x7f80_0000,
+            );
+            let quiet_nan = builder.ins().iconst(types::I32, 0x7fc0_0000);
+            let bits = builder.ins().select(is_nan, quiet_nan, bits);
+            return Ok(if to_bits {
+                builder.ins().uextend(types::I64, bits)
+            } else {
+                let single = builder.ins().bitcast(types::F32, MemFlagsData::new(), bits);
+                builder.ins().fpromote(types::F64, single)
+            });
+        }
         if matches!(name, "Rc.New" | "Arc.New") {
             let payload = self.ownership_payload(builder, state, &args[0])?;
             return Ok(self.own(builder, 220, payload, None));

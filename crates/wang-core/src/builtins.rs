@@ -1130,6 +1130,32 @@ pub fn call_builtin<H: Host>(
         "Io.Flush" => Ok(Value::Void),
         "Io.ReadBytes" => io_read_bytes(vm, &args, module, span),
         "Io.WriteBytes" => io_write_bytes(vm, &args, module, span),
+        "Math.Float32ToBits" => {
+            let Value::Float(value) = arg(&args, 0, module, span)? else {
+                return Err(err(module, span, "Math.Float32ToBits expects float32"));
+            };
+            let bits = if value.is_nan() {
+                0x7fc0_0000
+            } else {
+                (value as f32).to_bits()
+            };
+            Ok(Value::UInt(bits as u64))
+        }
+        "Math.Float32FromBits" => {
+            let Value::UInt(bits) = arg(&args, 0, module, span)? else {
+                return Err(err(module, span, "Math.Float32FromBits expects uint32"));
+            };
+            let bits = u32::try_from(bits)
+                .map_err(|_| err(module, span, "Math.Float32FromBits expects uint32"))?;
+            // Normalize the bit pattern before widening, including signaling
+            // NaNs. The raw byte API remains the path for exact payloads.
+            let bits = if (bits & 0x7fff_ffff) > 0x7f80_0000 {
+                0x7fc0_0000
+            } else {
+                bits
+            };
+            Ok(Value::Float(f32::from_bits(bits) as f64))
+        }
         "Math.Abs" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.abs(),
         )),

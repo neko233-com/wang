@@ -77,7 +77,17 @@ AssertEq(column.get_bits(0), 1069547520 as uint32);
 AssertEq(column.data.Len(), 4000000);
 ```
 
-100 万行的有效负载是 4,000,000 字节，不包含列对象、缓冲区头部和 native 字节运行时使用的额外终止字节。越界行或伪造的长度在访问前报错。本节不代表 `[float32]` 改用相同物理布局，也不提供数值 float32 与位型间的转换。无需裸指针，原有 int32 列仍独立使用。
+100 万行的有效负载是 4,000,000 字节，不包含列对象、缓冲区头部和 native 字节运行时使用的额外终止字节。越界行或伪造的长度在访问前报错。本节不代表 `[float32]` 改用相同物理布局。无需裸指针，原有 int32 列仍独立使用。
+
+需要按数值读取或写入时，在调用处显式使用这两个 Math 转换；原始列本身不依赖 Math：
+
+```wang
+column.set_bits(0, Math.Float32ToBits(1.5));
+let value = Math.Float32FromBits(column.get_bits(0));
+AssertEq(value, 1.5);
+```
+
+数值 NaN 经转换后统一为 `0x7fc00000`；如果需要保留 NaN 位型的每一位，直接用 `get_bits/set_bits`。
 
 ## 可复现的 10,000 帧粒子回放
 

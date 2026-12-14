@@ -3549,6 +3549,18 @@ impl Checker {
                 }
                 Type::Str
             }
+            "Math.Float32ToBits" => simple(
+                self,
+                args,
+                &[Type::Float(FloatTy::F32)],
+                Type::UInt(crate::types::UIntTy::U32),
+            ),
+            "Math.Float32FromBits" => simple(
+                self,
+                args,
+                &[Type::UInt(crate::types::UIntTy::U32)],
+                Type::Float(FloatTy::F32),
+            ),
             "Math.Abs" | "Math.Sqrt" | "Math.Floor" | "Math.Ceil" | "Math.Round" | "Math.Sin"
             | "Math.Cos" | "Math.Tan" | "Math.Log" | "Math.Exp" => simple(
                 self,
