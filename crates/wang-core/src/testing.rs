@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -74,6 +75,13 @@ fn skipped_dir(name: &str) -> bool {
 ///   `build-*`, `dist`, `node_modules`, `.git`, `.worktrees`; results are
 ///   sorted by path string and deduplicated.
 pub fn discover_test_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+    discover_files(root, None)
+}
+
+fn discover_files(
+    root: &Path,
+    workspace_roots: Option<&BTreeSet<PathBuf>>,
+) -> Result<Vec<PathBuf>, String> {
     if !root.exists() {
         return Err(format!("path not found: {}", root.display()));
     }
@@ -81,7 +89,7 @@ pub fn discover_test_files(root: &Path) -> Result<Vec<PathBuf>, String> {
         return Ok(vec![root.to_path_buf()]);
     }
     let mut out = Vec::new();
-    walk_dir(root, &mut out)?;
+    walk_dir(root, workspace_roots, &mut out)?;
     // Compare path components, not platform-specific slash bytes.
     out.sort();
     out.dedup();
@@ -107,7 +115,11 @@ pub fn regular_entry(entry: &std::fs::DirEntry) -> Result<Option<std::fs::FileTy
     Ok((!kind.is_symlink()).then_some(kind))
 }
 
-fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn walk_dir(
+    dir: &Path,
+    workspace_roots: Option<&BTreeSet<PathBuf>>,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("cannot read directory {}: {}", dir.display(), e))?;
     for entry in entries {
@@ -118,10 +130,12 @@ fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         };
         if kind.is_dir() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if skipped_dir(&name) {
+            // Workspace ownership comes only from the already discovered
+            // member roots; never discover manifests during this walk.
+            if skipped_dir(&name) || workspace_roots.is_some_and(|roots| roots.contains(&path)) {
                 continue;
             }
-            walk_dir(&path, out)?;
+            walk_dir(&path, workspace_roots, out)?;
         } else if kind.is_file() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.ends_with(".test.wang") {
@@ -161,7 +175,25 @@ pub fn group_name(root: &Path, file: &Path) -> String {
 }
 
 pub fn selected_files(root: &Path, group: Option<&str>) -> Result<Vec<PathBuf>, String> {
-    let mut files = discover_test_files(root)?;
+    selected_files_in_scope(root, group, None)
+}
+
+/// Select tests for an already discovered workspace member. The walk stops
+/// only at other enrolled member roots; group names remain relative to root.
+pub fn selected_member_files(
+    root: &Path,
+    group: Option<&str>,
+    workspace_roots: &BTreeSet<PathBuf>,
+) -> Result<Vec<PathBuf>, String> {
+    selected_files_in_scope(root, group, Some(workspace_roots))
+}
+
+fn selected_files_in_scope(
+    root: &Path,
+    group: Option<&str>,
+    workspace_roots: Option<&BTreeSet<PathBuf>>,
+) -> Result<Vec<PathBuf>, String> {
+    let mut files = discover_files(root, workspace_roots)?;
     if let Some(group) = group {
         let group = group.replace('\\', "/");
         let group = group.trim_end_matches('/');
@@ -308,10 +340,22 @@ pub fn run_selected(
     options: TestOptions<'_>,
 ) -> Result<(), String> {
     let files = selected_files(path, options.group)?;
+    run_selected_files(path, &files, filter, jobs, verbose, options)
+}
 
+/// Run the exact files already selected by the common discovery rules.
+pub fn run_selected_files(
+    path: &Path,
+    files: &[PathBuf],
+    filter: Option<&str>,
+    jobs: usize,
+    verbose: bool,
+    options: TestOptions<'_>,
+) -> Result<(), String> {
     // Single-file mode: keep the historical output shape exactly.
     if path.is_file() {
-        let (stats, output) = run_one_file(&files[0], filter, jobs, verbose, None, options)?;
+        let [file] = files else { return Err("expected one selected test file".into()); };
+        let (stats, output) = run_one_file(file, filter, jobs, verbose, None, options)?;
         print!("{output}");
         if options.strict && stats.passed + stats.failed == 0 {
             return Err("no runnable tests selected".into());
@@ -339,7 +383,7 @@ pub fn run_selected(
 
     // One level of parallelism: avoid jobs * jobs simultaneous workers.
     let file_jobs = if files.len() == 1 { jobs } else { 1 };
-    let reports = parallel_files(&files, jobs, |file| {
+    let reports = parallel_files(files, jobs, |file| {
         let label = relative_label(path, file);
         run_one_file(file, filter, file_jobs, verbose, Some(&label), options)
     })?;

@@ -39,6 +39,7 @@ wang test --all
 - 逐个成员执行；每个成员打印一行：`member <name> (<relative-path>) ... ok` 或 `... failed: <原因>`。
 - 末尾打印汇总行：`workspace: <N> member(s), <M> ok, <K> failed`。
 - 任一成员失败，命令退出码非 0；其余成员仍继续跑完。
+- `wang test --all` 按已发现成员的目录划分测试文件。父成员不递归进入另一个已发现成员的根目录；子成员仍单独执行，VM、native 和 `--list-groups` 使用相同范围。严格模式中，父成员没有选中自有测试会失败，不能借子成员的测试通过。普通目录测试不受影响。
 - **没有** `wang.project.toml` 时，行为与单包完全一致（`Project::discover` 原路径不变）。
 
 ### 1.3 边界

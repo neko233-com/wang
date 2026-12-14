@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -1232,7 +1233,7 @@ fn cmd_check(
     if !all {
         return check(path);
     }
-    run_workspace(path, |member| check(&member.root))
+    run_workspace(path, |member, _| check(&member.root))
 }
 
 fn check_one(
@@ -1542,7 +1543,7 @@ fn cmd_build(
     if !all {
         return cmd_build_one(path, target, out, mode, plugins, module_profile);
     }
-    run_workspace(path, |member| {
+    run_workspace(path, |member, _| {
         cmd_build_one(&member.root, target, out, mode, plugins, module_profile)
     })
 }
@@ -1641,24 +1642,35 @@ fn cmd_test(
     options: wang_core::testing::TestOptions<'_>,
 ) -> Result<(), String> {
     use wang_core::testing;
-    let run = |root: &Path| {
+    let run = |root: &Path, workspace_roots: Option<&BTreeSet<PathBuf>>| {
+        let select = || match workspace_roots {
+            Some(roots) => testing::selected_member_files(root, options.group, roots),
+            None => testing::selected_files(root, options.group),
+        };
         if list_groups {
-            for file in testing::selected_files(root, options.group)? {
+            for file in select()? {
                 println!("{}", testing::group_name(root, &file));
             }
             return Ok(());
         }
-        let runner = || if native {
-            native_test::run(root, filter, jobs, verbose, options)
-        } else {
-            testing::run_selected(root, filter, jobs, verbose, options)
+        let runner = || {
+            let files = select()?;
+            if native {
+                native_test::run(&files, filter, jobs, verbose, options)
+            } else {
+                testing::run_selected_files(root, &files, filter, jobs, verbose, options)
+            }
         };
         match Project::discover(root) {
             Ok(project) => with_lifecycle(&project, runner),
             Err(_) => runner(),
         }
     };
-    if all { run_workspace(path, |member| run(&member.root)) } else { run(path) }
+    if all {
+        run_workspace(path, |member, roots| run(&member.root, roots))
+    } else {
+        run(path, None)
+    }
 }
 
 /// Run `op` against every workspace member when `wang.project.toml` exists;
@@ -1666,16 +1678,17 @@ fn cmd_test(
 /// summary line; any member failure yields a non-zero exit.
 fn run_workspace(
     path: &Path,
-    op: impl Fn(&Project) -> Result<(), String>,
+    op: impl Fn(&Project, Option<&BTreeSet<PathBuf>>) -> Result<(), String>,
 ) -> Result<(), String> {
     let Some(workspace) = wang_core::project::discover(path)? else {
         let project = Project::discover(path)?;
-        return op(&project);
+        return op(&project, None);
     };
     if workspace.members.is_empty() {
         println!("workspace: no members found in {}", workspace.root.display());
         return Ok(());
     }
+    let roots = workspace.members.iter().map(|member| member.root.clone()).collect();
     let mut ok = 0usize;
     let mut failed = 0usize;
     for member in &workspace.members {
@@ -1683,7 +1696,7 @@ fn run_workspace(
             .root
             .strip_prefix(&workspace.root)
             .unwrap_or(member.root.as_path());
-        match op(member) {
+        match op(member, Some(&roots)) {
             Ok(()) => {
                 ok += 1;
                 println!("member {} ({}) ... ok", member.name(), rel.display());

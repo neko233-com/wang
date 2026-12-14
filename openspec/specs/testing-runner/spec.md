@@ -120,13 +120,18 @@
 
 ### Requirement: R7-file-convention — `*.test.wang` 命名约定与目录递归发现 [implemented]（2026-12-07 构建实测）
 
-测试文件 MUST 命名为 `*.test.wang`；`wang test <PATH>` 入参为目录时 MUST 递归收集所有后缀 `.test.wang` 的文件，跳过 `target`、`build`、`build-*`、`dist`、`node_modules`、`.git`、`.worktrees` 目录；结果按路径字符串排序并去重。
+测试文件 MUST 命名为 `*.test.wang`；普通目录模式的 `wang test <PATH>` MUST 递归收集所有后缀 `.test.wang` 的文件，跳过 `target`、`build`、`build-*`、`dist`、`node_modules`、`.git`、`.worktrees` 目录；结果按路径字符串排序并去重。
 
 #### Scenario: R7-file-convention 场景
 - **Given** 临时目录含嵌套 `a.test.wang`、`sub/b.test.wang` 与 `target/x.test.wang`、`build/y.test.wang`，**When** `discover_test_files(root)`，**Then** 仅返回 `a.test.wang` 与 `sub/b.test.wang`，顺序按路径字符串排序。
 - **Given** `examples\` 目录，**When** `.\target\debug\wang.exe test examples -j 8`，**Then** 逐段运行 `tests.test.wang` 与 `mock.test.wang`，全局汇总聚合两文件用例数，退出码 0。
 - **Given** 空目录，**When** `wang test <dir>`，**Then** 打印 `no *.test.wang files found`，退出码 0。
 - **Given** 仓库根目录，**When** `.\target\debug\wang.exe test . -j 8`，**Then** 递归发现全部 `*.test.wang`（examples、stdlib/tests、libraries 各库 tests），跳过 `target`/`build`/`dist` 等产物目录。
+
+#### Scenario: Workspace file selection uses known member boundaries
+- **WHEN** testing an actual workspace with `--all`
+- **THEN** VM, native and group listing MUST share the same per-member file discovery, stopping at another already discovered workspace root before entering it
+- **AND** plain directory, explicit-file and read-only listing behavior remains unchanged
 
 **R7-file-convention 约束与验证依据**
 

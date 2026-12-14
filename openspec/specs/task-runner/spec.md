@@ -125,6 +125,11 @@ cmds = ["./tools/gen.sh"]
 - **Given** 仓库根有 `wang.project.toml`，`members = ["apps/*"]`，`apps/hello` 与 `apps/nested/inner` 各含 `wang.toml`，**When** 执行 `wang check --all`，**Then** 逐个打印两个成员 `ok`，汇总行为 `workspace: 2 member(s), 2 ok, 0 failed`，退出码 0。
 - **Given** 某成员编译失败，**When** 执行 `wang test --all`，**Then** 该成员标记 `failed`，汇总行 `failed` 计数 ≥ 1，退出码非 0。
 
+#### Scenario: Nested members own separate test files
+- **WHEN** both an outer package and a nested package are discovered members
+- **THEN** workspace VM tests, native tests and group listing MUST stop the outer test walk at the nested member root and handle the nested member separately
+- **AND** an empty outer selection in strict mode MUST NOT succeed on the nested member's tests; the nested member still runs
+
 **R7-workspace 约束与验证依据**
 
 - 依据：`crates/wang-core/src/project.rs::discover` / `load_file` / `collect_projects`；CLI 包装在 `crates/wang-cli/src/main.rs::run_workspace`。

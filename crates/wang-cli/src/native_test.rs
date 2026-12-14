@@ -126,19 +126,18 @@ fn run_file(
 }
 
 pub fn run(
-    path: &Path,
+    files: &[PathBuf],
     filter: Option<&str>,
     jobs: usize,
     verbose: bool,
     options: TestOptions<'_>,
 ) -> Result<(), String> {
-    let files = testing::selected_files(path, options.group)?;
     if files.is_empty() && !options.strict {
         println!("no *.test.wang files found");
         return Ok(());
     }
     let runtime = wang_aot::NativeTestRuntime::default();
-    let results = testing::parallel_files(&files, jobs, |file| {
+    let results = testing::parallel_files(files, jobs, |file| {
         run_file(file, filter, verbose, options, &runtime)
     })?;
     let (mut passed, mut failed, mut unsupported, mut attempted) = (0, 0, 0, 0);

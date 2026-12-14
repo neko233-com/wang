@@ -1,0 +1,4 @@
+- [x] Prove false strict success and duplicate child execution on actual Windows VM and native.
+- [x] Share exact discovered-root ownership with both execution modes and list-groups.
+- [x] Verify 1+1 success, zero-owned failure, exact path boundary, legacy selection and local lock controls.
+- [x] Validate and record the scoped Windows evidence.
