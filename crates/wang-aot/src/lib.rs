@@ -30,9 +30,9 @@ use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
 use wang_core::ir::{
-    executable_body, Body, Call, CallTarget, ConstructorPlan, Division, DivisionResult,
+    executable_body, Body, BufferText, Call, CallTarget, ConstructorPlan, Division, DivisionResult,
     FloatRelation, Inputs, Integer, Jump, LoopId, MatchPlan, NumericTrap, Place, Statement, Store,
-    StoreValue,
+    StoreValue, TextOperand, TextPlan,
 };
 use wang_core::types::Type;
 
@@ -2107,8 +2107,9 @@ impl<'a> AotCompiler<'a> {
             }
             ExprKind::Float(value) => Ok(builder.ins().f64const(*value)),
             ExprKind::Bool(value) => Ok(builder.ins().iconst(types::I8, i64::from(*value))),
-            ExprKind::Str(segments) => {
-                let value = self.string_value(builder, state, segments)?;
+            ExprKind::Str(_) => {
+                let plan = TextPlan::lower(expr).expect("checked text expression");
+                let value = self.string_value(builder, state, plan)?;
                 state.temps.insert(value);
                 Ok(value)
             }
@@ -3625,7 +3626,9 @@ impl<'a> AotCompiler<'a> {
             let v = self.expr(builder, state, &args[0])?;
             let ty = self.expr_type(args[0].id)?;
             return match ty {
-                Type::Json | Type::UInt(_) => self.to_string(builder, v, &ty),
+                Type::Json | Type::UInt(_) | Type::Bytes | Type::MemView => {
+                    self.to_string(builder, v, &ty)
+                }
                 Type::Str => Ok(v),
                 Type::Float(_) | Type::LitFloat(_) => self
                     .call_runtime(builder, self.runtime.str_from_float, &[v])
@@ -3909,9 +3912,10 @@ impl<'a> AotCompiler<'a> {
         let ty = self.expr_type(args[0].id)?;
         let sequence = matches!(&ty, Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_));
         let unsigned_text = matches!(ty, Type::UInt(wang_core::types::UIntTy::U64));
+        let owned_text = sequence || unsigned_text || BufferText::for_type(&ty).is_some();
         let func = match (&ty, println) {
-            (_, true) if sequence || unsigned_text => self.runtime.println_str,
-            (_, false) if sequence || unsigned_text => self.runtime.print_str,
+            (_, true) if owned_text => self.runtime.println_str,
+            (_, false) if owned_text => self.runtime.print_str,
             (Type::Str | Type::Json | Type::Int32x4, true) => self.runtime.println_str,
             (Type::Str | Type::Json | Type::Int32x4, false) => self.runtime.print_str,
             (Type::Float(_) | Type::LitFloat(_), true) => self.runtime.println_float,
@@ -3929,14 +3933,14 @@ impl<'a> AotCompiler<'a> {
         };
         let value = if matches!(ty, Type::Bool) {
             self.bool_widen(builder, value)
-        } else if sequence || unsigned_text || matches!(ty, Type::Json | Type::Int32x4) {
+        } else if owned_text || matches!(ty, Type::Json | Type::Int32x4) {
             self.to_string(builder, value, &ty)?
         } else {
             value
         };
         let callee = self.runtime_ref(func, builder.func);
         builder.ins().call(callee, &[value]);
-        if ty == Type::Int32x4 || sequence || unsigned_text {
+        if ty == Type::Int32x4 || owned_text {
             self.free_rt(builder, value);
         }
         Ok(builder.ins().iconst(types::I64, 0))
@@ -4260,13 +4264,13 @@ impl<'a> AotCompiler<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        segments: &[StrSeg],
+        plan: TextPlan<'_>,
     ) -> Result<Value, String> {
         let mut acc: Option<Value> = None;
-        for segment in segments {
-            let (part, part_temp) = match segment {
-                StrSeg::Text(text) => (self.make_string(builder, text.as_bytes())?, true),
-                StrSeg::Expr(expr) => {
+        for operand in plan.operands() {
+            let (part, part_temp) = match operand {
+                TextOperand::Literal(text) => (self.make_string(builder, text.as_bytes())?, true),
+                TextOperand::Display(expr) => {
                     let value = self.expr(builder, state, expr)?;
                     let ty = self.expr_type(expr.id)?;
                     if matches!(ty, Type::Str) {
@@ -4335,12 +4339,54 @@ impl<'a> AotCompiler<'a> {
         Ok(builder.block_params(done)[0])
     }
 
+    fn concat_owned_text(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        lhs: Value,
+        rhs: Value,
+    ) -> Result<Value, String> {
+        // Both operands here were newly created text, not source aliases.
+        // The append consumes lhs, either reusing or replacing its allocation.
+        let joined = self.string_binary(builder, lhs, BinOp::Add, rhs, true)?;
+        self.free_rt(builder, rhs);
+        Ok(joined)
+    }
+
+    fn buffer_text(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        value: Value,
+        plan: BufferText,
+    ) -> Result<Value, String> {
+        // Hex encodes the bytes/view pointer-and-length window directly, not
+        // its handle and not a UTF-8 conversion. Only new text is freed below.
+        let payload = self.call_runtime(builder, self.runtime.hex_encode, &[value])
+            .ok_or("AOT buffer hex formatter returned no text")?;
+        let start = self.make_string(builder, plan.before_payload().as_bytes())?;
+        let prefix = if let Some(before_length) = plan.before_length() {
+            let label = self.make_string(builder, before_length.as_bytes())?;
+            let length = self.bytes_call(builder, 1, &[value])?;
+            let number = self.call_runtime(builder, self.runtime.str_from_int, &[length])
+                .ok_or("AOT buffer length formatter returned no text")?;
+            let length_prefix = self.concat_owned_text(builder, label, number)?;
+            self.concat_owned_text(builder, length_prefix, start)?
+        } else {
+            start
+        };
+        let body = self.concat_owned_text(builder, prefix, payload)?;
+        let end = self.make_string(builder, plan.after_payload().as_bytes())?;
+        self.concat_owned_text(builder, body, end)
+    }
+
     fn to_string(
         &mut self,
         builder: &mut FunctionBuilder,
         value: Value,
         ty: &Type,
     ) -> Result<Value, String> {
+        if let Some(plan) = BufferText::for_type(ty) {
+            return self.buffer_text(builder, value, plan);
+        }
         let func = match ty {
             Type::Str => return Ok(value),
             Type::Int32x4 => return self.vector_string(builder, value),
@@ -4564,9 +4610,10 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
             }
         }
         ExprKind::Cast { expr, .. } => collect_calls_expr(expr, program, calls),
-        ExprKind::Str(segments) => {
-            for segment in segments {
-                if let StrSeg::Expr(expr) = segment {
+        ExprKind::Str(_) => {
+            let plan = TextPlan::lower(expr).expect("checked text expression");
+            for operand in plan.operands() {
+                if let TextOperand::Display(expr) = operand {
                     collect_calls_expr(expr, program, calls);
                 }
             }

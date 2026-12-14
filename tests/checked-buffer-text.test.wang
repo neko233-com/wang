@@ -1,0 +1,54 @@
+fn display_bytes(trace: List<int>, marker: int, data: bytes) -> bytes {
+    trace.Push(marker);
+    if (marker == 2) {
+        data.Set(0, 7);
+    }
+    return data;
+}
+
+@test
+fn buffer_text_is_a_binary_snapshot_and_not_a_handle() {
+    let data = Bytes.New(4);
+    data.Set(0, 0);
+    data.Set(1, 255);
+    data.Set(2, 128);
+    data.Set(3, 65);
+    let view = data.View().Sub(1, 3);
+    let old_bytes = ToString(data);
+    let old_view = ToString(view);
+    AssertEq(old_bytes, "b\"00ff8041\"");
+    AssertEq(old_view, "memview(2) b\"ff80\"");
+    data.Set(1, 1);
+    AssertEq(old_bytes, "b\"00ff8041\"");
+    AssertEq(old_view, "memview(2) b\"ff80\"");
+    AssertEq(ToString(data), "b\"00018041\"");
+    AssertEq(ToString(view), "memview(2) b\"0180\"");
+    AssertEq("window={view}", "window=memview(2) b\"0180\"");
+    let empty = Bytes.New(0);
+    AssertEq(ToString(empty), "b\"\"");
+    AssertEq(ToString(empty.View()), "memview(0) b\"\"");
+}
+
+@test
+fn interpolation_converts_each_operand_before_the_next_mutates_it() {
+    let trace: List<int> = List.New();
+    let data = Bytes.New(2);
+    data.Set(1, 255);
+    let out = "{display_bytes(trace, 1, data)}|{display_bytes(trace, 2, data)}";
+    AssertEq(out, "b\"00ff\"|b\"07ff\"");
+    AssertEq(trace.Len(), 2);
+    AssertEq(trace.Get(0), 1);
+    AssertEq(trace.Get(1), 2);
+}
+
+fn main() {
+    buffer_text_is_a_binary_snapshot_and_not_a_handle();
+    interpolation_converts_each_operand_before_the_next_mutates_it();
+    let data = Bytes.New(3);
+    data.Set(1, 255);
+    data.Set(2, 128);
+    Io.Print(data);
+    Io.Print(" ");
+    Io.Println(data.View().Sub(0, 2));
+    Io.Println("checked buffer text: 2 scenarios");
+}

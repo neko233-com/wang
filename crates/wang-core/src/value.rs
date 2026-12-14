@@ -319,18 +319,10 @@ impl Value {
                 format!("{} {{ {} }}", obj.name, inner.join(", "))
             }
             Value::Fn(f) => format!("<fn {}>", f.name),
-            Value::Bytes(b) => {
-                let b = b.borrow();
-                let hex: String = b.iter().map(|x| format!("{:02x}", x)).collect();
-                format!("b\"{}\"", hex)
-            }
+            Value::Bytes(b) => crate::ir::BufferText::Bytes.render(&b.borrow()),
             Value::MemView(v) => {
                 let data = v.data.borrow();
-                let hex: String = data[v.offset..v.offset + v.len]
-                    .iter()
-                    .map(|x| format!("{:02x}", x))
-                    .collect();
-                format!("memview({}) b\"{}\"", v.len, hex)
+                crate::ir::BufferText::View.render(&data[v.offset..v.offset + v.len])
             }
             Value::Ptr(p) => format!("ptr(0x{:x})", p),
             Value::Rc(inner) => format!("rc({})", inner.borrow().display()),

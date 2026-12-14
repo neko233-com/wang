@@ -11,7 +11,7 @@ use crate::checker::{CheckedProject, FnDef, Res};
 use crate::host::Host;
 use crate::ir::{
     executable_body, Body, Call, CallTarget, ConstructorPlan, FloatRelation, Instruction, Jump,
-    MatchPlan, PatternPlan, Place, Statement, StoreValue,
+    MatchPlan, PatternPlan, Place, Statement, StoreValue, TextOperand, TextPlan,
 };
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
@@ -1156,12 +1156,13 @@ impl<H: Host> Vm<H> {
             ExprKind::Int(v) => Ok(int_value(*v, &ty)),
             ExprKind::Float(v) => Ok(float_value(*v, &ty)),
             ExprKind::Bool(v) => Ok(Value::Bool(*v)),
-            ExprKind::Str(segments) => {
+            ExprKind::Str(_) => {
+                let plan = TextPlan::lower(expr).expect("checked text expression");
                 let mut out = String::new();
-                for segment in segments {
-                    match segment {
-                        StrSeg::Text(text) => out.push_str(text),
-                        StrSeg::Expr(inner) => {
+                for operand in plan.operands() {
+                    match operand {
+                        TextOperand::Literal(text) => out.push_str(text),
+                        TextOperand::Display(inner) => {
                             let value = self.eval(module, scopes, inner)?;
                             out.push_str(&value.display());
                         }

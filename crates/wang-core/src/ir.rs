@@ -11,6 +11,8 @@ mod matching;
 mod numeric;
 mod statement;
 mod store;
+mod text;
+pub use text::{BufferText, TextOperand, TextPlan};
 pub use call::{Call, CallTarget, SpawnTargetError};
 pub use constructor::{ConstructorPlan, FieldInitializer};
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
