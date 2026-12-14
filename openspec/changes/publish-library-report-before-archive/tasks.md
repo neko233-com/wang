@@ -7,5 +7,5 @@
 
 ## 2. Local acceptance
 
-- [ ] 2.1 Run the focused `library_pair_` cases in the CLI and core on Windows under a process deadline. Verify locked retry, failed rename, oversized old/new and linked report rejection, contention and the original error.
-- [ ] 2.2 Record the patched public CLI failure and successful retry with paired bytes and exit evidence. Do not run archives or start a watcher.
+- [x] 2.1 Run the focused `library_pair_` cases in the CLI and core on Windows under a process deadline. Verify locked retry, failed rename, oversized old/new and linked report rejection, contention and the original error.
+- [x] 2.2 Record the patched public CLI failure and successful retry with paired bytes and exit evidence. Do not run archives or start a watcher.

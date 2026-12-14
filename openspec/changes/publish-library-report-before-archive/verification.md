@@ -12,3 +12,5 @@ B printed `wanglib: wrote` and then failed with OS error 32 writing the report. 
 ## Candidate acceptance
 
 Use the local offline Windows toolchain with the typed experiment disabled. Suggested filters: `cargo test --locked --offline -j2 -p wang-core --lib library_pair_` and `cargo test --locked --offline -j2 -p wang-cli --bin wang library_pair_`. Run under the local deadline and process ownership wrapper. The paired CLI observation must preserve A on the blocked attempt and publish B only on the successful retry.
+
+Combined Windows CLI 0b5400983864094084c7a56e0693df7496246112, SHA-256 F4E9ECA192453293928D452EA3BC9FB5516DC79FCB1B344FA4019BEDCFA37C19: core 2/2, CLI 3/3. Both real commands succeeded, then failed safely with original archive and report byte-identical under a Windows reader lock, and succeeded on retry with both bytes updated, no staging residue and no success message on failure. No archived program or watcher was run for this check.
