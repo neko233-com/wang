@@ -2,9 +2,9 @@
 //! Unproven calls fail at check time rather than continue from a dummy return.
 use std::collections::BTreeSet;
 
-use crate::ast::{Block, Expr, ExprKind, Stmt, StrSeg};
+use crate::ast::{Expr, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
-use crate::ir::{Call, CallTarget};
+use crate::ir::{executable_body, Body, Call, CallTarget, Place, Statement, Store};
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
@@ -85,58 +85,75 @@ impl Scan<'_> {
         {
             return Err("requires a synchronous free-function frame without owned helper operands or result".into());
         }
-        let body = f.body.as_ref().ok_or("missing Wang body")?;
+        let body = executable_body(self.project, f)
+            .map_err(|error| error.to_string())?
+            .ok_or("missing Wang body")?;
         self.block(body)
     }
 
-    fn block(&mut self, block: &Block) -> Result<(), String> {
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Let { init, .. } => self.expr(init, true)?,
-                Stmt::Expr(e) => self.expr(e, false)?,
-                Stmt::Assign { target, value, .. } => {
-                    if own(&self.project.types[target.id as usize]) {
-                        return Err(
-                            "ownership reassignment has no checked abrupt cleanup edge".into()
-                        );
-                    }
-                    self.expr(target, false)?;
-                    self.expr(value, false)?;
-                }
-                Stmt::Return { value, .. } => {
+    fn block(&mut self, block: &Body) -> Result<(), String> {
+        // The legacy failure closure covers executable synchronous paths.
+        // Resumption separately proves its entire source-shaped body and
+        // approved await locations, even after an unconditional transfer.
+        let instructions = if self.resume_await.is_some() {
+            &block.instructions
+        } else {
+            block.executable_prefix()
+        };
+        for instruction in instructions {
+            match &instruction.op {
+                Statement::Bind { init, .. } => self.expr(init, true)?,
+                Statement::Evaluate(expr) => self.expr(expr, false)?,
+                Statement::Assign(store) => self.store(store)?,
+                Statement::Return(value) => {
                     if let Some(value) = value {
                         self.expr(value, false)?;
                     }
                 }
-                Stmt::If {
-                    cond,
-                    then_block,
-                    else_block,
-                    ..
+                Statement::Branch {
+                    condition,
+                    if_true,
+                    if_false,
                 } => {
-                    self.expr(cond, false)?;
-                    self.block(then_block)?;
-                    if let Some(body) = else_block {
+                    self.expr(condition, false)?;
+                    self.block(if_true)?;
+                    if let Some(body) = if_false {
                         self.block(body)?;
                     }
                 }
-                Stmt::While { cond, body, .. } => {
-                    self.expr(cond, false)?;
+                Statement::While { condition, body, .. } => {
+                    self.expr(condition, false)?;
                     self.block(body)?;
                 }
-                Stmt::For {
-                    start, end, body, ..
-                } => {
-                    self.expr(start, false)?;
-                    self.expr(end, false)?;
+                Statement::Range { bounds, body, .. } => {
+                    self.expr(&bounds.start, false)?;
+                    self.expr(&bounds.end, false)?;
                     self.block(body)?;
                 }
-                Stmt::Block(inner) => self.block(inner)?,
-                Stmt::Break(_) | Stmt::Continue(_) => {}
-                Stmt::Spawn { .. } => {
+                Statement::Scope(inner) => self.block(inner)?,
+                Statement::Jump(_) => {}
+                Statement::Spawn(_) => {
                     return Err("detached spawn is not a checked return edge".into())
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn store(&mut self, store: &Store) -> Result<(), String> {
+        if own(&store.ty) {
+            return Err("ownership reassignment has no checked abrupt cleanup edge".into());
+        }
+        // Store operands are the evaluated expressions, not the write itself.
+        // A static global destination has no locator operand, and plain index
+        // writes expose only their base and index, so check the place directly.
+        if self.resume_await.is_some()
+            && matches!(store.destination(), Place::Global { .. } | Place::Index { .. })
+        {
+            return Err("globals and unguarded aggregate operations are outside the resumable tail".into());
+        }
+        for expr in store.operands() {
+            self.expr(expr, false)?;
         }
         Ok(())
     }

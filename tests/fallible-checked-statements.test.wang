@@ -1,0 +1,86 @@
+fn closed_result(value: int) -> int {
+    {
+        return value + 1;
+    }
+    Math.Abs(1.0);
+    return 0;
+}
+
+fn legacy_worker(owner: Arc<int>, values: Channel<int>) {
+    let local = owner.Clone();
+    var count: int = 0;
+    for i in 0..2 {
+        {
+            count += i;
+            continue;
+            Math.Abs(1.0);
+        }
+        Math.Abs(1.0);
+    }
+    for i in 0..2 {
+        count += i;
+        break;
+        Math.Abs(1.0);
+    }
+    values.TrySend(closed_result(local.Get() + count));
+    return;
+    Math.Abs(1.0);
+}
+
+fn locate(trace: Channel<int>) -> [int] {
+    trace.Send(3);
+    return [9];
+}
+
+fn index(trace: Channel<int>) -> int {
+    trace.Send(4);
+    return 0;
+}
+
+fn rhs(trace: Channel<int>) -> int {
+    trace.Send(2);
+    return 5;
+}
+
+fn assignment_worker(trace: Channel<int>) {
+    locate(trace)[index(trace)] = rhs(trace);
+    locate(trace)[index(trace)] += rhs(trace);
+}
+
+@test
+fn fallible_closure_ignores_only_the_guaranteed_dead_suffix() {
+    let owner: Arc<int> = Arc.New(19);
+    let count = owner.StrongCount();
+    let values: Channel<int> = Channel.Create(1);
+    let worker = Task.LaunchFallible(legacy_worker, owner, values);
+    Assert(worker.Join());
+    Assert(worker.IsCompleted());
+    Assert(!worker.IsFailed());
+    Assert(!worker.IsCancelled());
+    AssertEq(owner.StrongCount(), count);
+    let value = values.ReceiveOr(-1);
+    AssertEq(value, 21);
+    Io.Println(value);
+}
+
+@test
+fn fallible_store_operands_follow_set_and_compound_order() {
+    let trace: Channel<int> = Channel.Create(9);
+    let worker = Task.LaunchFallible(assignment_worker, trace);
+    Assert(worker.Join());
+    AssertEq(trace.Len(), 8);
+    AssertEq(trace.ReceiveOr(-1), 2);
+    AssertEq(trace.ReceiveOr(-1), 3);
+    AssertEq(trace.ReceiveOr(-1), 4);
+    AssertEq(trace.ReceiveOr(-1), 3);
+    AssertEq(trace.ReceiveOr(-1), 4);
+    AssertEq(trace.ReceiveOr(-1), 2);
+    AssertEq(trace.ReceiveOr(-1), 3);
+    AssertEq(trace.ReceiveOr(-1), 4);
+}
+
+fn main() {
+    fallible_closure_ignores_only_the_guaranteed_dead_suffix();
+    fallible_store_operands_follow_set_and_compound_order();
+    Io.Println("parent completed");
+}
