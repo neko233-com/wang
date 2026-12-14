@@ -12,6 +12,7 @@ enum Stop {
     CancelQueued(usize),
     FaultOnIteration(i64),
     CancelOnIteration(i64),
+    CancelAfterStore(i64),
 }
 
 enum Spill {
@@ -19,6 +20,9 @@ enum Spill {
     Int(i64),
     Float(f64),
     Induction,
+    // Incoming sums for successive iterations and, on success, convergence.
+    WrittenU8(&'static [u64]),
+    WrittenI32(&'static [i64]),
     Retained,
 }
 
@@ -53,16 +57,16 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
         .matches(p, &p.functions[&key], plan));
     let pool = Scheduler::new(1, Arc::default());
     let mut held = hold_worker(&pool, None);
-    let ids: Vec<_> = (0..if owned { 3 } else { 4 })
+    let task_count = plan.slots.len() - usize::from(owned);
+    let ids: Vec<_> = (0..task_count)
         .map(|_| create_task_state(None, None, pool.identity()).0)
         .collect();
     let value = owner_value.unwrap_or_default();
     let owner = Arc::new(Mutex::new(Shared::Int(value)));
-    let captures = std::array::from_fn(|i| {
-        Some(match ids.get(i) {
-            Some(id) => SendValue::from_value(&task_object(*id)).unwrap(),
-            None => SendValue::Arc(owner.clone()),
-        })
+    let captures = std::array::from_fn(|i| match ids.get(i) {
+        Some(id) => Some(SendValue::from_value(&task_object(*id)).unwrap()),
+        None if owned => Some(SendValue::Arc(owner.clone())),
+        None => None,
     });
     let targets = std::array::from_fn(|i| {
         ids.get(i).map(|id| {
@@ -122,14 +126,17 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
             task_finish(ids[slot]);
             done[slot] = true;
         }
-        let work = pool.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
-        let Work::Resumed(frame, ResumeDelivery::Ready(ResumeJoin::Terminal(outcome))) = &work
+        let mut work = pool.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+        let Work::Resumed(frame, ResumeDelivery::Ready(ResumeJoin::Terminal(outcome))) = &mut work
         else {
             panic!("missing terminal Unit delivery")
         };
         assert!(pool.rx.lock().unwrap().try_recv().is_err());
         assert_eq!(frame.id, job);
         assert_eq!(frame.pc.number(), pc);
+        if plan.slots.len() == 3 {
+            assert!(frame.captures[3].is_none() && frame.targets[3].is_none());
+        }
         assert_eq!(*outcome, subjects[slot]);
         let site = plan.site(frame.pc).unwrap();
         assert_eq!(site.task_slot, slot);
@@ -165,12 +172,33 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
                     (Spill::Retained, Some(SendValue::Arc(held))) => Arc::ptr_eq(held, &owner),
                     (Spill::Int(want), Some(SendValue::Int(n))) => n == want,
                     (Spill::Induction, Some(SendValue::Int(n))) => iteration == Some(*n),
+                    (Spill::WrittenU8(values), Some(SendValue::UInt(n))) =>
+                        values.get(iteration.unwrap_or(visits) as usize) == Some(n),
+                    (Spill::WrittenI32(values), Some(SendValue::Int(n))) =>
+                        values.get(iteration.unwrap_or(visits) as usize) == Some(n),
                     (Spill::Float(want), Some(SendValue::Float(n))) => n == want,
                     (Spill::Bool(want), Some(SendValue::Bool(v))) => v == want,
                     _ => false,
                 },
                 "stale or non-projectable spill {i} at PC{pc}"
             );
+        }
+        if iteration.is_some_and(|i| stop == Stop::CancelAfterStore(i)) {
+            // Run the real Store and drop iteration locals, then cancel
+            // before the worker may re-register either the repeat or exit.
+            let (signal, arrived) = mpsc::channel();
+            let (release, proceed) = mpsc::channel();
+            frame.after_step = Some((pc, signal, proceed));
+            assert!(pool.enqueue(work));
+            held.send(()).unwrap();
+            arrived.recv_timeout(TIMEOUT).unwrap();
+            assert_eq!(Arc::strong_count(&owner), strong);
+            assert_eq!(pool.state.pending.load(Ordering::SeqCst), 1);
+            assert_eq!(pool.resumable.load(Ordering::SeqCst), 1);
+            assert!(ids.iter().all(|id| probe_resume(*id).0 == 0));
+            assert!(cancel_resume_probe(job));
+            held = hold_worker(&pool, Some(release));
+            break;
         }
         let cancel = stop == Stop::CancelQueued(pc)
             || iteration.is_some_and(|i| stop == Stop::CancelOnIteration(i));
@@ -188,7 +216,10 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
 
     let cancelled = matches!(
         stop,
-        Stop::CancelWaiting(_) | Stop::CancelQueued(_) | Stop::CancelOnIteration(_)
+        Stop::CancelWaiting(_)
+            | Stop::CancelQueued(_)
+            | Stop::CancelOnIteration(_)
+            | Stop::CancelAfterStore(_)
     );
     let failed = matches!(stop, Stop::FaultAt(_) | Stop::FaultOnIteration(_));
     assert_eq!(probe_resume(job), (0, cancelled, failed));
@@ -473,4 +504,140 @@ fn p01_unit_graph_counted_spends_only_backedges_and_breaks_without_replay() {
     counted(&full, 41, Completed, 8, CancelOnIteration(7));
     counted(&guard, 2, Completed, 3, CancelOnIteration(2));
     counted(&guard, 0, Completed, 1, CancelWaiting(3));
+}
+
+// The queued probe below observes failure and absence of a subsequent
+// delivery. Separately step a checked worker in a private BufferHost so
+// its last committed frame is inspectable even on the error return.
+fn check_uncommitted_division(p: &Arc<CheckedProject>) {
+    let pool = Scheduler::new(1, Arc::default());
+    let ids: [i64; 3] = std::array::from_fn(|_| create_task_state(None, None, pool.identity()).0);
+    task_finish(ids[0]);
+    task_finish(ids[1]);
+    let (job, cancel) = create_task_state(None, None, pool.identity());
+    let owner = Arc::new(Mutex::new(Shared::Int(-1)));
+    let captures = std::array::from_fn(|i| {
+        Some(match ids.get(i) {
+            Some(id) => SendValue::from_value(&task_object(*id)).unwrap(),
+            None => SendValue::Arc(owner.clone()),
+        })
+    });
+    let mut spills = std::array::from_fn(|_| None);
+    let mut vm = Vm::new(crate::BufferHost::new());
+    vm.attach_scheduler(pool.clone());
+    vm.mark_worker();
+    vm.enter_task(Some(job), cancel);
+    vm.set_fallible_task(true);
+    vm.load_resume_project(p.clone());
+    let plan = p.continuation("m0::tally").unwrap();
+    let ready = ResumeJoin::Terminal(TaskOutcome::Completed);
+    for (pc, expected) in [(plan.sites[0].pc, 250), (plan.sites[1].pc, 4)] {
+        let next = vm
+            .run_resume_step(p.entry, "tally", pc, ready, &captures, &mut spills)
+            .unwrap();
+        assert_eq!(next, Some(plan.sites[1].pc));
+        assert!(matches!(spills[3], Some(SendValue::UInt(n)) if n == expected));
+    }
+    let error = vm
+        .run_resume_step(
+            p.entry,
+            "tally",
+            plan.sites[1].pc,
+            ready,
+            &captures,
+            &mut spills,
+        )
+        .unwrap_err();
+    assert_eq!(error.len(), 1);
+    assert_eq!(error[0].code.as_deref(), Some("E_TASK_PANIC"));
+    assert_eq!(vm.host().take_err(), "wang: task panic: division by zero\n");
+    assert_eq!(vm.host().take_out(), "0\n4\n");
+    assert!(matches!(spills[0], Some(SendValue::Int(1))));
+    assert!(matches!(spills[3], Some(SendValue::UInt(4))));
+    assert!(matches!(&spills[2],Some(SendValue::Arc(held)) if Arc::ptr_eq(held,&owner)));
+    assert_eq!(Arc::strong_count(&owner), 3);
+    drop(spills);
+    drop(captures);
+    assert_eq!(Arc::strong_count(&owner), 1);
+    task_finish(job);
+    assert_eq!(probe_resume(job), (0, false, true));
+    assert!(!probe_scope(ids[2]).2);
+    task_finish(ids[2]);
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn p01_unit_graph_writes_only_committed_sums_at_repeat_and_guard_exit() {
+    use crate::types::{IntTy, Type, UIntTy};
+    use Spill::{Bool, Induction, Retained, WrittenI32, WrittenU8};
+    use Stop::{CancelAfterStore, Complete, FaultOnIteration};
+    use TaskOutcome::{Cancelled, Completed, Failed};
+    let tally = checked(include_str!(
+        "../../../tests/support/typed_unit_accumulator.wang.txt"
+    ));
+    let workers = checked(include_str!(
+        "../../../tests/support/typed_unit_loop_workers.wang.txt"
+    ));
+    for (p, key, trips, ordinal, slot, ty) in [
+        (&tally, "m0::tally", 4, 7, 3, Type::UInt(UIntTy::U8)),
+        (&workers, "m0::counted", 3, 5, 2, Type::Int(IntTy::I32)),
+    ] {
+        let plan = p.continuation(key).unwrap();
+        let counter = plan.counted_loop.as_ref().unwrap();
+        assert_eq!((counter.trips, counter.break_at), (trips, Some(ordinal)));
+        assert_eq!(plan.slots.len(), slot + 1);
+        assert_eq!(plan.spills.len(), slot + 1);
+        assert_eq!(plan.spills.iter().filter(|s| s.mutable).count(), 1);
+        assert!(plan.spills[slot].mutable);
+        assert_eq!(plan.spills[slot].ty, ty);
+        assert_eq!(plan.sites[1].writeback_mask, 1 << slot);
+        assert_eq!(plan.sites[1].new_spill_mask, 0);
+        assert_eq!(plan.sites[1].outgoing_mask, (2 << slot) - 2);
+    }
+
+    let run = |limit, step, values: &'static [u64], stop| {
+        let mut path = vec![(1, 0)];
+        let iterations = values.len() - usize::from(stop == Complete);
+        path.extend((0..iterations).map(|_| (2, 1)));
+        if stop == Complete {
+            path.push((3, 2));
+        }
+        probe(
+            &tally,
+            Route {
+                name: "tally",
+                owner_value: Some(limit),
+                subjects: [Completed, step, Completed, Completed],
+                path: &path,
+                masks: &[0, 15, 14],
+                layout: &[Induction, Bool(true), Retained, WrittenU8(values)],
+                stop,
+            },
+        );
+    };
+    // Break before the suffix exposes the wrapped 254+2 result itself.
+    run(0, Completed, &[250, 0], Complete);
+    run(1, Completed, &[250, 4, 10], Complete);
+    run(9, Completed, &[250, 4, 14, 24, 34], Complete);
+    run(-1, Completed, &[250, 4], FaultOnIteration(1));
+    run(9, Completed, &[250], CancelAfterStore(0));
+    run(1, Completed, &[250, 4], CancelAfterStore(1));
+    for step in [Failed, Cancelled] {
+        run(1, step, &[250], FaultOnIteration(0));
+    }
+    check_uncommitted_division(&tally);
+    for stop in [Complete, CancelAfterStore(0), CancelAfterStore(1)] {
+        probe(
+            &workers,
+            Route {
+                name: "counted",
+                owner_value: None,
+                subjects: [Completed; 4],
+                path: &[(1, 0), (2, 1), (2, 1), (3, 2)],
+                masks: &[0, 7, 6],
+                layout: &[Induction, Bool(true), WrittenI32(&[0, 1, 3])],
+                stop,
+            },
+        );
+    }
 }
