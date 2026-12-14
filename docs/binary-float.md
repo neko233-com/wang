@@ -1,11 +1,13 @@
-# binary_float：大小端 binary64 数值字段
+# binary_float：大小端 binary32 / binary64 数值字段
 
-`import binary_float;`，不需要外部依赖。四个方法在已有 `bytes` 的指定位置读写恰好八字节，不要求对齐，不依赖宿主字节序。
+`import binary_float;`，不需要外部依赖。在现有 `bytes` 的 `offset: int32` 处读写四或八字节，不要求对齐，不依赖宿主字节序。写入的值和读取结果使用对应的 `float32` 或 `float64` 类型。
 
-| 字节序 | 读取 `(data: bytes, offset: int32) -> float64` | 写入 `(data: bytes, offset: int32, value: float64)` |
-|---|---|---|
-| 小端 | `read_float64_le` | `write_float64_le` |
-| 大端 | `read_float64_be` | `write_float64_be` |
+| 类型 | 字节序 | 读取 | 写入 |
+|---|---|---|---|
+| `float32`，4 字节 | 小端 | `read_float32_le` | `write_float32_le` |
+| `float32`，4 字节 | 大端 | `read_float32_be` | `write_float32_be` |
+| `float64`，8 字节 | 小端 | `read_float64_le` | `write_float64_le` |
+| `float64`，8 字节 | 大端 | `read_float64_be` | `write_float64_be` |
 
 ```wang
 import binary_float;
@@ -21,7 +23,7 @@ fn main() {
 }
 ```
 
-- 保留有限值（包括次正规值）、无穷和零的正负号。数值 NaN 采用正向静默 NaN，位型为 `0x7ff8000000000000`。如果协议要求原样转发任意 NaN 位型，请改用 [binary 的 uint64 方法](binary.md#全宽定长与复制已写待验)，不要读成浮点数。
-- 负偏移、缓冲空间不足或超出范围都会报 `binary: invalid field`。写入先检查整个窗口，失败时不修改目标，成功时只改八个目标字节。
-- `binary_float` 通过原 `binary` 的定宽字段和 `Math` 的 binary64 位转换实现。禁用 `Math` 时不可导入 `binary_float`；只导入整数 `binary` 不需要 `Math`，仍可原样读写全部 64 位。
-- 已验证 Windows x64 的 VM 与默认 Cranelift PE；未对其他平台或 Wasm 作验证声明。
+- 保留有限值（包括次正规值）、正负无穷和零的正负号。数值 NaN 采用正向静默 NaN：binary32 为 `0x7fc00000`，binary64 为 `0x7ff8000000000000`。若要原样转发任意 NaN 位型，用 [binary](binary.md) 的四字节整数读写或全宽 uint64 入口，不要转成浮点。
+- 负偏移、缓冲空间不足或超出范围都会报 `binary: invalid field`。写入先检查整个窗口，失败时不修改目标，成功时只改四或八个目标字节。
+- `binary_float` 以原 `binary` 的定宽字段和 `Math` 的对应宽度位转换实现，不经 float64 转换 binary32。禁用 `Math` 时不可导入 `binary_float`；只导入整数 `binary` 不需要 `Math`。
+- 已验证 Windows x64 的源码 VM、源码归档和默认 Cranelift PE；未对其他平台或 Wasm 作验证声明。

@@ -1,0 +1,4 @@
+- [x] Confirm the missing entry points and primitive composition on Windows.
+- [x] Add four symmetric Wang functions and tests for both byte orders, numeric special values and exact integer transport.
+- [x] Verify source/archive/default native outcomes, failure bounds, formatting and preserved policy.
+- [x] Document and validate the scoped OpenSpec change.

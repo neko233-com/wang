@@ -1,0 +1,14 @@
+# Windows numeric binary32 endian evidence
+
+NEKO233 Windows x64 MSVC, base `e39499a76b86df59bc4b2e06b4f16285be258469` (no runtime source or tracked runtime asset changes). Original `wang check --json` on all four planned names produced four missing-member diagnostics and exit 1. After the change, the identical source checks as `wang-check/1`, 3 modules, 35 functions, no diagnostics, exit 0. Patched compiler SHA-256 `F4C4AB46C1F9FF7A14BD21E69B345580D6F396C4FC9C7B6FCFCB8202E75FEB82`. The isolated rebuild used the standard freestanding MSVC flags for its ignored runtime types asset (`D3ACFF64B72813A2D6A1DAE0C5335B23172BC48687DF22D91A7FA99DE95FF809`).
+
+| Actual invocation family | Formatted source | Archive SHA-256 | Default self-linked Win64 PE SHA-256 | Source / archive / PE result |
+| --- | --- | --- | --- | --- |
+| New binary32 | `crates/wang-core/stdlib/tests/binary_float32.test.wang` | `6240F9F475DD1DDEB2E86367C5D9248544B4D173992862390E9B39C2B7335412` | `57951CFC35F7F25E729E5828B8A61B98C9C0C7667009034C698F618BF96FE1D8` | `binary32 endian passed`, exit 0 on each |
+| Unmodified binary64 control | `crates/wang-core/stdlib/tests/binary_float.test.wang` | `C68125583EBB5867C51D8C283A5536AE25A4954CC0EBB74893D097D708E3C8D2` | `A869502DDAAF6876110D6D8C196BABD0D6FA739B02516516095729624D1DE2CA` | `binary64 endian passed`, exit 0 on each |
+
+Reproduce with `wang run <source>`, `wang build-lib <source> -o <archive>` then `wang run <archive>`, and `wang build-bin <source> -o <out>` then run the PE without a requested plugin. Both native receipts report `bin-aot` and the self-linked PE runtime. The new fixture checks unaligned -12.5 (little `000048C1`, big `C1480000`; also checked independently with .NET BitConverter), neighboring sentinel bytes, positive/negative zero, minimum subnormal, both infinities, numeric canonical NaN and exact raw NaN payload transport. `wang test <binary32-fixture> --strict -j 1` and `--native --strict -j 1` both passed three named tests, native with zero unsupported.
+
+Both LE/BE writes of four bytes at offset 3 of a six-byte ordinary buffer reject with `binary: invalid field`, exit 1 in the real source VM and native PE, without reaching the post-write print. `cargo test --locked --offline -p wang-core --test binary_float_policy -- --nocapture`: 2 passed, including inspection of the still-live original buffer over 12 invalid width/order/offset combinations; no post-exit native memory inspection is claimed. A manifest explicitly denying Math passed the raw four-byte integer source VM and default PE (both `raw binary remains Math-free`), while the optional float import still reported `E_MODULE_DENIED`.
+
+Scoped Wang formatting, `openspec validate binary32-endian-fields --strict`, `openspec validate add-binary-float-endian-codecs --strict`, and diff checks passed. Windows only; no full suite or cross-platform claim.

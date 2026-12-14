@@ -1,5 +1,21 @@
-// binary_float opts into numeric binary64; the raw binary package stays Math-free.
+// binary_float opts into numeric binary32 and binary64; raw binary stays Math-free.
 import binary;
+
+pub fn read_float32_le(data: bytes, offset: int32) -> float32 {
+    return Math.Float32FromBits(binary.read_le(data, offset, 4) as uint32);
+}
+
+pub fn read_float32_be(data: bytes, offset: int32) -> float32 {
+    return Math.Float32FromBits(binary.read_be(data, offset, 4) as uint32);
+}
+
+pub fn write_float32_le(data: bytes, offset: int32, value: float32) {
+    binary.write_le(data, offset, 4, Math.Float32ToBits(value) as int64);
+}
+
+pub fn write_float32_be(data: bytes, offset: int32, value: float32) {
+    binary.write_be(data, offset, 4, Math.Float32ToBits(value) as int64);
+}
 
 pub fn read_float64_le(data: bytes, offset: int32) -> float64 {
     return Math.Float64FromBits(binary.read_uint64_le(data, offset));

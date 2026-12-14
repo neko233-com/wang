@@ -1,0 +1,62 @@
+import binary;
+import binary_float;
+
+@test
+fn unaligned_binary32_byte_order_preserves_neighbors() {
+    let field = Crypto.HexDecodeBytes("aa000048c155");
+    let expected: float32 = -12.5;
+    AssertEq(binary_float.read_float32_le(field, 1), expected);
+    binary_float.write_float32_be(field, 1, expected);
+    AssertEq(Crypto.HexEncode(field), "aac148000055");
+    AssertEq(binary_float.read_float32_be(field, 1), expected);
+    binary_float.write_float32_le(field, 1, binary_float.read_float32_be(field, 1));
+    AssertEq(Crypto.HexEncode(field), "aa000048c155");
+}
+
+@test
+fn binary32_signed_zero_subnormal_and_infinities() {
+    let negative_zero = Crypto.HexDecodeBytes("aa0000008055");
+    let converted = Crypto.HexDecodeBytes("aa0000000055");
+    binary_float.write_float32_be(converted, 1, binary_float.read_float32_le(negative_zero, 1));
+    AssertEq(Crypto.HexEncode(converted), "aa8000000055");
+    binary_float.write_float32_le(negative_zero, 1, binary_float.read_float32_be(converted, 1));
+    AssertEq(Crypto.HexEncode(negative_zero), "aa0000008055");
+
+    let positive_zero: float32 = 0.0;
+    binary_float.write_float32_le(negative_zero, 1, positive_zero);
+    AssertEq(Crypto.HexEncode(negative_zero), "aa0000000055");
+    let subnormal = Crypto.HexDecodeBytes("aa0000000155");
+    binary_float.write_float32_le(converted, 1, binary_float.read_float32_be(subnormal, 1));
+    AssertEq(Crypto.HexEncode(converted), "aa0100000055");
+
+    let infinity = Crypto.HexDecodeBytes("aa7f80000055");
+    binary_float.write_float32_le(converted, 1, binary_float.read_float32_be(infinity, 1));
+    AssertEq(Crypto.HexEncode(converted), "aa0000807f55");
+    let negative_infinity = Crypto.HexDecodeBytes("aa000080ff55");
+    binary_float.write_float32_be(converted, 1, binary_float.read_float32_le(negative_infinity, 1));
+    AssertEq(Crypto.HexEncode(converted), "aaff80000055");
+}
+
+@test
+fn binary32_numeric_nan_is_distinct_from_raw_integer_transport() {
+    let original = Crypto.HexDecodeBytes("aaffc1234555");
+    let converted = Crypto.HexDecodeBytes("aa0000000055");
+    let raw = binary.read_be(original, 1, 4);
+    binary.write_le(converted, 1, 4, raw);
+    AssertEq(Crypto.HexEncode(converted), "aa4523c1ff55");
+    AssertEq(binary.read_le(converted, 1, 4), raw);
+
+    let value = binary_float.read_float32_le(converted, 1);
+    binary_float.write_float32_be(converted, 1, value);
+    AssertEq(Crypto.HexEncode(converted), "aa7fc0000055");
+    binary_float.write_float32_le(converted, 1, binary_float.read_float32_be(original, 1));
+    AssertEq(Crypto.HexEncode(converted), "aa0000c07f55");
+    AssertEq(Crypto.HexEncode(original), "aaffc1234555");
+}
+
+fn main() {
+    unaligned_binary32_byte_order_preserves_neighbors();
+    binary32_signed_zero_subnormal_and_infinities();
+    binary32_numeric_nan_is_distinct_from_raw_integer_transport();
+    Io.Println("binary32 endian passed");
+}

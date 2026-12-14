@@ -44,26 +44,28 @@ fn main() {
 
 #[test]
 fn invalid_numeric_writes_do_not_change_the_original_buffer() {
-    for order in ["le", "be"] {
-        for offset in [-1, 2, i32::MAX] {
-            let source = format!(
-                r#"
+    for (float, width) in [("float32", 4), ("float64", 8)] {
+        for order in ["le", "be"] {
+            for offset in [-1, 9 - width + 1, i32::MAX] {
+                let source = format!(
+                    r#"
 import binary_float;
 let original = b"123456789";
-fn main() {{ binary_float.write_float64_{order}(original, {offset}, -42.5); }}
+fn main() {{ let value: {float} = -42.5; binary_float.write_{float}_{order}(original, {offset}, value); }}
 "#
-            );
-            let project = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
-            let mut vm = Vm::new(BufferHost::new());
-            vm.load(project, false).unwrap();
-            let errors = vm.run().unwrap_err();
-            assert!(errors
-                .iter()
-                .any(|d| d.message.contains("binary: invalid field")));
-            let Value::Bytes(data) = &vm.globals()["m0::original"] else {
-                panic!("expected the real shared source buffer");
-            };
-            assert_eq!(&data.borrow()[..], b"123456789");
+                );
+                let project = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
+                let mut vm = Vm::new(BufferHost::new());
+                vm.load(project, false).unwrap();
+                let errors = vm.run().unwrap_err();
+                assert!(errors
+                    .iter()
+                    .any(|d| d.message.contains("binary: invalid field")));
+                let Value::Bytes(data) = &vm.globals()["m0::original"] else {
+                    panic!("expected the real shared source buffer");
+                };
+                assert_eq!(&data.borrow()[..], b"123456789", "{float} {order} at {offset}");
+            }
         }
     }
 }
