@@ -306,7 +306,7 @@ pub struct Vm<H: Host> {
     current_task: Option<i64>,
     fallible_task: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    ready_await: Option<(ExprId, bool)>,
+    ready_await: Option<(ExprId, crate::builtins::ResumeJoin)>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
@@ -448,7 +448,7 @@ impl<H: Host> Vm<H> {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn run_resume_step(
-        &mut self, module: usize, name: &str, pc: crate::ir::ResumePc, result: bool,
+        &mut self, module: usize, name: &str, pc: crate::ir::ResumePc, result: crate::builtins::ResumeJoin,
         captures: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
         spills: &mut [Option<SendValue>; crate::ir::RESUME_SPILLS],
     ) -> Result<Option<crate::ir::ResumePc>, Vec<Diagnostic>> {
@@ -1935,7 +1935,12 @@ impl<H: Host> Vm<H> {
                         #[cfg(not(target_arch = "wasm32"))]
                         if self.ready_await.is_some_and(|(id, _)| id == expr.id) {
                             self.check_cancelled(module, join.join_span)?;
-                            return Ok(Value::Bool(self.ready_await.take().expect("checked result").1));
+                            // Join is the boolean consumer, not the terminal publication gate.
+                            let (_, delivery) = self.ready_await.take().expect("checked result");
+                            return Ok(Value::Bool(matches!(
+                                delivery,
+                                crate::builtins::ResumeJoin::Terminal(crate::builtins::TaskOutcome::Completed)
+                            )));
                         }
                         let task = self.eval(module, scopes, join.task)?;
                         crate::builtins::call_task_method(self, "Join", &task, module, join.join_span)
