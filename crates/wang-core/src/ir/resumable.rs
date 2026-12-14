@@ -282,6 +282,7 @@ pub struct ContinuationPlan {
     pub counted_loop: Option<ResumeLoop>,
     pub deadline_start: Option<DeadlineStart>,
     pub child_start: Option<super::ChildStart>,
+    pub unit_await: Option<super::UnitAwait>,
 }
 
 fn scalar(ty: &Type) -> bool {
@@ -532,6 +533,35 @@ impl ContinuationPlan {
             counted_loop,
             deadline_start: None,
             child_start: None,
+            unit_await: None,
+        })
+    }
+
+    pub(crate) fn for_unit_await(
+        project: &CheckedProject,
+        worker: &FnDef,
+        wait: &Expr,
+        operand: &Expr,
+        end: usize,
+    ) -> Result<Self, String> {
+        let slot = Self::capture_index(project, worker, operand)?;
+        if slot != 0 { return Err("the Unit task must be the first capture".into()); }
+        let slots = worker.params.iter().map(|(_, ty)| Self::slot(ty))
+            .collect::<Option<Vec<_>>>().ok_or("unsupported Unit capture")?;
+        let mut sites = Vec::new();
+        Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT, 0..end, slot, None)?;
+        Ok(Self {
+            sites,
+            slots,
+            spills: Vec::new(),
+            counted_loop: None,
+            deadline_start: None,
+            child_start: None,
+            unit_await: Some(super::UnitAwait {
+                binding: worker.params[slot].0.clone(),
+                await_id: wait.id,
+                operand: operand.id,
+            }),
         })
     }
 
@@ -550,6 +580,7 @@ impl ContinuationPlan {
             counted_loop: None,
             deadline_start: None,
             child_start: Some(child),
+            unit_await: None,
         })
     }
 
@@ -611,6 +642,7 @@ impl ContinuationPlan {
             spills: Vec::new(),
             counted_loop: None,
             child_start: None,
+            unit_await: None,
             deadline_start: Some(DeadlineStart { producer: init.id, binding: name.clone(), ordinal, operand: delay.id }),
         }))
     }

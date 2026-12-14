@@ -581,6 +581,8 @@ struct VarInfo {
     ty: Type,
     mutable: bool,
     packed: Option<ExprId>,
+    // Lexical provenance is not inherited by aliases or same-named shadows.
+    task_output: Option<crate::ir::AsyncOutput>,
 }
 
 pub fn check(
@@ -1674,7 +1676,9 @@ impl Checker {
             }
         }
         for (name, ty) in &f.params {
-            self.declare(name, ty.clone(), false, f.span);
+            let output = (crate::ir::TYPED_ASYNC_ENABLED && f.is_async && *ty == Type::Task)
+                .then_some(crate::ir::AsyncOutput::Unit);
+            self.declare_with_output(name, ty.clone(), false, f.span, output);
         }
         let body = f.body.as_ref().unwrap();
         let replayed = self.diagnostics.is_empty() && watch.as_deref_mut()
@@ -2050,6 +2054,11 @@ impl Checker {
     }
 
     fn declare(&mut self, name: &str, ty: Type, mutable: bool, span: Span) {
+        self.declare_with_output(name, ty, mutable, span, None);
+    }
+
+    fn declare_with_output(&mut self, name: &str, ty: Type, mutable: bool, span: Span,
+        task_output: Option<crate::ir::AsyncOutput>) {
         let module = self.current_module;
         if let Some(scope) = self.scopes.last_mut() {
             if scope.contains_key(name) {
@@ -2060,7 +2069,7 @@ impl Checker {
                 );
                 return;
             }
-            scope.insert(name.to_string(), VarInfo { ty, mutable, packed: None });
+            scope.insert(name.to_string(), VarInfo { ty, mutable, packed: None, task_output });
         }
     }
 
@@ -2144,7 +2153,12 @@ impl Checker {
                         "cannot infer generic type arguments; add a type annotation such as `List<int>`",
                     );
                 }
-                self.declare(name, final_ty, *mutable, *span);
+                let output = if crate::ir::TYPED_ASYNC_ENABLED {
+                    self.async_starts.get(&init.id).map(|s| s.result)
+                } else {
+                    None
+                };
+                self.declare_with_output(name, final_ty, *mutable, *span, output);
             }
             Stmt::Assign {
                 target,
@@ -2730,8 +2744,7 @@ impl Checker {
                 }
                 let ty = self.check_expr(inner, expected);
                 if crate::ir::TYPED_ASYNC_ENABLED && ty == Type::Task {
-                    // Admission requires the exact immediately preceding child binding.
-                    return Type::PayloadEnum(crate::ir::TaskOutcomeCase::KEY.into());
+                    return self.checked_task_outcome(inner);
                 }
                 if ty == Type::Void {
                     self.error(module, inner.span, "cannot await a `void` expression");
