@@ -7,7 +7,9 @@
 
 ## 2. Private Windows integration
 
-- [ ] 2.1 Run the focused checked_async_child group, keeping the unrelated S1 and Unit gates.
-- [ ] 2.2 Verify VM and Win64 save/restore the same words without clobbering the delivered case or result.
-- [ ] 2.3 Check cold source reproof, ready, failed and real cancelled paths plus complete release in bounded local runs.
+- [x] 2.1 Run the focused checked_async_child group, keeping the unrelated S1 and Unit gates.
+- [x] 2.2 Verify VM and Win64 save/restore the same words without clobbering the delivered case or result.
+- [x] 2.3 Check cold source reproof, ready, failed and real cancelled paths plus complete release in bounded local runs.
 - [ ] 2.4 Keep production behavior separate; never infer activation or broad async readiness from these controls.
+
+Evidence: [S2 isolated Windows receipt](verification.md).
