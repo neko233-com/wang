@@ -3498,9 +3498,39 @@ double wang_math_round(double a) {
     return whole == 0.0 && a < 0.0 ? -0.0 : whole;
 }
 
+#if defined(_WIN64) && defined(WANG_FREESTANDING)
+static int64_t t_sys_now_ms(void);
+extern void *LoadLibraryExW(const unsigned short *, void *, unsigned long);
+extern void *GetProcAddress(void *, const char *);
+extern int FreeLibrary(void *);
+
+/* Borrow no caller state. A successful load owns exactly one reference, even
+ * if the symbol is absent or the random provider fails. Do not cache a pointer
+ * past FreeLibrary, or fall back to fabricated ID bytes. */
+static int t_uuid_fill(unsigned char bytes[16]) {
+    typedef long (*GenRandom)(void *, unsigned char *, unsigned long, unsigned long);
+    void *lib = LoadLibraryExW(L"bcrypt.dll", 0, 0x800u /* LOAD_LIBRARY_SEARCH_SYSTEM32 */);
+    if (!lib) return 0;
+    GenRandom generate = (GenRandom)GetProcAddress(lib, "BCryptGenRandom");
+    int ok = generate && generate(0, bytes, 16, 2u /* BCRYPT_USE_SYSTEM_PREFERRED_RNG */) == 0;
+    if (!FreeLibrary(lib)) return 0;
+    return ok;
+}
+#endif
+
 static int64_t t_uuid(int version) {
     unsigned char u[16];
-#if defined(WANG_FREESTANDING)
+#if defined(_WIN64) && defined(WANG_FREESTANDING)
+    if (!t_uuid_fill(u)) {
+        const char message[] = "uuid: system random source unavailable";
+        wang_fail(message, sizeof(message) - 1);
+        return 0;
+    }
+    if (version == 7) {
+        uint64_t millis = (uint64_t)t_sys_now_ms();
+        for (int i = 0; i < 6; ++i) u[i] = (unsigned char)(millis >> (40 - 8 * i));
+    }
+#elif defined(WANG_FREESTANDING)
     for (int i = 0; i < 16; ++i) u[i] = (unsigned char)((i * 2654435761u) >> (i % 8));
 #else
     for (int i = 0; i < 16; ++i) u[i] = (unsigned char)rand();

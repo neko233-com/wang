@@ -9,7 +9,7 @@
 
 | 需求 | 主题 | 状态 |
 |---|---|---|
-| R1-uuid | UUID v4 / v7 | [implemented]（解释器 / wasm） |
+| R1-uuid | UUID v4 / v7 | [implemented]（解释器 / wasm）；Win64 自链接见 [定向用例](../../../crates/wang-cli/tests/uuid_windows.rs) |
 | R2-crypto | SHA-256 / SHA-512 / HMAC / PBKDF2 / Base64 / Hex | [partial] 原生覆盖范围见 R5 和 [crypto parity](../stdlib-crypto-parity/spec.md) |
 | R3-compress | gzip / zlib 的 Base64 往返 | [partial] 原生只支持 stored DEFLATE 子集 |
 | R4-http | HTTP/HTTPS 客户端 + 阻塞 HTTP/1.1 服务端 | [partial] 解释器；原生网络请求与服务端未接入 |
@@ -19,16 +19,22 @@
 
 ### Requirement: R1-uuid — UUID v4 / v7 [implemented]
 
-`Uuid.New()` MUST 返回 RFC 4122 v4 UUID；`Uuid.V7()` MUST 返回时间有序 v7 UUID。两者都是 36 字符小写标准格式。
-
-- 依据：`builtins.rs` `"Uuid.New" | "Uuid.V7"`；`checker.rs` 类型 `string`
-- 约束：不得返回空串或非 36 字符结果；v4 必须含随机位，v7 必须含毫秒时间前缀。
-- 安全边界：不得将现有 UUID 随机源宣传为密码学安全，也不得由可生成 UUID 推断已接入 CSPRNG。
+`Uuid.New()` MUST 返回有随机位的 RFC 4122 v4 UUID；`Uuid.V7()` MUST 将 Unix 毫秒时间戳低 48 位按大端放在前六字节，并填入随机尾部。两者均输出 36 字符小写标准格式，版本分别为 4、7，变体最高两位为 `10`。源码 VM 与归档 VM 使用现有 VM 随机源。Win64 自链接程序每次调用 MUST 取得新的系统随机字节；系统接口不可用时必须报错而非回退到固定值。接口不保证唯一、严格单调或密码学安全。
 
 #### Scenario: R1-uuid 场景
 
 - **Given** `Io.Println(Uuid.New());`，**When** `wang run`，**Then** stdout 匹配 `[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`。
 - **Given** `Io.Println(Uuid.V7());`，**When** `wang run`，**Then** 第三段首字符为 `7`。
+
+#### Scenario: Windows 三路标识符样本
+
+- **WHEN** 同一合法程序分别用源码 VM、独立归档 VM 和 Win64 自链接 PE 连续生成 64 对 v4、v7
+- **THEN** 逐个核对小写十六进制、连字符位置、版本、变体和 v7 毫秒时间窗；每路样本内检查 v4 与 v7 各自无重复且 v7 去掉时间后仍有变化，不要求三路字节相同或按生成顺序递增。
+
+#### Scenario: Win64 系统随机源不可用
+
+- **WHEN** Win64 的系统库加载、随机函数查找、取数或对应模块释放失败
+- **THEN** 对每个成功加载的引用都先尝试释放一次，再以 `uuid: system random source unavailable` 失败，不交付空串、固定串或部分结果。
 
 ### Requirement: R2-crypto — 基础密码学原语 [partial]
 
