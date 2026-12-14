@@ -120,12 +120,10 @@ module count barely moves the median from 1 to 50.
 | warm (no source change) | 90.4 |
 | touched (one module appended a comment) | 88.0 |
 
-`[blocked: no incremental parse/check cache]` — the loader re-parses every
-module on each `wang check`; warm/touched rows do not reuse a prior AST or
-type-check result (the persistent manifest cache in `manifest.rs` covers Git
-dependency download, not module parsing/checking). Prerequisite for incremental
-checking: a module-level mtime/hash cache or a persistent build cache keyed on
-source hash + CLI version.
+These one-shot `wang check` commands each used a fresh process; the warm
+and touched rows did not reuse a prior AST or type-check result. The
+[Windows source-watch semantic-edit receipt](watch-semantic-windows.md)
+separately measures a live session with real source changes.
 
 ### D3. `wang test` parallelism (`examples/tests.test.wang`, 14 tests)
 

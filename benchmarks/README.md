@@ -92,8 +92,8 @@ pwsh benchmarks\run.ps1 -InterpreterOnly       # interpreter reference rows only
   order-of-magnitude comparison.
 - **Interpreter rows** use a smaller `n` (see table note); compare them only as
   "interpreter vs itself across workloads".
-- **D2 check cache**: `[blocked]` — no incremental parse/check cache; every
-  `wang check` re-parses all modules.
+- **D2 standalone check**: every `wang check` command starts a new process
+  and does not reuse a source-watch session.
 - **AOT observability**: `[blocked]` — native emitted code has no profiler /
   trace / metrics instrumentation. pprof works on the interpreter path only,
   and its worker-task frames are currently dropped (per-Vm isolation).
@@ -101,3 +101,10 @@ pwsh benchmarks\run.ps1 -InterpreterOnly       # interpreter reference rows only
   process-launch and timer granularity noise. Defender / process launch adds a
   few tens of ms to short-lived executables.
 - AOT closures are `[planned]`; closure-heavy code is not represented here.
+
+## Windows source-watch semantic edits
+
+Run a separate, opt-in checked-publication benchmark with an already built
+Wang CLI: `pwsh -NoProfile -File ./benchmarks/watch-semantic.ps1 -Wang ./target/debug/wang.exe`.
+It reuses the 50-leaf project as a fixture seed, not the AOT/Go timing
+harness. See the [measurement boundaries and full sample receipt](../docs/watch-semantic-windows.md).

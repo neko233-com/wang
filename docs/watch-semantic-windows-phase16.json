@@ -1,0 +1,399 @@
+{
+  "schema": "wang-watch-semantic-benchmark/1",
+  "observed_utc": "2026-12-14T10:21:53.4302396Z",
+  "host": {
+    "os": "Microsoft Windows NT 10.0.26300.0",
+    "architecture": "X64",
+    "logical_processors": 24,
+    "powershell": "7.7.0"
+  },
+  "compiler": {
+    "version": "wang 1.0.0",
+    "sha256": "B5E43883372546DE202EB1F622B348DE018C75229D014942AD499BD83B3407D7"
+  },
+  "fixture": {
+    "version": "m50-semantic-v1",
+    "seed": "benchmarks/projects/m50",
+    "seed_sha256": "F30D0319FEE77D9829BCB31B3DDD5B4FAD0FEADE626AFD7B0B6304936B807FDB",
+    "project_sha256": "7BBB3385BA9666FFFC47A0728BDD3EFD7557067FE9E20F268862778EBAEB6936",
+    "source_files": 51,
+    "source_lines": 6863,
+    "source_bytes": 203593,
+    "checked_padding_functions_per_leaf": 8,
+    "assignments_per_padding_function": 12,
+    "edited_source_file": "mod50.wang"
+  },
+  "measurement": {
+    "clocks": {
+      "build_to_publication_ms": "integer ms inside Wang from detected edit to checked publication log",
+      "edit_to_observed_publication_ms": "wall ms immediately before atomic replace through reading the publication line",
+      "fresh_process_wall_ms": "wall ms for fresh Wang process running the same edit; not cold filesystem"
+    },
+    "percentile": "nearest rank: sorted[ceil(p*n)-1]",
+    "default_watch_poll_ms": 200,
+    "warmup_count": 3,
+    "measured_count": 25
+  },
+  "p50_p95_ms": {
+    "build_to_publication": {
+      "p50": 59.0,
+      "p95": 83.0
+    },
+    "edit_to_observed_publication": {
+      "p50": 143.993,
+      "p95": 162.558
+    },
+    "fresh_process_wall": {
+      "p50": 111.062,
+      "p95": 135.982
+    }
+  },
+  "controls": {
+    "fresh_process_equal_for_every_sample": true,
+    "semantic_rejection": "error: type mismatch: expected `int64`, found `string`",
+    "restored_visit": 30,
+    "unchanged_bytes_changed_mtime_without_publication": true,
+    "metadata_observation_ms": 700,
+    "watch_exit": 0
+  },
+  "warmup_samples": [
+    {
+      "offset": 1001,
+      "expected_line": "total=3551 modules=50",
+      "visit": 2,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 63,
+      "edit_to_observed_publication_ms": 263.143,
+      "fresh_process_wall_ms": 122.287
+    },
+    {
+      "offset": 1002,
+      "expected_line": "total=3552 modules=50",
+      "visit": 3,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 62,
+      "edit_to_observed_publication_ms": 135.301,
+      "fresh_process_wall_ms": 111.095
+    },
+    {
+      "offset": 1003,
+      "expected_line": "total=3553 modules=50",
+      "visit": 4,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 98,
+      "edit_to_observed_publication_ms": 195.703,
+      "fresh_process_wall_ms": 142.036
+    }
+  ],
+  "measured_samples": [
+    {
+      "offset": 1004,
+      "expected_line": "total=3554 modules=50",
+      "visit": 5,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 86,
+      "edit_to_observed_publication_ms": 138.9,
+      "fresh_process_wall_ms": 139.048
+    },
+    {
+      "offset": 1005,
+      "expected_line": "total=3555 modules=50",
+      "visit": 6,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 71,
+      "edit_to_observed_publication_ms": 132.437,
+      "fresh_process_wall_ms": 111.062
+    },
+    {
+      "offset": 1006,
+      "expected_line": "total=3556 modules=50",
+      "visit": 7,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 70,
+      "edit_to_observed_publication_ms": 155.606,
+      "fresh_process_wall_ms": 118.138
+    },
+    {
+      "offset": 1007,
+      "expected_line": "total=3557 modules=50",
+      "visit": 8,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 69,
+      "edit_to_observed_publication_ms": 143.691,
+      "fresh_process_wall_ms": 115.442
+    },
+    {
+      "offset": 1008,
+      "expected_line": "total=3558 modules=50",
+      "visit": 9,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 65,
+      "edit_to_observed_publication_ms": 155.167,
+      "fresh_process_wall_ms": 111.827
+    },
+    {
+      "offset": 1009,
+      "expected_line": "total=3559 modules=50",
+      "visit": 10,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 61,
+      "edit_to_observed_publication_ms": 142.987,
+      "fresh_process_wall_ms": 110.295
+    },
+    {
+      "offset": 1010,
+      "expected_line": "total=3560 modules=50",
+      "visit": 11,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 63,
+      "edit_to_observed_publication_ms": 154.347,
+      "fresh_process_wall_ms": 116.098
+    },
+    {
+      "offset": 1011,
+      "expected_line": "total=3561 modules=50",
+      "visit": 12,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 63,
+      "edit_to_observed_publication_ms": 139.743,
+      "fresh_process_wall_ms": 124.736
+    },
+    {
+      "offset": 1012,
+      "expected_line": "total=3562 modules=50",
+      "visit": 13,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 76,
+      "edit_to_observed_publication_ms": 152.455,
+      "fresh_process_wall_ms": 135.982
+    },
+    {
+      "offset": 1013,
+      "expected_line": "total=3563 modules=50",
+      "visit": 14,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 59,
+      "edit_to_observed_publication_ms": 123.178,
+      "fresh_process_wall_ms": 111.077
+    },
+    {
+      "offset": 1014,
+      "expected_line": "total=3564 modules=50",
+      "visit": 15,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 57,
+      "edit_to_observed_publication_ms": 150.451,
+      "fresh_process_wall_ms": 105.961
+    },
+    {
+      "offset": 1015,
+      "expected_line": "total=3565 modules=50",
+      "visit": 16,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 55,
+      "edit_to_observed_publication_ms": 156.895,
+      "fresh_process_wall_ms": 109.069
+    },
+    {
+      "offset": 1016,
+      "expected_line": "total=3566 modules=50",
+      "visit": 17,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 57,
+      "edit_to_observed_publication_ms": 155.482,
+      "fresh_process_wall_ms": 110.009
+    },
+    {
+      "offset": 1017,
+      "expected_line": "total=3567 modules=50",
+      "visit": 18,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 54,
+      "edit_to_observed_publication_ms": 152.722,
+      "fresh_process_wall_ms": 105.849
+    },
+    {
+      "offset": 1018,
+      "expected_line": "total=3568 modules=50",
+      "visit": 19,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 55,
+      "edit_to_observed_publication_ms": 156.043,
+      "fresh_process_wall_ms": 106.842
+    },
+    {
+      "offset": 1019,
+      "expected_line": "total=3569 modules=50",
+      "visit": 20,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 62,
+      "edit_to_observed_publication_ms": 162.558,
+      "fresh_process_wall_ms": 106.859
+    },
+    {
+      "offset": 1020,
+      "expected_line": "total=3570 modules=50",
+      "visit": 21,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 53,
+      "edit_to_observed_publication_ms": 139.226,
+      "fresh_process_wall_ms": 107.079
+    },
+    {
+      "offset": 1021,
+      "expected_line": "total=3571 modules=50",
+      "visit": 22,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 56,
+      "edit_to_observed_publication_ms": 139.458,
+      "fresh_process_wall_ms": 104.882
+    },
+    {
+      "offset": 1022,
+      "expected_line": "total=3572 modules=50",
+      "visit": 23,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 53,
+      "edit_to_observed_publication_ms": 139.909,
+      "fresh_process_wall_ms": 107.478
+    },
+    {
+      "offset": 1023,
+      "expected_line": "total=3573 modules=50",
+      "visit": 24,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 59,
+      "edit_to_observed_publication_ms": 141.222,
+      "fresh_process_wall_ms": 113.626
+    },
+    {
+      "offset": 1024,
+      "expected_line": "total=3574 modules=50",
+      "visit": 25,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 58,
+      "edit_to_observed_publication_ms": 138.492,
+      "fresh_process_wall_ms": 106.737
+    },
+    {
+      "offset": 1025,
+      "expected_line": "total=3575 modules=50",
+      "visit": 26,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 55,
+      "edit_to_observed_publication_ms": 143.993,
+      "fresh_process_wall_ms": 105.312
+    },
+    {
+      "offset": 1026,
+      "expected_line": "total=3576 modules=50",
+      "visit": 27,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 64,
+      "edit_to_observed_publication_ms": 153.863,
+      "fresh_process_wall_ms": 128.961
+    },
+    {
+      "offset": 1027,
+      "expected_line": "total=3577 modules=50",
+      "visit": 28,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 83,
+      "edit_to_observed_publication_ms": 165.538,
+      "fresh_process_wall_ms": 117.35
+    },
+    {
+      "offset": 1028,
+      "expected_line": "total=3578 modules=50",
+      "visit": 29,
+      "syntax_hits": 50,
+      "syntax_misses": 1,
+      "semantic_hits": 0,
+      "actual_checks": 1,
+      "build_to_publication_ms": 59,
+      "edit_to_observed_publication_ms": 135.992,
+      "fresh_process_wall_ms": 112.119
+    }
+  ]
+}
