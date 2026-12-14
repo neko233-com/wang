@@ -4,6 +4,10 @@
  * strings, printing and optional hot-plugin bootstrap. Keep this file
  * dependency-free so every target only needs a C compiler/linker driver.
  */
+/* Terminate even a partial Io.Print before a test status. The CLI removes
+ * this private RS + label + newline only next to a verified result row. */
+#define WANG_TEST_ROW "\036wang-test/1\ntest "
+
 /* Fixed private layout shared with the generated continuation ABI. Targets
  * are authenticated captures; the immutable selector uses two bits per PC. */
 #define WANG_RESUME_SITES 8
@@ -2685,12 +2689,12 @@ fs_i32 wang_test_run(const char *name, void (*fn)(void)) {
         }
         fs_write_to(FS_STD_ERROR, wang_test_msg, mlen);
         fs_write_to(FS_STD_ERROR, "\n", 1);
-        fs_write("test ", 5);
+        fs_write(WANG_TEST_ROW, sizeof(WANG_TEST_ROW) - 1);
         fs_write(name, nlen);
         fs_write(" ... FAILED\n", 12);
         return 1;
     }
-    fs_write("test ", 5);
+    fs_write(WANG_TEST_ROW, sizeof(WANG_TEST_ROW) - 1);
     fs_write(name, nlen);
     fs_write(" ... ok\n", 8);
     return 0;
@@ -3047,11 +3051,11 @@ int wang_test_run(const char *name, void (*fn)(void)) {
     if (wang_test_failed) {
         fprintf(stderr, "%s\n", wang_test_msg);
         fflush(stderr);
-        printf("test %s ... FAILED\n", name);
+        printf(WANG_TEST_ROW "%s ... FAILED\n", name);
         fflush(stdout);
         return 1;
     }
-    printf("test %s ... ok\n", name);
+    printf(WANG_TEST_ROW "%s ... ok\n", name);
     fflush(stdout);
     return 0;
 }

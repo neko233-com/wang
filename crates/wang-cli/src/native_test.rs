@@ -30,21 +30,42 @@ fn scratch_dir() -> Result<PathBuf, String> {
     }
 }
 
+fn result_row(line: &str) -> Option<(&str, &str)> {
+    let (name, status) = line.strip_prefix("test ")?.rsplit_once(" ... ")?;
+    matches!(status, "ok" | "FAILED").then_some((name, status))
+}
+
+// Presentation only, after checking the raw stream. The runtime's record
+// separator closes an unterminated user line. Remove only the last separator
+// immediately before a result, not the user's own trailing whitespace.
+fn display_stdout(stdout: &str) -> String {
+    let mut visible = String::with_capacity(stdout.len());
+    for line in stdout.split_inclusive('\n') {
+        if line.lines().next().and_then(result_row).is_some() {
+            for boundary in ["\x1ewang-test/1\n", "\x1ewang-test/1\r\n"] {
+                if visible.ends_with(boundary) {
+                    visible.truncate(visible.len() - boundary.len());
+                    if !visible.is_empty() && !visible.ends_with('\n') {
+                        visible.push('\n');
+                    }
+                    break;
+                }
+            }
+        }
+        visible.push_str(line);
+    }
+    visible
+}
+
 // The runtime prints one terminal status per selected entry, including when
 // a test assertion fails. Never infer success from an arbitrary substring.
 fn check_results(stdout: &str, entries: &[(String, String)]) -> Result<(usize, usize), String> {
     let mut seen = 0;
     let mut failed = 0;
     for line in stdout.lines() {
-        let Some(line) = line.strip_prefix("test ") else {
+        let Some((name, status)) = result_row(line) else {
             continue;
         };
-        let Some((name, status)) = line.rsplit_once(" ... ") else {
-            continue;
-        };
-        if !matches!(status, "ok" | "FAILED") {
-            continue;
-        }
         if entries.get(seen).map(|(_, n)| n.as_str()) != Some(name) {
             return Err(format!("unexpected native result: {name}"));
         }
@@ -113,7 +134,7 @@ fn run_file(
         ));
     }
     if verbose || report.failed != 0 {
-        report.stdout = stdout.into_owned();
+        report.stdout = display_stdout(&stdout);
     }
     if report.failed == 0 {
         let _ = std::fs::remove_dir_all(&dir);
@@ -178,6 +199,47 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_frames_do_not_own_user_lines_or_relax_result_checks() {
+        let entries = vec![
+            ("one".into(), "alpha".into()),
+            ("two".into(), "beta".into()),
+        ];
+        let frame = "\x1ewang-test/1\n";
+        let pass = "test alpha ... ok\n";
+        let fail = "test beta ... FAILED\n";
+        for (text, expected) in [
+            ("", ""),
+            ("progress", "progress\n"),
+            ("progress  ", "progress  \n"),
+            ("value\n\n", "value\n\n"),
+            ("\r\n\r\n", "\r\n\r\n"),
+            (frame, frame),
+        ] {
+            let raw = format!("{text}{frame}{pass}尾声{frame}{fail}");
+            assert_eq!(check_results(&raw, &entries), Ok((1, 1)));
+            assert_eq!(
+                display_stdout(&raw),
+                format!("{expected}{pass}尾声\n{fail}")
+            );
+        }
+        let legacy = format!("\n{pass}note\n\n{fail}");
+        assert_eq!(check_results(&legacy, &entries), Ok((1, 1)));
+        assert_eq!(display_stdout(&legacy), legacy);
+        assert_eq!(
+            display_stdout("one\x1ewang-test/1\r\ntest alpha ... ok\r\n"),
+            "one\ntest alpha ... ok\r\n"
+        );
+        for invalid in [
+            format!("noise{pass}{fail}"),
+            format!("{frame}{pass}"),
+            format!("{frame}{fail}{frame}{pass}"),
+            format!("{frame}{pass}{frame}{pass}{frame}{fail}"),
+        ] {
+            assert!(check_results(&invalid, &entries).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn detects_partial_duplicate_and_unexpected_results() {
