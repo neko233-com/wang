@@ -1915,12 +1915,30 @@ static void fs_deadline_join_stopped(void) {
     }
 }
 
+#if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
+static fs_handle fs_local_io_port;
+static fs_handle fs_local_io_thread;
+static void fs_local_io_cancel_pulse(void);
+static void fs_local_close_handle(fs_handle);
+static void fs_local_io_join_stopped(void) {
+    if (fs_local_io_port == 0 && fs_local_io_thread != 0) {
+        if (WaitForSingleObject(fs_local_io_thread, 0xffffffffu) != 0) ExitProcess(215);
+        fs_local_close_handle(fs_local_io_thread);
+        fs_local_io_thread = 0;
+    }
+}
+#endif
+
 void wang_task_drain(void) {
     for (;;) {
         fs_heap_enter();
         fs_i64 remaining = fs_pending_workers;
         if (remaining == 0 && fs_deadline_signal == 0) fs_deadline_join_stopped();
         else if (fs_deadline_signal != 0) ++remaining;
+#if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
+        if (remaining == 0 && fs_local_io_port == 0) fs_local_io_join_stopped();
+        else if (fs_local_io_port != 0) ++remaining;
+#endif
         fs_heap_leave();
         if (!remaining) return;
         Sleep(1);
@@ -1958,6 +1976,9 @@ static void fs_resume_unindex(FsResume *frame) {
 static FsResume *fs_resume_collect_cancelled(void) {
     if (fs_deadline_signal != 0) SetEvent(fs_deadline_signal);
     fs_channel_notify_selectors();
+#if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
+    fs_local_io_cancel_pulse();
+#endif
     FsResume *discard = 0;
     for (FsResume *frame = fs_dormant_resumes; frame != 0;) {
         FsResume *next = frame->next_dormant;
@@ -2195,6 +2216,9 @@ static void fs_dispatch_resumes(FsResume *ready) {
 }
 
 #include "deadline_runtime_fs.inc"
+#if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
+#include "local_io_fs.inc"
+#endif
 
 fs_i64 wang_task_after_ms(fs_i64 delay) {
     return fs_deadline_schedule(delay);

@@ -30,6 +30,9 @@ pub mod project;
 pub mod record;
 pub mod reflection;
 pub mod scheduler;
+// Private Windows owned-handle completion experiment; no Wang API.
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod local_io;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod timer_queue;
 mod scoped_failure;

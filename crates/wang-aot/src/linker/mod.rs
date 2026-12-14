@@ -104,6 +104,21 @@ mod selflink_test {
         ).unwrap();
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "private local I/O foundation, compiled by the focused harness"]
+    fn self_link_private_local_io_probe() {
+        let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+            .join("../../build/local-io-proof");
+        let probe = std::fs::read(root.join("private_local_io_runtime.obj")).unwrap();
+        let stack = std::fs::read(root.join("private_local_io_chkstk.obj")).unwrap();
+        coff::link_pe32plus(
+            &[&probe, &stack],
+            &root.join("private_local_io_runtime.exe"),
+            WindowsSubsystem::Console,
+        ).unwrap();
+    }
+
     fn hello_obj() -> Option<PathBuf> {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let obj = PathBuf::from(manifest).join("../../build/inspect/hello.obj");

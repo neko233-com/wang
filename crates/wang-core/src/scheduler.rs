@@ -40,6 +40,8 @@ pub(crate) struct Scheduler {
     identity: u64,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     timers: std::sync::OnceLock<Arc<TimerQueue>>,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    local_io: std::sync::OnceLock<Arc<LocalIoService>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -235,6 +237,67 @@ pub(crate) fn notify_timer_cancellation() {
     }
 }
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+type LocalIoService = crate::local_io::LocalReadService<LocalIoTicket>;
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+struct LocalIoTicket {
+    id: i64,
+    cancel: Arc<crate::builtins::TaskCancellation>,
+    evidence: mpsc::Sender<(crate::local_io::ReadCompletion, Option<u8>)>,
+    _pending: FinishGuard,
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl crate::local_io::ReadTicket for LocalIoTicket {
+    fn cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    fn finish(self, result: crate::local_io::ReadCompletion) {
+        use crate::local_io::ReadCompletion;
+        if matches!(result, ReadCompletion::Failed(_))
+            || (result == ReadCompletion::Aborted && !self.cancel.is_cancelled())
+        {
+            crate::builtins::task_mark_failed(self.id);
+        }
+        crate::builtins::task_finish(self.id);
+        let (_, cancelled, failed) = crate::builtins::probe_resume(self.id);
+        let published = match result {
+            ReadCompletion::Byte(value) if !cancelled && !failed => Some(value),
+            _ => None,
+        };
+        self.evidence.send((result, published)).expect("local I/O test observer");
+    }
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn private_io_services() -> &'static Mutex<Vec<std::sync::Weak<LocalIoService>>> {
+    static SERVICES: std::sync::OnceLock<Mutex<Vec<std::sync::Weak<LocalIoService>>>> =
+        std::sync::OnceLock::new();
+    SERVICES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn notify_private_local_io_cancellation() {
+    let live = {
+        let mut services = private_io_services().lock().expect("local I/O index poisoned");
+        let mut live = Vec::new();
+        services.retain(|service| {
+            if let Some(service) = service.upgrade() {
+                live.push(service);
+                true
+            } else {
+                false
+            }
+        });
+        live
+    };
+    for service in live {
+        service.cancellation_changed();
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Scheduler {
     pub(crate) fn new(parallelism: usize, fs_grants: Arc<crate::builtins::FsGrants>) -> Arc<Self> {
@@ -264,6 +327,8 @@ impl Scheduler {
             identity: NEXT_SCHEDULER.fetch_add(1, Ordering::Relaxed),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             timers: std::sync::OnceLock::new(),
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            local_io: std::sync::OnceLock::new(),
         })
     }
 
@@ -343,6 +408,36 @@ impl Scheduler {
         crate::builtins::task_mark_deadline_failed(task, reason);
         crate::builtins::task_finish(task);
         task
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn private_local_io_service(&self) -> Arc<LocalIoService> {
+        self.local_io.get_or_init(|| {
+            let service = LocalIoService::new();
+            let mut services = private_io_services().lock().expect("local I/O index poisoned");
+            services.retain(|service| service.strong_count() != 0);
+            services.push(Arc::downgrade(&service));
+            service
+        }).clone()
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn private_local_read(
+        self: &Arc<Self>,
+        parent: Option<i64>,
+        evidence: mpsc::Sender<(crate::local_io::ReadCompletion, Option<u8>)>,
+    ) -> Result<(i64, usize), u32> {
+        let ends = crate::local_io::Endpoints::local()?;
+        let service = self.private_local_io_service();
+        let (request, id) = service.start(ends, || {
+            let (id, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
+            self.state.pending.fetch_add(1, Ordering::SeqCst);
+            let ticket = LocalIoTicket {
+                id, cancel, evidence, _pending: FinishGuard(self.clone(), false),
+            };
+            (ticket, id)
+        })?;
+        Ok((id, request))
     }
 
     pub(crate) fn parallelism(&self) -> usize {
@@ -475,6 +570,10 @@ impl Scheduler {
         {
             drop(guard);
             if let Some(service) = self.timers.get() {
+                service.wait_idle();
+            }
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if let Some(service) = self.local_io.get() {
                 service.wait_idle();
             }
         }
@@ -1153,6 +1252,92 @@ mod resume_tests {
         task_finish(parent);
         assert_eq!(probe_resume(parent), (0, false, true));
         scheduler.wait();
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn private_local_io_completes_and_cancels_real_held_tasks_without_a_worker_lease() {
+        use crate::local_io::ReadCompletion;
+        let scheduler = Scheduler::new(1, Arc::default());
+        let owner = create_task_state(None, None, scheduler.identity()).0;
+        let source = r#"
+            async fn worker(target: Task, expected: bool) {
+                let ready = await target.Join();
+                if ready != expected { Panic("unexpected private I/O Task terminal"); }
+            }
+            fn declare(target: Task, expected: bool) {
+                Task.LaunchResumable(worker, target, expected);
+            }
+            fn main() {}
+        "#;
+        // The checked slice permits plain Bool/Task captures, not an OS handle.
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let (write, read) = mpsc::channel();
+        let mut parked = Vec::new();
+        for _ in 0..31 {
+            parked.push(scheduler.private_local_read(Some(owner), write.clone()).unwrap());
+        }
+        let success = scheduler.private_local_read(None, write).unwrap();
+        let (refused, refusal) = mpsc::channel();
+        assert_eq!(scheduler.private_local_read(Some(owner), refused), Err(56));
+        assert!(matches!(refusal.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        assert_eq!(probe_scope(owner), (31, false, false));
+        let wait_for = |target: i64, expected: bool| {
+            let (id, cancel) = create_task_state(None, None, scheduler.identity());
+            let object = task_object(target);
+            let slot = resume_target(&object, scheduler.identity(), 0, Span::default()).unwrap();
+            let captures = [Some(SendValue::from_value(&object).unwrap()),
+                Some(SendValue::from_value(&crate::Value::Bool(expected)).unwrap()), None, None];
+            let targets = [Some(slot.clone()), None, None, None];
+            let frame = scheduler.prepare_resume(project.clone(), 0, "worker".into(),
+                captures, targets, id, cancel).unwrap();
+            register_resume(slot, id, frame);
+            id
+        };
+        let succeeded = wait_for(success.0, true);
+        let cancelled = wait_for(parked[0].0, false);
+        assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 34);
+        assert_eq!(probe_scope(owner), (31, false, false));
+        assert_eq!(probe_resume(success.0).0, 1);
+        assert_eq!(probe_resume(parked[0].0).0, 1);
+        let (barrier, observed) = mpsc::channel();
+        scheduler.enqueue(Work::Probe(Box::new(move || barrier.send(()).unwrap())));
+        observed.recv_timeout(TIMEOUT).unwrap(); // the sole Wang worker was free
+        assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+
+        scheduler.private_local_io_service().test_write_byte(success.1, 73).unwrap();
+        assert_eq!(read.recv_timeout(TIMEOUT).unwrap(), (ReadCompletion::Byte(73), Some(73)));
+        task_finish(owner);
+        assert!(cancel_resume_probe(owner));
+        for _ in 0..31 {
+            assert_eq!(read.recv_timeout(TIMEOUT).unwrap(), (ReadCompletion::Aborted, None));
+        }
+        let until = Instant::now() + TIMEOUT;
+        while scheduler.state.pending.load(Ordering::SeqCst) != 0 {
+            assert!(Instant::now() < until, "local I/O Task drain failed");
+            std::thread::yield_now();
+        }
+        scheduler.wait();
+        assert_eq!(probe_resume(owner), (0, true, false));
+        assert_eq!(probe_resume(succeeded), (0, false, false));
+        assert_eq!(probe_resume(cancelled), (0, false, false));
+        for (task, _) in parked { assert_eq!(probe_resume(task), (0, true, false)); }
+        assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+
+        // Restart the idle monitor and stop it after its real successful
+        // packet but before Task publication. Cancellation still wins.
+        let (write, read) = mpsc::channel();
+        let (id, key) = scheduler.private_local_read(None, write).unwrap();
+        let service = scheduler.private_local_io_service();
+        let (arrived, allow) = service.test_hold_acknowledged();
+        service.test_write_byte(key, 0).unwrap();
+        arrived.recv_timeout(TIMEOUT).unwrap();
+        assert!(!probe_scope(id).2);
+        assert!(cancel_resume_probe(id));
+        allow.send(()).unwrap();
+        assert_eq!(read.recv_timeout(TIMEOUT).unwrap(), (ReadCompletion::Byte(0), None));
+        scheduler.wait();
+        assert_eq!(probe_resume(id), (0, true, false));
     }
 
     #[test]

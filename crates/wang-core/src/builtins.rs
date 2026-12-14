@@ -471,6 +471,8 @@ fn wake_cancelled_resumes() {
     for waiter in affected { waiter.cancel(); }
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     crate::scheduler::notify_timer_cancellation();
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    crate::scheduler::notify_private_local_io_cancellation();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
