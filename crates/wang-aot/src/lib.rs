@@ -49,6 +49,8 @@ mod musl_test_runtime;
 mod native_case_tests;
 mod logging;
 mod ordinary_task;
+#[cfg(wang_p01_typed_async)]
+mod typed_child;
 use ordinary_task::packet::{Packets, Thunk as TaskThunk};
 mod native_cache;
 pub use native_cache::NativeObjectCache;
@@ -484,6 +486,12 @@ struct Runtime {
     task_spawn_fallible: RuntimeId,
     task_spawn_checked_leaf: RuntimeId,
     task_spawn_resumable: RuntimeId,
+    #[cfg(wang_p01_typed_async)]
+    task_start_serial: RuntimeId,
+    #[cfg(wang_p01_typed_async)]
+    serial_enter: RuntimeId,
+    #[cfg(wang_p01_typed_async)]
+    serial_consume: RuntimeId,
     channel_select_pair: RuntimeId,
     task_after_ms: RuntimeId,
     task_deadline_failure_code: RuntimeId,
@@ -717,6 +725,12 @@ impl Runtime {
                 &[ptr, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64],
                 &[types::I64],
             )?,
+            #[cfg(wang_p01_typed_async)]
+            task_start_serial: declare("wang_task_start_serial_i32_v1", &[types::I64; 9], &[types::I64])?,
+            #[cfg(wang_p01_typed_async)]
+            serial_enter: declare("wang_serial_enter_v1", &[types::I64; 6], &[types::I64])?,
+            #[cfg(wang_p01_typed_async)]
+            serial_consume: declare("wang_serial_consume_v1", &[types::I64; 6], &[types::I64])?,
             channel_select_pair: declare(
                 "wang_channel_select_pair", &[types::I64, types::I64], &[types::I64],
             )?,
@@ -928,6 +942,10 @@ struct FnState {
     test_init_exit: Option<Block>,
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
+    #[cfg(wang_p01_typed_async)]
+    serial_main: bool,
+    #[cfg(wang_p01_typed_async)]
+    child_delivery: Option<(u32, u32, Value)>,
     packed_local: Option<(u32, cranelift_codegen::ir::StackSlot)>,
     /// Fresh string results (text expressions and non-destructive addition)
     /// created during this statement. A consuming copy or a proven final
@@ -946,6 +964,10 @@ impl FnState {
             test_init_exit: None,
             fallible_task_frame: false,
             ready_await: None,
+            #[cfg(wang_p01_typed_async)]
+            serial_main: false,
+            #[cfg(wang_p01_typed_async)]
+            child_delivery: None,
             packed_local: None,
             temps: HashSet::new(),
         }
@@ -1081,6 +1103,8 @@ struct AotCompiler<'a> {
     thunk_ids: HashMap<String, FuncId>,
     packets: Option<Box<Packets>>,
     resume_thunk_ids: HashMap<String, FuncId>,
+    #[cfg(wang_p01_typed_async)]
+    serial_thunk_ids: HashMap<String, FuncId>,
     test_mode: bool,
     test_entries: Vec<(String, String)>,
 }
@@ -1129,6 +1153,10 @@ impl<'a> AotCompiler<'a> {
         let cross = target != host;
         let local_win64 = !cross && is_win64_msvc(&target);
         let hosted_win64_leaf = local_win64 && std::env::var_os("WANG_AOT_CC").is_some();
+        #[cfg(wang_p01_typed_async)]
+        typed_child::check_target(
+            program, local_win64 && !hosted_win64_leaf && !plugins && !test_mode && !owned_packets,
+        )?;
         let packets = if owned_packets {
             if !test_mode || !local_win64 || hosted_win64_leaf || plugins || fast_compile {
                 return Err("owned packets require self-linked Win64 native tests".into());
@@ -1220,9 +1248,13 @@ impl<'a> AotCompiler<'a> {
             thunk_ids: HashMap::new(),
             packets,
             resume_thunk_ids: HashMap::new(),
+            #[cfg(wang_p01_typed_async)]
+            serial_thunk_ids: HashMap::new(),
             test_mode,
             test_entries,
         };
+        #[cfg(wang_p01_typed_async)]
+        compiler.check_serial_graphs()?;
         compiler.retained_by = compiler.collect_reachable()?;
         compiler.reachable = compiler.retained_by.keys()
             .map(|key| program.functions[key].clone()).collect();
@@ -1295,6 +1327,8 @@ impl<'a> AotCompiler<'a> {
             } else {
                 Linkage::Local
             };
+            #[cfg(wang_p01_typed_async)]
+            let linkage = if typed_child::member(self.program, &f.key) { Linkage::Local } else { linkage };
             let id = self
                 .module
                 .declare_function(&symbol_for(&f.key), linkage, &sig)
@@ -1430,6 +1464,17 @@ impl<'a> AotCompiler<'a> {
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
+        #[cfg(wang_p01_typed_async)]
+        {
+            state.serial_main = resume.is_none() && !self.test_mode && !f.is_async
+                && self.program.main_key().as_deref() == Some(f.key.as_str());
+            if self.program.continuation(&f.key).is_some_and(|p| p.child_start.is_some()) {
+                // The local declaration is never a synchronous implementation.
+                // Checked callers use only the five-word serial callback.
+                builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
+                return Ok(());
+            }
+        }
         if f.is_extern {
             return self.compile_extern(builder, entry, f);
         }
@@ -1883,6 +1928,14 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn fn_key_of(&self, expr: &Expr) -> Option<String> {
+        #[cfg(wang_p01_typed_async)]
+        if let Some(Res::FnRef { module, name } | Res::Fn { module, name, .. }) =
+            self.program.resolutions.get(expr.id as usize)
+        {
+            if typed_child::member(self.program, &format!("m{module}::{name}")) {
+                return None;
+            }
+        }
         match self.program.resolutions.get(expr.id as usize) {
             Some(Res::Fn { module, name, take_params, mutable_params, .. })
                 if take_params.is_empty() && mutable_params.is_empty()
@@ -1954,6 +2007,8 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn task_thunk(&mut self, key: &str, mode: TaskThunk) -> Result<FuncId, String> {
+        #[cfg(wang_p01_typed_async)]
+        typed_child::require_ordinary(self.program, key)?;
         let cache = match mode {
             TaskThunk::Raw => &self.thunk_ids,
             TaskThunk::PacketV1 => &self.packets.as_ref().ok_or("missing packet policy")?.thunks,
@@ -2092,6 +2147,8 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn resume_thunk(&mut self, key: &str) -> Result<FuncId, String> {
+        #[cfg(wang_p01_typed_async)]
+        typed_child::require_ordinary(self.program, key)?;
         use wang_core::ir::{ResumeSlot, RESUME_SLOTS};
         if let Some(id) = self.resume_thunk_ids.get(key) { return Ok(*id); }
         let plan = self.program.continuation(key).cloned().ok_or("AOT missing checked continuation")?;
@@ -2309,6 +2366,8 @@ impl<'a> AotCompiler<'a> {
             self.runtime.task_spawn_detached, self.runtime.task_spawn,
             self.runtime.task_spawn_scoped, self.runtime.task_spawn_fallible,
             self.runtime.task_spawn_checked_leaf, self.runtime.task_spawn_resumable, self.runtime.task_after_ms,
+            #[cfg(wang_p01_typed_async)]
+            self.runtime.task_start_serial,
         ].into_iter()
             .any(|id| matches!(id, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some())) {
             self.call_runtime(builder, self.runtime.task_drain, &[]);
@@ -2325,6 +2384,8 @@ impl<'a> AotCompiler<'a> {
         launch: TaskLaunch<'_>,
     ) -> Result<Value, String> {
         use ordinary_task::CaptureOwner;
+        #[cfg(wang_p01_typed_async)]
+        typed_child::require_ordinary(self.program, key)?;
 
         let project = self.program;
         let plan = ordinary_task::InvocationPlan::checked(
@@ -2957,8 +3018,26 @@ impl<'a> AotCompiler<'a> {
                     return Err("AOT missing checked operation".into());
                 };
                 let op = *op;
-                let value = match op.bind(expr)? {
+                let inputs = op.bind(expr)?;
+                #[cfg(wang_p01_typed_async)]
+                if state.child_delivery.is_some() && !matches!(&inputs, Inputs::AwaitChildI32(_)) {
+                    return Err("a serial delivery cannot be lowered as an ordinary operation".into());
+                }
+                let value = match inputs {
                     Inputs::Constant(bits) => builder.ins().iconst(types::I64, bits),
+                    Inputs::AwaitUnit(_) => return Err("Unit await is not a serial i32 delivery".into()),
+                    Inputs::AwaitChildI32(child) => {
+                        #[cfg(not(wang_p01_typed_async))]
+                        return Err(format!("signed child await {} requires the private serial dialect", child.id));
+                        #[cfg(wang_p01_typed_async)]
+                        {
+                            let (_, _, value) = state.child_delivery.take()
+                                .filter(|(id, operand, _)| *id == expr.id && *operand == child.id)
+                                .ok_or("no matching signed child delivery at this await")?;
+                            self.emit_cancel_check(builder, state)?;
+                            value
+                        }
+                    }
                     Inputs::AwaitSync(inner) => self.expr(builder, state, inner)?,
                     Inputs::AwaitTaskJoin(join) => {
                         if let Some((_, result)) = state.ready_await.filter(|(id, _)| *id == expr.id) {
@@ -3445,6 +3524,8 @@ impl<'a> AotCompiler<'a> {
         let arity = plan.arguments().len()
             + usize::from(matches!(plan.target, CallTarget::Extension { .. }));
         let key = format!("m{module}::{name}");
+        #[cfg(wang_p01_typed_async)]
+        typed_child::require_ordinary(self.program, &key)?;
         let (func_id, sig) = self.funcs.get(&key).cloned()
             .ok_or_else(|| format!("AOT function `{key}` was not compiled"))?;
         if sig.params.len() != arity {
@@ -3497,6 +3578,10 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
+        #[cfg(wang_p01_typed_async)]
+        if self.program.async_start(call_expr.id).is_some() {
+            return self.emit_serial_call(builder, state, call_expr, plan);
+        }
         match plan.target {
             CallTarget::Function { module, name, .. }
             | CallTarget::Extension { module, name, .. } => {
@@ -3509,6 +3594,8 @@ impl<'a> AotCompiler<'a> {
             }
             CallTarget::ReadWindow { module, reader } => {
                 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
+                #[cfg(wang_p01_typed_async)]
+                typed_child::require_ordinary(self.program, &format!("m{module}::{reader}"))?;
                 self.require_builtin_module("Bytes", "Bytes.WithReadWindow")?;
                 let operands = plan.operands().map(|e| self.expr(builder, state, e)).collect::<Result<Vec<_>, _>>()?;
                 let [owner, start, end] = operands.as_slice() else {
