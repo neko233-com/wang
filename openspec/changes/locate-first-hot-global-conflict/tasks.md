@@ -5,5 +5,5 @@
 
 ## 2. Evidence
 
-- [ ] 2.1 Verify direct, safe-point, preflight, and linked C-export paths in the Windows test group.
-- [ ] 2.2 Validate the change and hot-reload-modules specification strictly.
+- [x] 2.1 Verify direct, safe-point, preflight, and linked C-export paths in the Windows test group.
+- [x] 2.2 Validate the change and hot-reload-modules specification strictly.
