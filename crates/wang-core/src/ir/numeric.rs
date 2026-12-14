@@ -1,5 +1,41 @@
 //! Shared numeric decisions for the VM, folder, and native guards.
 use crate::ast::BinOp;
+use crate::types::{FloatTy, Type};
+use crate::value::Value;
+
+/// The operand family of a checked explicit cast to binary32. It is fixed
+/// before a surrounding binary64 context can replace the expression type.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Float32Cast {
+    Signed,
+    Unsigned,
+    Floating,
+}
+
+impl Float32Cast {
+    pub(crate) fn lower(from: &Type, to: &Type) -> Option<Self> {
+        if *to != Type::Float(FloatTy::F32) {
+            return None;
+        }
+        match from {
+            Type::Int(_) | Type::LitInt(_) => Some(Self::Signed),
+            Type::UInt(_) => Some(Self::Unsigned),
+            Type::Float(_) | Type::LitFloat(_) => Some(Self::Floating),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn evaluate(self, value: &Value) -> Option<f64> {
+        let rounded = match (self, value) {
+            (Self::Signed, Value::Int(n)) => *n as f32,
+            (Self::Unsigned, Value::UInt(n)) => *n as f32,
+            (Self::Floating, Value::Float(n)) => *n as f32,
+            _ => return None,
+        };
+        // Preserve the existing F64 scalar carrier, but only after rounding.
+        Some(f64::from(rounded))
+    }
+}
 
 /// Both bit patterns fit without alteration in every fixed integer width.
 pub const fn boolean_integer_bits(value: bool) -> i64 {

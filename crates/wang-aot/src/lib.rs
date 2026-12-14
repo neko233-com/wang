@@ -2782,6 +2782,24 @@ impl<'a> AotCompiler<'a> {
                         let one = builder.ins().iconst(types::I64, wang_core::ir::boolean_integer_bits(true));
                         builder.ins().select(flag, one, zero)
                     }
+                    Inputs::ToFloat32(cast, inner) => {
+                        use wang_core::ir::Float32Cast;
+                        let value = self.expr(builder, state, inner)?;
+                        let carrier = builder.func.dfg.value_type(value);
+                        let rounded = match (cast, carrier) {
+                            (Float32Cast::Signed, types::I64) => {
+                                builder.ins().fcvt_from_sint(types::F32, value)
+                            }
+                            (Float32Cast::Unsigned, types::I64) => {
+                                builder.ins().fcvt_from_uint(types::F32, value)
+                            }
+                            (Float32Cast::Floating, types::F64) => {
+                                builder.ins().fdemote(types::F32, value)
+                            }
+                            _ => return Err("AOT invalid checked binary32 cast operand".into()),
+                        };
+                        builder.ins().fpromote(types::F64, rounded)
+                    }
                     Inputs::Cast(inner) => {
                         let value = self.expr(builder, state, inner)?;
                         let from = self.expr_type(inner.id)?;

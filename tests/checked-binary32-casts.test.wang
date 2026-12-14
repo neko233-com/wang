@@ -1,0 +1,91 @@
+class FloatCastCounter {
+    calls: int;
+}
+
+fn narrow_return(value: float64) -> float64 {
+    return value as float32;
+}
+
+fn widen_identity(value: float64) -> float64 {
+    return value;
+}
+
+fn read_once(counter: FloatCastCounter, value: float64) -> float64 {
+    counter.calls += 1;
+    return value;
+}
+
+fn signed_bits(value: int64) -> uint32 {
+    return Math.Float32ToBits(value as float32);
+}
+
+fn unsigned_bits(value: uint64) -> uint32 {
+    return Math.Float32ToBits(value as float32);
+}
+
+fn unsigned_widen(value: uint64) -> float64 {
+    return value as float32;
+}
+
+@test
+fn casts_round_before_binary64_context() {
+    let halfway = Math.Float64FromBits(4607182419068452864);
+    AssertEq(Math.Float64ToBits(narrow_return(halfway)), 4607182418800017408);
+    let above = Math.Float64FromBits(4607182419068452865);
+    AssertEq(Math.Float64ToBits(narrow_return(above)), 4607182419336888320);
+    let below = Math.Float64FromBits(4607182419068452863);
+    AssertEq(Math.Float64ToBits(narrow_return(below)), 4607182418800017408);
+
+    let counter = new FloatCastCounter { calls: 0 };
+    let stored: float64 = read_once(counter, halfway) as float32;
+    let passed = widen_identity(read_once(counter, above) as float32);
+    AssertEq(counter.calls, 2);
+    AssertEq(Math.Float64ToBits(stored), 4607182418800017408);
+    AssertEq(Math.Float64ToBits(passed), 4607182419336888320);
+
+    // The exact half of the smallest binary32 subnormal rounds to even zero.
+    let tiny_tie = Math.Float64FromBits(3931642474694443008);
+    let tiny_above = Math.Float64FromBits(3931642474694443009);
+    let neg_tiny_tie = Math.Float64FromBits(13155014511549218816);
+    AssertEq(Math.Float64ToBits(narrow_return(tiny_tie)), 0);
+    AssertEq(Math.Float64ToBits(narrow_return(tiny_above)), 3936146074321813504);
+    AssertEq(Math.Float64ToBits(narrow_return(neg_tiny_tie)), 9223372036854775808);
+
+    let max = Math.Float64FromBits(5183643170566569984);
+    let last_finite = Math.Float64FromBits(5183643170835005439);
+    let overflow_tie = Math.Float64FromBits(5183643170835005440);
+    let beyond = Math.Float64FromBits(5183643171103440896);
+    let nan = Math.Float64FromBits(18444492273895866369);
+    AssertEq(Math.Float64ToBits(narrow_return(max)), 5183643170566569984);
+    AssertEq(Math.Float64ToBits(narrow_return(last_finite)), 5183643170566569984);
+    AssertEq(Math.Float64ToBits(narrow_return(overflow_tie)), 9218868437227405312);
+    AssertEq(Math.Float64ToBits(narrow_return(beyond)), 9218868437227405312);
+    AssertEq(Math.Float64ToBits(narrow_return(-beyond)), 18442240474082181120);
+    AssertEq(Math.Float64ToBits(narrow_return(nan)), 9221120237041090560);
+}
+
+@test
+fn integer_cast_does_not_round_through_binary64() {
+    // 2^62 + 2^38 is exactly halfway; the adjacent integers have the
+    // same binary64 representation but go to different binary32 values.
+    AssertEq(signed_bits(4611686293305294847), 1585446912);
+    AssertEq(signed_bits(4611686293305294848), 1585446912);
+    AssertEq(signed_bits(4611686293305294849), 1585446913);
+    AssertEq(signed_bits(4611686843061108736), 1585446914);
+    AssertEq(signed_bits(-4611686293305294849), 3732930561);
+
+    // 2^63 + 2^39 exposes the same double rounding in the unsigned path.
+    AssertEq(unsigned_bits(9223372586610589695), 1593835520);
+    AssertEq(unsigned_bits(9223372586610589696), 1593835520);
+    AssertEq(unsigned_bits(9223372586610589697), 1593835521);
+    AssertEq(unsigned_bits(18446744073709551615), 1602224128);
+    AssertEq(Math.Float64ToBits(unsigned_widen(9223372586610589697)), 4890909195861229568);
+}
+
+fn main() {
+    casts_round_before_binary64_context();
+    integer_cast_does_not_round_through_binary64();
+    Io.Println(Math.Float64ToBits(narrow_return(Math.Float64FromBits(4607182419068452864))));
+    Io.Println(signed_bits(4611686293305294849));
+    Io.Println(unsigned_bits(9223372586610589697));
+}

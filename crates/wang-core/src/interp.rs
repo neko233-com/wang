@@ -1839,6 +1839,12 @@ impl<H: Host> Vm<H> {
                         };
                         Ok(int_value(crate::ir::boolean_integer_bits(flag), &ty))
                     }
+                    Inputs::ToFloat32(cast, inner) => {
+                        let value = self.eval(module, scopes, inner)?;
+                        cast.evaluate(&value).map(Value::Float).ok_or_else(|| {
+                            RuntimeError::new(module, inner.span, "invalid checked binary32 cast operand")
+                        })
+                    }
                     Inputs::Cast(inner) => {
                         let source_ty = self
                             .project
