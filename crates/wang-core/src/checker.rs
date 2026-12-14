@@ -1,6 +1,7 @@
 mod extensions;
 mod initialization;
 mod initialization_order;
+mod option;
 mod patterns;
 
 use std::collections::HashMap;
@@ -247,6 +248,7 @@ pub enum Res {
         name: String,
     },
     Compute { op: crate::ir::Compute },
+    Option { constructor: crate::ir::OptionConstructor },
     /// Shared executable operation; no backend repeats source-name resolution.
     Simd {
         op: SimdOp,
@@ -802,6 +804,9 @@ impl Checker {
             if self.is_record(&ret) || params.iter().any(|(_, ty)| self.is_record(ty)) {
                 self.error(module, method.span, "interface signatures cannot use a value struct");
             }
+            if ret.contains_option() || params.iter().any(|(_, ty)| ty.contains_option()) {
+                self.reject_option(module, method.span, "interface signatures");
+            }
             if ret.contains_int32x4() || params.iter().any(|(_, ty)| ty.contains_int32x4()) {
                 self.error(module, method.span, "`int32x4` is not supported in interface signatures");
             }
@@ -965,6 +970,9 @@ impl Checker {
             } else if self.is_record(&ty) {
                 self.error(module, field.span, "class fields cannot contain a value struct");
             }
+            if ty.contains_option() {
+                self.reject_option(module, field.span, "class fields");
+            }
             if ty.contains_int32x4() {
                 self.error(module, field.span, "class fields cannot contain `int32x4`");
             }
@@ -1118,6 +1126,9 @@ impl Checker {
         {
             self.error(module, decl.span, "value struct requires a concrete synchronous method");
         }
+        if ret.contains_option() || params.iter().any(|(_, ty)| ty.contains_option()) {
+            self.reject_option(module, decl.span, "method signatures");
+        }
         if decl.body.is_none()
             && (ret.contains_int32x4() || params.iter().any(|(_, ty)| ty.contains_int32x4()))
         {
@@ -1212,6 +1223,12 @@ impl Checker {
             && (self.is_record(&ret) || params.iter().any(|(_, ty)| self.is_record(ty)))
         {
             self.error(module, decl.span, "value struct cannot cross extern, entry, generic or async signatures");
+        }
+        if (is_extern || decl.name == "main" || !decl.type_params.is_empty()
+            || !decl.annotations.is_empty() || decl.is_async)
+            && (ret.contains_option() || params.iter().any(|(_, ty)| ty.contains_option()))
+        {
+            self.reject_option(module, decl.span, "extern, entry, generic, annotated or async signatures");
         }
         if (is_extern || (module == self.entry && decl.name == "main"))
             && (ret.contains_int32x4() || params.iter().any(|(_, ty)| ty.contains_int32x4()))
@@ -1325,6 +1342,9 @@ impl Checker {
             }
             if self.is_record(&ty) || self.is_record(&g.ty) {
                 self.error(g.module, g.span, "globals cannot contain a value struct");
+            }
+            if ty.contains_option() || g.ty.contains_option() {
+                self.reject_option(g.module, g.span, "global storage");
             }
             if ty.contains_int32x4() || g.ty.contains_int32x4() {
                 self.error(g.module, g.span, "globals cannot contain `int32x4`");
@@ -1505,6 +1525,9 @@ impl Checker {
         match &tr.kind {
             TypeRefKind::Array(inner) => {
                 let inner_ty = self.resolve_type(inner, module);
+                if inner_ty.contains_option() {
+                    return self.reject_option(module, tr.span, "arrays");
+                }
                 if self.is_record(&inner_ty) {
                     self.error(module, tr.span, "arrays cannot contain a value struct");
                     return Type::Error;
@@ -1527,6 +1550,14 @@ impl Checker {
                 if qualifier.is_none() && self.generic_params.contains(name) {
                     return Type::TypeParam;
                 }
+                if qualifier.is_none() && name == "Option" {
+                    let key = format!("m{module}::Option");
+                    if !self.structs.contains_key(&key) && !self.enums.contains_key(&key)
+                        && !self.interfaces.contains_key(&key)
+                    {
+                        return self.resolve_option(module, tr.span, args);
+                    }
+                }
                 if !args.is_empty() {
                     if qualifier.is_some() {
                         self.error(
@@ -1538,6 +1569,9 @@ impl Checker {
                     }
                     let resolved: Vec<Type> =
                         args.iter().map(|a| self.resolve_type(a, module)).collect();
+                    if resolved.iter().any(Type::contains_option) {
+                        return self.reject_option(module, tr.span, "generic containers or nested Option");
+                    }
                     if resolved.iter().any(|ty| self.is_record(ty)) {
                         self.error(module, tr.span, "value struct cannot be a generic type argument");
                         return Type::Error;
@@ -1909,6 +1943,9 @@ impl Checker {
                     if self.current_ret == Type::Any && self.is_record(&actual) {
                         self.error(self.current_module, v.span, "cannot return a value struct as `any`");
                     }
+                    if self.current_ret == Type::Any && actual.contains_option() {
+                        self.reject_option(self.current_module, v.span, "erased returns");
+                    }
                     if self.current_ret == Type::Any && actual.contains_int32x4() {
                         self.error(self.current_module, v.span, "cannot return `int32x4` as `any`");
                     }
@@ -1948,6 +1985,9 @@ impl Checker {
                     }
                     let vector_receiver = matches!(&callee.kind, ExprKind::Field { base, .. }
                         if self.types.get(base.id as usize).is_some_and(Type::contains_int32x4));
+                    if result.contains_option() || self.has_option_arg(args) {
+                        self.reject_option(self.current_module, *span, "tasks");
+                    }
                     if vector_receiver || result.contains_int32x4() || self.has_vector_arg(args) {
                         self.error(self.current_module, *span, "cannot pass `int32x4` through task slots");
                     }
@@ -2116,6 +2156,16 @@ impl Checker {
 
     fn check_expr(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
         let actual = self.check_expr_inner(e, expected);
+        if actual.contains_option() {
+            let context = if self.in_global_init { Some("global initializers") }
+                else if self.async_depth > 0 { Some("async functions") }
+                else if actual != Type::OptionBool { Some("inferred containers or function values") }
+                else { None };
+            if let Some(context) = context {
+                self.set_type(e.id, Type::Error);
+                return self.reject_option(self.current_module, e.span, context);
+            }
+        }
         if let Some(op) = crate::ir::Compute::lower(e, &actual, &self.types, &self.resolutions) {
             self.set_res(e.id, Res::Compute { op });
         }
@@ -2151,6 +2201,9 @@ impl Checker {
                         let ty = self.check_expr(inner, None);
                         if self.is_record(&ty) {
                             self.error(module, inner.span, "cannot interpolate a value struct; use its fields");
+                        }
+                        if ty.contains_option() {
+                            self.reject_option(module, inner.span, "string interpolation");
                         }
                         if ty == Type::Void {
                             self.error(
@@ -2283,7 +2336,16 @@ impl Checker {
                 );
                 Type::Error
             }
-            ExprKind::Call { callee, args } => self.check_call(e, callee, args),
+            ExprKind::Call { callee, args } => {
+                let result = self.check_call(e, callee, args);
+                let direct_wang = matches!(self.resolutions.get(e.id as usize),
+                    Some(Res::Fn { is_extern: false, .. }));
+                if !direct_wang && self.has_option_arg(args) {
+                    self.reject_option(module, e.span, "erased, indirect, builtin or method arguments")
+                } else {
+                    result
+                }
+            },
             ExprKind::Field { base, name } => {
                 if let Some(ty) = self.resolve_enum_variant(e, base, name) {
                     return ty;
@@ -2556,6 +2618,10 @@ impl Checker {
         if actual.is_error() || expected.is_error() {
             self.set_type(e.id, expected.clone());
             return expected.clone();
+        }
+        if actual != *expected && (actual.contains_option() || expected.contains_option()) {
+            self.set_type(e.id, Type::Error);
+            return self.reject_option(module, e.span, "implicit conversion or type erasure");
         }
         match (&actual, expected) {
             (Type::LitInt(v), Type::Int(t)) => {
@@ -2893,6 +2959,17 @@ impl Checker {
 
     fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) -> Type {
         let module = self.current_module;
+        if let ExprKind::Field { base, name } = &callee.kind {
+            if matches!(&base.kind, ExprKind::Ident(name) if name == "Option")
+                && !self.is_local("Option")
+                && !self.modules[module].aliases.contains_key("Option")
+                && !self.globals.contains_key(&format!("m{module}::Option"))
+            {
+                if let Some(constructor) = crate::ir::OptionConstructor::from_member(name) {
+                    return self.check_option_constructor(call, constructor, args);
+                }
+            }
+        }
         if let Some((alias, full, span)) = dotted_builtin_chain(callee) {
             if !self.is_local(&alias)
                 && is_builtin_namespace(&alias)
@@ -4316,7 +4393,7 @@ fn assignable(from: &Type, to: &Type) -> bool {
     use Type::*;
     match (from, to) {
         (a, b) if a == b => true,
-        (Int32x4, _) | (_, Int32x4) => false,
+        (Int32x4 | OptionBool, _) | (_, Int32x4 | OptionBool) => false,
         // `any` is a top type: values flow into it implicitly, but a downcast
         // needs an explicit checked `as`. Generic erasure stays bidirectional.
         (_, Any) => true,
@@ -4350,7 +4427,7 @@ fn castable(from: &Type, to: &Type) -> bool {
     if from == to {
         return true;
     }
-    if from.contains_int32x4() || to.contains_int32x4() {
+    if from.contains_int32x4() || to.contains_int32x4() || from.contains_option() || to.contains_option() {
         return false;
     }
     // Dynamic values do not carry an enum identity. Do not let an

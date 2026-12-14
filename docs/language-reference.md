@@ -223,7 +223,7 @@ fn main() {
 
 这不是补一条语法就能完成：指针要同时回答四个问题——本地变量取址后的生命周期、空值如何表示、运行时如何追踪指向栈/堆的引用、AOT/Wasm 多后端如何保持一致。直接把 Go 指针语义塞进现有 VM 会产生"写指针不改变原变量"之类的假语义。
 
-在 `*T` 模型定稿前，推荐用 `class` 的引用语义承载共享可变对象；需要显式可空时用 `Option<T>` 风格的类或哨兵值。`*T` 设计属于独立规格，落地前保持 `[planned]`。
+在 `*T` 模型定稿前，推荐用 `class` 的引用语义承载共享可变对象。布尔缺失值可用下文的 `Option<bool>`；引用类型的 Optional 和 `*T` 仍属独立规格，不应把空指针当成有效类。
 
 ### 4.5 `any` 动态类型 `[implemented]`
 
@@ -746,9 +746,30 @@ fn action(state: Status, attempts: int) -> string {
 - 枚举或布尔值要列全无守卫分支，或使用 `_` 兜底。新增成员后遗漏的分支由 `E_MATCH_MISSING` 列明；已有无守卫模式完全覆盖的重复分支报 `E_MATCH_UNREACHABLE`。守卫不计入穷尽覆盖。
 - 整数和字符串可按字面量匹配，必须兜底。动态表达式请放到守卫中；函数调用、插值字符串和变量不能作为常量模式。
 - 数组、`List<T>`、`ReadOnlyList<T>` 支持 `[]`、`[1, _, 3]`、`[1, .., 3]` 和嵌套模式。先判长度再读取元素；`_` 匹配一个元素，`..` 匹配任意多个元素（包括零个），每层最多一个，不复制中间切片。可用 `_` 或 `[..]` 兜底，也能用 `[]` 加 `[_, ..]` 覆盖全部长度。复杂组合若无法静态证明覆盖，请显式兜底。
-- 目前不支持从模式中绑定新变量。Windows VM 与 Cranelift 已用[共用匹配计划](checked-match-execution.md)对照；其他执行路径、移动宿主和编辑器仍待单独验收。不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
+- `Option<bool>` 的 `Option.Some(name)` 模式可绑定当前分支的只读布尔值；其他模式不支持绑定新变量。Windows VM 与 Cranelift 已用[共用匹配计划](checked-match-execution.md)对照；其他执行路径和移动宿主仍待单独验收。不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
 
 完整示例见 [订单分派](../examples/dispatch_match.wang)。
+
+### 7.8 可选布尔值 `Option<bool>` [partial]
+
+```wang
+fn ready(known: bool, enabled: bool) -> Option<bool> {
+    if (known) { return Option.Some(enabled); }
+    return Option.None();
+}
+
+fn label(value: Option<bool>) -> string {
+    return match (value) {
+        Option.Some(enabled) if (enabled) => "on",
+        Option.Some(_) => "off",
+        Option.None() => "unknown",
+    };
+}
+```
+
+`Option.None()`、`Option.Some(false)`、`Option.Some(true)` 是三个不同值，可用 `==` / `!=` 和穷尽匹配区分。不需要导入，不把缺失解释成 `false`、`void` 或空指针。布尔载荷只在命中的 `Some` 分支的守卫和结果内可读，名字不能遮盖已有局部或参数；`_` 忽略载荷。守卫不计入覆盖。
+
+本切片只支持显式初始化的局部值和普通同步 Wang 函数的参数与返回值。VM 内联存放 Optional 标记位和载荷，不分配 Optional 堆对象；原生用一个标量槽（内部 8 字节调用槽），不把该表示作为外部 ABI 或紧密数组布局。全局、字段、集合、`any`、泛型擦除、异步/任务与 FFI 均不接受此类型。任意 `Option<T>`、`Result<T,E>` 和现有 Weak/Channel 缺失结果迁移仍未实现。
 
 ## 8. 运算符优先级
 

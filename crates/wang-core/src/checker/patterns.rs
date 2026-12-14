@@ -6,6 +6,7 @@ use super::*;
 enum Key {
     Any,
     Bool(bool),
+    Option(bool),
     Int(i64),
     Enum(i64),
     Text(String),
@@ -39,6 +40,14 @@ impl Checker {
         let module = self.current_module;
         match pattern {
             MatchPattern::Any => Key::Any,
+            MatchPattern::OptionNone | MatchPattern::OptionSome { .. } => {
+                if *ty != Type::OptionBool {
+                    self.error_code(module, span, "E_MATCH_PATTERN",
+                        format!("Option pattern requires Option<bool>, found {ty}"));
+                    return Key::Invalid;
+                }
+                Key::Option(matches!(pattern, MatchPattern::OptionSome { .. }))
+            }
             MatchPattern::Sequence { items, rest } => {
                 let elem = match ty {
                     Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => t.as_ref(),
@@ -93,6 +102,9 @@ impl Checker {
         match ty {
             Type::Bool => [false, true].into_iter()
                 .filter(|v| !covered.contains(&Key::Bool(*v))).map(|v| v.to_string()).collect(),
+            Type::OptionBool => [false, true].into_iter()
+                .filter(|present| !covered.contains(&Key::Option(*present)))
+                .map(|present| if present { "Option.Some(_)" } else { "Option.None()" }.into()).collect(),
             Type::Enum(key) => {
                 let def = &self.enums[key];
                 def.variants.iter().filter(|v| !covered.contains(&Key::Enum(v.value)))
@@ -129,7 +141,7 @@ impl Checker {
             self.error_code(module, subject.span, "E_MATCH_PATTERN", "cannot match a void expression");
         }
         let finite = match &ty {
-            Type::Bool => Some(2),
+            Type::Bool | Type::OptionBool => Some(2),
             Type::Enum(key) => self.enums.get(key).map(|e| e.variants.len()),
             _ => None,
         };
@@ -143,6 +155,19 @@ impl Checker {
                 self.error_code(module, arm.span, "E_MATCH_UNREACHABLE",
                     "unreachable match arm: earlier unguarded patterns already cover it");
             }
+            let mut payload_scope = false;
+            if let MatchPattern::OptionSome { binding: Some((name, at)) } = &arm.pattern {
+                if ty == Type::OptionBool {
+                    if self.lookup_local(name).is_some() {
+                        self.error_code(module, *at, "E_OPTION_PATTERN_SHADOW",
+                            format!("Option pattern binding `{name}` cannot shadow a visible local or parameter"));
+                    } else {
+                        self.scopes.push(HashMap::new());
+                        self.declare(name, Type::Bool, false, *at);
+                        payload_scope = true;
+                    }
+                }
+            }
             if let Some(guard) = &arm.guard {
                 self.check_expr(guard, Some(&Type::Bool));
             } else if !redundant && !matches!(key, Key::Invalid) {
@@ -155,6 +180,7 @@ impl Checker {
                     || (sequence && self.missing_patterns(&ty, &covered).is_empty());
             }
             let result = self.check_expr(&arm.result, expected);
+            if payload_scope { self.scopes.pop(); }
             if result == Type::Void {
                 self.error_code(module, arm.result.span, "E_MATCH_RESULT", "a match arm must produce a value");
             }

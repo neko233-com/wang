@@ -19,7 +19,7 @@ mod task_await;
 pub use task_await::{TaskJoinForm, TaskJoinOperand};
 mod text;
 pub use text::{BufferText, TextOperand, TextPlan};
-pub use call::{Call, CallTarget, SpawnTargetError};
+pub use call::{Call, CallTarget, OptionConstructor, SpawnTargetError};
 pub use constructor::{ConstructorPlan, FieldInitializer};
 pub use field::{CheckedMember, FieldPlan, FieldSlot, ValueFieldKind};
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};

@@ -215,7 +215,7 @@ impl WangEngine {
         };
 
         let key = format!("m{module_id}::{func}");
-        if !project.functions.contains_key(&key) {
+        let Some(function) = project.functions.get(&key) else {
             self.report(
                 WangStatus::NoFunction,
                 module.unwrap_or(""),
@@ -223,6 +223,13 @@ impl WangEngine {
                 format!("function `{}` not found", func),
             );
             return WangStatus::NoFunction;
+        };
+        if function.ret.contains_option()
+            || function.params.iter().any(|(_, ty)| ty.contains_option())
+        {
+            self.report(WangStatus::UnsupportedValue, module.unwrap_or(""), "",
+                "Option<bool> is not part of the embedding ABI");
+            return WangStatus::UnsupportedValue;
         }
 
         let mut values = Vec::with_capacity(args.len());

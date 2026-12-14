@@ -1298,6 +1298,23 @@ impl Parser {
         }
         // Keep a signed constant intact for checking against narrow types.
         let mut value = self.parse_unary();
+        if let ExprKind::Call { callee, args } = &value.kind {
+            if let ExprKind::Field { base, name } = &callee.kind {
+                if matches!(&base.kind, ExprKind::Ident(owner) if owner == "Option") {
+                    match (name.as_str(), args.as_slice()) {
+                        ("None", []) => return MatchPattern::OptionNone,
+                        ("Some", [arg]) => {
+                            if let ExprKind::Ident(binding) = &arg.kind {
+                                return MatchPattern::OptionSome {
+                                    binding: (binding != "_").then(|| (binding.clone(), arg.span)),
+                                };
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         if let ExprKind::Unary { op: UnOp::Neg, expr } = &value.kind {
             if let ExprKind::Int(n) = &expr.kind {
                 value.kind = ExprKind::Int(n.wrapping_neg());

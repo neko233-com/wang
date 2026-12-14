@@ -5,6 +5,26 @@ use crate::checker::Res;
 
 use super::SimdOp;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OptionConstructor {
+    None,
+    Some,
+}
+
+impl OptionConstructor {
+    pub fn from_member(name: &str) -> Option<Self> {
+        match name {
+            "None" => Some(Self::None),
+            "Some" => Some(Self::Some),
+            _ => None,
+        }
+    }
+
+    pub fn expected_arguments(self) -> usize {
+        usize::from(self == Self::Some)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum CallTarget<'a> {
     Function {
@@ -19,6 +39,7 @@ pub enum CallTarget<'a> {
     },
     Builtin(&'a str),
     Simd(SimdOp),
+    Option(OptionConstructor),
     BuiltinMethod {
         name: &'a str,
         receiver: &'a Expr,
@@ -83,6 +104,7 @@ impl<'a> Call<'a> {
             },
             Res::Builtin { name } => CallTarget::Builtin(name),
             Res::Simd { op } => CallTarget::Simd(*op),
+            Res::Option { constructor } => CallTarget::Option(*constructor),
             Res::Method { name } => CallTarget::BuiltinMethod {
                 name,
                 receiver: receiver()?,
@@ -120,7 +142,7 @@ impl<'a> Call<'a> {
             | CallTarget::BuiltinMethod { receiver, .. }
             | CallTarget::UserMethod { receiver, .. }
             | CallTarget::InterfaceMethod { receiver, .. } => Some(receiver),
-            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) => None,
+            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::Option(_) => None,
         };
         let args = match self.target {
             CallTarget::Simd(op) => op.operands(self.args),

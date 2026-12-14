@@ -315,6 +315,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
     Ok(Some(match ty {
         Type::Void => return Ok(None),
         Type::Bool => ClTy::I8,
+        Type::OptionBool => ClTy::I64,
         Type::Int32x4 => ClTy::I32x4,
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
@@ -1158,7 +1159,9 @@ impl<'a> AotCompiler<'a> {
     fn declare_functions(&mut self) -> Result<(), String> {
         for f in self.reachable.clone() {
             let sig = signature_for(&f, self)?;
-            let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty() {
+            let internal_option = f.ret.contains_option()
+                || f.params.iter().any(|(_, ty)| ty.contains_option());
+            let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty() && !internal_option {
                 Linkage::Export
             } else {
                 Linkage::Local
@@ -2940,6 +2943,22 @@ impl<'a> AotCompiler<'a> {
                     self.emit_cancel_check(builder, state)?;
                 }
                 Ok(result.unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
+            }
+            CallTarget::Option(constructor) => {
+                use wang_core::{ir::OptionConstructor, value::BoolOption};
+                match (constructor, args) {
+                    (OptionConstructor::None, []) => {
+                        Ok(builder.ins().iconst(types::I64, BoolOption::None as i64))
+                    }
+                    (OptionConstructor::Some, [arg]) => {
+                        let payload = self.expr(builder, state, arg)?;
+                        let boolean = self.as_bool(builder, payload);
+                        let bit = self.bool_widen(builder, boolean);
+                        let tag = builder.ins().iconst(types::I64, BoolOption::SomeFalse as i64);
+                        Ok(builder.ins().bor(tag, bit))
+                    }
+                    _ => Err("AOT invalid checked Option constructor".into()),
+                }
             }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
             CallTarget::Builtin(name) => {
@@ -5022,7 +5041,7 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                         }
                     }
                 }
-                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) => {}
+                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) | CallTarget::Option(_) => {}
             }
             // A direct FnRef operand (e.g. Task.Launch or a query predicate)
             // is retained by the recursive visit, not by guessing its name.

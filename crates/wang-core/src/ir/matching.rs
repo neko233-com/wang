@@ -16,6 +16,8 @@ pub struct MatchArmPlan<'a> {
 #[derive(Clone, Copy)]
 pub enum PatternPlan<'a> {
     Any,
+    OptionNone,
+    OptionSome(Option<&'a str>),
     Constant(&'a Expr),
     Sequence(SequencePlan<'a>),
 }
@@ -85,6 +87,8 @@ impl<'a> PatternPlan<'a> {
     fn lower(pattern: &'a MatchPattern) -> Self {
         match pattern {
             MatchPattern::Any => Self::Any,
+            MatchPattern::OptionNone => Self::OptionNone,
+            MatchPattern::OptionSome { binding } => Self::OptionSome(binding.as_ref().map(|(name, _)| name.as_str())),
             MatchPattern::Constant(value) => Self::Constant(value),
             MatchPattern::Sequence { items, rest } => Self::Sequence(SequencePlan {
                 items,
@@ -95,7 +99,7 @@ impl<'a> PatternPlan<'a> {
 
     pub fn visit_constants(self, visit: &mut impl FnMut(&Expr)) {
         match self {
-            Self::Any => {}
+            Self::Any | Self::OptionNone | Self::OptionSome(_) => {}
             Self::Constant(value) => visit(value),
             Self::Sequence(sequence) => {
                 for (_, pattern) in sequence.parts() {

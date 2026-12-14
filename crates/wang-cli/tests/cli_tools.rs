@@ -124,6 +124,38 @@ fn inventory_code_uses_the_baseenc_module_in_all_artifacts() {
 }
 
 #[test]
+fn inline_bool_option_crosses_wang_modules_in_vm_archive_and_native() {
+    let project = AppScratch(scratch("inline-bool-option"));
+    let dir = &project.0;
+    std::fs::write(dir.join("optional_api.wang"), r#"
+pub fn choose(present: bool, payload: bool) -> Option<bool> {
+    if (present) { return Option.Some(payload); }
+    return Option.None();
+}
+pub fn read(value: Option<bool>) -> int32 {
+    return match (value) {
+        Option.Some(payload) if (payload) => 2,
+        Option.Some(_) => 1,
+        Option.None() => 0,
+    };
+}
+"#).unwrap();
+    std::fs::write(dir.join("main.wang"), r#"
+import "optional_api.wang" as api;
+fn main() {
+    var slot: Option<bool> = Option.None();
+    Io.Println(api.read(slot));
+    slot = api.choose(true, false);
+    Io.Println(api.read(slot));
+    slot = api.choose(true, true);
+    Io.Println(api.read(slot));
+    Io.Println(api.read(api.choose(false, true)));
+}
+"#).unwrap();
+    compare_vm_archive_native(dir, b"0\n1\n2\n0\n");
+}
+
+#[test]
 fn imported_match_variants_use_their_defining_module() {
     let project = AppScratch(scratch("match_import"));
     let dir = &project.0;

@@ -371,7 +371,8 @@ impl Proof<'_> {
 
     fn pattern(&mut self, pattern: PatternPlan<'_>, state: &mut State) {
         match pattern {
-            PatternPlan::Any => {}
+            // Option payload bindings cannot shadow tracked locals (checked before this proof).
+            PatternPlan::Any | PatternPlan::OptionNone | PatternPlan::OptionSome(_) => {}
             PatternPlan::Constant(expr) => self.expression(expr, state),
             PatternPlan::Sequence(seq) => {
                 // Length or any preceding comparison may fail, before later parts.

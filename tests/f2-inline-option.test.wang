@@ -1,0 +1,92 @@
+var subjects: int32 = 0;
+var guards: int32 = 0;
+
+fn pick(present: bool, payload: bool) -> Option<bool> {
+    subjects += 1;
+    if (present) {
+        return Option.Some(payload);
+    }
+    return Option.None();
+}
+
+fn guard(value: bool) -> bool {
+    guards += 1;
+    return value;
+}
+
+fn pass(value: Option<bool>) -> Option<bool> {
+    return value;
+}
+
+fn classify(value: Option<bool>) -> int32 {
+    return match (value) {
+        Option.Some(payload) if (guard(payload)) => 2,
+        Option.Some(payload) => match (payload) {
+            false => 1,
+            true => 0,
+        },
+        Option.None() => 0,
+    };
+}
+
+@test
+fn inline_optional_values() {
+    subjects = 0;
+    guards = 0;
+    var local: Option<bool> = Option.None();
+    let copy = local;
+    local = pass(pick(true, false));
+    AssertEq(classify(local), 1);
+    AssertEq(classify(copy), 0);
+    AssertEq(classify(pass(pick(true, true))), 2);
+    AssertEq(classify(pick(false, true)), 0);
+    AssertEq(subjects, 3);
+    AssertEq(guards, 2);
+    Assert(copy == Option.None());
+    Assert(local == Option.Some(false));
+    Assert(local != Option.Some(true));
+    Assert(local != Option.None());
+}
+
+class Cell {
+    value: int32;
+}
+
+fn move_cell(take cell: Cell) -> int32 {
+    return cell.value;
+}
+
+@test
+fn match_payload_does_not_interfere_with_unrelated_moves() {
+    let handle = new Cell { value: 6 };
+    let option = Option.Some(false);
+    let number: int32 = match (option) {
+        Option.Some(payload) if (payload) => 0,
+        Option.Some(_) => move_cell(handle),
+        Option.None() => 3,
+    };
+    AssertEq(number, 6);
+}
+
+fn bump(var cell: Cell) -> int32 {
+    cell.value += 1;
+    return cell.value;
+}
+
+@test
+fn match_payload_does_not_interfere_with_unrelated_mutable_borrows() {
+    let handle = new Cell { value: 9 };
+    let number: int32 = match (Option.Some(true)) {
+        Option.Some(flag) if (flag) => bump(handle),
+        _ => 0,
+    };
+    AssertEq(number, 10);
+    AssertEq(handle.value, 10);
+}
+
+fn main() {
+    match_payload_does_not_interfere_with_unrelated_mutable_borrows();
+    inline_optional_values();
+    match_payload_does_not_interfere_with_unrelated_moves();
+    Io.Println("option bool passed");
+}

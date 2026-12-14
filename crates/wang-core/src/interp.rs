@@ -1410,13 +1410,26 @@ impl<H: Host> Vm<H> {
                     if !self.match_pattern(module, scopes, &subject, arm.pattern)? {
                         continue;
                     }
-                    if let Some(guard) = arm.guard {
-                        let pass = self.eval(module, scopes, guard)?;
-                        if !cond_truthy(&pass, module, guard.span)? {
-                            continue;
+                    let bound = if let (PatternPlan::OptionSome(Some(name)), Value::OptionBool(option)) =
+                        (arm.pattern, &subject)
+                    {
+                        let payload = option.payload().expect("checked present Option pattern");
+                        scopes.push(HashMap::from([(name.to_owned(), Value::Bool(payload))]));
+                        true
+                    } else {
+                        false
+                    };
+                    let result = (|| {
+                        if let Some(guard) = arm.guard {
+                            let pass = self.eval(module, scopes, guard)?;
+                            if !cond_truthy(&pass, module, guard.span)? {
+                                return Ok(None);
+                            }
                         }
-                    }
-                    return self.eval(module, scopes, arm.result);
+                        self.eval(module, scopes, arm.result).map(Some)
+                    })();
+                    if bound { scopes.pop(); }
+                    if let Some(value) = result? { return Ok(value); }
                 }
                 Err(RuntimeError::new(module, expr.span, "unmatched value in exhaustive match"))
             }
@@ -1633,6 +1646,8 @@ impl<H: Host> Vm<H> {
     ) -> Result<bool, RuntimeError> {
         match pattern {
             PatternPlan::Any => Ok(true),
+            PatternPlan::OptionNone => Ok(matches!(subject, Value::OptionBool(crate::value::BoolOption::None))),
+            PatternPlan::OptionSome(_) => Ok(matches!(subject, Value::OptionBool(option) if option.payload().is_some())),
             PatternPlan::Constant(e) => Ok(values_equal(subject, &self.eval(module, scopes, e)?)),
             PatternPlan::Sequence(sequence) => {
                 let (Value::Array(values) | Value::List(values)) = subject else {
@@ -1682,6 +1697,18 @@ impl<H: Host> Vm<H> {
             CallTarget::Builtin(name) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;
                 crate::builtins::call_builtin(self, name, values, module, span)
+            }
+            CallTarget::Option(constructor) => {
+                use crate::{ir::OptionConstructor, value::BoolOption};
+                let option = match (constructor, plan.arguments()) {
+                    (OptionConstructor::None, []) => BoolOption::None,
+                    (OptionConstructor::Some, [arg]) => match self.eval(module, scopes, arg)? {
+                        Value::Bool(payload) => BoolOption::some(payload),
+                        _ => return Err(RuntimeError::new(module, span, "invalid checked Option payload")),
+                    },
+                    _ => return Err(RuntimeError::new(module, span, "invalid checked Option constructor")),
+                };
+                Ok(Value::OptionBool(option))
             }
             CallTarget::Simd(op) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;
@@ -2008,6 +2035,7 @@ fn checked_any_cast(
     let ok = match ty {
         Type::Any | Type::TypeParam => true,
         Type::Void => matches!(value, Value::Void),
+        Type::OptionBool => false, // unavailable through the checked Any boundary
         Type::Bool => matches!(value, Value::Bool(_)),
         Type::Int32x4 => matches!(value, Value::Int32x4(_)),
         Type::Int(target) => match &value {
@@ -2089,7 +2117,7 @@ fn checked_any_cast(
 
 fn default_value(ty: &Type) -> Value {
     match ty {
-        Type::Void => Value::Void,
+        Type::Void | Type::OptionBool => Value::Void, // Option needs explicit checked initialization
         Type::Bool => Value::Bool(false),
         Type::Int(t) => Value::Int(t.wrap(0)),
         Type::Int32x4 => Value::Int32x4(Int32x4::default()),

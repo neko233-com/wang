@@ -435,8 +435,16 @@ impl Builder {
                 let mut result = None;
                 for arm in arms {
                     arm.pattern.visit(&mut |e| { self.expr(e); });
+                    let scoped = if let MatchPattern::OptionSome { binding: Some((name, span)) } = &arm.pattern {
+                        self.scopes.push(HashMap::new());
+                        let _ = self.declare(name, "local", *span, Some("bool".into()), None);
+                        true
+                    } else {
+                        false
+                    };
                     if let Some(guard) = &arm.guard { self.expr(guard); }
                     let ty = self.expr(&arm.result);
+                    if scoped { self.scopes.pop(); }
                     if result.is_none() { result = ty; }
                 }
                 return result;
@@ -497,6 +505,17 @@ mod tests {
         assert_eq!(member.offsets.len(), 2);
         let b = idx.query(src.find("(b)").unwrap() + 1, Some("ok")).unwrap();
         assert_eq!(b.offsets.len(), 3);
+    }
+
+    #[test]
+    fn option_payload_binding_indexes_only_its_arm() {
+        let src = "fn f(v: Option<bool>) -> bool { return match (v) { Option.Some(payload) if (payload) => payload, Option.Some(_) => false, Option.None() => false }; }";
+        let index = Index::new(src).unwrap();
+        let first = src.find("payload").unwrap();
+        let binding = index.query(src.rfind("payload").unwrap(), None).unwrap();
+        assert_eq!(binding.kind, "local");
+        assert_eq!(binding.offsets, src.match_indices("payload").map(|(at, _)| at).collect::<Vec<_>>());
+        assert_eq!(binding.offsets[0], first);
     }
 
     #[test]

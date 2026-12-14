@@ -118,10 +118,37 @@ pub struct ArenaRefInner {
     pub index: usize,
 }
 
+/// Canonical two-bit encoding shared with native scalar lowering.
+/// Bit 1 means present; bit 0 is the Boolean payload.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoolOption {
+    None = 0,
+    SomeFalse = 2,
+    SomeTrue = 3,
+}
+
+impl BoolOption {
+    pub const PAYLOAD_MASK: u8 = 1;
+
+    pub fn some(payload: bool) -> Self {
+        if payload { Self::SomeTrue } else { Self::SomeFalse }
+    }
+
+    pub fn payload(self) -> Option<bool> {
+        match self {
+            Self::None => None,
+            Self::SomeFalse => Some(false),
+            Self::SomeTrue => Some(true),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Void,
     Bool(bool),
+    OptionBool(BoolOption),
     Int(i64),
     Int32x4(Int32x4),
     /// Inline field bits in declaration order. The checked expression carries
@@ -244,6 +271,7 @@ impl Value {
         match self {
             Value::Void => "void".to_string(),
             Value::Bool(_) => "bool".to_string(),
+            Value::OptionBool(_) => "Option<bool>".to_string(),
             Value::Int(_) => "int".to_string(),
             Value::Int32x4(_) => "int32x4".to_string(),
             Value::Record(_) => "value struct".to_string(),
@@ -274,6 +302,10 @@ impl Value {
         match self {
             Value::Void => String::new(),
             Value::Bool(v) => v.to_string(),
+            Value::OptionBool(value) => match value.payload() {
+                None => "Option.None()".into(),
+                Some(payload) => format!("Option.Some({payload})"),
+            },
             Value::Int(v) => v.to_string(),
             Value::Int32x4(Int32x4([a, b, c, d])) => format!("int32x4({a}, {b}, {c}, {d})"),
             Value::Record(_) => "<value struct>".to_string(),
@@ -458,6 +490,7 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
     match (a, b) {
         (Value::Void, Value::Void) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::OptionBool(a), Value::OptionBool(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Int32x4(a), Value::Int32x4(b)) => a == b,
         (Value::UInt(a), Value::UInt(b)) => a == b,

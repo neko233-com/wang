@@ -122,6 +122,8 @@ impl FloatTy {
 pub enum Type {
     Void,
     Bool,
+    /// Closed, inline specialization; no general optional storage is implied.
+    OptionBool,
     Int(IntTy),
     /// Packed four-lane signed integer, not a scalar numeric type.
     Int32x4,
@@ -244,6 +246,18 @@ impl Type {
         }
     }
 
+    pub fn contains_option(&self) -> bool {
+        match self {
+            Type::OptionBool => true,
+            Type::Array(t) | Type::List(t) | Type::Set(t) | Type::Queue(t)
+            | Type::ReadOnlyList(t) | Type::ReadOnlySet(t) | Type::Channel(t)
+            | Type::Rc(t) | Type::Arc(t) | Type::Weak(t) | Type::ArenaRef(t) => t.contains_option(),
+            Type::Map(k, v) | Type::ReadOnlyMap(k, v) => k.contains_option() || v.contains_option(),
+            Type::Fn(params, ret) => ret.contains_option() || params.iter().any(Type::contains_option),
+            _ => false,
+        }
+    }
+
     pub fn is_literal(&self) -> bool {
         matches!(self, Type::LitInt(_) | Type::LitFloat(_))
     }
@@ -281,6 +295,7 @@ impl Type {
             Float(t) => t.name().into(),
             Void => "void".into(),
             Bool => "bool".into(),
+            OptionBool => "option<bool>".into(),
             Int32x4 => "int32x4".into(),
             Str => "string".into(),
             Json => "json".into(),
@@ -309,6 +324,7 @@ impl fmt::Display for Type {
         match self {
             Type::Void => write!(f, "void"),
             Type::Bool => write!(f, "bool"),
+            Type::OptionBool => write!(f, "Option<bool>"),
             Type::Int(t) => write!(f, "{}", t.name()),
             Type::Int32x4 => write!(f, "int32x4"),
             Type::UInt(t) => write!(f, "{}", t.name()),
