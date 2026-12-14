@@ -449,6 +449,13 @@ fn prove_unit(
             continue;
         }
         let other = else_block.as_ref().ok_or("a Unit selection requires both arms")?;
+        // A selection inside the true arm is not a second root choice.
+        // Only its closed, two-level catalogue may interpret these pairs.
+        if then_block.stmts.iter().any(|s| matches!(s, Stmt::If { .. })) {
+            return ContinuationPlan::for_unit_nested(project, f, |step| {
+                prove_unit_pair(project, f, step)
+            });
+        }
         // The merge of the first selection may be a second decision.
         // Preserve lexical pre-order; a nested selection never enters this
         // route merely by having the same total number of awaits.

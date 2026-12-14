@@ -3,7 +3,7 @@
 //! justified by a compatible result type.
 use super::*;
 
-fn printed<'a>(p: &CheckedProject, e: &'a Expr) -> Option<&'a Expr> {
+pub(super) fn printed<'a>(p: &CheckedProject, e: &'a Expr) -> Option<&'a Expr> {
     let ExprKind::Call { args, .. } = &e.kind else {
         return None;
     };
@@ -14,12 +14,12 @@ fn printed<'a>(p: &CheckedProject, e: &'a Expr) -> Option<&'a Expr> {
     .then_some(arg)
 }
 
-fn number(p: &CheckedProject, e: &Expr, n: i64) -> bool {
+pub(super) fn number(p: &CheckedProject, e: &Expr, n: i64) -> bool {
     matches!(e.kind,ExprKind::Int(v) if v==n)
         && matches!(p.resolutions.get(e.id as usize), Some(Res::None))
 }
 
-fn short<'a>(p: &CheckedProject, e: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+pub(super) fn short<'a>(p: &CheckedProject, e: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
     let Res::Compute { op } = p.resolutions.get(e.id as usize)? else {
         return None;
     };
@@ -31,7 +31,7 @@ fn short<'a>(p: &CheckedProject, e: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
     .then_some((left, right))
 }
 
-fn unary<'a>(p: &CheckedProject, e: &'a Expr, expected: UnOp) -> Option<&'a Expr> {
+pub(super) fn unary<'a>(p: &CheckedProject, e: &'a Expr, expected: UnOp) -> Option<&'a Expr> {
     let Res::Compute { op } = p.resolutions.get(e.id as usize)? else {
         return None;
     };
@@ -41,7 +41,12 @@ fn unary<'a>(p: &CheckedProject, e: &'a Expr, expected: UnOp) -> Option<&'a Expr
     (actual == expected && matches!(e.kind,ExprKind::Unary{op,..} if op==expected)).then_some(value)
 }
 
-pub(super) fn predicate(p: &CheckedProject, f: &FnDef, body: &Body) -> Option<Vec<ExprId>> {
+pub(super) fn predicate(
+    p: &CheckedProject,
+    f: &FnDef,
+    body: &Body,
+    magnitude: i64,
+) -> Option<Vec<ExprId>> {
     let [print, guard, result] = &body.instructions[..] else {
         return None;
     };
@@ -64,13 +69,13 @@ pub(super) fn predicate(p: &CheckedProject, f: &FnDef, body: &Body) -> Option<Ve
     let (phase, fault) = short(p, condition)?;
     let (marker, twenty) = binary(p, phase, BinOp::Eq)?;
     let (saved, neg) = binary(p, fault, BinOp::Eq)?;
-    let seven = unary(p, neg, UnOp::Neg)?;
+    let fault_value = unary(p, neg, UnOp::Neg)?;
     if local_name(p, tag, &INT)? != f.params[1].0.as_str()
         || local_name(p, marker, &INT)? != f.params[1].0.as_str()
         || local_name(p, saved, &INT)? != f.params[2].0.as_str()
         || local_name(p, flag, &Type::Bool)? != f.params[0].0.as_str()
         || !number(p, twenty, 20)
-        || !number(p, seven, 7)
+        || !number(p, fault_value, magnitude)
     {
         return None;
     }
@@ -84,7 +89,7 @@ pub(super) fn predicate(p: &CheckedProject, f: &FnDef, body: &Body) -> Option<Ve
         fault.id,
         saved.id,
         neg.id,
-        seven.id,
+        fault_value.id,
     ];
     ids.extend(literal(p, eval(panic)?, "Panic")?);
     ids.push(flag.id);

@@ -1,5 +1,6 @@
 //! Checked effects of each lexical step, including the predicate that
 //! executes after PC1's statements but before any spill is committed.
+mod nested;
 mod serial;
 use super::*;
 use crate::ast::UnOp;
@@ -22,6 +23,9 @@ enum Role {
     Predicate,
     OwnedPredicate,
     SerialPredicate,
+    OuterOrInner,
+    MarkPhase,
+    InnerGuard,
     Flag,
     CheckOwner,
     Notify,
@@ -251,9 +255,10 @@ impl Trace {
             Role::Predicate => (&inputs[..1], Type::Bool),
             Role::OwnedPredicate => (&inputs[..], Type::Bool),
             Role::Flag => (&inputs[..1], Type::Void),
-            Role::CheckOwner => (&inputs[1..], Type::Void),
+            Role::CheckOwner | Role::InnerGuard => (&inputs[1..], Type::Void),
+            Role::MarkPhase => (&inputs, Type::Bool),
             Role::Notify => (&notify, Type::Void),
-            Role::SerialPredicate => (&serial, Type::Bool),
+            Role::SerialPredicate | Role::OuterOrInner => (&serial, Type::Bool),
         };
         if *module != p.entry
             || f.module != *module
@@ -324,7 +329,10 @@ fn helper(p: &CheckedProject, f: &FnDef, body: &Body, role: Role) -> Option<Vec<
     let mut ids = Vec::new();
     let flag = &f.params.first()?.0;
     let (guard, expected) = match role {
-        Role::SerialPredicate => return serial::predicate(p, f, body),
+        Role::SerialPredicate => return serial::predicate(p, f, body, 7),
+        Role::OuterOrInner => return serial::predicate(p, f, body, 5),
+        Role::MarkPhase => return nested::phase(p, f, body),
+        Role::InnerGuard => return nested::inner_guard(p, f, body),
         Role::Predicate | Role::OwnedPredicate => {
             let [print, mid @ .., last] = &body.instructions[..] else {
                 return None;

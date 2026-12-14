@@ -3,7 +3,9 @@
 //! never use it to reconstruct the condition or to authorize an arm.
 mod effects;
 mod graph;
+mod nested;
 pub(super) use graph::UnitGraph;
+pub(super) use nested::NestedGraph;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -43,7 +45,11 @@ const REFUSED: &str = "a Unit selection requires one checked predicate, two orde
 
 impl ContinuationPlan {
     pub(crate) fn is_unit_select(&self) -> bool {
-        self.unit_select.is_some() || self.unit_graph.is_some()
+        self.unit_select.is_some() || self.unit_graph.is_some() || self.is_unit_nested()
+    }
+
+    pub(crate) fn is_unit_nested(&self) -> bool {
+        self.unit_nested.is_some()
     }
 
     pub(crate) fn is_unit_graph(&self) -> bool {
@@ -202,6 +208,11 @@ impl ContinuationPlan {
     /// Compare a newly derived plan, including its ordered arm paths,
     /// against all cached PC identities, boundaries, masks and effects.
     pub(in crate::ir) fn matches_unit_select(&self, p: &CheckedProject, worker: &FnDef) -> bool {
+        if let Some(nested) = self.unit_nested.as_deref() {
+            return self.unit_select.is_none()
+                && self.unit_graph.is_none()
+                && nested.matches(p, worker, self);
+        }
         if let Some(graph) = self.unit_graph.as_deref() {
             return self.unit_select.is_none() && graph.matches(p, worker, self);
         }
