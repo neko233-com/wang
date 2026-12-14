@@ -201,14 +201,15 @@ try {
     $env:CARGO_PROFILE_TEST_DEBUG ??= '0'
     Initialize-LocalTools
     $target = $env:CARGO_TARGET_DIR ?? 'target'
+    Step 'OpenSpec' { openspec validate --all --strict --no-interactive }
     Step 'Windows runtime' { pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force }
     Step 'Workspace check' { cargo check --workspace --all-targets --locked --offline }
     Step 'Build CLI' { cargo build --workspace --locked --offline }
     $cli = (Get-Item -LiteralPath (Join-Path $target 'debug/wang.exe')).FullName
+    Step 'Capability docs' { pwsh -NoProfile -File scripts/check-capability-docs.ps1 -Wang $cli }
+    Step 'Wang format' { & $cli format . --check }
     Step 'Rust tests' { cargo test --workspace --all-targets --locked --offline }
     Step 'Rust doctests' { cargo test --workspace --doc --locked --offline }
-    Step 'OpenSpec' { openspec validate --all --strict --no-interactive }
-    Step 'Wang format' { & $cli format . --check }
     if ($Stable) {
         Step 'Embedded COFF metadata' { python -B scripts/test_merge_chkstk.py }
         Step 'Windows self-linked player' { pwsh -NoProfile -File scripts/verify-windows-player.ps1 -Wang $cli }

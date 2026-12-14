@@ -211,7 +211,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
     pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 5 -Stable
 
-开发阶段只运行受影响的测试，或使用不带 Stable 的基础入口。稳定候选读回同一 SHA 的测试清单、退出码和收据；仅追加该批改动实际需要的消费者、硬件或 ABI 专项。Windows 功能闭合后才运行 Windows 的 Stable Deep 组合、Kiri Stable，以及其余平台实机。不把 GitHub Actions 当日常依赖。
+门禁先验严格 OpenSpec，再构建 CLI；能力文档和格式在整套回归之前验证。开发阶段只运行受影响的测试，或使用不带 Stable 的基础入口。稳定候选读回同一 SHA 的测试清单、退出码和收据；仅追加该批改动实际需要的消费者、硬件或 ABI 专项。Windows 功能闭合后才运行 Windows 的 Stable Deep 组合、Kiri Stable，以及其余平台实机。不把 GitHub Actions 当日常依赖。
 
 ## 8. 正确性和兼容性门禁
 
