@@ -1,0 +1,137 @@
+// wav: a conservative RIFF/WAVE subset for interleaved little-endian PCM16.
+import binary;
+
+pub class Info {
+    ok: bool;
+    code: string;
+    channels: int32;
+    sample_rate: int32;
+    frames: int32;
+    pcm_offset: int32;
+    pcm_bytes: int32;
+}
+
+pub class Encoded {
+    ok: bool;
+    code: string;
+    data: bytes;
+}
+
+fn failed(code: string) -> Info {
+    return new Info {
+        ok: false, code: code, channels: 0, sample_rate: 0,
+        frames: 0, pcm_offset: -1, pcm_bytes: 0
+    };
+}
+
+fn rejected(code: string) -> Encoded {
+    return new Encoded { ok: false, code: code, data: Bytes.New(0) };
+}
+
+fn valid_format(channels: int64, rate: int64) -> bool {
+    return (channels == 1 || channels == 2) && rate > 0 && rate * channels * 2 <= 4294967295;
+}
+
+// Only FOURCCs are compared in display order. Sizes and fields are little-endian.
+// This returns an absolute window, not a reference to the original buffer.
+pub fn inspect_pcm16(data: bytes, offset: int32, length: int32, max_frames: int32, max_chunks: int32) -> Info {
+    if (max_frames < 0 || max_chunks < 0) { return failed("invalid_limit"); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return failed("invalid_window"); }
+    if (length < 12 || binary.read_be(data, offset, 4) != 0x52494646 || binary.read_be(data, offset + 8, 4) != 0x57415645) {
+        return failed("invalid_riff");
+    }
+    if (binary.read_le(data, offset + 4, 4) != ((length - 8) as int64)) { return failed("invalid_riff"); }
+    var pos = offset + 12;
+    let end = offset + length;
+    var chunks: int32 = 0;
+    var channels: int32 = 0;
+    var rate: int32 = 0;
+    var start: int32 = -1;
+    var size: int32 = 0;
+    var frames: int32 = 0;
+    while (pos < end) {
+        if (chunks == max_chunks) { return failed("chunk_limit"); }
+        chunks += 1;
+        if (end - pos < 8) { return failed("truncated_chunk"); }
+        let tag = binary.read_be(data, pos, 4);
+        let declared = binary.read_le(data, pos + 4, 4);
+        pos += 8;
+        if (declared > ((end - pos) as int64)) { return failed("truncated_chunk"); }
+        let n = declared as int32;
+        var next = pos + n;
+        if (n % 2 != 0) {
+            if (next == end || data[next] != 0) { return failed("invalid_padding"); }
+            next += 1;
+        }
+        if (tag == 0x666d7420) {
+            // "fmt ": exactly PCM or PCM plus an empty extension.
+            if (channels != 0) { return failed("duplicate_fmt"); }
+            if (n != 16 && n != 18) { return failed("unsupported_format"); }
+            if (n == 18 && binary.read_le(data, pos + 16, 2) != 0) { return failed("unsupported_format"); }
+            let count = binary.read_le(data, pos + 2, 2);
+            if (binary.read_le(data, pos, 2) != 1 || binary.read_le(data, pos + 14, 2) != 16 || (count != 1 && count != 2)) {
+                return failed("unsupported_format");
+            }
+            let hz = binary.read_le(data, pos + 4, 4);
+            if (!valid_format(count, hz)) { return failed("invalid_rate"); }
+            if (binary.read_le(data, pos + 12, 2) != count * 2 || binary.read_le(data, pos + 8, 4) != hz * count * 2) {
+                return failed("invalid_alignment");
+            }
+            channels = count as int32;
+            rate = hz as int32;
+        } else if (tag == 0x64617461) {
+            // "data": leave the payload in place, but validate every later chunk.
+            if (channels == 0) { return failed("data_before_fmt"); }
+            if (start >= 0) { return failed("duplicate_data"); }
+            let width = channels * 2;
+            if (n % width != 0) { return failed("partial_frame"); }
+            frames = n / width;
+            if (frames > max_frames) { return failed("frame_limit"); }
+            start = pos;
+            size = n;
+        }
+        pos = next;
+    }
+    if (channels == 0) { return failed("missing_fmt"); }
+    if (start < 0) { return failed("missing_data"); }
+    return new Info {
+        ok: true, code: "", channels: channels, sample_rate: rate,
+        frames: frames, pcm_offset: start, pcm_bytes: size
+    };
+}
+
+pub fn encoded_len_pcm16(frames: int32, channels: int32) -> int32 {
+    if (frames < 0 || (channels != 1 && channels != 2)) { return -1; }
+    let width = channels * 2;
+    if (frames > (2147483647 - 44) / width) { return -1; }
+    return 44 + frames * width;
+}
+
+pub fn encode_pcm16(pcm: bytes, offset: int32, frames: int32, channels: int32, sample_rate: int32, max_bytes: int32) -> Encoded {
+    if (max_bytes < 0) { return rejected("invalid_limit"); }
+    if (channels != 1 && channels != 2) { return rejected("unsupported_format"); }
+    if (!valid_format(channels as int64, sample_rate as int64)) { return rejected("invalid_rate"); }
+    if (frames < 0) { return rejected("invalid_frames"); }
+    let total = encoded_len_pcm16(frames, channels);
+    if (total < 0) { return rejected("too_large"); }
+    let size = total - 44;
+    if (offset < 0 || offset > pcm.Len() - size) { return rejected("invalid_window"); }
+    if (total > max_bytes) { return rejected("byte_limit"); }
+
+    let out = Bytes.New(total);
+    binary.copy(out, 0, b"RIFF", 0, 4);
+    binary.write_le(out, 4, 4, total - 8);
+    binary.copy(out, 8, b"WAVEfmt ", 0, 8);
+    binary.write_le(out, 16, 4, 16);
+    binary.write_le(out, 20, 2, 1);
+    binary.write_le(out, 22, 2, channels);
+    binary.write_le(out, 24, 4, sample_rate);
+    let width = (channels as int64) * 2;
+    binary.write_le(out, 28, 4, (sample_rate as int64) * width);
+    binary.write_le(out, 32, 2, width);
+    binary.write_le(out, 34, 2, 16);
+    binary.copy(out, 36, b"data", 0, 4);
+    binary.write_le(out, 40, 4, size);
+    binary.copy(out, 44, pcm, offset, size);
+    return new Encoded { ok: true, code: "", data: out };
+}

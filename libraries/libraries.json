@@ -272,6 +272,16 @@
       "native_windows_x64_tests": true,
       "wasm": false,
       "description": "Exact int32 orientation, closed segments and bounded odd-even selection over SoA columns in Wang"
+    },
+    {
+      "name": "wav",
+      "source": "crates/wang-core/stdlib/wav.wang",
+      "tests": "crates/wang-core/stdlib/tests/wav.test.wang",
+      "status": "partial",
+      "aot": true,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "Bounded mono/stereo RIFF PCM16 window inspection and deterministic WAVE export in Wang"
     }
   ],
   "libraries": [
