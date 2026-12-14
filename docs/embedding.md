@@ -89,7 +89,7 @@ let args = vec![];
 let value = vm.run_function(0, "score", args)?;
 ```
 
-> 注意：`run_function` 调用 `extern fn` 时会委托给 `Host::call_extern`；默认宿主对未绑定的 extern 返回错误。
+> 注意：`run_function` 调用宿主绑定的 `extern fn` 时委托给 `Host::call_extern`；默认宿主对未绑定的 extern 返回错误。替换已有程序时，候选初始化不能执行这类调用（`E_HOT_RELOAD_UNCOMMITTED_HOST_CALL`）。把引擎操作放到 `HotReload` 成功以后再调用；`LoadBytecode` 冷装载行为不变。
 
 ## 2. Host trait：嵌入引擎的关键扩展点 [implemented]
 

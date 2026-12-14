@@ -221,6 +221,11 @@ enum PublicationPhase {
     HotInitialization,
 }
 
+enum PublicationEffect<'a> {
+    Worker,
+    HostCallback(&'a str),
+}
+
 pub struct Vm<H: Host> {
     project: Option<Arc<CheckedProject>>,
     host: H,
@@ -535,17 +540,28 @@ impl<H: Host> Vm<H> {
             .and_then(|mut slot| slot.take())
     }
 
-    fn require_committed_job_admission(&self, module: usize, span: Span) -> Result<(), RuntimeError> {
-        if self.publication_phase == PublicationPhase::HotInitialization {
-            let mut error = RuntimeError::new(
-                module,
-                span,
-                "cannot start Wang work in an uncommitted hot initializer; launch it after the replacement is installed",
-            );
-            error.diagnostic_code = Some("E_HOT_RELOAD_UNCOMMITTED_TASK");
-            return Err(error);
+    fn require_committed_effect(
+        &self,
+        effect: PublicationEffect<'_>,
+        module: usize,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        if self.publication_phase != PublicationPhase::HotInitialization {
+            return Ok(());
         }
-        Ok(())
+        let (code, message) = match effect {
+            PublicationEffect::Worker => (
+                "E_HOT_RELOAD_UNCOMMITTED_TASK",
+                "cannot start Wang work in an uncommitted hot initializer; launch it after the replacement is installed".into(),
+            ),
+            PublicationEffect::HostCallback(name) => (
+                "E_HOT_RELOAD_UNCOMMITTED_HOST_CALL",
+                format!("cannot call host function `{name}` in an uncommitted hot initializer; call it after the replacement is installed"),
+            ),
+        };
+        let mut error = RuntimeError::new(module, span, message);
+        error.diagnostic_code = Some(code);
+        Err(error)
     }
 
     pub fn project(&self) -> Option<&Arc<CheckedProject>> {
@@ -916,6 +932,8 @@ impl<H: Host> Vm<H> {
             if f.dll.is_some() {
                 return crate::ffi::call_dll(f, &args, call_span);
             }
+            // The declaration span is in the target module even for an imported call.
+            self.require_committed_effect(PublicationEffect::HostCallback(&f.name), module, f.span)?;
             return self
                 .host
                 .call_extern(&f.name, &args)
@@ -1209,7 +1227,7 @@ impl<H: Host> Vm<H> {
         call: &Expr,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        self.require_committed_job_admission(module, span)?;
+        self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         let resolution = self.resolution(call.id);
         let plan = Call::lower(call, &resolution).ok_or_else(|| {
             RuntimeError::new(module, span, "`wang func` expects a checked function call")
@@ -1274,7 +1292,7 @@ impl<H: Host> Vm<H> {
         args: impl ExactSizeIterator<Item = Value>,
         span: Span,
     ) -> Result<Value, RuntimeError> {
-        self.require_committed_job_admission(module, span)?;
+        self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (function, args);
@@ -1337,7 +1355,7 @@ impl<H: Host> Vm<H> {
         fallible: bool,
         span: Span,
     ) -> Result<Value, RuntimeError> {
-        self.require_committed_job_admission(module, span)?;
+        self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         let Value::Fn(target) = function else {
             return Err(RuntimeError::new(
                 module,

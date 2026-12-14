@@ -32,10 +32,24 @@ fn version() -> int { return 1; }
 fn echo(value: string) -> string { return value; }
 fn bump() -> int { counter = counter + 1; return counter; }
 '@
+        provisional = @'
+extern fn publish_host(value: int) -> int;
+hot var counter: int = 900;
+fn stage() -> int {
+    counter += 200;
+    let sent = publish_host(counter);
+    Panic("candidate failed after a host callback");
+    return sent;
+}
+let startup = stage();
+fn version() -> int { return 3; }
+'@
         v2 = @'
+extern fn publish_host(value: int) -> int;
 hot var counter: int = 100;
 fn version() -> int { return 2; }
 fn bump() -> int { counter = counter + 1; return counter; }
+fn publish() -> int { return publish_host(counter); }
 '@
         incompatible = @'
 hot var counter: string = "bad";
@@ -54,7 +68,7 @@ fn version() -> int { return 3; }
     # There are no NuGet dependencies. Limit restoration to the bundled SDK
     # targeting packs and this run's local output directory.
     & dotnet build $project --artifacts-path $artifacts --output $bin --source $output
-    & dotnet (Join-Path $bin 'EmbedDotnetHotReload.dll') $library (Join-Path $output 'v1.wanglib') (Join-Path $output 'v2.wanglib') (Join-Path $output 'incompatible.wanglib')
+    & dotnet (Join-Path $bin 'EmbedDotnetHotReload.dll') $library (Join-Path $output 'v1.wanglib') (Join-Path $output 'v2.wanglib') (Join-Path $output 'incompatible.wanglib') (Join-Path $output 'provisional.wanglib')
 }
 finally {
     Pop-Location

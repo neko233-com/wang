@@ -34,6 +34,8 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 3. 初始化失败时同样回滚：旧工程、旧全局表、旧函数表、旧结构体表与旧 `reload_count` 全部恢复，本次重装不生效。
 4. 全部初始化成功后才提交字段删除日志、递增 `reload_count`（首次加载不计数）。初始化期间收到的新版本留在待处理槽，下一个事务外语句边界再处理。
 
+候选初始化不得调用经 `Host::call_extern` 绑定的 `extern fn`（包括跨模块、嵌套调用）；真正走到回调时返回 `E_HOT_RELOAD_UNCOMMITTED_HOST_CALL`，旧工程和状态保持不变，宿主回调不会执行。把宿主操作移到成功装载后的显式入口或新一轮 `main`。未执行的分支、跳过的 hot 初始式和普通冷装载不受影响。这个闸门不适用于 DLL 或其他 I/O，不代表可以撤销外部副作用。Windows 实测入口：`tests/embed-dotnet-hot-reload.ps1`。
+
 类型匹配判定覆盖：`bool`、各宽度整型/无符号型、`float32`/`float64`、`string`、`json`、数组、`List`、`Map`、`Set`、`Queue`、结构体对象；其余组合不匹配，拒绝换装（不再静默回退默认值）。完整判定矩阵见规格 R5c：整型拓宽保留、收窄须值能往返 `wrap`，`float64→float32` 须值能往返精度，跨种类（int↔float、int↔string、bool↔其他）一律拒绝。
 
 ### 1.3 CLI 文件监听与运行中整工程换入
