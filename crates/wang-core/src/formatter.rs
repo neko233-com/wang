@@ -79,7 +79,10 @@ pub fn format_source(source: &str) -> FormatResult {
         // Editor callers may format an incomplete buffer without validation.
         // Do not amplify a run of unmatched open braces into quadratic output.
         if indent > crate::parser::MAX_SYNTAX_DEPTH + 2 {
-            return FormatResult { text: source.to_owned(), changed: false };
+            return FormatResult {
+                text: source.to_owned(),
+                changed: false,
+            };
         }
         let delta = scan_line(after_closers, &mut state);
         out.push_str(&" ".repeat(indent * 4));
