@@ -634,6 +634,7 @@ impl<H: Host> Vm<H> {
             if let Some(child) = &plan.child_start {
                 let start = project.async_start(child.producer).ok_or_else(fail)?;
                 if !crate::ir::TYPED_ASYNC_ENABLED || plan.deadline_start.is_some()
+                    || !child.matches(&project, worker, plan)
                     || start.target != child.target || start.result != crate::ir::AsyncOutput::Int32
                     || !project.is_async_producer(&child.target)
                 {
@@ -641,6 +642,14 @@ impl<H: Host> Vm<H> {
                 }
                 let producer = project.functions.get(&child.target).ok_or_else(fail)?;
                 let argument = child.argument(body).ok_or_else(fail)?;
+                // PC0 owns the pure prefix and the sole evaluation of the
+                // launch operand. No prefix local crosses the suspension.
+                for instruction in child.prefix(body).ok_or_else(fail)? {
+                    self.check_cancelled(module, instruction.span)?;
+                    if !matches!(self.exec_stmt(module, &mut scopes, instruction)?, Flow::Normal) {
+                        return Err(fail());
+                    }
+                }
                 self.check_cancelled(module, argument.span)?;
                 let Value::Int(n) = self.eval(module, &mut scopes, argument)? else { return Err(fail()); };
                 return Ok(ResumeStep::ChildI32 {
@@ -745,6 +754,7 @@ impl<H: Host> Vm<H> {
                 AwaitProjection::Unit(unit.operand)
             } else if let Some(child) = &plan.child_start {
                 if !crate::ir::TYPED_ASYNC_ENABLED || child.await_id != site.await_id
+                    || child.await_operand() != operand.id || !child.matches(&project, worker, plan)
                     || !matches!(&operand.kind, ExprKind::Ident(name) if name == &child.binding)
                 {
                     return Err(invalid());
@@ -2078,7 +2088,8 @@ impl<H: Host> Vm<H> {
                         .is_some_and(|d| d.worker_key() == key && (d.is_direct_start(site)
                             || d.scope().is_some_and(|s| s.child_start() == site))))
                     && match (&plan.child_start, &plan.unit_await) {
-                        (Some(_), None) => true,
+                        (Some(child), None) => program.functions.get(&key)
+                            .is_some_and(|worker| child.matches(&program, worker, plan)),
                         (None, Some(unit)) => program.functions.get(&key)
                             .is_some_and(|worker| unit.matches(&program, worker, plan)),
                         _ => false,
