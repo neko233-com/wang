@@ -1004,9 +1004,9 @@ impl<H: Host> Vm<H> {
         result
     }
 
-    // Isolated native VM trial. Own ordinary handled launches and their
-    // direct timers. Top-level host calls, continuation-produced deadlines
-    // and reentrancy need separate proofs before this can become the default.
+    // Isolated native VM trial: handled launches, resumable frames and
+    // direct or continuation-produced timers. Top-level host calls and
+    // reentrancy need separate proofs before this can become the default.
     #[cfg(not(target_arch = "wasm32"))]
     fn run_invocation(&mut self) -> Result<i32, Vec<Diagnostic>> {
         self.check_root_reuse()?;
@@ -1830,8 +1830,12 @@ impl<H: Host> Vm<H> {
             let awaited = if starts { None } else {
                 Some(targets[plan.sites[0].task_slot].clone().ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?)
             };
+            let admission = self.reserve_root_admission(module, span)?;
             let (id, cancel) = crate::builtins::create_task_state(None, self.current_task, scheduler.identity());
-            if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, targets, id, cancel) {
+            if let Some(mut frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, targets, id, cancel) {
+                if let Some(ticket) = admission {
+                    frame.attach_invocation(ticket);
+                }
                 if let Some(awaited) = awaited {
                     crate::builtins::register_resume(awaited, id, frame);
                 } else {
@@ -1840,6 +1844,8 @@ impl<H: Host> Vm<H> {
             } else {
                 crate::builtins::task_mark_failed(id);
                 crate::builtins::task_finish(id);
+                // Capacity rejection still publishes exactly one failed Task.
+                drop(admission);
             }
             Ok(crate::builtins::task_object(id))
         }
