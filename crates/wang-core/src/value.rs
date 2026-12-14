@@ -124,6 +124,18 @@ pub struct ArenaBox {
     pub alive: Cell<bool>,
 }
 
+impl ArenaBox {
+    pub(crate) fn end(frame: &RefCell<Self>) {
+        let slots = {
+            let frame = frame.borrow();
+            frame.alive.set(false);
+            frame.slots.take()
+        };
+        // Release payloads and capacity outside both borrows, even with live frame aliases.
+        drop(slots);
+    }
+}
+
 #[derive(Debug)]
 pub struct ArenaRefInner {
     pub arena: Weak<RefCell<ArenaBox>>,
@@ -939,30 +951,51 @@ mod ownership_tests {
 
     #[test]
     fn arena_one_hundred_thousand_allocations_bulk_release() {
-        let ar = Value::arena();
-        let Value::Arena(boxed) = &ar else {
+        use crate::{builtins::call_method, BufferHost, Span, Vm};
+
+        let mut vm = Vm::new(BufferHost::new());
+        let mut call = |name: &str, receiver: &Value, args| {
+            call_method(&mut vm, name, receiver.clone(), args, 0, Span::default()).unwrap()
+        };
+        let frame = Value::arena();
+        let alias = frame.clone();
+        let Value::Arena(held) = &alias else {
             panic!("expected Value::Arena");
         };
 
         const N: usize = 100_000;
-        let cap_before = boxed.borrow().slots.borrow().capacity();
-        let started = Instant::now();
-        for i in 0..N {
-            boxed.borrow().slots.borrow_mut().push(Value::Int(i as i64));
+        let first = call("Alloc", &frame, vec![Value::Int(42)]);
+        for i in 1..N - 2 {
+            call("Alloc", &frame, vec![Value::Int(i as i64)]);
         }
-        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let cap_after = boxed.borrow().slots.borrow().capacity();
+        let only = Value::rc(Value::Int(21));
+        let shared = Value::rc(Value::Int(22));
+        let weak_only = call("Downgrade", &only, vec![]);
+        let weak_shared = call("Downgrade", &shared, vec![]);
+        call("Alloc", &frame, vec![only]);
+        call("Alloc", &frame, vec![shared.clone()]);
 
-        assert_eq!(boxed.borrow().slots.borrow().len(), N);
+        let capacity = held.borrow().slots.borrow().capacity();
+        assert!(capacity >= N);
+        assert_eq!(call("Len", &alias, vec![]).as_i64(), Some(N as i64));
+        assert_eq!(call("Get", &first, vec![]).as_i64(), Some(42));
+        assert_eq!(call("StrongCount", &weak_only, vec![]).as_i64(), Some(1));
+        assert_eq!(call("StrongCount", &weak_shared, vec![]).as_i64(), Some(2));
 
-        // Bulk release: mark dead and clear every slot in one pass.
-        boxed.borrow().alive.set(false);
-        boxed.borrow_mut().slots.borrow_mut().clear();
-        assert_eq!(boxed.borrow().slots.borrow().len(), 0);
-
-        eprintln!(
-            "arena bench: allocs={N} elapsed_ms={elapsed_ms:.2} cap_before={cap_before} cap_after={cap_after} slot_heap_alloc_per_item=0"
-        );
+        call("End", &alias, vec![]);
+        assert!(!held.borrow().alive.get());
+        let released = held.borrow().slots.borrow().capacity();
+        assert_eq!(released, 0);
+        assert_eq!(call("Len", &frame, vec![]).as_i64(), Some(0));
+        assert_eq!(call("StrongCount", &weak_only, vec![]).as_i64(), Some(0));
+        assert_eq!(call("StrongCount", &weak_shared, vec![]).as_i64(), Some(1));
+        call("End", &frame, vec![]);
+        assert!(!held.borrow().alive.get());
+        assert_eq!(held.borrow().slots.borrow().capacity(), 0);
+        assert_eq!(call("Get", &shared, vec![]).as_i64(), Some(22));
+        drop(shared);
+        assert_eq!(call("StrongCount", &weak_shared, vec![]).as_i64(), Some(0));
+        eprintln!("arena slots={N} capacity_before_end={capacity} capacity_after_end={released}");
     }
 }
 
