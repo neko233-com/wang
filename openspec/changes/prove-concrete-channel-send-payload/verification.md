@@ -1,0 +1,6 @@
+# Verification
+
+- Reproduced before the patch: `fn inject<T>(ch: Channel<bool>, value: T) { ch.Send(value); }` with `inject(ch, 7)` type-checked. `Io.Println(ch.ReceiveOr(false))` printed `7` on the VM and `true` in the generated default Windows Cranelift PE. No erased handle cast was needed.
+- NEKO233 Windows x64 MSVC: `cargo check --workspace --locked --offline -j 3`; `cargo test --locked --offline -j 3 -p wang-core -p wang-aot -p wang-cli -p wang-embed --lib --test channel_ingress --test f2_byte_option --test cli_tools --test embed_test --test stdlib_policy --test wanglib_gate` (202 passed, no failures or ignored cases). Checks the exact span for Send, SendBlocking and TrySend, a legacy-form source archive, match/container/helper arguments, opaque receiver parameters and Channel<any> coexistence.
+- Formatter and strict Wang VM/Cranelift each pass 8 cases (0 skipped/failure/unsupported): `tests/channel-checked-ingress.test.wang`, `tests/channel_try.test.wang`, `tests/checked-calls.test.wang` and `tests/task-terminal-state.test.wang`. Confirmed exact successful stdout from source VM, a .wanglib VM and the default MZ PE using separate packaged artifacts.
+- Strict OpenSpec and Git whitespace checks passed. No C/runtime asset source, host ABI, queue logic or archive format changes. Linux/macOS/Wasm not verified in this feature worktree.

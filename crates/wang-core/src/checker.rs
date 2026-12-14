@@ -535,6 +535,7 @@ pub fn check(
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
         scalar_instance_count: 0,
+        checking_channel_payload: false,
         allowed: allowed.cloned(),
     };
     checker.run();
@@ -602,6 +603,7 @@ struct Checker {
     async_depth: usize,
     generic_params: std::collections::HashSet<String>,
     scalar_instance_count: usize,
+    checking_channel_payload: bool,
 }
 
 impl Checker {
@@ -2662,6 +2664,23 @@ impl Checker {
             return expected.clone();
         }
         if actual != *expected {
+            // Contextual matching, arrays and nested call arguments may
+            // coerce before the send sees their result. Do not discard an
+            // unresolved source type anywhere in that payload computation.
+            if self.checking_channel_payload
+                && !matches!(expected, Type::Any)
+                && type_has_erased_param(&actual)
+                && !type_has_erased_param(expected)
+            {
+                self.error_code(
+                    module,
+                    e.span,
+                    "E_CHANNEL_PAYLOAD_TYPE",
+                    format!("cannot prove channel send payload is `{expected}` from an unresolved generic type; use a concrete payload type"),
+                );
+                self.set_type(e.id, Type::Error);
+                return Type::Error;
+            }
             if let Some(family) = actual.inline_sum().or_else(|| expected.inline_sum()) {
                 self.set_type(e.id, Type::Error);
                 return self.reject_sum(module, e.span, family, "implicit conversion or type erasure");
@@ -3548,6 +3567,23 @@ impl Checker {
             if let Some(ty) = param_tys.get(i) {
                 if recv == Type::Arena && name == "Alloc" {
                     self.check_expr(arg, None);
+                } else if matches!(recv, Type::Channel(_))
+                    && matches!(name, "Send" | "SendBlocking" | "TrySend")
+                {
+                    if type_has_erased_param(ty) {
+                        self.error_code(
+                            module,
+                            arg.span,
+                            "E_CHANNEL_PAYLOAD_TYPE",
+                            "channel send cannot prove the receiver's unresolved generic payload; use a channel with a concrete payload type",
+                        );
+                        self.check_expr(arg, None);
+                    } else {
+                        let outer = self.checking_channel_payload;
+                        self.checking_channel_payload |= *ty != Type::Any;
+                        self.check_expr(arg, Some(ty));
+                        self.checking_channel_payload = outer;
+                    }
                 } else {
                     self.check_expr(arg, Some(ty));
                 }
@@ -4436,6 +4472,21 @@ impl Checker {
         }
         self.set_res(id, Res::Builtin { name: name.to_owned() });
         Some(ret)
+    }
+}
+
+fn type_has_erased_param(ty: &Type) -> bool {
+    use Type::*;
+    match ty {
+        TypeParam => true,
+        Array(inner) | List(inner) | Set(inner) | Queue(inner) | ReadOnlyList(inner)
+        | ReadOnlySet(inner) | Channel(inner) | Rc(inner) | Arc(inner) | Weak(inner)
+        | ArenaRef(inner) => type_has_erased_param(inner),
+        Map(key, value) | ReadOnlyMap(key, value) => {
+            type_has_erased_param(key) || type_has_erased_param(value)
+        }
+        Fn(params, ret) => type_has_erased_param(ret) || params.iter().any(type_has_erased_param),
+        _ => false,
     }
 }
 

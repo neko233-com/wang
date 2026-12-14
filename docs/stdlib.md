@@ -409,6 +409,8 @@ fn main() {
 
 `Channel<T>` 方法：`send/sendBlocking`、`trySend`、`receive/recv`、`tryReceive/tryRecv`、`receiveOr`、`close`、`isClosed/isClosedForSend/isClosedForReceive`、`len/size`、`capacity`。`Task` 方法：`cancel`、`join/await`、`isDone`、`isCompleted`、`isCancelled`。`CancellationToken` 方法：`cancel`、`isCancelled`、`throwIfCancelled`。
 
+`Send`、`SendBlocking` 和 `TrySend` 的目标负载必须已确定。未特化的泛型参数不能在负载表达式中隐式变成具体类型，未确定的 `Channel<T>` 也不能发送；编译器会在对应负载表达式上报告 `E_CHANNEL_PAYLOAD_TYPE`。请使用明确的负载类型，例如 `Channel<bool>` 与 `bool`。显式 `Channel<any>` 保留擦除语义；本规则不改变接收、关闭、背压或任务取消，也不把旧的 `TryReceive` 当作类型化 Option。
+
 ```wang
 fn worker(ch: Channel<int>) {
     ch.send(41);

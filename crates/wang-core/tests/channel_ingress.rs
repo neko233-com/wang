@@ -1,0 +1,100 @@
+use std::sync::Arc;
+use wang_core::{driver::build_sources, wanglib, BufferHost, CheckedProject, Diagnostic, Vm};
+
+const CODE: &str = "E_CHANNEL_PAYLOAD_TYPE";
+const DIRECT: &str = r#"
+fn inject<T>(channel: Channel<bool>, value: T) {
+    channel.Send(value);
+}
+
+fn main() {
+    let channel: Channel<bool> = Channel.Create(1);
+    inject(channel, 7);
+    Io.Println(channel.ReceiveOr(false));
+}
+"#;
+
+fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_sources("main.wang", &[("main.wang".into(), source.into())])
+}
+
+fn archive(source: &str) -> Vec<u8> {
+    let header = serde_json::json!({
+        "format": "wanglib/1", "abi": wanglib::ABI_VERSION,
+        "name": "channel-proof", "version": "1", "entry": "main.wang",
+        "files": [{"name": "main.wang", "source": source}],
+    });
+    let mut bytes = b"WANGLIB\x01".to_vec();
+    bytes.extend(serde_json::to_vec(&header).unwrap());
+    bytes
+}
+
+fn rejects_at(source: &str, operand: &str) {
+    let issues = checked(source).expect_err(source);
+    let issue = issues
+        .iter()
+        .find(|d| d.code.as_deref() == Some(CODE))
+        .unwrap_or_else(|| panic!("{source}\n{issues:?}"));
+    let span = issue.span.expect("channel send error has an operand span");
+    assert_eq!(&source[span.start as usize..span.end as usize], operand);
+    assert!(issue.message.contains("concrete payload type"), "{issue:?}");
+}
+
+#[test]
+fn concrete_channel_cannot_receive_an_unresolved_generic_write() {
+    rejects_at(DIRECT, "value");
+    let archive_error = wanglib::open_bytes(&archive(DIRECT)).err().unwrap();
+    assert!(
+        archive_error.contains("cannot prove channel send payload is `bool`")
+            && archive_error.contains("main.wang"),
+        "{archive_error}",
+    );
+    for method in ["Send", "SendBlocking", "TrySend"] {
+        let source =
+            format!("fn inject<T>(ch: Channel<bool>, payload: T) {{ ch.{method}(payload); }}");
+        rejects_at(&source, "payload");
+    }
+}
+
+#[test]
+fn match_helper_and_containers_cannot_hide_the_unresolved_payload() {
+    for source in [
+        "fn send<T>(ch:Channel<bool>, item:T, flag:bool) { ch.Send(match(flag) { true => false, false => item }); }",
+        "fn pass(item:bool)->bool { return item; } fn send<T>(ch:Channel<bool>, item:T) { ch.Send(pass(item)); }",
+        "fn send<T>(ch:Channel<[bool]>, item:T) { ch.TrySend([item]); }",
+        "fn send<T>(ch:Channel<[bool]>, item:[T]) { ch.Send(item); }",
+        "fn send<T>(ch:Channel<T>, item:T) { ch.Send(item); }",
+        "fn send<T,U>(ch:Channel<T>, item:U) { ch.Send(item); }",
+    ] {
+        rejects_at(source, "item");
+    }
+    for source in [
+        "fn send(ch:Channel<[bool]>) { ch.Send([]); ch.TrySend([true, false]); }",
+        "fn send(ch:Channel<List<bool>>) { ch.Send([]); ch.TrySend([true, false]); }",
+        "fn send<T>(ch:Channel<bool>, unused:T) { ch.TrySend(false); }",
+    ] {
+        assert!(checked(source).is_ok(), "{source}");
+    }
+}
+
+#[test]
+fn proven_payloads_and_intentional_vm_erasure_remain_available() {
+    let source = include_str!("../../../tests/channel-checked-ingress.test.wang");
+    let project = wanglib::open_bytes(&archive(source)).ok().unwrap().program;
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "concrete channel sends passed\n");
+
+    let dynamic = r#"
+fn inject<T>(channel: Channel<any>, value: T) { channel.Send(value); }
+fn main() {
+    let channel: Channel<any> = Channel.Create(1);
+    inject(channel, 7);
+    Io.Println(channel.TryReceive());
+}
+"#;
+    vm.load(checked(dynamic).unwrap(), false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "7\n");
+}

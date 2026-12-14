@@ -1,0 +1,22 @@
+@test
+fn concrete_channel_writes_preserve_delivery_backpressure_and_closure() {
+    let flags: Channel<bool> = Channel.Create(1);
+    flags.Send(false);
+    Assert(!flags.TrySend(true));
+    Assert(!flags.ReceiveOr(true));
+    Assert(flags.TrySend(true));
+    flags.Close();
+    Assert(flags.ReceiveOr(false));
+    Assert(!flags.ReceiveOr(false));
+    Assert(!flags.TrySend(true));
+
+    let numbers: Channel<int64> = Channel.Buffered(1);
+    numbers.SendBlocking(7);
+    AssertEq(numbers.ReceiveOr(-1), 7);
+    AssertEq(numbers.ReceiveOr(-1), -1);
+}
+
+fn main() {
+    concrete_channel_writes_preserve_delivery_backpressure_and_closure();
+    Io.Println("concrete channel sends passed");
+}
