@@ -65,6 +65,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 | [Windows 稳定批次 cb265ea](https://github.com/neko233-com/wang/commit/cb265ea876f8991ae8e83d3ca896b9a5d8d9c176) | NEKO233 x64：VM / 原生各 56,344，4 个预期 VM 跳过、0 失败/unsupported、226 项严格规格；实际 Demo2D D3D12 精灵通过硬件回读。 |
 | [Windows 稳定批次 217b65e](https://github.com/neko233-com/wang/commit/217b65e68bbcb2305a3a5e9695986d0c1d8c59fd) | NEKO233 x64：VM / 默认 PE 分别 56,352，四个预期 VM 跳过、0 失败／不支持，240 项严格规格；本机 C 和 .NET 验证均通过。 |
 | [Windows 稳定批次 c1c0381](https://github.com/neko233-com/wang/commit/c1c038198d3f1b597da0c24f0b62d39e359e5d48) | NEKO233 x64：VM／默认 PE 按用例身份各 56,370，通过同一批次 .NET 和 C 验证；四个预期 VM 跳过、0 失败／不支持，267 项严格规格。不是整个 Windows 语言验收。 |
+| [Windows 稳定批次 0fe210b](https://github.com/neko233-com/wang/commit/0fe210b174c95c4f2b4fdd22a066533a00cc4c80) | NEKO233 x64：VM／默认 PE 按身份各 56,372，四个预期 VM 跳过，0 失败／不支持；真实 C、.NET 与单独的私有 IOCP 验证通过。 |
 | [原生 MSI](docs/validation/windows-x64-compiler-msi-4b341e1.md)、[Hub](docs/validation/windows-x64-hub-views-4b341e1.md)、[Editor](docs/validation/windows-x64-editor-headless-4b341e1.md) | 证据精确绑定 4b341e1：Wang 编译器 x64 MSI 实际建包、只读解包并编译执行；Hub 无窗口实际项目视图；Editor 无窗口 VM / 原生各 42 项和直接生成 GUI PE。没有安装或真实窗口操作。 |
 
 - [x] **S01** 共用部分已检查执行计划：表达式基础运算、分支/循环、调用操作数、赋值次序、构造、模式/字段/序列、数值失败边、部分任务失败控制。见 [语句 IR](docs/executable-statement-flow.md)、[数值行为](docs/numeric-failure-edges.md)。
