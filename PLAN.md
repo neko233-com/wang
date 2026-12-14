@@ -134,6 +134,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S47** [寄存器 VM 的 while](openspec/changes/execute-checked-register-while/verification.md)：布尔条件每轮重新求值，验证器证明条件支配和寄存器初始化；Windows 源码与归档各观察到 16 次寄存器调用，输出与真实 PE 一致。
 - [x] **S48** [严格有符号十进制](openspec/changes/parse-checked-signed-decimal/verification.md)：32／64 位按各自边界严格解析，支持定义的 Unicode 首尾空白；VM ／默认 PE 对 68 组无效对照均拒绝，不改变浮点解析。
 
+- [x] **S49** [私有 Windows IOCP 原型](openspec/changes/prototype-private-windows-local-io/verification.md)：专项测试用 32 个待完成读取证明内核完成、父级取消与确认后抑制发布；实测复用一个 reactor，线程和句柄可排空。这是测试中的内核基础，未启用公开语言 API 或通用异步 I/O。
+
 ## 4. 语言先行的执行路线与开发约束
 
 1. **L0 · 先定后实现：** 统一 Checked Typed IR/CFG、值布局/生命周期、内部与外部 ABI、运行时原语和平台中性目标入口；保留经证明的实现，撤掉重复语义。任何后端能力成功必须能按当前版本重新构建。
