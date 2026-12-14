@@ -140,6 +140,16 @@ fn failed_child_delivers_once_and_keeps_parent_failure() {
 
 #[test]
 #[ignore = "requires WANG_P01_TYPED_ASYNC=1 when building the CLI"]
+fn captured_unit_distinguishes_ready_cancelled_and_failed() {
+    parity(
+        include_str!("support/typed_unit_outcomes.wang.txt"),
+        b"1\n2\n3\n",
+        b"wang: task panic: unit-target-failure\n",
+    );
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 when building the CLI"]
 fn hosted_override_rejects_before_writing_an_image() {
     let dir = Scratch::new(SIGNED);
     let result = dir.build(true);
