@@ -1,6 +1,7 @@
 //! Checked Unit consumers register the first captured Task immediately.
 //! Later waits rearm the same frame at the authenticated PC, never replaying
 //! the receiver or falling back to a synchronous Join.
+mod counted;
 mod graph;
 mod lexical;
 use super::*;
@@ -19,7 +20,10 @@ const SELECT_EDGES: i64 = 0x0008_0806;
 
 pub(super) fn conditional(project: &CheckedProject, key: &str) -> bool {
     project.continuation(key).is_some_and(|plan| {
-        plan.unit_await.is_some() && (plan.sites.len() == 4 || graph::candidate(plan))
+        // A checked Repeat, like a Select, can only enter through its
+        // direct start. Never expose its ordinary function or task thunk.
+        plan.unit_await.is_some()
+            && (plan.sites.len() == 4 || graph::candidate(plan) || plan.counted_loop.is_some())
     })
 }
 
@@ -167,6 +171,9 @@ impl AotCompiler<'_> {
         // selector words: two parameters may hold the *same* Task handle.
         if !wang_core::ir::TYPED_ASYNC_ENABLED || !unit.matches(self.program, worker, plan) {
             return Err("invalid checked Unit await".into());
+        }
+        if plan.counted_loop.is_some() {
+            return counted::targets(self.program, worker, plan);
         }
         if plan.sites.len() == 4 {
             return self.conditional_unit_targets(worker, plan);
