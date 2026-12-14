@@ -10,7 +10,7 @@
 > 不含：BlackEngine、所有权/借用模型、LSP、未来异步状态机。
 > 实现依据：`crates/wang-core/src/{lexer,parser,checker,interp,builtins,host,net}.rs`、
 > `crates/wang-aot/src/lib.rs`、`crates/wang-aot/src/runtime_types.c`、`crates/wang-wasm`。
-> 矩阵必须按本次提交、操作系统、架构和工具链记录结果，不沿用已退役 wang2cpp 的历史通过数。旧参数只保留[拒绝契约](../aot-wang2cpp/spec.md)，不是可执行的对照面。
+> 矩阵必须按本次提交、操作系统、架构和工具链记录结果，不沿用已退役 wang2cpp 的历史通过数。旧参数只保留[拒绝契约](../native-source-export-retirement/spec.md)，不是可执行的对照面。
 
 ## Requirements
 

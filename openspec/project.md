@@ -11,7 +11,7 @@
 
 决策优先级：当前用户授权的破坏性变更 → 基础规范 → 具体能力规范 → 使用文档。变更提案、归档、旧测试次数和未来计划不是现役接口。跨能力冲突须同步修订，不能默默保留两个默认后端或两个类型定义。
 
-[wang2cpp 退役规范](specs/aot-wang2cpp/spec.md)取代旧导出约定。`changes/` 现行需求不再要求生成旧后端产物。旧验证记录只用于追溯；拒绝旧入口、禁止生成及原生宿主边界仍有明确规格。归档混合历史变更时先核对仍有效的需求，不把历史通过数计入主线。外部消费者另按[调用方迁移清单](../docs/aot.md#consumers)处理。
+[wang2cpp 退役规范](specs/native-source-export-retirement/spec.md)取代旧导出约定。`changes/` 现行需求不再要求生成旧后端产物。旧提案中的旧能力 ID 和验证记录只用于追溯，不代表仍有该后端；拒绝旧入口、禁止生成及原生宿主边界仍有明确规格。归档混合历史变更时先核对仍有效的需求，不把历史通过数计入主线。外部消费者另按[调用方迁移清单](../docs/aot.md#consumers)处理。
 
 ## 1. 项目是什么
 
@@ -55,7 +55,7 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 | 2 | `type-system-generics` | 类型、隐式转换、容器泛型、struct 字面量 | `types.rs` `checker.rs` |
 | 3 | `annotations-reflection` | 注解语法、元数据保留、`reflect.*` | `ast.rs` `checker.rs` `builtins.rs` |
 | 4 | `interpreter` | VM 执行、值语义、错误与退出码 | `interp.rs` `value.rs` |
-| 5 | `aot-wang2cpp` | C++ 源码导出已退役，旧参数应拒绝且不生成产物 | `wang-cli/src/main.rs`、`crates/wang-cli/tests/cli_tools.rs` |
+| 5 | `native-source-export-retirement` | C++ 源码导出已退役，旧参数应拒绝且不生成产物 | `wang-cli/src/main.rs`、`crates/wang-cli/tests/cli_tools.rs` |
 | 6 | `wasm-target` | wasm32 目标与浏览器包 | `wasm_bundle.rs`、`crates/wang-wasm` |
 | 7 | `hot-reload-modules` | `hot var`、进程内热重载、模块热装卸 | `interp.rs` `loader.rs` `wang-cli/src/main.rs` |
 | 8 | `package-registry-git` | `wang.toml`、git tag 依赖、`wang.lock`、缓存 | `manifest.rs` `loader.rs` |

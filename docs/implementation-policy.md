@@ -31,7 +31,7 @@
 ## 正式后端和插件
 
 - Rust 解释器是语义基准，Cranelift 是唯一原生后端。语言、库、调用约定和运行时要在两端分别验证。默认构建不回退 VM；`.wanglib` 和显式 VM 自包含包分别验证实际消费，不能替代原生验收。Wasm 保持实验状态，不是主线门禁。
-- 已移除 wang2cpp。旧 `build-cpp` 和 `--emit-cpp` 无兼容别名，按[退役规范](../openspec/specs/aot-wang2cpp/spec.md)拒绝且不生成产物。[BlackEngine 的正式旧脚本](aot.md#consumers)尚未迁移，不兼容当前工具链。现行交付不维护旧工具链；宿主改用已公开的产物接口。独立编写的 C/C++ 宿主可通过公开 ABI 接入，并非 Wang 源码转译。
+- 已移除 wang2cpp。旧 `build-cpp` 和 `--emit-cpp` 无兼容别名，按[退役规范](../openspec/specs/native-source-export-retirement/spec.md)拒绝且不生成产物。[BlackEngine 的正式旧脚本](aot.md#consumers)尚未迁移，不兼容当前工具链。现行交付不维护旧工具链；宿主改用已公开的产物接口。独立编写的 C/C++ 宿主可通过公开 ABI 接入，并非 Wang 源码转译。
 - 用户应能用普通 Wang 包扩展语言，无需重编译编译器。区分随源码解析和裁剪的语言扩展与运行时热替换的业务插件。
 - Android 和 iOS 的业务热更路径为宿主嵌入 VM、加载对应目标的 `.wanglib`，不依赖 C++ 转译或机器码热替换；不等于旧游戏打包脚本已迁移。归档、桥接、真机加载与回滚分别验收，见[移动端说明](mobile-hot-update.md)。
 
