@@ -6,6 +6,8 @@
 
 ## 2. Windows 定向验收
 
-- [ ] 2.1 在隔离工作树重建 types：`pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -TypesOnly`；使用同源 Windows 运行时对象。
-- [ ] 2.2 `cargo test --locked --offline -j 2 -p wang-cli --test win64_fs_handles -- --nocapture --test-threads=1`：VM 与自链接 PE 对照别名、读写方向、独立游标、锁类别与 130 次打开；PE 单独核对 64 槽、磁盘原值、打开失败后复用。
-- [ ] 2.3 `openspec validate retire-win64-file-handles --strict` 和 `openspec validate stdlib-fs --type spec --strict`；记录局部结果和未覆盖边界。
+- [x] 2.1 在隔离工作树重建 types：`pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -TypesOnly`；使用同源 Windows 运行时对象。
+- [x] 2.2 `cargo test --locked --offline -j 2 -p wang-cli --test win64_fs_handles -- --nocapture --test-threads=1`：VM 与自链接 PE 对照别名、读写方向、独立游标、锁类别与 130 次打开；PE 单独核对 64 槽、磁盘原值、打开失败后复用。
+- [x] 2.3 `openspec validate retire-win64-file-handles --strict` 和 `openspec validate stdlib-fs --type spec --strict`；记录局部结果和未覆盖边界。
+
+[定向证据](verification.md) 区分四个内部 Job 的正常退出与两次外层构建工具的清理异常；未完成整个 R12。
