@@ -243,7 +243,14 @@ impl Scan<'_> {
                     CallTarget::Function { module, name, is_extern: false } => {
                         let key = format!("m{module}::{name}");
                         let target = self.project.functions.get(&key).ok_or("unresolved helper")?;
-                        if target.is_async || (!self.resume_sites.is_empty()
+                        // A nested child is an independent checked root, not a
+                        // synchronous helper. Still walk every operand below.
+                        let nested = target.is_async && self.entry && self.unit.is_some()
+                            && self.project.async_drain_site(e.id).is_some_and(|edge| {
+                                edge.leaf_start() == e.id && edge.leaf_key() == key
+                                    && self.resume_sites == [edge.await_id()]
+                            });
+                        if (target.is_async && !nested) || (!self.resume_sites.is_empty()
                             && (!target.take_params.is_empty() || !target.mutable_params.is_empty()))
                         {
                             return Err("async, take or var-parameter helper is outside this closed return graph".into());
@@ -251,7 +258,9 @@ impl Scan<'_> {
                         if own(&target.ret) || target.params.iter().any(|(_, ty)| own(ty)) {
                             return Err("owned helper arguments or result lack a checked temporary cleanup edge".into());
                         }
-                        self.todo.push(key);
+                        if !nested {
+                            self.todo.push(key);
+                        }
                     }
                     CallTarget::Simd(op) if self.resume_sites.is_empty() && !op.ordinary_value_only() => {}
                     CallTarget::Simd(op) if op.ordinary_value_only() => {

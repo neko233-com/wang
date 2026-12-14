@@ -9,7 +9,10 @@ use crate::{Diagnostic, Span};
 use std::collections::BTreeMap;
 
 mod admissions;
+mod drain;
 pub use admissions::ScopeLaunch;
+pub(crate) use drain::check_typed_drain;
+pub use drain::AsyncDrain;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsyncScope {

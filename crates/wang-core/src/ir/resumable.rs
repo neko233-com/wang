@@ -310,6 +310,15 @@ impl ContinuationPlan {
 
     pub(crate) fn is_single_target_sequence(&self) -> bool {
         self.unit_await.is_some() && self.slots == [ResumeSlot::Task]
+            && self.sites.len() == MAX_RESUME_SITES
+    }
+
+    /// Neither one-site role admits a standalone Unit start. The second
+    /// Task is a child operand, not a second suspension as in a B1 pair.
+    pub(crate) fn requires_nested_drain(&self) -> bool {
+        use ResumeSlot::{Channel, Task};
+        self.unit_await.is_some() && self.sites.len() == 1
+            && matches!(self.slots.as_slice(), [Task] | [Task, Task, Channel])
     }
 
     pub(crate) fn unit_sites(&self) -> impl Iterator<Item = &super::UnitAwait> {

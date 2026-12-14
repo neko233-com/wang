@@ -491,6 +491,7 @@ pub struct CheckedProject {
     async_starts: std::collections::BTreeMap<ExprId, crate::ir::AsyncStart>,
     async_driver_calls: typed_driver::Calls,
     pub(crate) async_scopes: std::collections::BTreeMap<String, crate::ir::AsyncScope>,
+    pub(crate) async_drain: Option<Box<crate::ir::AsyncDrain>>,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
@@ -643,6 +644,7 @@ pub(crate) fn check_with_watch_bodies(
         async_entry: false,
         driver_obligations: Default::default(),
         scope_starts: Default::default(),
+        drain_starts: Default::default(),
         async_starts: Default::default(),
         generic_params: std::collections::HashSet::new(),
         scalar_specialization: Default::default(),
@@ -725,7 +727,7 @@ pub(crate) fn check_with_watch_bodies(
         Err(diagnostics) => return Err(diagnostics),
     }
     if crate::ir::TYPED_ASYNC_ENABLED {
-        typed_async::check(&mut project)?;
+        typed_async::check(&mut project, checker.drain_starts)?;
         crate::ir::check_typed_scopes(&mut project, checker.scope_starts)?;
         checker.driver_obligations.prove(&mut project)?;
     }
@@ -803,6 +805,7 @@ struct Checker {
     async_entry: bool,
     driver_obligations: typed_driver::Obligations,
     scope_starts: std::collections::BTreeMap<ExprId, Span>,
+    drain_starts: std::collections::BTreeMap<ExprId, Span>,
     async_starts: std::collections::BTreeMap<ExprId, crate::ir::AsyncStart>,
     generic_params: std::collections::HashSet<String>,
     scalar_specialization: specialization::ScalarSpecialization,
@@ -1796,6 +1799,7 @@ impl Checker {
             async_starts: std::mem::take(&mut self.async_starts),
             async_driver_calls: Default::default(),
             async_scopes: Default::default(),
+            async_drain: None,
             resumable_tasks: HashMap::new(),
             const_eval_returns: HashMap::new(),
             modules,
@@ -2214,7 +2218,7 @@ impl Checker {
                 }
             }
             Stmt::Expr(e) => {
-                if crate::ir::TYPED_ASYNC_ENABLED && self.async_entry {
+                if crate::ir::TYPED_ASYNC_ENABLED {
                     self.check_expr_context(e, None, ExprContext::AsyncDiscard);
                 } else {
                     self.check_expr(e, None);

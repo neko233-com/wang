@@ -1,0 +1,587 @@
+//! Prove two discarded starts as one *closed* ownership graph. This is
+//! static edge identity, not a ticket to run a callback or resume a frame.
+//! A backend still needs the current job's one-use permit and a Ready
+//! delivery at exactly this PC before it can admit the nested child.
+use super::*;
+use crate::ir::{executable_body, Instruction, PatternPlan, ResumePc, TaskOutcomeCase, UnitAwait};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AsyncDrain {
+    root: Admission,
+    parent: Start,
+    delivery: Delivery,
+    leaf: Start,
+    announcement: Signal,
+    leaf_delivery: Delivery,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Admission {
+    create: [ExprId; 3],
+    empty: ExprId,
+    joined: ExprId,
+    target: ExprId,
+    target_args: [ExprId; 3],
+    ready: Signal,
+    scope: String,
+    launch: ExprId,
+    args: [ExprId; 4],
+    received: Signal,
+    release: Signal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Start {
+    key: String,
+    id: ExprId,
+    args: Vec<ExprId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Delivery {
+    site: UnitAwait,
+    guard: ExprId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Signal {
+    id: ExprId,
+    channel: ExprId,
+}
+
+impl CheckedProject {
+    pub fn async_drain_for(&self, key: &str) -> Option<&AsyncDrain> {
+        let edge = self.async_drain.as_deref()?;
+        [edge.scope_key(), edge.parent_key(), edge.leaf_key()]
+            .contains(&key)
+            .then_some(edge)
+    }
+
+    pub fn async_drain_site(&self, id: ExprId) -> Option<&AsyncDrain> {
+        let d = self.async_drain.as_deref()?;
+        [
+            d.target_launch(),
+            d.ready_receive(),
+            d.launch(),
+            d.parent_start(),
+            d.leaf_start(),
+            d.announce(),
+            d.receive(),
+        ]
+        .contains(&id)
+        .then_some(d)
+    }
+}
+
+impl AsyncDrain {
+    pub fn scope_key(&self) -> &str {
+        &self.root.scope
+    }
+    pub fn parent_key(&self) -> &str {
+        &self.parent.key
+    }
+    pub fn leaf_key(&self) -> &str {
+        &self.leaf.key
+    }
+
+    pub fn target_launch(&self) -> ExprId {
+        self.root.target
+    }
+    pub fn target_gate(&self) -> ExprId {
+        self.root.target_args[2]
+    }
+    pub fn ready_receive(&self) -> ExprId {
+        self.root.ready.id
+    }
+    pub fn launch(&self) -> ExprId {
+        self.root.launch
+    }
+    pub fn worker_ref(&self) -> ExprId {
+        self.root.args[0]
+    }
+    pub fn parent_start(&self) -> ExprId {
+        self.parent.id
+    }
+    pub fn await_id(&self) -> ExprId {
+        self.delivery.site.await_id
+    }
+    pub fn operand(&self) -> ExprId {
+        self.delivery.site.operand
+    }
+    pub fn leaf_start(&self) -> ExprId {
+        self.leaf.id
+    }
+    pub fn announce(&self) -> ExprId {
+        self.announcement.id
+    }
+    pub fn receive(&self) -> ExprId {
+        self.root.received.id
+    }
+
+    pub fn matches(&self, p: &CheckedProject) -> bool {
+        TYPED_ASYNC_ENABLED
+            && p.async_drain.as_deref() == Some(self)
+            && Self::prove(p).as_ref() == Some(self)
+            && [self.parent_key(), self.leaf_key()].into_iter().all(|key| {
+                let Some(plan) = p.continuation(key) else {
+                    return false;
+                };
+                let Some(worker) = p.functions.get(key) else {
+                    return false;
+                };
+                plan.unit_await
+                    .as_ref()
+                    .is_some_and(|u| u.matches(p, worker, plan))
+            })
+    }
+
+    fn prove(p: &CheckedProject) -> Option<Self> {
+        let main = p.functions.get(&p.main_key()?)?;
+        let root = checked_body(p, main, false, &[], |ops| Admission::prove(p, ops))?;
+        let scope = p.functions.get(&root.scope)?;
+        let captures = [Type::Task, Type::Task, signal_type()];
+        let parent = checked_body(p, scope, false, &captures, |ops| {
+            let [call] = ops else { return None };
+            Start::prove(p, evaluate(call)?, &scope.params)
+        })?;
+        let worker = p.functions.get(&parent.key)?;
+        let (delivery, leaf, announcement) = checked_body(p, worker, true, &captures, |ops| {
+            let (delivery, [child, publish]) = ready_tail(p, worker, ops)? else {
+                return None;
+            };
+            // Only slot 1 can be forwarded; the delivered slot 0 has
+            // already served its sole purpose in the current frame.
+            let leaf = Start::prove(p, evaluate(child)?, &worker.params[1..2])?;
+            let announcement = send_one(p, evaluate(publish)?, "TrySend", &worker.params[2].0)?;
+            Some((delivery, leaf, announcement))
+        })?;
+        let child = p.functions.get(&leaf.key)?;
+        let leaf_delivery = checked_body(p, child, true, &[Type::Task], |ops| {
+            let (delivery, [effect]) = ready_tail(p, child, ops)? else {
+                return None;
+            };
+            literal_print(p, effect).then_some(delivery)
+        })?;
+        let proof = Self {
+            root,
+            parent,
+            delivery,
+            leaf,
+            announcement,
+            leaf_delivery,
+        };
+        proof.exclusive(p).then_some(proof)
+    }
+
+    /// A resolution anywhere counts, including an unused helper, a
+    /// callback, code after a return, or a second launch in another module.
+    fn exclusive(&self, p: &CheckedProject) -> bool {
+        let permitted = [
+            (self.scope_key(), self.worker_ref()),
+            (self.parent_key(), self.parent_start()),
+            (self.leaf_key(), self.leaf_start()),
+        ];
+        if permitted
+            .iter()
+            .enumerate()
+            .any(|(i, (key, id))| permitted[..i].iter().any(|(k, n)| k == key || n == id))
+        {
+            return false;
+        }
+        for (index, res) in p.resolutions.iter().enumerate() {
+            let (module, name) = match res {
+                Res::Fn { module, name, .. }
+                | Res::FnRef { module, name }
+                | Res::Extension { module, name }
+                | Res::ReadWindow {
+                    module,
+                    reader: name,
+                } => (*module, name),
+                _ => continue,
+            };
+            if module == p.entry
+                && (name == "main"
+                    || permitted.iter().any(|&(key, id)| {
+                        p.functions.get(key).is_some_and(|f| &f.name == name)
+                            && id != index as ExprId
+                    }))
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn signal_type() -> Type {
+    Type::Channel(Box::new(Type::Int(IntTy::I64)))
+}
+
+/// Proofs read the same checked instructions as both backends. Also
+/// re-lower the small source region to reject a stale cache, including
+/// altered operands at the same call ID. Mutability is source-only.
+fn checked_body<T: PartialEq>(
+    p: &CheckedProject,
+    f: &FnDef,
+    asynchronous: bool,
+    params: &[Type],
+    prove: impl Fn(&[Instruction]) -> Option<T>,
+) -> Option<T> {
+    fn immutable(block: &Block) -> bool {
+        block.stmts.iter().all(|stmt| match stmt {
+            Stmt::Let { mutable: false, .. } | Stmt::Expr(_) => true,
+            Stmt::If {
+                then_block,
+                else_block: None,
+                ..
+            } => immutable(then_block),
+            _ => false,
+        })
+    }
+    let source = f.body.as_ref()?;
+    if f.module != p.entry
+        || f.key != format!("m{}::{}", p.entry, f.name)
+        || f.is_pub
+        || f.is_extern
+        || f.is_async != asynchronous
+        || f.ret != Type::Void
+        || !f.type_params.is_empty()
+        || f.generic_instance.is_some()
+        || !f.annotations.is_empty()
+        || !f.take_params.is_empty()
+        || !f.mutable_params.is_empty()
+        || !f.params.iter().map(|(_, ty)| ty).eq(params.iter())
+        || f.params
+            .iter()
+            .enumerate()
+            .any(|(i, (name, _))| f.params[..i].iter().any(|(other, _)| other == name))
+        || !immutable(source)
+    {
+        return None;
+    }
+    let cached = executable_body(p, f).ok()??;
+    let result = prove(&cached.instructions)?;
+    let fresh = Body::lower(p, source).ok()?;
+    (prove(&fresh.instructions)? == result).then_some(result)
+}
+
+fn evaluate(op: &Instruction) -> Option<&Expr> {
+    match &op.op {
+        Statement::Evaluate(e) => Some(e),
+        _ => None,
+    }
+}
+
+fn binding(op: &Instruction) -> Option<(&str, &Expr)> {
+    match &op.op {
+        Statement::Bind { name, init } => Some((name, init)),
+        _ => None,
+    }
+}
+
+fn literal_print(p: &CheckedProject, op: &Instruction) -> bool {
+    evaluate(op)
+        .and_then(|e| builtin(p, e, "Io.Println"))
+        .is_some_and(|args| {
+            matches!(args, [text] if matches!(&text.kind, ExprKind::Str(parts)
+            if parts.iter().all(|s| matches!(s, StrSeg::Text(_)))))
+        })
+}
+
+fn one(p: &CheckedProject, e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Int(1))
+        && matches!(p.resolutions.get(e.id as usize), Some(Res::None))
+}
+
+fn send_one(p: &CheckedProject, e: &Expr, name: &str, channel: &str) -> Option<Signal> {
+    let (receiver, [value]) = method(p, e, name)? else {
+        return None;
+    };
+    (local_name(p, receiver, &signal_type())? == channel && one(p, value)).then_some(Signal {
+        id: e.id,
+        channel: receiver.id,
+    })
+}
+
+fn receive(p: &CheckedProject, e: &Expr, channel: &str) -> Option<Signal> {
+    let (receiver, []) = method(p, e, "Receive")? else {
+        return None;
+    };
+    (local_name(p, receiver, &signal_type())? == channel).then_some(Signal {
+        id: e.id,
+        channel: receiver.id,
+    })
+}
+
+fn assertion<'a>(p: &'a CheckedProject, op: &'a Instruction, name: &str) -> Option<&'a Expr> {
+    let expr = evaluate(op)?;
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    if !matches!(&callee.kind,ExprKind::Ident(n) if n == name)
+        || !matches!(checked_call(p,expr)?.target,CallTarget::Builtin(n) if n == name)
+    {
+        return None;
+    }
+    match (name, args.as_slice()) {
+        ("Assert", [test]) => Some(test),
+        ("AssertEq", [actual, expected]) if one(p, expected) => Some(actual),
+        _ => None,
+    }
+}
+
+fn callback<'a>(p: &'a CheckedProject, reference: &Expr) -> Option<&'a FnDef> {
+    let Res::FnRef { module, name } = p.resolutions.get(reference.id as usize)? else {
+        return None;
+    };
+    if *module != p.entry
+        || name == "main"
+        || !matches!(&reference.kind, ExprKind::Ident(n) if n == name)
+    {
+        return None;
+    }
+    p.functions.get(&format!("m{module}::{name}"))
+}
+
+impl Start {
+    fn prove(p: &CheckedProject, e: &Expr, captures: &[(String, Type)]) -> Option<Self> {
+        let start = p.async_start(e.id)?;
+        let Res::Fn {
+            module,
+            name,
+            is_extern: false,
+            dll: None,
+            take_params,
+            mutable_params,
+        } = p.resolutions.get(e.id as usize)?
+        else {
+            return None;
+        };
+        let ExprKind::Call { callee, args } = &e.kind else {
+            return None;
+        };
+        if *module != p.entry
+            || !take_params.is_empty()
+            || !mutable_params.is_empty()
+            || start.result != AsyncOutput::Unit
+            || start.target != format!("m{module}::{name}")
+            || p.types.get(e.id as usize) != Some(&Type::Task)
+            || !matches!(&callee.kind, ExprKind::Ident(n) if n == name)
+            || !args
+                .iter()
+                .zip(captures)
+                .all(|(arg, (slot, ty))| local_name(p, arg, ty) == Some(slot.as_str()))
+            || args.len() != captures.len()
+        {
+            return None;
+        }
+        Some(Self {
+            key: start.target.clone(),
+            id: e.id,
+            args: args.iter().map(|a| a.id).collect(),
+        })
+    }
+}
+
+/// A Boolean projection is not enough. Only the *Ready* arm can take
+/// this edge, and the immediately following branch must test that exact
+/// local. Terminal failures, cancellation and protocol errors cannot.
+fn ready_tail<'a>(
+    p: &CheckedProject,
+    worker: &FnDef,
+    ops: &'a [Instruction],
+) -> Option<(Delivery, &'a [Instruction])> {
+    let plan = p.continuation(&worker.key)?;
+    let site = plan.unit_site(ResumePc::FIRST)?;
+    if !matches!(plan.sites.as_slice(), [s] if s.pc == ResumePc::FIRST && s.task_slot == 0) {
+        return None;
+    }
+    let [wait, projected, branch] = ops else {
+        return None;
+    };
+    let (outcome, suspended) = binding(wait)?;
+    let (result, matched) = binding(projected)?;
+    let Statement::Branch {
+        condition,
+        if_true,
+        if_false: None,
+    } = &branch.op
+    else {
+        return None;
+    };
+    let ExprKind::Await(task) = &suspended.kind else {
+        return None;
+    };
+    let proof = UnitAwait::terminal_match(p, worker.module, matched)?;
+    if !plan.requires_nested_drain()
+        || !plan.spills.is_empty()
+        || suspended.id != site.await_id
+        || task.id != site.operand
+        || site.binding != worker.params[0].0
+        || local_name(p, task, &Type::Task)? != site.binding.as_str()
+        || matched.id != site.match_id
+        || proof.subject.id != site.subject_id
+        || !matches!(&proof.subject.kind, ExprKind::Ident(n) if n == outcome)
+        || !matches!(
+            p.resolutions.get(proof.subject.id as usize),
+            Some(Res::None)
+        )
+        || p.types.get(matched.id as usize) != Some(&Type::Bool)
+        || local_name(p, condition, &Type::Bool)? != result
+    {
+        return None;
+    }
+    let ready = TaskOutcomeCase::Ready.unit_descriptor(worker.module);
+    for arm in proof.arms() {
+        let PatternPlan::PayloadCase(case, None) = arm.pattern else {
+            return None;
+        };
+        if !matches!(arm.result.kind, ExprKind::Bool(v) if v == (case == &ready)) {
+            return None;
+        }
+    }
+    Some((
+        Delivery {
+            site: site.clone(),
+            guard: condition.id,
+        },
+        &if_true.instructions,
+    ))
+}
+
+impl Admission {
+    /// Treat all three channels as linear capabilities. The complete
+    /// straight-line protocol excludes aliases, rebinds, extra receives,
+    /// closure, detached work and failure paths that could strand a waiter.
+    /// Only literal trace output may interleave the protocol instructions.
+    fn prove(p: &CheckedProject, ops: &[Instruction]) -> Option<Self> {
+        let protocol: Vec<_> = ops.iter().filter(|op| !literal_print(p, op)).collect();
+        let [a, b, c, done, join, waiting, ready_assert, scoped, observed, release] =
+            protocol.as_slice()
+        else {
+            return None;
+        };
+        fn create<'a>(p: &CheckedProject, op: &'a Instruction) -> Option<(&'a str, ExprId)> {
+            let (name, create) = binding(op)?;
+            let [capacity] = builtin(p, create, "Channel.Create")? else {
+                return None;
+            };
+            (one(p, capacity) && p.types.get(create.id as usize) == Some(&signal_type()))
+                .then_some((name, create.id))
+        }
+        let [(ready, r), (gate, g), (announced, a)] = [create(p, a)?, create(p, b)?, create(p, c)?];
+        let (started, empty) = binding(done)?;
+        let [empty_ref] = builtin(p, empty, "Task.Launch")? else {
+            return None;
+        };
+        let (joined, []) = method(p, assertion(p, join, "Assert")?, "Join")? else {
+            return None;
+        };
+        if local_name(p, joined, &Type::Task)? != started
+            || p.types.get(empty.id as usize) != Some(&Type::Task)
+        {
+            return None;
+        }
+        checked_body(p, callback(p, empty_ref)?, false, &[], |body| {
+            body.is_empty().then_some(())
+        })?;
+
+        let (target, gated) = binding(waiting)?;
+        let [gated_ref, source, block] = builtin(p, gated, "Task.Launch")? else {
+            return None;
+        };
+        let names = [ready, gate, announced, started, target];
+        if names
+            .iter()
+            .enumerate()
+            .any(|(i, name)| names[..i].contains(name))
+            || local_name(p, source, &signal_type())? != ready
+            || local_name(p, block, &signal_type())? != gate
+            || p.types.get(gated.id as usize) != Some(&Type::Task)
+        {
+            return None;
+        }
+        let waiter = callback(p, gated_ref)?;
+        checked_body(p, waiter, false, &[signal_type(), signal_type()], |ops| {
+            let [send, wait] = ops else { return None };
+            let publish = send_one(p, evaluate(send)?, "Send", &waiter.params[0].0)?;
+            let pending = receive(p, evaluate(wait)?, &waiter.params[1].0)?;
+            Some((publish, pending))
+        })?;
+        let ready = receive(p, assertion(p, ready_assert, "AssertEq")?, ready)?;
+
+        let launch = evaluate(scoped)?;
+        let [reference, first, second, sink] = builtin(p, launch, "Task.LaunchScoped")? else {
+            return None;
+        };
+        let scope = callback(p, reference)?;
+        if local_name(p, first, &Type::Task)? != started
+            || local_name(p, second, &Type::Task)? != target
+            || local_name(p, sink, &signal_type())? != announced
+            || p.types.get(launch.id as usize) != Some(&Type::Task)
+        {
+            return None;
+        }
+        let received = receive(p, assertion(p, observed, "AssertEq")?, announced)?;
+        let release = send_one(p, evaluate(release)?, "Send", gate)?;
+        Some(Self {
+            create: [r, g, a],
+            empty: empty.id,
+            joined: joined.id,
+            target: gated.id,
+            target_args: [gated_ref.id, source.id, block.id],
+            ready,
+            scope: scope.key.clone(),
+            launch: launch.id,
+            args: [reference.id, first.id, second.id, sink.id],
+            received,
+            release,
+        })
+    }
+}
+
+/// Account for *all* new shapes as well as both lexical obligations.
+/// A direct call in main, an old two-site observer or an eight-site root
+/// cannot satisfy either nested edge by sharing its argument types.
+pub(crate) fn check_typed_drain(
+    p: &mut CheckedProject,
+    starts: BTreeMap<ExprId, Span>,
+) -> Result<(), Vec<Diagnostic>> {
+    let roles: Vec<_> = p
+        .resumable_tasks
+        .iter()
+        .filter(|(_, plan)| plan.requires_nested_drain())
+        .map(|(key, _)| key)
+        .collect();
+    let Some(span) = starts.values().next().copied().or_else(|| {
+        roles
+            .iter()
+            .filter_map(|k| p.functions.get(*k).map(|f| f.span))
+            .min_by_key(|s| s.start)
+    }) else {
+        return Ok(());
+    };
+    let invalid = || {
+        let message = "a nested Unit start requires a checked scoped callback, one Ready edge and an exclusive root announcement";
+        vec![Diagnostic::error_code(
+            Some(p.modules[p.entry].source.clone()),
+            span,
+            "E_ASYNC_UNPROVEN",
+            message,
+        )]
+    };
+    if starts.len() != 2 || roles.len() != 2 {
+        return Err(invalid());
+    }
+    let proof = AsyncDrain::prove(p).ok_or_else(invalid)?;
+    if !starts.contains_key(&proof.parent_start())
+        || !starts.contains_key(&proof.leaf_start())
+        || roles
+            .iter()
+            .any(|key| ![proof.parent_key(), proof.leaf_key()].contains(&key.as_str()))
+    {
+        return Err(invalid());
+    }
+    p.async_drain = Some(Box::new(proof));
+    Ok(())
+}

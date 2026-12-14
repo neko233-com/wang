@@ -85,6 +85,8 @@ impl UnitAwait {
         let channel = |ty: &Type| matches!(ty,Type::Channel(t) if **t == Type::Int(IntTy::I64));
         let scalar = |ty: &Type| ContinuationPlan::slot(ty) == Some(ResumeSlot::Scalar);
         match (sites, worker.params.as_slice()) {
+            (1, [(_, Task)]) => Some(&[0]),
+            (1, [(_, Task), (_, Task), (_, output)]) if channel(output) => Some(&[0]),
             (1, _) if Self::scoped_owner(worker) => Some(&[0]),
             (1, [(_, Task), (_, handle), rest @ ..])
                 if (owner(handle)
@@ -208,6 +210,10 @@ impl UnitAwait {
             || project.continuation(&worker.key) != Some(plan)
             || !project.may_unwind_fallible_task(&worker.key)
             || plan.unit_await.as_ref() != Some(self)
+            || (plan.requires_nested_drain()
+                && !project.async_drain_for(&worker.key).is_some_and(|owner| {
+                    owner.parent_key() == worker.key || owner.leaf_key() == worker.key
+                }))
             || plan.child_start.is_some()
             || plan.deadline_start.is_some()
             || plan.counted_loop.is_some()
