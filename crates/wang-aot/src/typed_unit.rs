@@ -1,6 +1,7 @@
 //! Checked Unit consumers register the first captured Task immediately.
 //! Later waits rearm the same frame at the authenticated PC, never replaying
 //! the receiver or falling back to a synchronous Join.
+mod graph;
 use super::*;
 use wang_core::ir::{ContinuationPlan, ResumeEdge, ResumeSlot, TaskOutcomeCase, RESUME_SPILLS};
 
@@ -16,9 +17,9 @@ const MAXIMUM_EDGES: i64 = 0x0080_4020_1008_0402;
 const SELECT_EDGES: i64 = 0x0008_0806;
 
 pub(super) fn conditional(project: &CheckedProject, key: &str) -> bool {
-    project
-        .continuation(key)
-        .is_some_and(|plan| plan.unit_await.is_some() && plan.sites.len() == 4)
+    project.continuation(key).is_some_and(|plan| {
+        plan.unit_await.is_some() && (plan.sites.len() == 4 || graph::candidate(plan))
+    })
 }
 
 // These are private callback controls, not nominal tags, status Booleans
@@ -168,6 +169,9 @@ impl AotCompiler<'_> {
         }
         if plan.sites.len() == 4 {
             return self.conditional_unit_targets(worker, plan);
+        }
+        if graph::candidate(plan) {
+            return graph::targets(self.program, worker, plan);
         }
         // The third site may legitimately observe slot zero again. Its
         // selector word then equals a pair's; only the complete graph binds it.

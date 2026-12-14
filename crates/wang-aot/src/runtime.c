@@ -43,6 +43,12 @@
 #define WANG_UNIT_SELECT_EDGES 0x00080806ull
 #define WANG_UNIT_SELECT_OWNER WANG_RESUME_UNIT_CHAIN
 #define WANG_UNIT_SELECT_LAST (WANG_RESUME_UNIT_CHAIN | (8ull << WANG_RESUME_SELECTOR_BITS) | (3ull << 6))
+/* Consecutive decisions at PC1 and PC4. Only the owning graph has
+ * the extra PC7->8 edge. Neither shape uses the single-Task code. */
+#define WANG_UNIT_GRAPH_OWNER (WANG_RESUME_UNIT_FLAG | 0x70924ull)
+#define WANG_UNIT_GRAPH_LAST (WANG_RESUME_UNIT_FLAG | 0xf3924ull)
+#define WANG_UNIT_GRAPH_EDGES 0x0000404030080806ull
+#define WANG_UNIT_GRAPH_OWNER_EDGES (WANG_UNIT_GRAPH_EDGES | (1ull << 55))
 /* Seven forward edges, PC1->2 through PC7->8; the last row is empty. */
 #define WANG_UNIT_MAXIMUM_EDGES 0x0080402010080402ull
 /* Admission only: codes 0..2 in bits 41..42 count captures after two
@@ -2650,6 +2656,28 @@ static FsTaskRec *fs_resume_target(FsResume *frame) {
     return (FsTaskRec *)(fs_size_t)frame->slots[wang_resume_selected_slot(frame->targets, (unsigned)frame->pc, frame->remaining)];
 }
 
+static int fs_unit_graph(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
+    return (targets == WANG_UNIT_GRAPH_OWNER && sites == 8 && edges == WANG_UNIT_GRAPH_OWNER_EDGES)
+        || (targets == WANG_UNIT_GRAPH_LAST && sites == 7 && edges == WANG_UNIT_GRAPH_EDGES);
+}
+
+/* Validate the incoming epoch before touching even an already settled
+ * target. A rejected second decision cannot publish a partial owner set.
+ * The generated callback remains the sole owner of all retain/release ops. */
+static int fs_graph_epoch(FsResume *frame) {
+    fs_i64 pc = frame->pc;
+    int owned = frame->targets == WANG_UNIT_GRAPH_OWNER;
+    fs_i64 expected = pc == 1 ? 0 : pc <= 4 ? (owned ? 7 : 1) :
+        !owned ? 3 : pc <= 7 ? 63 : 127;
+    fs_i64 *spill = frame->slots + WANG_RESUME_CAPTURES;
+    if (spill[WANG_RESUME_SPILLS] != expected) return 0;
+    /* Both retained roots are clones of the same capture. Lexical clones
+     * belong to their arms and may never occupy a shared frame slot. */
+    if (owned && (((expected & 2) && spill[1] != frame->slots[3]) ||
+                  ((expected & 16) && spill[4] != frame->slots[3]))) return 0;
+    return 1;
+}
+
 /* Positive: linked/queued. Zero: already cancelled. Negative: selected
  * typed cycle. The latter two return ownership to the caller for discharge
  * OUTSIDE the heap gate. No delivery exists for a refused Unit dependency. */
@@ -2659,6 +2687,8 @@ static int fs_resume_arm(FsResume *frame, FsResume **ready) {
     for (FsTaskRec *scope = frame->task; scope != 0; scope = scope->parent) {
         if (scope == target) { cycle = 1; break; }
     }
+    if (fs_unit_graph(frame->targets, frame->sites, frame->edges) && !fs_graph_epoch(frame))
+        return fs_task_cancel_requested(frame->task) ? 0 : -1;
     if (frame->sites == 4 && (frame->targets & WANG_RESUME_UNIT_FLAG)) {
         /* Check the branch's root spill epoch before linking, even if
          * the selected target stays dormant forever. The generated thunk
@@ -2753,6 +2783,7 @@ static int fs_unit_route(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
     return ((targets == WANG_RESUME_CAPTURED_UNIT || targets == WANG_RESUME_UNIT_DRAIN) &&
             sites == 1 && edges == 0)
         || (targets == WANG_RESUME_CAPTURED_UNIT && sites == 8 && edges == WANG_UNIT_MAXIMUM_EDGES)
+        || fs_unit_graph(targets, sites, edges)
         || (sites == 4 && edges == WANG_UNIT_SELECT_EDGES &&
             (targets == WANG_UNIT_SELECT_OWNER || targets == WANG_UNIT_SELECT_LAST))
         || (targets == WANG_RESUME_UNIT_PAIR && sites == 2 && edges == 2)
@@ -3047,14 +3078,14 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         fs_u64 route = layout & ~WANG_UNIT_ADMISSION_BITS;
         if (!fs_unit_route(route, sites, (fs_u64)edges) || !entry || !a0) return 0;
         if (!scoped && route == WANG_RESUME_UNIT_DRAIN) return 0;
-        if (sites == 8 || leaf) {
+        if ((sites == 8 && route == WANG_RESUME_CAPTURED_UNIT) || leaf) {
             /* Same selector word as the single wait, but no second handle.
              * Never interpret the reserved code as three extra captures. */
             if (extra != 3 || owner || a1 || a2 || a3) return 0;
         } else if (!a1 || extra > 2 || (!extra && a2) || (extra < 2 && a3) ||
                    (owner && (!extra || !a2))) return 0;
-        if (sites == 4) {
-            /* Width four in both variants. Bit 43 would incorrectly
+        if (sites == 4 || fs_unit_graph(route, sites, (fs_u64)edges)) {
+            /* Width four in these variants. Bit 43 would incorrectly
              * turn the false-arm Task at slot two into an Arc. */
             if (extra != 2 || owner || !a2 || !a3) return 0;
         } else if (sites == 3) {
@@ -3115,7 +3146,8 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
             return 0; /* ownership has not transferred */
         }
     }
-    if (sites == 4 && (fs_u64)targets == WANG_UNIT_SELECT_OWNER) {
+    if ((sites == 4 && (fs_u64)targets == WANG_UNIT_SELECT_OWNER) ||
+        (sites == 8 && (fs_u64)targets == WANG_UNIT_GRAPH_OWNER)) {
         /* The checker proves a retained Arc<int> or scoped channel. Reject a registered
          * Task substituted for it without dereferencing the offered word
          * as an owner. No reference has transferred on this failure. */
