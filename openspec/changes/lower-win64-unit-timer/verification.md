@@ -68,3 +68,5 @@ cargo test -j 2 -p wang-aot --lib typed_timer::external_timer_authority_is_bound
 ```
 
 The private probe is not evidence of Rust compilation, public activation or cross-platform behavior.
+
+Combined E1 integration: see [the shared Windows evidence](../check-unit-external-timer/verification.md#combined-windows-evidence-e1-only) for the exact tested tree, freestanding COFF, focused lowering check and both VM, cold-package and self-linked image controls.

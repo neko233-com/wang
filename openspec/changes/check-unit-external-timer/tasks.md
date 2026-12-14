@@ -6,6 +6,6 @@
 
 ## 2. Joint Windows verification
 
-- [ ] 2.1 Run focused front-end and cold checks with the experiment enabled and verify rejection when disabled.
-- [ ] 2.2 Prove one-shot timer identity, cancellation, ordinary owner isolation and final drain in each backend.
-- [ ] 2.3 Compare the complete source VM, source-absent cold package and matching self-linked PE outputs for both controls under process deadlines.
+- [x] 2.1 Run focused front-end and cold checks with the experiment enabled and verify rejection when disabled.
+- [x] 2.2 Prove one-shot timer identity, cancellation, ordinary owner isolation and final drain in each backend.
+- [x] 2.3 Compare the complete source VM, source-absent cold package and matching self-linked PE outputs for both controls under process deadlines.

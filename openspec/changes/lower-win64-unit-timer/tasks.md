@@ -6,4 +6,4 @@
 ## 2. Focused evidence
 
 - [x] 2.1 Check the bounded scheduler fixture and document ownership cleanup.
-- [ ] 2.2 Rebuild runtime and check guarded source, VM, cold archive and PE in the integration lane.
+- [x] 2.2 Rebuild runtime and check guarded source, VM, cold archive and PE in the integration lane.
