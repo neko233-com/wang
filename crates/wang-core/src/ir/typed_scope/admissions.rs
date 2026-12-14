@@ -34,6 +34,7 @@ pub(super) struct Entry {
     pub(super) destination: ExprId,
     sources: Vec<ExprId>,
     choice: Option<Choice>,
+    widened_literal: Option<(ExprId, i64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,7 +114,17 @@ fn site<'a>(
     let names = args
         .iter()
         .zip(&parent.params)
-        .map(|(arg, (_, ty))| local_name(p, arg, ty))
+        .map(|(arg, (_, ty))| {
+            local_name(p, arg, ty).or_else(|| {
+                // LaunchWith has no contextual argument projection. Defer
+                // just this owner to the shared lexical initializer proof.
+                if token.is_some() && matches!(ty, Type::Arc(t) if **t == Type::Int(IntTy::I64)) {
+                    local_name(p, arg, &Type::Arc(Box::new(Type::Int(IntTy::I32))))
+                } else {
+                    None
+                }
+            })
+        })
         .collect::<Option<Vec<_>>>()?;
     Some(Site {
         names,
@@ -316,12 +327,43 @@ impl Entry {
             return None;
         }
         let mut sources = vec![target.id, effects.id];
+        let mut widened_literal = None;
         if let Some(index) = owner {
+            let [with, linked] = sites.as_slice() else {
+                return None;
+            };
+            // Both alternatives must forward this checked channel creation,
+            // not a same-typed alias or a stale initializer resolution.
+            if builtin(p, effects, "Channel.Create")?.len() != 1 {
+                return None;
+            }
             let arc = initializer(before, args[index])?;
-            if builtin(p, arc, "Arc.New")?.len() != 1
-                || p.types.get(arc.id as usize) != Some(&Type::Arc(Box::new(Type::Int(IntTy::I64))))
+            let [payload] = builtin(p, arc, "Arc.New")? else {
+                return None;
+            };
+            let initialized = p.types.get(arc.id as usize)?;
+            let projected = Type::Arc(Box::new(Type::Int(IntTy::I64)));
+            // The arms already name the same immutable local. The token arm
+            // must still see its actual type, the linked arm its formal type.
+            if p.types.get(with.proof.arguments[index] as usize) != Some(initialized)
+                || p.types.get(linked.proof.arguments[index] as usize) != Some(&projected)
             {
                 return None;
+            }
+            if initialized != &projected {
+                // Both runtimes store signed Arc payloads as i64. This is
+                // the original handle, not an allocation or a numeric cast.
+                let ExprKind::Int(value) = payload.kind else {
+                    return None;
+                };
+                if i32::try_from(value).is_err()
+                    || p.types.get(payload.id as usize) != Some(&Type::LitInt(value))
+                    || !matches!(p.resolutions.get(payload.id as usize), Some(Res::None))
+                    || initialized != &Type::Arc(Box::new(Type::Int(IntTy::I32)))
+                {
+                    return None;
+                }
+                widened_literal = Some((payload.id, value));
             }
             sources.push(arc.id);
         }
@@ -366,6 +408,7 @@ impl Entry {
             receive: receive.id,
             destination: destination.id,
             sources,
+            widened_literal,
         })
     }
 }

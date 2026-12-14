@@ -1050,6 +1050,12 @@ fn cold_scope_reproves_a_bound_observer_and_both_parent_launch_modes() {
 
     for (before, after) in [
         ("let child = suspended(", "var child = suspended("),
+        ("Arc.New(77)", "Arc.New(77 as int16)"),
+        ("Arc.New(77)", "Arc.New(77 as int32)"),
+        (
+            "let owner = Arc.New(77);",
+            "let origin = Arc.New(77); let owner = origin;",
+        ),
         ("children.Send(child)", "children.Send(target)"),
         (
             "children.Send(child)",

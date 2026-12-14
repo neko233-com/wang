@@ -577,7 +577,35 @@ fn unit_scope_does_not_trust_stale_owner_token_assignment_or_delivery() {
         assert!(proof.matches_handoff(proof.entry.create, site.id, proof.entry.receive));
         assert!(!proof.matches_handoff(proof.entry.create, site.worker_ref, proof.entry.receive));
     }
+    let d = &p.functions[proof.driver_key().unwrap()];
+    let created = initializer(&d.body.as_ref().unwrap().stmts, "owner").unwrap();
+    let [payload] = builtin(&p, created, "Arc.New").unwrap() else {
+        panic!("owner literal")
+    };
+    let owner = proof.owner_slot().unwrap();
+    let raw = with.arguments[owner];
+    let linked_use = linked.arguments[owner];
+    let narrow = Type::Arc(Box::new(Type::Int(IntTy::I32)));
+    let wide = Type::Arc(Box::new(Type::Int(IntTy::I64)));
+    assert_eq!(p.types[created.id as usize], narrow);
+    assert_eq!(p.types[raw as usize], narrow);
+    assert_eq!(p.types[linked_use as usize], wide);
+    assert_eq!(p.types[payload.id as usize], Type::LitInt(77));
+    for (id, wrong) in [
+        (raw, wide.clone()),
+        (linked_use, narrow),
+        (created.id, wide),
+        (payload.id, Type::LitInt(78)),
+    ] {
+        let mut changed = (*p).clone();
+        changed.types[id as usize] = wrong;
+        assert!(
+            !proof.matches(&changed),
+            "stale owner width or literal at {id}"
+        );
+    }
     let mut ids = vec![
+        payload.id,
         proof.operand,
         proof.captures[1],
         with.token().unwrap(),
@@ -588,7 +616,13 @@ fn unit_scope_does_not_trust_stale_owner_token_assignment_or_delivery() {
         with.arguments[proof.owner_slot().unwrap()],
         linked.arguments[proof.owner_slot().unwrap()],
     ];
-    ids.extend(proof.entry.sources.iter().copied());
+    for name in ["external", "out", "owner"] {
+        ids.push(
+            initializer(&d.body.as_ref().unwrap().stmts, name)
+                .unwrap()
+                .id,
+        );
+    }
     for id in ids {
         let mut changed = (*p).clone();
         changed.resolutions[id as usize] = Res::Global {

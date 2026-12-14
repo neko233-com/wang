@@ -1067,6 +1067,39 @@ fn unit_scope_binds_both_entries_to_one_immutable_observer_and_one_driver() {
 }
 
 #[test]
+fn unit_scope_owner_checks_the_lexical_value_and_not_just_its_type() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for init in [
+        "let owner = Arc.New(2147483647);",
+        "let owner = Arc.New(2147483648);",
+        "let owner: Arc<int> = Arc.New(77);",
+    ] {
+        let source = MODES.replace("let owner = Arc.New(77);", init);
+        let p = check(&source).unwrap();
+        let proof = p
+            .async_scope_parent(&format!("m{}::parent", p.entry))
+            .unwrap();
+        assert!(proof.matches(&p));
+    }
+    // Two indistinguishable fresh payloads still denote distinct owners.
+    let different = MODES
+        .replace(
+            "let owner = Arc.New(77);",
+            "let other = Arc.New(77); let owner = Arc.New(77);",
+        )
+        .replace(
+            "LaunchWith(token, parent, external, owner,",
+            "LaunchWith(token, parent, external, other,",
+        );
+    let errors = check(&different).unwrap_err();
+    assert!(errors
+        .iter()
+        .any(|e| e.code.as_deref() == Some("E_ASYNC_UNPROVEN")));
+}
+
+#[test]
 fn unit_scope_rejects_substitution_or_duplicate_effect_before_observation() {
     if !TYPED_ASYNC_ENABLED {
         return;
@@ -1094,6 +1127,10 @@ fn unit_scope_rejects_substitution_or_duplicate_effect_before_observation() {
         ("let child = children.Receive();","let child = children.Receive(); if false { children.Close(); }"),
         ("children: Channel<Task> = Channel.Create(1)","children: Channel<Task> = Channel.Create(2)"),
         ("let owner = Arc.New(77);","let origin = Arc.New(77); let owner = origin.Clone();"),
+        ("Arc.New(77)", "Arc.New(77 as int16)"),
+        ("Arc.New(77)", "Arc.New(77 as int32)"),
+        ("let owner = Arc.New(77);", "let raw = 77; let owner = Arc.New(raw);"),
+        ("let owner = Arc.New(77);", "let other = Arc.New(77); let owner = other;"),
         ("fn exercise_scope(","pub fn exercise_scope("),
         ("fn main() {","fn extra() { exercise_scope(0); } fn main() {"),
         ("fn main() {","fn extra() { let callback = parent; } fn main() {"),
