@@ -1,15 +1,31 @@
-//! Narrow non-retention proof for strong argument temporaries in Result.Try.
+//! Narrow non-retention proof for strong arguments of synchronous Wang observers.
 use super::{executable_body, Body, Call, CallTarget, Statement};
 use crate::ast::{Expr, ExprKind};
 use crate::checker::{CheckedProject, Res};
 use crate::types::{InlineSum, Type};
 
-pub struct ResultTemporaryCall<'a> {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Site {
+    ResultTry,
+    Direct,
+}
+
+pub struct StrongTemporaryCall<'a> {
     pub call: Call<'a>,
     pub module: usize,
     pub name: &'a str,
-    /// Argument positions in evaluation order; each carries one owned strong reference.
+    /// Positions in Call::operands() order, including an extension receiver at zero.
+    /// Each listed position carries exactly one fresh strong reference.
     pub owned: Vec<usize>,
+}
+
+/// A missing proof never authorizes a release. Unlike Result.Try, an
+/// ordinary call need not have a temporary-borrow contract to be legal.
+pub fn checked_direct_temporary_call<'a>(
+    project: &'a CheckedProject,
+    source: &'a Expr,
+) -> Option<StrongTemporaryCall<'a>> {
+    prove(project, source, Site::Direct).ok().flatten()
 }
 
 /// Only the outer call of a checked propagation operand is in this contract.
@@ -17,50 +33,54 @@ pub struct ResultTemporaryCall<'a> {
 pub fn checked_result_temporary_call<'a>(
     project: &'a CheckedProject,
     operand: &'a Expr,
-) -> Result<Option<ResultTemporaryCall<'a>>, &'a Expr> {
+) -> Result<Option<StrongTemporaryCall<'a>>, &'a Expr> {
+    prove(project, operand, Site::ResultTry)
+}
+
+fn prove<'a>(
+    project: &'a CheckedProject,
+    operand: &'a Expr,
+    site: Site,
+) -> Result<Option<StrongTemporaryCall<'a>>, &'a Expr> {
     let ExprKind::Call { args, .. } = &operand.kind else {
         return Ok(None);
     };
-    let call = resolved(project, operand);
-    let operands: Vec<_> = if let Some(call) = call {
-        call.operands().collect()
-    } else {
-        args.iter().collect()
+    let Some(call) = resolved(project, operand) else {
+        return match args.iter().find(|arg| looks_owning(project, arg)) {
+            Some(arg) => Err(arg),
+            None => Ok(None),
+        };
     };
-    let owning: Vec<_> = operands
-        .iter()
-        .copied()
+    let owning: Vec<_> = call
+        .operands()
         .enumerate()
         .filter(|(_, arg)| looks_owning(project, arg))
         .collect();
     let Some(&(_, first)) = owning.first() else {
         return Ok(None);
     };
-    let Some(
-        call @ Call {
-            target:
-                CallTarget::Function {
-                    module,
-                    name,
-                    is_extern: false,
-                },
-            ..
-        },
-    ) = call
-    else {
-        return Err(first);
+    let (module, name) = match call.target {
+        CallTarget::Function {
+            module,
+            name,
+            is_extern: false,
+        } => (module, name),
+        CallTarget::Extension { module, name, .. } if site == Site::Direct => (module, name),
+        _ => return Err(first),
     };
     let target = project
         .functions
         .get(&format!("m{module}::{name}"))
         .ok_or(first)?;
+    let result = matches!(target.ret.direct_inline_sum(), Some(InlineSum::Result(..)));
+    let marker = matches!(target.annotations.as_slice(), [a] if a.name == "extension");
     if target.is_async
-        || !target.annotations.is_empty()
+        || !(target.annotations.is_empty() || (site == Site::Direct && marker))
         || !target.type_params.is_empty()
         || target.generic_instance.is_some()
         || !target.take_params.is_empty()
         || !target.mutable_params.is_empty()
-        || !matches!(target.ret.direct_inline_sum(), Some(InlineSum::Result(..)))
+        || !(result || (site == Site::Direct && scalar(&target.ret)))
         || target
             .params
             .iter()
@@ -77,14 +97,36 @@ pub fn checked_result_temporary_call<'a>(
             return Err(arg);
         }
     }
+    if site == Site::Direct {
+        // Extension metadata has no mode bits of its own. Verify the actual
+        // declaration as well as the resolved call before using operand slots.
+        if target.is_extern
+            || target.module != module
+            || target.name != name
+            || target.params.len() != call.operands().count()
+            || call.transfers()
+            || (0..target.params.len()).any(|i| call.borrows_argument_mutably(i))
+        {
+            return Err(first);
+        }
+        // Only a checked local can accompany fresh handles as a borrowed one.
+        for (arg, (_, ty)) in call.operands().zip(&target.params) {
+            if strong(ty)
+                && !looks_owning(project, arg)
+                && !(local(project, arg) && project.types.get(arg.id as usize) == Some(ty))
+            {
+                return Err(arg);
+            }
+        }
+    }
     let body = executable_body(project, target)
         .ok()
         .flatten()
         .ok_or(first)?;
-    if !observer_body(project, body, &target.params) {
+    if !observer_body(project, body, &target.params, site) {
         return Err(first);
     }
-    Ok(Some(ResultTemporaryCall {
+    Ok(Some(StrongTemporaryCall {
         call,
         module,
         name,
@@ -158,27 +200,32 @@ fn fresh_strong(project: &CheckedProject, expr: &Expr, ty: &Type) -> bool {
     }
 }
 
-fn observer_body(project: &CheckedProject, body: &Body, params: &[(String, Type)]) -> bool {
+fn observer_body(
+    project: &CheckedProject,
+    body: &Body,
+    params: &[(String, Type)],
+    site: Site,
+) -> bool {
     let mut safe = true;
     for instruction in body.executable_prefix() {
         safe &= match &instruction.op {
             Statement::Bind { name, init } => {
                 !params.iter().any(|(param, ty)| param == name && strong(ty))
-                    && observer_value(project, init, params)
+                    && observer_value(project, init, params, site)
             }
-            Statement::Return(Some(value)) => observer_value(project, value, params),
+            Statement::Return(Some(value)) => observer_value(project, value, params, site),
             Statement::Branch {
                 condition,
                 if_true,
                 if_false,
             } => {
-                observer_value(project, condition, params)
-                    && observer_body(project, if_true, params)
+                observer_value(project, condition, params, site)
+                    && observer_body(project, if_true, params, site)
                     && if_false
                         .as_ref()
-                        .is_none_or(|other| observer_body(project, other, params))
+                        .is_none_or(|other| observer_body(project, other, params, site))
             }
-            Statement::Scope(body) => observer_body(project, body, params),
+            Statement::Scope(body) => observer_body(project, body, params, site),
             _ => false,
         };
         if !safe {
@@ -190,14 +237,19 @@ fn observer_body(project: &CheckedProject, body: &Body, params: &[(String, Type)
 
 // Only a copied scalar or a scalar Result can leave any recognized operation.
 // In particular, no bare reference formal can be used as an expression value.
-fn observer_value(project: &CheckedProject, expr: &Expr, params: &[(String, Type)]) -> bool {
+fn observer_value(
+    project: &CheckedProject,
+    expr: &Expr,
+    params: &[(String, Type)],
+    site: Site,
+) -> bool {
     let Some(ty) = project.types.get(expr.id as usize) else {
         return false;
     };
     if !scalar(ty) && !matches!(ty.direct_inline_sum(), Some(InlineSum::Result(..))) {
         return false;
     }
-    let value = |expr| observer_value(project, expr, params);
+    let value = |expr| observer_value(project, expr, params, site);
     match &expr.kind {
         ExprKind::Int(_) | ExprKind::WideInt(_) | ExprKind::Bool(_) => true,
         ExprKind::Ident(_) => local(project, expr),
@@ -208,13 +260,9 @@ fn observer_value(project: &CheckedProject, expr: &Expr, params: &[(String, Type
                 return false;
             };
             match (call.target, call.arguments()) {
-                (
-                    CallTarget::BuiltinMethod {
-                        name: "Get",
-                        receiver,
-                    },
-                    [],
-                ) => {
+                (CallTarget::BuiltinMethod { name, receiver }, [])
+                    if name == "Get" || (site == Site::Direct && name == "StrongCount") =>
+                {
                     let ExprKind::Ident(name) = &receiver.kind else {
                         return false;
                     };
