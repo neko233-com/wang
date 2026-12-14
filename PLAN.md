@@ -93,7 +93,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S18** [限定泛型槽](openspec/changes/infer-qualified-generic-free-functions/verification.md)：受限普通自由函数按具体类型实例化；错误的 U → T 在源码拒绝，不包括通用约束或泛型类。
 - [x] **S19** [布尔值转整数](openspec/changes/align-checked-bool-integer-casts/verification.md)：八种整数目标均为 false→0 / true→1，且只求值一次。源码 VM、归档和 Windows PE 一致。
 - [x] **S20** [反射字段初始化](openspec/changes/prove-reflection-field-defaults/verification.md)：会产生半初始化对象的类在检查阶段或 VM 分配前拒绝，不是通用非空数据流。
-- [x] **S21** [源码监听内容失效](openspec/changes/watch-source-content/verification.md)：同尺寸同时间戳的改动仍重查；未改模块复用，冷／热结果一致，不覆盖归档热更或增量延迟门槛。
+- [x] **S21** [源码监听内容失效](openspec/changes/archive/2026-12-14-watch-source-content/verification.md)：同尺寸同时间戳的改动仍重查；未改模块复用，冷／热结果一致，不覆盖归档热更或增量延迟门槛。
 - [x] **S22** [退休字段的类型约束](openspec/changes/pin-retired-record-wire-types/verification.md)：真实 C 宿主接受旧字节，拒绝改标签并保留活状态；不是任意迁移。
 - [x] **S23** [原生目标配置查询](openspec/changes/centralize-native-target-catalog/verification.md)：CLI 与 AOT 共用目标别名和工具链选择；实测 win64 生成 PE。其余目标只列配置，游戏主机预留。
 
