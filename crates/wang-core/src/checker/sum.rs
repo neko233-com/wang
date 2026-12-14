@@ -122,7 +122,7 @@ impl Checker {
     ) -> Type {
         let layout = match (family, args) {
             (InlineFamily::Option, [payload]) => {
-                SumPayload::from_type(&self.resolve_type(payload, module)).map(InlineSum::Option)
+                SumPayload::from_option_type(&self.resolve_type(payload, module)).map(InlineSum::Option)
             }
             (InlineFamily::Result, [ok, err]) => {
                 let ok = SumPayload::from_type(&self.resolve_type(ok, module));
@@ -138,18 +138,13 @@ impl Checker {
     }
 
     fn reject_sum_payload(&mut self, module: usize, span: Span, family: InlineFamily) -> Type {
-        let (code, name) = match family {
-            InlineFamily::Option => ("E_OPTION_PAYLOAD", "Option<P>"),
-            InlineFamily::Result => ("E_RESULT_PAYLOAD", "Result<Ok, Err>"),
+        let (code, name, extra) = match family {
+            InlineFamily::Option => ("E_OPTION_PAYLOAD", "Option<P>", ", or uint64"),
+            InlineFamily::Result => ("E_RESULT_PAYLOAD", "Result<Ok, Err>", ""),
         };
-        self.error_code(
-            module,
-            span,
-            code,
-            format!(
-                "{name} requires bool or signed/unsigned 8-, 16-, or 32-bit scalar payload types"
-            ),
-        );
+        self.error_code(module, span, code, format!(
+            "{name} requires bool or signed/unsigned 8-, 16-, or 32-bit scalar payload types{extra}"
+        ));
         Type::Error
     }
 
@@ -192,7 +187,7 @@ impl Checker {
             let actual = self.check_expr(expr, None);
             let payload = if matches!(actual, Type::LitInt(_)) {
                 SumPayload::Signed(SumWidth::W32)
-            } else if let Some(payload) = SumPayload::from_type(&actual) {
+            } else if let Some(payload) = SumPayload::from_option_type(&actual) {
                 payload
             } else if actual.is_error() {
                 return Type::Error;
@@ -212,7 +207,7 @@ impl Checker {
                 // Keep the original sign until the width check. Otherwise a
                 // contextual unsigned lane treats -1 as unsigned arithmetic.
                 // An explicit numeric cast still has its normal wrap rules.
-                let actual = if matches!(payload, SumPayload::Unsigned(_)) && signed_literal {
+                let actual = if payload.is_unsigned() && signed_literal {
                     let literal = self.check_expr(expr, None);
                     self.coerce(expr, literal, &expected)
                 } else {

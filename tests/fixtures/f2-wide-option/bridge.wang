@@ -1,0 +1,22 @@
+pub fn forward(input: Option<uint64>) -> Option<uint64> {
+    var local = input;
+    local = match (local) {
+        Option.Some(value) => Option.Some(value),
+        Option.None() => Option.None(),
+    };
+    return local;
+}
+
+pub fn choose(present: bool, value: uint64) -> Option<uint64> {
+    if (present) {
+        return Option.Some(value);
+    }
+    return Option.None();
+}
+
+pub fn read(input: Option<uint64>, fallback: uint64) -> uint64 {
+    return match (input) {
+        Option.Some(value) => value,
+        Option.None() => fallback,
+    };
+}

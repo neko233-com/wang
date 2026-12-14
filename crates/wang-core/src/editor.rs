@@ -235,7 +235,12 @@ fn inline_payload_name(subject: Option<&str>, variant: crate::types::InlineVaria
         }
     };
     let ty = Type::from_name(payload.trim())?;
-    SumPayload::from_type(&ty).map(|codec| codec.ty().to_string())
+    let codec = if variant == InlineVariant::Some {
+        SumPayload::from_option_type(&ty)
+    } else {
+        SumPayload::from_type(&ty)
+    }?;
+    Some(codec.ty().to_string())
 }
 
 impl Builder {

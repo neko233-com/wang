@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value as JsonValue;
 
-use crate::types::{InlineFamily, InlineSum, InlineVariant, SumPayload};
+use crate::types::{InlineFamily, InlineSum, InlineVariant, SumCarrier, SumPayload};
 
 /// Fixed layout of the vector payload, independent of the VM's tagged Value.
 #[repr(C, align(16))]
@@ -120,12 +120,13 @@ pub struct ArenaRefInner {
     pub index: usize,
 }
 
-/// A checked scalar sum carries its shape and canonical word inline; neither
-/// variant carries a heap allocation or a nullable reference.
+/// A checked scalar sum carries its shape, payload and (for a split carrier)
+/// independent tag inline. Narrow sums still keep their original word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InlineSumValue {
     layout: InlineSum,
     word: u64,
+    split_tag: bool,
 }
 
 impl InlineSumValue {
@@ -135,24 +136,40 @@ impl InlineSumValue {
             (None, None) => 0,
             (Some(SumPayload::Bool), Some(Value::Bool(value))) => u64::from(*value),
             (Some(codec @ SumPayload::Signed(_)), Some(Value::Int(value))) => *value as u64 & codec.mask(),
-            (Some(codec @ SumPayload::Unsigned(_)), Some(Value::UInt(value))) => *value & codec.mask(),
+            (Some(codec), Some(Value::UInt(value))) if codec.is_unsigned() => *value & codec.mask(),
             _ => return None,
         };
-        Some(Self { layout, word: layout.tag(variant) | bits })
+        let (word, split_tag) = match layout.carrier() {
+            SumCarrier::Packed { .. } => (layout.tag(variant) | bits, false),
+            SumCarrier::SplitU64 => (bits, variant.is_high_tag()),
+        };
+        Some(Self { layout, word, split_tag })
     }
 
     pub fn layout(self) -> InlineSum { self.layout }
 
+    /// The packed word, or the full low payload word of a split carrier.
     pub fn bits(self) -> u64 { self.word }
 
-    pub fn variant(self) -> InlineVariant { self.layout.variant(self.word) }
+    /// A split carrier has an independent logical tag word.
+    pub fn split_words(self) -> Option<(u64, u64)> {
+        matches!(self.layout.carrier(), SumCarrier::SplitU64)
+            .then_some((self.word, u64::from(self.split_tag)))
+    }
+
+    pub fn variant(self) -> InlineVariant {
+        match self.layout.carrier() {
+            SumCarrier::Packed { .. } => self.layout.variant(self.word),
+            SumCarrier::SplitU64 => self.layout.family().variants()[usize::from(self.split_tag)],
+        }
+    }
 
     pub fn payload(self) -> Option<Value> {
         let codec = self.layout.payload(self.variant())?;
         let bits = self.word & codec.mask();
         Some(match codec {
             SumPayload::Bool => Value::Bool(bits != 0),
-            SumPayload::Unsigned(_) => Value::UInt(bits),
+            SumPayload::Unsigned(_) | SumPayload::Unsigned64 => Value::UInt(bits),
             SumPayload::Signed(_) => {
                 let shift = 64 - codec.bits();
                 Value::Int(((bits << shift) as i64) >> shift)

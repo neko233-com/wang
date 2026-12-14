@@ -51,6 +51,7 @@ mod pointer;
 mod reflection;
 mod simd;
 mod value_struct;
+mod wide_sum;
 mod linq;
 
 const RUNTIME_C: &str = include_str!("runtime.c");
@@ -321,7 +322,10 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
     Ok(Some(match ty {
         Type::Void => return Ok(None),
         Type::Bool => ClTy::I8,
-        Type::InlineSum(_) => ClTy::I64,
+        Type::InlineSum(layout) => match layout.carrier() {
+            wang_core::types::SumCarrier::Packed { .. } => ClTy::I64,
+            wang_core::types::SumCarrier::SplitU64 => ClTy::I32x4,
+        },
         Type::Int32x4 => ClTy::I32x4,
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
@@ -2597,7 +2601,7 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let ty = self.expr_type(expr.id)?;
         simd::check_type(&ty)?;
-        let vector = ty == Type::Int32x4 || self.is_value_type(&ty);
+        let vector = ty == Type::Int32x4 || self.is_value_type(&ty) || wide_sum::uses_carrier(&ty);
         let single = matches!(ty, Type::Float(wang_core::types::FloatTy::F32));
         let value = self.lower_expr(builder, state, expr, ty)?;
         // Coercion to any or an erased generic can change the checked type
@@ -3157,6 +3161,17 @@ impl<'a> AotCompiler<'a> {
                 Ok(result)
             }
             CallTarget::InlineSum { variant, layout } => {
+                use wang_core::types::{InlineVariant, SumCarrier};
+                if layout.carrier() == SumCarrier::SplitU64 {
+                    let bits = match (variant, args) {
+                        (InlineVariant::None, []) => None,
+                        (InlineVariant::Some, [arg]) => {
+                            Some(self.emit_call_operand(builder, state, arg, types::I64)?)
+                        }
+                        _ => return Err("AOT invalid checked split Option constructor".into()),
+                    };
+                    return Ok(wide_sum::pack(builder, bits));
+                }
                 let tag = builder.ins().iconst(types::I64, layout.tag(variant) as i64);
                 match (layout.payload(variant), args) {
                     (None, []) => Ok(tag),
@@ -4637,6 +4652,12 @@ impl<'a> AotCompiler<'a> {
         }
         if self.is_value_type(lhs_ty) || self.is_value_type(rhs_ty) {
             return Err("AOT does not support binary operators on value structs".into());
+        }
+        if wide_sum::uses_carrier(lhs_ty) || wide_sum::uses_carrier(rhs_ty) {
+            if lhs_ty != rhs_ty || !matches!(op, BinOp::Eq | BinOp::Ne) {
+                return Err("AOT split Option only supports same-shape equality".into());
+            }
+            return Ok(wide_sum::compare(builder, lhs, rhs, op == BinOp::Eq));
         }
         if *lhs_ty == Type::Int32x4 || *rhs_ty == Type::Int32x4 {
             if lhs_ty != rhs_ty || !matches!(op, BinOp::Eq | BinOp::Ne) {

@@ -1,0 +1,51 @@
+import "fixtures/f2-wide-option/bridge.wang" as bridge;
+
+var producer_calls: int32 = 0;
+
+fn observe(value: uint64) -> uint64 {
+    producer_calls += 1;
+    return value;
+}
+
+@test
+fn full_width_option_distinguishes_presence_at_every_payload_extreme() {
+    let low: uint64 = 4294967295;
+    let high: uint64 = (9223372036854775807 as uint64) + 1;
+    let largest: uint64 = (-1) as uint64;
+    let empty: Option<uint64> = Option.None();
+    let zero: Option<uint64> = Option.Some(0);
+    let max = Option.Some(largest);
+    Assert(empty != zero);
+    Assert(empty != max);
+    Assert(zero != max);
+    Assert(bridge.forward(empty) == empty);
+    Assert(bridge.forward(zero) == zero);
+    Assert(bridge.forward(max) == max);
+    AssertEq(bridge.read(bridge.choose(false, largest), 17), 17);
+    AssertEq(bridge.read(bridge.choose(true, low), 17), low);
+    AssertEq(bridge.read(bridge.choose(true, high), 17), high);
+    AssertEq(bridge.read(bridge.choose(true, largest), 17), largest);
+}
+
+@test
+fn full_width_option_matches_the_typed_payload_and_evaluates_once() {
+    let maximum: uint64 = (-1) as uint64;
+    producer_calls = 0;
+    var result = Option.Some(observe(maximum));
+    let remembered = result;
+    result = bridge.choose(false, maximum);
+    let selected = match (bridge.forward(remembered)) {
+        Option.Some(value) if (value == maximum) => value,
+        Option.Some(fallback) => fallback - 1,
+        Option.None() => 0,
+    };
+    AssertEq(selected, maximum);
+    AssertEq(producer_calls, 1);
+    Assert(remembered != result);
+}
+
+fn main() {
+    full_width_option_distinguishes_presence_at_every_payload_extreme();
+    full_width_option_matches_the_typed_payload_and_evaluates_once();
+    Io.Println("full width Option passed");
+}

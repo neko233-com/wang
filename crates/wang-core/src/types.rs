@@ -131,6 +131,8 @@ pub enum SumPayload {
     Bool,
     Signed(SumWidth),
     Unsigned(SumWidth),
+    /// Full unsigned lane, only selected by a checked Option payload.
+    Unsigned64,
 }
 
 impl SumPayload {
@@ -148,6 +150,18 @@ impl SumPayload {
         })
     }
 
+    pub fn from_option_type(ty: &Type) -> Option<Self> {
+        if *ty == Type::UInt(UIntTy::U64) {
+            Some(Self::Unsigned64)
+        } else {
+            Self::from_type(ty)
+        }
+    }
+
+    pub const fn is_unsigned(self) -> bool {
+        matches!(self, Self::Unsigned(_) | Self::Unsigned64)
+    }
+
     pub const fn ty(self) -> Type {
         use SumWidth::*;
         match self {
@@ -158,18 +172,30 @@ impl SumPayload {
             Self::Unsigned(W8) => Type::UInt(UIntTy::U8),
             Self::Unsigned(W16) => Type::UInt(UIntTy::U16),
             Self::Unsigned(W32) => Type::UInt(UIntTy::U32),
+            Self::Unsigned64 => Type::UInt(UIntTy::U64),
         }
     }
 
     pub const fn bits(self) -> u8 {
-        match self { Self::Bool => 1, Self::Signed(width) | Self::Unsigned(width) => width as u8 }
+        match self {
+            Self::Bool => 1,
+            Self::Signed(width) | Self::Unsigned(width) => width as u8,
+            Self::Unsigned64 => 64,
+        }
     }
 
-    pub const fn mask(self) -> u64 { (1u64 << self.bits()) - 1 }
+    pub const fn mask(self) -> u64 { u64::MAX >> (64 - self.bits()) }
 }
 
-/// Checked layout: canonical low payload bits and one tag above the widest
-/// lane. Shape (including signedness) is checked, not inferred from the word.
+/// Shape is independent of storage: both backends consume the checked carrier,
+/// never decide whether a raw scalar bit is a tag from the spelling of a call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SumCarrier {
+    Packed { tag_mask: u64 },
+    SplitU64,
+}
+
+/// Checked, unboxed inline sum. Existing narrow layouts keep their one word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum InlineSum {
     Option(SumPayload),
@@ -217,11 +243,25 @@ impl InlineSum {
         match self { Self::Option(_) => InlineFamily::Option, Self::Result(..) => InlineFamily::Result }
     }
 
-    pub fn tag_mask(self) -> u64 {
-        1u64 << match self {
+    pub fn carrier(self) -> SumCarrier {
+        let width = match self {
             Self::Option(payload) => payload.bits(),
             Self::Result(ok, err) => ok.bits().max(err.bits()),
+        };
+        if width == 64 {
+            SumCarrier::SplitU64
+        } else {
+            SumCarrier::Packed { tag_mask: 1u64 << width }
         }
+    }
+
+    /// The tag of an existing one-word specialization. A split carrier has
+    /// no tag bit in its payload word.
+    pub fn tag_mask(self) -> u64 {
+        let SumCarrier::Packed { tag_mask } = self.carrier() else {
+            panic!("a split inline sum does not carry a tag in the payload word");
+        };
+        tag_mask
     }
 
     pub fn tag(self, variant: InlineVariant) -> u64 {
