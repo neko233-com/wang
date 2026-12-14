@@ -22,6 +22,13 @@ use crate::host::StdHost;
 use crate::interp::{SendValue, Vm};
 
 #[cfg(not(target_arch = "wasm32"))]
+mod invocation;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use invocation::RootInvocation;
+#[cfg(not(target_arch = "wasm32"))]
+use invocation::Admission;
+
+#[cfg(not(target_arch = "wasm32"))]
 struct State {
     pending: AtomicUsize,
     lock: Mutex<()>,
@@ -62,8 +69,8 @@ struct Job {
     cancel: Option<Arc<crate::builtins::TaskCancellation>>,
     task_id: Option<i64>,
     fallible: bool,
-
     ticket: FinishGuard,
+    admission: Option<Admission>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -513,7 +520,8 @@ impl Scheduler {
         name: String,
         args: Vec<SendValue>,
     ) {
-        self.submit_job(program, module, name, args, None, None, false);
+        // Explicitly detached work does not inherit an invocation.
+        self.submit_job(program, module, name, args, None, None, false, None);
     }
 
     pub(crate) fn submit_task(
@@ -525,6 +533,7 @@ impl Scheduler {
         task_id: i64,
         cancel: Arc<crate::builtins::TaskCancellation>,
         fallible: bool,
+        admission: Option<Admission>,
     ) {
         self.submit_job(
             program,
@@ -534,6 +543,7 @@ impl Scheduler {
             Some(cancel),
             Some(task_id),
             fallible,
+            admission,
         );
     }
 
@@ -546,6 +556,7 @@ impl Scheduler {
         cancel: Option<Arc<crate::builtins::TaskCancellation>>,
         task_id: Option<i64>,
         fallible: bool,
+        admission: Option<Admission>,
     ) {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
@@ -557,8 +568,8 @@ impl Scheduler {
             cancel,
             task_id,
             fallible,
-
             ticket: FinishGuard(self.clone(), false),
+            admission,
         };
         self.enqueue(Work::Ordinary(job));
     }
@@ -580,6 +591,7 @@ impl Scheduler {
                 args,
                 task_id,
                 mut ticket,
+                admission,
                 ..
             }) => {
                 drop(args);
@@ -591,8 +603,26 @@ impl Scheduler {
                     eprintln!("[wang] could not admit a coroutine");
                 }
                 drop(ticket);
+                drop(admission);
             }
         }
+    }
+
+    /// A snapshot for refusing reuse, never a reason to wait for another
+    /// invocation. The trial cannot certify a timer's post-finish callback.
+    pub(crate) fn reusable_after_failure(&self) -> bool {
+        if self.state.pending.load(Ordering::SeqCst) != 0 {
+            return false;
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self.timers.get().is_some() {
+            return false;
+        }
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self.local_io.get().is_some() {
+            return false;
+        }
+        true
     }
 
     fn finish(&self) {
@@ -692,6 +722,10 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 continue;
             }
         };
+        // Reverse drop order: publish task terminal state, release the
+        // scheduler pending ticket, then signal invocation quiescence.
+        let admission = job.admission;
+        let owner = admission.as_ref().map(Admission::owner);
         let _guard = job.ticket;
         let task_id = job.task_id;
         let _task_guard = TaskFinishGuard(task_id);
@@ -699,6 +733,12 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             let mut vm = Vm::<StdHost>::new(StdHost::new());
             vm.attach_scheduler(job.scheduler.clone());
             vm.mark_worker();
+            if let Some(owner) = owner {
+                if job.cancel.as_ref().is_some_and(|flag| flag.is_cancelled()) {
+                    return;
+                }
+                vm.inherit_root(owner);
+            }
             vm.set_profiler_tag(format!("worker-{index}"));
             let cancel = job.cancel.clone();
             if let Some(flag) = &cancel {

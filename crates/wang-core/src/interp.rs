@@ -347,6 +347,12 @@ pub struct Vm<H: Host> {
     #[cfg(not(target_arch = "wasm32"))]
     scheduler: Option<Arc<crate::scheduler::Scheduler>>,
     #[cfg(not(target_arch = "wasm32"))]
+    root_owner: Option<Arc<crate::scheduler::RootInvocation>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    failed_root: Option<Arc<crate::scheduler::RootInvocation>>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) root_budget: Option<std::time::Duration>,
+    #[cfg(not(target_arch = "wasm32"))]
     in_worker: bool,
     #[cfg(target_arch = "wasm32")]
     coroutines: VecDeque<WebCoroutine>,
@@ -393,6 +399,12 @@ impl<H: Host> Vm<H> {
             #[cfg(not(target_arch = "wasm32"))]
             scheduler: None,
             #[cfg(not(target_arch = "wasm32"))]
+            root_owner: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            failed_root: None,
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            root_budget: None,
+            #[cfg(not(target_arch = "wasm32"))]
             in_worker: false,
             #[cfg(target_arch = "wasm32")]
             coroutines: VecDeque::new(),
@@ -423,6 +435,12 @@ impl<H: Host> Vm<H> {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn mark_worker(&mut self) {
         self.in_worker = true;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn inherit_root(&mut self, owner: Arc<crate::scheduler::RootInvocation>) {
+        debug_assert!(self.in_worker && self.root_owner.is_none());
+        self.root_owner = Some(owner);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -825,6 +843,8 @@ impl<H: Host> Vm<H> {
         preserve_hot: bool,
         policy: ReloadPolicy,
     ) -> Result<(), Vec<Diagnostic>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_root_reuse()?;
         #[cfg(target_arch = "wasm32")]
         if project.uses_resumable_tasks() {
             return Err(vec![Diagnostic::error_code(
@@ -989,6 +1009,9 @@ impl<H: Host> Vm<H> {
         if let Some(sink) = &self.analysis {
             sink.set_heap(crate::value::heap_live_count());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = self.run_invocation();
+        #[cfg(target_arch = "wasm32")]
         let result = self.run_inner();
         if let Some(sink) = &self.analysis {
             let elapsed_ms = self
@@ -1022,6 +1045,51 @@ impl<H: Host> Vm<H> {
             }
         }
         result
+    }
+
+    // Isolated native VM trial. Only ordinary handled launches participate;
+    // top-level host calls, deadline/continuation ownership and reentrancy
+    // need separate proofs before this can become the default.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_invocation(&mut self) -> Result<i32, Vec<Diagnostic>> {
+        self.check_root_reuse()?;
+        let budget = (option_env!("WANG_VM_ROOT_QUIESCENCE") == Some("1"))
+            .then_some(std::time::Duration::from_secs(5));
+        #[cfg(test)]
+        let budget = self.root_budget.or(budget);
+        let Some(budget) = budget else { return self.run_inner() };
+        if self.in_worker || self.root_owner.is_some() {
+            return self.run_inner();
+        }
+        let owner = Arc::new(crate::scheduler::RootInvocation::default());
+        self.root_owner = Some(owner.clone());
+        // The internal reload sentinel is consumed by run_inner, not here.
+        let mut result = self.run_inner();
+        self.root_owner = None;
+        if let Err(diagnostics) = &mut result {
+            let drained = owner.close_and_wait(std::time::Instant::now() + budget);
+            self.failed_root = Some(owner);
+            if !drained {
+                diagnostics.push(Diagnostic::error_plain(
+                    "root cleanup timed out; owned work has not retired",
+                ));
+            } else if let Err(more) = self.check_root_reuse() {
+                diagnostics.extend(more);
+            }
+        }
+        result
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_root_reuse(&mut self) -> Result<(), Vec<Diagnostic>> {
+        let Some(owner) = &self.failed_root else { return Ok(()) };
+        if !owner.is_quiet() || self.scheduler.as_ref().is_some_and(|s| !s.reusable_after_failure()) {
+            return Err(vec![Diagnostic::error_plain(
+                "VM reuse refused: previous root failure has unretired work or unverified services",
+            )]);
+        }
+        self.failed_root = None;
+        Ok(())
     }
 
     // A checked library is a valid hosted project, not necessarily a runnable
@@ -1083,6 +1151,11 @@ impl<H: Host> Vm<H> {
                     continue;
                 }
                 Err(err) => {
+                    // Keep the exact primary error before requesting cancellation.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if self.root_owner.is_some() {
+                        return Err(vec![err.diagnostic(&project)]);
+                    }
                     self.join_coroutines();
                     return Err(vec![err.diagnostic(&project)]);
                 }
@@ -1096,6 +1169,8 @@ impl<H: Host> Vm<H> {
         name: &str,
         args: Vec<Value>,
     ) -> Result<Value, Vec<Diagnostic>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_root_reuse()?;
         let Some(project) = self.project.clone() else {
             return Err(vec![Diagnostic::error_plain("no program loaded")]);
         };
@@ -1853,8 +1928,16 @@ impl<H: Host> Vm<H> {
             let Some(program) = self.project.clone() else {
                 return Err(RuntimeError::new(module, span, "no program loaded"));
             };
+            // Reserve before creating a task, linking a scoped child, or
+            // handing anything to a worker. A closed owner cannot escape.
+            let mut admission = self.root_owner.as_ref().map(|owner| {
+                owner.reserve().ok_or_else(|| RuntimeError::new(module, span, "root admission closed"))
+            }).transpose()?;
             let scheduler = self.ensure_scheduler();
             let (task_id, flag) = crate::builtins::create_task_state(cancel, parent, scheduler.identity());
+            if let Some(ticket) = &mut admission {
+                ticket.bind(&flag);
+            }
             scheduler.submit_task(
                 program,
                 target.module,
@@ -1863,6 +1946,7 @@ impl<H: Host> Vm<H> {
                 task_id,
                 flag,
                 fallible,
+                admission,
             );
             let _ = args;
             Ok(crate::builtins::task_object(task_id))
