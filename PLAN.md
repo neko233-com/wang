@@ -146,7 +146,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 - [x] **S44** [寄存器 VM 的有符号区间循环](openspec/changes/execute-checked-register-ranges/verification.md)：验证受控回边和所有入边的初始化，实测局部赋值、嵌套 break／continue 和提前返回；Windows 源码、归档与 PE 精确一致。while、无符号区间和 Task 仍不在该路径。
 
-- [x] **S45** [源码监听检查复用](openspec/changes/checked-source-watch-session/verification.md)：重新验证来源、锁文件和权限后，等价输入复用同一已检查生成；7 模块的本机调试样例，9 次未选配置修改跳过检查。不是长期磁盘缓存或整体 p95 门槛。
+- [x] **S45** [源码监听检查复用](openspec/changes/archive/2026-12-14-checked-source-watch-session/verification.md)：重新验证来源、锁文件和权限后，等价输入复用同一已检查生成；7 模块的本机调试样例，9 次未选配置修改跳过检查。不是长期磁盘缓存或整体 p95 门槛。
 - [x] **S46** [具体类的反射字段写入](openspec/changes/check-literal-reflected-field-writes/verification.md)：字面量字段名按实际声明校验类型、宽度和只读权限，输入只求值一次；不存在的字段不修改对象。不是动态反射或未知接收者的保证。
 - [x] **S47** [寄存器 VM 的 while](openspec/changes/execute-checked-register-while/verification.md)：布尔条件每轮重新求值，验证器证明条件支配和寄存器初始化；Windows 源码与归档各观察到 16 次寄存器调用，输出与真实 PE 一致。
 - [x] **S48** [严格有符号十进制](openspec/changes/parse-checked-signed-decimal/verification.md)：32／64 位按各自边界严格解析，支持定义的 Unicode 首尾空白；VM ／默认 PE 对 68 组无效对照均拒绝，不改变浮点解析。
@@ -183,6 +183,9 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S78** [寄存器标量 match](openspec/changes/execute-checked-register-match/verification.md)：有限的整数／布尔、末尾无守卫通配和已受检的守卫共用 MatchPlan。主体只求值一次，未选分支不执行，错误不重跑；测试中源码和归档各有 16 次寄存器调用，输出与实际默认 PE 一致。未扩展任意模式或公开字节码。
 - [x] **S79** [受检关联 Task 的失败](openspec/changes/recover-checked-scoped-task-leaves/verification.md)：Windows 上符合条件的 LaunchScoped 叶函数把 Failed 汇入父任务而不取消兄弟；父级随后取消时，等待的兄弟收到取消，父级仍保留此前的失败。相同叶函数的普通 Launch 保持无关联，未扩大到通用取消竞态、所有任务或公开 ABI。
 - [x] **S80** [受检浮点除余不会 panic](openspec/changes/prove-nontrapping-float-divrem/tasks.md)：NoPanic 接受已检查的 float32／float64 除法、取余及局部复合赋值；IEEE 无穷／NaN 等既有结果不变，整数未知除数、NaN 有序比较及调用副作用仍分开检查。Windows 源码、归档与默认 PE 位结果一致。
+- [x] **S81** [只读字节窗口的标量 match](openspec/changes/admit-checked-match-in-read-windows/verification.md)：现有受检窗口读取器复用精确的整数／布尔 MatchPlan，静态审查所有语法分支及守卫，要求末尾无守卫通配。Windows 源码、归档和默认 PE 输出一致；同一缓冲区的 64 次匹配不增加 Wang 原生分配计数。未扩大借用、布局或公开 ABI。
+- [x] **S82** [词法关键字契约](openspec/changes/pin-canonical-keyword-contract/tasks.md)：锁定 29 个保留拼写、`val` 与 `let` 共用标记、`go` 保持标识符、`func` 只在相应语法位置作为可选标记。十个数值短名仍提示规范全称；Windows VM／默认 PE 正例一致，六个非法输入的诊断逐字节相同。没有改变调度或语言语义。
+- [x] **S83** [源文件热更：首次缺失依赖恢复](openspec/changes/recover-missing-local-watch-import/verification.md)：在同一目录补存可解析的本地 `.wang` 依赖，可从原失败尝试触发重新加载；候选检查失败时保留原 VM 和热状态，删除依赖边后不持续探测旧文件。只监测符合条件的缺失叶文件是否出现，不扩大包、Git 或目录监测。
 
 ## 4. 语言先行的执行路线与开发约束
 
