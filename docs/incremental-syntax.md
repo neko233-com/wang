@@ -10,3 +10,6 @@ with least recently used eviction. Oversized inputs and syntax errors are not
 retained. File-change detection is still based on metadata. One-shot builds
 and archive watch do not retain this cache. This is neither incremental type
 checking nor a persistent native artifact cache.
+
+For persistent native object reuse on Windows x64, see the separate
+[opt-in object cache](native-object-cache.md).

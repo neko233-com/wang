@@ -358,6 +358,22 @@ pub fn resolve_dependency_locked(
     };
     // Reject an unusable lock before touching any Git cache or remote.
     let lock = load_lock(root)?;
+    resolve_git_with_lock(root, name, dep, git, update, lock.as_ref())
+}
+
+/// Keep the exact lock validated by the checked-source loader through resolution.
+pub(crate) fn resolve_dependency_with_lock(
+    root: &Path, name: &str, dep: &Dependency, lock: Option<&LockFile>,
+) -> Result<PathBuf, String> {
+    match dep.git.as_deref().filter(|_| dep.path.is_none()) {
+        Some(git) => resolve_git_with_lock(root, name, dep, git, false, lock),
+        None => resolve_dependency(root, dep),
+    }
+}
+
+fn resolve_git_with_lock(
+    root: &Path, name: &str, dep: &Dependency, git: &str, update: bool, lock: Option<&LockFile>,
+) -> Result<PathBuf, String> {
     let target = resolve_dependency(root, dep)?;
     if update {
         refresh_to_tip(&target, dep.tag.as_deref().or(dep.branch.as_deref()))?;
@@ -369,7 +385,7 @@ pub fn resolve_dependency_locked(
     let Some(commit) = lock
         .packages
         .iter()
-        .find(|package| package.name == name && package.git.as_deref() == Some(git.as_str()))
+        .find(|package| package.name == name && package.git.as_deref() == Some(git))
         .and_then(|package| package.commit.clone())
     else {
         return Ok(target);
@@ -447,6 +463,10 @@ fn ref_tip(repo: &Path, reference: &str) -> Option<String> {
 const LOCK_VERSION: u32 = 1;
 
 fn load_lock(root: &Path) -> Result<Option<LockFile>, String> {
+    read_lock(root).map(|lock| lock.map(|(parsed, _)| parsed))
+}
+
+pub(crate) fn read_lock(root: &Path) -> Result<Option<(LockFile, String)>, String> {
     let path = root.join("wang.lock");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -461,7 +481,7 @@ fn load_lock(root: &Path) -> Result<Option<LockFile>, String> {
             lock.version, path.display(), LOCK_VERSION,
         ));
     }
-    Ok(Some(lock))
+    Ok(Some((lock, text)))
 }
 
 pub(crate) fn validate_lock(root: &Path) -> Result<(), String> {
@@ -561,7 +581,7 @@ fn ensure_commit(repo: &Path, commit: &str) -> Result<(), String> {
 }
 
 #[derive(Serialize, Deserialize, Default)]
-struct LockFile {
+pub(crate) struct LockFile {
     version: u32,
     #[serde(default)]
     packages: Vec<LockPackage>,

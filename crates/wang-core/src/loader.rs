@@ -1,6 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use sha2::{Digest, Sha256};
 
 use crate::ast::{ImportPath, Item, ModuleAst};
 use crate::checker::ModuleUnit;
@@ -24,12 +26,21 @@ pub struct LoadedProject {
     /// Source watch inputs, including optional configuration not yet present.
     pub watch_paths: Vec<PathBuf>,
     pub(crate) identity: Option<IdentityInputs>,
+    pub(crate) native_configs: Option<Vec<NativeConfig>>,
 }
 
 pub(crate) struct IdentityInputs {
     pub(crate) manifests: HashMap<PathBuf, Manifest>,
     pub(crate) locked: HashMap<PathBuf, manifest::identity_lock::LockedGit>,
 }
+
+pub(crate) struct NativeConfig {
+    pub root: PathBuf,
+    pub manifest: Manifest,
+    pub lock_digest: Option<[u8; 32]>,
+}
+
+type NativeLocks = BTreeMap<PathBuf, Option<(manifest::LockFile, [u8; 32])>>;
 
 pub fn load(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
     load_inner(project, profile, None, None)
@@ -49,11 +60,22 @@ pub(crate) fn load_inner(
     script: Option<(Arc<SourceFile>, ModuleAst)>,
     cache: Option<&mut ParseCache>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_mode(project, profile, script, cache, false)
+    load_mode(project, profile, script, cache, LoadMode::Ordinary)
 }
 
 pub(crate) fn load_identity(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_mode(project, profile, None, None, true)
+    load_mode(project, profile, None, None, LoadMode::StableIdentity)
+}
+
+pub(crate) fn load_native(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_mode(project, profile, None, None, LoadMode::NativeSnapshot)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadMode {
+    Ordinary,
+    StableIdentity,
+    NativeSnapshot,
 }
 
 fn load_mode(
@@ -61,22 +83,23 @@ fn load_mode(
     profile: Option<&str>,
     script: Option<(Arc<SourceFile>, ModuleAst)>,
     cache: Option<&mut ParseCache>,
-    identity: bool,
+    mode: LoadMode,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
     let mut loader = Loader {
         project,
         modules: Vec::new(),
         by_path: HashMap::new(),
         manifests: HashMap::new(),
+        native_locks: (mode == LoadMode::NativeSnapshot).then(BTreeMap::new),
         diagnostics: Vec::new(),
         files: Vec::new(),
         watch_paths: Vec::new(),
         profile,
         cache,
-        locked: identity.then(HashMap::new),
+        locked: (mode == LoadMode::StableIdentity).then(HashMap::new),
     };
     let root = std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
-    if let Err(error) = manifest::validate_lock(&root) {
+    if let Err(error) = loader.validate_lock(&root) {
         return Err(vec![Diagnostic::error_code(None, Span::default(), "E_PACKAGE_LOCK", error)]);
     }
     loader.manifests.insert(root.clone(), project.manifest.clone());
@@ -98,6 +121,18 @@ fn load_mode(
     if crate::source::has_errors(&loader.diagnostics) {
         return Err(loader.diagnostics);
     }
+    let identity = loader.locked.take().map(|locked| IdentityInputs {
+        manifests: std::mem::take(&mut loader.manifests),
+        locked,
+    });
+    let native_configs = loader.native_locks.take().map(|locks| {
+        let mut configs: Vec<_> = std::mem::take(&mut loader.manifests).into_iter().map(|(root, manifest)| {
+            let lock_digest = locks[&root].as_ref().map(|(_, digest)| *digest);
+            NativeConfig { root, manifest, lock_digest }
+        }).collect();
+        configs.sort_by(|a, b| a.root.cmp(&b.root));
+        configs
+    });
     Ok(LoadedProject {
         modules: loader.modules,
         entry,
@@ -105,7 +140,8 @@ fn load_mode(
         manifest: project.manifest.clone(),
         files: loader.files,
         watch_paths: loader.watch_paths,
-        identity: loader.locked.map(|locked| IdentityInputs { manifests: loader.manifests, locked }),
+        identity,
+        native_configs,
     })
 }
 
@@ -114,6 +150,7 @@ struct Loader<'a> {
     modules: Vec<ModuleUnit>,
     by_path: HashMap<PathBuf, usize>,
     manifests: HashMap<PathBuf, Manifest>,
+    native_locks: Option<NativeLocks>,
     diagnostics: Vec<Diagnostic>,
     files: Vec<PathBuf>,
     watch_paths: Vec<PathBuf>,
@@ -355,7 +392,7 @@ impl<'a> Loader<'a> {
                             ));
                             continue;
                         };
-                        let dep_root = match self.resolve_import(package_root, name, &dep) {
+                        let dep_root = match self.resolve_dependency(package_root, name, &dep) {
                             Ok(root) => root,
                             Err(message) => {
                                 self.diagnostics.push(if self.locked.is_some() {
@@ -413,22 +450,36 @@ impl<'a> Loader<'a> {
         Some(id)
     }
 
-    fn resolve_import(
-        &mut self,
-        parent: &Path,
-        name: &str,
-        dep: &manifest::Dependency,
-    ) -> Result<PathBuf, String> {
-        let Some(locked) = &mut self.locked else {
-            return manifest::resolve_dependency_locked(parent, name, dep, false);
-        };
-        let (root, pin) = manifest::identity_lock::resolve(parent, name, dep)?;
-        if let Some(pin) = pin {
-            if locked.insert(root.clone(), pin.clone()).is_some_and(|previous| previous != pin) {
-                return Err(format!("conflicting locked identities for dependency {name}"));
-            }
+    fn validate_lock(&mut self, root: &Path) -> Result<(), String> {
+        if let Some(locks) = &mut self.native_locks {
+            let input = manifest::read_lock(root)?.map(|(lock, text)| {
+                (lock, Sha256::digest(text.as_bytes()).into())
+            });
+            locks.insert(root.to_owned(), input);
+            Ok(())
+        } else {
+            manifest::validate_lock(root)
         }
-        Ok(root)
+    }
+
+    fn resolve_dependency(
+        &mut self, root: &Path, name: &str, dep: &manifest::Dependency,
+    ) -> Result<PathBuf, String> {
+        if let Some(locked) = &mut self.locked {
+            let (root, pin) = manifest::identity_lock::resolve(root, name, dep)?;
+            if let Some(pin) = pin {
+                if locked.insert(root.clone(), pin.clone()).is_some_and(|previous| previous != pin) {
+                    return Err(format!("conflicting locked identities for dependency {name}"));
+                }
+            }
+            Ok(root)
+        } else if let Some(locks) = &self.native_locks {
+            let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            let lock = locks.get(&key).ok_or("checked source is missing its package lock input")?;
+            manifest::resolve_dependency_with_lock(root, name, dep, lock.as_ref().map(|(lock, _)| lock))
+        } else {
+            manifest::resolve_dependency_locked(root, name, dep, false)
+        }
     }
 
     fn manifest_for(&mut self, root: &Path) -> Result<Manifest, String> {
@@ -437,7 +488,7 @@ impl<'a> Loader<'a> {
             return Ok(manifest.clone());
         }
         let manifest = Manifest::load(&canonical)?;
-        manifest::validate_lock(&canonical)?;
+        self.validate_lock(&canonical)?;
         self.manifests.insert(canonical, manifest.clone());
         Ok(manifest)
     }

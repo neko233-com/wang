@@ -1,0 +1,163 @@
+//! A filesystem-checked origin for one whole-program native object.
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
+
+use super::{check_loaded, Build};
+use crate::checker::CheckedProject;
+use crate::loader;
+use crate::manifest::Project;
+use crate::source::Diagnostic;
+
+/// Owns an immutable checked program. Archives, scripts and caller-built
+/// checked trees cannot supply a persistent native cache identity.
+pub struct CheckedNativeSource {
+    build: Build,
+    fingerprint: [u8; 32],
+}
+
+impl CheckedNativeSource {
+    pub fn build(&self) -> &Build {
+        &self.build
+    }
+
+    pub fn fingerprint(&self) -> &[u8; 32] {
+        &self.fingerprint
+    }
+
+    /// Native pruning is independent of the checker. The AOT key also binds
+    /// the current pruning set, including these caller-supplied exclusions.
+    pub fn prune_modules(&mut self, modules: &std::collections::HashSet<String>) {
+        self.build.prune_modules(modules);
+    }
+}
+
+pub fn build_native_source(
+    path: &Path,
+    profile: Option<&str>,
+) -> Result<CheckedNativeSource, Vec<Diagnostic>> {
+    let project = Project::discover(path).map_err(|err| vec![Diagnostic::error_plain(err)])?;
+    if let Some(name) = profile.filter(|name| !project.manifest.modules.profiles.contains_key(*name)) {
+        return Err(vec![Diagnostic::error_plain(format!("unknown module profile `{name}`"))]);
+    }
+    let mut loaded = loader::load_native(&project, profile)?;
+    let configs = loaded.native_configs.take().expect("native source records consumed config");
+    let build = check_loaded(&project, profile, loaded)?;
+    let mut input = Framed(Sha256::new());
+    input.bytes(b"wang-checked-native-source-v1");
+    input.bytes(build.root.as_os_str().as_encoded_bytes());
+    input.text(&build.name);
+    input.text(&build.package_version);
+    input.number(build.single_file as usize);
+    if let Some(profile) = profile {
+        input.number(1);
+        input.text(profile);
+    } else {
+        input.number(0);
+    }
+    if let Some(allow) = &build.allowed_modules {
+        input.number(1);
+        input.number(allow.len());
+        for name in allow { input.text(name); }
+    } else {
+        input.number(0);
+    }
+    input.number(configs.len());
+    for config in configs {
+        input.bytes(config.root.as_os_str().as_encoded_bytes());
+        // Every parsed manifest field is framed; its maps are ordered. These
+        // are exactly the values the loader consumed, not a disk reread.
+        let data = serde_json::to_vec(&config.manifest)
+            .map_err(|err| vec![Diagnostic::error_plain(err.to_string())])?;
+        input.bytes(&data);
+        input.bytes(config.lock_digest.as_ref().map_or(&[][..], |value| value.as_slice()));
+    }
+    checked_identity(&build.program, &mut input);
+    Ok(CheckedNativeSource { build, fingerprint: input.0.finalize().into() })
+}
+
+struct Framed(Sha256);
+
+impl Framed {
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.number(bytes.len());
+        self.0.update(bytes);
+    }
+
+    fn text(&mut self, text: &str) {
+        self.bytes(text.as_bytes());
+    }
+
+    fn number(&mut self, number: usize) {
+        self.0.update((number as u64).to_le_bytes());
+    }
+}
+
+fn checked_identity(program: &CheckedProject, input: &mut Framed) {
+    input.number(program.entry);
+    input.number(program.modules.len());
+    for module in &program.modules {
+        input.number(module.id);
+        input.bytes(module.source.path.as_os_str().as_encoded_bytes());
+        input.bytes(module.package_root.as_os_str().as_encoded_bytes());
+        input.number(module.is_dep as usize);
+        input.text(&module.source.text);
+        let mut sorted: Vec<_> = module.aliases.iter().collect();
+        sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        input.number(sorted.len());
+        for (alias, target) in sorted {
+            input.text(alias);
+            input.number(*target);
+        }
+        input.number(module.package_imports.len());
+        for (name, target) in &module.package_imports {
+            input.text(name);
+            input.number(*target);
+        }
+    }
+    // Expression IDs and qualified source keys are meaningful only inside
+    // the entire ordered graph above. The AOT key binds the exact CLI image.
+    input.number(program.types.len());
+    for ty in &program.types { input.text(&ty.key()); }
+    input.number(program.resolutions.len());
+    for res in &program.resolutions {
+        // Res is a derived, ordered projection (no maps or lazy IR).
+        // This is private, compiler-image-bound data, never a public ABI ID.
+        input.text(&format!("{res:?}"));
+    }
+    let mut functions: Vec<_> = program.functions.iter().collect();
+    functions.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    input.number(functions.len());
+    for (key, fun) in functions {
+        input.text(key);
+        input.number(fun.params.len());
+        for (name, ty) in &fun.params {
+            input.text(name);
+            input.text(&ty.key());
+        }
+        input.number(fun.take_params.len());
+        for &param in fun.take_params.iter() { input.number(param); }
+        input.text(&fun.ret.key());
+        input.number(program.may_unwind_fallible_task(key) as usize);
+    }
+    let mut structs: Vec<_> = program.structs.iter().collect();
+    structs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    input.number(structs.len());
+    for (key, def) in structs {
+        input.text(key);
+        input.number(def.is_value as usize);
+        input.number(def.fields.len());
+        for (name, ty, _) in &def.fields {
+            input.text(name);
+            input.text(&ty.key());
+        }
+        input.number(def.implements.len());
+        for key in &def.implements { input.text(key); }
+    }
+    let globals: Vec<_> = program.globals_in_initialization_order().collect();
+    input.number(globals.len());
+    for global in globals {
+        input.text(&global.key);
+        input.text(&global.ty.key());
+    }
+}

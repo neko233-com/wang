@@ -14,4 +14,13 @@ cranelift-module.workspace = true
 cranelift-object.workspace = true
 cranelift-native.workspace = true
 target-lexicon.workspace = true
+object.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sha2 = "0.10"
+
+[target.'cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
+
+[dev-dependencies]
+hmac = "0.12"

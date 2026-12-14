@@ -9,6 +9,9 @@ use crate::manifest::Project;
 use crate::parser;
 use crate::source::{Diagnostic, SourceFile};
 
+mod native_source;
+pub use native_source::{build_native_source, CheckedNativeSource};
+
 pub struct Build {
     pub program: Arc<CheckedProject>,
     /// Modules permitted by the project policy under the selected profile.

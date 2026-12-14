@@ -1,0 +1,226 @@
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use hmac::{Hmac, Mac};
+use wang_core::driver::build_native_source;
+
+use super::*;
+
+type TestMac = Hmac<Sha256>;
+
+// Fresh credentials and paths supplied only to unit tests. The CLI has no
+// test override, and tests do not initialize DPAPI or touch LocalAppData.
+struct TestIdentity(u8);
+
+impl Protector for TestIdentity {
+    fn protect(&self, plaintext: &[u8]) -> Option<Vec<u8>> {
+        let mut mac = TestMac::new_from_slice(&[self.0; 32]).unwrap();
+        mac.update(plaintext);
+        let mut blob = mac.finalize().into_bytes().to_vec();
+        blob.extend_from_slice(plaintext);
+        Some(blob)
+    }
+
+    fn unprotect(&self, ciphertext: &[u8]) -> Option<Vec<u8>> {
+        let (tag, payload) = ciphertext.split_at_checked(32)?;
+        let mut mac = TestMac::new_from_slice(&[self.0; 32]).unwrap();
+        mac.update(payload);
+        mac.verify_slice(tag).ok()?;
+        Some(payload.to_vec())
+    }
+}
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let base = std::env::temp_dir();
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("wang-object-cache-test-{}-{id}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("cannot create cache fixture: {error}"),
+            }
+        }
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.0.join(name), text).unwrap();
+    }
+
+    fn store(&self, identity: u8, variant: u8) -> FilesystemStore<TestIdentity> {
+        FilesystemStore { directory: self.0.clone(), image: [variant; 32], protector: TestIdentity(identity) }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for name in ["wang.toml", "wang.lock", "main.wang", "value.wang", "object-v1", "object-v1.stage-0", "relink.obj", "relink.exe"] {
+            let _ = fs::remove_file(self.0.join(name));
+        }
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+fn plan<'a>(origin: &'a CheckedNativeSource, fast: bool) -> AotCompiler<'a> {
+    AotCompiler::new(
+        origin.build(), false, Some("x86_64-pc-windows-msvc"), Vec::new(), fast,
+    ).unwrap()
+}
+
+#[test]
+fn persisted_coff_hit_reuses_exact_object_and_never_calls_codegen() {
+    let fixture = Fixture::new();
+    fixture.write("main.wang", r#"
+        @route("stable")
+        fn action() {}
+        fn main() {
+            Io.Println(Reflect.Get("fn:action", "route", "value"));
+            let selector = "fn:action";
+            Io.Println(Reflect.Get(selector, "route", "value"));
+        }
+    "#);
+    let origin = build_native_source(&fixture.0, None).unwrap();
+    let store = fixture.store(1, 10);
+    let compiler = plan(&origin, false);
+    let input = key(&store, &origin, &compiler);
+    let calls = Cell::new(0);
+    let ((cold, thunks, metadata), hit) = get_or_codegen(Some((&store, &input)), || {
+        calls.set(calls.get() + 1);
+        compiler.compile()
+    }).unwrap();
+    assert!(!hit);
+    assert_eq!(calls.get(), 1);
+    assert!(thunks.is_empty());
+    assert!(metadata.folded_calls > 0);
+    assert!(metadata.dynamic_calls > 0 && metadata.table_bytes > 0);
+    assert_eq!(plan(&origin, false).compile().unwrap().0, cold);
+    store.save(&input, &cold, &metadata);
+
+    let fresh_origin = build_native_source(&fixture.0, None).unwrap();
+    let reader = fixture.store(1, 10);
+    let next_input = key(&reader, &fresh_origin, &plan(&fresh_origin, false));
+    assert_eq!(next_input, input);
+    let ((warm, _, warm_evidence), hit) = get_or_codegen(Some((&reader, &next_input)), || {
+        panic!("warm Wang object ran codegen");
+    }).unwrap();
+    assert!(hit);
+    assert_eq!(warm, cold);
+    assert_eq!(serde_json::to_value(&warm_evidence).unwrap(), serde_json::to_value(&metadata).unwrap());
+
+    fixture.write("object-v1.stage-0", "partial, never published");
+    assert_eq!(reader.load(&input).unwrap().0, cold);
+    assert!(fixture.store(2, 10).load(&input).is_none(), "foreign user receipt");
+    assert!(reader.load(&[123; 32]).is_none(), "wrong key");
+    let path = fixture.0.join("object-v1");
+    let mut broken = fs::read(&path).unwrap();
+    broken[0] ^= 1;
+    fs::write(&path, broken).unwrap();
+    let ((replacement, _, evidence), hit) = get_or_codegen(Some((&reader, &input)), || {
+        calls.set(calls.get() + 1);
+        plan(&fresh_origin, false).compile()
+    }).unwrap();
+    assert!(!hit);
+    assert_eq!(calls.get(), 2);
+    assert_eq!(replacement, cold);
+    reader.save(&input, &replacement, &evidence);
+    assert_eq!(reader.load(&input).unwrap().0, cold);
+    reader.save(&input, b"authenticated but not a relocatable object", &evidence);
+    assert!(reader.load(&input).is_none());
+}
+
+#[test]
+fn current_source_interface_profile_lock_pruning_and_toolchain_invalidate() {
+    let fixture = Fixture::new();
+    fixture.write("main.wang", r#"import "value.wang" as dep; fn main() { Io.Println(dep.get() + 1); }"#);
+    fixture.write("value.wang", "pub fn get() -> int { return 1; }");
+    fixture.write("wang.toml", r#"
+[package]
+name = "object-key"
+entry = "main.wang"
+[modules.profiles.alpha]
+allow = ["Io"]
+[modules.profiles.beta]
+allow = ["Io"]
+[modules.profiles.closed]
+deny = ["Io"]
+"#);
+    fixture.write("wang.lock", "version = 1\n");
+    let store = fixture.store(1, 10);
+    let baseline = build_native_source(&fixture.0, Some("alpha")).unwrap();
+    let initial = key(&store, &baseline, &plan(&baseline, false));
+    let (object, _, evidence) = plan(&baseline, false).compile().unwrap();
+    store.save(&initial, &object, &evidence);
+
+    let lookup = |origin: &CheckedNativeSource, reader: &dyn Store, fast| {
+        let changed = key(reader, origin, &plan(origin, fast));
+        assert_ne!(changed, initial);
+        assert!(reader.load(&changed).is_none());
+    };
+    lookup(&baseline, &store, true);
+    lookup(&baseline, &fixture.store(1, 11), false);
+    let other_isa = AotCompiler::new(
+        baseline.build(), false, Some("x86_64-unknown-linux-musl"), Vec::new(), false,
+    ).unwrap();
+    assert_ne!(key(&store, &baseline, &other_isa), initial);
+    lookup(&build_native_source(&fixture.0, Some("beta")).unwrap(), &store, false);
+    let mut pruned = build_native_source(&fixture.0, Some("alpha")).unwrap();
+    pruned.prune_modules(&std::collections::HashSet::from(["unused".to_string()]));
+    lookup(&pruned, &store, false);
+    let denied = build_native_source(&fixture.0, Some("closed"));
+    assert!(denied.is_err(), "fresh policy denied Io despite a stored object");
+    assert!(store.load(&initial).is_some());
+
+    fixture.write("wang.lock", "version = 1\n# exact lock bytes changed\n");
+    lookup(&build_native_source(&fixture.0, Some("alpha")).unwrap(), &store, false);
+    fixture.write("wang.lock", "version = 1\n");
+    let dep = fixture.0.join("value.wang");
+    let stamp = fs::metadata(&dep).unwrap().modified().unwrap();
+    fixture.write("value.wang", "pub fn get() -> int { return 9; }");
+    OpenOptions::new().write(true).open(dep).unwrap()
+        .set_times(fs::FileTimes::new().set_modified(stamp)).unwrap();
+    let changed = build_native_source(&fixture.0, Some("alpha")).unwrap();
+    fixture.write("value.wang", "pub fn get() -> int32 { return 9; }");
+    let new_interface = build_native_source(&fixture.0, Some("alpha")).unwrap();
+    lookup(&new_interface, &store, false);
+    assert_ne!(new_interface.fingerprint(), changed.fingerprint());
+    lookup(&changed, &store, false);
+    assert_ne!(plan(&changed, false).compile().unwrap().0, object);
+    fixture.write("value.wang", "pub fn get(n: int) -> int { return n; }");
+    assert!(build_native_source(&fixture.0, Some("alpha")).is_err(), "no hit can hide a changed imported signature");
+}
+
+
+
+#[cfg(all(windows, target_env = "msvc"))]
+#[test]
+fn the_build_entry_point_relinks_after_the_original_outputs_are_removed() {
+    use std::process::Command;
+
+    let fixture = Fixture::new();
+    fixture.write("wang.toml", "[package]\nname = \"relink\"\nentry = \"main.wang\"\n");
+    fixture.write("main.wang", "fn main() { Io.Println(42); }");
+    let source = build_native_source(&fixture.0, None).unwrap();
+    let old = fixture.store(3, 10);
+    let compile = |source: &CheckedNativeSource, store: &dyn Store| {
+        super::super::build_bin_impl(source.build(), Some(&fixture.0), false, None, false, Some((source, store))).unwrap()
+    };
+    let first = compile(&source, &old);
+    let object = fs::read(&first.object).unwrap();
+    let executable = fs::read(&first.executable).unwrap();
+    assert!(fixture.0.join("object-v1").exists());
+    fs::remove_file(first.object).unwrap();
+    fs::remove_file(first.executable).unwrap();
+
+    let next = build_native_source(&fixture.0, None).unwrap();
+    let reader = fixture.store(3, 10);
+    let second = compile(&next, &reader);
+    assert_eq!(fs::read(second.object).unwrap(), object);
+    assert_eq!(fs::read(&second.executable).unwrap(), executable);
+    let run = Command::new(second.executable).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(run.stdout, b"42\n");
+}

@@ -1215,9 +1215,14 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "cranelift-object",
+ "hmac",
+ "object",
+ "serde",
+ "serde_json",
  "sha2",
  "target-lexicon",
  "wang-core",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

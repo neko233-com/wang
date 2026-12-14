@@ -143,6 +143,9 @@ enum Command {
         /// Disable Cranelift optimizations for faster compilation (slower runtime).
         #[arg(long)]
         fast_compile: bool,
+        /// Reuse a verified local object (Win64 MSVC native self-link only, with --no-plugins).
+        #[arg(long)]
+        incremental: bool,
         /// Exclude named modules or builtin namespaces from native output. Never falls back to VM.
         #[arg(long, value_delimiter = ',')]
         prune: Vec<String>,
@@ -414,6 +417,7 @@ fn main() {
             target,
             backend,
             fast_compile,
+            incremental,
             prune,
             profile,
         } => cmd_build_bin(
@@ -426,6 +430,7 @@ fn main() {
             target.as_deref(),
             backend.as_deref(),
             fast_compile,
+            incremental,
             &prune,
             profile.as_deref(),
         ),
@@ -1274,6 +1279,7 @@ fn cmd_build_bin(
     target: Option<&str>,
     backend: Option<&str>,
     fast_compile: bool,
+    incremental: bool,
     prune: &[String],
     module_profile: Option<&str>,
 ) -> Result<(), String> {
@@ -1305,6 +1311,10 @@ fn cmd_build_bin(
     if use_bundle && target.is_some() {
         return Err("`--target` requires the native backend; VM bundles are host-only".into());
     }
+    if incremental && (use_bundle || !wang_aot::native_object_cache_supported(plugins, target)) {
+        return Err("`--incremental` requires the Win64 MSVC native self-linker with `--no-plugins` and no `WANG_AOT_CC` override".into());
+    }
+    let cache = if incremental { wang_aot::NativeObjectCache::open_current() } else { None };
     let project = Project::discover(path)?;
     with_lifecycle(&project, || {
         cmd_build_bin_inner(
@@ -1318,6 +1328,7 @@ fn cmd_build_bin(
             fast_compile,
             prune,
             module_profile,
+            cache.as_ref(),
         )
     })
 }
@@ -1333,22 +1344,45 @@ fn cmd_build_bin_inner(
     fast_compile: bool,
     prune: &[String],
     module_profile: Option<&str>,
+    cache: Option<&wang_aot::NativeObjectCache>,
 ) -> Result<(), String> {
     let timing = std::env::var("WANG_AOT_TIMING").is_ok();
     let t0 = std::time::Instant::now();
-    let mut build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
-    build.prune_modules(&prune.iter().map(|name| name.trim().to_owned()).collect());
+    let pruning = prune.iter().map(|name| name.trim().to_owned()).collect();
+    let checked = if cache.is_some() {
+        let mut origin = wang_core::driver::build_native_source(path, module_profile)
+            .map_err(|diags| {
+                print_diagnostics(&diags);
+                "build failed".to_string()
+            })?;
+        origin.prune_modules(&pruning);
+        Some(origin)
+    } else {
+        None
+    };
+    let mut ordinary;
+    let build = if let Some(origin) = &checked {
+        origin.build()
+    } else {
+        ordinary = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
+        ordinary.prune_modules(&pruning);
+        &ordinary
+    };
     if timing { eprintln!("[timing] front-end={:?}", t0.elapsed()); }
     let t1 = std::time::Instant::now();
     if !use_bundle {
-        match wang_aot::build_bin_with_plan(&build, out, plugins, target, fast_compile) {
+        let product = match (checked.as_ref(), cache) {
+            (Some(origin), Some(cache)) => wang_aot::build_bin_incremental(origin, cache, out, target, fast_compile),
+            _ => wang_aot::build_bin_with_plan(build, out, plugins, target, fast_compile),
+        };
+        match product {
             Ok(product) => {
                 if timing { eprintln!("[timing] aot+link={:?}", t1.elapsed()); }
                 let dir = out
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(|| build.root.join("build"));
-                let evidence = retention::describe(&build, &product, plugins)?;
-                write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "bin-aot", Some(evidence))?;
+                let evidence = retention::describe(build, &product, plugins)?;
+                write_pack_manifest(build, &dir.join("wang.pack.json"), mode, "bin-aot", Some(evidence))?;
                 println!(
                     "wang-aot: wrote {} ({} module(s), plugins {})",
                     product.executable.display(),
@@ -1373,7 +1407,7 @@ fn cmd_build_bin_inner(
         }
     }
     debug_assert!(use_bundle);
-    let payload = wang_core::wanglib::encode_for(&build, &mode)?;
+    let payload = wang_core::wanglib::encode_for(build, mode)?;
     let dir = out
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| build.root.join("build"));
@@ -1388,7 +1422,7 @@ fn cmd_build_bin_inner(
             .map_err(|e| format!("cannot locate the running wang runtime: {}", e))?,
     };
     let size = bundle::write_bundle(&runtime_path, &payload, &exe_path)?;
-    write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "bin", None)?;
+    write_pack_manifest(build, &dir.join("wang.pack.json"), mode, "bin", None)?;
     println!(
         "wang-bin: wrote {} ({} module(s), {} KB, runtime {})",
         exe_path.display(),
@@ -1450,7 +1484,7 @@ fn cmd_build_inner(
     validate_binary_mode(&mode)?;
     match target {
         "native" => cmd_build_bin_inner(
-            path, out, &mode, None, false, plugins, None, false, &[], module_profile,
+            path, out, &mode, None, false, plugins, None, false, &[], module_profile, None,
         ),
         "wasm" | "web" => {
             let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;

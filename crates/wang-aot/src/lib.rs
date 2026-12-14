@@ -42,6 +42,8 @@ mod runtime_cache;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
 mod musl_test_runtime;
 mod logging;
+mod native_cache;
+pub use native_cache::NativeObjectCache;
 mod patterns;
 mod pointer;
 mod reflection;
@@ -956,7 +958,8 @@ pub struct PeRuntimeSections {
     pub kept_entries: BTreeSet<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MetadataEvidence {
     pub folded_calls: usize,
     pub dynamic_calls: usize,
@@ -5217,6 +5220,36 @@ pub fn build_bin_with_plan(
     target: Option<&str>,
     fast_compile: bool,
 ) -> Result<NativeBuild, AotError> {
+    build_bin_impl(build, out, plugins, target, fast_compile, None)
+}
+
+pub fn native_object_cache_supported(plugins: bool, target: Option<&str>) -> bool {
+    cfg!(all(windows, target_arch = "x86_64", target_env = "msvc"))
+        && !plugins
+        && std::env::var_os("WANG_AOT_CC").is_none()
+        && target.is_none_or(|raw| parse_target(raw).is_ok_and(|triple| triple == Triple::host()))
+}
+
+pub fn build_bin_incremental(
+    origin: &wang_core::driver::CheckedNativeSource,
+    cache: &NativeObjectCache,
+    out: Option<&Path>,
+    target: Option<&str>,
+    fast_compile: bool,
+) -> Result<NativeBuild, AotError> {
+    let entry = native_object_cache_supported(false, target)
+        .then_some((origin, native_cache::store(cache)));
+    build_bin_impl(origin.build(), out, false, target, fast_compile, entry)
+}
+
+fn build_bin_impl(
+    build: &Build,
+    out: Option<&Path>,
+    plugins: bool,
+    target: Option<&str>,
+    fast_compile: bool,
+    cache: Option<(&wang_core::driver::CheckedNativeSource, &dyn native_cache::Store)>,
+) -> Result<NativeBuild, AotError> {
     let host = Triple::host();
     let triple = match target {
         Some(raw) => {
@@ -5245,8 +5278,14 @@ pub fn build_bin_with_plan(
     let requested_pruning = compiler.pruned_names.iter().cloned().collect();
     if timing { eprintln!("[timing] aot-new={:?}", ta.elapsed()); }
     let tb = std::time::Instant::now();
-    let (object, thunks, metadata) = compiler.compile().map_err(AotError::unsupported)?;
-    if timing { eprintln!("[timing] codegen={:?}", tb.elapsed()); }
+    let entry = cache.map(|(origin, store)| (store, native_cache::key(store, origin, &compiler)));
+    let lookup = entry.as_ref().map(|(store, key)| (*store, key));
+    let ((object, thunks, metadata), hit) =
+        native_cache::get_or_codegen(lookup, || compiler.compile()).map_err(AotError::unsupported)?;
+    if timing {
+        if hit { eprintln!("[timing] codegen=skipped (native object cache hit)"); }
+        else { eprintln!("[timing] codegen={:?}", tb.elapsed()); }
+    }
     let host = if plugins { host_runtime_path() } else { None };
     let obj_name = if triple.binary_format == BinaryFormat::Coff {
         format!("{}.obj", stem)
@@ -5255,7 +5294,7 @@ pub fn build_bin_with_plan(
     };
     let obj_path = dir.join(obj_name);
     let tc = std::time::Instant::now();
-    fs::write(&obj_path, object)
+    fs::write(&obj_path, &object)
         .map_err(|e| AotError::config(format!("cannot write {}: {}", obj_path.display(), e)))?;
     let suffix = if triple.operating_system == OperatingSystem::Windows {
         ".exe"
@@ -5277,6 +5316,11 @@ pub fn build_bin_with_plan(
         None,
     )?;
     if timing { eprintln!("[timing] link={:?}", td.elapsed()); }
+    if !hit && thunks.is_empty() {
+        if let Some((store, key)) = entry.as_ref() {
+            store.save(key, &object, &metadata);
+        }
+    }
     let linked_bytes = fs::metadata(&exe_path)
         .map_err(|e| AotError::config(format!("cannot size linked image: {e}")))?.len();
     match host {
