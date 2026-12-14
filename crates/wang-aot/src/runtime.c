@@ -1598,6 +1598,10 @@ void wang_println_bool(fs_i64 value) {
 void wang_fail(const char *ptr, fs_size_t len);
 static int fs_task_should_stop(void);
 static int fs_task_can_select_pair(void);
+#if defined(WANG_TEST_CASE_EVENTS)
+static void fs_case_channel_sent(fs_i64 h, fs_i64 value);
+static void fs_case_channel_blocked(fs_i64 h, int sending);
+#endif
 extern void InitializeCriticalSection(fs_ptr cs);
 extern void EnterCriticalSection(fs_ptr cs);
 extern void LeaveCriticalSection(fs_ptr cs);
@@ -1714,6 +1718,9 @@ fs_i64 wang_channel_try_send(fs_i64 h, fs_i64 v) {
     }
     LeaveCriticalSection((fs_ptr)ch->cs);
     if (ok) fs_channel_notify_selectors();
+#if defined(WANG_TEST_CASE_EVENTS)
+    if (ok) fs_case_channel_sent(h, v);
+#endif
     return ok;
 }
 
@@ -1734,6 +1741,9 @@ fs_i64 wang_channel_send(fs_i64 h, fs_i64 v) {
             wang_fail(msg, 24);
             return 0;
         }
+#if defined(WANG_TEST_CASE_EVENTS)
+        fs_case_channel_blocked(h, 1);
+#endif
         if (fs_task_should_stop()) {
             return 0;
         }
@@ -1776,6 +1786,9 @@ fs_i64 wang_channel_receive(fs_i64 h) {
         if (closed) {
             return 0;
         }
+#if defined(WANG_TEST_CASE_EVENTS)
+        fs_case_channel_blocked(h, 0);
+#endif
         if (fs_task_should_stop()) {
             return 0;
         }
@@ -1902,6 +1915,11 @@ struct FsTaskRec {
     FsResume *waiters;
 
     FsTaskRec *registry_next;
+#if defined(WANG_FS_CASE_V1)
+    fs_u64 case_epoch;
+    FsTaskRec *case_next;
+    FsTaskRec **case_link;
+#endif
 };
 
 /* Blocking primitives return to generated cancellation checks. Never exit
@@ -2085,6 +2103,9 @@ fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
 
 enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
 
+#if defined(WANG_FS_CASE_V1)
+#include "case_domain_fs.inc"
+#endif
 #if defined(WANG_FS_OWNED_PACKET_V1)
 #include "task_packet_fs.inc"
 #endif
@@ -2092,6 +2113,13 @@ enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
 static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
 #if defined(WANG_FS_OWNED_PACKET_V1)
     int owned = mode == FS_TASK_PACKET_V1;
+#if defined(WANG_FS_CASE_V1)
+    fs_u64 epoch = owned ? fs_case_reserve() : 0;
+    if (owned && !epoch) {
+        fs_packet_dispose(0, (FsTaskPacketV1 *)ctx, 0);
+        return 0;
+    }
+#endif
     FsTaskRec *t = owned && fs_packet_event(FS_PACKET_RECEIPT, 0, (FsTaskPacketV1 *)ctx)
         ? 0 : (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
 #else
@@ -2100,6 +2128,9 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     if (t == 0) {
 #if defined(WANG_FS_OWNED_PACKET_V1)
         if (owned) fs_packet_dispose(0, (FsTaskPacketV1 *)ctx, 0);
+#if defined(WANG_FS_CASE_V1)
+        if (owned) fs_case_no_receipt(epoch);
+#endif
 #endif
         return 0;
     }
@@ -2139,12 +2170,23 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->waiters = 0;
 
     t->registry_next = 0;
+#if defined(WANG_FS_CASE_V1)
+    /* Raw work (including inherited outside work) carries no case debt. */
+    t->case_epoch = 0;
+    t->case_next = 0;
+    t->case_link = 0;
+#endif
     /* Publish the thread handle and parent ticket before completion. */
     fs_heap_enter();
 #if defined(WANG_FS_OWNED_PACKET_V1)
     if (owned) {
         t->thread = 0;
+#if defined(WANG_FS_CASE_V1)
+        int bound = fs_case_bind_locked(t, epoch);
+        int denied = !bound || no_slot || fs_packet_event(FS_PACKET_ADMIT, t, (FsTaskPacketV1 *)ctx);
+#else
         int denied = no_slot || fs_packet_event(FS_PACKET_ADMIT, t, (FsTaskPacketV1 *)ctx);
+#endif
         t->thread = denied ? 0 : CreateThread(0, 0, (fs_ptr)fs_packet_tramp, (fs_ptr)t, 0, 0);
     } else
 #endif
@@ -2674,6 +2716,12 @@ static volatile int wang_test_failed = 0;
 static char wang_test_msg[1024];
 
 void wang_fail(const char *ptr, fs_size_t len) {
+#if defined(WANG_FS_CASE_V1)
+#if defined(WANG_TEST_CASE_EVENTS)
+    fs_case_before_failure();
+#endif
+    if (fs_case_fail(ptr, len)) return;
+#endif
     if (wang_test_active) {
         /* Keep the first cause, even when a C helper reports twice. */
         if (wang_test_failed) return;
@@ -2752,6 +2800,12 @@ WangStr *wang_hex_encode(const WangStr *s) {
 extern fs_i32 main(fs_i32, char **);
 void mainCRTStartup(void) {
     fs_i32 code = main(0, (char **)0);
+#if defined(WANG_FS_CASE_V1)
+    if (code == FS_CASE_STOP) {
+        ExitProcess(FS_CASE_STOP);
+        return;
+    }
+#endif
     char gate[8];
     if (GetEnvironmentVariableA("WANG_AOT_MEMSTATS", gate, sizeof(gate)) > 0 &&
         gate[0] == '1') {
@@ -4261,6 +4315,9 @@ void wang_test_begin(void) {
 }
 
 int wang_test_failure_pending(void) {
+#if defined(WANG_FREESTANDING) && defined(WANG_FS_CASE_V1)
+    if (fs_case_failed()) return 1;
+#endif
     if (!wang_test_failed || !wang_test_active) return 0;
 #if defined(WANG_FREESTANDING)
     return fs_cur_task() == 0;
