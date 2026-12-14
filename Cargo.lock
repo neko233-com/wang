@@ -1215,6 +1215,7 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "cranelift-object",
+ "sha2",
  "target-lexicon",
  "wang-core",
 ]

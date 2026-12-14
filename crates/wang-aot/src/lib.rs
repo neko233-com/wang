@@ -38,6 +38,7 @@ use wang_core::ir::{
 use wang_core::types::Type;
 
 mod linker;
+mod runtime_cache;
 mod logging;
 mod patterns;
 mod pointer;
@@ -5036,9 +5037,7 @@ fn link(
     target.to_string().hash(&mut hasher);
     source.hash(&mut hasher);
     let thunk_hash = hasher.finish();
-    let runtime_c = cache.join(format!("runtime_{:016x}.c", thunk_hash));
-    fs::write(&runtime_c, source)
-        .map_err(|e| AotError::config(format!("cannot write {}: {}", runtime_c.display(), e)))?;
+
     let obj_ext = if target.binary_format == BinaryFormat::Coff {
         "obj"
     } else {
@@ -5052,16 +5051,16 @@ fn link(
         thunk_hash,
         obj_ext
     ));
-    if !runtime_obj.is_file() {
-        let mut defines = Vec::new();
-        if plugins {
-            defines.push("WANG_PLUGINS");
-        }
-        if appended_host {
-            defines.push("WANG_HOST_APPENDED");
-        }
-        compile_c(&runtime_c, &runtime_obj, &defines, target, cross)?;
+    let mut defines = Vec::new();
+    if plugins {
+        defines.push("WANG_PLUGINS");
     }
+    if appended_host {
+        defines.push("WANG_HOST_APPENDED");
+    }
+    runtime_cache::materialize(&runtime_obj, &source, |from, to| {
+        compile_c(from, to, &defines, target, cross)
+    })?;
     /* Lane-owned type/runtime helpers: separate obj until the in-tree
      * self-linker merges multiple objects. */
     // Installed CLIs have no source tree: inline the runtime fragments and
@@ -5083,13 +5082,10 @@ fn link(
     runtime_c_flags(target).hash(&mut hash);
     target.to_string().hash(&mut hash);
     let stem = format!("runtime_types_{:016x}", hash.finish());
-    let rt_types_c = cache.join(format!("{stem}.c"));
-    fs::write(&rt_types_c, source)
-        .map_err(|e| AotError::config(format!("cannot write {}: {}", rt_types_c.display(), e)))?;
     let rt_types_obj = cache.join(format!("{stem}.{obj_ext}"));
-    if !rt_types_obj.is_file() {
-        compile_c(&rt_types_c, &rt_types_obj, &[], target, cross)?;
-    }
+    runtime_cache::materialize(&rt_types_obj, &source, |from, to| {
+        compile_c(from, to, &[], target, cross)
+    })?;
 
     if cross {
         cross_link(obj, exe, &runtime_obj, &rt_types_obj, target)?;
@@ -5244,12 +5240,9 @@ fn windows_sync_object(cache: &Path, target: &Triple) -> Result<PathBuf, AotErro
     runtime_c_flags(target).hash(&mut hash);
     let stem = format!("runtime_sync_{:016x}", hash.finish());
     let object = cache.join(format!("{stem}.obj"));
-    if !object.is_file() {
-        let file = cache.join(format!("{stem}.c"));
-        fs::write(&file, source)
-            .map_err(|e| AotError::config(format!("cannot write {}: {}", file.display(), e)))?;
-        compile_c(&file, &object, &[], target, false)?;
-    }
+    runtime_cache::materialize(&object, source, |from, to| {
+        compile_c(from, to, &[], target, false)
+    })?;
     Ok(object)
 }
 
