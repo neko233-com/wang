@@ -1,7 +1,8 @@
-//! The checked Unit consumer registers its captured Task immediately. No
-//! prologue, child allocation, synchronous Join or replay of the receiver.
+//! Checked Unit consumers register the first captured Task immediately.
+//! Later waits rearm the same frame at the authenticated PC, never replaying
+//! the receiver or falling back to a synchronous Join.
 use super::*;
-use wang_core::ir::{ContinuationPlan, ResumeSlot, TaskOutcomeCase};
+use wang_core::ir::{ContinuationPlan, ResumeEdge, ResumeSlot, TaskOutcomeCase, RESUME_SPILLS};
 
 // Win64 registration only. The IR, ordinary Task selector and generated
 // callback never contain these three admission bits. See runtime.c.
@@ -9,17 +10,31 @@ const UNIT_FLAG: i64 = 1 << 40;
 const EXTRA_SHIFT: u32 = 41;
 const SLOT2_ARC: i64 = 1 << 43;
 
+// These are private callback controls, not nominal tags, status Booleans
+// (0/1) or the existing release-only control (2). No spill lane is reserved.
+const READY: i64 = 3;
+const CANCELLED: i64 = 4;
+const FAILED: i64 = 5;
+
+pub(super) fn valid_control(b: &mut FunctionBuilder, control: Value) -> Value {
+    let offset = b.ins().iadd_imm_s(control, -READY);
+    b.ins()
+        .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, offset, FAILED - READY)
+}
+
 fn capture_marker(slots: &[ResumeSlot]) -> Result<i64, String> {
     use ResumeSlot::{Channel, RetainedArc, Scalar, Task};
-    let [Task, Channel | RetainedArc, tail @ ..] = slots else {
-        return Err("invalid Unit target or required capture".into());
+    let owner = match slots {
+        [Task, Channel | RetainedArc]
+        | [Task, Channel | RetainedArc, Scalar]
+        | [Task, Channel | RetainedArc, Scalar, Scalar]
+        | [Task, Task, Channel]
+        | [Task, Task, Channel, RetainedArc] => 0,
+        [Task, Channel | RetainedArc, RetainedArc]
+        | [Task, Channel | RetainedArc | Task, RetainedArc, Scalar] => SLOT2_ARC,
+        _ => return Err("invalid Unit captures".into()),
     };
-    let owner = match tail {
-        [] | [Scalar] | [Scalar, Scalar] => 0,
-        [RetainedArc] | [RetainedArc, Scalar] => SLOT2_ARC,
-        _ => return Err("invalid optional Unit captures".into()),
-    };
-    Ok(UNIT_FLAG | ((tail.len() as i64) << EXTRA_SHIFT) | owner)
+    Ok(UNIT_FLAG | (((slots.len() - 2) as i64) << EXTRA_SHIFT) | owner)
 }
 
 impl AotCompiler<'_> {
@@ -32,45 +47,52 @@ impl AotCompiler<'_> {
             .unit_await
             .as_ref()
             .ok_or("missing checked Unit await")?;
-        // The common proof binds the worker, parameter, immutable local,
-        // operation, nominal family and exact await/operand IDs. Separately
-        // protect the Win64 lane and let no other packed shape use bit 40.
-        if !wang_core::ir::TYPED_ASYNC_ENABLED
-            || !unit.matches(self.program, worker, plan)
-            || plan.sites.len() != 1
-            || !plan.spills.is_empty()
-            || plan.sites[0].incoming_mask != 0
-            || plan.sites[0].outgoing_mask != 0
-            || plan.sites[0].writeback_mask != 0
-            || plan.sites[0].new_spill_mask != 0
-            || plan.packed_targets() != 1 << 16
-            || plan.packed_edges() != 0
-        {
-            return Err("invalid checked Unit await or reserved native slot".into());
+        // PC1 authenticates the whole plan, including each local operand,
+        // match subject and ownership mask. Also guard the exact native
+        // selector words: two parameters may hold the *same* Task handle.
+        if !wang_core::ir::TYPED_ASYNC_ENABLED || !unit.matches(self.program, worker, plan) {
+            return Err("invalid checked Unit await".into());
         }
-        Ok(plan.packed_targets() | capture_marker(&plan.slots)?)
+        let (targets, edges) = match plan.sites.as_slice() {
+            [only] if only.edge == ResumeEdge::Stop && plan.spills.is_empty() => (1 << 16, 0),
+            [first, last]
+                if first.edge == ResumeEdge::Jump(last.pc)
+                    && last.edge == ResumeEdge::Stop
+                    && first.outgoing_mask == last.incoming_mask
+                    && (1..=RESUME_SPILLS).contains(&plan.spills.len()) =>
+            {
+                (0x30004, 2)
+            }
+            _ => return Err("invalid Unit continuation edges or spill boundary".into()),
+        };
+        for (index, site) in plan.sites.iter().enumerate() {
+            let proof = plan.unit_site(site.pc).ok_or("missing Unit site proof")?;
+            if site.pc.number() != index + 1
+                || site.task_slot != index
+                || site.alternate_task.is_some()
+                || proof.await_id != site.await_id
+                || worker.params.get(index).map(|(name, _)| name) != Some(&proof.binding)
+            {
+                return Err("incorrect Unit site, target or operand".into());
+            }
+        }
+        if plan.packed_targets() != targets || plan.packed_edges() != edges {
+            return Err("invalid native Unit route".into());
+        }
+        Ok(targets | capture_marker(&plan.slots)?)
     }
 
     pub(super) fn bind_unit_delivery(
         &self,
         b: &mut FunctionBuilder,
         module: usize,
+        control: Value,
         raw: Value,
         invalid_exit: Block,
     ) -> Value {
-        // A private scheduler kind is not the language's nominal case tag.
-        // Only the final, certified-unused spill lane is consumed here.
-        let kind = b.ins().load(
-            types::I64,
-            MemFlagsData::trusted(),
-            raw,
-            Self::RESUME_MASK - 8,
-        );
-        let ready = b.ins().icmp_imm_s(IntCC::Equal, kind, 1);
-        let cancelled = b.ins().icmp_imm_s(IntCC::Equal, kind, 2);
-        let failed = b.ins().icmp_imm_s(IntCC::Equal, kind, 3);
-        let unsuccessful = b.ins().bor(cancelled, failed);
-        let valid = b.ins().bor(ready, unsuccessful);
+        let ready = b.ins().icmp_imm_s(IntCC::Equal, control, READY);
+        let cancelled = b.ins().icmp_imm_s(IntCC::Equal, control, CANCELLED);
+        let valid = valid_control(b, control);
         let project = b.create_block();
         let reject = b.create_block();
         b.ins().brif(valid, project, &[], reject, &[]);
@@ -92,6 +114,27 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::{capture_marker, ResumeSlot::*};
+
+    #[test]
+    fn paired_unit_capture_marker_accepts_only_the_three_checked_shapes() {
+        for (slots, bits) in [
+            (&[Task, Task, Channel][..], 1_i64),
+            (&[Task, Task, Channel, RetainedArc][..], 2),
+            (&[Task, Task, RetainedArc, Scalar][..], 6),
+        ] {
+            assert_eq!(capture_marker(slots).unwrap(), (1_i64 << 40) | (bits << 41));
+        }
+        for invalid in [
+            &[Task, Task][..],
+            &[Task, Task, Scalar],
+            &[Task, Task, RetainedArc],
+            &[Task, Task, RetainedArc, RetainedArc],
+            &[Task, Task, Channel, Scalar],
+            &[Task, Task, Task, Scalar],
+        ] {
+            assert!(capture_marker(invalid).is_err());
+        }
+    }
 
     #[test]
     fn private_unit_capture_marker_encodes_only_the_proved_width_and_owner() {
@@ -123,5 +166,42 @@ mod tests {
         ] {
             assert!(capture_marker(invalid).is_err());
         }
+    }
+}
+
+#[cfg(all(
+    test,
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc"
+))]
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 when building the compiler"]
+fn paired_unit_rechecks_second_site_and_spill_contract() {
+    assert!(wang_core::ir::TYPED_ASYNC_ENABLED);
+    let build = crate::tests::in_memory_build(include_str!(
+        "../../wang-core/tests/support/typed_unit_two_joins.wang.txt"
+    ));
+    let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    for (name, bits) in [("work", 2_i64), ("partial", 6), ("drain_two", 1)] {
+        let worker = &compiler.program.functions[&format!("m{}::{name}", compiler.program.entry)];
+        let plan = compiler.program.continuation(&worker.key).unwrap();
+        assert_eq!(
+            compiler.checked_unit_targets(worker, plan).unwrap(),
+            0x30004 | UNIT_FLAG | (bits << EXTRA_SHIFT)
+        );
+
+        let mut wrong = plan.clone();
+        wrong.sites[1].task_slot = 0;
+        assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+        let mut wrong = plan.clone();
+        wrong.sites[1].await_id = wrong.sites[0].await_id;
+        assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+        let mut wrong = plan.clone();
+        wrong.sites[0].edge = ResumeEdge::Stop;
+        assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+        let mut wrong = plan.clone();
+        wrong.sites[1].incoming_mask ^= 1;
+        assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
     }
 }

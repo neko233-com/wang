@@ -27,14 +27,15 @@
 /* One checked local child; no arbitrary handle or function pointer enters
  * from Wang. The compiler owns the -1 leaf PC and the final two spill lanes. */
 #define WANG_RESUME_PRODUCED_I32 (1ull << (WANG_RESUME_LAYOUT_BITS + 1))
-/* A captured Unit wait has the ordinary task mask (slot zero), one
- * terminal PC, no spills, and no prologue. Bit 40 selects only its private
- * callback projection, never a different scheduling or ownership path. */
+/* Bit 40 selects private Unit delivery on an authenticated capture route.
+ * No new scheduler, prologue, frame or spill lane. The pair's second PC
+ * selects slot 1; the two registered Task handles may have equal values. */
 #define WANG_RESUME_UNIT_FLAG (1ull << (WANG_RESUME_LAYOUT_BITS + 2))
 #define WANG_RESUME_CAPTURED_UNIT (WANG_RESUME_UNIT_FLAG | (1ull << WANG_RESUME_SELECTOR_BITS))
-/* Admission only: bits 41..42 give the number of captures after the
- * mandatory Task and Channel/Arc; bit 43 requires a non-null Arc at slot 2.
- * A zero scalar is data, never the discriminator for a missing slot. */
+#define WANG_RESUME_UNIT_PAIR (WANG_RESUME_UNIT_FLAG | (3ull << WANG_RESUME_SELECTOR_BITS) | (1ull << 2))
+/* Admission only: bits 41..42 count captures after two mandatory handles;
+ * bit 43 marks a non-null Arc at slot 2. In a pair the alternative at
+ * slot 2 is a channel, with an optional non-null owner at slot 3. */
 #define WANG_UNIT_EXTRA_SHIFT (WANG_RESUME_LAYOUT_BITS + 3)
 #define WANG_UNIT_EXTRA_MASK (3ull << WANG_UNIT_EXTRA_SHIFT)
 #define WANG_UNIT_SLOT2_ARC (1ull << (WANG_UNIT_EXTRA_SHIFT + 2))
@@ -2321,25 +2322,30 @@ static int fs_start_i32_child(FsResume *caller, fs_i64 argument) {
     return 1;
 }
 
-/* Only this checked Join callback consumes a Bool. The release-only
- * callback (2) remains separate; it is never a target outcome. */
+/* Private Unit controls share the existing callback argument. Legacy Join
+ * keeps 0/1 and release is always 2. A signed child keeps its own lanes. */
+enum { FS_UNIT_READY = 3, FS_UNIT_CANCELLED = 4, FS_UNIT_FAILED = 5 };
+
+static int fs_unit_route(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
+    return (targets == WANG_RESUME_CAPTURED_UNIT && sites == 1 && edges == 0)
+        || (targets == WANG_RESUME_UNIT_PAIR && sites == 2 && edges == 2);
+}
+
 static fs_i64 fs_resume_invoke(FsResume *frame) {
     FsResumeDelivery delivery = frame->delivery;
     frame->delivery = FS_RESUME_WAITING; /* the worker owns this one-shot ticket */
     if (frame->targets & WANG_RESUME_UNIT_FLAG) {
-        if (frame->targets != WANG_RESUME_CAPTURED_UNIT || frame->pc != 1 ||
-            frame->sites != 1 || frame->edges || frame->observed_i32) return -1;
-        /* The final reserved lane is shared with the signed terminal kind;
-         * this plan carries no value lane. A cycle is not a target result. */
-        fs_i64 kind;
+        if (!fs_unit_route(frame->targets, frame->sites, frame->edges) ||
+            frame->pc < 1 || frame->pc > frame->sites || !frame->entry ||
+            !frame->slots[frame->pc - 1] || frame->observed_i32) return -1;
+        fs_i64 control;
         switch (delivery) {
-        case FS_RESUME_COMPLETED: kind = FS_CHILD_READY; break;
-        case FS_RESUME_CANCELLED: kind = FS_CHILD_CANCELLED; break;
-        case FS_RESUME_FAILED: kind = FS_CHILD_FAILED; break;
-        default: return -1;
+        case FS_RESUME_COMPLETED: control = FS_UNIT_READY; break;
+        case FS_RESUME_CANCELLED: control = FS_UNIT_CANCELLED; break;
+        case FS_RESUME_FAILED: control = FS_UNIT_FAILED; break;
+        default: return -1; /* no cycle, Start or replay is a Unit terminal */
         }
-        frame->slots[WANG_RESUME_I32_KIND] = kind;
-        return frame->entry(frame->slots, frame->pc, 0);
+        return frame->entry(frame->slots, frame->pc, control);
     }
     if (frame->targets == WANG_RESUME_PRODUCED_I32) {
         if (delivery == FS_RESUME_START) {
@@ -2468,13 +2474,18 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     if (layout & WANG_RESUME_UNIT_FLAG) {
         unsigned extra = (unsigned)((layout & WANG_UNIT_EXTRA_MASK) >> WANG_UNIT_EXTRA_SHIFT);
         int owner = (layout & WANG_UNIT_SLOT2_ARC) != 0;
-        if ((layout & ~WANG_UNIT_ADMISSION_BITS) != WANG_RESUME_CAPTURED_UNIT ||
-            !entry || sites != 1 || edges || !a0 || !a1 || extra > 2 ||
-            (!extra && a2) || (extra < 2 && a3) || (owner && (!extra || !a2))) return 0;
-        /* Consume the shape certificate before ordinary plan validation.
-         * No callback can reinterpret it as a selector, site or payload. */
-        targets = WANG_RESUME_CAPTURED_UNIT;
-        layout = WANG_RESUME_CAPTURED_UNIT & ~WANG_RESUME_UNIT_FLAG;
+        fs_u64 route = layout & ~WANG_UNIT_ADMISSION_BITS;
+        if (!fs_unit_route(route, sites, (fs_u64)edges) || !entry || !a0 || !a1 ||
+            extra > 2 || (!extra && a2) || (extra < 2 && a3) || (owner && (!extra || !a2))) return 0;
+        if (route == WANG_RESUME_UNIT_PAIR) {
+            /* Task, Task, Channel[, Arc] or Task, Task, Arc, scalar.
+             * Both Task slots are authenticated by the normal registry below. */
+            if (!a2 || (owner && extra != 2) || (!owner && extra == 2 && !a3)) return 0;
+        }
+        /* Consume only admission metadata. Retain the exact certified
+         * target selectors across every subsequent registration. */
+        targets = (fs_i64)route;
+        layout = route & ~WANG_RESUME_UNIT_FLAG;
     }
     if (starts ? sites != 1 || edges != 0
         : !wang_resume_valid_plan(sites, layout, (fs_u64)edges)
