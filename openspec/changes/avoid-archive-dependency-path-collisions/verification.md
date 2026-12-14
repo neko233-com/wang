@@ -25,3 +25,7 @@ fn main() { Io.Println(shared.answer() + own.answer()); }
 - `openspec validate avoid-archive-dependency-path-collisions --strict` passed.
 - `cargo test --locked --offline -j 2 -p wang-core --test archive_module_paths` passed on Foshan: 3 passed, 0 failed, 0 ignored. The bounded Job drained to zero and the existing CLI digest stayed unchanged. This group checks the same collision with a second file in the external package, both import orders, multiple packages and gaps, case and decimal near matches, repeat encoding, removal of all sources before rechecking, and normalized duplicate refusal.
 - Integrated CLI expected: the same source and cold runs print `42` and return 0. Checked file order is `main.wang`, `deps/pkg1/main.wang`, `deps/pkg0/main.wang`; the link for `local_alias` must target `deps/pkg1/main.wang`. This expectation is not baseline evidence.
+
+## Integrated Windows receipt
+
+Tested c39730c652fbf5243a343b8c10c9ff32302d130d, CLI SHA-256 94490AB427386F0C1652A5DDA0E8B786F6C3EDFD76C47583F9ABB6A80E2BF85D. The three real CLI commands succeeded; source and cold stdout were each exactly 42, and no loose Wang source remained accessible during cold execution. ABI 2 header kept file order main.wang, deps/pkg1/main.wang, deps/pkg0/main.wang and the local_alias link pointed to deps/pkg1/main.wang. Three targeted Rust cases passed and the owned process group drained. No release, whole repository or cross-platform tests.
