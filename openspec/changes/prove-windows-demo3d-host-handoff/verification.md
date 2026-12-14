@@ -1,0 +1,7 @@
+# Verification
+
+NEKO233, Windows x64, MSVC 14.44, new detached Wang base `e806cc7`, matching locally built CLI / Embed DLL. The test reads only the original consumer `e327269880170ce1f89eb864b68b651c4beb895f` staging inputs and pinned Demo3D `f9b541a406c63b11ec42c9849e5071852d42b26f`. It produced four actual checked archives, each with ten modules, in the owned scratch directory. Run `pwsh -NoProfile -File tests/blackengine-windows-snapshot.ps1 -BlackEngine <trusted-local-checkout> -Wang <matching-cli> -Embed <matching-dll> -Handoff`.
+
+Observed: truncation rejected at archive loading; a checked different ID rejected at public record decoding; a checked valid-schema candidate restored x with +0.25 drift, then was rejected by pre-publication verification. After each rejection the same incumbent pointer, handle, exact snapshot and measured frame remained intact. v1 then advanced an actual frame. Good v2 began at the resulting exact checkpoint and frame, retained x=1.92, score=1, hidden target and speed=3, and the same orbit input changed from +0.16 on v1 to -0.16 on v2. All 68 next-frame binary64 lanes matched an independent v1 session driven in the opposite direction. MSVC /W4 /WX and process exit 0.
+
+No same-VM runtime hot replacement, licensing, installation, release packaging, device, visible window/GPU, legacy tools, BPK4/BES1 or separate repository changes were exercised. No broad or cross-platform suites were repeated.

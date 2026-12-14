@@ -204,12 +204,20 @@ void restore(WangEngine* vm, const std::filesystem::path& record, const std::fil
     release(vm, original);
     std::cout << "Demo3D restored: 6 x 68 exact float64 values, 4 independent rejections kept live session\n";
 }
+
+#include "blackengine-windows-handoff.inc"
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        require(argc == 5, "use save|restore archive record continuation");
         require(wang_embed_abi_version() == WANG_EMBED_ABI_VERSION, "wrong Embed ABI");
+        if (argc == 6 && std::wcscmp(argv[1], L"handoff") == 0) {
+            constexpr size_t archive_limit = 16 * 1024 * 1024;
+            run_handoff(read_bytes(argv[2], archive_limit), read_bytes(argv[3], archive_limit),
+                        read_bytes(argv[4], archive_limit), read_bytes(argv[5], archive_limit));
+            return 0;
+        }
+        require(argc == 5, "use save|restore archive record continuation, or handoff v1 v2 different-schema drift");
         const auto archive = read_bytes(argv[2], 16 * 1024 * 1024);
         WangConfig options{};
         options.single_thread = 1;
