@@ -292,6 +292,7 @@ pub(crate) enum TaskOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResumeJoin {
     Terminal(TaskOutcome),
+    ReadyI32(i32),
     Cycle,
 }
 
@@ -307,7 +308,20 @@ struct TaskState {
     deadline_failure: Option<crate::ir::DeadlineFailure>,
     #[cfg(not(target_arch = "wasm32"))]
     waiters: HashMap<i64, Arc<ResumeRegistration>>,
+    // Private until terminal publication. A scalar needs no second receipt,
+    // allocation, polling index or separately synchronized lifetime.
+    #[cfg(not(target_arch = "wasm32"))]
+    result_i32: Option<i32>,
+}
 
+#[cfg(not(target_arch = "wasm32"))]
+impl TaskState {
+    fn resume_delivery(&self) -> Option<ResumeJoin> {
+        Some(match (self.terminal?, self.result_i32) {
+            (TaskOutcome::Completed, Some(value)) => ResumeJoin::ReadyI32(value),
+            (outcome, _) => ResumeJoin::Terminal(outcome),
+        })
+    }
 }
 
 pub(crate) struct TaskCancellation {
@@ -387,14 +401,19 @@ pub(crate) fn create_task_state(
 }
 
 pub(crate) fn task_finish(id: i64) {
-    task_finish_with(id, |_, _| {});
+    task_finish_with(id, None, |_, _| {});
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn task_finish_i32(id: i64, value: i32) {
+    task_finish_with(id, Some(value), |_, _| {});
 }
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadCompletion) -> Option<u8> {
     use crate::local_io::ReadCompletion;
     let mut value = None;
-    task_finish_with(id, |cancelled, state| {
+    task_finish_with(id, None, |cancelled, state| {
         if !cancelled {
             match result {
                 ReadCompletion::Byte(byte) => value = Some(byte),
@@ -405,7 +424,9 @@ pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadComplet
     value
 }
 
-fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState)) {
+fn task_finish_with(id: i64, result: Option<i32>, mut before_publish: impl FnMut(bool, &mut TaskState)) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = result;
     let mut task = task_record(id);
     let mut child = None;
     while let Some(slot) = task {
@@ -414,7 +435,14 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
             state.children -= 1;
             state.outcome = state.outcome.max(outcome);
         } else {
+            // A second body notification must not replace a staged result,
+            // even while the final descendant still owns its drain ticket.
+            if state.body_finished {
+                return;
+            }
             state.body_finished = true;
+            #[cfg(not(target_arch = "wasm32"))]
+            { state.result_i32 = result; }
         }
         if !state.body_finished || state.children != 0 || state.terminal.is_some() {
             return;
@@ -430,17 +458,67 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
         state.terminal = Some(outcome);
         let parent = state.parent.take();
         #[cfg(not(target_arch = "wasm32"))]
-        let waiters = std::mem::take(&mut state.waiters);
+        let (waiters, delivery) = {
+            if outcome != TaskOutcome::Completed {
+                state.result_i32 = None;
+            }
+            let delivery = state.resume_delivery().expect("publishing a terminal task");
+            (std::mem::take(&mut state.waiters), delivery)
+        };
         drop(state);
         slot.finished.notify_all();
         #[cfg(not(target_arch = "wasm32"))]
         for waiter in waiters.into_values() {
-            waiter.resolve(Some(ResumeJoin::Terminal(outcome)));
+            waiter.resolve(Some(delivery));
         }
         // Only the child publishing its terminal result drops the parent's
         // ticket: no worker needs to park while its descendants execute.
         child = Some(outcome);
         task = parent;
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn p01_terminal_gate_freezes_only_the_owning_body_result() {
+    for expected in [
+        ResumeJoin::ReadyI32(i32::MIN),
+        ResumeJoin::ReadyI32(0),
+        ResumeJoin::ReadyI32(i32::MAX),
+        ResumeJoin::Terminal(TaskOutcome::Cancelled),
+        ResumeJoin::Terminal(TaskOutcome::Failed),
+    ] {
+        let (parent, _) = create_task_state(None, None, 0);
+        let (producer, _) = create_task_state(None, Some(parent), 0);
+        let (child, _) = create_task_state(None, Some(producer), 0);
+        let slot = task_record(producer).unwrap();
+        let delivery = || slot.state.lock().unwrap().resume_delivery();
+        let n = if let ResumeJoin::ReadyI32(n) = expected { n } else { 42 };
+        task_finish(parent);
+        task_finish_i32(producer, n);
+        task_finish_i32(producer, 99); // duplicate body return cannot replace the staged payload
+        assert_eq!(delivery(), None);
+        assert_eq!(probe_scope(producer), (1, true, false));
+        assert_eq!(probe_scope(parent), (1, true, false));
+        if matches!(expected, ResumeJoin::Terminal(_)) {
+            assert!(cancel_resume_probe(child));
+            if expected == ResumeJoin::Terminal(TaskOutcome::Failed) {
+                task_mark_failed(child); // failure outranks cancellation
+            }
+        }
+        task_finish_i32(child, 77);
+        assert_eq!(delivery(), Some(expected));
+        task_finish_i32(producer, 88);
+        assert_eq!(delivery(), Some(expected));
+        assert_eq!(probe_scope(parent), (0, true, true));
+        let inherited = task_record(parent).unwrap().state.lock().unwrap().resume_delivery();
+        assert_eq!(inherited, Some(match expected {
+            ResumeJoin::ReadyI32(_) => ResumeJoin::Terminal(TaskOutcome::Completed),
+            status => status,
+        }));
+        if matches!(expected, ResumeJoin::Terminal(_)) {
+            assert_eq!(slot.state.lock().unwrap().result_i32, None);
+        }
     }
 }
 
@@ -541,8 +619,8 @@ pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::
             None
         } else if slot.cancel.includes(&target.cancel) {
             Some(ResumeJoin::Cycle) // no registration or mutation of the ancestor
-        } else if let Some(outcome) = state.terminal {
-            Some(ResumeJoin::Terminal(outcome))
+        } else if let Some(delivery) = state.resume_delivery() {
+            Some(delivery)
         } else {
             state.waiters.insert(id, registration.clone());
             dormant.insert(id, registration.clone());

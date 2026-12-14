@@ -292,7 +292,11 @@ impl ReloadPolicy {
 #[cfg(not(target_arch = "wasm32"))]
 enum AwaitDelivery {
     Ordinary,
-    Armed(ExprId, crate::builtins::ResumeJoin),
+    Armed {
+        id: ExprId,
+        child_operand: Option<ExprId>,
+        result: crate::builtins::ResumeJoin,
+    },
     Closed,
 }
 
@@ -420,20 +424,35 @@ impl<H: Host> Vm<H> {
         // Known transitive callees cannot access globals. Do not replay
         // unrelated initializers on wake; the native resume entry never does.
         debug_assert!(self.in_worker && self.project.is_none() && project.uses_resumable_tasks());
-        self.await_delivery = AwaitDelivery::Closed; // a deadline start has no Join delivery
+        self.await_delivery = AwaitDelivery::Closed; // a start has no await delivery
         self.project = Some(project);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn run_deadline_start(
+    pub(crate) fn run_resume_start(
         &mut self, module: usize, name: &str, captures: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
-    ) -> Result<i64, Vec<Diagnostic>> {
+    ) -> Result<crate::scheduler::ResumeStep, Vec<Diagnostic>> {
+        use crate::scheduler::ResumeStep;
         let project = self.project.clone().expect("resumed project");
-        let result = (|| -> Result<i64, RuntimeError> {
+        let result = (|| -> Result<ResumeStep, RuntimeError> {
             let key = format!("m{module}::{name}");
             let worker = &project.functions[&key];
-            let fail = || RuntimeError::new(module, worker.span, "invalid checked deadline start");
-            let start = project.continuation(&key).and_then(|plan| plan.deadline_start.as_ref()).ok_or_else(fail)?;
+            let fail = || RuntimeError::new(module, worker.span, "invalid checked continuation start");
+            if project.is_async_producer(&key) {
+                // This entry belongs to the queued child. Never invoke it via
+                // ordinary calls, or replay module initializers on its worker.
+                let [Some(SendValue::Int(n)), None, None, None] = captures else { return Err(fail()); };
+                if !crate::ir::TYPED_ASYNC_ENABLED || i32::try_from(*n).is_err() {
+                    return Err(fail());
+                }
+                self.check_cancelled(module, worker.span)?;
+                let returned = self.with_named_call(worker, module, worker.span, |vm| {
+                    vm.invoke(worker, vec![Value::Int(*n)], None)
+                })?;
+                let Value::Int(value) = returned else { return Err(fail()); };
+                return Ok(ResumeStep::CompleteI32(i32::try_from(value).map_err(|_| fail())?));
+            }
+            let plan = project.continuation(&key).ok_or_else(fail)?;
             let body = executable_body(&project, worker)
                 .map_err(|error| RuntimeError::new(module, error.span, error.to_string()))?
                 .ok_or_else(fail)?;
@@ -441,6 +460,25 @@ impl<H: Host> Vm<H> {
                 capture.clone().map(|v| (name.clone(), v.into_value())).ok_or_else(fail))
                 .collect::<Result<HashMap<_, _>, _>>()?;
             let mut scopes = vec![local];
+            if let Some(child) = &plan.child_start {
+                let start = project.async_start(child.producer).ok_or_else(fail)?;
+                if !crate::ir::TYPED_ASYNC_ENABLED || plan.deadline_start.is_some()
+                    || start.target != child.target || start.result != crate::ir::AsyncOutput::Int32
+                    || !project.is_async_producer(&child.target)
+                {
+                    return Err(fail());
+                }
+                let producer = project.functions.get(&child.target).ok_or_else(fail)?;
+                let argument = child.argument(body).ok_or_else(fail)?;
+                self.check_cancelled(module, argument.span)?;
+                let Value::Int(n) = self.eval(module, &mut scopes, argument)? else { return Err(fail()); };
+                return Ok(ResumeStep::ChildI32 {
+                    module: producer.module,
+                    name: producer.name.clone(),
+                    argument: i32::try_from(n).map_err(|_| fail())?,
+                });
+            }
+            let start = plan.deadline_start.as_ref().ok_or_else(fail)?;
             for instruction in start.prefix(body).ok_or_else(fail)? {
                 self.check_cancelled(module, instruction.span)?;
                 if !matches!(self.exec_stmt(module, &mut scopes, instruction)?, Flow::Normal) {
@@ -450,7 +488,8 @@ impl<H: Host> Vm<H> {
             let delay = start.delay(body).ok_or_else(fail)?;
             self.check_cancelled(module, delay.span)?;
             let Value::Int(delay) = self.eval(module, &mut scopes, delay)? else { return Err(fail()); };
-            i32::try_from(delay).map(i64::from).map_err(|_| fail())
+            let delay = i32::try_from(delay).map_err(|_| fail())?;
+            Ok(ResumeStep::Deadline(i64::from(delay)))
         })();
         result.map_err(|error| vec![error.diagnostic(&project)])
     }
@@ -497,14 +536,24 @@ impl<H: Host> Vm<H> {
             }
             let instructions = site.instructions(body)
                 .ok_or_else(|| RuntimeError::new(module, worker.span, "invalid checked resume region"))?;
-            if site.pc != pc || !matches!(
-                instructions.first(),
-                Some(Instruction { op: Statement::Bind { init, .. }, .. })
-                    if init.id == site.await_id && matches!(init.kind, ExprKind::Await(_))
-            ) {
-                return Err(RuntimeError::new(module, worker.span, "invalid checked resume binding"));
+            let invalid = || RuntimeError::new(module, worker.span, "invalid checked resume binding");
+            let Some(Instruction { op: Statement::Bind { init, .. }, .. }) = instructions.first()
+                else { return Err(invalid()); };
+            let ExprKind::Await(operand) = &init.kind else { return Err(invalid()); };
+            if site.pc != pc || init.id != site.await_id {
+                return Err(invalid());
             }
-            self.await_delivery = AwaitDelivery::Armed(site.await_id, result);
+            let child_operand = if let Some(child) = &plan.child_start {
+                if !crate::ir::TYPED_ASYNC_ENABLED || child.await_id != site.await_id
+                    || !matches!(&operand.kind, ExprKind::Ident(name) if name == &child.binding)
+                {
+                    return Err(invalid());
+                }
+                Some(operand.id)
+            } else {
+                None
+            };
+            self.await_delivery = AwaitDelivery::Armed { id: site.await_id, child_operand, result };
             let guard = iteration.and_then(|(loop_, _)| loop_.break_at);
             let break_target = guard.map(|ordinal| {
                 site.loop_break_target(body, ordinal)
@@ -1165,6 +1214,12 @@ impl<H: Host> Vm<H> {
         call_span: Span,
         checked_direct_call: bool,
     ) -> Result<Value, RuntimeError> {
+        if f.is_async && self.project.as_ref().is_some_and(|project| {
+            project.is_async_producer(&f.key)
+                || project.continuation(&f.key).is_some_and(|plan| plan.child_start.is_some())
+        }) {
+            return Err(RuntimeError::new(module, call_span, "checked async worker requires a queued direct call"));
+        }
         if self.project.as_ref().and_then(|p| p.continuation(&f.key))
             .is_some_and(|plan| plan.deadline_start.is_some())
         {
@@ -1684,10 +1739,21 @@ impl<H: Host> Vm<H> {
         args: impl ExactSizeIterator<Item = Value>,
         span: Span,
     ) -> Result<Value, RuntimeError> {
+        self.launch_frame(module, function, args, span, None)
+    }
+
+    fn launch_frame(
+        &mut self,
+        module: usize,
+        function: Value,
+        args: impl ExactSizeIterator<Item = Value>,
+        span: Span,
+        direct: Option<ExprId>,
+    ) -> Result<Value, RuntimeError> {
         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (function, args);
+            let _ = (function, args, direct);
             Err(RuntimeError::new(module, span, "Task.LaunchResumable is not supported by the single-threaded WebAssembly runtime"))
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1701,7 +1767,20 @@ impl<H: Host> Vm<H> {
             if plan.slots.len() != args.len() || args.len() > crate::ir::RESUME_SLOTS {
                 return Err(RuntimeError::new(module, span, "invalid resumable capture count"));
             }
-            let starts = plan.deadline_start.is_some();
+            if let Some(site) = direct {
+                let valid = crate::ir::TYPED_ASYNC_ENABLED
+                    && cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+                    && plan.child_start.is_some() && plan.deadline_start.is_none()
+                    && program.async_start(site).is_some_and(|start| {
+                        start.target == key && start.result == crate::ir::AsyncOutput::Unit
+                    });
+                if !valid {
+                    return Err(RuntimeError::new(module, span, "invalid checked async start"));
+                }
+            } else if plan.child_start.is_some() {
+                return Err(RuntimeError::new(module, span, "typed async consumer requires a direct call"));
+            }
+            let starts = plan.deadline_start.is_some() || direct.is_some();
             // Captured awaits cannot select another scheduler. A checked start
             // instead owns the producer and may initialize its first scheduler.
             let scheduler = if starts { self.ensure_scheduler() } else {
@@ -1739,17 +1818,9 @@ impl<H: Host> Vm<H> {
             let awaited = if starts { None } else {
                 Some(targets[plan.sites[0].task_slot].clone().ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?)
             };
-            let (id, cancel) = crate::builtins::create_task_state(None, self.current_task, scheduler.identity());
-            if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, targets, id, cancel) {
-                if let Some(awaited) = awaited {
-                    crate::builtins::register_resume(awaited, id, frame);
-                } else {
-                    frame.begin();
-                }
-            } else {
-                crate::builtins::task_mark_failed(id);
-                crate::builtins::task_finish(id);
-            }
+            let id = scheduler.admit_resume(
+                program, target.module, target.name.clone(), slots, targets, self.current_task, awaited,
+            );
             Ok(crate::builtins::task_object(id))
         }
     }
@@ -1847,6 +1918,45 @@ impl<H: Host> Vm<H> {
             (true, Value::Array(items)) => Value::List(items),
             (_, value) => value,
         })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn consume_delivery(
+        &mut self, module: usize, expr: &Expr, inputs: crate::ir::Inputs<'_>, ty: &Type,
+    ) -> Result<Value, RuntimeError> {
+        use crate::builtins::{ResumeJoin, TaskOutcome};
+        use crate::ir::{Inputs, TaskOutcomeCase};
+        let invalid = || RuntimeError::new(module, expr.span, "invalid checked resume delivery");
+        let AwaitDelivery::Armed { id, child_operand, result } =
+            std::mem::replace(&mut self.await_delivery, AwaitDelivery::Closed)
+        else { return Err(invalid()); };
+        if id != expr.id {
+            return Err(invalid());
+        }
+        match (inputs, child_operand) {
+            (Inputs::AwaitTaskJoin(join), None) if *ty == Type::Bool => {
+                self.check_cancelled(module, join.join_span)?;
+                match result {
+                    ResumeJoin::ReadyI32(_) => Err(invalid()),
+                    other => Ok(Value::Bool(other == ResumeJoin::Terminal(TaskOutcome::Completed))),
+                }
+            }
+            (Inputs::AwaitChildI32(child), Some(expected)) if child.id == expected => {
+                self.check_cancelled(module, expr.span)?;
+                let (case, value) = match result {
+                    ResumeJoin::ReadyI32(n) => (TaskOutcomeCase::Ready, Some(Value::Int(i64::from(n)))),
+                    ResumeJoin::Terminal(TaskOutcome::Cancelled) => (TaskOutcomeCase::Cancelled, None),
+                    ResumeJoin::Terminal(TaskOutcome::Failed) => (TaskOutcomeCase::Failed, None),
+                    ResumeJoin::Terminal(TaskOutcome::Completed) | ResumeJoin::Cycle => return Err(invalid()),
+                };
+                let descriptor = case.descriptor(module);
+                if !matches!(ty, Type::PayloadEnum(key) if key == descriptor.enum_key()) {
+                    return Err(invalid());
+                }
+                descriptor.encode(value).ok_or_else(invalid)
+            }
+            _ => Err(invalid()),
+        }
     }
 
     fn eval_checked(
@@ -1961,24 +2071,14 @@ impl<H: Host> Vm<H> {
                 if matches!(expr.kind, ExprKind::Await(_))
                     && !matches!(self.await_delivery, AwaitDelivery::Ordinary)
                 {
-                    let invalid = || RuntimeError::new(module, expr.span, "invalid checked resume delivery");
-                    let Inputs::AwaitTaskJoin(join) = inputs else { return Err(invalid()); };
-                    self.check_cancelled(module, join.join_span)?;
-                    let AwaitDelivery::Armed(id, delivery) =
-                        std::mem::replace(&mut self.await_delivery, AwaitDelivery::Closed)
-                    else { return Err(invalid()); };
-                    if id != expr.id || ty != Type::Bool {
-                        return Err(invalid());
-                    }
-                    // The checked Join alone projects the frozen outcome to bool.
-                    return Ok(Value::Bool(matches!(
-                        delivery,
-                        crate::builtins::ResumeJoin::Terminal(crate::builtins::TaskOutcome::Completed)
-                    )));
+                    return self.consume_delivery(module, expr, inputs, &ty);
                 }
                 match inputs {
                     Inputs::Constant(bits) => Ok(int_value(bits, &ty)),
                     Inputs::AwaitSync(inner) => self.eval(module, scopes, inner),
+                    Inputs::AwaitChildI32(_) => Err(RuntimeError::new(
+                        module, expr.span, "typed await requires a checked resume delivery",
+                    )),
                     Inputs::AwaitTaskJoin(join) => {
                         let task = self.eval(module, scopes, join.task)?;
                         crate::builtins::call_task_method(self, "Join", &task, module, join.join_span)
@@ -2281,6 +2381,15 @@ impl<H: Host> Vm<H> {
         if let Some(assertion) = plan.assertion().map_err(|why| RuntimeError::new(module, span, why))? {
             let values = self.eval_args(module, scopes, assertion.operands())?;
             return crate::builtins::apply_assertion(self, assertion.failure, &values, module, span);
+        }
+        if crate::ir::TYPED_ASYNC_ENABLED
+            && self.project.as_ref().is_some_and(|p| p.async_start(expr.id).is_some())
+        {
+            let CallTarget::Function { module: target, name, is_extern: false } = plan.target else {
+                return Err(RuntimeError::new(module, span, "invalid checked direct async call"));
+            };
+            let values = self.eval_args(module, scopes, plan.operands())?;
+            return self.launch_frame(module, Value::fn_ref(target, name), values.into_iter(), span, Some(expr.id));
         }
         match plan.target {
             CallTarget::Function { module: target, name, .. }
