@@ -53,6 +53,7 @@ mod typed_child;
 mod typed_unit;
 mod typed_scope;
 mod typed_drain;
+mod typed_failure;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -1287,6 +1288,7 @@ impl<'a> AotCompiler<'a> {
                 && !self.program.is_async_driver(&f.key)
                 && self.program.async_scope_parent(&f.key).is_none()
                 && self.program.async_drain_for(&f.key).is_none()
+                && self.program.async_failure_for(&f.key).is_none()
                 && !internal_sum && !internal_payload && !internal_float_vector && f.generic_instance.is_none()
             {
                 Linkage::Export
@@ -1892,7 +1894,7 @@ impl<'a> AotCompiler<'a> {
             }
             _ => None,
         }.filter(|key| !self.program.is_async_driver(key) && self.program.async_scope_parent(key).is_none()
-            && self.program.async_drain_for(key).is_none())
+            && self.program.async_drain_for(key).is_none() && self.program.async_failure_for(key).is_none())
     }
 
     fn runtime_ref(
@@ -2027,7 +2029,7 @@ impl<'a> AotCompiler<'a> {
             // and a certified parent's failed TLS installation. In the latter
             // case do not enter Wang code or even query worker-local state.
             let release = builder.create_block();
-            if permit.is_some() {
+            if permit.is_some_and(|p| !p.is_sibling()) {
                 let drop_only = builder.ins().load(types::I64, MemFlagsData::trusted(), raw, typed_scope::RELEASE_ONLY);
                 let drop_only = builder.ins().icmp_imm_s(IntCC::NotEqual, drop_only, 0);
                 let check = builder.create_block();
@@ -2259,7 +2261,7 @@ impl<'a> AotCompiler<'a> {
         } else {
             plan.packed_targets()
         };
-        if !scoped && self.program.async_drain_for(key).is_some() {
+        if !scoped && (self.program.async_drain_for(key).is_some() || self.program.async_failure_for(key).is_some()) {
             return Err("nested start outside its certified owner".into());
         }
         let targets = if scoped {
@@ -2372,6 +2374,7 @@ impl<'a> AotCompiler<'a> {
         if permit.is_some_and(|site| site.tokenized() != token.is_some()) {
             return Err("checked scope token mode mismatch".into());
         }
+        let sibling = permit.is_some_and(typed_scope::Launch::is_sibling);
         let mut handoff_owner = None;
         if args.len() > 4 {
             return Err("AOT task launch supports at most 4 arguments".to_string());
@@ -2431,7 +2434,10 @@ impl<'a> AotCompiler<'a> {
             values.push(slot);
         }
         let zero = builder.ins().iconst(types::I64, 0);
+        let mut pair_target = false;
         if let TaskLaunch::DrainTarget { ready_receive } = launch {
+            pair_target = self.program.async_failure_site(ready_receive)
+                .is_some_and(|pair| pair.ready_receive() == ready_receive && pair.matches(self.program));
             let [ready, gate] = values.as_slice() else { return Err("invalid drain target channels".into()) };
             state.drain = Some(typed_drain::Pending::Root { gate: *gate, next: ready_receive });
             self.require_handoff_value(builder, state, *ready, "missing drain ready channel")?;
@@ -2441,18 +2447,32 @@ impl<'a> AotCompiler<'a> {
         for i in 0..4 {
             ctx_args.push(*values.get(i).unwrap_or(&zero));
         }
-        if permit.is_some() {
+        if pair_target || (permit.is_some() && !sibling) {
             ctx_args[0] = builder.ins().iconst(types::I64, typed_scope::PARENT);
+        }
+        if permit.is_some_and(typed_scope::Launch::is_pair) {
+            let Some(typed_drain::Pending::Pair { sibling: gate, .. }) = &mut state.drain else {
+                return Err("paired scope requires its certified driver".into());
+            };
+            *gate = Some(*values.get(2).ok_or("missing sibling gate")?);
         }
         let ctx = self
             .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
             .ok_or_else(|| "AOT task context allocation returned no value".to_string())?;
         if matches!(launch, TaskLaunch::DrainTarget { .. }) {
             self.require_handoff_value(builder, state, ctx, "cannot allocate drain target context")?;
+            if pair_target { typed_scope::bind_pair_target(builder, ctx); }
         }
         let thunk = if let Some(permit) = permit {
-            self.require_handoff_value(builder, state, ctx, "cannot allocate scoped parent context")?;
-            permit.write_descriptor(builder, ctx, token);
+            if sibling {
+                Self::require_pair_commit(builder, state, ctx)?;
+            } else {
+                self.require_handoff_value(builder, state, ctx, "cannot allocate scoped parent context")?;
+                permit.write_descriptor(builder, ctx, token);
+                if permit.is_pair() {
+                    self.bind_sibling_entry(builder, key, ctx)?;
+                }
+            }
             if let Some(owner) = handoff_owner {
                 handoff_owner = Some(self.own(builder, 221, owner, None));
             }
@@ -2464,9 +2484,14 @@ impl<'a> AotCompiler<'a> {
         let token = token.unwrap_or(zero);
         let (id, spawn_args) = match launch {
             TaskLaunch::Detached => (self.runtime.task_spawn_detached, vec![entry, ctx]),
+            TaskLaunch::DrainTarget { .. } if pair_target => {
+                let marker = builder.ins().iconst(types::I64, typed_scope::PARENT);
+                (self.runtime.task_spawn_scoped, vec![entry, ctx, marker])
+            }
             TaskLaunch::Ordinary(_) | TaskLaunch::DrainTarget { .. } =>
                 (self.runtime.task_spawn, vec![entry, ctx, token]),
             TaskLaunch::CheckedLeaf => (self.runtime.task_spawn_checked_leaf, vec![entry, ctx]),
+            TaskLaunch::Handoff(_) if sibling => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
             TaskLaunch::Handoff(_) => {
                 let marker = builder.ins().iconst(types::I64, typed_scope::PARENT);
                 (self.runtime.task_spawn_scoped, vec![entry, ctx, marker])
@@ -2476,7 +2501,9 @@ impl<'a> AotCompiler<'a> {
         };
         let handle = self.call_runtime(builder, id, &spawn_args)
             .ok_or_else(|| "AOT task spawn returned no handle".to_string())?;
-        if permit.is_some() {
+        if sibling {
+            Self::require_pair_commit(builder, state, handle)?;
+        } else if permit.is_some() {
             self.require_handoff_or_release(builder, state, handle, "cannot start scoped parent", handoff_owner)?;
         } else if matches!(launch, TaskLaunch::DrainTarget { .. }) {
             self.require_handoff_value(builder, state, handle, "cannot start drain target")?;
@@ -3521,7 +3548,8 @@ impl<'a> AotCompiler<'a> {
             _ => return Err("expected a direct function call".into()),
         };
         let key = format!("m{module}::{name}");
-        if self.program.async_scope_parent(&key).is_some() || self.program.async_drain_for(&key).is_some() {
+        if self.program.async_scope_parent(&key).is_some() || self.program.async_drain_for(&key).is_some()
+            || self.program.async_failure_for(&key).is_some() {
             return Err("checked scope parent requires Task.LaunchScoped".into());
         }
         if self.program.is_async_driver(&key)
@@ -3602,6 +3630,9 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
+        if let Some(proof) = self.program.async_failure_site(call_expr.id) {
+            return self.emit_failure_call(builder, state, call_expr, plan, proof);
+        }
         if let Some(proof) = self.program.async_drain_site(call_expr.id) {
             return self.emit_drain_call(builder, state, call_expr, plan, proof);
         }
@@ -3639,7 +3670,7 @@ impl<'a> AotCompiler<'a> {
                 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
                 let key = format!("m{module}::{reader}");
                 if self.program.is_async_driver(&key) || self.program.async_scope_parent(&key).is_some()
-                    || self.program.async_drain_for(&key).is_some() {
+                    || self.program.async_drain_for(&key).is_some() || self.program.async_failure_for(&key).is_some() {
                     return Err("a private async entry cannot be a read-window callback".into());
                 }
                 self.require_builtin_module("Bytes", "Bytes.WithReadWindow")?;
@@ -5957,7 +5988,15 @@ impl<'a> AotCompiler<'a> {
         self.emit_checked_task_failure(builder, state, message)?;
         // If the running task did not opt in, keep the ordinary failure
         // behavior (including reporting through the native test harness).
-        self.emit_fail(builder, message)?;
+        if matches!(state.drain, Some(typed_drain::Pending::Pair { .. })) {
+            // A legitimate Failed observer may settle earlier than the
+            // source expects. Preserve this assertion and retire only gates
+            // the driver has not released yet, never either committed child.
+            self.fail_after_handoff(builder, state, message)?;
+            self.emit_test_failure_check(builder, state)?;
+        } else {
+            self.emit_fail(builder, message)?;
+        }
         builder.ins().jump(next, &[]);
         builder.switch_to_block(next);
         Ok(builder.ins().iconst(types::I64, 0))
