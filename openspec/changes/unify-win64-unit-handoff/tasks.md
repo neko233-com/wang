@@ -6,5 +6,5 @@
 
 ## 2. Integration
 
-- [ ] 2.1 Rebuild the embedded object and run both gated Rust tests under the coordinated Windows supervisor.
-- [ ] 2.2 Recheck the original C1 race and exercise_scope modes in the real source VM, cold archive and PE, plus the disabled build.
+- [x] 2.1 Rebuild the embedded object and run both gated Rust tests under the coordinated Windows supervisor.
+- [x] 2.2 Recheck the original C1 race and exercise_scope modes in the real source VM, cold archive and PE, plus the disabled build.

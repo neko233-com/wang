@@ -6,6 +6,6 @@
 
 ## 2. Joint gates (not receipts)
 
-- [ ] 2.1 Run directed checker, VM, native and archive groups. Verify role permutations, token substitution, missing publisher and failed-child delivery.
-- [ ] 2.2 Obtain all three modes under source VM, source-absent ABI3 and self-linked PE. Verify the independent target and Arc baseline.
-- [ ] 2.3 Recheck C1 and the flag-off boundary. Preserve older archive rejection and verify bounded process cleanup.
+- [x] 2.1 Run directed checker, VM, native and archive groups. Verify role permutations, token substitution, missing publisher and failed-child delivery.
+- [x] 2.2 Obtain all three modes under source VM, source-absent ABI3 and self-linked PE. Verify the independent target and Arc baseline.
+- [x] 2.3 Recheck C1 and the flag-off boundary. Preserve older archive rejection and verify bounded process cleanup.
