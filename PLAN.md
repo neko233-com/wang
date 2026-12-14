@@ -137,6 +137,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 - [x] **S49** [私有 Windows IOCP 原型](openspec/changes/prototype-private-windows-local-io/verification.md)：专项测试用 32 个待完成读取证明内核完成、父级取消与确认后抑制发布；实测复用一个 reactor，线程和句柄可排空。这是测试中的内核基础，未启用公开语言 API 或通用异步 I/O。
 - [x] **S50** [显式 binary32 转换](openspec/changes/preserve-checked-binary32-casts/tasks.md)：向 float32 的显式转换先舍入再允许提升；有符号及无符号整数直接舍入，不经过 float64。三条 Windows 执行路径按位一致，不扩大到浮点算术。
+- [x] **S51** [寄存器 VM 的无符号整数](openspec/changes/execute-checked-register-unsigned/verification.md)：uint8/16/32/64 的同宽运算保留回绕、高位比较和除余语义；Windows 源码与归档各观察到 14 次寄存器调用，并与实际 PE 对照。混宽转换不纳入该执行路径。
 
 ## 4. 语言先行的执行路线与开发约束
 
