@@ -92,7 +92,12 @@ impl SourceWatchSession {
             Ok(loaded) => loaded,
             Err(diagnostics) => {
                 let paths = failed_load.local_sources.iter().map(|source| source.path.clone()).collect();
-                self.failed_watch = Some(FailedSourceWatch::record(paths, failed_load.local_sources, failed_load.missing_leaves));
+                let mut attempt = FailedSourceWatch::record(paths, failed_load.local_sources, failed_load.missing_leaves);
+                for (path, digest) in failed_load.invalid_utf8 {
+                    attempt.paths.push(path.clone());
+                    attempt.sources.insert(path, Fingerprint::Bytes(digest));
+                }
+                self.failed_watch = Some(attempt);
                 return Err(diagnostics);
             }
         };

@@ -80,6 +80,7 @@ pub(crate) fn load_config_snapshot(
 pub(crate) struct FailedWatchLoad {
     pub(crate) missing_leaves: Vec<PathBuf>,
     pub(crate) local_sources: Vec<Arc<SourceFile>>,
+    pub(crate) invalid_utf8: HashMap<PathBuf, [u8; 32]>,
 }
 
 pub(crate) fn load_watch_snapshot(
@@ -241,20 +242,37 @@ impl<'a> Loader<'a> {
         self.diagnostics
     }
 
-    fn record_missing_local_leaf(&mut self, package_root: &Path, file: &Path, site: ImportSite<'_>) {
-        let Some(watch) = &mut self.failed_watch else { return };
-        let Some(parent) = site.source.path.parent() else { return };
-        // This is the already resolved file edge, not a second path lookup
-        // from diagnostics or import text. The importer's parent is known
-        // canonical from opening that source during this very attempt.
-        if site.local_leaf
+    /// Only the root project's ordinary sibling imports can extend the
+    /// retry set before a module has been decoded, parsed or checked.
+    fn observe_local_leaf(&mut self, package_root: &Path, file: &Path, site: ImportSite<'_>) -> Option<&mut FailedWatchLoad> {
+        let watch = self.failed_watch.as_mut()?;
+        let parent = site.source.path.parent()?;
+        (site.local_leaf
             && package_root == watch.root.as_path()
             && parent.starts_with(package_root)
-            && file.parent() == Some(parent)
-            && !watch.attempt.missing_leaves.iter().any(|known| known == file)
-        {
-            watch.attempt.missing_leaves.push(file.to_owned());
-        }
+            && file.parent() == Some(parent))
+            .then_some(&mut *watch.attempt)
+    }
+
+    fn read_module_text(
+        &mut self,
+        package_root: &Path,
+        file: &Path,
+        canonical: &Path,
+        imported_from: Option<ImportSite<'_>>,
+    ) -> std::io::Result<String> {
+        let Some(attempt) = imported_from
+            .filter(|_| file == canonical)
+            .and_then(|site| self.observe_local_leaf(package_root, file, site))
+        else {
+            return std::fs::read_to_string(canonical);
+        };
+        // Keep the bytes consumed by this attempt, never an extra disk read
+        // that might acknowledge a repair between failure and publication.
+        String::from_utf8(std::fs::read(canonical)?).map_err(|error| {
+            attempt.invalid_utf8.insert(canonical.to_owned(), Sha256::digest(error.as_bytes()).into());
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "stream did not contain valid UTF-8")
+        })
     }
 
     fn accept_depth(&mut self, path: &Path, depth: usize) -> bool {
@@ -290,8 +308,10 @@ impl<'a> Loader<'a> {
             Ok(path) => path,
             Err(e) => {
                 if e.kind() == std::io::ErrorKind::NotFound && depth < MAX_IMPORT_DEPTH {
-                    if let Some(site) = imported_from {
-                        self.record_missing_local_leaf(package_root, file, site);
+                    if let Some(attempt) = imported_from.and_then(|site| self.observe_local_leaf(package_root, file, site)) {
+                        if !attempt.missing_leaves.iter().any(|known| known == file) {
+                            attempt.missing_leaves.push(file.to_owned());
+                        }
                     }
                 }
                 self.diagnostics.push(io_diagnostic(format!(
@@ -315,7 +335,7 @@ impl<'a> Loader<'a> {
         if !self.accept_depth(&canonical, depth) {
             return None;
         }
-        let text = match std::fs::read_to_string(&canonical) {
+        let text = match self.read_module_text(package_root, file, &canonical, imported_from) {
             Ok(text) => text,
             Err(e) => {
                 self.diagnostics.push(io_diagnostic(format!(
