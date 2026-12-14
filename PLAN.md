@@ -349,9 +349,29 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 ### 下一台电脑的顺序
 
-1. **从远端 main 接手。** 在下一台机器获取 main（已有干净克隆用 git pull --ff-only），先用 git status --short 确认工作树干净；核对 HEAD 与远端。不要复制旧机器的 target、build、Git worktree 或缓存。按 AGENTS.md 准备仓库固定的 Rust/MSVC 与 PowerShell，再用对应源码脚本重建 Windows AOT 运行时；有疑问先跑相关 smoke，不需要为接手机械增加整仓回归。
+1. **从远端 main 接手。** 在下一台机器获取 main（已有干净克隆用 git pull --ff-only），先用 `git status --short` 确认工作树干净；用 `git rev-parse HEAD` 对照 `git ls-remote origin refs/heads/main` 的 SHA。不要复制旧机器的 target、build、Git worktree 或缓存。按 AGENTS.md 准备仓库固定的 Rust/MSVC 与 PowerShell，再用对应源码脚本重建 Windows AOT 运行时；有疑问先跑相关 smoke，不需要为接手机械增加整仓回归。
 2. **先关闭普通异步的核心子集（§2 tasks、§5 C02）。** 用迁移清单把已证实同步的示例改成 fn 或显式阻塞操作，不留永久第二套语义。先实现类型化的直接排队/返回、一个受检等待与结果交接；源 VM、冷归档、实际 Win64 PE 均要证明成功、失败及取消，挂起不占 worker，作用域取消和子任务排空后才发布结果。再扩展跨 await 的局部、通道背压、真正异步 I/O 和热换在途帧；没有闭环不勾整项。原生测试的失败传播要能在原用例结束后运行下一例，同时保住首个错误；不得靠为每个正常用例启动进程来修复。
 3. **并行关闭 Windows 语言和运行时契约（§2、§5 B/C/D）。** 优先补通用值/引用与生命周期、泛型/反射、完整可执行 IR 和诊断、并发任务与原子序、真实热换代际回收/状态 schema、裁切/宿主 ABI 和确定性。每一项写明旧证据、剩余范围、受检正反例和可复验的真实 Windows 双端具体产物。NoAlloc、尾延迟和无追踪式 GC 停顿分别证明。
 4. **并行收口 Wang 源码的库与工具（§5 A/E/F/G）。** Rust 底座不自举；必要平台原语保留底层，其余标准库、官方二方库、上层工具和应用逻辑用 Wang 写，不能用薄包装充当迁移。按独立库的真实消费者、权限、构建/重建、裁切、离线锁、错误与恢复逐项补齐。工具先复用正式前端、版本化诊断和测试发现，已证的进度工具可用来计算估算。
 5. **Windows 完整签收后才开其他四端（§5 H、§8–10）。** 先同一候选收齐 Windows 功能、长稳、错误/取消、可复现制品与正式硬契约，再统一验证本机 macOS、Kiri/Docker Linux 静态 musl、iOS/Android ARM64 实机。Android 到时核对真实项目产物 ELF/包对齐与 16 KB 真机运行；iOS 分开核对当前 SDK/商店、目标部署和真机。只为游戏主机预留接口，不核验主机或 Web。签名、上架、发行仍需单独授权。
 6. **交付方式。** 并行工作包分别做专项，合批只跑一轮 Windows 本机 Stable 和必要的真实产物专项。成功后正常快进推送并复读远端，不使用日常 GitHub Actions；汇报总百分比、Windows 语言核心、其余平台验收和还没做完的事项。真发布专门重复验收，日常不反复跑整仓。
+
+### 未随 main 迁移的本机状态
+
+- [x] 主仓 `main` 与 P01 源补丁已交接；十包验证基线是 [`ef76048`](https://github.com/neko233-com/wang/commit/ef76048f9e60138d8f331e1cd03bc12a56c9a8d3)。本轮仅维护忽略规则与计划，不增加功能进度；不把后续文档提交当成重新跑过 Windows Stable。
+- [ ] 独立库：NEKO233 的 `wang-cache`、`wang-guava`、`wang-mysql`、`wang-redis` 均有未提交源码或测试。主仓只追踪 [目录清单](libraries/libraries.json) 和 [说明](libraries/README.md)；拉取主仓不会带走这些改动。换机前保留原盘，等独立仓写入获准后再逐库审查差异、验证 VM / Win64 原生及实际消费者，按各自仓库提交与推送。MySQL、Redis 的真实服务验证与离线协议用例分开，不把本地 smoke 当正式验收。
+- [ ] 旧实验树和暂存：嵌入迭代器字符串、Task 门禁耗时、原生测试失败传播、原生缓存各有本机草稿；先对当前 `main` 与相关正式契约去重，再按优先级复现有用的部分。其他旧运行时实验和两份旧 stash 原样留在旧机，不自动套用；不要恢复退役后端、旧二进制或未验收的实现。
+- [ ] 若接手编辑器，使用 `git submodule update --init -- editors/jetbrains editors/openidea editors/typescript editors/vscode` 拉取主仓固定的提交。注册项目按需初始化；独立官方库使用 `pwsh -NoProfile -File ./scripts/sync-libraries.ps1`，没有复制本机修改的作用。
+
+### 换机后开工勾选表
+
+按下表执行并在满足退出条件时打勾；具体合同仍以 §2、§5、§8–10 为准，不重复维护另一套进度。
+
+- [ ] **0.** 在新电脑验证干净 `main`、Rust/MSVC/pwsh 与本机 smoke；记录基线。只有碰到编辑器或二方库任务才准备对应仓库。
+- [ ] **1.** P01 普通类型化异步：先实现直接排队与类型化结果。源 VM、冷归档、Win64 PE 对照成功／取消／失败、挂起不占线程、scope 排空；再扩大语义覆盖。
+- [ ] **2.** P03 原生测试进程失败传播：首因保留，失败用例后的下一例实际执行；与 VM 对照，不新增逐例进程开销。可与 P01 并行。
+- [ ] **3.** Windows 语言契约：收口类型、布局与生命周期、泛型与反射、可执行 Typed IR/诊断、运行时任务与原子序；用正例、边界、拒绝用例及真实 VM/PE 记录签收。
+- [ ] **4.** Windows 运行模型：热换回滚、在途与旧代回收，宿主 ABI／裁切与增量确定性；按 §9 分别证明分配、帧尾延迟与长稳。
+- [ ] **5.** Wang 库、工具与消费者：先随语言主线签收必要的 stdlib、工作区/依赖及诊断工具，再验独立库、实际服务和 BlackEngine 工作流。Rust 编译器不自举。
+- [ ] **6.** 合批跑 Windows 本机 Stable；Windows 全部功能和相应合同验收后，才跑 macOS、Kiri/Docker 静态 musl、iOS/Android 真机矩阵。日常不跑 GitHub Actions。
+- [ ] **7.** 按 §10 单独验收正式发行，平台签名／标签／上架另行授权；游戏主机仅预留接口，不纳入验收。

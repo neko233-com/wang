@@ -10,13 +10,19 @@
 # std.fs 沙箱与测试运行产生的临时目录
 /.wang-tmp/
 
-# MSVC / wang2cpp 中间对象（只应出现在构建目录）
+# 根目录的 Windows 本机编译、链接及调试产物；源码项目请将输出放在 build/。
 /*.obj
+/*.exe
+/*.pdb
+/*.ilk
+/*.exp
+/.vs/
 
-# Precompiled freestanding runtime objects are reproducible build outputs:
-# regenerate with scripts/build-aot-runtime.ps1, do not commit binary assets.
+# AOT 运行时由 scripts/build-aot-runtime.ps1 从源码重建。
+# 当前 Windows FS COFF 是已有且受版本控制的基线；其他本机生成对象不入库。
 /crates/wang-aot/assets/*.obj
 /crates/wang-aot/assets/*.o
+!/crates/wang-aot/assets/runtime-fs-x64-windows.obj
 
 # benchmark binaries and captured output
 /benchmarks/go/bin/
