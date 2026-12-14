@@ -509,6 +509,25 @@ fn dormant_resumes() -> &'static Mutex<HashMap<i64, Arc<ResumeRegistration>>> {
     DORMANT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// A root owns specific logical frames, not every waiter on a scheduler.
+/// register_resume rechecks the flag under this same index lock at each PC.
+/// Clone registrations only: callbacks can publish, rearm or retire a frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn wake_root_resumes(frames: &[(i64, Arc<TaskCancellation>)]) {
+    if frames.is_empty() {
+        return;
+    }
+    let affected: Vec<_> = {
+        let dormant = dormant_resumes().lock().expect("dormant index poisoned");
+        frames.iter().filter_map(|(id, flag)| {
+            dormant.get(id).filter(|entry| Arc::ptr_eq(&entry.cancel, flag)).cloned()
+        }).collect()
+    };
+    for waiter in affected {
+        waiter.cancel();
+    }
+}
+
 /// Cancellation flags already follow the structured parent/token chain.
 /// Notify only live dormant frames, not historical tasks or ordinary jobs.
 #[cfg(not(target_arch = "wasm32"))]
@@ -570,9 +589,24 @@ pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn probe_resume(task: i64) -> (usize, bool, bool) {
-    let slot = task_record(task).expect("probe target exists");
+    probe_resume_slot(&task_record(task).expect("probe target exists"))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn probe_resume_slot(slot: &TaskSlot) -> (usize, bool, bool) {
     let state = slot.state.lock().expect("task state poisoned");
     (state.waiters.len(), state.terminal == Some(TaskOutcome::Cancelled), state.terminal == Some(TaskOutcome::Failed))
+}
+
+// Hold exactly this epoch for a stale callback probe, not the next frame
+// registration that may later occupy the same task id.
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn probe_parked(id: i64) -> Option<(Arc<TaskSlot>, impl Fn())> {
+    let entry = dormant_resumes().lock().unwrap().get(&id)?.clone();
+    Some((entry.target.upgrade()?, move || {
+        entry.cancel();
+        entry.resolve(Some(ResumeJoin::Terminal(TaskOutcome::Completed)));
+    }))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -28,6 +28,8 @@ pub(crate) use invocation::{Admission, RootInvocation};
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod root_quiescence_timers;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod root_quiescence_frames;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct State {
@@ -103,10 +105,18 @@ pub(crate) struct ResumeJob {
     id: i64,
     cancel: Arc<crate::builtins::TaskCancellation>,
     ticket: FinishGuard,
+    // One move-only guard through *all* epochs, including queue and rearm gaps.
+    admission: Option<Admission>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ResumeJob {
+    pub(crate) fn attach_invocation(&mut self, mut admission: Admission) {
+        assert!(self.admission.is_none(), "duplicate frame admission");
+        admission.bind_frame(self.id, &self.cancel);
+        self.admission = Some(admission);
+    }
+
     pub(crate) fn ready(self: Box<Self>, value: crate::builtins::ResumeJoin) {
         self.enqueue(ResumeDelivery::Ready(value));
     }
@@ -120,7 +130,14 @@ impl ResumeJob {
         scheduler.enqueue(Work::Resumed(self, delivery));
     }
 
-    pub(crate) fn discard(self: Box<Self>, failed: bool) {
+    pub(crate) fn discard(mut self: Box<Self>, failed: bool) {
+        let admission = self.admission.take();
+        self.finish_frame(failed);
+        // Quiescence follows frame destruction, scope publication and pending.
+        drop(admission);
+    }
+
+    fn finish_frame(self: Box<Self>, failed: bool) {
         drop(self.captures);
         drop(self.spills);
         drop(self.targets);
@@ -150,6 +167,9 @@ impl ResumeJob {
             vm.set_profiler_tag(format!("worker-{index}"));
             vm.enter_task(Some(self.id), self.cancel.clone());
             vm.set_fallible_task(true);
+            if let Some(ticket) = &self.admission {
+                vm.inherit_root(ticket.owner());
+            }
             vm.load_resume_project(self.program.clone());
             match delivery {
                 ResumeDelivery::Start => vm.run_deadline_start(self.module, &self.name, &self.captures).map(ResumeStep::Deadline),
@@ -175,10 +195,26 @@ impl ResumeJob {
             Ok(Ok(ResumeStep::Deadline(delay))) => {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 {
-                    if self.cancel.is_cancelled() { self.discard(false); return; }
+                    // The producer can outlive this frame's body. It must
+                    // independently enroll before publishing a child link.
+                    let admission = if let Some(frame) = &self.admission {
+                        let Some(child) = frame.owner().reserve() else {
+                            // No unowned fallback if close won the race.
+                            let failed = !self.cancel.is_cancelled();
+                            self.discard(failed);
+                            return;
+                        };
+                        Some(child)
+                    } else {
+                        None
+                    };
+                    if self.cancel.is_cancelled() {
+                        drop(admission);
+                        self.discard(false);
+                        return;
+                    }
                     let scheduler = self.ticket.0.clone();
-                    // This legacy frame has no invocation ticket yet.
-                    let produced = scheduler.produce_deadline(Some(self.id), delay, None);
+                    let produced = scheduler.produce_deadline(Some(self.id), delay, admission);
                     let value = crate::builtins::task_object(produced);
                     match crate::builtins::resume_target(&value, scheduler.identity(), self.module, crate::Span::default()) {
                         Ok(target) => crate::builtins::register_resume(target, self.id, self),
@@ -445,6 +481,7 @@ impl Scheduler {
             id,
             cancel,
             ticket: FinishGuard(self.clone(), true),
+            admission: None,
             #[cfg(test)]
             after_step: None,
         }))
