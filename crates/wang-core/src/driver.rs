@@ -44,6 +44,17 @@ pub fn build_project(project: &Project, profile: Option<&str>) -> Result<Build, 
     check_loaded(project, profile, loaded)
 }
 
+/// Reuse only unchanged file syntax, then resolve dependencies and check the
+/// current project and profile from scratch.
+pub fn build_project_cached(
+    project: &Project,
+    profile: Option<&str>,
+    cache: &mut loader::ParseCache,
+) -> Result<Build, Vec<Diagnostic>> {
+    let loaded = loader::load_cached(project, profile, cache)?;
+    check_loaded(project, profile, loaded)
+}
+
 /// Only the entry is a script. All imports follow the regular module loader
 /// (including manifest dependencies and module policy).
 pub fn build_script(
@@ -55,7 +66,7 @@ pub fn build_script(
     let source = SourceFile::new(project.entry.clone(), text);
     let (ast, entry, diagnostics) = parser::parse_script(source.clone(), input);
     if crate::source::has_errors(&diagnostics) { return Err(diagnostics); }
-    let loaded = loader::load_inner(project, profile, Some((source, ast)))?;
+    let loaded = loader::load_inner(project, profile, Some((source, ast)), None)?;
     let build = check_loaded(project, profile, loaded)?;
     if entry == parser::ScriptEntry::ExplicitMain {
         let program = &build.program;

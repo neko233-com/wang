@@ -9,7 +9,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use clap::{Parser, Subcommand};
 use wang_core::analysis::{AnalysisSink, AnalysisState};
-use wang_core::driver::{build_project, Build};
+use wang_core::driver::{build_project, build_project_cached, Build};
+use wang_core::loader::ParseCache;
 use wang_core::formatter::{format_source, validate_syntax};
 use wang_core::host::{BufferHost, StdHost};
 use wang_core::manifest::{self, Project};
@@ -521,6 +522,14 @@ fn compile(path: &Path) -> Result<Build, ()> {
 }
 
 fn compile_with(path: &Path, module_profile: Option<&str>) -> Result<Build, ()> {
+    compile_with_cache(path, module_profile, None)
+}
+
+fn compile_with_cache(
+    path: &Path,
+    module_profile: Option<&str>,
+    cache: Option<&mut ParseCache>,
+) -> Result<Build, ()> {
     let project = match Project::discover(path) {
         Ok(project) => project,
         Err(e) => {
@@ -532,7 +541,11 @@ fn compile_with(path: &Path, module_profile: Option<&str>) -> Result<Build, ()> 
         eprintln!("{}", e);
         return Err(());
     }
-    match build_project(&project, module_profile) {
+    let built = match cache {
+        Some(cache) => build_project_cached(&project, module_profile, cache),
+        None => build_project(&project, module_profile),
+    };
+    match built {
         Ok(build) => Ok(build),
         Err(diags) => {
             print_diagnostics(&diags);
@@ -578,14 +591,16 @@ fn cmd_run(
     if path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
         return cmd_run_lib(path, watch, args);
     }
-    let first_build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
+    let mut cache = watch.then(ParseCache::default);
+    let first_build = compile_with_cache(path, module_profile, cache.as_mut())
+        .map_err(|_| "build failed".to_string())?;
     let mut vm = Vm::new(StdHost::with_args(args));
     vm.set_allowed_modules(first_build.allowed_modules.as_ref());
     if let Err(diags) = vm.load(first_build.program.clone(), false) {
         emit_diagnostics(&diags, error_format);
         return Err("runtime error".to_string());
     }
-    if watch {
+    if let Some(mut cache) = cache {
         let slot = vm.reload_slot();
         let watch_path = path.to_path_buf();
         let profile_owned = module_profile.map(|s| s.to_string());
@@ -603,7 +618,7 @@ fn cmd_run(
                     continue;
                 }
                 let reload_start = Instant::now();
-                match compile_with(&watch_path, profile_owned.as_deref()) {
+                match compile_with_cache(&watch_path, profile_owned.as_deref(), Some(&mut cache)) {
                     Ok(new_build) => {
                         files = new_build.files.clone();
                         let modules = new_build.program.modules.len();
@@ -615,7 +630,8 @@ fn cmd_run(
                         );
                     }
                     Err(_) => {
-                        files = collect_watch_files(&watch_path).unwrap_or(files);
+                        files = collect_watch_files(&watch_path, profile_owned.as_deref(), &mut cache)
+                            .unwrap_or(files);
                     }
                 }
                 last_snapshot = take_snapshot(&files);
@@ -1087,9 +1103,13 @@ fn take_snapshot(files: &[PathBuf]) -> HashMap<PathBuf, Option<SystemTime>> {
         .collect()
 }
 
-fn collect_watch_files(path: &Path) -> Option<Vec<PathBuf>> {
+fn collect_watch_files(
+    path: &Path,
+    profile: Option<&str>,
+    cache: &mut ParseCache,
+) -> Option<Vec<PathBuf>> {
     let project = Project::discover(path).ok()?;
-    let loaded = wang_core::loader::load(&project, None).ok()?;
+    let loaded = wang_core::loader::load_cached(&project, profile, cache).ok()?;
     Some(loaded.files)
 }
 

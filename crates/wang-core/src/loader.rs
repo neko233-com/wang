@@ -1,11 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::ast::{ImportPath, Item, ModuleAst};
 use crate::checker::ModuleUnit;
 use crate::manifest::{self, Manifest, Project};
 use crate::parser;
 use crate::source::{Diagnostic, SourceFile, Span};
+
+mod parse_cache;
+pub use parse_cache::{ParseCache, ParseStats};
 
 pub struct LoadedProject {
     pub modules: Vec<ModuleUnit>,
@@ -17,13 +21,22 @@ pub struct LoadedProject {
 }
 
 pub fn load(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_inner(project, profile, None)
+    load_inner(project, profile, None, None)
+}
+
+pub fn load_cached(
+    project: &Project,
+    profile: Option<&str>,
+    cache: &mut ParseCache,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_inner(project, profile, None, Some(cache))
 }
 
 pub(crate) fn load_inner(
     project: &Project,
     profile: Option<&str>,
-    script: Option<(std::sync::Arc<SourceFile>, ModuleAst)>,
+    script: Option<(Arc<SourceFile>, ModuleAst)>,
+    cache: Option<&mut ParseCache>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
     let mut loader = Loader {
         project,
@@ -33,6 +46,7 @@ pub(crate) fn load_inner(
         diagnostics: Vec::new(),
         files: Vec::new(),
         profile,
+        cache,
     };
     let root = std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
     loader.manifests.insert(root.clone(), project.manifest.clone());
@@ -71,6 +85,7 @@ struct Loader<'a> {
     diagnostics: Vec<Diagnostic>,
     files: Vec<PathBuf>,
     profile: Option<&'a str>,
+    cache: Option<&'a mut ParseCache>,
 }
 
 impl<'a> Loader<'a> {
@@ -128,8 +143,14 @@ impl<'a> Loader<'a> {
         if let Some(&id) = self.by_path.get(&path) {
             return Some(id);
         }
-        let source = SourceFile::new(path, text);
-        let (ast, mut diagnostics) = parser::parse_file(source.clone());
+        let text = text.into();
+        let (source, ast, mut diagnostics) = if let Some(cache) = self.cache.as_deref_mut() {
+            cache.parse(path, text)
+        } else {
+            let source = SourceFile::new(path, text);
+            let (ast, diagnostics) = parser::parse_file(Arc::clone(&source));
+            (source, ast, diagnostics)
+        };
         self.diagnostics.append(&mut diagnostics);
         self.register_module(package_root, manifest, source, ast, is_dep)
     }
