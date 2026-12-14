@@ -18,7 +18,10 @@ pub use target::{ArchiveConsumer, ArchiveTarget};
 pub use watch::ArchiveWatch;
 
 const MAGIC: &[u8] = b"WANGLIB\x01";
-pub const ABI_VERSION: u32 = 2;
+/// The mandatory source-archive ABI also fences async semantics. Existing
+/// readers reject ABI 3 before parsing source; an optional field would be
+/// ignored by those readers. Never infer the mode from the packaged source.
+pub const ABI_VERSION: u32 = if crate::ir::TYPED_ASYNC_ENABLED { 3 } else { 2 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LibFile {

@@ -1,0 +1,148 @@
+//! Source archives must be rechecked, never reinterpreted under another async mode.
+use std::path::PathBuf;
+
+use wang_core::checker::{CheckedProject, Res};
+use wang_core::driver::{build_sources, Build};
+use wang_core::ir::{AsyncOutput, TaskOutcomeCase, TYPED_ASYNC_ENABLED};
+use wang_core::wanglib::{
+    encode_for, open_bytes, open_bytes_for_consumer, ArchiveConsumer, ArchiveTarget, LibHeader,
+    ABI_VERSION,
+};
+
+const SOURCE: &str = include_str!("support/typed_async_archive.wang");
+const MAGIC: &[u8] = b"WANGLIB\x01";
+
+fn build(source: &str) -> Build {
+    let checked = build_sources("entry.wang", &[("entry.wang".into(), source.into())]).unwrap();
+    Build::from_checked(checked, PathBuf::from("."), "probe", "1.0.0")
+}
+
+fn image(header: &impl serde::Serialize) -> Vec<u8> {
+    let mut bytes = MAGIC.to_vec();
+    serde_json::to_writer(&mut bytes, header).unwrap();
+    bytes
+}
+
+#[test]
+fn writer_and_reader_agree_even_for_source_without_async() {
+    let bytes = encode_for(&build("fn main() {}"), "server").unwrap();
+    let header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.format, "wanglib/1");
+    assert_eq!(header.abi, if TYPED_ASYNC_ENABLED { 3 } else { 2 });
+    assert_eq!(header.abi, ABI_VERSION);
+    assert_eq!(open_bytes(&bytes).unwrap().name, "probe");
+}
+
+#[test]
+fn incompatible_or_missing_abi_fails_before_wang_source_and_installation() {
+    // No optional extension: even old binaries must be able to reject the typed ABI.
+    let mut header = serde_json::json!({
+        "format": "wanglib/1", "name": "probe", "version": "1",
+        "entry": "entry.wang", "files": [{"name": "entry.wang", "source": "fn main("}]
+    });
+    let error = open_bytes(&image(&header)).err().unwrap();
+    assert!(
+        error.contains("missing field") && error.contains("abi"),
+        "{error}"
+    );
+
+    let incompatible = if TYPED_ASYNC_ENABLED { 2 } else { 3 };
+    for abi in [incompatible, u32::MAX] {
+        header["abi"] = abi.into();
+        let bytes = image(&header);
+        for consumer in [
+            ArchiveConsumer::Interpreter,
+            ArchiveConsumer::NativePlugin,
+            ArchiveConsumer::Exact(ArchiveTarget::Server),
+        ] {
+            let error = open_bytes_for_consumer(&bytes, consumer).err().unwrap();
+            assert!(
+                error.starts_with(&format!(".wanglib ABI {abi} is not supported")),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!("expected ABI {ABI_VERSION}")),
+                "{error}"
+            );
+            assert!(!error.contains("entry.wang"), "{error}");
+        }
+    }
+}
+
+fn assert_nominal(project: &CheckedProject, producer: &str, payload: &str) {
+    let owner = project.entry;
+    let plan = project.continuation(&format!("m{owner}::consume")).unwrap();
+    let child = plan.child_start.as_ref().unwrap();
+    let start = project.async_start(child.producer).unwrap();
+    assert_eq!(start.target, format!("m{owner}::{producer}"));
+    assert_eq!(start.target, child.target);
+    assert_eq!(start.result, AsyncOutput::Int32);
+    assert_eq!(plan.sites.len(), 1);
+    assert_eq!(plan.sites[0].await_id, child.await_id);
+
+    let mut patterns: Vec<_> = project
+        .resolutions
+        .iter()
+        .filter_map(|res| match res {
+            Res::PayloadPattern { case, binding } => Some((
+                case.clone(),
+                binding.as_ref().map(|(name, _)| name.as_str()),
+            )),
+            _ => None,
+        })
+        .collect();
+    patterns.sort_by_key(|(case, _)| case.ordinal());
+    assert_eq!(
+        patterns,
+        [
+            (TaskOutcomeCase::Ready.descriptor(owner), Some(payload)),
+            (TaskOutcomeCase::Cancelled.descriptor(owner), None),
+            (TaskOutcomeCase::Failed.descriptor(owner), None),
+        ]
+    );
+}
+
+#[test]
+fn nominal_child_is_rechecked_only_by_the_compatible_reader() {
+    if !TYPED_ASYNC_ENABLED {
+        let typed = image(&serde_json::json!({
+            "format": "wanglib/1", "abi": 3, "name": "probe", "version": "1",
+            "entry": "entry.wang", "files": [{"name": "entry.wang", "source": SOURCE}]
+        }));
+        let error = open_bytes(&typed).err().unwrap();
+        assert!(
+            error.starts_with(".wanglib ABI 3 is not supported"),
+            "{error}"
+        );
+        return;
+    }
+
+    let bytes = {
+        let original = build(SOURCE);
+        assert_nominal(&original.program, "score", "value");
+        encode_for(&original, "server").unwrap()
+    };
+    let cold = open_bytes(&bytes).unwrap();
+    assert_nominal(&cold.program, "score", "value");
+
+    // Same package, different source. Rebind both the launch and Ready payload.
+    let mut header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.files.len(), 1);
+    header.files[0].source = SOURCE.replace("score", "other").replace("value", "item");
+    let changed = open_bytes(&image(&header)).unwrap();
+    assert_nominal(&changed.program, "other", "item");
+
+    for (before, after, diagnostic) in [
+        ("TaskOutcome.Cancelled() => -1,", "", "E_MATCH_MISSING"),
+        (
+            "TaskOutcome.Failed()",
+            "TaskOutcome.Failed(x)",
+            "E_PAYLOAD_ENUM_PATTERN",
+        ),
+    ] {
+        header.files[0].source = SOURCE.replace(before, after);
+        let error = open_bytes(&image(&header)).err().unwrap();
+        assert!(error.contains(diagnostic), "{error}");
+    }
+    assert_nominal(&cold.program, "score", "value");
+}
