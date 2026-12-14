@@ -15,9 +15,9 @@
 
 一个 Wang 程序由一个入口文件和若干被导入的模块组成。
 
-- **单文件模式**：直接把 `.wang` 文件路径交给 `wang run` / `wang check`，文件所在目录作为合成包根，包名取文件 stem。
+- **直接指定文件**：`wang run` / `wang check` 以指定的 `.wang` 文件为入口，从文件所在目录向上查找最近的 `wang.toml`，继承它的包名、依赖、模块授权和同目录的锁文件。从子目录只写文件名也遵守同一规则。最近的清单损坏时直接报错；只有一路都没有清单，才用文件所在目录作合成包根、文件名去掉扩展名作包名。
 - **包模式**：目录下存在 `wang.toml`；或没有 `wang.toml` 但存在 `src/main.wang` / `main.wang`，此时按匿名包处理。
-- 入口由 `wang.toml` 的 `package.entry` 指定，默认 `src/main.wang`。包的字段与依赖规则见 [`./packages.md`](./packages.md)。
+- 指定带清单的包目录时，入口由 `wang.toml` 的 `package.entry` 指定，默认 `src/main.wang`。包的字段与依赖规则见 [`./packages.md`](./packages.md)。
 
 最小可运行程序：
 

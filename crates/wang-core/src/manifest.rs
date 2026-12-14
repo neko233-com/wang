@@ -205,13 +205,15 @@ impl Project {
         let metadata = std::fs::metadata(path)
             .map_err(|e| format!("cannot open {}: {}", path.display(), e))?;
         if metadata.is_file() {
-            let start = path
-                .parent()
-                // A bare filename has an empty parent. Canonicalizing "" fails,
-                // which would leak absolute host paths into the archive.
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| PathBuf::from("."));
+            // A relative path's lexical parents end at "" and never reach
+            // packages above the working directory. Anchor the search without
+            // following a file symlink into a different package.
+            let absolute = std::path::absolute(path)
+                .map_err(|e| format!("cannot resolve {}: {}", path.display(), e))?;
+            let start = absolute.parent()
+                .ok_or_else(|| format!("file has no containing directory: {}", path.display()))?;
+            let cwd = path.is_relative().then(std::env::current_dir).transpose()
+                .map_err(|e| format!("cannot resolve working directory: {e}"))?;
             let name = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -225,14 +227,15 @@ impl Project {
             // Walk upward for the nearest `wang.toml` so files nested inside a
             // package (for example `tests/*.test.wang`) inherit its
             // `[dependencies]` instead of getting an empty synthetic manifest.
-            let mut dir = start.clone();
-            let mut attached: Option<(PathBuf, Manifest)> = None;
-            loop {
-                if let Some(manifest) = Manifest::load_if_present(&dir)? {
-                    attached = Some((dir.clone(), manifest));
-                    break;
-                }
-                if !dir.pop() {
+            let mut attached = None;
+            for dir in start.ancestors() {
+                // Keep relative diagnostics for manifest paths below cwd, but
+                // never pass an empty project root to dependency resolution.
+                let lookup = cwd.as_ref().and_then(|base| dir.strip_prefix(base).ok())
+                    .filter(|relative| !relative.as_os_str().is_empty())
+                    .unwrap_or(dir);
+                if let Some(manifest) = Manifest::load_if_present(lookup)? {
+                    attached = Some((dir.to_path_buf(), manifest));
                     break;
                 }
             }
@@ -252,7 +255,7 @@ impl Project {
                     let mut manifest = Manifest::synthetic(&name, &file_name);
                     manifest.package.entry = file_name;
                     Ok(Project {
-                        root: start,
+                        root: start.to_path_buf(),
                         entry: path.to_path_buf(),
                         manifest,
                         single_file: true,
