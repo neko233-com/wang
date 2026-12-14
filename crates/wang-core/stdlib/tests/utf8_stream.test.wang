@@ -1,0 +1,152 @@
+import utf8;
+import csvstream;
+
+fn accepted(result: utf8.Decoded) -> string {
+    Assert(result.ok);
+    AssertEq(result.code, "");
+    AssertEq(result.at, -1);
+    return result.text;
+}
+
+fn refused(result: utf8.Decoded, code: string, at: int64) {
+    Assert(!result.ok);
+    AssertEq(result.code, code);
+    AssertEq(result.at, at);
+    AssertEq(result.text, "");
+}
+
+@test
+fn all_byte_cuts_preserve_bom_nul_and_scalar_boundaries() {
+    let hex = "efbbbf007fc280dfbfe0a080ed9fbfee8080efbfbff0908080f48fbfbf65cc81efbbbf";
+    let data = Crypto.HexDecodeBytes("ff" + hex + "ff");
+    let size = data.Len() - 2;
+    var cut: int32 = 0;
+    while (cut <= size) {
+        let d = utf8.decoder();
+        let left = accepted(d.feed_window(data, 1, cut, cut));
+        AssertEq(accepted(d.feed_window(data, data.Len(), 0, 0)), "");
+        let right = accepted(d.feed_window(data, 1 + cut, size - cut, size - cut));
+        AssertEq(accepted(d.finish()), "");
+        AssertEq(Crypto.HexEncode((left + right).AsBytes()), hex);
+        cut += 1;
+    }
+    AssertEq(Crypto.HexEncode(data), "ff" + hex + "ff");
+}
+
+@test
+fn pending_bytes_are_owned_and_not_charged_twice() {
+    let d = utf8.decoder();
+    let buf = Crypto.HexDecodeBytes("ff41f09f8dff");
+    AssertEq(accepted(d.feed_window(buf, 1, 4, 4)), "A");
+    buf[2] = 0;
+    buf[3] = 0;
+    buf[4] = 0;
+    AssertEq(accepted(d.feed_window(Crypto.HexDecodeBytes("ffb5ff"), 1, 1, 1)), "🍵");
+    AssertEq(accepted(d.finish()), "");
+}
+
+@test
+fn refused_windows_and_budget_preserve_an_unfinished_scalar() {
+    let data = Crypto.HexDecodeBytes("f09f8db541e88cb6");
+    let d = utf8.decoder();
+    AssertEq(accepted(d.feed_window(data, 0, 1, 1)), "");
+    refused(d.feed_window(data, -1, 1, -1), "invalid_window", -1);
+    refused(d.feed_window(data, 1, -1, 1), "invalid_window", -1);
+    refused(d.feed_window(data, 2147483647, 1, 1), "invalid_window", -1);
+    refused(d.feed_window(data, 1, 2147483647, 0), "invalid_window", -1);
+    refused(d.feed_window(data, 1, 0, -1), "invalid_limit", -1);
+    refused(d.feed_window(data, 1, 7, 6), "chunk_too_long", -1);
+    AssertEq(accepted(d.feed_window(data, 1, 1, 1)), "");
+    AssertEq(accepted(d.feed_window(data, 2, 4, 4)), "🍵A");
+    AssertEq(accepted(d.feed_window(data, 6, 2, 2)), "茶");
+    AssertEq(accepted(d.finish()), "");
+}
+
+@test
+fn malformed_call_returns_no_prefix_and_the_first_logical_offset_sticks() {
+    let d = utf8.decoder();
+    AssertEq(accepted(d.feed_window(Crypto.HexDecodeBytes("ff41e8ff"), 1, 2, 2)), "A");
+    let tail = Crypto.HexDecodeBytes("ff8cb642eda080ff");
+    refused(d.feed_window(tail, 1, 6, 5), "chunk_too_long", -1);
+    refused(d.feed_window(tail, 1, 6, 6), "invalid_utf8", 5);
+    refused(d.feed_window(b"x", -1, 2, -1), "invalid_utf8", 5);
+    refused(d.finish(), "invalid_utf8", 5);
+    refused(d.finish(), "invalid_utf8", 5);
+}
+
+fn invalid_pair(first: string, second: string) {
+    let d = utf8.decoder();
+    let a = Crypto.HexDecodeBytes("6162" + first);
+    let b = Crypto.HexDecodeBytes(second);
+    AssertEq(accepted(d.feed_window(a, 0, a.Len(), 4)), "ab");
+    refused(d.feed_window(b, 0, b.Len(), 4), "invalid_utf8", 2);
+    refused(d.finish(), "invalid_utf8", 2);
+}
+
+@test
+fn split_continuations_obey_utf8_ranges() {
+    invalid_pair("", "80");
+    invalid_pair("", "c080");
+    invalid_pair("e0", "9f80");
+    invalid_pair("ed", "a080");
+    invalid_pair("f0", "8f8080");
+    invalid_pair("f4", "908080");
+    invalid_pair("f09f", "41");
+    let d = utf8.decoder();
+    refused(d.feed_window(Crypto.HexDecodeBytes("ff"), 0, 1, 1), "invalid_utf8", 0);
+    refused(d.finish(), "invalid_utf8", 0);
+}
+
+@test
+fn finishing_an_incomplete_scalar_reports_its_lead() {
+    let data = Crypto.HexDecodeBytes("ff61f09f8db5ff");
+    var n: int32 = 1;
+    while (n <= 3) {
+        let d = utf8.decoder();
+        AssertEq(accepted(d.feed_window(data, 1, n + 1, 4)), "a");
+        AssertEq(accepted(d.feed_window(data, 0, 0, 0)), "");
+        refused(d.finish(), "invalid_utf8", 1);
+        refused(d.feed_window(data, 2 + n, 4 - n, 4), "invalid_utf8", 1);
+        refused(d.finish(), "invalid_utf8", 1);
+        n += 1;
+    }
+}
+
+@test
+fn empty_success_is_distinct_from_a_closed_or_rejected_stream() {
+    let d = utf8.decoder();
+    AssertEq(accepted(d.feed_window(b"", 0, 0, 0)), "");
+    AssertEq(accepted(d.finish()), "");
+    AssertEq(accepted(d.finish()), "");
+    refused(d.feed_window(b"", 0, 0, 0), "finished", -1);
+    refused(d.feed_window(b"x", -1, 1, -1), "finished", -1);
+    AssertEq(accepted(d.finish()), "");
+}
+
+fn collect(rows: List<string>, batch: csvstream.Batch) {
+    Assert(batch.ok);
+    var i: int32 = 0;
+    while (i < batch.rows.Len()) {
+        rows.Push(batch.rows.Get(i).fields.Join("|"));
+        i += 1;
+    }
+}
+
+@test
+fn bytewise_game_csv_keeps_quotes_crlf_and_multibyte_fields() {
+    let data = "\u{feff}0001,\"Village, east\",\"Report \"\"ready\"\"\r\nbring map\",\r\n0020,林地,🧾\n".AsBytes();
+    let d = utf8.decoder();
+    let csv = csvstream.reader(",", 4, 100, 2);
+    let rows: List<string> = List.New();
+    var i: int32 = 0;
+    while (i < data.Len()) {
+        let text = accepted(d.feed_window(data, i, 1, 1));
+        collect(rows, csv.feed_limited(text, 1));
+        i += 1;
+    }
+    AssertEq(accepted(d.finish()), "");
+    collect(rows, csv.finish());
+    AssertEq(rows.Len(), 2);
+    AssertEq(rows.Get(0), "0001|Village, east|Report \"ready\"\r\nbring map|");
+    AssertEq(rows.Get(1), "0020|林地|🧾");
+}

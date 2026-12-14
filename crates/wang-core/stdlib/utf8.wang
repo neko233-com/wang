@@ -295,3 +295,96 @@ pub fn from_utf16_le(data: bytes, offset: int32, length: int32, max_bytes: int32
 pub fn from_utf16_be(data: bytes, offset: int32, length: int32, max_bytes: int32) -> Transcoded {
     return transcode(data, offset, length, max_bytes, true, false);
 }
+
+// Text is present only on success; an empty string alone is not an error.
+pub class Decoded {
+    ok: bool;
+    code: string;
+    at: int64;
+    text: string;
+}
+
+fn decoded(code: string, at: int64, text: string) -> Decoded {
+    return new Decoded { ok: code == "", code: code, at: at, text: text };
+}
+
+pub class Decoder {
+    pending: bytes;
+    used: int32;
+    position: int64;
+    failed_at: int64;
+    closed: bool;
+
+    // The nonempty validated prefix consists of at most one split scalar
+    // and a contiguous run of complete scalars from this window.
+    fn prefix(data: bytes, offset: int32, end: int32) -> string {
+        if (self.used == 0) { return data.Slice(offset, end).AsString(); }
+        let width = sequence_size(self.pending[0] as int32);
+        let first = Bytes.New(width);
+        var i: int32 = 0;
+        while (i < self.used) {
+            first[i] = self.pending[i] as int32;
+            i += 1;
+        }
+        var pos = offset;
+        while (i < width) {
+            first[i] = data[pos] as int32;
+            pos += 1;
+            i += 1;
+        }
+        if (pos == end) { return first.AsString(); }
+        return first.AsString() + data.Slice(pos, end).AsString();
+    }
+
+    pub fn feed_window(data: bytes, offset: int32, length: int32, max_chunk_bytes: int32) -> Decoded {
+        if (self.failed_at >= 0) { return decoded("invalid_utf8", self.failed_at, ""); }
+        if (self.closed) { return decoded("finished", -1, ""); }
+        if (!fits(data, offset, length)) { return decoded("invalid_window", -1, ""); }
+        if (max_chunk_bytes < 0) { return decoded("invalid_limit", -1, ""); }
+        if (length > max_chunk_bytes) { return decoded("chunk_too_long", -1, ""); }
+        if (self.position > 9223372036854775807 - (length as int64)) {
+            return decoded("stream_too_long", -1, "");
+        }
+        if (length == 0) { return decoded("", -1, ""); }
+
+        // The provisional scan includes at most three saved bytes. Never
+        // deliver a valid prefix of an invalid call, even across a split.
+        let scan = validator();
+        if (!scan.feed_window(self.pending, 0, self.used) || !scan.feed_window(data, offset, length)) {
+            self.failed_at = self.position - (self.used as int64) + scan.error_at();
+            return decoded("invalid_utf8", self.failed_at, "");
+        }
+        var ready = scan.position;
+        if (scan.remaining != 0) { ready = scan.start; }
+        if (ready > 2147483647) { return decoded("output_too_large", -1, ""); }
+
+        var pos = offset;
+        var text = "";
+        if (ready > 0) {
+            pos += (ready as int32) - self.used;
+            text = self.prefix(data, offset, pos);
+            self.used = 0;
+        }
+        // If nothing completed, append to the existing suffix. Otherwise
+        // the entire new suffix is in this window, after the emitted prefix.
+        let end = offset + length;
+        while (pos < end) {
+            self.pending[self.used] = data[pos] as int32;
+            self.used += 1;
+            pos += 1;
+        }
+        self.position += length as int64;
+        return decoded("", -1, text);
+    }
+
+    pub fn finish() -> Decoded {
+        if (self.failed_at < 0 && self.used != 0) { self.failed_at = self.position - (self.used as int64); }
+        if (self.failed_at >= 0) { return decoded("invalid_utf8", self.failed_at, ""); }
+        self.closed = true;
+        return decoded("", -1, "");
+    }
+}
+
+pub fn decoder() -> Decoder {
+    return new Decoder { pending: Bytes.New(3), used: 0, position: 0, failed_at: -1, closed: false };
+}

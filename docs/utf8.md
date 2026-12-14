@@ -74,3 +74,36 @@ fn main() {
 先完整校验并用 int64 计量，再分配输出、重新扫描并写入。时间 O(length)，除输出外仅用常数工作空间，不为每个标量创建结果对象；预算不限制输入扫描或总内存。调用期间必须保持输入不变。第二遍发现长度或合法性与预检矛盾时可能返回 `input_changed`，这不是并发修改检测保证。
 
 [分帧字段示例](../examples/utf8_packet.wang) · [Windows x64 局部验证](../openspec/changes/transcode-utf16-byte-fields/verification.md)。
+
+## 从原始字节块得到完整文本
+
+`utf8.decoder()` 创建一条流。若上游按字节把一个字符分开，调用 `feed_window(data, offset, length, max_chunk_bytes)`，再把成功返回的 `text` 交给 [csvstream](csvstream.md) 等文本读取器。**必须先检查 ok**：空串可能是正常的空输入，也可能是还差几个字节。最后先结束解码，再结束文本读取。
+
+```wang
+import utf8;
+
+fn main() {
+    let d = utf8.decoder();
+    let packet = Crypto.HexDecodeBytes("ff41f09f8db5ff");
+    let a = d.feed_window(packet, 1, 4, 4);
+    Assert(a.ok);
+    AssertEq(a.text, "A");
+    let b = d.feed_window(packet, 5, 1, 1);
+    Assert(b.ok);
+    AssertEq(b.text, "🍵");
+    Assert(d.finish().ok);
+}
+```
+
+两个方法都返回 `Decoded { ok: bool, code: string, at: int64, text: string }`。成功时 code 为空、at 为 −1；只输出完整标量，原样保留 U+0000、U+FEFF 和组合字符。比如流首 BOM 是否作为标记去掉，由 CSV 层决定。失败时 ok 为 false、text 为空，先前调用交付的文本不受影响。
+
+| 情况 | code 与处理 |
+|---|---|
+| 非法窗口、负预算、新输入超过预算、累计位置超 int64 | 依次为 `invalid_window`、`invalid_limit`、`chunk_too_long`、`stream_too_long`，at 为 −1，不消费输入，可调整后重试 |
+| 非法 UTF-8，或 `finish()` 时还缺续字节 | `invalid_utf8`，at 是逻辑字节流中首个坏序列的起始字节位置，从 0 开始，不含窗口外数据。该次即使有合法前缀也不交付，此后调用始终报告同一错误 |
+| 验证通过而完整输出超过 int32 字节范围 | `output_too_large`，at 为 −1，可拆小本块重试 |
+| 成功结束后再次输入 | `finished`，at 为 −1，即使传入空块也拒绝。再次 `finish()` 仍然成功且无文本 |
+
+数据为 bytes，其余输入为 int32；窗口从 offset 起计 length 个字节。预算只限制本次新字节，0 仅接受合法空窗。流内最多保留 3 个未完成字节，不持有原缓冲，调用返回后可复用。完成跨块字符时，本次输出的 UTF-8 字节数最多比 length 多 3。按单一所有者使用，调用期间保持输入不变。处理时间与本块长度线性相关，可分配临时对象、切片和文本；预算不是总内存上限，不保证零分配。
+
+只适用于**未转换**的字节，不能恢复已经逐块转成字符串时丢失的信息，也不改变 `io.read` 语义。[逐字节 CSV 联测](../crates/wang-core/stdlib/tests/utf8_stream.test.wang) · [Windows 局部验证](../openspec/changes/decode-strict-utf8-windows/verification.md)。
