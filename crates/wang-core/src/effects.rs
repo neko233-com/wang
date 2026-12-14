@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::ast::{Annotation, AssignOp, BinOp, Block, Expr, ExprKind, Stmt, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
-use crate::ir::SimdEffect;
+use crate::ir::{Code, Integer, SimdEffect};
 use crate::source::Diagnostic;
 use crate::types::Type;
 
@@ -192,6 +192,22 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
+    // Reuse the checked width and the same folded constants as both execution
+    // paths. Do not interpret syntax casts or evaluate a divisor separately.
+    fn safe_divisor(&self, value: &Expr, width: Option<Integer>) -> bool {
+        let Some(width) = width else { return false };
+        let bits = match (&value.kind, self.project.resolutions.get(value.id as usize)) {
+            (ExprKind::Int(bits), _) => *bits,
+            (_, Some(Res::Compute { op })) => match (op.code, op.integer) {
+                (Code::Constant(bits), Some(_)) => bits,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let divisor = width.wrap(bits);
+        divisor != 0 && !(matches!(width, Integer::Signed(_)) && divisor == -1)
+    }
+
     fn block(&mut self, block: &Block) -> Result<(), String> {
         for stmt in &block.stmts {
             match stmt {
@@ -201,7 +217,14 @@ impl Scan<'_> {
                 } => {
                     if self.effect == Effect::NoPanic && matches!(op, AssignOp::Div | AssignOp::Mod)
                     {
-                        return Err("division or remainder can fail".into());
+                        let width = self
+                            .project
+                            .types
+                            .get(target.id as usize)
+                            .and_then(Integer::of);
+                        if !self.safe_divisor(value, width) {
+                            return Err("division or remainder can fail".into());
+                        }
                     }
                     if !matches!(target.kind, ExprKind::Ident(_)) {
                         return Err("non-local assignment".into());
@@ -272,8 +295,26 @@ impl Scan<'_> {
             }
             ExprKind::Unary { expr, .. } => self.expr(expr)?,
             ExprKind::Binary { op, left, right } => {
-                if self.effect == Effect::NoPanic && matches!(op, BinOp::Div | BinOp::Mod) {
-                    return Err("division or remainder can fail".into());
+                if self.effect == Effect::NoPanic {
+                    if matches!(op, BinOp::Div | BinOp::Mod) {
+                        let width = match resolution {
+                            Res::Compute { op } => op.integer,
+                            _ => None,
+                        };
+                        if !self.safe_divisor(right, width) {
+                            return Err("division or remainder can fail".into());
+                        }
+                    }
+                    if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+                        && [left.as_ref(), right.as_ref()].iter().any(|operand| {
+                            matches!(
+                                project.types.get(operand.id as usize),
+                                Some(Type::Float(_) | Type::LitFloat(_))
+                            )
+                        })
+                    {
+                        return Err("ordered floating comparison may fail on NaN".into());
+                    }
                 }
                 self.expr(left)?;
                 self.expr(right)?;

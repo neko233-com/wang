@@ -123,3 +123,31 @@ fn call_depth_is_checked_even_for_previously_proven_subtrees() {
     let d = reject(&source, "E_EFFECT_UNPROVEN");
     assert!(d.message.contains("64 functions"), "{d:?}");
 }
+
+#[test]
+fn no_panic_uses_proven_integer_divisors_and_rejects_unordered_floats() {
+    let source = r#"
+        @NoPanic fn divide(n: int32) -> int32 {
+            var m = n;
+            m /= 1 + 2;
+            m %= 5;
+            return m + n / 3 + n % 4;
+        }
+        @NoPanic fn equal(x: float64, y: float64) -> bool { return x == y; }
+        fn main() { Io.Println(divide(8)); }
+    "#;
+    build_sources("main.wang", &[("main.wang".into(), source.into())])
+        .expect("known-safe integer divisors");
+    for expression in ["n / (2 - 2)", "n % k", "n / (-1)"] {
+        let source =
+            format!("@NoPanic fn f(n: int32, k: int32) -> int32 {{ return {expression}; }}");
+        let error = reject(&source, "E_EFFECT_UNPROVEN");
+        assert!(error.message.contains("division or remainder"), "{error:?}");
+    }
+    for expression in ["a < b", "a <= b", "a > b", "a >= b", "a < 1.0", "1.0 < b"] {
+        let source =
+            format!("@NoPanic fn f(a: float64, b: float64) -> bool {{ return {expression}; }}");
+        let error = reject(&source, "E_EFFECT_UNPROVEN");
+        assert!(error.message.contains("NaN"), "{error:?}");
+    }
+}
