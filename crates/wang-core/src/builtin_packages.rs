@@ -150,6 +150,11 @@ const PACKAGES: &[BuiltinPackage] = &[
         version: env!("CARGO_PKG_VERSION"),
         source: include_str!("../stdlib/hit2d.wang"),
     },
+    BuiltinPackage {
+        name: "wav",
+        version: env!("CARGO_PKG_VERSION"),
+        source: include_str!("../stdlib/wav.wang"),
+    },
 ];
 
 pub fn lookup(name: &str) -> Option<&'static BuiltinPackage> {

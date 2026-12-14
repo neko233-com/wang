@@ -132,6 +132,7 @@ fn main() {
 | png | `import png;` | 限额、可复现的 RGBA8 PNG 输出，固定存储块，不含解码 | [png.md](./png.md) |
 | minstd | `import minstd;` | 显式状态的 48271 兼容回放、对数跳步和有预算下标；不是安全随机源 | [minstd.md](./minstd.md) |
 | hit2d | `import hit2d;` | int32 方向、闭线段相交及受限 SoA 多边形点选 | [hit2d.md](./hit2d.md) |
+| wav | `import wav;` | 受限单/双声道 RIFF PCM16 检查与导出，不含播放 | [wav.md](./wav.md) |
 | utf8 | `import utf8;` | Unicode 标量编解码与跨块校验（已写待验） | [utf8.md](./utf8.md) |
 | uri | `import uri;` | HTTP 引用解析、转义与有序表单（已写待验） | [uri.md](./uri.md) |
 | csvstream | `import csvstream;` | 分块读写分隔文本、引号与记录限额（已写待验） | [csvstream.md](./csvstream.md) |

@@ -21,6 +21,7 @@ import soa;
 import timer;
 import uri;
 import utf8;
+import wav;
 import yamlconfig;
 
 @test
@@ -381,4 +382,16 @@ fn test_hit2d_triangle_selection() {
     AssertEq(hit2d.locate(map, 0, 1, 0, 3, 3, hit2d.point(3, 4)), 1);
     AssertEq(hit2d.locate(map, 0, 1, 0, 3, 3, hit2d.point(4, 4)), 2);
     AssertEq(hit2d.locate(map, 0, 1, 0, 3, 3, hit2d.point(4, 5)), 0);
+}
+
+@test
+fn test_wav_stereo_frames() {
+    let pcm = Crypto.HexDecodeBytes("0080ff7f0100ffff");
+    let output = wav.encode_pcm16(pcm, 0, 2, 2, 48000, 52);
+    Assert(output.ok);
+    let meta = wav.inspect_pcm16(output.data, 0, 52, 2, 2);
+    Assert(meta.ok);
+    AssertEq(meta.pcm_offset, 44);
+    AssertEq(meta.frames, 2);
+    AssertEq(binary.read_signed_le(output.data, meta.pcm_offset + 6, 2), -1);
 }

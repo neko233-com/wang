@@ -1,0 +1,170 @@
+import wav;
+import binary;
+
+fn stereo() -> bytes {
+    return Crypto.HexDecodeBytes("524946463400000057415645666d7420100000000100020080bb000000ee0200040010006461746110000000010001800080ff7fff7f00000000ffff");
+}
+
+fn failed(info: wav.Info, code: string) {
+    Assert(!info.ok);
+    AssertEq(info.code, code);
+    AssertEq(info.pcm_offset, -1);
+    AssertEq(info.pcm_bytes, 0);
+    AssertEq(info.channels, 0);
+    AssertEq(info.sample_rate, 0);
+    AssertEq(info.frames, 0);
+}
+
+fn invalid(data: bytes, code: string) {
+    failed(wav.inspect_pcm16(data, 0, data.Len(), 64, 8), code);
+}
+
+fn rejected(result: wav.Encoded, code: string) {
+    Assert(!result.ok);
+    AssertEq(result.code, code);
+    AssertEq(result.data.Len(), 0);
+}
+
+@test
+fn checks_pack_offset_extra_chunks_and_budgets_before_retry() {
+    // Odd JUNK, PCM with empty extension, four stereo frames, empty note.
+    let pack = Crypto.HexDecodeBytes("7f0080524946464a000000574156454a554e4b03000000aa00fe00666d7420120000000100020080bb000000ee02000400100000006461746110000000010001800080ff7fff7f00000000ffff6e6f746500000000ee");
+    let before = Crypto.HexEncode(pack);
+    failed(wav.inspect_pcm16(pack, 3, 82, 4, 0), "chunk_limit");
+    failed(wav.inspect_pcm16(pack, 3, 82, 4, 3), "chunk_limit");
+    failed(wav.inspect_pcm16(pack, 3, 82, 3, 4), "frame_limit");
+    let info = wav.inspect_pcm16(pack, 3, 82, 4, 4);
+    Assert(info.ok);
+    AssertEq(info.code, "");
+    AssertEq(info.channels, 2);
+    AssertEq(info.sample_rate, 48000);
+    AssertEq(info.frames, 4);
+    AssertEq(info.pcm_offset, 61);
+    AssertEq(info.pcm_bytes, 16);
+    AssertEq(binary.read_signed_le(pack, info.pcm_offset + 4, 2), -32768);
+    AssertEq(binary.read_signed_le(pack, info.pcm_offset + 6, 2), 32767);
+    AssertEq(Crypto.HexEncode(pack), before);
+}
+
+@test
+fn canonical_header_exact_limit_and_independent_pcm_copy() {
+    let src = Crypto.HexDecodeBytes("aa010001800080ff7fff7f00000000ffffff");
+    rejected(wav.encode_pcm16(src, 1, 4, 2, 48000, 59), "byte_limit");
+    let out = wav.encode_pcm16(src, 1, 4, 2, 48000, 60);
+    Assert(out.ok);
+    AssertEq(out.code, "");
+    AssertEq(out.data, stereo());
+    AssertEq(Crypto.HexEncode(src), "aa010001800080ff7fff7f00000000ffffff");
+    src[1] = 255;
+    AssertEq(out.data[44], 1);
+    let mono = wav.encode_pcm16(Crypto.HexDecodeBytes("ff7f0000"), 0, 2, 1, 48000, 48);
+    AssertEq(Crypto.HexEncode(mono.data), "524946462800000057415645666d7420100000000100010080bb000000770100020010006461746104000000ff7f0000");
+}
+
+@test
+fn empty_track_accepts_the_end_of_a_valid_window() {
+    let out = wav.encode_pcm16(b"x", 1, 0, 1, 8000, 44);
+    Assert(out.ok);
+    AssertEq(Crypto.HexEncode(out.data), "524946462400000057415645666d74201000000001000100401f0000803e0000020010006461746100000000");
+    let info = wav.inspect_pcm16(out.data, 0, 44, 0, 2);
+    Assert(info.ok);
+    AssertEq(info.frames, 0);
+    AssertEq(info.pcm_offset, 44);
+    AssertEq(info.pcm_bytes, 0);
+    rejected(wav.encode_pcm16(b"x", 2, 0, 1, 8000, 44), "invalid_window");
+    rejected(wav.encode_pcm16(b"x", 1, 0, 1, 8000, 43), "byte_limit");
+}
+
+@test
+fn riff_window_and_chunk_size_are_not_truncated() {
+    let src = stereo();
+    failed(wav.inspect_pcm16(src, 0, 60, -1, 1), "invalid_limit");
+    failed(wav.inspect_pcm16(src, 0, 60, 1, -1), "invalid_limit");
+    failed(wav.inspect_pcm16(src, -1, 60, 4, 2), "invalid_window");
+    failed(wav.inspect_pcm16(src, 0, -1, 4, 2), "invalid_window");
+    failed(wav.inspect_pcm16(src, 2147483647, 1, 4, 2), "invalid_window");
+    failed(wav.inspect_pcm16(src, 1, 2147483647, 4, 2), "invalid_window");
+    failed(wav.inspect_pcm16(src, 0, 59, 4, 2), "invalid_riff");
+    invalid(b"RIFF", "invalid_riff");
+    src[8] = 0;
+    invalid(src, "invalid_riff");
+    src[8] = 87;
+    binary.write_le(src, 40, 4, 4294967295);
+    invalid(src, "truncated_chunk");
+    binary.write_le(src, 4, 4, 4294967295);
+    invalid(src, "invalid_riff");
+}
+
+@test
+fn checks_padding_and_rejects_even_a_broken_tail() {
+    let src = Crypto.HexDecodeBytes("524946462e00000057415645666d7420100000000100020080bb000000ee02000400100064617461000000004a554e4b01000000ff00");
+    Assert(wav.inspect_pcm16(src, 0, 54, 0, 3).ok);
+    src[53] = 1;
+    invalid(src, "invalid_padding");
+    binary.write_le(src, 4, 4, 45);
+    failed(wav.inspect_pcm16(src, 0, 53, 0, 3), "invalid_padding");
+    binary.write_le(src, 4, 4, 37);
+    failed(wav.inspect_pcm16(src, 0, 45, 0, 3), "truncated_chunk");
+    binary.write_le(src, 4, 4, 44);
+    failed(wav.inspect_pcm16(src, 0, 52, 0, 3), "truncated_chunk");
+}
+
+@test
+fn required_chunks_are_unique_and_in_order() {
+    invalid(Crypto.HexDecodeBytes("524946463c00000057415645666d7420100000000100020080bb000000ee020004001000666d7420100000000100020080bb000000ee0200040010006461746100000000"), "duplicate_fmt");
+    invalid(Crypto.HexDecodeBytes("524946462c00000057415645666d7420100000000100020080bb000000ee02000400100064617461000000006461746100000000"), "duplicate_data");
+    invalid(Crypto.HexDecodeBytes("5249464624000000574156456461746100000000666d7420100000000100020080bb000000ee020004001000"), "data_before_fmt");
+    invalid(Crypto.HexDecodeBytes("524946460c000000574156454a554e4b00000000"), "missing_fmt");
+    invalid(Crypto.HexDecodeBytes("524946461c00000057415645666d7420100000000100020080bb000000ee020004001000"), "missing_data");
+    invalid(Crypto.HexDecodeBytes("524946462600000057415645666d7420100000000100020080bb000000ee02000400100064617461020000000000"), "partial_frame");
+    invalid(Crypto.HexDecodeBytes("524946462600000057415645666d7420120000000100020080bb000000ee02000400100001006461746100000000"), "unsupported_format");
+}
+
+@test
+fn unsupported_formats_and_inconsistent_rate_or_alignment() {
+    let src = stereo();
+    binary.write_le(src, 20, 2, 65534);
+    invalid(src, "unsupported_format");
+    binary.write_le(src, 20, 2, 3);
+    invalid(src, "unsupported_format");
+    binary.write_le(src, 20, 2, 1);
+    src[22] = 3;
+    invalid(src, "unsupported_format");
+    src[22] = 2;
+    src[34] = 8;
+    invalid(src, "unsupported_format");
+    src[34] = 16;
+    src[32] = 2;
+    invalid(src, "invalid_alignment");
+    src[32] = 4;
+    src[28] = 1;
+    invalid(src, "invalid_alignment");
+    binary.write_le(src, 24, 4, 0);
+    invalid(src, "invalid_rate");
+    binary.write_le(src, 24, 4, 4294967295);
+    invalid(src, "invalid_rate");
+}
+
+@test
+fn output_bounds_are_checked_before_allocation() {
+    AssertEq(wav.encoded_len_pcm16(0, 1), 44);
+    AssertEq(wav.encoded_len_pcm16(-1, 1), -1);
+    AssertEq(wav.encoded_len_pcm16(0, 3), -1);
+    AssertEq(wav.encoded_len_pcm16(1073741801, 1), 2147483646);
+    AssertEq(wav.encoded_len_pcm16(1073741802, 1), -1);
+    AssertEq(wav.encoded_len_pcm16(536870900, 2), 2147483644);
+    AssertEq(wav.encoded_len_pcm16(536870901, 2), -1);
+    let src = Bytes.New(3);
+    rejected(wav.encode_pcm16(src, 0, 0, 1, 8000, -1), "invalid_limit");
+    rejected(wav.encode_pcm16(src, 0, 1, 3, 8000, 48), "unsupported_format");
+    rejected(wav.encode_pcm16(src, 0, 1, 1, 0, 48), "invalid_rate");
+    rejected(wav.encode_pcm16(src, 0, 1, 2, 1073741824, 48), "invalid_rate");
+    rejected(wav.encode_pcm16(src, 0, -1, 1, 8000, 48), "invalid_frames");
+    rejected(wav.encode_pcm16(src, 0, 2147483647, 1, 8000, 48), "too_large");
+    rejected(wav.encode_pcm16(src, 0, 1, 2, 8000, 48), "invalid_window");
+    rejected(wav.encode_pcm16(src, 2147483647, 0, 1, 8000, 48), "invalid_window");
+    let wide = wav.encode_pcm16(src, 0, 0, 1, 2147483647, 44);
+    Assert(wide.ok);
+    AssertEq(binary.read_le(wide.data, 28, 4), 4294967294);
+    AssertEq(wav.inspect_pcm16(wide.data, 0, 44, 0, 2).sample_rate, 2147483647);
+}

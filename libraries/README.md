@@ -29,6 +29,7 @@ Wang has two delivery channels for official capability:
 | [png](../docs/png.md) | `import png;` | `crates/wang-core/stdlib/png.wang` | `crates/wang-core/stdlib/tests/png.test.wang` | RGBA8 export only; Windows x64 VM, archive and native verified |
 | [minstd](../docs/minstd.md) | `import minstd;` | `crates/wang-core/stdlib/minstd.wang` | `crates/wang-core/stdlib/tests/minstd.test.wang` | non-secure replay; Windows x64 VM, archive and native verified |
 | [hit2d](../docs/hit2d.md) | `import hit2d;` | `crates/wang-core/stdlib/hit2d.wang` | `crates/wang-core/stdlib/tests/hit2d.test.wang` | integer geometry; Windows x64 VM, archive and native verified |
+| [wav](../docs/wav.md) | `import wav;` | `crates/wang-core/stdlib/wav.wang` | `crates/wang-core/stdlib/tests/wav.test.wang` | PCM16 inspection and export; Windows x64 VM, archive and native verified |
 | `datetime` | `import datetime;` | `crates/wang-core/stdlib/datetime.wang` | `crates/wang-core/stdlib/tests/datetime.test.wang` | implemented |
 | `cron` | `import cron;` | `crates/wang-core/stdlib/cron.wang` | `crates/wang-core/stdlib/tests/cron.test.wang` | implemented |
 | `cli` | `import cli;` | `crates/wang-core/stdlib/cli.wang` | `crates/wang-core/stdlib/tests/cli.test.wang` | implemented |
