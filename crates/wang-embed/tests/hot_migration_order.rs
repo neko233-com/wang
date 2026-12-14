@@ -57,13 +57,19 @@ fn first_conflict_follows_checked_dependencies_then_declarations() {
     let original = serving(false);
     vm.load(original.clone(), false).unwrap();
 
+    // The checked cold plan selects the later-discovered ready sibling
+    // first, not the first import. Pin the independent expected paths and
+    // declaration ranges, not the order seen in the VM's lookup table.
     for (imports, reverse, path, text) in [
-        (ZA, false, "z.wang", SCORE),
-        (AZ, false, "a.wang", SCORE),
-        (ZA, true, "z.wang", BONUS),
+        (ZA, false, "a.wang", SCORE),
+        (AZ, false, "z.wang", SCORE),
+        (ZA, true, "a.wang", BONUS),
     ] {
         let candidate = conflict(imports, reverse);
         let source = &candidate.modules.iter().find(|m| m.path == path).unwrap().source;
+        let first = candidate.globals_in_initialization_order().find(|g| g.hot).unwrap();
+        assert_eq!(candidate.modules[first.module].path, path);
+        assert_eq!(first.name, if reverse { "bonus" } else { "score" });
         let errors = vm.load(candidate.clone(), true).unwrap_err();
         assert_eq!(errors.len(), 1);
         let error = &errors[0];
@@ -111,7 +117,7 @@ fn safe_point_rejection_is_one_line_and_preserves_state_and_policy() {
         assert_eq!(vm.host().take_out(), expected);
         let line = vm.host().take_err();
         assert_eq!(line.lines().count(), 1, "{line}");
-        assert!(line.contains("score") && line.contains("z.wang:3:7"), "{line}");
+        assert!(line.contains("score") && line.contains("a.wang:3:7"), "{line}");
         assert_eq!(line.contains(CODE), source_watch);
         assert!(!line.contains("candidate-only") && !line.contains("not committed"));
         assert_eq!(vm.reload_count, 0);
@@ -195,9 +201,11 @@ fn linked_exports_locate_each_rejection_and_commit_a_compatible_retry() {
         assert_eq!(status, WangStatus::Runtime.as_i32());
         assert_eq!(report.count, count);
         assert_eq!(report.status, status);
-        assert_eq!(report.path.as_slice(), b"z.wang");
+        // Encoding virtual modules outside the package root assigns this
+        // in-memory package its own archive prefix. Check the entire path.
+        assert_eq!(report.path.as_slice(), b"deps/pkg0/a.wang");
         let message = std::str::from_utf8(&report.message).unwrap();
-        assert!(message.contains(CODE) && message.contains("z.wang:3:7"), "{message}");
+        assert!(message.contains(CODE) && message.contains("deps/pkg0/a.wang:3:7"), "{message}");
         assert!(message.contains("score"));
         assert_eq!(engine.next(), 248 + count as i64);
     }
