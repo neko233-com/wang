@@ -55,6 +55,8 @@ public sealed class WangResumableJob : IDisposable {
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
     [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool IsProcessInJob(SafeProcessHandle process, SafeFileHandle job, out bool member);
+    [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool TerminateJobObject(SafeFileHandle job, uint exitCode);
 
     readonly SafeFileHandle job;
@@ -70,14 +72,23 @@ public sealed class WangResumableJob : IDisposable {
     }
     public Process Start(ProcessStartInfo info) {
         var process = Process.Start(info);
-        // Bind the handle returned by Start, never an executable name or recycled PID.
-        if (AssignProcessToJobObject(job, process.SafeHandle)) return process;
-        var failure = new Win32Exception();
+        // Bind only the handle returned by Start. Even a managed assignment
+        // exception must reap a not-yet-enrolled process before propagating.
         try {
-            if (!process.HasExited) process.Kill(true);
-            if (!process.WaitForExit(5000)) throw new TimeoutException("Could not stop unassigned test process.");
-        } finally { process.Dispose(); }
-        throw failure;
+            if (!AssignProcessToJobObject(job, process.SafeHandle)) throw new Win32Exception();
+            return process;
+        } catch {
+            try {
+                if (!process.HasExited) process.Kill(true);
+                if (!process.WaitForExit(5000)) throw new TimeoutException("Could not stop unassigned test process.");
+            } finally { process.Dispose(); }
+            throw;
+        }
+    }
+    public bool Contains(Process process) {
+        bool member;
+        if (!IsProcessInJob(process.SafeHandle, job, out member)) throw new Win32Exception();
+        return member;
     }
     public uint Active {
         get {
@@ -101,6 +112,19 @@ public sealed class WangResumableJob : IDisposable {
 '@
 }
 
+function Get-ResumableLaunchMode([type]$Info = [Diagnostics.ProcessStartInfo],
+                                 [type]$Handle = [Microsoft.Win32.SafeHandles.SafeProcessHandle]) {
+    # PowerShell 7.4+ spans multiple .NET releases. Do not turn a partial API or
+    # an enrollment/resume failure into an unsupervised second launch.
+    $suspend = $Info.GetProperty('StartSuspended')
+    $resume = $Handle.GetMethod('Resume', [type[]]@())
+    if (!$suspend -and !$resume) { return 'PostStart' }
+    if (!$suspend -or !$resume -or !$suspend.CanWrite -or $suspend.PropertyType -ne [bool] -or $resume.IsStatic) {
+        throw 'Incomplete suspended-process support; refusing to launch the resumable test.'
+    }
+    return 'BeforeExecution'
+}
+
 function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDirectory,
                 [int]$BudgetMs = 30000, [string]$Stage = 'test') {
     Initialize-ResumableJob
@@ -108,6 +132,12 @@ function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDire
     $si.WorkingDirectory = $WorkingDirectory
     $si.UseShellExecute = $false
     $si.CreateNoWindow = $true
+    $beforeExecution = (Get-ResumableLaunchMode) -eq 'BeforeExecution'
+    if ($beforeExecution) {
+        $si.StartSuspended = $true
+        # Keep even a suspended root tied to this host during the enrollment window.
+        if ($si.PSObject.Properties['KillOnParentExit']) { $si.KillOnParentExit = $true }
+    }
     $si.RedirectStandardOutput = $true
     $si.RedirectStandardError = $true
     $si.StandardOutputEncoding = [Text.Encoding]::UTF8
@@ -118,13 +148,20 @@ function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDire
     $process = $null
     try {
         $process = $job.Start($si)
+        if ($beforeExecution) {
+            if (!$job.Contains($process)) { throw 'Test process did not enter its private job.' }
+            $process.SafeHandle.Resume()
+        }
         # Start draining stderr before the first gated marker so a full pipe cannot block progress.
         return [pscustomobject]@{
             Job = $job; Process = $process; Stage = $Stage; BudgetMs = $BudgetMs
             Timer = $timer; ErrorOutput = $process.StandardError.ReadToEndAsync()
         }
     } catch {
-        try { $job.Stop(5000) } finally {
+        try {
+            $job.Stop(5000)
+            if ($process -and !$process.WaitForExit(5000)) { throw 'Could not confirm failed launch exit.' }
+        } finally {
             $job.Dispose()
             if ($process) { $process.Dispose() }
         }
