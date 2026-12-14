@@ -4038,34 +4038,53 @@ static void t_sys_handle_drop(int64_t id) {
     }
 }
 
-static char *t_sys_read_all(const char *path, int64_t *out_len) {
+/* All three whole-file exits must pass the same read and traversal
+ * checks. The owned header is also the byte-buffer layout: these bytes
+ * have no text interpretation until the caller explicitly validates them. */
+static slot_t t_sys_read_raw(const char *input, TWangStr **out) {
+    char path[T_SYS_PATH];
+    slot_t err = t_sys_need(0, input);
+    if (err || t_sys_resolve(input, path, &err) != 0) return err;
     void *h = CreateFileA(path, 0x80000000ul, 7ul, 0, 3ul, 0x80ul, 0);
-    if (h == (void *)(intptr_t)-1 || h == 0) {
-        return 0;
+    if (h == (void *)(intptr_t)-1 || !h) return t_sys_io_err(input);
+
+    TWangStr *buf = t_wstr_new(0, 4096);
+    if (!buf) {
+        CloseHandle(h);
+        return t_sys_err("IoError", "file buffer allocation failed", input);
     }
-    int64_t cap = 4096;
-    int64_t len = 0;
-    char *buf = (char *)t_alloc((t_u64)cap + 1u);
+    buf->len = 0;
     for (;;) {
-        if (len + 4096 + 1 > cap) {
-            int64_t next = cap * 2;
-            char *grown = (char *)t_alloc((t_u64)next + 1u);
-            for (int64_t i = 0; i < len; ++i) {
-                grown[i] = buf[i];
+        if (buf->len == buf->cap) {
+            /* Leave room for the signed 2*n hex length and trailing NUL. */
+            t_u64 next = buf->cap * 2;
+            char *grown = next < (1ULL << 62) ? (char *)t_alloc(next + 1) : 0;
+            if (!grown) {
+                err = t_sys_err("IoError", "file buffer allocation failed", input);
+                break;
             }
-            buf = grown;
-            cap = next;
+            t_copy(grown, buf->data, buf->len);
+            t_free(buf->data);
+            buf->data = grown;
+            buf->cap = next;
         }
+        t_u64 left = buf->cap - buf->len;
         unsigned long got = 0;
-        if (!ReadFile(h, buf + len, 4096ul, &got, 0) || got == 0) {
+        if (!ReadFile(h, buf->data + buf->len, (unsigned long)(left < 4096 ? left : 4096), &got, 0)) {
+            err = t_sys_io_err(input); /* preserve GetLastError before close */
             break;
         }
-        len += (int64_t)got;
+        if (!got) break;
+        buf->len += got;
     }
     CloseHandle(h);
-    buf[len] = 0;
-    *out_len = len;
-    return buf;
+    if (err) {
+        t_drop_owned_string(buf);
+        return err;
+    }
+    buf->data[buf->len] = '\0';
+    *out = buf;
+    return 0;
 }
 
 static int t_sys_write_all(const char *path, const char *data, int64_t n, int append) {
@@ -5088,25 +5107,21 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
         }
     }
     else if (op == T_SYS_FS_READ_TEXT || op == T_SYS_FS_READ_BYTES) {
-        {
-            const char *raw = sa != 0 ? sa->data : "";
-            slot_t cap_err = t_sys_need(0, raw);
-            if (cap_err != 0) {
-                return cap_err;
-            }
-            if (t_sys_resolve(raw, path, &err) != 0) {
-                return err;
-            }
-            int64_t len = 0;
-            char *data = t_sys_read_all(path, &len);
-            if (data == 0) {
-                return t_sys_io_err(raw);
-            }
-            if (op == T_SYS_FS_READ_BYTES) {
-                return t_sys_ok(t_sys_hex_enc((const unsigned char *)data, len));
-            }
-            return t_sys_ok(t_sys_str(data, len));
+        const char *input = sa ? sa->data : "";
+        TWangStr *buf;
+        err = t_sys_read_raw(input, &buf);
+        if (err) return err;
+        const unsigned char *data = (const unsigned char *)buf->data;
+        if (op == T_SYS_FS_READ_BYTES) {
+            slot_t hex = t_sys_hex_enc(data, (int64_t)buf->len);
+            t_drop_owned_string(buf);
+            return t_sys_ok(hex);
         }
+        if (!bytes_valid_utf8(data, buf->len)) {
+            t_drop_owned_string(buf);
+            return t_sys_err("IoError", "stream did not contain valid UTF-8", input);
+        }
+        return t_sys_ok((intptr_t)buf);
     }
     else if (op == T_SYS_FS_WRITE_TEXT || op == T_SYS_FS_APPEND_TEXT || op == T_SYS_FS_WRITE_TEXT_ATOMIC || op == T_SYS_FS_WRITE_BYTES) {
         {
@@ -5215,14 +5230,21 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (h == 0) {
                 return t_sys_err("InvalidPath", "handle is closed", "");
             }
-            char *buf = (char *)t_alloc((t_u64)max + 1u);
+            char *buf = (char *)t_alloc((t_u64)max);
+            if (!buf) return t_sys_err("IoError", "file buffer allocation failed", "");
             unsigned long got = 0;
             if (!ReadFile(h, buf, (unsigned long)max, &got, 0)) {
-                return t_sys_io_err("");
+                err = t_sys_io_err("");
+                t_free(buf);
+                return err;
             }
-            buf[got] = 0;
+            /* Each read stands alone: a split scalar is lossy on both
+             * sides of the boundary. EOF depends on bytes, not text. */
+            TStrBuf chunk = {buf, (int64_t)got, max};
+            slot_t data = t_utf8_lossy(chunk);
+            t_free(buf);
             slot_t m = (slot_t)(intptr_t)wang_map_new();
-            wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("data", 4), t_sys_str(buf, (int64_t)got));
+            wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("data", 4), data);
             wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("eof", 3), t_json_bool(got == 0));
             return t_sys_ok(m);
         }
@@ -5614,14 +5636,14 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
 
 slot_t wang_win_read_buffer(int64_t op, slot_t a, slot_t b, slot_t c) {
     (void)op; (void)b; (void)c;
-    /* Same sandbox, capability and length-preserving read as the file API. */
-    slot_t envelope = wang_win_fs(T_SYS_FS_READ_TEXT, a, 0, 0);
-    if (!wang_json_as_bool(wang_json_get(envelope, (intptr_t)t_wstr_new("ok", 2)))) {
+    t_sys_wstr *sa = t_sys_arg_str(a);
+    TWangStr *buf;
+    if (t_sys_read_raw(sa ? sa->data : "", &buf)) {
         const char *msg = "fs: read_byte_buf failed";
         wang_fail(msg, t_sys_len(msg));
         return 0;
     }
-    return wang_json_get(envelope, (intptr_t)t_wstr_new("value", 5));
+    return (intptr_t)buf;
 }
 
 extern unsigned long GetEnvironmentVariableW(const TWide *name, TWide *value, unsigned long cap);
