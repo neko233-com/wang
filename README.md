@@ -253,7 +253,7 @@ The standard library is intentionally split by platform. See `docs/stdlib.md` fo
 | `http` | HTTP client + blocking HTTP/1.1 server (`http://`) | yes | error | `[unsupported]` |
 | `thread` | `id`, `available_parallelism`, `yield_now` | yes | yes (`0` / `1` / FIFO yield) | `[unsupported]` |
 
-`uuid.new` / `uuid.v7` currently use the VM's process RNG, **not a CSPRNG**. Do not use them for secrets, tokens, or security-sensitive identifiers; CSPRNG-backed UUIDs are `[planned]`.
+`Uuid.New()` and `Uuid.V7()` use the VM's process RNG or, in a self-linked Win64 program, system random bytes. Version 7 starts with Unix milliseconds. These IDs do not guarantee uniqueness or strict ordering. Do not use them for secrets, tokens or security-sensitive identifiers.
 
 `std.fs` and `std.os` are builtin packages. File paths resolve against a sandbox root (process cwd or `WANG_SANDBOX`); traversal escapes (`..`, absolute paths, `\\?\` prefixes, UNC, symlink redirects) raise `SandboxViolation` before any syscall touches disk. The capability token splits read / write / delete / traverse; an operation without its capability fails explicitly. Writes go through same-directory temp file + rename (atomic on the target; a crash leaves the temp file behind and never corrupts the original). Streaming file I/O was exercised at an 8 MB sample. Symlinks use lstat semantics by default; `follow = true` resolves them only when requested. Cross-process file locks and the locale system API are `[partial]`; a host-provided VFS is `[planned]`.
 

@@ -251,7 +251,7 @@ wang add mathlib --git https://github.com/example/mathlib --tag v0.2.0
 | `http` | HTTP 客户端 + 阻塞 HTTP/1.1 服务端（`http://`） | 可用 | 报错 | `[unsupported]` |
 | `thread` | `id`、`available_parallelism`、`yield_now` | 可用 | 可用（`0` / `1` / FIFO 让出） | `[unsupported]` |
 
-`uuid.new` / `uuid.v7` 当前使用 VM 进程内随机源，**不是密码学安全随机源（CSPRNG）**。不要用于密钥、令牌或安全敏感标识；CSPRNG 版本为 `[planned]`。
+`Uuid.New()` / `Uuid.V7()` 在 VM 内使用进程内随机源，在 Win64 自链接程序中使用系统随机字节。v7 以 Unix 毫秒时间戳开头。不保证唯一或严格递增；不要用于密钥、令牌或安全敏感标识。
 
 `std.fs` 与 `std.os` 是内置包。文件路径相对沙箱根解析（进程 cwd 或 `WANG_SANDBOX`）；越界（`..`、绝对路径、`\\?\` 前缀、UNC、symlink 重定向）在任何系统调用触盘前抛出 `SandboxViolation`。capability token 把读 / 写 / 删 / 遍历分权；缺少对应权限的操作显式失败。写文件走同目录临时文件 + 重命名（目标原子；崩溃只留下临时文件，不会损坏原文件）。流式文件 I/O 已按 8MB 样本实测。symlink 默认走 lstat 语义，只有显式 `follow = true` 才解析。跨进程文件锁与 locale 系统 API 为 `[partial]`；宿主提供的 VFS 为 `[planned]`。
 
