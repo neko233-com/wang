@@ -1,0 +1,81 @@
+// Test adapter appended only to the checked pinned Demo3D scratch entry.
+// Not a BES1 encoder or a new engine runtime interface.
+@WangRecord(id = "be.demo3d.session.e327269880170ce1f89eb864b68b651c4beb895f.f9b541a406c63b11ec42c9849e5071852d42b26f", version = 1)
+class Demo3dSave {
+    @WangField(id = 1) speed: int64;
+    @WangField(id = 2) time: float64;
+    @WangField(id = 3) yaw: float64;
+    @WangField(id = 4) camera_yaw: float64;
+    @WangField(id = 5) px: float64;
+    @WangField(id = 6) py: float64;
+    @WangField(id = 7) pz: float64;
+    @WangField(id = 8) score: int64;
+    @WangField(id = 9) flash: float64;
+    @WangField(id = 10) taken0: bool;
+    @WangField(id = 11) taken1: bool;
+    @WangField(id = 12) taken2: bool;
+}
+
+var snapshot_slot: Demo3dSave = new Demo3dSave {
+    speed: 1, time: 0.0, yaw: 0.0, camera_yaw: 0.0, px: 0.0, py: 0.55,
+    pz: 0.0, score: 0, flash: 0.0, taken0: false, taken1: false, taken2: false
+};
+
+fn validate_demo3d_save(saved: Demo3dSave) {
+    Assert(saved.speed >= 1 && saved.speed <= 4);
+    Assert(saved.time >= 0.0 && saved.flash >= 0.0 && saved.flash <= 0.5);
+    Assert(saved.px >= -3.1 && saved.px <= 3.1 && saved.pz >= -3.1 && saved.pz <= 3.1);
+    Assert(saved.py >= 0.47 && saved.py <= 0.63);
+    var targets: int64 = 0;
+    if (saved.taken0) { targets += 1; }
+    if (saved.taken1) { targets += 1; }
+    if (saved.taken2) { targets += 1; }
+    AssertEq(saved.score, targets);
+}
+
+pub fn project_stage_snapshot(session: gameplay.Session) {
+    let state = session.state;
+    let template = snap_demo.initial_state();
+    AssertEq(template.targets.Len(), 3);
+    AssertEq(state.targets.Len(), 3);
+    // Target positions are invariant under this exact pinned template's step.
+    // Reject a changed world instead of silently restoring different coordinates.
+    var i: int32 = 0;
+    while (i < 3) {
+        let expected = template.targets.Get(i);
+        let present = state.targets.Get(i);
+        Assert(present.x == expected.x && present.y == expected.y && present.z == expected.z);
+        i += 1;
+    }
+    let save = new Demo3dSave {
+        speed: session.speed, time: state.t, yaw: state.yaw, camera_yaw: state.cam_yaw,
+        px: state.px, py: state.py, pz: state.pz, score: state.score, flash: state.flash,
+        taken0: state.targets.Get(0).taken, taken1: state.targets.Get(1).taken,
+        taken2: state.targets.Get(2).taken
+    };
+    validate_demo3d_save(save);
+    snapshot_slot = save;
+}
+
+pub fn project_restore_snapshot(saved: Demo3dSave) -> gameplay.Session {
+    validate_demo3d_save(saved);
+    // Both the state graph and render buffer belong only to this new session.
+    let next = gameplay.start(saved.speed);
+    let state = next.state;
+    AssertEq(state.targets.Len(), 3);
+    state.t = saved.time;
+    state.yaw = saved.yaw;
+    state.cam_yaw = saved.camera_yaw;
+    state.px = saved.px;
+    state.py = saved.py;
+    state.pz = saved.pz;
+    state.score = saved.score;
+    state.flash = saved.flash;
+    let first = state.targets.Get(0);
+    first.taken = saved.taken0;
+    let second = state.targets.Get(1);
+    second.taken = saved.taken1;
+    let third = state.targets.Get(2);
+    third.taken = saved.taken2;
+    return next;
+}

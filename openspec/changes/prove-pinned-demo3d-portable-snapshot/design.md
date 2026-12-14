@@ -1,0 +1,5 @@
+## Design
+
+The adapter opts into WNGR wire V1 with its own schema V1 and both full pinned Git IDs in the namespace. Check the exact template staging inputs before exporting the locked source into the test workspace. Flatten only the real Demo3D mutable simulation fields and playback speed into a checked scalar record, with no string encoding of floats. Save target flags after checking invariant target coordinates; re-create targets and the derived frame buffer from the fixed template source. The original source and Win64 embedding API are unchanged.
+
+The public record importer owns a detached DTO handle; Wang checks gameplay fields and returns a separately allocated session. The caller does not need to retain the imported DTO or modify a live incumbent to restore. No persistent namespace is inferred from Wang paths, runtime layout, or a prefix of the two Git IDs. Product authentication, atomic file replacement, arbitrary object graphs and old BES1 migration are outside this acceptance.

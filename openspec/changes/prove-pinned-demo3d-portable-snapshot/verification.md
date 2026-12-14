@@ -1,0 +1,7 @@
+# Verification
+
+NEKO233 Windows x64 with MSVC 14.44, detached from Wang `11e860d`, using the previously built matching local Windows CLI and Embed DLL. Consumer Git `e327269880170ce1f89eb864b68b651c4beb895f` and exact Demo3D pin `f9b541a406c63b11ec42c9849e5071852d42b26f`; locked staging inputs had no diff against the chosen consumer commit. The existing `stage-game.ps1 -GameplayOnly` and project-owned scratch adapter produced a ten-module checked archive.
+
+Ran `pwsh -NoProfile -File tests/blackengine-windows-snapshot.ps1 -BlackEngine <trusted-local-checkout> -Wang <matching-cli> -Embed <matching-dll>`. A writer process walked the real player to x=1.92, picked up the first target (score 1) and selected speed 3 before writing the 294-byte WNGR1 record. An independent process decoded, rebuilt, released the DTO, re-encoded identical bytes, then matched all 408 binary64 values across six real frames. After each of four rejected inputs (truncation, future writer, different legal schema ID, and structurally correct speed 5), the same incumbent session returned unchanged bits. The successfully restored session also did not alias the incumbent. Both returned exit 0; C++ compiled at /W4 /WX.
+
+No tracked BES1 binary was used, no private saves were read, and no legacy output, consumer repo edits, new public ABI, runtime graphics, release package, or full/cross-platform tests were run. No authentication or crash-durable save semantics are claimed.
