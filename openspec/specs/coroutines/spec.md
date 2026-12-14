@@ -211,6 +211,7 @@ Task Join, its instance Await alias, and static Task.Join MUST observe cancellat
 - **GIVEN** an expression cancels its own worker before evaluating Join as a later operand
 - **WHEN** Join waits or reads an already available result
 - **THEN** the cancelled worker runs supported cleanup without consuming the result or evaluating later expressions
+
 ### Requirement: R15-fallible-numeric-traps — Checked numeric traps in a scoped worker
 
 A checked `Task.LaunchFallible` worker MUST handle integer div/rem by zero and ordered NaN comparisons through its scoped failure path. The typed trap MUST be recorded once after both operands run once in order. The worker MUST skip subsequent evaluation, run supported cleanup and finish as failed, not cancelled. Other invocations MUST retain ordinary failures.

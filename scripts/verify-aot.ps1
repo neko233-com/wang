@@ -16,20 +16,42 @@ function Snapshot([string]$Folder,[string]$Exe,[string[]]$Arguments) {
 function Lines($File) {
     return @([IO.File]::ReadAllLines($File) -replace '^\d{4}-\d\d-\d\dT\S+ ','') -join [char]10
 }
-$samples = 'typed-operators.test','async','particle_replay','integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine','scoped-fallible'
+$scoped = @{
+    'scoped-fallible' = @{
+        file = 'crates/wang-cli/tests/support/fallible_panic.wang'
+        stdout = 'before-panic','false','true','false','true','main-survived'
+        stderr = 'wang: task panic: scoped-ä-失败'
+    }
+    'scoped-call-cancel' = @{
+        file = 'crates/wang-cli/tests/support/take_call_cancel.wang'
+        stdout = 'true','false','false','true','true','main-survived'
+        stderr = @()
+    }
+    'scoped-join-boundary' = @{
+        file = 'crates/wang-cli/tests/support/task_join_boundary.wang'
+        stdout = 'false','true','false','true'
+        stderr = @()
+    }
+    'scoped-numeric' = @{
+        file = 'tests/numeric-task-traps.test.wang'
+        stdout = 'parent completed'
+        stderr = 'wang: task panic: division by zero','wang: task panic: division by zero','wang: task panic: cannot compare NaN'
+    }
+}
+$samples = 'typed-operators.test','float-remainder.test','async','particle_replay','integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine','scoped-fallible','scoped-call-cancel','scoped-join-boundary','scoped-numeric'
 foreach ($name in $samples) {
-    $file = if ($name -eq 'scoped-fallible') {
-        "$root/crates/wang-cli/tests/support/fallible_panic.wang"
-    } elseif ($name.EndsWith('.test')) { "$root/tests/$name.wang" } else { "$root/examples/$name.wang" }
+    $contract = $scoped[$name]
+    $file = if ($contract) { "$root/$($contract.file)" }
+        elseif ($name.EndsWith('.test')) { "$root/tests/$name.wang" } else { "$root/examples/$name.wang" }
     $out = "$work/$name"
     Snapshot "$out/vm" $cli @('run',$file)
     $build = @('build', $file, '-o', "$out/bin")
-    if ($name -eq 'scoped-fallible') { $build += '--no-plugins' }
+    if ($contract) { $build += '--no-plugins' }
     & $cli @build >"$out/compile.log"
     if ($LASTEXITCODE) { throw "Compilation failed: $file" }
-    if ($name -eq 'scoped-fallible') {
+    if ($contract) {
         $pack = Get-Content -LiteralPath "$out/bin/wang.pack.json" -Raw | ConvertFrom-Json
-        if ($pack.target -cne 'bin-aot') { throw 'Fallible task sample did not produce strict native output' }
+        if ($pack.target -cne 'bin-aot') { throw "Scoped task sample did not produce strict native output: $name" }
     }
     $exe = if ($IsWindows) {
         Get-ChildItem -LiteralPath "$out/bin" -Filter '*.exe' -File
@@ -56,11 +78,10 @@ foreach ($name in $samples) {
             if ((Lines $a) -cne (Lines $b)) { throw "Logging mismatch: $channel" }
         } elseif ((Get-FileHash $a).Hash -ne (Get-FileHash $b).Hash) { throw "Mismatch: $name/$channel ($out)" }
     }
-    if ($name -eq 'scoped-fallible') {
-        $stdout = 'before-panic','false','true','false','true','main-survived'
-        $stderr = 'wang: task panic: scoped-ä-失败'
-        if ((Lines "$out/vm/stdout") -cne ($stdout -join [char]10) -or (Lines "$out/vm/stderr") -cne $stderr) {
-            throw "Fallible task outcome changed or execution continued after Panic ($out)"
+    if ($contract) {
+        if ((Lines "$out/vm/stdout") -cne ($contract.stdout -join [char]10) -or
+            (Lines "$out/vm/stderr") -cne ($contract.stderr -join [char]10)) {
+            throw "Unexpected task outcome, diagnostic or continuation: $name ($out)"
         }
     }
     if ($name -eq 'particle_replay') {
