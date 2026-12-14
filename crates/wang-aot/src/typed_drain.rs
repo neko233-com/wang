@@ -7,7 +7,16 @@ use wang_core::ir::{AsyncDrain, AsyncOutput};
 pub(super) enum Pending {
     // Main retains the evaluated gate. Only failure at its authorized
     // target/launch/receiver sequence can wake the independent dependency.
-    Root { gate: Value, next: u32 },
+    Root {
+        gate: Value,
+        next: u32,
+    },
+    Pair {
+        gate: Option<Value>,
+        sibling: Option<Value>,
+        next: u32,
+    },
+    Publish(u32),
     Start(u32),
     Announce(u32),
 }
@@ -18,6 +27,20 @@ impl Pending {
         worker: &FnDef,
         resume: Option<Option<usize>>,
     ) -> Result<Option<Self>, String> {
+        if let Some(pair) = project.async_failure_for(&worker.key) {
+            if !pair.matches(project) {
+                return Err("invalid checked failure tree".into());
+            }
+            return match resume {
+                None if worker.key == pair.scope_key() => Ok(Some(Self::Publish(pair.sends()[0]))),
+                Some(Some(1)) if worker.key == pair.parent_key() => {
+                    Ok(Some(Self::Start(pair.leaf_start())))
+                }
+                Some(Some(1)) if worker.key == pair.leaf_key() => Ok(None),
+                None if worker.key == pair.sibling_key() || worker.is_async => Ok(None),
+                _ => Err("invalid failure tree callback or PC".into()),
+            };
+        }
         let Some(edge) = project.async_drain_for(&worker.key) else {
             return Ok(None);
         };
@@ -40,8 +63,16 @@ impl Pending {
 
 impl AotCompiler<'_> {
     pub(super) fn close_drain_gate(&mut self, b: &mut FunctionBuilder, state: &FnState) {
-        if let Some(Pending::Root { gate, .. }) = &state.drain {
-            self.call_runtime(b, self.runtime.channel_close, &[*gate]);
+        match &state.drain {
+            Some(Pending::Root { gate, .. }) => {
+                self.call_runtime(b, self.runtime.channel_close, &[*gate]);
+            }
+            Some(Pending::Pair { gate, sibling, .. }) => {
+                for value in [*gate, *sibling].into_iter().flatten() {
+                    self.call_runtime(b, self.runtime.channel_close, &[value]);
+                }
+            }
+            _ => {}
         }
     }
 

@@ -12,10 +12,18 @@ const TOKEN_MODE: i64 = 1 << 12;
 // Same tagged descriptor, not a second launcher. This exact map means
 // [first Task, nested target, announcement], with no token or owner.
 const DRAIN_ROLES: i64 = (1 << 13) | 1 | (3 << 3) | (2 << 6);
+const PAIR_ROLES: i64 = (1 << 13) | 1 | (4 << 3) | (2 << 6);
+pub(super) const SIBLING_ENTRY: i32 = 9 * 8;
 
 // Private FsScopeContext offsets in runtime.c. Ordinary contexts retain
 // their old arity word and do not have or read a descriptor suffix.
 const ROLES: i32 = 5 * 8;
+const PAIR_TARGET_ROLES: i64 = (1 << 13) | (1 << 3) | (2 << 6);
+
+pub(super) fn bind_pair_target(b: &mut FunctionBuilder, ctx: Value) {
+    let roles = b.ins().iconst(types::I64, PAIR_TARGET_ROLES);
+    b.ins().store(MemFlagsData::trusted(), roles, ctx, ROLES);
+}
 const TOKEN: i32 = 6 * 8;
 pub(super) const RELEASE_ONLY: i32 = 8 * 8;
 
@@ -52,6 +60,38 @@ impl Launch {
         source: &Expr,
         plan: Call<'_>,
     ) -> Result<Self, String> {
+        if let Some(pair) = project.async_failure_site(source.id) {
+            let (CallTarget::Builtin("Task.LaunchScoped"), [reference, captures @ ..]) =
+                (plan.target, plan.arguments())
+            else {
+                return Err("invalid failure tree entry".into());
+            };
+            let Some(Res::FnRef { module, name }) = project.resolutions.get(reference.id as usize)
+            else {
+                return Err("missing checked failure tree reference".into());
+            };
+            let key = format!("m{module}::{name}");
+            let permit =
+                if source.id == pair.launch() && key == pair.scope_key() && captures.len() == 4 {
+                    Self {
+                        site: pair.launch(),
+                        reference: pair.worker_ref(),
+                        token: None,
+                        roles: PAIR_ROLES,
+                    }
+                } else if source.id == pair.sibling_launch()
+                    && key == pair.sibling_key()
+                    && captures.len() == 1
+                {
+                    Self::sibling(pair)
+                } else {
+                    return Err("wrong failure tree worker or captures".into());
+                };
+            if permit.reference != reference.id || !pair.matches(project) {
+                return Err("stale failure tree entry".into());
+            }
+            return Ok(permit);
+        }
         if let Some(drain) = project.async_drain_site(source.id) {
             let (CallTarget::Builtin("Task.LaunchScoped"), [reference, _, _, _]) =
                 (plan.target, plan.arguments())
@@ -111,6 +151,25 @@ impl Launch {
         })
     }
 
+    pub(super) fn sibling(pair: &wang_core::ir::AsyncFailure) -> Self {
+        // Zero is internal to this compiler permit. The ordinary sibling
+        // receives a normal one-argument context, not a descriptor.
+        Self {
+            site: pair.sibling_launch(),
+            reference: pair.sibling_ref(),
+            token: None,
+            roles: 0,
+        }
+    }
+
+    pub(super) fn is_sibling(&self) -> bool {
+        self.roles == 0
+    }
+
+    pub(super) fn is_pair(&self) -> bool {
+        self.roles == PAIR_ROLES
+    }
+
     pub(super) fn tokenized(&self) -> bool {
         self.token.is_some()
     }
@@ -138,6 +197,23 @@ pub(super) fn check_entry(
     key: &str,
     permit: Option<&Launch>,
 ) -> Result<(), String> {
+    if let Some(pair) = project.async_failure_for(key) {
+        let valid = permit.is_some_and(|p| {
+            !p.tokenized()
+                && pair.matches(project)
+                && ((p.is_pair()
+                    && key == pair.scope_key()
+                    && p.site == pair.launch()
+                    && p.reference == pair.worker_ref())
+                    || (p.is_sibling()
+                        && key == pair.sibling_key()
+                        && p.site == pair.sibling_launch()
+                        && p.reference == pair.sibling_ref()))
+        });
+        return valid
+            .then_some(())
+            .ok_or_else(|| "missing authenticated failure tree entry".into());
+    }
     if let Some(drain) = project.async_drain_for(key) {
         if permit.is_some_and(|permit| {
             key == drain.scope_key()
@@ -178,6 +254,7 @@ pub(super) fn child_marker(
         [Task, Channel] => 0x10000,
         [Task, RetainedArc, Channel] => 0x10000 | (1 << 41),
         [Task, Task, Channel] => 0x30000 | (1 << 41),
+        [Task, Task] => 0x30000,
         [Task] => 0x10000 | (3 << 41),
         _ => return Err("invalid scoped child captures".into()),
     };
@@ -220,8 +297,7 @@ impl AotCompiler<'_> {
         if let Some(retained) = owner {
             self.own(builder, 222, retained, None);
         }
-        self.close_drain_gate(builder, state);
-        self.emit_fail(builder, reason)?;
+        self.fail_after_handoff(builder, state, reason)?;
         self.emit_test_failure_check(builder, state)?;
         builder
             .ins()
