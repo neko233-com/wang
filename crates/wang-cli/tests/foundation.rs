@@ -188,7 +188,11 @@ fn inspect_typed_cfg_and_single_diagnostic_document() {
     );
     let spec = include_str!("../../../docs/foundation.md");
     for r in contracts {
-        assert!(spec.contains(r["scope"].as_str().unwrap()));
+        assert!(
+            spec.contains(r["scope"].as_str().unwrap()),
+            "capabilities scope missing from foundation docs: {}",
+            r["id"]
+        );
     }
 }
 

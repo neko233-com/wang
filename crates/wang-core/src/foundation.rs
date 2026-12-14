@@ -30,7 +30,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "ir",
         priority: "P0",
         status: "partial",
-        scope: "VM 与 Cranelift 共享运算、短路、转换、同步 await、SIMD 指令和可执行语句控制流。",
+        scope: "VM 与 Cranelift 共享运算和可执行语句、调用、字段与具体标量序列比较计划。",
     },
     Contract {
         id: "generics",
@@ -41,14 +41,14 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "nullability",
         priority: "P0",
-        status: "planned",
-        scope: "尚无统一非空数据流证明或 T? 语法。",
+        status: "partial",
+        scope: "Option<bool> 有内联布局和穷尽匹配；暂无统一非空数据流证明或 T? 语法。",
     },
     Contract {
         id: "errors",
         priority: "P0",
         status: "partial",
-        scope: "有 Diagnostic、Panic 和部分包的结果信封。",
+        scope: "有 Diagnostic、Panic、受检任务失败和内联 Result<int32,int32>；通用错误传播未完成。",
     },
     Contract {
         id: "memory-order",
@@ -126,7 +126,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "schema",
         priority: "P0",
         status: "partial",
-        scope: "归档有版本，尚无统一持久化 SchemaId 和 FieldId。",
+        scope: "显式标量记录 C ABI 与热更字段采用独立版本和稳定字段 ID；未覆盖通用持久化。",
     },
     Contract {
         id: "capabilities",
@@ -137,8 +137,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "const-eval",
         priority: "P1",
-        status: "planned",
-        scope: "暂无统一的常量求值引擎。",
+        status: "partial",
+        scope: "Cranelift 对可证明的纯标量调用使用有界常量折叠，其余保留原运行路径。",
     },
     Contract {
         id: "observability",
