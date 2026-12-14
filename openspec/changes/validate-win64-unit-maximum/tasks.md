@@ -6,5 +6,5 @@
 
 ## 2. Coordinated checks
 
-- [ ] 2.1 Rebuild the runtime COFF with the shared checker and run the gated Rust test.
-- [ ] 2.2 Compare the migrated Wang fixture in source VM, cold archive and default Win64 PE and check the disabled compiler.
+- [x] 2.1 Rebuild the runtime COFF with the shared checker and run the gated Rust test.
+- [x] 2.2 Compare the migrated Wang fixture in source VM, cold archive and default Win64 PE and check the disabled compiler.
