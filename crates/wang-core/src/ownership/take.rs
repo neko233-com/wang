@@ -1,5 +1,5 @@
-//! Mandatory proof for explicit parameter modes; default-only programs are unchanged.
-use super::{join_edge, Binding, Edges, State, E_BORROW_ESCAPE, E_MOVE_USE};
+//! Mandatory local checks for explicit parameter modes and scoped storage.
+use super::{arena, join_edge, Binding, Edges, State, E_ARENA_ENDED, E_BORROW_ESCAPE, E_MOVE_USE};
 use crate::ast::{BinOp, Expr, ExprId, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, Res};
 use crate::ir::{
@@ -40,7 +40,7 @@ pub(crate) fn check_explicit_parameters(project: &CheckedProject) -> Vec<Diagnos
         .functions
         .values()
         .any(|def| !def.take_params.is_empty() || !def.mutable_params.is_empty())
-        && !project.resolutions.iter().any(|res| matches!(res, Res::ReadWindow { .. }))
+        && !project.resolutions.iter().any(|res| matches!(res, Res::ReadWindow { .. }) || arena::begins_frame(res))
     {
         return Vec::new();
     }
@@ -186,11 +186,13 @@ impl Proof<'_> {
         match stmt {
             Statement::Bind { name, init } => {
                 self.expression(init, &mut state);
+                let arena = arena::binding(self.project, &state, init);
                 state.declare(
                     name,
                     Binding {
                         take_eligible: self.fresh(init),
                         fresh_bytes: self.fresh_bytes(init),
+                        arena,
                         ..Binding::default()
                     },
                 );
@@ -459,6 +461,9 @@ impl Proof<'_> {
                         } else {
                             self.expression(operand, state);
                         }
+                    }
+                    if let Some((receiver, message)) = arena::observe(self.project, state, plan) {
+                        self.report(receiver, E_ARENA_ENDED, message);
                     }
                     for name in held_here {
                         self.reserved.remove(name);

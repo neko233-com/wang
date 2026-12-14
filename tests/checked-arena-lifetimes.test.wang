@@ -1,0 +1,46 @@
+fn early_exit(close: bool) -> int64 {
+    let frame = Arena.Begin();
+    let value: arenaref<int64> = frame.Alloc(23);
+    if (close) {
+        frame.End();
+        return 0;
+    }
+    return value.Get();
+}
+
+@test
+fn was_reachable_only_for_live_frames() {
+    AssertEq(early_exit(false), 23);
+    AssertEq(early_exit(true), 0);
+    let frame = Arena.Begin();
+    let outer: arenaref<int64> = frame.Alloc(17);
+    {
+        let frame = Arena.Begin();
+        let inner: arenaref<int64> = frame.Alloc(5);
+        AssertEq(inner.Get(), 5);
+        frame.End();
+        frame.End();
+        AssertEq(frame.Len(), 0);
+    }
+    AssertEq(outer.Get(), 17);
+    AssertEq(frame.Len(), 1);
+    frame.End();
+}
+
+@test
+fn same_allocation_site_has_a_fresh_frame_each_iteration() {
+    var index: int64 = 0;
+    while (index < 2) {
+        let frame = Arena.Begin();
+        let slot: arenaref<int64> = frame.Alloc(index);
+        AssertEq(slot.Get(), index);
+        frame.End();
+        index += 1;
+    }
+}
+
+fn main() {
+    was_reachable_only_for_live_frames();
+    same_allocation_site_has_a_fresh_frame_each_iteration();
+    Io.Println("checked local arena lifetimes passed");
+}

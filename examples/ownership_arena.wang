@@ -20,6 +20,6 @@ fn main() {
 
     frame.End();
     Io.Println("after end len = {frame.Len()}");
-    // r0.get() after end() is a runtime error: the slot was released.
+    // A direct r0.Get() here is rejected: its locally tracked frame ended.
     Io.Println("arena sample ok");
 }

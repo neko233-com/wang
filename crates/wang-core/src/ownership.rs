@@ -14,6 +14,7 @@ use crate::checker::{CheckedProject, StructDef};
 use crate::source::{Diagnostic, SourceFile};
 use crate::types::Type;
 
+mod arena;
 mod borrowed;
 mod read_only;
 mod take;
@@ -25,6 +26,8 @@ pub const E_MOVE_USE: &str = "E_MOVE_USE";
 pub const E_BORROW_ESCAPE: &str = "E_BORROW_ESCAPE";
 /// Stable diagnostic code for a direct write through a tracked read-only borrow.
 pub const E_BORROW_WRITE: &str = "E_BORROW_WRITE";
+/// A directly proved local frame may have ended before a slot read or allocation.
+pub const E_ARENA_ENDED: &str = "E_ARENA_ENDED";
 
 /// These bits describe possibilities, not guarantees. A read is valid only
 /// when no incoming path marks this binding moved.
@@ -34,6 +37,7 @@ struct Binding {
     moved: bool,
     take_eligible: bool,
     fresh_bytes: bool,
+    arena: arena::Origin,
     mutable_formal: bool,
     borrowed: bool,
     read_only: read_only::Origin,
@@ -81,6 +85,7 @@ impl State {
                 to.moved |= from.moved;
                 to.take_eligible &= from.take_eligible;
                 to.fresh_bytes &= from.fresh_bytes;
+                to.arena.merge(from.arena);
                 to.mutable_formal |= from.mutable_formal;
                 to.owning |= from.owning;
                 to.borrowed |= from.borrowed;
