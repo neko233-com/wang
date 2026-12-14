@@ -1776,6 +1776,11 @@ fs_i64 wang_channel_receive(fs_i64 h) {
         if (closed) {
             return 0;
         }
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+        /* The generated thunk also polls cancellation before calling the
+         * worker. Only this empty, open receive qualifies as a blocked wait. */
+        wang_probe_receive_boundary();
+#endif
         if (fs_task_should_stop()) {
             return 0;
         }
@@ -1902,6 +1907,9 @@ struct FsTaskRec {
     FsResume *waiters;
 
     FsTaskRec *registry_next;
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    fs_u64 case_epoch;
+#endif
 };
 
 /* Blocking primitives return to generated cancellation checks. Never exit
@@ -1975,6 +1983,10 @@ static FsTaskRec *fs_cur_task(void) {
     return (FsTaskRec *)TlsGetValue(fs_task_tls);
 }
 
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+#include "private_case_owner_fs.inc"
+#endif
+
 fs_i64 wang_thread_id(void) {
     FsTaskRec *t = fs_cur_task();
     return t ? t->worker_id : 1;
@@ -1983,6 +1995,9 @@ fs_i64 wang_thread_id(void) {
 /* The heap lock protects ancestor links through terminal publication. */
 static int fs_task_cancel_requested(FsTaskRec *t) {
     for (; t != 0; t = t->parent) {
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+        if (fs_probe_cancelled_locked(t)) return 1;
+#endif
         if (t->requested || (t->tok != 0 && *(fs_i64 *)(fs_size_t)t->tok != 0)) return 1;
     }
     return 0;
@@ -2086,6 +2101,9 @@ fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
 enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
 
 static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    if ((mode & FS_TASK_LINKED) && fs_probe_caller()) return 0; /* N1: unlinked jobs only */
+#endif
     FsTaskRec *t = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (t == 0) {
         return 0;
@@ -2122,8 +2140,18 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->registry_next = 0;
     /* Publish the thread handle and parent ticket before completion. */
     fs_heap_enter();
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    if (!fs_probe_reserve_locked(t)) {
+        fs_heap_leave();
+        wang_rt_free(t); /* caller still owns its untransferred context */
+        return 0;
+    }
+#endif
     t->thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)t, 0, 0);
     if (t->thread == 0) {
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+        fs_probe_retire_locked(t->case_epoch);
+#endif
         fs_heap_leave();
         wang_rt_free(t);
         return 0;
@@ -2305,6 +2333,9 @@ static void fs_dispatch_resumes(FsResume *ready) {
 #endif
 
 fs_i64 wang_task_after_ms(fs_i64 delay) {
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    if (fs_probe_caller()) return 0; /* no untracked timer fallback */
+#endif
     return fs_deadline_schedule(delay);
 }
 
@@ -2319,6 +2350,9 @@ fs_i64 wang_task_deadline_failure_code(fs_i64 handle) {
 
 fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    if (fs_probe_caller()) return 0; /* no untracked continuation fallback */
+#endif
     int starts = (fs_u64)targets == WANG_RESUME_PRODUCED_DEADLINE;
     if (starts ? sites != 1 || edges != 0
         : !wang_resume_valid_plan(sites, (fs_u64)targets, (fs_u64)edges)
@@ -2497,6 +2531,23 @@ fs_i64 wang_task_record_panic(const char *ptr, fs_i64 len) {
 
 static fs_dword fs_task_tramp(fs_ptr raw) {
     FsTaskRec *t = (FsTaskRec *)raw;
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    /* Do not enter before publication, or run a worker without its identity.
+     * Only the private fixture's owned scalar contexts are released here. */
+    fs_heap_enter();
+    fs_u64 epoch = t->case_epoch;
+    int installed = TlsSetValue(fs_task_tls, (fs_ptr)t);
+    if (!installed) t->body_failed = 1;
+    fs_heap_leave();
+    if (installed) {
+        t->entry(t->ctx);
+        TlsSetValue(fs_task_tls, (fs_ptr)0);
+    }
+    if (epoch && t->ctx) {
+        wang_rt_free(t->ctx);
+        t->ctx = 0;
+    }
+#else
     if (fs_task_tls != 0xFFFFFFFFu) {
         TlsSetValue(fs_task_tls, (fs_ptr)t);
     }
@@ -2504,11 +2555,15 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     if (fs_task_tls != 0xFFFFFFFFu) {
         TlsSetValue(fs_task_tls, (fs_ptr)0);
     }
+#endif
     FsResume *ready = 0;
     fs_heap_enter();
     CloseHandle(t->thread);
     t->thread = 0;
     fs_task_finish(t, &ready);
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    t->case_epoch = 0; /* transfer the final ticket to the trampoline */
+#endif
     if (t->detached) {
         wang_rt_free(t->ctx);
         wang_rt_free(t);
@@ -2516,6 +2571,13 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     --fs_pending_workers;
     fs_heap_leave();
     fs_dispatch_resumes(ready);
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    if (epoch) {
+        fs_heap_enter();
+        fs_probe_retire_locked(epoch);
+        fs_heap_leave();
+    }
+#endif
     return 0;
 }
 
@@ -2645,9 +2707,17 @@ static volatile int wang_test_failed = 0;
 static char wang_test_msg[1024];
 
 void wang_fail(const char *ptr, fs_size_t len) {
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    if (fs_probe_worker_error(ptr, len)) return;
+    if (fs_probe_root() && wang_test_active) {
+#else
     if (wang_test_active) {
+#endif
         /* Keep the first cause, even when a C helper reports twice. */
         if (wang_test_failed) return;
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+        fs_heap_enter();
+#endif
         fs_size_t n = len;
         if (n >= sizeof(wang_test_msg)) {
             n = sizeof(wang_test_msg) - 1;
@@ -2657,6 +2727,11 @@ void wang_fail(const char *ptr, fs_size_t len) {
         }
         wang_test_msg[n] = '\0';
         wang_test_failed = 1;
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+        fs_probe_seal_locked();
+        fs_heap_leave();
+        fs_channel_notify_selectors();
+#endif
         return;
     }
     fs_write_to(FS_STD_ERROR, "wang: ", 6);
@@ -4283,12 +4358,18 @@ int64_t wang_now_ms(void) {
  * Only the synchronous case stack takes this exit; worker delivery remains
  * the scheduler's responsibility. Ordinary program code never polls it. */
 void wang_test_begin(void) {
+#if defined(WANG_FREESTANDING) && defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    if (!fs_probe_root()) return;
+#endif
     wang_test_msg[0] = '\0';
     wang_test_failed = 0;
     wang_test_active = 1;
 }
 
 int wang_test_failure_pending(void) {
+#if defined(WANG_FREESTANDING) && defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    if (!fs_probe_root()) return (int)wang_task_failure_pending();
+#endif
     if (!wang_test_failed || !wang_test_active) return 0;
 #if defined(WANG_FREESTANDING)
     return fs_cur_task() == 0;

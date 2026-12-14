@@ -47,6 +47,8 @@ mod runtime_cache;
 mod musl_test_runtime;
 #[cfg(test)]
 mod native_case_tests;
+#[cfg(test)]
+mod private_case;
 mod logging;
 mod ordinary_task;
 mod native_cache;
@@ -1077,6 +1079,8 @@ struct AotCompiler<'a> {
     thunk_ids: HashMap<String, FuncId>,
     resume_thunk_ids: HashMap<String, FuncId>,
     test_mode: bool,
+    #[cfg(test)]
+    private_case: Option<private_case::Hooks>,
     test_entries: Vec<(String, String)>,
 }
 
@@ -1194,6 +1198,8 @@ impl<'a> AotCompiler<'a> {
             thunk_ids: HashMap::new(),
             resume_thunk_ids: HashMap::new(),
             test_mode,
+            #[cfg(test)]
+            private_case: None,
             test_entries,
         };
         compiler.retained_by = compiler.collect_reachable()?;
@@ -1751,6 +1757,10 @@ impl<'a> AotCompiler<'a> {
             let test_run_id = self.runtime.test_run;
             let entries = self.test_entries.clone();
             for (key, name) in &entries {
+                #[cfg(test)]
+                if let Some(hooks) = self.private_case {
+                    self.private_case_guard(&mut builder, hooks.begin, &[]);
+                }
                 // The process is shared, unlike the VM. Reset before globals
                 // even if the last assertion aborted its case. A global may
                 // itself bind Mock.Set during the first initialization.
@@ -1770,6 +1780,14 @@ impl<'a> AotCompiler<'a> {
                 let run = self.runtime_ref(test_run_id, builder.func);
                 let call = builder.ins().call(run, &[name_ptr, fn_addr]);
                 let status = builder.inst_results(call)[0];
+                #[cfg(test)]
+                if let Some(hooks) = self.private_case {
+                    // Success keeps the original drain inside the hook. Stop
+                    // must return before the next mock/global reset.
+                    self.private_case_guard(&mut builder, hooks.end, &[status]);
+                    acc = builder.ins().bor(acc, status);
+                    continue;
+                }
                 self.drain_workers(&mut builder);
                 acc = builder.ins().bor(acc, status);
             }
@@ -2253,6 +2271,10 @@ impl<'a> AotCompiler<'a> {
         }
         let mut values = Vec::new();
         let worker = self.program.functions.get(key).ok_or("unknown task function")?;
+        #[cfg(test)]
+        if self.private_case.is_some() {
+            self.private_case_check_spawn(worker, &launch, args)?;
+        }
         let checked = match launch {
             TaskLaunch::Ordinary(Some(target)) if targets::is_win64_msvc(self.module.isa().triple()) => {
                 OrdinaryCapturePlan::checked(self.program, target, worker, args)
@@ -2304,6 +2326,10 @@ impl<'a> AotCompiler<'a> {
         let ctx = self
             .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
             .ok_or_else(|| "AOT task context allocation returned no value".to_string())?;
+        #[cfg(test)]
+        if self.private_case.is_some() {
+            self.private_case_check_admission(builder, state, ctx, None)?;
+        }
         let thunk = self.task_thunk(key)?;
         let thunk_ref = self.module.declare_func_in_func(thunk, builder.func);
         let ptr = self.module.target_config().pointer_type();
@@ -2316,8 +2342,13 @@ impl<'a> AotCompiler<'a> {
             TaskLaunch::Scoped => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
             TaskLaunch::Fallible => (self.runtime.task_spawn_fallible, vec![entry, ctx, token]),
         };
-        self.call_runtime(builder, id, &spawn_args)
-            .ok_or_else(|| "AOT task spawn returned no handle".to_string())
+        let task = self.call_runtime(builder, id, &spawn_args)
+            .ok_or_else(|| "AOT task spawn returned no handle".to_string())?;
+        #[cfg(test)]
+        if let Some(hooks) = self.private_case {
+            self.private_case_check_admission(builder, state, task, Some((hooks.rollback, ctx)))?;
+        }
+        Ok(task)
     }
 
     fn emit_cancel_check(
@@ -2803,6 +2834,10 @@ impl<'a> AotCompiler<'a> {
         expr: &Expr,
     ) -> Result<Value, String> {
         let ty = self.expr_type(expr.id)?;
+        #[cfg(test)]
+        if self.private_case.is_some() && drop_op(&ty).is_some() {
+            return Err("private case probe excludes owning values".into());
+        }
         simd::check_type(&ty)?;
         let vector = match &ty {
             Type::Float32x4 => Some(types::F32X4),
@@ -4815,6 +4850,10 @@ impl<'a> AotCompiler<'a> {
             let task = self.expr(builder, state, operand)?;
             return self.call_runtime(builder, self.runtime.task_deadline_failure_code, &[task])
                 .ok_or("Task.DeadlineFailureCode returned no code".into());
+        }
+        #[cfg(test)]
+        if self.private_case.is_some() && matches!(name, "Task.AfterMs" | "Task.LaunchResumable") {
+            return Err("private case probe excludes timer and continuation tasks".into());
         }
         if name == "Task.AfterMs" {
             let [duration] = args else { return Err("AOT Task.AfterMs requires one argument".into()); };

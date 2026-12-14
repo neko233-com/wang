@@ -6,6 +6,8 @@
 //! go through the toolchain in the caller, not through this module.
 
 mod coff;
+#[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+mod private_generated_case;
 
 include!(concat!(env!("OUT_DIR"), "/wang_aot_assets.rs"));
 
