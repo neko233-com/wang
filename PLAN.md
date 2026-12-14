@@ -598,3 +598,12 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] [纯 Wang 配置保留非 ASCII 空白](openspec/changes/preserve-config-scalar-spaces/verification.md)：`yamlconfig` 只把 ASCII 空格和 Tab 当作此处的格式分隔，保留键和值内的 Unicode 字面字符。带此类空白的普通文本不会再被误判为布尔或数字。依赖旧版自动裁边的配置需显式移除不想保留的字符。
 - [x] 同一 Windows 候选 `c627a23` 的配置和订单用例在 VM／Win64 各通过 17＋5 项。健康示例的 VM、冷包和自链接 PE 输出字节一致。两个规范严格通过；关闭的沙箱路径没有放宽，未运行整仓、其他平台或 GitHub Actions。
 - [ ] D4 嵌套选择隔离构建和定向验收进行中；尚未开启默认能力。
+
+### Foshan 第二十三批局部稳定版
+
+按 §0，能力域估算 81／74／72／82／0，即 **总进度 61.04%，Windows 核心 77.42%，其他四平台正式验收 0%**。完整基础契约仍为 1/25。
+
+- [x] [Win64 普通任务使用统一受检调用计划](openspec/changes/unify-win64-task-invocation-ownership/tasks.md)：静态确认目标、参数顺序和现有 Arc 使用方式；合法但尚无法精确刻画的宽度转换保留原有发射路径。Windows 计划检查 3 项，三个 VM／默认 Win64 原生兼容用例通过；本轮没有改变默认 ABI、运行时或释放行为，不算完成交接协议。
+- [x] [ISO 日期解析拒绝无效输入](openspec/changes/validate-iso-calendar-fields/verification.md)：非法日期、时分秒、偏移和尾随文本不再悄悄变成另一个时间；合法格式和毫秒截断保持。Windows 默认候选内置日期用例 VM／PE 各 10 项，使用样例各 1 项；288 个独立参考结果一致，原示例 VM、冷包和原生字节相同。
+- 同一 Windows 候选 `e920693`，范围内规范严格通过、未新增残留进程。未运行整仓、其他平台或 GitHub Actions。
+- [ ] 嵌套选择 D4 已通过三种 Windows 隔离入口；待验有界循环。统一任务所有权的运行时交接、调用域、计时器、续体及默认切换仍未完成。
