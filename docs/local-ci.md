@@ -1,9 +1,12 @@
 # 本机 CI 与稳定主线
 
-NEKO233 上的 Windows x64 与 Kiri Linux x86_64 musl 是日常稳定门禁。只比较同一提交；Linux Docker 不代替 macOS/Darwin、ARM64、移动设备或引擎消费者。GitHub 的通用 CI 默认仅手动运行 Apple Silicon macOS，确有需要才选完整 `full`；编辑器打包无日常自动触发，发布保持独立授权。
+当前先完成 NEKO233 的 Windows x64 语言和宿主功能；开发只查受影响的路径，同批只在精确 SHA 上跑一次 Windows 稳定门禁。Windows 功能齐备后再启动 Kiri Linux x86_64 musl 及其他平台验证；Linux Docker 不代替 macOS/Darwin、ARM64、移动设备或引擎消费者。GitHub 的通用 CI 默认仅手动运行 Apple Silicon macOS，确有需要才选完整 `full`；编辑器打包无日常自动触发，发布保持独立授权。
 
 ```powershell
 pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 6 -Stable
+# Windows 功能完成后，或单独受影响范围需要时，再启用深门禁。
+pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 6 -Stable -Deep
+# Windows 功能完成后才开始跨平台阶段。
 pwsh -NoProfile -File ./scripts/verify-kiri.ps1 -Commit HEAD -Scope Stable -Jobs 4
 ```
 

@@ -15,7 +15,7 @@ The Wang integration helper MUST use main as the sole base for explicitly select
 - **THEN** create or reuse the current account's non-draft PRs to main, report their URLs, source and base SHAs, and stop.
 
 #### Scenario: Stable locally verified candidate
-- **WHEN** a maintainer explicitly reviews the exact candidate and both required Windows and Kiri stable gates passed for that SHA
+- **WHEN** a maintainer explicitly reviews the exact candidate and the required local Windows stable gate passed for that SHA during the Windows-first phase
 - **THEN** the maintainer may separately submit a normal main fast-forward or use a reviewed PR according to the existing protection. Additional platforms are validated as needed; routine pushes and PRs do not require hosted CI.
 
 #### Scenario: Concurrent update or missing evidence

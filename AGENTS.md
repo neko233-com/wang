@@ -25,7 +25,7 @@
 - Agent 查询优先使用 `wang capabilities --json`，以及 `wang check|layout|symbols|ir <file> --json` 中对应子命令；核对 format、ok、退出码和诊断。不要从 IR 视图推断执行路径，不把能力声明当作实机证据。不具备的命令标为 [planned]。
 - **语言基座重构期以本地 `main` 为最终集成主线。** 先确认工作树与分支，不切换或清理他人的工作区。并行按文件划分，公共接口统一协调。整批功能、规格、回归用例齐备后集中验收，失败统一修复并复验。零语言错误才分阶段提交本批文件。不要逐项开分支或跑测试。
 - Windows x64 入口：`pwsh -NoProfile -File ./scripts/verify-main.ps1`，稳定候选加 `-Stable`。必跑 `cargo check --workspace`、`cargo test`、`cargo test --workspace --all-targets`、`openspec validate --all --strict`；源码构建 CLI，执行 `wang format . --check`、`wang test . --strict`、Windows x64 `wang test . --native --strict` 与专项门禁。记录失败、预期跳过、unsupported、环境阻塞，不能只给总数。
-- **当前已授权稳定阶段推送和合入 main。** 按 [交付流程](docs/parallel-delivery.md) 先验本地门禁，再推候选；合入需审查及同一精确 SHA 的本机 Windows/Kiri 稳定门禁；不得为日常推送启动 GitHub Actions。真实 macOS 等未覆盖平台按需补验。不强推、不越过保护，不自动关闭其他 PR。发布、上架、标签、独立库写入另行授权。缺失库按完整清单报告并继续阻塞发布。
+- **当前已授权稳定阶段推送和合入 main。** 按 [交付流程](docs/parallel-delivery.md) 先验本地门禁，再推候选；当前以 Windows 功能完整为先：开发只跑受影响的检查，稳定批次须通过同一 SHA 的 Windows 本机门禁。Windows 功能完成后再统一验证 Kiri 和其他真实平台，不得为日常推送启动 GitHub Actions。不强推、不越过保护，不自动关闭其他 PR。发布、上架、标签、独立库写入另行授权。缺失库按完整清单报告并继续阻塞发布。
 - 交付报告区分已写待验、本机通过、CI 通过、合入、发布。写明破坏性变化、迁移命令、未覆盖的消费者和回滚点。用户凭据、认证材料、构建临时文件不得写入仓库。
 
 ## Shell 规范（2026-12-11）

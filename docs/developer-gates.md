@@ -50,7 +50,7 @@
 
 ## 质量门禁
 
-**本机 CI 优先**：在同一精确提交上集中跑 Windows 与 [Kiri 稳定门禁](local-ci.md)。失败、非预期跳过、unsupported 或缺失验证都要查清，修复后复验。通过后按[已授权分阶段流程](parallel-delivery.md)推进正式 main，不为日常推送启动 GitHub Actions，不自动发布。
+**当前 Windows 功能优先**：开发只运行受影响的测试；同一精确提交完成一轮 [Windows 稳定门禁](local-ci.md) 后推进。Windows 功能完成前不启动新的跨平台门禁。失败、非预期跳过、unsupported 或缺失验证都要查清，修复后复验。通过后按[已授权分阶段流程](parallel-delivery.md)推进正式 main，不为日常推送启动 GitHub Actions，不自动发布。
 
 Windows x64 使用 VS 开发者 pwsh 7.5+、MSVC Rust、Windows SDK、Python、OpenSpec 及已缓存的 Cargo 依赖。两条命令按阶段**二选一**，使用当前工作树，不需要 GitHub：
 
@@ -59,7 +59,7 @@ pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8
 pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8 -Stable
 ```
 
-默认重建运行时与 CLI，检查工作区、Rust 测试（含所有目标和文档测试）、规格、Wang 格式以及严格 VM/native。稳定候选用 `wang test . --list --json` 核对 VM 串行、并行和 native 的相对路径及函数名，写入 `build/stability/cases-<id>/`。另查[输入鲁棒性](input-robustness.md)、生成用例、README、样例与串并行一致性。VM 和 native 通过数必须一致；Windows 跳过清单只含一个显式跳过示例和三个 Linux 专项。按影响加跑本页专项门禁。脚本不改 Git 状态；运行时对象由构建脚本重建，提交前须核对差异。通过不代表跨平台、外部库、引擎或发布验收。
+默认重建运行时与 CLI，检查工作区、Rust 测试（含所有目标和文档测试）、规格、Wang 格式以及严格 VM/native。稳定候选用 `wang test . --list --json` 核对一轮 VM 与一轮 native 的相对路径及函数名，写入 `build/stability/cases-<id>/`；同时查生成用例、README、样例和真实 Windows 宿主。Windows 功能完成或专项风险需要时显式传 `-Stable -Deep`，追加 VM 串行复核、重复一致性和[输入鲁棒性](input-robustness.md)，任务竞争从一轮增至五轮。VM 和 native 通过数必须一致；Windows 跳过清单只含一个显式跳过示例和三个 Linux 专项。按影响加跑本页专项门禁。脚本不改 Git 状态；运行时对象由构建脚本重建，提交前须核对差异。通过不代表跨平台、外部库、引擎或发布验收。
 
 手动检查时，除上面各项外不要遗漏基础检查：
 

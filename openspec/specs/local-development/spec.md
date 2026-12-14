@@ -17,7 +17,7 @@
 - **THEN** 脚本以非零退出，不把旧二进制或历史结果当作成功，保留诊断供本地修复。
 
 ### Requirement: Stable test identities
-稳定候选 MUST 核对公开发现清单与仓库 VM 串行、VM 并行和 native 逐项身份，以规范化相对文件路径和测试函数名为键。测试数相同不是充分证据。
+稳定开发候选 MUST 核对公开发现清单与一轮严格 VM、一次严格 native 的逐项身份，以规范化相对文件路径和测试函数名为键。测试数相同不是充分证据。Windows 功能收敛验收或专项风险复核可显式选 Deep，增加 VM 串行、重复一致性、输入鲁棒性和任务竞争轮数。
 
 #### Scenario: Missing or substituted execution
 - **WHEN** 同数不同名、重复、遗漏、未解释跳过或不合法签名出现

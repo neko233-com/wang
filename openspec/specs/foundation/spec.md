@@ -187,7 +187,7 @@ VM 与 Cranelift MUST 从当前已检查项目共享类字段、值字段、限�
 
 ### Requirement: Local exact-commit CI
 
-日常 Windows x64 与 Linux x86_64 musl 验证 MUST 在本地对同一候选提交运行，不依赖自动 GitHub Actions。其他平台和正式发布另验，不从 Linux 容器结果推断。
+Windows 优先阶段的稳定开发批次 MUST 在本机 Windows x64 对同一候选提交验证，不依赖自动 GitHub Actions。Windows 功能完成后再验 Linux x86_64 musl 和其他适用平台；正式发布仍需各目标的真实证据。
 
 #### Scenario: Clean Linux candidate
 - **WHEN** 维护者用 Kiri 或获准的 Linux x86_64 Docker 上下文验证给定提交

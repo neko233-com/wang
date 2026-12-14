@@ -4,7 +4,7 @@
 
 ## 1. 当前决策
 
-**语言基座优先，`main` 是最终集成主线。** 独立部分用隔离工作树并行开发，接口和最终验收由集成负责人统一。每个阶段先在同一提交上完成本机 CI，再以快进或受保护的 PR 合入 `main`。日常推送不触发 GitHub Actions；本机没有的真实平台按需手动验证。不强推、不自动发版，不把未完成的契约记作通过。
+**语言基座优先，`main` 是最终集成主线。** 独立部分用隔离工作树并行开发，接口和最终验收由集成负责人统一。当前先把 Windows 功能和真实 Windows 宿主接入做完整：开发只跑受影响的检查，稳定批次在同一提交上跑一轮 Windows 本机门禁再进 `main`。Windows 功能收敛后再启动 Kiri 与其他真实平台验收。日常推送不触发 GitHub Actions。不强推、不自动发版，不把未完成的契约记作通过。
 
 - **Rust 写语言，Wang 写库和应用**。编译器、底层运行时、分配器、平台抽象和必要系统原语保留原生实现。内置标准库、二方库、工具、插件与 App 用 Wang 写；这就是本项目的“自托管”。`selfhost/` 是独立研究，不是业务交付前提。
 - 解释器定义语义。Cranelift 为唯一原生后端，默认构建不回退 VM。Wasm 保持实验状态。
@@ -149,6 +149,8 @@ Windows x64：同一批次只选一个入口。一般批次省略 `-Stable`；�
 
 ```powershell
 pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8 -Stable
+# Windows 功能完成后，进行深验收并开始跨平台矩阵。
+pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8 -Stable -Deep
 pwsh -NoProfile -File ./scripts/verify-kiri.ps1 -Scope Stable -Jobs 4
 ```
 

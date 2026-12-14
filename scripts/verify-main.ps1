@@ -3,10 +3,12 @@
 [CmdletBinding()]
 param(
     [ValidateRange(2, 64)][int]$Jobs = 8,
-    [switch]$Stable
+    [switch]$Stable,
+    [switch]$Deep
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+if ($Deep -and !$Stable) { throw '-Deep requires -Stable.' }
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
     throw 'Run the Windows x64 gate in a VS Developer pwsh with MSVC, Python and cached dependencies.'
 }
@@ -130,7 +132,7 @@ function Save-CaseManifest([string[]]$Lines, [int]$Passed, [int]$FileCount, [swi
         native_files = $files.Count
         passed_per_backend = $ok.Count
         vm_skipped = $counts.skipped
-        serial_sha256 = (Get-FileHash -LiteralPath "$($caseRun.dir)/vm-serial.txt").Hash
+        serial_sha256 = if ($Deep) { (Get-FileHash -LiteralPath "$($caseRun.dir)/vm-serial.txt").Hash } else { $null }
         manifest_sha256 = (Get-FileHash -LiteralPath "$($caseRun.dir)/vm.txt").Hash
     }
     $metadata | ConvertTo-Json | Set-Content -LiteralPath "$($caseRun.dir)/metadata.json" -Encoding utf8
@@ -242,18 +244,19 @@ try {
                 throw "Inconsistent discovery: $manifest"
             }
         }
-        Step 'VM serial' { Suite -Serial }
+        if ($Deep) { Step 'VM serial' { Suite -Serial } }
     }
     Step 'VM strict' { Suite }
     Step 'Native strict' { Suite -Native }
     if ($Stable) {
-        Step 'Input robustness' { pwsh -NoProfile -File scripts/verify-input-robustness.ps1 }
+        if ($Deep) { Step 'Input robustness' { pwsh -NoProfile -File scripts/verify-input-robustness.ps1 } }
         Step 'Builtin fixtures' { pwsh -NoProfile -File scripts/generate-builtin-tests.ps1 -Check }
         Step 'README' { pwsh -NoProfile -File scripts/check-readmes.ps1 -Wang $cli }
         Step 'VM/native samples' { pwsh -NoProfile -File scripts/verify-aot.ps1 -Wang $cli }
-        Step 'Conformance' { pwsh -NoProfile -File scripts/verify-conformance.ps1 -Wang $cli -Jobs $Jobs }
+        if ($Deep) { Step 'Repeated conformance' { pwsh -NoProfile -File scripts/verify-conformance.ps1 -Wang $cli -Jobs $Jobs } }
         Step 'Explicit hosted link' { pwsh -NoProfile -File scripts/verify-windows-hosted-link.ps1 -Wang $cli }
-        Step 'Resumable task phases' { pwsh -NoProfile -File scripts/verify-windows-resumable-tasks.ps1 -Wang $cli }
+        $rounds = if ($Deep) { 5 } else { 1 }
+        Step 'Resumable task phases' { pwsh -NoProfile -File scripts/verify-windows-resumable-tasks.ps1 -Wang $cli -Rounds $rounds }
         $embed = (Get-Item -LiteralPath (Join-Path $target 'debug/wang_embed.dll')).FullName
         Step '.NET hot reload' { pwsh -NoProfile -File tests/embed-dotnet-hot-reload.ps1 -Wang $cli -Embed $embed }
         Step 'Cross-process C records' { pwsh -NoProfile -File tests/embed-record-abi.ps1 -Wang $cli -Embed $embed }
@@ -268,8 +271,9 @@ try {
         }
         $result = [ordered]@{
             format='wang-local-ci/1'; commit=$candidate; platform='windows-amd64-msvc'
-            scope='Stable'; jobs=$Jobs; cli_sha256=(Get-FileHash -LiteralPath $cli).Hash
-            cases=[ordered]@{ passed_per_backend=$counts.vm; vm_expected_skipped=$counts.skipped; matched=$true }
+            scope='Stable'; jobs=$Jobs; deep=[bool]$Deep; cli_sha256=(Get-FileHash -LiteralPath $cli).Hash
+            cases=[ordered]@{ passed_per_backend=$counts.vm; vm_expected_skipped=$counts.skipped; matched=$true; vm_serial_tested=[bool]$Deep }
+            resumable_race_rounds=$rounds
             case_manifest_sha256=(Get-FileHash -LiteralPath "$($caseRun.dir)/vm.txt").Hash
             hosted_link=$true; resumable_tasks=$true; dotnet_hot_reload=$true; c_record_abi=$true; scoped_byte_window_abi=$true
             completed_utc=[DateTime]::UtcNow.ToString('o')
