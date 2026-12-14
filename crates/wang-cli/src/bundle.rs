@@ -42,22 +42,42 @@ fn create_staging(out: &Path) -> io::Result<(PathBuf, File)> {
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free bundle staging path"))
 }
 
-/// Copy `runtime` to `out`, then append `payload` and the trailer.
+/// Copy only the original runtime prefix, then append one payload and trailer.
 pub fn write_bundle(runtime: &Path, payload: &[u8], out: &Path) -> Result<u64, String> {
     if runtime == out {
         return Err("build-bin output must differ from the running runtime".to_string());
     }
+    if payload.is_empty() {
+        return Err("cannot bundle an empty payload".into());
+    }
+    let mut source =
+        File::open(runtime).map_err(|e| format!("cannot read {}: {}", runtime.display(), e))?;
+    let mut runtime_len = source
+        .metadata()
+        .map_err(|e| format!("cannot stat {}: {}", runtime.display(), e))?
+        .len();
+    // Older builds could stack several trailers. Each valid layer removes
+    // at least one payload byte and the trailer; do not load old payloads.
+    while let Some((start, _)) = payload_bounds(&mut source, runtime_len)? {
+        runtime_len = start;
+    }
+    if runtime_len == 0 {
+        return Err("missing runtime before bundle payload".into());
+    }
+    source.rewind().map_err(|e| format!("cannot rewind runtime: {e}"))?;
     if let Some(parent) = out.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
     }
-    let mut source =
-        File::open(runtime).map_err(|e| format!("cannot read {}: {}", runtime.display(), e))?;
     let (temporary, mut target) = create_staging(out)
         .map_err(|e| format!("cannot stage {}: {}", out.display(), e))?;
     let result = (|| {
-        io::copy(&mut source, &mut target)
+        let mut prefix = (&mut source).take(runtime_len);
+        let copied = io::copy(&mut prefix, &mut target)
             .map_err(|e| format!("cannot copy runtime: {}", e))?;
+        if copied != runtime_len {
+            return Err("runtime was truncated while copying".into());
+        }
         target
             .write_all(payload)
             .map_err(|e| format!("cannot append payload: {}", e))?;
@@ -91,17 +111,13 @@ pub fn write_bundle(runtime: &Path, payload: &[u8], out: &Path) -> Result<u64, S
     result
 }
 
-fn read_payload(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    let mut file =
-        File::open(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
-    let total = file
-        .metadata()
-        .map_err(|e| format!("cannot stat {}: {}", path.display(), e))?
-        .len();
-    if total < TRAILER_SIZE {
+/// Locate the payload (offset, length) at a prefix boundary. A matching
+/// magic commits to the trailer format; malformed lengths are not plain data.
+fn payload_bounds(file: &mut File, end: u64) -> Result<Option<(u64, u64)>, String> {
+    let Some(available) = end.checked_sub(TRAILER_SIZE) else {
         return Ok(None);
-    }
-    file.seek(SeekFrom::End(-(TRAILER_SIZE as i64)))
+    };
+    file.seek(SeekFrom::Start(available))
         .map_err(|e| format!("cannot seek trailer: {}", e))?;
     let mut length_bytes = [0u8; 8];
     file.read_exact(&mut length_bytes)
@@ -113,16 +129,28 @@ fn read_payload(path: &Path) -> Result<Option<Vec<u8>>, String> {
         return Ok(None);
     }
     let payload_len = u64::from_le_bytes(length_bytes);
-    let available = total - TRAILER_SIZE;
     if payload_len == 0 || payload_len > available {
         return Err(format!(
             "payload length {} exceeds executable payload area {}",
             payload_len, available
         ));
     }
+    Ok(Some((available - payload_len, payload_len)))
+}
+
+fn read_payload(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let mut file =
+        File::open(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+    let total = file
+        .metadata()
+        .map_err(|e| format!("cannot stat {}: {}", path.display(), e))?
+        .len();
+    let Some((start, payload_len)) = payload_bounds(&mut file, total)? else {
+        return Ok(None);
+    };
     let payload_len =
         usize::try_from(payload_len).map_err(|_| "payload length does not fit usize".to_string())?;
-    file.seek(SeekFrom::Start(available - payload_len as u64))
+    file.seek(SeekFrom::Start(start))
         .map_err(|e| format!("cannot seek payload: {}", e))?;
     let mut payload = vec![0u8; payload_len];
     file.read_exact(&mut payload)
@@ -273,17 +301,60 @@ mod tests {
         let runtime = temp_file("runtime.exe");
         let first = temp_file("first.exe");
         let second = temp_file("second.exe");
-        fs::write(&runtime, b"runtime-image").unwrap();
-        let first_payload = b"first-payload";
-        write_bundle(&runtime, first_payload, &first).unwrap();
-        let second_payload = b"second-payload-longer";
-        write_bundle(&first, second_payload, &second).unwrap();
-        let found = read_payload(&second).unwrap().expect("payload");
-        assert_eq!(found, second_payload);
-        assert!(read_payload(&second).unwrap().unwrap() != first_payload);
-        let _ = fs::remove_file(&runtime);
-        let _ = fs::remove_file(&first);
-        let _ = fs::remove_file(&second);
+        let direct = temp_file("direct.exe");
+        let plain = [b"runtime-image".as_slice(), MAGIC, b"ordinary-tail"].concat();
+        fs::write(&runtime, &plain).unwrap();
+        let old = b"previous-source-marker";
+        write_bundle(&runtime, old, &first).unwrap();
+        let latest = b"second-payload-longer";
+        let size = write_bundle(&runtime, latest, &direct).unwrap();
+        assert_eq!(size, (plain.len() + latest.len()) as u64 + TRAILER_SIZE);
+        let expected = fs::read(&direct).unwrap();
+        assert!(expected.starts_with(&plain));
+        assert_eq!(read_payload(&direct).unwrap().unwrap(), latest);
+
+        assert!(!expected.windows(old.len()).any(|bytes| bytes == old));
+
+        // Simulate the old writer, which appended to the entire bundle.
+        let prior = fs::read(&first).unwrap();
+        let stacked = [prior.as_slice(), old, &(old.len() as u64).to_le_bytes(), MAGIC].concat();
+        for prior in [prior, stacked] {
+            fs::write(&first, &prior).unwrap();
+            assert_eq!(write_bundle(&first, latest, &second).unwrap(), size);
+            assert_eq!(fs::read(&second).unwrap(), expected);
+            assert_eq!(fs::read(&first).unwrap(), prior);
+        }
+        for path in [runtime, first, second, direct] {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn invalid_rebundle_input_never_stages_or_replaces_the_destination() {
+        let dir = temp_file("bad-runtime");
+        fs::create_dir(&dir).unwrap();
+        let runtime = dir.join("runtime");
+        let out = dir.join("app");
+        fs::write(&out, b"previous-output").unwrap();
+        let framed = |data: &[u8], length: u64| {
+            [data, &length.to_le_bytes(), MAGIC].concat()
+        };
+        let corrupt = framed(b"runtime", u64::MAX);
+        let nested = framed(&[corrupt.as_slice(), b"old"].concat(), 3);
+        for bytes in [vec![], framed(b"runtime", 0), framed(b"only", 4), corrupt, nested] {
+            fs::write(&runtime, bytes).unwrap();
+            assert!(write_bundle(&runtime, b"new", &out).is_err());
+            assert_eq!(fs::read(&out).unwrap(), b"previous-output");
+            assert!(write_bundle(&runtime, b"new", &dir.join("absent/app")).is_err());
+            assert!(!dir.join("absent").exists());
+        }
+        fs::write(&runtime, b"runtime").unwrap();
+        assert!(write_bundle(&runtime, b"", &out).is_err());
+        assert_eq!(fs::read(&out).unwrap(), b"previous-output");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_file(runtime).unwrap();
+        fs::remove_file(out).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

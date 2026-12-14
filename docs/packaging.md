@@ -63,6 +63,8 @@ not change runtime behavior.
 
 ## Current boundaries
 
+When `--backend vm --runtime` reuses a Wang bundle, the writer replaces all contiguous WANGBIN payloads at its end instead of carrying earlier source along. It preserves plain runtime bytes and rejects malformed recognized trailers before staging. This uses trailer framing only, not a signature or executable check; it does not trim the VM or scan past unrelated trailing data.
+
 VM bundles use an exclusively created staging file in the destination directory. Concurrent builds of `app.exe` and `app.bin` do not share a temporary path. A failed replacement leaves the previous destination intact.
 
 - `server` and `app` produce the same executable shape with different mode
