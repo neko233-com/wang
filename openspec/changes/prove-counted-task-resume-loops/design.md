@@ -1,0 +1,7 @@
+## Finite progress
+
+The checked planner creates one lexical iteration region. Entry and exit target ordinary checked top-level joins. Entering the range initializes an immutable signed index in one existing spill slot. The iteration PC reads and range-checks this slot before executing its already-delivered Task join and lexical body. After body success, it increases the index once. A repeat publishes the same PC and its original initialized mask. The exit retires the induction bit and preserves the inherited outer slots. Each iteration's locals use the existing finite lexical cleanup and never spill. The Task target remains a captured handle; a ready target is queued, not polled or waited on by a worker.
+
+The static graph permits exactly one self edge. Every other edge remains forward. The same finite bound travels in unused private selector bits; VM and both native schedulers independently consume a repeat allowance on self rearm. C verifies that a single diagonal has a checked bound and a forward exit; bounds on captures and reachability still apply. Every iteration uses the same frame and logical pending ticket. Cancellation winning before rearm or failure skips later iterations and convergence with the existing cleanup path.
+
+No arbitrary loops, index alias/shadow writes, nonliteral bounds, empty runs, additional suspension sites in the iteration, nested loop constructs, break, continue or return are accepted by this path. Ordinary synchronous ranges are unchanged.

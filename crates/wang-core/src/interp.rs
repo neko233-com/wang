@@ -376,6 +376,13 @@ impl<H: Host> Vm<H> {
             if present != site.incoming_mask {
                 return Err(RuntimeError::new(module, worker.span, "invalid initialized resume slots"));
             }
+            let iteration = if matches!(site.edge, crate::ir::ResumeEdge::Repeat { .. }) {
+                let control = plan.counted_loop.as_ref().ok_or_else(|| RuntimeError::new(module, worker.span, "missing checked loop"))?;
+                match &spills[control.slot] {
+                    Some(SendValue::Int(index)) if (0..control.trips).contains(index) => Some((control, *index)),
+                    _ => return Err(RuntimeError::new(module, worker.span, "invalid checked loop index")),
+                }
+            } else { None };
             scopes.resize_with(site.region.depth() + 1, HashMap::new);
             for (i, (spill, value)) in plan.spills.iter().zip(spills.iter()).enumerate() {
                 if present & (1 << i) != 0 {
@@ -392,9 +399,21 @@ impl<H: Host> Vm<H> {
                     return Ok(None);
                 }
             }
+            let mut outgoing = site.outgoing_mask;
             let next = match site.edge {
                 crate::ir::ResumeEdge::Stop => return Ok(None),
                 crate::ir::ResumeEdge::Jump(next) => next,
+                crate::ir::ResumeEdge::Repeat { again, exit } => {
+                    let (control, index) = iteration.expect("checked loop stage");
+                    let next = index + 1;
+                    if next < control.trips {
+                        spills[control.slot] = Some(SendValue::Int(next));
+                        outgoing = site.incoming_mask;
+                        again
+                    } else {
+                        exit
+                    }
+                }
                 crate::ir::ResumeEdge::Select { branch, on_true, on_false } => {
                     let condition = site.condition(body, branch)
                         .ok_or_else(|| RuntimeError::new(module, worker.span, "missing checked resume condition"))?;
@@ -405,9 +424,13 @@ impl<H: Host> Vm<H> {
             };
             for (i, (slot, spill)) in spills.iter_mut().zip(&plan.spills).enumerate() {
                 if site.new_spill_mask & (1 << i) != 0 {
-                    *slot = Some(SendValue::from_value(&scopes[spill.region.depth()][&spill.binding])
-                        .map_err(|reason| RuntimeError::new(module, worker.span, reason))?);
-                } else if site.outgoing_mask & (1 << i) == 0 {
+                    *slot = Some(if plan.counted_loop.as_ref().is_some_and(|loop_| loop_.initializer == pc && loop_.slot == i) {
+                        SendValue::Int(0)
+                    } else {
+                        SendValue::from_value(&scopes[spill.region.depth()][&spill.binding])
+                            .map_err(|reason| RuntimeError::new(module, worker.span, reason))?
+                    });
+                } else if outgoing & (1 << i) == 0 {
                     // The plan can retire only scalar slots here; owned slots
                     // still belong to its existing terminal cleanup.
                     *slot = None;

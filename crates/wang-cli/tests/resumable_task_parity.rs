@@ -140,6 +140,49 @@ fn independently_selected_branch_groups_share_an_eight_pc_graph() {
 }
 
 #[test]
+fn checked_counted_resume_repeats_without_replaying_or_leaking() {
+    verify_case(
+        include_str!("support/resumable_task_counted_loop.wang"),
+        b"enter counted range\n0\n1\n2\n3\n4\n5\n6\n7\n41\nenter counted range\n0\n1\n2\ncounted graph clean\n",
+        b"wang: task panic: counted iteration fault\n",
+    );
+}
+
+#[test]
+fn checked_counted_resume_rejects_unbounded_or_lexically_unproved_loops() {
+    let dir = Scratch::new();
+    for (body, reason) in [
+        ("for i in 0..9 { let b = await t.Join(); } let c = await t.Join();", "one to eight iterations"),
+        ("for i in 0..0 { let b = await t.Join(); } let c = await t.Join();", "one to eight iterations"),
+        ("let bound = 3; for i in 0..bound { let b = await t.Join(); } let c = await t.Join();", "literal bounds 0..N"),
+        ("for i in 1..3 { let b = await t.Join(); } let c = await t.Join();", "literal bounds 0..N"),
+        ("for i in 0..2 { let b = await t.Join(); break; } let c = await t.Join();", "straight-line immutable"),
+        ("for i in 0..2 { let b = await t.Join(); let d = await t.Join(); } let c = await t.Join();", "one leading await"),
+        ("for i in 0..2 { let b = await t.Join(); let i = 7; } let c = await t.Join();", "without induction shadowing"),
+        ("for i in 0..2 { let b = await t.Join(); }", "immediately following top-level await"),
+        ("for i in 0..2 { let b = await t.Join(); } let c = await t.Join(); for i in 0..2 { let b = await t.Join(); } let d = await t.Join();", "only one checked top-level resumable range"),
+        ("if a { let b = await t.Join(); for i in 0..2 { let q = await t.Join(); } let r = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join();", "only one checked top-level resumable range"),
+        ("while a { let b = await t.Join(); }", "await is outside"),
+    ] {
+        fs::write(
+            dir.0.join("entry.wang"),
+            format!(r#"
+                async fn worker(t: Task) {{ let a = await t.Join(); {body} }}
+                fn empty() {{}}
+                fn main() {{ let t = Task.Launch(empty); Task.LaunchResumable(worker, t); }}
+            "#),
+        ).unwrap();
+        let output = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(doc["diagnostics"].as_array().unwrap().iter().any(|diag| {
+            diag["code"] == "E_TASK_RESUME_UNPROVEN"
+                && diag["message"].as_str().is_some_and(|m| m.contains(reason))
+        }), "{reason}: {doc}");
+    }
+}
+
+#[test]
 fn checked_nested_arms_restore_and_retire_lexical_slots() {
     verify_case(
         include_str!("support/resumable_task_nested_graph.wang"),

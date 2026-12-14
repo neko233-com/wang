@@ -40,17 +40,18 @@ impl ResumePc {
 }
 
 const MAX_RESUME_DEPTH: usize = 2;
+pub const MAX_RESUME_TRIPS: i64 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct ResumeArm {
-    branch: usize,
-    truth: bool,
+enum ResumePathPart {
+    Arm { branch: usize, truth: bool },
+    Range(usize),
 }
 
 /// A lexical path through checked branches, relative to the function body.
 /// It is independent of the PC's order in the continuation graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ResumeRegion([Option<ResumeArm>; MAX_RESUME_DEPTH]);
+pub struct ResumeRegion([Option<ResumePathPart>; MAX_RESUME_DEPTH]);
 
 impl ResumeRegion {
     pub const ROOT: Self = Self([None; MAX_RESUME_DEPTH]);
@@ -64,8 +65,14 @@ impl ResumeRegion {
         *path
             .get_mut(self.depth())
             .ok_or("at most two nested lexical suspension levels are allowed")? =
-            Some(ResumeArm { branch, truth });
+            Some(ResumePathPart::Arm { branch, truth });
         Ok(Self(path))
+    }
+
+    fn range(ordinal: usize) -> Self {
+        let mut region = Self::ROOT;
+        region.0[0] = Some(ResumePathPart::Range(ordinal));
+        region
     }
 
     fn contains(self, region: Self) -> bool {
@@ -74,31 +81,43 @@ impl ResumeRegion {
     }
 
     fn source(self, outer: &crate::ast::Block) -> Option<&crate::ast::Block> {
-        self.0.into_iter().flatten().try_fold(outer, |body, arm| {
-            let Stmt::If {
-                then_block,
-                else_block: Some(else_block),
-                ..
-            } = body.stmts.get(arm.branch)?
-            else {
-                return None;
-            };
-            Some(if arm.truth { then_block } else { else_block })
-        })
+        self.0
+            .into_iter()
+            .flatten()
+            .try_fold(outer, |body, part| match part {
+                ResumePathPart::Arm { branch, truth } => match body.stmts.get(branch)? {
+                    Stmt::If {
+                        then_block,
+                        else_block: Some(else_block),
+                        ..
+                    } => Some(if truth { then_block } else { else_block }),
+                    _ => None,
+                },
+                ResumePathPart::Range(ordinal) => match body.stmts.get(ordinal)? {
+                    Stmt::For { body, .. } => Some(body),
+                    _ => None,
+                },
+            })
     }
 
     fn lowered(self, outer: &Body) -> Option<&Body> {
-        self.0.into_iter().flatten().try_fold(outer, |body, arm| {
-            let Statement::Branch {
-                if_true,
-                if_false: Some(if_false),
-                ..
-            } = &body.instructions.get(arm.branch)?.op
-            else {
-                return None;
-            };
-            Some(if arm.truth { if_true } else { if_false })
-        })
+        self.0
+            .into_iter()
+            .flatten()
+            .try_fold(outer, |body, part| match part {
+                ResumePathPart::Arm { branch, truth } => match &body.instructions.get(branch)?.op {
+                    Statement::Branch {
+                        if_true,
+                        if_false: Some(if_false),
+                        ..
+                    } => Some(if truth { if_true } else { if_false }),
+                    _ => None,
+                },
+                ResumePathPart::Range(ordinal) => match &body.instructions.get(ordinal)?.op {
+                    Statement::Range { body, .. } => Some(body),
+                    _ => None,
+                },
+            })
     }
 }
 
@@ -106,6 +125,10 @@ impl ResumeRegion {
 pub enum ResumeEdge {
     Stop,
     Jump(ResumePc),
+    Repeat {
+        again: ResumePc,
+        exit: ResumePc,
+    },
     Select {
         branch: usize,
         on_true: ResumePc,
@@ -122,6 +145,7 @@ impl ResumeEdge {
         match self {
             Self::Stop => [None, None],
             Self::Jump(pc) => [Some(pc), None],
+            Self::Repeat { again, exit } => [Some(again), Some(exit)],
             Self::Select {
                 on_true, on_false, ..
             } => [Some(on_true), Some(on_false)],
@@ -173,10 +197,18 @@ pub struct Spill {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumeLoop {
+    pub initializer: ResumePc,
+    pub slot: usize,
+    pub trips: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContinuationPlan {
     pub sites: Vec<ResumeSite>,
     pub slots: Vec<ResumeSlot>,
     pub spills: Vec<Spill>,
+    pub counted_loop: Option<ResumeLoop>,
 }
 
 fn scalar(ty: &Type) -> bool {
@@ -207,18 +239,17 @@ impl ContinuationPlan {
         edges
     }
 
-    /// Two bits per site select a captured target. The high four bits
-    /// authenticate all typed Task captures, including those forwarded to a
-    /// scoped child instead of awaited by this frame.
+    /// Two bits per site select a captured target, followed by four bits
+    /// authenticating Task captures and four bits for a checked loop bound.
     pub fn packed_targets(&self) -> i64 {
         let mask = self.slots.iter().enumerate().fold(0, |bits, (slot, kind)| {
             bits | (i64::from(*kind == ResumeSlot::Task) << slot)
         });
-        self.sites
-            .iter()
-            .fold(mask << (2 * MAX_RESUME_SITES), |bits, site| {
-                bits | (site.task_slot as i64) << (2 * (site.pc.number() - 1))
-            })
+        let trips = self.counted_loop.as_ref().map_or(0, |loop_| loop_.trips);
+        let metadata = (mask | (trips << RESUME_SLOTS)) << (2 * MAX_RESUME_SITES);
+        self.sites.iter().fold(metadata, |bits, site| {
+            bits | (site.task_slot as i64) << (2 * (site.pc.number() - 1))
+        })
     }
 
     pub(crate) fn check(project: &CheckedProject, worker: &FnDef) -> Result<Self, String> {
@@ -234,10 +265,22 @@ impl ContinuationPlan {
             return Err("resumable capture exceeds fixed slots".into());
         }
         let mut sites = Vec::new();
-        Self::build_region(project, worker, &mut sites, body, ResumeRegion::ROOT)?;
+        let mut loop_proof = None;
+        Self::build_region(
+            project,
+            worker,
+            &mut sites,
+            body,
+            ResumeRegion::ROOT,
+            &mut loop_proof,
+        )?;
 
         let regions = sites.iter().map(|site| site.region).collect::<Vec<_>>();
         let mut spills = Vec::new();
+        let counted_loop = loop_proof.map(|(proof, counter)| {
+            spills.push(counter);
+            proof
+        });
         let mut names = BTreeMap::from([(
             ResumeRegion::ROOT,
             worker
@@ -283,13 +326,18 @@ impl ContinuationPlan {
                     spills.push(spill);
                 }
             }
+            if let Some(loop_) = &counted_loop {
+                if loop_.initializer == site.pc {
+                    written |= 1 << loop_.slot;
+                }
+            }
             site.incoming_mask = incoming;
             site.new_spill_mask = written;
             let initialized = incoming | written;
             let mut shared_outgoing = None;
             for next in site.edge.targets() {
-                if next <= site.pc {
-                    return Err("continuation edges must be forward and acyclic".into());
+                if next < site.pc {
+                    return Err("continuation graph has an unproven backedge".into());
                 }
                 let target = regions
                     .get(next.number() - 1)
@@ -305,6 +353,15 @@ impl ContinuationPlan {
                         }
                         outgoing &= !(1 << i);
                     }
+                }
+                if next == site.pc {
+                    if !matches!(site.edge, ResumeEdge::Repeat { again, .. } if again == site.pc)
+                        || outgoing != incoming
+                        || written != 0
+                    {
+                        return Err("counted backedge must preserve exactly its entry state".into());
+                    }
+                    continue;
                 }
                 if shared_outgoing.is_some_and(|old| old != outgoing) {
                     return Err(
@@ -324,6 +381,7 @@ impl ContinuationPlan {
             sites,
             slots: slot_types,
             spills,
+            counted_loop,
         })
     }
 
@@ -355,6 +413,7 @@ impl ContinuationPlan {
         sites: &mut Vec<ResumeSite>,
         body: &crate::ast::Block,
         region: ResumeRegion,
+        counted: &mut Option<(ResumeLoop, Spill)>,
     ) -> Result<(ResumePc, ResumePc), String> {
         let root = region == ResumeRegion::ROOT;
         let first = body
@@ -370,6 +429,92 @@ impl ContinuationPlan {
         let mut cursor = entry;
         let mut i = 1;
         while let Some(statement) = body.stmts.get(i) {
+            if let Stmt::For {
+                var,
+                start,
+                end,
+                body: iteration,
+                ..
+            } = statement
+            {
+                if iteration
+                    .stmts
+                    .iter()
+                    .any(|stmt| Self::await_binding(stmt).is_some())
+                {
+                    if !root || counted.is_some() {
+                        return Err("only one checked top-level resumable range is allowed".into());
+                    }
+                    let (ExprKind::Int(0), ExprKind::Int(trips)) = (&start.kind, &end.kind) else {
+                        return Err("resumable ranges require literal bounds 0..N".into());
+                    };
+                    if !(1..=MAX_RESUME_TRIPS).contains(trips) {
+                        return Err("resumable ranges require one to eight iterations".into());
+                    }
+                    let ty = settle_literal(project.types[start.id as usize].clone());
+                    if !matches!(ty, Type::Int(_))
+                        || settle_literal(project.types[end.id as usize].clone()) != ty
+                    {
+                        return Err(
+                            "resumable ranges require a checked signed induction type".into()
+                        );
+                    }
+                    let first = iteration
+                        .stmts
+                        .first()
+                        .and_then(Self::await_binding)
+                        .ok_or("the first loop binding must be a checked Task join await")?;
+                    for (ordinal, item) in iteration.stmts.iter().enumerate() {
+                        let valid = match item {
+                            Stmt::Expr(_) => true,
+                            Stmt::Let {
+                                name,
+                                mutable: false,
+                                ty: None,
+                                ..
+                            } => {
+                                name != var && (ordinal == 0 || Self::await_binding(item).is_none())
+                            }
+                            _ => false,
+                        };
+                        if !valid {
+                            return Err("a resumable iteration requires one leading await and straight-line immutable statements without induction shadowing".into());
+                        }
+                    }
+                    let exit = body.stmts.get(i + 1).and_then(Self::await_binding)
+                        .ok_or("a resumable range must converge at the immediately following top-level await")?;
+                    let lexical = ResumeRegion::range(i);
+                    let again = Self::push_site(
+                        project,
+                        worker,
+                        sites,
+                        first,
+                        lexical,
+                        0..iteration.stmts.len(),
+                    )?;
+                    let exit = Self::push_site(project, worker, sites, exit, region, i + 1..i + 2)?;
+                    let source = &mut sites[cursor.number() - 1];
+                    source.range.end = i;
+                    source.edge = ResumeEdge::Jump(again);
+                    sites[again.number() - 1].edge = ResumeEdge::Repeat { again, exit };
+                    *counted = Some((
+                        ResumeLoop {
+                            initializer: cursor,
+                            slot: 0,
+                            trips: *trips,
+                        },
+                        Spill {
+                            binding: var.clone(),
+                            ty,
+                            region: lexical,
+                        },
+                    ));
+                    cursor = exit;
+                    i += 2;
+                    continue;
+                }
+            }
+
             if let Stmt::If {
                 then_block,
                 else_block,
@@ -396,6 +541,7 @@ impl ContinuationPlan {
                         sites,
                         then_block,
                         region.arm(i, true)?,
+                        counted,
                     )?;
                     let (on_false, false_exit) = Self::build_region(
                         project,
@@ -403,6 +549,7 @@ impl ContinuationPlan {
                         sites,
                         else_block,
                         region.arm(i, false)?,
+                        counted,
                     )?;
                     let merge =
                         Self::push_site(project, worker, sites, join, region, i + 1..i + 2)?;

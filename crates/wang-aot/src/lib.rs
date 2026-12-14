@@ -1327,6 +1327,20 @@ impl<'a> AotCompiler<'a> {
             state.ready_await = Some((site.await_id, builder.block_params(entry)[index]));
             let body = executable_body(self.program, f).map_err(|e| e.to_string())?.ok_or("missing resume body")?;
             use wang_core::ir::{ResumeEdge, RESUME_SLOTS};
+            let iteration = if matches!(site.edge, ResumeEdge::Repeat { .. }) {
+                let control = plan.counted_loop.as_ref().ok_or("missing checked loop")?;
+                let index = Self::read_resume_slot(builder, raw, control.slot + RESUME_SLOTS, ClTy::I64)?;
+                let valid = builder.ins().icmp_imm_u(IntCC::UnsignedLessThan, index, control.trips);
+                let checked = builder.create_block();
+                let invalid = builder.create_block();
+                builder.ins().brif(valid, checked, &[], invalid, &[]);
+                builder.switch_to_block(invalid);
+                let fail = builder.ins().iconst(types::I64, -1);
+                builder.ins().store(MemFlagsData::trusted(), fail, raw, Self::RESUME_ACTION);
+                builder.ins().jump(cancel_bb, &[]);
+                builder.switch_to_block(checked);
+                Some((control, index))
+            } else { None };
             let depth = site.region.depth();
             for level in 0..=depth {
                 if level != 0 { state.push_scope(); }
@@ -1345,9 +1359,21 @@ impl<'a> AotCompiler<'a> {
                 self.compile_stmt(builder, state, &instruction.op)?;
             }
             if !is_terminated(builder) {
+                let mut mask = builder.ins().iconst(types::I64, site.outgoing_mask);
                 let next = match site.edge {
                     ResumeEdge::Stop => None,
                     ResumeEdge::Jump(next) => Some(builder.ins().iconst(types::I64, next.number() as i64)),
+                    ResumeEdge::Repeat { again, exit } => {
+                        let (control, index) = iteration.ok_or("missing signed loop index")?;
+                        let updated = builder.ins().iadd_imm_s(index, 1);
+                        let repeats = builder.ins().icmp_imm_u(IntCC::UnsignedLessThan, updated, control.trips);
+                        let kept = builder.ins().iconst(types::I64, site.incoming_mask);
+                        mask = builder.ins().select(repeats, kept, mask);
+                        builder.ins().store(MemFlagsData::trusted(), updated, raw, ((control.slot + RESUME_SLOTS) * 8) as i32);
+                        let yes = builder.ins().iconst(types::I64, again.number() as i64);
+                        let no = builder.ins().iconst(types::I64, exit.number() as i64);
+                        Some(builder.ins().select(repeats, yes, no))
+                    }
                     ResumeEdge::Select { branch, on_true, on_false } => {
                         let condition = site.condition(body, branch).ok_or("missing checked resume condition")?;
                         state.temps.clear();
@@ -1364,15 +1390,18 @@ impl<'a> AotCompiler<'a> {
                     // imported owned slots remain under existing frame cleanup.
                     for (i, spill) in plan.spills.iter().enumerate() {
                         if site.new_spill_mask & (1 << i) == 0 { continue; }
-                        let var = state.lookup(&spill.binding).ok_or("missing checked spill local")?;
-                        let mut value = builder.use_var(var);
+                        let mut value = if plan.counted_loop.as_ref().is_some_and(|loop_| loop_.initializer == pc && loop_.slot == i) {
+                            builder.ins().iconst(types::I64, 0)
+                        } else {
+                            let var = state.lookup(&spill.binding).ok_or("missing checked spill local")?;
+                            builder.use_var(var)
+                        };
                         if matches!(spill.ty, Type::Arc(_)) {
                             value = self.own(builder, 221, value, None);
                         }
                         let bits = Self::resume_bits(builder, value)?;
                         builder.ins().store(MemFlagsData::trusted(), bits, raw, ((i + RESUME_SLOTS) * 8) as i32);
                     }
-                    let mask = builder.ins().iconst(types::I64, site.outgoing_mask);
                     builder.ins().store(MemFlagsData::trusted(), mask, raw, Self::RESUME_MASK);
                     builder.ins().store(MemFlagsData::trusted(), action, raw, Self::RESUME_ACTION);
                 }

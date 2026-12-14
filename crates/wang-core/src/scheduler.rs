@@ -71,6 +71,7 @@ pub(crate) struct ResumeJob {
     module: usize,
     name: String,
     pc: crate::ir::ResumePc,
+    repeat_budget: i64,
     targets: [Option<Arc<crate::builtins::TaskSlot>>; crate::ir::RESUME_SLOTS],
     spills: [Option<SendValue>; crate::ir::RESUME_SPILLS],
     #[cfg(test)]
@@ -151,6 +152,13 @@ impl ResumeJob {
                     self.discard(true);
                     return;
                 };
+                if next == self.pc {
+                    if self.repeat_budget == 0 {
+                        self.discard(true);
+                        return;
+                    }
+                    self.repeat_budget -= 1;
+                }
                 self.pc = next;
                 crate::builtins::register_resume(target, self.id, self);
             }
@@ -227,6 +235,10 @@ impl Scheduler {
                 (count < crate::ir::MAX_RESUMABLE_TASKS).then_some(count + 1)
             })
             .ok()?;
+        let repeat_budget = program
+            .continuation(&format!("m{module}::{name}"))
+            .and_then(|plan| plan.counted_loop.as_ref())
+            .map_or(0, |loop_| loop_.trips - 1);
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         Some(Box::new(ResumeJob {
             captures,
@@ -234,6 +246,7 @@ impl Scheduler {
             module,
             name,
             pc: crate::ir::ResumePc::FIRST,
+            repeat_budget,
             targets,
             spills: std::array::from_fn(|_| None),
             id,
@@ -833,6 +846,125 @@ mod resume_tests {
                 check_branch(take_true, point, BranchTest::Single);
                 check_branch(take_true, point, BranchTest::Sequence);
             }
+        }
+    }
+
+    #[test]
+    fn counted_iteration_uses_one_repeat_pc_and_cancels_without_a_worker_lease() {
+        for before_rearm in [false, true] {
+            let scheduler = Scheduler::new(1, Arc::default());
+            let program = build_sources(
+                "main.wang",
+                &[(
+                    "main.wang".into(),
+                    r#"
+                fn must(value: bool) { if !value { Panic("invalid counted delivery"); } }
+                async fn worker(first: Task, step: Task, exit: Task, owner: Arc<int>) {
+                    let a = await first.Join();
+                    let held = owner.Clone();
+                    for i in 0..8 {
+                        let ready = await step.Join();
+                        let local = held.Clone();
+                        must(ready && i >= 0 && local.Get() == 11);
+                    }
+                    let done = await exit.Join();
+                    Panic("cancelled counted task reached exit");
+                }
+                fn declare(first: Task, step: Task, exit: Task, owner: Arc<int>) {
+                    Task.LaunchResumable(worker, first, step, exit, owner);
+                }
+                fn main() {}
+            "#
+                    .into(),
+                )],
+            )
+            .unwrap();
+            let plan = program.continuation("m0::worker").unwrap();
+            assert_eq!(plan.sites.len(), 3, "do not unroll the continuation");
+            let site = &plan.sites[1];
+            let counter = plan.counted_loop.as_ref().unwrap();
+            assert_eq!(counter.trips, 8);
+            assert!(
+                matches!(site.edge, crate::ir::ResumeEdge::Repeat { again, exit }
+                if again == site.pc && exit == plan.sites[2].pc)
+            );
+            assert_ne!(site.incoming_mask & (1 << counter.slot), 0);
+            assert_eq!(site.outgoing_mask & (1 << counter.slot), 0);
+
+            let ids: [i64; 3] =
+                std::array::from_fn(|_| create_task_state(None, None, scheduler.identity()).0);
+            let parent = create_task_state(None, None, scheduler.identity()).0;
+            let (waiting, cancel) = create_task_state(None, Some(parent), scheduler.identity());
+            task_finish(parent);
+            let owner = Arc::new(Mutex::new(Shared::Int(11)));
+            let captures = std::array::from_fn(|i| {
+                Some(match ids.get(i) {
+                    Some(id) => SendValue::from_value(&task_object(*id)).unwrap(),
+                    None => SendValue::Arc(owner.clone()),
+                })
+            });
+            let targets = std::array::from_fn(|i| {
+                ids.get(i).map(|id| {
+                    resume_target(&task_object(*id), scheduler.identity(), 0, Span::default())
+                        .unwrap()
+                })
+            });
+            let first = targets[0].as_ref().unwrap().clone();
+            let mut frame = scheduler
+                .prepare_resume(
+                    program,
+                    0,
+                    "worker".into(),
+                    captures,
+                    targets,
+                    waiting,
+                    cancel,
+                )
+                .unwrap();
+            let (arrived, arrive) = mpsc::channel();
+            let (release, released) = mpsc::channel();
+            if before_rearm {
+                frame.after_step = Some((2, arrived, released));
+            }
+            register_resume(first, waiting, frame);
+            task_finish(ids[0]);
+            let (sender, witness) = mpsc::channel();
+            scheduler.enqueue(Work::Probe(Box::new(move || sender.send(()).unwrap())));
+            witness.recv_timeout(TIMEOUT).unwrap();
+            assert_eq!(probe_resume(ids[1]).0, 1);
+            assert_eq!(probe_scope(parent), (1, true, false));
+            assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
+            assert_eq!(Arc::strong_count(&owner), 3);
+            if before_rearm {
+                task_finish(ids[1]);
+                arrive.recv_timeout(TIMEOUT).unwrap();
+                assert_eq!(
+                    Arc::strong_count(&owner),
+                    3,
+                    "iteration local must be clean before rearm"
+                );
+            }
+            assert!(cancel_resume_probe(parent));
+            if before_rearm {
+                release.send(()).unwrap();
+            }
+
+            let deadline = Instant::now() + TIMEOUT;
+            while scheduler.state.pending.load(Ordering::SeqCst) != 0 {
+                assert!(Instant::now() < deadline, "counted ticket failed to drain");
+                std::thread::yield_now();
+            }
+            assert_eq!(probe_resume(waiting), (0, true, false));
+            assert_eq!(probe_resume(parent), (0, true, false));
+            assert_eq!(probe_resume(ids[1]).0, 0);
+            assert_eq!(probe_resume(ids[2]).0, 0);
+            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+            assert_eq!(Arc::strong_count(&owner), 1);
+            if !before_rearm {
+                task_finish(ids[1]);
+            }
+            task_finish(ids[2]);
         }
     }
 
