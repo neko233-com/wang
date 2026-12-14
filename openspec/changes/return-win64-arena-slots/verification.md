@@ -12,7 +12,7 @@ From the repository root, with `$work` a fresh, absolute private output
 directory, the compiler arguments are:
 
 ```powershell
-cl.exe /nologo /O2 /W4 /TC crates/wang-aot/tests/fixtures/windows_arena_slots.c "/Fo$work/arena-slots.obj" "/Fe$work/arena-slots.exe" kernel32.lib
+cl.exe /nologo /O2 /W4 /TC crates/wang-aot/tests/fixtures/windows_arena_slots.c "/Fo$work/arena-slots.obj" "/Fe$work/arena-slots.exe" /link kernel32.lib
 ```
 
 Execute that EXE once in its own job (10 s). Require exit zero, empty stderr,
@@ -35,6 +35,22 @@ retirement. Each repetition must finish with zero outstanding arrays and no
 increase in the peak. This measures requested bytes belonging to live backing
 blocks, not committed heap pages, RSS, a reset of the ordinary allocator or
 general-language support for copying local native references.
+
+## First attempt and fixture correction
+
+On Foshan, the initial MSVC invocation at `9ba5090` compiled the fixture
+but interpreted the trailing kernel32.lib as another C input under /TC.
+PID 11460 exited 2 (C1083). A separate x64 link of that same 33908-byte
+object (PID 58152, exit 0) produced the first probe. The command above now
+separates linker inputs with /link.
+
+Probe PID 124852 exited 1 at line 133, with zero active job processes:
+`arena check failed at 133: !live && !bytes && descriptors == 1`.
+This was an erroneous descriptor expectation: the fixture counts the
+ended frame descriptor AND the reference record. The corrected check
+separates actual slot returns from these two records, verifies the empty
+ended frame with owners=0 and refs=1, and still requires zero descriptors
+after the final reference drop. No production source changed.
 
 ## Real executable control
 

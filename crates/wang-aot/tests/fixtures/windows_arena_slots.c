@@ -130,7 +130,14 @@ static void boundaries(void) {
     for (int i = 0; i < 65; ++i) op(233, refs[i]);
     CHECK(live == 1 && descriptors == 2 && op(232, peer) == 77);
     op(234, other); /* no End: last owner releases backing before last ref */
-    CHECK(!live && !bytes && descriptors == 1);
+    CHECK(!live && !bytes && releases == 5);
+    /* One dead frame descriptor AND its still-live reference descriptor.
+     * Neither keeps the backing alive. Both disappear on the last ref drop. */
+    CHECK(descriptors == 2);
+    OwnFrame *ended = ((OwnRef *)(intptr_t)peer)->frame;
+    CHECK(ended == (OwnFrame *)(intptr_t)other && ended->ended);
+    CHECK(!ended->owners && ended->refs == 1);
+    CHECK(!ended->slots && !ended->cap && !ended->len);
     expected = "arena: frame has ended";
     CHECK(!op(232, peer) && !expected);
     op(233, peer);
