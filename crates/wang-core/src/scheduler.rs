@@ -479,8 +479,8 @@ mod resume_tests {
     use super::*;
     use crate::{
         builtins::{
-            cancel_resume_probe, create_task_state, probe_resume, register_resume, resume_target,
-            task_finish, task_object,
+            cancel_resume_probe, create_task_state, probe_resume, probe_scope, register_resume,
+            resume_target, task_finish, task_object,
         },
         driver::build_sources,
         value::Shared,
@@ -493,7 +493,7 @@ mod resume_tests {
     // The harness owns all three terminal events and never calls a blocking
     // Wang Join (which may grow the pool). A queued probe therefore proves that
     // the *one* existing worker got back to the queue while the frame was dormant.
-    fn check_cancel_at(pc: usize, point: &str) {
+    fn check_cancel_at(pc: usize, point: &str, inherited: bool) {
         let scheduler = Scheduler::new(1, Arc::default());
         let program = build_sources(
             "main.wang",
@@ -519,7 +519,13 @@ mod resume_tests {
         .unwrap();
         let ids: [i64; 3] =
             std::array::from_fn(|_| create_task_state(None, None, scheduler.identity()).0);
-        let (waiting, cancel) = create_task_state(None, None, scheduler.identity());
+        let parent = inherited.then(|| create_task_state(None, None, scheduler.identity()).0);
+        let (waiting, cancel) = create_task_state(None, parent, scheduler.identity());
+        if let Some(parent) = parent {
+            task_finish(parent);
+            assert_eq!(probe_scope(parent), (1, true, false));
+        }
+        let cancel_handle = parent.unwrap_or(waiting);
         let owner = Arc::new(Mutex::new(Shared::Int(11)));
         let captures = std::array::from_fn(|i| {
             if i < ids.len() {
@@ -570,7 +576,11 @@ mod resume_tests {
         assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
 
         match point {
-            "dormant" => assert!(cancel_resume_probe(waiting)),
+            "dormant" => assert!(cancel_resume_probe(cancel_handle)),
+            "complete" => {
+                task_finish(ids[pc]);
+                completed[pc] = true;
+            }
             "ready" => {
                 let (a, r) = barrier.take().unwrap();
                 scheduler.enqueue(Work::Probe(Box::new(move || {
@@ -581,7 +591,7 @@ mod resume_tests {
                 task_finish(ids[pc]);
                 completed[pc] = true;
                 assert_eq!(probe_resume(ids[pc]).0, 0);
-                assert!(cancel_resume_probe(waiting));
+                assert!(cancel_resume_probe(cancel_handle));
                 release.send(()).unwrap();
             }
             "after-delivery" => {
@@ -592,7 +602,7 @@ mod resume_tests {
                 if pc + 1 < ids.len() {
                     assert_eq!(probe_resume(ids[pc + 1]).0, 0);
                 }
-                assert!(cancel_resume_probe(waiting));
+                assert!(cancel_resume_probe(cancel_handle));
                 release.send(()).unwrap();
             }
             _ => panic!("unknown cancellation probe"),
@@ -602,7 +612,12 @@ mod resume_tests {
             assert!(Instant::now() < deadline, "pending ticket failed to drain");
             std::thread::yield_now();
         }
-        assert_eq!(probe_resume(waiting), (0, true, false));
+        let cancelled = point != "complete";
+        assert_eq!(probe_resume(waiting), (0, cancelled, false));
+        if let Some(parent) = parent {
+            assert_eq!(probe_scope(parent), (0, true, true));
+            assert_eq!(probe_resume(parent), (0, cancelled, false));
+        }
         assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
         assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
         assert_eq!(Arc::strong_count(&owner), 1);
@@ -615,10 +630,16 @@ mod resume_tests {
     }
 
     #[test]
+    fn finished_parent_body_waits_for_a_resumable_child_without_occupying_worker() {
+        check_cancel_at(2, "complete", true);
+    }
+
+    #[test]
     fn one_worker_can_serve_independent_work_and_cancel_around_each_epoch() {
         for pc in 0..3 {
             for point in ["dormant", "ready", "after-delivery"] {
-                check_cancel_at(pc, point);
+                check_cancel_at(pc, point, false);
+                check_cancel_at(pc, point, true);
             }
         }
     }

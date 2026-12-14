@@ -1,0 +1,52 @@
+fn gate_worker(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn release(fire: Channel<int>, gate: Channel<int>) {
+    fire.Receive();
+    gate.Send(1);
+}
+
+async fn continuation(target: Task, effects: Channel<int>) {
+    let ok = await target.Join();
+    if ok {
+        effects.TrySend(1);
+    }
+}
+
+fn parent(target: Task, children: Channel<Task>, effects: Channel<int>) {
+    children.Send(Task.LaunchResumable(continuation, target, effects));
+}
+
+fn main() {
+    for i in 0..100 {
+        let ready: Channel<int> = Channel.Create(1);
+        let gate: Channel<int> = Channel.Create(1);
+        let fire: Channel<int> = Channel.Create(1);
+        let children: Channel<Task> = Channel.Create(1);
+        let effects: Channel<int> = Channel.Create(2);
+        let target = Task.Launch(gate_worker, ready, gate);
+        AssertEq(ready.Receive(), 1);
+        let scope = Task.LaunchScoped(parent, target, children, effects);
+        let child = children.Receive();
+        let trigger = Task.Launch(release, fire, gate);
+        fire.Send(1);
+        let accepted = scope.Cancel();
+        Assert(trigger.Join());
+        Assert(target.Join());
+        let scoped_ok = scope.Join();
+        let child_ok = child.Join();
+        Assert(!scope.IsFailed());
+        Assert(!child.IsFailed());
+        Assert(scope.IsCancelled() != scoped_ok);
+        Assert(child.IsCancelled() != child_ok);
+        Assert(accepted != scoped_ok);
+        if scoped_ok { Assert(child_ok); }
+        let count = effects.Len();
+        Assert(count <= 1);
+        if child_ok { AssertEq(count, 1); }
+        if count == 1 { AssertEq(effects.Receive(), 1); }
+    }
+    Io.Println("100 scoped cancellation races");
+}

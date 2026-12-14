@@ -134,7 +134,7 @@ fn unproven_continuations_fail_in_ordinary_check() {
         ("class C { fn Join() -> bool { return true; } } async fn worker(t: Task) { let x = await new C {}.Join(); }", "t", "first binding"),
         ("async fn worker(t: Task) { let a = await t.Join(); if a { let b = await t.Join(); } }", "t", "await is outside"),
         ("async fn worker(t: Task) { let a = await t.Join(); } fn indirect(t: Task) -> Task { return t; }", "indirect(t)", "unsupported resumable capture"),
-        ("async fn worker(t: Task, alias: Task) { let a = await t.Join(); }", "t, t", "only the awaited Task"),
+
         ("async fn worker(t: Task, items: [int]) { let a = await t.Join(); }", "t, [1]", "unsupported resumable capture"),
         ("async fn worker(t: Task) { let a = await t.Join(); extern_helper(); } extern fn extern_helper();", "t", "foreign"),
         ("var value: int = 7; fn helper() -> int { return value; } async fn worker(t: Task) { let a = await t.Join(); helper(); }", "t", "globals"),
@@ -176,7 +176,7 @@ fn second_pc_rejects_unproven_spill_and_control_flow_at_check_time() {
     let cases = [
         (
             "let a = await first.Join(); if a { let b = await second.Join(); }",
-            "only the awaited Task",
+            "await is outside",
         ),
         (
             "let a = await first.Join(); let b = await second.Join(); if b { let c = await first.Join(); }",
@@ -317,6 +317,20 @@ fn ninth_site_and_thirteenth_spill_are_rejected_without_blocking_fallback() {
             "{doc}"
         );
     }
+}
+
+#[test]
+fn scoped_continuations_wait_and_propagate_terminal_events_without_waking_siblings() {
+    verify_case(
+        include_str!("support/resumable_task_scope.wang"),
+        b"parent drained child\nparent woke dormant child\ntoken woke dormant child\nfailure propagated without cancelling sibling\nancestor join delivered false\nmain-return before scope\nscope drained nested frame\n",
+        b"wang: task panic: nested-resumable-fault\n",
+    );
+    verify_case(
+        include_str!("support/resumable_task_scope_race.wang"),
+        b"100 scoped cancellation races\n",
+        b"",
+    );
 }
 
 #[test]

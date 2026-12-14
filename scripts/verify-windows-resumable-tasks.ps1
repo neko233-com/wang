@@ -56,7 +56,7 @@ $previous = $env:WANG_AOT_CC
 try {
     foreach ($mode in 'VM', 'PE', 'Hosted') {
         $env:WANG_AOT_CC = if ($mode -eq 'Hosted') { '1' } else { $null }
-        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers') {
+        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race') {
             $stem = "resumable_task_$spec"
             $source = "$fixtures/$stem.wang"
             $app = $exe
@@ -159,6 +159,8 @@ try {
                 continue
             }
             $want = switch ($spec) {
+                'scope' { @{ Out = "parent drained child`nparent woke dormant child`ntoken woke dormant child`nfailure propagated without cancelling sibling`nancestor join delivered false`nmain-return before scope`nscope drained nested frame`n"; Err = "wang: task panic: nested-resumable-fault`n" } }
+                'scope_race' { @{ Out = "100 scoped cancellation races`n"; Err = '' } }
                 'chain' { @{ Out = "three resumed once`nall spill epochs clean`n"; Err = ("wang: task panic: division by zero`n" * 2) } }
                 'sequence_limit' { @{ Out = "0`n1`n2`n3`n4`n5`n6`n39`n"; Err = '' } }
                 'two_joins' { @{ Out = "21`n41`n21`n-41`n-21`n-1`n21`n41`ntwo-joins-clean`nmain-return`nsecond-drained`n"; Err = "wang: task panic: division by zero`nwang: task panic: division by zero`n" } }
@@ -167,7 +169,7 @@ try {
                 'race' { @{ Out = "100 single deliveries`n"; Err = '' } }
                 'limit_drain' { @{ Out = "main-return`n42`n"; Err = '' } }
             }
-            $count = if ($spec -in 'race', 'two_race') { $Rounds } else { 1 }
+            $count = if ($spec -in 'race', 'two_race', 'scope_race') { $Rounds } else { 1 }
             for ($i = 0; $i -lt $count; $i++) {
                 $proc = Launch $app $arguments $work
                 try {
@@ -178,7 +180,7 @@ try {
                 } finally { Stop-Child $proc }
             }
         }
-        "$($mode): exact readiness, cancellation, trap, admission, and process drain; $($Rounds * 100) single-epoch and $($Rounds * 100) second-epoch readiness/cancel races."
+        "$($mode): exact readiness, cancellation, trap, admission, and process drain; $($Rounds * 100) single-epoch, second-epoch, and scoped readiness/cancel races each."
     }
 } finally {
     $env:WANG_AOT_CC = $previous

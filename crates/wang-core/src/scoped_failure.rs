@@ -200,6 +200,15 @@ impl Scan<'_> {
                     {
                         return Err("nested tasks, assertions, sleeps and channel creation are outside the resumable tail".into());
                     }
+                    CallTarget::Builtin("Task.LaunchResumable") => {
+                        // The named worker has a separate checked continuation
+                        // plan. This call forks only pure validated capture operands;
+                        // child terminal cleanup owns the scope ticket.
+                        for operand in call.arguments().iter().skip(1) {
+                            self.expr(operand, false)?;
+                        }
+                        return Ok(());
+                    }
                     CallTarget::Builtin("Task.LaunchFallible") => {
                         // This named worker is independently checked at its own
                         // launch site, not executed in the current frame.

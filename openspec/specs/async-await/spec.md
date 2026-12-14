@@ -20,6 +20,7 @@
 | R8-resumable-task-join | 显式启动的首个 Task Join 休眠续体 | [experimental: VM + Win64 MSVC] |
 | R9-bounded-second-task-join | 受限两次 Task Join 与固定保存槽 | [experimental: VM + Win64 MSVC] |
 | R10-sequential-task-joins | 参数化顺序 PC 与有界保存槽 | [experimental: VM + Win64 MSVC] |
+| R11-scoped-resumable-forks | 现有任务作用域、继承取消和祖先 Join | [experimental: VM + Win64 MSVC] |
 
 > 设计参照：C# ETTask 与 Rust Future；目标是无 GC、可对象池复用、零分配的异步模型。普通入口保持确定性同步求值；R8 至 R10 仅实验性支持显式启动时的受限顺序挂起点，不能跨版本热更。
 
@@ -114,7 +115,7 @@ VM and Cranelift MUST consume the same checked Task join operand when prefix awa
 
 ### Requirement: R8-resumable-task-join — Experimental bounded continuation
 
-`Task.LaunchResumable` SHALL accept a named nongeneric async Wang worker returning void, with a checked Task join in its first local binding. R9/R10 extend the same bounded mode to other sequential top-level suspensions. Its frame SHALL have at most four proven slots (including only the awaited Task); scalar and approved handle captures SHALL be validated and owned before registration. The experimental launch itself SHALL be unlinked, unlike `Task.LaunchScoped`.
+`Task.LaunchResumable` SHALL accept a named nongeneric async Wang worker returning void, with a checked Task join in its first local binding. R9/R10 extend the same bounded mode to other sequential top-level suspensions. Its frame SHALL have at most four proven slots (including only the awaited Task); scalar and approved handle captures SHALL be validated and owned before registration. R11 specifies how the experimental launch attaches to an existing scope.
 
 #### Scenario: Ready result is injected into the checked continuation
 
@@ -162,3 +163,16 @@ The existing experimental launch SHALL use one frame and exit ticket with up to 
 
 - **WHEN** typing requires a ninth site or thirteenth spill, or runtime delivery does not match the checked phase
 - **THEN** the use SHALL be rejected without blocking fallback. The single ticket may end only after unwinding the current phase and releasing initialized frame ownership.
+### Requirement: R11-scoped-resumable-forks — Shared scope accounting
+
+Within a handled Wang task, the existing experimental launch SHALL attach to the parent's scope before publishing its handle. Descendants SHALL publish only after releasing owned frames, and the parent SHALL remain incomplete until its whole scope drains. Top-level and detached callers SHALL form new roots.
+
+#### Scenario: Cancellation does not wait for readiness
+
+- **WHEN** an ancestor is directly cancelled or its bound token is cancelled
+- **THEN** every affected dormant continuation SHALL be unlinked for cleanup without waiting on the target, and any queued result SHALL be checked before delivery
+
+#### Scenario: Failure, sibling and ancestor behavior
+
+- **WHEN** a nested continuation fails, or a continuation chooses an ancestor as its typed Task target
+- **THEN** the scope SHALL preserve failure precedence without cancelling siblings and the ancestor join SHALL deliver false without registering a wait

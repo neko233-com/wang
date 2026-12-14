@@ -91,11 +91,18 @@ impl ContinuationPlan {
         (1 << count) - 1
     }
 
-    /// Two bits per site select an already validated launch capture.
+    /// Two bits per site select a captured target. The high four bits
+    /// authenticate all typed Task captures, including those forwarded to a
+    /// scoped child instead of awaited by this frame.
     pub fn packed_targets(&self) -> i64 {
-        self.sites.iter().fold(0, |bits, site| {
-            bits | (site.task_slot as i64) << (2 * (site.pc.number() - 1))
-        })
+        let mask = self.slots.iter().enumerate().fold(0, |bits, (slot, kind)| {
+            bits | (i64::from(*kind == ResumeSlot::Task) << slot)
+        });
+        self.sites
+            .iter()
+            .fold(mask << (2 * MAX_RESUME_SITES), |bits, site| {
+                bits | (site.task_slot as i64) << (2 * (site.pc.number() - 1))
+            })
     }
 
     pub(crate) fn check(project: &CheckedProject, worker: &FnDef) -> Result<Self, String> {
@@ -124,17 +131,6 @@ impl ContinuationPlan {
         }
         if sites.first().map(|site| site.instruction) != Some(0) {
             return Err("first binding must be a checked Task join await".into());
-        }
-        let mut task_mask = 0;
-        for site in &sites {
-            task_mask |= 1 << site.task_slot;
-        }
-        if slot_types
-            .iter()
-            .enumerate()
-            .any(|(i, slot)| *slot == ResumeSlot::Task && task_mask & (1 << i) == 0)
-        {
-            return Err("only the awaited Task parameters may be captured".into());
         }
         let mut spills = Vec::new();
         if sites.len() > 1 {

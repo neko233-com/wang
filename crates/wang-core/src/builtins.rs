@@ -275,8 +275,7 @@ struct TaskState {
     outcome: TaskOutcome,
     #[cfg(not(target_arch = "wasm32"))]
     waiters: HashMap<i64, Arc<ResumeRegistration>>,
-    #[cfg(not(target_arch = "wasm32"))]
-    registration: Option<Arc<ResumeRegistration>>,
+
 }
 
 pub(crate) struct TaskCancellation {
@@ -376,10 +375,7 @@ pub(crate) fn task_finish(id: i64) {
         let outcome = state.outcome;
         state.terminal = Some(outcome);
         #[cfg(not(target_arch = "wasm32"))]
-        let waiters = {
-            state.registration.take();
-            std::mem::take(&mut state.waiters)
-        };
+        let waiters = std::mem::take(&mut state.waiters);
         drop(state);
         slot.finished.notify_all();
         #[cfg(not(target_arch = "wasm32"))]
@@ -397,14 +393,24 @@ pub(crate) fn task_finish(id: i64) {
 struct ResumeRegistration {
     id: i64,
     target: std::sync::Weak<TaskSlot>,
+    cancel: Arc<TaskCancellation>,
     frame: Mutex<Option<Box<crate::scheduler::ResumeJob>>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ResumeRegistration {
-    fn resolve(&self, result: Option<bool>) {
+    fn claim(&self) -> Option<Box<crate::scheduler::ResumeJob>> {
         let frame = self.frame.lock().expect("resume frame poisoned").take();
-        if let Some(frame) = frame {
+        if frame.is_some() {
+            // Remove before ready/cleanup can give the same logical id to a
+            // later epoch. A stale callback with no frame cannot unlink it.
+            dormant_resumes().lock().expect("dormant index poisoned").remove(&self.id);
+        }
+        frame
+    }
+
+    fn resolve(&self, result: Option<bool>) {
+        if let Some(frame) = self.claim() {
             if let Some(result) = result {
                 frame.ready(result);
             } else {
@@ -417,14 +423,28 @@ impl ResumeRegistration {
         // Own the cleanup before unlinking. A registrar holding the target
         // gate either sees no frame or inserts a link we will now remove.
         // A stale callback from epoch one cannot touch epoch two's link.
-        let frame = self.frame.lock().expect("resume frame poisoned").take();
-        if let Some(frame) = frame {
+        if let Some(frame) = self.claim() {
             if let Some(target) = self.target.upgrade() {
                 target.state.lock().expect("task state poisoned").waiters.remove(&self.id);
             }
             frame.discard(false);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dormant_resumes() -> &'static Mutex<HashMap<i64, Arc<ResumeRegistration>>> {
+    static DORMANT: OnceLock<Mutex<HashMap<i64, Arc<ResumeRegistration>>>> = OnceLock::new();
+    DORMANT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Cancellation flags already follow the structured parent/token chain.
+/// Notify only live dormant frames, not historical tasks or ordinary jobs.
+#[cfg(not(target_arch = "wasm32"))]
+fn wake_cancelled_resumes() {
+    let affected: Vec<_> = dormant_resumes().lock().expect("dormant index poisoned")
+        .values().filter(|waiter| waiter.cancel.is_cancelled()).cloned().collect();
+    for waiter in affected { waiter.cancel(); }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -444,35 +464,31 @@ pub(crate) fn resume_target(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ResumeJob>) {
+    let slot = task_record(id).expect("new resumed task state");
     let registration = Arc::new(ResumeRegistration {
         id,
         target: Arc::downgrade(&target),
+        cancel: slot.cancel.clone(),
         frame: Mutex::new(Some(frame)),
     });
-    let slot = task_record(id).expect("new resumed task state");
-    {
-        let mut state = slot.state.lock().expect("task state poisoned");
-        if slot.cancel.is_cancelled() {
-            drop(state);
-            registration.resolve(None);
-            return;
-        }
-        state.registration = Some(registration.clone());
-    }
     let ready = {
         let mut state = target.state.lock().expect("task state poisoned");
-        if registration.frame.lock().expect("resume frame poisoned").is_none() { return; }
-        match state.terminal {
-            Some(outcome) => Some(outcome == TaskOutcome::Completed),
-            None => {
-                state.waiters.insert(id, registration.clone());
-                None
-            }
+        let mut dormant = dormant_resumes().lock().expect("dormant index poisoned");
+        // A cancellation publishes its flag before sweeping this gate. Thus
+        // it either finds the new linked frame or this recheck stops parking.
+        if slot.cancel.is_cancelled() {
+            None
+        } else if slot.cancel.includes(&target.cancel) {
+            Some(false) // existing Task.Join rejects self/ancestors without changing their state
+        } else if let Some(outcome) = state.terminal {
+            Some(outcome == TaskOutcome::Completed)
+        } else {
+            state.waiters.insert(id, registration.clone());
+            dormant.insert(id, registration.clone());
+            return;
         }
     };
-    if let Some(ready) = ready {
-        registration.resolve(Some(ready));
-    }
+    registration.resolve(ready);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -484,6 +500,13 @@ pub(crate) fn probe_resume(task: i64) -> (usize, bool, bool) {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn cancel_resume_probe(task: i64) -> bool { task_cancel(task) }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn probe_scope(task: i64) -> (usize, bool, bool) {
+    let slot = task_record(task).expect("probe target exists");
+    let state = slot.state.lock().expect("task state poisoned");
+    (state.children, state.body_finished, state.terminal.is_some())
+}
 
 fn task_record(id: i64) -> Option<Arc<TaskSlot>> {
     task_table()
@@ -547,13 +570,9 @@ fn task_cancel(id: i64) -> bool {
     let accepted = state.terminal.is_none()
         && !slot.cancel.is_cancelled()
         && !slot.cancel.requested.swap(true, Ordering::SeqCst);
-    #[cfg(not(target_arch = "wasm32"))]
-    let registration = accepted.then(|| state.registration.clone()).flatten();
     drop(state);
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(registration) = registration {
-        registration.cancel();
-    }
+    if accepted { wake_cancelled_resumes(); }
     accepted
 }
 
@@ -665,7 +684,9 @@ fn call_token_method(
     let flag = token_flag(id, module, span)?;
     match name {
         "Cancel" => {
-            flag.store(true, Ordering::SeqCst);
+            let _was_cancelled = flag.swap(true, Ordering::SeqCst);
+            #[cfg(not(target_arch = "wasm32"))]
+            if !_was_cancelled { wake_cancelled_resumes(); }
             Ok(Value::Void)
         }
         "IsCancelled" => Ok(Value::Bool(flag.load(Ordering::Relaxed))),

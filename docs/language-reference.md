@@ -972,7 +972,7 @@ fn main() {
 | `Task.LaunchWith(token, fn, args...)` | 绑定取消令牌后启动 |
 | `Task.LaunchScoped(fn, args...)` | 显式挂到当前有句柄的任务；顶层和 `wang func` 中形成新的任务树 |
 | `Task.LaunchFallible(fn, args...)` | 同样挂接；指定的同步调用闭包可捕获语言 `Panic(string)`、已检查的数值错误和索引读取越界 |
-| `Task.LaunchResumable(fn, args...)` | [实验] 以固定帧休眠并在目标 Task 终结后恢复，不占 worker；见 [非阻塞 Task Join](resumable-task-join.md) |
+| `Task.LaunchResumable(fn, args...)` | [实验] 挂接当前有句柄的任务，使用固定帧休眠等待，不占 worker；见 [非阻塞 Task Join](resumable-task-join.md) |
 | `cancel() -> bool` | 只请求取消该任务，不取消共享令牌；已结束或已请求取消返回 `false` |
 | `join()` / `await() -> bool` | 等待结束；正常完成 `true`，取消或显式失败 `false` |
 | `isDone()` | 已结束 |
