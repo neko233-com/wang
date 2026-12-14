@@ -2,7 +2,7 @@
 
 ## Purpose
 
-> 范围：异步函数声明、`await` 表达式、作用域规则；未来状态机、调度器、组合子、取消超时与跨模块热更续接。
+> 范围：异步函数声明、`await` 表达式、作用域规则和实验性首个 Task Join 续体；通用状态机、调度器、组合子、取消超时与跨模块热更续接仍是目标。
 > 不含：并发执行流（见 [`../coroutines/spec.md`](../coroutines/spec.md)）、值与所有权模型（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）、热更全局保留（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)）。
 > 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`checker.rs`、`ast.rs`、`interp.rs`；样例 `examples/async.wang`。
 
@@ -16,8 +16,10 @@
 | R4-state-machine-scheduler | 编译期状态机、调度器、对象池 / 零分配 | [planned] |
 | R5-combinators-cancel | Future 组合子、取消与超时 | [planned] |
 | R6-hot-continuation | 跨 `await` 点的模块热更续接 | [planned] |
+| R7-typed-task-await | 类型化同步 Task Join | [implemented] |
+| R8-resumable-task-join | 显式启动的首个 Task Join 休眠续体 | [experimental: VM + Win64 MSVC] |
 
-> 设计参照：C# ETTask 与 Rust Future；目标是无 GC、可对象池复用、零分配的异步模型，对后端热更友好（异步状态不跨越模块版本）。v0.1 只落"语法 + 确定性同步求值"，状态机与调度器属下一里程碑。
+> 设计参照：C# ETTask 与 Rust Future；目标是无 GC、可对象池复用、零分配的异步模型。普通入口保持确定性同步求值；R8 仅实验性支持显式启动时的单个挂起点，不能跨版本热更。
 
 ---
 
@@ -39,7 +41,7 @@
 
 ### Requirement: R2-sync-eval — v0.1 确定性同步求值：不切线程、不挂起 [implemented]（截至 2026-12-06 22:10 构建实测）
 
-`await expr` MUST 立即同步求值：解释器与代码生成均把 `Await(inner)` 按普通内层表达式求值；不切换线程、不挂起执行流、不注册回调、不分配 Future 对象。
+除 R8 显式续体的受检挂起点外，普通 `await expr` MUST 立即同步求值：解释器与代码生成均把 `Await(inner)` 按普通内层表达式求值；不切换线程、不挂起执行流、不注册回调、不分配 Future 对象。
 
 - 依据：检查器生成 `await.sync`，VM 与 Cranelift 消费同一单操作数指令，均不创建任务。
 - 约束 1（强制）：v0.1 的同步 `await` MUST NOT 被描述为异步或并发原语；`await` 在此阶段不产生独立执行流。
@@ -48,7 +50,7 @@
 
 #### Scenario: R2-sync-eval 场景
 - **Given** `async fn fetch_score(id: i32) -> i32 { let base = await identity(id * 10); return base + 7; }`，**When** `await fetch_score(player.id)` 同步求值，**Then** `score = 427`（42×10+7），全程在当前线程顺序执行，不新增线程。
-- **Given** 当前 v0.1 运行时，**When** 代码中出现 `await`，**Then** 不存在挂起队列、调度器句柄或池化状态对象。
+- **Given** 普通函数调用或现有 Task 启动方式，**When** 代码中出现 `await`，**Then** 该表达式不会注册休眠帧或分配池化状态对象。
 
 ### Requirement: R3-scope-rules — `await` 作用域规则与误用诊断 [implemented]
 
@@ -72,7 +74,7 @@
 
 **R4-state-machine-scheduler 约束与验证依据**
 
-- 解释器与 Cranelift 都执行 `await.sync`。异步状态机、专用调度器与池化仍是目标；在 await 中使用 `Task.Join` 仍是同步等待。
+- 解释器与 Cranelift 对普通入口执行 `await.sync` 或 `await.task.join.sync`。R8 可休眠一次，但任意挂起点、跨点局部值、专用调度器与池化仍是目标。
 - 约束 1：状态机生成不得引入 tracing GC 依赖；存活状态 MUST 由 Future 句柄与调度器显式管理（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）。
 - 约束 2：调度模型（M:N 还是线程池）与 [`../coroutines/spec.md`](../coroutines/spec.md) R6 的调度器取舍一并定稿。
 - 约束 3：未来的状态机在 AOT 与解释器上 MUST 保持局部变量语义一致，按[差分验收](../parity/spec.md)验证。
@@ -107,3 +109,22 @@ VM and Cranelift MUST consume the same checked Task join operand when prefix awa
 - **GIVEN** prefix awaits on Task.Join, Task.Await, a text-array Join and a class-defined Join
 - **WHEN** the program is checked and executed
 - **THEN** only the Task forms select the typed wait and all forms keep their existing values and call order
+
+### Requirement: R8-resumable-task-join — Experimental bounded continuation
+
+`Task.LaunchResumable` SHALL accept a named nongeneric async Wang worker returning void, with a checked Task join in its first local binding and no other suspension. Its frame SHALL have at most four proven slots (including only the awaited Task); scalar and approved handle captures SHALL be validated and owned before registration. The experimental launch itself SHALL be unlinked, unlike `Task.LaunchScoped`.
+
+#### Scenario: Ready result is injected into the checked continuation
+
+- **WHEN** a newly registered frame awaits a task in the same runtime
+- **THEN** a pending frame SHALL consume no worker and the terminal result SHALL schedule its checked continuation once with true for success or false for cancellation or failure without re-running Join
+
+#### Scenario: Direct cancellation and capacity reclamation
+
+- **WHEN** direct cancellation claims a frame before readiness
+- **THEN** the body SHALL not execute and captures SHALL be released before terminal publication. Program exit SHALL drain all admitted frames and the 257th simultaneous in-flight frame SHALL fail without executing its body.
+
+#### Scenario: Unproved code or unsupported host
+
+- **WHEN** captures, control flow or the runtime cannot support this experiment
+- **THEN** the checker or target SHALL reject the use explicitly, with no blocking fallback. The verified native target is Windows x64 MSVC; the threaded VM path does not imply support for WebAssembly or hot reload.

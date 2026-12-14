@@ -254,6 +254,8 @@ pub(crate) struct TaskSlot {
     finished: Condvar,
     cancel: Arc<TaskCancellation>,
     parent: Option<Arc<TaskSlot>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    scheduler: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -271,6 +273,10 @@ struct TaskState {
     children: usize,
     body_finished: bool,
     outcome: TaskOutcome,
+    #[cfg(not(target_arch = "wasm32"))]
+    waiters: HashMap<i64, Arc<ResumeRegistration>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    registration: Option<Arc<ResumeRegistration>>,
 }
 
 pub(crate) struct TaskCancellation {
@@ -323,6 +329,7 @@ fn token_table() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
 pub(crate) fn create_task_state(
     token: Option<Arc<AtomicBool>>,
     parent_id: Option<i64>,
+    #[cfg(not(target_arch = "wasm32"))] scheduler: u64,
 ) -> (i64, Arc<TaskCancellation>) {
     let id = next_task_id();
     let parent = parent_id.and_then(task_record);
@@ -339,6 +346,8 @@ pub(crate) fn create_task_state(
         finished: Condvar::new(),
         cancel: Arc::clone(&cancel),
         parent,
+        #[cfg(not(target_arch = "wasm32"))]
+        scheduler,
     });
     task_table()
         .lock()
@@ -366,12 +375,88 @@ pub(crate) fn task_finish(id: i64) {
         }
         let outcome = state.outcome;
         state.terminal = Some(outcome);
+        #[cfg(not(target_arch = "wasm32"))]
+        let waiters = {
+            state.registration.take();
+            std::mem::take(&mut state.waiters)
+        };
         drop(state);
         slot.finished.notify_all();
+        #[cfg(not(target_arch = "wasm32"))]
+        for waiter in waiters.into_values() {
+            waiter.resolve(Some(outcome == TaskOutcome::Completed));
+        }
         // Only the child publishing its terminal result drops the parent's
         // ticket: no worker needs to park while its descendants execute.
         child = Some(outcome);
         task = slot.parent.clone();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ResumeRegistration {
+    id: i64,
+    target: std::sync::Weak<TaskSlot>,
+    frame: Mutex<Option<crate::scheduler::ResumeJob>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ResumeRegistration {
+    fn resolve(&self, result: Option<bool>) {
+        let frame = self.frame.lock().expect("resume frame poisoned").take();
+        if let Some(frame) = frame {
+            if let Some(result) = result {
+                frame.ready(result);
+            } else {
+                frame.discard();
+            }
+        }
+    }
+
+    fn cancel(&self) {
+        if let Some(target) = self.target.upgrade() {
+            target.state.lock().expect("task state poisoned").waiters.remove(&self.id);
+        }
+        self.resolve(None);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn resume_target(
+    value: &Value,
+    scheduler: u64,
+    module: usize,
+    span: Span,
+) -> R<Arc<TaskSlot>> {
+    let id = handle_id(value, "Task").ok_or_else(|| err(module, span, "invalid resumable Task receiver"))?;
+    let slot = task_slot(id, module, span)?;
+    if slot.scheduler != scheduler {
+        return Err(err(module, span, "cannot await a Task from another scheduler"));
+    }
+    Ok(slot)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: crate::scheduler::ResumeJob) {
+    let registration = Arc::new(ResumeRegistration {
+        id,
+        target: Arc::downgrade(&target),
+        frame: Mutex::new(Some(frame)),
+    });
+    let slot = task_record(id).expect("new resumed task state");
+    slot.state.lock().expect("task state poisoned").registration = Some(registration.clone());
+    let ready = {
+        let mut state = target.state.lock().expect("task state poisoned");
+        match state.terminal {
+            Some(outcome) => Some(outcome == TaskOutcome::Completed),
+            None => {
+                state.waiters.insert(id, registration.clone());
+                None
+            }
+        }
+    };
+    if let Some(ready) = ready {
+        registration.resolve(Some(ready));
     }
 }
 
@@ -434,9 +519,17 @@ fn task_cancel(id: i64) -> bool {
         .cloned();
     let Some(slot) = slot else { return false };
     let state = slot.state.lock().expect("task state poisoned");
-    state.terminal.is_none()
+    let accepted = state.terminal.is_none()
         && !slot.cancel.is_cancelled()
-        && !slot.cancel.requested.swap(true, Ordering::SeqCst)
+        && !slot.cancel.requested.swap(true, Ordering::SeqCst);
+    #[cfg(not(target_arch = "wasm32"))]
+    let registration = accepted.then(|| state.registration.clone()).flatten();
+    drop(state);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(registration) = registration {
+        registration.cancel();
+    }
+    accepted
 }
 
 fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<bool> {
@@ -1274,6 +1367,11 @@ pub fn call_builtin<H: Host>(
         "Channel.Select" => {
             let channels = arg(&args, 0, module, span)?;
             channel_select(vm, &channels, module, span)
+        }
+        "Task.LaunchResumable" => {
+            let mut args = args.into_iter();
+            let function = args.next().ok_or_else(|| err(module, span, "expected an async worker"))?;
+            vm.launch_resumable(module, function, args, span)
         }
         "Task.Launch" | "Task.LaunchScoped" | "Task.LaunchFallible" => {
             let function = arg(&args, 0, module, span)?;

@@ -431,6 +431,7 @@ impl Reflection {
 #[derive(Clone, Debug)]
 pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
+    pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     pub modules: Vec<CheckedModule>,
     pub entry: usize,
     pub types: Vec<Type>,
@@ -445,6 +446,13 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    pub fn continuation(&self, key: &str) -> Option<&crate::ir::ContinuationPlan> {
+        self.resumable_tasks.get(key)
+    }
+
+    pub fn uses_resumable_tasks(&self) -> bool {
+        !self.resumable_tasks.is_empty()
+    }
     /// Checked free-function frames that can receive a scoped Panic return.
     pub fn may_unwind_fallible_task(&self, key: &str) -> bool {
         self.fallible_task_functions.contains(key)
@@ -508,6 +516,7 @@ pub fn check(
         loop_depth: 0,
         in_global_init: false,
         failure_roots: Vec::new(),
+        resume_roots: Vec::new(),
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
         allowed: allowed.cloned(),
@@ -520,8 +529,27 @@ pub fn check(
     {
         return Err(checker.diagnostics);
     }
-    let failure_roots = std::mem::take(&mut checker.failure_roots);
+    let mut failure_roots = std::mem::take(&mut checker.failure_roots);
+    let resume_roots = std::mem::take(&mut checker.resume_roots);
     let mut project = checker.finish();
+    let mut resume_errors = Vec::new();
+    for mut root in resume_roots {
+        let worker = &project.functions[&root.target];
+        match crate::ir::ContinuationPlan::check(&project, worker) {
+            Ok(plan) => {
+                root.resume_await = Some(plan.await_id);
+                project.resumable_tasks.insert(root.target.clone(), plan);
+                failure_roots.push(root);
+            }
+            Err(reason) => resume_errors.push(Diagnostic::error_code(
+                Some(project.modules[root.module].source.clone()), root.span,
+                "E_TASK_RESUME_UNPROVEN", format!("Task.LaunchResumable: {reason}"),
+            )),
+        }
+    }
+    if !resume_errors.is_empty() {
+        return Err(resume_errors);
+    }
     match crate::scoped_failure::check(&project, failure_roots) {
         Ok(functions) => project.fallible_task_functions = functions,
         Err(diagnostics) => return Err(diagnostics),
@@ -553,6 +581,7 @@ struct Checker {
     loop_depth: usize,
     in_global_init: bool,
     failure_roots: Vec<crate::scoped_failure::Root>,
+    resume_roots: Vec<crate::scoped_failure::Root>,
     async_depth: usize,
     generic_params: std::collections::HashSet<String>,
 }
@@ -1436,6 +1465,7 @@ impl Checker {
             .collect();
         CheckedProject {
             fallible_task_functions: std::collections::BTreeSet::new(),
+            resumable_tasks: HashMap::new(),
             modules,
             entry: self.entry,
             types: self.types.clone(),
@@ -3707,6 +3737,44 @@ impl Checker {
                 self.reject_explicit_task_target(args.first());
                 Type::Task
             }
+            "Task.LaunchResumable" => {
+                let issue = "E_TASK_RESUME_UNPROVEN";
+                if self.in_global_init {
+                    self.error_code(module, span, issue, "Task.LaunchResumable cannot run in a global initializer");
+                }
+                if let Some((target, captures)) = args.split_first() {
+                    self.check_expr(target, None);
+                    let named = match self.resolutions.get(target.id as usize) {
+                        Some(Res::FnRef { module, name }) =>
+                            self.functions.get(&format!("m{module}::{name}")).cloned(),
+                        _ => None,
+                    };
+                    if let Some(worker) = named.filter(|f| !f.is_extern && f.is_async
+                        && f.type_params.is_empty() && f.take_params.is_empty() && f.ret == Type::Void)
+                    {
+                        self.check_call_args(&worker, captures, span);
+                        for (capture, (_, ty)) in captures.iter().zip(&worker.params) {
+                            if crate::ir::ContinuationPlan::slot(ty).is_none()
+                                || !crate::ir::ContinuationPlan::pure_capture(
+                                    capture, &self.resolutions[capture.id as usize])
+                            {
+                                self.error_code(module, capture.span, issue,
+                                    format!("unsupported resumable capture: expected a local or scalar literal compatible with {ty}"));
+                            }
+                        }
+                        self.resume_roots.push(crate::scoped_failure::Root {
+                            module, span, target: worker.key, resume_await: None,
+                        });
+                    } else {
+                        self.error_code(module, target.span, issue,
+                            "Task.LaunchResumable requires a named non-generic async Wang worker returning void without take parameters");
+                        for capture in captures { self.check_expr(capture, None); }
+                    }
+                } else {
+                    self.error_code(module, span, issue, "Task.LaunchResumable expects a named worker and captures");
+                }
+                Type::Task
+            }
             "Task.LaunchScoped" | "Task.LaunchFallible" => {
                 if let Some((target, workers)) = args.split_first() {
                     self.check_expr(target, None);
@@ -3722,7 +3790,7 @@ impl Checker {
                         self.check_call_args(&function, workers, span);
                         if name == "Task.LaunchFallible" {
                             self.failure_roots.push(crate::scoped_failure::Root {
-                                module, span, target: function.key,
+                                module, span, target: function.key, resume_await: None,
                             });
                         }
                     } else {

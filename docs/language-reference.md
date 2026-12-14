@@ -930,6 +930,7 @@ fn main() {
 | `Task.LaunchWith(token, fn, args...)` | 绑定取消令牌后启动 |
 | `Task.LaunchScoped(fn, args...)` | 显式挂到当前有句柄的任务；顶层和 `wang func` 中形成新的任务树 |
 | `Task.LaunchFallible(fn, args...)` | 同样挂接；指定的同步调用闭包可捕获语言 `Panic(string)`、已检查的数值错误和索引读取越界 |
+| `Task.LaunchResumable(fn, args...)` | [实验] 以固定帧休眠并在目标 Task 终结后恢复，不占 worker；见 [非阻塞 Task Join](resumable-task-join.md) |
 | `cancel() -> bool` | 只请求取消该任务，不取消共享令牌；已结束或已请求取消返回 `false` |
 | `join()` / `await() -> bool` | 等待结束；正常完成 `true`，取消或显式失败 `false` |
 | `isDone()` | 已结束 |
@@ -1019,7 +1020,7 @@ async/await ok
 ### 13.2 求值语义
 
 - 当前 `await` 是**确定性同步求值**：不切换线程、不挂起执行流、不注册回调，语义等价于直接调用该函数并取返回值。检查过的 Task Join/Await 在两端执行同一 typed 等待操作 `await.task.join.sync`，仍同步等待；集合或自定义的同名方法保持普通 `await.sync`。等待者被取消时停止求值而不是收到普通的 `false`；目标取消或失败时，未取消的等待者仍收到 `false`。
-- **不能**用 `await` 表达并发；并发仍由 `go` 协程表达（见 §12）。同步 `await` 不新增线程、不分配 Future 对象。
+- 普通 `await` 不表达并发，不切线程，不分配 Future 对象。只有通过实验性的 [`Task.LaunchResumable`](resumable-task-join.md) 启动特定 async 入口，它的首个受检 Task Join 才真正挂起；其余入口、任意挂起位置和多点状态机不变。
 
 ### 13.3 合法性约束
 
@@ -1074,7 +1075,7 @@ error: `await` is only allowed inside an `async fn`
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
 | 模块级热卸载 / 增量装载 | `[partial]` | loader 全量重解析 + VM 重装，无按模块替换 |
 | `wang func` 协程 | `[implemented]`（基础） | native 为可增长 M:N 工作线程池（运行到完成，`Task.Join` 阻塞时扩容；通道/休眠阻塞仍占用 worker）；wasm32 为单线程 FIFO 协作队列；`Channel` / `Task` / `CancellationToken` 与协作取消已接入，见 §12 / §12.1 |
-| `async/await` | `[implemented]`（语法 + 确定性求值） | `async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 可用；`await` 仅 async 上下文合法；并发仍用 `wang func`；状态机 / 调度器 / 取消 / 组合子 `[planned]`，见 §13 |
+| `async/await` | `[implemented]`（语法 + 普通同步求值）；单点续体为实验 | 普通 `async fn`/`await` 保持同步求值；[受限非阻塞 Task Join](resumable-task-join.md) 只通过显式启动；通用状态机、调度、组合子 `[planned]`，见 §13 |
 | Cranelift AOT | `[partial]` | `wang build` 与 `wang build-bin --backend native` 均严格生成原生可执行文件；`build-bin --backend vm` 显式打包解释器。见 [AOT](aot.md)。 |
 | Wasm 目标 | `[experimental]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |
 | 并行测试 `wang test` | `[implemented]`（基础） | `@test` 收集 + `-j` 并发，见 §14 |

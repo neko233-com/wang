@@ -11,6 +11,9 @@ use crate::driver::Build;
 const EMBEDDED_RUNTIME: &[u8] = include_bytes!("../assets/wang_wasm.wasm");
 
 pub fn build_wasm(build: &Build, out: Option<&Path>) -> Result<(), String> {
+    if build.program.uses_resumable_tasks() {
+        return Err("Task.LaunchResumable is not supported by the single-threaded WebAssembly runtime".into());
+    }
     let out_dir = out
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("build").join("wasm"));

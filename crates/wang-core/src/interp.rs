@@ -222,6 +222,8 @@ pub struct Vm<H: Host> {
     cancel_flag: Option<Arc<TaskCancellation>>,
     current_task: Option<i64>,
     fallible_task: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    ready_await: Option<(ExprId, bool)>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
@@ -264,6 +266,8 @@ impl<H: Host> Vm<H> {
             cancel_flag: None,
             current_task: None,
             fallible_task: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            ready_await: None,
             rng_state: seed | 1,
             #[cfg(not(target_arch = "wasm32"))]
             fs_grants: Arc::default(),
@@ -318,6 +322,19 @@ impl<H: Host> Vm<H> {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn load_resume_project(&mut self, project: Arc<CheckedProject>) {
+        // Known transitive callees cannot access globals. Do not replay
+        // unrelated initializers on wake; the native resume entry never does.
+        debug_assert!(self.in_worker && self.project.is_none() && project.uses_resumable_tasks());
+        self.project = Some(project);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn inject_ready_await(&mut self, ready: Option<(ExprId, bool)>) {
+        self.ready_await = ready;
+    }
+
     pub(crate) fn set_fallible_task(&mut self, enabled: bool) {
         self.fallible_task = enabled;
     }
@@ -461,6 +478,21 @@ impl<H: Host> Vm<H> {
         project: Arc<CheckedProject>,
         preserve_hot: bool,
     ) -> Result<(), Vec<Diagnostic>> {
+        #[cfg(target_arch = "wasm32")]
+        if project.uses_resumable_tasks() {
+            return Err(vec![Diagnostic::error_code(
+                None, Span::default(), "E_TASK_RESUME_TARGET",
+                "Task.LaunchResumable is not supported by the single-threaded WebAssembly runtime",
+            )]);
+        }
+        if preserve_hot && (project.uses_resumable_tasks()
+            || self.project.as_deref().is_some_and(CheckedProject::uses_resumable_tasks))
+        {
+            return Err(vec![Diagnostic::error_code(
+                None, Span::default(), "E_TASK_RESUME_TARGET",
+                "Task.LaunchResumable does not support hot reload",
+            )]);
+        }
         // Check before migrating state or evaluating any initializer.
         if let Some(allowed) = &self.allowed_modules {
             let denied: Vec<_> = referenced_modules(&project)
@@ -1115,6 +1147,74 @@ impl<H: Host> Vm<H> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ensure_scheduler(&mut self) -> Arc<crate::scheduler::Scheduler> {
+        self.scheduler.get_or_insert_with(|| {
+            let parallelism = std::thread::available_parallelism().map_or(1, |n| n.get());
+            crate::scheduler::Scheduler::new(parallelism, self.fs_grants.clone())
+        }).clone()
+    }
+
+    pub(crate) fn launch_resumable(
+        &mut self,
+        module: usize,
+        function: Value,
+        args: impl ExactSizeIterator<Item = Value>,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (function, args);
+            Err(RuntimeError::new(module, span, "Task.LaunchResumable is not supported by the single-threaded WebAssembly runtime"))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Value::Fn(target) = function else {
+                return Err(RuntimeError::new(module, span, "expected a named resumable worker"));
+            };
+            let program = self.project.clone().ok_or_else(|| RuntimeError::new(module, span, "no program loaded"))?;
+            let key = format!("m{}::{}", target.module, target.name);
+            let plan = program.continuation(&key).ok_or_else(|| RuntimeError::new(module, span, "missing checked continuation"))?;
+            if plan.slots.len() != args.len() || args.len() > crate::ir::RESUME_SLOTS {
+                return Err(RuntimeError::new(module, span, "invalid resumable capture count"));
+            }
+            // A valid awaited task must already belong to this VM's scheduler.
+            // In particular, preparing a frame never implicitly creates a pool.
+            let scheduler = self.scheduler.as_ref().ok_or_else(|| RuntimeError::new(module, span, "no scheduler for awaited Task"))?;
+            let mut awaited = None;
+            let mut slots = std::array::from_fn(|_| None);
+            for (index, arg) in args.enumerate() {
+                if index == plan.task_slot {
+                    awaited = Some(crate::builtins::resume_target(&arg, scheduler.identity(), module, span)?);
+                }
+                let captured = SendValue::from_value(&arg)
+                    .map_err(|message| RuntimeError::new(module, span, message))?;
+                use crate::ir::ResumeSlot;
+                let valid = match (&captured, plan.slots[index]) {
+                    (SendValue::Int(_) | SendValue::UInt(_) | SendValue::Float(_) | SendValue::Bool(_), ResumeSlot::Scalar)
+                    | (SendValue::Arc(_), ResumeSlot::RetainedArc) => true,
+                    (SendValue::Handle { name, .. }, ResumeSlot::Task) => name == "Task",
+                    (SendValue::Handle { name, id }, ResumeSlot::Channel) => name == "Channel" && *id > 0,
+                    _ => false,
+                };
+                if !valid {
+                    return Err(RuntimeError::new(module, span, "invalid resumable capture"));
+                }
+                slots[index] = Some(captured);
+            }
+            let awaited = awaited.ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?;
+            let await_id = plan.await_id;
+            let (id, cancel) = crate::builtins::create_task_state(None, None, scheduler.identity());
+            if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, await_id, id, cancel) {
+                crate::builtins::register_resume(awaited, id, frame);
+            } else {
+                crate::builtins::task_mark_failed(id);
+                crate::builtins::task_finish(id);
+            }
+            Ok(crate::builtins::task_object(id))
+        }
+    }
+
     pub(crate) fn launch_task(
         &mut self,
         module: usize,
@@ -1141,9 +1241,9 @@ impl<H: Host> Vm<H> {
         }
         let cancel = token.as_ref().and_then(crate::builtins::token_flag_value);
         let parent = if scoped { self.current_task } else { None };
-        let (task_id, flag) = crate::builtins::create_task_state(cancel, parent);
         #[cfg(target_arch = "wasm32")]
         {
+            let (task_id, flag) = crate::builtins::create_task_state(cancel, parent);
             let _ = &values;
             self.coroutines.push_back(WebCoroutine {
                 module: target.module,
@@ -1153,23 +1253,15 @@ impl<H: Host> Vm<H> {
                 cancel: Some(flag),
                 fallible,
             });
+            Ok(crate::builtins::task_object(task_id))
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(program) = self.project.clone() else {
                 return Err(RuntimeError::new(module, span, "no program loaded"));
             };
-            let scheduler = match &self.scheduler {
-                Some(scheduler) => scheduler.clone(),
-                None => {
-                    let parallelism = std::thread::available_parallelism()
-                        .map(|n| n.get())
-                        .unwrap_or(1);
-                    let scheduler = crate::scheduler::Scheduler::new(parallelism, self.fs_grants.clone());
-                    self.scheduler = Some(scheduler.clone());
-                    scheduler
-                }
-            };
+            let scheduler = self.ensure_scheduler();
+            let (task_id, flag) = crate::builtins::create_task_state(cancel, parent, scheduler.identity());
             scheduler.submit_task(
                 program,
                 target.module,
@@ -1180,8 +1272,8 @@ impl<H: Host> Vm<H> {
                 fallible,
             );
             let _ = args;
+            Ok(crate::builtins::task_object(task_id))
         }
-        Ok(crate::builtins::task_object(task_id))
     }
 
     fn expr_type(&self, id: ExprId) -> Type {
@@ -1292,6 +1384,11 @@ impl<H: Host> Vm<H> {
                     Inputs::Constant(bits) => Ok(int_value(bits, &ty)),
                     Inputs::AwaitSync(inner) => self.eval(module, scopes, inner),
                     Inputs::AwaitTaskJoin(join) => {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if self.ready_await.is_some_and(|(id, _)| id == expr.id) {
+                            self.check_cancelled(module, join.join_span)?;
+                            return Ok(Value::Bool(self.ready_await.take().expect("checked result").1));
+                        }
                         let task = self.eval(module, scopes, join.task)?;
                         crate::builtins::call_task_method(self, "Join", &task, module, join.join_span)
                     }

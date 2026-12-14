@@ -458,6 +458,7 @@ struct Runtime {
     task_spawn: RuntimeId,
     task_spawn_scoped: RuntimeId,
     task_spawn_fallible: RuntimeId,
+    task_spawn_resumable: RuntimeId,
     task_spawn_detached: RuntimeId,
     task_drain: RuntimeId,
     task_cancel: RuntimeId,
@@ -677,6 +678,11 @@ impl Runtime {
                 &[types::I64, types::I64, types::I64],
                 &[types::I64],
             )?,
+            task_spawn_resumable: declare(
+                "wang_task_spawn_resumable",
+                &[ptr, types::I64, types::I64, types::I64, types::I64, types::I64],
+                &[types::I64],
+            )?,
             task_spawn_detached: declare(
                 "wang_task_spawn_detached",
                 &[types::I64, types::I64],
@@ -871,6 +877,7 @@ struct FnState {
     loops: Vec<(LoopId, LoopTargets)>,
     cancel_block: Option<Block>,
     fallible_task_frame: bool,
+    ready_await: Option<(u32, Value)>,
     /// String/handle values this statement lowering allocated itself (string
     /// literals and interpolation results). They are freed as soon as a
     /// consuming operation copies them, so loops no longer accumulate one
@@ -887,6 +894,7 @@ impl FnState {
             loops: Vec::new(),
             cancel_block: None,
             fallible_task_frame: false,
+            ready_await: None,
             temps: HashSet::new(),
         }
     }
@@ -1006,6 +1014,7 @@ struct AotCompiler<'a> {
     thunks: String,
     thunk_count: u32,
     thunk_ids: HashMap<String, FuncId>,
+    resume_thunk_ids: HashMap<String, FuncId>,
     test_mode: bool,
     test_entries: Vec<(String, String)>,
 }
@@ -1031,6 +1040,13 @@ impl<'a> AotCompiler<'a> {
             Some(raw) => parse_target(raw)?,
             None => host.clone(),
         };
+        if program.uses_resumable_tasks()
+            && (target.operating_system != OperatingSystem::Windows
+                || target.architecture != target_lexicon::Architecture::X86_64
+                || target.environment != target_lexicon::Environment::Msvc)
+        {
+            return Err("Task.LaunchResumable native execution is only supported on Windows x64 MSVC".into());
+        }
         let cross = target != host;
         let mut flag_builder = settings::builder();
         if fast_compile {
@@ -1078,6 +1094,7 @@ impl<'a> AotCompiler<'a> {
             thunks: String::new(),
             thunk_count: 0,
             thunk_ids: HashMap::new(),
+            resume_thunk_ids: HashMap::new(),
             test_mode,
             test_entries,
         };
@@ -1236,7 +1253,7 @@ impl<'a> AotCompiler<'a> {
             {
                 let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
                 let mut state = FnState::new();
-                self.compile_function_body(&mut builder, &mut state, &f)?;
+                self.compile_function_body(&mut builder, &mut state, &f, None)?;
                 builder.seal_all_blocks();
                 builder.finalize(self.module.target_config());
             }
@@ -1262,6 +1279,7 @@ impl<'a> AotCompiler<'a> {
         builder: &mut FunctionBuilder,
         state: &mut FnState,
         f: &FnDef,
+        await_id: Option<u32>,
     ) -> Result<(), String> {
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
@@ -1287,6 +1305,9 @@ impl<'a> AotCompiler<'a> {
             index += 1;
             let var = state.bind(builder, name, ct);
             builder.def_var(var, param);
+        }
+        if let Some(id) = await_id {
+            state.ready_await = Some((id, builder.block_params(entry)[index]));
         }
         if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {
             self.compile_block(builder, state, body)?;
@@ -1686,11 +1707,165 @@ impl<'a> AotCompiler<'a> {
         Ok(id)
     }
 
+    fn resume_thunk(&mut self, key: &str) -> Result<FuncId, String> {
+        use wang_core::ir::{ResumeSlot, RESUME_SLOTS};
+        if let Some(id) = self.resume_thunk_ids.get(key) { return Ok(*id); }
+        let plan = self.program.continuation(key).cloned().ok_or("AOT missing checked continuation")?;
+        let f = self.program.functions.get(key).cloned().ok_or("AOT missing async worker")?;
+        let mut body_sig = self.funcs.get(key).ok_or("AOT missing emitted async worker")?.1.clone();
+        body_sig.params.push(AbiParam::new(types::I8));
+        let n = self.thunk_count;
+        self.thunk_count += 1;
+        let body = self.module.declare_function(&format!("wang_resume_body_{n}"), Linkage::Local, &body_sig)
+            .map_err(|e| format!("cannot declare resume body: {e}"))?;
+        let mut ctx = Context::new();
+        ctx.func = cranelift_codegen::ir::Function::with_name_signature(
+            UserFuncName::user(0, body.as_u32()), body_sig,
+        );
+        let mut func_ctx = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+            self.compile_function_body(&mut builder, &mut FnState::new(), &f, Some(plan.await_id))?;
+            builder.seal_all_blocks();
+            builder.finalize(self.module.target_config());
+        }
+        self.module.define_function(body, &mut ctx)
+            .map_err(|e| format!("cannot define resume body: {e:?}"))?;
+
+        let ptr = self.module.target_config().pointer_type();
+        let mut sig = Signature::new(self.call_conv);
+        sig.params.extend([AbiParam::new(ptr), AbiParam::new(types::I64)]);
+        let id = self.module.declare_function(&format!("wang_resume_thunk_{n}"), Linkage::Local, &sig)
+            .map_err(|e| format!("cannot declare resume thunk: {e}"))?;
+        let mut ctx = Context::new();
+        ctx.func = cranelift_codegen::ir::Function::with_name_signature(
+            UserFuncName::user(0, id.as_u32()), sig,
+        );
+        let mut func_ctx = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+            let entry = builder.create_block();
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+            let raw = builder.block_params(entry)[0];
+            let result = builder.block_params(entry)[1];
+            let mut args = Vec::with_capacity(RESUME_SLOTS + 1);
+            for (i, (_, ty)) in f.params.iter().enumerate() {
+                let bits = builder.ins().load(types::I64, MemFlagsData::trusted(), raw, (i * 8) as i32);
+                args.push(match cl_type(ty)?.ok_or("void resumable slot")?.ir() {
+                    types::I64 => bits,
+                    types::I8 => builder.ins().ireduce(types::I8, bits),
+                    types::F64 => builder.ins().bitcast(types::F64, MemFlagsData::new(), bits),
+                    _ => return Err(format!("unsupported resumable slot type {ty}")),
+                });
+            }
+            let discard = builder.ins().icmp_imm_s(IntCC::Equal, result, 2);
+            let check = builder.create_block();
+            let invoke = builder.create_block();
+            let release = builder.create_block();
+            builder.ins().brif(discard, release, &[], check, &[]);
+            builder.switch_to_block(check);
+            let flag = self.call_runtime(&mut builder, self.runtime.cancel_check, &[])
+                .expect("cancel check returns a flag");
+            let cancelled = builder.ins().icmp_imm_s(IntCC::NotEqual, flag, 0);
+            builder.ins().brif(cancelled, release, &[], invoke, &[]);
+            builder.switch_to_block(invoke);
+            args.push(builder.ins().ireduce(types::I8, result));
+            let target = self.module.declare_func_in_func(body, builder.func);
+            builder.ins().call(target, &args);
+            builder.ins().jump(release, &[]);
+            builder.switch_to_block(release);
+            for (slot, &arg) in plan.slots.iter().zip(&args) {
+                if *slot == ResumeSlot::RetainedArc {
+                    self.own(&mut builder, 222, arg, None);
+                }
+            }
+            builder.ins().return_(&[]);
+            builder.seal_all_blocks();
+            builder.finalize(self.module.target_config());
+        }
+        self.module.define_function(id, &mut ctx)
+            .map_err(|e| format!("cannot define resume thunk: {e:?}"))?;
+        self.resume_thunk_ids.insert(key.to_owned(), id);
+        Ok(id)
+    }
+
+    fn emit_resume_launch(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState, args: &[Expr],
+    ) -> Result<Value, String> {
+        use wang_core::ir::{ResumeSlot, RESUME_SLOTS};
+        let (worker, captures) = args.split_first().ok_or("missing checked async worker")?;
+        let key = self.fn_key_of(worker).ok_or("unresolved resumable worker")?;
+        let plan = self.program.continuation(&key).cloned().ok_or("missing checked resume plan")?;
+        let params = self.program.functions[&key].params.clone();
+        if captures.len() != plan.slots.len() { return Err("resumable capture count mismatch".into()); }
+        let zero = builder.ins().iconst(types::I64, 0);
+        let mut values = [zero; RESUME_SLOTS];
+        for (i, (expr, (_, ty))) in captures.iter().zip(&params).enumerate() {
+            let raw = self.expr(builder, state, expr)?;
+            let value = self.coerce(builder, raw, cl_type(ty)?.ok_or("void resumable slot")?);
+            values[i] = match builder.func.dfg.value_type(value) {
+                types::I64 => value,
+                types::I8 => self.bool_widen(builder, value),
+                types::F64 => builder.ins().bitcast(types::I64, MemFlagsData::new(), value),
+                _ => return Err(format!("unsupported resumable capture {ty}")),
+            };
+        }
+        // Expired weak upgrades or uninitialized handles must not enter an
+        // owned frame. Check all slots before retaining even the first Arc.
+        let mut invalid = None;
+        for (i, slot) in plan.slots.iter().enumerate() {
+            if *slot != ResumeSlot::Scalar {
+                let empty = builder.ins().icmp_imm_s(IntCC::Equal, values[i], 0);
+                invalid = Some(invalid.map_or(empty, |old| builder.ins().bor(old, empty)));
+            }
+        }
+        if let Some(invalid) = invalid {
+            let reject = builder.create_block();
+            let valid = builder.create_block();
+            builder.ins().brif(invalid, reject, &[], valid, &[]);
+            builder.switch_to_block(reject);
+            self.emit_fail(builder, "invalid resumable capture")?;
+            builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
+            builder.switch_to_block(valid);
+        }
+        // Capture evaluation is proven pure. Retain only initialized slots after
+        // the final raw read; ownership transfers iff registration returns nonzero.
+        for (i, slot) in plan.slots.iter().enumerate() {
+            if *slot == ResumeSlot::RetainedArc {
+                values[i] = self.own(builder, 221, values[i], None);
+            }
+        }
+        let thunk = self.resume_thunk(&key)?;
+        let thunk = self.module.declare_func_in_func(thunk, builder.func);
+        let entry = builder.ins().func_addr(self.module.target_config().pointer_type(), thunk);
+        let task = self.call_runtime(builder, self.runtime.task_spawn_resumable,
+            &[entry, values[plan.task_slot], values[0], values[1], values[2], values[3]])
+            .ok_or("resumable registration returned no handle")?;
+        let failed = builder.ins().icmp_imm_s(IntCC::Equal, task, 0);
+        let reject = builder.create_block();
+        let done = builder.create_block();
+        builder.ins().brif(failed, reject, &[], done, &[]);
+        builder.switch_to_block(reject);
+        for (i, slot) in plan.slots.iter().enumerate() {
+            if *slot == ResumeSlot::RetainedArc {
+                self.own(builder, 222, values[i], None);
+            }
+        }
+        self.emit_fail(builder, "cannot register resumable Task")?;
+        // The regular fail hook exits or longjmps to the harness. Never allow
+        // a backend to use a zero handle if a future hook accidentally returns.
+        builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
+        builder.switch_to_block(done);
+        Ok(task)
+    }
+
     fn drain_workers(&mut self, builder: &mut FunctionBuilder) {
         // A dropped handle does not detach its task from the process lifetime.
         if [
             self.runtime.task_spawn_detached, self.runtime.task_spawn,
             self.runtime.task_spawn_scoped, self.runtime.task_spawn_fallible,
+            self.runtime.task_spawn_resumable,
         ].into_iter()
             .any(|id| matches!(id, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some())) {
             self.call_runtime(builder, self.runtime.task_drain, &[]);
@@ -2202,8 +2377,14 @@ impl<'a> AotCompiler<'a> {
                     Inputs::Constant(bits) => builder.ins().iconst(types::I64, bits),
                     Inputs::AwaitSync(inner) => self.expr(builder, state, inner)?,
                     Inputs::AwaitTaskJoin(join) => {
-                        let task = self.expr(builder, state, join.task)?;
-                        self.task_method(builder, state, "Join", task, &[])?
+                        if let Some((_, result)) = state.ready_await.filter(|(id, _)| *id == expr.id) {
+                            // A resumed Bool is still a cancellation delivery boundary.
+                            self.emit_cancel_check(builder, state)?;
+                            result
+                        } else {
+                            let task = self.expr(builder, state, join.task)?;
+                            self.task_method(builder, state, "Join", task, &[])?
+                        }
                     }
                     Inputs::StopOn(stop, left, right) => self.logical(builder, state, left, right, stop)?,
                     Inputs::Unary(operator, inner) => {
@@ -3849,6 +4030,9 @@ impl<'a> AotCompiler<'a> {
             let [task] = args else { return Err("AOT Task.Join requires one argument".into()); };
             let receiver = self.expr(builder, state, task)?;
             return self.task_method(builder, state, "Join", receiver, &[]);
+        }
+        if name == "Task.LaunchResumable" {
+            return self.emit_resume_launch(builder, state, args);
         }
         if matches!(name, "Task.Launch" | "Task.LaunchWith" | "Task.LaunchScoped" | "Task.LaunchFallible") {
             let fn_pos = if name == "Task.LaunchWith" { 1 } else { 0 };

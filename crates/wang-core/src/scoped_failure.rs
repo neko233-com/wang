@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{Block, Expr, ExprKind, Stmt, StrSeg};
-use crate::checker::{CheckedProject, FnDef};
+use crate::checker::{CheckedProject, FnDef, Res};
 use crate::ir::{Call, CallTarget};
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
@@ -12,6 +12,7 @@ pub(crate) struct Root {
     pub module: usize,
     pub span: Span,
     pub target: String,
+    pub resume_await: Option<crate::ast::ExprId>,
 }
 
 pub(crate) fn check(
@@ -25,10 +26,11 @@ pub(crate) fn check(
         let mut scan = Scan {
             project,
             todo: vec![root.target.clone()],
+            resume_await: root.resume_await,
         };
         let mut visited = BTreeSet::new();
         while let Some(key) = scan.todo.pop() {
-            if checked.contains(&key) || !visited.insert(key.clone()) {
+            if !visited.insert(key.clone()) {
                 continue;
             }
             let result = match project.functions.get(&key) {
@@ -39,8 +41,9 @@ pub(crate) fn check(
                 diagnostics.push(Diagnostic::error_code(
                     Some(project.modules[root.module].source.clone()),
                     root.span,
-                    "E_TASK_FAILURE_UNPROVEN",
-                    format!("`Task.LaunchFallible` cannot prove a closed Panic return path through `{key}`: {why}"),
+                    if root.resume_await.is_some() { "E_TASK_RESUME_UNPROVEN" } else { "E_TASK_FAILURE_UNPROVEN" },
+                    format!("`{}` cannot prove a closed Panic return path through `{key}`: {why}",
+                        if root.resume_await.is_some() { "Task.LaunchResumable" } else { "Task.LaunchFallible" }),
                 ));
                 break;
             }
@@ -57,6 +60,7 @@ pub(crate) fn check(
 struct Scan<'a> {
     project: &'a CheckedProject,
     todo: Vec<String>,
+    resume_await: Option<crate::ast::ExprId>,
 }
 
 fn own(ty: &Type) -> bool {
@@ -69,7 +73,7 @@ fn own(ty: &Type) -> bool {
 impl Scan<'_> {
     fn function(&mut self, f: &FnDef, entry: bool) -> Result<(), String> {
         if f.is_extern
-            || f.is_async
+            || (f.is_async && !(entry && self.resume_await.is_some()))
             || !f.type_params.is_empty()
             || own(&f.ret)
             || f.params
@@ -135,8 +139,18 @@ impl Scan<'_> {
     }
 
     fn expr(&mut self, e: &Expr, local: bool) -> Result<(), String> {
+        if self.resume_await == Some(e.id) {
+            return Ok(()); // checked Task join is supplied by the scheduler, never called
+        }
         let ty = &self.project.types[e.id as usize];
         let res = &self.project.resolutions[e.id as usize];
+        if self.resume_await.is_some() && (
+            matches!(res, Res::Global { .. } | Res::StructCtor { .. })
+                || matches!(e.kind, ExprKind::BytesLit(_) | ExprKind::Index { .. } | ExprKind::Array(..) | ExprKind::StructLit { .. })
+                || matches!(ty, Type::Arc(_)) && crate::ir::ContinuationPlan::slot(ty).is_none()
+        ) {
+            return Err("globals and unguarded aggregate operations are outside the resumable tail".into());
+        }
         if own(ty)
             && !(matches!(e.kind, ExprKind::Ident(_))
                 || (local && matches!(e.kind, ExprKind::Call { .. })))
@@ -152,12 +166,21 @@ impl Scan<'_> {
                     CallTarget::Function { module, name, is_extern: false } => {
                         let key = format!("m{module}::{name}");
                         let target = self.project.functions.get(&key).ok_or("unresolved helper")?;
+                        if target.is_async || (self.resume_await.is_some() && !target.take_params.is_empty()) {
+                            return Err("async or take-parameter helper is outside this closed return graph".into());
+                        }
                         if own(&target.ret) || target.params.iter().any(|(_, ty)| own(ty)) {
                             return Err("owned helper arguments or result lack a checked temporary cleanup edge".into());
                         }
                         self.todo.push(key);
                     }
-                    CallTarget::Simd(_) => {}
+                    CallTarget::Simd(_) if self.resume_await.is_none() => {}
+                    CallTarget::Builtin("Task.LaunchFallible" | "Assert" | "AssertEq" | "AssertNe"
+                        | "Time.SleepMs" | "Channel.Create" | "Channel.Buffered" | "Channel.Select" | "Channel.Unlimited")
+                        if self.resume_await.is_some() =>
+                    {
+                        return Err("nested tasks, assertions, sleeps and channel creation are outside the resumable tail".into());
+                    }
                     CallTarget::Builtin("Task.LaunchFallible") => {
                         // This named worker is independently checked at its own
                         // launch site, not executed in the current frame.
@@ -174,7 +197,9 @@ impl Scan<'_> {
                         | "Channel.Select" | "Channel.Unlimited" | "Time.NowMs" | "Time.SleepMs") => {}
                     CallTarget::Builtin("Arc.New") if local => {}
                     CallTarget::BuiltinMethod { name, receiver } if match &self.project.types[receiver.id as usize] {
-                        Type::Task | Type::Channel(_) => true,
+                        Type::Task | Type::Channel(_) if self.resume_await.is_none() => true,
+                        Type::Task => matches!(name, "IsDone" | "IsCompleted" | "IsCancelled" | "IsFailed"),
+                        Type::Channel(_) => name == "TrySend",
                         Type::Arc(_) => matches!(name, "Get" | "StrongCount") || (name == "Clone" && local),
                         _ => false,
                     } => {}

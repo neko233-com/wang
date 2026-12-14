@@ -36,6 +36,8 @@ pub(crate) struct Scheduler {
     state: Arc<State>,
     parallelism: usize,
     workers: AtomicUsize,
+    resumable: AtomicUsize,
+    identity: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,6 +50,43 @@ struct Job {
     cancel: Option<Arc<crate::builtins::TaskCancellation>>,
     task_id: Option<i64>,
     fallible: bool,
+    resume: Option<(crate::ast::ExprId, bool)>,
+    ticket: FinishGuard,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ResumeJob {
+    // Drop captures before publishing terminal outcome. The ticket remains
+    // owned until even the terminal delivery (and its wakeups) has finished.
+    captures: [Option<SendValue>; crate::ir::RESUME_SLOTS],
+    program: Arc<CheckedProject>,
+    module: usize,
+    name: String,
+    await_id: crate::ast::ExprId,
+    id: i64,
+    cancel: Arc<crate::builtins::TaskCancellation>,
+    ticket: FinishGuard,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ResumeJob {
+    pub(crate) fn ready(self, value: bool) {
+        let scheduler = self.ticket.0.clone();
+        scheduler.enqueue(Job {
+            scheduler: scheduler.clone(), program: self.program, module: self.module,
+            name: self.name, args: self.captures.into_iter().flatten().collect(),
+            cancel: Some(self.cancel), task_id: Some(self.id), fallible: true,
+            resume: Some((self.await_id, value)), ticket: self.ticket,
+        });
+    }
+
+    pub(crate) fn discard(self) {
+        drop(self.captures);
+        let mut ticket = self.ticket;
+        ticket.release_slot();
+        crate::builtins::task_finish(self.id);
+        drop(ticket);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -61,17 +100,35 @@ impl Scheduler {
             done: Condvar::new(),
         });
         let rx = Arc::new(Mutex::new(rx));
-        for index in 0..parallelism {
-            spawn_worker(rx.clone(), state.clone(), index);
+        let mut workers = 0;
+        for _ in 0..parallelism {
+            if spawn_worker(rx.clone(), state.clone(), workers) { workers += 1; }
         }
+        static NEXT_SCHEDULER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Arc::new(Self {
             fs_grants,
             tx,
             rx,
             state,
             parallelism,
-            workers: AtomicUsize::new(parallelism),
+            workers: AtomicUsize::new(workers),
+            resumable: AtomicUsize::new(0),
+            identity: NEXT_SCHEDULER.fetch_add(1, Ordering::Relaxed),
         })
+    }
+
+    pub(crate) fn identity(&self) -> u64 { self.identity }
+
+    pub(crate) fn prepare_resume(
+        self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
+        captures: [Option<SendValue>; crate::ir::RESUME_SLOTS], await_id: crate::ast::ExprId,
+        id: i64, cancel: Arc<crate::builtins::TaskCancellation>,
+    ) -> Option<ResumeJob> {
+        self.resumable.try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            (count < crate::ir::MAX_RESUMABLE_TASKS).then_some(count + 1)
+        }).ok()?;
+        self.state.pending.fetch_add(1, Ordering::SeqCst);
+        Some(ResumeJob { captures, program, module, name, await_id, id, cancel, ticket: FinishGuard(self.clone(), true) })
     }
 
     pub(crate) fn parallelism(&self) -> usize {
@@ -135,9 +192,28 @@ impl Scheduler {
             cancel,
             task_id,
             fallible,
+            resume: None,
+            ticket: FinishGuard(self.clone(), false),
         };
-        if self.tx.send(job).is_err() {
-            self.finish();
+        self.enqueue(job);
+    }
+
+    fn enqueue(&self, job: Job) {
+        let rejected = if self.workers.load(Ordering::SeqCst) == 0 {
+            Some(job)
+        } else {
+            self.tx.send(job).err().map(|failure| failure.0)
+        };
+        if let Some(Job { args, task_id, mut ticket, .. }) = rejected {
+            drop(args);
+            ticket.release_slot();
+            if let Some(id) = task_id {
+                crate::builtins::task_mark_failed(id);
+                crate::builtins::task_finish(id);
+            } else {
+                eprintln!("[wang] could not admit a coroutine");
+            }
+            drop(ticket);
         }
     }
 
@@ -164,10 +240,18 @@ impl Scheduler {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct FinishGuard(Arc<Scheduler>);
+struct FinishGuard(Arc<Scheduler>, bool);
+#[cfg(not(target_arch = "wasm32"))]
+impl FinishGuard {
+    fn release_slot(&mut self) {
+        if std::mem::take(&mut self.1) { self.0.resumable.fetch_sub(1, Ordering::SeqCst); }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for FinishGuard {
     fn drop(&mut self) {
+        self.release_slot();
         self.0.finish();
     }
 }
@@ -209,9 +293,11 @@ fn worker_loop(
                 Err(_) => return,
             }
         };
-        let _guard = FinishGuard(job.scheduler.clone());
-        let _task_guard = TaskFinishGuard(job.task_id);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = job.ticket;
+        let task_id = job.task_id;
+        let resumable = job.resume.is_some();
+        let _task_guard = TaskFinishGuard(task_id);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let mut vm = Vm::<StdHost>::new(StdHost::new());
             vm.attach_scheduler(job.scheduler.clone());
             vm.mark_worker();
@@ -225,7 +311,10 @@ fn worker_loop(
                     .as_ref()
                     .is_some_and(|flag| flag.is_cancelled())
             };
-            if let Err(diagnostics) = vm.load(job.program, false) {
+            if resumable && cancelled() { return; }
+            if resumable {
+                vm.load_resume_project(job.program);
+            } else if let Err(diagnostics) = vm.load(job.program, false) {
                 if !cancelled() {
                     for diagnostic in diagnostics {
                         eprintln!("[wang] coroutine load error: {}", diagnostic.message);
@@ -234,9 +323,13 @@ fn worker_loop(
                 return;
             }
             vm.set_fallible_task(job.fallible);
+            vm.inject_ready_await(job.resume);
             let args = job.args.into_iter().map(SendValue::into_value).collect();
             if let Err(diagnostics) = vm.run_function(job.module, &job.name, args) {
                 if !cancelled() {
+                    if resumable {
+                        crate::builtins::task_mark_failed(task_id.expect("resumable job id"));
+                    }
                     for diagnostic in diagnostics {
                         if diagnostic.code.as_deref() == Some("E_TASK_PANIC") { continue; }
                         eprintln!(
@@ -248,7 +341,11 @@ fn worker_loop(
             }
         }));
         if result.is_err() {
+            if resumable {
+                crate::builtins::task_mark_failed(task_id.expect("resumable job id"));
+            }
             eprintln!("[wang] a coroutine panicked");
         }
+        guard.release_slot();
     }
 }

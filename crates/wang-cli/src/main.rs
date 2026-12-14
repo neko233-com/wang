@@ -594,6 +594,9 @@ fn cmd_run(
     let mut cache = watch.then(ParseCache::default);
     let first_build = compile_with_cache(path, module_profile, cache.as_mut())
         .map_err(|_| "build failed".to_string())?;
+    if watch && first_build.program.uses_resumable_tasks() {
+        return Err("Task.LaunchResumable does not support hot reload (--watch)".into());
+    }
     let mut vm = Vm::new(StdHost::with_args(args));
     vm.set_allowed_modules(first_build.allowed_modules.as_ref());
     if let Err(diags) = vm.load(first_build.program.clone(), false) {
@@ -643,6 +646,9 @@ fn cmd_run(
 
 fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String> {
     let first = wang_core::wanglib::open(path)?;
+    if watch && first.program.uses_resumable_tasks() {
+        return Err("Task.LaunchResumable does not support hot reload (--watch)".into());
+    }
     eprintln!(
         "[wanglib] installed {} v{} ({} module(s), entry {})",
         first.name,

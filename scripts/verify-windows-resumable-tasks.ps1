@@ -1,0 +1,116 @@
+#requires -Version 7.4
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Wang, [ValidateRange(1, 50)][int]$Rounds = 5)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
+    throw 'Windows x64 with MSVC and the Windows SDK is required.'
+}
+$exe = (Resolve-Path -LiteralPath $Wang).Path
+$root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
+$fixtures = "$root/crates/wang-cli/tests/support"
+$work = [IO.Directory]::CreateDirectory("$root/build/resumable-task-verify/$([guid]::NewGuid().ToString('N'))").FullName
+$lf = [string][char]10
+
+function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDirectory) {
+    $si = [Diagnostics.ProcessStartInfo]::new($Application)
+    $si.WorkingDirectory = $WorkingDirectory
+    $si.UseShellExecute = $false
+    $si.CreateNoWindow = $true
+    $si.RedirectStandardOutput = $true
+    $si.RedirectStandardError = $true
+    $si.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $si.StandardErrorEncoding = [Text.Encoding]::UTF8
+    foreach ($arg in $Arguments) { $si.ArgumentList.Add($arg) }
+    return [Diagnostics.Process]::Start($si)
+}
+
+function Stop-Child([Diagnostics.Process]$Process) {
+    if (!$Process.HasExited) { $Process.Kill($true) }
+    $Process.Dispose()
+}
+
+function Complete([Diagnostics.Process]$Process, $Output, $ErrorOutput) {
+    if (!$Process.WaitForExit(30000)) { throw 'Resumable test exceeded its deadline.' }
+    $stderr = $ErrorOutput.Result.Replace("`r`n", $lf)
+    if ($Process.ExitCode -ne 0) { throw "Resumable test exited $($Process.ExitCode): $stderr" }
+    return @{ Out = $Output.Result.Replace("`r`n", $lf); Err = $stderr }
+}
+
+function Read-Marker([Diagnostics.Process]$Process, [string]$Expected) {
+    $read = $Process.StandardOutput.ReadLineAsync()
+    if (!$read.Wait(10000)) { throw "Timed out waiting for $Expected phase marker" }
+    if ($read.Result -cne $Expected) {
+        $Process.Refresh()
+        $detail = if ($Process.HasExited) { $Process.StandardError.ReadToEnd() } else { '' }
+        throw "Missing $Expected phase marker: '$($read.Result)' $detail"
+    }
+}
+
+function Get-Ids([Diagnostics.Process]$Process) {
+    $Process.Refresh()
+    return @($Process.Threads | ForEach-Object { $_.Id } | Sort-Object)
+}
+
+$previous = $env:WANG_AOT_CC
+try {
+    foreach ($mode in 'VM', 'PE', 'Hosted') {
+        $env:WANG_AOT_CC = if ($mode -eq 'Hosted') { '1' } else { $null }
+        foreach ($spec in 'join', 'race', 'limit_drain', 'workers') {
+            $stem = "resumable_task_$spec"
+            $source = "$fixtures/$stem.wang"
+            $app = $exe
+            $arguments = @('run', $source)
+            if ($mode -ne 'VM') {
+                $destination = "$work/$mode-$spec"
+                & $exe build $source --out $destination --no-plugins | Out-Host
+                $pack = Get-Content -LiteralPath "$destination/wang.pack.json" -Raw | ConvertFrom-Json -AsHashtable
+                if ($pack.target -cne 'bin-aot' -or [bool]$pack.retention.pe_runtime -ne ($mode -eq 'PE')) {
+                    throw "Unexpected $mode linker or artifact kind"
+                }
+                $app = "$destination/$stem.exe"
+                $arguments = @()
+            }
+            if ($spec -eq 'workers') {
+                $state = [IO.Directory]::CreateDirectory("$work/$mode-state").FullName
+                $proc = Launch $app $arguments $state
+                try {
+                    Read-Marker $proc 'baseline'
+                    $before = Get-Ids $proc
+                    if ($before.Count -lt 2) { throw "Missing operating-system target worker in $mode" }
+                    [IO.File]::WriteAllText("$state/resume-stage-one", '')
+                    Read-Marker $proc 'dormant'
+                    $after = Get-Ids $proc
+                    if (Compare-Object $before $after) {
+                        throw "$mode changed actual OS thread identities at 128 dormant frames: $($before -join ',') -> $($after -join ',')"
+                    }
+                    [IO.File]::WriteAllText("$state/resume-stage-two", '')
+                    $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
+                    if ($got.Out -cne ("released" + $lf) -or $got.Err.Length -ne 0) {
+                        throw "$mode unexpected dormant release output: $($got.Out) / $($got.Err)"
+                    }
+                    "$mode OS threads at baseline -> 128 dormant: $($before.Count) -> $($after.Count), identical thread IDs."
+                } finally { Stop-Child $proc }
+                continue
+            }
+            $want = switch ($spec) {
+                'join' { @{ Out = "42`n5`n5`n3`n7`n13`nresumed-and-clean`n"; Err = "wang: task panic: resumable-target-failure`nwang: task panic: division by zero`n" } }
+                'race' { @{ Out = "100 single deliveries`n"; Err = '' } }
+                'limit_drain' { @{ Out = "main-return`n42`n"; Err = '' } }
+            }
+            $count = if ($spec -eq 'race') { $Rounds } else { 1 }
+            for ($i = 0; $i -lt $count; $i++) {
+                $proc = Launch $app $arguments $work
+                try {
+                    $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
+                    if ($got.Out -cne $want.Out -or $got.Err -cne $want.Err) {
+                        throw "$mode $spec output mismatch: $($got.Out) / $($got.Err)"
+                    }
+                } finally { Stop-Child $proc }
+            }
+        }
+        "$($mode): exact readiness, cancellation, trap, admission, and process drain; $($Rounds * 100) readiness/cancel races."
+    }
+} finally {
+    $env:WANG_AOT_CC = $previous
+}

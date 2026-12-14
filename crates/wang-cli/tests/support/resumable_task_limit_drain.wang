@@ -1,0 +1,38 @@
+fn blocked(gate: Channel<int>) {
+    gate.Receive();
+}
+
+async fn dropped_handle(target: Task, owner: Arc<int>, marker: int) {
+    let ok = await target.Join();
+    if ok {
+        Io.Println(owner.Get() + marker);
+    }
+}
+
+fn main() {
+    let gate: Channel<int> = Channel.Create(1);
+    let frames: Channel<Task> = Channel.Create(256);
+    let owner = Arc.New(40);
+    let baseline = owner.StrongCount();
+    let target = Task.Launch(blocked, gate);
+    for i in 0..256 {
+        let frame = Task.LaunchResumable(dropped_handle, target, owner, i);
+        Assert(!frame.IsDone());
+        frames.Send(frame);
+    }
+    let excess = Task.LaunchResumable(dropped_handle, target, owner, 91);
+    Assert(excess.IsFailed());
+    Assert(!excess.Join());
+    Assert(!excess.Cancel());
+    AssertEq(owner.StrongCount(), baseline + 256);
+    for i in 0..256 {
+        let frame = frames.Receive();
+        Assert(frame.Cancel());
+        Assert(frame.IsCancelled());
+    }
+    AssertEq(owner.StrongCount(), baseline);
+    Task.LaunchResumable(dropped_handle, target, owner, 2);
+    Io.Println("main-return");
+    gate.Send(1);
+    // Do not join the target or the continuation; program exit must drain both.
+}
