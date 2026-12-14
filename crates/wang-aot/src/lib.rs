@@ -1747,6 +1747,18 @@ impl<'a> AotCompiler<'a> {
     /// Emit the test-harness `main`: call every selected `@test` function
     /// through the C runtime's per-case isolation wrapper, OR-ing the
     /// per-case status into the process exit code.
+    // Private native-test images return Stop before accumulation or the
+    // next case's reset. Only the old 0/1 decisions may reach the OR.
+    fn branch_on_case_stop(builder: &mut FunctionBuilder, status: Value) {
+        let stop = builder.create_block();
+        let next = builder.create_block();
+        let sealed = builder.ins().icmp_imm_s(IntCC::Equal, status, 86);
+        builder.ins().brif(sealed, stop, &[], next, &[]);
+        builder.switch_to_block(stop);
+        builder.ins().return_(&[status]);
+        builder.switch_to_block(next);
+    }
+
     fn emit_test_main(&mut self) -> Result<(), String> {
         let ptr = self.module.target_config().pointer_type();
         let mut sig = Signature::new(self.call_conv);
@@ -1771,16 +1783,28 @@ impl<'a> AotCompiler<'a> {
 
             self.capture_host_args(&mut builder, entry)?;
             let mut acc = builder.ins().iconst(types::I32, 0);
-            let test_run_id = self.runtime.test_run;
+            #[cfg(test)]
+            let domain = self.case_imports();
+            #[cfg(not(test))]
+            let domain: Option<(RuntimeId, RuntimeId)> = None;
+            let test_run_id = domain.map_or(self.runtime.test_run, |(_, run)| run);
             let entries = self.test_entries.clone();
-            for (key, name) in &entries {
+            for (ordinal, (key, name)) in entries.iter().enumerate() {
+                if let Some((begin, _)) = domain {
+                    let ordinal = builder.ins().iconst(types::I64, ordinal as i64);
+                    let status = self.call_runtime(&mut builder, begin, &[ordinal])
+                        .ok_or("missing case admission status")?;
+                    Self::branch_on_case_stop(&mut builder, status);
+                }
                 // The process is shared, unlike the VM. Reset before globals
                 // even if the last assertion aborted its case. A global may
                 // itself bind Mock.Set during the first initialization.
                 if matches!(self.runtime.mock_set, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some()) {
                     self.call_runtime(&mut builder, self.runtime.mock_clear, &[]);
                 }
-                self.call_runtime(&mut builder, self.runtime.test_begin, &[]);
+                if domain.is_none() {
+                    self.call_runtime(&mut builder, self.runtime.test_begin, &[]);
+                }
                 self.init_globals(&mut builder)?;
                 let (func_id, _) = self
                     .funcs
@@ -1793,7 +1817,13 @@ impl<'a> AotCompiler<'a> {
                 let run = self.runtime_ref(test_run_id, builder.func);
                 let call = builder.ins().call(run, &[name_ptr, fn_addr]);
                 let status = builder.inst_results(call)[0];
-                self.drain_workers(&mut builder);
+                if domain.is_some() {
+                    // The private runtime drains on success only. A failed
+                    // owner must never re-enter a process-wide wait here.
+                    Self::branch_on_case_stop(&mut builder, status);
+                } else {
+                    self.drain_workers(&mut builder);
+                }
                 acc = builder.ins().bor(acc, status);
             }
             builder.ins().return_(&[acc]);
