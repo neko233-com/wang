@@ -14,7 +14,6 @@ if (!$IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::Process
     throw 'Use Windows x64 developer pwsh with the existing MSVC and Node installations.'
 }
 if (!$Particles -and $PSBoundParameters.ContainsKey('BurstCount')) { throw 'BurstCount requires -Particles.' }
-if ($D3D12 -and $Particles) { throw 'This D3D12 probe covers only the stock sprite pass; use WGL for -Particles.' }
 $root = Split-Path -Parent $PSScriptRoot
 $consumer = (Get-Item -LiteralPath $BlackEngine).FullName
 Push-Location $root
@@ -114,8 +113,9 @@ struct BeParticleBatch { unsigned count=0; bool canvas=false; float data[4096*8]
         $resources = @('301 RCDATA "sprites.betex"','311 RCDATA "sprites.wanglib"')
         if ($D3D12) {
             $fxc = (Get-Command fxc.exe -CommandType Application).Source
-            & (Join-Path $consumer 'tools/windows/emit-hlsl.ps1') -Directory $output -Fxc $fxc -Sprites
+            & (Join-Path $consumer 'tools/windows/emit-hlsl.ps1') -Directory $output -Fxc $fxc -Sprites -Particles:$Particles
             $resources += '305 RCDATA "vertex.cso"','306 RCDATA "pixel.cso"'
+            if ($Particles) { $resources += '307 RCDATA "particle-vs.cso"','308 RCDATA "particle-ps.cso"' }
         }
         $resources | Set-Content -LiteralPath player.rc -Encoding ascii
         & rc.exe /nologo /fo player.res player.rc

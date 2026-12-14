@@ -1,0 +1,7 @@
+# Verification
+
+NEKO233 Windows x64, MSVC 14.44 and installed x64 FXC. New detached base `bf28abf` on exact `main=f7bd9e8102d1b93f550b623fb37a56886b83ca04` (only prerequisite: existing D3D12 sprite proof). Built matching CLI and Embed DLL in this workspace with `cargo build --locked --offline -p wang-cli -p wang-embed`. Actual consumer `e327269880170ce1f89eb864b68b651c4beb895f` and exact locally available Demo2D `f60e3906d08d3048f8e6c15f2a6c6b5b81b81edd`.
+
+Ran only `pwsh -NoProfile -File tests/blackengine-windows-sprites.ps1 -BlackEngine <trusted-local-checkout> -D3D12 -Particles`. The consumer stage made a seven-module actual source archive, original FXC emitted the four DXBC binaries, and the 960x540 hidden probe reported NVIDIA GeForce RTX 5070 Ti, hardware=1, feature level 12_0. At ticks 8/32/56, the actual rows numbered 48/96/96 with original reference hashes 2065112692/1725715469/1977179764. The D3D12 readback changed 1823/1764/1894 pixels in the verified tint and first-burst anchor envelope. Replaying a freshly created emitter matched rows/hash/BGRA and submitting an empty overlay recovered all base pixels. All ten swaps returned success and process exit was 0.
+
+No original consumer edits, private user data, downloads, production packaging/install, visible app, World rendering, other platforms or repeated full tests. Sprite/particle shader DXBC resources were only written to the Wang scratch workspace; no WGL or WARP path was used.
