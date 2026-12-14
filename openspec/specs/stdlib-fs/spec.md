@@ -31,6 +31,9 @@
 
 #### Scenario: R1-sandbox 场景
 
+- **WHEN** Windows 进程从 8.3 短路径启动且未另设沙箱
+- **THEN** 解释器的 os.cwd() 和 fs.root() 使用相同的规范形式，拼接子目录后可供 os.set_cwd 使用。
+
 - **Given** Windows 沙箱根经盘符短名或扩展路径指定，**When** 读取相对路径，**Then** 以规范根为基准解析，父级和链接检查仍然适用。
 
 - **Given** 沙箱根为仓库目录，**When** `fs.read_text("../secret")`，**Then** 信封 `kind == "SandboxViolation"`，文件未被读取。

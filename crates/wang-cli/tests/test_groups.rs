@@ -94,7 +94,11 @@ fn directory_changes_are_restored_before_next_case() {
 import os;
 import fs;
 @test fn verify() { Assert(fs.exists("math/add.test.wang")); }
-@test fn change() { os.set_cwd(fs.join(os.cwd(), "math")); }
+@test fn change() {
+    AssertEq(os.cwd(), fs.root());
+    os.set_cwd(fs.join(os.cwd(), "math"));
+    Assert(os.cwd().EndsWith("math"));
+}
 "#,
     )
     .unwrap();

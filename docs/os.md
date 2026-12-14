@@ -9,7 +9,7 @@
 | `env` | `(name: string) -> string` | 读环境变量；未设置返回空串 |
 | `env_all` | `() -> json` | 全部环境变量，`[key, value]` 对数组 |
 | `args` | `() -> List<string>` | 命令行参数，不含启动器可执行文件；解释器跳过 `wang.exe` 与脚本路径，native 产物只跳过自身 exe（详见下方“命令行参数语义”） |
-| `cwd` | `() -> string` | 当前工作目录 |
+| `cwd` | `() -> string` | 当前工作目录；Windows 解释器将启动目录的 8.3 短名展开，与默认沙箱根使用同一规范形式 |
 | `set_cwd` | `(path: string) -> void` | 切换工作目录；目标必须在沙箱根内，否则 `SandboxViolation` |
 | `exit` | `(code: int64) -> void` | 以指定退出码终止宿主进程；仅 CLI 入口使用，测试禁止调用 |
 | `now_ms` | `() -> int64` | 墙钟 epoch 毫秒 |
