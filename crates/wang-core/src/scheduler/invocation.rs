@@ -1,4 +1,4 @@
-//! Private trial: ownership of ordinary handled jobs in one native VM run.
+//! Private trial: ordinary handled jobs and direct timers in one native VM run.
 //! A task handle observes the result; it never holds the invocation alive.
 use crate::builtins::TaskCancellation;
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ pub(crate) struct RootInvocation {
     retired: Condvar,
 }
 
-/// Not cloneable: the reservation becomes the original Job's last guard.
+/// Not cloneable: the reservation becomes the Job or timer's last guard.
 /// Dropping a reservation before publication is also the rollback path.
 pub(crate) struct Admission {
     owner: Arc<RootInvocation>,
@@ -42,7 +42,11 @@ impl RootInvocation {
         })
     }
 
-    pub(crate) fn close_and_wait(&self, until: Instant) -> bool {
+    pub(crate) fn close_and_wait(
+        &self,
+        until: Instant,
+        _scheduler: Option<&super::Scheduler>,
+    ) -> bool {
         {
             let mut gate = self.gate.lock().expect("root admission poisoned");
             gate.closed = true;
@@ -55,6 +59,13 @@ impl RootInvocation {
         // Select uses a versioned pulse. Ordinary channel waits and Join
         // already recheck cancellation at bounded intervals.
         crate::builtins::wake_channel_waiters();
+        // Never scan the process-wide service list. Only the originating
+        // scheduler can own these deadlines. A ticket bound after this pulse
+        // observes closed, and register() checks it even on a non-head insert.
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let Some(service) = _scheduler.and_then(|s| s.timers.get()) {
+            service.cancellation_changed();
+        }
         let mut gate = self.gate.lock().expect("root admission poisoned");
         while !gate.live.is_empty() {
             let Some(left) = until.checked_duration_since(Instant::now()) else {
