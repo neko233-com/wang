@@ -309,3 +309,171 @@ fn unit_range_store_rechecks_exact_store_operands_and_helper_closure() {
         assert!(!valid(&changed, &key), "accepted stale arithmetic flow {i}");
     }
 }
+
+const PARITY: &str =
+    include_str!("../../../../../tests/support/typed_unit_alternating_workers.wang.txt");
+
+#[test]
+fn unit_range_parity_rechecks_the_observed_operand_at_pc_two_not_each_arm() {
+    if !crate::ir::TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let p =
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), PARITY.into())]).unwrap();
+    let key = format!("m{}::alternate", p.entry);
+    let f = &p.functions[&key];
+    let plan = p.continuation(&key).unwrap();
+    let body = executable_body(&p, f).unwrap().unwrap();
+    assert!(valid(&p, &key));
+    let [first, step, last] = &plan.sites[..] else {
+        panic!()
+    };
+    for site in &plan.sites {
+        let (_, wait) = binding(site.instructions(body).unwrap().first().unwrap()).unwrap();
+        let ExprKind::Await(operand) = &wait.kind else {
+            panic!()
+        };
+        for other in &plan.sites {
+            assert_eq!(
+                plan.unit_operand_matches(other.pc, f, operand),
+                other.pc == site.pc
+            );
+        }
+    }
+    let (_, wait) = binding(step.instructions(body).unwrap().first().unwrap()).unwrap();
+    let ExprKind::Await(operand) = &wait.kind else {
+        panic!()
+    };
+    let ExprKind::Match { subject, arms } = &operand.kind else {
+        panic!()
+    };
+    assert_eq!(
+        ContinuationPlan::unit_selector_candidate(f),
+        Some(operand.id)
+    );
+    for arm in arms {
+        assert!(!plan.unit_operand_matches(step.pc, f, &arm.result));
+    }
+    for budget in 0..4 {
+        assert_eq!(plan.select_task_slot(first.pc, budget), Some(0));
+        assert_eq!(
+            plan.select_task_slot(step.pc, budget),
+            Some([2, 1, 2, 1][budget as usize])
+        );
+        assert_eq!(plan.select_task_slot(last.pc, budget), Some(3));
+    }
+    for budget in [-1, 4, i64::MAX] {
+        assert_eq!(plan.select_task_slot(step.pc, budget), None);
+    }
+    for mutation in 0..6 {
+        let mut changed = operand.as_ref().clone();
+        let ExprKind::Match { subject, arms } = &mut changed.kind else {
+            panic!()
+        };
+        match mutation {
+            0 => changed.id ^= 1,
+            1 => subject.id ^= 1,
+            2 => arms.swap(0, 1),
+            3 => arms[0].result.id ^= 1,
+            4 => arms[1].result.kind = ExprKind::Ident(f.params[1].0.clone()),
+            _ => {
+                let ExprKind::Binary { left, .. } = &mut subject.kind else {
+                    panic!()
+                };
+                let ExprKind::Binary { right, .. } = &mut left.kind else {
+                    panic!()
+                };
+                right.kind = ExprKind::Int(3);
+            }
+        }
+        assert!(
+            !plan.unit_operand_matches(step.pc, f, &changed),
+            "accepted operand {mutation}"
+        );
+    }
+    for id in [operand.id, subject.id, arms[0].result.id, arms[1].result.id] {
+        let mut changed = (*p).clone();
+        changed.resolutions[id as usize] = Res::Global {
+            module: p.entry,
+            name: "unrelated".into(),
+        };
+        assert!(!valid(&changed, &key), "unproved operand {id}");
+    }
+}
+
+#[test]
+fn unit_range_parity_never_authorizes_by_compact_selector_bits_alone() {
+    if !crate::ir::TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let p =
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), PARITY.into())]).unwrap();
+    let key = format!("m{}::alternate", p.entry);
+    let plan = p.continuation(&key).unwrap();
+    assert!(valid(&p, &key));
+    assert!(plan.is_unit_accumulator() && !plan.is_guarded_unit_range());
+    let mutations: &[fn(&mut ContinuationPlan)] = &[
+        // The legacy parity encoding elides the schedule. A fabricated
+        // empty mask aliases the packed selector but is never parity.
+        |q| q.sites[1].alternate_task.as_mut().unwrap().iterations = 0,
+        |q| q.sites[1].alternate_task.as_mut().unwrap().iterations = 3,
+        |q| q.sites[1].alternate_task.as_mut().unwrap().slot = 1,
+        |q| q.sites[1].alternate_task = None,
+        |q| q.sites[1].task_slot = 2,
+        |q| q.sites[2].task_slot = 2,
+        |q| q.sites[1].writeback_mask = 2,
+        |q| q.sites[0].writeback_mask = 4,
+        |q| q.sites[1].outgoing_mask = 7,
+        |q| q.sites[1].range.end -= 1,
+        |q| q.counted_loop.as_mut().unwrap().break_at = Some(3),
+        |q| q.spills[2].ty = INT,
+        |q| q.unit_tail[0].binding = "right".into(),
+        |q| q.unit_tail[0].operand ^= 1,
+        |q| q.unit_range.as_deref_mut().unwrap().index_use ^= 1,
+    ];
+    for (i, mutate) in mutations.iter().enumerate() {
+        let mut changed = (*p).clone();
+        let q = changed.resumable_tasks.get_mut(&key).unwrap();
+        mutate(q);
+        if i == 0 {
+            assert_eq!(q.packed_targets(), plan.packed_targets());
+        }
+        assert!(!valid(&changed, &key), "accepted selector mutation {i}");
+    }
+    for helper in ["score", "mark_next", "must"] {
+        let mut changed = (*p).clone();
+        assert!(changed
+            .fallible_task_functions
+            .remove(&format!("m{}::{helper}", p.entry)));
+        assert!(!valid(&changed, &key), "missing failure route for {helper}");
+    }
+    for i in 0..3 {
+        let mut changed = (*p).clone();
+        let worker = changed.functions.get_mut(&key).unwrap();
+        let Stmt::For { body, .. } = &mut worker.body.as_mut().unwrap().stmts[5] else {
+            panic!()
+        };
+        match i {
+            0 => body.stmts.swap(4, 5),
+            1 => {
+                let Stmt::Assign { op, .. } = &mut body.stmts[3] else {
+                    panic!()
+                };
+                *op = crate::ast::AssignOp::Sub;
+            }
+            _ => {
+                let Stmt::Let { init, .. } = &mut body.stmts[0] else {
+                    panic!()
+                };
+                let ExprKind::Await(operand) = &mut init.kind else {
+                    panic!()
+                };
+                let ExprKind::Match { arms, .. } = &mut operand.kind else {
+                    panic!()
+                };
+                arms[1].result.id ^= 1;
+            }
+        }
+        assert!(!valid(&changed, &key), "stale lowered body {i}");
+    }
+}
