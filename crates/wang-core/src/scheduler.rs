@@ -826,6 +826,136 @@ mod resume_tests {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_unit_two_sites_rearm_one_ticket_and_drop_owned_spills() {
+        use crate::builtins::{probe_task_registry, ResumeJoin, TaskOutcome};
+        use crate::Value;
+        assert!(crate::ir::TYPED_ASYNC_ENABLED);
+        // Keep the shared work body. Only replace the remaining workers
+        // and main so a single held worker can expose both registration gates.
+        let (work, _) = include_str!("../tests/support/typed_unit_two_joins.wang.txt")
+            .split_once("fn divide(").unwrap();
+        let source = [work, r#"
+            fn count(out: Channel<int>) -> int64 { return out.Len(); }
+            fn read(out: Channel<int>) -> int { return out.Receive(); }
+            fn main() {
+                let owner = Arc.New(20);
+                let out: Channel<int> = Channel.Create(4);
+                let a = Task.Launch(done);
+                let b = Task.Launch(done);
+                let both = work(a, b, out, owner);
+            }
+        "#].concat();
+        let project = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
+        let key = "m0::work";
+        for mode in ["ready", "cancel parked", "stale slot", "wrong payload", "cycle"] {
+            let scheduler = Scheduler::new(1, Arc::default());
+            let (scope, flag) = create_task_state(None, None, scheduler.identity());
+            let mut vm = Vm::new(crate::host::BufferHost::default());
+            vm.attach_scheduler(scheduler.clone());
+            vm.mark_worker();
+            vm.enter_task(Some(scope), flag);
+            vm.load(project.clone(), false).unwrap();
+            let held = hold_worker(&scheduler, None);
+            vm.run_function(0, "main", vec![]).unwrap();
+            task_finish(scope);
+            let next = || scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+            let empty = || scheduler.rx.lock().unwrap().try_recv().is_err();
+            let (a, b) = (next(), next());
+            let task_id = |job: &Work| match job {
+                Work::Ordinary(job) => job.task_id.unwrap(),
+                _ => panic!("expected ordinary target"),
+            };
+            let (first, second) = (task_id(&a), task_id(&b));
+            assert_eq!((probe_resume(first).0, probe_resume(second).0), (1, 0));
+            assert!(empty());
+            scheduler.enqueue(a);
+            let held = hold_worker(&scheduler, Some(held));
+            let wake = next();
+            let Work::Resumed(frame, ResumeDelivery::Ready(ResumeJoin::Terminal(TaskOutcome::Completed))) =
+                &wake else { panic!("missing first terminal"); };
+            assert_eq!(frame.pc.number(), 1);
+            let id = frame.id;
+            let out = frame.captures[2].clone().unwrap().into_value();
+            let Some(SendValue::Arc(owner)) = &frame.captures[3] else { panic!("missing owner"); };
+            let owner = Arc::downgrade(owner);
+            let pins = [0, 1].map(|i| Arc::downgrade(frame.targets[i].as_ref().unwrap()));
+            assert_eq!(owner.strong_count(), 1);
+            assert!(frame.spills.iter().all(Option::is_none));
+            scheduler.enqueue(wake);
+            let held = hold_worker(&scheduler, Some(held));
+            task_finish(first); // stale completion cannot claim the second registration
+            assert!(empty());
+            assert_eq!((probe_resume(first).0, probe_resume(second).0), (0, 1));
+            assert_eq!(probe_scope(scope), (1, true, false));
+            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 1);
+            assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 2);
+            assert_eq!(owner.strong_count(), 2); // one capture, one retained spill
+            let cancelled = mode == "cancel parked";
+            if cancelled {
+                assert!(cancel_resume_probe(id));
+                assert_eq!(probe_resume(second).0, 0);
+                assert_eq!(owner.strong_count(), 0);
+            }
+            scheduler.enqueue(b);
+            let held = hold_worker(&scheduler, Some(held));
+            if !cancelled {
+                let mut wake = next();
+                let Work::Resumed(frame, ResumeDelivery::Ready(delivery)) = &mut wake
+                    else { panic!("missing second terminal"); };
+                assert_eq!((frame.id, frame.pc.number()), (id, 2));
+                assert_eq!(*delivery, ResumeJoin::Terminal(TaskOutcome::Completed));
+                let plan = frame.program.continuation(key).unwrap();
+                assert_eq!(plan.spills.iter().map(|s| s.binding.as_str()).collect::<Vec<_>>(),
+                    ["first_ok", "retained", "saved"]);
+                let [Some(SendValue::Bool(true)), Some(SendValue::Arc(retained)),
+                    Some(SendValue::Int(21)), ..] = &frame.spills else { panic!("wrong spills"); };
+                assert!(owner.ptr_eq(&Arc::downgrade(retained)));
+                assert!(frame.spills[3..].iter().all(Option::is_none));
+                // Both targets completed. Retrying either synchronously would
+                // incorrectly turn any of these protocol faults into success.
+                match mode {
+                    "stale slot" => Arc::make_mut(&mut frame.program)
+                        .resumable_tasks.get_mut(key).unwrap().sites[1].task_slot = 0,
+                    "wrong payload" => *delivery = ResumeJoin::ReadyI32(41),
+                    "cycle" => *delivery = ResumeJoin::Cycle,
+                    _ => {}
+                }
+                scheduler.enqueue(wake);
+            }
+            let held = hold_worker(&scheduler, Some(held));
+            assert!(empty());
+            held.send(()).unwrap();
+            let status = (0, cancelled, !cancelled && mode != "ready");
+            assert_eq!(probe_resume(id), status, "{mode}");
+            assert_eq!(probe_resume(scope), status);
+            assert_eq!(probe_task_registry(scheduler.identity()), (0, 4, 0, 0));
+            assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 0);
+            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+            assert_eq!(owner.strong_count(), 0);
+            assert!(pins.iter().all(|pin| pin.strong_count() == 1)); // registry only
+            assert!(matches!(vm.run_function(0, "count", vec![out.clone()]).unwrap(),
+                Value::Int(n) if n == 1 + i64::from(mode == "ready")));
+            assert!(matches!(vm.run_function(0, "read", vec![out.clone()]).unwrap(), Value::Int(21)));
+            if mode == "ready" {
+                assert!(matches!(vm.run_function(0, "read", vec![out]).unwrap(), Value::Int(41)));
+            }
+        }
+
+        // A stale second site must be rejected before PC1 is even registered.
+        let mut stale = (*project).clone();
+        stale.resumable_tasks.get_mut(key).unwrap().sites[1].task_slot = 0;
+        let scheduler = Scheduler::new(1, Arc::default());
+        let mut vm = Vm::new(crate::host::BufferHost::default());
+        vm.attach_scheduler(scheduler.clone());
+        vm.load(Arc::new(stale), false).unwrap();
+        assert!(vm.run().unwrap_err().iter().any(|e| e.message.contains("invalid checked async start")));
+        assert_eq!(probe_task_registry(scheduler.identity()), (0, 2, 0, 0));
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
     fn p01_unit_capacity_drains_the_discarded_call_and_releases_its_last_pin() {
         use crate::builtins::{probe_task_registry, ResumeJoin, TaskOutcome};
 

@@ -552,11 +552,15 @@ impl<H: Host> Vm<H> {
             if site.pc != pc || init.id != site.await_id {
                 return Err(invalid());
             }
-            let projection = if let Some(unit) = &plan.unit_await {
-                // The plan was authenticated before the target was registered.
-                // Do not re-evaluate its operand or re-query its status on wake.
+            let projection = if plan.unit_await.is_some() {
+                // Admission checked the whole graph. On wake bind only this
+                // PC's proof, even if two parameters carry the same Task.
+                // A missing leg is never a legacy Join or a synchronous read.
+                let unit = plan.unit_site(pc).ok_or_else(invalid)?;
                 if !crate::ir::TYPED_ASYNC_ENABLED || unit.await_id != site.await_id
-                    || unit.operand != operand.id || site.task_slot != 0
+                    || unit.operand != operand.id
+                    || !matches!(worker.params.get(site.task_slot),
+                        Some((name, Type::Task)) if name == &unit.binding)
                     || !matches!(&operand.kind, ExprKind::Ident(name) if name == &unit.binding)
                 {
                     return Err(invalid());
