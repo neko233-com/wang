@@ -229,6 +229,44 @@ pub class Table {
     }
 }
 
+// floor(current * units / total), without converting large counters to float.
+fn progress_units(current: int64, total: int64, units: int64) -> int64 {
+    if current <= 0 || total <= 0 || units <= 0 { return 0; }
+    if current >= total { return units; }
+    if current <= 9223372036854775807 / units {
+        return current * units / total;
+    }
+
+    // Process units from the highest bit down. Each prefix times current is
+    // quotient * total + rest. Compare against the remaining room before
+    // doubling rest or adding current so even the carry step fits in int64.
+    var bit: int64 = 1;
+    while bit <= units / 2 { bit *= 2; }
+    var remaining = units;
+    var quotient: int64 = 0;
+    var rest: int64 = 0;
+    while bit > 0 {
+        quotient *= 2;
+        if rest >= total - rest {
+            rest -= total - rest;
+            quotient += 1;
+        } else {
+            rest += rest;
+        }
+        if remaining >= bit {
+            remaining -= bit;
+            if rest >= total - current {
+                rest -= total - current;
+                quotient += 1;
+            } else {
+                rest += current;
+            }
+        }
+        bit = bit / 2;
+    }
+    return quotient;
+}
+
 pub class Progress {
     current: int64;
     total: int64;
@@ -236,30 +274,26 @@ pub class Progress {
     label: string;
 
     pub fn advance(amount: int64) -> void {
-        self.current += amount;
-        if self.current > self.total {
+        if self.total <= 0 {
+            self.current = 0;
+            return;
+        }
+        let current = clamp(self.current, 0, self.total);
+        if amount >= self.total - current {
             self.current = self.total;
+        } else if amount <= -current {
+            self.current = 0;
+        } else {
+            self.current = current + amount;
         }
     }
 
     pub fn percent() -> int64 {
-        if self.total <= 0 {
-            return 0;
-        }
-        return self.current * 100 / self.total;
+        return progress_units(self.current, self.total, 100);
     }
 
     pub fn render() -> string {
-        var filled: int64 = 0;
-        if self.total > 0 {
-            filled = self.current * self.width / self.total;
-        }
-        if filled < 0 {
-            filled = 0;
-        }
-        if filled > self.width {
-            filled = self.width;
-        }
+        let filled = progress_units(self.current, self.total, self.width);
         let bar: string = repeat("█", filled) + repeat("░", self.width - filled);
         return self.label + " [" + cyan(bar) + "] " + ToString(self.percent()) + "%";
     }
