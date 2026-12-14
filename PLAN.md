@@ -187,6 +187,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S82** [词法关键字契约](openspec/changes/pin-canonical-keyword-contract/tasks.md)：锁定 29 个保留拼写、`val` 与 `let` 共用标记、`go` 保持标识符、`func` 只在相应语法位置作为可选标记。十个数值短名仍提示规范全称；Windows VM／默认 PE 正例一致，六个非法输入的诊断逐字节相同。没有改变调度或语言语义。
 - [x] **S83** [源文件热更：首次缺失依赖恢复](openspec/changes/recover-missing-local-watch-import/verification.md)：在同一目录补存可解析的本地 `.wang` 依赖，可从原失败尝试触发重新加载；候选检查失败时保留原 VM 和热状态，删除依赖边后不持续探测旧文件。只监测符合条件的缺失叶文件是否出现，不扩大包、Git 或目录监测。
 - [x] **S84** [match 的空 Option 推断](openspec/changes/contextual-none-match-results/verification.md)：没有显式预期类型时，已受检的空 `Option.None()` 从其他一致的标量 `Option` 分支取得载荷类型，不依赖分支顺序，也不提前执行守卫或结果。单独／全空仍默认 `Option<bool>`；冲突类型及非法调用保留诊断。Windows 源码、归档和默认 PE 对拍一致。
+- [x] **S85** [私有命名载荷枚举](openspec/changes/execute-private-named-payload-enums/verification.md)：同模块私有同步函数支持 2–16 个 `Case()`／`Case(int32)` 变体、构造、传参与返回；受检匹配共用名义类型、标签、绑定和穷尽检查。Windows 源码、归档与默认 PE 一致；无打印对照中 Wang 原生堆分配计数为零。不开放公开 ABI、集合存储、异步传递或热更状态布局。
 
 ## 4. 语言先行的执行路线与开发约束
 
