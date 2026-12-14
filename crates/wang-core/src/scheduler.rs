@@ -826,6 +826,146 @@ mod resume_tests {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_unit_driver_owns_all_three_epochs_including_a_repeated_target() {
+        use crate::builtins::{probe_task_registry, ResumeJoin, TaskOutcome};
+        use crate::Value;
+        assert!(crate::ir::TYPED_ASYNC_ENABLED);
+        // Preserve the shared worker and its division helper. The successful
+        // control should not print the original failure-only sentinels.
+        let source = include_str!("../tests/support/typed_unit_chain.wang.txt");
+        let (helpers, _) = source.split_once("fn never(").unwrap();
+        let (workers, _) = source.split_once("fn main(").unwrap();
+        let probe = [
+            &helpers[helpers.find("fn empty(").unwrap()..],
+            "fn never() -> int { return 0; } fn consume(x: int, y: int) {}\n",
+            &workers[workers.find("async fn spill_failure(").unwrap()..],
+            r#"
+                fn drive(value: int) {
+                    let owner = Arc.New(value);
+                    let a = Task.Launch(empty);
+                    let b = Task.Launch(empty);
+                    let waiting = spill_failure(a, b, owner, EARLY);
+                }
+                fn main() { drive(VALUE); }
+            "#,
+        ].concat();
+        let check = |value: &str, early: &str| {
+            let source = probe.replace("VALUE", value).replace("EARLY", early);
+            build_sources("main.wang", &[("main.wang".into(), source)]).unwrap()
+        };
+        let good = check("74", "false");
+        let middle = check("73", "true");
+        let last = check("73", "false");
+        // Preserve the driver name, arguments and resolved function but
+        // forge the edge's identity. A generic "checked" bit cannot admit it.
+        let mut stale = (*good).clone();
+        let main = stale.functions.get_mut("m0::main").unwrap();
+        let crate::ast::Stmt::Expr(call) = &mut main.body.as_mut().unwrap().stmts[0]
+            else { panic!("expected a direct driver call"); };
+        let source_id = call.id as usize;
+        call.id = stale.resolutions.len().try_into().unwrap();
+        stale.resolutions.push(stale.resolutions[source_id].clone());
+        stale.types.push(stale.types[source_id].clone());
+        main.statements = Default::default();
+        let scheduler = Scheduler::new(1, Arc::default());
+        let mut vm = Vm::new(crate::host::BufferHost::default());
+        vm.attach_scheduler(scheduler.clone());
+        vm.load(Arc::new(stale), false).unwrap();
+        for (name, args) in [("main", vec![]), ("drive", vec![Value::Int(74)])] {
+            let errors = vm.run_function(0, name, args).unwrap_err();
+            assert!(errors.iter().any(|e| e.message.contains("async driver requires a checked direct call")));
+        }
+        assert!(matches!(vm.run_function(0, "asNumber", vec![Value::Bool(true)]).unwrap(), Value::Int(1)));
+        assert_eq!(probe_task_registry(scheduler.identity()), (0, 0, 0, 0));
+
+        let key = "m0::spill_failure";
+        for mode in ["ready", "middle trap", "last trap", "parent parked", "parent ready", "replay"] {
+            let scheduler = Scheduler::new(1, Arc::default());
+            let mut vm = Vm::new(crate::host::BufferHost::default());
+            vm.attach_scheduler(scheduler.clone());
+            let program = match mode { "middle trap" => &middle, "last trap" => &last, _ => &good };
+            vm.load(program.clone(), false).unwrap();
+
+            let (scope, flag) = create_task_state(None, None, scheduler.identity());
+            vm.mark_worker();
+            vm.enter_task(Some(scope), flag);
+            let held = hold_worker(&scheduler, None);
+            vm.run_function(0, "main", vec![]).unwrap();
+            task_finish(scope);
+            let next = || scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+            let (a, b) = (next(), next());
+            let Work::Ordinary(second) = &b else { panic!("missing second target"); };
+            let second = second.task_id.unwrap();
+            scheduler.enqueue(a);
+            let held = hold_worker(&scheduler, Some(held));
+            let wake = next();
+            let Work::Resumed(frame, ResumeDelivery::Ready(_)) = &wake else { panic!("missing PC1"); };
+            assert_eq!(frame.pc.number(), 1);
+            let id = frame.id;
+            let Some(SendValue::Arc(owner)) = &frame.captures[2] else { panic!("missing capture"); };
+            let owner = Arc::downgrade(owner);
+            let pins = [0, 1].map(|i| Arc::downgrade(frame.targets[i].as_ref().unwrap()));
+            scheduler.enqueue(wake);
+            let held = hold_worker(&scheduler, Some(held));
+            assert_eq!(probe_resume(second).0, 1);
+            assert_eq!(owner.strong_count(), 2);
+            if mode == "parent parked" {
+                assert!(cancel_resume_probe(scope));
+                assert_eq!(probe_resume(second).0, 0);
+                assert_eq!(owner.strong_count(), 0);
+            }
+            scheduler.enqueue(b);
+            let mut held = hold_worker(&scheduler, Some(held));
+            if mode != "parent parked" {
+                let wake = next();
+                let Work::Resumed(frame, ResumeDelivery::Ready(_)) = &wake else { panic!("missing PC2"); };
+                assert_eq!((frame.id, frame.pc.number()), (id, 2));
+                assert!(frame.spills[2..].iter().all(Option::is_none));
+                scheduler.enqueue(wake);
+                held = hold_worker(&scheduler, Some(held));
+            }
+            if !matches!(mode, "parent parked" | "middle trap") {
+                // PC3 observes the already completed first target through a
+                // new registration; the same scoped ticket still owns both clones.
+                let mut wake = next();
+                let Work::Resumed(frame, ResumeDelivery::Ready(ResumeJoin::Terminal(TaskOutcome::Completed))) =
+                    &mut wake else { panic!("missing PC3"); };
+                assert_eq!((frame.id, frame.pc.number()), (id, 3));
+                assert_eq!(probe_scope(scope), (1, true, false));
+                assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
+                assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 1);
+                let plan = frame.program.continuation(key).unwrap();
+                assert_eq!(plan.sites[2].task_slot, 0);
+                assert_ne!(plan.sites[0].await_id, plan.sites[2].await_id);
+                let [Some(SendValue::Bool(true)), Some(SendValue::Arc(one)), Some(SendValue::Bool(true)),
+                    Some(SendValue::Arc(two)), Some(SendValue::Int(23)), ..] = &frame.spills
+                    else { panic!("wrong PC3 spills"); };
+                assert!(owner.ptr_eq(&Arc::downgrade(one)) && Arc::ptr_eq(one, two));
+                assert_eq!(owner.strong_count(), 3);
+                assert!(frame.spills[5..].iter().all(Option::is_none));
+                if mode == "parent ready" { assert!(cancel_resume_probe(scope)); }
+                if mode == "replay" { frame.pc = plan.sites[1].pc; }
+                scheduler.enqueue(wake);
+                held = hold_worker(&scheduler, Some(held));
+            }
+            assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
+            held.send(()).unwrap();
+            let cancelled = mode.starts_with("parent");
+            let status = (0, cancelled, !cancelled && mode != "ready");
+            assert_eq!(probe_resume(id), status, "{mode}");
+            assert_eq!(probe_resume(scope), status);
+            assert_eq!(probe_task_registry(scheduler.identity()), (0, 4, 0, 0));
+            assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 0);
+            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+            assert_eq!(owner.strong_count(), 0);
+            assert!(pins.iter().all(|pin| pin.strong_count() == 1));
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
     fn p01_unit_two_sites_rearm_one_ticket_and_drop_owned_spills() {
         use crate::builtins::{probe_task_registry, ResumeJoin, TaskOutcome};
         use crate::Value;

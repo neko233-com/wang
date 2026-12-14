@@ -1210,7 +1210,7 @@ impl<H: Host> Vm<H> {
         args: Vec<Value>,
         call_span: Span,
     ) -> Result<Value, RuntimeError> {
-        self.invoke_function(module, name, args, call_span, false)
+        self.invoke_function(module, name, args, call_span, false, None)
     }
 
     fn invoke_function(
@@ -1220,9 +1220,18 @@ impl<H: Host> Vm<H> {
         args: Vec<Value>,
         call_span: Span,
         checked_direct_call: bool,
+        direct_site: Option<ExprId>,
     ) -> Result<Value, RuntimeError> {
         let key = format!("m{}::{}", module, name);
         let project = self.project.clone();
+        // Only a checked edge from main may enter a scoped launch driver.
+        // A host name, callback or unrelated checked ABI is not that edge.
+        if crate::ir::TYPED_ASYNC_ENABLED && project.as_ref().is_some_and(|p| {
+            p.is_async_driver(&key)
+                && !direct_site.is_some_and(|id| p.is_async_driver_call(id, module, name))
+        }) {
+            return Err(RuntimeError::new(module, call_span, "async driver requires a checked direct call from main"));
+        }
         let f = project.as_ref().and_then(|p| p.functions.get(&key)).ok_or_else(|| {
             RuntimeError::new(module, call_span, format!("unknown function `{}`", name))
         })?;
@@ -2452,7 +2461,12 @@ impl<H: Host> Vm<H> {
                     || self.project.as_ref().is_some_and(|project| {
                         plan.carries_direct_payload(expr.id, &project.types)
                     });
-                self.invoke_function(target, name, values, span, checked)
+                let direct_site = (crate::ir::TYPED_ASYNC_ENABLED
+                    && matches!(plan.target, CallTarget::Function { is_extern: false, .. })
+                    && matches!(&expr.kind, ExprKind::Call { callee, .. }
+                        if matches!(&callee.kind, ExprKind::Ident(n) if n == name)))
+                    .then_some(expr.id);
+                self.invoke_function(target, name, values, span, checked, direct_site)
             }
             CallTarget::Builtin("Channel.Select") => {
                 let pair = crate::ir::ChannelSelectPair::bind(
@@ -2501,7 +2515,7 @@ impl<H: Host> Vm<H> {
                 };
                 let view = read_window_view(owner, *start, *end)
                     .ok_or_else(|| RuntimeError::new(module, span, "read window range out of bounds"))?;
-                self.invoke_function(target, reader, vec![view], span, false)
+                self.invoke_function(target, reader, vec![view], span, false, None)
             }
             CallTarget::PayloadCase(case) => {
                 let payload = match plan.arguments() {
