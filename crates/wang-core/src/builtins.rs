@@ -571,6 +571,23 @@ fn task_slot(id: i64, module: usize, span: Span) -> R<Arc<TaskSlot>> {
     task_record(id).ok_or_else(|| err(module, span, format!("unknown task id {id}")))
 }
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn probe_task_registry(scheduler: u64) -> (usize, usize) {
+    // Release the table lock before inspecting individual records; the
+    // fixture samples only channel-gated or fully drained states.
+    let slots: Vec<_> = task_table()
+        .lock()
+        .expect("task table poisoned")
+        .values()
+        .filter(|slot| slot.scheduler == scheduler)
+        .cloned()
+        .collect();
+    let terminal = slots.iter().filter(|slot| {
+        slot.state.lock().expect("task state poisoned").terminal.is_some()
+    }).count();
+    (slots.len() - terminal, terminal)
+}
+
 fn task_is_done(id: i64) -> bool {
     task_table()
         .lock()

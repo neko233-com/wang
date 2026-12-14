@@ -1,0 +1,30 @@
+fn gated(armed: Channel<int>, release: Channel<int>) {
+    armed.Send(1);
+    release.Receive();
+}
+
+fn complete() {
+}
+
+fn main() {
+    let armed: Channel<int> = Channel.Create(1);
+    let release: Channel<int> = Channel.Create(1);
+    let task = Task.LaunchScoped(gated, armed, release);
+    armed.Receive();
+    Assert(!task.IsDone());
+    Io.Println("task-lifecycle-held");
+    release.Send(1);
+    Assert(task.Join());
+    let observer = task;
+
+    for i in 0..128 {
+        let next = Task.Launch(complete);
+        Assert(next.Join());
+    }
+
+    Assert(observer.IsCompleted());
+    Assert(!observer.IsCancelled());
+    Assert(!observer.IsFailed());
+    Assert(!observer.Cancel());
+    Io.Println("task-lifecycle-return");
+}

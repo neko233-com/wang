@@ -702,6 +702,54 @@ mod resume_tests {
 
     const TIMEOUT: Duration = Duration::from_secs(10);
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "ordinary Task fixture is run by the private harness with a process watchdog"]
+    fn private_ordinary_task_lifecycle_vm_baseline() {
+        fn snapshot(scheduler: &Scheduler) -> (usize, usize, usize) {
+            let (running, terminal) = crate::builtins::probe_task_registry(scheduler.identity());
+            (scheduler.state.pending.load(Ordering::SeqCst), running, terminal)
+        }
+
+        struct Observer {
+            scheduler: Arc<Scheduler>,
+            held: Vec<(usize, usize, usize)>,
+            stdout: String,
+            stderr: String,
+        }
+
+        impl crate::Host for Observer {
+            fn print(&mut self, text: &str) {
+                self.stdout.push_str(text);
+                if text == "task-lifecycle-held\n" {
+                    self.held.push(snapshot(&self.scheduler));
+                }
+            }
+
+            fn eprint(&mut self, text: &str) { self.stderr.push_str(text); }
+            fn now_ms(&mut self) -> i64 { 0 } // this Wang program does not use time
+        }
+
+        let scheduler = Scheduler::new(1, Arc::default());
+        let mut vm = Vm::new(Observer {
+            scheduler: scheduler.clone(),
+            held: Vec::new(),
+            stdout: String::new(),
+            stderr: String::new(),
+        });
+        vm.attach_scheduler(scheduler.clone());
+        let name = "ordinary_task_lifecycle.wang";
+        let source = include_str!("../tests/fixtures/ordinary_task_lifecycle.wang");
+        let project = build_sources(name, &[(name.into(), source.into())]).unwrap();
+        vm.load(project, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        let host = vm.host();
+        assert_eq!(host.stdout, "task-lifecycle-held\ntask-lifecycle-return\n");
+        assert!(host.stderr.is_empty(), "{}", host.stderr);
+        assert_eq!(host.held, [(1, 1, 0)]);
+        assert_eq!(snapshot(&scheduler), (0, 0, 129));
+    }
+
     // The harness owns all three terminal events and never calls a blocking
     // Wang Join (which may grow the pool). A queued probe therefore proves that
     // the *one* existing worker got back to the queue while the frame was dormant.

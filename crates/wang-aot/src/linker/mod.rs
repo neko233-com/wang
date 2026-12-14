@@ -119,6 +119,34 @@ mod selflink_test {
         ).unwrap();
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "private lifecycle probe, linked from the focused harness's ordinary Wang object"]
+    fn self_link_private_task_lifecycle_probe() {
+        let permitted = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../build/task-lifecycle")
+            .canonicalize()
+            .unwrap();
+        let root = PathBuf::from(std::env::var_os("WANG_PRIVATE_TASK_LIFECYCLE_DIR").unwrap())
+            .canonicalize()
+            .unwrap();
+        assert!(root.starts_with(permitted));
+        let code = std::fs::read(root.join("ordinary/ordinary_task_lifecycle.obj")).unwrap();
+        let probe = std::fs::read(root.join("private_task_lifecycle_runtime.obj")).unwrap();
+        let stack = std::fs::read(root.join("private_task_lifecycle_chkstk.obj")).unwrap();
+        let mut objects = vec![&code[..], &probe[..], &stack[..]];
+        for prefix in [RUNTIME_TYPES_PREFIX, RUNTIME_SYNC_PREFIX, RUNTIME_LOG_PREFIX] {
+            if let Some(asset) = embedded_asset(prefix) {
+                objects.push(asset);
+            }
+        }
+        coff::link_pe32plus(
+            &objects,
+            &root.join("private_task_lifecycle.exe"),
+            WindowsSubsystem::Console,
+        ).unwrap();
+    }
+
     fn hello_obj() -> Option<PathBuf> {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let obj = PathBuf::from(manifest).join("../../build/inspect/hello.obj");
