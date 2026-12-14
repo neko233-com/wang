@@ -60,7 +60,7 @@ fn record_declarations_and_literals_are_checked() {
         ("struct Bad { n: int64; }", "fields must be"),
         ("struct Bad { n: string; }", "fields must be"),
         (
-            "struct P { a: int32; } struct Outer { p: P; }",
+            "class P { a: int32; } struct Outer { p: P; }",
             "fields must be",
         ),
         (
