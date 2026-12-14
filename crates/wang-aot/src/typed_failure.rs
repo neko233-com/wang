@@ -13,7 +13,12 @@ impl AotCompiler<'_> {
     ) -> Result<(), String> {
         // A recoverable root records its first cause before waking workers.
         // Standalone wang_fail does not return, so cleanup must precede it.
-        if self.test_mode && matches!(state.drain, Some(Pending::Pair { .. })) {
+        if self.test_mode
+            && matches!(
+                state.drain,
+                Some(Pending::Pair { .. } | Pending::Selection { .. })
+            )
+        {
             self.emit_fail(b, reason)?;
             self.close_drain_gate(b, state);
             Ok(())

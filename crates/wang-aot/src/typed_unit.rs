@@ -81,6 +81,18 @@ impl AotCompiler<'_> {
             {
                 (0x70024_i64, 4, 7_i64)
             }
+            ([Task, Task, Task, ResumeSlot::Channel], [_, _, _, (_, Type::Channel(t))], [flag])
+                if **t == integer
+                    && flag.ty == Type::Bool
+                    && self
+                        .program
+                        .async_select_scope_for(&worker.key)
+                        .is_some_and(|s| {
+                            s.child_key() == worker.key && s.matches(self.program)
+                        }) =>
+            {
+                (0x70024, 3, 1)
+            }
             ([Task, Task, Task, Task], [_, _, _, (_, Type::Task)], [flag])
                 if flag.ty == Type::Bool =>
             {

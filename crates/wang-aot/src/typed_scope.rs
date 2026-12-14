@@ -15,12 +15,14 @@ const DRAIN_ROLES: i64 = (1 << 13) | 1 | (3 << 3) | (2 << 6);
 const PAIR_ROLES: i64 = (1 << 13) | 1 | (4 << 3) | (2 << 6);
 // [ready, selves, children, answer]; no delegation permit for the child.
 const ANCESTOR_ROLES: i64 = (1 << 13) | 1 | (3 << 3) | (4 << 6);
+const SELECT_ROLES: i64 = (1 << 13) | 1 | (3 << 3);
 pub(super) const SIBLING_ENTRY: i32 = 9 * 8;
 
 pub(super) fn private_graph_member(project: &CheckedProject, key: &str) -> bool {
     project.async_drain_for(key).is_some()
         || project.async_failure_for(key).is_some()
         || project.async_ancestor_for(key).is_some()
+        || project.async_select_scope_for(key).is_some()
 }
 
 // Private FsScopeContext offsets in runtime.c. Ordinary contexts retain
@@ -68,6 +70,30 @@ impl Launch {
         source: &Expr,
         plan: Call<'_>,
     ) -> Result<Self, String> {
+        if let Some(scope) = project.async_select_scope_site(source.id) {
+            let (CallTarget::Builtin("Task.LaunchScoped"), [reference, _, _, _, _]) =
+                (plan.target, plan.arguments())
+            else {
+                return Err("invalid seeded parent launch".into());
+            };
+            let Some(Res::FnRef { module, name }) = project.resolutions.get(reference.id as usize)
+            else {
+                return Err("missing seeded parent reference".into());
+            };
+            if scope.launch() != source.id
+                || scope.worker_ref() != reference.id
+                || format!("m{module}::{name}") != scope.scope_key()
+                || !scope.matches(project)
+            {
+                return Err("invalid seeded parent proof".into());
+            }
+            return Ok(Self {
+                site: source.id,
+                reference: reference.id,
+                token: None,
+                roles: SELECT_ROLES,
+            });
+        }
         if let Some(edge) = project.async_ancestor_site(source.id) {
             let (CallTarget::Builtin("Task.LaunchScoped"), [reference, _, _, _, _]) =
                 (plan.target, plan.arguments())
@@ -198,6 +224,10 @@ impl Launch {
         self.roles == 0
     }
 
+    pub(super) fn is_selection(&self) -> bool {
+        self.roles == SELECT_ROLES
+    }
+
     pub(super) fn is_pair(&self) -> bool {
         self.roles == PAIR_ROLES
     }
@@ -229,6 +259,19 @@ pub(super) fn check_entry(
     key: &str,
     permit: Option<&Launch>,
 ) -> Result<(), String> {
+    if let Some(scope) = project.async_select_scope_for(key) {
+        return permit
+            .is_some_and(|p| {
+                key == scope.scope_key()
+                    && p.is_selection()
+                    && !p.tokenized()
+                    && p.site == scope.launch()
+                    && p.reference == scope.worker_ref()
+                    && scope.matches(project)
+            })
+            .then_some(())
+            .ok_or_else(|| "unauthorized seeded callback entry".into());
+    }
     if let Some(edge) = project.async_ancestor_for(key) {
         let valid = permit.is_some_and(|p| {
             key == edge.scope_key()
@@ -295,6 +338,17 @@ pub(super) fn child_marker(
     targets: i64,
 ) -> Result<i64, String> {
     use ResumeSlot::{Channel, RetainedArc, Task};
+    if typed
+        && plan.unit_await.is_some()
+        && plan.sites.len() == 4
+        && plan.slots == [Task, Task, Task, Channel]
+        && plan.spills.len() == 1
+        && plan.spills[0].ty == Type::Bool
+        && plan.packed_edges() == 0x80806
+        && targets == ((1 << 40) | (2 << 41) | 0x70024)
+    {
+        return Ok(targets | CHILD);
+    }
     let expected = match plan.slots.as_slice() {
         [Task, Channel] => 0x10000,
         [Task, RetainedArc, Channel] => 0x10000 | (1 << 41),
