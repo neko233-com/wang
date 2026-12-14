@@ -252,6 +252,16 @@
       "native_windows_x64_tests": true,
       "wasm": false,
       "description": "Bounded deterministic RGBA8 PNG export with stored DEFLATE blocks in Wang"
+    },
+    {
+      "name": "minstd",
+      "source": "crates/wang-core/stdlib/minstd.wang",
+      "tests": "crates/wang-core/stdlib/tests/minstd.test.wang",
+      "status": "partial",
+      "aot": true,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "Explicit non-secure 48271 replay stream with logarithmic skip-ahead and bounded index draws in Wang"
     }
   ],
   "libraries": [

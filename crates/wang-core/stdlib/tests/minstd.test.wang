@@ -1,0 +1,93 @@
+import minstd;
+
+@test
+fn stream_48271_known_answers() {
+    AssertEq(minstd.step(1), 48271);
+    AssertEq(minstd.step(48271), 182605794);
+    AssertEq(minstd.step(2147483646), 2147435376);
+    AssertEq(minstd.advance(1, 10000), 399268537);
+    AssertEq(minstd.advance(233, 0), 233);
+    AssertEq(minstd.advance(233, 2147483646), 233);
+    AssertEq(minstd.advance(1, 9223372036854775807), 1105902161);
+    AssertEq(minstd.advance(2147483646, 9223372036854775807), 1041581486);
+}
+
+@test
+fn jump_matches_each_repeated_step_and_composes() {
+    var current: int64 = 12648430;
+    var count: int64 = 0;
+    while (count <= 128) {
+        AssertEq(minstd.advance(12648430, count), current);
+        current = minstd.step(current);
+        count += 1;
+    }
+    let at = minstd.advance(233, 9223372036854775680);
+    AssertEq(minstd.advance(at, 127), 2124649520);
+    AssertEq(minstd.advance(233, 9223372036854775807), 2124649520);
+}
+
+@test
+fn invalid_raw_state_never_becomes_a_seed() {
+    AssertEq(minstd.step(0), 0);
+    AssertEq(minstd.step(-1), 0);
+    AssertEq(minstd.step(2147483647), 0);
+    AssertEq(minstd.step(9223372036854775807), 0);
+    AssertEq(minstd.advance(-9223372036854775807 - 1, 0), 0);
+    AssertEq(minstd.advance(0, 1), 0);
+    AssertEq(minstd.advance(2147483647, 0), 0);
+    AssertEq(minstd.advance(9223372036854775807, 1), 0);
+    AssertEq(minstd.advance(233, -1), 0);
+    AssertEq(minstd.advance(233, -9223372036854775807 - 1), 0);
+}
+
+fn rejected(state: int32, bound: int32, budget: int32, code: int32) {
+    let draw = minstd.draw_below(state, bound, budget);
+    AssertEq(draw.index, code);
+    AssertEq(draw.state, state);
+    AssertEq(draw.consumed, 0);
+}
+
+@test
+fn invalid_requests_do_not_consume_the_checkpoint() {
+    rejected(-2147483648, 1, 1, -1);
+    rejected(0, 1, 1, -1);
+    rejected(2147483647, 1, 1, -1);
+    rejected(1, -1, 1, -1);
+    rejected(1, 0, 1, -1);
+    rejected(1, 2147483647, 1, -1);
+    rejected(1, 1, 0, -1);
+    rejected(1, 1, -1, -1);
+    rejected(1, 1, 65, -1);
+    rejected(1, 1, 2147483647, -1);
+}
+
+@test
+fn complete_buckets_include_singleton_and_full_range() {
+    let one = minstd.draw_below(1, 1, 1);
+    AssertEq(one.index, 0);
+    AssertEq(one.state, 48271);
+    AssertEq(one.consumed, 1);
+    let all = minstd.draw_below(1, 2147483646, 64);
+    AssertEq(all.index, 48270);
+    AssertEq(all.consumed, 1);
+    AssertEq(all.state, one.state);
+    let lanes = minstd.draw_below(233, 12, 1);
+    AssertEq(lanes.index, 10);
+    AssertEq(lanes.state, 11247143);
+}
+
+@test
+fn exhaustion_rolls_back_then_replay_counts_rejections() {
+    rejected(2147483646, 1073741824, 1, -2);
+    rejected(2147483646, 1073741824, 2, -2);
+    let third = minstd.draw_below(2147483646, 1073741824, 3);
+    AssertEq(third.index, 856088760);
+    AssertEq(third.state, 856088761);
+    AssertEq(third.consumed, 3);
+    let checkpoint = minstd.advance(2147483646, third.consumed as int64);
+    AssertEq(checkpoint, third.state as int64);
+    let resumed = minstd.draw_below(checkpoint as int32, 1073741824, 1);
+    AssertEq(resumed.index, 232763009);
+    AssertEq(resumed.state, 232763010);
+    AssertEq(resumed.consumed, 1);
+}

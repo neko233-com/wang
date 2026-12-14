@@ -1,0 +1,28 @@
+// Replay one spawn after a checkpoint. Each accepted 30-bit ticket
+// selects x, y and a tile variant (10 bits each).
+import minstd;
+
+fn spawn(state: int32) -> minstd.Draw {
+    let draw = minstd.draw_below(state, 1073741824, 16);
+    if (draw.index < 0) { Panic("spawn budget exhausted"); }
+    return draw;
+}
+
+fn main() {
+    let seed: int32 = 2147483646;
+    let first = spawn(seed);
+    let second = spawn(first.state);
+
+    // Reconstruct the checkpoint from the seed and the number of raw steps,
+    // not the number of spawns: this first ticket required three attempts.
+    let checkpoint = minstd.advance(seed as int64, first.consumed as int64);
+    AssertEq(checkpoint, first.state as int64);
+    let restored = spawn(checkpoint as int32);
+    AssertEq(restored.state, second.state);
+    AssertEq(restored.index, second.index);
+    AssertEq(restored.consumed, second.consumed);
+
+    Io.Println(restored.index % 1024);
+    Io.Println(restored.index / 1024 % 1024);
+    Io.Println(restored.index / 1048576);
+}

@@ -32,6 +32,7 @@ same Wang source is used by the interpreter, native AOT, Wasm bundles, and
 | `baseenc` | `import baseenc;` | `crates/wang-core/stdlib/baseenc.wang` | `crates/wang-core/stdlib/tests/baseenc.test.wang` | partial (written, not run) |
 | `checksum` | `import checksum;` | `crates/wang-core/stdlib/checksum.wang` | `crates/wang-core/stdlib/tests/checksum.test.wang` | partial (written, not run) |
 | [png](png.md) | `import png;` | `crates/wang-core/stdlib/png.wang` | `crates/wang-core/stdlib/tests/png.test.wang` | RGBA8 export only; Windows x64 VM, archive and native verified |
+| [minstd](minstd.md) | `import minstd;` | `crates/wang-core/stdlib/minstd.wang` | `crates/wang-core/stdlib/tests/minstd.test.wang` | non-secure replay; Windows x64 VM, archive and native verified |
 | `datetime` | `import datetime;` | `crates/wang-core/stdlib/datetime.wang` | `crates/wang-core/stdlib/tests/datetime.test.wang` | implemented |
 | `cron` | `import cron;` | `crates/wang-core/stdlib/cron.wang` | `crates/wang-core/stdlib/tests/cron.test.wang` | implemented |
 | `cli` | `import cli;` | `crates/wang-core/stdlib/cli.wang` | `crates/wang-core/stdlib/tests/cli.test.wang` | implemented |

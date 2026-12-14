@@ -1,0 +1,48 @@
+// minstd: explicit, replayable 48271 stream. Predictable; not security entropy.
+@NoAlloc @NoBlock @Pure @Deterministic @NoPanic
+pub fn step(state: int64) -> int64 {
+    if (state < 1 || state > 2147483646) { return 0; }
+    return state * 48271 % 2147483647;
+}
+
+// Square-and-multiply over the raw step count, never a count of accepted
+// samples. Both factors are below 2^31, so no signed int64 product overflows.
+@NoAlloc @Pure @Deterministic @NoPanic
+pub fn advance(state: int64, draws: int64) -> int64 {
+    if (state < 1 || state > 2147483646 || draws < 0) { return 0; }
+    var current = state;
+    var remaining = draws;
+    var factor: int64 = 48271;
+    while (remaining > 0) {
+        if (remaining % 2 == 1) { current = current * factor % 2147483647; }
+        remaining = remaining / 2;
+        if (remaining > 0) { factor = factor * factor % 2147483647; }
+    }
+    return current;
+}
+
+pub struct Draw {
+    state: int32;
+    index: int32;
+    consumed: int32;
+}
+
+// Only a complete bucket range is accepted. A failed attempt commits no
+// step: retry with a larger budget from the same checkpoint, not a new seed.
+pub fn draw_below(state: int32, bound: int32, budget: int32) -> Draw {
+    if (state < 1 || state > 2147483646 || bound < 1 || bound > 2147483646 || budget < 1 || budget > 64) {
+        return new Draw { state: state, index: -1, consumed: 0 };
+    }
+    let cutoff: int32 = 2147483646 - 2147483646 % bound;
+    var current = state;
+    var used: int32 = 0;
+    while (used < budget) {
+        current = step(current as int64) as int32;
+        used += 1;
+        let x = current - 1;
+        if (x < cutoff) {
+            return new Draw { state: current, index: x % bound, consumed: used };
+        }
+    }
+    return new Draw { state: state, index: -2, consumed: 0 };
+}
