@@ -45,6 +45,13 @@ pub class PriorityQueue {
         return snapshot(self.nodes.Get(0));
     }
 
+    // Read the priority without materializing an Item or exposing a Node.
+    // Every int64 remains a valid priority, including the caller's fallback.
+    pub fn priority_or(fallback: int64) -> int64 {
+        if (self.len() == 0) { return fallback; }
+        return self.nodes.Get(0).priority;
+    }
+
     fn before(a: Node, b: Node) -> bool {
         if (a.priority == b.priority) { return a.order < b.order; }
         if (self.largest) { return a.priority > b.priority; }

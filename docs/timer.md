@@ -1,6 +1,6 @@
 # timer：用业务时钟推进的定时器
 
-**已写待验**。用于游戏帧循环、可重放的房间逻辑或服务超时表。直接 `import timer;`；[实现](../crates/wang-core/stdlib/timer.wang) 只依赖 [heap](heap.md)。日历规则用 [cron](cron.md)。这里不提供异步运行时、后台线程或自动执行的回调。
+用于游戏帧循环、可重放的房间逻辑或服务超时表。直接 `import timer;`；[实现](../crates/wang-core/stdlib/timer.wang) 只依赖 [heap](heap.md)。日历规则用 [cron](cron.md)。这里不提供异步运行时、后台线程或自动执行的回调。
 
 ```wang
 import timer;
@@ -39,6 +39,8 @@ fn main() {
 | `clear()` | 清空所有定时器，不回退时钟。 |
 
 注册、改期、取消返回 bool。非法参数、重复注册、容量或堆序号用尽、相对时间溢出、改期或取消不存在的键都返回 false 且不改变状态。
+
+只查询下一次唤醒时，`next_due_ms()` 和 `wait_ms()` 直接读取堆顶优先级，不创建 `heap.Item` 快照。`advance` 也只为实际派发的任务读取堆项快照；即使空闲或预算为零，返回值仍是独立的 `Batch` 和事件列表。参见[轮询分配对照](../openspec/changes/avoid-timer-poll-snapshots/verification.md)。
 
 ## 一次推进
 

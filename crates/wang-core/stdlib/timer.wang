@@ -40,9 +40,8 @@ pub class Schedule {
     }
 
     pub fn next_due_ms() -> int64 {
-        let head = self.deadlines.peek();
-        if (!head.ok) { return -1; }
-        return head.priority;
+        // Only the schedule restricts priorities to nonnegative deadlines.
+        return self.deadlines.priority_or(-1);
     }
 
     pub fn wait_ms() -> int64 {
@@ -96,9 +95,9 @@ pub class Schedule {
         if (budget < 0) { return batch("invalid_budget"); }
         self.clock = now_ms;
         let result = batch("");
-        while (result.events.Len() < budget) {
+        var due = self.next_due_ms();
+        while (result.events.Len() < budget && due >= 0 && due <= now_ms) {
             let head = self.deadlines.peek();
-            if (!head.ok || head.priority > now_ms) { break; }
             let late = now_ms - head.priority;
             var skipped: int64 = 0;
             var next_ms: int64 = -1;
@@ -119,8 +118,10 @@ pub class Schedule {
                 key: head.key, due_ms: head.priority, late_ms: late,
                 skipped: skipped, next_ms: next_ms
             });
+            // Both cancellation and periodic rescheduling can change the head.
+            due = self.next_due_ms();
         }
-        result.more = self.wait_ms() == 0;
+        result.more = due >= 0 && due <= now_ms;
         return result;
     }
 }
