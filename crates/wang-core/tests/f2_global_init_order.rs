@@ -190,3 +190,31 @@ fn main() {}
     let issues = checked(&invalid).unwrap_err();
     assert_eq!(issues[0].code.as_deref(), Some("E_GLOBAL_INIT_ORDER"));
 }
+
+#[test]
+fn initializer_types_follow_source_order_even_before_annotated_globals() {
+    let program = checked(r#"
+class Word { value: int; }
+let z_word = new Word { value: 42 };
+let a_read: int = z_word.value;
+let z_read = z_word.value;
+fn main() {
+    Io.Println(a_read);
+    Io.Println(z_read);
+}
+"#).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(program, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "42\n42\n");
+}
+
+#[test]
+fn unresolved_implicit_forward_type_is_rejected_at_the_read() {
+    let source = "let first: int = later; let later = 7; fn main() {}";
+    let issues = checked(source).unwrap_err();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].code.as_deref(), Some("E_GLOBAL_INFERENCE"));
+    let span = issues[0].span.unwrap();
+    assert_eq!(&source[span.start as usize..span.end as usize], "later");
+}

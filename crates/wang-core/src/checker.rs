@@ -1291,11 +1291,11 @@ impl Checker {
     }
 
     fn check_globals(&mut self) {
-        let mut globals: Vec<GlobalDef> = self.globals.values().cloned().collect();
-        globals.sort_by(|a, b| a.key.cmp(&b.key));
-        // Declared types first so inference can depend on them.
-        globals.sort_by_key(|g| g.ty == Type::Error);
-        for g in globals {
+        // Use the executable order: dependencies first, then source order in
+        // each module. Declared types are already available from signatures.
+        let keys = initialization_order::global_keys(&self.modules, self.entry, &self.globals);
+        for key in keys {
+            let g = self.globals[&key].clone();
             self.current_module = g.module;
             self.scopes.clear();
             self.in_global_init = true;
@@ -1306,7 +1306,13 @@ impl Checker {
                 None
             };
             let ty = if let Some(init) = &g.init {
-                self.check_expr(init, expected.as_ref())
+                let before = self.diagnostics.len();
+                let ty = self.check_expr(init, expected.as_ref());
+                if ty == Type::Error && self.diagnostics.len() == before {
+                    self.error_code(g.module, init.span, "E_GLOBAL_INFERENCE",
+                        "global initializer type could not be determined");
+                }
+                ty
             } else if has_declared {
                 self.defaultable(&g.ty, g.module, g.span);
                 g.ty.clone()
@@ -1323,7 +1329,7 @@ impl Checker {
                 self.error(g.module, g.span, "globals cannot contain `int32x4`");
             }
             if let Some(global) = self.globals.get_mut(&g.key) {
-                global.ty = if ty == Type::Void {
+                global.ty = if matches!(ty, Type::Error | Type::Void) {
                     g.ty.clone()
                 } else {
                     settle_literal(ty)
@@ -1331,6 +1337,14 @@ impl Checker {
             }
             self.in_global_init = false;
         }
+    }
+
+    fn check_global_read_type(&mut self, ty: Type, span: Span, name: &str) -> Type {
+        if self.in_global_init && ty == Type::Error {
+            self.error_code(self.current_module, span, "E_GLOBAL_INFERENCE",
+                format!("global `{name}` has no known type here; annotate its type or initialize it earlier"));
+        }
+        ty
     }
 
     fn defaultable(&mut self, ty: &Type, module: usize, span: Span) {
@@ -2161,7 +2175,7 @@ impl Checker {
                             name: name.clone(),
                         },
                     );
-                    return ty;
+                    return self.check_global_read_type(ty, e.span, name);
                 }
                 let fn_key = format!("m{}::{}", module, name);
                 if let Some(f) = self.functions.get(&fn_key).cloned() {
@@ -2292,7 +2306,7 @@ impl Checker {
                                         name: name.clone(),
                                     },
                                 );
-                                return g.ty;
+                                return self.check_global_read_type(g.ty, e.span, &format!("{alias}.{name}"));
                             }
                             self.error(
                                 module,
