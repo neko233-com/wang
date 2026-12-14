@@ -20,3 +20,9 @@ the packaged source, or parse or install a mismatched Wang program.
 
 - **WHEN** a typed reader receives an ABI 3 archive containing an ordinary child start and nominal outcome match
 - **THEN** it reconstructs the start, await and case bindings from the archive source and rejects missing cases and payloads on unit cases
+
+#### Scenario: A Unit await captures a task in the private typed archive
+
+- **WHEN** the same ABI 3 archive is opened again with a renamed Task parameter and preceding expressions changed
+- **THEN** the reader MUST bind the single Unit wait to slot zero and the current executable operand, preserve the channel and retained Arc captures, and reconstruct the three payload-free outcome cases
+- **AND** a Ready payload on that Unit wait MUST fail source rechecking before installation; it cannot reuse a prior successful plan
