@@ -7,4 +7,4 @@
 ## 2. Verify
 
 - [x] 2.1 Validate the focused OpenSpec change and run the assigned CLI library tests.
-- [ ] 2.2 Compare the three pack reports using the integrated Windows CLI.
+- [x] 2.2 Compare the three pack reports using the integrated Windows CLI.
