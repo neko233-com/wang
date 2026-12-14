@@ -292,7 +292,7 @@ fn close_racing_prepublication_reservation_rejects_late_work_without_leaking_own
     let rollback = owner.reserve().unwrap();
     let (id, cancel) = create_task_state(None, None, 0);
     std::thread::scope(|scope| {
-        let closing = scope.spawn(|| owner.close_and_wait(Instant::now() + LIMIT));
+        let closing = scope.spawn(|| owner.close_and_wait(Instant::now() + LIMIT, None));
         until(|| owner.reserve().is_none());
         assert!(!owner.is_quiet());
         drop(rollback);
