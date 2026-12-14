@@ -1,0 +1,98 @@
+var trace: int32 = 0;
+
+fn mark_flag(flag: bool) -> bool {
+    trace = trace * 10 + 1;
+    return flag;
+}
+
+fn mark_number(value: int32, digit: int32) -> int32 {
+    trace = trace * 10 + digit;
+    return value;
+}
+
+fn observe(flag: bool, a: Arc<int32>, b: Rc<int32>, delta: int32) -> Result<int32, int32> {
+    let sum = a.Get() + b.Get() + delta;
+    if (flag) {
+        return Result.Ok(sum);
+    }
+    return Result.Err(sum);
+}
+
+fn called_with_clones(owner: Arc<int32>, other: Rc<int32>, flag: bool) -> Result<int32, int32> {
+    let outer = owner.Clone();
+    {
+        let inner = other.Clone();
+        let watch_a = owner.Downgrade();
+        let watch_b = other.Downgrade();
+        let before_a = watch_a.StrongCount();
+        let before_b = watch_b.StrongCount();
+        let copied = Result.Try(observe(mark_flag(flag), owner.Clone(), other.Clone(), mark_number(1, 2)));
+        AssertEq(watch_a.StrongCount(), before_a);
+        AssertEq(watch_b.StrongCount(), before_b);
+        trace = trace * 10 + 3;
+        return Result.Ok(copied);
+    }
+}
+
+fn called_with_new(owner: Arc<int32>, flag: bool) -> Result<int32, int32> {
+    return Result.Ok(Result.Try(observe(mark_flag(flag), owner.Clone(), Rc.New(mark_number(5, 2)), mark_number(1, 3))));
+}
+
+fn read(value: Arc<int32>) -> int32 {
+    return value.Get();
+}
+
+fn through_helper(value: Arc<int32>) -> Result<int32, int32> {
+    return Result.Err(read(value));
+}
+
+fn with_named_owner(owner: Arc<int32>) -> Result<int32, int32> {
+    let named = owner.Clone();
+    return Result.Ok(Result.Try(through_helper(named)));
+}
+
+@test
+fn clones_are_released_before_both_propagation_edges_without_reordering() {
+    let owner: Arc<int32> = Arc.New(7);
+    let other: Rc<int32> = Rc.New(5);
+    let a = owner.Downgrade();
+    let b = other.Downgrade();
+    let before_a = a.StrongCount();
+    let before_b = b.StrongCount();
+    let expected_ok: Result<int32, int32> = Result.Ok(13);
+    let expected_err: Result<int32, int32> = Result.Err(13);
+    trace = 0;
+    Assert(called_with_clones(owner, other, false) == expected_err);
+    AssertEq(trace, 12);
+    AssertEq(a.StrongCount(), before_a);
+    AssertEq(b.StrongCount(), before_b);
+    trace = 0;
+    Assert(called_with_clones(owner, other, true) == expected_ok);
+    AssertEq(trace, 123);
+    AssertEq(a.StrongCount(), before_a);
+    AssertEq(b.StrongCount(), before_b);
+    trace = 0;
+    Assert(called_with_new(owner, false) == expected_err);
+    AssertEq(trace, 123);
+    AssertEq(a.StrongCount(), before_a);
+    trace = 0;
+    Assert(called_with_new(owner, true) == expected_ok);
+    AssertEq(trace, 123);
+    AssertEq(a.StrongCount(), before_a);
+}
+
+@test
+fn an_opaque_call_can_still_use_a_named_lexical_owner() {
+    let owner: Arc<int32> = Arc.New(7);
+    let observer = owner.Downgrade();
+    let initial = observer.StrongCount();
+    let expected: Result<int32, int32> = Result.Err(7);
+    Assert(with_named_owner(owner) == expected);
+    AssertEq(observer.StrongCount(), initial);
+}
+
+fn main() {
+    clones_are_released_before_both_propagation_edges_without_reordering();
+    an_opaque_call_can_still_use_a_named_lexical_owner();
+    Io.Println("checked Result temporary cleanup passed");
+}

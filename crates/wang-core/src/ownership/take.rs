@@ -16,6 +16,7 @@ const E_VAR_SIGNATURE: &str = "E_VAR_SIGNATURE";
 const E_VAR_OWNER: &str = "E_VAR_OWNER";
 const E_VAR_EXCLUSIVE: &str = "E_VAR_EXCLUSIVE";
 const E_READ_WINDOW_OWNER: &str = "E_READ_WINDOW_OWNER";
+const E_RESULT_TEMP_BORROW: &str = "E_RESULT_TEMP_BORROW";
 
 fn copy_field(ty: &Type) -> bool {
     matches!(
@@ -40,7 +41,9 @@ pub(crate) fn check_explicit_parameters(project: &CheckedProject) -> Vec<Diagnos
         .functions
         .values()
         .any(|def| !def.take_params.is_empty() || !def.mutable_params.is_empty())
-        && !project.resolutions.iter().any(|res| matches!(res, Res::ReadWindow { .. }) || arena::begins_frame(res))
+        && !project.resolutions.iter().any(|res|
+            matches!(res, Res::ReadWindow { .. } | Res::ResultPropagation { .. }) || arena::begins_frame(res))
+
     {
         return Vec::new();
     }
@@ -198,6 +201,10 @@ impl Proof<'_> {
                 );
             }
             Statement::PropagateResult { success, operand, .. } => {
+                if let Err(arg) = crate::ir::checked_result_temporary_call(self.project, operand) {
+                    self.report(arg, E_RESULT_TEMP_BORROW,
+                        "cannot prove this inline strong reference is only borrowed by the Result.Try call; bind the reference before Result.Try if the callee only borrows it");
+                }
                 self.expression(operand, &mut state);
                 match success {
                     crate::ir::ResultSuccess::Bind(name) => state.declare(name, Binding::default()),

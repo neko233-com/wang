@@ -2405,7 +2405,17 @@ impl<'a> AotCompiler<'a> {
                 use wang_core::ir::ResultSuccess;
                 use wang_core::types::InlineVariant;
 
-                let raw = self.expr(builder, state, operand)?;
+                let program = self.program;
+                let raw = if let Some(checked) =
+                    wang_core::ir::checked_result_temporary_call(program, operand)
+                        .map_err(|_| "AOT Result.Try requires a checked temporary borrow")?
+                {
+                    self.emit_direct_call(
+                        builder, state, checked.call, checked.module, checked.name, &checked.owned,
+                    )?
+                } else {
+                    self.expr(builder, state, operand)?
+                };
                 let returned = &builder.func.signature.returns;
                 if builder.func.dfg.value_type(raw) != inline_sum::register(plan.input()).ir()
                     || !matches!(returned.as_slice(), [ret] if ret.value_type == inline_sum::register(plan.output()).ir())
@@ -3139,6 +3149,56 @@ impl<'a> AotCompiler<'a> {
         Ok(self.coerce_sig_arg(builder, value, expected))
     }
 
+    fn emit_direct_call(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        plan: Call<'_>,
+        module: usize,
+        name: &str,
+        owned_temporaries: &[usize],
+    ) -> Result<Value, String> {
+        let arity = plan.arguments().len()
+            + usize::from(matches!(plan.target, CallTarget::Extension { .. }));
+        let key = format!("m{module}::{name}");
+        let (func_id, sig) = self.funcs.get(&key).cloned()
+            .ok_or_else(|| format!("AOT function `{key}` was not compiled"))?;
+        if sig.params.len() != arity {
+            return Err(format!("AOT call arity mismatch for `{key}`"));
+        }
+        let cleanup_from = state.drops.len();
+        let mut values = Vec::with_capacity(arity);
+        for (i, (operand, param)) in plan.operands().zip(&sig.params).enumerate() {
+            let value = self.emit_call_operand(builder, state, operand, param.value_type)?;
+            if plan.takes_argument(i) {
+                if let ExprKind::Ident(name) = &operand.kind {
+                    let variable = state.lookup(name)
+                        .ok_or_else(|| format!("invalid checked take local {name}"))?;
+                    // Only checked class handles reach take slots.
+                    let moved = builder.ins().iconst(types::I64, 0);
+                    builder.def_var(variable, moved);
+                }
+            }
+            if owned_temporaries.binary_search(&i).is_ok() {
+                // The scope proof verified integer Rc/Arc ownership and
+                // that the call only copies scalar payloads from it.
+                state.drops.push((value, 222));
+            }
+            values.push(value);
+        }
+        let callee = self.module.declare_func_in_func(func_id, builder.func);
+        let call = builder.ins().call(callee, &values);
+        let result = builder.inst_results(call).first().copied();
+        self.cleanup(builder, state, cleanup_from);
+        state.drops.truncate(cleanup_from);
+        // The callee may report its own failure before returning a placeholder.
+        self.emit_task_failure_check(builder, state)?;
+        if state.fallible_task_frame {
+            self.emit_cancel_check(builder, state)?;
+        }
+        Ok(result.unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
+    }
+
     fn call(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -3150,43 +3210,7 @@ impl<'a> AotCompiler<'a> {
         match plan.target {
             CallTarget::Function { module, name, .. }
             | CallTarget::Extension { module, name, .. } => {
-                let arity = args.len() + usize::from(matches!(plan.target, CallTarget::Extension { .. }));
-                let key = format!("m{}::{}", module, name);
-                let (func_id, sig) = self
-                    .funcs
-                    .get(&key)
-                    .cloned()
-                    .ok_or_else(|| format!("AOT function `{}` was not compiled", key))?;
-                if sig.params.len() != arity {
-                    return Err(format!("AOT call arity mismatch for `{}`", key));
-                }
-                let mut values = Vec::with_capacity(arity);
-                for (i, (operand, param)) in plan.operands().zip(&sig.params).enumerate() {
-                    let value = self.emit_call_operand(builder, state, operand, param.value_type)?;
-                    if plan.takes_argument(i) {
-                        if let ExprKind::Ident(name) = &operand.kind {
-                            let variable = state.lookup(name)
-                                .ok_or_else(|| format!("invalid checked take local {name}"))?;
-                            // Only checked class handles reach take slots.
-                            let moved = builder.ins().iconst(types::I64, 0);
-                            builder.def_var(variable, moved);
-                        }
-                    }
-                    values.push(value);
-                }
-                let callee = self.module.declare_func_in_func(func_id, builder.func);
-                let call = builder.ins().call(callee, &values);
-                let result = builder.inst_results(call).first().copied();
-                // A checked callee can return a placeholder after using its
-                // cleanup edge for Panic or for cooperative cancellation.
-                // Do not publish that result or evaluate another operand.
-                self.emit_task_failure_check(builder, state)?;
-                if state.fallible_task_frame {
-                    // The proven closure excludes owned helper results and
-                    // partial ownership temporaries that would need a drop.
-                    self.emit_cancel_check(builder, state)?;
-                }
-                Ok(result.unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
+                self.emit_direct_call(builder, state, plan, module, name, &[])
             }
             CallTarget::ReadWindow { module, reader } => {
                 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
