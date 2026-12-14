@@ -7,4 +7,4 @@
 
 ## 2. Integrated acceptance
 
-- [ ] 2.1 Run the filtered CLI and Windows integration checks in the combined build; check both partial progress and deliberate failure recovery. Do not infer hosted target validation.
+- [x] 2.1 Run the filtered CLI and Windows integration checks in the combined build; check both partial progress and deliberate failure recovery. Do not infer hosted target validation.
