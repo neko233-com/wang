@@ -460,10 +460,26 @@ impl Reflection {
     }
 }
 
+/// Linkage is part of a checked launch-site certificate, not a property of the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckedTaskLeafLink {
+    Unlinked,
+    Linked,
+}
+
+impl CheckedTaskLeafLink {
+    pub fn builtin(self) -> &'static str {
+        match self {
+            Self::Unlinked => "Task.Launch",
+            Self::Linked => "Task.LaunchScoped",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
-    ordinary_failure_sites: std::collections::BTreeMap<ExprId, String>,
+    checked_task_leaf_sites: std::collections::BTreeMap<ExprId, (String, CheckedTaskLeafLink)>,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
@@ -517,14 +533,14 @@ impl CheckedProject {
         self.fallible_task_functions.contains(key)
     }
 
-    /// Exact resolved ordinary launch site and its checked worker.
-    pub fn ordinary_failure_leaf(&self, site: ExprId) -> Option<&str> {
-        self.ordinary_failure_sites.get(&site).map(String::as_str)
+    /// Exact resolved launch site, with its checked worker and linkage.
+    pub fn checked_task_leaf(&self, site: ExprId) -> Option<(&str, CheckedTaskLeafLink)> {
+        self.checked_task_leaf_sites.get(&site).map(|(worker, link)| (worker.as_str(), *link))
     }
 
-    /// Worker names used to emit potential failure return edges, not launch permission.
-    pub fn ordinary_failure_workers(&self) -> impl Iterator<Item = &str> {
-        self.ordinary_failure_sites.values().map(String::as_str)
+    /// Names used for checked return edges, not authority for any particular launch.
+    pub fn checked_task_leaf_workers(&self) -> impl Iterator<Item = (&str, CheckedTaskLeafLink)> {
+        self.checked_task_leaf_sites.values().map(|(worker, link)| (worker.as_str(), *link))
     }
 
     /// The full checked order, before optional native pruning or VM hot-slot preservation.
@@ -604,7 +620,7 @@ pub(crate) fn check_with_watch_bodies(
         in_global_init: false,
         failure_roots: Vec::new(),
         resume_roots: Vec::new(),
-        ordinary_failure_candidates: Vec::new(),
+        checked_task_leaf_candidates: Vec::new(),
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
         scalar_specialization: Default::default(),
@@ -622,7 +638,7 @@ pub(crate) fn check_with_watch_bodies(
     }
     let mut failure_roots = std::mem::take(&mut checker.failure_roots);
     let resume_roots = std::mem::take(&mut checker.resume_roots);
-    let ordinary_failure_candidates = std::mem::take(&mut checker.ordinary_failure_candidates);
+    let checked_task_leaf_candidates = std::mem::take(&mut checker.checked_task_leaf_candidates);
     let mut project = checker.finish();
     let mut diagnostics = crate::layout::check(&mut project);
     if diagnostics.is_empty() {
@@ -653,14 +669,14 @@ pub(crate) fn check_with_watch_bodies(
         Ok(functions) => project.fallible_task_functions = functions,
         Err(diagnostics) => return Err(diagnostics),
     }
-    let mut checked_ordinary = HashMap::new();
-    for (site, key) in ordinary_failure_candidates {
-        let proved = *checked_ordinary.entry(key.clone()).or_insert_with(|| {
+    let mut checked_leaves = HashMap::new();
+    for (site, key, link) in checked_task_leaf_candidates {
+        let proved = *checked_leaves.entry(key.clone()).or_insert_with(|| {
             project.functions.get(&key)
-                .is_some_and(|worker| crate::ordinary_failure_leaf::check(&project, worker))
+                .is_some_and(|worker| crate::checked_task_leaf::check(&project, worker))
         });
         if proved {
-            project.ordinary_failure_sites.insert(site, key);
+            project.checked_task_leaf_sites.insert(site, (key, link));
         }
     }
     for decl in project.packed_records.declarations.values() {
@@ -713,7 +729,7 @@ struct Checker {
     in_global_init: bool,
     failure_roots: Vec<crate::scoped_failure::Root>,
     resume_roots: Vec<crate::scoped_failure::Root>,
-    ordinary_failure_candidates: Vec<(ExprId, String)>,
+    checked_task_leaf_candidates: Vec<(ExprId, String, CheckedTaskLeafLink)>,
     async_depth: usize,
     generic_params: std::collections::HashSet<String>,
     scalar_specialization: specialization::ScalarSpecialization,
@@ -1699,7 +1715,7 @@ impl Checker {
             .collect();
         CheckedProject {
             fallible_task_functions: std::collections::BTreeSet::new(),
-            ordinary_failure_sites: std::collections::BTreeMap::new(),
+            checked_task_leaf_sites: std::collections::BTreeMap::new(),
             resumable_tasks: HashMap::new(),
             const_eval_returns: HashMap::new(),
             modules,
@@ -4154,6 +4170,17 @@ impl Checker {
         args.iter().any(|arg| self.types.get(arg.id as usize).is_some_and(Type::contains_simd128))
     }
 
+    fn note_task_leaf(&mut self, id: ExprId, args: &[Expr], link: CheckedTaskLeafLink) {
+        if self.in_global_init || self.async_depth != 0 {
+            return;
+        }
+        if let [target] = args {
+            if let Some(Res::FnRef { module, name }) = self.resolutions.get(target.id as usize) {
+                self.checked_task_leaf_candidates.push((id, format!("m{module}::{name}"), link));
+            }
+        }
+    }
+
     fn check_builtin(&mut self, id: ExprId, name: &str, args: &[Expr], span: Span) -> Option<Type> {
         let module = self.current_module;
         let simple = |checker: &mut Checker, args: &[Expr], params: &[Type], ret: Type| -> Type {
@@ -4362,13 +4389,7 @@ impl Checker {
                     self.check_expr(arg, None);
                 }
                 self.reject_explicit_task_target(args.first());
-                if !self.in_global_init && self.async_depth == 0 {
-                    if let [target] = args {
-                        if let Some(Res::FnRef { module, name }) = self.resolutions.get(target.id as usize) {
-                            self.ordinary_failure_candidates.push((id, format!("m{module}::{name}")));
-                        }
-                    }
-                }
+                self.note_task_leaf(id, args, CheckedTaskLeafLink::Unlinked);
                 Type::Task
             }
             "Task.AfterMs" => {
@@ -4483,6 +4504,8 @@ impl Checker {
                             self.failure_roots.push(crate::scoped_failure::Root {
                                 module, span, target: function.key, resume_sites: Vec::new(),
                             });
+                        } else {
+                            self.note_task_leaf(id, args, CheckedTaskLeafLink::Linked);
                         }
                     } else {
                         self.error(module, target.span, format!("`{name}` requires a named synchronous non-generic Wang function returning void"));

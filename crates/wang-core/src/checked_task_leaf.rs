@@ -1,4 +1,4 @@
-//! Entry eligibility for the first unlinked Task failure slice.
+//! Shared entry eligibility for checked linked and unlinked Task leaves.
 //! This grammar never substitutes for the existing checked cleanup proof.
 use crate::ast::{Expr, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
@@ -15,7 +15,7 @@ pub(crate) fn check(project: &CheckedProject, worker: &FnDef) -> bool {
     let Ok(Some(body)) = executable_body(project, worker) else { return false };
     let mut failure_site = false;
     block(project, body, &mut failure_site) && failure_site
-        && crate::scoped_failure::checks_ordinary_leaf_cleanup(project, worker)
+        && crate::scoped_failure::checks_leaf_cleanup(project, worker)
 }
 
 fn block(project: &CheckedProject, body: &Body, failure_site: &mut bool) -> bool {

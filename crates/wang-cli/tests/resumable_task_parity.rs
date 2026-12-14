@@ -265,6 +265,65 @@ fn windows_checked_ordinary_leaf_does_not_change_alias_or_direct_call() {
     assert!(String::from_utf8_lossy(&alias_aot.stderr).contains("AOT cannot resolve variable `worker`"), "{alias_aot:?}");
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn windows_checked_scoped_leaf_preserves_membership_and_failure_precedence() {
+    verify_case(
+        include_str!("support/checked_scoped_task_leaf.wang"),
+        b"sibling survived failure\nparent recorded failure\nsibling inherited cancellation\nparent recorded failure\nscoped checked leaf returned\nordinary site stayed unlinked\n",
+        b"wang: task panic: scoped checked leaf failed\nwang: task panic: scoped checked leaf failed\nwang: task panic: scoped checked leaf failed\n",
+    );
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn windows_checked_scoped_leaf_preserves_unproved_launch_and_target_guards() {
+    let dir = Scratch::new();
+    let entry = dir.0.join("entry.wang");
+    fs::write(&entry, r#"
+        fn helper() { Panic("scoped legacy control"); }
+        fn worker() { helper(); }
+        fn force_proof() { let checked = Task.LaunchFallible(worker); checked.Join(); }
+        fn main() {
+            let legacy = Task.LaunchScoped(worker);
+            Assert(legacy.Join() && legacy.IsCompleted() && !legacy.IsFailed());
+            Io.Println("legacy VM continued");
+        }
+    "#).unwrap();
+    let vm = wang(&dir.0, &["run", "entry.wang"]);
+    assert_eq!(vm.status.code(), Some(0), "{vm:?}");
+    assert_eq!(vm.stdout, b"legacy VM continued\n", "{vm:?}");
+    assert_eq!(vm.stderr, b"[wang] coroutine `worker` failed: runtime error: scoped legacy control\n", "{vm:?}");
+
+    let build = wang(&dir.0, &["build", "entry.wang", "-o", "legacy-pe", "--no-plugins"]);
+    assert!(build.status.success(), "{build:?}");
+    let pe = bounded(Command::new(dir.0.join("legacy-pe/entry.exe")).current_dir(&dir.0));
+    assert_eq!(pe.status.code(), Some(1), "{pe:?}");
+    assert!(pe.stdout.is_empty(), "{pe:?}");
+    assert_eq!(pe.stderr, b"wang: scoped legacy control\n", "{pe:?}");
+
+    fs::write(&entry, r#"
+        fn worker() { Assert(false); }
+        fn main() { let alias = worker; Task.LaunchScoped(alias); }
+    "#).unwrap();
+    let alias = wang(&dir.0, &["check", "entry.wang"]);
+    assert!(!alias.status.success(), "{alias:?}");
+    assert!(String::from_utf8_lossy(&alias.stderr)
+        .contains("`Task.LaunchScoped` requires a named synchronous non-generic Wang function returning void"), "{alias:?}");
+
+    fs::write(&entry, r#"
+        fn worker() { Assert(false); }
+        fn main() { let checked = Task.LaunchScoped(worker); checked.Join(); }
+    "#).unwrap();
+    let hosted = bounded(Command::new(env!("CARGO_BIN_EXE_wang")).current_dir(&dir.0)
+        .args(["build", "entry.wang", "-o", "hosted", "--no-plugins"])
+        .env("WANG_AOT_CC", "unused-compiler-override"));
+    assert!(!hosted.status.success(), "{hosted:?}");
+    assert!(String::from_utf8_lossy(&hosted.stderr)
+        .contains("checked scoped task leaves require the default Windows x64 MSVC self-linker"), "{hosted:?}");
+    assert!(!dir.0.join("hosted/wang.pack.json").exists());
+}
+
 #[test]
 fn dormant_task_receives_exact_terminal_result_and_releases_captures() {
     verify_case(

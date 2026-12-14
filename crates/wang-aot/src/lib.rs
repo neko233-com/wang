@@ -29,7 +29,7 @@ use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
 use targets::{is_win64_msvc, parse_target, target_cc, target_label};
 pub mod targets;
 use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
-use wang_core::checker::{CheckedProject, FnDef, Res};
+use wang_core::checker::{CheckedProject, CheckedTaskLeafLink, FnDef, Res};
 use wang_core::driver::Build;
 use wang_core::ir::{CheckedMember, FieldPlan, FixedFieldIndex, ValueFieldKind};
 use wang_core::ir::{
@@ -1044,7 +1044,8 @@ impl NativeBuild {
 struct AotCompiler<'a> {
     retained_by: BTreeMap<String, RetainedBy>,
     program: &'a CheckedProject,
-    ordinary_failure_workers: HashSet<&'a str>,
+    checked_leaf_workers: HashSet<&'a str>,
+    hosted_win64_leaf: bool,
     pruned_names: HashSet<String>,
     pruned_modules: HashMap<usize, String>,
     metadata: MetadataEvidence,
@@ -1094,12 +1095,16 @@ impl<'a> AotCompiler<'a> {
             return Err("Task.LaunchResumable native execution is only supported on Windows x64 MSVC".into());
         }
         let cross = target != host;
-        let ordinary_failure_workers: HashSet<_> = if !cross && is_win64_msvc(&target) {
-            program.ordinary_failure_workers().collect()
-        } else { HashSet::new() };
-        if !ordinary_failure_workers.is_empty() && std::env::var_os("WANG_AOT_CC").is_some() {
+        let local_win64 = !cross && is_win64_msvc(&target);
+        let hosted_win64_leaf = local_win64 && std::env::var_os("WANG_AOT_CC").is_some();
+        if hosted_win64_leaf && program.checked_task_leaf_workers()
+            .any(|(_, link)| link == CheckedTaskLeafLink::Unlinked)
+        {
             return Err("checked ordinary task leaves require the default Windows x64 MSVC self-linker".into());
         }
+        let checked_leaf_workers = if local_win64 && !hosted_win64_leaf {
+            program.checked_task_leaf_workers().map(|(key, _)| key).collect()
+        } else { HashSet::new() };
         if program.uses_channel_pair_select()
             && (cross
                 || target.operating_system != OperatingSystem::Windows
@@ -1154,7 +1159,8 @@ impl<'a> AotCompiler<'a> {
         let runtime = Runtime::catalog(module.target_config().pointer_type(), call_conv, plugins)?;
         let mut compiler = Self {
             program,
-            ordinary_failure_workers,
+            checked_leaf_workers,
+            hosted_win64_leaf,
             pruned_names,
             pruned_modules,
             module,
@@ -1373,7 +1379,7 @@ impl<'a> AotCompiler<'a> {
         let cancel_bb = builder.create_block();
         state.cancel_block = Some(cancel_bb);
         state.fallible_task_frame = self.program.may_unwind_fallible_task(&f.key)
-            || self.ordinary_failure_workers.contains(f.key.as_str());
+            || self.checked_leaf_workers.contains(f.key.as_str());
         let method = is_method_key(&f.key);
         let mut index = 0usize;
         if method {
@@ -3352,15 +3358,27 @@ impl<'a> AotCompiler<'a> {
                 );
                 self.bytes_call(builder, 13, &[*buffer, *index, some])
             }
-            CallTarget::Builtin("Task.Launch") if self.program.ordinary_failure_leaf(call_expr.id)
-                .is_some_and(|key| self.ordinary_failure_workers.contains(key)) =>
+            CallTarget::Builtin("Task.LaunchScoped") if self.hosted_win64_leaf
+                && self.program.checked_task_leaf(call_expr.id).is_some_and(|(_, link)| link == CheckedTaskLeafLink::Linked) =>
             {
-                let [target] = args else { return Err("invalid checked ordinary task leaf".into()); };
-                let key = self.fn_key_of(target).ok_or("missing checked ordinary task worker")?;
-                if self.program.ordinary_failure_leaf(call_expr.id) != Some(key.as_str()) {
-                    return Err("checked ordinary task worker mismatch".into());
+                Err("checked scoped task leaves require the default Windows x64 MSVC self-linker".into())
+            }
+            CallTarget::Builtin(name @ ("Task.Launch" | "Task.LaunchScoped")) if self.program.checked_task_leaf(call_expr.id)
+                .is_some_and(|(key, _)| self.checked_leaf_workers.contains(key)) =>
+            {
+                let [target] = args else { return Err("invalid checked task leaf".into()); };
+                let key = self.fn_key_of(target).ok_or("missing checked task leaf worker")?;
+                let Some((worker, link)) = self.program.checked_task_leaf(call_expr.id) else {
+                    return Err("missing checked task leaf".into());
+                };
+                if worker != key || name != link.builtin() {
+                    return Err("checked task leaf worker or linkage mismatch".into());
                 }
-                self.emit_task_spawn(builder, state, &key, &[], None, TaskLaunch::CheckedLeaf)
+                let launch = match link {
+                    CheckedTaskLeafLink::Unlinked => TaskLaunch::CheckedLeaf,
+                    CheckedTaskLeafLink::Linked => TaskLaunch::Fallible,
+                };
+                self.emit_task_spawn(builder, state, &key, &[], None, launch)
             }
             CallTarget::Builtin(name) => {
                 let result = self.builtin_call(builder, state, name, args, plan.assertion()?)?;
@@ -6635,7 +6653,7 @@ mod tests {
             fn main() { let task = Task.Launch(worker); task.Join(); }
         "#);
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        assert!(compiler.ordinary_failure_workers.contains("m0::worker"));
+        assert!(compiler.checked_leaf_workers.contains("m0::worker"));
         let f = compiler.program.functions["m0::worker"].clone();
         let (id, sig) = compiler.funcs["m0::worker"].clone();
         let mut body = cranelift_codegen::ir::Function::with_name_signature(

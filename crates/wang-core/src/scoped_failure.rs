@@ -57,8 +57,8 @@ pub(crate) fn check(
     }
 }
 
-// The caller has separately limited admission to a single ordinary leaf.
-pub(crate) fn checks_ordinary_leaf_cleanup(project: &CheckedProject, worker: &FnDef) -> bool {
+// The caller has separately limited admission to a single checked leaf.
+pub(crate) fn checks_leaf_cleanup(project: &CheckedProject, worker: &FnDef) -> bool {
     let mut scan = Scan { project, todo: Vec::new(), resume_sites: &[] };
     scan.function(worker, true).is_ok() && scan.todo.is_empty()
 }

@@ -35,7 +35,7 @@ pub mod scheduler;
 mod local_io;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod timer_queue;
-mod ordinary_failure_leaf;
+mod checked_task_leaf;
 mod scoped_failure;
 pub mod source;
 pub mod tasks;
