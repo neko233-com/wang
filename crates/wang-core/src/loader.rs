@@ -112,7 +112,7 @@ fn load_mode(
     let entry = if let Some((source, ast)) = script {
         loader.register_module(&root, &project.manifest, source, ast, false, 0)
     } else {
-        loader.load_module(&root, &project.manifest, &project.entry, !project.single_file, 0)
+        loader.load_module(&root, &project.manifest, &project.entry, !project.single_file, 0, None)
     };
     let Some(entry) = entry else {
         if loader.diagnostics.is_empty() {
@@ -203,11 +203,16 @@ impl<'a> Loader<'a> {
         file: &Path,
         is_dep: bool,
         depth: usize,
+        imported_from: Option<(&Arc<SourceFile>, Span)>,
     ) -> Option<usize> {
+        let io_diagnostic = |message| match imported_from {
+            Some((source, span)) => Diagnostic::error(Some(Arc::clone(source)), span, message),
+            None => Diagnostic::error_plain(message),
+        };
         let canonical = match std::fs::canonicalize(file) {
             Ok(path) => path,
             Err(e) => {
-                self.diagnostics.push(Diagnostic::error_plain(format!(
+                self.diagnostics.push(io_diagnostic(format!(
                     "cannot open {}: {}",
                     file.display(),
                     e
@@ -231,7 +236,7 @@ impl<'a> Loader<'a> {
         let text = match std::fs::read_to_string(&canonical) {
             Ok(text) => text,
             Err(e) => {
-                self.diagnostics.push(Diagnostic::error_plain(format!(
+                self.diagnostics.push(io_diagnostic(format!(
                     "cannot read {}: {}",
                     canonical.display(),
                     e
@@ -312,8 +317,9 @@ impl<'a> Loader<'a> {
                         Some(parent) => parent.join(path),
                         None => PathBuf::from(path),
                     };
-                    let Some(target_id) = self.load_module(package_root, manifest, &target, is_dep, depth + 1)
-                    else {
+                    let Some(target_id) = self.load_module(
+                        package_root, manifest, &target, is_dep, depth + 1, Some((&source, import.span)),
+                    ) else {
                         continue;
                     };
                     let default_alias = Path::new(path)
@@ -421,9 +427,9 @@ impl<'a> Loader<'a> {
                         };
                         self.watch_package_inputs(&dep_root);
                         let dep_entry = dep_manifest.entry_path(&dep_root);
-                        let Some(dep_id) =
-                            self.load_module(&dep_root, &dep_manifest, &dep_entry, true, depth + 1)
-                        else {
+                        let Some(dep_id) = self.load_module(
+                            &dep_root, &dep_manifest, &dep_entry, true, depth + 1, Some((&source, import.span)),
+                        ) else {
                             continue;
                         };
                         let alias = import.alias.clone().unwrap_or_else(|| name.clone());

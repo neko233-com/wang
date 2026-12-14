@@ -175,3 +175,61 @@ fn legacy_jsonl_syntax_failure_and_text_mode_keep_their_own_format() {
     assert!(ok.stderr.is_empty());
     assert_eq!(ok.stdout, b"ok: 1 module(s), 1 function(s), 0 struct(s)\n");
 }
+
+#[test]
+fn query_locates_missing_and_unreadable_files_in_the_actual_importer() {
+    const MAIN: &str = "import \"helper.wang\" as lib;\r\nfn main() { Io.Println(lib.answer()); }\r\n";
+    const PREFIX: &str = "// local dependency\r\n/* é🌱 */ ";
+    const MISSING: &str = "import \"libray.wang\" as missing;";
+    const DIRECTORY: &str = "import \".\" as folder;";
+    let original = format!("{PREFIX}{MISSING}\r\npub fn answer() -> int {{ return 42; }}\r\n");
+    let fixture = Case::new(&[("main.wang", MAIN), ("helper.wang", &original)]);
+    let args = ["check", "main.wang", "--json"];
+    for (statement, message) in [(MISSING, "cannot open"), (DIRECTORY, "cannot read")] {
+        let source = format!("{PREFIX}{statement}\r\npub fn answer() -> int {{ return 42; }}\r\n");
+        fs::write(fixture.root.join("helper.wang"), &source).unwrap();
+        let result = fixture.rejected_query(&args);
+        let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(doc["format"], "wang-check/1");
+        assert_eq!(doc["ok"], false);
+        let rows = doc["diagnostics"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(Path::new(row["file"].as_str().unwrap()).file_name().unwrap(), "helper.wang");
+        assert_eq!(row["line"], 2);
+        assert_eq!(row["column"], 10);
+        assert_eq!(row["end_line"], 2);
+        assert_eq!(row["end_column"], 10 + statement.chars().count());
+        assert_eq!(row["code"], Value::Null);
+        assert!(row["message"].as_str().unwrap().contains(message), "{row:?}");
+        assert_eq!(row["span"], json!({"start": PREFIX.len(), "end": PREFIX.len() + statement.len()}));
+        let start = row["span"]["start"].as_u64().unwrap() as usize;
+        let end = row["span"]["end"].as_u64().unwrap() as usize;
+        assert_eq!(&source.as_bytes()[start..end], statement.as_bytes());
+        let legacy = fixture.rejected_jsonl(&["check", "main.wang", "--error-format", "json"]);
+        let mut without_span = row.clone();
+        without_span.as_object_mut().unwrap().remove("span");
+        assert_eq!(legacy, [without_span]);
+    }
+
+    // Reading the file, checking its declarations and resolving its public
+    // exports still work normally; private functions remain private.
+    fs::write(fixture.root.join("helper.wang"),
+        "fn secret() -> int { return 7; }\r\npub fn answer() -> int { return secret(); }\r\n").unwrap();
+    let valid = fixture.run(&args);
+    assert!(valid.status.success() && valid.stderr.is_empty(), "{valid:?}");
+    let valid: Value = serde_json::from_slice(&valid.stdout).unwrap();
+    assert_eq!(valid["modules"], 2);
+    assert_eq!(valid["functions"], 3);
+
+    let main = MAIN.replace("lib.answer()", "lib.secret()");
+    fs::write(fixture.root.join("main.wang"), &main).unwrap();
+    let rejected = fixture.rejected_query(&args);
+    let doc: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    let private = &doc["diagnostics"][0];
+    assert_eq!(Path::new(private["file"].as_str().unwrap()).file_name().unwrap(), "main.wang");
+    assert!(private["message"].as_str().unwrap().contains("function \x60lib.secret\x60 is private"));
+    let start = private["span"]["start"].as_u64().unwrap() as usize;
+    let end = private["span"]["end"].as_u64().unwrap() as usize;
+    assert_eq!(&main[start..end], "lib.secret");
+}
