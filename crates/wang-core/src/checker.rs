@@ -1429,7 +1429,7 @@ impl Checker {
 
     fn check_function_body(&mut self, f: &FnDef) {
         let is_template = f.is_specialization_template();
-        if f.body.is_none() || (is_template && !self.scalar_specialization.verified.contains(&f.key)) {
+        if f.body.is_none() || (is_template && !self.scalar_specialization.is_verified(&f.key)) {
             return;
         }
         self.scalar_specialization.checking_template = is_template;

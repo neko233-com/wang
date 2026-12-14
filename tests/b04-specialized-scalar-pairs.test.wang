@@ -1,0 +1,30 @@
+@Specialize
+fn preserve<T, U>(other: U, value: T) -> T {
+    return value;
+}
+
+@Specialize
+fn right<T, U>(left: T, value: U) -> U {
+    return value;
+}
+
+@Specialize
+fn pick<T, U>(flag: bool, other: U, a: T, b: T) -> T {
+    if (flag) {
+        return a;
+    }
+    return b;
+}
+
+@test
+fn independently_specializes_two_ordered_types_with_concrete_results() {
+    let narrow: int16 = -7;
+    AssertEq(preserve(1.25, narrow), narrow);
+    AssertEq(preserve(narrow, 1.25), 1.25);
+    AssertEq(preserve(2.5, narrow), narrow);
+    AssertEq(right(1.25, false), false);
+    AssertEq(pick(false, 1.25, false, true), true);
+    Io.Println(preserve(1.25, narrow));
+    Io.Println(preserve(narrow, 1.25));
+    Io.Println(right(1.25, false));
+}

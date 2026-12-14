@@ -6560,6 +6560,56 @@ mod tests {
     }
 
     #[test]
+    fn ordered_scalar_pairs_emit_concrete_private_register_signatures() {
+        use cranelift_object::object::{self, Object, ObjectSymbol, SymbolScope};
+        use wang_core::types::IntTy;
+
+        let build = in_memory_build(r#"
+            @Specialize fn pass<T,U>(other:U,value:T)->T { return value; }
+            fn main() {
+                let n:int16 = -7;
+                Io.Println(pass(1.25,n));
+                Io.Println(pass(n,1.25));
+                Io.Println(pass(1.25,false));
+            }
+        "#);
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        assert!(!compiler.funcs.contains_key("m0::pass"));
+        let instances: Vec<_> = compiler.program.functions.values()
+            .filter(|f| f.generic_instance.is_some()).collect();
+        assert_eq!(instances.len(), 3);
+        let declarations = compiler.module.declarations();
+        let carrier = |ty: &Type| match ty {
+            Type::Int(IntTy::I16) => types::I64, // existing narrow scalar carrier
+            Type::Float(_) => types::F64,
+            Type::Bool => types::I8,
+            _ => panic!("unexpected concrete scalar {ty}"),
+        };
+        for instance in instances {
+            let tuple = &instance.generic_instance.as_ref().unwrap().concrete_types;
+            let (id, sig) = &compiler.funcs[&instance.key];
+            assert_eq!(tuple.len(), 2);
+            assert_eq!(instance.params[0].1, tuple[1]);
+            assert_eq!(instance.params[1].1, tuple[0]);
+            assert_eq!(instance.ret, tuple[0]);
+            assert_eq!(sig.params[0].value_type, carrier(&tuple[1]));
+            assert_eq!(sig.params[1].value_type, carrier(&tuple[0]));
+            assert_eq!(sig.returns[0].value_type, carrier(&tuple[0]));
+            assert_eq!(declarations.get_function_decl(*id).linkage, Linkage::Local);
+        }
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        let symbols: Vec<_> = object.symbols().filter(|s| {
+            s.name().is_ok_and(|n| n.trim_start_matches('_').starts_with("wang_specialized_"))
+        }).collect();
+        assert_eq!(symbols.len(), 3);
+        assert!(symbols.iter().all(|s| s.is_definition() && s.scope() == SymbolScope::Compilation));
+        assert!(!object.symbols().any(|s| {
+            s.name().is_ok_and(|n| n.trim_start_matches('_') == "wang_bits_f64")
+        }));
+    }
+
+    #[test]
     fn value_struct_calls_do_not_import_object_storage() {
         let build = in_memory_build(r#"
             struct Sample { x: float32; id: int32; y: float32; }

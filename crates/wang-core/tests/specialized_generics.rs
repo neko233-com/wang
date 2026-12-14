@@ -93,7 +93,7 @@ fn unsupported_types_forms_and_indirect_escapes_fail_closed() {
         ("@Specialize fn wrong<T>(a:T,b:T)->T { return a; } fn main() { wrong(true,1); }", "E_GENERIC_INFERENCE"),
         ("@Specialize fn again<T>(x:T)->T { return again(x); }", "E_GENERIC_DECL"),
         ("fn erased<T>(x:T)->T { return x; } @Specialize fn forwards<T>(x:T)->T { return erased(x); }", "E_GENERIC_DECL"),
-        ("@Specialize fn two<T,U>(x:T,y:U)->T { return x; }", "E_GENERIC_DECL"),
+        ("@Specialize fn three<T,U,V>(x:T,y:U,z:V)->T { return x; }", "E_GENERIC_DECL"),
         ("class C<S> { @Specialize fn wrong<T>(x:T)->T { return x; } }", "E_GENERIC_DECL"),
         ("@Specialize async fn later<T>(x:T)->T { return x; }", "E_GENERIC_DECL"),
     ] {
@@ -254,4 +254,63 @@ fn forwarding_has_a_fixed_hop_limit_and_counts_queued_instances() {
         &format!("{declarations} fn main() {{ {root_calls} queue(7); }}"),
         "E_GENERIC_BUDGET",
     );
+}
+
+
+#[test]
+fn pair_instances_infer_by_named_slot_in_declaration_order() {
+    let project = check(r#"
+        @Specialize fn first<T,U>(other:U,value:T)->T { return value; }
+        @Specialize fn other<T,U>(value:T,selected:U)->U { return selected; }
+        fn main() {
+            let n:int16 = -7;
+            Io.Println(first(1.25,n));
+            Io.Println(first(n,1.25));
+            Io.Println(first(2.5,n));
+            Io.Println(other(1.25,false));
+        }
+    "#).unwrap();
+    let instances: Vec<_> = project.functions.values()
+        .filter_map(|f| f.generic_instance.as_ref().map(|g| (f,g))).collect();
+    assert_eq!(instances.len(), 3);
+    for expected in [
+        vec![Type::Int(IntTy::I16), Type::Float(FloatTy::F64)],
+        vec![Type::Float(FloatTy::F64), Type::Int(IntTy::I16)],
+    ] {
+        let (function, _) = instances.iter().find(|(_, g)| {
+            g.template.ends_with("::first") && g.concrete_types == expected
+        }).expect("declaration order, not operand order");
+        assert_eq!(function.params[0].1, expected[1]);
+        assert_eq!(function.params[1].1, expected[0]);
+        assert_eq!(function.ret, expected[0]);
+        let Stmt::Return { value: Some(value), .. } = &function.body.as_ref().unwrap().stmts[0] else {
+            panic!("checked scalar return");
+        };
+        assert_eq!(project.types[value.id as usize], expected[0]);
+    }
+    let (function, g) = instances.iter().find(|(_, g)| g.template.ends_with("::other")).unwrap();
+    assert_eq!(g.concrete_types, [Type::Float(FloatTy::F64), Type::Bool]);
+    assert_eq!(function.ret, Type::Bool);
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "-7\n1.25\n-7\nfalse\n");
+}
+
+#[test]
+fn pair_proof_does_not_conflate_wrong_missing_or_unsupported_slots() {
+    for source in [
+        "@Specialize fn wrong<T,U>(x:T,y:U)->T { return y; }",
+        "@Specialize fn missing<T,U>(x:T)->T { return x; }",
+        "@Specialize fn wrapped<T,U>(x:T,y:[U])->T { return x; }",
+        "class C { @Specialize fn pair<T,U>(x:T,y:U)->T { return x; } }",
+        "@Specialize fn inner<T>(x:T)->T { return x; } @Specialize fn pair<T,U>(x:T,y:U)->T { return inner(x); }",
+        "@Specialize fn pair<T,U>(x:T,y:U)->T { return x; } @Specialize fn outer<T>(x:T)->T { return pair(x,x); }",
+    ] {
+        rejects(source, "E_GENERIC_DECL");
+    }
+    let pair = "@Specialize fn pair<T,U>(x:T,again:T,y:U)->T { return x; }";
+    for call in ["pair(1,1);", "pair(1,true,1.5);", "pair(true,true,\"text\");"] {
+        rejects(&format!("{pair} fn main() {{ {call} }}"), "E_GENERIC_INFERENCE");
+    }
 }

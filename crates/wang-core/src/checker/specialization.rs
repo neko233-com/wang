@@ -1,8 +1,8 @@
-//! Checked scalar monomorphization for opt-in one-parameter functions.
+//! Checked scalar monomorphization for explicitly marked functions.
 use super::{settle_literal, Checker, FnDef, Res, StructDef};
-use crate::ast::{Block, Expr, ExprId, ExprKind, Stmt};
+use crate::ast::{Block, Expr, ExprId, ExprKind, FnDecl, Item, Stmt, TypeRef, TypeRefKind};
 use crate::{Span, Type};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 pub(super) const MARKER: &str = "Specialize";
 const PREFIX: &str = "$wang-specialize$";
@@ -13,7 +13,7 @@ const TEMPLATE_COMPOSITION_HOPS: usize = 16;
 
 #[derive(Default)]
 pub(super) struct ScalarSpecialization {
-    pub(super) verified: HashSet<String>,
+    verified: HashMap<String, TemplateSlots>,
     pub(super) pending: VecDeque<String>,
     pub(super) checking_template: bool,
     instances: usize,
@@ -23,7 +23,49 @@ pub(super) struct ScalarSpecialization {
 pub struct GenericInstance {
     /// Project-local qualified template identity; never a persisted identifier.
     pub template: String,
-    pub concrete_types: [Type; 1],
+    pub concrete_types: Vec<Type>,
+}
+
+impl ScalarSpecialization {
+    pub(super) fn is_verified(&self, key: &str) -> bool {
+        self.verified.contains_key(key)
+    }
+}
+
+/// Used only by marked templates. Unmarked generic signatures still use
+/// TypeParam; the source declaration disambiguates erased T and U slots.
+#[derive(Clone)]
+struct TemplateSlots {
+    params: Vec<Option<usize>>,
+    result: usize,
+}
+
+impl TemplateSlots {
+    fn single(template: &FnDef) -> Self {
+        Self {
+            params: template.params.iter().map(|(_, ty)| (*ty == Type::TypeParam).then_some(0)).collect(),
+            result: 0,
+        }
+    }
+
+    fn pair(decl: &FnDecl) -> Option<Self> {
+        let position = |ty: &TypeRef| match &ty.kind {
+            TypeRefKind::Named { module: None, name, args } if args.is_empty() =>
+                decl.type_params.iter().position(|parameter| parameter == name),
+            _ => None,
+        };
+        let result = position(decl.ret.as_ref()?)?;
+        let params: Vec<_> = decl.params.iter().map(|param| position(&param.ty)).collect();
+        if !params.contains(&Some(0)) || !params.contains(&Some(1)) {
+            return None;
+        }
+        Some(Self { params, result })
+    }
+
+    fn permits_return(&self, template: &FnDef, name: &str) -> bool {
+        template.params.iter().zip(&self.params)
+            .any(|((param, _), slot)| param == name && *slot == Some(self.result))
+    }
 }
 
 pub fn is_scalar_instance_name(name: &str) -> bool {
@@ -43,10 +85,14 @@ fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static 
     if f.annotations.len() != 1 || !f.annotations[0].args.is_empty() {
         return Some("@Specialize takes no arguments and cannot combine with other annotations");
     }
-    if f.is_async || f.is_extern || f.name == "main" || f.type_params.len() != 1
+    if f.is_async || f.is_extern || f.name == "main"
+        || !(1..=2).contains(&f.type_params.len())
         || !f.take_params.is_empty() || !f.mutable_params.is_empty()
     {
-        return Some("@Specialize requires a synchronous non-entry Wang function or class method with one type parameter");
+        return Some("@Specialize requires a synchronous non-entry Wang function with one or two scalar type parameters");
+    }
+    if method_owner(f).is_some() && f.type_params.len() != 1 {
+        return Some("@Specialize class methods still require exactly one type parameter");
     }
     if method_owner(f).is_some()
         && !owner.is_some_and(|class| {
@@ -58,19 +104,22 @@ fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static 
     if f.ret != Type::TypeParam || !f.params.iter().any(|(_, ty)| *ty == Type::TypeParam)
         || f.params.iter().any(|(_, ty)| *ty != Type::TypeParam && !scalar(ty))
     {
-        return Some("@Specialize needs a T result, at least one T input and only T or fixed scalar parameters");
+        return Some("@Specialize needs a parameter-type result, at least one generic input and only generic or fixed scalar parameters");
     }
     None
 }
 
 fn forwarding_target(checker: &Checker, caller: &FnDef, callee: &Expr, args: &[Expr]) -> Option<String> {
     let ExprKind::Ident(name) = &callee.kind else { return None };
-    if method_owner(caller).is_some() || caller.params.iter().any(|(param, _)| param == name) {
+    if caller.type_params.len() != 1 || method_owner(caller).is_some()
+        || caller.params.iter().any(|(param, _)| param == name)
+    {
         return None;
     }
     let key = format!("m{}::{name}", caller.module);
     let target = checker.functions.get(&key)?;
     if !target.is_specialization_template()
+        || target.type_params.len() != 1
         || method_owner(target).is_some()
         || args.len() != target.params.len()
         || !args.iter().zip(&target.params).all(|(actual, (_, expected))| {
@@ -89,6 +138,7 @@ fn body_is_closed(
     checker: &Checker,
     f: &FnDef,
     owner: Option<&StructDef>,
+    slots: &TemplateSlots,
     body: &Block,
     depth: usize,
     budget: &mut usize,
@@ -102,8 +152,7 @@ fn body_is_closed(
         *budget = remaining;
         match stmt {
             Stmt::Return { value: Some(value), .. } => match &value.kind {
-                ExprKind::Ident(name) =>
-                    f.params.iter().any(|(param, ty)| param == name && *ty == Type::TypeParam),
+                ExprKind::Ident(name) => slots.permits_return(f, name),
                 ExprKind::Call { callee, args } if forwarded.is_none() => {
                     *forwarded = forwarding_target(checker, f, callee, args);
                     forwarded.is_some()
@@ -121,10 +170,10 @@ fn body_is_closed(
                     _ => false,
                 };
                 condition_is_bool
-                    && body_is_closed(checker, f, owner, then_block, depth + 1, budget, forwarded)
-                    && else_block.as_ref().is_none_or(|alt| body_is_closed(checker, f, owner, alt, depth + 1, budget, forwarded))
+                    && body_is_closed(checker, f, owner, slots, then_block, depth + 1, budget, forwarded)
+                    && else_block.as_ref().is_none_or(|alt| body_is_closed(checker, f, owner, slots, alt, depth + 1, budget, forwarded))
             }
-            Stmt::Block(body) => body_is_closed(checker, f, owner, body, depth + 1, budget, forwarded),
+            Stmt::Block(body) => body_is_closed(checker, f, owner, slots, body, depth + 1, budget, forwarded),
             _ => false,
         }
     })
@@ -152,8 +201,18 @@ fn composition_problem<'a>(
 
 impl Checker {
     pub(super) fn check_specialization_declarations(&mut self) {
+        let source_pairs: HashMap<_, _> = self.modules.iter().flat_map(|module| {
+            module.ast.items.iter().filter_map(move |item| {
+                let Item::Fn(decl) = item else { return None };
+                if decl.type_params.len() != 2 || !decl.annotations.iter().any(|a| a.name == MARKER) {
+                    return None;
+                }
+                Some((format!("m{}::{}", module.id, decl.name), TemplateSlots::pair(decl)?))
+            })
+        }).collect();
         let mut failures = Vec::new();
         let mut graph = BTreeMap::new();
+        let mut proven_slots = HashMap::new();
         for f in self.functions.values()
             .chain(self.interfaces.values().flat_map(|i| &i.methods))
             .filter(|f| f.is_specialization_template())
@@ -163,16 +222,31 @@ impl Checker {
                 failures.push((f.module, f.span, "E_GENERIC_DECL", reason));
                 continue;
             }
+            let slots = if f.type_params.len() == 1 {
+                Some(TemplateSlots::single(f))
+            } else {
+                source_pairs.get(&f.key).filter(|slots| {
+                    slots.params.len() == f.params.len()
+                        && slots.params.iter().zip(&f.params)
+                            .all(|(slot, (_, ty))| slot.is_some() == (*ty == Type::TypeParam))
+                }).cloned()
+            };
+            let Some(slots) = slots else {
+                failures.push((f.module, f.span, "E_GENERIC_DECL",
+                    "each specialized scalar type parameter must have a bare input and the result must name one type parameter"));
+                continue;
+            };
             let mut budget = TEMPLATE_STATEMENTS;
             let mut forwarded = None;
             if f.body.as_ref().is_some_and(|body| {
                 super::block_returns(body)
-                    && body_is_closed(self, f, owner, body, 0, &mut budget, &mut forwarded)
+                    && body_is_closed(self, f, owner, &slots, body, 0, &mut budget, &mut forwarded)
             }) {
                 graph.insert(f.key.clone(), forwarded);
+                proven_slots.insert(f.key.clone(), slots);
             } else {
                 failures.push((f.module, f.span, "E_GENERIC_DECL",
-                    "@Specialize requires a closed scalar body; free functions may return one same-module marked call with unchanged parameters"));
+                    "@Specialize must return a parameter of the declared result type; only single-type free functions may forward one same-module marked call"));
             }
         }
         for key in graph.keys() {
@@ -180,7 +254,8 @@ impl Checker {
                 let f = &self.functions[key];
                 failures.push((f.module, f.span, code, reason));
             } else {
-                self.scalar_specialization.verified.insert(key.clone());
+                let slots = proven_slots.remove(key).expect("checked template slots");
+                self.scalar_specialization.verified.insert(key.clone(), slots);
             }
         }
         failures.sort_by_key(|(module, span, _, _)| (*module, span.start));
@@ -197,9 +272,9 @@ impl Checker {
         span: Span,
     ) -> Type {
         let owner_key = method_owner(template);
-        if !self.scalar_specialization.verified.contains(&template.key) {
+        let Some(slots) = self.scalar_specialization.verified.get(&template.key).cloned() else {
             return Type::Error;
-        }
+        };
         if self.in_global_init {
             self.error_code(self.current_module, span, "E_GENERIC_TARGET",
                 "specialized generic calls are not supported in global initializers");
@@ -219,29 +294,37 @@ impl Checker {
             ));
             return Type::Error;
         }
-        let mut inferred = None;
-        for (arg, (_, ty)) in args.iter().zip(&template.params) {
-            if *ty != Type::TypeParam {
+        let mut inferred: [Option<Type>; 2] = [None, None];
+        for ((arg, (_, ty)), slot) in args.iter().zip(&template.params).zip(&slots.params) {
+            let Some(slot) = *slot else {
                 self.check_expr(arg, Some(ty));
                 continue;
-            }
+            };
             let actual = self.check_expr(arg, None);
             let concrete = settle_literal(actual.clone());
             if actual.is_error() {
                 return Type::Error;
             }
-            if !scalar(&concrete) || inferred.as_ref().is_some_and(|previous| *previous != concrete) {
-                self.error_code(self.current_module, arg.span, "E_GENERIC_INFERENCE",
-                    "every T argument must have the same concrete bool, integer or float type");
+            if !scalar(&concrete) || inferred[slot].as_ref().is_some_and(|previous| *previous != concrete) {
+                self.error_code(self.current_module, arg.span, "E_GENERIC_INFERENCE", format!(
+                    "all {} operands must have the same concrete bool, integer or float type",
+                    template.type_params[slot]
+                ));
                 return Type::Error;
             }
             if actual != concrete {
                 self.coerce(arg, actual, &concrete);
             }
-            inferred = Some(concrete);
+            inferred[slot] = Some(concrete);
         }
-        let concrete = inferred.expect("valid template takes a T parameter");
-        let name = format!("{PREFIX}{}${}", template.name, concrete.key());
+        let concrete: Vec<_> = inferred.into_iter().take(template.type_params.len())
+            .map(|ty| ty.expect("verified type parameter has an input")).collect();
+        let result_type = concrete[slots.result].clone();
+        let mut name = format!("{PREFIX}{}", template.name);
+        for ty in &concrete {
+            name.push('$');
+            name.push_str(&ty.key());
+        }
         let (namespace, _) = template.key.rsplit_once("::").expect("checked template key");
         let key = format!("{namespace}::{name}");
         if !self.functions.contains_key(&key) {
@@ -260,15 +343,15 @@ impl Checker {
             instance.is_pub = false;
             instance.generic_instance = Some(GenericInstance {
                 template: template.key.clone(),
-                concrete_types: [concrete.clone()],
+                concrete_types: concrete.clone(),
             });
             instance.statements = Default::default();
-            for (_, ty) in &mut instance.params {
-                if *ty == Type::TypeParam {
-                    *ty = concrete.clone();
+            for ((_, ty), slot) in instance.params.iter_mut().zip(&slots.params) {
+                if let Some(slot) = *slot {
+                    *ty = concrete[slot].clone();
                 }
             }
-            instance.ret = concrete.clone();
+            instance.ret = result_type.clone();
             let mut next = self.types.len() as ExprId;
             crate::ast::renumber_block(instance.body.as_mut().expect("checked template body"), &mut next);
             self.types.resize(next as usize, Type::Void);
@@ -282,7 +365,7 @@ impl Checker {
             direct_resolution(template.module, name)
         };
         self.set_res(call, resolution);
-        concrete
+        result_type
     }
 }
 
