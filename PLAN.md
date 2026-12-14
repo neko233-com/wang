@@ -141,6 +141,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S51** [寄存器 VM 的无符号整数](openspec/changes/execute-checked-register-unsigned/verification.md)：uint8/16/32/64 的同宽运算保留回绕、高位比较和除余语义；Windows 源码与归档各观察到 14 次寄存器调用，并与实际 PE 对照。混宽转换不纳入该执行路径。
 - [x] **S52** [私有 Windows I/O 的退场](openspec/changes/prove-private-local-io-retirement/tasks.md)：持续的 reactor 提交读写，发起线程退出不再误取消；截止时间、真实外部中止及 IOCP 丢失区分终态，读写分别确认后才释放资源。仅测试内核，尚未公开。
 - [x] **S53** [Weak 的非空类型边界](openspec/changes/type-weak-integer-upgrade-option/verification.md)：Weak<int64>.Upgrade 返回 Option<rc<int64>>，Some 复用原控制块，过期为 None，裸 Rc 赋值由检查器拒绝；源码、归档与实际 PE 验证传参和析构。未扩展到任意 Option 引用。
+- [x] **S54** [实际语义修改的 Windows 监听基准](docs/watch-semantic-windows.md)：0fe210b 调试版、51 模块、25 次真实值变化都重查，并与冷进程结果逐次相同；重建到发布 p50/p95 为 59/83 ms，写入到观察发布为 144/163 ms。仅该样例，不关闭 P1 全工程门槛。
 
 ## 4. 语言先行的执行路线与开发约束
 
