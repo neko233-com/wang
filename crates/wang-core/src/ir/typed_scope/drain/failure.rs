@@ -308,7 +308,7 @@ fn transport() -> Type {
 }
 
 fn send_task<'a>(
-    p: &CheckedProject,
+    p: &'a CheckedProject,
     op: &'a Instruction,
     channel: &str,
 ) -> Option<(Signal, &'a Expr)> {
