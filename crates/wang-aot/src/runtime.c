@@ -1848,6 +1848,17 @@ typedef fs_i64 (*fs_resume_entry)(fs_ptr, fs_i64, fs_i64);
 
 typedef struct FsTaskRec FsTaskRec;
 typedef struct FsResume FsResume;
+/* Private to this scheduler. A dormant ticket carries no previous outcome.
+ * START and a refused dependency are not target terminal states. */
+typedef enum {
+    FS_RESUME_WAITING,
+    FS_RESUME_START,
+    FS_RESUME_COMPLETED,
+    FS_RESUME_CANCELLED,
+    FS_RESUME_FAILED,
+    FS_RESUME_CYCLE
+} FsResumeDelivery;
+
 struct FsResume {
     FsTaskRec *task;
     FsResume *next;
@@ -1861,7 +1872,7 @@ struct FsResume {
     fs_u64 edges;
     unsigned remaining;
     fs_i64 pc;
-    fs_i64 result; /* false/true, or 2 when discarded without executing */
+    FsResumeDelivery delivery;
     int admitted;
 };
 
@@ -2002,6 +2013,14 @@ static FsResume *fs_resume_collect_cancelled(void) {
     return discard;
 }
 
+/* Called under the heap gate, after final child drain and failure precedence.
+ * Both registration orders must copy the same frozen outcome into the ticket. */
+static FsResumeDelivery fs_resume_terminal(const FsTaskRec *target) {
+    if (target->terminal_failed) return FS_RESUME_FAILED;
+    if (target->terminal_cancelled) return FS_RESUME_CANCELLED;
+    return FS_RESUME_COMPLETED;
+}
+
 static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
     t->body_finished = 1;
     while (t->body_finished && t->children == 0) {
@@ -2012,7 +2031,7 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
         while (waiter != 0) {
             FsResume *next = waiter->next;
             fs_resume_unindex(waiter);
-            waiter->result = !t->terminal_cancelled && !t->terminal_failed;
+            waiter->delivery = fs_resume_terminal(t);
             waiter->next = *ready;
             *ready = waiter;
             waiter = next;
@@ -2178,8 +2197,11 @@ static void fs_resume_arm(FsResume *frame, FsResume **ready) {
     for (FsTaskRec *scope = frame->task; scope != 0; scope = scope->parent) {
         if (scope == target) { cycle = 1; break; }
     }
-    if (cycle || target->done || fs_task_cancel_requested(frame->task)) {
-        frame->result = !cycle && target->done && !target->terminal_cancelled && !target->terminal_failed;
+    /* Re-arming clears the last PC's result. A cancelled waiter with a
+     * pending target has no delivery: dispatch will only release its frame. */
+    frame->delivery = cycle ? FS_RESUME_CYCLE
+        : target->done ? fs_resume_terminal(target) : FS_RESUME_WAITING;
+    if (frame->delivery != FS_RESUME_WAITING || fs_task_cancel_requested(frame->task)) {
         frame->next = *ready;
         *ready = frame;
     } else {
@@ -2196,12 +2218,32 @@ static void fs_resume_arm(FsResume *frame, FsResume **ready) {
 
 static fs_i64 fs_deadline_schedule(fs_i64 delay);
 
+/* Only this checked Join callback consumes a Bool. The release-only
+ * callback (2) remains separate; it is never a target outcome. */
+static fs_i64 fs_resume_invoke(FsResume *frame) {
+    FsResumeDelivery delivery = frame->delivery;
+    frame->delivery = FS_RESUME_WAITING; /* the worker owns this one-shot ticket */
+    switch (delivery) {
+    case FS_RESUME_START:
+        if (frame->pc != 0 || frame->targets != WANG_RESUME_PRODUCED_DEADLINE) return -1;
+        return frame->entry(frame->slots, 0, 0);
+    case FS_RESUME_COMPLETED:
+    case FS_RESUME_CANCELLED:
+    case FS_RESUME_FAILED:
+    case FS_RESUME_CYCLE:
+        if (frame->pc < 1 || frame->pc > frame->sites) return -1;
+        return frame->entry(frame->slots, frame->pc, delivery == FS_RESUME_COMPLETED);
+    default:
+        return -1; /* dormant, duplicate or unknown delivery: never call the body */
+    }
+}
+
 static fs_dword fs_resume_tramp(fs_ptr raw) {
     FsResume *frame = (FsResume *)raw;
     FsTaskRec *task = frame->task;
     int tls = TlsSetValue(fs_task_tls, (fs_ptr)task);
     int start = frame->pc == 0 && frame->targets == WANG_RESUME_PRODUCED_DEADLINE;
-    fs_i64 action = tls ? frame->entry(frame->slots, frame->pc, frame->result) : 0;
+    fs_i64 action = tls ? fs_resume_invoke(frame) : 0;
     /* The prologue does not yield an arbitrary Task handle. An action in
      * [1, 2^32] transports exactly one signed int32 duration to the existing
      * deadline service while this worker has the continuation's scope TLS. */
@@ -2291,7 +2333,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     frame->entry = (fs_resume_entry)(fs_size_t)entry;
     wang_memset(frame->slots, 0, sizeof(frame->slots));
     frame->pc = starts ? 0 : 1;
-    frame->result = 0;
+    frame->delivery = starts ? FS_RESUME_START : FS_RESUME_WAITING;
     frame->slots[0] = a0;
     frame->slots[1] = a1;
     frame->slots[2] = a2;
