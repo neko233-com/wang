@@ -10,6 +10,9 @@ mod coff;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod invocation_packets;
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod case_domains;
+
 include!(concat!(env!("OUT_DIR"), "/wang_aot_assets.rs"));
 
 use std::path::Path;
