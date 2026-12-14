@@ -2,6 +2,7 @@
 
 use std::ffi::c_char;
 
+use wang_core::types::{FloatTy, Type};
 use wang_core::value::Value;
 
 use crate::abi::{WangStatus, WangValue, WangValueKind};
@@ -65,6 +66,48 @@ pub(crate) fn borrowed_value(value: &Value) -> WangValue {
         | Value::PayloadEnum(..) => out.kind = WangValueKind::Unsupported as i32,
     }
     out
+}
+
+/// Enforce the destination width at a typed host call, after normal ABI
+/// decoding and handle lookup. This is not an implicit Wang `as` conversion.
+pub(crate) fn check_call_argument(
+    ty: &Type,
+    arg: &WangValue,
+    value: &mut Value,
+) -> Result<(), &'static str> {
+    if arg.kind == WangValueKind::Str as i32 && arg.s.is_null() && arg.s_len != 0 {
+        return Err("nonempty string requires data");
+    }
+    let expected = match ty {
+        Type::Bool => WangValueKind::Bool,
+        Type::Int(_) => WangValueKind::Int,
+        Type::UInt(_) => WangValueKind::UInt,
+        Type::Float(_) => WangValueKind::Float,
+        Type::Str => WangValueKind::Str,
+        _ => return Ok(()), // No new conversions or restrictions on container handles.
+    };
+    if arg.kind != expected as i32 {
+        return Err("incompatible scalar kind");
+    }
+    match ty {
+        Type::Int(width) if !(width.min()..=width.max()).contains(&arg.i) => {
+            return Err("signed integer out of range");
+        }
+        Type::UInt(width) if arg.u > width.max() => {
+            return Err("unsigned integer out of range");
+        }
+        Type::Float(FloatTy::F32) => {
+            // The ABI carries f64. Round just as the VM does for float32,
+            // preserving signed zero and explicit IEEE specials.
+            let narrowed = arg.f as f32;
+            if arg.f.is_finite() && !narrowed.is_finite() {
+                return Err("finite float overflows float32");
+            }
+            *value = Value::Float(f64::from(narrowed));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Convert an ABI argument back into a Wang value. Container / fn-ref kinds
