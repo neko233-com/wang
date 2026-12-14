@@ -17,6 +17,8 @@ mod typed_ancestor;
 #[cfg(not(target_arch = "wasm32"))]
 mod typed_select;
 #[cfg(not(target_arch = "wasm32"))]
+mod typed_scheduled;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use typed_drain::{DrainPermit, JobPermit};
 
 use crate::analysis::AnalysisSink;
@@ -433,6 +435,8 @@ pub struct Vm<H: Host> {
     #[cfg(not(target_arch = "wasm32"))]
     select_parent: Option<typed_select::Parent>,
     #[cfg(not(target_arch = "wasm32"))]
+    scheduled_parent: Option<Box<typed_scheduled::Parent>>,
+    #[cfg(not(target_arch = "wasm32"))]
     select_child: Option<typed_select::Child>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -500,6 +504,8 @@ impl<H: Host> Vm<H> {
             select_root: None,
             #[cfg(not(target_arch = "wasm32"))]
             select_parent: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            scheduled_parent: None,
             #[cfg(not(target_arch = "wasm32"))]
             select_child: None,
             rng_state: seed | 1,
@@ -1402,6 +1408,7 @@ impl<H: Host> Vm<H> {
                 self.enter_failure_job(p, &key, &args, module, call_span)?;
                 self.enter_ancestor_job(p, &key, &args, module, call_span)?;
                 self.enter_select_parent(p, &key, &args, module, call_span)?;
+                self.enter_scheduled_parent(p, &key, &args, module, call_span)?;
             }
             let scope = project.as_ref().and_then(|p| p.async_scope_parent(&key));
             match (&mut self.scope_permit, scope) {
@@ -2081,9 +2088,16 @@ impl<H: Host> Vm<H> {
                 None => None,
             };
             let nested_leaf = drain.is_some() && grant.is_none();
+            let scheduled = if crate::ir::TYPED_ASYNC_ENABLED {
+                self.scheduled_frame_entry(&program, &key, direct, &slots, module, span)?
+            } else { None };
             let id = scheduler.admit_resume(
                 program, target.module, target.name.clone(), slots, targets, self.current_task, awaited, grant,
             );
+            if let Some(permit) = scheduled {
+                // Includes real capacity failure: ownership was registered and drained.
+                permit.registered();
+            }
             if nested_leaf {
                 // Registration or a real Failed ticket precedes the announcement.
                 self.drain_permit.as_mut().expect("checked leaf grant").registered(id);
@@ -2154,7 +2168,11 @@ impl<H: Host> Vm<H> {
             };
             let scheduler = self.ensure_scheduler();
             let proof = if crate::ir::TYPED_ASYNC_ENABLED {
-                program.async_scope_parent(&format!("m{}::{}", target.module, target.name))
+                let key = format!("m{}::{}", target.module, target.name);
+                if program.async_scheduled_for(&key).is_some() {
+                    return Err(RuntimeError::new(module, span, "scheduled callback requires a certified launch"));
+                }
+                program.async_scope_parent(&key)
             } else { None };
             let checked = match (site, proof) {
                 (None, None) => None,
@@ -2711,6 +2729,9 @@ impl<H: Host> Vm<H> {
         #[cfg(not(target_arch = "wasm32"))]
         if crate::ir::TYPED_ASYNC_ENABLED {
             let project = self.project.as_deref().expect("checked call");
+            if project.async_scheduled_site(expr.id).is_some_and(|s| expr.id == s.launch()) {
+                return self.launch_scheduled_parent(module, scopes, expr, plan);
+            }
             if project.async_select_scope_site(expr.id).is_some_and(|s| expr.id != s.start()) {
                 return self.eval_select_call(module, scopes, expr, plan);
             }

@@ -256,6 +256,10 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
     );
     assert!(pool.rx.lock().unwrap().try_recv().is_err());
     held.send(()).unwrap();
+    close_pool(pool);
+}
+
+fn close_pool(pool: Arc<Scheduler>) {
     // Closing this private pool must also release its sole worker's queue.
     let queue = Arc::downgrade(&pool.rx);
     drop(pool);
@@ -714,5 +718,180 @@ fn p01_unit_graph_alternates_one_ticket_between_distinct_subjects() {
                 stop,
             },
         );
+    }
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn p01_unit_graph_scheduled_uses_the_second_target_twice_before_switching() {
+    use Spill::{Bool, Induction, WrittenI32};
+    use Stop::{CancelAfterStore, CancelOnIteration, CancelWaitingSlot, Complete};
+    use TaskOutcome::{Cancelled, Completed, Failed};
+    let p = checked(include_str!(
+        "../../../tests/support/typed_unit_scheduled_workers.wang.txt"
+    ));
+    let plan = p.continuation("m0::scheduled").unwrap();
+    assert_eq!(plan.sites.len(), 3);
+    assert_eq!(plan.packed_edges(), 0x602);
+    assert_eq!(plan.packed_targets(), 0xe24f0034);
+    assert_eq!(plan.sites[1].alternate_task.unwrap().iterations, 3);
+    assert_eq!(plan.sites[1].writeback_mask, 4);
+    for (right, stop) in [
+        (Cancelled, Complete),
+        (Failed, Complete),
+        (Cancelled, CancelWaitingSlot(2)),
+        (Cancelled, CancelOnIteration(1)),
+        (Cancelled, CancelAfterStore(1)),
+        (Cancelled, CancelWaitingSlot(1)),
+        (Cancelled, CancelOnIteration(3)),
+        (Cancelled, CancelAfterStore(3)),
+    ] {
+        probe(
+            &p,
+            Route {
+                name: "scheduled",
+                owner_value: None,
+                subjects: [Completed, Completed, right, Completed],
+                path: &[(1, 0), (2, 2), (2, 2), (2, 1), (2, 1), (3, 3)],
+                masks: &[0, 7, 6],
+                layout: &[Induction, Bool(true), WrittenI32(&[0, -10, -21, -9, 4])],
+                stop,
+            },
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn p01_unit_graph_scheduled_discards_only_the_observer_not_its_parent_link() {
+    use crate::ir::MAX_RESUMABLE_TASKS;
+    use crate::value::Value;
+    let source = include_str!("../../../tests/support/typed_unit_scheduled_workers.wang.txt");
+    let p = checked(source);
+    let other = checked(source); // identical expression IDs, different checked generation
+    for mode in [
+        "callback", "project", "captures", "flag", "early", "capacity", "queued", "parked",
+    ] {
+        let pool = Scheduler::new(1, Arc::default());
+        let mut barrier = hold_worker(&pool, None);
+        let mut vm = Vm::new(crate::host::BufferHost::new());
+        vm.attach_scheduler(pool.clone());
+        vm.load(p.clone(), false).unwrap();
+        let tasks: [_; 4] = std::array::from_fn(|_| create_task_state(None, None, pool.identity()));
+        let ids = tasks.each_ref().map(|t| t.0);
+        let [first, left, held, last] = ids;
+        for id in [first, left, last] {
+            task_finish(id);
+        }
+        let args = || ids.map(task_object).to_vec();
+        assert!(vm
+            .call_function(p.entry, "parent", args(), Span::default())
+            .is_err());
+        assert!(vm
+            .launch_task(
+                p.entry,
+                Value::fn_ref(p.entry, "parent"),
+                args(),
+                None,
+                false,
+                false,
+                Span::default()
+            )
+            .is_err());
+        assert!(vm
+            .probe_scheduled_launch([first, left, left, last])
+            .is_err());
+        let foreign = create_task_state(None, None, 0).0;
+        assert!(vm
+            .probe_scheduled_launch([first, left, foreign, last])
+            .is_err());
+        task_finish(foreign);
+        assert_eq!(probe_task_registry(pool.identity()), (1, 3, 0, 0));
+
+        // The real checked main launch is intercepted only after submission.
+        let parent = vm.probe_scheduled_launch(ids).unwrap();
+        drop(vm);
+        let mut work = pool.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+        let Work::Ordinary(job) = &mut work else {
+            panic!("missing scheduled callback")
+        };
+        assert!(matches!(
+            job.scope.as_ref(),
+            Some(crate::interp::JobPermit::Scheduled(_))
+        ));
+        assert_eq!(job.task_id, Some(parent));
+        match mode {
+            "callback" => job.name = "must".into(),
+            "project" => job.program = other.clone(),
+            "captures" => job.args.swap(1, 2),
+            "flag" => job.cancel = Some(tasks[2].1.clone()),
+            "early" => assert!(cancel_resume_probe(parent)),
+            "capacity" => pool.resumable.store(MAX_RESUMABLE_TASKS, Ordering::SeqCst),
+            _ => {}
+        }
+        assert!(pool.enqueue(work));
+        barrier = hold_worker(&pool, Some(barrier));
+        let admitted = matches!(mode, "queued" | "parked");
+        if admitted {
+            // Parent has returned. It cannot publish until this exact
+            // descendant has released its ticket, even with no observer.
+            assert_eq!(probe_scope(parent), (1, true, false));
+            assert_eq!(probe_task_registry(pool.identity()), (3, 3, 1, 0));
+            let wake = pool.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+            let Work::Resumed(
+                frame,
+                ResumeDelivery::Ready(ResumeJoin::Terminal(TaskOutcome::Completed)),
+            ) = &wake
+            else {
+                panic!("missing first wake")
+            };
+            let child = frame.id;
+            assert_eq!(frame.pc.number(), 1);
+            assert!(crate::builtins::has_active_parent(
+                child,
+                parent,
+                Some(&frame.cancel)
+            ));
+            if mode == "queued" {
+                assert!(cancel_resume_probe(parent));
+            }
+            assert!(pool.enqueue(wake));
+            barrier = hold_worker(&pool, Some(barrier));
+            if mode == "parked" {
+                // A print is not a registration: observe the actual link
+                // after PC1 returned and PC2 armed the alternate.
+                assert_eq!(probe_resume(held), (1, false, false));
+                assert_eq!(probe_resume(left), (0, false, false));
+                assert_eq!(probe_scope(parent), (1, true, false));
+                assert_eq!(pool.state.pending.load(Ordering::SeqCst), 1);
+                assert_eq!(pool.resumable.load(Ordering::SeqCst), 1);
+                assert!(cancel_resume_probe(parent));
+            }
+            assert_eq!(probe_resume(child), (0, true, false));
+        }
+        let cancelled = admitted || mode == "early";
+        let registered = admitted || mode == "capacity";
+        if mode == "capacity" {
+            assert_eq!(
+                pool.resumable.swap(0, Ordering::SeqCst),
+                MAX_RESUMABLE_TASKS
+            );
+        }
+        assert_eq!(probe_scope(parent), (0, true, true), "{mode}");
+        assert_eq!(probe_resume(parent), (0, cancelled, !cancelled), "{mode}");
+        assert_eq!(probe_resume(held), (0, false, false));
+        assert_eq!(probe_scope(held), (0, false, false));
+        task_finish(held);
+        assert_eq!(probe_resume(held), (0, false, false));
+        assert_eq!(
+            probe_task_registry(pool.identity()),
+            (0, 5 + usize::from(registered), 0, 0)
+        );
+        assert_eq!(pool.workers.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.state.pending.load(Ordering::SeqCst), 0);
+        assert_eq!(pool.resumable.load(Ordering::SeqCst), 0);
+        assert!(pool.rx.lock().unwrap().try_recv().is_err());
+        barrier.send(()).unwrap();
+        close_pool(pool);
     }
 }
