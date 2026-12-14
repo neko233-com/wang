@@ -1,0 +1,72 @@
+// Each loop adds only bounded, immediate text reads. Keep aliases outside it.
+class Label {
+    text: string;
+    polls: int32;
+}
+
+fn observe(label: Label) -> string {
+    label.polls += 1;
+    return label.text;
+}
+
+fn can_start(state: string, event: string) -> bool {
+    return state == "idle" || event.StartsWith("move:");
+}
+
+fn borrow_text(word: string) -> string {
+    return word;
+}
+
+fn score(word: string, label: Label, rounds: int32) -> int32 {
+    let idle = "idle";
+    let movement = "move:猫";
+    var sum: int32 = 0;
+    var i: int32 = 0;
+    while (i < rounds) {
+        if (("猫" + "abc") == "{word}") { sum += 1; }
+        if (word != "x") { sum += 2; }
+        if ("ab" < "ac") { sum += 4; }
+        if ("{word}" <= word) { sum += 8; }
+        if ("z{i}" > "w") { sum += 16; }
+        if ("{word}" >= "猫abc") { sum += 32; }
+
+        if (("猫" + "abc").Len() == 4) { sum += 64; }
+        if (("猫" + "abc").Contains("a" + "b")) { sum += 128; }
+        if ("{word}".StartsWith("猫")) { sum += 256; }
+        if ((word + "!").EndsWith("c!")) { sum += 512; }
+        if (("猫" + "abc").IndexOf("b") == 2) { sum += 1024; }
+        if (!word.Contains("absent")) { sum += 2048; }
+        if ("猫abc".IndexOf("z") == -1) { sum += 4096; }
+
+        // Reuse the same string on both sides and across later reads.
+        if ((word == label.text || observe(label).StartsWith("move:")) && word.Contains(word)) {
+            sum += 8192;
+        }
+        if (borrow_text(word) == label.text && word.StartsWith(borrow_text(word))) {
+            sum += 16384;
+        }
+        if (can_start(idle, word) && can_start(word, movement) && !can_start(word, word)) {
+            sum += 32768;
+        }
+        i += 1;
+    }
+    return sum;
+}
+
+fn main() {
+    let args = Os.Args();
+    var rounds: int32 = 1024;
+    if (args.Len() == 1 && args[0] == "2048") { rounds = 2048; }
+
+    let word = "猫abc";
+    let alias = word;
+    let label = new Label { text: word, polls: 0 };
+    let payload = word.AsBytes();
+    Io.Println(score(word, label, rounds));
+    Io.Println(label.polls);
+    Io.Println(word);
+    Io.Println(alias);
+    Io.Println(label.text);
+    Io.Println(borrow_text(word));
+    Io.Println(payload.AsString());
+}

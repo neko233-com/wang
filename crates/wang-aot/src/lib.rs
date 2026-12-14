@@ -924,10 +924,9 @@ struct FnState {
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
     packed_local: Option<(u32, cranelift_codegen::ir::StackSlot)>,
-    /// String/handle values this statement lowering allocated itself (string
-    /// literals and interpolation results). They are freed as soon as a
-    /// consuming operation copies them, so loops no longer accumulate one
-    /// dead temporary per iteration.
+    /// Fresh string results (text expressions and non-destructive addition)
+    /// created during this statement. A consuming copy or a proven final
+    /// scalar read can claim a matching value once.
     temps: HashSet<Value>,
 }
 
@@ -2900,6 +2899,15 @@ impl<'a> AotCompiler<'a> {
                                 }
                             }
                             state.temps.insert(result);
+                        } else if lhs_ty == Type::Str
+                            && rhs_ty == Type::Str
+                            && matches!(
+                                bin,
+                                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                            )
+                        {
+                            self.release_scalar_text_input(builder, state, left, lhs)?;
+                            self.release_scalar_text_input(builder, state, right, rhs)?;
                         }
                         result
                     }
@@ -3543,7 +3551,7 @@ impl<'a> AotCompiler<'a> {
                         self.bytes_call(builder, op, &values)
                     }
                     Type::Str if name == "AsBytes" => self.bytes_call(builder, 7, &[receiver]),
-                    Type::Str => self.string_method(builder, state, name, receiver, args),
+                    Type::Str => self.string_method(builder, state, name, base, receiver, args),
                     other => Err(format!("AOT does not support methods on `{}` yet", other)),
                 }
             }
@@ -4093,16 +4101,35 @@ impl<'a> AotCompiler<'a> {
             .ok_or_else(|| "AOT signed decimal parser returned no value".into())
     }
 
+    /// Only after a non-retaining scalar read. Never chase aliases through a
+    /// variable, conversion, field or call, even if it reused an SSA register.
+    fn release_scalar_text_input(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        expr: &Expr,
+        value: Value,
+    ) -> Result<(), String> {
+        if matches!(&expr.kind, ExprKind::Str(_) | ExprKind::Binary { op: BinOp::Add, .. })
+            && self.expr_type(expr.id)? == Type::Str
+            && state.temps.remove(&value)
+        {
+            self.free_rt(builder, value);
+        }
+        Ok(())
+    }
+
     fn string_method(
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
         name: &str,
+        base: &Expr,
         receiver: Value,
         args: &[Expr],
     ) -> Result<Value, String> {
         let vals = self.eval_args(builder, state, args)?;
-        match name {
+        let result = match name {
             "Len" => self
                 .call_runtime(builder, self.runtime.str_len, &[receiver])
                 .ok_or_else(|| "AOT str_len returned no value".to_string()),
@@ -4145,7 +4172,14 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, self.runtime.str_to_f64, &[receiver])
                 .ok_or_else(|| "AOT str_to_f64 returned no value".to_string()),
             other => Err(format!("AOT does not support `string.{}` yet", other)),
+        }?;
+        if matches!(name, "Len" | "Contains" | "StartsWith" | "EndsWith" | "IndexOf") {
+            self.release_scalar_text_input(builder, state, base, receiver)?;
+            for (arg, value) in args.iter().zip(vals) {
+                self.release_scalar_text_input(builder, state, arg, value)?;
+            }
         }
+        Ok(result)
     }
 
     fn ownership_payload(&mut self, builder: &mut FunctionBuilder, state: &mut FnState, arg: &Expr) -> Result<Value, String> {

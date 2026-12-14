@@ -1,0 +1,142 @@
+//! Exercise only the production Win64 lowering, under a private Job for every image.
+#![cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+
+#[allow(dead_code)]
+mod support;
+#[path = "../src/native_test/windows_job.rs"]
+mod windows_job;
+
+use object::{Architecture, BinaryFormat, Object};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{env, fs};
+use windows_job::{Capture, Image};
+
+const CLI: &str = env!("CARGO_BIN_EXE_wang");
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let Ok(parent) = fs::canonicalize(env::temp_dir()) else {
+            return;
+        };
+        if fs::canonicalize(&self.0).is_ok_and(|p| p.parent() == Some(parent.as_path())) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn run(dir: &Path, exe: &Path, args: &str, stats: bool) -> Capture {
+    let mut vars: BTreeMap<&str, OsString> = BTreeMap::new();
+    for key in ["SYSTEMROOT", "WINDIR", "PATH", "USERPROFILE", "LOCALAPPDATA"] {
+        if let Some(value) = env::var_os(key) {
+            vars.insert(key, value);
+        }
+    }
+    vars.insert("TEMP", dir.as_os_str().to_owned());
+    vars.insert("TMP", dir.as_os_str().to_owned());
+    vars.insert("WANG_HOME", dir.join("home").into());
+    if stats {
+        vars.insert("WANG_AOT_MEMSTATS", "1".into());
+    }
+    let mut block = Vec::new();
+    for (key, value) in vars {
+        block.extend(key.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    let mut image = Image::new(exe);
+    image.tail = args;
+    image.cwd = Some(dir);
+    image.environment = Some(&block);
+    let output = image.capture(Some(Duration::from_secs(20))).unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(output.issues.is_empty(), "{args}: {:?} {err}", output.issues);
+    assert_eq!(output.status.unwrap().code(), Some(0), "{args}: {err}");
+    output
+}
+
+fn build(dir: &Path) -> PathBuf {
+    run(
+        dir,
+        Path::new(CLI),
+        "build main.wang --no-plugins -o native",
+        false,
+    );
+    let out = dir.join("native");
+    let pack: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("wang.pack.json")).unwrap()).unwrap();
+    assert_eq!(pack["target"], "bin-aot");
+    assert!(pack["retention"]["pe_runtime"].is_object());
+    let file = pack["retention"]["image"]["file"].as_str().unwrap();
+    assert_eq!(
+        Path::new(file).file_name().and_then(|s| s.to_str()),
+        Some(file)
+    );
+    let exe = out.join(file);
+    let bytes = fs::read(&exe).unwrap();
+    let pe = object::File::parse(bytes.as_slice()).unwrap();
+    assert_eq!(pe.format(), BinaryFormat::Pe);
+    assert_eq!(pe.architecture(), Architecture::X86_64);
+    eprintln!("scalar text PE SHA-256 {:X}", Sha256::digest(&bytes));
+    exe
+}
+
+fn sample(dir: &Path, exe: &Path, rounds: u64) -> (u64, u64) {
+    // Every independent condition contributes a distinct bit, every round.
+    let expected = format!("{}\n0\n{}", 65535 * rounds, "猫abc\n".repeat(5));
+    let source = run(
+        dir,
+        Path::new(CLI),
+        &format!("run main.wang -- {rounds}"),
+        false,
+    );
+    assert_eq!(source.stdout, expected.as_bytes());
+    assert!(source.stderr.is_empty(), "{:?}", source.stderr);
+    let native = run(dir, exe, &rounds.to_string(), true);
+    assert_eq!(native.stdout, expected.as_bytes());
+
+    let stderr = std::str::from_utf8(&native.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let line = stderr.trim_end().strip_prefix("wang-memstats ").unwrap();
+    let counts: BTreeMap<_, _> = line
+        .split_ascii_whitespace()
+        .map(|entry| {
+            let (key, value) = entry.split_once('=').unwrap();
+            (key, value.parse::<u64>().unwrap())
+        })
+        .collect();
+    let allocated = counts["alloc_n"];
+    let freed = counts["free_n"];
+    let outstanding = allocated.checked_sub(freed).unwrap();
+    assert!(freed > 0);
+    eprintln!(
+        "rounds={rounds} checksum={} VM/PE stdout SHA-256 {:X} {line} outstanding={outstanding}",
+        65535 * rounds,
+        Sha256::digest(&native.stdout)
+    );
+    (allocated, outstanding)
+}
+
+#[test]
+fn fresh_scalar_text_inputs_balance_without_retiring_aliases() {
+    let scratch = Scratch(support::exclusive_temp_dir("scalar-text"));
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        include_str!("support/scalar_text_reads.wang"),
+    )
+    .unwrap();
+    let exe = build(dir);
+    let n = sample(dir, &exe, 1024);
+    let twice = sample(dir, &exe, 2048);
+    assert!(twice.0 > n.0, "missing allocation traffic: {n:?}, {twice:?}");
+    assert_eq!(twice.1, n.1, "logical balance, not arena capacity or RSS");
+}
