@@ -2,8 +2,8 @@
 //! Task.Launch subset has exact capture facts. These facts do not transfer
 //! ownership to the runtime or authorize new frees on any exit edge.
 
-#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub(super) mod packet_sites;
+pub(super) mod packet;
+mod packet_sites;
 
 use super::TaskLaunch;
 use wang_core::ast::{Expr, ExprKind};
