@@ -6,6 +6,6 @@
 ## 2. Focused evidence
 
 - [x] 2.1 Add the source/cold/PE case, current-artifact guards and an independent format, variation and time oracle.
-- [ ] 2.2 In an isolated Windows x64 tree regenerate only types: `pwsh -NoProfile -File ./scripts/build-aot-runtime.ps1 -TypesOnly`. Check all six inputs and the matching COFF marker; retain known matching FS, sync and log.
-- [ ] 2.3 Use one owned local job and the default production configuration for `cargo test --locked --offline -j 2 -p wang-cli --test uuid_windows -- --nocapture --test-threads=1`. Save CLI, ABI 2 archive, PE and per-mode output digests, counts and process cleanup.
-- [ ] 2.4 Check `openspec validate align-win64-uuid --strict`, `openspec validate stdlib-platform --type spec --strict` and record the exact verified scope, including untested failure injection and other targets.
+- [x] 2.2 Verify the six Windows types inputs and marker. The joint stderr gate required FS + chkstk, so the full script replaced the standalone types-only command. Retain the original sync and log bytes.
+- [x] 2.3 Run the exact UUID case with the stderr case in one owned, offline Windows CLI group. Save the CLI, ABI 2 archive, PE and per-mode digests, counts and cleanup in [verification.md](verification.md).
+- [x] 2.4 Validate the change and canonical spec strictly. Record the boundaries, including untested failure injection and other targets.

@@ -7,5 +7,6 @@
 ## 2. Verification
 
 - [x] 2.1 Validate the OpenSpec change and canonical spec strictly and inspect the staged scope.
-- [ ] 2.2 Rebuild the exact x64 runtime, including chkstk, and the CLI. Review the selected runtime and any asset changes.
-- [ ] 2.3 Verify import selection, non-string and module-pruning refusal, then compare independent streams and exit codes for the three execution paths. Record the verification against exact inputs.
+- [x] 2.2 Rebuild the exact x64 runtime, including chkstk, and the CLI. Review the selected runtime and any asset changes.
+- [x] 2.3 Compare independent streams and exit codes for the three execution paths. Record the verification against exact inputs.
+- [ ] 2.4 Run the separate AOT unit for import selection, non-string and module-pruning refusal. Not part of the combined CLI gate.
