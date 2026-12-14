@@ -39,6 +39,22 @@ impl Case {
         assert!(out.stderr.is_empty(), "{out:?}");
         out
     }
+
+    fn rejected_jsonl(&self, args: &[&str]) -> Vec<Value> {
+        let out = self.run(args);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.ends_with('\n'), "{stderr:?}");
+        let rows: Vec<Value> = stderr.lines().map(|line| {
+            let row: Value = serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("non-JSON stderr line {line:?}: {error}"));
+            assert_eq!(row.as_object().unwrap().len(), 9, "{row:?}");
+            row
+        }).collect();
+        assert!(!rows.is_empty());
+        rows
+    }
 }
 
 impl Drop for Case {
@@ -94,10 +110,22 @@ fn query_orders_modules_and_locations_and_uses_original_utf8_bytes() {
     let prefix = &main[..main.find("17").unwrap()];
     let columns = prefix.rsplit_once('\n').unwrap().1.chars().count() + 1;
     assert_eq!(unicode["column"], columns);
+
+    // The legacy stream has the same scalar coordinates and diagnostic
+    // contents, without the versioned query's byte span or outer document.
+    let args = ["check", "main.wang", "--error-format", "json"];
+    let rows = fixture.rejected_jsonl(&args);
+    assert_eq!(rows, fixture.rejected_jsonl(&args));
+    let mut actual = rows;
+    let mut expected = diagnostics.clone();
+    for row in &mut expected { row.as_object_mut().unwrap().remove("span"); }
+    actual.sort_by_key(|d| d.to_string());
+    expected.sort_by_key(|d| d.to_string());
+    assert_eq!(actual, expected);
 }
 
 #[test]
-fn unlocated_errors_have_null_span_and_legacy_jsonl_is_unchanged() {
+fn unlocated_errors_have_null_locations_and_legacy_jsonl_remains_unversioned() {
     let fixture = Case::new(&[("main.wang", "fn main() { let bad: bool = 42; }")]);
     let absent = fixture.rejected_query(&["check", "missing.wang", "--json"]);
     let absent: Value = serde_json::from_slice(&absent.stdout).unwrap();
@@ -106,13 +134,44 @@ fn unlocated_errors_have_null_span_and_legacy_jsonl_is_unchanged() {
     assert_eq!(unknown["line"], Value::Null);
     assert_eq!(unknown.get("span"), Some(&Value::Null));
 
-    let legacy = fixture.run(&["check", "main.wang", "--error-format", "json"]);
-    assert_eq!(legacy.status.code(), Some(1), "{legacy:?}");
-    assert!(legacy.stdout.is_empty(), "{legacy:?}");
-    let stderr = String::from_utf8(legacy.stderr).unwrap();
-    let row: Value =
-        serde_json::from_str(stderr.lines().find(|line| line.starts_with('{')).unwrap()).unwrap();
+    let legacy = fixture.rejected_jsonl(&["check", "main.wang", "--error-format", "json"]);
+    assert_eq!(legacy.len(), 1);
+    let row = &legacy[0];
     assert_eq!(row["line"], 1);
     assert!(row.get("span").is_none(), "{row:?}");
     assert!(row.get("format").is_none(), "{row:?}");
+
+    for args in [
+        vec!["check", "missing.wang", "--error-format", "json"],
+        vec!["check", "main.wang", "--error-format", "json", "--profile", "missing"],
+    ] {
+        let rows = fixture.rejected_jsonl(&args);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        for field in ["code", "file", "line", "column", "end_line", "end_column"] {
+            assert_eq!(row.get(field), Some(&Value::Null), "{row:?}");
+        }
+        assert_eq!(row["severity"], "error");
+        assert!(!row["message"].as_str().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn legacy_jsonl_syntax_failure_and_text_mode_keep_their_own_format() {
+    let fixture = Case::new(&[
+        ("main.wang", "fn main() { let text = \"东🌱\"; let broken = ; }"),
+        ("valid.wang", "fn main() { Io.Println(\"not executed by check\"); }"),
+    ]);
+    let failure = fixture.rejected_jsonl(&["check", "main.wang", "--error-format", "json"]);
+    assert!(failure.iter().all(|row| row["line"] == 1));
+    let text = fixture.run(&["check", "main.wang"]);
+    assert_eq!(text.status.code(), Some(1));
+    assert!(text.stdout.is_empty());
+    let stderr = String::from_utf8(text.stderr).unwrap();
+    assert!(stderr.starts_with("error:"));
+    assert_eq!(stderr.lines().last(), Some("check failed"));
+    let ok = fixture.run(&["check", "valid.wang", "--error-format", "json"]);
+    assert!(ok.status.success());
+    assert!(ok.stderr.is_empty());
+    assert_eq!(ok.stdout, b"ok: 1 module(s), 1 function(s), 0 struct(s)\n");
 }

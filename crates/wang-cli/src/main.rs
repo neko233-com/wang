@@ -1194,6 +1194,34 @@ fn collect_watch_files(
     session.discover_watch_paths(&project, profile)
 }
 
+enum CheckFailure {
+    Setup(String),
+    Checked { diagnostics: Vec<wang_core::Diagnostic>, summary: String },
+}
+
+impl CheckFailure {
+    fn emit_with_summary(self, error_format: &str) -> String {
+        match self {
+            Self::Setup(message) => message,
+            Self::Checked { diagnostics, summary } => {
+                emit_diagnostics(&diagnostics, error_format);
+                summary
+            }
+        }
+    }
+
+    fn emit_jsonl(self) {
+        let diagnostics = match self {
+            Self::Setup(message) => vec![wang_core::Diagnostic::error_plain(message)],
+            Self::Checked { diagnostics, summary } if diagnostics.is_empty() => {
+                vec![wang_core::Diagnostic::error_plain(summary)]
+            }
+            Self::Checked { diagnostics, .. } => diagnostics,
+        };
+        emit_diagnostics(&diagnostics, "json");
+    }
+}
+
 fn cmd_check(
     path: &Path,
     all: bool,
@@ -1201,48 +1229,53 @@ fn cmd_check(
     error_format: &str,
     ownership: bool,
 ) -> Result<(), String> {
-    if !all {
-        return cmd_check_one(path, module_profile, error_format, ownership);
+    if !all && error_format == "json" {
+        // This stderr stream is one legacy record per line, not a mixture
+        // of JSON rows and the generic terminal failure footer.
+        if let Err(failure) = check_one(path, module_profile, ownership) {
+            failure.emit_jsonl();
+            exit(1);
+        }
+        return Ok(());
     }
-    run_workspace(path, |member| {
-        cmd_check_one(&member.root, module_profile, error_format, ownership)
-    })
+    let check = |path: &Path| {
+        check_one(path, module_profile, ownership)
+            .map_err(|failure| failure.emit_with_summary(error_format))
+    };
+    if !all {
+        return check(path);
+    }
+    run_workspace(path, |member| check(&member.root))
 }
 
-fn cmd_check_one(
+fn check_one(
     path: &Path,
     module_profile: Option<&str>,
-    error_format: &str,
     ownership: bool,
-) -> Result<(), String> {
-    let project = Project::discover(path)?;
-    validate_profile(&project, module_profile)?;
-    match build_project(&project, module_profile) {
-        Ok(build) => {
-            println!(
-                "ok: {} module(s), {} function(s), {} struct(s)",
-                build.program.modules.len(),
-                build.program.functions.len(),
-                build.program.structs.len()
-            );
-            if ownership {
-                let diags = wang_core::ownership::check(&build.program);
-                if !diags.is_empty() {
-                    emit_diagnostics(&diags, error_format);
-                    return Err(format!(
-                        "ownership check failed: {} violation(s)",
-                        diags.len()
-                    ));
-                }
-                println!("ownership: ok (single-owner model)");
-            }
-            Ok(())
+) -> Result<(), CheckFailure> {
+    let project = Project::discover(path).map_err(CheckFailure::Setup)?;
+    validate_profile(&project, module_profile).map_err(CheckFailure::Setup)?;
+    let build = build_project(&project, module_profile).map_err(|diagnostics| CheckFailure::Checked {
+        diagnostics,
+        summary: "check failed".to_string(),
+    })?;
+    println!(
+        "ok: {} module(s), {} function(s), {} struct(s)",
+        build.program.modules.len(),
+        build.program.functions.len(),
+        build.program.structs.len()
+    );
+    if ownership {
+        let diagnostics = wang_core::ownership::check(&build.program);
+        if !diagnostics.is_empty() {
+            return Err(CheckFailure::Checked {
+                summary: format!("ownership check failed: {} violation(s)", diagnostics.len()),
+                diagnostics,
+            });
         }
-        Err(diags) => {
-            emit_diagnostics(&diags, error_format);
-            Err("check failed".to_string())
-        }
+        println!("ownership: ok (single-owner model)");
     }
+    Ok(())
 }
 
 fn cmd_format(path: &Path, check: bool) -> Result<(), String> {

@@ -156,7 +156,7 @@ VM 装载完成后回查：被加载程序引用的模块集合（从 `CheckedPr
 {"code":"E_MODULE_DENIED","severity":"error","message":"...","file":"main.wang","line":2,"column":5,"end_line":2,"end_column":13,"notes":[]}
 ```
 
-- 无位置信息时 `file` / `line` / `column` / `end_line` / `end_column` 为 `null`。
+- 单工程 `wang check --error-format json` 的失败 stderr MUST 只含 JSON 诊断行，不追加文本汇总。无位置信息（包括发现工程或选择 profile 时失败）时 `file` / `line` / `column` / `end_line` / `end_column` 为 `null`。这不是 `check --json` 的单文档，不变更工作区汇总或其他命令。
 - 同一输入两次运行 JSON 必须逐字节相同（字段顺序、notes 顺序固定）；确定性由 `tests/test_diagnostic_json.rs` 断言。
 - 默认文本格式不变；`--error-format` 缺省为 `text`。
 
