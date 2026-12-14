@@ -36,3 +36,41 @@ fn main() {
 偏移、长度与码点都使用 int32。示例 [utf8_packet.wang](../examples/utf8_packet.wang) 在两个非文本边界字节之间写入三个标量，并把最后一个标量拆成两段校验。
 
 [实现](../crates/wang-core/stdlib/utf8.wang) · [边界与分块用例](../crates/wang-core/stdlib/tests/utf8.test.wang)。只用 Wang 及 Bytes 原语，不依赖 uri、文件、网络、反射或全局初始化。按需导入，未引用时不应进入应用模块图；宿主体积另验。生产签收按 PLAN.md 的五类平台分别验证，Wasm 不纳入。
+
+## UTF-8 与 UTF-16 字段互转
+
+当协议已经规定字段的字节序和长度时，使用以下四个入口。输入和输出都是 `bytes`，无需先转为字符串。
+
+| 函数 | 输入 | 输出 |
+|---|---|---|
+| `to_utf16_le` | UTF-8 | UTF-16LE |
+| `to_utf16_be` | UTF-8 | UTF-16BE |
+| `from_utf16_le` | UTF-16LE | UTF-8 |
+| `from_utf16_be` | UTF-16BE | UTF-8 |
+
+四者都接收 `(data: bytes, offset: int32, length: int32, max_bytes: int32)`。offset、length 是原缓冲区中从零开始的偏移和长度，max_bytes 是**输出**预算，三个值的单位都是字节。可以从奇数下标开始；UTF-16 字段本身必须包含完整的双字节码元。允许在缓冲末尾指定空窗口，预算 0 即可。
+
+```wang
+import utf8;
+
+fn main() {
+    // 只取中间的 8 字节：A、茶和一个由代理对表示的茶杯。
+    let packet = Crypto.HexDecodeBytes("ff410036833cd875dfff");
+    let result = utf8.from_utf16_le(packet, 1, 8, 8);
+    if (!result.ok) { Panic(result.code); }
+    AssertEq(result.data.AsString(), "A茶🍵");
+}
+```
+
+成功时返回 `Transcoded`，其中 ok 为 true、code 是空串、at 为 −1，data 为独立的输出缓冲。失败时 ok 为 false，data 为空，输入不变，不交付已转的前缀。按以下顺序检查：
+
+1. `invalid_window`：窗口越界或偏移、长度为负。
+2. `invalid_limit`：输出预算为负。
+3. `invalid_utf8` 或 `invalid_utf16`：at 指向**原缓冲区中首个错误序列的起始字节**。UTF-8 沿用上面的严格规则。UTF-16 拒绝孤立低代理、未配对的高代理和残缺码元。高代理之后缺少完整低代理或配对不符，定位到高代理首字节。上例只给 6 字节时 at 为 5，即便后面还有低代理也不会跨出窗口。
+4. `byte_limit`：输入合法，但完整输出超过预算。可扩大预算重试。非编码错误的 at 均为 −1。
+
+按明确端序处理，不自动识别、添加或剥离 BOM。U+FEFF、U+FFFE、内嵌 NUL 都是数据。不会做归一化、替换坏字符或在零码元处停止。这里是完整的长度字段转换，不是零结尾字符串，也不是流式解码。
+
+先完整校验并用 int64 计量，再分配输出、重新扫描并写入。时间 O(length)，除输出外仅用常数工作空间，不为每个标量创建结果对象；预算不限制输入扫描或总内存。调用期间必须保持输入不变。第二遍发现长度或合法性与预检矛盾时可能返回 `input_changed`，这不是并发修改检测保证。
+
+[分帧字段示例](../examples/utf8_packet.wang) · [Windows x64 局部验证](../openspec/changes/transcode-utf16-byte-fields/verification.md)。

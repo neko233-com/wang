@@ -71,11 +71,18 @@ pub fn read(data: bytes, offset: int32) -> Scalar {
 }
 
 pub fn read_window(data: bytes, offset: int32, length: int32) -> Scalar {
-    let result = new Scalar { point: -1, size: 0 };
-    if (length == 0 || !fits(data, offset, length)) { return result; }
+    var point: int32 = -1;
+    if (length > 0 && fits(data, offset, length)) {
+        point = read_point(data, offset, length);
+    }
+    return new Scalar { point: point, size: width(point) };
+}
+
+// The caller has already checked that the byte window is nonempty and in bounds.
+fn read_point(data: bytes, offset: int32, length: int32) -> int32 {
     var lead = data[offset] as int32;
     let n = sequence_size(lead);
-    if (n == 0 || n > length) { return result; }
+    if (n == 0 || n > length) { return -1; }
     var point = lead;
     if (n == 2) { point -= 192; }
     if (n == 3) { point -= 224; }
@@ -83,14 +90,12 @@ pub fn read_window(data: bytes, offset: int32, length: int32) -> Scalar {
     var i: int32 = 1;
     while (i < n) {
         let c = data[offset + i] as int32;
-        if (!accepts(lead, c)) { return result; }
+        if (!accepts(lead, c)) { return -1; }
         point = point * 64 + c - 128;
         lead = 0;
         i += 1;
     }
-    result.point = point;
-    result.size = n;
-    return result;
+    return point;
 }
 
 pub class Validator {
@@ -171,4 +176,122 @@ pub fn count(data: bytes) -> int32 {
     let state = validator();
     if (!state.feed(data) || !state.finish()) { return -1; }
     return state.completed() as int32;
+}
+
+// Sized fields, not zero-terminated strings. The caller supplies the byte
+// order and keeps the input stable through validation and emission.
+pub class Transcoded {
+    ok: bool;
+    code: string;
+    at: int32;
+    data: bytes;
+}
+
+fn rejected(code: string, at: int32) -> Transcoded {
+    return new Transcoded { ok: false, code: code, at: at, data: Bytes.New(0) };
+}
+
+fn read_unit(data: bytes, pos: int32, little: bool) -> int32 {
+    let a = data[pos] as int32;
+    let b = data[pos + 1] as int32;
+    if (little) { return a + b * 256; }
+    return a * 256 + b;
+}
+
+fn field_point(data: bytes, pos: int32, length: int32, wide: bool, little: bool) -> int32 {
+    if (!wide) { return read_point(data, pos, length); }
+    if (length < 2) { return -1; }
+    let first = read_unit(data, pos, little);
+    if (first < 0xd800 || first > 0xdfff) { return first; }
+    if (first >= 0xdc00 || length < 4) { return -1; }
+    let second = read_unit(data, pos + 2, little);
+    if (second < 0xdc00 || second > 0xdfff) { return -1; }
+    return 0x10000 + (first - 0xd800) * 1024 + (second - 0xdc00);
+}
+
+fn field_width(point: int32, wide: bool) -> int32 {
+    if (!wide) { return width(point); }
+    if (point < 0x10000) { return 2; }
+    return 4;
+}
+
+fn write_unit(data: bytes, pos: int32, unit: int32, little: bool) {
+    if (little) {
+        data[pos] = unit % 256;
+        data[pos + 1] = unit / 256;
+    } else {
+        data[pos] = unit / 256;
+        data[pos + 1] = unit % 256;
+    }
+}
+
+fn write_wide(data: bytes, pos: int32, point: int32, little: bool) {
+    if (point < 0x10000) {
+        write_unit(data, pos, point, little);
+        return;
+    }
+    let pair = point - 0x10000;
+    write_unit(data, pos, 0xd800 + pair / 1024, little);
+    write_unit(data, pos + 2, 0xdc00 + pair % 1024, little);
+}
+
+// A negative measurement encodes the first invalid absolute position as
+// -1 - pos. A valid result is at most twice the input byte length.
+fn measure(data: bytes, start: int32, end: int32, from_wide: bool, little: bool) -> int64 {
+    var pos = start;
+    var total: int64 = 0;
+    while (pos < end) {
+        let point = field_point(data, pos, end - pos, from_wide, little);
+        if (point < 0) { return -1 - (pos as int64); }
+        total += field_width(point, !from_wide) as int64;
+        pos += field_width(point, from_wide);
+    }
+    return total;
+}
+
+fn transcode(data: bytes, offset: int32, length: int32, max_bytes: int32, from_wide: bool, little: bool) -> Transcoded {
+    if (!fits(data, offset, length)) { return rejected("invalid_window", -1); }
+    if (max_bytes < 0) { return rejected("invalid_limit", -1); }
+    let end = offset + length;
+    let size = measure(data, offset, end, from_wide, little);
+    if (size < 0) {
+        let at = (-1 - size) as int32;
+        if (from_wide) { return rejected("invalid_utf16", at); }
+        return rejected("invalid_utf8", at);
+    }
+    if (size > (max_bytes as int64)) { return rejected("byte_limit", -1); }
+
+    let out = Bytes.New(size as int32);
+    var pos = offset;
+    var dest: int32 = 0;
+    while (pos < end) {
+        let point = field_point(data, pos, end - pos, from_wide, little);
+        let n = field_width(point, !from_wide);
+        if (point < 0 || n > out.Len() - dest) { return rejected("input_changed", -1); }
+        if (from_wide) {
+            write_scalar(out, dest, point, n);
+        } else {
+            write_wide(out, dest, point, little);
+        }
+        pos += field_width(point, from_wide);
+        dest += n;
+    }
+    if (dest != out.Len()) { return rejected("input_changed", -1); }
+    return new Transcoded { ok: true, code: "", at: -1, data: out };
+}
+
+pub fn to_utf16_le(data: bytes, offset: int32, length: int32, max_bytes: int32) -> Transcoded {
+    return transcode(data, offset, length, max_bytes, false, true);
+}
+
+pub fn to_utf16_be(data: bytes, offset: int32, length: int32, max_bytes: int32) -> Transcoded {
+    return transcode(data, offset, length, max_bytes, false, false);
+}
+
+pub fn from_utf16_le(data: bytes, offset: int32, length: int32, max_bytes: int32) -> Transcoded {
+    return transcode(data, offset, length, max_bytes, true, true);
+}
+
+pub fn from_utf16_be(data: bytes, offset: int32, length: int32, max_bytes: int32) -> Transcoded {
+    return transcode(data, offset, length, max_bytes, true, false);
 }

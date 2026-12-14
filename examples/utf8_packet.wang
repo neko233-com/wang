@@ -17,5 +17,13 @@ fn main() {
     Assert(stream.feed_window(packet, 6, 3));
     Assert(stream.finish());
     AssertEq(stream.completed(), 3);
+    // This explicit-length field can travel through a UTF-16LE tool and
+    // return intact, including the supplementary character.
+    let wide = utf8.to_utf16_le(packet, 1, 8, 8);
+    if (!wide.ok) { Panic(wide.code); }
+    AssertEq(Crypto.HexEncode(wide.data), "410036833cd875df");
+    let back = utf8.from_utf16_le(wide.data, 0, wide.data.Len(), 8);
+    if (!back.ok) { Panic(back.code); }
+    AssertEq(Crypto.HexEncode(back.data), "41e88cb6f09f8db5");
     Io.Println(Crypto.HexEncode(packet));
 }
