@@ -71,17 +71,53 @@ pub fn unpack_i64(reply: bytes) -> int64 {
 
 // ---- RPC client -------------------------------------------------------------
 
+pub class RpcReply {
+    ok: bool;
+    code: string;
+    length: int64;
+    payload: bytes;
+}
+
+fn rpc_error(code: string, length: int64) -> RpcReply {
+    return new RpcReply { ok: false, code: code, length: length, payload: Bytes.New(0) };
+}
+
+fn valid_request(payload: bytes) -> bool {
+    return payload.Len() > 0 && payload.Len() <= 16777216;
+}
+
 /// Length-prefixed binary RPC over an established TCP connection.
-///
-/// Payloads are byte[]/memview; the middle layer never builds a string.
+/// One caller at a time. No automatic replay after a request was sent.
 pub class RpcClient {
     handle: int64;
     head: bytes;
 
-    pub fn call(payload: bytes) -> bytes {
-        if (payload.Len() == 0 || payload.Len() > 16777216) {
-            Panic("server: invalid request size");
+    pub fn is_closed() -> bool {
+        return self.handle == -1;
+    }
+
+    pub fn close() -> void {
+        if (self.is_closed()) { return; }
+        Net.Close(self.handle);
+        self.handle = -1;
+    }
+
+    fn read_all(dst: bytes) -> bool {
+        var offset: int32 = 0;
+        while (offset < dst.Len()) {
+            let got = Net.TcpRecvInto(self.handle, dst, offset, dst.Len() - offset);
+            if (got <= 0) {
+                self.close();
+                return false;
+            }
+            offset += got as int32;
         }
+        return true;
+    }
+
+    // A complete header is required before allocating any reply payload.
+    // Do not reuse a stream with unread bytes from an oversized reply.
+    fn request(payload: bytes, limit: int64) -> int64 {
         // One send for tiny calls. For larger requests avoid allocating
         // and copying the entire payload just to prepend four bytes.
         if (payload.Len() <= 256) {
@@ -92,33 +128,36 @@ pub class RpcClient {
             Net.TcpSendBytes(self.handle, prefix);
             Net.TcpSendBytes(self.handle, payload);
         }
-        var offset: int32 = 0;
-        while (offset < 4) {
-            let got = Net.TcpRecvInto(self.handle, self.head, offset, 4 - offset);
-            if (got <= 0) {
-                Panic("server: truncated response header");
-            }
-            offset += got as int32;
-        }
-        let n = frame_len(self.head);
-        if (n < 0 || n > 16777216) {
-            Panic("server: invalid response size");
-        }
-        let size = n as int32;
-        let reply: bytes = Bytes.New(size);
-        offset = 0;
-        while (offset < size) {
-            let got = Net.TcpRecvInto(self.handle, reply, offset, size - offset);
-            if (got <= 0) {
-                Panic("server: truncated response");
-            }
-            offset += got as int32;
-        }
+        if (!self.read_all(self.head)) { return -1; }
+        let length = frame_len(self.head);
+        if (length < 0 || length > limit) { self.close(); }
+        return length;
+    }
+
+    pub fn call(payload: bytes) -> bytes {
+        if (!valid_request(payload)) { Panic("server: invalid request size"); }
+        if (self.is_closed()) { Panic("server: client closed"); }
+        let n = self.request(payload, 16777216);
+        if (n < 0) { Panic("server: truncated response header"); }
+        if (n > 16777216) { Panic("server: invalid response size"); }
+        let reply = Bytes.New(n as int32);
+        if (!self.read_all(reply)) { Panic("server: truncated response"); }
         return reply;
     }
 
-    pub fn close() -> void {
-        Net.Close(self.handle);
+    pub fn call_limited(payload: bytes, max_reply_bytes: int32) -> RpcReply {
+        if (self.is_closed()) { return rpc_error("closed", -1); }
+        if (max_reply_bytes < 0 || max_reply_bytes > 16777216) {
+            return rpc_error("invalid_limit", -1);
+        }
+        if (!valid_request(payload)) { return rpc_error("invalid_request_size", -1); }
+        let limit = max_reply_bytes as int64;
+        let n = self.request(payload, limit);
+        if (n < 0) { return rpc_error("truncated_header", -1); }
+        if (n > limit) { return rpc_error("reply_too_large", n); }
+        let reply = Bytes.New(n as int32);
+        if (!self.read_all(reply)) { return rpc_error("truncated_reply", n); }
+        return new RpcReply { ok: true, code: "", length: n, payload: reply };
     }
 }
 

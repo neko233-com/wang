@@ -50,6 +50,7 @@ fn reuse_connection_and_shutdown_idle_peer() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "echo");
     let client = server.rpc_client(server.addr(srv));
+    Net.SetTimeout(client.handle, 3000);
     let payload: bytes = Crypto.HexDecodeBytes("00ff0001");
     AssertEq(client.call(payload), payload);
     AssertEq(client.call(b"second"), b"second");
@@ -65,6 +66,7 @@ fn echo_rpc_roundtrip() {
     server.start(srv, "echo");
 
     let client = server.rpc_client(server.addr(srv));
+    Net.SetTimeout(client.handle, 3000);
     let payload: bytes = b"hello-wang";
     let reply = client.call(payload);
 
@@ -82,6 +84,7 @@ fn add_rpc_parameterized_call() {
     server.start(srv, "add");
 
     let client = server.rpc_client(server.addr(srv));
+    Net.SetTimeout(client.handle, 3000);
     let params: bytes = server.pack_i64(40, 2);
     let reply = client.call(params);
 
@@ -90,4 +93,112 @@ fn add_rpc_parameterized_call() {
 
     client.close();
     server.shutdown(srv, 1000);
+}
+
+@test
+fn rpc_close_is_idempotent_across_aliases() {
+    let srv = server.bind("127.0.0.1:0");
+    server.start(srv, "echo");
+    let client = server.rpc_client(server.addr(srv));
+    Net.SetTimeout(client.handle, 3000);
+    let alias = client;
+    let echoed = client.call(b"done");
+    client.close();
+    server.shutdown(srv, 1000);
+    alias.close();
+    AssertEq(echoed, b"done");
+    AssertEq(server.count(srv), 0);
+}
+
+fn expect_rpc_error(reply: server.RpcReply, code: string, length: int64) {
+    Assert(!reply.ok);
+    AssertEq(reply.code, code);
+    AssertEq(reply.length, length);
+    AssertEq(reply.payload.Len(), 0);
+}
+
+@test
+fn rpc_preflight_allows_retry_and_keeps_response_boundaries() {
+    let srv = server.bind("127.0.0.1:0");
+    server.start(srv, "echo");
+    let client = server.rpc_client(server.addr(srv));
+    Net.SetTimeout(client.handle, 3000);
+    let invalid = client.call_limited(b"unsent", -1);
+    let above = client.call_limited(b"also unsent", 16777217);
+    let empty = client.call_limited(Bytes.New(0), 8);
+    let both = client.call_limited(Bytes.New(0), -1);
+    let large = Bytes.New(257);
+    large[256] = 255;
+    let received = client.call_limited(large, 257);
+    let next = client.call_limited(b"another", 16777216);
+    let last = client.call(b"last");
+    client.close();
+    server.shutdown(srv, 1000);
+
+    expect_rpc_error(invalid, "invalid_limit", -1);
+    expect_rpc_error(above, "invalid_limit", -1);
+    expect_rpc_error(empty, "invalid_request_size", -1);
+    expect_rpc_error(both, "invalid_limit", -1);
+    Assert(received.ok);
+    AssertEq(received.code, "");
+    AssertEq(received.length, 257);
+    AssertEq(received.payload, large);
+    Assert(next.ok);
+    AssertEq(next.payload, b"another");
+    AssertEq(last, b"last");
+    AssertEq(server.count(srv), 0);
+}
+
+@test
+fn rpc_limit_is_for_the_reply_and_allows_empty_success() {
+    let srv = server.bind("127.0.0.1:0");
+    server.start(srv, "add");
+    let client = server.rpc_client(server.addr(srv));
+    Net.SetTimeout(client.handle, 3000);
+    let empty = client.call_limited(b"short", 0);
+    let answer = client.call_limited(server.pack_i64(40, 2), 8);
+    let open = !client.is_closed();
+    client.close();
+    server.shutdown(srv, 1000);
+
+    Assert(empty.ok);
+    AssertEq(empty.code, "");
+    AssertEq(empty.length, 0);
+    AssertEq(empty.payload.Len(), 0);
+    Assert(answer.ok);
+    AssertEq(answer.length, 8);
+    AssertEq(server.unpack_i64(answer.payload), 42);
+    Assert(open);
+    AssertEq(server.count(srv), 0);
+}
+
+@test
+fn rpc_oversized_reply_closes_only_this_client_and_returns_no_payload() {
+    let srv = server.bind("127.0.0.1:0");
+    server.start(srv, "echo");
+    let addr = server.addr(srv);
+    let client = server.rpc_client(addr);
+    Net.SetTimeout(client.handle, 3000);
+    let alias = client;
+    let refused = client.call_limited(b"four", 3);
+    let closed = alias.is_closed();
+    let late = alias.call_limited(b"late", 4);
+    client.close();
+    alias.close();
+
+    let fresh = server.rpc_client(addr);
+    Net.SetTimeout(fresh.handle, 3000);
+    let old_api = fresh.call(b"same listener");
+    let no_space = fresh.call_limited(b"x", 0);
+    let terminal = fresh.call_limited(Bytes.New(0), -1);
+    fresh.close();
+    server.shutdown(srv, 1000);
+
+    expect_rpc_error(refused, "reply_too_large", 4);
+    Assert(closed);
+    expect_rpc_error(late, "closed", -1);
+    AssertEq(old_api, b"same listener");
+    expect_rpc_error(no_space, "reply_too_large", 1);
+    expect_rpc_error(terminal, "closed", -1);
+    AssertEq(server.count(srv), 0);
 }
