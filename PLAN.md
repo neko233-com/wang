@@ -156,6 +156,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S61** [原生 UTF-8 错误位置](openspec/changes/native-utf8-byte-error-offset/verification.md)：字节缓冲或视图转换为字符串失败时，Windows VM 与实际 PE 报告同一个相对字节偏移；十六组无效对照，合法的 NUL、组合字符、补充平面字符保持原样。不是通用文件或字素契约。
 - [x] **S62** [Task 私有生命周期基线](openspec/changes/observe-private-task-lifecycle-baseline/verification.md)：普通任务的通道同步与根排空在 VM／同一 Wang 对象的 PE 上区分待完成工作与注册表终态；排空后无待处理工作、仍保留 129 条终态记录。不是活别名计数，也未实现回收。
 - [x] **S63** [万帧回放的首个可见分歧](openspec/changes/diagnose-particle-replay-first-frame/verification.md)：同一显式相位在源码 VM 与默认 Win64 PE 产生逐字节一致的 10,000 条坐标记录；不同相位定位第 1 帧，中途改动定位第 5,000 帧。仅验证样例可观察的加权坐标，不是通用状态确定性。
+- [x] **S64** [Task 终态解除调度父引用](openspec/changes/detach-terminal-task-scope-edges/verification.md)：子任务完成通知被消费时解除自己的父引用；嵌套完成、别名、晚取消和子失败在 Windows VM／默认 PE 实测。仅移除终态的调度引用；没有回收注册表记录或启动参数。
 
 ## 4. 语言先行的执行路线与开发约束
 
