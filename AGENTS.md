@@ -24,8 +24,8 @@
 - 同步改规范、实现、用户文档和用例。公共文件包括 AST、parser、checker、types、layout、effects、flow、builtins、manifest 及 CLI 查询协议；一名负责人协调接口，其余车道不覆盖。语言改动同步检查三套编辑器；内置库必须有 Wang 源、清单、测试与示例。按模块裁剪，不要求函数裁剪。
 - Agent 查询优先使用 `wang capabilities --json`，以及 `wang check|layout|symbols|ir <file> --json` 中对应子命令；核对 format、ok、退出码和诊断。不要从 IR 视图推断执行路径，不把能力声明当作实机证据。不具备的命令标为 [planned]。
 - **语言基座重构期以本地 `main` 为最终集成主线。** 先确认工作树与分支，不切换或清理他人的工作区。并行按文件划分，公共接口统一协调。整批功能、规格、回归用例齐备后集中验收，失败统一修复并复验。零语言错误才分阶段提交本批文件。不要逐项开分支或跑测试。
-- Windows x64 入口：`pwsh -NoProfile -File ./scripts/verify-main.ps1`，稳定候选加 `-Stable`。必跑 `cargo check --workspace`、`cargo test`、`cargo test --workspace --all-targets`、`openspec validate --all --strict`；源码构建 CLI，执行 `wang format . --check`、`wang test . --strict`、Windows x64 `wang test . --native --strict` 与专项门禁。记录失败、预期跳过、unsupported、环境阻塞，不能只给总数。
-- **当前已授权稳定阶段推送和合入 main。** 按 [交付流程](docs/parallel-delivery.md) 先验本地门禁，再推候选；当前先在 Windows 完成 Wang 语言、运行时和工具闭环；产品新增功能后排。开发只跑受影响的检查，稳定批次须通过同一 SHA 的 Windows 本机门禁。Windows 功能完成后再统一验证 Kiri 和其他真实平台，不得为日常推送启动 GitHub Actions。不强推、不越过保护，不自动关闭其他 PR。发布、上架、标签、独立库写入另行授权。缺失库按完整清单报告并继续阻塞发布。
+- 开发中用受影响的 Rust 测试过滤或 Wang 测试文件／局部组，按需核对真实 PE、归档、ABI 和对应规格。不运行整仓 `verify-main.ps1`。Windows 功能与计划内重构全部落地后，才在 Foshan 运行 `pwsh -NoProfile -File ./scripts/verify-main.ps1 -Stable`、最终所需的 Deep 与发布护栏。
+- **主线先做 Wang 语言，开发机为 Foshan。** 按 [交付流程](docs/parallel-delivery.md) 局部验证、审查后正常快进；阶段提交不是生产稳定版。Windows 完整签收后再用 Kiri/Docker 验 Linux、用真实 Mac 验 Darwin，随后验移动真机。Wang 达生产稳定后才做 BlackEngine 与 Windows Editor；不维护 BlackEngine-Hub。不强推、不绕保护、不启动日常 GitHub Actions；发布、上架、标签和独立库写入另行授权。
 - 交付报告区分已写待验、本机通过、CI 通过、合入、发布。每次稳定推送按 PLAN §0 报总进度估算、Windows 语言核心和其他平台本轮正式验收；不以用例通过数冒充进度。写明破坏性变化、迁移命令、未覆盖的消费者和回滚点。用户凭据、认证材料、构建临时文件不得写入仓库。
 
 ## Shell 规范（2026-12-11）

@@ -50,12 +50,11 @@
 
 ## 质量门禁
 
-**当前 Windows 功能优先**：开发只运行受影响的测试；同一精确提交完成一轮 [Windows 稳定门禁](local-ci.md) 后推进。Windows 功能完成前不启动新的跨平台门禁。失败、非预期跳过、unsupported 或缺失验证都要查清，修复后复验。通过后按[已授权分阶段流程](parallel-delivery.md)推进正式 main，不为日常推送启动 GitHub Actions，不自动发布。
+**当前 Foshan Windows 功能优先**：开发只运行受影响的局部测试组；待 Windows 功能和计划内重构全部落地，再对同一精确提交执行[整仓门禁](local-ci.md)。Windows 签收之前不启动跨平台门禁。局部失败、非预期跳过或 unsupported 均需查清，不用阶段结果冒充生产稳定。
 
-Windows x64 使用 VS 开发者 pwsh 7.5+、MSVC Rust、Windows SDK、Python、OpenSpec 及已缓存的 Cargo 依赖。两条命令按阶段**二选一**，使用当前工作树，不需要 GitHub：
+Windows x64 使用 VS 开发者 pwsh 7.5+、MSVC Rust、Windows SDK、Python、OpenSpec 及缓存的 Cargo 依赖。下方仅用于 Windows 功能和重构全部落地后的整仓验收，不需要 GitHub：
 
 ```powershell
-pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8
 pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8 -Stable
 ```
 

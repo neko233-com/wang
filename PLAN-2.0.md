@@ -21,7 +21,7 @@
 
 | 平台 | 交付验证和本阶段顺序 |
 |---|---|
-| Windows | 第一验收平台。先在 NEKO233 x64/MSVC 走通真实语言 VM、AOT、FFI/工具/开发热换，默认原生；ARM64 是同 OS 的独立架构验证，不用 x64 代替。 |
+| Windows | 第一验收平台。先在 Foshan x64/MSVC 走通真实语言 VM、AOT、FFI/工具/开发热换，默认原生；ARM64 是同 OS 的独立架构验证，不用 x64 代替。 |
 | macOS | Windows 功能闭合后用真实 Apple Silicon/native 和承诺的 x64 宿主验证；Darwin 链接与平台 SDK 独立。 |
 | Linux | Windows 功能闭合后，先 Kiri 验证 x64 静态 musl，再验证承诺架构与实际服务器负载；不以 GNU 构建冒充 static musl。 |
 | iOS | Windows 后，用 iOS ARM64 真机、SDK 与正式应用链接验证。默认发行 AOT；VM 能力仅按允许的发行配置选择，不默认开远程代码或 JIT。 |
