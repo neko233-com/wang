@@ -128,43 +128,9 @@ $fixture = 'tests/native-log.test.wang'
 
 native 占位符参数支持字符串、布尔、整数、浮点数；结构化 JSON 使用 `Log.InfoFields` / `Log.Event` 的独立参数，不当作占位符传入。参数表达式求值一次，通过级别检查后才按需转成字符串；不再限制四个参数或静默截断 4096 字节以上的记录。当前 Windows 文件输出使用 ANSI 路径 API，只接收无 NUL 的 ASCII 路径（最长 1999 字节），logger 名称最多 255 个 UTF-8 字节。超限或非法级别、格式、appender 显式失败。native 配置为进程级状态，未对齐解释器的线程局部配置；此处仅验证单线程日志。
 
-## 历史三端逐字节比对（固定时钟 `1765372800000`）
+## 日志一致性证据
 
-以下为历史三端数据。旧后端已删除，当前 [日志对照脚本](../scripts/log-parity.ps1) 只比较解释器与 Cranelift。
-
-同一用例、同一时钟，解释器 / wang2cpp / Cranelift native 三端产出四文件 SHA256 全 match（三列哈希一致）。
-
-**pattern**
-
-| 文件 | 解释器 | wang2cpp | native |
-|---|---|---|---|
-| `app.log` | `C2AEC3F596D4249296043C25BDBDC9744DA542E071794C8E6B77C32CDADEFB60` | 同左 | 同左 |
-| `app-2025-12-10.1.log` | `C2BACC272626E9DB04B15C6469DBBCB4217114E31A3B4FA5D9CAE347560D1BEF` | 同左 | 同左 |
-| `app-2025-12-10.2.log` | `E73494E08CDF09397EADD8EAA302D52E927508C56C4ED804B3E3256F2DB6AA1C` | 同左 | 同左 |
-| `app-2025-12-10.3.log` | `A6A70AC42E9F30A2D5484FCD0E1F0C9F4195D5DDB1E4CCB00EE6111A73CA6AAA` | 同左 | 同左 |
-
-**json**
-
-| 文件 | 解释器 | wang2cpp | native |
-|---|---|---|---|
-| `app.log` | `8EB4DBEFD286B774A616B5ACB333275E07D40F0D83721E34BC54A5D8ED0AD7A9` | 同左 | 同左 |
-| `app-2025-12-10.1.log` | `DEBCEF443E2D6FF1DF148D41C024C3E1CC45B6BB3320072D6D714471DB549032` | 同左 | 同左 |
-| `app-2025-12-10.2.log` | `5750DE780D5CBC616F988635B44DF65982A954DDBB7D11712770DA014683DFEA` | 同左 | 同左 |
-| `app-2025-12-10.3.log` | `CF38F27557689B9EA1224A6D02AF851CDE731342CF34ED20D40FA35977FAD1D2` | 同左 | 同左 |
-
-占位符个数不符反例（`Log.Info("a \{} \{}", 1)`）：三端均退出 1，错误正文一致 `log message has 2 placeholder(s) `{}` but 1 argument(s)`；前缀不同（解释器 `error: runtime error:`，wang2cpp / native `wang: runtime error:`），后端不输出源码 `file:line:col` span。
-
-### console / 文件 appender 三端字节比对（固定时钟 `1765372800000`）
-
-`scripts/log-parity.ps1` 跑同一最小样例（一条 INFO + 一条 WARN，`both` appender，pattern 布局），三端分别重定向 stdout/stderr 并收集 `app.log`，按 SHA256 + 字节数比对。历史记录为三端全 `MATCH`：
-
-| 产物 | 字节数 | SHA256（前 16） | 解释器 | native | wang2cpp |
-|---|---|---|---|---|---|
-| `app.log` | 115 | `b421d2d86286f4fd` | MATCH | MATCH | MATCH |
-| `stdout.txt` | 60 | `ba5918a5b1c7f1e8` | MATCH | MATCH | MATCH |
-| `stderr.txt` | 56 | `544de4be65432736` | MATCH | MATCH | MATCH |
-
-console 出口：解释器 warn/error → stderr，其余 → stdout；w2cpp 同口径；native C 端经 `GetStdHandle` + `WriteFile` 二进制写，同样 warn/error → stderr，其余 → stdout，UTF-8 无 BOM，字面 `\n` 不转 `\r\n`。
+只使用当前 [日志对照脚本](../scripts/log-parity.ps1) 运行 VM 与 Cranelift。在同一候选、固定时钟和输入下分别核对 pattern、JSON、滚动文件、控制台、文件 appender 及错误文本。原始旧对照保存在 Git 历史，不是当前矩阵。
 
 ## 边界
 

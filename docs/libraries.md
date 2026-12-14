@@ -210,19 +210,19 @@ the generated executable rather than assuming its name, and compares its
 stdout byte for byte with the VM. Prefer hex for protocol frames and explicit
 JSON scalar extraction when printing smoke output.
 
-Historical results before removal of the C++ exporter (not current verification): 2026-12-13 local working trees (not new tags):
+Historical local working-tree evidence from 2026-12-13 (not current verification or tags):
 
-| Library | Strict tests, each of VM and native on Windows x64 and Linux x86_64 | Windows wang2cpp smoke |
-|---|---:|---|
-| wang-redis | 6 | matches |
-| wang-mysql | 8 | matches |
-| wang-cache | 9 | matches |
-| wang-guava | 6 | matches |
+| Library | Strict tests, each of VM and native on Windows x64 and Linux x86_64 |
+|---|---:|
+| wang-redis | 6 |
+| wang-mysql | 8 |
+| wang-cache | 9 |
+| wang-guava | 6 |
 
 All three full Windows gates exit nonzero: 4 passed, 23 missing, 0 failed
 among present repositories. This includes a missing wang-kafka checkout.
 The 29 tests above are included in the root suite when those libraries are
-present, not extra cases to be added to it. To recheck these four with the current VM and Cranelift (not to reproduce the retired exporter):
+present, not extra cases to be added to it. When the corresponding platform phase is authorized, recheck these four with the current VM and Cranelift:
 
 ```powershell
 $only = 'wang-redis,wang-mysql,wang-cache,wang-guava'
@@ -235,19 +235,19 @@ pwsh -NoProfile -File ./libraries/wang-redis/tests/reject.ps1 -Wang ./target/deb
 
 Redis 7.4.12 was separately exercised in a disposable Kiri Linux x86_64
 container without host port mappings (`--network none`, loopback only).
-The VM, static musl native executable and Linux wang2cpp program all ran
+The historical VM and static musl native executable both ran
 `wang-redis/tests/live.wang`: a multi-read UTF-8 value with CRLF, SCAN,
 null, hash, list, a five-command pipeline, connection reuse and cleanup.
 Nine malformed RESP inputs were rejected by both VM and native on both
 platforms. Neither this test nor SQL output proves MySQL or Kafka connectivity.
 
 A separate isolated MySQL 8.4.13 service ran `wang-mysql/tests/live.wang`
-on Linux x86_64 (VM, native, and statically linked wang2cpp output).
+on Linux x86_64 (VM and static native).
 This exercised temporary InnoDB tables, bound parameters, text and binary
 rows, NULL vs empty, transaction rollback, 300 rows with sequence rollover,
 error recovery and plugin switching. A disposable account with a server-generated
-nonempty credential also passed native-password authentication in all three paths.
-The Windows VM, native and C++ mock suites each cover a split response and nine
+nonempty credential also passed native-password authentication in the recorded VM and native paths.
+The historical Windows VM and native mock suites each covered a split response and nine
 rejections. These are working-tree results, **not** features verified at the tag.
 
 ### Adding a library
