@@ -58,6 +58,8 @@ fn main() {
 
 `copy(dst, dst_offset, src, src_offset, length) -> bool` 以字节为单位。窗口有负数或越界返回 false，不作部分复制。允许重叠，不需要创建临时切片。零长度可以指向缓冲尾后的位置，但不能超过它。
 
+完整的 16 字节块用 `Simd.Load` 读取值副本后再 `Simd.Store`，两端都不要求对齐或额外填充。向右重叠先搬高位，其他情况先搬低位；不足 16 字节的前缀或后缀仍逐字节处理。[Windows 局部对照](../openspec/changes/move-unaligned-buffer-blocks/verification.md)中的大块和 WAV 编码耗时明显下降；不能套用到短字段。该探针的 15 字节复制中位耗时增加约 6.9%，PE 文件增大 1024 字节。
+
 需要直接读写数值 `float32` 或 `float64` 时，另行 `import binary_float;`，见[定宽浮点字段](binary-float.md)。原 `binary` 只处理整数或字节，不依赖 `Math`，保留包括任意 NaN 载荷在内的全部原始位。
 
 ## 按行复制像素或交错字段

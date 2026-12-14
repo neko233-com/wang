@@ -327,7 +327,80 @@ fn rows_match_independent_snapshots() {
     }
 }
 
+// Tight buffers catch wide reads at a short tail. Build expectations by
+// indexing an immutable original, independently of binary.copy or SIMD.
+fn compare_move(dst: int32, src: int32, size: int32) {
+    var end = dst + size;
+    if (src > dst) { end = src + size; }
+    let original = Bytes.New(end);
+    for i in 0..end {
+        original[i] = (i * 197 + 29) % 256;
+    }
+    let shared = original.Slice(0, end);
+    let separate = Bytes.New(end);
+    let shared_expected = original.Slice(0, end);
+    let separate_expected = Bytes.New(end);
+    for i in 0..size {
+        shared_expected[dst + i] = original[src + i] as int32;
+        separate_expected[dst + i] = original[src + i] as int32;
+    }
+    Assert(binary.copy(shared, dst, shared, src, size));
+    Assert(binary.copy(separate, dst, original, src, size));
+    AssertEq(shared, shared_expected);
+    AssertEq(separate, separate_expected);
+}
+
+@test
+fn unaligned_moves_match_whole_snapshot_at_block_edges() {
+    for blocks in 1..4 {
+        for fringe in 0..3 {
+            let size = blocks * 16 + fringe - 1;
+            for distance in 0..18 {
+                compare_move(1, 1 + distance, size);
+                compare_move(1 + distance, 1, size);
+            }
+        }
+    }
+}
+
+@test
+fn short_block_windows_reject_before_writing_then_retry() {
+    let data = Bytes.New(34);
+    for i in 0..34 {
+        data[i] = (i * 193 + 129) % 256;
+    }
+    let before = data.Slice(0, 34);
+    Assert(!binary.copy(data, 1, data, 2, 33));
+    AssertEq(data, before);
+    Assert(!binary.copy(data, 2, data, 1, 33));
+    AssertEq(data, before);
+    Assert(!binary.copy(data, 1, data, 2, 2147483647));
+    AssertEq(data, before);
+    Assert(binary.copy(data, 2, data, 1, 32));
+    AssertEq(data.Slice(2, 34), before.Slice(1, 33));
+    AssertEq(data.Slice(0, 2), before.Slice(0, 2));
+}
+
+@test
+fn strided_blocks_preserve_padding_when_row_direction_changes() {
+    let data = Bytes.New(96);
+    for i in 0..96 {
+        data[i] = (i * 131 + 39) % 256;
+    }
+    let expected = data.Slice(0, 96);
+    for row in 0..4 {
+        for col in 0..17 {
+            expected[1 + row * 26 + col] = data[13 + row * 17 + col] as int32;
+        }
+    }
+    Assert(binary.copy_rows(data, 1, 26, data, 13, 17, 17, 4));
+    AssertEq(data, expected);
+}
+
 fn main() {
+    unaligned_moves_match_whole_snapshot_at_block_edges();
+    short_block_windows_reject_before_writing_then_retry();
+    strided_blocks_preserve_padding_when_row_direction_changes();
     rows_preserve_padding_and_raw_pixels();
     rows_move_in_both_directions_in_place();
     rows_reject_whole_extent_then_retry();

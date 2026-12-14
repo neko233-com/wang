@@ -149,11 +149,24 @@ pub fn copy(dst: bytes, dst_offset: int32, src: bytes, src_offset: int32, length
     var i: int32 = 0;
     if (dst_offset > src_offset && dst_offset - src_offset < length) {
         i = length;
+        // Load the entire block before writing: the two windows can be
+        // less than 16 bytes apart. Leave a short prefix for scalar stores.
+        while (i >= 16) {
+            i -= 16;
+            let block = Simd.Load(src, src_offset + i);
+            Simd.Store(dst, dst_offset + i, block);
+        }
         while (i > 0) {
             i -= 1;
             dst[dst_offset + i] = src[src_offset + i] as int32;
         }
     } else {
+        // Subtraction keeps the bound valid even for length == INT32_MAX.
+        while (length - i >= 16) {
+            let block = Simd.Load(src, src_offset + i);
+            Simd.Store(dst, dst_offset + i, block);
+            i += 16;
+        }
         while (i < length) {
             dst[dst_offset + i] = src[src_offset + i] as int32;
             i += 1;
