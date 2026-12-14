@@ -88,7 +88,13 @@ enum Command {
     /// List checked declarations and their project-local identities.
     Symbols(inspect::Input),
     /// Inspect explicitly stable public symbols from checked, locked source.
-    StableSymbols(inspect::Input),
+    StableSymbols {
+        #[command(flatten)]
+        input: inspect::Input,
+        /// Independently verify an archive against this authorized local source project.
+        #[arg(long)]
+        verify_source: Option<PathBuf>,
+    },
     /// Inspect typed statement control flow (not executable bytecode).
     Ir(inspect::Input),
     /// Report compiler contracts and their implementation limits.
@@ -163,6 +169,9 @@ enum Command {
         /// Deployment target recorded in the archive: server, android or ios.
         #[arg(long, default_value = "server")]
         target: String,
+        /// Include independently verifiable source claims (server only; no build hooks).
+        #[arg(long)]
+        provenance: bool,
     },
     /// Build with Cranelift or generate an experimental WebAssembly bundle.
     Build {
@@ -395,7 +404,9 @@ fn main() {
         }
         Command::Layout { input, ty } => return inspect::query(input, inspect::View::Layout(ty)),
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
-        Command::StableSymbols(input) => return inspect::query(input, inspect::View::StableSymbols),
+        Command::StableSymbols { input, verify_source } => {
+            return inspect::query(input, inspect::View::StableSymbols(verify_source))
+        }
         Command::Ir(input) => return inspect::query(input, inspect::View::Ir),
         Command::Capabilities { json } => return inspect::capabilities(json),
         Command::Editor { offset, rename } => (|| -> Result<(), String> {
@@ -434,8 +445,8 @@ fn main() {
             &prune,
             profile.as_deref(),
         ),
-        Command::BuildLib { path, out, target } => {
-            cmd_build_lib(&path, out.as_deref(), &target)
+        Command::BuildLib { path, out, target, provenance } => {
+            cmd_build_lib(&path, out.as_deref(), &target, provenance)
         }
         Command::Build {
             path,
@@ -734,7 +745,7 @@ fn file_modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
-fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str) -> Result<(), String> {
+fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str, provenance: bool) -> Result<(), String> {
     let target = target.to_ascii_lowercase();
     if !matches!(target.as_str(), "server" | "android" | "ios") {
         return Err(format!(
@@ -743,6 +754,9 @@ fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str) -> Result<(), St
         ));
     }
     let project = Project::discover(path)?;
+    if provenance {
+        return wang_core::wanglib::provenance::pack(&project, out, &target).map(|_| ());
+    }
     with_lifecycle(&project, || cmd_build_lib_inner(path, out, &target))
 }
 

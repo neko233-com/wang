@@ -32,7 +32,7 @@ pub fn UpdateRoom() -> int {
 
 - Git 依赖要求其导入者的真实 `wang.lock` 唯一锁定该依赖的完整 commit，锁中的标签/分支必须与声明一致。只接受无凭据的 `https://<小写主机>/<仓库路径>`，可选末尾 `.git` 不参与 origin 身份。要求缓存 origin 和 HEAD 精确匹配且工作树干净；发出 ID 前，被检查的源文件字节也必须与锁定 Git blob 完全一致（包括行尾）。查询不会创建、刷新或修复缓存。来源验证不等于远端认证、签名或全仓兼容性证明。
 - 本地 path 依赖仍可参与语义检查，但没有 Git pin，不能导出其稳定身份。未来未安装或未锁的 Git 依赖也不猜测其身份。
-- 现有 `.wanglib` 只保存源码、归档内路径、依赖链接和显示名/版本，并未保留可验证的包锁；查询返回 `E_STABLE_SYMBOL_ARCHIVE`。旧 `wang symbols` 的 `mN` 键只在单次检查有效；VM 热更中的模块路径/入口角色也不是持久 ID。
-- V1 只实现只读工具边界，不改变 C ABI/归档，也不承诺设备消费、签名或从历史产物恢复身份。
+- 普通 `.wanglib` 和未核验归档返回 `E_STABLE_SYMBOL_ARCHIVE`。新归档可用 [可选来源声明](./archive-provenance.md)，但必须显式提供本机参照源和锁来核验，不能凭归档中的值生成持久 ID。旧 `wang symbols` 的 `mN` 键只在单次检查有效；VM 热更中的模块路径/入口角色也不是持久 ID。
+- 稳定符号查询不会修改既有归档、执行键或 C ABI，也不承诺设备消费、签名或从无证明的历史产物恢复身份。
 
 复现：`cargo test --locked --offline -p wang-cli --test stable_symbols`。依赖仓库和锁都在隔离测试目录通过本机 Git 构造；不会触达生成地址。

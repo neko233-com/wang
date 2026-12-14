@@ -5,7 +5,8 @@ use super::{load_lock, package_cache_dir, resolve_dependency, Dependency};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct LockedGit {
     pub(crate) origin: String,
     pub(crate) commit: String,

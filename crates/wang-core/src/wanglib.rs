@@ -11,6 +11,8 @@ use crate::checker::CheckedProject;
 use crate::driver::{build_sources_with_links, Build};
 use crate::manifest::ModulePolicy;
 
+pub mod provenance;
+
 const MAGIC: &[u8] = b"WANGLIB\x01";
 pub const ABI_VERSION: u32 = 2;
 
@@ -78,6 +80,10 @@ pub fn pack(build: &Build, out: Option<&Path>) -> Result<PathBuf, String> {
 
 pub fn pack_for(build: &Build, out: Option<&Path>, target: &str) -> Result<PathBuf, String> {
     let bytes = encode_for(build, target)?;
+    write_archive(build, out, &bytes)
+}
+
+fn write_archive(build: &Build, out: Option<&Path>, bytes: &[u8]) -> Result<PathBuf, String> {
     let out_path = match out {
         Some(path) if path.extension().and_then(|e| e.to_str()) == Some("wanglib") => {
             path.to_path_buf()
@@ -89,7 +95,7 @@ pub fn pack_for(build: &Build, out: Option<&Path>, target: &str) -> Result<PathB
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
     }
-    publish_archive(&out_path, &bytes)?;
+    publish_archive(&out_path, bytes)?;
 
     println!(
         "wanglib: wrote {} ({} module(s), {} KB)",
@@ -142,15 +148,19 @@ fn publish_archive(out: &Path, bytes: &[u8]) -> Result<(), String> {
 /// writing a file. Used by `wang build-bin` to append the program to the
 /// runtime executable.
 pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
-    validate_target(target)?;
-    if matches!(target, "android" | "ios") {
-        validate_mobile_program(&build.program)?;
-    }
     let root = build
         .root
         .canonicalize()
         .unwrap_or_else(|_| build.root.clone());
     let names = module_names(build, &root);
+    encode_header(&build_header(build, target, &names)?)
+}
+
+fn build_header(build: &Build, target: &str, names: &[String]) -> Result<LibHeader, String> {
+    validate_target(target)?;
+    if matches!(target, "android" | "ios") {
+        validate_mobile_program(&build.program)?;
+    }
     let entry = names[build.program.entry].clone();
 
     let mut files = Vec::new();
@@ -176,7 +186,7 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
 
     let mut required = Vec::new();
     include_capabilities(&build.program, &mut required);
-    let header = LibHeader {
+    Ok(LibHeader {
         format: "wanglib/1".to_string(),
         abi: ABI_VERSION,
         name: build.name.clone(),
@@ -188,8 +198,11 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
         links,
         required,
         policy: archive_policy(build),
-    };
-    let json = serde_json::to_vec(&header)
+    })
+}
+
+fn encode_header(header: &impl Serialize) -> Result<Vec<u8>, String> {
+    let json = serde_json::to_vec(header)
         .map_err(|e| format!("cannot serialize .wanglib header: {}", e))?;
 
     let mut bytes = Vec::with_capacity(MAGIC.len() + json.len());

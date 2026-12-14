@@ -5,6 +5,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path};
+use std::sync::Arc;
+
+use crate::driver::Build;
 
 use crate::ast::{AnnoArg, AnnoValue, Annotation};
 use crate::checker::{self, CheckedModule, CheckedProject};
@@ -26,7 +29,7 @@ pub struct PackageIdentity {
     pub display_name: String,
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    git: Option<LockedGit>,
+    pub(crate) git: Option<LockedGit>,
 }
 
 #[derive(Serialize)]
@@ -234,6 +237,32 @@ pub fn query(
     project: &Project,
     profile: Option<&str>,
 ) -> Result<Vec<StableSymbol>, Vec<Diagnostic>> {
+    let source = check_source(project, profile)?;
+    collect(&source)
+}
+
+pub(crate) struct IdentitySource {
+    pub(crate) build: Build,
+    inputs: IdentityInputs,
+}
+
+impl IdentitySource {
+    pub(crate) fn location(
+        &self,
+        module: &CheckedModule,
+    ) -> Result<(PackageIdentity, String), String> {
+        let relative = module_path(module)?;
+        Ok((
+            package(&self.inputs, &self.build.root, module, &relative)?,
+            relative,
+        ))
+    }
+}
+
+pub(crate) fn check_source(
+    project: &Project,
+    profile: Option<&str>,
+) -> Result<IdentitySource, Vec<Diagnostic>> {
     // Do not let a synthetic in-memory manifest assert a durable package identity.
     let manifest = crate::manifest::Manifest::load(&project.root).map_err(|message| {
         vec![Diagnostic::error_code(
@@ -248,13 +277,31 @@ pub fn query(
         ..project.clone()
     };
     let loaded = loader::load_identity(&project, profile)?;
-    let Some(inputs) = &loaded.identity else {
+    let Some(inputs) = loaded.identity else {
         return Err(vec![Diagnostic::error_plain("missing identity inputs")]);
     };
     let allowed = project.manifest.modules.effective_allow(profile);
     let allowed = (!project.manifest.modules.is_default()).then_some(&allowed);
     let checked = checker::check(loaded.modules, loaded.entry, allowed)?;
-    let mut decls = declarations(&checked);
+    Ok(IdentitySource {
+        build: Build {
+            program: Arc::new(checked),
+            root: loaded.root,
+            name: project.manifest.package.name,
+            package_version: project.manifest.package.version,
+            single_file: project.single_file,
+            files: loaded.files,
+            watch_paths: loaded.watch_paths,
+            allowed_modules: allowed.cloned(),
+            pruned_modules: project.manifest.modules.effective_deny(profile),
+        },
+        inputs,
+    })
+}
+
+pub(crate) fn collect(source: &IdentitySource) -> Result<Vec<StableSymbol>, Vec<Diagnostic>> {
+    let checked = &source.build.program;
+    let mut decls = declarations(checked);
     decls.sort_by_key(|d| {
         (
             d.module,
@@ -282,10 +329,9 @@ pub fn query(
                 continue;
             }
         };
-        let resolved = locations.entry(decl.module).or_insert_with(|| {
-            let relative = module_path(module)?;
-            Ok::<_, String>((package(inputs, &loaded.root, module, &relative)?, relative))
-        });
+        let resolved = locations
+            .entry(decl.module)
+            .or_insert_with(|| source.location(module));
         let (pkg, relative) = match resolved {
             Ok(value) => value,
             Err(reason) => {
