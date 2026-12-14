@@ -448,3 +448,90 @@ pub(crate) fn check_typed_scopes(
     p.async_scopes = scopes;
     Ok(())
 }
+
+#[cfg(test)]
+#[test]
+fn unit_scope_refuses_mismatched_generations_and_tampered_resolutions() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let source = include_str!("../../tests/support/typed_unit_scope_race.wang.txt");
+    let p =
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let key = format!("m{}::parent", p.entry);
+    let s = p.async_scope_parent(&key).unwrap();
+    assert!(s.matches(&p));
+    assert!(s.matches_launch(s.launch, s.worker_ref));
+    assert!(!s.matches_launch(s.start, s.worker_ref));
+    assert!(!s.matches_launch(s.launch, s.arguments[0]));
+    assert!(s.matches_send(s.send, s.receiver, s.start));
+    assert!(!s.matches_send(s.receive, s.receiver, s.start));
+    assert!(!s.matches_send(s.send, s.destination, s.start));
+    assert!(!s.matches_send(s.send, s.receiver, s.launch));
+    assert!(s.matches_handoff(s.create, s.launch, s.receive));
+    assert!(!s.matches_handoff(s.create, s.launch, s.send));
+
+    for (id, res) in [
+        (
+            s.launch,
+            Res::Builtin {
+                name: "Task.Launch".into(),
+            },
+        ),
+        (
+            s.worker_ref,
+            Res::FnRef {
+                module: p.entry,
+                name: "release".into(),
+            },
+        ),
+        (
+            s.send,
+            Res::Method {
+                name: "TrySend".into(),
+            },
+        ),
+        (s.start, Res::None),
+        (
+            s.receive,
+            Res::Method {
+                name: "Recv".into(),
+            },
+        ),
+        (
+            s.create,
+            Res::Builtin {
+                name: "Channel.Buffered".into(),
+            },
+        ),
+        (
+            s.receiver,
+            Res::Global {
+                module: p.entry,
+                name: "channel".into(),
+            },
+        ),
+        (
+            s.captures[0],
+            Res::Global {
+                module: p.entry,
+                name: "target".into(),
+            },
+        ),
+    ] {
+        let mut changed = (*p).clone();
+        changed.resolutions[id as usize] = res;
+        assert!(!s.matches(&changed), "accepted wrong resolution for {id}");
+    }
+    let mut changed = (*p).clone();
+    changed
+        .resumable_tasks
+        .get_mut(s.child_key())
+        .unwrap()
+        .sites[0]
+        .task_slot = 1;
+    assert!(!s.matches(&changed));
+    let mut changed = (*p).clone();
+    changed.async_scopes.get_mut(&key).unwrap().slots.swap(0, 1);
+    assert!(!changed.async_scope_parent(&key).unwrap().matches(&changed));
+}
