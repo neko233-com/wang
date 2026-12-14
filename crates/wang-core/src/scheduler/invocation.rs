@@ -14,6 +14,8 @@ struct Member {
 #[derive(Default)]
 struct Gate {
     closed: bool,
+    #[cfg(test)]
+    first_close: Option<Instant>,
     next: u64,
     // None is a reservation before the Task state exists. A close racing
     // registration still waits for the reservation and cancels it on bind.
@@ -24,6 +26,7 @@ struct Gate {
 pub(crate) struct RootInvocation {
     gate: Mutex<Gate>,
     retired: Condvar,
+    request: bool,
 }
 
 /// Not cloneable: the reservation is a job, logical frame or timer's last guard.
@@ -34,6 +37,29 @@ pub(crate) struct Admission {
 }
 
 impl RootInvocation {
+    pub(crate) fn request() -> Self {
+        Self {
+            request: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn is_request(&self) -> bool {
+        self.request
+    }
+
+    /// A successful callback must not wait for unrelated server tasks.
+    /// Keep admission open for descendants until the last member returns;
+    /// testing zero and sealing share the same lock as reserve().
+    pub(crate) fn finish_request(&self) {
+        debug_assert!(self.request);
+        let mut gate = self.gate.lock().expect("root admission poisoned");
+        while !gate.live.is_empty() {
+            gate = self.retired.wait(gate).expect("request drain poisoned");
+        }
+        gate.closed = true;
+    }
+
     pub(crate) fn reserve(self: &Arc<Self>) -> Option<Admission> {
         let mut gate = self.gate.lock().expect("root admission poisoned");
         if gate.closed {
@@ -56,6 +82,8 @@ impl RootInvocation {
         let mut frames = Vec::new();
         {
             let mut gate = self.gate.lock().expect("root admission poisoned");
+            #[cfg(test)]
+            gate.first_close.get_or_insert(until);
             gate.closed = true;
             // Only atomic requests under this lock. Never acquire a task,
             // channel or scheduler lock, run destructors, or dispatch here.
@@ -91,6 +119,11 @@ impl RootInvocation {
                 .0;
         }
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_deadline(&self) -> Option<Instant> {
+        self.gate.lock().unwrap().first_close
     }
 
     pub(crate) fn is_quiet(&self) -> bool {
@@ -134,7 +167,7 @@ impl Drop for Admission {
             .live
             .remove(&self.key)
             .expect("root reservation already retired");
-        if gate.closed && gate.live.is_empty() {
+        if (gate.closed || self.owner.request) && gate.live.is_empty() {
             self.owner.retired.notify_all();
         }
         drop(gate);
