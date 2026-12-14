@@ -1,4 +1,4 @@
-//! Direct lexical Arena.Begin/Alloc bindings in the shared ownership flow.
+//! Direct lexical Arena.Begin/Alloc bindings and their local copies.
 use super::State;
 use crate::ast::{Expr, ExprId, ExprKind};
 use crate::checker::{CheckedProject, Res};
@@ -8,6 +8,9 @@ use crate::Type;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Origin {
     frame: Option<ExprId>,
+    // The slot's checked type is not the frame's type. Keep its initializer
+    // as a type witness without cloning Type into every flow snapshot.
+    typed_at: Option<ExprId>,
     may_be_ended: bool,
 }
 
@@ -16,6 +19,9 @@ impl Origin {
         if self.frame != other.frame {
             self.frame = None;
         }
+        // A join combines paths for the same declaration. Assignment may
+        // forget its origin on one path but cannot change the declared type.
+        self.typed_at = self.typed_at.or(other.typed_at);
         self.may_be_ended |= other.may_be_ended;
     }
 }
@@ -34,9 +40,24 @@ fn direct_owner(state: &State, receiver: &Expr) -> Origin {
 }
 
 pub(super) fn binding(project: &CheckedProject, state: &State, init: &Expr) -> Origin {
+    let id = init.id as usize;
+    let Some(ty @ (Type::Arena | Type::ArenaRef(_))) = project.types.get(id) else {
+        return Origin::default();
+    };
+    if matches!(init.kind, ExprKind::Ident(_))
+        && matches!(project.resolutions.get(id), Some(Res::None))
+    {
+        // The initializer is already coerced. Do not infer a same-type copy
+        // from the destination alone (e.g. ArenaRef widening).
+        let origin = direct_owner(state, init);
+        return match origin.typed_at {
+            Some(at) if project.types.get(at as usize) == Some(ty) => origin,
+            _ => Origin::default(),
+        };
+    }
     let Some(call) = project
         .resolutions
-        .get(init.id as usize)
+        .get(id)
         .and_then(|r| Call::lower(init, r))
     else {
         return Origin::default();
@@ -44,16 +65,18 @@ pub(super) fn binding(project: &CheckedProject, state: &State, init: &Expr) -> O
     match call.target {
         CallTarget::Builtin("Arena.Begin") => Origin {
             frame: Some(init.id),
+            typed_at: Some(init.id),
             may_be_ended: false,
         },
         CallTarget::BuiltinMethod {
             name: "Alloc",
             receiver,
-        } if project.types.get(receiver.id as usize) == Some(&Type::Arena) => {
-            direct_owner(state, receiver)
-        }
-        // Do not propagate an identity through aliases, heap stores, or
-        // reassignments: a repeated Begin site may produce another frame.
+        } if project.types.get(receiver.id as usize) == Some(&Type::Arena) => Origin {
+            typed_at: Some(init.id),
+            ..direct_owner(state, receiver)
+        },
+        // No propagation via heap stores or reassignments: a repeated Begin
+        // site may produce another frame.
         _ => Origin::default(),
     }
 }
