@@ -103,7 +103,7 @@ fn main() {
 
 ### 3.1 结构
 
-`wang get` 递归解析全部依赖（含传递依赖）后，在包根写出 `wang.lock`（TOML）：
+`wang get` 递归解析全部依赖（含传递依赖）。只有实际使用 Git 的依赖图才在包根写出 `wang.lock`（TOML）；纯 path 图不创建、改写或删除根锁：
 
 ```toml
 version = 1
@@ -127,10 +127,10 @@ commit = "..."
 
 ### 3.2 生成时机与锁定语义
 
-- `wang get [PATH]`：递归克隆 / 解析依赖并写 `wang.lock`。
+- `wang get [PATH]`：递归解析依赖；只有实际使用 Git 的图才写根 `wang.lock`。
 - `wang get --update [PATH]`：把所有 git 依赖刷新到当前 tag/branch tip 后重写 lock。
 - 普通 `wang get` 已存在 lock 时：保留 lock 里钉住的 `commit`，不随 tag / 分支漂移；解析阶段先按 lock commit 检出，重写 lock 时沿用旧 rev。
-- 已存在但损坏、不可读或版本不受支持的锁文件会拒绝构建和 get；不会绕过当前锁定，也不会被 --update 静默覆盖。源码 watch 会观察根工程与已导入依赖的锁文件，包括原来不存在的路径。
+- 已存在但损坏、不可读或版本不受支持的锁文件会拒绝构建和 get。即使本地 path 依赖没有下级依赖，`get` 和 `get --update` 也检查其自己的锁；失败不会改写根锁。源码 watch 会观察根工程与已导入依赖的锁文件，包括原来不存在的路径。
 - tag / 分支指向与 lock commit 不一致时：打印 `[wang] lock: ... moved; keeping pinned commit ...` 告警，但仍以 lock commit 为准；要前进到新 tip 必须显式 `wang get --update`。
 - `wang run` / `wang check` 装载工程时按需解析依赖；锁文件由 `get` 步骤落盘。
 
@@ -165,7 +165,7 @@ commit = "..."
 - 解析时读取工程根 `wang.lock`：对 `git` 依赖，若 lock 中记录了同名、同 URL 的 `commit`，必须把缓存 checkout 到该 commit 才允许编译。
 - 缓存当前 HEAD 与 pin 不一致时，先 `git fetch --tags origin`，再 `git checkout --detach <commit>`；拿不到该 commit 直接报错，不静默使用 tag 新指向。
 - tag 被移动：lock 的 commit 仍是唯一构建依据；普通 `wang get` 不会把依赖带到 tag 新指向，只有 `wang get --update` 才刷新 rev（或手改 `wang.toml` 的 tag 后删 lock 重新解析）。
-- lock 只记录已解析依赖；缺失时按 tag 克隆并重新写 lock。lock 损坏（TOML 解析失败）时当前按无 lock 处理，后续应收紧为显式诊断。
+- lock 只记录已解析依赖。实际使用 Git 的图在锁缺失时解析 Git 依赖并生成根锁；已存在而不可读、损坏或版本不受支持的锁并不等同于缺失。
 
 ## 6. 匿名包与单文件模式
 

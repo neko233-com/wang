@@ -628,7 +628,7 @@ pub fn resolve_all(project: &Project, update: bool) -> Result<Vec<PathBuf>, Stri
     let mut visited = HashSet::new();
     let mut packages = Vec::new();
     let mut lock = Vec::new();
-    resolve_all_inner(
+    let has_git = resolve_all_inner(
         &project.root,
         &project.manifest,
         existing.as_ref(),
@@ -637,7 +637,9 @@ pub fn resolve_all(project: &Project, update: bool) -> Result<Vec<PathBuf>, Stri
         &mut packages,
         &mut lock,
     )?;
-    if !lock.is_empty() {
+    // Preserve the existing mixed-lock record format and order, but don't
+    // create, rewrite, or delete a root lock for a wholly local graph.
+    if has_git && !lock.is_empty() {
         let lock_file = LockFile {
             version: LOCK_VERSION,
             packages: lock,
@@ -658,13 +660,21 @@ fn resolve_all_inner(
     visited: &mut HashSet<PathBuf>,
     packages: &mut Vec<PathBuf>,
     lock: &mut Vec<LockPackage>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let mut has_git = false;
     for (name, dep) in &manifest.dependencies {
         let dep_root = resolve_dependency_locked(root, name, dep, update)?;
-        if !visited.insert(dep_root.clone()) {
-            continue;
+        let dep_manifest = visited.insert(dep_root.clone())
+            .then(|| Manifest::load(&dep_root)).transpose()?;
+        if dep.path.is_some() {
+            // Path wins even if the declaration also carries Git metadata.
+            // Match the loader: read a new package's manifest first, then
+            // check its lock even when the local package is a leaf or alias.
+            validate_lock(&dep_root)?;
+        } else {
+            has_git |= dep.git.is_some();
         }
-        let dep_manifest = Manifest::load(&dep_root)?;
+        let Some(dep_manifest) = dep_manifest else { continue };
         let commit = if dep.git.is_some() {
             let head = git_head(&dep_root).ok();
             if !update {
@@ -692,7 +702,7 @@ fn resolve_all_inner(
             commit,
         });
         packages.push(dep_root.clone());
-        resolve_all_inner(
+        has_git |= resolve_all_inner(
             &dep_root,
             &dep_manifest,
             existing_lock,
@@ -702,5 +712,5 @@ fn resolve_all_inner(
             lock,
         )?;
     }
-    Ok(())
+    Ok(has_git)
 }
