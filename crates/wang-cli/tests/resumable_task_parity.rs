@@ -159,6 +159,32 @@ fn checked_ordinary_task_capture_plan_preserves_existing_native_edges() {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[test]
+fn checked_ordinary_task_nonexact_width_preserves_existing_arc_borrow() {
+    verify_case(
+        r#"
+            fn report_width(value: int64, owner: Arc<int64>) {
+                Assert(owner.Get() == 42);
+                Io.Println(value);
+            }
+
+            fn main() {
+                let narrow: int32 = -7;
+                let owner: Arc<int64> = Arc.New(42);
+                let before = owner.StrongCount();
+                let first = Task.Launch(report_width, narrow, owner);
+                Assert(first.Join() && owner.StrongCount() == before);
+                let second = Task.Launch(report_width, 17, owner);
+                Assert(second.Join() && owner.StrongCount() == before);
+                Assert(owner.Get() == 42);
+            }
+        "#,
+        b"-7\n17\n",
+        b"",
+    );
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
 fn windows_checked_ordinary_leaf_publishes_failure_without_linking() {
     verify_case(
         include_str!("support/checked_ordinary_task_leaf.wang"),

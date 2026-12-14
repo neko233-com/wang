@@ -12,7 +12,7 @@ Win64 MSVC 普通启动的受检计划 MUST 由真实目标和逐项同型的有
 
 #### Scenario: 证明不足与内部矛盾不能混用
 
-- **WHEN** 一个现有合法调用的变体未覆盖，或已选目标的形参与实参元数据矛盾
+- **WHEN** 一个现有合法调用的变体或数值宽度未覆盖，或已选 FnRef 的受检签名与其目标定义矛盾
 - **THEN** 前者不进入新协议且首批保持原有行为，后者明确拒绝，不能改作无析构标量
 
 ### Requirement: Win64 invocation and domain retirement gate [planned]
