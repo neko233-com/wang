@@ -2,6 +2,8 @@
 //! sequence. The native edge bitmap intentionally loses the truth order;
 //! never use it to reconstruct the condition or to authorize an arm.
 mod effects;
+mod graph;
+pub(super) use graph::UnitGraph;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -41,7 +43,11 @@ const REFUSED: &str = "a Unit selection requires one checked predicate, two orde
 
 impl ContinuationPlan {
     pub(crate) fn is_unit_select(&self) -> bool {
-        self.unit_select.is_some()
+        self.unit_select.is_some() || self.unit_graph.is_some()
+    }
+
+    pub(crate) fn is_unit_graph(&self) -> bool {
+        self.unit_graph.is_some()
     }
 
     pub(crate) fn is_scoped_select(&self) -> bool {
@@ -196,6 +202,9 @@ impl ContinuationPlan {
     /// Compare a newly derived plan, including its ordered arm paths,
     /// against all cached PC identities, boundaries, masks and effects.
     pub(in crate::ir) fn matches_unit_select(&self, p: &CheckedProject, worker: &FnDef) -> bool {
+        if let Some(graph) = self.unit_graph.as_deref() {
+            return self.unit_select.is_none() && graph.matches(p, worker, self);
+        }
         let Some(proof) = self.unit_select.as_deref() else {
             return false;
         };

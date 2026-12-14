@@ -288,6 +288,7 @@ pub struct ContinuationPlan {
     unit_tail: Vec<super::UnitAwait>,
     // Ordered truth arms and condition identity are not in packed_edges.
     unit_select: Option<Box<selection::UnitSelect>>,
+    unit_graph: Option<Box<selection::UnitGraph>>,
 }
 
 fn scalar(ty: &Type) -> bool {
@@ -591,6 +592,7 @@ impl ContinuationPlan {
             unit_await: units.next(),
             unit_tail: units.collect(),
             unit_select: None,
+            unit_graph: None,
         })
     }
 
@@ -651,6 +653,7 @@ impl ContinuationPlan {
             unit_await: None,
             unit_tail: Vec::new(),
             unit_select: None,
+            unit_graph: None,
         })
     }
 
@@ -715,6 +718,7 @@ impl ContinuationPlan {
             unit_await: None,
             unit_tail: Vec::new(),
             unit_select: None,
+            unit_graph: None,
             deadline_start: Some(DeadlineStart { producer: init.id, binding: name.clone(), ordinal, operand: delay.id }),
         }))
     }
