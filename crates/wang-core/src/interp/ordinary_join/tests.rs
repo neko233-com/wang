@@ -57,8 +57,12 @@ fn until(mut predicate: impl FnMut() -> bool) {
 enum Delivery { Success, CancelTarget, CloseOwner }
 
 fn exercise(delivery: Delivery) {
+    exercise_source(delivery, SOURCE.to_owned());
+}
+
+fn exercise_source(delivery: Delivery, source: String) {
     let project = crate::driver::build_sources(
-        "main.wang", &[("main.wang".into(), SOURCE.into())],
+        "main.wang", &[("main.wang".into(), source)],
     ).unwrap();
     let mut vm = Vm::new(StdHost::with_args(Vec::new()));
     vm.load(project.clone(), false).unwrap();
@@ -137,6 +141,16 @@ fn exercise(delivery: Delivery) {
 
 #[test]
 fn ordinary_join_releases_worker_and_delivers_once() { exercise(Delivery::Success); }
+
+#[test]
+fn ordinary_join_static_form_releases_worker_and_delivers_once() {
+    exercise_source(Delivery::Success, SOURCE.replace("task.Join()", "Task.Join(task)"));
+}
+
+#[test]
+fn ordinary_await_method_parks_and_delivers_target_cancellation_once() {
+    exercise_source(Delivery::CancelTarget, SOURCE.replace("task.Join()", "task.Await()"));
+}
 #[test]
 fn ordinary_join_cancelled_peer_delivers_false() { exercise(Delivery::CancelTarget); }
 #[test]
