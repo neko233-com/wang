@@ -7,6 +7,6 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Check the writer and owner rejections without executing those inputs. Verify source positives including optional ownership analysis.
-- [ ] 2.2 Compare a valid program through source, cold archive without loose source and self-linked Win64 PE; verify writes, range evaluation order and rebinding.
-- [ ] 2.3 Check the scoped specification and record the exact measured boundary.
+- [x] 2.1 Check the writer and owner rejections without executing those inputs. Verify source positives including optional ownership analysis.
+- [x] 2.2 Compare a valid program through source, cold archive without loose source and self-linked Win64 PE; verify writes, range evaluation order and rebinding.
+- [x] 2.3 Check the scoped specification and record the exact measured boundary.
