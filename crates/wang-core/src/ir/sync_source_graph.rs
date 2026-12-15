@@ -266,9 +266,9 @@ mod tests {
         let text = |expr: &Expr| &source[expr.span.start as usize..expr.span.end as usize];
         assert_eq!(g.inbound.len(), 3);
         for (from, to, expected) in [
-            ("m0::main", "m0::show", "show(queue)"),
+            ("m0::main", "m0::show", "show(queue);"),
             ("m0::show", "m0::pull", "pull(c)"),
-            ("m0::main", "m0::observe", "observe(token)"),
+            ("m0::main", "m0::observe", "observe(token);"),
         ] {
             let edge = &g.inbound[to];
             assert!(std::ptr::eq(edge.caller, &p.functions[from]));
@@ -278,15 +278,16 @@ mod tests {
                 Res::Fn { module: 0, name, .. } if name == &edge.target.name));
         }
         assert_eq!(g.observations.len(), 3);
-        for (owner, method, receiver) in [
-            ("m0::main", "Receive", "queue"),
-            ("m0::pull", "Recv", "c"),
-            ("m0::observe", "ThrowIfCancelled", "t"),
+        // Only a direct expression statement owns its semicolon.
+        for (owner, method, receiver, expected) in [
+            ("m0::main", "Receive", "queue", "queue.Receive()"),
+            ("m0::pull", "Recv", "c", "c.Recv()"),
+            ("m0::observe", "ThrowIfCancelled", "t", "t.ThrowIfCancelled();"),
         ] {
             let site = g.observations.values().find(|s| s.method == method).unwrap();
             assert!(std::ptr::eq(site.owner, &p.functions[owner]));
             assert!(std::ptr::eq(site, &g.observations[&site.call.id]));
-            assert_eq!(text(site.call), format!("{receiver}.{method}()"));
+            assert_eq!(text(site.call), expected);
             assert_eq!(text(site.receiver), receiver);
             assert_ne!(site.receiver.id, site.call.id);
         }
