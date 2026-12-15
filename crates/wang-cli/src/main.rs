@@ -598,6 +598,10 @@ fn cmd_run(
     error_format: &str,
 ) -> Result<(), String> {
     if path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
+        if !watch && error_format == "json" {
+            run_diagnostics::run_archive(path, args);
+            return Ok(());
+        }
         return cmd_run_lib(path, watch, args);
     }
     if !watch && error_format == "json" {
