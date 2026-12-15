@@ -1,0 +1,21 @@
+fn route_range(lo: int, end: int, skip: int, first: int, second: int, stop: int,
+               first_code: int, second_code: int) -> int {
+    var total: int = 7;
+    for i in lo..end {
+        if (i == skip) { continue; }
+        if (i == first) { return first_code + i; }
+        if (i == second) { return second_code - i; }
+        if (i == stop) { break; }
+        total += i;
+    }
+    return total;
+}
+
+fn main() {
+    Io.Println(route_range(1, 6, 2, 4, 5, 99, 110, -72));
+    Io.Println(route_range(1, 6, 2, 18, 3, 99, 110, -72));
+    Io.Println(route_range(1, 6, 2, 99, 99, 3, 110, -72));
+    Io.Println(route_range(1, 5, 2, 5, 5, 99, 110, -72));
+    Io.Println(route_range(4, 4, 2, 4, 4, 99, 110, -72));
+    Io.Println(route_range(1, 6, 2, 1, 1, 99, 110, -72));
+}
