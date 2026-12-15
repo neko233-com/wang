@@ -4607,6 +4607,33 @@ impl Checker {
                     self.set_res(id, Res::Simd { op });
                     return Some(ret);
                 }
+                if op.lane_permutation().is_some() {
+                    let [source, a, b, c, d] = args else {
+                        return Some(simple(self, args, params, Type::Error));
+                    };
+                    let before = self.diagnostics.len();
+                    let ordinary = self.async_depth == 0 && !self.in_global_init;
+                    if !ordinary {
+                        self.error_code(module, span, "E_SIMD_PERMUTE_SCOPE",
+                            format!("{name} requires an ordinary synchronous function"));
+                    }
+                    let actual = self.check_expr(source, None);
+                    let expected = &params[0];
+                    if &actual != expected && !actual.is_error() {
+                        self.error_code(module, source.span, "E_SIMD_PERMUTE_TYPE",
+                            format!("{name} requires a concrete {expected} operand, found {actual}"));
+                    }
+                    // Resolution has proved all four literals before dropping them
+                    // from the executable operands. Keep their checked source types.
+                    for immediate in [a, b, c, d] {
+                        self.check_expr(immediate, Some(&Type::Int(IntTy::I32)));
+                    }
+                    if &actual != expected || !ordinary || self.diagnostics.len() != before {
+                        return Some(Type::Error);
+                    }
+                    self.set_res(id, Res::Simd { op });
+                    return Some(ret);
+                }
                 if op.integer_mask_pipeline() {
                     if args.len() != params.len() {
                         return Some(simple(self, args, params, Type::Error));
