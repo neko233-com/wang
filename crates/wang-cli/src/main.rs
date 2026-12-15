@@ -24,6 +24,7 @@ mod bundle;
 mod hot_session;
 mod inspect;
 mod native_test;
+mod package_graph;
 mod run_diagnostics;
 mod run_start;
 mod test_list;
@@ -106,6 +107,8 @@ enum Command {
     },
     /// List checked declarations and their project-local identities.
     Symbols(inspect::Input),
+    /// Inspect the checked local dependency graph and consumed lock hashes.
+    PackageGraph(inspect::Input),
     /// Inspect explicitly stable public symbols from checked, locked source.
     StableSymbols {
         #[command(flatten)]
@@ -437,6 +440,7 @@ fn main() {
         }
         Command::Layout { input, ty } => return inspect::query(input, inspect::View::Layout(ty)),
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
+        Command::PackageGraph(input) => return package_graph::run(input),
         Command::StableSymbols { input, verify_source } => {
             return inspect::query(input, inspect::View::StableSymbols(verify_source))
         }

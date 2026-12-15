@@ -23,6 +23,7 @@ pub mod json_order;
 pub mod lexer;
 pub mod loader;
 pub mod logging;
+pub mod package_graph;
 pub mod manifest;
 pub mod parser;
 pub mod profiler;
