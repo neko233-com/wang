@@ -158,7 +158,10 @@ fn record_limit_is_four_words_and_eight_aligned_packed_places_are_supported() {
     let input = include_str!("../../../tests/fixtures/value-uint32/aligned-rows.wang.txt");
     wang_core::driver::build_sources("main.wang", &[("main.wang".into(), input.into())])
         .expect("checked eight-byte layout can be used as a packed place");
-    reject("struct Bad { x: [uint64; 1]; } fn main() {}", "E_FIXED_ARRAY_ELEMENT", Some("uint64"));
+    let ok = check("struct One { x: [uint64; 1]; } fn main() {}").unwrap();
+    let one = ok.value_layout("m0::One").unwrap();
+    assert_eq!((one.size, one.align, one.fields[0].offset), (8, 8, 0));
+    reject("struct Bad { x: [uint64; 3]; } fn main() {}", "E_VALUE_LAYOUT", None);
     reject(
         "struct S { x: uint64; tag: uint32; } struct T { s: S; y: uint32; } fn main() {}",
         "E_VALUE_LAYOUT", None,

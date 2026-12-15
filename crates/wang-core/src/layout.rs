@@ -20,11 +20,48 @@ pub enum ValueFieldKind {
     Int32,
     Float32,
     Record,
-    FixedArray(FixedFieldArray),
+    FixedArray(FixedElementLayout),
     UInt32,
     UInt64,
     /// Logical member only. Never copy this lane as plain bits.
     OwnedArcI64,
+}
+
+/// The physical element descriptor is issued only while resolving a field.
+/// The nominal authorization remains on FieldLayout::declared. All internal
+/// ranges use 32-bit words; byte getters agree with the logical layout.
+#[derive(Debug, Clone, Copy)]
+pub struct FixedElementLayout {
+    element: FixedArrayElement<()>,
+    count: u8,
+    stride_words: u8,
+    align_words: u8,
+}
+
+impl FixedElementLayout {
+    pub fn count(self) -> usize {
+        usize::from(self.count)
+    }
+
+    pub fn stride(self) -> u32 {
+        u32::from(self.stride_words) * WORD_BYTES
+    }
+
+    pub fn align(self) -> u32 {
+        u32::from(self.align_words) * WORD_BYTES
+    }
+
+    fn covers(self, slot: ValueSlot) -> bool {
+        let stride = usize::from(self.stride_words);
+        let align = usize::from(self.align_words);
+        matches!(align, 1 | 2)
+            && stride > 0
+            && stride % align == 0
+            && self.count() > 0
+            && slot.start % align == 0
+            && slot.end <= MAX_WORDS
+            && slot.words().len() == self.count() * stride
+    }
 }
 
 pub(crate) fn arc_i64(ty: &Type) -> bool {
@@ -53,7 +90,9 @@ impl ValueSlot {
             | (ValueFieldKind::UInt32, Type::UInt(UIntTy::U32))
             | (ValueFieldKind::Float32, Type::Float(FloatTy::F32)) => self.words().len() == 1,
             (ValueFieldKind::FixedArray(shape), Type::FixedFieldArray(declared)) => {
-                shape == *declared && self.words().len() == shape.count()
+                shape.element == declared.element.storage()
+                    && shape.count() == declared.count()
+                    && shape.covers(self)
             }
             (ValueFieldKind::UInt64, Type::UInt(UIntTy::U64)) => {
                 self.start % 2 == 0 && self.words().len() == 2
@@ -68,20 +107,19 @@ impl ValueSlot {
         let ValueFieldKind::FixedArray(shape) = self.kind else {
             return None;
         };
-        if index >= shape.count() || self.words().len() != shape.count() {
+        if index >= shape.count() || !shape.covers(self) {
             return None;
         }
-        let start = self.start + index;
+        let stride = usize::from(shape.stride_words);
+        let start = self.start + index * stride;
         let kind = match shape.element {
             FixedArrayElement::Int32 => ValueFieldKind::Int32,
             FixedArrayElement::UInt32 => ValueFieldKind::UInt32,
+            FixedArrayElement::UInt64 => ValueFieldKind::UInt64,
             FixedArrayElement::Float32 => ValueFieldKind::Float32,
+            FixedArrayElement::Record(()) => ValueFieldKind::Record,
         };
-        Some(Self {
-            start,
-            end: start + 1,
-            kind,
-        })
+        Some(Self { start, end: start + stride, kind })
     }
 }
 
@@ -106,7 +144,22 @@ pub struct FieldLayout {
 impl FieldLayout {
     /// A nominal child key is as significant as the shared word interval.
     pub(crate) fn checked_slot(&self, ty: &Type) -> Option<ValueSlot> {
-        (&self.declared == ty && self.register.matches_type(ty)).then_some(self.register)
+        let slot = self.register;
+        if &self.declared != ty || !slot.matches_type(ty) {
+            return None;
+        }
+        if let ValueFieldKind::FixedArray(shape) = slot.kind {
+            let child = matches!(shape.element, FixedArrayElement::Record(()));
+            if shape.align() != self.align
+                || shape.stride() * shape.count() as u32 != self.size
+                || self.offset != slot.start as u32 * WORD_BYTES
+                || self.nested_pod != child.then_some(true)
+                || self.nested_layout_hash.is_some() != child
+            {
+                return None;
+            }
+        }
+        Some(slot)
     }
 }
 
@@ -124,7 +177,7 @@ impl ValueLayout {
         !self.fields.is_empty()
             && self.fields.iter().all(|field| {
                 let slot = field.register;
-                if !slot.matches_type(&field.declared)
+                if field.checked_slot(&field.declared).is_none()
                     || slot.start >= slot.end
                     || slot.end > MAX_WORDS
                     || field.offset != slot.start as u32 * WORD_BYTES
@@ -138,10 +191,11 @@ impl ValueLayout {
                         ValueFieldKind::Int32
                         | ValueFieldKind::UInt32
                         | ValueFieldKind::Float32
-                        | ValueFieldKind::UInt64
-                        | ValueFieldKind::FixedArray(_),
+                        | ValueFieldKind::UInt64,
                         None,
                     ) => field.nested_layout_hash.is_none(),
+                    // checked_slot proved child POD, layout and stride for arrays.
+                    (ValueFieldKind::FixedArray(_), _) => true,
                     (ValueFieldKind::Record, Some(true)) => field.nested_layout_hash.is_some(),
                     _ => false,
                 }
@@ -157,7 +211,17 @@ impl ValueLayout {
         for f in &self.fields {
             // For nested records, hash the child shape instead of the
             // loader-local nominal key. Flat field hashes are unchanged.
-            let type_shape = f.nested_layout_hash.as_ref().unwrap_or(&f.type_id);
+            // [Child; 1] must remain distinct from Child even when all
+            // physical dimensions coincide. No loader key enters this hash.
+            let grouped;
+            let type_shape = match (f.register.kind, f.nested_layout_hash.as_ref()) {
+                (ValueFieldKind::FixedArray(shape), Some(hash)) => {
+                    grouped = format!("fixed-array<{hash},{}>", shape.count());
+                    &grouped
+                }
+                (_, Some(hash)) => hash,
+                (_, None) => &f.type_id,
+            };
             for text in [&f.name, type_shape] {
                 h.update((text.len() as u64).to_le_bytes());
                 h.update(text.as_bytes());
@@ -168,6 +232,47 @@ impl ValueLayout {
         }
         format!("sha256:{:x}", h.finalize())
     }
+}
+
+fn resolve_pod<'a>(
+    project: &'a CheckedProject,
+    key: &str,
+    field: &str,
+    path: &mut Vec<&'a str>,
+) -> Result<ValueLayout, String> {
+    let def = project.structs.get(key).ok_or("missing value record definition")?;
+    let child = resolve(project, def, path)?;
+    if !child.is_pod() {
+        return Err(format!("field {field} cannot embed an owning record"));
+    }
+    Ok(child)
+}
+
+fn resolve_fixed<'a>(
+    project: &'a CheckedProject,
+    field: &str,
+    shape: &FixedFieldArray,
+    path: &mut Vec<&'a str>,
+) -> Result<(FixedElementLayout, Option<String>), String> {
+    let (size, align, hash) = match &shape.element {
+        FixedArrayElement::Int32 | FixedArrayElement::UInt32 | FixedArrayElement::Float32 => {
+            (WORD_BYTES, WORD_BYTES, None)
+        }
+        FixedArrayElement::UInt64 => (8, 8, None),
+        FixedArrayElement::Record(key) => {
+            let child = resolve_pod(project, key, field, path)?;
+            (child.size, child.align, Some(child.fingerprint()))
+        }
+    };
+    // Each resolved child already includes its own tail padding. No caller
+    // may compress that interval or align the field to the carrier width.
+    let physical = FixedElementLayout {
+        element: shape.element.storage(),
+        count: shape.count() as u8,
+        stride_words: (size / WORD_BYTES) as u8,
+        align_words: (align / WORD_BYTES) as u8,
+    };
+    Ok((physical, hash))
 }
 
 fn resolve<'a>(
@@ -208,18 +313,21 @@ fn resolve<'a>(
                 (ValueFieldKind::OwnedArcI64, 8, 8, None)
             }
             Type::Float(FloatTy::F32) => (ValueFieldKind::Float32, WORD_BYTES, WORD_BYTES, None),
-            Type::FixedFieldArray(shape) => (
-                ValueFieldKind::FixedArray(*shape),
-                shape.count() as u32 * WORD_BYTES,
-                WORD_BYTES,
-                None,
-            ),
-            Type::Struct(key) if project.structs.get(key).is_some_and(|d| d.is_value) => {
-                let child = resolve(project, &project.structs[key], path)?;
-                nested_pod = Some(child.is_pod());
-                if nested_pod != Some(true) {
-                    return Err(format!("field {name} cannot embed an owning record"));
+            Type::FixedFieldArray(shape) => {
+                let (element, hash) = resolve_fixed(project, name, shape, path)?;
+                if matches!(element.element, FixedArrayElement::Record(())) {
+                    nested_pod = Some(true);
                 }
+                (
+                    ValueFieldKind::FixedArray(element),
+                    element.stride() * element.count() as u32,
+                    element.align(),
+                    hash,
+                )
+            }
+            Type::Struct(key) if project.structs.get(key).is_some_and(|d| d.is_value) => {
+                let child = resolve_pod(project, key, name, path)?;
+                nested_pod = Some(true);
                 (
                     ValueFieldKind::Record,
                     child.size,
@@ -229,7 +337,7 @@ fn resolve<'a>(
             }
             _ => {
                 return Err(format!(
-                    "field {name} must be int32, uint32, float32, an inline array of those, uint64 or a value struct"
+                    "field {name} requires int32, uint32, float32, uint64, a POD record or an inline array of those"
                 ))
             }
         };

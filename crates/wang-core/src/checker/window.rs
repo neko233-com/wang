@@ -1,4 +1,5 @@
-//! Scoped read-only byte consumers are verified over checked executable bodies.
+//! Scoped byte consumers are verified over checked executable bodies.
+//! Write permission belongs to a particular intrinsic, never to raw memview.
 use super::*;
 use crate::ir::{
     executable_body, Body, Call, CallTarget, Code, Integer, MatchPlan, PatternPlan, Place, Statement,
@@ -6,27 +7,75 @@ use crate::ir::{
 };
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Access {
+    Read,
+    Write,
+}
+
+impl FnDef {
+    /// Structural signature only: the owner and consumer body have independent
+    /// mandatory proofs. No ordinary call may acquire this permission.
+    pub fn is_window_writer(&self) -> bool {
+        self.mutable_params.as_ref() == [0]
+            && matches!(self.params.as_slice(), [(_, Type::MemView)])
+            && self.ret == Type::Int(IntTy::I32)
+            && !self.is_extern
+            && !self.is_async
+            && self.body.is_some()
+            && self.type_params.is_empty()
+            && self.generic_instance.is_none()
+            && self.annotations.is_empty()
+            && self.take_params.is_empty()
+            && self.name != "main"
+    }
+}
+
 impl Checker {
-    pub(super) fn check_window(&mut self, id: ExprId, args: &[Expr], span: Span) -> Type {
+    pub(super) fn check_window(
+        &mut self, id: ExprId, args: &[Expr], span: Span, access: Access,
+    ) -> Type {
         let module = self.current_module;
-        let [owner, start, end, reader] = args else {
-            return self.window_error(
-                span,
-                "expected Bytes.WithReadWindow(owner, start, end, reader)",
-            );
+        let write = access == Access::Write;
+        let [owner, start, end, consumer] = args else {
+            return self.window_error(access, span, if write {
+                "expected Bytes.WithWriteWindow(owner, start, end, writer)"
+            } else {
+                "expected Bytes.WithReadWindow(owner, start, end, reader)"
+            });
         };
         if self.in_global_init || self.async_depth != 0 {
-            return self.window_error(span, "a read window requires a local synchronous call");
+            return self.window_error(access, span, if write {
+                "a write window requires a local synchronous call"
+            } else {
+                "a read window requires a local synchronous call"
+            });
         }
         if !matches!(&owner.kind, ExprKind::Ident(name) if self.is_local(name)) {
-            return self.window_error(owner.span, "window owner must be an unexposed local byte[]");
+            return self.window_error(access, owner.span, "window owner must be an unexposed local byte[]");
         }
-        self.check_expr(owner, Some(&Type::Bytes));
+        if write {
+            // An expected type must not turn an erased slot into proof of a buffer.
+            if self.check_expr(owner, None) != Type::Bytes {
+                return self.window_error(access, owner.span, "write window requires a concrete byte[] local");
+            }
+        } else {
+            self.check_expr(owner, Some(&Type::Bytes));
+        }
         let signed = Type::Int(IntTy::I64);
-        self.check_expr(start, Some(&signed));
-        self.check_expr(end, Some(&signed));
+        for bound in [start, end] {
+            if write {
+                let actual = self.check_expr(bound, None);
+                if !matches!(actual, Type::Int(_) | Type::LitInt(_) | Type::Error) {
+                    return self.window_error(access, bound.span, "write window requires signed integer bounds");
+                }
+                self.coerce(bound, actual, &signed);
+            } else {
+                self.check_expr(bound, Some(&signed));
+            }
+        }
 
-        let target = match &reader.kind {
+        let target = match &consumer.kind {
             ExprKind::Ident(name) if !self.is_local(name) => Some((module, name, false)),
             ExprKind::Field { base, name } => match &base.kind {
                 ExprKind::Ident(alias) => {
@@ -48,15 +97,21 @@ impl Checker {
             _ => None,
         };
         let Some((target, name, imported)) = target else {
-            return self.window_error(
-                reader.span,
-                "window reader must be a direct function name or an unshadowed import alias.reader, not a function value",
-            );
+            return self.window_error(access, consumer.span, if write {
+                "window writer must be a direct function name or an unshadowed import alias.writer, not a function value"
+            } else {
+                "window reader must be a direct function name or an unshadowed import alias.reader, not a function value"
+            });
         };
         let key = format!("m{target}::{name}");
-        let valid_reader = self.functions.get(&key).is_some_and(|f| {
-            (!imported || f.is_pub)
-                && !f.is_extern
+        let valid = self.functions.get(&key).is_some_and(|f| {
+            if imported && !f.is_pub {
+                return false;
+            }
+            if write {
+                return f.is_window_writer();
+            }
+            !f.is_extern
                 && !f.is_async
                 && f.body.is_some()
                 && f.type_params.is_empty()
@@ -66,70 +121,111 @@ impl Checker {
                 && matches!(f.params.as_slice(), [(_, Type::MemView)])
                 && f.ret == Type::Int(IntTy::I32)
         });
-        if !valid_reader {
-            return self.window_error(
-                reader.span,
-                "window reader must be a plain synchronous fn(memview) -> int32 (pub when imported)",
-            );
+        if !valid {
+            return self.window_error(access, consumer.span, if write {
+                "window writer must be a plain synchronous fn(var w: memview) -> int32 (pub when imported)"
+            } else {
+                "window reader must be a plain synchronous fn(memview) -> int32 (pub when imported)"
+            });
         }
-        self.set_res(
-            id,
-            Res::ReadWindow {
-                module: target,
-                reader: name.clone(),
-            },
-        );
+        let res = match access {
+            Access::Read => Res::ReadWindow { module: target, reader: name.clone() },
+            Access::Write => Res::WriteWindow { module: target, writer: name.clone() },
+        };
+        self.set_res(id, res);
         Type::Int(IntTy::I32)
     }
 
-    fn window_error(&mut self, span: Span, message: &str) -> Type {
-        self.error_code(self.current_module, span, "E_READ_WINDOW", message);
+    fn window_error(&mut self, access: Access, span: Span, message: &str) -> Type {
+        let code = match access {
+            Access::Read => "E_READ_WINDOW",
+            Access::Write => "E_WRITE_WINDOW",
+        };
+        self.error_code(self.current_module, span, code, message);
         Type::Error
     }
 }
 
-pub(super) fn check_readers(project: &CheckedProject) -> Vec<Diagnostic> {
-    let readers: BTreeSet<_> = project
+pub(super) fn check_consumers(project: &CheckedProject) -> Vec<Diagnostic> {
+    let consumers: BTreeSet<_> = project
         .resolutions
         .iter()
         .filter_map(|res| match res {
-            Res::ReadWindow { module, reader } => Some((*module, reader)),
+            Res::ReadWindow { module, reader } => Some((*module, reader, Access::Read)),
+            Res::WriteWindow { module, writer } => Some((*module, writer, Access::Write)),
             _ => None,
         })
         .collect();
-    readers.into_iter().filter_map(|(module, name)| {
+    consumers.into_iter().filter_map(|(module, name, access)| {
         let function = &project.functions[&format!("m{module}::{name}")];
-        let check = Reader { project, receiver: &function.params[0].0 };
+        let check = Consumer { project, receiver: &function.params[0].0, access };
         let result = match executable_body(project, function) {
             Ok(Some(body)) => check.body(body),
             Ok(None) => Err(function.span),
             Err(error) => Err(error.span),
         };
-        result.err().map(|at| Diagnostic::error_code(
-            Some(project.modules[module].source.clone()), at, "E_READ_WINDOW_READER",
-            format!("window reader `{name}` may only use Len, Get or indexed reads of its window and local integer/boolean computation"),
-        ))
+        result.err().map(|at| {
+            let (code, message) = match access {
+                Access::Read => ("E_READ_WINDOW_READER",
+                    format!("window reader `{name}` may only use Len, Get or indexed reads of its window and local integer/boolean computation")),
+                Access::Write => ("E_WRITE_WINDOW_WRITER",
+                    format!("window writer `{name}` may only read or write its own window and compute with local integers and booleans")),
+            };
+            Diagnostic::error_code(Some(project.modules[module].source.clone()), at, code, message)
+        })
     }).collect()
 }
 
-struct Reader<'a> {
+struct Consumer<'a> {
     project: &'a CheckedProject,
     receiver: &'a str,
+    access: Access,
 }
 
-impl Reader<'_> {
+impl Consumer<'_> {
     fn view(&self, expr: &Expr) -> bool {
         matches!(&expr.kind, ExprKind::Ident(name) if name == self.receiver)
             && self.project.types.get(expr.id as usize) == Some(&Type::MemView)
+            && !matches!(self.project.resolutions.get(expr.id as usize), Some(Res::Global { .. }))
+    }
+
+    fn evaluation(&self, expr: &Expr) -> Result<(), Span> {
+        // Only a resolved built-in, as a whole statement. All operands
+        // are checked even when nested inside statically dead branches.
+        if self.access == Access::Write {
+            if let Some(call) = self.project.resolutions.get(expr.id as usize)
+                .and_then(|res| Call::lower(expr, res))
+            {
+                if let (CallTarget::BuiltinMethod { name: "Set", receiver }, [index, value]) =
+                    (call.target, call.arguments())
+                {
+                    if !self.view(receiver) {
+                        return Err(receiver.span);
+                    }
+                    self.scalar(index)?;
+                    return self.scalar(value);
+                }
+            }
+        }
+        self.scalar(expr)
     }
 
     fn body(&self, body: &Body) -> Result<(), Span> {
         for instruction in &body.instructions {
             match &instruction.op {
-                Statement::Bind { init, .. } | Statement::Evaluate(init) => self.scalar(init)?,
+                Statement::Bind { init, .. } => self.scalar(init)?,
+                Statement::Evaluate(expr) => self.evaluation(expr)?,
                 Statement::Assign(store) => {
-                    if !matches!(store.destination(), Place::Local(name) if name != self.receiver) {
-                        return Err(instruction.span);
+                    match store.destination() {
+                        Place::Local(name) if name != self.receiver => {}
+                        Place::Index { base, index } if self.access == Access::Write
+                            && self.view(base) && matches!(store.value_plan(), StoreValue::Set(_)) =>
+                        {
+                            self.scalar(&store.rhs)?;
+                            self.scalar(index)?;
+                            continue;
+                        }
+                        _ => return Err(instruction.span),
                     }
                     if let StoreValue::Compound { read, .. } = store.value_plan() {
                         self.scalar(read)?;

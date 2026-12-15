@@ -1,0 +1,19 @@
+struct Left {
+    x: int32;
+    y: int32;
+}
+
+struct Right {
+    x: int32;
+    y: int32;
+}
+
+struct Edge {
+    pair: [Left; 2];
+}
+
+fn main() {
+    let a = new Left { x: 1, y: 2 };
+    let other = new Right { x: 3, y: 4 };
+    let edge = new Edge { pair: [a, other] };
+}

@@ -42,17 +42,24 @@ pub(crate) fn check_explicit_parameters(project: &CheckedProject) -> Vec<Diagnos
         .values()
         .any(|def| !def.take_params.is_empty() || !def.mutable_params.is_empty())
         && !project.resolutions.iter().any(|res|
-            matches!(res, Res::ReadWindow { .. } | Res::ResultPropagation { .. }) || arena::begins_frame(res))
-
+            matches!(res, Res::ReadWindow { .. } | Res::WriteWindow { .. } | Res::ResultPropagation { .. }) || arena::begins_frame(res))
     {
         return Vec::new();
     }
+    // A var memview declaration is not general mutation permission. Require
+    // a resolved site; the dedicated body proof also runs for every such target.
+    let writers: HashSet<_> = project.resolutions.iter().filter_map(|res| match res {
+        Res::WriteWindow { module, writer } => Some((*module, writer.as_str())),
+        _ => None,
+    }).collect();
     let mut keys: Vec<_> = project.functions.keys().collect();
     keys.sort();
     let mut diagnostics = Vec::new();
     for key in keys {
         let def = &project.functions[key];
         let file = &project.modules[def.module].source;
+        let window_writer = def.is_window_writer()
+            && writers.contains(&(def.module, def.name.as_str()));
         for &i in def.take_params.iter() {
             if let Some((name, ty)) = def.params.get(i) {
                 if !class_handle(project, ty) {
@@ -63,7 +70,7 @@ pub(crate) fn check_explicit_parameters(project: &CheckedProject) -> Vec<Diagnos
         }
         for &i in def.mutable_params.iter() {
             if let Some((name, ty)) = def.params.get(i) {
-                if !class_handle(project, ty) {
+                if !window_writer && !class_handle(project, ty) {
                     diagnostics.push(Diagnostic::error_code(Some(file.clone()), def.span,
                         E_VAR_SIGNATURE, format!("var parameter {name} requires a concrete class with only scalar, enum or string fields")));
                 }
@@ -100,6 +107,7 @@ pub(crate) fn check_explicit_parameters(project: &CheckedProject) -> Vec<Diagnos
             diagnostics: &mut diagnostics,
             reported: HashSet::new(),
             reserved: HashSet::new(),
+            window_param: window_writer.then(|| def.params[0].0.as_str()),
         }
         .block(body, initial, None);
     }
@@ -114,6 +122,7 @@ struct Proof<'a> {
     // Expressions cannot bind locals; a name here denotes one lexical binding
     // throughout the current operand list, including nested calls.
     reserved: HashSet<String>,
+    window_param: Option<&'a str>,
 }
 
 impl Proof<'_> {
@@ -147,7 +156,13 @@ impl Proof<'_> {
                 Some(Res::Builtin { name }) if name == "Bytes.New"))
     }
 
-    fn verify_read_window(&mut self, call: Call<'_>, state: &mut State) {
+    fn buffer_base(&self, expr: &Expr) -> bool {
+        self.is_bytes(expr) || (matches!(&expr.kind, ExprKind::Ident(name)
+            if self.window_param == Some(name.as_str()))
+            && self.project.types.get(expr.id as usize) == Some(&Type::MemView))
+    }
+
+    fn verify_window(&mut self, call: Call<'_>, state: &mut State) {
         let [owner, start, end, _] = call.arguments() else { unreachable!("checked window arity") };
         self.inspect_base(owner, state);
         self.expression(start, state);
@@ -157,7 +172,12 @@ impl Proof<'_> {
         if !matches!(&owner.kind, ExprKind::Ident(name)
             if state.binding(name).is_some_and(|b| b.fresh_bytes && !b.moved))
         {
-            self.report(owner, E_READ_WINDOW_OWNER,
+            let code = if matches!(call.target, CallTarget::WriteWindow { .. }) {
+                "E_WRITE_WINDOW_OWNER"
+            } else {
+                E_READ_WINDOW_OWNER
+            };
+            self.report(owner, code,
                 "window owner must still be a fresh unaliased byte[] local from a literal or Bytes.New");
         }
     }
@@ -228,7 +248,7 @@ impl Proof<'_> {
                     }
                     Place::Field { base, .. } => self.inspect_base(base, &mut state),
                     Place::Index { base, index } => {
-                        if self.is_bytes(base) { self.inspect_base(base, &mut state); }
+                        if self.buffer_base(base) { self.inspect_base(base, &mut state); }
                         else { self.expression(base, &mut state); }
                         self.expression(index, &mut state);
                     }
@@ -333,8 +353,12 @@ impl Proof<'_> {
         }
         if let Some(binding) = state.binding_mut(name) {
             if expose && binding.mutable_formal {
-                self.report(expr, E_BORROW_ESCAPE,
-                    "a var parameter may be used only as the base of its own field read or write");
+                let message = if self.window_param == Some(name) {
+                    "the exclusive window cannot be aliased, stored or passed to another function"
+                } else {
+                    "a var parameter may be used only as the base of its own field read or write"
+                };
+                self.report(expr, E_BORROW_ESCAPE, message);
             }
             if binding.moved {
                 self.report(
@@ -445,12 +469,12 @@ impl Proof<'_> {
                     .and_then(|res| Call::lower(expr, res))
                 {
                     match plan.target {
-                        CallTarget::ReadWindow { .. } => {
-                            self.verify_read_window(plan, state);
+                        CallTarget::ReadWindow { .. } | CallTarget::WriteWindow { .. } => {
+                            self.verify_window(plan, state);
                             return;
                         }
                         CallTarget::BuiltinMethod { name: "Len" | "Get" | "Set", receiver }
-                            if self.is_bytes(receiver) =>
+                            if self.buffer_base(receiver) =>
                         {
                             self.inspect_base(receiver, state);
                             for arg in plan.arguments() { self.expression(arg, state); }
@@ -526,7 +550,7 @@ impl Proof<'_> {
                 }
             }
             ExprKind::Index { base, index } => {
-                if self.is_bytes(base) { self.inspect_base(base, state); }
+                if self.buffer_base(base) { self.inspect_base(base, state); }
                 else { self.expression(base, state); }
                 self.expression(index, state);
             }
