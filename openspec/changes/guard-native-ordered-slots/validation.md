@@ -11,7 +11,7 @@ openspec validate guard-native-ordered-slots --strict
 openspec validate json-order --type spec --strict
 ```
 
-Require one shared AOT unit binary and exactly three passing tests from the two selectors. Only the four existing tests belong in each stdlib run. Their expected proof routes are:
+Require one shared AOT unit binary and exactly four passing tests from the two selectors. The origin control requires class-only var signatures (six non-class signatures rejected) and checks a real global resolution against four conflicting lexical origins. The preflight matrix also rejects use of a global after local shadowing, a same-named receiver field and a field after a real class var call. No such value is executed. Only the four existing tests belong in each stdlib run. Their expected proof routes are:
 
 1. A literal parse yields a slot. Keys returns a normal array; Has, Get and AsI64 consume the proved object or its children.
 2. New yields a slot, literal key/value inputs are encoded, and replacement/removal preserve order. No generic map operations on it.
