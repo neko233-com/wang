@@ -83,6 +83,7 @@ impl Scan<'_> {
         success: &ResultSuccess,
         operand: &Expr,
         plan: ResultPropagation,
+        range: RangeContext,
     ) -> Option<()> {
         let output = self.output?;
         let ResultSuccess::Bind(bound) = success else { return None };
@@ -115,16 +116,27 @@ impl Scan<'_> {
         {
             return None;
         }
+        let mut used_unsigned = false;
         for (i, (arg, (_, formal))) in call.arguments().iter().zip(&target.params).enumerate() {
             if SumPayload::from_type(formal).is_none() || self.ty(arg) != Some(formal)
-                || call.borrows_argument_mutably(i) || !self.copied(arg)
+                || call.borrows_argument_mutably(i)
             {
                 return None;
+            }
+            if !self.copied(arg) {
+                let RangeContext::Unsigned(loop_id) = range else { return None };
+                if used_unsigned || *formal != Type::Bool || !self.unsigned.is_some_and(|proof|
+                    proof.predicate(self.p, loop_id, source, operand, i, arg))
+                {
+                    return None;
+                }
+                used_unsigned = true;
             }
         }
         let body = executable_body(self.p, target).ok().flatten()?;
         if leaf_body(self.p, body, &target.params, output) != Some(true) { return None; }
         self.result_binds = 1;
+        self.unsigned_checked = used_unsigned;
         Some(())
     }
 
