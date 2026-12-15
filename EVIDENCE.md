@@ -920,3 +920,7 @@
 ### W87 · Foshan / Windows x64
 
 [W87 本机证据](docs/windows-w87-validation.md)：受检通道缺值、普通 Join 等待持有、只读泛型局部类型、分支 Result 清理、归档接口与实际 Rust 宿主回滚后恢复。只针对 Windows x64 改动路径，未作正式 Windows 或跨平台签收。
+
+### W88 · Foshan / Windows x64
+
+[W88 本机证据](docs/windows-w88-validation.md)：七项定向 Rust、借用值三路执行、真实同版本不重启与换版恢复、原生产物新目录发布和两份新增规范。范围为 Windows x64 受影响路径，未经正式 Windows 或跨平台签收。
