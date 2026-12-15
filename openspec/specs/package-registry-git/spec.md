@@ -167,6 +167,23 @@ lock 文件 MUST 记录每个 git 依赖解析时的 `commit`；后续解析 MUS
 - **AND** get and update MUST validate the locks of all selected packages including Git leaves, require verified Git commits, and finish validation and encoding before writing the root lock
 - **AND** on a resolution or validation failure the original root lock bytes or absence MUST be preserved; this does not promise cache rollback, concurrent writer isolation or crash-safe file replacement
 
+### Requirement: Durable queries reconcile selected transitive Git pins
+
+Durable identity consumers MUST require a matching application pin, if present, to agree with the declaring package's required Git commit.
+
+#### Scenario: Application and declaring package select the same dependency
+
+- **WHEN** stable source symbols, a provenance writer or a source-backed archive query follows a transitive Git edge
+- **THEN** it MUST use the validated lock snapshots and require the declaring package's unique full commit and matching manifest reference
+- **AND** a selected application row with the same dependency key and exact declared Git origin MUST be unique, have a full lowercase commit and identify the same commit before access to that leaf checkout
+- **AND** disagreement or invalid selection MUST report a lock diagnostic without emitting identities, publishing a package or repairing the checkout
+
+#### Scenario: Independent rows cannot select or supply a declaring pin
+
+- **WHEN** the application has no exact row or only rows for another name or another origin
+- **THEN** those rows MUST NOT prevent an independently proven declaring pin from being checked
+- **AND** an application row MUST NOT replace a missing declaring pin, relax its reference check, or change ordinary path selection
+
 ### Requirement: R9-branch-support — branch 形态与 CLI 接线 [partial]
 
 清单结构 MUST 允许 `branch` 字段，缓存目录与 lock 字段把 `branch` 当作 tag 的同等待择项；但 `wang add` CLI 当前未提供 `--branch` 写入开关。
