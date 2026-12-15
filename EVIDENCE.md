@@ -704,6 +704,7 @@
 - **W64 已验：**[字符串标量与字节窗口](openspec/changes/check-string-scalar-contract/verification.md)，实测 `eb302452`。源码、独立无源码 ABI 2、Win64 自链接输出固定 298 字节；各 18 个非法编码和 5 个边界拒绝，另有两项静态裸索引拒绝。组合、ZWJ、内嵌 NUL、快照与比较均按明确单位。Win64 文件系统另有旧码页入口，仍不能证明所有公开字符串有效。
 - **W65 已验：**[C 宿主 ABI 握手](openspec/changes/check-embed-abi-before-init/verification.md)，实测 `1460221c`。同一 Win64 DLL 与真正独立 C11 进程验证接受同版、拒绝五种错版或错尺寸、显式字符串长度、回调及不透明子值所有权。布局 1/1，独立进程成功后归零。不是静态模拟；也不代表全部 Wang DllImport 签名或完整 C03。
 - **W60 / W63 已验：**[离线复算](openspec/changes/verify-local-archive-bytes/validation.md)和[检查包身份裁切](openspec/changes/prune-by-checked-package/validation.md)，实测 de061b41。Foshan Win64 定向 Rust 7/7、实际 CLI 5 次、严格规格 4/4。三次 Cargo 仅收各自 Job 剩余成员；所有 Job 最终归零。初版编译失败保留。仅适用于本地路径依赖场景和已验证的精确直接包选择，不替代完整模块契约。
+- **W58 / W59 / F2 已验：**基于同一真实候选 483666f5。Win64 宽路径与遍历、混合布局、静态 void 槽和脚本行为分组验证；同一编译器复用，文件／值的真实源码、无源 ABI 2、PE 见对应验收。旧码页不可表示的 ANSI 叶明确拒绝。OpenSpec 首轮长度告警保留，仅补验规范；没有重跑产品测试。P0 strings、layout、nullability 都未签收。
 - 未跑整仓、跨平台或 GitHub Actions；此前单分支临时 PowerShell 路径假设未重跑已通过的 Cargo。所有前置 Windows Job 最终清零。
 
 ## 旧版远景
