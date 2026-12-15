@@ -14,9 +14,11 @@ peer is still pending before release and that the observer was already done.
 The peer must then complete normally and acknowledge that it received the
 release. The ledger must record one body and final retirement per task in order
 and return to no live or reserved work, with no waiter left on the peer. The
-fixture releases the peer before checked assertions, and both the peer fallback
-and controller use independent finite limits; no spare-worker or sleep race
-counts as evidence.
+root uses the ordinary Join call, then releases the peer before any checked
+assertion. The peer alone has a bounded worker-side poll: if the cancellation
+never happens, its natural fallback completes it and lets Join return without
+a valid pending-peer observation or an acknowledgement. The separate controller
+also has its own deadline. No spare-worker or sleep race counts as evidence.
 
 Proposed gate: one exact Windows x64 MSVC wang-core library test,
 interp::root_cli_bridge::tests::fresh_main_cancel_linked_join_observer_retires_without_touching_peer.
