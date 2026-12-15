@@ -42,17 +42,14 @@ $earlyReturn = @($use[0].FindAll({
     param($node)
     $node -is [Management.Automation.Language.ReturnStatementAst]
 }, $true))
-$earlyPath = @(Calls $use[0] 'Ensure-UserPath')
-if ($stage.Count -ne 1 -or $earlySwitch.Count -ne 1 -or $earlyReturn.Count -ne 1 -or $earlyPath.Count -ne 1 -or
+if ($stage.Count -ne 1 -or $earlySwitch.Count -ne 1 -or $earlyReturn.Count -ne 1 -or
     $use[0].Extent.EndOffset -ge $gate[0].Extent.StartOffset -or
-    $earlyReturn[0].Extent.StartOffset -le $earlyPath[0].Extent.EndOffset) {
+    $earlyReturn[0].Extent.StartOffset -le $earlySwitch[0].Extent.EndOffset) {
     throw 'Explicit local -Use must still return before a required top-level release gate.'
 }
 $switches = @(Calls $ast 'Switch-Current')
-$paths = @(Calls $ast 'Ensure-UserPath')
-if ($switches.Count -ne 3 -or $paths.Count -ne 3 -or
-    @($switches | Where-Object { $_.Extent.StartOffset -gt $gate[0].Extent.EndOffset }).Count -ne 2 -or
-    @($paths | Where-Object { $_.Extent.StartOffset -gt $gate[0].Extent.EndOffset }).Count -ne 2) {
+if ($switches.Count -ne 3 -or
+    @($switches | Where-Object { $_.Extent.StartOffset -gt $gate[0].Extent.EndOffset }).Count -ne 2) {
     throw 'Both release-driven current/PATH paths must follow the checksum table gate.'
 }
 $extract = @(Calls $ast 'Expand-Archive') + @(Calls $ast 'Start-Process')

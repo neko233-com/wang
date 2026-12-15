@@ -84,31 +84,244 @@ function Get-CurrentVersion {
     return $null
 }
 
-function Switch-Current([string]$Ver) {
-    $dir = Join-Path $VersionsDir ("v" + $Ver)
-    $exe = Join-Path $dir "wang.exe"
-    if (-not (Test-Path -LiteralPath $exe)) {
-        throw "版本 v$Ver 未安装：$dir"
-    }
-    if (Test-Path -LiteralPath $CurrentLink) {
-        # cmd rmdir only removes the junction; Remove-Item -Recurse may follow it.
-        cmd /c rmdir "$CurrentLink" | Out-Null
-    }
-    New-Item -ItemType Junction -Path $CurrentLink -Target $dir | Out-Null
-    Write-Host "[wang] current -> v$Ver" -ForegroundColor Green
+function Get-WangPathItem([string]$Path) {
+    try { Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+    catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } }
 }
 
-function Ensure-UserPath {
-    $path = [Environment]::GetEnvironmentVariable("Path", "User")
-    if ($null -eq $path) { $path = "" }
-    $entries = $path.Split(";") | Where-Object { $_ -and $_.Trim() -ne "" }
-    if ($entries -notcontains $CurrentLink) {
-        $newPath = (($entries + $CurrentLink) -join ";")
-        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-        Write-Host "[wang] added $CurrentLink to the user PATH (open a new terminal to use it)" -ForegroundColor Yellow
+function Resolve-WangActivationDirectory([string]$Path) {
+    if ($Path -notmatch '\A[A-Za-z]:[\\/]' -or $Path -match '[%;"\r\n]' -or $Path.IndexOf(':', 2) -ge 0) {
+        throw "激活目录须为可安全加入 PATH 的本机绝对目录。"
     }
-    if (($env:Path.Split(";") -notcontains $CurrentLink)) {
-        $env:Path = "$env:Path;$CurrentLink"
+    $full = [IO.Path]::GetFullPath($Path)
+    $root = [IO.Path]::GetPathRoot($full)
+    if ([IO.DriveInfo]::new($root).DriveType -ne [IO.DriveType]::Fixed) { throw "激活目录须位于本机固定磁盘。" }
+    $cursor = Get-OfflineEntry $root $true "激活目录"
+    foreach ($part in ($full.Substring($root.Length) -split '[\\/]')) {
+        if ($part) { $cursor = Get-OfflineEntry (Join-Path $cursor.FullName $part) $true "激活目录" }
+    }
+    return $cursor.FullName
+}
+
+function Enter-WangActivationLock([string]$File) {
+    $item = Get-WangPathItem $File
+    if ($item -and ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+        throw "激活锁不是普通文件：$File"
+    }
+    try { [IO.File]::Open($File, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+    catch { throw [InvalidOperationException]::new("无法获取独占激活锁：$File", $_.Exception) }
+    # Never delete a lock file: another process may already be opening that name.
+}
+
+function Resolve-WangInstalledTarget([string]$Versions, [string]$Dir) {
+    $normalized = [IO.Path]::GetFullPath($Dir)
+    if ([IO.Path]::GetDirectoryName($normalized) -ine $Versions -or
+        [IO.Path]::GetFileName($normalized) -cnotmatch '\Av[0-9A-Za-z](?:[0-9A-Za-z.+_-]{0,77}[0-9A-Za-z+_-])?\z') {
+        throw "当前或目标版本不是受管 versions 目录下的直接版本。"
+    }
+    $item = Get-OfflineEntry $normalized $true "安装版本目录"
+    $null = Get-OfflineEntry (Join-Path $item.FullName "wang.exe") $false "安装版本 wang.exe"
+    return $item.FullName
+}
+
+function Get-WangOwnedJunction([string]$Path, [string]$Versions) {
+    $item = Get-WangPathItem $Path
+    if (-not $item) { return $null }
+    if (-not $item.PSIsContainer -or -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $item.LinkType -cne 'Junction' -or @($item.Target).Count -ne 1) {
+        throw "拒绝改动不是已知 Wang 联接的路径：$Path"
+    }
+    $raw = [string]$item.Target
+    if ($raw.StartsWith('\\?\', [StringComparison]::Ordinal) -or $raw.StartsWith('\??\', [StringComparison]::Ordinal)) {
+        $raw = $raw.Substring(4)
+    }
+    if ($raw -cnotmatch '\A[A-Za-z]:[\\/]' -or $raw.IndexOf(':', 2) -ge 0) {
+        throw "拒绝改动目标不明的 Wang 联接：$Path"
+    }
+    return Resolve-WangInstalledTarget $Versions $raw
+}
+
+function Remove-WangOwnedJunction([string]$Path, [string]$Versions, [string]$Target) {
+    $link = Get-WangOwnedJunction $Path $Versions
+    if ($link) {
+        if ($link -ine $Target) { throw "未删除目标不同的联接：$Path" }
+        [IO.Directory]::Delete($Path, $false)
+    }
+}
+
+function Read-WangUserPath {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+    if (-not $key) { throw "当前用户的 Environment 注册表项不可读取。" }
+    try {
+        if ($key.GetValueNames() -notcontains 'Path') {
+            return [pscustomobject]@{ Exists = $false; Kind = $null; Value = $null }
+        }
+        $kind = $key.GetValueKind('Path')
+        $value = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($kind -notin @([Microsoft.Win32.RegistryValueKind]::String, [Microsoft.Win32.RegistryValueKind]::ExpandString) -or
+            $value -isnot [string]) { throw "当前用户 PATH 不是可安全保留的字符串类型。" }
+        return [pscustomobject]@{ Exists = $true; Kind = $kind; Value = $value }
+    } finally { $key.Dispose() }
+}
+
+function Write-WangUserPath($State) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    if (-not $key) { throw "当前用户的 Environment 注册表项不可写入。" }
+    try {
+        if ($State.Exists) { $key.SetValue('Path', $State.Value, $State.Kind) }
+        else { $key.DeleteValue('Path', $false) }
+    } finally { $key.Dispose() }
+}
+
+function Test-WangPathState($A, $B) {
+    $A.Exists -eq $B.Exists -and $A.Kind -eq $B.Kind -and [string]::Equals($A.Value, $B.Value, [StringComparison]::Ordinal)
+}
+
+function Test-WangPathEntry([string]$Text, [string]$Current) {
+    foreach ($entry in ($Text -split ';')) {
+        if ($entry.Trim().Trim('"').TrimEnd('\') -ieq $Current.TrimEnd('\')) { return $true }
+    }
+    return $false
+}
+
+# Internal adapters: production supplies only fixed operations; the fixture
+# imports this function's AST and supplies scratch-only operations.
+function Invoke-WangActivation([string]$Root, [string]$Ver, [scriptblock]$ReadPath, [scriptblock]$WritePath, [scriptblock]$MoveLink) {
+    $versions = Get-OfflineEntry (Join-Path $Root "versions") $true "安装版本目录"
+    if ($Ver -cnotmatch '\A[0-9A-Za-z](?:[0-9A-Za-z.+_-]{0,77}[0-9A-Za-z+_-])?\z') { throw "无效的版本名。" }
+    $target = Resolve-WangInstalledTarget $versions.FullName (Join-Path $versions.FullName ("v" + $Ver))
+    $current = Join-Path $Root "current"
+    $oldTarget = Get-WangOwnedJunction $current $versions.FullName
+    $oldPath = & $ReadPath
+    $pathChanged = -not (Test-WangPathEntry $oldPath.Value $current)
+    $newPath = $oldPath
+    if ($pathChanged) {
+        $raw = if ($oldPath.Value) { $oldPath.Value + ';' + $current } else { $current }
+        if ($raw.Length -gt 32766) { throw "当前用户 PATH 过长，未切换版本。" }
+        $kind = if ($oldPath.Exists) { $oldPath.Kind } else { [Microsoft.Win32.RegistryValueKind]::String }
+        $newPath = [pscustomobject]@{ Exists = $true; Kind = $kind; Value = $raw }
+    }
+    $tag = [guid]::NewGuid().ToString("N")
+    $stage = Join-Path $Root (".wang-current-next-" + $tag)
+    $backup = Join-Path $Root (".wang-current-prior-" + $tag)
+    $stageOwned = $false
+    $parkAttempt = $false
+    $promoteAttempt = $false
+    $pathAttempt = $false
+    try {
+        if ($oldTarget -ine $target) {
+            if ((Get-WangPathItem $stage) -or (Get-WangPathItem $backup)) { throw "激活暂存路径已存在。" }
+            New-Item -ItemType Junction -Path $stage -Target $target -ErrorAction Stop | Out-Null
+            $stageOwned = $true
+            if ((Get-WangOwnedJunction $stage $versions.FullName) -ine $target) { throw "无法核验新版本暂存联接。" }
+            if ($oldTarget) {
+                $parkAttempt = $true
+                & $MoveLink $current $backup
+                if ((Get-WangOwnedJunction $backup $versions.FullName) -ine $oldTarget) { throw "无法核验原版本备份联接。" }
+            }
+            $promoteAttempt = $true
+            & $MoveLink $stage $current
+            if (Get-WangPathItem $stage) { throw "新版本暂存联接未完成移动。" }
+        }
+        if ((Get-WangOwnedJunction $current $versions.FullName) -ine $target) { throw "无法核验当前版本联接。" }
+        if ($pathChanged) {
+            if (-not (Test-WangPathState (& $ReadPath) $oldPath)) { throw "当前用户 PATH 已被其他操作更改，未覆盖。" }
+            $pathAttempt = $true
+            & $WritePath $newPath
+            if (-not (Test-WangPathState (& $ReadPath) $newPath)) { throw "当前用户 PATH 写入无法核验。" }
+        }
+    } catch {
+        $first = $_
+        $problems = [Collections.Generic.List[string]]::new()
+        if ($parkAttempt -or $promoteAttempt) {
+            try {
+                $active = Get-WangOwnedJunction $current $versions.FullName
+                if ($promoteAttempt -and $active -ieq $target -and -not (Get-WangPathItem $stage)) {
+                    & $MoveLink $current $stage
+                    $active = Get-WangOwnedJunction $current $versions.FullName
+                }
+                if (-not $active -and $oldTarget) {
+                    if ((Get-WangOwnedJunction $backup $versions.FullName) -ine $oldTarget) { throw "原版本备份无法核验：$backup" }
+                    & $MoveLink $backup $current
+                }
+                if ((Get-WangOwnedJunction $current $versions.FullName) -ine $oldTarget -or (Get-WangPathItem $backup)) {
+                    throw "原版本联接未恢复；保留未改动的备份位置：$backup"
+                }
+            } catch { $problems.Add("联接：$($_.Exception.Message)；备份：$backup") }
+        }
+        if ($pathAttempt) {
+            try {
+                $found = & $ReadPath
+                if (Test-WangPathState $found $newPath) { & $WritePath $oldPath }
+                if (-not (Test-WangPathState (& $ReadPath) $oldPath)) { throw "当前用户 PATH 改变，未覆盖外部值。" }
+            } catch { $problems.Add("PATH：$($_.Exception.Message)") }
+        }
+        if ($stageOwned) {
+            try { Remove-WangOwnedJunction $stage $versions.FullName $target }
+            catch { $problems.Add("暂存联接：$($_.Exception.Message)") }
+        }
+        if ($problems.Count) {
+            throw [InvalidOperationException]::new("$($first.Exception.Message) 恢复未完成：$($problems -join '；')", $first.Exception)
+        }
+        throw $first
+    }
+
+    # Activation is committed. Cleanup or later shell notifications cannot
+    # undo it; leave a known backup in place if we cannot remove just its link.
+    if ($parkAttempt) {
+        try { Remove-WangOwnedJunction $backup $versions.FullName $oldTarget }
+        catch { Write-Warning "版本已切换，但保留了备份联接：$backup；$($_.Exception.Message)" }
+    }
+    [pscustomobject]@{ Current = $current; PathChanged = $pathChanged }
+}
+
+function Send-WangPathNotification {
+    if (-not ('Wang.InstallPathNotify' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace Wang {
+    public static class InstallPathNotify {
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, UIntPtr wp, string lp,
+                                                         uint flags, uint timeout, out UIntPtr result);
+        public static bool NotifyShell() {
+            var shell = GetShellWindow();
+            if (shell == IntPtr.Zero) return false;
+            UIntPtr result;
+            return SendMessageTimeout(shell, 0x001A, UIntPtr.Zero, "Environment", 0x0003, 500, out result) != IntPtr.Zero;
+        }
+    }
+}
+'@
+    }
+    return [Wang.InstallPathNotify]::NotifyShell()
+}
+
+function Switch-Current([string]$Ver) {
+    $activationRoot = Resolve-WangActivationDirectory $Prefix
+    $profileRoot = Resolve-WangActivationDirectory $env:LOCALAPPDATA
+    # Fixed order: all installs in this user profile serialize their PATH first,
+    # then serialize the installation prefix (also across cooperating users).
+    $pathLock = Enter-WangActivationLock (Join-Path $profileRoot '.wang-install-user-path.lock')
+    try {
+        $prefixLock = Enter-WangActivationLock (Join-Path $activationRoot '.wang-activation.lock')
+        try {
+            $done = Invoke-WangActivation $activationRoot $Ver { Read-WangUserPath } { param($state) Write-WangUserPath $state } {
+                param($from, $to)
+                [IO.Directory]::Move($from, $to)
+            }
+        } finally { $prefixLock.Dispose() }
+    } finally { $pathLock.Dispose() }
+
+    if (-not (Test-WangPathEntry $env:Path $done.Current)) { $env:Path = "$env:Path;$($done.Current)" }
+    Write-Host "[wang] current -> v$Ver" -ForegroundColor Green
+    if ($done.PathChanged) {
+        try {
+            if (-not (Send-WangPathNotification)) { Write-Warning "用户 PATH 已保存；如新终端未刷新，请重新登录。" }
+        } catch { Write-Warning "用户 PATH 已保存；无法通知桌面刷新，请重新登录。" }
     }
 }
 
@@ -320,9 +533,8 @@ function Verify-PackageChecksum([string]$File, [string]$Expected) {
 if ($List) { Show-Versions; return }
 if ($Use) {
     $v = Normalize-Version $Use
-    if (-not (Get-InstalledVersions) -contains $v) { throw "版本 v$v 未安装。先运行 install.ps1 -Version v$v" }
+    if ((Get-InstalledVersions) -notcontains $v) { throw "版本 v$v 未安装。先运行 install.ps1 -Version v$v" }
     Switch-Current $v
-    Ensure-UserPath
     return
 }
 
@@ -375,7 +587,6 @@ if ($offline -and (Get-Item -LiteralPath $targetDir -Force -ErrorAction Silently
 if (-not $offline -and (Test-Path -LiteralPath (Join-Path $targetDir "wang.exe")) -and -not $Force) {
     Write-Host "[wang] v$ver 已安装，切换 current。" -ForegroundColor Yellow
     Switch-Current $ver
-    Ensure-UserPath
     & (Join-Path $CurrentLink "wang.exe") version
     return
 }
@@ -415,7 +626,6 @@ try {
         }
     }
     Switch-Current $ver
-    Ensure-UserPath
     Write-Host "[wang] installed v$ver to $targetDir" -ForegroundColor Green
     if (-not $offline) { & (Join-Path $CurrentLink "wang.exe") version }
     Write-Host "`n可用版本：`n" -ForegroundColor DarkGray
