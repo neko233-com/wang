@@ -33,6 +33,8 @@ type R<T> = Result<T, RuntimeError>;
 pub(crate) mod ordinary_receive;
 #[cfg(windows)]
 mod windows_file_lock;
+#[cfg(not(target_arch = "wasm32"))]
+mod limited_file_read;
 
 // The numeric lane contract is shared with packed binary32 storage.
 // Raw byte operations remain the way to preserve an arbitrary NaN payload.
@@ -5787,6 +5789,21 @@ fn sys_call_native<H: Host>(
                 let path = resolve(&state, &input, true)?;
                 let bytes = fs::read(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::String(hex::encode(bytes))))
+            }
+            "Sys.FsReadHexLimited" => {
+                let input = arg_str(0)?;
+                require_cap(grants, Cap::Read, &input)?;
+                let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let limit = limited_file_read::Limit::checked(max, &input)?;
+                if input.as_bytes().contains(&0) {
+                    return Err(SysErr {
+                        kind: "InvalidPath", message: "bounded file path contains NUL".into(), path: String::new(),
+                    });
+                }
+                let path = resolve(&state, &input, true)?;
+                let mut file = limited_file_read::open(&path, &input)?;
+                let hex = limited_file_read::read_hex(&mut file, limit, &input)?;
+                Ok(sys_ok(JsonValue::String(hex)))
             }
             "Sys.FsWriteText" => {
                 let input = arg_str(0)?;

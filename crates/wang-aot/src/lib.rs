@@ -268,6 +268,7 @@ fn sys_op(name: &str) -> Option<(i64, usize)> {
         "Sys.FsSeek" => (60, 3),
         "Sys.Exec" => (61, 3),
         "Fs.Exists" => (62, 1),
+        "Sys.FsReadHexLimited" => (64, 2),
         // wang_win_sync in runtime_types.c
         "Sys.SyncMutexNew" => (100, 0),
         "Sys.SyncMutexLock" => (101, 2),
@@ -5069,6 +5070,16 @@ impl<'a> AotCompiler<'a> {
                     return Err("AOT atomic byte writes require a string path and owned bytes".into());
                 }
             }
+            if name == "Sys.FsReadHexLimited" {
+                if !targets::is_win64_msvc(self.module.isa().triple()) {
+                    return Err("AOT bounded file reads require Win64 MSVC".into());
+                }
+                if self.expr_type(args[0].id)? != Type::Str
+                    || self.expr_type(args[1].id)? != Type::Int(IntTy::I64)
+                {
+                    return Err("AOT bounded file reads require a string path and signed int64 limit".into());
+                }
+            }
             if name == "Sys.Exec" {
                 let argv = self.expr_type(args[1].id)?;
                 if self.expr_type(args[0].id)? != Type::Str
@@ -5130,6 +5141,7 @@ impl<'a> AotCompiler<'a> {
                 61 if platform == OperatingSystem::Linux => "wang_linux_exec",
                 61 if matches!(platform, OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)) => "wang_darwin_exec",
                 63 if windows => "wang_win_read_buffer",
+                64 if windows => "wang_win_fs",
                 35..=38 | 40..=45 => if windows { "wang_win_os" } else { "wang_posix_os" },
                 1..=34 | 39 | 60 | 62 | 63 => if windows { "wang_win_fs" } else { "wang_posix_fs" },
                 _ => return Err(format!("AOT {name} has no hosted POSIX implementation yet")),
