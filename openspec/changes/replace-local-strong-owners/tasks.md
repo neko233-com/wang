@@ -6,6 +6,6 @@
 
 ## 2. Focused verification
 
-- [ ] 2.1 Run the three dedicated proof and CLIF checks on Windows x64 MSVC.
-- [ ] 2.2 Compare the same Wang fixture in the VM, a separate source-free ABI2 archive consumer and a real self-linked Windows x64 executable.
-- [ ] 2.3 Validate the change and ownership-memory specification in strict mode.
+- [x] 2.1 Run the three dedicated proof and CLIF checks on Windows x64 MSVC.
+- [x] 2.2 Compare the same Wang fixture in the VM, a separate source-free ABI2 archive consumer and a real self-linked Windows x64 executable.
+- [x] 2.3 Validate the change and ownership-memory specification in strict mode.
