@@ -44,3 +44,13 @@ fn main() {
 `png` 是新增内置名，优先于同名清单依赖。原项目如已有名为 png 的外部依赖，需更换依赖键并同步修改 import；本地同名文件用显式路径，如 `import "png.wang" as local_png;`。
 
 [格式依据和设计](../openspec/changes/encode-stored-rgba8-png/design.md) · [Wang 用例](../crates/wang-core/stdlib/tests/png.test.wang) · [Windows 局部验证](../openspec/changes/encode-stored-rgba8-png/verification.md)
+
+## 检查打包后的图集窗口
+
+`inspect_rgba8_container(data, offset, length, max_bytes, max_pixels) -> Container` 从同一资产缓冲内检查一个完整的 PNG 容器。只接受本库导出的三块布局：`IHDR`（8 位 RGBA、无交错）、一个 `IDAT`、空的 `IEND`；窗口内不得有其它块或尾部字节。窗口外仍可有其它资产。
+
+先检查窗口与输入字节预算，再检查尺寸和声明像素数，最后在可用范围内核对三个块的 CRC-32。不会对 IDAT 解压、检查内部 zlib/过滤器或证明像素有效，也不是通用 PNG 接收器或来源认证。时间随已经通过预算的字节数增长；不复制、修改或保留输入，不分配与图像等大的缓冲区。调用期间不能并发改写输入。
+
+成功后返回宽、高、相对整个 `data` 的 `idat_offset` 及 `idat_bytes`。这些是检查当时的数值，不是借用或以后仍有效的承诺。失败没有部分元数据：宽、高和 IDAT 长度为 0，偏移量为 −1。`byte_limit` 与 `pixel_limit` 也可在同一个原始资产上放宽预算后重试。
+
+[本地图集资产用例](../tests/fixtures/png-inspect-atlas-container.wang)在同一个打包缓冲内检查 2×2 和 1×1，验证紧边界预算以及独立计算的 IDAT 位置。

@@ -110,3 +110,75 @@ pub fn encode_rgba8(pixels: bytes, offset: int32, width: int32, height: int32, s
     finish_chunk(out, size - 12, b"IEND", 0, crc);
     return new Encoded { ok: true, code: "", data: out };
 }
+
+pub class Container {
+    ok: bool;
+    code: string;
+    width: int32;
+    height: int32;
+    idat_offset: int32;
+    idat_bytes: int32;
+}
+
+fn bad_container(code: string) -> Container {
+    return new Container {
+        ok: false, code: code, width: 0, height: 0, idat_offset: -1, idat_bytes: 0
+    };
+}
+
+// The caller proves a complete type, payload and CRC before calling.
+fn matching_crc(data: bytes, tag_at: int32, count: int32, crc: checksum.Crc32) -> bool {
+    crc.reset();
+    if (!crc.write_window(data, tag_at, 4 + count)) { return false; }
+    return crc.sum() == binary.read_be(data, tag_at + 4 + count, 4);
+}
+
+// Check the three-chunk RGBA8 container used by the atlas writer. This
+// deliberately does not decode IDAT, so it never examines inflated pixels.
+pub fn inspect_rgba8_container(data: bytes, offset: int32, length: int32, max_bytes: int32, max_pixels: int64) -> Container {
+    if (max_bytes < 0 || max_pixels < 0) { return bad_container("invalid_limit"); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return bad_container("invalid_window"); }
+    if (length > max_bytes) { return bad_container("byte_limit"); }
+    // 57 fixed bytes plus at least 2 zlib header + 4 trailer bytes.
+    if (length < 63) { return bad_container("invalid_structure"); }
+
+    if (binary.read_be(data, offset, 4) != 0x89504e47 || binary.read_be(data, offset + 4, 4) != 0x0d0a1a0a) {
+        return bad_container("invalid_signature");
+    }
+    if (binary.read_be(data, offset + 8, 4) != 13 || binary.read_be(data, offset + 12, 4) != 0x49484452) {
+        return bad_container("invalid_structure");
+    }
+    if (data[offset + 24] != 8 || data[offset + 25] != 6 || data[offset + 26] != 0 ||
+        data[offset + 27] != 0 || data[offset + 28] != 0) {
+        return bad_container("unsupported_format");
+    }
+    let width = binary.read_be(data, offset + 16, 4);
+    let height = binary.read_be(data, offset + 20, 4);
+    if (width < 1 || width > 2147483647 || height < 1 || height > 2147483647) {
+        return bad_container("invalid_dimensions");
+    }
+    if (width > max_pixels / height) { return bad_container("pixel_limit"); }
+
+    // IHDR consumes 25 bytes after the 8-byte signature. A full IDAT
+    // frame and empty IEND consume another 24, plus the IDAT data.
+    // Compare the unsigned on-wire count with the already bounded rest;
+    // never use the declared count to form an address before this check.
+    let idat_count = length - 57;
+    let iend = offset + length - 12;
+    if (binary.read_be(data, offset + 33, 4) != (idat_count as int64) ||
+        binary.read_be(data, offset + 37, 4) != 0x49444154 ||
+        binary.read_be(data, iend, 4) != 0 || binary.read_be(data, iend + 4, 4) != 0x49454e44) {
+        return bad_container("invalid_structure");
+    }
+
+    let crc = checksum.new_crc32();
+    if (!matching_crc(data, offset + 12, 13, crc) ||
+        !matching_crc(data, offset + 37, idat_count, crc) ||
+        !matching_crc(data, iend + 4, 0, crc)) {
+        return bad_container("checksum_mismatch");
+    }
+    return new Container {
+        ok: true, code: "", width: width as int32, height: height as int32,
+        idat_offset: offset + 41, idat_bytes: idat_count
+    };
+}
