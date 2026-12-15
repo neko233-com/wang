@@ -117,6 +117,7 @@ pub(crate) struct PackedView {
 enum CheckedSpanAction {
     Lane { op: PackedOp, operands: [Option<ExprId>; 2] },
     Copy { source: PackedLoan, source_use: ExprId, operands: [ExprId; 3] },
+    CopyWithin { operands: [ExprId; 3] },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -128,6 +129,7 @@ pub(crate) struct PackedSpanSite {
 
 impl PackedSpanSite {
     pub(crate) const COPY_METHOD: &str = "CopyFrom";
+    pub(crate) const COPY_WITHIN_METHOD: &str = "CopyWithin";
 
     pub(crate) fn lane(loan: PackedLoan, receiver: ExprId, op: PackedOp, args: &[Expr]) -> Self {
         let operands = [args.first().map(|a| a.id), args.get(1).map(|a| a.id)];
@@ -138,6 +140,10 @@ impl PackedSpanSite {
         loan: PackedLoan, receiver: ExprId, source: PackedLoan, source_use: ExprId, operands: [ExprId; 3],
     ) -> Self {
         Self { loan, receiver, action: CheckedSpanAction::Copy { source, source_use, operands } }
+    }
+
+    pub(crate) fn copy_within(loan: PackedLoan, receiver: ExprId, operands: [ExprId; 3]) -> Self {
+        Self { loan, receiver, action: CheckedSpanAction::CopyWithin { operands } }
     }
 }
 
@@ -152,6 +158,7 @@ pub struct PackedSpanBinding<'a> {
 enum PackedSpanAction<'a> {
     Lane(PackedOp, &'a [Expr]),
     Copy(PackedLoan, [&'a Expr; 3]),
+    CopyWithin([&'a Expr; 3]),
 }
 
 pub struct PackedSpanCall<'a> {
@@ -167,6 +174,11 @@ impl<'a> PackedSpanCall<'a> {
     /// The source is a proved active loan, not an expression/argument value.
     pub fn copy(&self) -> Option<(PackedLoan, [&'a Expr; 3])> {
         match self.action { PackedSpanAction::Copy(source, args) => Some((source, args)), _ => None }
+    }
+
+    /// Both relative ranges are in this one proved active write loan.
+    pub fn copy_within(&self) -> Option<[&'a Expr; 3]> {
+        match self.action { PackedSpanAction::CopyWithin(args) => Some(args), _ => None }
     }
 }
 
@@ -315,6 +327,17 @@ pub fn packed_span_call<'a>(project: &CheckedProject, module: usize, expr: &'a E
                 return Err("stale checked packed copy");
             }
             PackedSpanAction::Copy(source, [dst_at, src_at, count])
+        }
+        CheckedSpanAction::CopyWithin { operands } => {
+            let [dst_at, src_at, count] = args.as_slice()
+                else { return Err("invalid checked packed within-copy operands") };
+            if name != PackedSpanSite::COPY_WITHIN_METHOD || loan.mode != PackedLoanMode::Write
+                || [dst_at.id, src_at.id, count.id] != operands
+                || ![dst_at, src_at, count].into_iter().all(|arg| int32(project, arg))
+            {
+                return Err("stale checked packed within-copy");
+            }
+            PackedSpanAction::CopyWithin([dst_at, src_at, count])
         }
     };
     // Both backends additionally require the exact token(s) to be active.
@@ -598,6 +621,36 @@ mod tests {
         assert_eq!(operands.map(|item| item.id), [args[1].id, args[2].id, args[3].id]);
         args.swap(1, 2);
         assert!(packed_span_call(&p, p.entry, &moved).is_err());
+    }
+
+    #[test]
+    fn packed_within_binds_one_exact_write_birth_and_three_ordered_int32_operands() {
+        let src = "fn main() {
+            let data: PackedList<float32> = List.NewPackedFloat32(0);
+            {
+                let write: PackedWrite<float32> = data.WriteSpan(0, 0);
+                let copied = write.CopyWithin(0, 0, 0);
+            }
+        }";
+        let p = check(src).unwrap();
+        let body = super::super::executable_body(&p, &p.functions[&p.main_key().unwrap()]).unwrap().unwrap();
+        let Statement::Scope(block) = &body.instructions[1].op else { panic!("loan scope") };
+        let Statement::Bind { init: view, .. } = &block.instructions[0].op else { panic!("view") };
+        let Statement::Bind { init: call, .. } = &block.instructions[1].op else { panic!("copy") };
+        let loan = packed_span_binding(&p, p.entry, view).unwrap().unwrap().loan;
+        let plan = packed_span_call(&p, p.entry, call).unwrap().unwrap();
+        assert_eq!(plan.loan, loan);
+        assert_eq!(loan.mode, PackedLoanMode::Write);
+        assert!(plan.copy().is_none() && plan.lane().is_none());
+        let ops = plan.copy_within().unwrap();
+        assert!(ops.into_iter().all(|arg| int32(&p, arg)));
+        let mut detached = call.clone();
+        let ExprKind::Call { args, .. } = &mut detached.kind else { panic!("copy call") };
+        assert_eq!(ops.map(|operand| operand.id), [args[0].id, args[1].id, args[2].id]);
+        args.swap(0, 1);
+        assert!(packed_span_call(&p, p.entry, &detached).is_err());
+
+        check(include_str!("../../../../tests/fixtures/packed-float32-copy-within.wang")).unwrap();
     }
 
     #[test]
