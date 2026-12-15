@@ -78,6 +78,22 @@ let result = migrate_chain(&v1, "game.room", &save, &steps)?;
 
 标记 1 = bool（1 字节 0/1）；2–5 = 二补码 int8/16/32/64；6–9 = uint8/16/32/64；10/11 = IEEE 754 float32/float64 位串（保留负零）；12 = UTF-8 字节（允许空串和内嵌 NUL，不写终止符）。同一合规状态重复编码字节一致，不做隐式类型转换。
 
+## .NET 宿主边界
+
+`WangEngineInstance.ExportRecord(module, global, out byte[])` 使用同一空闲引擎
+查询大小并复制当前已初始化的记录全局。模块为空或 null 时使用入口模块。
+名称使用严格、显式长度的 UTF-8，记录最多 1 MiB。成功后的字节归托管调用
+者所有，销毁写者引擎后仍可使用；失败不交出部分缓冲，也不会自动重试。
+
+在新引擎装载目标声明后，`ImportRecord(schema, bytes, out handle)` 按显式
+schema 读入独立对象，不覆盖读者当前的全局。保持字节内容不变直到调用返回；
+成功的句柄属于读者引擎，用完显式 `Release`，再释放引擎。两个方法直接调用
+已有的 C 接口，不自动迁移记录、不写文件，也不是热更或对象图快照。
+
+Windows x64 的正常验证入口见
+[托管写者/读者样例](../tests/embed-dotnet-portable-record/Program.cs)。
+它针对同版本标量记录及独立引擎，不涵盖进程间文件持久性、Unity 或移动端。
+
 ## C 宿主边界
 
 1. 从当前工程调用 `wang_embed_record_export`。传入确切经检查的模块路径（空表示入口）及已初始化的记录全局名。先用空输出、容量 0 询问所需长度，再提供宿主缓冲；缓冲过小返回 `WANG_ERR_INVALID` 和所需长度，但不会写入部分记录。
