@@ -1,0 +1,15 @@
+fn relay(input: Channel<int64>, output: Channel<int64>) {
+    let n = input.Receive();
+    output.TrySend(n);
+}
+
+fn marker() { AssertEq(17, 17); }
+fn close_peer(channel: Channel<int64>) { channel.Close(); }
+
+fn main() -> int32 {
+    let input: Channel<int64> = Channel.Create(2);
+    let output: Channel<int64> = Channel.Create(2);
+    let pending = Task.Launch(relay, input, output);
+    let independent = Task.Launch(marker);
+    return 23;
+}

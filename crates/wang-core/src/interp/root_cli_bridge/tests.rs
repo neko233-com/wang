@@ -634,6 +634,112 @@ fn fresh_ordinary_receive_rearms_without_a_worker_and_cancels_without_dequeue() 
     }
 }
 
+#[test]
+fn fresh_ordinary_empty_channel_close_wakes_the_armed_relay_once() {
+    use crate::builtins::{ordinary_receive, probe_channel_backing, TaskOutcome};
+    use crate::scheduler::ordinary_ownership::{receive::Claim, Event, Origin, Route};
+    use crate::Span;
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    use std::time::Instant;
+
+    let program = source(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ordinary-receive-empty-close.wang",
+    )));
+    let permissions = policy(&program);
+    let mut entry = armed(&program, Some(&permissions));
+    let ledger = entry.vm.ordinary_owner.as_ref().unwrap().observe_fresh_join_fixture();
+    let pool = crate::scheduler::OwnedScheduler::new(1, entry.vm.fs_grants.clone());
+    entry.vm.scheduler = Some(crate::scheduler::SchedulerBinding::Owned(pool));
+    entry.vm.receive_capture_witness = Some(Vec::new());
+
+    let Root { mut vm, state, .. } = entry.invoke();
+    let captures = vm.receive_capture_witness.take().expect("actual fresh main captures");
+    let [(input, output)] = captures.as_slice() else { panic!("expected exactly one relay offer") };
+    let mut peer = load_fresh(&program, Some(&permissions), vec![]).unwrap();
+    let mut closed = false;
+    let until = |ready: &mut dyn FnMut() -> bool, message: &str| {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !ready() {
+            assert!(Instant::now() < deadline, "{message}");
+            std::thread::yield_now();
+        }
+    };
+    let quiet = || {
+        let (reserved, active, _) = ledger.snapshot();
+        (reserved, active) == (0, 0)
+    };
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        assert!(matches!(state, Ok(Value::Int(23))));
+        let ids: Vec<_> = ledger.snapshot().2.into_iter().filter_map(|event| match event {
+            Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(id),
+            _ => None,
+        }).collect();
+        let [relay, marker] = ids.as_slice() else { panic!("two actual ordinary jobs") };
+        let (relay, marker) = (*relay, *marker);
+        until(&mut || {
+            let events = ledger.snapshot().2;
+            events.contains(&Event::ReceiveArmed(relay, 0))
+                && events.contains(&Event::Retired(marker))
+        }, "actual empty relay did not arm and release its worker");
+
+        let registration = ordinary_receive::probe(relay).expect("owned receive registration");
+        assert_eq!(
+            ordinary_receive::probe_links(input, relay, &registration),
+            Some((Some(true), Some(true))),
+            "both real slots must link to the same armed registration",
+        );
+        let (input_id, input_len, input_backing, input_limit, input_closed) =
+            probe_channel_backing(input).expect("real input slot");
+        let (output_id, output_len, output_backing, output_limit, output_closed) =
+            probe_channel_backing(output).expect("real output slot");
+        assert_ne!(input_id, output_id);
+        assert_eq!((input_len, input_backing, input_limit, input_closed), (0, 0, 2, false));
+        assert_eq!((output_len, output_backing, output_limit, output_closed), (0, 0, 2, false));
+
+        // This VM owns no relay admission. Normal checked Close alone wakes it;
+        // the fixture never enqueues a payload or cancels an outstanding job.
+        assert!(matches!(peer.call_function(0, "close_peer", vec![input.clone()],
+            Span::default()).unwrap(), Value::Void));
+        closed = true;
+        until(&mut || quiet(), "closed receive frame did not retire");
+
+        assert_eq!(probe_channel_backing(input), Some((input_id, 0, 0, 2, true)));
+        assert_eq!(probe_channel_backing(output), Some((output_id, 0, 0, 2, false)));
+        assert_eq!(ordinary_receive::probe_links(input, relay, &registration), Some((None, None)));
+        assert!(ordinary_receive::probe(relay).is_none());
+        assert!(registration.upgrade().is_none(), "registration was still retained");
+
+        let (_, _, events) = ledger.snapshot();
+        let once = |want| {
+            let at: Vec<_> = events.iter().enumerate()
+                .filter_map(|(index, event)| (*event == want).then_some(index)).collect();
+            let [at] = at.as_slice() else { panic!("expected exactly one {want:?}: {events:?}") };
+            *at
+        };
+        let armed = once(Event::ReceiveArmed(relay, 0));
+        let queued = once(Event::ReceiveQueued(relay, 0));
+        let claim = once(Event::ReceiveClaimed(relay, 0, Claim::Closed));
+        // Ordinary unlinked workers report the receive error but retain the
+        // existing ordinary terminal policy. Main's own value is unchanged.
+        let done = once(Event::Terminal(relay, TaskOutcome::Completed));
+        assert!(armed < once(Event::Running(marker)) && once(Event::Retired(marker)) < queued);
+        assert!(queued < claim && claim < done);
+        assert!(done.max(once(Event::BodyRetired(relay))) < once(Event::Retired(relay)));
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::ReceiveArmed(id, _) if *id == relay)).count(), 1);
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::ReceiveQueued(id, _) if *id == relay)).count(), 1);
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::ReceiveClaimed(id, _, _) if *id == relay)).count(), 1);
+    }));
+
+    if !closed {
+        // Only on a failed witness, release even a declined legacy receive.
+        peer.call_function(0, "close_peer", vec![input.clone()], Span::default()).unwrap();
+    }
+    until(&mut || quiet(), "finite ordinary close fixture did not drain");
+    assert_eq!(vm.finish_owned_workers(), Some(crate::interp::OwnedWorkerShutdown { joined: 1, panicked: 0 }));
+    result.unwrap_or_else(|failure| resume_unwind(failure));
+}
+
 // Use the same benign accepted program for source and ABI2. The per-VM
 // witness never upgrades during execution and cannot extend the slot's life.
 #[test]

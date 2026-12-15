@@ -259,3 +259,19 @@ impl Registration {
 pub(crate) fn probe(task: i64) -> Option<Weak<Registration>> {
     parked().lock().expect("ordinary receive index").get(&task).map(Arc::downgrade)
 }
+
+#[cfg(test)]
+pub(crate) fn probe_links(
+    input: &crate::Value, task_id: i64, exact: &Weak<Registration>,
+) -> Option<(Option<bool>, Option<bool>)> {
+    let input = channel_slot(super::handle_id(input, Obj::CHANNEL_KEY)?)?;
+    let waiter = observed_task_record(task_id)?;
+    let input = input.state.lock().expect("probe receive input");
+    let waiter = waiter.state.lock().expect("probe receive task");
+    let armed = input.receive_listener.as_ref().map(|link| {
+        matches!(link, Listener::Linked { registration, epoch: 0, queued: false }
+            if Weak::ptr_eq(registration, exact))
+    });
+    let task = waiter.receive_waiter.as_ref().map(|link| Weak::ptr_eq(link, exact));
+    Some((armed, task))
+}
