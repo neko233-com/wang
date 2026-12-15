@@ -17,6 +17,7 @@ pub(super) fn compile(
     let count = params.len();
     let mut lower = Lower {
         project,
+        module: f.module,
         kinds: params,
         scopes: vec![f
             .params
@@ -41,6 +42,7 @@ pub(super) fn compile(
 
 struct Lower<'a> {
     project: &'a CheckedProject,
+    module: usize,
     kinds: Vec<Kind>,
     scopes: Vec<HashMap<String, Reg>>,
     ops: Vec<Op>,
@@ -461,11 +463,26 @@ impl Lower<'_> {
                     .operands()
                     .map(|arg| self.expr(arg))
                     .collect::<Option<Vec<_>>>()?;
+                let source_file = match &expr.kind {
+                    ExprKind::Call { callee, .. } => match &callee.kind {
+                        ExprKind::Field { base, name: member } if member == name => match &base.kind {
+                            ExprKind::Ident(alias)
+                                if source_file_call_matches(project, self.module, module, alias, name) =>
+                            {
+                                Some((self.module, alias.as_str().into()))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 Op::Call {
                     dst,
                     module,
                     name: name.into(),
                     args: args.into_boxed_slice(),
+                    source_file,
                     span: expr.span,
                 }
             }

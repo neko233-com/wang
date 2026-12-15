@@ -161,8 +161,12 @@ impl<'a> AotCompiler<'a> {
                     args,
                     ..
                 } => {
+                    let permitted_module_edge = f.module == *module
+                        || graph.proves_direct_source_file_call(self.program, f.module, pc);
+                    if !permitted_module_edge {
+                        return None;
+                    }
                     calls[pc] = Some(self.scalar_direct_target(
-                        f.module,
                         *module,
                         name,
                         args,
@@ -186,16 +190,12 @@ impl<'a> AotCompiler<'a> {
 
     fn scalar_direct_target(
         &self,
-        caller_module: usize,
         module: usize,
         name: &str,
         args: &[wang_core::ir::ScalarRegister],
         dst: wang_core::ir::ScalarRegister,
         kinds: &[ScalarRegisterKind],
     ) -> Option<FuncId> {
-        if caller_module != module {
-            return None;
-        }
         let key = format!("m{module}::{name}");
         let f = self.program.functions.get(&key)?;
         // This consumes the checked target, not its body. The callee can
@@ -690,28 +690,81 @@ mod tests {
     }
 
     #[test]
-    fn native_scalar_cfg_calls_keep_cross_module_edges_on_the_old_path() {
+    fn native_scalar_cfg_calls_use_exact_checked_file_import_targets() {
+        let sources = [
+            ("main.wang".into(), include_str!(
+                "../../../tests/fixtures/shared-native-scalar-file-calls/main.wang"
+            ).into()),
+            ("west.wang".into(), include_str!(
+                "../../../tests/fixtures/shared-native-scalar-file-calls/west.wang"
+            ).into()),
+            ("east.wang".into(), include_str!(
+                "../../../tests/fixtures/shared-native-scalar-file-calls/east.wang"
+            ).into()),
+        ];
+        let project = wang_core::driver::build_sources("main.wang", &sources).unwrap();
+        let build = Build::from_checked(project, PathBuf::new(), "file_scalar_cfg", "0.1.0");
+        let mut compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let key = "m0::inspect";
+        let caller = &build.program.functions[key];
+        let graph = checked_scalar_register_graph(&build.program, caller).unwrap();
+        let mut actual = Vec::new();
+        let mut expected_ids = Vec::new();
+        for (pc, op) in graph.instructions().iter().enumerate() {
+            let ScalarRegisterOp::Call { module, name, .. } = op else { continue };
+            assert!(graph.proves_direct_source_file_call(&build.program, caller.module, pc));
+            assert!(!graph.proves_direct_source_file_call(&build.program, *module, pc));
+            let path = Path::new(&build.program.modules[*module].path)
+                .file_name().unwrap().to_str().unwrap();
+            actual.push((path, name.as_ref()));
+            expected_ids.push(compiler.funcs[&format!("m{module}::{name}")].0.as_u32());
+        }
+        assert_eq!(actual, [
+            ("west.wang", "First"), ("east.wang", "Second"), ("west.wang", "Next"),
+            ("east.wang", "First"), ("west.wang", "Second"), ("east.wang", "Next"),
+        ]);
+        let (func, emitted) = lower(&mut compiler, key);
+        assert_eq!(emitted, graph.instructions().len());
+        let mut emitted_ids: Vec<_> = func.layout.blocks()
+            .flat_map(|block| direct_calls(&func, block))
+            .map(|(_, id)| id).collect();
+        emitted_ids.sort_unstable();
+        expected_ids.sort_unstable();
+        assert_eq!(emitted_ids, expected_ids);
+    }
+
+    #[test]
+    fn native_scalar_cfg_calls_keep_package_edges_on_the_old_path() {
         let source = r#"
-            import "foreign.wang" as foreign;
+            import relay as foreign;
             fn imported(n: int) -> int { return foreign.Next(n); }
             fn main() { Io.Println(imported(45)); }
         "#;
-        let project = wang_core::driver::build_sources("main.wang", &[
+        let links = std::collections::HashMap::from([
+            (("main.wang".into(), "relay".into()), "foreign.wang".into()),
+        ]);
+        let project = wang_core::driver::build_sources_with_links("main.wang", &[
             ("main.wang".into(), source.into()),
             ("foreign.wang".into(), "pub fn Next(value: int) -> int { return value; }".into()),
-        ]).unwrap();
-        let build = Build::from_checked(project, PathBuf::new(), "direct_scalar_cfg", "0.1.0");
-        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        ], &links).unwrap();
+        let build = Build::from_checked(project, PathBuf::new(), "package_scalar_cfg", "0.1.0");
+        let mut compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
         let key = "m0::imported";
-        let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key]).unwrap();
-        assert!(graph.instructions().iter().any(|op| matches!(op, ScalarRegisterOp::Call { .. })));
+        let caller = &build.program.functions[key];
+        let graph = checked_scalar_register_graph(&build.program, caller).unwrap();
+        let pc = graph.instructions().iter()
+            .position(|op| matches!(op, ScalarRegisterOp::Call { .. })).unwrap();
+        assert!(!graph.proves_direct_source_file_call(&build.program, caller.module, pc));
         let (func, emitted) = lower(&mut compiler, key);
         assert_eq!(emitted, 0);
         let target = compiler.funcs.iter().find_map(|(key, (id, _))| {
             key.ends_with("::Next").then_some(id.as_u32())
         }).unwrap();
-        let entry = func.layout.entry_block().unwrap();
-        let calls = direct_calls(&func, entry);
+        let calls = direct_calls(&func, func.layout.entry_block().unwrap());
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].1, target);
     }

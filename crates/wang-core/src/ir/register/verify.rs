@@ -368,8 +368,14 @@ impl Program {
                 module,
                 ref name,
                 ref args,
+                ref source_file,
                 ..
             } => {
+                if let Some((caller, alias)) = source_file {
+                    if !source_file_call_matches(project, *caller, module, alias, name) {
+                        return None;
+                    }
+                }
                 let function = project.functions.get(&format!("m{module}::{name}"))?;
                 let (params, returned) = signature(function)?;
                 if params.len() != args.len() || kind(dst)? != returned {

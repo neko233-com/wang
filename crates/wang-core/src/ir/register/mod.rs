@@ -144,6 +144,9 @@ pub enum Op {
         module: usize,
         name: Box<str>,
         args: Box<[Reg]>,
+        /// The exact checked caller and direct source-file spelling at this
+        /// call site. Other calls keep their existing execution boundaries.
+        source_file: Option<(usize, Box<str>)>,
         span: Span,
     },
     Return(Reg),
@@ -182,6 +185,41 @@ impl<'a> ScalarRegisterGraph<'a> {
     pub fn result(&self) -> Kind {
         self.0.result
     }
+}
+
+impl ScalarRegisterGraph<'_> {
+    /// Consume only the per-call proof recorded while lowering this exact
+    /// graph. Merely importing the same module elsewhere in the caller is
+    /// not evidence about this call site.
+    pub fn proves_direct_source_file_call(
+        &self, project: &CheckedProject, caller: usize, pc: usize,
+    ) -> bool {
+        let Some(Op::Call { module, name, source_file: Some((owner, alias)), .. }) =
+            self.0.ops.get(pc)
+        else {
+            return false;
+        };
+        *owner == caller && source_file_call_matches(project, caller, *module, alias, name)
+    }
+}
+
+fn source_file_call_matches(
+    project: &CheckedProject, caller: usize, module: usize, alias: &str, name: &str,
+) -> bool {
+    let (Some(source), Some(target)) = (project.modules.get(caller), project.modules.get(module)) else {
+        return false;
+    };
+    caller != module
+        && source.id == caller && target.id == module
+        && !source.is_dep && !target.is_dep
+        && !source.ambiguous_link_target && !target.ambiguous_link_target
+        && source.package_root == target.package_root
+        && source.source_file_aliases.contains(alias)
+        && source.aliases.get(alias) == Some(&module)
+        && !source.package_imports.iter().any(|(_, id)| *id == module)
+        && project.functions.get(&format!("m{module}::{name}")).is_some_and(|f| {
+            f.is_pub && f.module == module && f.name == name && signature(f).is_some()
+        })
 }
 
 fn signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
@@ -509,6 +547,7 @@ mod tests {
                     module: 0,
                     name: "pass".into(),
                     args: Box::new([Reg(2)]),
+                    source_file: None,
                     span: Span::default(),
                 },
                 Op::Return(Reg(3)),
