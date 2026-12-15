@@ -3413,6 +3413,11 @@ fn pack_record_part(slot: crate::layout::ValueSlot, bits: &mut [u32; 4], value: 
         (ValueFieldKind::Record, Value::Record(child), out) => {
             out.copy_from_slice(&child[..out.len()]);
         }
+        (ValueFieldKind::Int64, Value::Int(n), [lo, hi]) => {
+            let raw = n as u64;
+            *lo = raw as u32;
+            *hi = (raw >> 32) as u32;
+        }
         (ValueFieldKind::UInt64, Value::UInt(n), [lo, hi]) => {
             *lo = n as u32;
             *hi = (n >> 32) as u32;
@@ -3431,6 +3436,9 @@ fn unpack_record_part(slot: crate::layout::ValueSlot, bits: &[u32; 4]) -> Option
             let mut copy = [0; 4];
             copy[..child.len()].copy_from_slice(child);
             Some(Value::Record(copy))
+        }
+        (ValueFieldKind::Int64, [lo, hi]) => {
+            Some(Value::Int((u64::from(*lo) | (u64::from(*hi) << 32)) as i64))
         }
         (ValueFieldKind::UInt64, [lo, hi]) => Some(Value::UInt(u64::from(*lo) | (u64::from(*hi) << 32))),
         (ValueFieldKind::Int32, [word]) => Some(Value::Int(i64::from(*word as i32))),

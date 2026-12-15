@@ -3,7 +3,7 @@
 use crate::ast::{Expr, ExprKind};
 use crate::checker::{CheckedProject, Res, StructDef};
 use crate::layout::{ValueFieldKind, ValueLayout, ValueSlot};
-use crate::types::{FixedArrayElement, Type, UIntTy};
+use crate::types::{FixedArrayElement, IntTy, Type, UIntTy};
 
 pub struct ConstructorPlan<'a> {
     pub definition: &'a StructDef,
@@ -116,6 +116,9 @@ impl<'a> ConstructorPlan<'a> {
                             .is_some_and(|ty| crate::layout::unsigned_operand(dest, ty))
                     };
                     let valid = match slot.kind {
+                        ValueFieldKind::Int64 => {
+                            types.get(expression.id as usize) == Some(&Type::Int(IntTy::I64))
+                        }
                         ValueFieldKind::UInt32 => unsigned(UIntTy::U32, expression),
                         ValueFieldKind::UInt64 => unsigned(UIntTy::U64, expression),
                         ValueFieldKind::Record | ValueFieldKind::OwnedArcI64 => {

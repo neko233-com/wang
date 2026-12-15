@@ -23,6 +23,7 @@ impl Checker {
         };
         let kind = match resolved {
             Type::Int(IntTy::I32) => FixedArrayElement::Int32,
+            Type::Int(IntTy::I64) => FixedArrayElement::Int64,
             Type::UInt(UIntTy::U32) => FixedArrayElement::UInt32,
             Type::UInt(UIntTy::U64) => FixedArrayElement::UInt64,
             Type::Float(FloatTy::F32) => FixedArrayElement::Float32,
@@ -34,7 +35,7 @@ impl Checker {
                     module,
                     element.span,
                     "E_FIXED_ARRAY_ELEMENT",
-                    "inline array fields require int32, uint32, uint64, float32 or POD record elements",
+                    "inline array fields require int32, int64, uint32, uint64, float32 or POD record elements",
                 );
                 return Type::Error;
             }

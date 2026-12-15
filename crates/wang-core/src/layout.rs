@@ -18,6 +18,7 @@ pub(crate) fn unsigned_operand(dest: UIntTy, ty: &Type) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub enum ValueFieldKind {
     Int32,
+    Int64,
     Float32,
     Record,
     FixedArray(FixedElementLayout),
@@ -102,7 +103,8 @@ impl ValueSlot {
                     && shape.count() == declared.count()
                     && shape.covers(self)
             }
-            (ValueFieldKind::UInt64, Type::UInt(UIntTy::U64)) => {
+            (ValueFieldKind::Int64, Type::Int(IntTy::I64))
+            | (ValueFieldKind::UInt64, Type::UInt(UIntTy::U64)) => {
                 self.start % 2 == 0 && self.words().len() == 2
             }
             (ValueFieldKind::OwnedArcI64, _) => {
@@ -124,6 +126,7 @@ impl ValueSlot {
         let start = self.start + index * stride;
         let kind = match shape.element {
             FixedArrayElement::Int32 => ValueFieldKind::Int32,
+            FixedArrayElement::Int64 => ValueFieldKind::Int64,
             FixedArrayElement::UInt32 => ValueFieldKind::UInt32,
             FixedArrayElement::UInt64 => ValueFieldKind::UInt64,
             FixedArrayElement::Float32 => ValueFieldKind::Float32,
@@ -219,6 +222,7 @@ impl ValueLayout {
                 match (slot.kind, field.nested_pod) {
                     (
                         ValueFieldKind::Int32
+                        | ValueFieldKind::Int64
                         | ValueFieldKind::UInt32
                         | ValueFieldKind::Float32
                         | ValueFieldKind::UInt64,
@@ -288,7 +292,7 @@ fn resolve_fixed<'a>(
         FixedArrayElement::Int32 | FixedArrayElement::UInt32 | FixedArrayElement::Float32 => {
             (WORD_BYTES, WORD_BYTES, None)
         }
-        FixedArrayElement::UInt64 => (8, 8, None),
+        FixedArrayElement::Int64 | FixedArrayElement::UInt64 => (8, 8, None),
         FixedArrayElement::Record(key) => {
             let child = resolve_pod(project, key, field, path)?;
             (child.size, child.align, Some(child.fingerprint()))
@@ -332,6 +336,7 @@ fn resolve<'a>(
         let mut nested_pod = None;
         let (kind, size, align, nested_layout_hash) = match ty {
             Type::Int(IntTy::I32) => (ValueFieldKind::Int32, WORD_BYTES, WORD_BYTES, None),
+            Type::Int(IntTy::I64) => (ValueFieldKind::Int64, 8, 8, None),
             Type::UInt(UIntTy::U32) => (ValueFieldKind::UInt32, WORD_BYTES, WORD_BYTES, None),
             Type::UInt(UIntTy::U64) => (ValueFieldKind::UInt64, 8, 8, None),
             ty if arc_i64(ty)
@@ -368,7 +373,7 @@ fn resolve<'a>(
             }
             _ => {
                 return Err(format!(
-                    "field {name} requires int32, uint32, float32, uint64, a POD record or an inline array of those"
+                    "field {name} requires int32, int64, uint32, float32, uint64, a POD record or an inline array of those"
                 ))
             }
         };

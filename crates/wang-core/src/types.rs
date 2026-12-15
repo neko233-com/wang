@@ -348,6 +348,7 @@ impl InlineVariant {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FixedArrayElement<Key = String> {
     Int32,
+    Int64,
     Float32,
     UInt32,
     UInt64,
@@ -358,6 +359,7 @@ impl FixedArrayElement {
     pub fn ty(&self) -> Type {
         match self {
             Self::Int32 => Type::Int(IntTy::I32),
+            Self::Int64 => Type::Int(IntTy::I64),
             Self::UInt32 => Type::UInt(UIntTy::U32),
             Self::UInt64 => Type::UInt(UIntTy::U64),
             Self::Float32 => Type::Float(FloatTy::F32),
@@ -368,6 +370,7 @@ impl FixedArrayElement {
     pub(crate) fn storage(&self) -> FixedArrayElement<()> {
         match self {
             Self::Int32 => FixedArrayElement::Int32,
+            Self::Int64 => FixedArrayElement::Int64,
             Self::UInt32 => FixedArrayElement::UInt32,
             Self::UInt64 => FixedArrayElement::UInt64,
             Self::Float32 => FixedArrayElement::Float32,
