@@ -5,11 +5,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::ast::{BinOp, Expr, ExprKind, MatchPattern, StrSeg, UnOp};
-use crate::ir::{executable_body, Body, Call, CallTarget, Statement};
+use crate::ir::{executable_body, Body, Call, CallTarget, ConstructorPlan, Statement};
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
-use super::{CheckedProject, FnDef, GlobalDef, Res};
+use super::{CheckedProject, FnDef, GlobalDef, Res, StructDef};
 
 pub(super) fn requires_initializer(ty: &Type) -> bool {
     matches!(
@@ -41,11 +41,12 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
         .enumerate()
         .map(|(rank, global)| (global.key.as_str(), rank))
         .collect();
+    let classes = immutable_classes(project);
     let mut diagnostics = Vec::new();
     let mut functions = HashMap::new();
     for (rank, global) in project.globals_in_initialization_order().enumerate() {
         let Some(init) = &global.init else { continue };
-        let mut scan = Scan::new(project);
+        let mut scan = Scan::new(project, &classes);
         scan.expr(init);
         let blocked = |read: &&Read<'_>| ranks[read.global.key.as_str()] >= rank;
         let mut failure = scan
@@ -64,7 +65,7 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                     continue;
                 }
                 let facts = functions.entry(function.key.as_str()).or_insert_with(|| {
-                    let mut scan = Scan::new(project);
+                    let mut scan = Scan::new(project, &classes);
                     if let Ok(Some(body)) = executable_body(project, function) {
                         scan.body(body);
                     }
@@ -121,15 +122,52 @@ struct Facts<'a> {
     calls: Vec<(&'a FnDef, Span)>,
 }
 
-struct Scan<'a> {
+fn resolved_global<'a>(project: &'a CheckedProject, expr: &Expr) -> Option<&'a GlobalDef> {
+    let Res::Global { module, name } = project.resolutions.get(expr.id as usize)? else {
+        return None;
+    };
+    project.globals.get(&format!("m{module}::{name}"))
+}
+
+// A class-to-interface coercion changes the checked type, not the object's
+// class. Only invariant identities are safe in facts shared across calls.
+fn immutable_classes(project: &CheckedProject) -> HashMap<&str, &StructDef> {
+    let mut classes = HashMap::new();
+    if project.interfaces.is_empty() {
+        return classes;
+    }
+    for global in project.globals_in_initialization_order() {
+        if global.mutable || global.hot || !matches!(global.ty, Type::Struct(_)) {
+            continue;
+        }
+        let Some(init) = &global.init else { continue };
+        let class = match &init.kind {
+            ExprKind::StructLit { .. } => ConstructorPlan::lower(project, init)
+                .ok()
+                .map(|plan| plan.definition)
+                .filter(|def| !def.is_value),
+            // Only earlier proven global bindings are in the table.
+            _ => resolved_global(project, init)
+                .and_then(|source| classes.get(source.key.as_str()).copied()),
+        };
+        if let Some(class) = class {
+            classes.insert(global.key.as_str(), class);
+        }
+    }
+    classes
+}
+
+struct Scan<'a, 'm> {
     project: &'a CheckedProject,
+    classes: &'m HashMap<&'a str, &'a StructDef>,
     facts: Facts<'a>,
 }
 
-impl<'a> Scan<'a> {
-    fn new(project: &'a CheckedProject) -> Self {
+impl<'a, 'm> Scan<'a, 'm> {
+    fn new(project: &'a CheckedProject, classes: &'m HashMap<&'a str, &'a StructDef>) -> Self {
         Self {
             project,
+            classes,
             facts: Facts::default(),
         }
     }
@@ -225,6 +263,11 @@ impl<'a> Scan<'a> {
                 self.project.functions.get(&format!("m{module}::{name}"))
             }
             CallTarget::UserMethod { key, .. } => self.project.functions.get(key),
+            CallTarget::InterfaceMethod {
+                interface,
+                method,
+                receiver,
+            } => self.interface_method(receiver, interface, method),
             // A query invokes its named callback synchronously. Merely
             // evaluating a function reference elsewhere is not a call.
             CallTarget::BuiltinMethod {
@@ -236,6 +279,20 @@ impl<'a> Scan<'a> {
         if let Some(function) = callee.filter(|f| !f.is_async && f.body.is_some()) {
             self.facts.calls.push((function, expr.span));
         }
+    }
+
+    fn interface_method(&self, receiver: &Expr, interface: &str, method: &str) -> Option<&'a FnDef> {
+        let global = resolved_global(self.project, receiver)?;
+        if !matches!(&global.ty, Type::Struct(key) if key == interface) {
+            return None;
+        }
+        let class = self.classes.get(global.key.as_str())?;
+        if !class.implements.iter().any(|key| key == interface) {
+            return None;
+        }
+        self.project
+            .functions
+            .get(&format!("{}::{method}", class.key))
     }
 
     fn query_callback(&self, receiver: &Expr, args: &[Expr]) -> Option<&'a FnDef> {
@@ -263,14 +320,12 @@ impl<'a> Scan<'a> {
     }
 
     fn expr(&mut self, expr: &Expr) {
-        if let Some(Res::Global { module, name }) = self.project.resolutions.get(expr.id as usize) {
-            if let Some(global) = self.project.globals.get(&format!("m{module}::{name}")) {
-                if requires_initializer(&global.ty) {
-                    self.facts.reads.push(Read {
-                        global,
-                        span: expr.span,
-                    });
-                }
+        if let Some(global) = resolved_global(self.project, expr) {
+            if requires_initializer(&global.ty) {
+                self.facts.reads.push(Read {
+                    global,
+                    span: expr.span,
+                });
             }
             return;
         }
