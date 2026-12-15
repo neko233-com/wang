@@ -57,6 +57,7 @@ pub use native_cache::NativeObjectCache;
 mod patterns;
 mod package_pruning;
 mod packed_local;
+mod local_strong;
 mod owned_record;
 use owned_record::Cleanup;
 mod pointer;
@@ -951,6 +952,7 @@ struct FnState {
     // actual path across branch joins and loop backedges.
     unique_strings: HashMap<u32, Variable>,
     drops: Vec<Cleanup>,
+    local_strong: Option<Box<local_strong::Plan>>,
     loops: Vec<(LoopId, LoopTargets)>,
     cancel_block: Option<Block>,
     test_init_exit: Option<Block>,
@@ -979,6 +981,7 @@ impl FnState {
             scopes: vec![HashMap::new()],
             unique_strings: HashMap::new(),
             drops: Vec::new(),
+            local_strong: None,
             loops: Vec::new(),
             cancel_block: None,
             test_init_exit: None,
@@ -1629,6 +1632,11 @@ impl<'a> AotCompiler<'a> {
             self.emit_test_failure_check(builder, state)?;
             builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
         } else if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {
+            if self.self_link_win64 && self.runtime.plugin.is_none()
+                && !self.test_mode && !state.fallible_task_frame
+            {
+                state.local_strong = local_strong::Plan::checked(self.program, f, body);
+            }
             self.compile_block(builder, state, body)?;
         }
         let block = builder.current_block().expect("function block");
@@ -2486,7 +2494,7 @@ impl<'a> AotCompiler<'a> {
             return self.replace_owned_record(builder, state, store, plan);
         }
         if drop_op(&self.expr_type(store.rhs.id)?).is_some() {
-            return Err("AOT does not support ownership reassignment".into());
+            return self.replace_local_strong(builder, state, store);
         }
         match store.destination() {
             Place::Local(name) => {
@@ -2586,6 +2594,9 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<(), String> {
         match stmt {
             Statement::Bind { name, init } => {
+                if state.local_strong.as_ref().is_some_and(|plan| plan.owns(init.id)) {
+                    return self.bind_local_strong(builder, state, name, init);
+                }
                 if let Some(plan) = wang_core::ir::packed_record_init(self.program, init)? {
                     return self.init_packed_local(builder, state, init.id, plan);
                 }
