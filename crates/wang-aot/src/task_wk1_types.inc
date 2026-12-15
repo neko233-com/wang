@@ -97,14 +97,63 @@ typedef struct {
     int open;
 } WkActivation;
 
+typedef enum {
+    WK_CALLER_OWNS,       /* no receipt/debt/release */
+    WK_TAKEN_REJECTED,    /* real receipt; run release-only + fail, no charge */
+    WK_TICKET_ADMITTED    /* one charge across ALL subsequent re-arms */
+} WkAdmission;
+
+/* An owner has one pre-reserved disposition at a time. Not a queue link,
+ * retry permit, or extra activation. The tag selects exactly ONE live
+ * arm. The frame can only be freed after a proved zero release return;
+ * afterwards only the immortal receipt is retained. The token is
+ * borrowed, never closed/cancelled again by this record. */
+typedef enum {
+    WK_DEBT_NONE,
+    WK_DEBT_CAPTURED,    /* preflight did not grant release */
+    WK_DEBT_IN_RELEASE,  /* entered; no verified return, NEVER repeat */
+    WK_DEBT_VERIFYING,   /* one synchronous handoff under G */
+    WK_DEBT_RELEASED,    /* captures and storage gone; terminal unproved */
+    WK_DEBT_TOKEN        /* real accepted token; sweep not committed */
+} WkDebtPhase;
+typedef struct {
+    union { WkFrame *frame; WkTask *body; WkI64 token; } source;
+    WkDebtPhase phase;
+    WkAdmission admission;
+    int failed;
+} WkJoinDebt;
+typedef char WkJoinDebtBound[sizeof(WkJoinDebt) <= 24 ? 1 : -1];
+
+typedef enum {
+    WK_REQUEST_REFUSED,   /* no request, no transfer */
+    WK_REQUEST_UNCHANGED, /* already terminal/requested */
+    WK_REQUEST_APPLIED,   /* request and complete sweep; still drain batch */
+    WK_REQUEST_HELD       /* token accepted; outstanding debt retained */
+} WkRequest;
+typedef struct {
+    WkRequest request; /* exactly APPLIED or HELD means a new request won */
+    WkStatus status;   /* independent of the acceptance decision */
+    int held;          /* retained batch; do NOT retry an accepted request */
+} WkCancellation;
+
 /* Each list is single-consumer. These are handoffs, NOT new registrations. */
 typedef struct {
     WkFrame *ready;
     WkFrame *discard;
+    WkJoinDebt debt;
 #if defined(WANG_FS_CASE_LINKED_V2)
     FsCaseBatch notify; /* acknowledgement by the original terminal publisher */
 #endif
 } WkBatch;
+
+/* Never infer N from an empty list pair alone. Read only the current
+ * owner's live record, or after an explicit synchronization handoff. */
+static int wk_batch_pending(const WkBatch *batch) {
+#if defined(WANG_FS_CASE_LINKED_V2)
+    if (batch->notify.head || batch->notify.epoch || batch->notify.id) return 1;
+#endif
+    return batch->debt.phase != WK_DEBT_NONE || batch->ready || batch->discard;
+}
 
 /* Private ring; the executor's owning channel allocation begins with this
  * exact member, followed by its real synchronization storage. No casts of

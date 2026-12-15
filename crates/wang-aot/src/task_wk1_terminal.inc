@@ -1,8 +1,6 @@
-/* INACTIVE WK1: ordinary Win64 graph terminal owner. In the prospective
- * single TU, provide the two original static declarations (task_terminal_fs
- * lines 22,90), types/API/decisions, ONE storage executor and graph, then
- * this file INSTEAD OF task_terminal_fs.inc. Deliberately the same two
- * function names: including both implementations is a composition error.
+/* INACTIVE WK1: ordinary Win64 graph terminal owner. Include in a
+ * private composition after types/API/decisions, ONE executor and graph,
+ * before ready/invoke. This is not the old task_terminal_fs.inc bridge.
  *
  * All operations below require G, the real process registry, initialized
  * executor, live graph-owned storage and authentic exclusive handoffs.
@@ -33,9 +31,6 @@ typedef enum {
     WK_TERM_DEFERRED,   /* body returned; still has real attached children */
     WK_TERM_PUBLISHED   /* initial body published; may have published ancestors */
 } WkTerminalResult;
-typedef enum {
-    WK_CUT_UNRESOLVED, WK_CUT_NOT_REQUESTED, WK_CUT_DISCARD
-} WkTerminalCut;
 
 /* Each legitimate link points to a strictly older registry member. A
  * forward-only cursor proves the whole ancestry (including nonpublishing
@@ -96,14 +91,12 @@ static WkTask *wk_terminal_target_locked(WkFrame *f) {
     return target;
 }
 
-/* Infallible pointer writes only AFTER the joint preflight. For the old
- * cancellation shim only, the target predecessor has already been fixed.
- * Clear both links before reusing next; no stale next_dormant survives. */
-static void wk_terminal_unlink_locked(WkFrame *f, int target_cut) {
-    if (!target_cut) {
-        *f->target_link = f->next;
-        if (f->next) f->next->target_link = f->target_link;
-    }
+/* Only called by one of the two winning commits under the SAME G as
+ * the joint preflight. Both positions are still authoritative, even
+ * when a preceding removal in this commit updated a backlink. */
+static void wk_terminal_unlink_locked(WkFrame *f) {
+    *f->target_link = f->next;
+    if (f->next) f->next->target_link = f->target_link;
     *f->dormant_link = f->next_dormant;
     if (f->next_dormant) f->next_dormant->dormant_link = f->dormant_link;
     f->target_link = 0;
@@ -112,23 +105,17 @@ static void wk_terminal_unlink_locked(WkFrame *f, int target_cut) {
     f->next = 0;
 }
 
-/* Verify the precise target predecessor while the frame is still in BOTH
- * lists, or the exact repaired gap in the frozen void caller. Never treat
- * an already unindexed frame as another cancellation win. */
-static int wk_terminal_position_locked(WkFrame *f, WkTask *target, int target_cut) {
+static int wk_terminal_position_locked(WkFrame *f, WkTask *target) {
     WkFrame **link = &target->waiters;
     unsigned left = WANG_MAX_RESUMABLE_TASKS;
     int found = 0;
-    for (;;) {
-        if (link == f->target_link) {
-            if (*link != (target_cut ? f->next : f)) return 0;
-            found = 1;
-        }
-        if (!*link) return found;
-        if (!left || (*link)->target_link != link || (target_cut && *link == f)) return 0;
+    while (*link) {
+        if (!left || (*link)->target_link != link) return 0;
+        if (*link == f) found = 1;
         --left;
         link = &(*link)->next;
     }
+    return found;
 }
 
 /* Distinct, bounded obligations. A detached ready/discard tail cannot
@@ -162,21 +149,85 @@ static int wk_terminal_inventory_locked(const WkFrame *ready, const WkFrame *dis
     return 1;
 }
 
-/* Future fallible sweep point. Call BEFORE cutting either link, retaining
- * the traversal successor separately. Only DISCARD transfers this frame.
- * The whole original batch and graph are unchanged on any refusal. No
- * cancellation or ownership change on the target or any borrowed token. */
-static WkTerminalCut wk_terminal_cancel_locked(WkFrame *f, WkBatch *batch) {
-    if (!batch || !wk_terminal_inventory_locked(batch->ready, batch->discard, 0, 0))
-        return WK_CUT_UNRESOLVED;
-    WkTask *target = wk_terminal_target_locked(f);
-    if (!target || !wk_terminal_position_locked(f, target, 0))
-        return WK_CUT_UNRESOLVED;
-    if (!wk_cancel_requested_locked(f->task)) return WK_CUT_NOT_REQUESTED;
-    wk_terminal_unlink_locked(f, 0);
-    f->next = batch->discard;
-    batch->discard = f;
-    return WK_CUT_DISCARD;
+/* Validate the whole bounded graph snapshot BEFORE the first request
+ * write or link removal. No per-frame failure after another was taken.
+ * Dormant list membership alone cannot authenticate a target edge. */
+static int wk_sweep_valid_locked(const WkBatch *batch) {
+    if (!wk_terminal_inventory_locked(batch->ready, batch->discard, 0, 0)) return 0;
+    for (WkFrame *f = fs_dormant_resumes; f; f = f->next_dormant) {
+        WkTask *target = wk_terminal_target_locked(f);
+        if (!target || !wk_terminal_position_locked(f, target)) return 0;
+    }
+    return 1;
+}
+
+static void wk_cancel_wake_locked(void) {
+#if defined(WANG_FREESTANDING)
+    if (wk_service_event_locked()) wk_graph_note(wk_service_pulse_locked());
+    wk_graph_note(wk_pulse_selectors());
+#if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
+    fs_local_io_cancel_pulse();
+#endif
+#endif
+    wk_graph_note(wk_exec_wake_locked(wk_graph_key()));
+}
+
+/* The caller owns a pre-enrolled, durable ordinary batch. No other
+ * owner can unlink, deliver or republish a waiter until G is released.
+ * Every taken node remains charged and moves to DISCARD, not ready. */
+static void wk_sweep_commit_locked(WkBatch *batch) {
+    WkFrame *f = fs_dormant_resumes;
+    while (f) {
+        WkFrame *next = f->next_dormant;
+        if (wk_cancel_requested_locked(f->task)) {
+            wk_terminal_unlink_locked(f);
+            f->next = batch->discard;
+            batch->discard = f;
+        }
+        f = next;
+    }
+    wk_cancel_wake_locked();
+}
+
+/* Only a real registered handle supplied by the authenticating owner.
+ * Success is independent of the later unlocked drain. On REFUSED
+ * neither this request nor a partial cancellation sweep was published. */
+static WkRequest wk_request_locked(WkTask *task, WkBatch *batch) {
+    if (!task || !batch || batch->debt.phase != WK_DEBT_NONE ||
+        wk_find_task_locked((WkI64)(WkU64)task) != task) return WK_REQUEST_REFUSED;
+    if (task->done) return WK_REQUEST_UNCHANGED;
+    if (!wk_terminal_chain_locked(task)) return WK_REQUEST_REFUSED;
+    if (wk_cancel_requested_locked(task)) return WK_REQUEST_UNCHANGED;
+    if (!wk_sweep_valid_locked(batch)) return WK_REQUEST_REFUSED;
+    task->requested = 1;
+    wk_sweep_commit_locked(batch);
+    return WK_REQUEST_APPLIED;
+}
+
+/* A nonzero process-lifetime token from THIS executor only. As on the
+ * old path the first setter owes the sweep; it cannot undo that store.
+ * A rejected post-store sweep is a retained obligation, not 'unchanged'.
+ * Preserve the original batch and notify non-frame waiters even on fault. */
+static WkRequest wk_request_token_locked(WkI64 token, WkBatch *batch) {
+    if (!token || !batch || batch->debt.phase != WK_DEBT_NONE) return WK_REQUEST_REFUSED;
+    if (!wk_exec_token_set_locked(token)) return WK_REQUEST_UNCHANGED;
+    if (!wk_sweep_valid_locked(batch)) {
+        batch->debt.source.token = token;
+        batch->debt.phase = WK_DEBT_TOKEN;
+        wk_graph_note(wk_fault(WK_SITE_CONTRACT, WK_INTERNAL, 0, 0));
+        wk_cancel_wake_locked();
+        return WK_REQUEST_HELD;
+    }
+    wk_sweep_commit_locked(batch);
+    return WK_REQUEST_APPLIED;
+}
+
+/* A private, typed same-mode caller supplies exactly one real capability.
+ * No public raw word reaches the unchecked token adapter. */
+static WkRequest wk_request_owned_locked(WkTask *task, WkI64 token, WkBatch *batch) {
+    if ((task != 0) == (token != 0) || !batch || wk_batch_pending(batch))
+        return WK_REQUEST_REFUSED;
+    return task ? wk_request_locked(task, batch) : wk_request_token_locked(token, batch);
 }
 
 /* In this ordinary-only cut, attachments are registered before the G
@@ -199,10 +250,10 @@ static int wk_terminal_debt_locked(const WkTask *parent) {
  * A final child can publish multiple threadless ancestors, but never more
  * waiter handoffs than the single live-frame limit. No user/OS call can
  * change a validated link between preflight and commit. */
-static int wk_terminal_prove_locked(WkTask *body, WkFrame **ready,
+static int wk_terminal_prove_locked(WkTask *body, const WkFrame *ready,
                                     const WkFrame *discard, unsigned own) {
-    if (!ready || !wk_terminal_chain_locked(body) || body->body_finished ||
-        !wk_terminal_inventory_locked(*ready, discard, body, own)) return 0;
+    if (!wk_terminal_chain_locked(body) || body->body_finished ||
+        !wk_terminal_inventory_locked(ready, discard, body, own)) return 0;
     unsigned left = (unsigned)fs_live_resume - own;
     for (WkTask *t = body; t; t = t->parent) {
         if (!wk_terminal_debt_locked(t)) return 0;
@@ -230,7 +281,7 @@ static WkTerminalResult wk_terminal_finish_locked(WkTask *body, WkFrame **ready,
                                                    const WkFrame *discard, unsigned own,
                                                    int failed) {
     if ((failed != 0 && failed != 1) || own > 1 ||
-        !wk_terminal_prove_locked(body, ready, discard, own))
+        !ready || !wk_terminal_prove_locked(body, *ready, discard, own))
         return WK_TERM_UNRESOLVED;
 
     body->body_failed |= failed;
@@ -249,7 +300,7 @@ static WkTerminalResult wk_terminal_finish_locked(WkTask *body, WkFrame **ready,
             t->terminal_cancelled ? FS_RESUME_CANCELLED : FS_RESUME_COMPLETED;
         while (t->waiters) {
             WkFrame *f = t->waiters;
-            wk_terminal_unlink_locked(f, 0);
+            wk_terminal_unlink_locked(f);
             f->delivery = delivery;
             f->next = *ready;
             *ready = f;
@@ -266,57 +317,32 @@ static WkTerminalResult wk_terminal_finish_locked(WkTask *body, WkFrame **ready,
     return WK_TERM_PUBLISHED;
 }
 
-/* Narrow FUTURE call site replacing the old wk_dispose_join tail. Only
- * after an authentic exclusive Join owner has saved the original admission
- * and T, proved physical return or non-dispatch, released the captures
- * once and freed its F outside G. No access through that old F. The caller
- * must retain its receipt and original batch on UNRESOLVED; it may neither
- * repeat release nor infer a new disposition from a scalar assertion.
- * Timer, raw, detached and unowned paths have no transfer here. */
-static WkTerminalResult wk_terminal_released_join_locked(WkTask *task, WkAdmission admission,
-                                                         int failed, WkBatch *batch) {
-    if (!batch || !task || !task->fallible ||
+/* No caller supplies a synthetic task, admission or failure to this
+ * edge. Only the original post-release receipt can resolve its charge.
+ * Committing the graph is irreversible even if a subsequent wake fails.
+ * On refusal the owner must keep this exact debt and the original lists;
+ * it must NOT retry the release, dereference F or acknowledge N. */
+static WkTerminalResult wk_terminal_released_join_locked(WkBatch *batch) {
+    if (!batch || batch->debt.phase != WK_DEBT_VERIFYING) return WK_TERM_UNRESOLVED;
+    WkJoinDebt *debt = &batch->debt;
+    debt->phase = WK_DEBT_RELEASED; /* irreversible; no retry on a repaired graph */
+    WkTask *task = debt->source.body;
+    WkAdmission admission = debt->admission;
+    if (!task || !task->fallible ||
         (admission != WK_TICKET_ADMITTED && admission != WK_TAKEN_REJECTED) ||
         (admission == WK_TICKET_ADMITTED && fs_live_resume <= 0) ||
-        (admission == WK_TAKEN_REJECTED && (!failed || task->children)))
+        (admission == WK_TAKEN_REJECTED && (!debt->failed || task->children)))
         return WK_TERM_UNRESOLVED;
     WkTerminalResult result = wk_terminal_finish_locked(task, &batch->ready, batch->discard,
-                                                        admission == WK_TICKET_ADMITTED, failed);
+                                                        admission == WK_TICKET_ADMITTED,
+                                                        debt->failed);
     if (result == WK_TERM_UNRESOLVED) return result;
-    /* This returned body, not its children, is done with one charge.
-     * All detached waiters still have their OWN charges. Never replay on
-     * wake failure. The caller still owes the actual unlocked batch drain. */
     if (admission == WK_TICKET_ADMITTED) {
         --fs_live_resume;
         --fs_pending_workers;
     }
+    WkJoinDebt empty = {0};
+    *debt = empty;
     wk_graph_note(wk_exec_wake_locked(wk_graph_key()));
     return result;
-}
-
-/* Old private void declarations only. NOT a product bridge. The frozen
- * callers cannot propagate UNRESOLVED: one has already removed the target
- * edge, the other may already have debited capacity. Returning from either
- * on uncertainty would falsely grant discard or a pending decrement.
- *
- * HARD MISSING PORT. Its only permissible entry is the original G owner
- * with the real outstanding obligation. No drop, wait, callback, process
- * exit, invented receipt or release of G to an unproved owner. No returning
- * implementation suffices. A future compile-only witness must preserve a
- * genuine unresolved edge. For activation remove these shims and propagate
- * fallibility at the original sites BEFORE either destructive step. */
-static __declspec(noreturn) void wk_terminal_custody_required_locked(
-    WkTask *unsettled_body, WkFrame **original_ready, WkFrame *partially_cut);
-
-static void fs_resume_unindex(FsResume *frame) {
-    WkTask *target = wk_terminal_target_locked(frame);
-    if (!target || !wk_terminal_position_locked(frame, target, 1) ||
-        !wk_cancel_requested_locked(frame->task))
-        wk_terminal_custody_required_locked(0, 0, frame);
-    wk_terminal_unlink_locked(frame, 1);
-}
-
-static void fs_task_finish(FsTaskRec *task, FsResume **ready) {
-    if (wk_terminal_finish_locked(task, ready, 0, 0, 0) == WK_TERM_UNRESOLVED)
-        wk_terminal_custody_required_locked(task, ready, 0);
 }

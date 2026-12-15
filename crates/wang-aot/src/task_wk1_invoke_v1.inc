@@ -103,12 +103,13 @@ static WkInvocationV1 wk_invoke_join_v1(const WkReceiverV1 *r, WkBorrowV1 ref) {
  * cancellation discard chain. Reject an unsupported head BEFORE unlinking
  * it; its original owner must retain the whole suffix, including the
  * charge on every not-yet-transferred frame.
- * G held. next_dormant is stale after unindex and must never be followed.
+ * G held. Both links and the old dormant traversal pointer must be gone.
  */
 static int wk_join_head_locked_v1(const WkBatch *batch, int fresh) {
     const WkFrame *f = batch->ready;
-    if (batch->discard || !f || !f->task || !f->entry || !f->admitted ||
-        f->target_link || f->dormant_link ||
+    if (batch->debt.phase != WK_DEBT_NONE || batch->discard || !f ||
+        !f->task || !f->entry || !f->admitted ||
+        f->target_link || f->dormant_link || f->next_dormant ||
         wk_resume_plan(f->sites, f->targets, f->edges, f->slots) != WK_CAPTURED_PLAN ||
         wk_join_input(WK_CAPTURED_PLAN, f->sites, f->pc, f->delivery) == WK_REFUSE)
         return 0;
@@ -128,19 +129,45 @@ static int wk_join_head_locked_v1(const WkBatch *batch, int fresh) {
     return !at;
 }
 
-/* The batch itself is the non-copyable pending receipt. No recursion or
- * wait on user code. One pass is bounded even if a concurrent graph keeps
- * appending new waiters to tasks that are about to fail dispatch.
- * Only an EMPTY original batch means all these notifications transferred
- * or actually completed disposition. No separate ACK bit can manufacture
- * it. This is not a generic/discard/CaseV2 flush or process quiescence.
- * The SAME submit operation follows rearm AND every newly prepended
- * notification from failed dispatch or disposal. No discard authority:
- * an unexpected discard list and any ready suffix stay in original custody. */
-static void wk_drain_join_ready(WkBatch *batch, WkSubmitJoinLocked *submit_locked) {
+/* One drain for rejected first posts, rearm, terminal notifications and
+ * the result of the authentic cancellation sweep. Only the latter can
+ * claim DISCARD. On a refusal the original suffix never leaves its batch.
+ * Never prepare a cancelled dormant frame or turn it into a delivery. */
+static int wk_discard_head_locked(const WkBatch *batch) {
+    const WkFrame *f = batch->discard;
+    return f && !f->next_dormant && f->delivery == FS_RESUME_WAITING &&
+        f->entry && f->pc > 0 && f->pc <= f->sites &&
+        wk_resume_plan(f->sites, f->targets, f->edges, f->slots) == WK_CAPTURED_PLAN &&
+        wk_terminal_inventory_locked(batch->ready, batch->discard, 0, 0) &&
+        wk_terminal_chain_locked(f->task) && f->task->fallible &&
+        !f->task->thread && !f->task->ctx && !f->task->entry &&
+        wk_cancel_requested_locked(f->task);
+}
+
+/* One bounded pass. A failure to spend every obligation returns the
+ * original live suffix/debt to its owner; no implicit retry, old submit,
+ * or stack copy of a pending batch. The caller must check wk_batch_pending. */
+static void wk_drain_captured(WkBatch *batch, WkSubmitJoinLocked *submit_locked,
+                              int swept) {
     int fresh = 1;
-    for (unsigned n = 0; n < WANG_MAX_RESUMABLE_TASKS && batch->ready; ++n) {
+    for (unsigned n = 0; n < WANG_MAX_RESUMABLE_TASKS && wk_batch_pending(batch); ++n) {
+        if (batch->debt.phase != WK_DEBT_NONE) return;
         wk_exec_lock(wk_graph_key());
+        if (batch->discard) {
+            if (!swept || !wk_discard_head_locked(batch)) {
+                wk_exec_unlock(wk_graph_key());
+                wk_exec_note(wk_join_contract_v1());
+                return;
+            }
+            WkFrame *discard = batch->discard;
+            batch->discard = discard->next;
+            discard->next = 0;
+            wk_exec_unlock(wk_graph_key());
+            if (wk_dispose_join(discard, WK_TICKET_ADMITTED, 0, batch) == WK_TERM_UNRESOLVED)
+                return;
+            fresh = 1;
+            continue;
+        }
         int known = wk_join_head_locked_v1(batch, fresh);
         WkFrame *frame = batch->ready;
         int stopped = known && wk_cancel_requested_locked(frame->task);
@@ -190,8 +217,28 @@ static void wk_drain_join_ready(WkBatch *batch, WkSubmitJoinLocked *submit_locke
         /* Cancellation is NOT a failed start. Rejection of an uncancelled
          * admitted frame IS a failed start with a real release and receipt.
          * Its terminal cascade can add more ready nodes to this same batch. */
-        wk_dispose_join(frame, !cancelled, batch);
+        if (wk_dispose_join(frame, WK_TICKET_ADMITTED, !cancelled, batch) == WK_TERM_UNRESOLVED)
+            return;
     }
+}
+
+static void wk_drain_join_ready(WkBatch *batch, WkSubmitJoinLocked *submit_locked) {
+    wk_drain_captured(batch, submit_locked, 0);
+}
+
+/* Outside all gates; same exclusive durable posting record as the sweep.
+ * REFUSED authorizes nothing. An accepted token with an incomplete sweep
+ * stays HELD even if both heads are null. No caller can project the
+ * request result itself to N. */
+static int wk_drain_cancelled(WkBatch *batch, WkRequest request) {
+    if (!batch || request != WK_REQUEST_APPLIED || batch->debt.phase != WK_DEBT_NONE)
+        return 0;
+#if defined(WANG_FREESTANDING)
+    wk_drain_captured(batch, wk_exec_submit_locked_v2, 1);
+#else
+    wk_drain_captured(batch, wk_exec_submit_locked_v1, 1);
+#endif
+    return !wk_batch_pending(batch);
 }
 
 #if !defined(WANG_FREESTANDING)
@@ -240,7 +287,7 @@ static int wk_join_returned_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
  * Non-SPENT: no graph transfer. Receiver MUST retain fault ownership,
  * including the real physical receipt; no retry, synthetic release or reuse.
  * SPENT: NEVER inspect T/F through the old turn again. Independently inspect
- * pending: if either list remains, the real receiver must hand that whole
+ * pending: if a list or debt remains, the real receiver must hand that whole
  * original batch to a trusted owner before its stack expires. No completion
  * claim, replay, old-path flush, or worker reuse on an unresolved obligation.
  * A physical return or SPENT alone does not certify an empty batch.
@@ -253,7 +300,7 @@ static WkPhaseV1 wk_run_join_bound(const WkReceiverV1 *r, WkBorrowV1 ref,
         receipt->proof != WK_V1_NO_PROOF || receipt->thread ||
         receipt->status.site != WK_SITE_OK || receipt->status.source != WK_NONE ||
         receipt->status.code || receipt->status.has_code ||
-        !pending || pending->ready || pending->discard)
+        !pending || wk_batch_pending(pending))
         return WK_V1_MISMATCH;
 
     WkInvocationV1 call = {WK_V1_NO_HANDOFF, 0};
@@ -299,8 +346,11 @@ static WkPhaseV1 wk_run_join_bound(const WkReceiverV1 *r, WkBorrowV1 ref,
     /* INVALID always fails, even if concurrent cancellation also won.
      * Existing body/child failure and cancellation are resolved by the
      * original terminal cascade, never by projecting the target result. */
-    if (step != WK_REARM)
-        wk_dispose_join(frame, path == WK_V1_CLEAN_DENIAL || step == WK_INVALID_STEP, pending);
+    if (step != WK_REARM &&
+        wk_dispose_join(frame, WK_TICKET_ADMITTED,
+                        path == WK_V1_CLEAN_DENIAL || step == WK_INVALID_STEP,
+                        pending) == WK_TERM_UNRESOLVED)
+        return WK_V1_SPENT; /* the real R was taken; pending still owns the debt */
     wk_drain_join_ready(pending, submit_locked);
     return WK_V1_SPENT;
 }

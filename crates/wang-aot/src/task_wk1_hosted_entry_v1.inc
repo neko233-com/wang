@@ -128,7 +128,7 @@ static WkLifeEnd wk_hosted_shutdown_v1(const WkHostV1 *host, WkU64 until) {
     if (end.quiet) {
         for (unsigned i = 0; i <= WK_LIFE_MAX; ++i) {
             WkPostV1 *post = &wk_hosted_v1.post[i];
-            if (post->busy || post->held || post->batch.ready || post->batch.discard) {
+            if (post->busy || post->held || wk_batch_pending(&post->batch)) {
                 end.first = wk_first_status(end.first, wk_join_contract_v1());
                 break;
             }
@@ -192,7 +192,7 @@ static WkStatus wk_hosted_begin_v1(const WkHostV1 *host, WkHostCallV1 *call) {
     if (status.site != WK_SITE_OK) return status;
     wk_exec_lock(wk_graph_key());
     WkPostV1 *post = wk_hosted_source_locked_v1(host, call->creator);
-    if (!post || post->busy || post->held || post->batch.ready || post->batch.discard)
+    if (!post || post->busy || post->held || wk_batch_pending(&post->batch))
         status = wk_join_contract_v1();
     else {
         status = wk_pool_budget_v1(&call->until);
@@ -211,7 +211,7 @@ static WkStatus wk_hosted_begin_v1(const WkHostV1 *host, WkHostCallV1 *call) {
 static WkStatus wk_hosted_end_v1(WkHostCallV1 *call, WkStatus status) {
     wk_exec_lock(wk_graph_key());
     WkPostV1 *post = call->post;
-    if (!post->busy || post->held || post->batch.ready || post->batch.discard) {
+    if (!post->busy || post->held || wk_batch_pending(&post->batch)) {
         /* Unknown head is never retried, copied or discarded. Its charge
          * and original list survive the caller. Seal the actual FIFO. */
         WkStatus fault = wk_join_contract_v1();
@@ -311,7 +311,7 @@ static WkHostJoinV1 wk_hosted_post_v1(WkHostCallV1 *call, WkFrame *f) {
         wk_exec_lock(wk_graph_key());
         if (current != call->creator ||
             wk_hosted_source_locked_v1(call->host, current) != call->post ||
-            !call->post->busy || call->post->held || batch->ready || batch->discard) {
+            !call->post->busy || call->post->held || wk_batch_pending(batch)) {
             result.status = wk_join_contract_v1();
             wk_exec_unlock(wk_graph_key());
             break;
@@ -370,8 +370,8 @@ static WkHostJoinV1 wk_hosted_post_v1(WkHostCallV1 *call, WkFrame *f) {
     }
     if (reserved) wk_exec_unprepare(&prepared);
     if (dispose) {
-        wk_dispose_join(f, 1, batch);
-        wk_flush_join_v1(batch); /* ordinary ready notifications only */
+        if (wk_dispose_join(f, result.admission, 1, batch) != WK_TERM_UNRESOLVED)
+            wk_flush_join_v1(batch); /* end_v1 checks both heads AND debt */
     }
     return result;
 }
@@ -410,4 +410,30 @@ static WkHostJoinV1 wk_hosted_register_v1(const WkHostV1 *host, fs_resume_entry 
     }
     result.status = wk_hosted_end_v1(&call, result.status);
     return result;
+}
+
+/* Same authenticated synchronous post as first registration. The
+ * controller or current claimed worker exclusively owns the posting slot;
+ * the invoking worker's physical turn is not borrowed for cleanup. */
+static WkCancellation wk_hosted_cancel_v1(const WkHostV1 *host, WkTask *task, WkI64 token) {
+    WkCancellation out = {WK_REQUEST_REFUSED, wk_ok(), 0};
+    WkHostCallV1 call = {0};
+    out.status = wk_hosted_begin_v1(host, &call);
+    if (out.status.site != WK_SITE_OK) return out;
+    WkBatch *batch = &call.post->batch;
+    WkTask *current = 0;
+    out.status = wk_exec_current(&current);
+    if (out.status.site == WK_SITE_OK) {
+        wk_exec_lock(wk_graph_key());
+        if (current == call.creator && call.post->busy && !call.post->held &&
+            wk_hosted_source_locked_v1(host, current) == call.post)
+            out.request = wk_request_owned_locked(task, token, batch);
+        if (out.request == WK_REQUEST_REFUSED || out.request == WK_REQUEST_HELD)
+            out.status = wk_join_contract_v1();
+        wk_exec_unlock(wk_graph_key());
+    }
+    if (out.request == WK_REQUEST_APPLIED) wk_drain_cancelled(batch, out.request);
+    out.held = wk_batch_pending(batch);
+    out.status = wk_hosted_end_v1(&call, out.status);
+    return out;
 }

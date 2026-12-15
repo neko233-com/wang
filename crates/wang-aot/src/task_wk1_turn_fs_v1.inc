@@ -131,10 +131,7 @@ static WkPhaseV1 wk_exec_return_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
 /* This ordinary receiver must not own a case notification, even an
  * apparently empty claim. Preserve any unexpected batch for its owner. */
 static int wk_fs_pending_v1(const WkBatch *pending) {
-#if defined(WANG_FS_CASE_LINKED_V2)
-    if (pending->notify.head || pending->notify.epoch || pending->notify.id) return 1;
-#endif
-    return pending->ready || pending->discard;
+    return wk_batch_pending(pending);
 }
 
 /* Sole receiving end of the CreateThread below. No direct invocation.

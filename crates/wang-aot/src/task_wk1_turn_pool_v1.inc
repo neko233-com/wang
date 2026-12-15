@@ -271,7 +271,7 @@ static void wk_run(WkWork work, WkI64 worker_id) {
         wk_exec_note(wk_pool_error(WK_SITE_CONTRACT));
         return;
     }
-    if (!slot || slot->active || slot->held || slot->pending.ready || slot->pending.discard) {
+    if (!slot || slot->active || slot->held || wk_batch_pending(&slot->pending)) {
         /* Not reachable from a correctly registered consumer. Never
          * overwrite prior custody or claim a bare worker ID is a receipt. */
         wk_pool_stop_turn_v1(wk_pool_error(WK_SITE_CONTRACT));
@@ -317,7 +317,7 @@ static void wk_run(WkWork work, WkI64 worker_id) {
         worker_id == wang_worker_id && !wang_current_task && !wang_cancel_pending &&
         wk_pool_taint.site == WK_SITE_OK;
 
-    if (!returned || slot->pending.ready || slot->pending.discard) {
+    if (!returned || wk_batch_pending(&slot->pending)) {
         /* Fault ownership: zero or one unspent graph transfer, the actual
          * residual batch in place and value-only physical evidence. No
          * close, replay, second dispatch or synthetic terminal notice.

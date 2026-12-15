@@ -12,19 +12,19 @@
  * and publication. Only the G owner passes trusted record references here.
  * G-locked calls return holding G and may append only to the caller's batch. */
 static int wk_cancel_requested_locked(const WkTask *task);
-static void wk_collect_cancelled_locked(WkBatch *batch);
+static WkRequest wk_request_locked(WkTask *task, WkBatch *batch);
+static WkRequest wk_request_token_locked(WkI64 token, WkBatch *batch);
 static void wk_arm_locked(WkFrame *frame, WkTask *target, WkBatch *batch);
-static void wk_finish_locked(WkTask *body, WkBatch *batch);
 
 /* The execution policy calls wk_run ONCE after taking the ready handoff,
  * without locks. The kernel crosses the publisher's G, verifies the work,
  * binds the worker and consumes delivery once. It alone invokes a typed
  * thunk, revokes the lease and chooses rearm vs discard. Serial uses its
  * own existing authenticated trampoline, never an ordinary TLS entry twice.
- * wk_flush drains ready/discard outside G; it never invents a physical
- * return (R) or substitutes a different notification batch (N). */
+ * Drain only a concrete ordinary Join owner's original batch outside G.
+ * The old FS timer-only owner still needs a separate fallible handoff.
+ * Its former void wk_finish_locked/wk_flush are NOT offered here. */
 static void wk_run(WkWork work, WkI64 worker_id);
-static void wk_flush(WkBatch *batch);
 static WkStatus wk_should_stop(int *requested);
 
 /* Platform preparation and queue transfer. init/prepare/unprepare are

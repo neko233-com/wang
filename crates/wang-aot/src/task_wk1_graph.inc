@@ -2,10 +2,8 @@
  * fs_task_registry, fs_dormant_resumes, fs_live_resume and fs_pending_workers.
  * No instance, process startup, or alternative scheduler is defined here.
  *
- * Prerequisites: task_wk1_{types,api,decisions}.inc, those four declarations,
- * and the unindex and terminal cascade from task_terminal_fs.inc ONCE. Before
- * a pool TU can use that cascade, fs_task_cancel_requested there must delegate
- * to wk_cancel_requested_locked: a pool token is NOT an FS i64 flag.
+ * Prerequisites: task_wk1_{types,api,decisions}.inc and that single
+ * registry. Follow this file with task_wk1_terminal.inc and ready.
  * No adapter may call a graph operation before successful wk_exec_init().
  */
 static WkWaitKey wk_graph_key(void) {
@@ -46,58 +44,8 @@ static WkTask *wk_find_task_locked(WkI64 handle) {
     return 0;
 }
 
-/* The terminal winner owns the detached waiter list. The existing helper
- * performs both unlinks, outcome freezing, parent accounting (including
- * a threadless parent), and, where applicable, the genuine observer claim.
- * After the call even the original leaf may no longer exist. */
-static void wk_finish_locked(WkTask *body, WkBatch *batch) {
-    if (body->done || body->body_finished) {
-        wk_exec_note(wk_fault(WK_SITE_CONTRACT, WK_INTERNAL, 0, 0));
-        return;
-    }
-#if defined(WANG_FS_CASE_LINKED_V2)
-    if (body->case_epoch) fs_task_finish_batch(body, &batch->ready, &batch->notify);
-    else
-#endif
-    fs_task_finish(body, &batch->ready);
-    wk_graph_note(wk_exec_wake_locked(wk_graph_key()));
-}
-
-/* Only a waiter still on BOTH lists can be taken by the cancellation
- * sweep. A ready, running or already claimed frame has a different owner.
- * Case closure uses its exact membership path, not this general sweep. */
-static void wk_collect_cancelled_locked(WkBatch *batch) {
-#if defined(WANG_FREESTANDING)
-    if (wk_service_event_locked()) wk_graph_note(wk_service_pulse_locked());
-    wk_graph_note(wk_pulse_selectors());
-#if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
-    fs_local_io_cancel_pulse();
-#endif
-#endif
-    WkFrame *frame = fs_dormant_resumes;
-    while (frame) {
-        WkFrame *next = frame->next_dormant;
-        if (wk_cancel_requested_locked(frame->task)) {
-            *frame->target_link = frame->next;
-            if (frame->next) frame->next->target_link = frame->target_link;
-            fs_resume_unindex(frame);
-            frame->next_dormant = 0;
-            frame->next = batch->discard;
-            batch->discard = frame;
-        }
-        frame = next;
-    }
-    wk_graph_note(wk_exec_wake_locked(wk_graph_key()));
-}
-
-/* Equivalent to the Task.Cancel transition, not Token.Cancel. Even when a
- * target has waiters, only its own terminal publication delivers its result. */
-static int wk_request_locked(WkTask *task, WkBatch *batch) {
-    if (task->done || wk_cancel_requested_locked(task)) return 0;
-    task->requested = 1;
-    wk_collect_cancelled_locked(batch);
-    return 1;
-}
+/* Completion AND cancellation belong to task_wk1_terminal.inc. Never
+ * sever a target link in this file or equate a void return with transfer. */
 
 /* Caller holds an unlinked, admitted frame and an authenticated target.
  * No callback/dispatch while holding G. Always overwrite the prior result.
@@ -131,15 +79,12 @@ static void wk_arm_locked(WkFrame *frame, WkTask *target, WkBatch *batch) {
 /* Only generated ordinary captured Join. Input T/F storage is fresh and
  * zeroed. The caller still owns the captures until registry publication.
  * No W5 start, raw/packet handoff or serial producer can use this path. */
-typedef enum {
-    WK_CALLER_OWNS,       /* no receipt/debt/release */
-    WK_TAKEN_REJECTED,    /* real receipt; run release-only + fail, no charge */
-    WK_TICKET_ADMITTED    /* one charge across ALL subsequent re-arms */
-} WkAdmission;
-
 static WkAdmission wk_take_join_locked(WkFrame *frame, WkTask *creator, WkBatch *batch) {
     WkTask *task = frame->task;
-    if (!task || !frame->entry || frame->pc || frame->admitted || frame->target_link ||
+    if (!batch || wk_batch_pending(batch) || fs_live_resume < 0 ||
+        fs_live_resume > WANG_MAX_RESUMABLE_TASKS || fs_pending_workers < fs_live_resume ||
+        fs_pending_workers == 0x7fffffffffffffffll ||
+        !task || !frame->entry || frame->pc || frame->admitted || frame->target_link ||
         frame->dormant_link || task->detached || task->parent || task->body_finished ||
         task->done || wk_find_task_locked((WkI64)(WkU64)task) ||
         wk_resume_plan(frame->sites, frame->targets, frame->edges,

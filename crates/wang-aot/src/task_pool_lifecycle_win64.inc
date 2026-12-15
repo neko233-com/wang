@@ -42,6 +42,11 @@ static struct {
     CONDITION_VARIABLE alarm;   /* supervisor only */
     volatile LONG retire;       /* the original wk_pool_serve handshake */
     WkLifeSlot supervisor;
+    /* Sole watcher, after sealing Q and until a verified physical join.
+     * No stack-only orphan owner. On refusal keep both the exact unstarted
+     * suffix and any in-progress terminal transfer; never retry either. */
+    WkQueueNode *unstarted;
+    WkBatch disposition;
     WkLifeSlot slots[WK_LIFE_MAX];
     unsigned count;
     int started, listening, open, launching, sealed, stop;
@@ -113,12 +118,14 @@ static int wk_life_captured_locked(WkWork work) {
  * dequeues under G -> Q, exclusively claim whatever is STILL queued,
  * and leave active leases to their original receivers. Never enter G
  * while holding Q. No new queue, replay, mock dispatch or body. */
+static void wk_flush_join_v1(WkBatch *batch);
 static WkStatus wk_life_take_unstarted(void) {
-    WkQueueNode *head = NULL;
+    WkBatch *batch = &wk_life.disposition;
     WkStatus status = wk_ok();
     wk_exec_lock(wk_graph_key());
     AcquireSRWLockExclusive(&wk_pool_q.lock);
-    if (wk_life.failure.site == WK_SITE_OK || wk_life.open ||
+    if (wk_life.unstarted || wk_batch_pending(batch) ||
+        wk_life.failure.site == WK_SITE_OK || wk_life.open ||
         (!wk_pool.unsettled && !wk_pool.closed) ||
         wk_pool.queued > WANG_MAX_RESUMABLE_TASKS) {
         status = wk_pool_error(WK_SITE_CONTRACT);
@@ -134,7 +141,7 @@ static WkStatus wk_life_take_unstarted(void) {
             /* Corruption or unsupported producer: do not guess ownership. */
             status = wk_pool_error(WK_SITE_CONTRACT);
         } else {
-            head = wk_pool.head;
+            wk_life.unstarted = wk_pool.head;
             wk_pool.head = wk_pool.tail = NULL;
             wk_pool.queued = 0;
             WakeAllConditionVariable(&wk_pool_q.changed);
@@ -143,18 +150,19 @@ static WkStatus wk_life_take_unstarted(void) {
     ReleaseSRWLockExclusive(&wk_pool_q.lock);
     wk_exec_unlock(wk_graph_key());
 
-    WkBatch batch = {0};
-    while (head) {
-        WkQueueNode *node = head;
+    if (status.site != WK_SITE_OK) return status;
+    while (wk_life.unstarted) {
+        WkQueueNode *node = wk_life.unstarted;
         WkFrame *frame = node->work.frame;
-        head = node->next;
+        wk_life.unstarted = node->next;
         wk_exec_free(node);
-        /* This job crossed acceptance but NEVER entered a worker.
-         * Infrastructure failure: release captured owners once, then
-         * real Failed publication. No physical return for a non-turn. */
-        wk_dispose_join(frame, 1, &batch);
+        /* Accepted but never dequeued. No physical R to manufacture.
+         * Both locks are dropped and the original remainder is durable. */
+        if (wk_dispose_join(frame, WK_TICKET_ADMITTED, 1, batch) == WK_TERM_UNRESOLVED)
+            return wk_pool_error(WK_SITE_CONTRACT);
     }
-    wk_flush(&batch); /* admissions remain sealed, including cascaded ready */
+    wk_flush_join_v1(batch); /* sealed supply rejects any cascaded ready */
+    if (wk_batch_pending(batch)) status = wk_pool_error(WK_SITE_CONTRACT);
     return status;
 }
 
@@ -463,6 +471,7 @@ static WkLifeEnd wk_life_shutdown(WkU64 until) {
         InterlockedCompareExchange(&wk_life.retire, 0, 0) == 2 &&
         wk_pool.closed && !wk_pool.unsettled && !wk_pool.retire && !wk_pool.workers &&
         !wk_pool.idle && !wk_pool.active && !wk_pool.queued && !wk_pool.head && !wk_pool.tail &&
+        !wk_life.unstarted && !wk_batch_pending(&wk_life.disposition) &&
         !fs_pending_workers && !fs_live_resume && !fs_dormant_resumes;
     if (!end.quiet && end.first.site == WK_SITE_OK) end.first = wk_pool_error(WK_SITE_CONTRACT);
     ReleaseSRWLockExclusive(&wk_pool_q.lock);

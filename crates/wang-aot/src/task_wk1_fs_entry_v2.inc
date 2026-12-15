@@ -64,15 +64,26 @@ static int wk_fs_join_source_locked_v2(const WkFsJoinSourceV2 *source, WkTask *c
  * lists. Zero stamp, no retained handle, no work, no physical proof,
  * no attempted turn. Never pass this record to a receiver. The same
  * quarantine latch also blocks any subsequent physical submissions. */
-static void wk_fs_hold_post_locked_v2(WkFsCustodyV2 *post, WkFsJoinV2 *out) {
+static void wk_fs_hold_post_locked_v2(WkFsCustodyV2 *post, WkStatus *status, int *held) {
     WkStatus fault = wk_fs_contract();
     post->kind = WK_FS_V2_HELD_BATCH;
-    post->first = wk_first_status(out->status, fault);
+    post->first = wk_first_status(*status, fault);
     post->next = wk_fs_quarantine_v2;
     wk_fs_quarantine_v2 = post;
-    out->status = post->first;
-    out->held = 1;
+    *status = post->first;
+    *held = 1;
     wk_exec_note(fault);
+}
+
+/* Settle one already enrolled N-only post. No new authorization, no
+ * acknowledgement when release/sweep or either list remains unsettled. */
+static void wk_fs_end_post_v2(WkFsCustodyV2 *post, WkStatus *status, int *held) {
+    wk_exec_lock(wk_graph_key());
+    if (!wk_fs_outstanding_v2 || wk_fs_pending_v1(&post->pending))
+        wk_fs_hold_post_locked_v2(post, status, held);
+    else
+        --wk_fs_outstanding_v2;
+    wk_exec_unlock(wk_graph_key());
 }
 
 typedef enum {
@@ -119,7 +130,7 @@ static WkFsPostV2 wk_fs_first_locked_v2(const WkFsJoinSourceV2 *source, WkTask *
     if (!wk_fs_pending_v1(pending)) return WK_FS_POST_UNPREPARE; /* parked by wk_take_join_locked */
     if (pending->ready != frame || frame->next || !wk_join_head_locked_v1(pending, 1)) {
         ++wk_fs_outstanding_v2;
-        wk_fs_hold_post_locked_v2(post, out);
+        wk_fs_hold_post_locked_v2(post, &out->status, &out->held);
         return WK_FS_POST_UNPREPARE;
     }
 
@@ -182,15 +193,51 @@ static WkFsJoinV2 wk_fs_register_join_v2(const WkFsJoinSourceV2 *source,
         if (record) wk_exec_free(record);
     } else if (action == WK_FS_POST_DISPOSE) {
         wk_graph_note(out.status);
-        wk_dispose_join(frame, 1, &post->pending);
-        wk_drain_join_ready(&post->pending, wk_exec_submit_locked_v2);
-        wk_exec_lock(wk_graph_key());
-        if (!wk_fs_outstanding_v2 || wk_fs_pending_v1(&post->pending))
-            wk_fs_hold_post_locked_v2(post, &out);
-        else
-            --wk_fs_outstanding_v2;
-        wk_exec_unlock(wk_graph_key());
+        if (wk_dispose_join(frame, out.admission, 1, &post->pending) != WK_TERM_UNRESOLVED)
+            wk_drain_join_ready(&post->pending, wk_exec_submit_locked_v2);
+        wk_fs_end_post_v2(post, &out.status, &out.held);
     }
     if (scratch && !out.held) wk_exec_free(scratch);
+    return out;
+}
+
+/* Same synchronous checked callback as registration. Requires a genuine
+ * registered task OR borrowed, executor-issued same-mode token. Reserve
+ * N-only custody BEFORE accepting cancellation, independently of parent R.
+ * No root authority, physical transfer or token ownership is inferred. */
+static WkCancellation wk_fs_cancel_v2(const WkFsJoinSourceV2 *source,
+                                      WkTask *task, WkI64 token) {
+    WkCancellation out = {WK_REQUEST_REFUSED, wk_fs_contract(), 0};
+    if (!source || source->root || !source->incumbent ||
+        !wk_turn_matches_v1(source->receiver, source->borrow, WK_V1_CLAIMED))
+        return out;
+    void *scratch = 0;
+    out.status = wk_exec_alloc_zero(sizeof(WkFsCustodyV2), &scratch);
+    if (out.status.site != WK_SITE_OK) return out;
+    WkFsCustodyV2 *post = scratch;
+    WkTask *current = 0;
+    int enrolled = 0;
+    out.status = wk_exec_current(&current);
+    if (out.status.site == WK_SITE_OK) {
+        wk_exec_lock(wk_graph_key());
+        if (!wk_fs_join_source_locked_v2(source, current))
+            out.status = wk_fs_contract();
+        else if (wk_fs_quarantine_v2 || wk_fs_outstanding_v2 >= WK_FS_CUSTODY_LIMIT_V2)
+            out.status = wk_fault(WK_SITE_QUEUE, WK_INTERNAL, 0, 0);
+        else {
+            ++wk_fs_outstanding_v2;
+            enrolled = 1;
+            out.request = wk_request_owned_locked(task, token, &post->pending);
+            if (out.request == WK_REQUEST_REFUSED || out.request == WK_REQUEST_HELD)
+                out.status = wk_fs_contract();
+        }
+        wk_exec_unlock(wk_graph_key());
+    }
+    if (enrolled) {
+        if (out.request == WK_REQUEST_APPLIED)
+            wk_drain_cancelled(&post->pending, out.request);
+        wk_fs_end_post_v2(post, &out.status, &out.held);
+    }
+    if (!out.held) wk_exec_free(scratch);
     return out;
 }
