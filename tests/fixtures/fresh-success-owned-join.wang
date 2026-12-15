@@ -1,0 +1,33 @@
+fn wait_for_release(started: Channel<bool>, release: Channel<bool>) {
+    started.Send(true);
+    Assert(release.Receive());
+}
+
+fn report_completion(target: Task, report: Channel<bool>) {
+    let ok = target.Join();
+    report.Send(ok);
+}
+
+fn release_peer(release: Channel<bool>) {
+    release.Send(true);
+}
+
+fn main() -> int32 {
+    let started: Channel<bool> = Channel.Create(1);
+    let release: Channel<bool> = Channel.Create(1);
+    let report: Channel<bool> = Channel.Create(1);
+    let target = Task.Launch(wait_for_release, started, release);
+    Assert(started.Receive());
+    let alias = target;
+    let observer = Task.Launch(report_completion, alias, report);
+    let independent = Task.Launch(release_peer, release);
+
+    Assert(report.Receive());
+    Assert(target.Join());
+    Assert(alias.Join());
+    Assert(alias.IsCompleted());
+    Assert(observer.Join());
+    Assert(independent.Join());
+    AssertEq(report.Len(), 0);
+    return 37;
+}

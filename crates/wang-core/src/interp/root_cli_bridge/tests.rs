@@ -955,3 +955,63 @@ fn checked_task_two_distinct_arcs_keep_one_offer_each_and_aliases_fall_back() {
     assert_eq!(root.finish(ROOT_ERROR_GRACE).unwrap(), 0);
     completed(&ledger);
 }
+
+// A non-owner queue reference survives return, so closing the sender by
+// dropping the final scheduler Arc cannot masquerade as a worker join.
+#[test]
+fn successful_fresh_root_joins_owned_pool_after_join_delivery() {
+    use crate::builtins::{probe_task_registry, TaskOutcome};
+    use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
+
+    let live = source(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fresh-success-owned-join.wang",
+    )));
+    let archive = cold(&live);
+    let allowed = policy(&live);
+    let mut previous = None;
+    for (program, policy) in [(&live, Some(&allowed)), (&archive, None)] {
+        let mut witness = None;
+        let root = armed(program, policy).with_join_witness(&mut witness).invoke();
+        let ledger = witness.expect("fresh root admission");
+        let queue = root.vm.scheduler.as_ref().unwrap().queue().clone();
+        let identity = queue.identity();
+        assert_ne!(previous, Some(identity));
+        previous = Some(identity);
+        // Exercise the existing growth gate only after the two-worker
+        // witness has forced a real park and delivered its suffix.
+        queue.grow();
+        let (result, joins) = root.finish_with_worker_joins(ROOT_ERROR_GRACE);
+        assert_eq!(result.unwrap(), 37);
+        assert_eq!(joins, Some((3, 0)));
+        assert_eq!(Arc::strong_count(&queue), 1);
+        let (reserved, live, events) = ledger.snapshot();
+        assert_eq!((reserved, live), (0, 0), "no grace polling after return");
+        let ids: Vec<_> = events.iter().filter_map(|event| match *event {
+            Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(id),
+            _ => None,
+        }).collect();
+        let [_, observer, _] = ids.as_slice() else { panic!("three ordinary tasks") };
+        let exactly_once = |wanted: Event| {
+            assert_eq!(events.iter().filter(|seen| **seen == wanted).count(), 1);
+        };
+        exactly_once(Event::JoinParked(*observer));
+        exactly_once(Event::JoinSuffix(*observer));
+        for id in ids {
+            exactly_once(Event::Terminal(id, TaskOutcome::Completed));
+            exactly_once(Event::BodyRetired(id));
+            exactly_once(Event::Retired(id));
+        }
+        // Worker ownership is not the lifetime of observed task handles.
+        assert_eq!(probe_task_registry(identity), (0, 3, 0, 0));
+    }
+}
+
+#[test]
+fn successful_fresh_root_without_work_does_not_create_a_pool() {
+    let program = source("fn main() -> int32 { return 17; }");
+    let root = armed(&program, None).invoke();
+    assert!(root.vm.scheduler.is_none());
+    let (result, joins) = root.finish_with_worker_joins(ROOT_ERROR_GRACE);
+    assert_eq!(result.unwrap(), 17);
+    assert_eq!(joins, None);
+}
