@@ -5,4 +5,4 @@
 
 ## 2. Windows proof
 
-- [ ] Verify the bounded native-link transcript against the exact shared Windows candidate, without executing any linked image.
+- [x] Verify the bounded native-link transcript against the exact shared Windows candidate, without executing any linked image.

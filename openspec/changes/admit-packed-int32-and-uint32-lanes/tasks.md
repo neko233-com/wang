@@ -5,6 +5,6 @@
 
 ## 2. Validation
 
-- [ ] Run just the new Core checker/IR and AOT structural checks.
-- [ ] Check the exact healthy source / isolated ABI2 / genuinely linked Win64 PE output.
-- [ ] Validate the dedicated OpenSpec change.
+- [x] Run just the new Core checker/IR and AOT structural checks.
+- [x] Check the exact healthy source / isolated ABI2 / genuinely linked Win64 PE output.
+- [x] Validate the dedicated OpenSpec change.

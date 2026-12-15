@@ -1,4 +1,6 @@
-# Scoped Windows verification plan
+# Scoped Windows verification
+
+Passed on the combined W84 Windows x64 candidate. The two selected Rust cases, all five application stages and the dedicated strict check are recorded in [W84 verification](../../../docs/windows-w84-validation.md).
 
 1. Core `ir::packed_list::tests::packed_integer_owners_keep_exact_birth_types_and_the_shared_slot_limit`: positive checked owner identity across mixed and same-type frames and checker-only refusals for wrong element, third owner, and growth through an actively borrowed alias.
 2. AOT `packed_list::integer_lane_tests::packed_integer_scalar_carriers_use_the_shared_word_and_extend_by_type`: the live lowering emits one I32 word, sign-/zero-extends by checked element and compiles to real AMD64, with the same checked positive program emitted to COFF. No old structural test or program replay.

@@ -830,6 +830,10 @@
 
 [W83 本机证据](docs/windows-w83-validation.md)记录六项并行改动、同源 Windows CLI/Host/Embed 构建、五项 Rust 定向用例、四份程序的源码／隔离 ABI 2／真实 Win64 PE 分别对拍、托管子句柄保留及两项局部严格规范。总进度估算 76.56%，Windows 核心 98.40%，完整基础契约 7/25；未跑 GitHub Actions、整仓、正式安装或其他平台。
 
+### W84 · Foshan / Windows x64
+
+[W84 本机证据](docs/windows-w84-validation.md)记录六项并行改动、同源 Windows 构建、六项 Rust 定向用例、三份程序三路对拍、两路 VM 任务消费者、真实托管存档和两项局部规范。保留 Core 原始通过、私有输出语法检查拒绝和后续仅运行原先未启动的 AOT／CLI；未重编或重跑已通过的 Core。总进度估算 76.79%，Windows 核心 98.60%，完整基础契约 7/25。未跑 GitHub Actions、整仓、正式安装或其他平台。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
