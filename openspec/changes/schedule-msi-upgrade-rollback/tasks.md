@@ -5,5 +5,5 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Run the source-only XML fixture and validate the OpenSpec change.
+- [x] 2.1 Run the source-only XML fixture and validate the OpenSpec change.
 - [ ] 2.2 Check the built package sequence and run approved install, upgrade, fault/rollback and uninstall cases in a disposable Windows guest.
