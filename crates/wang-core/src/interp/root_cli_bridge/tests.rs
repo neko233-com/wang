@@ -365,3 +365,53 @@ fn fresh_main_cancel_linked_join_observer_retires_without_touching_peer() {
     assert_eq!(probe_resume(peer), (0, false, false));
     assert_eq!(probe_resume(observer), (0, true, false));
 }
+
+#[test]
+fn quiet_fresh_root_error_joins_its_ordinary_worker_pool() {
+    use crate::builtins::{probe_resume, TaskOutcome};
+    use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
+
+    let checked = source(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fresh-root-close-worker.wang",
+    )));
+    let allowed = policy(&checked);
+    assert!(Eligibility::prove(&checked).is_ok());
+    let mut receipt = None;
+    let root = armed(&checked, Some(&allowed)).with_join_witness(&mut receipt).invoke();
+    let first = checked_error(&root.state, &checked);
+    let ledger = receipt.expect("the real fresh root must have armed");
+    let (reserved, live, pending) = ledger.snapshot();
+    assert_eq!((reserved, live), (0, 1), "worker must still owe its retirement");
+    let worker = pending.iter().filter_map(|event| match *event {
+        Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(id),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let [worker] = worker.as_slice() else { panic!("expected one owned ordinary worker") };
+    assert!(pending.contains(&Event::Running(*worker)));
+
+    // Keep a non-owner reference: dropping the last Arc cannot masquerade
+    // as closing the sender and joining actual OS worker handles.
+    let handle = root.vm.scheduler.as_ref().unwrap().queue().clone();
+    let (result, joined) = root.finish_with_worker_joins(ROOT_ERROR_GRACE);
+    let Err(FreshCliFailure::Run(diagnostics)) = result else {
+        panic!("quiet cleanup must not turn the root error into success");
+    };
+    let [diagnostic] = diagnostics.as_slice() else { panic!("expected the original diagnostic") };
+    assert_first(diagnostic, &first);
+    assert_eq!(joined, Some((2, 0)));
+    assert_eq!(Arc::strong_count(&handle), 1);
+    drop(handle);
+
+    let (reserved, live, completed) = ledger.snapshot();
+    assert_eq!((reserved, live), (0, 0));
+    let once = |event: Event| {
+        let mut found = completed.iter().enumerate().filter(|(_, seen)| **seen == event);
+        let at = found.next().expect("expected real retirement event").0;
+        assert!(found.next().is_none(), "duplicated retirement event");
+        at
+    };
+    let terminal = once(Event::Terminal(*worker, TaskOutcome::Cancelled));
+    let body = once(Event::BodyRetired(*worker));
+    assert!(terminal < body && body < once(Event::Retired(*worker)));
+    assert_eq!(probe_resume(*worker), (0, true, false));
+}

@@ -1,0 +1,16 @@
+fn worker(ready: Channel<bool>) {
+    ready.Send(true);
+    // Independent finite exit if the owner in the fixture cannot close.
+    Time.SleepMs(3000);
+}
+
+fn stop() {
+    Assert(false);
+}
+
+fn main() {
+    let ready: Channel<bool> = Channel.Create(1);
+    Task.Launch(worker, ready);
+    Assert(ready.Receive());
+    stop();
+}
