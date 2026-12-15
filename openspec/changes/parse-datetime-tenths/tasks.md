@@ -6,6 +6,8 @@
 
 ## 2. Focused Windows evidence
 
-- [ ] 2.1 Confirm the embedded datetime source, check only the touched Wang files for style and run the scoped datetime test group in VM and native modes.
-- [ ] 2.2 Compare every transcript row in source VM, cold ABI2 without source, and the direct self-linked Win64 PE.
-- [ ] 2.3 Validate this change and the stdlib-datetime specification in strict mode and record artifact evidence. Refusals remain static checks only.
+- [x] 2.1 Confirm the embedded datetime source, check only the touched Wang files for style and run the scoped datetime test group in VM and native modes.
+- [x] 2.2 Compare every transcript row in source VM, cold ABI2 without source, and the direct self-linked Win64 PE.
+- [x] 2.3 Validate this change and the stdlib-datetime specification in strict mode and record artifact evidence. Refusals remain static checks only.
+
+[Scoped Windows evidence](verification.md)
