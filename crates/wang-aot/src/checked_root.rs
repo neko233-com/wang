@@ -1,6 +1,9 @@
 //! Whole-image eligibility for a single ordinary Win64 FS deadline owner.
-//! This is compiler evidence, NOT an executable grant. There is no import or
-//! dispatch change until the runtime can return every admitted obligation.
+//! This is compiler evidence, NOT an executable grant. The ordinary path
+//! still uses compatibility imports, declarations and cache identities.
+//! An explicit checked selection requires the narrower entry contract below.
+
+pub(crate) mod emit;
 
 use super::{AotCompiler, CheckedProject, FnDef, Res, Type};
 use wang_core::ast::{Expr, ExprId, ExprKind, Stmt, StrSeg, TypeRefKind};
@@ -10,8 +13,32 @@ use wang_core::ir::{
 };
 use wang_core::types::IntTy;
 
+// Compatibility proof NEVER selects an aborting entry. The explicit
+// selector can admit a checked root fault as a distinct final operation.
+#[derive(Clone, Copy)]
+enum ProofDomain {
+    Ordinary,
+    Abort,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RootEnd {
+    Return,
+    Abort { call: ExprId, argument: ExprId, text: String },
+}
+
+impl RootEnd {
+    fn domain(&self) -> ProofDomain {
+        match self {
+            Self::Return => ProofDomain::Ordinary,
+            Self::Abort { .. } => ProofDomain::Abort,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct RootPlan {
+    end: RootEnd,
     entry: String,
     worker: String,
     timer: ExprId,
@@ -32,6 +59,10 @@ impl RootPlan {
     /// the exact call graph, disagreement with checked identities is an error,
     /// including on a native-cache hit. No lookup by user function spelling.
     pub(super) fn checked(c: &AotCompiler<'_>) -> Result<Option<Self>, String> {
+        Self::checked_for(c, ProofDomain::Ordinary)
+    }
+
+    fn checked_for(c: &AotCompiler<'_>, domain: ProofDomain) -> Result<Option<Self>, String> {
         let p = c.program;
         if !c.self_link_win64 || c.hosted_win64_leaf || c.test_mode || c.runtime.plugin.is_some()
             || !c.pruned_names.is_empty() || !c.pruned_packages.is_empty()
@@ -45,7 +76,7 @@ impl RootPlan {
         if !plain(main) || main.is_async || !main.params.is_empty() {
             return Ok(None);
         }
-        let Some(sites) = root_sites(p, main)? else { return Ok(None) };
+        let Some(sites) = root_sites(p, main, domain)? else { return Ok(None) };
         let Some(Res::FnRef { module, name }) = p.resolutions.get(sites.function.id as usize)
             else { return Err(CONTRADICTION.into()) };
         if *module != main.module {
@@ -103,6 +134,7 @@ impl RootPlan {
             return Err(CONTRADICTION.into());
         }
         let proof = Self {
+            end: sites.end,
             entry,
             worker: key,
             timer: sites.timer.id,
@@ -118,6 +150,13 @@ impl RootPlan {
         let mut ids = std::collections::HashSet::new();
         if !proof.roles().all(|id| ids.insert(id)) {
             return Err(CONTRADICTION.into());
+        }
+        if let RootEnd::Abort { call, argument, .. } = &proof.end {
+            // Body-fault operands must be distinct from every capability
+            // site. They are NOT new roles in the 80-byte runtime image.
+            if !ids.insert(*call) || !ids.insert(*argument) {
+                return Err(CONTRADICTION.into());
+            }
         }
         Ok(Some(proof))
     }
@@ -143,10 +182,83 @@ impl RootPlan {
     }
 
     pub(super) fn verify(&self, compiler: &AotCompiler<'_>) -> Result<(), String> {
-        if Self::checked(compiler)?.as_ref() != Some(self) {
+        if Self::checked_for(compiler, self.end.domain())?.as_ref() != Some(self) {
             return Err(CONTRADICTION.into());
         }
         Ok(())
+    }
+}
+
+// ENTRY_V1 has only a timer, one PC, and an optional final operation.
+// This is deliberately narrower than the ordinary cache classification.
+// In particular it cannot reach general numeric guards, formatting effects,
+// arbitrary callbacks, or another user function from an error path.
+impl RootPlan {
+    fn admit_entry(&self, c: &AotCompiler<'_>) -> Result<(), String> {
+        const UNSUPPORTED: &str = "checked task root requires one literal deadline, one discarded resumable start and one captured Join with scalar terminal arms; an aborting root requires integer output on both arms";
+        let p = c.program;
+        let root = p.functions.get(&self.entry).ok_or(CONTRADICTION)?;
+        let body = executable_body(p, root).map_err(|e| e.to_string())?.ok_or(CONTRADICTION)?;
+        let sites = root_sites(p, root, self.end.domain())?.ok_or(CONTRADICTION)?;
+        let tail = usize::from(self.cancel.is_some() || self.end != RootEnd::Return);
+        let Some(prefix) = body.instructions.len().checked_sub(2 + tail)
+            else { return Err(CONTRADICTION.into()) };
+        if !matches!(&body.instructions[prefix + 1].op, Statement::Evaluate(_)) {
+            return Err(UNSUPPORTED.into());
+        }
+        let literal = match (&body.instructions[..prefix], &sites.delay.kind) {
+            ([], ExprKind::Int(_)) => sites.delay,
+            ([first], ExprKind::Ident(local)) => match &first.op {
+                Statement::Bind { name, init } if name == local
+                    && matches!(p.resolutions.get(self.delay as usize), Some(Res::None))
+                    && matches!(ty(p, init), Some(Type::Int(IntTy::I32) | Type::LitInt(_))) => init,
+                _ => return Err(UNSUPPORTED.into()),
+            },
+            _ => return Err(UNSUPPORTED.into()),
+        };
+        // Out-of-range Task.AfterMs is a real Failed handle. Do not
+        // reinterpret a legal int32 literal as an admission guarantee.
+        if !matches!(&literal.kind, ExprKind::Int(ms) if i32::try_from(*ms).is_ok())
+            || !matches!(p.resolutions.get(literal.id as usize), Some(Res::None))
+        {
+            return Err(UNSUPPORTED.into());
+        }
+        let worker = p.functions.get(&self.worker).ok_or(CONTRADICTION)?;
+        let body = executable_body(p, worker).map_err(|e| e.to_string())?.ok_or(CONTRADICTION)?;
+        let [first, last] = body.instructions.as_ref() else { return Err(UNSUPPORTED.into()) };
+        let Statement::Bind { name, init } = &first.op else { return Err(CONTRADICTION.into()) };
+        let Statement::Branch { condition, if_true, if_false: Some(other) } = &last.op
+            else { return Err(UNSUPPORTED.into()) };
+        // Never have a root and its worker both emitting diagnostics.
+        // Both possible terminal arms are inspected, even for a long delay.
+        let allow_worker_fault = self.end == RootEnd::Return;
+        if init.id != self.wait || !matches!(&condition.kind, ExprKind::Ident(n) if n == name)
+            || !matches!(p.resolutions.get(condition.id as usize), Some(Res::None))
+            || !entry_arm(p, if_true, allow_worker_fault)
+            || !entry_arm(p, other, allow_worker_fault)
+        {
+            return Err(UNSUPPORTED.into());
+        }
+        Ok(())
+    }
+}
+
+fn entry_arm(p: &CheckedProject, body: &wang_core::ir::Body, allow_fault: bool) -> bool {
+    let [only] = body.instructions.as_ref() else { return false };
+    let Statement::Evaluate(e) = &only.op else { return false };
+    let Some(call) = resolved(p, e) else { return false };
+    let [value] = call.arguments() else { return false };
+    if !matches!(p.resolutions.get(value.id as usize), Some(Res::None)) {
+        return false;
+    }
+    match (call.target, &value.kind) {
+        (CallTarget::Builtin("Io.Println"), ExprKind::Int(n)) =>
+            i32::try_from(*n).is_ok() && matches!(ty(p, value),
+                Some(Type::Int(IntTy::I32) | Type::LitInt(_))),
+        (CallTarget::Builtin("Panic"), ExprKind::Str(parts)) if allow_fault =>
+            ty(p, value) == Some(&Type::Str) && matches!(parts.as_slice(), [StrSeg::Text(s)]
+                if !s.is_empty() && s.len() <= 96 && s.bytes().all(|n| (32..=126).contains(&n))),
+        _ => false,
     }
 }
 
@@ -172,6 +284,7 @@ fn local_task(p: &CheckedProject, e: &Expr, binding: &str) -> bool {
 }
 
 struct RootSites<'a> {
+    end: RootEnd,
     timer: &'a Expr,
     delay: &'a Expr,
     launch: &'a Expr,
@@ -189,7 +302,9 @@ fn expression(inst: &Instruction) -> Option<&Expr> {
 
 /// No aliases, escapes, other observers or hidden launch sites. The AST
 /// retains mutability, while the cached executable body is what AOT emits.
-fn root_sites<'a>(p: &'a CheckedProject, f: &'a FnDef) -> Result<Option<RootSites<'a>>, String> {
+fn root_sites<'a>(
+    p: &'a CheckedProject, f: &'a FnDef, domain: ProofDomain,
+) -> Result<Option<RootSites<'a>>, String> {
     let source = &f.body.as_ref().ok_or(CONTRADICTION)?.stmts;
     let body = executable_body(p, f).map_err(|e| e.to_string())?.ok_or(CONTRADICTION)?;
     if body.instructions.len() != source.len() {
@@ -240,9 +355,9 @@ fn root_sites<'a>(p: &'a CheckedProject, f: &'a FnDef) -> Result<Option<RootSite
     if !local_task(p, capture, name) {
         return Err(CONTRADICTION.into());
     }
-    let cancel = match rest {
-        [] => None,
-        [last] => {
+    let (cancel, end) = match (domain, rest) {
+        (ProofDomain::Ordinary, []) => (None, RootEnd::Return),
+        (ProofDomain::Ordinary, [last]) => {
             let Some(e) = expression(last) else { return Ok(None) };
             let Some(call) = resolved(p, e) else { return Ok(None) };
             let receiver = match (call.target, call.arguments()) {
@@ -256,11 +371,54 @@ fn root_sites<'a>(p: &'a CheckedProject, f: &'a FnDef) -> Result<Option<RootSite
             if !local_task(p, receiver, name) || ty(p, e) != Some(&Type::Bool) {
                 return Err(CONTRADICTION.into());
             }
-            Some((e.id, receiver.id))
+            (Some((e.id, receiver.id)), RootEnd::Return)
+        }
+        (ProofDomain::Abort, [last]) => {
+            // No scalar guard, other effect or opportunity to signal an
+            // earlier root error. Prove the three exact source statements
+            // against the lowered body; never match a name or test value.
+            if source.len() != 3 || !matches!(&next.op, Statement::Evaluate(_)) {
+                return Ok(None);
+            }
+            let ExprKind::Int(ms) = &delay.kind else { return Ok(None) };
+            if *ms <= 0 || wang_core::ir::task_delay_ms(*ms).is_none() {
+                return Ok(None);
+            }
+            let Statement::Evaluate(fault) = &last.op else { return Ok(None) };
+            let Some(site) = resolved(p, fault) else { return Ok(None) };
+            let (CallTarget::Builtin("Panic"), [value]) = (site.target, site.arguments())
+                else { return Ok(None) };
+            let ExprKind::Str(parts) = &value.kind else { return Ok(None) };
+            let [StrSeg::Text(text)] = parts.as_slice() else { return Ok(None) };
+            if text.is_empty() || text.len() > 96 || !text.bytes().all(|n| (32..=126).contains(&n)) {
+                return Ok(None);
+            }
+            if ty(p, fault) != Some(&Type::Void) || ty(p, value) != Some(&Type::Str)
+                || !matches!(p.resolutions.get(value.id as usize), Some(Res::None))
+            {
+                return Err(CONTRADICTION.into());
+            }
+            // The checked body is cached. Re-bind the two literal operands
+            // to the original AST as well, before emitting a diagnostic.
+            let (Stmt::Let { init, .. }, Stmt::Expr(panic)) = (&source[0], &source[2])
+                else { return Err(CONTRADICTION.into()) };
+            let after = resolved(p, init).ok_or(CONTRADICTION)?;
+            let original = resolved(p, panic).ok_or(CONTRADICTION)?;
+            let (CallTarget::Builtin("Task.AfterMs"), [duration]) = (after.target, after.arguments())
+                else { return Err(CONTRADICTION.into()) };
+            let (CallTarget::Builtin("Panic"), [arg]) = (original.target, original.arguments())
+                else { return Err(CONTRADICTION.into()) };
+            if duration.id != delay.id || !matches!(&duration.kind, ExprKind::Int(n) if n == ms)
+                || arg.id != value.id || !matches!(&arg.kind, ExprKind::Str(s)
+                    if matches!(s.as_slice(), [StrSeg::Text(t)] if t == text))
+            {
+                return Err(CONTRADICTION.into());
+            }
+            (None, RootEnd::Abort { call: fault.id, argument: value.id, text: text.clone() })
         }
         _ => return Ok(None),
     };
-    Ok(Some(RootSites { timer, delay, launch, function, capture, cancel }))
+    Ok(Some(RootSites { end, timer, delay, launch, function, capture, cancel }))
 }
 
 /// Inspect all operands, including both arms of short-circuit expressions.
@@ -347,7 +505,9 @@ mod tests {
         for name in ["wang_task_after_ms", "wang_task_spawn_resumable", "wang_task_drain"] {
             assert!(imports.contains(name), "missing compatibility import {name}");
         }
-        assert!(!imports.iter().any(|name| name.starts_with("wang_task_run_root")));
+        assert!(!imports.iter().any(|name|
+            name.starts_with("wang_task_run_root") || name.starts_with("wang_fs_root_")
+        ));
         assert!(file.symbols().any(|s| s.is_definition() && s.name().ok() == Some("main")));
     }
 

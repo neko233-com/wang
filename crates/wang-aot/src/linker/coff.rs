@@ -14,6 +14,8 @@ use crate::AotError;
 
 mod reach;
 mod relocations;
+mod checked_fs;
+pub use checked_fs::build_checked_task_root;
 
 fn put16(buf: &mut [u8], at: usize, v: u16) {
     buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
