@@ -9,6 +9,9 @@ use crate::loader::{self, ConsumedConfig};
 use crate::manifest::Project;
 use crate::source::{Diagnostic, Severity};
 
+mod portable;
+pub use portable::{query_portable, PortableGraph};
+
 #[derive(Serialize)]
 pub struct Graph {
     entry: String,
