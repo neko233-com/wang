@@ -1,0 +1,12 @@
+pub class Cell<Coordinate, Occupied> {
+    readonly occupied: Occupied;
+    readonly coordinate: Coordinate;
+
+    pub fn Coordinate() -> Coordinate {
+        return self.coordinate;
+    }
+
+    pub fn Occupied() -> Occupied {
+        return self.occupied;
+    }
+}

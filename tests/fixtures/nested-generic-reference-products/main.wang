@@ -1,0 +1,44 @@
+import "west.wang" as west;
+import "east.wang" as east;
+
+class TilePair<Left, Right> {
+    readonly right: Right;
+    readonly left: Left;
+
+    fn LeftCell() -> Left {
+        return self.left;
+    }
+
+    fn RightCell() -> Right {
+        return self.right;
+    }
+}
+
+fn mark(label: int32, coordinate: int32) -> int32 {
+    Io.Println(label);
+    return coordinate;
+}
+
+fn main() {
+    let pair = new TilePair {
+        left: new west.Cell { coordinate: mark(11, -12), occupied: true },
+        right: new east.Cell { occupied: false, coordinate: mark(22, 34) },
+    };
+    let from_west = pair.LeftCell();
+    let from_east = pair.RightCell();
+    Io.Println(from_west.Coordinate());
+    Io.Println(from_east.Coordinate());
+    Io.Println(from_west.Occupied());
+    Io.Println(from_east.Occupied());
+
+    let west_next = new west.Cell { coordinate: -55, occupied: false };
+    let east_next = new east.Cell { occupied: true, coordinate: 66 };
+    let reversed = new TilePair { left: east_next, right: west_next };
+    let same = new TilePair { right: east_next, left: west_next };
+    let reversed_first = reversed.LeftCell();
+    let reversed_second = reversed.RightCell();
+    Io.Println(reversed_first.Coordinate());
+    Io.Println(reversed_second.Coordinate());
+    Io.Println(same.left.coordinate);
+    Io.Println(same.right.coordinate);
+}
