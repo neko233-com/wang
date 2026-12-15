@@ -6,8 +6,8 @@
 
 ## 2. Windows evidence
 
-- [ ] Run the single focused three-test Windows hosted request group with exact archive-free provenance.
-- [ ] Validate the change and canonical hot-reload spec in strict mode, and record actual results.
+- [x] Run the single focused three-test Windows hosted request group with exact archive-free provenance.
+- [x] Validate the change and canonical hot-reload spec in strict mode, and record actual results.
 
 ## 3. Outside this change
 
