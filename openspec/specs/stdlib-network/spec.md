@@ -178,3 +178,17 @@ Windows x64 和 Linux x86_64 原生网络 MUST 使用有类型、递增且关闭
 #### Scenario: 关闭、重新分配与数据报
 - **WHEN** 关闭第一个套接字，创建第二个，将长报文读入其子视图后再接收一条消息
 - **THEN** 新编号大于旧编号，接收窗口以外字节保持不变，后一条消息单独返回，使用旧编号报错。
+
+### Requirement: Checked synchronous TCP send windows
+
+A checked `Net.TcpSendWindow` MUST require Net and Bytes, a direct unexposed local `Bytes.New` owner, and a synchronous immutable function-body binding. Operands are evaluated once from left to right. Both bounds and the signed 32-bit length are checked before any send. The owner is held through synchronous consumption without exposing a Wang view or copying payload bytes.
+
+#### Scenario: Initialized subwindow only
+- **GIVEN** a local owner filled by direct checked `Net.TcpRecvInto` and containing bytes outside the requested half-open window.
+- **WHEN** the caller sends the checked window on a TCP stream.
+- **THEN** only the selected bytes are sent; a valid empty window checks the socket and sends zero bytes.
+
+#### Scenario: No authority for another view or use
+- **GIVEN** an aliased, erased, escaped, wrong-owner, or asynchronous use.
+- **WHEN** it cannot earn the exact checked send proof.
+- **THEN** it is rejected before code generation or execution. Direct receive does not grant the existing growth or callback-window permission.

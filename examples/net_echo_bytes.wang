@@ -1,12 +1,9 @@
 // Zero-copy byte TCP echo roundtrip. Run:
 //   wang run examples/net_echo_bytes.wang
 //
-// Client sends b"hello" through `net.tcp_send_bytes`; the server reads it
-// straight into a preallocated `byte[]` via `net.tcp_recv_into`, echoes it
-// back through a `memview` slice, and the client compares byte by byte.
-//
-// Interpreter-only: the native AOT backend does not lower byte[]/memview yet
-// (see docs/net.md §边界).
+// The server receives into a local byte owner and sends the initialized
+// window synchronously, without a separate buffer or a live Wang MemView.
+// This checked route is intended for the VM and Win64 native self-link.
 fn main() {
     let listener = Net.TcpListen("127.0.0.1:0");
     let addr = Net.LocalAddr(listener);
@@ -18,8 +15,8 @@ fn main() {
 
     let recv: bytes = Bytes.New(16);
     let n_recv = Net.TcpRecvInto(server, recv, 0, 16);
-    let back: memview = recv.View().Sub(0, n_recv);
-    Net.TcpSendBytes(server, back);
+    let n_echo = Net.TcpSendWindow(server, recv, 0, n_recv);
+    AssertEq(n_echo, n_recv);
 
     let reply: bytes = Bytes.New(16);
     let n_reply = Net.TcpRecvInto(client, reply, 0, 16);

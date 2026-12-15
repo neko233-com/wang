@@ -14,6 +14,7 @@
 | 函数 | 签名 | 返回 | 语义 |
 |---|---|---|---|
 | `Net.TcpSendBytes` | `handle: int64, data: byte[]` / `memview` | `int32` | 从缓冲视图直写 TCP 流，返回实际发送字节数。`data` 为 `memview` 时只发窗口区间。 |
+| `Net.TcpSendWindow` | `handle: int64, owner: bytes, start: int64, end: int64` | `int32` | 受检同步发送本地所有者的半开字节窗口。不创建可外泄的 `memview`，不拷贝载荷。 |
 | `Net.TcpRecvInto` | `handle: int64, buf: byte[]` / `memview`, `off: int64, len: int64` | `int32` | 直接读入 `buf` 的 `[off, off+len)` 窗口；返回实际读取字节数。对端干净关闭（EOF）返回 `0`。 |
 | `Net.UdpSendBytes` | `handle: int64, addr: string, data: byte[]` / `memview` | `int32` | 从缓冲视图直发 UDP 数据报，返回发送字节数。 |
 | `Net.UdpRecvInto` | `handle: int64, buf: byte[]` / `memview`, `off: int64, len: int64` | `int32` | 直接读入缓冲窗口；返回实际接收数据报的字节数。UDP 数据报大于窗口时按窗口长度截断。 |
@@ -46,6 +47,20 @@
 - **阻塞模型**：与既有 `net.*` 一致，全部为阻塞式同步调用；无内置事件循环 / 非阻塞轮询。协程化网络 API 仍为 `[planned]`。
 - **UDP 上限**：`udp_recv_into` 窗口长度由调用方给定；单数据报超过窗口时截断，不额外分配扩容。
 
+### 受检的同步发送窗口
+
+在普通同步函数体中，先将 `Bytes.New` 绑定到未暴露的不可变本地变量，
+然后用顶层 `let` 绑定 `Net.TcpSendWindow` 的发送字节数。直接受检的
+`Net.TcpRecvInto` 可以填充这个缓冲区，不会发布它；这不会放宽既有
+`Bytes.TryGrow` 或 `Bytes.WithReadWindow` 的规则。四个操作数按从左到右
+各求值一次。发送前验证 `0 <= start <= end <= owner.Len()` 与有符号
+32 位长度上限。合法空窗口仍检验 socket，但不发送；网络错误仍可能在
+部分字节已经发出后发生。接收或其它任务不会获得发送中的视图。
+
+需要 `Net` 和 `Bytes` 两项能力。该入口的 native lowering 限于 Windows x64，
+VM 单独检查该调用，WebAssembly 不支持。旧的 `Net.TcpSendBytes` 及性能
+基准仍保持各自的兼容入口。
+
 ## 实测数据（解释器，本机回环）
 
 > 机器：Windows 本机；debug 构建 `target\debug\wang.exe`；仅 `127.0.0.1` 回环。基准程序：`examples/net_bench_bytes.wang`，块大小 64 KiB，echo ping-pong（客户端发一帧、服务端收回并回显、客户端收回一帧）。吞吐按**客户端两个方向合计**字节数（`2 × payload`）/ 墙钟秒计算。
@@ -54,7 +69,7 @@
 
 ### 回显正确性
 
-`examples/net_echo_bytes.wang` 原始输出：
+`examples/net_echo_bytes.wang` 的历史输出形状（临时端口随运行变化）：
 
 ```text
 listen=127.0.0.1:61131
@@ -134,8 +149,8 @@ fn main() {
 
     let recv: bytes = Bytes.New(16);
     let n_recv = Net.TcpRecvInto(server, recv, 0, 16);
-    let back: memview = recv.view().sub(0, n_recv);
-    Net.TcpSendBytes(server, back);
+    let n_echo = Net.TcpSendWindow(server, recv, 0, n_recv);
+    AssertEq(n_echo, n_recv);
 
     let reply: bytes = Bytes.New(16);
     let n_reply = Net.TcpRecvInto(client, reply, 0, 16);

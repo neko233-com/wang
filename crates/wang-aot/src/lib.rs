@@ -3642,6 +3642,59 @@ impl<'a> AotCompiler<'a> {
                 Ok(Self::wrap_integer(builder, shifted, Some(integer)))
             }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
+            CallTarget::Builtin("Net.TcpSendWindow") => {
+                self.require_builtin_module("Net", "Net.TcpSendWindow")?;
+                self.require_builtin_module("Bytes", "Net.TcpSendWindow")?;
+                if !state.source_module.is_some_and(|module|
+                    self.program.is_checked_tcp_send_window(module, call_expr))
+                {
+                    return Err("AOT missing checked TCP send window site".into());
+                }
+                let target = self.module.isa().triple();
+                if target.operating_system != OperatingSystem::Windows
+                    || target.architecture != target_lexicon::Architecture::X86_64
+                {
+                    return Err("AOT Net.TcpSendWindow currently supports Windows x64 only".into());
+                }
+                let values = self.eval_args(builder, state, args)?;
+                let [socket, owner, start, end] = values.as_slice() else {
+                    return Err("AOT invalid checked TCP send window operands".into());
+                };
+                use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
+                // The existing op12 ABI checks both signed bounds before
+                // mutating its single aligned stack descriptor or deriving a
+                // data pointer. It never publishes that descriptor.
+                let slot = builder.create_sized_stack_slot(
+                    StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3),
+                );
+                let address = builder.ins().stack_addr(self.module.target_config().pointer_type(), slot, 0);
+                let view = self.bytes_call(builder, 12, &[*owner, *start, *end, address])?;
+                self.emit_task_failure_check(builder, state)?;
+                self.emit_test_failure_check(builder, state)?;
+
+                let send = builder.create_block();
+                let done = builder.create_block();
+                builder.append_block_param(done, types::I64);
+                let zero = builder.ins().iconst(types::I64, 0);
+                let valid = builder.ins().icmp_imm(IntCC::NotEqual, view, 0);
+                // A failure handler that returns must never send, even though
+                // the ordinary PE failure path has already terminated.
+                builder.ins().brif(valid, send, &[], done, &[BlockArg::Value(zero)]);
+                builder.switch_to_block(send);
+                builder.seal_block(send);
+                let code = sys_op("Net.TcpSendBytes").filter(|&(_, arity)| arity == 2)
+                    .ok_or("missing existing TCP send opcode")?.0;
+                let opcode = builder.ins().iconst(types::I64, code);
+                let dispatch = self.hosted_import("wang_win_net", &[types::I64; 4], &[types::I64])?;
+                let sent = self.call_runtime(builder, dispatch, &[opcode, *socket, view, zero])
+                    .ok_or("AOT TCP send returned no value")?;
+                self.emit_task_failure_check(builder, state)?;
+                self.emit_test_failure_check(builder, state)?;
+                builder.ins().jump(done, &[BlockArg::Value(sent)]);
+                builder.switch_to_block(done);
+                builder.seal_block(done);
+                Ok(builder.block_params(done)[0])
+            }
             CallTarget::Builtin("Bytes.TryGrow") => {
                 self.require_builtin_module("Bytes", "Bytes.TryGrow")?;
                 if !state.source_module.is_some_and(|module|

@@ -11,7 +11,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 mod growth;
+mod send_window;
 pub(crate) use growth::ByteGrowth;
+pub(crate) use send_window::TcpSendWindow;
 
 const E_TAKE_OWNER: &str = "E_TAKE_OWNER";
 const E_TAKE_SIGNATURE: &str = "E_TAKE_SIGNATURE";
@@ -42,6 +44,7 @@ fn class_handle(project: &CheckedProject, ty: &Type) -> bool {
 pub(crate) fn check_explicit_parameters(
     project: &CheckedProject,
     byte_growth: &mut HashMap<ExprId, ByteGrowth>,
+    tcp_send_windows: &mut HashMap<ExprId, TcpSendWindow>,
 ) -> Vec<Diagnostic> {
     if !project
         .functions
@@ -49,7 +52,7 @@ pub(crate) fn check_explicit_parameters(
         .any(|def| !def.take_params.is_empty() || !def.mutable_params.is_empty())
         && !project.resolutions.iter().any(|res|
             matches!(res, Res::ReadWindow { .. } | Res::WriteWindow { .. } | Res::ResultPropagation { .. })
-                || matches!(res, Res::Builtin { name } if name == "Bytes.TryGrow")
+                || matches!(res, Res::Builtin { name } if name == "Bytes.TryGrow" || name == "Net.TcpSendWindow")
                 || arena::begins_frame(res))
     {
         return Vec::new();
@@ -115,6 +118,7 @@ pub(crate) fn check_explicit_parameters(
             diagnostics: &mut diagnostics,
             function: def,
             byte_growth: &mut *byte_growth,
+            tcp_send_windows: &mut *tcp_send_windows,
             reported: HashSet::new(),
             reserved: HashSet::new(),
             window_param: window_writer.then(|| def.params[0].0.as_str()),
@@ -130,6 +134,7 @@ struct Proof<'a> {
     diagnostics: &'a mut Vec<Diagnostic>,
     function: &'a crate::checker::FnDef,
     byte_growth: &'a mut HashMap<ExprId, ByteGrowth>,
+    tcp_send_windows: &'a mut HashMap<ExprId, TcpSendWindow>,
     reported: HashSet<(ExprId, &'static str)>,
     // Expressions cannot bind locals; a name here denotes one lexical binding
     // throughout the current operand list, including nested calls.
@@ -247,6 +252,7 @@ impl Proof<'_> {
                     Binding {
                         take_eligible: self.fresh(init),
                         fresh_bytes: self.fresh_bytes(init),
+                        fresh_for_tcp_window: self.tcp_window_birth(init),
                         arena,
                         ..Binding::default()
                     },
@@ -380,6 +386,12 @@ impl Proof<'_> {
     }
 
     fn read(&mut self, name: &str, expr: &Expr, state: &mut State, expose: bool) {
+        self.read_with_tcp_fact(name, expr, state, expose, false);
+    }
+
+    fn read_with_tcp_fact(
+        &mut self, name: &str, expr: &Expr, state: &mut State, expose: bool, preserve_tcp: bool,
+    ) {
         if self.conflicts_with_var(name, expr) {
             return;
         }
@@ -402,6 +414,9 @@ impl Proof<'_> {
             if expose {
                 binding.take_eligible = false;
                 binding.fresh_bytes = false;
+                if !preserve_tcp {
+                    binding.fresh_for_tcp_window = None;
+                }
             }
         }
     }
@@ -504,6 +519,16 @@ impl Proof<'_> {
                         CallTarget::Builtin("Bytes.TryGrow") => {
                             self.report(expr, "E_BYTES_GROW_SITE",
                                 "growth cannot be nested; bind the result with let");
+                            return;
+                        }
+                        CallTarget::Builtin("Net.TcpSendWindow") => {
+                            self.verify_tcp_send_window(expr, plan, state);
+                            return;
+                        }
+                        CallTarget::Builtin("Net.TcpRecvInto")
+                            if self.project.is_direct_tcp_receive(expr.id) =>
+                        {
+                            self.observe_direct_tcp_receive(plan, state);
                             return;
                         }
                         CallTarget::ReadWindow { .. } | CallTarget::WriteWindow { .. } => {

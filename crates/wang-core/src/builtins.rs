@@ -6004,6 +6004,54 @@ fn fs_call<H: Host>(
     ))
 }
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn tcp_send_window_range(start: i64, end: i64, size: usize) -> Option<std::ops::Range<usize>> {
+    let (start, end) = (usize::try_from(start).ok()?, usize::try_from(end).ok()?);
+    let width = end.checked_sub(start)?;
+    (end <= size && width <= i32::MAX as usize).then_some(start..end)
+}
+
+#[cfg(test)]
+#[test]
+fn tcp_send_window_range_checks_signed_bounds_and_result_width() {
+    assert_eq!(tcp_send_window_range(2, 6, 8), Some(2..6));
+    assert_eq!(tcp_send_window_range(8, 8, 8), Some(8..8));
+    assert_eq!(tcp_send_window_range(0, 0, 0), Some(0..0));
+    assert_eq!(tcp_send_window_range(0, i32::MAX as i64, usize::MAX),
+        Some(0..i32::MAX as usize));
+    assert_eq!(tcp_send_window_range(0, i32::MAX as i64 + 1, usize::MAX), None);
+    assert_eq!(tcp_send_window_range(-1, 1, 8), None);
+    assert_eq!(tcp_send_window_range(2, 1, 8), None);
+    assert_eq!(tcp_send_window_range(2, 9, 8), None);
+    assert_eq!(tcp_send_window_range(9, 9, 8), None);
+}
+
+// Only the resolved VM arm can call this adapter, not the name/value builtin API.
+pub(crate) fn send_checked_tcp_window<H: Host>(
+    vm: &mut Vm<H>, values: &[Value; 4], module: usize, span: Span,
+) -> R<Value> {
+    vm.admit_builtin("Net.TcpSendWindow", module, span)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let [Value::Int(socket), Value::Bytes(owner), Value::Int(start), Value::Int(end)] = values else {
+            return Err(err(module, span, "invalid checked TCP send window operands"));
+        };
+        let data = owner.try_borrow().map_err(|_| err(module, span, "byte owner is still mutably borrowed"))?;
+        let range = tcp_send_window_range(*start, *end, data.len())
+            .ok_or_else(|| err(module, span, "read window range out of bounds"))?;
+        // Retain the actual owner and immutable borrow through the synchronous
+        // transport call. No VIEW value or caller control crosses this edge.
+        vm.net.tcp_send_bytes(*socket, &data[range])
+            .map(|sent| Value::Int(i64::from(sent)))
+            .map_err(|message| err(module, span, message))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = values;
+        Err(err(module, span, "Net.TcpSendWindow is not available in the WebAssembly runtime"))
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn net_call<H: Host>(
     vm: &mut Vm<H>,
