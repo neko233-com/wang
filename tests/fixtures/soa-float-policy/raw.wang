@@ -1,0 +1,7 @@
+import soa;
+
+fn main() {
+    let column = soa.float32_column(1);
+    column.set_bits(0, 4290847557);
+    AssertEq(column.get_bits(0), 4290847557 as uint32);
+}

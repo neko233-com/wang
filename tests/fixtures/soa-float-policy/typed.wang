@@ -1,0 +1,10 @@
+import soa;
+import soa_float as numeric;
+
+fn main() {
+    let column = soa.float32_column(1);
+    let value: float32 = 1.5;
+    numeric.write(column, 0, value);
+    AssertEq(column.get(0), value);
+    AssertEq(column.get_bits(0), 1069547520 as uint32);
+}

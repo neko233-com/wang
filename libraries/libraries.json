@@ -124,6 +124,16 @@
       "description": "Column-major int32 storage, scalar access and four-lane value loads and stores"
     },
     {
+      "name": "soa_float",
+      "source": "crates/wang-core/stdlib/soa_float.wang",
+      "tests": "crates/wang-core/stdlib/tests/soa_float.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Opt-in float32 reads and writes on checked soa columns; Windows backend verification pending"
+    },
+    {
       "name": "binary",
       "source": "crates/wang-core/stdlib/binary.wang",
       "tests": "crates/wang-core/stdlib/tests/binary.test.wang",
