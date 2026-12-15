@@ -120,3 +120,26 @@ be normalized away. Exact bytes across two trials would still not be
 release approval: tool/SDK read provenance, retained-table privacy,
 linked import/retention proof and approval/distribution decisions remain
 separate. This change adds no supported distributable asset pack.
+
+## First local trial and failure boundary
+
+The first attempted neutral trial stopped before creating the artifact
+directory. The outer process exited unsuccessfully and its owned Job
+reached zero naturally; the second trial did not start. The earlier
+diagnostic handler referenced an unset variable under StrictMode, so
+the recorded error concealed the first exception. A separately checked
+pre-create condition is consistent with that failure: Windows may
+return a different case spelling for its own special-folder path than
+the FileSystem provider returns. It is not proven that this was the
+very first exception in the earlier attempt.
+
+The producer now accepts the FileSystem spelling only for that one
+OS-supplied Windows directory, and requires the matching physical,
+fixed-drive directory with the existing non-reparse check. Review,
+tool, source and output path validation remains unchanged. The saved
+first error is rethrown after cleanup. If a private trial directory
+already exists, its best-effort structured failure receipt contains
+only a fixed phase, classification and optional native error code.
+Private stderr stays local and must not be quoted into a shareable
+receipt. An error before staging does not create an output directory;
+neither failure produces a trusted pair or a reproducibility result.

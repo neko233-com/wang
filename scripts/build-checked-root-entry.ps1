@@ -53,6 +53,25 @@ function Literal([string]$p) {
         if ($n -is [IO.DirectoryInfo]) { $n = $n.Parent } else { $n = $n.Directory }
     }
 }
+function Windows-SystemDirectory {
+    # Only the Windows special-folder API has a casing exception. It may
+    # return an uppercase spelling for the same physical FileSystem directory.
+    $reported = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+    if (!$reported -or $reported -notmatch '^[A-Za-z]:\\') {
+        throw 'Windows system directory is not an absolute drive path.'
+    }
+    $item = Get-Item -LiteralPath $reported -Force
+    if ($item -isnot [IO.DirectoryInfo] -or $item.PSProvider.Name -cne 'FileSystem' -or
+        ![string]::Equals($reported, $item.FullName, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Windows system directory does not match a physical FileSystem directory.'
+    }
+    $canonical = $item.FullName
+    Literal $canonical
+    if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($canonical)).DriveType -ne [IO.DriveType]::Fixed) {
+        throw 'Windows system directory is not on a fixed local drive.'
+    }
+    $canonical
+}
 function Fields($table, [string[]]$expected) {
     if ($table -isnot [Collections.IDictionary] -or $table.Count -ne $expected.Count -or
         @($expected | Where-Object { $table.Keys -cnotcontains $_ }).Count) {
@@ -414,6 +433,7 @@ Literal $outputParent
 if ((Get-Item -LiteralPath $outputParent) -isnot [IO.DirectoryInfo]) { throw 'Expected an output parent directory.' }
 $created = $false
 $phase = 'review'
+$firstError = $null
 try {
     $ticket = $ReviewSha256.ToLowerInvariant()
     $reviewStream = File-Lock $ReviewFile $ticket
@@ -466,8 +486,7 @@ try {
         $marker = $prefix + [Convert]::ToHexString($digest.GetHashAndReset()).ToLowerInvariant()
     } finally { $digest.Dispose() }
 
-    $osDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
-    Literal $osDir
+    $osDir = Windows-SystemDirectory
     if ($osDir.Length -lt 4 -or $toolDir.Contains(';')) { throw 'Unexpected tool environment.' }
 
     $phase = 'staging'
@@ -516,15 +535,51 @@ try {
         outputReproducibilityVerified = $false; provisioned = $false; approved = $false; releaseEligible = $false
     }
     Put (Join-Path $OutputDirectory 'unapproved-result.json') ($utf8.GetBytes(($result | ConvertTo-Json -Depth 12) + [char]10))
-    Write-Output 'Produced two unapproved local COFF inputs. No pairing or release approval was written.'
 } catch {
-    if ($created) {
-        # No raw diagnostic text, paths or process IDs in the result notice.
-        # The original direct tool logs remain private in this failed trial.
-        $failure = [ordered]@{format = 'wang-checked-entry-local-failure/1'; phase = $phase; reason = $reason; approved = $false; releaseEligible = $false}
-        try { Put (Join-Path $OutputDirectory 'failed.json') ($utf8.GetBytes(($failure | ConvertTo-Json -Compress) + [char]10)) } catch {}
-    }
-    throw "Checked ENTRY producer stopped in phase '$phase' ($reason). Nothing was provisioned. Inspect errors locally; do not publish the trial."
+    # Save the original ErrorRecord before classifying, reporting or cleaning up.
+    $firstError = $_
 } finally {
-    foreach ($hold in $holds) { $hold.Dispose() }
+    foreach ($hold in $holds) {
+        try {
+            $hold.Dispose()
+        } catch {
+            if ($null -eq $firstError) {
+                $firstError = $_
+                $phase = 'cleanup'
+            }
+        }
+    }
 }
+if ($null -ne $firstError) {
+    $reason = 'producer_error'
+    $nativeCode = $null
+    try {
+        $cause = $firstError.Exception.GetBaseException()
+        if ($cause -is [ComponentModel.Win32Exception]) {
+            $reason = 'win32_error'
+            $nativeCode = $cause.NativeErrorCode
+        } elseif ($cause -is [UnauthorizedAccessException]) {
+            $reason = 'access_error'
+        } elseif ($cause -is [IO.IOException]) {
+            $reason = 'io_error'
+        }
+    } catch {
+        # Classification is optional; do not replace the first error.
+        $reason = 'producer_error'
+        $nativeCode = $null
+    }
+    if ($created) {
+        try {
+            # This local machine-readable notice never contains exception text,
+            # paths, payloads, process IDs or diagnostic stack traces.
+            $failure = [ordered]@{format = 'wang-checked-entry-local-failure/1'; phase = $phase
+                reason = $reason; nativeCode = $nativeCode; approved = $false; releaseEligible = $false}
+            Put (Join-Path $OutputDirectory 'failed.json') ($utf8.GetBytes(($failure | ConvertTo-Json -Compress) + [char]10))
+        } catch {
+            # Refuse to let an unavailable or conflicting receipt hide the error.
+        }
+    }
+    # Raw private stderr is for the local operator, not for publication.
+    $PSCmdlet.ThrowTerminatingError($firstError)
+}
+Write-Output 'Produced two unapproved local COFF inputs. No pairing or release approval was written.'
