@@ -13,7 +13,7 @@ On Windows x64 MSVC, an authenticated ordinary VM worker MUST order each ready b
 - **WHEN** an eligible ordinary worker finishes the transfer before its ledger closes
 - **THEN** the queue keeps that transfer exactly once; a later close does not revoke it
 
-#### Scenario: A ready authorized enqueue needs backing
+#### Scenario: A blocking enqueue would grow the backing deque
 - **WHEN** the slot is open and logically ready but actual backing has no spare item, and owning close was not observed
 - **THEN** the worker requests room for one additional item using ordinary deque growth before taking the ledger gate
 - **AND** if close wins before the push it returns the existing cancellation error without publishing a value; backing grown during the race need not be undone and does not change logical capacity
