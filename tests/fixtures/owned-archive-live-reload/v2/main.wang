@@ -1,0 +1,23 @@
+import "revision.wang" as revision;
+
+hot var points: int64 = 100;
+
+fn new_worker(out: Channel<int64>) {
+    let value = revision.Worker();
+    Io.Println("R12B_V2_WORKER_{value}");
+    Assert(out.TrySend(value - 204));
+}
+
+fn main() -> int64 {
+    let value = revision.Root();
+    Io.Println("R12B_V2_ENTRY_{value}_POINTS_{points}");
+    Assert(value == 211);
+    Assert(points == 11);
+    let out: Channel<int64> = Channel.Create(1);
+    let worker = Task.Launch(new_worker, out);
+    Assert(worker.Join());
+    let bonus = out.Receive();
+    out.Close();
+    // Only the real v2 helper plus v1's retained 11 yields 36.
+    return points + bonus;
+}
