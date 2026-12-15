@@ -1,0 +1,58 @@
+var order: int32 = 0;
+
+fn mark(digit: int32, index: int32) -> int32 {
+    order = order * 10 + digit;
+    return index;
+}
+
+fn head(window: memview) -> int32 {
+    return window.Get(0);
+}
+
+fn patch(var window: memview) -> int32 {
+    window[0] = window[0] + 1;
+    return window[0];
+}
+
+fn exercise_slice() -> int32 {
+    order = 0;
+    let owner = Bytes.New(4);
+    owner[1] = 40;
+    owner[2] = 0;
+    owner[3] = 255;
+    let saved = owner.Slice(mark(1, 1), mark(2, 4));
+    let kept = saved.View().Sub(0, 3);
+    AssertEq(order, 12);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 2, head), 40);
+    AssertEq(Bytes.WithWriteWindow(owner, 1, 2, patch), 41);
+    AssertEq(kept.Get(0), 40);
+
+    let grew = Bytes.TryGrow(owner, 6);
+    Assert(grew);
+    AssertEq(owner.Len(), 6);
+    AssertEq(owner[3], 255);
+    AssertEq(owner[5], 0);
+    kept.Set(0, 88);
+    AssertEq(saved[0], 88);
+    AssertEq(kept.Get(1), 0);
+    AssertEq(kept.Get(2), 255);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 2, head), 41);
+
+    let empty = owner.Slice(owner.Len(), owner.Len());
+    AssertEq(empty.Len(), 0);
+    let again = Bytes.TryGrow(owner, 7);
+    Assert(again);
+    AssertEq(owner[6], 0);
+    return owner[1] * 100 + kept.Get(0);
+}
+
+@test
+fn slice_snapshot_keeps_its_own_bytes() {
+    AssertEq(exercise_slice(), 4188);
+    AssertEq(order, 12);
+}
+
+fn main() {
+    Io.Println(exercise_slice());
+    Io.Println(order);
+}

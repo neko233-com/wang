@@ -174,6 +174,20 @@ impl Proof<'_> {
             && self.project.types.get(expr.id as usize) == Some(&Type::MemView))
     }
 
+    // Only the resolved byte[].Slice copies its payload. This proves a
+    // non-escaping read of an existing owner, never freshness of the result.
+    fn copies_local_bytes(&self, expr: &Expr, receiver: &Expr, bounds: &[Expr], state: &State) -> bool {
+        let ExprKind::Ident(name) = &receiver.kind else { return false };
+        self.is_bytes(receiver)
+            && self.is_bytes(expr)
+            && matches!(self.project.resolutions.get(receiver.id as usize), Some(Res::None))
+            && state.binding(name).is_some_and(|b| b.fresh_bytes && !b.moved)
+            && bounds.len() == 2
+            && bounds.iter().all(|bound| {
+                self.project.types.get(bound.id as usize) == Some(&Type::Int(crate::types::IntTy::I32))
+            })
+    }
+
     fn verify_window(&mut self, call: Call<'_>, state: &mut State) {
         let [owner, start, end, _] = call.arguments() else { unreachable!("checked window arity") };
         self.inspect_base(owner, state);
@@ -496,10 +510,14 @@ impl Proof<'_> {
                             self.verify_window(plan, state);
                             return;
                         }
-                        CallTarget::BuiltinMethod { name: "Len" | "Get" | "Set", receiver }
-                            if self.buffer_base(receiver) =>
+                        CallTarget::BuiltinMethod { name, receiver }
+                            if (matches!(name, "Len" | "Get" | "Set") && self.buffer_base(receiver))
+                                || (name == "Slice"
+                                    && self.copies_local_bytes(expr, receiver, plan.arguments(), state)) =>
                         {
                             self.inspect_base(receiver, state);
+                            // A bound can still publish this owner. Keep its effects
+                            // in order, including when an earlier check reported an error.
                             for arg in plan.arguments() { self.expression(arg, state); }
                             return;
                         }

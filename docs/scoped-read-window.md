@@ -17,7 +17,7 @@ fn main() {
 }
 ```
 
-- The owner must be a local initialized independently with a byte literal or `Bytes.New`. Its own direct Len/Get/Set/index operations do not expose the buffer. Taking an alias or raw view, passing the buffer to an unknown call, or storing it invalidates this proof on the affected path. Replacing the local with a new independent buffer reestablishes it.
+- The owner must be a local initialized independently with a byte literal or `Bytes.New`. Its own direct Len/Get/Set/index operations do not expose the buffer. A built-in `owner.Slice(start, end)` returning `byte[]` copies data and preserves this existing proof, unless a bound exposes the owner. Both bounds are checked in order. Taking an alias or raw view, passing the buffer to an unknown call, or storing it invalidates this proof on the affected path. Replacing the local with a new independent buffer reestablishes it.
 - Bounds are evaluated in order before the borrow. They must be nonnegative and ordered, inside the owner, with a length that fits int32. An empty window at the end is valid. A bad range fails before the reader runs.
 - The reader must be an ordinary synchronous `fn(memview) -> int32`, named directly in the same module or as `alias.reader` on an unshadowed import. The imported reader must be public and have a checked Wang body. Imports resolve to the selected module even if another module exports the same name.
 - The selected body can use Len, Get, or an indexed read of that view plus local integer/boolean computation and control flow. Exact checked integer or Boolean `match` expressions may use same-type constants, Boolean guards, and a final unguarded `_`. Every subject, pattern, guard and result is checked, even when a branch cannot run. Other patterns and newly created views stay outside the proof. It may not reassign, retain or write through the view, access globals, call another function, or start a task. A dynamic function value, generic reader or foreign function is not supported. The window is not a first-class borrow.
@@ -92,8 +92,11 @@ with zero. Equal length succeeds without a change. Smaller lengths and
 reported reservation failures return false without a change. Hosted malloc
 failure can abort; this is not a portable out-of-memory recovery guarantee.
 
-Direct byte reads and stores and completed checked windows are compatible
-with another growth request. A raw view, alias, erasure, field store or
+Direct byte reads and stores, completed checked windows and a checked
+[Slice snapshot](../tests/byte-slice-owner.test.wang) are compatible with
+another growth request on the original owner. A snapshot cannot restore
+lost permission, and the copy itself is not an eligible origin for a
+checked window or growth. A raw view, alias, erasure, field store or
 ordinary handoff on any reaching path ends permission for that allocation.
 The checker does not restore it when an alias leaves scope. A fresh
 `Bytes.New` binding can grow independently. There is no runtime generation
