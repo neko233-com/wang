@@ -1,0 +1,21 @@
+// Ordinarily linked Win64 scalar while: no calls or trapping arithmetic in
+// the helper; main alone writes the oracle.
+fn summarize_while(limit: int, skip: int, stop: int, early: int) -> int {
+    var step: int = 0;
+    var sum: int = 0;
+    while (step < limit) {
+        step += 1;
+        if (step == skip) { continue; }
+        if (step == stop) { break; }
+        if (step == early) { return sum + 100; }
+        sum += step;
+    }
+    return sum;
+}
+
+fn main() {
+    Io.Println(summarize_while(0, 2, 4, 8));
+    Io.Println(summarize_while(5, 2, 4, 8));
+    Io.Println(summarize_while(5, 2, 8, 3));
+    Io.Println(summarize_while(5, 2, 8, 8));
+}

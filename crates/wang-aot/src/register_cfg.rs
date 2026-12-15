@@ -12,6 +12,7 @@ pub(super) struct Plan<'a> {
     // Only checked Call PCs can carry a preflighted native function ID.
     calls: Vec<Option<FuncId>>,
     range: Option<SignedRange>,
+    while_loop: Option<SignedWhile>,
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +82,60 @@ impl SignedRange {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SignedWhile {
+    header: usize,
+    check: usize,
+    latch: usize,
+    exit: usize,
+}
+
+impl SignedWhile {
+    fn checked(graph: &ScalarRegisterGraph<'_>) -> Option<Option<Self>> {
+        use ScalarRegisterOp::*;
+        let ops = graph.instructions();
+        let Some(header) = ops.iter().position(|op| matches!(op, WhileHead { .. })) else {
+            return Some(None);
+        };
+        let signed = ScalarRegisterKind::Integer(Integer::Signed(IntTy::I64));
+        if header == 0
+            || graph.result() != signed
+            || graph
+                .register_kinds()
+                .iter()
+                .any(|&kind| kind != signed && kind != ScalarRegisterKind::Bool)
+        {
+            return None;
+        }
+        let WhileHead { check, exit, .. } = ops[header] else {
+            return None;
+        };
+        let latch = exit.checked_sub(1)?;
+        if !(header < check && check < latch)
+            || !matches!(ops.get(check), Some(WhileCheck { header: site, .. }) if *site == header)
+            || !matches!(ops.get(latch), Some(LoopNext { header: site }) if *site == header)
+        {
+            return None;
+        }
+
+        // The shared verifier owns the Bool definition and every guarded edge.
+        // Keep this standalone loop nontrapping and call-free, so the existing
+        // native body-entry cancellation poll cannot reorder observable work.
+        for (pc, op) in ops.iter().enumerate() {
+            match *op {
+                WhileHead { .. } if pc == header => {}
+                WhileCheck { .. } if pc == check => {}
+                LoopNext { .. } if pc == latch => {}
+                WhileHead { .. } | WhileCheck { .. } | LoopNext { .. }
+                | RangeStart { .. } | RangeCheck { .. } | Call { .. }
+                | Binary { operator: BinOp::Div | BinOp::Mod, .. } => return None,
+                _ => {}
+            }
+        }
+        Some(Some(Self { header, check, latch, exit }))
+    }
+}
+
 fn carrier(kind: ScalarRegisterKind) -> ClType {
     match kind {
         ScalarRegisterKind::Bool => types::I8,
@@ -110,7 +165,8 @@ impl<'a> AotCompiler<'a> {
 
         let graph = checked_scalar_register_graph(self.program, f)?;
         let range = SignedRange::checked(&graph)?;
-        if range.is_some() && self.test_mode {
+        let while_loop = SignedWhile::checked(&graph)?;
+        if (range.is_some() || while_loop.is_some()) && self.test_mode {
             return None;
         }
         let params = graph.parameter_count();
@@ -152,8 +208,16 @@ impl<'a> AotCompiler<'a> {
                     *leaders.get_mut(range.header + 1)? = true;
                     *leaders.get_mut(range.exit)? = true;
                 }
-                LoopNext { .. } => *leaders.get_mut(range?.latch)? = true,
-                WhileHead { .. } | WhileCheck { .. } => return None,
+                LoopNext { .. } => {
+                    let latch = range.map(|r| r.latch).or(while_loop.map(|w| w.latch))?;
+                    *leaders.get_mut(latch)? = true;
+                }
+                WhileHead { .. } => *leaders.get_mut(while_loop?.header)? = true,
+                WhileCheck { .. } => {
+                    let while_loop = while_loop?;
+                    *leaders.get_mut(while_loop.check + 1)? = true;
+                    *leaders.get_mut(while_loop.exit)? = true;
+                }
                 Call {
                     dst,
                     module,
@@ -185,6 +249,7 @@ impl<'a> AotCompiler<'a> {
             leaders,
             calls,
             range,
+            while_loop,
         })
     }
 
@@ -243,8 +308,9 @@ impl<'a> AotCompiler<'a> {
             .collect();
         let target = |pc: usize| blocks[pc].expect("checked scalar block leader");
         let entry = target(0);
-        let stopped = (self.test_mode || plan.range.is_some()).then(|| builder.create_block());
-        // Test failure and the ordinary range poll keep their own established
+        let stopped = (self.test_mode || plan.range.is_some() || plan.while_loop.is_some())
+            .then(|| builder.create_block());
+        // Test failure and the ordinary loop poll keep their own established
         // checks. Their admitted graph modes are disjoint.
         state.cancel_block = stopped;
         builder.append_block_params_for_function_params(entry);
@@ -382,6 +448,11 @@ impl<'a> AotCompiler<'a> {
                     builder.ins().jump(target(pc + 1), &[]);
                 }
                 LoopNext { header } => {
+                    if let Some(while_loop) = plan.while_loop {
+                        debug_assert_eq!((pc, header), (while_loop.latch, while_loop.header));
+                        builder.ins().jump(target(header), &[]);
+                        continue;
+                    }
                     let RangeCheck { cursor, .. } = graph.instructions()[header] else {
                         return Err("AOT scalar range latch has no checked header".into());
                     };
@@ -391,8 +462,18 @@ impl<'a> AotCompiler<'a> {
                     builder.def_var(vars[cursor.index()], next);
                     builder.ins().jump(target(header), &[]);
                 }
-                WhileHead { .. } | WhileCheck { .. } => {
-                    return Err("AOT scalar register preflight disagrees with emission".into());
+                WhileHead { .. } => {}
+                WhileCheck { header, input } => {
+                    let while_loop = plan.while_loop.expect("preflighted scalar while");
+                    debug_assert_eq!((pc, header), (while_loop.check, while_loop.header));
+                    let condition = builder.use_var(vars[input.index()]);
+                    let poll = builder.create_block();
+                    builder.ins().brif(condition, poll, &[], target(while_loop.exit), &[]);
+                    builder.switch_to_block(poll);
+                    // Like the structured native path, poll only on entry to
+                    // the body, never on the false edge or on the backedge.
+                    self.emit_cancel_check(builder, state)?;
+                    builder.ins().jump(target(pc + 1), &[]);
                 }
             }
         }
@@ -496,7 +577,7 @@ mod tests {
         let program = build.program.as_ref();
         let loop_key = "m0::count_backedges";
         assert!(checked_scalar_register_graph(program, &program.functions[loop_key]).is_some());
-        assert_eq!(lower(&mut compiler, loop_key).1, 0);
+        assert!(lower(&mut compiler, loop_key).1 > 0);
         let cast = "m0::ordinary_cast";
         let graph = checked_scalar_register_graph(program, &program.functions[cast]).unwrap();
         assert_eq!(lower(&mut compiler, cast).1, graph.instructions().len());
@@ -985,6 +1066,147 @@ mod tests {
         }
     }
 
+    const WHILE: &str = include_str!("../../../tests/fixtures/shared-native-scalar-while.wang");
+
+    #[test]
+    fn native_scalar_i64_while_emits_true_edge_poll_and_checked_transfers() {
+        use ScalarRegisterOp::*;
+        let build = crate::tests::in_memory_build(WHILE);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = "m0::summarize_while";
+        let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key])
+            .unwrap();
+        let while_loop = SignedWhile::checked(&graph).unwrap().unwrap();
+        assert!(matches!(
+            graph.instructions()[while_loop.latch],
+            LoopNext { header } if header == while_loop.header
+        ));
+        let (func, emitted) = lower(&mut compiler, key);
+        assert_eq!(emitted, graph.instructions().len());
+        let cfg = cranelift_codegen::flowgraph::ControlFlowGraph::with_function(&func);
+        let entry = func.layout.entry_block().unwrap();
+        let args = func.dfg.block_params(entry);
+        let cancel = compiler
+            .runtime
+            .imports
+            .iter()
+            .find(|entry| entry.name == "wang_cancel_check")
+            .and_then(|entry| entry.bound)
+            .expect("ordinary native cancellation symbol")
+            .as_u32();
+
+        let guards = func.layout.blocks().filter_map(|block| {
+            let (cmp, cond) = integer_branch(&func, block)?;
+            (cond == IntCC::SignedLessThan).then_some((block, cmp))
+        }).collect::<Vec<_>>();
+        let [(header, guard)] = guards.as_slice() else {
+            panic!("one signed checked condition");
+        };
+        assert!(only_ssa_origin(&func, &cfg, call_arg(&func, *guard, 1), args[0]));
+        assert!(matches!(
+            func.dfg.value_def(call_arg(&func, *guard, 0)),
+            ValueDef::Param(block, _) if block == *header
+        ));
+        let edges = successors(&func, *header);
+        let [poll, leave] = edges.as_slice() else { panic!("condition needs two exact edges"); };
+        let calls = func.layout.blocks()
+            .flat_map(|block| direct_calls(&func, block).into_iter().map(move |call| (block, call)))
+            .collect::<Vec<_>>();
+        let [(called_from, (check, target))] = calls.as_slice() else {
+            panic!("only the selected body-entry edge may call the runtime poll");
+        };
+        assert_eq!((called_from, *target), (poll, cancel));
+        let stop = func.layout.last_inst(*poll).unwrap();
+        let ValueDef::Result(predicate, _) = func.dfg.value_def(call_arg(&func, stop, 0)) else {
+            panic!("poll must branch on its own result");
+        };
+        assert_eq!(call_arg(&func, predicate, 0), call_result(&func, *check));
+        let after_poll = successors(&func, *poll);
+        let [cancelled, enter] = after_poll.as_slice() else { panic!("poll must bypass the body"); };
+        assert_ne!(cancelled, leave);
+        assert_eq!(func.dfg.insts[func.layout.last_inst(*cancelled).unwrap()].opcode(), Opcode::Return);
+        assert_eq!(func.dfg.insts[func.layout.last_inst(*leave).unwrap()].opcode(), Opcode::Return);
+        assert_eq!(successors(&func, *enter).len(), 1, "allowed poll edge enters the body");
+
+        let branch_destination = |arg| {
+            func.layout.blocks().find_map(|block| {
+                let (cmp, cond) = integer_branch(&func, block)?;
+                (cond == IntCC::Equal
+                    && only_ssa_origin(&func, &cfg, call_arg(&func, cmp, 1), arg))
+                    .then(|| successors(&func, block)[0])
+            }).expect("one checked transfer predicate")
+        };
+        let keep_going = branch_destination(args[1]);
+        let latch = successors(&func, keep_going);
+        assert_eq!(latch.len(), 1);
+        assert_eq!(successors(&func, latch[0]), [*header]);
+        assert!(!func.layout.block_insts(latch[0]).any(|inst| {
+            func.dfg.insts[inst].opcode() == Opcode::Iadd
+        }), "while backedge must not synthesize an induction step");
+        assert_eq!(successors(&func, branch_destination(args[2])), [*leave]);
+        let early = branch_destination(args[3]);
+        assert_eq!(func.dfg.insts[func.layout.last_inst(early).unwrap()].opcode(), Opcode::Return);
+        assert_ne!(early, *leave);
+    }
+
+    #[test]
+    fn native_scalar_while_keeps_wider_graphs_and_selected_cases_structured() {
+        let controls = r#"
+            fn guard(i: int, n: int) -> bool { return i < n; }
+            fn while_with_call(n: int) -> int {
+                var s: int = 0;
+                while (guard(s, n)) { s += 1; }
+                return s;
+            }
+            fn while_with_division(n: int) -> int {
+                var s: int = 0;
+                while (s / 2 < n) { s += 1; }
+                return s;
+            }
+            fn nested_while(n: int) -> int {
+                var i: int = 0;
+                while (i < n) {
+                    var j: int = 0;
+                    while (j < i) { j += 1; }
+                    i += 1;
+                }
+                return i;
+            }
+            fn while_without_latch(n: int) -> int {
+                var i: int = 0;
+                while (i < n) { return i; }
+                return -1;
+            }
+            @test
+            fn selected_while_case() { AssertEq(summarize_while(5, 2, 8, 8), 13); }
+            fn main() {
+                Io.Println(while_with_call(3));
+                Io.Println(while_with_division(2));
+                Io.Println(nested_while(3));
+                Io.Println(while_without_latch(3));
+                Io.Println(summarize_while(5, 2, 8, 8));
+            }
+        "#;
+        let (worker, _) = WHILE.split_once("fn main()").unwrap();
+        let build = crate::tests::in_memory_build(&format!("{worker}\n{controls}"));
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        for name in ["while_with_call", "while_with_division", "nested_while", "while_without_latch"] {
+            let key = format!("m0::{name}");
+            let f = &build.program.functions[&key];
+            let graph = checked_scalar_register_graph(&build.program, f)
+                .expect("real verified graph beyond selected native scope");
+            assert!(SignedWhile::checked(&graph).is_none(), "{name} must not widen preflight");
+            assert_eq!(lower(&mut compiler, &key).1, 0);
+        }
+
+        let tests = select_tests(&build.program, None).unwrap();
+        assert_eq!(tests.len(), 1);
+        let mut native_case = AotCompiler::new(&build, false, None, tests, false).unwrap();
+        let key = "m0::summarize_while";
+        assert!(native_case.funcs.contains_key(key));
+        assert_eq!(lower(&mut native_case, key).1, 0);
+    }
+
     #[test]
     fn native_scalar_i64_range_keeps_other_loop_and_case_modes_structured() {
         let controls = r#"
@@ -1004,7 +1226,7 @@ mod tests {
 
             fn while_before_condition(n: int) -> int {
                 var s: int = 0;
-                while (s < n) { s += 1; }
+                while (passthrough(s) < n) { s += 1; }
                 return s;
             }
 
