@@ -1,9 +1,9 @@
 //! Stable C ABI surface for `wang-embed`.
 //!
 //! All structures here are `repr(C)` so a C/C#/Unity host can lay them out
-//! directly. Strings cross the boundary as pointer + length; NUL termination
-//! is never required. Returned strings are owned by the engine and are valid
-//! until the next call on the same engine handle.
+//! directly. `WangValue` strings are sized UTF-8, including embedded zeros.
+//! Some legacy name/config inputs use C strings; see the C header. Returned
+//! text is borrowed until the next call on the same engine handle.
 
 use std::ffi::c_void;
 
@@ -35,6 +35,8 @@ pub enum WangStatus {
     /// A value token used with a live engine is not in that engine's registry
     /// (released, foreign, or retained after the original engine shut down).
     StaleHandle = 9,
+    /// Checked initialization refused the requested version or a C structure size.
+    AbiMismatch = 10,
 }
 
 impl WangStatus {
@@ -128,11 +130,11 @@ pub type WangErrorCb = Option<extern "C" fn(user: *mut c_void, err: *const WangE
 /// Engine construction configuration. Zero-initialize, then fill fields.
 #[repr(C)]
 pub struct WangConfig {
-    /// Sandbox root directory. Null / len 0 = no filesystem sandbox configured.
+    /// Sandbox root. Null means unset; a non-null pointer with length 0 is a C string.
     /// FS capability enforcement is currently a placeholder; see docs/embedding.md.
     pub sandbox_root: *const std::ffi::c_char,
     pub sandbox_root_len: usize,
-    /// Allow-listed package names. Null / count 0 = builtin packages only.
+    /// Allow-listed package names (NUL terminated). Storage only; not an import gate.
     pub allowed_modules: *const *const std::ffi::c_char,
     pub allowed_count: usize,
     /// Non-zero = WebGL / single-thread mode: no host blocking calls, cooperative

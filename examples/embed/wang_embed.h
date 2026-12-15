@@ -2,9 +2,12 @@
  * wang_embed.h — stable C ABI for embedding the Wang interpreter.
  *
  * ABI version: WANG_EMBED_ABI_VERSION. Bump on incompatible layout changes.
- * Strings cross the boundary as pointer + length; NUL termination is not
- * required. Returned strings are owned by the engine and stay valid until the
- * next call on the same engine handle.
+ * WangValue.s_len counts UTF-8 bytes, including embedded zeros. Copy returned
+ * text before another call on the same engine or shutdown. Diagnostic fields
+ * and callback arguments are borrowed only during the callback.
+ * For legacy source/name/key inputs and sandbox_root, a non-null pointer
+ * plus length zero denotes a C string. allowed_modules entries are C strings.
+ * WangValue strings and record API inputs always use exact byte counts.
  *
  * Generated alongside crates/wang-embed. Keep this file in sync with
  * src/abi.rs.
@@ -34,7 +37,8 @@ typedef enum {
     WANG_ERR_UNSUPPORTED_VALUE = 6,
     WANG_ERR_BLOCKING = 7,
     WANG_ERR_UNKNOWN = 8,
-    WANG_ERR_STALE_HANDLE = 9
+    WANG_ERR_STALE_HANDLE = 9,
+    WANG_ERR_ABI_MISMATCH = 10
 } wang_status_t;
 
 typedef enum {
@@ -100,7 +104,24 @@ typedef struct {
 /* ABI version. */
 uint32_t wang_embed_abi_version(void);
 
-/* Construct an isolated engine. Returns NULL on an invalid config. */
+/*
+ * New hosts: require this export (older v1 libraries may lack it). Pass
+ * WANG_EMBED_ABI_VERSION from your header, not the library's version, plus
+ * sizeof(WangConfig), sizeof(WangValue), sizeof(WangError), in this order.
+ * A version or size mismatch returns WANG_ERR_ABI_MISMATCH before config
+ * access, callbacks or construction. With a matching ABI, NULL cfg/out
+ * returns WANG_ERR_NULL. Failure does not write *out.
+ *
+ * Use natural C layout and valid, initialized storage for the config and
+ * its inputs. Supply a separate aligned writable slot for one engine pointer.
+ * On success shut down that engine exactly once. Sizes do not authenticate
+ * pointers, field offsets, ABI packing, or other optional exports.
+ */
+int32_t wang_embed_init_checked(uint32_t expected_abi, size_t config_size,
+                                size_t value_size, size_t error_size,
+                                const WangConfig* cfg, WangEngine** out);
+
+/* Legacy v1 construction without negotiation. A NULL config returns NULL. */
 WangEngine* wang_embed_init(const WangConfig* cfg);
 
 /* Destroy the engine and release every interpreter-owned resource. */
