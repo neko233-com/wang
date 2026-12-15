@@ -330,7 +330,7 @@ mod tests {
             fn main() {
                 let owner: Arc<int64> = Arc.New(5000000001);
                 let n: int64 = 5000000002;
-                let scalar_only = Task.Launch(scalar, 5000000003);
+                let scalar_only = Task.Launch(scalar, n);
                 let retain_first = Task.Launch(left, owner, n);
                 let retain_last = Task.Launch(right, n, owner);
                 scalar_only.Join();
