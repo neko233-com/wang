@@ -1,0 +1,69 @@
+struct Ticket {
+    serial: uint32;
+    payload: Arc<int64>;
+}
+
+fn release(replace: bool) -> Weak<int64> {
+    var live = new Ticket { payload: Arc.New(4000000000), serial: 2147483648 };
+    let first = live.payload.Downgrade();
+    AssertEq(first.StrongCount(), 1);
+    live = live;
+    AssertEq(first.StrongCount(), 1);
+    {
+        let saved = live;
+        AssertEq(first.StrongCount(), 2);
+        if (replace) {
+            live = new Ticket { serial: 1, payload: Arc.New(-4000000000) };
+            AssertEq(first.StrongCount(), 1);
+        } else {
+            live = saved;
+            AssertEq(first.StrongCount(), 2);
+        }
+        let high: uint32 = 2147483648;
+        AssertEq(saved.serial, high);
+        AssertEq(saved.payload.Get(), 4000000000);
+        if (!replace) {
+            return first;
+        }
+    }
+    AssertEq(first.StrongCount(), 0);
+    AssertEq(live.serial, 1 as uint32);
+    AssertEq(live.payload.Get(), -4000000000);
+    let second = live.payload.Downgrade();
+    AssertEq(second.StrongCount(), 1);
+    return second;
+}
+
+fn dead(weak: Weak<int64>) {
+    AssertEq(weak.StrongCount(), 0);
+    let value = match (weak.Upgrade()) {
+        Option.Some(owner) => owner.Get(),
+        Option.None() => 0,
+    };
+    AssertEq(value, 0);
+}
+
+fn exercise() {
+    let existing: Arc<int64> = Arc.New(4000000000);
+    let watcher = existing.Downgrade();
+    {
+        let copy = new Ticket { serial: 2, payload: existing };
+        AssertEq(watcher.StrongCount(), 2);
+        AssertEq(copy.payload.Get(), existing.Get());
+    }
+    AssertEq(watcher.StrongCount(), 1);
+    let early = release(false);
+    let replaced = release(true);
+    dead(early);
+    dead(replaced);
+}
+
+@test
+fn local_record_owns_the_current_member() {
+    exercise();
+}
+
+fn main() {
+    exercise();
+    Io.Println("owned record passed");
+}

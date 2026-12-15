@@ -1,0 +1,10 @@
+struct Entry {
+    id: uint32;
+    owner: Arc<int64>;
+}
+
+struct Wrapper {
+    value: Entry;
+}
+
+fn main() {}
