@@ -156,7 +156,10 @@ function Test-WangSoakReceipt($Receipt, $TrustedPin) {
         Assert-WangSoak ($job.mode -is [string] -and $job.mode -ceq 'BeforeExecution' -and
             (Read-WangSoakInt $job.pid $process $process 'JOB_ID') -eq $process -and
             (Read-WangSoakInt $job.start_filetime $started $started 'JOB_ID') -eq $started) 'JOB_MODE'
-        foreach ($name in 'rc','active_at_exit','active_final') {
+        # Initial accounting is a raw snapshot after the real root wait, not
+        # the post-EOF ownership result. Only the latter may certify drain.
+        [void](Read-WangSoakInt $job.active_at_exit 0 1 'JOB_RESULT')
+        foreach ($name in 'rc','active_final') {
             [void](Read-WangSoakInt $job[$name] 0 0 'JOB_RESULT')
         }
         foreach ($name in 'stdout_eof','stderr_eof','natural') { Assert-WangSoakBool $job[$name] $true 'JOB_RESULT' }

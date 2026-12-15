@@ -288,6 +288,18 @@ function Marker($Scope,[int]$Ordinal,[string]$Pattern,[long]$Until) {
         Start-Sleep -Milliseconds (Remaining $Scope $Until 10)
     }
 }
+function Wait-HostNotice($Scope,[string]$Expected,[long]$Until) {
+    while ($true) {
+        Alive $Scope
+        [void](Remaining $Scope $Until 1)
+        $observed=@($Scope.stderr.Lines())
+        if ($observed.Count -ne 0) {
+            Require ($observed.Count -eq 1 -and $observed[0] -ceq $Expected) 'Actual same-archive Host install notice differs.'
+            return
+        }
+        Start-Sleep -Milliseconds (Remaining $Scope $Until 10)
+    }
+}
 function Metrics($Scope) {
     Alive $Scope
     $Scope.proc.Refresh()
@@ -376,7 +388,7 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
     $scope=[ordered]@{job=[WangResumableJob]::new();watch=[Diagnostics.Stopwatch]::StartNew();
         limit=([long]$Buckets*$SpanMs+50000);proc=$null;born=0L;stdout=$null;stderr=$null;expiry=$null}
     $roleWall=[DateTime]::UtcNow
-    $client=[Net.Sockets.TcpClient[]]::new(4)
+    $client=[WangSoakObserver+OwnedPeer[]]::new(4)
     $lines=[Collections.Generic.List[string]]::new()
     $roleRows=[Collections.Generic.List[object]]::new()
     $jobEvidence=[ordered]@{mode='BeforeExecution';pid=$null;start_filetime=$null;image=$null;root_rc=$null;
@@ -409,13 +421,16 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
         $notice='[wang-host] installed windows-server-soak-v1 v1.0.0 (4 module(s), entry main.wang)'
         if ($hosted) {
             $loadedHostPath=Host-Module $scope $iso
-            $onReady=@($scope.stderr.Lines())
-            Require ($onReady.Count -eq 1 -and $onReady[0] -ceq $notice) 'Real same-archive Host admission was not observed.'
+            # The owned pipes are independent: seeing READY on stdout does not
+            # imply the earlier host line has drained from stderr already.
+            $noticeBy=[Math]::Min(18500,($scope.watch.ElapsedMilliseconds+1500))
+            Wait-HostNotice $scope $notice $noticeBy
         }
         $health=[WangSoakObserver]::Open($port,$scope.proc.Id,(Remaining $scope 20000 1000))
         try {
             $healthEcho=[WangSoakObserver]::Exchange($health,0,$Role,(Remaining $scope 20000 1000))
             $healthSha=Raw-Sha $healthEcho.Received
+            $healthClientPort=$health.ClientPort
         } finally { $health.Dispose() }
         $grace=$scope.watch.ElapsedMilliseconds+250
         Await-Time $scope $grace ($grace+750)
@@ -423,7 +438,8 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
         $lines.Add((Marker $scope 1 '^SOAK/1 BEGIN 0$' 22000))
         $quiet=Metrics $scope
         $quietBefore=[ordered]@{connections=0;handles=$quiet.handles;threads=$quiet.threads}
-        Json-New (Join-Path $iso 'health.json') ([ordered]@{pid=$scope.proc.Id;port=$port;health_echo_sha=$healthSha;
+        Json-New (Join-Path $iso 'health.json') ([ordered]@{pid=$scope.proc.Id;port=$port;
+            established_client_port=$healthClientPort;health_echo_sha=$healthSha;
             host_loaded_path=$loadedHostPath;host_loaded_sha=$(if($hosted){$pin.host_sha}else{$null});
             installed_entry=$(if($hosted){'main.wang'}else{$null});quiet_before=$quietBefore})
         $base=[long]$scope.watch.ElapsedMilliseconds
@@ -437,6 +453,10 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
             for($p=0;$p -lt $client.Length;$p++) {
                 $client[$p]=[WangSoakObserver]::Open($port,$scope.proc.Id,(Remaining $scope ($start+1000) 500))
             }
+            $tuples=@($client | ForEach-Object {
+                Require ($_.OwnerPid -eq $scope.proc.Id -and $_.ServerPort -eq $port) 'Established peer proof belongs to a different service.'
+                $_.ClientPort
+            })
             $sendDigest=[Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
             $echoDigest=[Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
             $rtt=[long[]]::new($PackageCount)
@@ -468,7 +488,8 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
                 rss_bytes=$m.rss;handles=$m.handles;threads=$m.threads;sent=$PackageCount;echoed=$PackageCount;faults=0;
                 first_seq=$firstSeq;last_seq=$seq;sent_sha=$sSha;echo_sha=$eSha;p50_us=(Percentile $sorted 50);
                 p95_us=(Percentile $sorted 95);p99_us=(Percentile $sorted 99)}
-            Trace-Line $traceStream ([ordered]@{profile=$Profile;sample=$row;rtt_us=$rtt})
+            Trace-Line $traceStream ([ordered]@{profile=$Profile;sample=$row;
+                server_port=$port;established_client_ports=$tuples;rtt_us=$rtt})
             $roleRows.Add($row)
         }
 
@@ -479,6 +500,7 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
         $draining=Marker $scope 2 '^SOAK/1 DRAINING [1-4]$' ($request+1200)
         $lines.Add($draining)
         $accepted=[int]($draining.Split(' ')[-1])
+        $drainClientPort=$client[0].ClientPort
         $last=[WangSoakObserver]::Exchange($client[0],($seq+1),$Role,(Remaining $scope ($request+1750) 750))
         $client[0].Dispose();$client[0]=$null
         $drained=Marker $scope 3 '^SOAK/1 DRAINED 0 0 [0-9]{1,7}$' ($request+4500)
@@ -494,7 +516,8 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
         } while ($true)
         [WangSoakObserver]::ListenProof($port,$scope.proc.Id,$false)
         $quietAfter=[ordered]@{connections=0;handles=$after.handles;threads=$after.threads}
-        Json-New (Join-Path $iso 'drain.json') ([ordered]@{port=$port;last_echo_sha=(Raw-Sha $last.Received);
+        Json-New (Join-Path $iso 'drain.json') ([ordered]@{port=$port;retained_client_port=$drainClientPort;
+            last_echo_sha=(Raw-Sha $last.Received);
             in_flight=$accepted;reported_elapsed_us=[int]($drained.Split(' ')[-1]);
             owner_table_listener_absent=$true;quiet_after=$quietAfter})
         New-Bytes (Join-Path $cwd 'release.root') ([byte[]]@())
@@ -507,9 +530,15 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
         Require ([Threading.Tasks.Task]::WaitAll($pumps,(Remaining $scope $quit 8000))) 'Both owned output streams must reach actual EOF.'
         $jobEvidence.stdout_eof=$pumps[0].IsCompletedSuccessfully
         $jobEvidence.stderr_eof=$pumps[1].IsCompletedSuccessfully
+        # Keep the literal immediately-after-WaitForExit kernel snapshot.
+        # Accounting may momentarily retain the known root after its exit.
+        Require ($jobEvidence.active_at_exit -in @(0,1)) 'Unexpected process count at the root exit observation.'
+        while ($scope.job.Active -ne 0) {
+            Start-Sleep -Milliseconds (Remaining $scope $quit 10)
+        }
+        [void](Remaining $scope $quit 1)
         $jobEvidence.active_final=$scope.job.Active
-        $jobEvidence.natural=($jobEvidence.active_at_exit -eq 0 -and $jobEvidence.active_final -eq 0 -and
-            $jobEvidence.stdout_eof -and $jobEvidence.stderr_eof)
+        $jobEvidence.natural=($jobEvidence.active_final -eq 0 -and $jobEvidence.stdout_eof -and $jobEvidence.stderr_eof)
         [void](Remaining $scope $scope.limit 1)
         Require ($jobEvidence.root_rc -eq 0 -and $jobEvidence.natural -and !$scope.expiry.Fired) 'Nonzero root or unnatural owned teardown.'
         $lines.Add('SOAK/1 EXIT')

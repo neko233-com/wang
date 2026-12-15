@@ -91,6 +91,13 @@ $bad=New-Trial; $bad.roles[0].job.forced=$true
 Reject { Test-WangSoakReceipt $bad $pin } 'JOB_FORCED'
 $bad=New-Trial; $bad.roles[1].job.stderr_eof=$false
 Reject { Test-WangSoakReceipt $bad $pin } 'JOB_RESULT'
+$accounting=New-Trial; $accounting.roles[1].job.active_at_exit=1
+Check ((Test-WangSoakReceipt $accounting $pin).shape_and_thresholds_match) 'transient one immediately after real root wait, then natural zero'
+$accounting.roles[1].job.active_final=1
+Reject { Test-WangSoakReceipt $accounting $pin } 'JOB_RESULT'
+$accounting.roles[1].job.active_final=0
+$accounting.roles[1].job.active_at_exit=2
+Reject { Test-WangSoakReceipt $accounting $pin } 'JOB_RESULT'
 $bad=New-Trial; $bad.profile='qualification-v1'
 $qualifiedPin=JsonRoundTrip $pin; $qualifiedPin.profile='qualification-v1'
 Reject { Test-WangSoakReceipt $bad $qualifiedPin } 'DURATION'

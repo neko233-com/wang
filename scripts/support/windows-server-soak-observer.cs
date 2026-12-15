@@ -34,47 +34,90 @@ public static class WangSoakObserver {
         return value;
     }
 
-    // AF_INET, TCP_TABLE_OWNER_PID_LISTENER. Keep only counts for the requested
-    // port; never log other applications or inspect unrelated connections.
-    public static void ListenProof(int port, int pid, bool present) {
-        if (port < 1 || port > 65535 || pid <= 0) throw new ArgumentException("invalid owned listener");
+    const int LoopbackV4 = 0x0100007f;
+    const uint TcpOwnerListeners = 3;
+    const uint TcpOwnerConnections = 4;
+
+    // AF_INET owner-PID table. Only a fixed-scope matcher sees its rows.
+    // No unrelated endpoints, PIDs or table contents are logged.
+    static void ScanTcpOwners(uint tableClass, Action<IntPtr, int> visit) {
         uint bytes = 0;
-        if (GetExtendedTcpTable(IntPtr.Zero, ref bytes, false, 2, 3, 0) != 122 ||
+        if (GetExtendedTcpTable(IntPtr.Zero, ref bytes, false, 2, tableClass, 0) != 122 ||
             bytes < 4 || bytes > 1024 * 1024) throw new IOException("unavailable TCP owner table");
         uint cap = bytes;
         IntPtr table = Marshal.AllocHGlobal((int)cap);
         try {
-            uint rc = GetExtendedTcpTable(table, ref bytes, false, 2, 3, 0);
+            uint rc = GetExtendedTcpTable(table, ref bytes, false, 2, tableClass, 0);
             if (rc != 0 || bytes < 4 || bytes > cap) throw new IOException("unstable TCP owner table");
             int count = Marshal.ReadInt32(table);
             if (count < 0 || 4L + 24L * count > bytes) throw new IOException("invalid TCP owner rows");
-            int matches = 0;
-            int own = 0;
-            for (int i = 0; i < count; i++) {
-                int row = 4 + 24 * i;
-                int state = Marshal.ReadInt32(table, row);
-                int address = Marshal.ReadInt32(table, row + 4);
-                int localPort = (Marshal.ReadByte(table, row + 8) << 8) | Marshal.ReadByte(table, row + 9);
-                const int loopback = 0x0100007f;
-                if (state != 2 || localPort != port || (address != 0 && address != loopback)) continue;
-                matches++;
-                if (address == loopback && Marshal.ReadInt32(table, row + 20) == pid) own++;
-            }
-            if (present ? (matches != 1 || own != 1) : matches != 0)
-                throw new IOException("loopback port ownership or listener state differs");
+            for (int i = 0; i < count; i++) visit(table, 4 + 24 * i);
         } finally { Marshal.FreeHGlobal(table); }
     }
+    static int TablePort(IntPtr table, int offset) =>
+        (Marshal.ReadByte(table, offset) << 8) | Marshal.ReadByte(table, offset + 1);
 
-    public static TcpClient Open(int port, int pid, int ms) {
+    public static void ListenProof(int port, int pid, bool present) {
+        if (port < 1 || port > 65535 || pid <= 0) throw new ArgumentException("invalid owned listener");
+        int matches = 0;
+        int own = 0;
+        ScanTcpOwners(TcpOwnerListeners, (table, row) => {
+            int state = Marshal.ReadInt32(table, row);
+            int address = Marshal.ReadInt32(table, row + 4);
+            if (state != 2 || TablePort(table, row + 8) != port || (address != 0 && address != LoopbackV4)) return;
+            matches++;
+            if (address == LoopbackV4 && Marshal.ReadInt32(table, row + 20) == pid) own++;
+        });
+        if (present ? (matches != 1 || own != 1) : matches != 0)
+            throw new IOException("loopback port ownership or listener state differs");
+    }
+
+    static int SocketLoopbackPort(EndPoint endpoint) {
+        if (!(endpoint is IPEndPoint ep) || !ep.Address.Equals(IPAddress.Loopback) || ep.Port <= 0)
+            throw new IOException("socket endpoint is not IPv4 loopback");
+        return ep.Port;
+    }
+    static void EstablishedProof(int serverPort, int clientPort, int ownerPid) {
+        int matches = 0;
+        int own = 0;
+        ScanTcpOwners(TcpOwnerConnections, (table, row) => {
+            if (Marshal.ReadInt32(table, row) != 5 ||
+                Marshal.ReadInt32(table, row + 4) != LoopbackV4 || TablePort(table, row + 8) != serverPort ||
+                Marshal.ReadInt32(table, row + 12) != LoopbackV4 || TablePort(table, row + 16) != clientPort) return;
+            matches++;
+            if (Marshal.ReadInt32(table, row + 20) == ownerPid) own++;
+        });
+        if (matches != 1 || own != 1) throw new IOException("connected server-side TCP tuple is not uniquely owned");
+    }
+
+    public sealed class OwnedPeer : IDisposable {
+        internal readonly TcpClient Socket;
+        public readonly int ClientPort, ServerPort, OwnerPid;
+        internal OwnedPeer(TcpClient socket, int clientPort, int serverPort, int pid) {
+            Socket = socket; ClientPort = clientPort; ServerPort = serverPort; OwnerPid = pid;
+        }
+        public void Dispose() { Socket.Dispose(); }
+    }
+
+    public static OwnedPeer Open(int port, int pid, int ms) {
         if (ms <= 0 || ms > 2000) throw new ArgumentOutOfRangeException(nameof(ms));
+        long start = Stopwatch.GetTimestamp();
         ListenProof(port, pid, true);
         var client = new TcpClient(AddressFamily.InterNetwork);
         try {
             client.NoDelay = true;
-            using var limit = new CancellationTokenSource(ms);
+            int left = ms - (int)Math.Ceiling(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            if (left <= 0) throw new TimeoutException("TCP listener observation used the connect budget");
+            using var limit = new CancellationTokenSource(left);
             client.ConnectAsync(IPAddress.Loopback, port, limit.Token).AsTask().GetAwaiter().GetResult();
+            int localPort = SocketLoopbackPort(client.Client.LocalEndPoint);
+            if (SocketLoopbackPort(client.Client.RemoteEndPoint) != port || localPort == port)
+                throw new IOException("unverified connected loopback endpoints");
+            EstablishedProof(port, localPort, pid);
             ListenProof(port, pid, true);
-            return client;
+            if (Stopwatch.GetElapsedTime(start).TotalMilliseconds > ms)
+                throw new TimeoutException("TCP identity observation exceeded the connect budget");
+            return new OwnedPeer(client, localPort, port, pid);
         } catch { client.Dispose(); throw; }
     }
 
@@ -84,7 +127,7 @@ public static class WangSoakObserver {
         public readonly long Microseconds;
         public Echo(byte[] sent, byte[] recv, long us) { Sent = sent; Received = recv; Microseconds = us; }
     }
-    public static Echo Exchange(TcpClient client, long seq, int role, int ms) {
+    public static Echo Exchange(OwnedPeer peer, long seq, int role, int ms) {
         if (seq < 0 || (role != 1 && role != 2) || ms <= 0 || ms > 2000)
             throw new ArgumentException("invalid fixed echo input");
         var payload = new byte[64];
@@ -95,7 +138,12 @@ public static class WangSoakObserver {
         BinaryPrimitives.WriteInt32LittleEndian(message, 64);
         payload.CopyTo(message, 4);
         using var limit = new CancellationTokenSource(ms);
-        var stream = client.GetStream();
+        // A proven, private TcpClient cannot be replaced or reconnected by the
+        // caller. Confirm its same full loopback tuple before each payload.
+        if (SocketLoopbackPort(peer.Socket.Client.LocalEndPoint) != peer.ClientPort ||
+            SocketLoopbackPort(peer.Socket.Client.RemoteEndPoint) != peer.ServerPort)
+            throw new IOException("verified peer changed tuples");
+        var stream = peer.Socket.GetStream();
         long start = Stopwatch.GetTimestamp();
         stream.WriteAsync(message.AsMemory(), limit.Token).AsTask().GetAwaiter().GetResult();
         var reply = new byte[68];
