@@ -5,5 +5,7 @@
 
 ## 2. Focused Windows evidence
 
-- [ ] One pure lock-path classification unit; no IO from that unit.
-- [ ] From one frozen CLI: source VM, archive-only ABI2 and default no-plugin Win64 against private owned markers, plus one dedicated strict check. Run the previously unstarted cases only.
+- [x] One pure lock-path classification unit; no IO from that unit.
+- [x] From one frozen CLI: source VM, archive-only ABI2 and default no-plugin Win64 against private owned markers, plus one dedicated strict check. Run the previously unstarted cases only.
+
+Evidence: [W98 Windows verification](../../../docs/windows-w98-validation.md).

@@ -1,6 +1,6 @@
 # Ordinary worker retirement on standalone Win64
 
-Source candidate only. The tests and object regeneration below have not run.
+The isolated private two-worker case and default Win64 PE both passed on Foshan [W98](../../../docs/windows-w98-validation.md). This covers ordinary workers only; the boundaries below still apply.
 
 ## Contract
 

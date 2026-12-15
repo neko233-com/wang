@@ -1,5 +1,8 @@
 # Proposed Windows validation (not measured)
 
+Executed on Foshan Windows as [W98](../../../docs/windows-w98-validation.md). The scope below remains the bounded case plan.
+
+
 1. Core exact `builtins::windows_file_lock::tests::windows_file_lock_path_admits_only_plain_normalized_components`. This is a pure path predicate check. Rejected names are not opened or run as Wang programs.
 2. From the same verified stock CLI, build the fixture archive once and self-link one standalone AMD64 PE with plugins off. Verify the real new held-file imports and the fresh Types object marker and raw sources; no redefinition of VM or host results as native. Use source VM, source-absent ABI2 (archive and owned data only), and the copied PE (application image and owned data only).
 3. For each route the parent opens its own already seeded ordinary lockfile, using an independent Win32 compatible write reservation, and keeps that exact live handle until the child exits. The child takes a legitimate equivalent `locks/./settings.lock` path, records `busy\n` after the exact lock diagnostic and preserves the five marker bytes `00a6ff5a2b`. A parent-owned deletion attempt while held can verify the marker is not deletable under the opened share flags. No timing or subprocess failure is success.
