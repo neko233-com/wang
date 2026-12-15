@@ -31,6 +31,7 @@ namespace WangEmbed
         Blocking = 7,
         Unknown = 8,
         StaleHandle = 9,
+        AbiMismatch = 10,
     }
 
     public enum WangValueKind : int
@@ -154,7 +155,9 @@ namespace WangEmbed
         public static extern uint wang_embed_abi_version();
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        public static extern IntPtr wang_embed_init(ref WangConfig cfg);
+        public static extern int wang_embed_init_checked(
+            uint expectedAbi, nuint configSize, nuint valueSize, nuint errorSize,
+            ref WangConfig cfg, ref IntPtr engine);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         public static extern void wang_embed_shutdown(IntPtr engine);
@@ -292,9 +295,25 @@ namespace WangEmbed
 
             var engine = new WangEngineInstance();
             var cfg = new WangConfig { SingleThread = singleThread ? 1 : 0 };
-            engine._handle = Native.wang_embed_init(ref cfg);
-            if (!engine.IsValid)
-                throw new InvalidOperationException("wang_embed_init returned null");
+            var handle = IntPtr.Zero;
+            WangStatus status;
+            try
+            {
+                status = (WangStatus)Native.wang_embed_init_checked(
+                    ExpectedAbi, (nuint)Marshal.SizeOf<WangConfig>(), (nuint)Marshal.SizeOf<WangValue>(),
+                    (nuint)Marshal.SizeOf<WangError>(), ref cfg, ref handle);
+            }
+            catch (EntryPointNotFoundException ex)
+            {
+                throw new InvalidOperationException("wang-embed library lacks the required checked initialization export.", ex);
+            }
+            if (status == WangStatus.AbiMismatch)
+                throw new InvalidOperationException("wang-embed ABI layout mismatch: the library rejected the managed structure sizes.");
+            if (status != WangStatus.Ok)
+                throw new InvalidOperationException($"wang_embed_init_checked failed: {status} ({(int)status})");
+            if (handle == IntPtr.Zero)
+                throw new InvalidOperationException("wang_embed_init_checked returned success without an engine");
+            engine._handle = handle;
             return engine;
         }
 

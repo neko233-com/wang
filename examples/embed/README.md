@@ -28,6 +28,17 @@ cargo build -p wang-embed --release
 
 C# 侧无需第三方依赖；`.NET 6+` / Unity 2021+ 均可编译。
 
+## 托管初始化约定
+
+`WangEngineInstance.Create()` 先检查 ABI 版本，再调用本机库的
+`wang_embed_init_checked`，传入托管 `WangConfig`、`WangValue` 和 `WangError`
+的实际封送大小。只有原生检查成功且返回非空引擎，托管对象才公开句柄。
+请选择同版发布的本机库；不提供 checked 导出的旧库不能用于这个包装器，
+也不会回退到 `wang_embed_init`。
+
+`tests/embed-dotnet-checked-init/` 只验证 Windows x64 上用绝对路径加载匹配
+DLL 后的创建、UTF-8 返回值和释放，不代表 Unity/IL2CPP 或其他平台已验收。
+
 ## Windows x64 .NET 冒烟
 
 仓库根目录使用 MSVC Rust 和已安装的 .NET SDK 8+：
