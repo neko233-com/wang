@@ -30,12 +30,12 @@ impl AotCompiler<'_> {
         let lower = builder.ins().icmp_imm_u(
             IntCC::UnsignedGreaterThanOrEqual,
             abs_power,
-            D::MIN_NONZERO_POWER_BITS,
+            D::MIN_NONZERO_POWER_BITS as i64,
         );
         let upper = builder.ins().icmp_imm_u(
             IntCC::UnsignedLessThanOrEqual,
             abs_power,
-            D::MAX_NONZERO_POWER_BITS,
+            D::MAX_NONZERO_POWER_BITS as i64,
         );
         let nonzero_in_range = builder.ins().band(lower, upper);
         let power_in_range = builder.ins().bor(zero_power, nonzero_in_range);
@@ -92,7 +92,7 @@ impl AotCompiler<'_> {
         let is_sub = builder.ins().icmp_imm_u(
             IntCC::UnsignedLessThan,
             sub_index,
-            D::FRACTION_WIDTH as u64,
+            D::FRACTION_WIDTH,
         );
         let shift = builder.ins().select(is_sub, sub_index, zero);
         let sub_bits = builder.ins().ishl(one, shift);
