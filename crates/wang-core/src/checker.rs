@@ -768,6 +768,7 @@ enum ExprContext {
     ResumableTarget,
     FixedFieldReceiver,
     Float64OperandHint,
+    IntegerOperandHint,
 }
 
 struct Checker {
@@ -2649,9 +2650,17 @@ impl Checker {
             self.set_type(e.id, Type::Error);
             return Type::Error;
         }
-        // This hint is for choosing operand types, not a request to promote an
-        // independently typed binary32 operand before selecting the operator.
+        // The hint still types literals. Delay same-family integer widening
+        // until numeric_result selects the width from both operands, but
+        // leave all narrowing and cross-family checks to coerce.
         let expected = expected.filter(|ty| {
+            if context == ExprContext::IntegerOperandHint {
+                return match (&actual, *ty) {
+                    (Type::Int(from), Type::Int(to)) => from.bits() >= to.bits(),
+                    (Type::UInt(from), Type::UInt(to)) => from.bits() >= to.bits(),
+                    _ => true,
+                };
+            }
             !(context == ExprContext::Float64OperandHint
                 && actual == Type::Float(FloatTy::F32)
                 && **ty == Type::Float(FloatTy::F64))
@@ -3352,6 +3361,10 @@ impl Checker {
             && crate::ir::Float32Arithmetic::for_operator(op).is_some()
         {
             ExprContext::Float64OperandHint
+        } else if matches!(operand_expected, Some(Type::Int(_) | Type::UInt(_)))
+            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod)
+        {
+            ExprContext::IntegerOperandHint
         } else {
             ExprContext::Value
         };
