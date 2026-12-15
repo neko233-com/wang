@@ -1,22 +1,22 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 65.87% · Windows 核心估算 82.79% · 完整基础契约 1/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 66.00% · Windows 核心估算 82.98% · 完整基础契约 1/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
 ## 0. 总进度与验收口径
 
-**W49–W50 · Foshan / Windows x64 MSVC**：[W49 实测源码 `b9456c7`](https://github.com/neko233-com/wang/commit/b9456c7136172dece00e51e697a650cb8585b0a3) 修正了普通 JSON 的整数读取，字符串数量不再变成 0，布尔值也不再被当作数量。[W50 实测输入 `30f174c`](https://github.com/neko233-com/wang/commit/30f174c49582a19e6f45b16a2cc1a4823f037782) 复用同一 CLI，确认四套 Base32／Base64 字母表的填充和无填充模式。两组都比对了源码 VM、无源码 ABI 2 冷包和自链接 PE；详见 [JSON](openspec/changes/align-json-i64-coercion/verification.md) 与 [Base-N](openspec/changes/verify-baseenc-windows-corpus/verification.md) 局部证据。仅运行时、标准库与工具两个域分别增加 0.36、0.35 个百分点；未关闭 P0 runtime、strings 或 E03。
+**W51–W52 · Foshan / Windows x64 MSVC**：[共同实测源码 `d9bea68`](https://github.com/neko233-com/wang/commit/d9bea6818cabb27ef62ac3f855f42e5d6aae824b) 只构建一次默认 CLI。普通 JSON 的方括号下标按现有 Unicode 空白规则裁边，读写、删除和超限拒绝在三条执行路径一致；冷初始化的布尔 `match` 只扫描运行时可能执行到的分支，仍检查所有分支的类型与覆盖。详见 [JSON 路径](openspec/changes/align-json-path-index-trim/verification.md) 和 [布尔 match 冷初始化](openspec/changes/refine-boolean-match-initialization/verification.md)。仅语言检查、原生运行时和标准库三个域分别增加 0.24、0.14、0.18 个百分点，未关闭 P0 nullability、errors、runtime 或 E03。
 
 | 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
-| Windows 语言语义、检查与可执行 IR | 22% | 82.24% |
-| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 83.32% |
-| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 79.33% |
+| Windows 语言语义、检查与可执行 IR | 22% | 82.48% |
+| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 83.46% |
+| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 79.51% |
 | Windows 可复现门禁、性能、长稳及交付文档 | 10% | 87.8% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 65.8689%；Windows 核心只取前两域，除以其合计权重 45%，得 82.792%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。唯一关闭项是 §2 的 P1 `const-eval` 限定子集。21 项 P0 和其余 3 项 P1 均未整项签收。
+总进度为五域加权和 65.9989%；Windows 核心只取前两域，除以其合计权重 45%，得 82.9809%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。唯一关闭项是 §2 的 P1 `const-eval` 限定子集。21 项 P0 和其余 3 项 P1 均未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 
