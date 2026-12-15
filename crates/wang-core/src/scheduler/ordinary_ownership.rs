@@ -1,5 +1,5 @@
-//! Receipts for real ordinary Task work. No root is armed in production.
-//! This module does not cancel work, wait for it, or cover every producer.
+//! Receipts for ordinary VM tasks and direct deadlines. No root is armed
+//! in production; this neither waits/cancels nor covers every producer.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -15,14 +15,24 @@ pub(crate) enum Origin {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    Ordinary,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    Deadline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dispatch {
     Offered,
     Queued,
     Running,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    DeadlineClaimed,
     Rejected,
 }
 
 struct Active {
+    route: Route,
     dispatch: Dispatch,
     body_retired: bool,
     terminal: Option<TaskOutcome>,
@@ -42,9 +52,11 @@ pub(crate) struct Ledger(Mutex<State>);
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
-    Bound(i64, Origin, Option<i64>),
+    Bound(i64, Origin, Option<i64>, Route),
     Queued(i64),
     Running(i64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    DeadlineClaimed(i64),
     Rejected(i64),
     BodyRetired(i64),
     Terminal(i64, TaskOutcome),
@@ -115,7 +127,9 @@ impl Authority {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         if let Some(id) = self.worker_id() {
             let row = state.live.get(&id)?;
-            if row.dispatch != Dispatch::Running || row.body_retired || row.terminal.is_some() {
+            if row.route != Route::Ordinary || row.dispatch != Dispatch::Running
+                || row.body_retired || row.terminal.is_some()
+            {
                 return None;
             }
         }
@@ -139,6 +153,7 @@ impl Reservation {
         mut self,
         id: i64,
         linked_parent: Option<i64>,
+        route: Route,
     ) -> (BodyReceipt, TerminalReceipt) {
         if let Some(parent) = linked_parent {
             assert_eq!(self.origin, Origin::Worker(parent), "ordinary ownership cannot forge a parent");
@@ -148,13 +163,14 @@ impl Reservation {
             let mut state = ledger.0.lock().expect("ordinary ownership ledger");
             state.reserved -= 1;
             let previous = state.live.insert(id, Active {
+                route,
                 dispatch: Dispatch::Offered,
                 body_retired: false,
                 terminal: None,
             });
             assert!(previous.is_none(), "ordinary Task identity may bind only once");
             #[cfg(test)]
-            state.record(Event::Bound(id, self.origin, linked_parent));
+            state.record(Event::Bound(id, self.origin, linked_parent, route));
         }
         (
             BodyReceipt { ledger: ledger.clone(), id },
@@ -198,6 +214,7 @@ impl BodyReceipt {
         // Actual receipt from the worker channel also proves enqueue success.
         state.queued(self.id);
         let row = state.live.get_mut(&self.id).expect("ordinary worker admission");
+        assert_eq!(row.route, Route::Ordinary);
         assert_eq!(row.dispatch, Dispatch::Queued);
         row.dispatch = Dispatch::Running;
         #[cfg(test)]
@@ -205,9 +222,24 @@ impl BodyReceipt {
         Authority { ledger: self.ledger.clone(), origin: Origin::Worker(self.id) }
     }
 
-    pub(super) fn reject_queue(&self) {
+    // A real timer popped by the reactor proves registration even if the
+    // producer has not yet observed register() returning successfully.
+    // There is intentionally no Authority result for a reactor.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn claim_deadline(&self) {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
-        let row = state.live.get_mut(&self.id).expect("ordinary rejection admission");
+        state.queued(self.id);
+        let row = state.live.get_mut(&self.id).expect("deadline admission");
+        assert_eq!(row.route, Route::Deadline);
+        assert_eq!(row.dispatch, Dispatch::Queued);
+        row.dispatch = Dispatch::DeadlineClaimed;
+        #[cfg(test)]
+        state.record(Event::DeadlineClaimed(self.id));
+    }
+
+    pub(super) fn reject_offer(&self) {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get_mut(&self.id).expect("rejected ownership offer");
         assert_eq!(row.dispatch, Dispatch::Offered);
         row.dispatch = Dispatch::Rejected;
         #[cfg(test)]
@@ -216,7 +248,8 @@ impl BodyReceipt {
 }
 
 impl Drop for BodyReceipt {
-    // Held past capture cleanup and the scheduler's ordinary FinishGuard.
+    // Held past ordinary capture cleanup and FinishGuard, or the deadline
+    // service's per-item active decrement (if it actually registered).
     fn drop(&mut self) {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         let row = state.live.get_mut(&self.id).expect("ordinary body retirement");

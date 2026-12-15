@@ -400,18 +400,19 @@ pub(crate) fn create_task_state(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn create_ordinary_task_state(
+pub(crate) fn create_owned_task_state(
     token: Option<Arc<AtomicBool>>,
     parent_id: Option<i64>,
     scheduler: u64,
     reserved: Option<crate::scheduler::ordinary_ownership::Reservation>,
+    route: crate::scheduler::ordinary_ownership::Route,
 ) -> (i64, Arc<TaskCancellation>, Option<crate::scheduler::ordinary_ownership::BodyReceipt>) {
     let id = next_task_id();
     let parent = parent_id.and_then(task_record);
     let linked_parent = parent_id.filter(|_| parent.is_some());
     let (body, terminal) = match reserved {
         Some(reserved) => {
-            let (body, terminal) = reserved.bind(id, linked_parent);
+            let (body, terminal) = reserved.bind(id, linked_parent, route);
             (Some(body), Some(terminal))
         }
         None => (None, None),
