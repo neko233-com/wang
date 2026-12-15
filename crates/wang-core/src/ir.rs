@@ -53,6 +53,12 @@ pub use propagation_temps::{
     StrongTemporaryCall as ResultTemporaryCall,
 };
 mod sequence;
+mod dense_list;
+pub use dense_list::{
+    dense_list_binding, dense_list_call, DenseListBinding, DenseListCall, DenseListGeometry,
+    DenseListOp, DenseListPlace,
+};
+pub(crate) use dense_list::{collect_dense_lists, DenseLists};
 pub(crate) mod register;
 mod statement;
 mod store;
