@@ -22,13 +22,18 @@ impl Checker {
                 module: None,
                 name,
                 args,
+            } if args.is_empty() && name == "uint32" => FixedArrayElement::UInt32,
+            TypeRefKind::Named {
+                module: None,
+                name,
+                args,
             } if args.is_empty() && name == "float32" => FixedArrayElement::Float32,
             _ => {
                 self.error_code(
                     module,
                     element.span,
                     "E_FIXED_ARRAY_ELEMENT",
-                    "inline array fields require int32 or float32 elements",
+                    "inline array fields require int32, uint32 or float32 elements",
                 );
                 return Type::Error;
             }
@@ -43,6 +48,28 @@ impl Checker {
                     "inline array length must be between 1 and 4",
                 );
                 Type::Error
+            }
+        }
+    }
+
+    /// Keep the sign of an integer literal until the slot range check. Supplying
+    /// the unsigned context first would turn -1 into wrapping negation. Already
+    /// typed expressions retain their own width until the record is packed.
+    pub(super) fn initialize_uint32_word(&mut self, value: &Expr) {
+        let actual = self.check_expr(value, None);
+        match actual {
+            Type::LitInt(n) if u32::try_from(n).is_ok() => {
+                self.set_type(value.id, Type::UInt(UIntTy::U32));
+            }
+            ty if ty.is_error() || crate::layout::uint32_operand(&ty) => {}
+            _ => {
+                self.error_code(
+                    self.current_module,
+                    value.span,
+                    "E_VALUE_UINT32_INIT",
+                    "a uint32 record word needs a literal in 0..=4294967295 or a uint8, uint16 or uint32 expression",
+                );
+                self.set_type(value.id, Type::Error);
             }
         }
     }
@@ -71,7 +98,11 @@ impl Checker {
         }
         let ty = shape.element.ty();
         for item in items {
-            self.check_expr(item, Some(&ty));
+            if shape.element == FixedArrayElement::UInt32 {
+                self.initialize_uint32_word(item);
+            } else {
+                self.check_expr(item, Some(&ty));
+            }
         }
         self.set_type(value.id, Type::FixedFieldArray(shape));
     }

@@ -1,6 +1,6 @@
 //! Logical data layout, independent of VM tags and the native calling convention.
 use crate::checker::{CheckedProject, StructDef};
-use crate::types::{FixedArrayElement, FixedFieldArray, FloatTy, IntTy, Type};
+use crate::types::{FixedArrayElement, FixedFieldArray, FloatTy, IntTy, Type, UIntTy};
 use crate::Diagnostic;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -9,12 +9,19 @@ const MAX_WORDS: usize = 4;
 const MAX_RECORD_DEPTH: usize = 16;
 const WORD_BYTES: u32 = 4;
 
+/// Only after the checker has normalized an in-range literal to uint32.
+/// Keep computed smaller operands at their original arithmetic width.
+pub(crate) fn uint32_operand(ty: &Type) -> bool {
+    matches!(ty, Type::UInt(UIntTy::U8 | UIntTy::U16 | UIntTy::U32))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum ValueFieldKind {
     Int32,
     Float32,
     Record,
     FixedArray(FixedFieldArray),
+    UInt32,
 }
 
 /// A proved interval within the private four-word carrier. Its range is not a
@@ -31,6 +38,21 @@ impl ValueSlot {
         self.start..self.end
     }
 
+    /// Equal width is not enough: signed and unsigned records use different
+    /// projections even when their physical offsets are identical.
+    pub(crate) fn matches_type(self, ty: &Type) -> bool {
+        match (self.kind, ty) {
+            (ValueFieldKind::Int32, Type::Int(IntTy::I32))
+            | (ValueFieldKind::UInt32, Type::UInt(UIntTy::U32))
+            | (ValueFieldKind::Float32, Type::Float(FloatTy::F32)) => self.words().len() == 1,
+            (ValueFieldKind::FixedArray(shape), Type::FixedFieldArray(declared)) => {
+                shape == *declared && self.words().len() == shape.count()
+            }
+            (ValueFieldKind::Record, Type::Struct(_)) => true,
+            _ => false,
+        }
+    }
+
     pub fn fixed_element(self, index: usize) -> Option<Self> {
         let ValueFieldKind::FixedArray(shape) = self.kind else {
             return None;
@@ -41,6 +63,7 @@ impl ValueSlot {
         let start = self.start + index;
         let kind = match shape.element {
             FixedArrayElement::Int32 => ValueFieldKind::Int32,
+            FixedArrayElement::UInt32 => ValueFieldKind::UInt32,
             FixedArrayElement::Float32 => ValueFieldKind::Float32,
         };
         Some(Self {
@@ -119,6 +142,7 @@ fn resolve<'a>(
     for (name, ty, _) in &def.fields {
         let (kind, size, nested_layout_hash) = match ty {
             Type::Int(IntTy::I32) => (ValueFieldKind::Int32, WORD_BYTES, None),
+            Type::UInt(UIntTy::U32) => (ValueFieldKind::UInt32, WORD_BYTES, None),
             Type::Float(FloatTy::F32) => (ValueFieldKind::Float32, WORD_BYTES, None),
             Type::FixedFieldArray(shape) => (
                 ValueFieldKind::FixedArray(*shape),
@@ -135,7 +159,7 @@ fn resolve<'a>(
             }
             _ => {
                 return Err(format!(
-                    "field {name} must be int32, float32 or a value struct"
+                    "field {name} must be int32, uint32, float32, a fixed array of these, or a value struct"
                 ))
             }
         };

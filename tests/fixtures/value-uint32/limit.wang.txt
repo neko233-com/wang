@@ -1,0 +1,6 @@
+struct TooMany {
+    words: [uint32; 4];
+    extra: uint32;
+}
+
+fn main() {}

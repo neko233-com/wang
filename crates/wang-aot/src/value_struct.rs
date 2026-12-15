@@ -76,7 +76,7 @@ impl AotCompiler<'_> {
     ) -> Result<Value, String> {
         let source = builder.func.dfg.value_type(raw);
         match kind {
-            ValueFieldKind::Int32 if source == types::I64 => {
+            ValueFieldKind::Int32 | ValueFieldKind::UInt32 if source == types::I64 => {
                 Ok(builder.ins().ireduce(types::I32, raw))
             }
             ValueFieldKind::Float32 => {
@@ -130,6 +130,7 @@ impl AotCompiler<'_> {
         let bits = builder.ins().extractlane(packed, slot.words().start as u8);
         match slot.kind {
             ValueFieldKind::Int32 => Ok(builder.ins().sextend(types::I64, bits)),
+            ValueFieldKind::UInt32 => Ok(builder.ins().uextend(types::I64, bits)),
             ValueFieldKind::Float32 => {
                 let float = builder.ins().bitcast(types::F32, MemFlagsData::new(), bits);
                 Ok(builder.ins().fpromote(types::F64, float))

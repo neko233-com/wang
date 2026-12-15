@@ -1,0 +1,92 @@
+struct MaskRow {
+    top: uint32;
+    bits: [uint32; 2];
+}
+
+struct Packet {
+    signed: int32;
+    row: MaskRow;
+}
+
+struct Block {
+    lanes: [uint32; 4];
+}
+
+var trace: int = 0;
+
+fn marked(step: int, value: uint32) -> uint32 {
+    trace = trace * 10 + step;
+    return value;
+}
+
+fn observe(value: Packet) -> Packet {
+    trace = trace * 10 + 4;
+    return value;
+}
+
+fn replace_row(index: int, value: MaskRow) -> MaskRow {
+    var rows: [MaskRow; 2] = [
+    new MaskRow { top: 0, bits: [1, 2] },
+    new MaskRow { top: 3, bits: [4, 5] },
+    ];
+    let old = rows[index];
+    rows[index] = value;
+    let neighbor = rows[1 - index];
+    let three: uint32 = 3;
+    let two: uint32 = 2;
+    AssertEq(old.top, three);
+    AssertEq(neighbor.bits[1], two);
+    return rows[index];
+}
+
+fn exercise(emit: bool) {
+    trace = 0;
+    let high: uint32 = 2147483648;
+    let full: uint32 = 4294967295;
+    let zero: uint32 = 0;
+    let first = new MaskRow { bits: [marked(2, 0), marked(3, 4294967295)], top: marked(1, 2147483648) };
+    AssertEq(trace, 123);
+    let packet = new Packet { row: replace_row(1, first), signed: -2147483648 };
+    let upper = observe(packet).row.bits[1];
+    AssertEq(trace, 1234);
+    AssertEq(upper, full);
+    AssertEq(packet.row.top, high);
+    AssertEq(packet.row.bits[0], zero);
+    AssertEq(packet.signed, -2147483648);
+    var copy = packet.row;
+    let octet: uint8 = 255;
+    let small: uint16 = 65535;
+    copy = new MaskRow { top: octet, bits: [small, octet + 1] };
+    let widened: uint32 = 255;
+    let wide_short: uint32 = 65535;
+    AssertEq(copy.top, widened);
+    AssertEq(copy.bits[0], wide_short);
+    AssertEq(copy.bits[1], zero);
+    AssertEq(packet.row.bits[1], full);
+    AssertEq(first.top, high);
+    let block = new Block { lanes: [0, 2147483648, 4294967295, (-1) as uint32] };
+    AssertEq(block.lanes[0], zero);
+    AssertEq(block.lanes[1], high);
+    AssertEq(block.lanes[2], full);
+    AssertEq(block.lanes[3], full);
+    if emit {
+        Io.Println(trace);
+        Io.Println(packet.row.top);
+        Io.Println(packet.row.bits[0]);
+        Io.Println(upper);
+        Io.Println(packet.signed);
+        Io.Println(copy.top);
+        Io.Println(copy.bits[0]);
+        Io.Println(copy.bits[1]);
+        Io.Println(block.lanes[3]);
+    }
+}
+
+@test
+fn uint32_record_lanes_preserve_bits_order_and_copy() {
+    exercise(false);
+}
+
+fn main() {
+    exercise(true);
+}

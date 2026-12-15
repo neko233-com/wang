@@ -1177,11 +1177,12 @@ impl Checker {
             };
             if decl.is_value
                 && !ty.is_error()
-                && !matches!(&ty, Type::Int(IntTy::I32) | Type::Float(FloatTy::F32) | Type::FixedFieldArray(_))
+                && !matches!(&ty, Type::Int(IntTy::I32) | Type::UInt(UIntTy::U32)
+                    | Type::Float(FloatTy::F32) | Type::FixedFieldArray(_))
                 && !self.is_record(&ty)
             {
                 self.error_code(module, field.span, "E_VALUE_LAYOUT",
-                    "value struct fields must be `int32`, `float32` or a value struct");
+                    "value struct fields must be `int32`, `uint32`, `float32`, a fixed array of these, or a value struct");
             } else if !decl.is_value && self.is_record(&ty) {
                 self.error(module, field.span, "class fields cannot contain a value struct");
             }
@@ -2564,6 +2565,15 @@ impl Checker {
             self.set_type(e.id, Type::Error);
             return Type::Error;
         }
+        if self.async_depth > 0 && matches!(&actual, Type::Struct(key)
+            if self.structs.get(key).is_some_and(|d| d.is_value
+                && d.fields.iter().any(|(_, ty, _)| *ty == Type::UInt(UIntTy::U32))))
+        {
+            self.error_code(self.current_module, e.span, "E_VALUE_LAYOUT",
+                "uint32 value records are not supported in async bodies");
+            self.set_type(e.id, Type::Error);
+            return Type::Error;
+        }
         if self.wraps_record(&actual) {
             self.error(self.current_module, e.span, format!("cannot store a value struct in `{actual}`"));
             self.set_type(e.id, Type::Error);
@@ -2980,6 +2990,8 @@ impl Checker {
                         Some((_, ty, _)) => {
                             if let Type::FixedFieldArray(shape) = ty {
                                 self.initialize_fixed_field(value, *shape);
+                            } else if def.is_value && *ty == Type::UInt(UIntTy::U32) {
+                                self.initialize_uint32_word(value);
                             } else {
                                 let ty = ty.clone();
                                 self.check_expr(value, Some(&ty));
