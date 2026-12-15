@@ -701,6 +701,7 @@ pub(crate) fn check_with_watch_bodies(
         packed_region: None,
         packed_borrows: [None; crate::ir::PackedPlace::LIMIT],
         payload_function: false,
+        readonly_generic_locals: false,
         payload_non_file_modules,
         packed_declarations: 0,
         current_ret: Type::Void,
@@ -908,6 +909,7 @@ struct Checker {
     packed_region: Option<Span>,
     packed_borrows: [Option<crate::ir::PackedLoan>; crate::ir::PackedPlace::LIMIT],
     payload_function: bool,
+    readonly_generic_locals: bool,
     payload_non_file_modules: HashSet<usize>,
     packed_declarations: usize,
     current_ret: Type,
@@ -1813,6 +1815,7 @@ impl Checker {
             && f.key == format!("m{}::{}", f.module, f.name);
         self.packed_function = plain_free.then(|| f.key.clone());
         self.payload_function = plain_free;
+        self.readonly_generic_locals = plain_free;
         self.packed_declarations = 0;
         self.scopes.clear();
         self.scopes.push(HashMap::new());
@@ -2310,22 +2313,31 @@ impl Checker {
                     self.check_packed_local(name, *mutable, annotation, init, *span);
                     return;
                 }
-                let declared = ty
-                    .as_ref()
-                    .map(|t| self.resolve_type(t, self.current_module));
-                if declared.as_ref() == Some(&Type::Void) {
-                    self.error(
-                        self.current_module,
-                        *span,
-                        "variables cannot have type `void`",
-                    );
-                }
-                let inferred = if let Some(args) = self.result_try_args(init) {
-                    self.check_result_try(init, args, declared.as_ref())
+                let readonly_nominal = ty.as_ref().filter(|annotation| {
+                    !*mutable && self.readonly_generic_locals && !self.in_global_init
+                        && self.async_depth == 0 && self.result_try_args(init).is_none()
+                        && self.is_readonly_generic_local_annotation(annotation)
+                });
+                let final_ty = if let Some(annotation) = readonly_nominal {
+                    self.check_readonly_generic_local(annotation, init)
                 } else {
-                    self.check_expr(init, declared.as_ref())
+                    let declared = ty
+                        .as_ref()
+                        .map(|t| self.resolve_type(t, self.current_module));
+                    if declared.as_ref() == Some(&Type::Void) {
+                        self.error(
+                            self.current_module,
+                            *span,
+                            "variables cannot have type `void`",
+                        );
+                    }
+                    let inferred = if let Some(args) = self.result_try_args(init) {
+                        self.check_result_try(init, args, declared.as_ref())
+                    } else {
+                        self.check_expr(init, declared.as_ref())
+                    };
+                    settle_literal(declared.unwrap_or(inferred))
                 };
-                let final_ty = settle_literal(declared.unwrap_or(inferred));
                 if *mutable && final_ty.direct_inline_sum().is_some_and(InlineSum::owns_rc) {
                     self.error_code(self.current_module, *span, "E_OPTION_RC_MUTABLE",
                         "use let for Option<rc<int64>>; mutable optional references are not supported");
