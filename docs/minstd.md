@@ -43,6 +43,27 @@ fn main() {
 
 失败不提交状态。预算不足时可从同一输入用更大预算重试；重复同一请求只会再次失败。达到 64 后应显式报告失败，而不是无限重试。此入口未声明 `@NoAlloc`；值语义不等于零分配。
 
+### 在确定性函数中选择生成点
+
+`draw_below` 声明了 `@Deterministic`。现在可以在受检函数内部完成有预算的采样，再按返回值决定是否从检查点重试，不必另抄随机算法。
+
+```wang
+import minstd;
+
+@Deterministic
+fn choose(seed: int32, budget: int32) -> minstd.Draw {
+    return minstd.draw_below(seed, 1073741824, budget);
+}
+
+fn main() {
+    let held = choose(2147483646, 2);
+    let next = choose(held.state, 3);
+    Io.Println(next.index); // 856088760
+}
+```
+
+[完整示例](../tests/fixtures/deterministic-integer-draw.wang)在受检函数内读取三个字段并构造自己的值结果。把种子、上界和预算作为普通整数传入；这个效果证明不支持值结构形参。打印、调度和存档仍在函数外。见[编译期效果契约](effects.md)。
+
 ## 从末态倒带
 
 若只保留了最后状态和每次调用的 `consumed`，按事件从新到旧倒带即可还原各个检查点，无需先求累计步数。[生成点示例](../examples/replay_spawns.wang)会从最后状态撤销两次生成，再向前重播，逐项核对两个结果的状态、索引和实际步数：
