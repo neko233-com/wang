@@ -6,5 +6,5 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Record the focused Windows checker and healthy VM test group at the pinned source.
-- [ ] 2.2 Validate this change and hot-reload-modules strictly.
+- [x] 2.1 Record the focused Windows checker and healthy VM test group at the pinned source.
+- [x] 2.2 Validate this change and hot-reload-modules strictly.
