@@ -5,6 +5,8 @@
 
 ## 2. Focused Windows verification
 
-- [ ] 2.1 Run `cargo test --locked --offline -j 2 -p wang-aot --lib -- reflection::nominal::tests::native_nominal_ --test-threads=1`. No rejected source is linked or run.
-- [ ] 2.2 Stage `tests/fixtures/native-nominal-probe.wang` as `main.wang` with `reflect-nominal-probe/{bids,asks}.wang`. Compare `wang run main.wang`, a new `wang build-lib main.wang -o app.wanglib` run without loose sources in a fresh home, and the actual self-linked executable from `wang build main.wang --no-plugins`. Require exactly `7\n42\n` on stdout for each.
-- [ ] 2.3 Check `openspec validate guard-native-nominal-probes --strict` separately from runtime evidence.
+- [x] 2.1 Run `cargo test --locked --offline -j 2 -p wang-aot --lib -- reflection::nominal::tests::native_nominal_ --test-threads=1`. No rejected source is linked or run.
+- [x] 2.2 Stage `tests/fixtures/native-nominal-probe.wang` as `probe/src/main.wang` with `reflect-nominal-probe/{bids,asks}.wang`. Compare `wang run probe`, a new `wang build-lib probe -o app.wanglib` run without loose sources in a fresh home, and the actual self-linked executable from `wang build probe --no-plugins -o native`. Require exactly `7\n42\n` on stdout for each.
+- [x] 2.3 Check `openspec validate guard-native-nominal-probes --strict` separately from runtime evidence.
+
+See [the measured Windows receipt](verification.md) for the exact scope and limits.
