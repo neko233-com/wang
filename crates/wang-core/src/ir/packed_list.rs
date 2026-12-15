@@ -73,8 +73,29 @@ impl PackedOp {
     }
 }
 
+/// Checked identity of one constructor in its ordinary synchronous body.
+/// Slots are assigned in declaration order, and are local to an activation.
+/// The declaration still distinguishes different bodies and alias origins.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PackedPlace {
+    declaration: ExprId,
+    slot: usize,
+}
+
+impl PackedPlace {
+    pub const LIMIT: usize = 2;
+
+    pub(crate) fn new(declaration: ExprId, slot: usize) -> Option<Self> {
+        (slot < Self::LIMIT).then_some(Self { declaration, slot })
+    }
+
+    pub fn declaration(self) -> ExprId { self.declaration }
+    pub fn slot(self) -> usize { self.slot }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PackedOwner {
+    pub place: PackedPlace,
     pub source: Arc<SourceFile>,
     pub body: FunctionBody,
     pub function: String,
@@ -100,10 +121,18 @@ pub(crate) struct PackedLists {
 }
 
 impl PackedLists {
-    pub(super) fn body<'p>(&self, project: &'p CheckedProject, module: usize, key: ExprId)
+    pub(crate) fn place(&self, declaration: ExprId) -> Option<PackedPlace> {
+        let place = self.owners.get(&declaration)?.place;
+        (place.declaration() == declaration).then_some(place)
+    }
+
+    pub(super) fn body<'p>(&self, project: &'p CheckedProject, module: usize, place: PackedPlace)
         -> Option<&'p super::Body>
     {
-        let owner = self.owners.get(&key)?;
+        let owner = self.owners.get(&place.declaration())?;
+        if owner.place != place {
+            return None;
+        }
         let f = project.functions.get(&owner.function)?;
         if owner.module != module || f.module != module || f.key != owner.function
             || f.is_async || f.is_extern || !f.type_params.is_empty()
@@ -118,8 +147,8 @@ impl PackedLists {
 }
 
 pub enum PackedBinding<'a> {
-    Allocate { owner: ExprId, capacity: &'a Expr },
-    Alias { owner: ExprId },
+    Allocate { owner: PackedPlace, capacity: &'a Expr },
+    Alias { owner: PackedPlace },
 }
 
 pub fn packed_binding<'a>(project: &CheckedProject, module: usize, init: &'a Expr)
@@ -128,11 +157,12 @@ pub fn packed_binding<'a>(project: &CheckedProject, module: usize, init: &'a Exp
     if project.packed_lists.owners.is_empty() {
         return Ok(None);
     }
-    let Some(&owner) = project.packed_lists.bindings.get(&init.id) else {
+    let Some(&declaration) = project.packed_lists.bindings.get(&init.id) else {
         return if project.types.get(init.id as usize) == Some(&Type::PackedFloat32List) {
             Err("missing packed list binding")
         } else { Ok(None) };
     };
+    let owner = project.packed_lists.place(declaration).ok_or("missing checked packed list owner")?;
     let body = project.packed_lists.body(project, module, owner)
         .ok_or("missing checked packed list function")?;
     if !body.executable_prefix().iter().any(|i| matches!(&i.op,
@@ -143,17 +173,17 @@ pub fn packed_binding<'a>(project: &CheckedProject, module: usize, init: &'a Exp
     }
     match (&init.kind, project.resolutions.get(init.id as usize)) {
         (ExprKind::Call { args, .. }, Some(Res::Builtin { name }))
-            if init.id == owner && name == PACKED_NEW && args.len() == 1
+            if init.id == owner.declaration() && name == PACKED_NEW && args.len() == 1
                 && project.types.get(args[0].id as usize) == Some(&Type::Int(IntTy::I32)) =>
             Ok(Some(PackedBinding::Allocate { owner, capacity: &args[0] })),
-        (ExprKind::Ident(_), Some(Res::None)) if init.id != owner =>
+        (ExprKind::Ident(_), Some(Res::None)) if init.id != owner.declaration() =>
             Ok(Some(PackedBinding::Alias { owner })),
         _ => Err("invalid packed list binding"),
     }
 }
 
 pub struct PackedCall<'a> {
-    pub owner: ExprId,
+    pub owner: PackedPlace,
     pub op: PackedOp,
     pub args: &'a [Expr],
 }
@@ -165,9 +195,9 @@ pub fn packed_call<'a>(project: &CheckedProject, module: usize, expr: &'a Expr)
         return Ok(None);
     }
     let Some(site) = project.packed_lists.methods.get(&expr.id) else { return Ok(None) };
-    let Some(&owner) = project.packed_lists.bindings.get(&site.binding) else {
-        return Err("missing packed list receiver");
-    };
+    let owner = project.packed_lists.bindings.get(&site.binding)
+        .and_then(|&declaration| project.packed_lists.place(declaration))
+        .ok_or("missing packed list receiver")?;
     let ExprKind::Call { callee, args } = &expr.kind else { return Err("invalid packed call") };
     let ExprKind::Field { base, name } = &callee.kind else { return Err("invalid packed method") };
     let (params, _) = site.op.signature();
@@ -206,7 +236,8 @@ mod tests {
             };
             init
         };
-        let owner = init(0).id;
+        let owner = p.packed_lists.place(init(0).id).unwrap();
+        assert_eq!(owner.slot(), 0);
         assert!(matches!(packed_binding(&p, p.entry, init(0)),
             Ok(Some(PackedBinding::Allocate { owner: id, .. })) if id == owner));
         for i in [1, 2] {
@@ -235,7 +266,8 @@ mod tests {
             ("let y: any = xs;", "E_PACKED_LIST_TYPE"),
             ("let y: List<float32> = xs;", "E_PACKED_LIST_TYPE"),
             ("let y: PackedList<int32> = xs;", "E_PACKED_LIST_TYPE"),
-            ("let y: PackedList<float32> = List.NewPackedFloat32(1);", "E_PACKED_LIST_CONTEXT"),
+            ("let y: PackedList<float32> = List.NewPackedFloat32(1); let z: PackedList<float32> = List.NewPackedFloat32(1);",
+             "E_PACKED_LIST_CONTEXT"),
             ("var y = xs;", "E_PACKED_LIST_CONTEXT"),
             ("if (true) { let hidden = xs; }", "E_PACKED_LIST_CONTEXT"),
             ("let y = xs; consume(y);", "E_PACKED_LIST_USE"),
@@ -253,6 +285,34 @@ mod tests {
         reject("fn main() { let xs: PackedList<float64> = List.NewPackedFloat32(1); }".into(),
             "E_PACKED_LIST_TYPE");
         reject("fn main() { let xs: PackedList<float32> = List.New(); }".into(), "E_PACKED_LIST_INIT");
+    }
+
+    #[test]
+    fn packed_pair_owner_slots_distinguish_binding_identity() {
+        const PAIR: &str = include_str!("../../../../tests/fixtures/packed-float32-paired-frame.wang");
+        let sources = [("main.wang".to_owned(), PAIR.to_owned())];
+        let p = build_sources("main.wang", &sources).unwrap();
+        let f = &p.functions[&p.main_key().unwrap()];
+        let body = executable_body(&p, f).unwrap().unwrap();
+        let init = |index: usize| {
+            let Statement::Bind { init, .. } = &body.instructions[index].op else { panic!("bind") };
+            init
+        };
+        let allocated = |i| match packed_binding(&p, p.entry, init(i)).unwrap().unwrap() {
+            PackedBinding::Allocate { owner, .. } => owner,
+            PackedBinding::Alias { .. } => panic!("expected an independently allocated owner"),
+        };
+        let (left, right) = (allocated(0), allocated(2));
+        assert_eq!((left.slot(), right.slot()), (0, 1));
+        assert_eq!(left.declaration(), init(0).id);
+        assert_eq!(right.declaration(), init(2).id);
+        assert_ne!(left, right);
+        assert!(p.packed_lists.body(&p, p.entry,
+            PackedPlace::new(left.declaration(), right.slot()).unwrap()).is_none());
+        for (alias, expected) in [(init(1), left), (init(3), right)] {
+            assert!(matches!(packed_binding(&p, p.entry, alias),
+                Ok(Some(PackedBinding::Alias { owner })) if owner == expected));
+        }
     }
 
     #[test]
