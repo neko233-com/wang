@@ -54,3 +54,17 @@ Four approved top-level Jobs succeeded: source VM (PID 85060), ABI2 packaging (6
 | Frozen 47-file first proof | `CEA32683BAEA601A4A02358CEF1622DD697C8479A3B732B275899B7610879C52` |
 
 All five first top-level Jobs were enrolled before execution, with paired EOF, confirmed root exit, natural Active=0 and no stops. The dedicated strict tool (PID 70584) actually exited 1: the requirement body used MAY but omitted SHALL or MUST. Original job result `CD3316354C184EBFC8E037707FC1DC42F833D7DB2D94C27C2F166120BF328DCF`; raw diagnostics `339DA0DD92289ADFB7C9ECC0CD14CBA8452ADB90181D62E766D6B1DEE5F529F6`. The first result is retained without replay or waiver. Dedicated strict remains held here pending a wording-only correction. The grouped run did not perform a standalone format or shared canonical spec check; it did not execute rejected input or start Cargo.
+
+## Observed dedicated and shared strict after wording-only correction
+
+The separate specification draft `ebb9a363271950ec1f2fbaea12cc5a5a5fcf980c` (tree `434530360ac668931e27c5558aba9e547046ac5f`, parent `e1dea7de11b543d4a1654879dec7727acd8acaad`) used “Only the child SHALL be active” in the dedicated requirement and its canonical counterpart. This only made the existing contract normative. No Wang source, fixture, binary or runtime behavior changed; the independent draft ran no Wang, linker or Cargo job. The original strict failures remain separate receipts, including this change's exit 1 recorded above.
+
+| Strict scope or identity | SHA-256 |
+| --- | --- |
+| Canonical foundation text | `50C004CA9D2F54979B3E307CCCA5D90D9BAC032922995C3705DAA6D0FCDB2C90` |
+| Dedicated change delta | `CCFD4C51933B1A4879832CA74182C55AB6B479F8BCD919CC12D55ED05B80F87C` |
+| Wording-only receipt manifest | `9C0CFF34331A726889FAE81BF35575D0C9A08A37DA91AC805222CCFB1CC37C35` |
+| Shared foundation Job / stdout | `95638DED607C9FCDCEFDEEF9866A2A697A805425D9C63AF3F2712D658F5AEB97` / `F03661591F1203C00894BC138A3087BC67E189F7FC698AFBC8A85C6439C52F83` |
+| Dedicated reborrow Job / stdout | `7E31AF535B8533DFDDC75A7CCD119E3B0AADD0239E0DC5117EB1370791970161` / `89E4F896B9F4F7701406796916CF9AE52507005739F7BA5F9B4A87F75A447CB8` |
+
+The shared foundation Job (PID 94308) and the once-corrected dedicated Job (PID 11168) each reported valid, true exit 0, both streams at EOF, empty stderr, a confirmed wait and natural Active=0 with no stop. This closes the scoped strict hold, not a new consumer run. The source/cold/PE comparison remains the original measured 124-byte evidence; generic view escape, deeper chains, cross-call views and other platforms were not certified.
