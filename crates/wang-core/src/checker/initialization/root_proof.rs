@@ -2,7 +2,7 @@
 //! Facts are not VM values; no user code, resource operation or call is run.
 use super::{requires_initializer, resolved_global, CheckedProject, FnDef, GlobalDef, Read, Res, StructDef};
 use crate::ast::{BinOp, Expr, ExprKind, UnOp};
-use crate::ir::{executable_body, Body, Call, CallTarget, ConstructorPlan, Inputs, Place, Statement, StoreValue};
+use crate::ir::{executable_body, Body, Call, CallTarget, ConstructorPlan, Inputs, Jump, Place, Statement, StoreValue};
 use crate::{Span, Type};
 use std::collections::HashMap;
 
@@ -42,6 +42,12 @@ enum Failure<'a> {
 }
 use Failure::Unproven;
 type Proof<'a, T> = Result<T, Failure<'a>>;
+
+enum Flow<'a> {
+    Next,
+    Return(Value<'a>),
+    Jump(Jump),
+}
 
 pub(super) struct Prefix<'a, 'r> {
     project: &'a CheckedProject,
@@ -256,25 +262,30 @@ impl<'a> Walker<'a, '_> {
         self.stack.push(&f.key);
         let result = self.body(body, &mut called);
         self.stack.pop();
-        let value = result?.or_else(|| (f.ret == Type::Void).then_some(Value::Unit)).ok_or(Unproven)?;
+        let value = match result? {
+            Flow::Next if f.ret == Type::Void => Value::Unit,
+            Flow::Return(value) => value,
+            // No function body can transfer to a loop in its caller.
+            Flow::Next | Flow::Jump(_) => return Err(Unproven),
+        };
         if value.fits(&f.ret) { Ok(value) } else { Err(Unproven) }
     }
 
-    fn body(&mut self, body: &'a Body, frame: &mut Frame<'a>) -> Proof<'a, Option<Value<'a>>> {
+    fn body(&mut self, body: &'a Body, frame: &mut Frame<'a>) -> Proof<'a, Flow<'a>> {
         frame.lexical.push(Stores::new());
         let result = self.statements(body, frame);
         frame.lexical.pop();
         result
     }
 
-    fn statements(&mut self, body: &'a Body, frame: &mut Frame<'a>) -> Proof<'a, Option<Value<'a>>> {
+    fn statements(&mut self, body: &'a Body, frame: &mut Frame<'a>) -> Proof<'a, Flow<'a>> {
         for instruction in &body.instructions {
             self.step()?;
             let result = match &instruction.op {
                 Statement::Bind { name, init } => {
                     let value = self.expr(init, frame)?;
                     frame.lexical.last_mut().ok_or(Unproven)?.insert(name, value);
-                    None
+                    Flow::Next
                 }
                 Statement::Assign(store) => {
                     let StoreValue::Set(rhs) = store.value_plan() else { return Err(Unproven) };
@@ -297,9 +308,9 @@ impl<'a> Walker<'a, '_> {
                         }
                         _ => return Err(Unproven),
                     }
-                    None
+                    Flow::Next
                 }
-                Statement::Evaluate(e) => { self.expr(e, frame)?; None }
+                Statement::Evaluate(e) => { self.expr(e, frame)?; Flow::Next }
                 Statement::Scope(child) => self.body(child, frame)?,
                 Statement::Branch { condition, if_true, if_false } => {
                     let Value::Bool(taken) = self.expr(condition, frame)? else { return Err(Unproven) };
@@ -308,19 +319,20 @@ impl<'a> Walker<'a, '_> {
                     match (taken, if_false) {
                         (true, _) => self.body(if_true, frame)?,
                         (false, Some(other)) => self.body(other, frame)?,
-                        (false, None) => None,
+                        (false, None) => Flow::Next,
                     }
                 }
-                Statement::Range { binding, bounds, body, .. } => self.range(binding, bounds, body, frame)?,
-                Statement::Return(value) => return Ok(Some(match value {
+                Statement::Range { id, binding, bounds, body } => self.range(*id, binding, bounds, body, frame)?,
+                Statement::Jump(jump) => Flow::Jump(*jump),
+                Statement::Return(value) => Flow::Return(match value {
                     Some(e) => self.expr(e, frame)?,
                     None => Value::Unit,
-                })),
+                }),
                 _ => return Err(Unproven),
             };
-            if result.is_some() { return Ok(result); }
+            if !matches!(&result, Flow::Next) { return Ok(result); }
         }
-        Ok(None)
+        Ok(Flow::Next)
     }
 }
 

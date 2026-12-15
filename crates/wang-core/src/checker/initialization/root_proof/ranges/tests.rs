@@ -44,11 +44,15 @@ fn proving(body: &str) -> String {
 }
 
 fn toggle(start: i64, end: i64) -> String {
+    toggle_at_width(start, end, "int64")
+}
+
+fn toggle_at_width(start: i64, end: i64, index_ty: &str) -> String {
     proving(&format!(
         "var enabled = false;
          let cursor = true;
          for cursor in {start}..{end} {{
-             let index: int64 = cursor;
+             let index: {index_ty} = cursor;
              if (enabled) {{ enabled = false; }} else {{ enabled = true; }}
          }}
          if (cursor) {{ return enabled; }}
@@ -87,7 +91,7 @@ fn check_normal(project: &CheckedProject, flips: impl Iterator<Item = bool>) {
 
 #[test]
 fn exact_empty_small_and_limit_ranges_preserve_the_later_nominal_proof() {
-    // These literal pairs have checked i64 width. A plain 0..2 is i32.
+    // These literal pairs still exercise the original checked i64 lane.
     for (start, end, iterations) in [
         (START, START, 0), (START + 1, START, 0), (START, START + 2, 2), (START, START + 8, 8),
         (i64::MAX - 2, i64::MAX, 2),
@@ -112,11 +116,21 @@ fn return_inside_a_range_exits_the_function_before_the_next_iteration() {
         START + 2
     ));
     check_normal(&checked(&source), [false].into_iter());
+
+    let source = proving("for i in 0..2 {
+        for j in 0..2 { break; }
+        if (false) { return true; }
+        return false;
+    } return true;");
+    check_normal(&checked(&source), [false].into_iter());
 }
 
 #[test]
 fn an_odd_completed_range_exposes_a_real_premature_read_at_the_root() {
-    let source = toggle(START, START + 1);
+    assert_read_and_earlier_rank(toggle(START, START + 1));
+}
+
+fn assert_read_and_earlier_rank(source: String) {
     let errors = build_sources("main.wang", &[("main.wang".into(), source.clone())]).unwrap_err();
     let [error] = errors.as_slice() else { panic!("expected one diagnostic: {errors:?}") };
     assert_eq!(error.code.as_deref(), Some("E_GLOBAL_INIT_ORDER"));
@@ -134,15 +148,14 @@ fn an_odd_completed_range_exposes_a_real_premature_read_at_the_root() {
 }
 
 #[test]
-fn an_unproved_range_or_jump_does_not_publish_earlier_stores() {
+fn an_unproved_range_does_not_publish_earlier_stores() {
     let inner_end = START + 5;
     let outer_end = START + 2;
     let cases = [
         format!("for i in {START}..{} {{ }} return false;", START + 9),
-        "for i in 0..2 { } return false;".into(),
+        "for i in 0..9 { break; } return false;".into(),
+        "for i in 0..2 { if (false) { continue; } while (false) { } } return false;".into(),
         format!("let stop: int64 = {outer_end}; for i in {START}..stop {{ }} return false;"),
-        format!("for i in {START}..{outer_end} {{ break; }} return false;"),
-        format!("for i in {START}..{outer_end} {{ continue; }} return false;"),
         format!("for i in {START}..{outer_end} {{ for j in {START}..{inner_end} {{ }} }} return false;"),
     ];
     for tail in cases {
@@ -167,4 +180,56 @@ fn an_unproved_range_or_jump_does_not_publish_earlier_stores() {
         let key = format!("m{}::result", project.entry);
         assert!(!proof.committed.contains_key(key.as_str()));
     }
+}
+
+#[test]
+fn inferred_i32_ranges_cover_empty_small_and_maximum_bounds() {
+    for (start, end, trips) in [
+        (0, 0, 0), (2, 0, 0), (0, 2, 2), (0, 8, 8),
+        (i64::from(i32::MAX) - 2, i64::from(i32::MAX), 2),
+    ] {
+        let source = toggle_at_width(start, end, "int32");
+        check_normal(&checked(&source), (0..trips).map(|i| i % 2 == 1).chain([true]));
+    }
+}
+
+#[test]
+fn nested_break_and_continue_use_their_matching_range_and_restore_scope() {
+    let body = "
+        var enabled = false;
+        let cursor = true;
+        for cursor in 0..2 {
+            let index: int32 = cursor;
+            if (enabled) {
+                { enabled = false; continue; }
+            }
+            enabled = true;
+            continue;
+        }
+        if (enabled) { return true; }
+        for outer in 0..2 {
+            for inner in 0..2 {
+                if (enabled) { break; }
+                enabled = true;
+                continue;
+            }
+            if (enabled) { enabled = FINAL_GATE; break; }
+            return true;
+        }
+        if (cursor) { return enabled; }
+        return true;
+    ";
+    let source = proving(&body.replace("FINAL_GATE", "false"));
+    check_normal(&checked(&source), [false, true, false, false, true, true, true].into_iter());
+    assert_read_and_earlier_rank(proving(&body.replace("FINAL_GATE", "true")));
+}
+
+#[test]
+fn break_spends_one_iteration_not_the_untaken_tail() {
+    let source = proving(
+        "for i in 0..8 { break; }
+         for j in 0..7 { if (false) { return true; } }
+         return false;"
+    );
+    check_normal(&checked(&source), [false; 7].into_iter());
 }
