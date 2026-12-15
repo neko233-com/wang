@@ -61,7 +61,7 @@ pub use resumable::{AlternateTask, ContinuationPlan, DeadlineStart, RESUME_PRODU
 mod channel_select;
 pub use channel_select::ChannelSelectPair;
 mod channel_transfer;
-pub use channel_transfer::{ChannelTransferCall, ChannelTransferOp, ChannelTransferResult};
+pub use channel_transfer::{ChannelTransferCall, ChannelTransferOp, ChannelTransferResult, ChannelTransferWord};
 mod task_deadline;
 pub use task_deadline::{task_delay_ms, DeadlineFailure, MAX_TASK_DELAY_MS};
 mod task_await;

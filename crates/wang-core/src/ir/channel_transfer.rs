@@ -1,5 +1,5 @@
 //! Existing buffered Channel calls with distinct transfer and observation results.
-use crate::{ast::Expr, types::{InlineSum, IntTy, SumPayload, SumWidth, Type}};
+use crate::{ast::Expr, types::{InlineSum, IntTy, SumPayload, SumWidth, Type, UIntTy}};
 
 use super::{Call, CallTarget};
 
@@ -17,9 +17,33 @@ pub enum ChannelTransferOp {
 pub enum ChannelTransferResult {
     Flag,
     Element,
-    OptionalI64,
+    OptionalWord,
     Void,
     Length,
+}
+
+/// Two full-width interpretations of the same private native queue word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChannelTransferWord {
+    Signed64,
+    Unsigned64,
+}
+
+impl ChannelTransferWord {
+    fn for_element(element: &Type) -> Option<Self> {
+        match element {
+            Type::Int(IntTy::I64) => Some(Self::Signed64),
+            Type::UInt(UIntTy::U64) => Some(Self::Unsigned64),
+            _ => None,
+        }
+    }
+
+    pub const fn option_layout(self) -> InlineSum {
+        InlineSum::Option(match self {
+            Self::Signed64 => SumPayload::Signed(SumWidth::W64),
+            Self::Unsigned64 => SumPayload::Unsigned(SumWidth::W64),
+        })
+    }
 }
 
 impl ChannelTransferOp {
@@ -35,12 +59,8 @@ impl ChannelTransferOp {
         })
     }
 
-    pub const fn receive_option_layout() -> InlineSum {
-        InlineSum::Option(SumPayload::Signed(SumWidth::W64))
-    }
-
     pub(crate) fn supports_element(self, element: &Type) -> bool {
-        self != Self::TryReceiveOption || *element == Type::Int(IntTy::I64)
+        self != Self::TryReceiveOption || ChannelTransferWord::for_element(element).is_some()
     }
 
     pub fn has_element_operand(self) -> bool {
@@ -55,7 +75,7 @@ impl ChannelTransferOp {
         match self {
             Self::TrySend | Self::Closed => ChannelTransferResult::Flag,
             Self::ReceiveOr => ChannelTransferResult::Element,
-            Self::TryReceiveOption => ChannelTransferResult::OptionalI64,
+            Self::TryReceiveOption => ChannelTransferResult::OptionalWord,
             Self::Close => ChannelTransferResult::Void,
             Self::Length => ChannelTransferResult::Length,
         }
@@ -65,7 +85,8 @@ impl ChannelTransferOp {
         let result = match self.result() {
             ChannelTransferResult::Flag => Type::Bool,
             ChannelTransferResult::Element => element.clone(),
-            ChannelTransferResult::OptionalI64 => Self::receive_option_layout().ty(),
+            ChannelTransferResult::OptionalWord => ChannelTransferWord::for_element(element)
+                .map(|word| word.option_layout().ty()).unwrap_or(Type::Error),
             ChannelTransferResult::Void => Type::Void,
             ChannelTransferResult::Length => Type::Int(IntTy::I32),
         };
@@ -81,6 +102,7 @@ pub struct ChannelTransferCall<'a> {
     pub op: ChannelTransferOp,
     pub receiver: &'a Expr,
     pub args: &'a [Expr],
+    word: Option<ChannelTransferWord>,
     native_word: bool,
 }
 
@@ -95,29 +117,49 @@ impl<'a> ChannelTransferCall<'a> {
         if args.len() != op.arity() {
             return Err("invalid checked buffered Channel operands");
         }
-        if op == ChannelTransferOp::TryReceiveOption
-            && (!op.supports_element(element)
-                || result != Some(&ChannelTransferOp::receive_option_layout().ty()))
-        {
-            return Err("invalid checked Channel.TryReceiveOption receiver or result");
+        let word = ChannelTransferWord::for_element(element);
+        if op == ChannelTransferOp::TryReceiveOption {
+            let layout = word.ok_or("invalid checked Channel.TryReceiveOption receiver or result")?
+                .option_layout();
+            if result != Some(&layout.ty()) {
+                return Err("invalid checked Channel.TryReceiveOption receiver or result");
+            }
         }
-        // Other zero-operand methods do not inspect or materialize an element.
-        // The new transfer path otherwise borrows only the existing signed
-        // word representation; other already-valid paths are not admitted by it.
+        if word == Some(ChannelTransferWord::Unsigned64) && op.has_element_operand() {
+            // Check the contextual operand and precise result, not a runtime
+            // I64 register (which also admits signed words and queue handles).
+            let expected_result = match op {
+                ChannelTransferOp::TrySend => Type::Bool,
+                ChannelTransferOp::ReceiveOr => element.as_ref().clone(),
+                _ => return Err("invalid checked unsigned Channel method"),
+            };
+            if types.get(args[0].id as usize) != Some(element.as_ref())
+                || result != Some(&expected_result)
+            {
+                return Err("invalid checked Channel<uint64> operand or result");
+            }
+        }
+        // Existing signed carriers and all other legacy paths keep their
+        // previous admission. Unsigned operands were verified above.
         let native_word = !op.has_element_operand()
-            || (element.as_ref() == &Type::Int(IntTy::I64)
-                && args.iter().all(|arg| matches!(
+            || match word {
+                Some(ChannelTransferWord::Signed64) => args.iter().all(|arg| matches!(
                     types.get(arg.id as usize), Some(Type::Int(_) | Type::LitInt(_))
-                )));
-        Ok(Some(Self { op, receiver, args, native_word }))
+                )),
+                Some(ChannelTransferWord::Unsigned64) => true,
+                None => false,
+            };
+        Ok(Some(Self { op, receiver, args, word, native_word }))
     }
+
+    pub fn word(self) -> Option<ChannelTransferWord> { self.word }
 
     pub fn is_native_word(self) -> bool { self.native_word }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ChannelTransferOp as Op, ChannelTransferResult as ResultKind, IntTy, Type};
+    use super::{ChannelTransferOp as Op, ChannelTransferResult as ResultKind, ChannelTransferWord as Word, IntTy, Type, UIntTy};
 
     #[test]
     fn buffered_channel_aliases_share_exact_operands_and_results() {
@@ -140,16 +182,33 @@ mod tests {
         use crate::types::SumCarrier;
 
         let op = Op::from_method("TryReceiveOption").unwrap();
-        let layout = Op::receive_option_layout();
+        let layout = Word::Signed64.option_layout();
         let word = Type::Int(IntTy::I64);
         assert_eq!(op, Op::TryReceiveOption);
         assert_eq!(op.arity(), 0);
-        assert_eq!(op.result(), ResultKind::OptionalI64);
+        assert_eq!(op.result(), ResultKind::OptionalWord);
         assert!(op.supports_element(&word));
         assert!(!op.supports_element(&Type::Int(IntTy::I32)));
         assert!(!op.supports_element(&Type::Any));
         assert_eq!(op.signature(&word), (Vec::new(), layout.ty()));
         assert_eq!(layout.carrier(), SumCarrier::SplitU64);
         assert_eq!(Op::from_method("TryRecv"), None);
+    }
+
+    #[test]
+    fn channel_option_keeps_unsigned_full_width_and_exact_type() {
+        use crate::types::{InlineVariant, SumCarrier, SumPayload, SumWidth};
+        let word = Type::UInt(UIntTy::U64);
+        let layout = Word::for_element(&word).unwrap().option_layout();
+        assert_ne!(layout, Word::Signed64.option_layout());
+        assert_eq!(Word::for_element(&word), Some(Word::Unsigned64));
+        assert_eq!(layout.carrier(), SumCarrier::SplitU64);
+        assert_eq!(layout.payload(InlineVariant::Some), Some(SumPayload::Unsigned(SumWidth::W64)));
+        assert_eq!(Op::TryReceiveOption.signature(&word), (Vec::new(), layout.ty()));
+        assert_eq!(Op::TrySend.signature(&word), (vec![word.clone()], Type::Bool));
+        assert_eq!(Op::ReceiveOr.signature(&word), (vec![word.clone()], word));
+        for unsupported in [Type::Bool, Type::Any, Type::UInt(UIntTy::U32)] {
+            assert!(!Op::TryReceiveOption.supports_element(&unsupported));
+        }
     }
 }

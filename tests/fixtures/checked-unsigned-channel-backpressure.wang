@@ -1,0 +1,58 @@
+fn mark_mailbox(mailbox: Channel<uint64>) -> Channel<uint64> {
+    Io.Println(10);
+    return mailbox;
+}
+
+fn mark_fallback(word: uint64) -> uint64 {
+    Io.Println(20);
+    return word;
+}
+
+fn show(item: Option<uint64>, expected_present: bool, expected_word: uint64) {
+    let present = match (item) {
+        Option.Some(_) => true,
+        Option.None() => false,
+    };
+    AssertEq(present, expected_present);
+    if (present) {
+        let word = match (item) {
+            Option.Some(value) => value,
+            Option.None() => 0,
+        };
+        AssertEq(word, expected_word);
+        Io.Println(word);
+    } else {
+        Io.Println("none");
+    }
+}
+
+fn main() {
+    let zero: uint64 = 0;
+    let high: uint64 = 9223372036854775808;
+    let widest: uint64 = 18446744073709551615;
+    let mailbox: Channel<uint64> = Channel.Create(1);
+    let alias = mailbox;
+
+    let first = mailbox.TrySend(zero);
+    let full = alias.TrySend(high);
+    Assert(first);
+    Assert(!full);
+    Io.Println(first);
+    Io.Println(full);
+    show(mark_mailbox(alias).TryReceiveOption(), true, zero);
+
+    let reopened = alias.TrySend(high);
+    Assert(reopened);
+    Io.Println(reopened);
+    let ready = mailbox.ReceiveOr(mark_fallback(widest));
+    AssertEq(ready, high);
+    Io.Println(ready);
+
+    Assert(mailbox.TrySend(widest));
+    alias.Close();
+    show(mailbox.TryReceiveOption(), true, widest);
+    show(alias.TryReceiveOption(), false, zero);
+    let empty = mailbox.ReceiveOr(mark_fallback(high));
+    AssertEq(empty, high);
+    Io.Println(empty);
+}

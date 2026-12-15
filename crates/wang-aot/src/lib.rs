@@ -4161,7 +4161,7 @@ impl<'a> AotCompiler<'a> {
             [payload] => {
                 let value = self.expr(builder, state, payload)?;
                 if builder.func.dfg.value_type(value) != types::I64 {
-                    return Err("AOT invalid checked Channel int64 payload carrier".into());
+                    return Err("AOT invalid checked Channel word payload carrier".into());
                 }
                 self.call_runtime(builder, symbol, &[receiver, value])
             }
@@ -4188,6 +4188,7 @@ impl<'a> AotCompiler<'a> {
         if plan.op != ChannelTransferOp::TryReceiveOption || !plan.args.is_empty() {
             return Err("AOT invalid checked Channel.TryReceiveOption operands".into());
         }
+        let layout = plan.word().ok_or("AOT missing checked Channel word layout")?.option_layout();
         let receiver = self.expr(builder, state, plan.receiver)?;
         if builder.func.dfg.value_type(receiver) != types::I64 {
             return Err("AOT invalid checked Channel identity carrier".into());
@@ -4203,7 +4204,6 @@ impl<'a> AotCompiler<'a> {
         let some = builder.create_block();
         let none = builder.create_block();
         let done = builder.create_block();
-        let layout = ChannelTransferOp::receive_option_layout();
         let result = builder.append_block_param(done, inline_sum::register(layout).ir());
         builder.ins().brif(present, some, &[], none, &[]);
 
@@ -7634,6 +7634,40 @@ mod tests {
             }
         }
         assert_eq!(bridge_calls, 5);
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn native_unsigned_channel_reuses_full_width_word_bridges() {
+        use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol, RelocationTarget};
+
+        let build = in_memory_build(include_str!("../../../tests/fixtures/checked-unsigned-channel-backpressure.wang"));
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(file.format(), object::BinaryFormat::Coff);
+        assert_eq!(file.architecture(), object::Architecture::X86_64);
+
+        let mut counts = [0, 0, 0];
+        for section in file.sections() {
+            for (_, reloc) in section.relocations() {
+                let RelocationTarget::Symbol(i) = reloc.target() else { continue; };
+                let symbol = file.symbol_by_index(i).unwrap();
+                if symbol.is_undefined() {
+                    match symbol.name().unwrap() {
+                        "wang_channel_try_send" => counts[0] += 1,
+                        "wang_channel_try_receive_i64_v1" => counts[1] += 1,
+                        "wang_channel_receive_or" => counts[2] += 1,
+                        "wang_channel_try_receive" | "wang_channel_receive" =>
+                            panic!("untagged or blocking receive in checked unsigned transfer"),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert_eq!(counts, [4, 3, 2]);
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

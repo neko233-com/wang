@@ -1447,36 +1447,54 @@ fn new_token() -> Value {
 pub(crate) fn call_checked_channel_transfer<H: Host>(
     vm: &mut Vm<H>,
     op: crate::ir::ChannelTransferOp,
+    word: Option<crate::ir::ChannelTransferWord>,
     receiver: Value,
     args: Vec<Value>,
     module: usize,
     span: Span,
 ) -> R<Value> {
-    use crate::ir::ChannelTransferOp::*;
+    use crate::ir::{ChannelTransferOp::*, ChannelTransferWord};
     let id = handle_id(&receiver, "Channel")
         .ok_or_else(|| err(module, span, "expected a Channel receiver"))?;
     let unknown = || err(module, span, format!("unknown channel id {id}"));
     match op {
         TrySend => {
             let value = arg(&args, 0, module, span)?.clone();
+            if word == Some(ChannelTransferWord::Unsigned64) && !matches!(&value, Value::UInt(_)) {
+                return Err(err(module, span, "invalid checked Channel<uint64> payload"));
+            }
             Ok(Value::Bool(channel_send_value(vm, module, span, id, value, false).unwrap_or(false)))
         }
         ReceiveOr => {
             let fallback = arg(&args, 0, module, span)?.clone();
-            Ok(channel_try_recv_value(vm, id)
+            let unsigned = word == Some(ChannelTransferWord::Unsigned64);
+            if unsigned && !matches!(&fallback, Value::UInt(_)) {
+                return Err(err(module, span, "invalid checked Channel<uint64> fallback"));
+            }
+            let value = channel_try_recv_value(vm, id)
                 .map(SendValue::into_value)
-                .unwrap_or(fallback))
+                .unwrap_or(fallback);
+            if unsigned && !matches!(&value, Value::UInt(_)) {
+                return Err(err(module, span, "invalid checked Channel<uint64> payload"));
+            }
+            Ok(value)
         }
         TryReceiveOption => {
             use crate::{types::InlineVariant, value::InlineSumValue};
 
+            let word = word.ok_or_else(|| err(module, span, "invalid checked Channel.TryReceiveOption receiver"))?;
             let value = channel_try_recv_value(vm, id).map(SendValue::into_value);
-            let (variant, payload) = match &value {
-                None => (InlineVariant::None, None),
-                Some(word @ Value::Int(_)) => (InlineVariant::Some, Some(word)),
-                Some(_) => return Err(err(module, span, "invalid checked Channel<int64> payload")),
+            let (variant, payload) = match (word, &value) {
+                (_, None) => (InlineVariant::None, None),
+                (ChannelTransferWord::Signed64, Some(bits @ Value::Int(_)))
+                | (ChannelTransferWord::Unsigned64, Some(bits @ Value::UInt(_))) =>
+                    (InlineVariant::Some, Some(bits)),
+                (ChannelTransferWord::Signed64, Some(_)) =>
+                    return Err(err(module, span, "invalid checked Channel<int64> payload")),
+                (ChannelTransferWord::Unsigned64, Some(_)) =>
+                    return Err(err(module, span, "invalid checked Channel<uint64> payload")),
             };
-            InlineSumValue::new(crate::ir::ChannelTransferOp::receive_option_layout(), variant, payload)
+            InlineSumValue::new(word.option_layout(), variant, payload)
                 .map(Value::InlineSum)
                 .ok_or_else(|| err(module, span, "invalid checked Channel.TryReceiveOption result"))
         }
@@ -1502,7 +1520,7 @@ fn call_channel_method<H: Host>(
     if let Some(op) = crate::ir::ChannelTransferOp::from_method(name)
         .filter(|op| *op != crate::ir::ChannelTransferOp::TryReceiveOption)
     {
-        return call_checked_channel_transfer(vm, op, receiver, args, module, span);
+        return call_checked_channel_transfer(vm, op, None, receiver, args, module, span);
     }
     let id = handle_id(&receiver, "Channel")
         .ok_or_else(|| err(module, span, "expected a Channel receiver"))?;
