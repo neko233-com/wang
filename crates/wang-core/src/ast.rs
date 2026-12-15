@@ -444,6 +444,8 @@ pub enum ExprKind {
     StructLit {
         module: Option<String>,
         name: String,
+        /// Constructor-only source type arguments, consumed by the checker.
+        type_args: Vec<TypeRef>,
         fields: Vec<(String, Expr)>,
     },
     Cast {

@@ -497,6 +497,7 @@ impl Builder {
             ExprKind::StructLit {
                 module,
                 name,
+                type_args,
                 fields,
             } => {
                 let mut start = e.span.start;
@@ -504,6 +505,10 @@ impl Builder {
                     let pos = self.position(e.span, name)?;
                     self.reference(name, pos);
                     start = (pos + name.len()) as u32;
+                }
+                if let Some(last) = type_args.last() {
+                    // Valid explicit arguments are scalar tokens, not field references.
+                    start = start.max(last.span.end);
                 }
                 for (field, value) in fields {
                     if module.is_none() {

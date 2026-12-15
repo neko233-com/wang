@@ -925,6 +925,14 @@ impl Parser {
         } else {
             (None, first)
         };
+        let args = self.parse_type_arguments();
+        TypeRef {
+            kind: TypeRefKind::Named { module, name, args },
+            span: start,
+        }
+    }
+
+    fn parse_type_arguments(&mut self) -> Vec<TypeRef> {
         let mut args = Vec::new();
         if self.eat(&TokenKind::Lt).is_some() {
             if self.at(&TokenKind::Gt) {
@@ -940,10 +948,7 @@ impl Parser {
             }
             self.expect(&TokenKind::Gt, "expected `>` after generic type arguments");
         }
-        TypeRef {
-            kind: TypeRefKind::Named { module, name, args },
-            span: start,
-        }
+        args
     }
 
     fn parse_block(&mut self) -> Block {
@@ -1579,6 +1584,7 @@ impl Parser {
             }
             TokenKind::New => {
                 let (module, name) = self.parse_path();
+                let type_args = self.parse_type_arguments();
                 self.expect(&TokenKind::LBrace, "expected `{` after struct name");
                 let mut fields = Vec::new();
                 while !self.at(&TokenKind::RBrace) && !self.at_eof() {
@@ -1598,6 +1604,7 @@ impl Parser {
                     kind: ExprKind::StructLit {
                         module,
                         name,
+                        type_args,
                         fields,
                     },
                     span: span.join(end),
