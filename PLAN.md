@@ -1,10 +1,12 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 73.59% · Windows 核心估算 94.60% · 完整基础契约 7/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 74.02% · Windows 核心估算 95.38% · 完整基础契约 7/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
 ## 0. 总进度与验收口径
+
+**W70 · Foshan / Windows x64：**非 watch 的新建 StdHost 源码和 ABI 2 冷包入口，对检查证明范围内的真实主函数错误执行有界任务回收，保留原始诊断；未证、watch、宿主嵌入和原生入口沿用旧路径。[跨所有者 Packed 复制](openspec/changes/copy-checked-packed-windows/validation.md)、[显式 SIMD 正规 NaN](openspec/changes/canonicalize-explicit-float32x4-arithmetic/verification.md)、[布尔 match 的冷初始化读边](openspec/changes/check-cold-bool-match-receivers/verification.md)分别以同一 CLI 验证源码、真无源码 ABI 2 冷包和 Win64 原生程序，输出各 201、233、6 字节完全一致。[安装切换恢复](openspec/changes/compensate-windows-activation/verification.md)通过私有 NTFS 夹具及隔离的旧校验兼容测试；同源真实 CLI 和 DLL 仅过 MSI 输入预检，仍未生成或安装 MSI。不新增完整契约勾选。
 
 **W69 · Foshan / Windows x64 同一 CLI：**[写窗口子借用](openspec/changes/reborrow-packed-write-subwindows/validation.md)让子窗口临时独占同一所有者，退出后恢复父窗口；[Float32 SIMD 尾部](openspec/changes/check-simd-float32-tail-windows/verification.md)按逻辑长度处理 0 至 4 个元素，不读取窗口外数据也不覆盖尾字节；[冷初始化直接构造实参](openspec/changes/check-fresh-initializer-arguments/verification.md)依据真正的受检类识别实际接口方法及其提前读取。源码、无源码 ABI 2 和真实 Win64 PE 对应输出各 124、113、6 字节，一一相同。[私有 VM 失败回收](openspec/changes/quiesce-failed-root-invocations/verification-private-vm-scope-close.md)通过三项局部测试，默认入口仍未启用。[离线安装来源](openspec/changes/select-offline-windows-release/verification.md)验证精确版本、校验表和成对暂存；未运行 MSI 或改变 PATH。不新增完整契约勾选。
 
@@ -108,13 +110,13 @@
 
 | 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
-| Windows 语言语义、检查与可执行 IR | 22% | 93.06% |
-| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 96.08% |
-| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 86.66% |
-| Windows 可复现门禁、性能、长稳及交付文档 | 10% | 93.53% |
+| Windows 语言语义、检查与可执行 IR | 22% | 93.55% |
+| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 97.14% |
+| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 86.80% |
+| Windows 可复现门禁、性能、长稳及交付文档 | 10% | 93.95% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 73.5896%；Windows 核心只取前两域，除以其合计权重 45%，得 94.6036%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）、P0 layout（Windows 当前支持的逻辑值布局）、P0 strings（Windows 公开受检字符串路径）及 P1 `const-eval` 与本地固定工程 `incremental`。其余 16 项 P0 与 2 项 P1 尚未整项签收。
+总进度为五域加权和 74.0182%；Windows 核心只取前两域，除以其合计权重 45%，得 95.3849%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）、P0 layout（Windows 当前支持的逻辑值布局）、P0 strings（Windows 公开受检字符串路径）及 P1 `const-eval` 与本地固定工程 `incremental`。其余 16 项 P0 与 2 项 P1 尚未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 
@@ -314,7 +316,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 
 当前只在 Foshan 做 Wang 语言。以下按依赖排序；独立项可并行，退出条件以 §2、§5、§8–10 为准。
 
-**本轮优先交付完整基础契约。** `if`、`else if` 和 `while` 的完整条件括号已在 W62 迁移并验证；裸条件不兼容，保留 `for` 和 `match` 的既有语法。继续收口真实宿主热换、共享 IR 执行与生产任务授权。先证同一受检项目的一次性源码／ABI 2 入口如何启用已验的私有回收，再验证原生入口与隔离 Windows 安装和回滚；冷初始化仍不把未证的动态接收者当作已证明。已验的二进制键比较、嵌入初始化错误分类、Win64 百万行 float32 连续列分配只作为受证范围，不再重复排期；通用容器、错误与初始化契约仍需关闭。已验证的 Windows 基础字符串、布局与静态反射构造不重复全回归。`tasks`、`memory-order` 与已检查 IR 的共享执行、生命周期等长依赖继续推进，但私有投影编译或局部结果不算完成。每条车道要交付可执行的通过与拒绝条件、阻塞及实测来源；百分比不替代 §2 的完整关闭数。新库和工具仅在能清除契约阻塞或提供真实消费者时插入。
+**本轮优先交付完整基础契约。** `if`、`else if` 和 `while` 的完整条件括号已在 W62 迁移并验证；裸条件不兼容，保留 `for` 和 `match` 的既有语法。继续收口真实宿主热换、共享 IR 执行与生产任务授权。一次性非 watch 源码／ABI 2 已验证有限回收；下一批补受管 worker 的其他等待点、原生入口和隔离 Windows 的实际安装回滚，不把未证路径当作已有保障。冷初始化仍不把未证的动态接收者当作已证明。已验的二进制键比较、嵌入初始化错误分类、Win64 百万行 float32 连续列分配只作为受证范围，不再重复排期；通用容器、错误与初始化契约仍需关闭。已验证的 Windows 基础字符串、布局与静态反射构造不重复全回归。`tasks`、`memory-order` 与已检查 IR 的共享执行、生命周期等长依赖继续推进，但私有投影编译或局部结果不算完成。每条车道要交付可执行的通过与拒绝条件、阻塞及实测来源；百分比不替代 §2 的完整关闭数。新库和工具仅在能清除契约阻塞或提供真实消费者时插入。
 
 1. **先收普通任务的失败与资源交接（P0 tasks、C01/C02）。** 对照 §2 所列三份任务设计，先区分观察者与调度持有的引用，证明启动拒绝和失败前后的释放顺序。再验证普通类型化任务的排队、结果交接、挂起不占 worker、失败与取消、父子排空。源码 VM、隔离冷包和真实 Win64 PE 分开留证；不将私有原型默认为正式功能。
 2. **并行收口执行与生命周期（B、C、D）。** 让检查结果进入真实执行路径；优先补泛型与布局、所有权、错误清理、原子序和热换在途状态。保留旧状态、释放旧代和跨 ABI 的责任分别对照。分配、尾延迟与无追踪式 GC 停顿各自证明。

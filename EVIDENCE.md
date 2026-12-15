@@ -790,6 +790,14 @@
 - [私有 VM 失败回收](openspec/changes/quiesce-failed-root-invocations/verification-private-vm-scope-close.md)在源错误、晚绑定和物理清理延期三例核对首错、作用域及超时，尚未接入默认公开路径。[本地离线输入](openspec/changes/select-offline-windows-release/verification.md)的 14 项与原在线校验 10 项均通过；只运行静态和惰性暂存验证，不安装、不实际激活、不改 PATH、不签名。真实 MSI 安装／卸载与真实升级回滚仍须在隔离 Windows 环境验收。
 - 当轮估算 73.59%，Windows 核心 94.60%，完整契约仍 7/25；语言／运行时／库及工具／验收和文档分别加 0.48／0.44／0.08／0.37 个百分点。只做 Windows 本机定向组，未启动 GitHub Actions、整仓回归或其他平台验证。
 
+### Foshan · W70 有限正式入口回收、复制与显式数值模式
+
+- f2378869 同一次本机离线构建产生 AMD64 CLI SHA 0B8A7FC7140D954864DB2A635591FE353A446B73D279E6D7969296733E7353BC 和真实同源 Host DLL SHA 15402DD1D5BC62B50DA64F9D1E7BA42600A5DC2EBEB7FE44A4BEFE5CEF879A27。两种产物均可追溯至实际构建事件与正确的编译单元；宿主同名静态库依赖文件不冒充 DLL，未重编或执行 DLL。
+- 已证明的一次性源码及真正隔离的 ABI 2 冷包，在新建 StdHost、受检入口和任务归属受证的情况下，实际受控根错误保留第一诊断和已有的 text／JSONL 各自格式；有限冷包和源码的正常退出保持旧结果。包装器漏初始化 Windows Job 的第一次尝试没有启动产品。未证外部效果、watch、嵌入、原生失败后复用及不可中断宿主调用不算完成。
+- [双所有者复制](openspec/changes/copy-checked-packed-windows/validation.md)先查完整窗口才写；[显式二进制 32 位 SIMD](openspec/changes/canonicalize-explicit-float32x4-arithmetic/verification.md)只在新指令上正规化算术 NaN，普通高速算术和原始数据运输不变；[布尔值 match 选出冷接收者](openspec/changes/check-cold-bool-match-receivers/verification.md)用受检两臂、可达性和名义类型确定读取边，不扩展不受证动态调用。三项各自源码、无源码 ABI 2 与真 Win64 PE 输出逐字节一致（201/233/6 字节）。根门禁校验已更正 Packed 夹具行数为 27，201 字节与独立 SHA 不变；未重复运行健康三路。SIMD 原生结构首轮断言误算了不可达的取消返回，只复验该检查；Core 原过用例未重跑。
+- Windows 激活补偿用实际私有 NTFS 联接配合模拟 PATH 的 10 例验证，旧离线 14 和在线 10 兼容检查通过；真实 CLI+DLL 只过了输入预检，不运行载荷、不使用 WiX、不签名、不创建或安装 MSI。真实安装、用户注册表、回滚、新登录后的 PATH 和卸载仍需在隔离 Windows 来宾中验收；独立四类 canonical 严格检查也通过。
+- 当轮估算 74.02%，Windows 核心 95.38%，完整契约仍 7/25，Windows 尚未整体签收。语言、运行时、库／工具、验收分项各加 0.49、1.06、0.14、0.42 个百分点；未运行 GitHub Actions、整仓回归或跨平台验证。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
