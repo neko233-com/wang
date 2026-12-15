@@ -1,6 +1,6 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 67.71% · Windows 核心估算 85.47% · 完整基础契约 5/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 67.75% · Windows 核心估算 85.57% · 完整基础契约 5/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
@@ -24,15 +24,17 @@
 
 **Windows P1 增量检查已验。** [同进程检查会话](openspec/changes/serve-incremental-local-checks/verification.md)只查可信本地源码，不运行项目；固定工程的 25 次真实依赖编辑 p95 **16.9504 ms**，暖会话和冷进程 31 项输出逐字节一致。原生缓存键、变更／坏条目拒绝和重建也已验证。工具和本机验收能力分别增 0.35、0.10 个百分点；不声称长驻守护、生产大型项目或原生链接的延迟。
 
+**标量复合数值更新 · Windows x64**：[复合赋值校验](openspec/changes/check-compound-number-operands/verification.md)对非法数值族及符号混用做生成前拒绝；同族运算保留较宽右值，最后才按左侧宽度写回。46 处静态拒绝与三路 17 行真实输出通过。语言能力增加 0.19 个百分点；不关闭完整数值契约。
+
 | 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
-| Windows 语言语义、检查与可执行 IR | 22% | 84.42% |
+| Windows 语言语义、检查与可执行 IR | 22% | 84.61% |
 | Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 86.48% |
 | Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 81.71% |
 | Windows 可复现门禁、性能、长稳及交付文档 | 10% | 88.18% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 67.7083%；Windows 核心只取前两域，除以其合计权重 45%，得 85.4729%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）及 P1 `const-eval` 与本地固定工程 `incremental`。其余 18 项 P0 与 2 项 P1 尚未整项签收。
+总进度为五域加权和 67.7501%；Windows 核心只取前两域，除以其合计权重 45%，得 85.5658%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）及 P1 `const-eval` 与本地固定工程 `incremental`。其余 18 项 P0 与 2 项 P1 尚未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 

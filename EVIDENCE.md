@@ -711,6 +711,7 @@
 - **Windows 默认嵌入 ABI 与 WNGR1 基础契约已验：**实测 e5cff8da 的 [Rust 宿主隔离](openspec/changes/hide-internal-resources-from-embed/verification.md)三项过，真实 DLL 供独立 [MSVC C 宿主](docs/portable-records.md)写入、迁移、读取三次分进程使用。目标原有 62 字节，迁移成功后为 66 字节，原始 50 字节始终不变；失败保持旧目标和活引擎。未将通用热换、非 Windows 或其他 FFI 约定签收。
 - **O1 与 Any 原生窄门已验：**共用编译器实测 5c162e9f；[局部引用记录](openspec/changes/own-local-arc-records/verification.md) 的核心弱引用和 SSA 清理定向通过，源码／独立 ABI 2／真实 PE 一致；[Any 转字符串](openspec/changes/guard-native-any-string/verification.md) 的不明来源只做生成前拒绝，不运行异常样本，健康三路一致。两组不证明任意析构或动态 JSON。
 - **Windows 固定项目增量验收：**[原始定向记录](openspec/changes/serve-incremental-local-checks/verification.md)，4dc96a5 的同一个真实 CLI，31 项暖／冷输出逐字节一致（另包括拒绝与恢复），25 个受检编辑 p95 16.9504 ms；冷启动不计入延迟。原生两项缓存验证覆盖真实 COFF 重用、内容／依赖／授权等失效和坏记录安全拒用。未执行项目。
+- **复合赋值定向验收：**[原始记录](openspec/changes/check-compound-number-operands/verification.md)对应实测 8fc73f79。源码／隔离 ABI 2／真 Win64 PE 各 17 行 108 字节。五组 46 处坏组合只作检查；窄除宽 256 和宽浮点最后写回等真实用例通过。未将 P0 numbers 全部签收。
 - 未跑整仓、跨平台或 GitHub Actions；此前单分支临时 PowerShell 路径假设未重跑已通过的 Cargo。所有前置 Windows Job 最终清零。
 
 ## 旧版远景
