@@ -1,0 +1,59 @@
+var trace: int32 = 0;
+
+fn permission(ready: bool) -> bool {
+    trace = trace * 10 + 1;
+    return ready;
+}
+
+fn reserve_bonus(extra: int64) -> int64 {
+    trace = trace * 10 + 2;
+    return extra;
+}
+
+// This observer exposes only the copied stat. The owner is neither retained nor returned.
+fn read_stat(player: Arc<int64>, bonus: int64) -> int64 {
+    return player.Get() + bonus;
+}
+
+fn validate_stat(allowed: bool, player: Arc<int64>, bonus: int64) -> Result<int64, int32> {
+    let proposed = read_stat(player, bonus);
+    if (allowed) {
+        return Result.Ok(proposed);
+    }
+    return Result.Err(-77);
+}
+
+fn commit_stat(player: Arc<int64>, ready: bool) -> Result<int64, int32> {
+    let accepted = Result.Try(validate_stat(permission(ready), player.Clone(), reserve_bonus(9)));
+    trace = trace * 10 + 3;
+    return Result.Ok(accepted);
+}
+
+fn outcome(result: Result<int64, int32>) -> int64 {
+    return match (result) {
+        Result.Ok(value) => value,
+        Result.Err(code) => code as int64,
+    };
+}
+
+fn main() {
+    let player: Arc<int64> = Arc.New(14000);
+    let watched = player.Downgrade();
+    let owners_before = watched.StrongCount();
+    AssertEq(owners_before, 1);
+    let rejected = outcome(commit_stat(player, false));
+    AssertEq(rejected, -77);
+    AssertEq(trace, 12);
+    AssertEq(watched.StrongCount(), owners_before);
+    Io.Println(rejected);
+    Io.Println(trace);
+
+    trace = 0;
+    let accepted = outcome(commit_stat(player, true));
+    AssertEq(accepted, 14009);
+    AssertEq(trace, 123);
+    AssertEq(watched.StrongCount(), owners_before);
+    Io.Println(accepted);
+    Io.Println(trace);
+    Io.Println(watched.StrongCount());
+}

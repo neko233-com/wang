@@ -39,7 +39,7 @@ fn shared_plan_marks_only_the_temporary_arguments_in_order() {
 fn unproved_inline_references_are_rejected_at_the_owning_expression() {
     for (decls, argument) in [
         (
-            "fn helper(x:Arc<int32>)->int32 { return x.Get(); } fn observe(x:Arc<int32>)->Result<int32,int32> { return Result.Ok(helper(x)); }",
+            "fn helper(x:Arc<int32>)->int32 { return x.Get(); } fn second(x:Arc<int32>)->int32 { return helper(x); } fn observe(x:Arc<int32>)->Result<int32,int32> { return Result.Ok(second(x)); }",
             "owner.Clone()",
         ),
         (
