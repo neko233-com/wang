@@ -44,4 +44,15 @@ Expected stdout: **30 LF lines, 179 bytes**, SHA-256 F5026E2A354F2ED40DAA2509F87
 1234567
 ```
 
-Source only. No Cargo, CLI, PE, strict validator, benchmark, dynamic counts or full P0 claim.
+## Actual scoped compiler evidence (Foshan, Windows x64 MSVC)
+
+Measured source 2a4a54b98cb8f9822c854f04c3ad9ab6149f37a8, tree 5f0c7454fb86fc70958eb09f8fefee944a909a6c. Both locked/offline commands ran once, in sequence, in their own 180-second Jobs. Each enrolled one owned member before resume, returned actual exit code 0, reached EOF on both raw streams and naturally reached Active=0 before cleanup without forced stop. Core saw zero other Cargo roots at enrollment; the object test saw one independent Watch root.
+
+| Measured first pass | Process | SHA-256 |
+| --- | --- | --- |
+| Core 3/3: all eight exact typed call targets with their eager operand order, all 96 static count-and-kind combinations, and static type, scope and capability refusals. | PID 39288, 18,522 ms | Job A967823D6BB48A7DE2671F9A6F9096C4D89EE0A030C3019EF7902F7F3EBE9EF8; artifacts 5348DB19549216F938E151AB467DA7F456A8891900D59DEE32E40BD21AB1994B |
+| AOT 1/1: actual live I32X4 by-value CLIF and baseline packed logic/shift emission, plus eight definitions in the independently emitted ordinary AMD64 object. | PID 44020, 29,908 ms | Job 6854B16DFFAD02DFC2D149FA27B562DBCB4EBBD3CAA954B879C6E1FBC8E09F6D; artifacts 44A2206CBE0F4A0911D156AB774B989D23E22886B7BB594F7BB708CAEAC46BD6 |
+
+The baseline compile used no host CPU feature discovery. The compiler's allocated MachInst output proved packed logic, including PAND, PANDN and POR for independent arbitrary-bit selection. Each actual shift was marked in the verified CLIF and its dedicated emitted byte range proved a full 66 0F 72 register instruction, ModRM /6, /2 or /4 and immediate 31. This is not byte-pattern scanning, a claim about exact encoding of all logic, spill behavior or performance.
+
+No rejected Wang, healthy application, linker execution, old test replay or OpenSpec validator ran in this phase. The five healthy shared CLI steps and dedicated strict check are pending. No broad P0, dynamic shift, Hosted, other architecture or annotation support is implied.
