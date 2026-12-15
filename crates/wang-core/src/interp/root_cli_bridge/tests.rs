@@ -503,6 +503,136 @@ fn quiet_fresh_root_error_joins_its_ordinary_worker_pool() {
     assert_eq!(probe_resume(*worker), (0, true, false));
 }
 
+#[test]
+fn fresh_ordinary_receive_rearms_without_a_worker_and_cancels_without_dequeue() {
+    use crate::builtins::{cancel_resume_probe, ordinary_receive, TaskOutcome};
+    use crate::scheduler::ordinary_ownership::{receive::Claim, Event, Origin, Route};
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    use std::time::Instant;
+
+    let fixture = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ordinary-receive-relay.wang",
+    ));
+    let live = source(fixture);
+    let archive = cold(&live);
+    let permissions = policy(&live);
+    let wait = Duration::from_secs(4);
+    for (project, allowed) in [(&live, Some(&permissions)), (&archive, None)] {
+        for mode in 0..3 {
+            let mut entry = armed(project, allowed);
+            let ledger = entry.vm.ordinary_owner.as_ref().unwrap().observe_fresh_join_fixture();
+            let pool = crate::scheduler::OwnedScheduler::new(1, entry.vm.fs_grants.clone());
+            entry.vm.scheduler = Some(crate::scheduler::SchedulerBinding::Owned(pool));
+            entry.vm.receive_capture_witness = Some(Vec::new());
+            let Root { mut vm, state, close, .. } = entry.invoke();
+            let mut close = Some(close);
+            let captures = vm.receive_capture_witness.take().unwrap();
+            let [(input, output)] = captures.as_slice() else { panic!("actual relay captures") };
+            let mut peer = load_fresh(project, allowed, vec![]).unwrap();
+            let send = |peer: &mut Vm<StdHost>, n| {
+                assert!(matches!(peer.call_function(0, "offer", vec![input.clone(), Value::Int(n)],
+                    Span::default()).unwrap(), Value::Bool(true)));
+            };
+            let take = |peer: &mut Vm<StdHost>, channel: &Value| {
+                let Value::Int(n) = peer.call_function(0, "next", vec![channel.clone()],
+                    Span::default()).unwrap() else { panic!("expected checked int64 FIFO") };
+                n
+            };
+            let until = |ready: &mut dyn FnMut() -> bool| {
+                let deadline = Instant::now() + wait;
+                while !ready() {
+                    assert!(Instant::now() < deadline, "ordinary receive witness timed out");
+                    std::thread::yield_now();
+                }
+            };
+
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                assert!(matches!(&state, Ok(Value::Int(0))));
+                let ids: Vec<_> = ledger.snapshot().2.into_iter().filter_map(|e| match e {
+                    Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(id),
+                    _ => None,
+                }).collect();
+                let [relay, marker] = ids.as_slice() else { panic!("two actual ordinary workers") };
+                let (relay, marker) = (*relay, *marker);
+                until(&mut || {
+                    let events = ledger.snapshot().2;
+                    events.contains(&Event::ReceiveArmed(relay, 0))
+                        && events.contains(&Event::Terminal(marker, TaskOutcome::Completed))
+                });
+                // The independent job ran before any input existed, on the
+                // sole owned scheduler worker. Hold no strong frame reference.
+                let registration = ordinary_receive::probe(relay).expect("actually parked relay");
+                if mode == 2 {
+                    let original = Diagnostic::error_code(None, Span::default(),
+                        "E_TEST_ROOT_CLOSE", "ordinary relay root requested close");
+                    let drained = close.take().unwrap().on_error(original, wait);
+                    assert_eq!(drained.status, DrainStatus::Quiet);
+                    let [first] = drained.diagnostics.as_slice() else { panic!("first root diagnostic") };
+                    assert_eq!(first.code.as_deref(), Some("E_TEST_ROOT_CLOSE"));
+                    send(&mut peer, 41);
+                    assert_eq!(take(&mut peer, input), 41);
+                } else {
+                    let fence = ledger.probe_next_handoff();
+                    let value = if mode == 0 { 0 } else { 41 };
+                    send(&mut peer, value);
+                    assert_eq!(fence.waiting.recv_timeout(wait).expect("actual queued receive check"), relay);
+                    if mode == 0 {
+                        // A real second receiver gets the original wake value.
+                        assert_eq!(take(&mut peer, input), 0);
+                        fence.release.send(()).unwrap();
+                        until(&mut || ledger.snapshot().2.contains(&Event::ReceiveArmed(relay, 1)));
+                        assert_eq!(take(&mut peer, output), -7);
+                        send(&mut peer, 9001);
+                    } else {
+                        assert!(cancel_resume_probe(relay));
+                        let (reserved, active, events) = ledger.snapshot();
+                        assert_eq!((reserved, active), (0, 1), "queued hint must still hold a tail");
+                        assert!(events.contains(&Event::Terminal(relay, TaskOutcome::Cancelled)));
+                        assert_eq!(take(&mut peer, input), 41);
+                        fence.release.send(()).unwrap();
+                    }
+                }
+
+                until(&mut || {
+                    let (reserved, active, _) = ledger.snapshot();
+                    (reserved, active) == (0, 0)
+                });
+                assert!(registration.upgrade().is_none());
+                assert!(ordinary_receive::probe(relay).is_none());
+                let (_, _, events) = ledger.snapshot();
+                let once = |wanted| {
+                    let positions: Vec<_> = events.iter().enumerate()
+                        .filter_map(|(at, note)| (*note == wanted).then_some(at)).collect();
+                    let [at] = positions.as_slice() else { panic!("expected one {wanted:?}: {events:?}") };
+                    *at
+                };
+                assert!(once(Event::ReceiveArmed(relay, 0)) < once(Event::Running(marker)));
+                let (epoch, why, terminal) = if mode == 0 {
+                    assert_eq!(take(&mut peer, output), 9001);
+                    assert!(once(Event::ReceiveQueued(relay, 0)) < once(Event::ReceiveArmed(relay, 1)));
+                    assert!(once(Event::ReceiveArmed(relay, 1)) < once(Event::ReceiveQueued(relay, 1)));
+                    (1, Claim::Value, TaskOutcome::Completed)
+                } else {
+                    (0, Claim::Cancelled, TaskOutcome::Cancelled)
+                };
+                assert_eq!(take(&mut peer, output), -7);
+                let claimed = once(Event::ReceiveClaimed(relay, epoch, why));
+                let done = once(Event::Terminal(relay, terminal));
+                assert!(claimed < done && done.max(once(Event::BodyRetired(relay))) < once(Event::Retired(relay)));
+            }));
+            // A failed assertion first drops any fence sender, then closes the
+            // actual input so even a declined legacy receive can return.
+            peer.call_function(0, "seal", vec![input.clone()], Span::default()).unwrap();
+            until(&mut || {
+                let (reserved, active, _) = ledger.snapshot();
+                (reserved, active) == (0, 0)
+            });
+            assert_eq!(vm.finish_owned_workers(), Some(crate::interp::OwnedWorkerShutdown { joined: 1, panicked: 0 }));
+            result.unwrap_or_else(|failure| resume_unwind(failure));
+        }
+    }
+}
+
 // Use the same benign accepted program for source and ABI2. The per-VM
 // witness never upgrades during execution and cannot extend the slot's life.
 #[test]

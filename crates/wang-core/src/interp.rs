@@ -13,6 +13,8 @@ mod owned_sleep;
 mod root_cli_bridge;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_join;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod ordinary_receive;
 pub use root_cli_bridge::FreshCliFailure;
 pub mod verified;
 
@@ -133,6 +135,12 @@ enum TaskTransport {
     ProducerOnly,
     MoveArc,
     MoveArcPair,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) enum OrdinaryParkPlan {
+    Join(ordinary_join::OrdinaryJoinPlan),
+    Receive(ordinary_receive::OrdinaryReceivePlan),
 }
 
 #[derive(Clone, Debug)]
@@ -434,6 +442,8 @@ pub struct Vm<H: Host> {
     producer_only_witness: Option<Vec<(i64, std::sync::Weak<crate::builtins::TaskSlot>)>>,
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     task_arc_offer_witness: Option<Vec<(usize, std::sync::Weak<Mutex<crate::value::Shared>>)>>,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    receive_capture_witness: Option<Vec<(Value, Value)>>,
     #[cfg(not(target_arch = "wasm32"))]
     in_worker: bool,
     #[cfg(target_arch = "wasm32")]
@@ -489,6 +499,8 @@ impl<H: Host> Vm<H> {
             producer_only_witness: None,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             task_arc_offer_witness: None,
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            receive_capture_witness: None,
             #[cfg(not(target_arch = "wasm32"))]
             in_worker: false,
             #[cfg(target_arch = "wasm32")]
@@ -2183,7 +2195,7 @@ impl<H: Host> Vm<H> {
         fallible: bool,
         span: Span,
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        join: Option<ordinary_join::OrdinaryJoinPlan>,
+        park: Option<OrdinaryParkPlan>,
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         transport: TaskTransport,
     ) -> Result<Value, RuntimeError> {
@@ -2256,7 +2268,7 @@ impl<H: Host> Vm<H> {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             if transport == TaskTransport::ProducerOnly {
                 let reservation = reserved.filter(|_| {
-                    !scoped && !fallible && token.is_none() && join.is_none() && values.is_empty()
+                    !scoped && !fallible && token.is_none() && park.is_none() && values.is_empty()
                 }).ok_or_else(|| RuntimeError::new(module, span, "missing owned Task producer reservation"))?;
                 let (task_id, flag, ordinary) =
                     crate::builtins::create_producer_only_task_state(scheduler.identity(), reservation);
@@ -2276,11 +2288,11 @@ impl<H: Host> Vm<H> {
                 crate::scheduler::ordinary_ownership::Route::Ordinary,
             );
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            if let Some(join) = join {
+            if let Some(park) = park {
                 debug_assert!(!scoped && !fallible && token.is_none() && ordinary.is_some());
-                scheduler.submit_join_task(
+                scheduler.submit_park_task(
                     program, target.module, target.name.clone(), values,
-                    task_id, flag, ordinary, self.profile_for_worker(), join,
+                    task_id, flag, ordinary, self.profile_for_worker(), park,
                 );
                 return Ok(crate::builtins::task_object(task_id));
             }
@@ -2882,16 +2894,35 @@ impl<H: Host> Vm<H> {
                     .and_then(|admission| self.project.as_ref().and_then(|project| {
                         ordinary_join::OrdinaryJoinPlan::prove(project, expr, admission)
                     }));
+                let park = join.map(OrdinaryParkPlan::Join).or_else(|| {
+                    if !direct_main || !self.mocks.is_empty()
+                        || !self.ordinary_owner.as_ref().is_some_and(|owner| owner.is_fresh_global_free_entry())
+                    {
+                        return None;
+                    }
+                    ordinary_receive::OrdinaryReceivePlan::prove(self.project.as_deref()?, expr)
+                        .map(OrdinaryParkPlan::Receive)
+                });
                 let values = self.eval_args(module, scopes, plan.operands())?;
-                if let Some(join) = join {
+                #[cfg(test)]
+                if direct_main {
+                    if let (Some(witness), [Value::Fn(_), a @ Value::Obj(_), b @ Value::Obj(_)]) =
+                        (&mut self.receive_capture_witness, values.as_slice())
+                    {
+                        // Test-only cleanup escrow: observe even if the real
+                        // path falls back. Adds no plan, authority or handles.
+                        witness.push((a.clone(), b.clone()));
+                    }
+                }
+                if let Some(park) = park {
                     let mut values = values.into_iter();
                     self.admit_builtin("Task.Launch", module, span)?;
                     // Same argument effects/order as the ordinary builtin.
                     // Proof includes this exact checked direct FnRef and arity.
-                    let function = values.next().expect("checked ordinary Join function argument");
+                    let function = values.next().expect("checked ordinary park function argument");
                     return self.launch_task_impl(
                         module, function, values.collect(), None, false, false, span,
-                        Some(join), TaskTransport::Legacy,
+                        Some(park), TaskTransport::Legacy,
                     );
                 }
                 let arc_capture = match values.as_slice() {

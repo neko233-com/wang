@@ -15,6 +15,8 @@ use crate::builtins::TaskOutcome;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod channel;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod receive;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) use channel::ChannelDeliveryGuard;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) use channel::{BlockingChannelWait, ChannelWaitFence, ChannelWaitProbe};
@@ -46,6 +48,10 @@ enum Dispatch {
     JoinParked,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     JoinReady,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ReceiveArmed(u64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ReceiveQueued(u64),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     DeadlineClaimed,
     Rejected,
@@ -115,6 +121,12 @@ pub(crate) enum Event {
     JoinReady(i64),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     JoinSuffix(i64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ReceiveArmed(i64, u64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ReceiveQueued(i64, u64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ReceiveClaimed(i64, u64, receive::Claim),
     BodyRetired(i64),
     Terminal(i64, TaskOutcome),
     Retired(i64),

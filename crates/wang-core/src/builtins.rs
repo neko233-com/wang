@@ -29,6 +29,9 @@ use sha2::{Digest, Sha256, Sha512};
 
 type R<T> = Result<T, RuntimeError>;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod ordinary_receive;
+
 // The numeric lane contract is shared with packed binary32 storage.
 // Raw byte operations remain the way to preserve an arbitrary NaN payload.
 pub(crate) fn numeric_f32_bits(value: f64) -> u32 {
@@ -69,6 +72,8 @@ struct ChannelState {
     queue: VecDeque<SendValue>,
     capacity: usize,
     closed: bool,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    receive_listener: Option<ordinary_receive::Listener>,
 }
 
 struct ChannelSlot {
@@ -296,10 +301,14 @@ fn channel_send_value<H: Host>(
     };
     state.queue.push_back(payload);
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let receive_ready = ordinary_receive::is_armed(&state);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     drop(commit);
     drop(state);
     slot.ready.notify_all();
     wake_channel_waiters();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if receive_ready { ordinary_receive::wake(&slot); }
     Ok(true)
 }
 
@@ -431,10 +440,14 @@ fn channel_close<H: Host>(_vm: &Vm<H>, module: usize, span: Span, id: i64) -> R<
     };
     state.closed = true;
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let receive_ready = ordinary_receive::is_armed(&state);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     drop(commit);
     drop(state);
     slot.ready.notify_all();
     wake_channel_waiters();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if receive_ready { ordinary_receive::wake(&slot); }
     Ok(())
 }
 
@@ -520,6 +533,8 @@ struct TaskState {
     deadline_failure: Option<crate::ir::DeadlineFailure>,
     #[cfg(not(target_arch = "wasm32"))]
     waiters: HashMap<i64, WaiterLink>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    receive_waiter: Option<std::sync::Weak<ordinary_receive::Registration>>,
     #[cfg(not(target_arch = "wasm32"))]
     ordinary_terminal: Option<crate::scheduler::ordinary_ownership::TerminalReceipt>,
 }
@@ -1281,9 +1296,13 @@ fn task_cancel(id: i64) -> bool {
     let accepted = state.terminal.is_none()
         && !slot.cancel.is_cancelled()
         && !slot.cancel.requested.swap(true, Ordering::SeqCst);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let receive = if accepted { state.receive_waiter.clone() } else { None };
     drop(state);
     #[cfg(not(target_arch = "wasm32"))]
     if accepted { wake_cancelled_resumes(); }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if let Some(receive) = receive.and_then(|weak| weak.upgrade()) { receive.cancel(); }
     accepted
 }
 
@@ -1515,6 +1534,8 @@ fn channel_create(capacity: i64) -> Value {
             queue: VecDeque::new(),
             capacity: capacity.max(1) as usize,
             closed: false,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            receive_listener: None,
         }),
         ready: Condvar::new(),
     });
