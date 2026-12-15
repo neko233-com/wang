@@ -972,3 +972,7 @@
 ### W100 · Foshan / Windows x64
 
 [W100 本机证据](docs/windows-w100-validation.md)：六项独立 Core 进程验证普通 Bool 挂起／单次交付和私有 i32 成功发布；五组 Windows Wang 测试清单检查实测输入上限、拒绝和 UTF-8。严格规范通过；未开放类型化任务或签收整平台。
+
+### W101 · Foshan / Windows x64
+
+[W101 本机证据](docs/windows-w101-validation.md)：泛型浮点精度与有界 UTF-8 状态在源码、冷归档、独立 Win64 PE 三路实测。Windows 清单输入实测相同数据报表与时间，六项 Rust 定向及两条严格规范通过；没有平台签收。
