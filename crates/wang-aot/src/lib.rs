@@ -3815,6 +3815,18 @@ impl<'a> AotCompiler<'a> {
                 let ok = self.bytes_call(builder, 14, &values)?;
                 Ok(builder.ins().ireduce(types::I8, ok))
             }
+            CallTarget::Builtin("Bytes.IsValidUtf8") => {
+                self.require_builtin_module("Bytes", "Bytes.IsValidUtf8")?;
+                let [owner] = args else {
+                    return Err("AOT invalid UTF-8 validation operands".into());
+                };
+                if self.expr_type(owner.id)? != Type::Bytes || self.expr_type(call_expr.id)? != Type::Bool {
+                    return Err("AOT missing checked UTF-8 validation types".into());
+                }
+                let owner = self.expr(builder, state, owner)?;
+                let valid = self.bytes_call(builder, 15, &[owner])?;
+                Ok(builder.ins().ireduce(types::I8, valid))
+            }
             CallTarget::Builtin("Bytes.SnapshotUtf8Window") => {
                 self.require_builtin_module("Bytes", "Bytes.SnapshotUtf8Window")?;
                 let [owner, start, end] = args else {

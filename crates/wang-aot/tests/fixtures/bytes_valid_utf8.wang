@@ -1,0 +1,12 @@
+// Valid empty and mixed payloads; malformed bytes must not trap or stop later checks.
+fn main() {
+    Io.Println(Bytes.IsValidUtf8(Bytes.New(0)));
+    Io.Println(Bytes.IsValidUtf8(Crypto.HexDecodeBytes("00efbfbde6b58bf48fbfbf")));
+    Io.Println(Bytes.IsValidUtf8(Crypto.HexDecodeBytes("00c328")));
+    Io.Println(Bytes.IsValidUtf8(Crypto.HexDecodeBytes("c080")));
+    Io.Println(Bytes.IsValidUtf8(Crypto.HexDecodeBytes("eda080")));
+    Io.Println(Bytes.IsValidUtf8(Crypto.HexDecodeBytes("f4908080")));
+    let data = Crypto.HexDecodeBytes("e6b5");
+    Io.Println(Bytes.IsValidUtf8(data));
+    Io.Println(data[0] == 230 && data[1] == 181);
+}
