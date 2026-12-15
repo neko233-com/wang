@@ -1,0 +1,74 @@
+import binary;
+
+fn store_scalar(data: bytes, row: int32, value: float32) {
+    binary.write_le(data, row * 4, 4, Math.Float32ToBits(value) as int64);
+}
+
+// Consume the full block in lane order and only then the requested tail.
+fn sum_prefix(data: bytes, count: int32) -> float32 {
+    let block = Simd.LoadFloat32(data, 0);
+    var sum = Simd.LaneFloat32(block, 0);
+    sum = sum + Simd.LaneFloat32(block, 1);
+    sum = sum + Simd.LaneFloat32(block, 2);
+    sum = sum + Simd.LaneFloat32(block, 3);
+    for row in 4..count {
+        let word = binary.read_le(data, row * 4, 4) as uint32;
+        sum = sum + Math.Float32FromBits(word);
+    }
+    return sum;
+}
+
+fn check_word(value: float32, expected: uint32, emit: bool) {
+    let bits = Math.Float32ToBits(value);
+    AssertEq(bits, expected);
+    if (emit) { Io.Println(bits); }
+}
+
+fn exercise(emit: bool) {
+    // Binary32 spacing at 2^53 is 2^30. The two integers just inside
+    // consecutive midpoints must round to the same positive magnitude.
+    let data = Bytes.New(28);
+    let lanes = Simd.Float32x4(9007199791611905, -9007200865353727, -0, 0);
+    Simd.StoreFloat32(data, 0, lanes);
+    check_word(Simd.LaneFloat32(lanes, 0), 0x5a00_0001, emit);
+    check_word(Simd.LaneFloat32(lanes, 1), 0xda00_0001, emit);
+    check_word(Simd.LaneFloat32(lanes, 2), 0x8000_0000, emit);
+    check_word(Simd.LaneFloat32(lanes, 3), 0, emit);
+
+    let ties = Simd.Float32x4(9007199791611903, 9007199791611904, 9007200865353728, 9007200865353729);
+    check_word(Simd.LaneFloat32(ties, 0), 0x5a00_0000, false);
+    check_word(Simd.LaneFloat32(ties, 1), 0x5a00_0000, false);
+    check_word(Simd.LaneFloat32(ties, 2), 0x5a00_0002, false);
+    check_word(Simd.LaneFloat32(ties, 3), 0x5a00_0002, false);
+
+    let exact: int64 = 9007199791611905;
+    let direct: float32 = 9007199791611905;
+    check_word(exact as float32, 0x5a00_0001, false);
+    check_word(direct, 0x5a00_0001, false);
+    check_word(9007200865353727, 0x5a00_0001, false);
+
+    // Intentionally storing in binary64 first loses the low bit in both cases.
+    let lower: float64 = 9007199791611905;
+    let upper: float64 = 9007200865353727;
+    check_word(lower as float32, 0x5a00_0000, emit);
+    check_word(upper as float32, 0x5a00_0002, emit);
+
+    // Width 4..7: adjacent opposite signs cancel. The intervening 1
+    // rounds away before the final subtraction; regrouping can leave 1.
+    store_scalar(data, 4, 9007199791611905);
+    store_scalar(data, 5, 1);
+    store_scalar(data, 6, -9007200865353727);
+    check_word(sum_prefix(data, 4), 0, emit);
+    check_word(sum_prefix(data, 5), 0x5a00_0001, emit);
+    check_word(sum_prefix(data, 6), 0x5a00_0001, emit);
+    check_word(sum_prefix(data, 7), 0, emit);
+}
+
+@test
+fn integer_literals_round_once_in_lanes_and_tail() {
+    exercise(false);
+}
+
+fn main() {
+    exercise(true);
+}

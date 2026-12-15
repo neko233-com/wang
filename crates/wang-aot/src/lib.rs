@@ -2894,12 +2894,13 @@ impl<'a> AotCompiler<'a> {
         ty: Type,
     ) -> Result<Value, String> {
         match &expr.kind {
-            // Contextual typing can already have resolved an integer literal
-            // to float. Materialise that value, never reinterpret its bits.
-            ExprKind::Int(value) if matches!(ty, Type::Float(_)) => {
-                Ok(builder.ins().f64const(*value as f64))
-            }
-            ExprKind::Int(value) => Ok(builder.ins().iconst(types::I64, *value)),
+            ExprKind::Int(value) => Ok(match ty {
+                Type::Float(width) => {
+                    let literal = wang_core::ir::integer_literal_as_float(*value, width);
+                    builder.ins().f64const(literal)
+                }
+                _ => builder.ins().iconst(types::I64, *value),
+            }),
             ExprKind::EnumVariant { value, .. } => {
                 Ok(builder.ins().iconst(types::I64, *value))
             }
