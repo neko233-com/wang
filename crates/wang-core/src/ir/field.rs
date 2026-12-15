@@ -120,31 +120,87 @@ impl<'a> FixedFieldIndex<'a> {
         {
             return Err("inline lane does not match its checked literal".into());
         }
-        let FieldPlan::Instance(member) = FieldPlan::lower(project, base)? else {
-            return Err("inline array must belong to a checked value record".into());
-        };
-        let Some(Type::FixedFieldArray(declared)) = member.slot().map(|field| field.ty) else {
-            return Err("missing fixed field declaration".into());
-        };
-        if !matches!(project.types.get(base.id as usize), Some(Type::FixedFieldArray(shape))
-            if shape == declared)
-        {
-            return Err("inline field does not match its declaration".into());
-        }
-        // Scalar uses may be widened by their context. A projected record
-        // cannot be coerced, even to another record with the same shape.
-        if let crate::types::FixedArrayElement::Record(key) = &declared.element {
-            if !matches!(project.types.get(expr.id as usize), Some(Type::Struct(k)) if k == key) {
-                return Err("inline record does not match its element type".into());
-            }
-        }
-        let slot = member
-            .record_slot()
-            .and_then(|slot| slot.fixed_element(usize::from(*lane)))
+        let (member, _, array_slot) = fixed_field(project, base, expr)?;
+        let slot = array_slot.fixed_element(usize::from(*lane))
             .ok_or("checked inline index is outside the field layout")?;
         Ok(Some(Self {
             receiver: member.receiver,
             slot,
         }))
+    }
+}
+
+// Constant and runtime lanes use the same declaration/layout proof. The
+// whole fixed array field is never materialized as an expression value.
+fn fixed_field<'a, 'p>(
+    project: &'p CheckedProject, base: &'a Expr, projection: &Expr,
+) -> Result<(CheckedMember<'a, 'p>, &'p crate::types::FixedFieldArray, ValueSlot), String> {
+    let FieldPlan::Instance(member) = FieldPlan::lower(project, base)? else {
+        return Err("inline array must belong to a checked value record".into());
+    };
+    let Some(Type::FixedFieldArray(declared)) = member.slot().map(|f| f.ty) else {
+        return Err("missing fixed field declaration".into());
+    };
+    if !matches!(project.types.get(base.id as usize), Some(Type::FixedFieldArray(shape))
+        if shape == declared)
+    {
+        return Err("inline field does not match its declaration".into());
+    }
+    // Coercion may widen a scalar use, never change a nominal record element.
+    if let crate::types::FixedArrayElement::Record(key) = &declared.element {
+        if !matches!(project.types.get(projection.id as usize), Some(Type::Struct(k)) if k == key) {
+            return Err("inline record does not match its element type".into());
+        }
+    }
+    let slot = member.record_slot().ok_or("missing checked inline field layout")?;
+    Ok((member, declared, slot))
+}
+
+/// A finite set of verified, by-value projections inside one record carrier.
+/// Exactly the proven field extent is exposed to either backend.
+pub struct DynamicFixedFieldIndex<'a> {
+    pub receiver: &'a Expr,
+    pub index: &'a Expr,
+    slots: [ValueSlot; 4],
+    len: usize,
+}
+
+impl<'a> DynamicFixedFieldIndex<'a> {
+    pub fn lower(project: &CheckedProject, expr: &'a Expr) -> Result<Option<Self>, String> {
+        let Some(Res::DynamicFixedFieldIndex { field, receiver, index: operand, owner, slot })
+            = project.resolutions.get(expr.id as usize)
+        else { return Ok(None) };
+        let ExprKind::Index { base, index } = &expr.kind else {
+            return Err("expected checked runtime inline field indexing".into());
+        };
+        if base.id != *field || index.id != *operand
+            || project.types.get(index.id as usize) != Some(&Type::Int(crate::types::IntTy::I32))
+        {
+            return Err("runtime inline index does not match its checked operands".into());
+        }
+        let (member, declared, array_slot) = fixed_field(project, base, expr)?;
+        if member.receiver.id != *receiver || &member.definition.key != owner
+            || member.slot().map(|field| field.index) != Some(*slot)
+        {
+            return Err("runtime inline index does not match its checked owner field".into());
+        }
+        let len = declared.count();
+        if !(1..=4).contains(&len) {
+            return Err("invalid checked runtime inline field extent".into());
+        }
+        let first = array_slot.fixed_element(0).ok_or("missing checked inline element zero")?;
+        let mut slots = [first; 4];
+        for (i, dst) in slots[..len].iter_mut().enumerate().skip(1) {
+            *dst = array_slot.fixed_element(i).ok_or("missing checked inline element layout")?;
+        }
+        Ok(Some(Self { receiver: member.receiver, index, slots, len }))
+    }
+
+    pub fn legal_slots(&self) -> &[ValueSlot] {
+        &self.slots[..self.len]
+    }
+
+    pub fn checked_slot(&self, index: i64) -> Option<ValueSlot> {
+        self.legal_slots().get(usize::try_from(index).ok()?).copied()
     }
 }

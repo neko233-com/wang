@@ -1,0 +1,56 @@
+struct Offset {
+    before: uint32;
+    samples: [float32; 1];
+    after: int32;
+}
+
+struct Lanes {
+    cells: [int32; 4];
+}
+
+struct Wide {
+    words: [uint64; 2];
+}
+
+struct Pair {
+    x: uint32;
+    y: int32;
+}
+
+struct Segment {
+    points: [Pair; 2];
+}
+
+fn receiver_once(trace: List<int32>) -> Offset {
+    trace.Push(10);
+    return new Offset { before: 71, samples: [-2.5], after: -41 };
+}
+
+fn index_once(trace: List<int32>, tag: int32, index: int32) -> int32 {
+    trace.Push(tag);
+    return index;
+}
+
+fn main() {
+    let trace: List<int32> = List.New();
+    Io.Println(Math.Float32ToBits(receiver_once(trace).samples[index_once(trace, 20, 0)]));
+    let packed = new Lanes { cells: [-12, 5, -9, 37] };
+    var lane: int32 = 0;
+    while (lane < 4) {
+        Io.Println(packed.cells[lane]);
+        lane += 1;
+    }
+    let wide = new Wide { words: [9223372036854775813, 18446744073709551615] };
+    let first: int32 = 0;
+    let second: int32 = 1;
+    Io.Println(wide.words[first]);
+    Io.Println(wide.words[second]);
+    let segment = new Segment { points: [new Pair { x: 4294967295, y: -19 }, new Pair { x: 7, y: 4 }] };
+    let point = segment.points[index_once(trace, 30, 0)];
+    Io.Println(point.x);
+    Io.Println(point.y);
+    Io.Println(segment.points[1].x);
+    Io.Println(trace.Get(0));
+    Io.Println(trace.Get(1));
+    Io.Println(trace.Get(2));
+}

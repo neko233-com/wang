@@ -294,6 +294,7 @@ pub enum Res {
     ReadWindow { module: usize, reader: String },
     WriteWindow { module: usize, writer: String },
     FixedFieldIndex { lane: u8 },
+    DynamicFixedFieldIndex { field: ExprId, receiver: ExprId, index: ExprId, owner: String, slot: usize },
     /// Shared executable operation; no backend repeats source-name resolution.
     Simd {
         op: SimdOp,
@@ -2583,7 +2584,7 @@ impl Checker {
         }
         if matches!(&actual, Type::FixedFieldArray(_)) && context != ExprContext::FixedFieldReceiver {
             self.error_code(self.current_module, e.span, "E_FIXED_ARRAY_CONTEXT",
-                "inline array fields must be read with an immediate literal index");
+                "inline array fields must be read through a checked index");
             self.set_type(e.id, Type::Error);
             return Type::Error;
         }

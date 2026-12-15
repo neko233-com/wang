@@ -31,7 +31,7 @@ pub mod targets;
 use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, CheckedTaskLeafLink, FnDef, Res};
 use wang_core::driver::Build;
-use wang_core::ir::{CheckedMember, FieldPlan, FixedFieldIndex, ValueFieldKind};
+use wang_core::ir::{CheckedMember, DynamicFixedFieldIndex, FieldPlan, FixedFieldIndex, ValueFieldKind};
 use wang_core::ir::{
     executable_body, Assertion, AssertionInput, Body, BufferText, Call, CallTarget, ConstructorPlan,
     Division, DivisionResult,
@@ -3141,6 +3141,9 @@ impl<'a> AotCompiler<'a> {
             ExprKind::Index { .. } => {
                 if let Some(plan) = wang_core::ir::packed_record_read(self.program, expr)? {
                     return self.read_packed_local(builder, state, plan);
+                }
+                if let Some(fixed) = DynamicFixedFieldIndex::lower(self.program, expr)? {
+                    return self.read_dynamic_fixed_field(builder, state, fixed);
                 }
                 if let Some(fixed) = FixedFieldIndex::lower(self.program, expr)? {
                     let packed = self.expr(builder, state, fixed.receiver)?;

@@ -140,15 +140,46 @@ impl Checker {
                 return shape.element.ty();
             }
         }
-        self.error_code(
-            self.current_module,
-            index.span,
-            "E_FIXED_ARRAY_INDEX",
-            format!(
-                "inline array index must be an integer literal from 0 through {}",
-                shape.count() - 1
-            ),
-        );
-        Type::Error
+        // Preserve the original signed literal diagnostics, including a
+        // negative literal spelled as a unary expression in the AST.
+        let literal = matches!(&index.kind, ExprKind::Int(_) | ExprKind::WideInt(_))
+            || matches!(&index.kind, ExprKind::Unary { op: UnOp::Neg, expr }
+                if matches!(expr.kind, ExprKind::Int(_) | ExprKind::WideInt(_)));
+        if literal {
+            self.error_code(
+                self.current_module,
+                index.span,
+                "E_FIXED_ARRAY_INDEX",
+                format!("inline array index must be an integer literal from 0 through {}", shape.count() - 1),
+            );
+            return Type::Error;
+        }
+
+        // Do not give a wider, unsigned, or erased operand an int32
+        // contextual hint. The dynamic operand has its own exact type.
+        let index_ty = self.check_expr(index, None);
+        if index_ty != Type::Int(IntTy::I32) {
+            if !index_ty.is_error() {
+                self.error_code(self.current_module, index.span, "E_FIXED_ARRAY_INDEX",
+                    "runtime inline array index must have type int32");
+            }
+            return Type::Error;
+        }
+        let Some((base, receiver, owner, slot)) = (|| {
+            let ExprKind::Index { base, .. } = &e.kind else { return None };
+            let ExprKind::Field { base: receiver, name } = &base.kind else { return None };
+            let Type::Struct(owner) = self.types.get(receiver.id as usize)? else { return None };
+            let definition = self.structs.get(owner)?;
+            let slot = definition.fields.iter().position(|(n, t, _)| {
+                n == name && matches!(t, Type::FixedFieldArray(field) if field == &shape)
+            })?;
+            definition.is_value.then(|| (base.id, receiver.id, owner.clone(), slot))
+        })() else {
+            self.error_code(self.current_module, e.span, "E_FIXED_ARRAY_CONTEXT",
+                "runtime inline array index requires an exact POD record field");
+            return Type::Error;
+        };
+        self.set_res(e.id, Res::DynamicFixedFieldIndex { field: base, receiver, index: index.id, owner, slot });
+        shape.element.ty()
     }
 }
