@@ -1,0 +1,169 @@
+fn buffer_keys() {
+    let a = Bytes.New(3);
+    a.Set(1, 255);
+    a.Set(2, 65);
+    let twin = a.Slice(0, 3);
+    let b = a.Slice(0, 3);
+    b.Set(2, 66);
+    let prefix = a.Slice(0, 2);
+    let empty = Bytes.New(0);
+
+    let list: List<bytes> = List.New();
+    let items: ReadOnlyList<bytes> = list;
+    list.Push(a);
+    Assert(items.Contains(twin));
+    Assert(!list.Contains(b));
+    Assert(!list.Contains(prefix));
+    Assert(!list.Contains(empty));
+    list.Push(empty);
+    Assert(items.Contains(a.Slice(1, 1)));
+
+    let m: Map<bytes, int32> = Map.New();
+    let index: ReadOnlyMap<bytes, int32> = m;
+    m.Set(a, 7);
+    m.Set(b, 13);
+    m.Set(twin, 11);
+    Assert(index.Has(twin));
+    Assert(!m.Has(prefix));
+    AssertEq(index.Get(a), 11);
+    AssertEq(index.GetOr(twin, 31), 11);
+    AssertEq(index.GetOr(prefix, 31), 31);
+    let keys = index.Keys();
+    let values = index.Values();
+    Assert(keys.Contains(twin));
+    AssertEq(m.Remove(twin), 11);
+    Assert(!index.Has(a));
+    m.Set(twin, 17);
+    let live = index.Keys();
+    AssertEq(live.Len(), 2);
+
+    let s: Set<bytes> = Set.New();
+    let members: ReadOnlySet<bytes> = s;
+    Assert(s.Add(a));
+    Assert(s.Add(b));
+    Assert(!s.Add(twin));
+    Assert(members.Has(twin));
+    Assert(!s.Has(prefix));
+    let saved = members.Values();
+    AssertEq(saved[0].Get(2), 65);
+    Assert(s.Remove(twin));
+    Assert(!members.Has(a));
+    Assert(s.Add(twin));
+    let current = members.Values();
+    AssertEq(current.Len(), 2);
+
+    Io.Println(keys.Len());
+    Io.Println(values[0]);
+    Io.Println(values[1]);
+    Io.Println(keys[0].Get(2));
+    Io.Println(keys[1].Get(2));
+    Io.Println(live[0].Get(2));
+    Io.Println(live[1].Get(2));
+    Io.Println(current[0].Get(2));
+    Io.Println(current[1].Get(2));
+
+    // The old snapshots share the removed key, not the reinserted copy.
+    a.Set(2, 66);
+    AssertEq(keys[0].Get(2), 66);
+    AssertEq(keys[1].Get(2), 66);
+    AssertEq(saved[0].Get(2), 66);
+    AssertEq(saved[1].Get(2), 66);
+    AssertEq(live[1].Get(2), 65);
+    AssertEq(current[1].Get(2), 65);
+    Io.Println(saved.Len());
+    Io.Println(index.Get(twin));
+}
+
+fn view_keys() {
+    // Same 00 ff 41 at offsets one and two, with different adjacent bytes.
+    let left = Bytes.New(5);
+    left.Set(0, 10);
+    left.Set(2, 255);
+    left.Set(3, 65);
+    left.Set(4, 11);
+    let right = Bytes.New(6);
+    right.Set(1, 20);
+    right.Set(3, 255);
+    right.Set(4, 65);
+    right.Set(5, 21);
+    let other = right.Slice(0, 6);
+    other.Set(4, 66);
+    let a = left.View().Sub(1, 4);
+    let twin = right.View().Sub(2, 5);
+    let b = other.View().Sub(2, 5);
+    let prefix = right.View().Sub(2, 4);
+    let empty = left.View().Sub(4, 4);
+    let gap = right.View().Sub(1, 1);
+
+    let list: List<memview> = List.New();
+    let items: ReadOnlyList<memview> = list;
+    list.Push(a);
+    Assert(list.Contains(twin));
+    Assert(!items.Contains(b));
+    Assert(!items.Contains(prefix));
+    Assert(!items.Contains(gap));
+    list.Push(empty);
+    Assert(items.Contains(gap));
+
+    let m: Map<memview, int32> = Map.New();
+    let index: ReadOnlyMap<memview, int32> = m;
+    m.Set(a, 7);
+    m.Set(b, 13);
+    m.Set(twin, 11);
+    Assert(index.Has(twin));
+    Assert(!m.Has(prefix));
+    AssertEq(index.Get(a), 11);
+    AssertEq(index.GetOr(twin, 31), 11);
+    AssertEq(index.GetOr(prefix, 31), 31);
+    let keys = index.Keys();
+    let values = index.Values();
+    Assert(keys.Contains(twin));
+    AssertEq(m.Remove(twin), 11);
+    Assert(!index.Has(a));
+    m.Set(twin, 17);
+    let live = index.Keys();
+    AssertEq(live.Len(), 2);
+
+    let s: Set<memview> = Set.New();
+    let members: ReadOnlySet<memview> = s;
+    Assert(s.Add(a));
+    Assert(s.Add(b));
+    Assert(!s.Add(twin));
+    Assert(members.Has(twin));
+    Assert(!s.Has(prefix));
+    let saved = members.Values();
+    AssertEq(saved[0].Get(2), 65);
+    Assert(s.Remove(twin));
+    Assert(!members.Has(a));
+    Assert(s.Add(twin));
+    let current = members.Values();
+    AssertEq(current.Len(), 2);
+    Assert(s.Add(empty));
+    Assert(!s.Add(gap));
+    Assert(s.Remove(gap));
+
+    Io.Println(keys.Len());
+    Io.Println(values[0]);
+    Io.Println(values[1]);
+    Io.Println(keys[0].Get(2));
+    Io.Println(keys[1].Get(2));
+    Io.Println(live[0].Get(2));
+    Io.Println(live[1].Get(2));
+    Io.Println(current[0].Get(2));
+    Io.Println(current[1].Get(2));
+
+    left.Set(3, 66);
+    AssertEq(keys[0].Get(2), 66);
+    AssertEq(keys[1].Get(2), 66);
+    AssertEq(saved[0].Get(2), 66);
+    AssertEq(saved[1].Get(2), 66);
+    AssertEq(live[1].Get(2), 65);
+    AssertEq(current[1].Get(2), 65);
+    Io.Println(saved.Len());
+    Io.Println(index.Get(twin));
+}
+
+fn main() {
+    buffer_keys();
+    view_keys();
+}
