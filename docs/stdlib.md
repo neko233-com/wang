@@ -6,6 +6,9 @@
 
 - `Simd.Int32x4(a: int32, b: int32, c: int32, d: int32) -> int32x4` 按值构造。
 - `Simd.Add(a: int32x4, b: int32x4) -> int32x4`；`Simd.Sub`、`Simd.Mul` 同签名，逐通道 32 位回绕，不修改输入。
+- `Simd.LessInt32(a: int32x4, b: int32x4) -> int32x4`：逐路有符号小于为 -1，否则为 0。
+- `Simd.SelectInt32(mask: int32x4, yes: int32x4, no: int32x4) -> int32x4`：任一非零掩码选 yes 的整路，零选 no；参数从左到右各求值一次，不是惰性分支。
+- `Simd.MaskBits(mask: int32x4) -> uint32`：非零通道 i 对应 bit i，lane 0 是最低位，结果 0..15。可接收整数或现有浮点有序比较所产生的掩码，也接受普通 int32x4。
 - `Simd.Lane(v: int32x4, index: int32) -> int32` 要求 0..3 的整数字面量；`Simd.SizeOf(v: int32x4) -> int32` 和 `Simd.AlignOf(v: int32x4) -> int32` 都返回 16。
 - `Simd.Load(data: bytes, offset: int32) -> int32x4` 与 `Simd.Store(data: bytes, offset: int32, value: int32x4) -> void`：普通 Wang 无法直接发出向量访存指令。连续 16 字节，小端，允许未对齐；负偏移或空间不足时先报错，不部分写入。列和行的边界由 Wang 内置包 [soa](soa.md) 检查。
 
@@ -34,7 +37,7 @@ fn main() {
 
 类型的使用范围与示例见[语言参考](language-reference.md#定长向量与列布局)。
 
-[编译期效果契约](effects.md)已覆盖受证的整数向量及部分按值浮点向量操作；不覆盖向量缓冲区读写或本次新增的浮点比较与选择。无 I/O 不意味着一定满足 `@Pure`或 `@NoPanic`。
+[编译期效果契约](effects.md)已覆盖受证的整数向量及部分按值浮点向量操作；不覆盖向量缓冲区读写、浮点比较与选择，或整数掩码流水线。无 I/O 不意味着一定满足 `@Pure`或 `@NoPanic`。
 
 > **实现规则**：[内置库必须用 Wang 编写](implementation-policy.md)，源码位于 `crates/wang-core/stdlib/`。下表同时记录现有宿主命名空间和原语，不表示这些实现已全部迁移到 Wang。新增可由 Wang 表达的算法和库逻辑不得塞进后端。
 

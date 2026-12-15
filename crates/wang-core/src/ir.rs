@@ -100,6 +100,9 @@ pub enum SimdOp {
     MulFloat32,
     LessFloat32,
     SelectFloat32,
+    LessInt32,
+    SelectInt32,
+    MaskBits,
     LaneFloat32(u8),
     Add,
     Sub,
@@ -150,6 +153,9 @@ impl SimdOp {
             Self::MulFloat32 => "Simd.MulFloat32",
             Self::LessFloat32 => "Simd.LessFloat32",
             Self::SelectFloat32 => "Simd.SelectFloat32",
+            Self::LessInt32 => "Simd.LessInt32",
+            Self::SelectInt32 => "Simd.SelectInt32",
+            Self::MaskBits => "Simd.MaskBits",
             Self::LaneFloat32(_) => "Simd.LaneFloat32",
             Self::Add => "Simd.Add",
             Self::Sub => "Simd.Sub",
@@ -172,6 +178,9 @@ impl SimdOp {
             Self::MulFloat32 => "simd.mul_f32",
             Self::LessFloat32 => "simd.less_f32",
             Self::SelectFloat32 => "simd.select_f32",
+            Self::LessInt32 => "simd.less_i32",
+            Self::SelectInt32 => "simd.select_i32",
+            Self::MaskBits => "simd.mask_bits",
             Self::LaneFloat32(_) => "simd.lane_f32",
             Self::Add => "simd.add",
             Self::Sub => "simd.sub",
@@ -214,9 +223,14 @@ impl SimdOp {
         }
     }
 
-    /// This first slice does not extend annotation or scoped task proofs.
+    /// The comparison, selection and scalar crossover take only int32x4 operands.
+    pub const fn integer_mask_pipeline(self) -> bool {
+        matches!(self, Self::LessInt32 | Self::SelectInt32 | Self::MaskBits)
+    }
+
+    /// These slices do not extend annotation or scoped task proofs.
     pub(crate) const fn ordinary_value_only(self) -> bool {
-        matches!(self, Self::LessFloat32 | Self::SelectFloat32)
+        matches!(self, Self::LessFloat32 | Self::SelectFloat32) || self.integer_mask_pipeline()
     }
 
     /// Source signature, including the compile-time lane operand.
@@ -231,6 +245,7 @@ impl SimdOp {
         const FLOAT_LANE: &[Type] = &[VF, I];
         const CONSTRUCT: &[Type] = &[I, I, I, I];
         const BINARY: &[Type] = &[V, V];
+        const SELECT: &[Type] = &[V, V, V];
         const LANE: &[Type] = &[V, I];
         const QUERY: &[Type] = &[V];
         const LOAD: &[Type] = &[Type::Bytes, I];
@@ -243,7 +258,9 @@ impl SimdOp {
             Self::LessFloat32 => (FLOAT_BINARY, V),
             Self::SelectFloat32 => (FLOAT_SELECT, VF),
             Self::LaneFloat32(_) => (FLOAT_LANE, F),
-            Self::Add | Self::Sub | Self::Mul => (BINARY, V),
+            Self::Add | Self::Sub | Self::Mul | Self::LessInt32 => (BINARY, V),
+            Self::SelectInt32 => (SELECT, V),
+            Self::MaskBits => (QUERY, Type::UInt(UIntTy::U32)),
             Self::Lane(_) => (LANE, I),
             Self::SizeOf | Self::AlignOf => (QUERY, I),
             Self::Load => (LOAD, V),
@@ -265,6 +282,9 @@ impl SimdOp {
             Self::MulFloat32,
             Self::LessFloat32,
             Self::SelectFloat32,
+            Self::LessInt32,
+            Self::SelectInt32,
+            Self::MaskBits,
             Self::LaneFloat32(0),
             Self::Add,
             Self::Sub,
