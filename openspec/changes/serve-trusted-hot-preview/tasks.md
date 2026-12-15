@@ -6,6 +6,6 @@
 
 ## 2. Measured verification
 
-- [ ] Run the one focused Windows CLI integration group and freeze the real plain CLI it builds.
-- [ ] Run the frozen CLI over an owned bounded pipe with compatible replacement, rejected request, and subsequent call.
-- [ ] Run only this change and its canonical hot-reload spec with OpenSpec strict validation.
+- [x] Run the one focused Windows CLI integration group and freeze the real plain CLI it builds.
+- [x] Run the frozen CLI over an owned bounded pipe with compatible replacement, rejected request, and subsequent call.
+- [x] Run only this change and its canonical hot-reload spec with OpenSpec strict validation.
