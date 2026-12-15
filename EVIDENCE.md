@@ -940,3 +940,7 @@
 ### W92 · Foshan / Windows x64
 
 [W92 本机证据](docs/windows-w92-validation.md)：默认 Win64 标量 while 的共享 CFG 正负例、三路同输出，以及普通任务私有参数和撤销计划。记录首轮未定宽测试实参失败及仅受影响项的复验；不作正式 Windows 或跨平台签收。
+
+### W93 · Foshan / Windows x64
+
+[W93 本机证据](docs/windows-w93-validation.md)：仅重建 Types，实际 Win64 PE 改用 CRT `log`，与源码／源码缺席的冷 ABI2 九个数值完全一致；保留真实旧版差异。不作正式 Windows 或跨平台签收。
