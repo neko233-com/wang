@@ -2610,6 +2610,14 @@ impl<H: Host> Vm<H> {
                     .map(Value::InlineSum)
                     .ok_or_else(|| RuntimeError::new(module, span, "invalid checked inline-sum payload"))
             }
+            CallTarget::IntegerShift(op) => {
+                let input = plan.operands().next()
+                    .filter(|input| self.expr_type(input.id) == op.integer().ty())
+                    .ok_or_else(|| RuntimeError::new(module, span, "invalid checked shift operand"))?;
+                let value = self.eval(module, scopes, input)?;
+                op.evaluate(value)
+                    .ok_or_else(|| RuntimeError::new(module, span, "invalid checked shift value"))
+            }
             CallTarget::Simd(op) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;
                 crate::builtins::call_simd(op, &values, module, span)

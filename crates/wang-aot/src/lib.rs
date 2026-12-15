@@ -3613,6 +3613,27 @@ impl<'a> AotCompiler<'a> {
                 };
                 inline_sum::pack(builder, layout, variant, payload)
             }
+            CallTarget::IntegerShift(op) => {
+                use wang_core::ir::{IntegerShift, IntegerShiftOp};
+                self.require_builtin_module(IntegerShift::MODULE, op.name())?;
+                let integer = op.integer();
+                let operand = plan.operands().next().ok_or("AOT missing checked shift operand")?;
+                if self.expr_type(operand.id)? != integer.ty() || u32::from(op.count()) >= integer.bits() {
+                    return Err("AOT invalid checked integer shift".into());
+                }
+                let value = self.expr(builder, state, operand)?;
+                if builder.func.dfg.value_type(value) != types::I64 {
+                    return Err("AOT invalid checked shift register".into());
+                }
+                let value = Self::wrap_integer(builder, value, Some(integer));
+                let count = builder.ins().iconst(types::I64, i64::from(op.count()));
+                let shifted = match op.operation() {
+                    IntegerShiftOp::Left => builder.ins().ishl(value, count),
+                    IntegerShiftOp::ArithmeticRight => builder.ins().sshr(value, count),
+                    IntegerShiftOp::LogicalRight => builder.ins().ushr(value, count),
+                };
+                Ok(Self::wrap_integer(builder, shifted, Some(integer)))
+            }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
             CallTarget::Builtin("Bytes.TryGrow") => {
                 self.require_builtin_module("Bytes", "Bytes.TryGrow")?;
@@ -6048,7 +6069,8 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                         }
                     }
                 }
-                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) => {}
+                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::IntegerShift(_)
+                | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) => {}
             }
             // A direct FnRef operand (e.g. Task.Launch or a query predicate)
             // is retained by the recursive visit, not by guessing its name.

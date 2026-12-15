@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::ast::*;
-use crate::ir::{AsyncResult, SimdOp};
+use crate::ir::{AsyncResult, Integer, IntegerShift, SimdOp};
 use crate::source::{Diagnostic, SourceFile, Span};
 use crate::types::{FloatTy, InlineFamily, InlineSum, InlineVariant, IntTy, SumPayload, SumWidth, Type, UIntTy};
 
@@ -288,6 +288,7 @@ pub enum Res {
         name: String,
     },
     Compute { op: crate::ir::Compute },
+    IntegerShift { op: IntegerShift },
     InlineSum { variant: InlineVariant, layout: InlineSum },
     ResultPropagation { plan: crate::ir::ResultPropagation },
     ReadWindow { module: usize, reader: String },
@@ -529,6 +530,7 @@ impl CheckedProject {
     pub(crate) fn referenced_capabilities(&self) -> impl Iterator<Item = &str> {
         self.required_capabilities().chain(self.resolutions.iter().filter_map(|res| match res {
             Res::Builtin { name } => name.split('.').next(),
+            Res::IntegerShift { .. } => Some(IntegerShift::MODULE),
             _ => None,
         }))
     }
@@ -4446,6 +4448,40 @@ impl Checker {
         true
     }
 
+    fn check_integer_shift(&mut self, id: ExprId, name: &str, args: &[Expr], span: Span) -> Type {
+        let module = self.current_module;
+        let [value, count] = args else {
+            self.error(module, span, format!("`{name}` expects two arguments"));
+            for arg in args {
+                self.check_expr(arg, None);
+            }
+            return Type::Error;
+        };
+        // The surrounding result type must not widen the shifted word.
+        let ty = self.check_expr(value, None);
+        let count_ty = self.check_expr(count, None);
+        if ty.is_error() || count_ty.is_error() {
+            return Type::Error;
+        }
+        let Some(integer) = Integer::of(&ty) else {
+            self.error_code(
+                module, value.span, "E_SHIFT_TYPE",
+                format!("`{name}` requires an already typed integer, found `{ty}`"),
+            );
+            return Type::Error;
+        };
+        let Some(op) = IntegerShift::lower(id, integer, name == "Math.ShiftLeft", value, count) else {
+            self.error_code(
+                module, count.span, "E_SHIFT_COUNT",
+                format!("`{name}` requires an integer literal count from 0 through {}", integer.bits() - 1),
+            );
+            return Type::Error;
+        };
+        self.set_type(count.id, Type::Int(IntTy::I32));
+        self.set_res(id, Res::IntegerShift { op });
+        ty
+    }
+
     fn check_builtin(&mut self, id: ExprId, name: &str, args: &[Expr], span: Span) -> Option<Type> {
         let module = self.current_module;
         let simple = |checker: &mut Checker, args: &[Expr], params: &[Type], ret: Type| -> Type {
@@ -4590,6 +4626,9 @@ impl Checker {
                     }
                 }
                 Type::Str
+            }
+            "Math.ShiftLeft" | "Math.ShiftRight" => {
+                return Some(self.check_integer_shift(id, name, args, span));
             }
             "Math.Float64ToBits" => simple(
                 self,

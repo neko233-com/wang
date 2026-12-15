@@ -58,6 +58,7 @@ impl Builder<'_> {
                 type_id: self.project.types[expr.id as usize].key(),
                 opcode: match &self.project.resolutions[expr.id as usize] {
                     Res::Compute { op } => Some(op.opcode()),
+                    Res::IntegerShift { op } => Some(op.opcode()),
                     Res::Simd { op } => Some(op.opcode()),
                     _ => None,
                 },
