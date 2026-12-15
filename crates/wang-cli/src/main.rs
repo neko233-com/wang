@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use wang_core::analysis::{AnalysisSink, AnalysisState};
-use wang_core::driver::{build_project, Build, SourceWatchError, SourceWatchSession, WatchCheckStats};
+use wang_core::driver::{build_project, Build, SourceWatchError, SourceWatchSession, SourceWatchSnapshot, WatchCheckStats};
 use wang_core::checker::WatchBodyStats;
 use wang_core::loader::ParseStats;
 use wang_core::formatter::{format_source, validate_syntax};
@@ -595,6 +595,13 @@ fn compile_with_cache(
     build_project(&project, module_profile).map_err(|diags| print_diagnostics(&diags))
 }
 
+fn withdraw_unconsumed_source_offer(slot: &wang_core::interp::ReloadSlot) {
+    // A VM that already took the offer owns its installation. Do not hold
+    // the mailbox while dropping the program that no longer needs publishing.
+    let pending = slot.lock().ok().and_then(|mut pending| pending.take());
+    drop(pending);
+}
+
 fn validate_profile(project: &Project, profile: Option<&str>) -> Result<(), String> {
     project.validate_profile(profile)
 }
@@ -668,17 +675,44 @@ fn cmd_run(
             file_count
         );
         std::thread::spawn(move || {
+            // The last attempt can record unavailable/failed reads. Only a
+            // checked offer's separate snapshot describes its queued bytes.
+            let mut offered: Option<SourceWatchSnapshot> = None;
             loop {
                 std::thread::sleep(Duration::from_millis(200));
                 let latest = last_snapshot.recapture();
                 if latest == last_snapshot {
                     continue;
                 }
+                if offered.as_ref().is_some_and(|queued| {
+                    queued.confirmed_byte_change(&latest, None)
+                }) {
+                    withdraw_unconsumed_source_offer(&slot);
+                    offered = None;
+                }
                 let reload_start = Instant::now();
                 let stats_before = session.parse_stats();
                 let checks_before = session.check_stats();
                 let bodies_before = session.body_stats();
-                let candidate = compile_with_cache(&watch_path, profile_owned.as_deref(), Some(&mut session));
+                let candidate = session.build_path(&watch_path, profile_owned.as_deref());
+                let failed = if let Err(error) = &candidate {
+                    let failed = session.take_failed_watch();
+                    // The actual read may have seen changed bytes after an
+                    // unavailable poll. Resolve the offer before reporting.
+                    if offered.as_ref().is_some_and(|queued| {
+                        queued.confirmed_byte_change(&latest, failed.as_ref())
+                    }) {
+                        withdraw_unconsumed_source_offer(&slot);
+                        offered = None;
+                    }
+                    match error {
+                        SourceWatchError::Setup(message) => eprintln!("{message}"),
+                        SourceWatchError::Checked(diags) => print_diagnostics(diags),
+                    }
+                    failed
+                } else {
+                    None
+                };
                 if trace_stats {
                     trace_source_watch("reload", stats_before, session.parse_stats(), candidate.is_ok());
                     trace_source_watch_check("reload", checks_before, session.check_stats(), candidate.is_ok());
@@ -689,11 +723,13 @@ fn cmd_run(
                 match candidate {
                     Ok(new_build) => {
                         checked_watch_paths = new_build.watch_paths.clone();
-                        last_snapshot = session.snapshot_for_build(&new_build, Some(&latest));
+                        let (snapshot, consumed_bytes) = session.snapshot_for_offer(&new_build, &latest);
                         let modules = new_build.program.modules.len();
                         Vm::<StdHost>::publish_source_reload(
                             &slot, new_build.program, new_build.allowed_modules,
                         );
+                        offered = Some(consumed_bytes);
+                        last_snapshot = snapshot;
                         eprintln!(
                             "[wang] published new program ({} module(s)) in {} ms",
                             modules,
@@ -701,9 +737,7 @@ fn cmd_run(
                         );
                     }
                     Err(_) => {
-                        last_snapshot = latest.after_failed_attempt(
-                            &checked_watch_paths, session.take_failed_watch(),
-                        );
+                        last_snapshot = latest.after_failed_attempt(&checked_watch_paths, failed);
                     }
                 }
             }

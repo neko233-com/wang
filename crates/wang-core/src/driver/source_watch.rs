@@ -122,10 +122,28 @@ impl SourceWatchSession {
         build: &Build,
         before: Option<&SourceWatchSnapshot>,
     ) -> SourceWatchSnapshot {
-        let configs = self.last.as_ref()
+        SourceWatchSnapshot::with_configs(build, before, self.configs_for_build(build), None)
+    }
+
+    /// Return the ordinary poll baseline and, separately, the bytes that this
+    /// checked offer actually consumed. The offer must not bind fallback
+    /// samples of a path we only know to watch.
+    pub fn snapshot_for_offer(
+        &self,
+        build: &Build,
+        before: &SourceWatchSnapshot,
+    ) -> (SourceWatchSnapshot, SourceWatchSnapshot) {
+        let mut consumed_bytes = HashMap::new();
+        let baseline = SourceWatchSnapshot::with_configs(
+            build, Some(before), self.configs_for_build(build), Some(&mut consumed_bytes),
+        );
+        (baseline, SourceWatchSnapshot { content: consumed_bytes, missing_leaves: HashMap::new() })
+    }
+
+    fn configs_for_build(&self, build: &Build) -> Option<&ConfigInputs> {
+        self.last.as_ref()
             .filter(|last| last.program.ptr_eq(&Arc::downgrade(&build.program)))
-            .map(|last| &last.configs);
-        SourceWatchSnapshot::with_configs(build, before, configs)
+            .map(|last| &last.configs)
     }
 
     /// Discover on every attempt, retaining only the root observation from
@@ -347,6 +365,26 @@ impl SourceWatchSnapshot {
         }
     }
 
+    /// Compare a queued build's known bytes with a new poll or the actual
+    /// reads from its unsuccessful check. Unavailable paths, new unknown
+    /// paths, and fallback samples made after a failure are not evidence.
+    pub fn confirmed_byte_change(
+        &self,
+        poll: &Self,
+        failed: Option<&FailedSourceWatch>,
+    ) -> bool {
+        self.content.iter().any(|(path, previous)| {
+            let Fingerprint::Bytes(previous) = previous else { return false };
+            let changed = |observed: Option<&Fingerprint>| {
+                matches!(observed, Some(Fingerprint::Bytes(next)) if next != previous)
+            };
+            changed(poll.content.get(path))
+                || failed.is_some_and(|failed| {
+                    changed(failed.sources.get(path)) || changed(failed.configs.get(path))
+                })
+        })
+    }
+
     /// The baseline of a checked build is the exact source bytes that it
     /// consumed, including files newly introduced by an import edit. A disk
     /// sample taken after parsing could otherwise acknowledge unseen edits.
@@ -355,20 +393,29 @@ impl SourceWatchSnapshot {
     /// samples where available. Source watch should use
     /// [`SourceWatchSession::snapshot_for_build`] for validated configuration evidence.
     pub fn for_build(build: &Build, before: Option<&Self>) -> Self {
-        Self::with_configs(build, before, None)
+        Self::with_configs(build, before, None, None)
     }
 
-    fn with_configs(build: &Build, before: Option<&Self>, configs: Option<&ConfigInputs>) -> Self {
+    fn with_configs(
+        build: &Build,
+        before: Option<&Self>,
+        configs: Option<&ConfigInputs>,
+        mut consumed_bytes: Option<&mut HashMap<PathBuf, Fingerprint>>,
+    ) -> Self {
         let sources: HashMap<_, _> = build.program.modules.iter()
             .map(|module| (&module.source.path, &module.source.text))
             .collect();
         let content = build.watch_paths.iter().map(|path| {
-            let fingerprint = match sources.get(path) {
-                Some(text) => Fingerprint::Bytes(Sha256::digest(text.as_bytes()).into()),
-                None => configs.and_then(|inputs| inputs.get(path)).copied()
-                    .unwrap_or_else(|| Self::previous_or_read(before, path)),
+            let consumed = match sources.get(path) {
+                Some(text) => Some(Fingerprint::Bytes(Sha256::digest(text.as_bytes()).into())),
+                None => configs.and_then(|inputs| inputs.get(path)).copied(),
             };
-            (path.clone(), fingerprint)
+            if let (Some(offer), Some(bytes @ Fingerprint::Bytes(_))) =
+                (consumed_bytes.as_deref_mut(), consumed)
+            {
+                offer.insert(path.clone(), bytes);
+            }
+            (path.clone(), consumed.unwrap_or_else(|| Self::previous_or_read(before, path)))
         }).collect();
         Self { content, missing_leaves: HashMap::new() }
     }

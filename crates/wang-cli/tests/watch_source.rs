@@ -51,7 +51,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["main.wang", "dep.wang", "new_dep.wang", "later.wang", "later.pending", "wang.toml", "wang.lock", "main.pending", "wang.pending"] {
+        for name in ["main.wang", "dep.wang", "new_dep.wang", "later.wang", "later.pending", "wang.toml", "wang.lock", "main.pending", "wang.pending", "first.release", "second.release"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let nested = self.0.join("nested");
@@ -246,6 +246,107 @@ fn replace_input(path: &Path, text: &str) {
     let pending = path.with_extension("pending");
     fs::write(&pending, text).unwrap();
     fs::rename(&pending, path).unwrap();
+}
+
+#[test]
+fn source_watch_withdrawal_requires_different_confirmed_bytes() {
+    use wang_core::driver::{SourceWatchError, SourceWatchSession};
+
+    let fixture = Fixture::new();
+    let path = fixture.0.join("main.wang");
+    let pending = fixture.0.join("main.pending");
+    let mut session = SourceWatchSession::default();
+    let original_build = session.build_path(&path, None).unwrap();
+    let expected_baseline = session.snapshot_for_build(&original_build, None);
+    let (baseline, queued) = session.snapshot_for_offer(&original_build, &expected_baseline);
+    assert_eq!(baseline, expected_baseline);
+    fs::rename(&path, &pending).unwrap();
+    let unavailable = baseline.recapture();
+    assert_ne!(unavailable, baseline);
+    assert!(!queued.confirmed_byte_change(&unavailable, None));
+    fs::rename(&pending, &path).unwrap();
+    let restored = unavailable.recapture();
+    assert_eq!(restored, baseline);
+    assert!(!queued.confirmed_byte_change(&restored, None));
+
+    // Simulate a successful save after the unavailable poll but before its
+    // ordinary check reads the input. Only the check sees these exact bytes.
+    replace_input(&path, REJECTED_REPLACEMENT);
+    let result = session.build_path(&path, None);
+    assert!(matches!(result, Err(SourceWatchError::Checked(_))));
+    let failed = session.take_failed_watch().expect("exact attempted source reads");
+    assert!(queued.confirmed_byte_change(&unavailable, Some(&failed)));
+    assert!(queued.confirmed_byte_change(&baseline.recapture(), None));
+}
+
+const REJECTED_REPLACEMENT: &str = r#"
+fn main() -> int64 { return "not an integer"; }
+"#;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn source_watch_rejected_new_edit_withdraws_only_pending_program() {
+    const A: &str = r#"
+hot var count: int64 = 10;
+
+fn hold(marker: string, file: string) {
+    Io.Println(marker);
+    var ticks: int64 = 0;
+    while (!Fs.Exists(file) && ticks < 1000) {
+        Time.SleepMs(10);
+        ticks += 1;
+    }
+    Assert(Fs.Exists(file));
+}
+
+fn main() {
+    count += 1;
+    hold("A-held", "first.release");
+    Io.Println("A-resumed:{count}");
+    hold("A-held-again", "second.release");
+    Io.Println("A must not finish after D is queued");
+}
+"#;
+    const B: &str = r#"
+hot var count: int64 = 70;
+fn main() { Io.Println("obsolete B:{count}"); }
+"#;
+    const D: &str = r#"
+hot var count: int64 = 90;
+fn main() { Io.Println("D:{count}"); }
+"#;
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("wang.toml"), "[package]\nname = 'watch-supersede'\nentry = 'main.wang'\n").unwrap();
+    let main = fixture.0.join("main.wang");
+    replace_input(&main, A);
+    let mut watcher = Running::new(&fixture.0, true);
+    let pid = watcher.child.id();
+    let next = |expected: &str| {
+        let line = watcher.stdout.recv_timeout(Duration::from_secs(8)).expect("missing stdout line");
+        assert_eq!(line, expected);
+    };
+    next("A-held");
+    wait_for(&watcher.stderr, "[wang] watching");
+
+    // Printing both held markers from one nested call per phase proves the
+    // root cannot take the next offer while the test coordinates these saves.
+    replace_input(&main, B);
+    wait_for(&watcher.stderr, "published new program");
+    replace_input(&main, REJECTED_REPLACEMENT);
+    let rejected = wait_for(&watcher.stderr, "semantic phase=reload");
+    assert!(rejected.ends_with("checked=false"), "{rejected}");
+    fs::write(fixture.0.join("first.release"), []).unwrap();
+    next("A-resumed:11");
+    next("A-held-again");
+
+    replace_input(&main, D);
+    wait_for(&watcher.stderr, "published new program");
+    fs::write(fixture.0.join("second.release"), []).unwrap();
+    next("D:11");
+    assert_eq!(watcher.child.id(), pid);
+    watcher.child.finish();
+    assert!(watcher.stdout.try_iter().next().is_none());
+    println!("same PID {pid}: discarded obsolete queued offer, kept hot state, then installed D");
 }
 
 #[test]
