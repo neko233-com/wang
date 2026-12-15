@@ -73,7 +73,7 @@ fn checked_error(outcome: &Result<Value, RuntimeError>, project: &CheckedProject
     let file = first.file.as_ref().unwrap();
     let span = first.span.unwrap();
     assert_eq!(first.message, "runtime error: assertion failed");
-    assert_eq!(&file.text[span.start as usize..span.end as usize], "Assert(false)");
+    assert_eq!(&file.text[span.start as usize..span.end as usize], "Assert(false);");
     assert_eq!(first.notes.len(), 2);
     assert!(first.notes[0].starts_with("in `stop`"));
     assert!(first.notes[1].starts_with("in `main`"));
