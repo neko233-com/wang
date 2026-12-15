@@ -1294,6 +1294,19 @@ pub(crate) fn call_checked_channel_transfer<H: Host>(
                 .map(SendValue::into_value)
                 .unwrap_or(fallback))
         }
+        TryReceiveOption => {
+            use crate::{types::InlineVariant, value::InlineSumValue};
+
+            let value = channel_try_recv_value(vm, id).map(SendValue::into_value);
+            let (variant, payload) = match &value {
+                None => (InlineVariant::None, None),
+                Some(word @ Value::Int(_)) => (InlineVariant::Some, Some(word)),
+                Some(_) => return Err(err(module, span, "invalid checked Channel<int64> payload")),
+            };
+            InlineSumValue::new(crate::ir::ChannelTransferOp::receive_option_layout(), variant, payload)
+                .map(Value::InlineSum)
+                .ok_or_else(|| err(module, span, "invalid checked Channel.TryReceiveOption result"))
+        }
         Close => {
             channel_close(module, span, id)?;
             Ok(Value::Void)
@@ -1311,7 +1324,11 @@ fn call_channel_method<H: Host>(
     module: usize,
     span: Span,
 ) -> R<Value> {
-    if let Some(op) = crate::ir::ChannelTransferOp::from_method(name) {
+    // The typed result is trusted only through the checked call, not through a
+    // dynamically resolved Channel receiver.
+    if let Some(op) = crate::ir::ChannelTransferOp::from_method(name)
+        .filter(|op| *op != crate::ir::ChannelTransferOp::TryReceiveOption)
+    {
         return call_checked_channel_transfer(vm, op, receiver, args, module, span);
     }
     let id = handle_id(&receiver, "Channel")

@@ -1,0 +1,62 @@
+fn publish(mailbox: Channel<int64>) {
+    Assert(mailbox.TrySend(0));
+    Assert(mailbox.TrySend(-9223372036854775807 - 1));
+    Assert(mailbox.TrySend(9223372036854775807));
+    mailbox.Close();
+}
+
+fn observe_close(mailbox: Channel<int64>) -> bool {
+    var attempts: int32 = 0;
+    while (attempts < 1000) {
+        if (mailbox.IsClosedForSend()) {
+            return true;
+        }
+        Time.SleepMs(1);
+        attempts += 1;
+    }
+    return false;
+}
+
+fn mark_queue(mailbox: Channel<int64>) -> Channel<int64> {
+    Io.Println(10);
+    return mailbox;
+}
+
+fn show(item: Option<int64>, expected_present: bool, expected_word: int64) {
+    let present = match (item) {
+        Option.Some(_) => true,
+        Option.None() => false,
+    };
+    AssertEq(present, expected_present);
+    if (present) {
+        let word = match (item) {
+            Option.Some(value) => value,
+            Option.None() => 0,
+        };
+        AssertEq(word, expected_word);
+        Io.Println(word);
+    } else {
+        Io.Println("none");
+    }
+}
+
+fn main() {
+    let mailbox: Channel<int64> = Channel.Create(3);
+    let alias = mailbox;
+    Assert(!alias.IsClosedForSend());
+    show(alias.TryReceiveOption(), false, 0);
+
+    let producer = Task.Launch(publish, mailbox);
+    let closed = observe_close(alias);
+    if (closed) {
+        show(mark_queue(alias).TryReceiveOption(), true, 0);
+        show(mailbox.TryReceiveOption(), true, -9223372036854775807 - 1);
+        show(alias.TryReceiveOption(), true, 9223372036854775807);
+        show(mailbox.TryReceiveOption(), false, 0);
+        AssertEq(mailbox.Len(), 0);
+    }
+    let joined = producer.Join();
+    Assert(closed);
+    Assert(joined);
+    Io.Println(joined);
+}

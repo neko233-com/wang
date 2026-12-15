@@ -325,6 +325,8 @@ impl<'p> Pass<'p> {
 fn known_leaf_method(receiver: &Type, name: &str) -> bool {
     match receiver {
         Type::Task => matches!(name, "Join" | "Await" | "IsDone" | "IsCompleted" | "IsFailed" | "IsCancelled"),
+        Type::Channel(element) if name == "TryReceiveOption" =>
+            crate::ir::ChannelTransferOp::TryReceiveOption.supports_element(element),
         Type::Channel(_) => matches!(name,
             "Send" | "SendBlocking" | "TrySend" | "Receive" | "Recv" | "TryReceive" | "TryRecv"
             | "ReceiveOr" | "Len" | "Size" | "Capacity" | "IsClosed" | "IsClosedForSend"

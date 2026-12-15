@@ -493,6 +493,7 @@ struct Runtime {
     channel_try_send: RuntimeId,
     channel_receive: RuntimeId,
     channel_try_receive: RuntimeId,
+    channel_try_receive_i64: Option<RuntimeId>,
     channel_receive_or: RuntimeId,
     channel_close: RuntimeId,
     channel_closed: RuntimeId,
@@ -639,7 +640,9 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn catalog(ptr: ClType, call_conv: CallConv, plugins: bool) -> Result<Self, String> {
+    fn catalog(
+        ptr: ClType, call_conv: CallConv, plugins: bool, default_win64: bool,
+    ) -> Result<Self, String> {
         let mut imports = Vec::new();
         let mut names = HashSet::new();
         let mut declare = |name: &str, params: &[ClType], returns: &[ClType]| -> Result<RuntimeId, String> {
@@ -701,6 +704,11 @@ impl Runtime {
             )?,
             channel_receive: declare("wang_channel_receive", &[types::I64], &[types::I64])?,
             channel_try_receive: declare("wang_channel_try_receive", &[types::I64], &[types::I64])?,
+            channel_try_receive_i64: if default_win64 && !plugins {
+                Some(declare("wang_channel_try_receive_i64_v1", &[types::I64, ptr], &[types::I64])?)
+            } else {
+                None
+            },
             channel_receive_or: declare(
                 "wang_channel_receive_or",
                 &[types::I64, types::I64],
@@ -1284,7 +1292,9 @@ impl<'a> AotCompiler<'a> {
             ObjectBuilder::new(isa, "wang_aot", default_libcall_names())
                 .map_err(|e| format!("cannot create object module: {}", e))?,
         );
-        let runtime = Runtime::catalog(module.target_config().pointer_type(), call_conv, plugins)?;
+        let runtime = Runtime::catalog(
+            module.target_config().pointer_type(), call_conv, plugins, local_win64 && !hosted_win64_leaf,
+        )?;
         let mut compiler = Self {
             program,
             checked_leaf_workers,
@@ -3878,10 +3888,22 @@ impl<'a> AotCompiler<'a> {
                         return Ok(builder.ins().f64const(bits));
                     }
                 }
-                if self.self_link_win64 && matches!(&recv_ty, Type::Channel(_)) {
-                    let checked = wang_core::ir::ChannelTransferCall::checked(plan, &self.program.types)?;
-                    if let Some(transfer) = checked.filter(|transfer| transfer.is_native_word()) {
-                        return self.lower_channel_transfer(builder, state, transfer);
+                if matches!(&recv_ty, Type::Channel(_))
+                    && (self.self_link_win64 || name == "TryReceiveOption")
+                {
+                    let checked = wang_core::ir::ChannelTransferCall::checked(
+                        plan, &self.program.types, self.program.types.get(call_expr.id as usize),
+                    )?;
+                    if let Some(transfer) = checked {
+                        if transfer.op == wang_core::ir::ChannelTransferOp::TryReceiveOption {
+                            let bridge = self.runtime.channel_try_receive_i64.ok_or(
+                                "Channel.TryReceiveOption requires default self-linked Windows x64 MSVC with --no-plugins",
+                            )?;
+                            return self.lower_channel_receive_option(builder, state, transfer, bridge);
+                        }
+                        if self.self_link_win64 && transfer.is_native_word() {
+                            return self.lower_channel_transfer(builder, state, transfer);
+                        }
                     }
                 }
                 let receiver = self.expr(builder, state, base)?;
@@ -4129,6 +4151,7 @@ impl<'a> AotCompiler<'a> {
         let symbol = match plan.op {
             Op::TrySend => self.runtime.channel_try_send,
             Op::ReceiveOr => self.runtime.channel_receive_or,
+            Op::TryReceiveOption => return Err("AOT tagged receive requires the checked Channel bridge".into()),
             Op::Close => self.runtime.channel_close,
             Op::Closed => self.runtime.channel_closed,
             Op::Length => self.runtime.channel_len,
@@ -4151,6 +4174,49 @@ impl<'a> AotCompiler<'a> {
             ChannelTransferResult::Flag => self.as_bool(builder, result),
             _ => result,
         })
+    }
+
+    fn lower_channel_receive_option(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        plan: wang_core::ir::ChannelTransferCall<'_>,
+        bridge: RuntimeId,
+    ) -> Result<Value, String> {
+        use wang_core::{ir::ChannelTransferOp, types::InlineVariant};
+        if plan.op != ChannelTransferOp::TryReceiveOption || !plan.args.is_empty() {
+            return Err("AOT invalid checked Channel.TryReceiveOption operands".into());
+        }
+        let receiver = self.expr(builder, state, plan.receiver)?;
+        if builder.func.dfg.value_type(receiver) != types::I64 {
+            return Err("AOT invalid checked Channel identity carrier".into());
+        }
+        let storage = builder.create_sized_stack_slot(
+            StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3),
+        );
+        let ptr = self.module.target_config().pointer_type();
+        let address = builder.ins().stack_addr(ptr, storage, 0);
+        let status = self.call_runtime(builder, bridge, &[receiver, address])
+            .ok_or("AOT checked Channel bridge returned no presence status")?;
+        let present = builder.ins().icmp_imm_s(IntCC::Equal, status, 1);
+        let some = builder.create_block();
+        let none = builder.create_block();
+        let done = builder.create_block();
+        let layout = ChannelTransferOp::receive_option_layout();
+        let result = builder.append_block_param(done, inline_sum::register(layout).ir());
+        builder.ins().brif(present, some, &[], none, &[]);
+
+        builder.switch_to_block(some);
+        let payload = builder.ins().stack_load(types::I64, storage, 0);
+        let value = inline_sum::pack(builder, layout, InlineVariant::Some, Some(payload))?;
+        builder.ins().jump(done, &[BlockArg::Value(value)]);
+
+        builder.switch_to_block(none);
+        let value = inline_sum::pack(builder, layout, InlineVariant::None, None)?;
+        builder.ins().jump(done, &[BlockArg::Value(value)]);
+
+        builder.switch_to_block(done);
+        Ok(result)
     }
 
     fn channel_method(
@@ -7528,6 +7594,45 @@ mod tests {
             }
         }
         assert_eq!(relocations, [4, 2, 3, 1, 2]);
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn native_channel_option_uses_one_typed_bridge_per_receive() {
+        use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol, RelocationTarget};
+
+        let build = in_memory_build(include_str!("../../../tests/fixtures/checked-channel-option-drain.wang"));
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let bridge = compiler.runtime.channel_try_receive_i64.unwrap();
+        let RuntimeId::Slot(slot) = bridge else { panic!("expected unbound runtime catalog slot") };
+        let signature = &compiler.runtime.imports[slot].signature;
+        assert_eq!(signature.params.iter().map(|p| p.value_type).collect::<Vec<_>>(),
+                   vec![types::I64, types::I64]);
+        assert_eq!(signature.returns.iter().map(|r| r.value_type).collect::<Vec<_>>(),
+                   vec![types::I64]);
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(file.format(), object::BinaryFormat::Coff);
+        assert_eq!(file.architecture(), object::Architecture::X86_64);
+
+        let mut bridge_calls = 0;
+        for section in file.sections() {
+            for (_, reloc) in section.relocations() {
+                let RelocationTarget::Symbol(i) = reloc.target() else { continue; };
+                let symbol = file.symbol_by_index(i).unwrap();
+                if symbol.is_undefined() {
+                    match symbol.name().unwrap() {
+                        "wang_channel_try_receive_i64_v1" => bridge_calls += 1,
+                        "wang_channel_try_receive" | "wang_channel_receive_or" =>
+                            panic!("untagged Channel fallback in checked optional receive"),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert_eq!(bridge_calls, 5);
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
