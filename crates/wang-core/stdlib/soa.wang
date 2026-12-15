@@ -246,20 +246,25 @@ pub class Int32Table {
             return false;
         }
         if (!self.contains_rows(start, count)) { return false; }
+        let same_column = dst == src;
         let lanes = Simd.Int32x4(scale, scale, scale, scale);
         var out = (dst * self.rows + start) * 4;
         var input = (src * self.rows + start) * 4;
         let end = out + count * 4;
         while (end - out >= 16) {
             let x = Simd.Load(self.data, out);
-            let y = Simd.Load(self.data, input);
+            // Equal column indices and the same validated row interval name
+            // the exact same four words. Reuse the old copy before the store.
+            var y = x;
+            if (!same_column) { y = Simd.Load(self.data, input); }
             Simd.Store(self.data, out, Simd.Add(x, Simd.Mul(y, lanes)));
             out += 16;
             input += 16;
         }
         while (out < end) {
             let x = binary.read_signed_le(self.data, out, 4);
-            let y = binary.read_signed_le(self.data, input, 4);
+            var y = x;
+            if (!same_column) { y = binary.read_signed_le(self.data, input, 4); }
             // The full sum fits int64. Normalize a signed remainder to the
             // same two's-complement range as one SIMD lane.
             let stride: int64 = 4294967296;

@@ -1,0 +1,7 @@
+## Identity and sequencing
+
+The two operand windows belong to the same checked table, with one row start, one row count, and equal per-row width. After the old shape and window proof, equal column indices imply identical source/destination offsets throughout. Distinct indices identify distinct, disjoint column windows (or a legal empty interval). One local Boolean decides whether the source needs its own payload read.
+
+The first vector or scalar read remains the original destination read, before the only write at that location. Same-column source uses that already loaded value; distinct-column source reads afterward as before. The existing vector Add/Mul, scalar int64 sum/remainder normalization, store and offset increments remain unchanged. There is no reassociation, shortcut for scale zero or empty, unchecked view, temporary table, buffer, copy or new ownership claim. The computation is still little-endian signed int32 modulo 2^32. A second table sharing the byte buffer observes the same writes; no concurrent mutation contract, native instruction count, allocation-counter or timing claim is made.
+
+Keep the existing packed prefix (four values per full block) and residual scalar suffix. No new Simd authorization or pruning dependency: the same function already uses the same SIMD loads, add, multiply and store. Do not substitute the newer default-Win64-only public word family into generic stdlib XOR.

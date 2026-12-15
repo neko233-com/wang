@@ -1,0 +1,38 @@
+import soa;
+
+fn main() {
+    let layout = soa.int32_layout(9, 3);
+    let raw = Bytes.New(layout.size);
+    let table = soa.wrap_int32(layout, raw);
+    let observer = soa.wrap_int32(layout, raw);
+    let a: [int32] = [111, 2147483647, -2147483648, -123456789, 0, 1, -1, 1073741825, -222];
+    let b: [int32] = [-333, 7, -2147483648, 2147483647, -11, 33, -77, 222222222, 444];
+    var i: int32 = 0;
+    while (i < 9) {
+        table.set(0, i, a[i]);
+        table.set(1, i, b[i]);
+        table.set(2, i, 91 + i);
+        i += 1;
+    }
+
+    // One full four-row block and a three-row scalar suffix. Rows 0 and 8
+    // and two entire neighbor columns belong to the independent snapshot.
+    Assert(table.try_add_scaled(0, 0, 1, 7, -2));
+    let aliased = "6f000000010000800000008015cd5b0700000000ffffffff01000000ffffffbf22ffffffb3feffff0700000000000080ffffff7ff5ffffff21000000b3ffffff8ed73e0dbc0100005b0000005c0000005d0000005e0000005f00000060000000610000006200000063000000";
+    AssertEq(Crypto.HexEncode(observer.data), aliased);
+    Io.Println(Crypto.HexEncode(observer.data));
+
+    Assert(!table.try_add_scaled(0, 0, 2, 8, -2));
+    Assert(!table.try_add_scaled(3, 3, 1, 7, -2));
+    let wrong_shape = new soa.Int32Table { rows: 8, columns: 3, data: raw };
+    Assert(!wrong_shape.try_add_scaled(0, 0, 1, 7, -2));
+    Assert(table.try_add_scaled(0, 0, 9, 0, -2));
+    AssertEq(Crypto.HexEncode(raw), aliased);
+
+    // Adjacent columns are genuinely distinct and the same scale is used
+    // for their vector prefix and scalar suffix.
+    Assert(table.try_add_scaled(0, 1, 1, 7, 2147483647));
+    let distinct = "6f000000faffffff0000000016cd5b070b000080deffff7f4e0000807128c1b222ffffffb3feffff0700000000000080ffffff7ff5ffffff21000000b3ffffff8ed73e0dbc0100005b0000005c0000005d0000005e0000005f00000060000000610000006200000063000000";
+    AssertEq(Crypto.HexEncode(observer.data), distinct);
+    Io.Println(Crypto.HexEncode(observer.data));
+}
