@@ -15,6 +15,7 @@
 | R3-literal-types | LitInt / LitFloat 仅检查期存在 | [implemented] |
 | R4-integer-wrap | 整数收窄与回绕语义 | [implemented] |
 | R4a-compound-operands | 数值复合赋值操作数 | [partial] |
+| R4b-contextual-sign | 浮点二元运算的字面量取负 | [partial] |
 | R5-let-inference | `let` 类型推断 | [implemented] |
 | R6-struct-literal | 结构体字面量字段完整性校验 | [implemented] |
 | R7-method-param-ty | 方法参数类型参与运算 | [implemented]（截至 2026-12-06 21:25，缺回归测试） |
@@ -166,6 +167,18 @@ A value struct MAY contain immutable [int32; N] or [float32; N] fields for N fro
 #### Scenario: 检查期拒绝混族
 - **WHEN** 用任一数字复合运算符混合已定型的整数与浮点，或有符号与无符号整数
 - **THEN** `wang check --json` 以非零退出，在右侧操作数报告与普通算术同类的错误，提示显式转换。直接用 `=` 把较宽整数赋给较窄目标仍不合法。
+
+### Requirement: R4b-contextual-sign — 浮点二元运算的字面量取负 [partial]
+
+当普通二元运算的一边是已定型的 `float32` 或 `float64`，另一边是尚未定型的整数字面量及其一元负号链，且现有检查规则选定该浮点类型时，检查器 MUST 把相同上下文传到字面量和每一层取负。左右位置等价。不得先用整数取负抹去零的符号，不得扩大已定型整数的隐式转换范围。
+
+#### Scenario: 内部类型与零符号
+- **WHEN** `one` 是任一浮点宽度的 1，且无声明类型的局部变量分别接收 `one * -0`、`-0 * one`、`one * -(-0)`、`-(-(-0)) * one`
+- **THEN** 结果按位依次为负零、负零、正零、负零。先将整数零取负存为整数，再显式转浮点，仍为正零。
+
+#### Scenario: 非零与拒绝边界
+- **WHEN** 字面量 `-16777217` 与 `float32` 的 1 相乘，或 `-9007199254740993` 与 `float64` 的 1 相乘
+- **THEN** 结果分别为 -16777216 与 -9007199254740992。整数位置仍拒绝超宽字面量；浮点值与已定型整数算术仍需要显式转换。
 
 ### Requirement: R5-let-inference — `let` 类型推断 [implemented]
 

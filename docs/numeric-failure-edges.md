@@ -39,3 +39,17 @@ x += delta;               // 1；若右侧直接写 16777217，则先按 float32
 ```
 
 这不允许用普通 `=` 隐式收窄，也不改变[复合赋值的位置求值顺序](checked-store-execution.md)。
+
+## 浮点上下文和零的符号
+
+两边之一是已定型浮点值，另一边是由整数常量和一元负号组成的未定型字面量时，选定的浮点类型也作用于负号内部。即使把乘积存入没有类型标注的变量，两边交换也不改变零的符号。
+
+```wang
+let one: float64 = 1.0;
+let negative = one * -0;       // 负零，1.0 / negative 为负无穷
+let positive = -(-0) * one;    // 正零
+let saved: int32 = -0;
+let converted = saved as float64; // 先按整数求值，转为正零
+```
+
+相等比较不能分辨这两个零；可用 `Math.Float32ToBits` 或 `Math.Float64ToBits` 观察。这里没有新增隐式整数到浮点的提升许可。默认标量表达式的回归语料也包含先乘后加分别舍入、次正规数以及顺序不同的显式求和循环，不代表任意并行归约固定了顺序。[效果约束](effects.md)中的 `@Deterministic` 仍不放行浮点。

@@ -3453,6 +3453,22 @@ impl Checker {
         );
     }
 
+    // Only the *other* operand established a floating context. An untyped
+    // signed integer literal still has a temporary integral leaf. Resolve its
+    // pure sign chain just as for an explicit float context, so negating zero
+    // observes the floating sign. Never revisit a call, cast or typed value.
+    fn resolve_float_integer_literal(&mut self, operand: &Expr, target: &Type) -> Type {
+        let mut leaf = operand;
+        while let ExprKind::Unary { op: UnOp::Neg, expr } = &leaf.kind {
+            leaf = expr;
+        }
+        if leaf.id != operand.id && matches!(leaf.kind, ExprKind::Int(_)) {
+            return self.check_expr(operand, Some(target));
+        }
+        self.set_type(operand.id, target.clone());
+        target.clone()
+    }
+
     fn numeric_result(
         &mut self,
         left: &Expr,
@@ -3536,14 +3552,8 @@ impl Checker {
                 self.set_type(right.id, lt.clone());
                 lt.clone()
             }
-            (LitInt(_), Float(_)) => {
-                self.set_type(left.id, rt.clone());
-                rt.clone()
-            }
-            (Float(_), LitInt(_)) => {
-                self.set_type(right.id, lt.clone());
-                lt.clone()
-            }
+            (LitInt(_), Float(_)) => self.resolve_float_integer_literal(left, &rt),
+            (Float(_), LitInt(_)) => self.resolve_float_integer_literal(right, &lt),
             (Int(a), Int(b)) => {
                 if a.bits() >= b.bits() {
                     self.set_type(right.id, lt.clone());
