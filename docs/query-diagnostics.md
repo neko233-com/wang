@@ -8,6 +8,10 @@
 
 当前查询版本标识不变。调用端应容许诊断对象新增字段。旧的 `--error-format json` 仍向 stderr 输出旧版 JSON Lines 诊断，不新增 `span`，也不使用这里的查询排序。
 
+## 工作区检查
+
+`wang check --all --error-format json` 保留通常的 stdout 进度和汇总，stderr 仅包含既有九字段 JSONL 诊断；任一成员失败仍退出 1，并继续检查后续成员。检查期错误保留原行列和注释；没有源码位置时对应字段为 `null`。成员错误在 `notes` 末尾追加成员名和工作区相对路径；发现工作区失败时无成员注释，也没有额外失败尾行。普通文本及单工程 `--json` 不变。此命令不执行项目代码。
+
 ## 单次源码运行
 
 `wang run <源码或包目录> --error-format json` 将项目发现、配置、类型检查、全局初始化和运行错误写为 stderr 上的既有 JSONL 诊断记录，不再附加纯文本的 `build failed` 或 `runtime error`。程序 stdout 与显式退出码不变；没有新增诊断格式。此约定不重新编码程序自己的 stderr，不适用于 `--watch`。

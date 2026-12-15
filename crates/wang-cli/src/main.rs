@@ -1285,14 +1285,19 @@ impl CheckFailure {
         }
     }
 
-    fn emit_jsonl(self) {
-        let diagnostics = match self {
+    fn emit_jsonl(self, member_context: Option<&str>) {
+        let mut diagnostics = match self {
             Self::Setup(message) => vec![wang_core::Diagnostic::error_plain(message)],
             Self::Checked { diagnostics, summary } if diagnostics.is_empty() => {
                 vec![wang_core::Diagnostic::error_plain(summary)]
             }
             Self::Checked { diagnostics, .. } => diagnostics,
         };
+        if let Some(context) = member_context {
+            for diagnostic in &mut diagnostics {
+                diagnostic.notes.push(context.to_owned());
+            }
+        }
         emit_diagnostics(&diagnostics, "json");
     }
 }
@@ -1304,13 +1309,41 @@ fn cmd_check(
     error_format: &str,
     ownership: bool,
 ) -> Result<(), String> {
-    let workspace = requested_workspace(path, all)?;
-    if workspace.is_none() && error_format == "json" {
-        // This stderr stream is one legacy record per line, not a mixture
-        // of JSON rows and the generic terminal failure footer.
-        if let Err(failure) = check_one(path, module_profile, ownership) {
-            failure.emit_jsonl();
+    let workspace = match requested_workspace(path, all) {
+        Ok(workspace) => workspace,
+        Err(message) if error_format == "json" => {
+            CheckFailure::Setup(message).emit_jsonl(None);
             exit(1);
+        }
+        Err(message) => return Err(message),
+    };
+    if error_format == "json" {
+        // Keep the legacy stderr stream entirely JSONL; the workspace
+        // runner still reports ordinary member progress and totals on stdout.
+        match workspace {
+            Some(workspace) => {
+                let failed = visit_workspace_members(
+                    &workspace,
+                    |member, _| check_one(&member.root, module_profile, ownership),
+                    |member, rel, failure| {
+                        let context = format!(
+                            "workspace member {} ({})",
+                            member.name(),
+                            rel.display()
+                        );
+                        failure.emit_jsonl(Some(&context));
+                    },
+                );
+                if failed != 0 {
+                    exit(1);
+                }
+            }
+            None => {
+                if let Err(failure) = check_one(path, module_profile, ownership) {
+                    failure.emit_jsonl(None);
+                    exit(1);
+                }
+            }
         }
         return Ok(());
     }
@@ -1807,9 +1840,28 @@ fn run_workspace_members(
     workspace: &wang_core::project::Workspace,
     op: impl Fn(&Project, &BTreeSet<PathBuf>) -> Result<(), String>,
 ) -> Result<(), String> {
+    let failed = visit_workspace_members(workspace, op, |member, rel, error| {
+        eprintln!(
+            "member {} ({}) ... failed: {}",
+            member.name(),
+            rel.display(),
+            error
+        );
+    });
+    if failed > 0 {
+        return Err(format!("workspace: {failed} member(s) failed"));
+    }
+    Ok(())
+}
+
+fn visit_workspace_members<E>(
+    workspace: &wang_core::project::Workspace,
+    op: impl Fn(&Project, &BTreeSet<PathBuf>) -> Result<(), E>,
+    report_failure: impl Fn(&Project, &Path, E),
+) -> usize {
     if workspace.members.is_empty() {
         println!("workspace: no members found in {}", workspace.root.display());
-        return Ok(());
+        return 0;
     }
     let roots = workspace.members.iter().map(|member| member.root.clone()).collect();
     let mut ok = 0usize;
@@ -1826,12 +1878,7 @@ fn run_workspace_members(
             }
             Err(error) => {
                 failed += 1;
-                eprintln!(
-                    "member {} ({}) ... failed: {}",
-                    member.name(),
-                    rel.display(),
-                    error
-                );
+                report_failure(member, rel, error);
             }
         }
     }
@@ -1841,10 +1888,7 @@ fn run_workspace_members(
         ok,
         failed
     );
-    if failed > 0 {
-        return Err(format!("workspace: {failed} member(s) failed"));
-    }
-    Ok(())
+    failed
 }
 
 /// Execute one declared `[build]` hook script through the interpreter. A
