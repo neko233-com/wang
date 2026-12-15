@@ -6,5 +6,7 @@
 
 ## 2. Verification
 
-- [ ] Check the one new fixture on the rebuilt Windows CLI.
-- [ ] Validate only the dedicated OpenSpec change and affected testing-runner spec.
+- [x] Check the fixture through direct calls to the rebuilt Windows CLI.
+- [x] Validate the dedicated change and its testing-runner delta strictly.
+
+See the [W80 local evidence](../../../docs/windows-w80-validation.md) for exact measured scope and receipts.
