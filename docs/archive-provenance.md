@@ -2,6 +2,8 @@
 
 `wang build-lib --provenance` 可为新的 **server** 归档附加确定性的来源声明。声明是未认证数据，不是签名、授权、远端账号所有权证明或可直接信任的稳定 ID。需要使用调用方明确选择的本机源项目，离线重新检查后才能得到已核验的符号。
 
+普通 `build-lib` 归档不含上述来源声明。若只需确认本地源码现在还能否复现相同字节，使用 [`wang verify-lib`](verify-lib.md)，无需安装归档。
+
 ```powershell
 wang build-lib ./game --provenance -o ./game.wanglib
 wang stable-symbols ./game.wanglib --verify-source ./game --json

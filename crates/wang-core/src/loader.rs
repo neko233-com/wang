@@ -48,6 +48,11 @@ pub fn load(project: &Project, profile: Option<&str>) -> Result<LoadedProject, V
     load_inner(project, profile, None, None)
 }
 
+/// Reproduction must never enter cache resolution, even through a path package.
+pub(crate) fn load_local(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_mode(project, profile, None, None, LoadMode::LocalOnly, None)
+}
+
 pub fn load_cached(
     project: &Project,
     profile: Option<&str>,
@@ -116,6 +121,7 @@ pub(crate) fn local_file_import(base: &Path, request: &Path) -> Option<PathBuf> 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LoadMode {
     Ordinary,
+    LocalOnly,
     StableIdentity,
     ConfigSnapshot,
 }
@@ -135,6 +141,7 @@ fn load_mode(
         by_path: HashMap::new(),
         manifests: HashMap::new(),
         application_root: root.clone(),
+        local_only: mode == LoadMode::LocalOnly,
         selections: manifest::Selections::default(),
         native_locks: (mode != LoadMode::StableIdentity).then(BTreeMap::new),
         diagnostics: Vec::new(),
@@ -204,6 +211,7 @@ struct Loader<'a> {
     by_path: HashMap<PathBuf, usize>,
     manifests: HashMap<PathBuf, Manifest>,
     application_root: PathBuf,
+    local_only: bool,
     selections: manifest::Selections,
     native_locks: Option<NativeLocks>,
     diagnostics: Vec<Diagnostic>,
@@ -541,6 +549,13 @@ impl<'a> Loader<'a> {
                             ));
                             continue;
                         };
+                        if self.local_only && (dep.path.is_none() || dep.git.is_some()) {
+                            self.diagnostics.push(Diagnostic::error_code(
+                                Some(source.clone()), import.span, "E_VERIFY_NONLOCAL",
+                                format!("cannot reproduce dependency `{name}`: only local path and embedded packages are supported"),
+                            ));
+                            continue;
+                        }
                         let dep_root = match self.resolve_dependency(package_root, name, &dep) {
                             Ok(root) => root,
                             Err(message) => {

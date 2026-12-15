@@ -117,7 +117,7 @@ pub fn build_script(
     Ok((build, entry))
 }
 
-fn check_loaded(
+pub(crate) fn check_loaded(
     project: &Project,
     profile: Option<&str>,
     mut loaded: loader::LoadedProject,
