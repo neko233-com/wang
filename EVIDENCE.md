@@ -928,3 +928,7 @@
 ### W89 · Foshan / Windows x64
 
 [W89 本机证据](docs/windows-w89-validation.md)：普通 i64 通道等待转发、受检 uint64 宽值的三路执行、本地包图跨目录稳定标识。五项定向 Rust 和唯一新增规范通过；不作全量、Windows 正式或跨平台签收。
+
+### W90 · Foshan / Windows x64
+
+[W90 本机证据](docs/windows-w90-validation.md)：Rust 宿主协作式退出并排空已接受任务、普通源代码 VM 空通道关闭唤醒；保存真实通过的两个测试及外层展示门禁未观察到诊断的原始记录。未作正式 Windows 或跨平台签收。
