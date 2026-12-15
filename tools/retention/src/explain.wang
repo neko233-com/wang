@@ -100,6 +100,37 @@ fn module_path(modules: Map<string, json>, entry: string, key: string) -> string
     return "unavailable";
 }
 
+// The producer emits [declared package name, direct module id] pairs.
+// A package may be imported under more than one alias, so preserve repeats.
+fn package_issue(row: json) -> string {
+    let packages = Json.Get(row, "packages");
+    if (Json.Len(packages) == 0) { return ""; }
+    let imports = Json.Get(row, "imports");
+    let direct: Set<int64> = Set.New();
+    var i: int32 = 0;
+    while (i < Json.Len(imports)) {
+        direct.Add(Json.AsI64(item(imports, i)));
+        i += 1;
+    }
+    i = 0;
+    while (i < Json.Len(packages)) {
+        let edge = item(packages, i);
+        if (Json.Type(edge) != "array" || Json.Len(edge) != 2) {
+            return "invalid package edge";
+        }
+        let name = item(edge, 0);
+        let target = item(edge, 1);
+        if (Json.Type(name) != "string" || Json.AsString(name) == "" || Json.Type(target) != "int") {
+            return "invalid package edge";
+        }
+        if (!direct.Has(Json.AsI64(target))) {
+            return "package target is not a direct import";
+        }
+        i += 1;
+    }
+    return "";
+}
+
 fn module_view(doc: json, report: json, key: string, list_all: bool, imports: bool) -> Explanation {
     let rows = Json.Get(report, "modules");
     if (Json.Type(rows) != "array" || Json.Len(rows) == 0) { return error_result("missing module table"); }
@@ -157,6 +188,17 @@ fn module_view(doc: json, report: json, key: string, list_all: bool, imports: bo
     if (key != "" && !key.Contains("::")) {
         if (!modules.Has(key)) { return error_result("unknown module key"); }
         lines.Push("module path: " + module_path(modules, entry, key));
+    }
+    // Preserve the existing module, import and query diagnostics before
+    // reporting new package-shape errors anywhere in the module table.
+    i = 0;
+    while (i < Json.Len(rows)) {
+        let row = item(rows, i);
+        let issue = package_issue(row);
+        if (issue != "") {
+            return error_result(issue + ": m" + ToString(count_field(row, "id")));
+        }
+        i += 1;
     }
     let summary = text_field(report, "triple") + " modules " + ToString(included) + "/" + ToString(Json.Len(rows));
     if (lines.Len() == 0) { return success(summary); }
