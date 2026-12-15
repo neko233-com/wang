@@ -91,10 +91,10 @@ fn handle_id(value: &Value, expected: &str) -> Option<i64> {
     })
 }
 
-fn handle_object(name: &str, id: i64, capacity: i64) -> Value {
-    Value::obj(crate::value::Obj {
-        key: name.to_string(),
-        name: name.to_string(),
+fn channel_object(id: i64, capacity: i64) -> Value {
+    Value::obj(Obj {
+        key: Obj::CHANNEL_KEY.to_string(),
+        name: Obj::CHANNEL_KEY.to_string(),
         fields: vec![
             ("id".to_string(), Value::Int(id)),
             ("capacity".to_string(), Value::Int(capacity)),
@@ -728,8 +728,8 @@ fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<b
 
 pub(crate) fn task_object(id: i64) -> Value {
     Value::obj(Obj {
-        key: "Task".to_string(),
-        name: "Task".to_string(),
+        key: Obj::TASK_KEY.to_string(),
+        name: Obj::TASK_KEY.to_string(),
         fields: vec![("id".to_string(), Value::Int(id))],
     })
 }
@@ -745,8 +745,8 @@ pub(crate) fn token_flag_value(value: &Value) -> Option<Arc<AtomicBool>> {
 
 fn token_object(id: i64) -> Value {
     Value::obj(Obj {
-        key: "CancellationToken".to_string(),
-        name: "CancellationToken".to_string(),
+        key: Obj::TOKEN_KEY.to_string(),
+        name: Obj::TOKEN_KEY.to_string(),
         fields: vec![("id".to_string(), Value::Int(id))],
     })
 }
@@ -889,7 +889,7 @@ fn channel_create(capacity: i64) -> Value {
         .lock()
         .expect("channel table poisoned")
         .insert(id, slot);
-    handle_object("Channel", id, capacity.max(1))
+    channel_object(id, capacity.max(1))
 }
 
 pub(crate) fn channel_select_pair<H: Host>(
@@ -961,8 +961,8 @@ mod channel_pair_tests {
             vm.mark_worker();
             vm.enter_task(Some(child), flag);
             vm.set_fallible_task(true);
-            let left = handle_object("Channel", a, 1);
-            let right = handle_object("Channel", b, 1);
+            let left = channel_object(a, 1);
+            let right = channel_object(b, 1);
             let result = channel_select_pair(&vm, &left, &right, 0, Span::default());
             task_finish(child);
             send.send(result.map(|value| value.display())).unwrap();

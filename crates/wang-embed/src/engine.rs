@@ -14,7 +14,9 @@ use wang_core::wanglib;
 
 use crate::abi::{WangErrorCb, WangHostFn, WangStatus, WangValue, WangValueHandle};
 use crate::host::EmbedHost;
-use crate::values::{abi_to_value, check_call_argument, value_to_abi};
+use crate::values::{
+    abi_to_value, check_call_argument, resource_signature, runtime_resource, value_to_abi,
+};
 use crate::values_abi::ValueRegistry;
 
 #[derive(Default)]
@@ -115,13 +117,18 @@ impl WangEngine {
             Ok(program) => program,
             Err(status) => return status,
         };
+        let entry = program.entry;
+        let main = program.functions.get(&format!("m{entry}::main"));
+        if main.is_some_and(resource_signature) {
+            self.report(WangStatus::UnsupportedValue, "", "",
+                "runtime resource signatures are not part of the embedding ABI");
+            return WangStatus::UnsupportedValue;
+        }
         if let Err(diags) = self.vm.load(program.clone(), false) {
             self.report_diagnostics(WangStatus::Compile, &diags);
             return WangStatus::Compile;
         }
-        let entry = program.entry;
-        let has_main = program.functions.contains_key(&format!("m{entry}::main"));
-        let result = if has_main {
+        let result = if main.is_some() {
             match self.vm.run_function(entry, "main", Vec::new()) {
                 Ok(value) => value,
                 Err(diags) => {
@@ -285,6 +292,11 @@ impl WangEngine {
             );
             return WangStatus::NoFunction;
         };
+        if resource_signature(function) {
+            self.report(WangStatus::UnsupportedValue, module.unwrap_or(""), "",
+                "runtime resource signatures are not part of the embedding ABI");
+            return WangStatus::UnsupportedValue;
+        }
         if function.has_payload_signature() {
             self.report(WangStatus::UnsupportedValue, module.unwrap_or(""), "",
                 "named payload enum signatures are not part of the embedding ABI");
@@ -349,6 +361,9 @@ impl WangEngine {
     fn write_out(&mut self, out: *mut WangValue, value: &Value) -> WangStatus {
         if out.is_null() {
             return WangStatus::Null;
+        }
+        if runtime_resource(value) {
+            return WangStatus::UnsupportedValue;
         }
         self.out_str.clear();
         let abi = value_to_abi(value, &mut self.out_str);

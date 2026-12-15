@@ -131,6 +131,9 @@ impl Host for EmbedHost {
             return Err(format!("extern function `{}` has no callback", name));
         };
 
+        if crate::values::resource_type(result) {
+            return Err(format!("host function `{name}` cannot return a runtime resource"));
+        }
         // Each string is backed by its own immutable argument, never by a
         // shared growable buffer. An echoed argument is copied below while
         // the original Wang values are still alive.
