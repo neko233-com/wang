@@ -6,5 +6,5 @@
 
 ## 2. Verification
 
-- [ ] Run `cargo test --locked --offline -j2 -p wang-core --test cold_local_interface_flow -- --test-threads=1`. Only the valid initialized program executes.
-- [ ] Run strict OpenSpec validation for `check-cold-local-interface-flow` and `language-core`.
+- [x] Run `cargo test --locked --offline -j2 -p wang-core --test cold_local_interface_flow --test global_interface_initialization --test global_interface_parameters --test global_interface_store --message-format=json-render-diagnostics -- --test-threads=1`. Only the valid initialized program executes.
+- [x] Run strict OpenSpec validation for `check-cold-local-interface-flow` and `language-core`.
