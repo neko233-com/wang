@@ -5,6 +5,6 @@
 
 ## 2. Windows evidence
 
-- [ ] 2.1 Check the Rust x64 MSVC layout and status table on the exact source.
-- [ ] 2.2 Build the real DLL and link only its import library. Run the isolated C consumer with the matching DLL and record all hashes, statuses and Job lifetimes.
-- [ ] 2.3 Validate this change and the engine-runtime spec in strict mode.
+- [x] 2.1 Check the Rust x64 MSVC layout and status table on the exact source.
+- [x] 2.2 Build the real DLL and link only its import library. Run the isolated C consumer with the matching DLL and record all hashes, statuses and Job lifetimes.
+- [x] 2.3 Validate this change and the engine-runtime spec in strict mode.
