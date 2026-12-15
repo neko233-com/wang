@@ -283,3 +283,85 @@ fn main() {"#)
             Event::JoinParked(_) | Event::JoinReady(_) | Event::JoinSuffix(_))), "{events:?}");
     }
 }
+
+#[test]
+fn fresh_main_cancel_linked_join_observer_retires_without_touching_peer() {
+    use crate::builtins::{cancel_resume_probe, probe_resume, TaskOutcome};
+    use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
+    use std::time::Instant;
+
+    let live = source(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ordinary-join-cancel-observer.wang",
+    )));
+    let allowed = policy(&live);
+    assert!(Eligibility::prove(&live).is_ok());
+    let mut receipt = None;
+    let root = armed(&live, Some(&allowed)).with_join_witness(&mut receipt);
+    let ledger = receipt.expect("armed fresh main owns this ledger");
+
+    let (result, cancelled) = std::thread::scope(|threads| {
+        let watched = ledger.clone();
+        let controller = threads.spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                let ids: Vec<_> = watched.snapshot().2.into_iter().filter_map(|event| match event {
+                    Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(id),
+                    _ => None,
+                }).collect();
+                if let [peer, observer] = ids.as_slice() {
+                    // JoinParked by itself is recorded before the actual insertion.
+                    // The target's one linked waiter, in this two-task fixture, is
+                    // the observer. The probe calls the existing Task.Cancel path.
+                    if probe_resume(*peer).0 == 1 {
+                        return Some((*peer, *observer, cancel_resume_probe(*observer)));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            None
+        });
+        // Main sends the release even when its finite observer poll expires;
+        // the peer has a second finite fall-through if main exits unexpectedly.
+        // The scoped controller also has its own deadline and is always joined.
+        let result = root.invoke().finish(ROOT_ERROR_GRACE);
+        (result, controller.join().expect("owned cancellation controller"))
+    });
+    let (peer, observer, accepted) = cancelled.expect("no actual linked fresh-main waiter");
+    assert!(accepted, "the linked observer did not accept cancellation");
+    assert_eq!(result.expect("fresh main fixture did not finish cleanly"), 0);
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let events = loop {
+        let (reserved, live, events) = ledger.snapshot();
+        if (reserved, live) == (0, 0) {
+            break events;
+        }
+        assert!(Instant::now() < deadline, "fresh main actors did not retire");
+        std::thread::yield_now();
+    };
+    let once = |event: Event| {
+        let indexes = events.iter().enumerate()
+            .filter_map(|(i, observed)| (*observed == event).then_some(i)).collect::<Vec<_>>();
+        let [index] = indexes.as_slice() else {
+            panic!("expected exactly one {event:?}: {events:?}");
+        };
+        *index
+    };
+    assert_eq!(events.iter().filter(|event| matches!(event, Event::Bound(..))).count(), 2);
+    assert_eq!(events.iter().filter(|event| matches!(event, Event::Terminal(..))).count(), 2);
+    assert!(!events.iter().any(|event| matches!(event,
+        Event::JoinReady(id) | Event::JoinSuffix(id) if *id == observer
+    )), "cancelled observer received a turn: {events:?}");
+    let cancelled_terminal = once(Event::Terminal(observer, TaskOutcome::Cancelled));
+    let peer_terminal = once(Event::Terminal(peer, TaskOutcome::Completed));
+    assert!(once(Event::JoinParked(observer)) < cancelled_terminal);
+    assert!(cancelled_terminal < peer_terminal);
+    for (id, terminal) in [(observer, cancelled_terminal), (peer, peer_terminal)] {
+        let body = once(Event::BodyRetired(id));
+        let retired = once(Event::Retired(id));
+        assert!(once(Event::Running(id)) < terminal.min(body));
+        assert!(terminal.max(body) < retired);
+    }
+    assert_eq!(probe_resume(peer), (0, false, false));
+    assert_eq!(probe_resume(observer), (0, true, false));
+}
