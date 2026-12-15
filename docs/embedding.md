@@ -282,9 +282,13 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | 字段 | 类型 | 含义 | 状态 |
 |---|---|---|---|
 | `sandbox_root` / `sandbox_root_len` | 字符串段 | 沙箱根目录；空 = 未配置 | `[partial]` 占位：已存储；`fs.*` 路径 capability 校验待 FS 车道落地 |
-| `allowed_modules` / `allowed_count` | 字符串数组 | 允许的包名白名单；空 = 仅内置包 | `[partial]` 占位：已存储；导入拦截待落地 |
+| `allowed_modules` / `allowed_count` | 字符串数组 | 非空名单在 checked 初始化启用受限内置包导入；零计数保持普通装载 | 旧初始化仍只保存 |
 | `single_thread` | `int32` | 非 0 = WebGL / 单线程模式 | `[partial]`：host 阻塞调用（`Time.SleepMs`）降级为非阻塞并记录违规；OS 线程协程池 gating 仍在 core 侧 |
 | `error_cb` / `error_user` | 回调 + 上下文 | 诊断通道 | `[implemented]` |
+
+仅 `wang_embed_init_checked` 的非空名单启用这一受限导入模式。名单最多 1024 条，逐项按精确、区分大小写的内置包注册名校验；无效名单在建立引擎前返回 `WANG_ERR_INVALID`，不修改 `out`。普通 `wang_embed_init` 与 checked 的零计数保留原行为。旧版 ABI 1 二进制可能仍只保存名单；不能仅凭 ABI 号推断支持这项授权。
+
+源码、冷归档与热更都检查实际包边和传递依赖。受限归档中的内置包必须对应本运行时当前嵌入的原始源码，不凭归档目录名、临时编号或别名认定来源；外部包、歧义导入与不能核验的包内相对依赖在这一模式下拒绝。归档 ABI、目标及烘焙权限检查不被替代。主程序自带的相对文件必须确实存在于输入，不回退到隐式内置包。未经授权的候选以编译错误拒绝，未执行其初始化或回调，不改调用者的输出槽或旧实例状态。此名单不控制内置宿主命名空间、注册的 C 回调、原生 DLL 或文件路径；不是沙箱。
 
 ### 6.5 单线程 / WebGL 语义
 

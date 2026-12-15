@@ -312,7 +312,25 @@ fn decode(bytes: &[u8], consumer: ArchiveConsumer) -> Result<LibPackage, String>
     check_decoded_header(read_header(bytes)?, consumer)
 }
 
+/// Checked embedder admission shares the ordinary ABI, target and baked-policy
+/// checks. The caller's package ceiling never replaces the baked policy.
+#[doc(hidden)]
+pub fn open_bytes_for_embed(
+    bytes: &[u8],
+    packages: &crate::driver::EmbedPackageCeiling,
+) -> Result<LibPackage, String> {
+    check_header_with_embed_policy(read_header(bytes)?, ArchiveConsumer::Interpreter, Some(packages))
+}
+
 fn check_decoded_header(header: LibHeader, consumer: ArchiveConsumer) -> Result<LibPackage, String> {
+    check_header_with_embed_policy(header, consumer, None)
+}
+
+fn check_header_with_embed_policy(
+    header: LibHeader,
+    consumer: ArchiveConsumer,
+    packages: Option<&crate::driver::EmbedPackageCeiling>,
+) -> Result<LibPackage, String> {
     if header.abi != ABI_VERSION {
         return Err(format!(
             ".wanglib ABI {} is not supported by this runtime (expected ABI {}); rebuild it with `wang build-lib`",
@@ -336,8 +354,10 @@ fn check_decoded_header(header: LibHeader, consumer: ArchiveConsumer) -> Result<
             links.insert(key, link.to);
         }
     }
-    let program = build_sources_with_links(&header.entry, &sources, &links)
-        .map_err(|diagnostics| crate::source::render_diagnostics(&diagnostics))?;
+    let program = match packages {
+        Some(packages) => crate::driver::build_sources_for_embed(&header.entry, &sources, &links, packages),
+        None => build_sources_with_links(&header.entry, &sources, &links),
+    }.map_err(|diagnostics| crate::source::render_diagnostics(&diagnostics))?;
     if target.requires_mobile_checks() {
         validate_mobile_program(&program)?;
     }

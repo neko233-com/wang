@@ -134,7 +134,9 @@ pub struct WangConfig {
     /// FS capability enforcement is currently a placeholder; see docs/embedding.md.
     pub sandbox_root: *const std::ffi::c_char,
     pub sandbox_root_len: usize,
-    /// Allow-listed package names (NUL terminated). Storage only; not an import gate.
+    /// NUL-terminated embedded package names. Nonempty lists restrict package
+    /// imports when using checked initialization; legacy initialization stores
+    /// the list without enforcement. Zero count preserves the ordinary loader.
     pub allowed_modules: *const *const std::ffi::c_char,
     pub allowed_count: usize,
     /// Non-zero = WebGL / single-thread mode: no host blocking calls, cooperative
