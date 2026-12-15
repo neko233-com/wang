@@ -32,7 +32,7 @@ fn atomic_write_leaves_target_complete() {
     // No leftover temporary file beside the target.
     let entries = fs.walk(dir);
     var i: int64 = 0;
-    while i < entries.Len() {
+    while (i < entries.Len()) {
         let name: string = entries.Get(i as int32);
         Assert(!name.Contains(".tmp-"));
         i += 1;
@@ -49,7 +49,7 @@ fn traversal_dot_dot_is_rejected() {
 @test
 fn absolute_path_escape_is_rejected() {
     var outside: string = "";
-    if os.platform() == "windows" {
+    if (os.platform() == "windows") {
         outside = "C:/Windows";
     } else {
         outside = "/etc";
@@ -64,7 +64,7 @@ fn symlink_escape_is_rejected() {
     let dir = fs.temp_dir("symlink");
     let link = fs.join(dir, "escape.link");
     let made = fs.symlink_result("..", link);
-    if Json.AsBool(Json.Get(made, "ok")) {
+    if (Json.AsBool(Json.Get(made, "ok"))) {
         let meta = fs.lstat(link);
         Assert(Json.AsBool(Json.Get(meta, "is_symlink")));
         let result = fs.read_text_result(link);
@@ -197,7 +197,7 @@ fn path_helpers_normalize_and_join() {
     AssertEq(normalized, fs.join("a", "c"));
     let joined = fs.join("dir", "file.txt");
     Assert(joined.Contains("file.txt"));
-    if os.platform() == "windows" {
+    if (os.platform() == "windows") {
         Assert(fs.is_absolute("C:/Windows"));
     } else {
         Assert(fs.is_absolute("/etc"));

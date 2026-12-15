@@ -22,7 +22,7 @@ fn weak_upgrade_is_none_after_release() {
 
 fn arc_worker(a: Arc<int>, rounds: int64, ch: Channel<int>) {
     var i: int64 = 0;
-    while i < rounds {
+    while (i < rounds) {
         let c: Arc<int> = a.Clone();
         AssertEq(c.Get(), 1);
         i += 1;
@@ -35,12 +35,12 @@ fn arc_cross_thread_handles_clones_without_leak_in_session() {
     let a: Arc<int> = Arc.New(1);
     let ch: Channel<int> = Channel.Create(4);
     var k: int64 = 0;
-    while k < 4 {
+    while (k < 4) {
         let t: Task = Task.Launch(arc_worker, a, 500, ch);
         k += 1;
     }
     k = 0;
-    while k < 4 {
+    while (k < 4) {
         ch.Receive();
         k += 1;
     }
