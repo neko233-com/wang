@@ -1,0 +1,90 @@
+class Stock {
+    id: int32;
+    count: int64;
+}
+
+fn stock(selected: bool) -> Stock {
+    if (selected) {
+        return new Stock { id: 1, count: 0 };
+    }
+    return new Stock { count: 4294967297, id: 2 };
+}
+
+fn lookup(id: int32, limit: int32) -> Option<int64> {
+    var i = 0;
+    while (i < limit) {
+        let row = stock(i == 0);
+        if (row.id == id) {
+            return Option.Some(row.count);
+        }
+        i += 1;
+    }
+    return Option.None();
+}
+
+fn observed(value: Option<int64>) -> int64 {
+    return match (value) {
+        Option.Some(count) => count,
+        Option.None() => -1,
+    };
+}
+
+@test
+fn complete_rows_and_absent_lookups_are_distinct() {
+    AssertEq(observed(lookup(1, 0)), -1);
+    AssertEq(observed(lookup(1, 2)), 0);
+    AssertEq(observed(lookup(2, 2)), 4294967297);
+    AssertEq(observed(lookup(3, 2)), -1);
+    Assert(lookup(1, 2) != lookup(1, 0));
+}
+
+fn increment(value: int64) -> int64 {
+    return value + 1;
+}
+
+@test
+fn callbacks_and_owners_receive_real_values() {
+    let items: List<int64> = List.New();
+    items.Push(3);
+    items.Push(7);
+    let mapped = items.Map(increment);
+    AssertEq(mapped[0], 4);
+    AssertEq(mapped[1], 8);
+    let owner: rc<int64> = Rc.New(mapped[0]);
+    let shared: arc<int64> = Arc.New(mapped[1]);
+    let frame = Arena.Begin();
+    let row: arenaref<int64> = frame.Alloc(owner.Get() + shared.Get());
+    AssertEq(row.Get(), 12);
+    frame.End();
+}
+
+var calls: int32 = 0;
+
+fn note() {
+    calls += 1;
+}
+
+fn retain_value(input: any) -> any {
+    note();
+    return input;
+}
+
+@test
+fn statements_and_dynamic_arguments_remain_valid() {
+    calls = 0;
+    note();
+    let scalar: any = retain_value(7);
+    let values = [1, 2];
+    let sequence: any = retain_value(values);
+    AssertEq(calls, 3);
+    let object = Json.Order.New();
+    Json.Order.Set(object, "id", 7);
+    AssertEq(Json.Order.AsI64(Json.Order.Get(object, "id")), 7);
+}
+
+fn main() {
+    complete_rows_and_absent_lookups_are_distinct();
+    callbacks_and_owners_receive_real_values();
+    statements_and_dynamic_arguments_remain_valid();
+    Io.Println("value slots passed");
+}
