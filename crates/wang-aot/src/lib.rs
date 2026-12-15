@@ -3970,7 +3970,9 @@ impl<'a> AotCompiler<'a> {
 
     fn slot_tag(ty: &Type) -> i64 {
         match ty {
-            Type::Str => 1,
+            // Collection equality tag 1 compares data[0..len], not text. A view
+            // already points at the start of its window (bytes_runtime.inc).
+            Type::Str | Type::Bytes | Type::MemView => 1,
             Type::Float(_) | Type::LitFloat(_) => 3,
             t if is_handle_type(t) => 2,
             _ => 0,
