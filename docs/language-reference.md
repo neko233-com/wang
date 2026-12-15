@@ -232,15 +232,19 @@ fn main() {
 
 在 `*T` 模型定稿前，推荐用 `class` 的引用语义承载共享可变对象。布尔缺失值可用下文的 `Option<bool>`；引用类型的 Optional 和 `*T` 仍属独立规格，不应把空指针当成有效类。
 
-### 4.5 `any` 动态类型 `[implemented]`
+### 4.5 `any` 动态类型 `[partial]`
 
 `any` 是显式的顶层动态类型，不是泛型擦除的内部占位符。规则：
 
 - 类实例等可装箱的值可隐式赋给 `any`：`let boxed: any = player;`。值结构和 SIMD 向量不能装入 `any`，也不能通过 `as` 从 `any` 取出。
 - `any` 不能隐式流回具体类型：`let hp: int = boxed;` 是类型错误。
 - 下转必须显式 `as`：`let player = boxed as Player;`
-- 下转在运行时校验真实类型。类型不匹配时解释器、AOT、Wasm 都抛 `cannot cast ...`，不会静默变成 `0` 或空值。
+- 语言要求下转校验真实类型，失败报 `cannot cast ...`，不能静默变成 `0` 或空值。VM 在运行时检查。
 - 下转前可用 `Reflect.TypeOf(value)` 或 `Reflect.IsType(value, "Player")` 探测。
+
+**原生限制**：当前原生 `any as string` 只接受同一函数中实际构造的无插值字符串字面量（含空串）和仍指向同一编译器内部值的局部别名。例如 `let a: any = "ok"; let b: any = a; let s = b as string;`。类型检查通过不等于可以原生构建。参数、容器取值、重新赋为非文本或不同值的分支合流不能提供此证明，原生构建报 `E_NATIVE_ANY_STRING: cannot cast ...`。需要跨这些边界保留字符串时，用明确的 `string`；依赖动态检查时显式使用 VM。此限制不改变普通字符串调用，也不表示其他下转或 Wasm 已实现同样检查。
+
+以下是语言和 VM 语义示例，不是原生动态类型支持清单。
 
 ```wang
 class Player {

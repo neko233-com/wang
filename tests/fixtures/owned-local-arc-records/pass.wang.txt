@@ -1,0 +1,13 @@
+struct entry {
+    id: uint32;
+    owner: Arc<int64>;
+}
+
+fn read(x: entry) -> int64 {
+    return x.owner.Get();
+}
+
+fn main() {
+    let x = new entry { id: 7, owner: Arc.New(4000000000) };
+    Io.Println(read(x));
+}

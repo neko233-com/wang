@@ -1,0 +1,12 @@
+struct entry {
+    id: uint32;
+    owner: Arc<int64>;
+}
+
+fn main() {
+    let rows: [entry; 2] = [
+    new entry { id: 7, owner: Arc.New(4000000000) },
+    new entry { id: 8, owner: Arc.New(5000000000) },
+    ];
+    Io.Println(rows[0].id);
+}

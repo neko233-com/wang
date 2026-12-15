@@ -118,7 +118,9 @@ impl<'a> ConstructorPlan<'a> {
                     let valid = match slot.kind {
                         ValueFieldKind::UInt32 => unsigned(UIntTy::U32, expression),
                         ValueFieldKind::UInt64 => unsigned(UIntTy::U64, expression),
-                        ValueFieldKind::Record => types.get(expression.id as usize) == Some(ty),
+                        ValueFieldKind::Record | ValueFieldKind::OwnedArcI64 => {
+                            types.get(expression.id as usize) == Some(ty)
+                        }
                         ValueFieldKind::FixedArray(shape)
                             if shape.element == FixedArrayElement::UInt32 =>
                         {

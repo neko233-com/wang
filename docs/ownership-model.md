@@ -118,10 +118,38 @@ fn use_item() -> int32 {
 
 可借用实参必须是尚未暴露且能证明由独立构造得到的局部句柄，或仍拥有的 `take` 形参；不能直接借临时构造、全局、字段、容器或 `any` 句柄。`let`/`var` 局部绑定均可使用，只借用对象本身，不重绑调用方的变量。同一调用从左到右求值：先复制字段再借用可行（上例）；借用一旦开始，后续实参不能再访问同一对象，即使是字段读取。两个独立对象可以同时借用。此有限证明不需要 `--ownership`，也不改变没有显式修饰符的程序。`wang symbols --json` 只在对应符号行附加从 0 起算的 `mutable_parameter_indices`。
 
+### 带一个强引用字段的局部值
+
+普通检查允许一种明确的非 POD 值结构：**私有、非泛型、字段依次为 `uint32` 和 `Arc<int64>`**。声明不写 `pub`，类型首字母也不要大写，否则 Wang 会导出该类型。字段名不限。
+
+```wang
+struct ticket {
+    serial: uint32;
+    payload: Arc<int64>;
+}
+
+fn inspect() {
+    var current = new ticket { serial: 7, payload: Arc.New(4000000000) };
+    let first = current.payload.Downgrade();
+    {
+        let saved = current;
+        current = new ticket { serial: 8, payload: Arc.New(5000000000) };
+        AssertEq(saved.payload.Get(), 4000000000);
+        AssertEq(first.StrongCount(), 1);
+    }
+    AssertEq(first.StrongCount(), 0);
+}
+```
+
+这里的复制不是移动。`saved` 保留原对象，覆盖 `current` 时先取得新成员，再释放旧成员。即使是 `current = current`，最后的引用计数也不变。构造按字段声明顺序求值，与初始化器书写顺序无关。成员可直接来自 `Arc.New` 的 `int64` 结果，或由它初始化且从未重新赋值的当前局部变量。读取强成员只允许立即调用 `.Get()`，或在局部绑定中调用 `.Downgrade()`。
+
+作用域正常结束、`return`、`break`、`continue` 和受支持的可恢复错误路径均释放当时的成员。进程因致命错误终止没有用户清理保证。逻辑布局为大小 16、对齐 8、偏移 0/8；不能把它当作同尺寸的裸标量记录存入连续行、嵌套、传参、返回或交给宿主。这个规则不提供通用析构函数。见[可运行示例](../tests/owned-local-arc-records.test.wang)和[检查用例](../crates/wang-core/tests/owned_local_records.rs)。
+
 ## 4. 诊断码
 
 | 码 | 含义 | 状态 |
 | --- | --- | --- |
+| `E_OWNED_RECORD` | 强成员来源、局部作用域或用途未获证明；不合规声明另报 `E_VALUE_LAYOUT` | 普通检查 |
 | `E_MOVE_USE` | 使用已移动的值 | 已实现（v0，`--ownership`） |
 | `E_BORROW_ESCAPE` | 逃逸显式 `var` 借用；返回或显式存储保留可追踪的默认输入借用 | 显式 `var` 普通检查；默认输入部分实现（`--ownership`） |
 | `E_BORROW_WRITE` | 通过已追踪的只读参数借用写入字段、索引或已识别的内置修改操作 | 部分实现（`--ownership`） |

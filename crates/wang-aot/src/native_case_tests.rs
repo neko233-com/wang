@@ -262,6 +262,127 @@ fn failed_case_releases_only_the_initialized_owner() {
 }
 
 #[test]
+fn owned_record_failure_releases_current_locals_only() {
+    // Inspect a real test-function CFG, never run the failing image.
+    let (body, imports) = lower(
+        r#"
+        struct pair { n: uint32; link: Arc<int64>; }
+        @test fn bad() {
+            var x = new pair { n: 1, link: Arc.New(4000000000) };
+            let saved = x;
+            x = new pair { n: 2, link: Arc.New(5000000000) };
+            Assert(false);
+        }
+        "#,
+    );
+    let op = |i| ownership_op(&body, imports["wang_ownership"], i);
+    let instructions: Vec<_> = body
+        .layout
+        .blocks()
+        .flat_map(|b| body.layout.block_insts(b))
+        .collect();
+    let allocated: Vec<_> = instructions
+        .iter()
+        .copied()
+        .filter(|&i| op(i) == Some(220))
+        .map(|i| body.dfg.inst_results(i)[0])
+        .collect();
+    assert_eq!(allocated.len(), 2);
+    // Trace through extractlane, extends and shifts back to the allocation.
+    // Distinguish the two strong owners even when both paths drop two locals.
+    let root = |i| {
+        let mut todo = vec![body.dfg.inst_args(i)[1]];
+        let mut seen = HashSet::new();
+        let mut owners = HashSet::new();
+        while let Some(value) = todo.pop() {
+            let value = body.dfg.resolve_aliases(value);
+            if !seen.insert(value) {
+                continue;
+            }
+            if allocated.contains(&value) {
+                owners.insert(value);
+                continue;
+            }
+            if let ValueDef::Result(inst, _) = body.dfg.value_def(value) {
+                todo.extend_from_slice(body.dfg.inst_args(inst));
+            }
+        }
+        assert_eq!(owners.len(), 1);
+        *owners.iter().next().unwrap()
+    };
+    let drops = |b| {
+        body.layout
+            .block_insts(b)
+            .filter(|&i| op(i) == Some(222))
+            .map(root)
+            .collect::<Vec<_>>()
+    };
+    let retained: Vec<_> = instructions
+        .iter()
+        .copied()
+        .filter(|&i| op(i) == Some(221))
+        .map(root)
+        .collect();
+    assert_eq!(retained, [allocated[0]]);
+    let creation_edges = |value| {
+        let block = body
+            .layout
+            .blocks()
+            .find(|&b| {
+                body.layout
+                    .block_insts(b)
+                    .any(|i| op(i) == Some(220) && body.dfg.inst_results(i)[0] == value)
+            })
+            .unwrap();
+        assert!(body.layout.block_insts(block).any(|i| calls(
+            &body,
+            i,
+            imports["wang_test_failure_pending"]
+        )));
+        let edges = destinations(&body, block);
+        assert_eq!(edges.len(), 2);
+        edges
+    };
+    let first = creation_edges(allocated[0]);
+    let second = creation_edges(allocated[1]);
+    // No binding before creation. Until the second allocation succeeds
+    // both x and saved own the first allocation; neither owns the second.
+    assert!(drops(first[0]).is_empty());
+    assert_eq!(drops(second[0]), [allocated[0], allocated[0]]);
+    assert_eq!(destinations(&body, second[0]), [first[0]]);
+    let failure = body
+        .layout
+        .blocks()
+        .find(|&b| {
+            body.layout
+                .block_insts(b)
+                .any(|i| calls(&body, i, imports["wang_fail"]))
+        })
+        .unwrap();
+    let poll = destinations(&body, failure)[0];
+    assert!(body.layout.block_insts(poll).any(|i| calls(
+        &body,
+        i,
+        imports["wang_test_failure_pending"]
+    )));
+    let edges = destinations(&body, poll);
+    assert_eq!(edges.len(), 2);
+    // The earlier release must have consumed old x while saved still kept it
+    // alive. On both final edges reverse order is saved, then current x.
+    let overwrite = second[1];
+    assert!(destinations(&body, overwrite).contains(&failure));
+    assert_eq!(drops(overwrite), [allocated[0]]);
+    assert_eq!(destinations(&body, edges[0]), [first[0]]);
+    for terminal in [first[0], edges[1]] {
+        let end = body.layout.last_inst(terminal).unwrap();
+        assert_eq!(body.dfg.insts[end].opcode(), Opcode::Return);
+    }
+    for edge in edges {
+        assert_eq!(drops(edge), [allocated[0], allocated[1]]);
+    }
+}
+
+#[test]
 fn standalone_image_never_imports_test_polling_or_setup() {
     let build = crate::tests::in_memory_build("fn fail() { Assert(false); } fn main() { fail(); }");
     let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();

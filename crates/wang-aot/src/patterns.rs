@@ -80,7 +80,7 @@ impl AotCompiler<'_> {
         let owns_subject = ty.direct_inline_sum().is_some_and(|layout| layout.owns_rc());
         let input = if owns_subject {
             let retained = self.own_result(builder, subject, input, 222)?;
-            state.drops.push((retained, 222));
+            state.drops.push(Cleanup::Fixed(retained, 222));
             retained
         } else { input };
         let join = builder.create_block();
@@ -98,7 +98,7 @@ impl AotCompiler<'_> {
                     // Only the Some branch reaches this point. A fresh local
                     // owner is destroyed on both an arm hit and a guard miss.
                     let retained = self.own(builder, 221, input, None);
-                    state.drops.push((retained, 222));
+                    state.drops.push(Cleanup::Fixed(retained, 222));
                     retained
                 } else {
                     inline_sum::payload(builder, layout, input, variant)?.0
