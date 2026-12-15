@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 mod call_effects;
 mod local_interfaces;
+mod root_proof;
 use call_effects::{immutable_callbacks, CallEffect, Callback, ImmutableCallbacks, Invocation};
 use local_interfaces::{Candidates, Locals, Sites};
 
@@ -60,8 +61,10 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut functions = HashMap::new();
     let mut passive_prefix = !project.interfaces.is_empty();
+    let mut prefix = root_proof::Prefix::new(project, &ranks);
     for (rank, global) in project.globals_in_initialization_order().enumerate() {
         passive_prefix &= !global.hot;
+        let exact = prefix.advance(global, rank);
         let Some(init) = &global.init else { continue };
         let mut scan = Scan::new(project, &classes, &callback_globals, &[]);
         scan.expr(init);
@@ -117,7 +120,7 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                 queue.extend(facts.calls.iter().map(|(callee, _)| (callee.clone(), root_span)));
             }
         }
-        if let Some((read, root_span, through)) = failure {
+        if let Some((read, root_span, through)) = failure.or(exact) {
             let mut diagnostic = Diagnostic::error_code(
                 Some(project.modules[global.module].source.clone()),
                 root_span,

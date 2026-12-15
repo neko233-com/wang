@@ -110,34 +110,14 @@ fn lexical_shadow_and_short_circuit_do_not_publish_a_store_edge() {
     );
 }
 
+#[path = "support/cold_nominal_gate.rs"]
+mod cold_nominal_gate;
+
 #[test]
 fn opaque_prefix_field_or_argument_ends_the_proof() {
-    // The gate is false, so these are healthy programs. The readiness scan
-    // cannot fold a global condition: selecting this method without proof
-    // would diagnose its guarded read of the later view.
-    for (gate, field, argument) in [
-        ("quiet()", "5", "2"),
-        ("false", "number()", "2"),
-        ("false", "5", "number()"),
-    ] {
-        accepts(&format!(
-            "fn quiet() -> bool {{ return false; }}
-             fn number() -> int32 {{ return 2; }}
-             let gate = {gate};
-             class Conditional implements Reader {{
-                 bias: int32;
-                 fn sample(offset: int32) -> int32 {{
-                     if (gate) {{ return later.Len(); }}
-                     return self.bias + offset;
-                 }}
-                 fn width() -> int32 {{ return self.bias; }}
-             }}
-             var current: Reader = ready;
-             fn inspect() -> int32 {{
-                 current = new Conditional {{ bias: {field} }};
-                 return current.sample({argument});
-             }}
-             let result = inspect();"
-        ));
+    // Each false-gate program remains accepted. The shared checked-root
+    // regression separately verifies the actual call and branch proof.
+    for (gate, field, argument) in cold_nominal_gate::FORMS {
+        accepts(&cold_nominal_gate::setup(gate, field, argument));
     }
 }
