@@ -65,7 +65,7 @@ mod tests {
 
     const SOURCE: &str = include_str!("../../../../../../tests/fixtures/cold-root-boolean-match.wang");
 
-    fn checked(source: &str) -> CheckedProject {
+    fn checked(source: &str) -> std::sync::Arc<CheckedProject> {
         build_sources("main.wang", &[("main.wang".into(), source.into())])
             .expect("ordinary Wang source passes normal checking")
     }
