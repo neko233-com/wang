@@ -1,0 +1,64 @@
+fn read_zero(owner: Arc<int32>, before: int64, during: int64, present: bool) -> Option<int32> {
+    if (present && during == before + 1) {
+        return Option.Some(owner.Get());
+    }
+    return Option.None();
+}
+
+fn read_wide(marker: Arc<int32>, data: Rc<int64>, present: bool) -> Option<int64> {
+    if (!present) {
+        return Option.None();
+    }
+    if (marker.Get() == 0) {
+        return Option.Some(data.Get());
+    }
+    return Option.None();
+}
+
+fn observe_options() -> Weak<int64> {
+    let owner: Arc<int32> = Arc.New(0);
+    let data: Rc<int64> = Rc.New(-4000000000);
+    let a = owner.Downgrade();
+    let b = data.Downgrade();
+    let before = a.StrongCount();
+    let original = b.StrongCount();
+
+    // The previous operand must still be live while evaluating the next one.
+    let zero = read_zero(owner.Clone(), before, a.StrongCount(), true);
+    AssertEq(a.StrongCount(), before);
+    let absent = read_zero(owner.Clone(), before, a.StrongCount(), false);
+    AssertEq(a.StrongCount(), before);
+    let expected: Option<int32> = Option.Some(0);
+    Assert(zero == expected);
+    let empty: Option<int32> = Option.None();
+    Assert(absent == empty);
+    Assert(zero != absent);
+
+    let wide = read_wide(owner, data.Clone(), true);
+    AssertEq(a.StrongCount(), before);
+    AssertEq(b.StrongCount(), original);
+    let missing = read_wide(owner.Clone(), data.Clone(), false);
+    AssertEq(a.StrongCount(), before);
+    AssertEq(b.StrongCount(), original);
+    let amount: int64 = match (wide) {
+        Option.Some(number) => number,
+        Option.None() => 0,
+    };
+    AssertEq(amount, -4000000000);
+    let empty_wide: Option<int64> = Option.None();
+    Assert(missing == empty_wide);
+    AssertEq(owner.Get(), 0);
+    AssertEq(data.Get(), -4000000000);
+    return b;
+}
+
+@test
+fn scalar_option_keeps_only_its_payload() {
+    let expired = observe_options();
+    AssertEq(expired.StrongCount(), 0);
+}
+
+fn main() {
+    scalar_option_keeps_only_its_payload();
+    Io.Println("scalar Option cleanup passed");
+}
