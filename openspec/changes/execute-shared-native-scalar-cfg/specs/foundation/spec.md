@@ -2,7 +2,7 @@
 
 ### Requirement: Shared acyclic scalar execution graph in default Win64 native code
 
-For default self-linked Win64 builds with plugins off, eligible ordinary synchronous scalar functions SHALL compile from the same verified internal register graph available to the VM. Eligibility SHALL require exact bool or integer slots, forward control flow and no calls inside the graph. Native lowering SHALL preserve the checked branch order, local value definitions, numeric width and existing failure conventions. Unsupported bodies or modes SHALL select the existing lowering before emission. The graph SHALL NOT be a public bytecode, archive or ABI format.
+Default self-linked Win64 builds with plugins off SHALL use the VM's verified graph for eligible ordinary synchronous functions with exact bool or integer slots, forward-only edges and no calls. Lowering SHALL preserve checked branch order, local definitions, numeric width and existing failure rules. Other bodies or modes SHALL use existing lowering before emission. The graph SHALL NOT become a public bytecode, archive or ABI format.
 
 #### Scenario: A short-circuit branch reaches an eligible integer operation
 

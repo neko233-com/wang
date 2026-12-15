@@ -6,6 +6,8 @@
 
 ## 2. Targeted Windows verification
 
-- [ ] 2.1 Verify the actual Cranelift branch, scalar operations and fallback routes, plus exact checked-body identity.
-- [ ] 2.2 Compare the healthy fixture through source, isolated source-free ABI 2 and a fresh default self-linked Win64 image with plugins off.
-- [ ] 2.3 Validate the change and foundation specification in strict mode.
+- [x] 2.1 Verify the actual Cranelift branch, scalar operations and fallback routes, plus exact checked-body identity.
+- [x] 2.2 Compare the healthy fixture through source, isolated source-free ABI 2 and a fresh default self-linked Win64 image with plugins off.
+- [x] 2.3 Validate the change and foundation specification in strict mode.
+
+See [verification.md](verification.md) for measured scope and hashes.
