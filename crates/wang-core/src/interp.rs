@@ -1517,12 +1517,7 @@ impl<H: Host> Vm<H> {
         result
     }
 
-    fn exec_stmt(
-        &mut self,
-        module: usize,
-        scopes: &mut Vec<HashMap<String, Value>>,
-        instruction: &Instruction,
-    ) -> Result<Flow, RuntimeError> {
+    fn poll_reload_boundary(&mut self) -> Result<(), RuntimeError> {
         if let Some(candidate) = self.take_pending_reload() {
             let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_));
             let installation = match Self::run_entry(&candidate.program) {
@@ -1566,6 +1561,16 @@ impl<H: Host> Vm<H> {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn exec_stmt(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        instruction: &Instruction,
+    ) -> Result<Flow, RuntimeError> {
+        self.poll_reload_boundary()?;
         let span = instruction.span;
         match &instruction.op {
             Statement::Bind { name, init } => {
@@ -1646,8 +1651,14 @@ impl<H: Host> Vm<H> {
                 }
             }
             Statement::While { id, condition, body } => {
+                // Statement entry already polled. An empty body offers no
+                // further statement between two complete condition calls.
+                let mut empty_backedge = false;
                 loop {
                     self.check_cancelled(module, condition.span)?;
+                    if empty_backedge {
+                        self.poll_reload_boundary()?;
+                    }
                     let value = self.eval(module, scopes, condition)?;
                     if !cond_truthy(&value, module, condition.span)? {
                         break;
@@ -1658,6 +1669,7 @@ impl<H: Host> Vm<H> {
                         Flow::Jump(Jump::Break(target)) if target == *id => break,
                         flow => return Ok(flow),
                     }
+                    empty_backedge = body.executable_prefix().is_empty();
                 }
                 Ok(Flow::Normal)
             }
