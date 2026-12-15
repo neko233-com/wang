@@ -6,5 +6,5 @@
 
 ## 2. Windows focused checks
 
-- [ ] 2.1 Run `cargo test --locked --offline -j 2 -p wang-core --test hot_condition_boundary -- --test-threads=1`.
-- [ ] 2.2 Run `openspec validate publish-between-empty-while-conditions --strict` and `openspec validate hot-reload-modules --type spec --strict`.
+- [x] 2.1 Run `cargo test --locked --offline -j 2 -p wang-core --test hot_condition_boundary -- --test-threads=1`.
+- [x] 2.2 Run `openspec validate publish-between-empty-while-conditions --strict` and `openspec validate hot-reload-modules --type spec --strict`.
