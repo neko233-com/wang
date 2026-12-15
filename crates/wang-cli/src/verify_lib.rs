@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 use wang_core::wanglib::{
-    reproduce::{compare_local_for_cli, CompareFailure},
+    reproduce::{compare_installed_for_cli, compare_local_for_cli, CompareFailure},
     ArchiveTarget,
 };
 
@@ -23,6 +23,9 @@ pub(crate) struct Options {
     /// Module profile used by build --mode lib (server only).
     #[arg(long)]
     profile: Option<String>,
+    /// Permit already-installed, clean Git sources pinned by the declaring lock.
+    #[arg(long)]
+    installed_lock: bool,
     /// Emit a compact wang-verify-lib/1 document instead of the readable summary.
     #[arg(long)]
     json: bool,
@@ -34,12 +37,12 @@ fn report(options: &Options) -> (i32, Value) {
     let compared = ArchiveTarget::parse_library_option(&options.target)
         .map_err(CompareFailure::Options)
         .and_then(|target| {
-            compare_local_for_cli(
-                &options.archive,
-                &options.source,
-                target,
-                options.profile.as_deref(),
-            )
+            let profile = options.profile.as_deref();
+            if options.installed_lock {
+                compare_installed_for_cli(&options.archive, &options.source, target, profile)
+            } else {
+                compare_local_for_cli(&options.archive, &options.source, target, profile)
+            }
         });
     match compared {
         Ok(evidence) => {

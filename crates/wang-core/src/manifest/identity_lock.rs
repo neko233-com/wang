@@ -38,8 +38,17 @@ fn origin(url: &str) -> Option<String> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
-        .args([
+    git_read(root, args, false)
+}
+
+fn git_read(root: &Path, args: &[&str], installed_archive: bool) -> Result<Vec<u8>, String> {
+    let mut git = Command::new("git");
+    if installed_archive {
+        // This path never uses a remote, even for an incomplete local object store.
+        git.arg("--literal-pathspecs").env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_NO_REPLACE_OBJECTS", "1");
+    }
+    let output = git.args([
             "--no-optional-locks",
             "-c",
             "core.fsmonitor=false",
@@ -69,9 +78,31 @@ pub(crate) fn resolve(
     declaring: Option<&LockFile>,
     application: Option<&LockFile>,
 ) -> Result<(PathBuf, Option<LockedGit>), String> {
+    resolve_with_mode(parent, name, dependency, declaring, application, false)
+}
+
+pub(crate) fn resolve_installed(
+    parent: &Path,
+    name: &str,
+    dependency: &Dependency,
+    declaring: Option<&LockFile>,
+    application: Option<&LockFile>,
+) -> Result<(PathBuf, Option<LockedGit>), String> {
+    resolve_with_mode(parent, name, dependency, declaring, application, true)
+}
+
+fn resolve_with_mode(
+    parent: &Path,
+    name: &str,
+    dependency: &Dependency,
+    declaring: Option<&LockFile>,
+    application: Option<&LockFile>,
+    installed_archive: bool,
+) -> Result<(PathBuf, Option<LockedGit>), String> {
     if dependency.path.is_some() {
         return resolve_dependency(parent, dependency).map(|root| (root, None));
     }
+    let read_git = |root: &Path, args: &[&str]| git_read(root, args, installed_archive);
     let declared = dependency
         .git
         .as_deref()
@@ -116,7 +147,7 @@ pub(crate) fn resolve(
             "locked dependency {name} is not an installed Git worktree"
         ));
     }
-    let actual_url = git(&cache, &["config", "--local", "--get", "remote.origin.url"])?;
+    let actual_url = read_git(&cache, &["config", "--local", "--get", "remote.origin.url"])?;
     if std::str::from_utf8(&actual_url)
         .ok()
         .and_then(|s| origin(s.trim()))
@@ -127,13 +158,13 @@ pub(crate) fn resolve(
             "installed Git origin disagrees with the locked dependency {name}"
         ));
     }
-    let head = git(&cache, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let head = read_git(&cache, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     if std::str::from_utf8(&head).map(str::trim).ok() != Some(commit.as_str()) {
         return Err(format!(
             "installed Git HEAD is not the locked commit for dependency {name}"
         ));
     }
-    if !git(
+    if !read_git(
         &cache,
         &[
             "status",
@@ -151,13 +182,17 @@ pub(crate) fn resolve(
         origin: origin_id,
         commit: commit.clone(),
     };
-    verify_file(
-        &cache,
-        &identity,
-        "wang.toml",
-        &std::fs::read(cache.join("wang.toml"))
-            .map_err(|_| "cannot read the locked dependency manifest".to_string())?,
-    )?;
+    if !installed_archive {
+        verify_file(
+            &cache,
+            &identity,
+            "wang.toml",
+            &std::fs::read(cache.join("wang.toml"))
+                .map_err(|_| "cannot read the locked dependency manifest".to_string())?,
+        )?;
+    }
+    // Installed archive comparison verifies the actual consumed manifest (and
+    // any declaring lock) before using it, rather than an earlier disk read.
     Ok((cache, Some(identity)))
 }
 
@@ -174,6 +209,59 @@ pub(crate) fn verify_file(
         return Err(format!(
             "checked {module} bytes do not match the locked Git blob"
         ));
+    }
+    Ok(())
+}
+
+fn installed_relative(root: &Path, file: &Path) -> Result<String, String> {
+    let relative = file.strip_prefix(root)
+        .map_err(|_| "installed input is outside its checked package root")?;
+    if relative.as_os_str().is_empty()
+        || !relative.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("installed input is not a normal in-package path".into());
+    }
+    let relative = relative.to_str().ok_or("installed input path is not UTF-8")?;
+    if relative.chars().any(char::is_control) {
+        return Err("installed input path contains a control character".into());
+    }
+    Ok(relative.replace('\\', "/"))
+}
+
+/// Check the ordinary worktree file before opening it. An optional absent
+/// lock is also checked against the pinned tree by verify_installed_input.
+pub(crate) fn installed_input_present(root: &Path, file: &Path) -> Result<bool, String> {
+    let relative = installed_relative(root, file)?;
+    match std::fs::symlink_metadata(file) {
+        Ok(meta) if meta.is_file() && file.canonicalize().ok().as_deref() == Some(file) => Ok(true),
+        Ok(_) => Err(format!("installed input {relative} is not a regular in-package file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("cannot inspect installed input {relative}: {error}")),
+    }
+}
+
+/// Authenticate the bytes actually consumed, including an absent optional
+/// lock. Only exact regular-file entries are accepted, not symlinks or trees.
+pub(crate) fn verify_installed_input(
+    root: &Path,
+    pin: &LockedGit,
+    file: &Path,
+    consumed: Option<&[u8]>,
+) -> Result<(), String> {
+    let relative = installed_relative(root, file)?;
+    let entry = git_read(root, &["ls-tree", "--full-tree", "-z", &pin.commit, "--", &relative], true)?;
+    if entry.is_empty() && consumed.is_none() {
+        return Ok(());
+    }
+    let invalid = || format!("installed input {relative} does not match its locked Git entry");
+    let suffix = format!("\t{relative}\0");
+    let head = std::str::from_utf8(&entry).ok().and_then(|entry| entry.strip_suffix(&suffix))
+        .ok_or_else(&invalid)?;
+    let oid = head.strip_prefix("100644 blob ").or_else(|| head.strip_prefix("100755 blob "))
+        .filter(|oid| is_commit_id(oid)).ok_or_else(&invalid)?;
+    let bytes = consumed.ok_or_else(&invalid)?;
+    if git_read(root, &["cat-file", "blob", oid], true)?.as_slice() != bytes {
+        return Err(invalid());
     }
     Ok(())
 }

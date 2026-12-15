@@ -1,4 +1,4 @@
-//! Reproduce an ordinary archive from an explicitly selected local project.
+//! Reproduce an ordinary archive from an explicitly selected trusted project.
 //! Only the reference graph enters the compiler. The candidate is an opaque
 //! byte stream: not a source, permission list, path list or execution target.
 
@@ -149,6 +149,27 @@ pub fn compare_local_for_cli(
     target: ArchiveTarget,
     profile: Option<&str>,
 ) -> Result<Comparison, CompareFailure> {
+    compare_for_cli(archive, source, target, profile, false)
+}
+
+/// The same ordinary encoder, using only already-installed exact locked inputs.
+#[doc(hidden)]
+pub fn compare_installed_for_cli(
+    archive: &Path,
+    source: &Path,
+    target: ArchiveTarget,
+    profile: Option<&str>,
+) -> Result<Comparison, CompareFailure> {
+    compare_for_cli(archive, source, target, profile, true)
+}
+
+fn compare_for_cli(
+    archive: &Path,
+    source: &Path,
+    target: ArchiveTarget,
+    profile: Option<&str>,
+    installed_lock: bool,
+) -> Result<Comparison, CompareFailure> {
     if target == ArchiveTarget::App || (target != ArchiveTarget::Server && profile.is_some()) {
         return Err(CompareFailure::Options(
             "only server libraries support a source profile; app is not a library target".into(),
@@ -161,7 +182,12 @@ pub fn compare_local_for_cli(
         ));
     }
     project.validate_profile(profile).map_err(CompareFailure::ReferenceSetup)?;
-    let build = loader::load_local(&project, profile)
+    let loaded = if installed_lock {
+        loader::load_installed_archive(&project, profile)
+    } else {
+        loader::load_local(&project, profile)
+    };
+    let build = loaded
         .and_then(|loaded| driver::check_loaded(&project, profile, loaded))
         .map_err(CompareFailure::ReferenceValidation)?;
     let header = ordinary_header(&build, target).map_err(CompareFailure::ReferenceEncoding)?;
