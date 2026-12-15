@@ -26,6 +26,17 @@ pub trait Host {
     fn env(&self, key: &str) -> Option<String> {
         std::env::var(key).ok()
     }
+    /// The VM passes the selected declaration, not a cached signature by
+    /// name. Existing hosts can keep their untyped binding unchanged.
+    fn call_extern_checked(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        _result: &crate::types::Type,
+    ) -> Result<Value, String> {
+        self.call_extern(name, args)
+    }
+
     /// Called for `extern fn` declarations. The default rejects unknown hosts.
     fn call_extern(&mut self, name: &str, _args: &[Value]) -> Result<Value, String> {
         Err(format!("extern function `{}` is not bound by the host", name))

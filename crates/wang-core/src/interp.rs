@@ -1245,7 +1245,7 @@ impl<H: Host> Vm<H> {
             self.require_committed_effect(PublicationEffect::HostCallback(&f.name), module, f.span)?;
             return self
                 .host
-                .call_extern(&f.name, &args)
+                .call_extern_checked(&f.name, &args, &f.ret)
                 .map_err(|e| RuntimeError::new(module, call_span, e));
         }
         if f.body.is_none() {

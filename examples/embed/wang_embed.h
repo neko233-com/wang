@@ -74,7 +74,13 @@ typedef struct {
 
 /*
  * Host-defined native function bound to a Wang `extern fn` declaration.
- * Fill `out` and return WANG_OK; any other code fails the extern call.
+ * Fill `out` and return WANG_OK; any other code fails before decoding it.
+ * Use the selected declaration's scalar kind and range (as for arguments),
+ * or keep WANG_KIND_VOID for a void declaration. String results must be
+ * readable until the VM copies them; an argument may be echoed directly.
+ * A failed status or incompatible scalar reply stops wang_embed_call with
+ * WANG_ERR_RUNTIME. The caller's result and last handle are not replaced;
+ * the callback has already run and earlier effects are not undone.
  */
 typedef int32_t (*WangHostFn)(void* user, const WangValue* args, size_t argc, WangValue* out);
 

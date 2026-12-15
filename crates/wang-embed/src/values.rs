@@ -68,6 +68,38 @@ pub(crate) fn borrowed_value(value: &Value) -> WangValue {
     out
 }
 
+fn scalar_kind(ty: &Type) -> Option<WangValueKind> {
+    match ty {
+        Type::Bool => Some(WangValueKind::Bool),
+        Type::Int(_) => Some(WangValueKind::Int),
+        Type::UInt(_) => Some(WangValueKind::UInt),
+        Type::Float(_) => Some(WangValueKind::Float),
+        Type::Str => Some(WangValueKind::Str),
+        _ => None,
+    }
+}
+
+/// A successful C callback still has to satisfy this call's declaration.
+/// Reject a wrong kind before interpreting any payload as a string pointer.
+/// Borrowed UTF-8 (including an echoed argument) is copied by abi_to_value.
+pub(crate) fn callback_result(ty: &Type, out: &WangValue) -> Result<Value, String> {
+    let expected = match ty {
+        Type::Void => Some(WangValueKind::Void),
+        _ => scalar_kind(ty),
+    };
+    if let Some(kind) = expected {
+        if out.kind != kind as i32 {
+            return Err("incompatible scalar kind".into());
+        }
+        if matches!(ty, Type::Str) && out.s.is_null() && out.s_len != 0 {
+            return Err("nonempty string requires data".into());
+        }
+    }
+    let mut value = abi_to_value(out).map_err(|e| format!("status {}", e.as_i32()))?;
+    check_width(ty, out, &mut value)?;
+    Ok(value)
+}
+
 /// Enforce the destination width at a typed host call, after normal ABI
 /// decoding and handle lookup. This is not an implicit Wang `as` conversion.
 pub(crate) fn check_call_argument(
@@ -78,17 +110,13 @@ pub(crate) fn check_call_argument(
     if arg.kind == WangValueKind::Str as i32 && arg.s.is_null() && arg.s_len != 0 {
         return Err("nonempty string requires data");
     }
-    let expected = match ty {
-        Type::Bool => WangValueKind::Bool,
-        Type::Int(_) => WangValueKind::Int,
-        Type::UInt(_) => WangValueKind::UInt,
-        Type::Float(_) => WangValueKind::Float,
-        Type::Str => WangValueKind::Str,
-        _ => return Ok(()), // No new conversions or restrictions on container handles.
-    };
-    if arg.kind != expected as i32 {
+    if scalar_kind(ty).is_some_and(|expected| arg.kind != expected as i32) {
         return Err("incompatible scalar kind");
     }
+    check_width(ty, arg, value)
+}
+
+fn check_width(ty: &Type, arg: &WangValue, value: &mut Value) -> Result<(), &'static str> {
     match ty {
         Type::Int(width) if !(width.min()..=width.max()).contains(&arg.i) => {
             return Err("signed integer out of range");

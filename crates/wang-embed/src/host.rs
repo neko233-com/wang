@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 use wang_core::host::Host;
+use wang_core::types::Type;
 use wang_core::value::Value;
 
 use crate::abi::{WangHostFn, WangValue};
-use crate::values::{abi_to_value, borrowed_value};
+use crate::values::{borrowed_value, callback_result};
 
 /// One registered native function bound to an `extern fn` declaration.
 pub struct HostEntry {
@@ -95,6 +96,15 @@ impl Host for EmbedHost {
     }
 
     fn call_extern(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        self.call_extern_checked(name, args, &Type::Any)
+    }
+
+    fn call_extern_checked(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        result: &Type,
+    ) -> Result<Value, String> {
         let Some(entry) = self.registry.get(name) else {
             return Err(format!("extern function `{}` is not bound by the embed host", name));
         };
@@ -120,7 +130,7 @@ impl Host for EmbedHost {
                 name
             ));
         }
-        abi_to_value(&out)
-            .map_err(|e| format!("host function `{}`: status {}", name, e.as_i32()))
+        callback_result(result, &out)
+            .map_err(|reason| format!("host function `{name}` result expects {result}: {reason}"))
     }
 }
