@@ -66,6 +66,11 @@ const PACKAGES: &[BuiltinPackage] = &[
         source: include_str!("../stdlib/checksum.wang"),
     },
     BuiltinPackage {
+        name: "csvbytes",
+        version: env!("CARGO_PKG_VERSION"),
+        source: include_str!("../stdlib/csvbytes.wang"),
+    },
+    BuiltinPackage {
         name: "csvstream",
         version: env!("CARGO_PKG_VERSION"),
         source: include_str!("../stdlib/csvstream.wang"),
