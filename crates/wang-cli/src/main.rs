@@ -26,6 +26,7 @@ mod hot_session;
 mod archive_interface;
 mod inspect;
 mod native_build_session;
+mod native_release_publish;
 mod native_test;
 mod package_graph;
 mod run_diagnostics;
@@ -180,6 +181,9 @@ enum Command {
         /// Read bounded build frames for one local Win64 package, with --no-plugins and a new --out.
         #[arg(long)]
         session: bool,
+        /// Publish a complete fresh Win64 generation with --no-plugins and a new direct-child --out.
+        #[arg(long)]
+        publish_new: bool,
         /// Exclude native module stems or builtin namespaces, or pkg:KEY for the exact
         /// direct dependency's own files. Other packages remain. Never falls back to VM.
         #[arg(long, value_delimiter = ',')]
@@ -490,9 +494,16 @@ fn main() {
             fast_compile,
             incremental,
             session,
+            publish_new,
             prune,
             profile,
         } => {
+            if publish_new {
+                let defaults = no_plugins && !session && !vm && runtime.is_none()
+                    && target.is_none() && backend.is_none() && mode.eq_ignore_ascii_case("server")
+                    && !fast_compile && !incremental && prune.is_empty() && profile.is_none();
+                exit(native_release_publish::run(&path, out.as_deref(), defaults));
+            }
             if session {
                 if !no_plugins || vm || runtime.is_some() || target.is_some() || backend.is_some()
                     || !mode.eq_ignore_ascii_case("server") || fast_compile || incremental || !prune.is_empty()

@@ -1,0 +1,273 @@
+//! Opt-in Win64 publication into a fresh generation directory. Ordinary
+//! single-file outputs and the checked rebuild session keep their old paths.
+use std::path::Path;
+
+pub(crate) fn run(path: &Path, out: Option<&Path>, defaults: bool) -> i32 {
+    let usage = "E_NATIVE_PUBLISH_OPTIONS: use an explicit local package and --publish-new --no-plugins -o LEAF with default Win64 server options";
+    let result = if !defaults {
+        Err(usage.to_owned())
+    } else {
+        match out {
+            Some(leaf) => publish(path, leaf, usage),
+            None => Err(usage.to_owned()),
+        }
+    };
+    match result {
+        Ok(()) => 0,
+        Err(error) => { eprintln!("{error}"); 1 }
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+use win64::publish;
+
+#[cfg(not(all(windows, target_arch = "x86_64", target_env = "msvc")))]
+fn publish(_: &Path, _: &Path, usage: &str) -> Result<(), String> { Err(usage.into()) }
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+mod win64 {
+    use std::collections::BTreeSet;
+    use std::ffi::OsString;
+    use std::fs::{self, File};
+    use std::io::{self, Write};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use wang_aot::{NativeInput, WindowsSubsystem};
+    use wang_core::driver::SourceWatchSession;
+    use wang_core::project::LocalWorkspaceRoot;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, MoveFileExW, BY_HANDLE_FILE_INFORMATION,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    use crate::native_build_session::{default_self_link, ordinary_stem, plain_metadata};
+    use crate::{pack_manifest, retention};
+
+    const PACK: &str = "wang.pack.json";
+
+    /// Use a real filesystem identity, not the spelling of a temporary name.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct FileId { volume: u32, number: u64 }
+
+    fn information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+        // SAFETY: Win32 fills this fixed-size POD and does not retain its
+        // address; the live File keeps the kernel handle valid for the call.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info)
+    }
+
+    fn directory_id(file: &File) -> io::Result<FileId> {
+        let meta = file.metadata()?;
+        let info = information(file)?;
+        let number = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
+        if !meta.is_dir() || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || number == 0 {
+            return Err(io::Error::other("not a plain identified Windows directory"));
+        }
+        Ok(FileId { volume: info.dwVolumeSerialNumber, number })
+    }
+
+    struct Directory {
+        path: PathBuf,
+        file: File,
+        id: FileId,
+        share: u32,
+    }
+
+    impl Directory {
+        fn open(path: &Path, movable: bool) -> io::Result<Self> {
+            let share = FILE_SHARE_READ | FILE_SHARE_WRITE | if movable { FILE_SHARE_DELETE } else { 0 };
+            let file = Self::open_handle(path, share)?;
+            let id = directory_id(&file)?;
+            Ok(Self { path: path.to_owned(), file, id, share })
+        }
+
+        fn open_handle(path: &Path, share: u32) -> io::Result<File> {
+            File::options().read(true).share_mode(share)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+        }
+
+        fn check(&self) -> io::Result<()> {
+            if !self.path.is_absolute() || self.path.canonicalize()? != self.path
+                || directory_id(&self.file)? != self.id
+                || directory_id(&Self::open_handle(&self.path, self.share)?)? != self.id
+            {
+                return Err(io::Error::other("release directory identity changed"));
+            }
+            Ok(())
+        }
+    }
+
+    struct Stage {
+        directory: Directory,
+        image: PathBuf,
+        object: PathBuf,
+        pack: PathBuf,
+    }
+
+    impl Stage {
+        fn reserve(root: &Directory, boundary: &LocalWorkspaceRoot, stem: &str) -> Result<Self, String> {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            for _ in 0..32 {
+                root.check().map_err(|e| format!("cannot reserve native stage: {e}"))?;
+                let leaf = format!(".wang-release-stage-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+                let path = boundary.admit_direct_child(Path::new(&leaf))?;
+                match fs::create_dir(&path) {
+                    Ok(()) => {
+                        let directory = Directory::open(&path, true).map_err(|e| {
+                            // Do not remove an unverified directory by name.
+                            format!("cannot identify reserved native stage {}: {e}", path.display())
+                        })?;
+                        return Ok(Self {
+                            directory, image: path.join(format!("{stem}.exe")),
+                            object: path.join(format!("{stem}.obj")), pack: path.join(PACK),
+                        });
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(format!("cannot reserve native stage: {e}")),
+                }
+            }
+            Err("no free private native generation stage".into())
+        }
+
+        fn check(&self, root: &Directory) -> io::Result<()> {
+            root.check()?;
+            self.directory.check()?;
+            if self.directory.path.parent() != Some(root.path.as_path())
+                || self.directory.id.volume != root.id.volume
+            {
+                return Err(io::Error::other("native stage is not a checked same-volume sibling"));
+            }
+            Ok(())
+        }
+
+        fn expected_paths(&self) -> [&Path; 3] {
+            [&self.image, &self.object, &self.pack]
+        }
+
+        fn inspect_files(&self, root: &Directory, complete: bool) -> io::Result<Vec<PathBuf>> {
+            self.check(root)?;
+            let expected = self.expected_paths();
+            let mut files = Vec::new();
+            for entry in fs::read_dir(&self.directory.path)? {
+                let path = entry?.path();
+                if !expected.contains(&path.as_path()) {
+                    return Err(io::Error::other("unexpected private stage entry; no cleanup by recursion"));
+                }
+                if !plain_metadata(&path)?.is_some_and(|m| m.is_file()) || path.canonicalize()? != path {
+                    return Err(io::Error::other("stage entry is not an exact plain file"));
+                }
+                let handle = File::options().read(true)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
+                let info = information(&handle)?;
+                let meta = handle.metadata()?;
+                if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                    || info.nNumberOfLinks != 1 || (complete && meta.len() == 0)
+                {
+                    return Err(io::Error::other("unowned or incomplete native artifact"));
+                }
+                files.push(path);
+            }
+            if complete && files.len() != expected.len() {
+                return Err(io::Error::other("native generation does not have exactly image, object and pack"));
+            }
+            Ok(files)
+        }
+
+        fn cleanup(self, root: &Directory) -> io::Result<()> {
+            // Enumerate/validate the whole set before removing any file.
+            let files = self.inspect_files(root, false)?;
+            for path in files {
+                self.check(root)?;
+                fs::remove_file(path)?;
+            }
+            self.check(root)?;
+            fs::remove_dir(&self.directory.path)
+        }
+
+        fn commit(&self, root: &Directory, final_path: &Path) -> io::Result<()> {
+            self.inspect_files(root, true)?;
+            if final_path.parent() != Some(root.path.as_path())
+                || final_path == self.directory.path || !final_path.is_absolute()
+            {
+                return Err(io::Error::other("generation target is not an exact sibling"));
+            }
+            // Zero flags: no replacement and no copy across volumes. Neither
+            // the destination nor an earlier generation is opened for writing.
+            let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+            let from = wide(&self.directory.path);
+            let to = wide(final_path);
+            // SAFETY: both checked names are NUL-terminated and live through
+            // this synchronous MoveFileExW call. No pointers are retained.
+            if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) fn publish(path: &Path, leaf: &Path, usage: &str) -> Result<(), String> {
+        if !default_self_link() || !leaf.to_str().is_some_and(ordinary_stem) {
+            return Err(usage.into());
+        }
+        let boundary = LocalWorkspaceRoot::open(path)?;
+        let root = Directory::open(boundary.path(), false).map_err(|e| format!("cannot identify release root: {e}"))?;
+        root.check().map_err(|e| format!("cannot verify release root: {e}"))?;
+        let output = boundary.admit_direct_child(leaf)?;
+        if plain_metadata(&output).map_err(|e| format!("cannot inspect release destination: {e}"))?.is_some() {
+            return Err("E_NATIVE_PUBLISH_OCCUPIED: the generation directory must not already exist".into());
+        }
+        let project = boundary.discover_explicit_package()?;
+        if project.manifest.build.as_ref().is_some_and(|hooks|
+            hooks.before.is_some() || hooks.after.is_some() || hooks.on_fail.is_some())
+        {
+            return Err("E_NATIVE_PUBLISH_HOOKS: generation publication does not run configured hooks".into());
+        }
+        let stem = project.name();
+        if !ordinary_stem(stem) { return Err("invalid native publication package stem".into()); }
+        let build = SourceWatchSession::local_only().build_workspace_member(&boundary, &project, None)
+            .map_err(|diags| wang_core::source::render_diagnostics(&diags))?;
+        if build.root.as_path() != root.path || build.name.as_str() != stem {
+            return Err("checked project does not match the selected publication root".into());
+        }
+
+        let stage = Stage::reserve(&root, &boundary, stem)?;
+        let result = (|| {
+            stage.check(&root).map_err(|e| format!("cannot verify native stage: {e}"))?;
+            let product = wang_aot::build_bin_selected(
+                NativeInput::Ordinary { build: &build, plugins: false }, Some(&stage.directory.path),
+                None, false, WindowsSubsystem::Console, &BTreeSet::new(),
+            ).map_err(|e| format!("native generation build failed: {e}"))?;
+            if product.executable != stage.image || product.object != stage.object || product.pe_runtime.is_none() {
+                return Err("self-linker did not produce the checked private native generation".into());
+            }
+            let evidence = retention::describe(&build, &product, false)?;
+            let pack = pack_manifest(&build, "server", "bin-aot", Some(evidence))?;
+            let mut file = File::create_new(&stage.pack).map_err(|e| format!("cannot create staged pack: {e}"))?;
+            file.write_all(&pack).and_then(|()| file.sync_all())
+                .map_err(|e| format!("cannot complete staged pack: {e}"))?;
+            drop(file);
+            stage.commit(&root, &output).map_err(|e| format!("E_NATIVE_PUBLISH_COMMIT: {e}"))
+        })();
+        if let Err(error) = result {
+            let path = stage.directory.path.display().to_string();
+            return match stage.cleanup(&root) {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(format!("{error}; private stage {path} not fully cleaned: {cleanup}")),
+            };
+        }
+        println!("wang-aot: published native generation {}", output.display());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests;
+}

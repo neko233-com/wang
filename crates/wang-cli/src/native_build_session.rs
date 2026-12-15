@@ -67,13 +67,13 @@ struct Pair {
     manifest: String,
 }
 
-fn default_self_link() -> bool {
+pub(super) fn default_self_link() -> bool {
     wang_aot::native_object_cache_supported(false, None)
         && std::env::var_os("WANG_AOT_RELOC").is_none()
         && std::env::var_os("WANG_AOT_TIMING").is_none()
 }
 
-fn plain_metadata(path: &Path) -> io::Result<Option<Metadata>> {
+pub(super) fn plain_metadata(path: &Path) -> io::Result<Option<Metadata>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -92,7 +92,7 @@ fn plain_metadata(path: &Path) -> io::Result<Option<Metadata>> {
     Ok(Some(metadata))
 }
 
-fn ordinary_stem(name: &str) -> bool {
+pub(super) fn ordinary_stem(name: &str) -> bool {
     if name.is_empty() || name.len() > 64
         || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
