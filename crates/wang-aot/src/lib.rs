@@ -987,7 +987,7 @@ struct FnState {
     class_equality_origins: HashMap<Value, u32>,
     /// A particular emitted local definition, not a name or a transient SSA
     /// block parameter. This never replaces the checker's per-read proof.
-    class_equality_bindings: HashMap<Variable, u32>,
+    class_equality_bindings: HashMap<u32, u32>,
     source_module: Option<usize>,
     order_calls: ordered::Calls,
     #[cfg(test)]
@@ -1053,7 +1053,7 @@ impl FnState {
             // Cranelift may expose a block parameter for that same local.
             ExprKind::Ident(name) => {
                 let var = self.lookup(name)?;
-                self.class_equality_bindings.get(&var).copied()
+                self.class_equality_bindings.get(&var.as_u32()).copied()
             }
             _ => None,
         }
@@ -2594,7 +2594,7 @@ impl<'a> AotCompiler<'a> {
                 let value = self.coerce(builder, value, target_ct);
                 builder.def_var(var, value);
                 state.integer_literals.remove(&var.as_u32());
-                state.class_equality_bindings.remove(&var);
+                state.class_equality_bindings.remove(&var.as_u32());
                 state.mark_unique(builder, var, fresh);
             }
             Place::Global { module, name } => {
@@ -2693,7 +2693,7 @@ impl<'a> AotCompiler<'a> {
                 builder.def_var(var, stored);
                 if stored == value {
                     if let Some(constructor) = class_origin {
-                        state.class_equality_bindings.insert(var, constructor);
+                        state.class_equality_bindings.insert(var.as_u32(), constructor);
                     }
                 }
                 if stored == value && builder.func.dfg.value_type(stored) == types::I64 {
@@ -3573,7 +3573,7 @@ impl<'a> AotCompiler<'a> {
                     // Only checked class handles reach take slots.
                     let moved = builder.ins().iconst(types::I64, 0);
                     builder.def_var(variable, moved);
-                    state.class_equality_bindings.remove(&variable);
+                    state.class_equality_bindings.remove(&variable.as_u32());
                 }
             }
             if owned_temporaries.binary_search(&i).is_ok() {
