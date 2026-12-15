@@ -6,5 +6,5 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Record the focused checker gate on Windows at the exact source revision.
-- [ ] 2.2 Validate the change and language-core strictly.
+- [x] 2.1 Record the focused checker gate on Windows at the exact source revision.
+- [x] 2.2 Validate the change and language-core strictly.
