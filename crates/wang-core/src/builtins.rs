@@ -525,10 +525,21 @@ pub(crate) enum ResumeJoin {
     Cycle,
 }
 
+// Private and fixed-width: no VM-local value or observer handle crosses a thread.
+// The scheduler does not yet produce typed values.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskValue {
+    I32(i32),
+}
+
 #[derive(Default)]
 struct TaskState {
     // None is running; a terminal result is immutable.
     terminal: Option<TaskOutcome>,
+    // Set only by the first body completion. Private observers cannot see it
+    // before terminal publication, and failed/cancelled outcomes discard it.
+    return_value: Option<TaskValue>,
     // The child owns its parent's one-shot notification until publication.
     parent: Option<Arc<TaskSlot>>,
     children: usize,
@@ -731,14 +742,32 @@ fn create_task_state_at(
 }
 
 pub(crate) fn task_finish(id: i64) {
-    task_finish_with(id, |_, _| {});
+    task_finish_with(id, None, |_, _| {});
 }
+
+#[allow(dead_code)] // Private precursor; no scheduler or language entry point yet.
+fn task_finish_value(id: i64, value: TaskValue) {
+    task_finish_with(id, Some(value), |_, _| {});
+}
+
+#[allow(dead_code)] // Observation does not expose an in-flight candidate.
+fn observed_task_value(id: i64) -> Option<TaskValue> {
+    let slot = observed_task_record(id)?;
+    let state = slot.state.lock().expect("task state poisoned");
+    match state.terminal {
+        Some(TaskOutcome::Completed) => state.return_value,
+        _ => None,
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod task_value_tests;
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadCompletion) -> Option<u8> {
     use crate::local_io::ReadCompletion;
     let mut value = None;
-    task_finish_with(id, |cancelled, state| {
+    task_finish_with(id, None, |cancelled, state| {
         if !cancelled {
             match result {
                 ReadCompletion::Byte(byte) => value = Some(byte),
@@ -749,7 +778,11 @@ pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadComplet
     value
 }
 
-fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState)) {
+fn task_finish_with(
+    id: i64,
+    value: Option<TaskValue>,
+    mut before_publish: impl FnMut(bool, &mut TaskState),
+) {
     let mut task = task_record(id);
     let mut child = None;
     #[cfg(not(target_arch = "wasm32"))]
@@ -759,7 +792,10 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
         if let Some(outcome) = child {
             state.children -= 1;
             state.outcome = state.outcome.max(outcome);
-        } else {
+        } else if !state.body_finished {
+            // Stage before the descendant check. A later child cascade
+            // publishes this same candidate without another body callback.
+            state.return_value = value;
             state.body_finished = true;
         }
         if !state.body_finished || state.children != 0 || state.terminal.is_some() {
@@ -773,6 +809,10 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
             before_publish(cancelled, &mut state);
         }
         let outcome = state.outcome;
+        if outcome != TaskOutcome::Completed {
+            state.return_value = None;
+        }
+        // The outcome and its optional return value share this state lock.
         state.terminal = Some(outcome);
         let parent = state.parent.take();
         #[cfg(not(target_arch = "wasm32"))]
