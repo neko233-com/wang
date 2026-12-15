@@ -1,6 +1,6 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 67.08% · Windows 核心估算 84.65% · 完整基础契约 1/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 67.13% · Windows 核心估算 84.77% · 完整基础契约 1/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
@@ -12,15 +12,17 @@
 
 **W58 / W59 / F2 · Foshan / Windows x64 MSVC**：[公开文件路径](openspec/changes/require-utf8-win64-fs-paths/verification.md)从宽字符接口生成合法 UTF-8，并实测[只读遍历](openspec/changes/enumerate-win64-walk-components/verification.md)和旧码页不可表示时的明确拒绝。[值布局](openspec/changes/align-unsigned-value-fields/verification.md)实测混合宽度和固定布局；[void 值槽](openspec/changes/reject-void-value-slots/validation.md)拒绝以无值结果填充有值位置，保留合法的丢弃与脚本行为。语言、运行时与库工具分别增 0.42、0.32、0.30 个百分点。仍不签收完整三项契约。
 
+**Rust 宿主记录迁移 · Foshan / Windows x64**：[WNGR1 显式逐版迁移](openspec/changes/migrate-explicit-record-chain/verification.md)由调用方提供相邻版本及新增字段的种子，检验退役字段类型历史、拒绝坏输入，并且只返回最终版本。10 项定向用例和 2 项严格校验通过。运行时／宿主能力加 0.24 个百分点；C 宿主迁移链和完整持久化契约仍未签收。
+
 | 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
 | Windows 语言语义、检查与可执行 IR | 22% | 83.92% |
-| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 85.35% |
+| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 85.59% |
 | Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 80.70% |
 | Windows 可复现门禁、性能、长稳及交付文档 | 10% | 88.08% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 67.0759%；Windows 核心只取前两域，除以其合计权重 45%，得 84.6509%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。唯一关闭项是 §2 的 P1 `const-eval` 限定子集。21 项 P0 和其余 3 项 P1 均未整项签收。
+总进度为五域加权和 67.1311%；Windows 核心只取前两域，除以其合计权重 45%，得 84.7736%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。唯一关闭项是 §2 的 P1 `const-eval` 限定子集。21 项 P0 和其余 3 项 P1 均未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 
@@ -88,7 +90,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 | types、ir、generics、errors | [S01 语句执行计划](docs/executable-statement-flow.md)、[S03 标量特化](docs/specialized-scalar-generics.md)、[S42 寄存器执行](openspec/changes/run-checked-scalar-register-programs/verification.md) | 全路径执行、转换与错误清理，通用泛型与反射；IR 查询不是执行。 |
 | memory、layout、views | W33 Arena [VM](openspec/changes/release-ended-vm-arena-storage/verification.md) 与 [Win64](openspec/changes/return-win64-arena-slots/verification.md) 槽数组归还、[W44 同步调用的临时强引用](openspec/changes/check-direct-strong-temporaries/verification.md) | 跨线程或逃逸、复杂借用、异常清理与长期内存曲线。 |
 | tasks、memory-order | [S06 受限任务续体](docs/resumable-task-join.md)、[普通异步迁移边界](docs/ordinary-async-migration-proposal.md) | 受限续体或私有原型不等于默认普通异步。类型化结果、取消与失败清理、作用域排空和通用异步 I/O 仍未闭合。 |
-| reload、schema、abi | [W35 托管回调](openspec/changes/guard-managed-embed-callbacks/verification.md)、[W39 相邻版本补值](openspec/changes/migrate-adjacent-portable-records/verification.md)、[W41 首错定位](openspec/changes/locate-first-hot-global-conflict/verification.md) | 在途帧、旧代回收、任意跨版迁移、外部副作用与卸载。 |
+| reload、schema、abi | [W35 托管回调](openspec/changes/guard-managed-embed-callbacks/verification.md)、[W39 相邻版本补值](openspec/changes/migrate-adjacent-portable-records/verification.md)、[W41 首错定位](openspec/changes/locate-first-hot-global-conflict/verification.md) | Rust 已验证有界的显式相邻迁移链；C 宿主多步迁移、在途帧、旧代回收、外部副作用与卸载仍待关闭。 |
 | strings、runtime、E04 | [W31 文本与字节](openspec/changes/verify-text-byte-ingress/verification.md)、[W38 顺序文件句柄](openspec/changes/retire-win64-file-handles/verification.md)、[W42 标准错误](openspec/changes/lower-win64-text-stderr/verification.md) | W58 已验 Windows 公开路径。原生 YAML 畸形引号可能发布非法 UTF-8；字素算法另见 E02。文件并发、递归删除及故障注入未核齐。 |
 | numbers、containers、simd、determinism | [W40 标量极值](openspec/changes/align-binary64-extrema/verification.md)、[W43 UUID](openspec/changes/align-win64-uuid/verification.md)、[W45 SoA 查询](openspec/changes/query-ordered-soa-rows/verification.md) | 样本不证明随机唯一性；有序查询要求索引有效。向量归约、全局可重放性、布局和分配分别验证。 |
 | modules、F04 | [W36 显式刷新](openspec/changes/refresh-exact-git-dependency-ref/verification.md)、[W46 传递锁与检出](openspec/changes/honor-transitive-package-pins/verification.md) | W60/W63 已验证本地归档复算与按检查包身份裁切；未证明锁定 Git 的完整离线复算、所有依赖图隔离或全部失效路径。 |
