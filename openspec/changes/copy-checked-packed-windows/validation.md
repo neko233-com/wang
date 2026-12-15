@@ -40,3 +40,34 @@ Fixture `tests/fixtures/packed-float32-cross-window-copy.wang`, SHA-256 `69851D0
 ```
 
 Do not infer allocator-wide effects, checked handling of arbitrary unauthenticated pointers, same-owner overlapping copies, async or other platforms from this group.
+
+## Measured Windows Core group (partial; no Wang application execution)
+
+The single offline Windows x64 Cargo group above ran against source
+`141b1d0dadd0f7f36c956c71f94d40e925abfbb6` (tree
+`76372bb13891bd9ab02e3e8215f649ba30f76769`): **3 passed**, 191 filtered
+out. The exact test selection checked bounded byte-range arithmetic,
+the two checked owner births and ordered scalar operands, and rejected
+unproved uses at checker time only. It did not execute any rejected
+program or the healthy Wang fixture as a standalone application.
+
+The Windows Job admitted Cargo before execution (PID 55388); authentic
+root exit was 0 after 54.969 s. Both stdout and stderr reached EOF.
+Active processes were 0 at root exit and cleanup; no process stop was
+requested. The receipt bank is `packed-window-copy-core-141b1d0d`.
+
+| Receipt or artifact | SHA-256 |
+| --- | --- |
+| `receipts.txt` (11 indexed files) | `B935E4901D6E4B2C27361D9C1A0EE4CEB96755EB1D05E15D94B68D4E810042F8` |
+| `artifacts.json` | `553DD3A037DFF67BE6DC1F522EFEE34A03F1683A1304F308564FF26798E2B596` |
+| Actual Cargo stdout, `test.out` | `ABE5FA37380E48A1DB68650DFF701DFDF6C7889A322C41720C0E789C2228E56E` |
+| Actual Cargo stderr, `test.err` | `495779EDD155F42607FEDA348C3E4604A9A5F45AC5B7F1ED6623CAD95DB528BC` |
+| Job result, `test.result` | `20BB86551BCF89707B068461FDE950884E77AC523DA54FEFC4854963C07F9958` |
+| Job exit and cleanup, `test.cleanup` | `F4DD03FDBBD9C7DD67FE97C929D91C67B93D126CC0C453DB7C85FE1B76B60F92` |
+| Actual AMD64 unit, `wang_core-2f0902cb067af24b.exe` | `118979D1A0F8672CBDCC222A906ABF0F560AA4912A50465FBEF707D9E299C7BC` |
+| Cargo's matching unit dep-info, `wang_core-2f0902cb067af24b.d` | `3098C5BA087B4C1EF2662A0695E35AC640E46B605F2FD925A1E4EF261AC0C139` |
+
+The remaining source VM, source-free ABI 2 and self-linked Win64
+consumer routes, plus the dedicated strict spec gate, still await the
+single shared CLI. This unit result is not a Windows native behavioral
+or whole container/view contract closure.
