@@ -1,0 +1,51 @@
+interface Reader {
+    fn sample(offset: int32) -> int32;
+    fn width() -> int32;
+}
+
+class Eager implements Reader {
+    bias: int32;
+
+    fn sample(offset: int32) -> int32 {
+        return self.bias + offset;
+    }
+
+    fn width() -> int32 {
+        return later.Len();
+    }
+}
+
+class Deferred implements Reader {
+    bias: int32;
+
+    fn sample(offset: int32) -> int32 {
+        return self.bias + offset + later.Len();
+    }
+
+    fn width() -> int32 {
+        return self.bias;
+    }
+}
+
+let ready: Reader = new Eager { bias: 10 };
+let concrete = new Deferred { bias: 20 };
+let selected: Reader = concrete;
+let replica = selected;
+
+let early = ready.sample(2);
+let later: memview = b"ab".View();
+let after = replica.sample(1);
+
+@test
+fn only_the_selected_implementation_reads_the_view() {
+    AssertEq(early, 12);
+    AssertEq(after, 23);
+    AssertEq(ready.width(), 2);
+    AssertEq(replica.width(), 20);
+}
+
+fn main() {
+    only_the_selected_implementation_reads_the_view();
+    Io.Println(early);
+    Io.Println(after);
+}
