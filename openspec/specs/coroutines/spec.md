@@ -293,7 +293,7 @@ Checking MUST reject restoring a typed Channel from an erased value, with diagno
 
 ### Requirement: Owned VM channel delivery during root close
 
-On Windows x64 MSVC, an authenticated ordinary VM worker MUST order each ready blocking channel dequeue and each ready blocking enqueue with spare backing storage against its owning root's close. Close winning MUST leave the queue unchanged by that operation and return the existing cancellation error. An already committed transfer MUST not be undone.
+On Windows x64 MSVC, an authenticated ordinary VM worker MUST order each ready blocking channel dequeue or enqueue against its owning root's close. A ready enqueue that needs backing MUST observe its own close before preparing one spare slot outside the ledger gate. The final transfer MUST not allocate under the gate. Close winning MUST leave logical contents unchanged; an already committed transfer MUST not be undone.
 
 #### Scenario: Close wins before the waiting operation can commit
 - **WHEN** the root has published close, then an independent peer makes a slot or value available to the waiting worker
@@ -305,5 +305,10 @@ On Windows x64 MSVC, an authenticated ordinary VM worker MUST order each ready b
 - **THEN** the queue keeps that transfer exactly once; a later close does not revoke it
 
 #### Scenario: A blocking enqueue would grow the backing deque
-- **WHEN** the ready enqueue has no spare backing storage, or the caller lacks the exact ordinary-worker authority
-- **THEN** this rule does not change the legacy operation, and does not reserve storage in advance
+- **WHEN** the slot is open and logically ready but actual backing has no spare item, and owning close was not observed
+- **THEN** the worker requests room for one additional item using ordinary deque growth before taking the ledger gate
+- **AND** if close wins before the push it returns the existing cancellation error without publishing a value; backing grown during the race need not be undone and does not change logical capacity
+
+#### Scenario: The channel is already closed or the worker is outside the route
+- **WHEN** the channel slot was already closed when inspected for the send, or the caller is outside the exact ordinary-worker route
+- **THEN** the closed slot reports the existing channel-closed error, and other callers keep their existing operation and allocation path
