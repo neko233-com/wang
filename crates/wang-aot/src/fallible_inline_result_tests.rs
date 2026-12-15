@@ -109,7 +109,7 @@ fn fallible_inline_result_emits_domain_edges_after_runtime_status_and_releases_s
     let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
     let quote = compiler.program.functions["m0::quote"].clone();
     assert!(compiler.program.may_unwind_fallible_task(&quote.key));
-    assert!(!compiler.checked_leaf_workers.contains(&quote.key));
+    assert!(!compiler.checked_leaf_workers.contains(quote.key.as_str()));
     let layout = quote.ret.direct_inline_sum().unwrap();
     assert_eq!(layout.payload_type(InlineVariant::Ok), Some(Type::Int(IntTy::I64)));
     assert_eq!(layout.payload_type(InlineVariant::Err), Some(Type::Int(IntTy::I32)));
