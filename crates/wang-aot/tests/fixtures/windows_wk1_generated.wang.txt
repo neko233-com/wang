@@ -1,0 +1,11 @@
+async fn observe(target: Task) {
+    let ready = await target.Join();
+    if (ready) {
+        Io.Println(42);
+    }
+}
+
+fn main() {
+    let timer = Task.AfterMs(10);
+    let waiter = Task.LaunchResumable(observe, timer);
+}

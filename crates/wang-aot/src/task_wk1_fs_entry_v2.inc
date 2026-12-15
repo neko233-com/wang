@@ -7,7 +7,8 @@
  * through the checked callback. Never materialize these from a task ID,
  * captures, TLS, worker ID, a handle or a pointer supplied by Wang.
  * Today's three-argument thunk has no such carrier. No caller is wired.
- * The separate checked process-root attestation has NO provider here.
+ * The isolated generated-image TU can additionally issue one checked
+ * root. This is a distinct process-entry role, not a worker exception.
  */
 #if !defined(WANG_FREESTANDING) || defined(WANG_WK1_HOSTED_X64) || \
     !defined(_WIN64) || !defined(_MSC_VER) || !defined(_M_X64) || \
@@ -18,11 +19,18 @@
 
 typedef struct WkFsRootAttestationV2 WkFsRootAttestationV2;
 typedef struct {
-    const WkFsRootAttestationV2 *root; /* reserved; rejected, including mixed roles */
+    const WkFsRootAttestationV2 *root; /* only in the explicit generated TU; never mixed */
     const WkReceiverV1 *receiver;
     WkBorrowV1 borrow;
     const WkFsCustodyV2 *incumbent;
 } WkFsJoinSourceV2;
+
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+/* Defined only by the isolated, fixed entry in tests/fixtures. Real
+ * tasks survive the caller, but no entry borrow ever goes into T or F. */
+static int wk_root_join_locked_v2(const WkFsJoinSourceV2 *, const WkFrame *);
+static void wk_root_record_join_locked_v2(WkTask *);
+#endif
 
 typedef struct {
     WkAdmission admission; /* only WK_CALLER_OWNS permits caller capture rollback */
@@ -99,9 +107,13 @@ typedef enum {
 static WkFsPostV2 wk_fs_first_locked_v2(const WkFsJoinSourceV2 *source, WkTask *current,
                                          WkFrame *frame, WkFsCustodyV2 *post,
                                          WkPrepared *prepared, WkFsJoinV2 *out) {
-    if (!wk_fs_join_source_locked_v2(source, current) ||
-        prepared->kind != WK_RESUME || prepared->node ||
-        fs_live_resume < 1 || fs_live_resume > WANG_MAX_RESUMABLE_TASKS ||
+    int authorized = fs_live_resume >= 1 && wk_fs_join_source_locked_v2(source, current);
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+    if (source && source->root)
+        authorized = !current && wk_root_join_locked_v2(source, frame);
+#endif
+    if (!authorized || prepared->kind != WK_RESUME || prepared->node ||
+        fs_live_resume > WANG_MAX_RESUMABLE_TASKS ||
         fs_pending_workers < fs_live_resume || fs_pending_workers == 0x7fffffffffffffffll) {
         out->status = wk_fs_contract();
         return WK_FS_POST_UNPREPARE;
@@ -123,6 +135,9 @@ static WkFsPostV2 wk_fs_first_locked_v2(const WkFsJoinSourceV2 *source, WkTask *
         return WK_FS_POST_UNPREPARE;
     }
     out->task = task;
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+    if (source->root) wk_root_record_join_locked_v2(task);
+#endif
     if (out->admission == WK_TAKEN_REJECTED) {
         ++wk_fs_outstanding_v2; /* no frame ticket, real release/publish debt */
         return WK_FS_POST_DISPOSE;
@@ -154,9 +169,21 @@ static WkFsJoinV2 wk_fs_register_join_v2(const WkFsJoinSourceV2 *source,
                                           fs_resume_entry entry, WkI64 sites,
                                           WkU64 targets, WkU64 edges, const WkI64 *captures) {
     WkFsJoinV2 out = {WK_CALLER_OWNS, 0, wk_fs_contract(), 0, 0};
-    if (!source || source->root || !source->incumbent || !entry ||
-        !wk_turn_matches_v1(source->receiver, source->borrow, WK_V1_CLAIMED) ||
-        wk_resume_plan(sites, targets, edges, captures) != WK_CAPTURED_PLAN) return out;
+    if (!source || !entry || !captures) return out;
+    if (source->root) {
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+        if (source->incumbent || source->receiver || source->borrow.live ||
+            source->borrow.stamp.incarnation || source->borrow.stamp.ordinal) return out;
+        /* The exact live issuer, grant, target and entry are all checked
+         * under G immediately before take, NOT inferred from this shape. */
+#else
+        return out;
+#endif
+    } else if (!source->incumbent ||
+               !wk_turn_matches_v1(source->receiver, source->borrow, WK_V1_CLAIMED))
+        return out;
+
+    if (wk_resume_plan(sites, targets, edges, captures) != WK_CAPTURED_PLAN) return out;
 
     WkPrepared prepared = {WK_NO_WORK, 0}; /* never borrow caller storage */
     out.status = wk_exec_prepare(WK_RESUME, &prepared);

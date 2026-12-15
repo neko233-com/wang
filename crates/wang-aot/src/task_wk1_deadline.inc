@@ -2,9 +2,10 @@
  * deadline_runtime_fs.inc after its existing declarations (including
  * deadline_queue.inc ONCE, FsDeadline, fs_deadlines, active, probe).
  * Include after the single graph + terminal + ready + invoke, FS v2
- * custody and task_wk1_fs_entry_v2.inc. No root, PC0/W5, Case or Serial.
+ * custody and task_wk1_fs_entry_v2.inc. No PC0/W5, Case or Serial.
  *
- * One scheduling right: a genuine synchronous CLAIMED Join worker.
+ * One scheduling right: a genuine synchronous CLAIMED Join worker, or
+ * in the isolated generated TU a single process-entry timer site.
  * One completion right: the actual service thread, after the publisher
  * barrier. No worker TLS on it; no retained frame or stack capability.
  */
@@ -62,6 +63,26 @@ typedef struct {
     WkBatch rejection;
 } WkTimerService;
 static WkTimerService wk_timer;
+
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+static int wk_root_timer_locked_v2(const WkFsJoinSourceV2 *, WkI64);
+static void wk_root_record_timer_locked_v2(WkTask *, WkU64);
+static int wk_root_target_locked_v2(const WkTask *, WkU64);
+#endif
+
+/* A root has no parent debt. Require the exact registered, process-
+ * lifetime timer instead, including its originating service generation.
+ * This is also used after unlink, when a worker parent may be terminal. */
+static int wk_timer_origin_locked(const WkTask *task, const WkTask *parent, WkU64 epoch) {
+    if (!task) return 0;
+    if (parent) return 1;
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+    return wk_root_target_locked_v2(task, epoch);
+#else
+    (void)epoch;
+    return 0;
+#endif
+}
 
 typedef char WkTimerNodeFits[(sizeof(WkTimerNode) <= 256 &&
     FS_DEADLINE_MAX_COUNT == 256 && FS_DEADLINE_MAX_DELAY == 60000) ? 1 : -1];
@@ -172,7 +193,8 @@ static int wk_timer_queue_locked(WkU64 epoch) {
         post->phase < WK_TIMER_EMPTY || post->phase > WK_TIMER_NOTIFY) return 0;
     unsigned left = fs_deadline_active;
     if (post->phase != WK_TIMER_EMPTY) {
-        if (!left || post->epoch != epoch || !post->task || !post->parent) return 0;
+        if (!left || post->epoch != epoch ||
+            !wk_timer_origin_locked(post->task, post->parent, epoch)) return 0;
         --left;
     }
     WkU64 previous = 0;
@@ -180,10 +202,11 @@ static int wk_timer_queue_locked(WkU64 epoch) {
         WkTimerNode *node = (WkTimerNode *)(FsDeadline *)link;
         WkTask *task = node->native.task;
         if (!left || link->due_ms < previous || node->epoch != epoch ||
-            !task || !node->parent || task == post->task || task->parent != node->parent ||
+            !wk_timer_origin_locked(task, node->parent, epoch) ||
+            task == post->task || task->parent != node->parent ||
             task->body_finished || task->done || task->children || task->thread ||
             task->entry || task->ctx || task->tok || task->detached || task->fallible ||
-            !node->parent->children || node->parent->done) return 0;
+            (node->parent && (!node->parent->children || node->parent->done))) return 0;
         --left;
         previous = link->due_ms;
     }
@@ -194,7 +217,8 @@ static int wk_timer_queue_locked(WkU64 epoch) {
  * The body can neither spawn nor wait. The parent may meanwhile have lost
  * its physical worker, been rearmed, or be waiting for this last child. */
 static int wk_timer_body_locked(WkTask *task, WkTask *parent) {
-    return task && parent && task->parent == parent && !task->entry &&
+    return wk_timer_origin_locked(task, parent, task == wk_timer.rejected ? 0 : wk_timer.epoch) &&
+        task->parent == parent && !task->entry &&
         !task->thread && !task->ctx && !task->tok && !task->worker_id &&
         !task->children && !task->child_failed && !task->child_cancelled &&
         !task->body_failed && !task->fallible && !task->deadline_reason &&
@@ -238,16 +262,21 @@ static WkFsTimerV2 wk_timer_take_locked(const WkFsJoinSourceV2 *source, WkTask *
                                         WkTask *task, WkTimerNode *node, WkI64 delay,
                                         WkStatus allocation) {
     WkFsTimerV2 out = {WK_CALLER_OWNS, 0, wk_fs_contract(), 0, 0};
-    if (!task || !wk_fs_join_source_locked_v2(source, parent) ||
-        !wk_terminal_chain_locked(parent) || !wk_terminal_debt_locked(parent) ||
-        parent->children == ~(WkU64)0 || wk_fs_quarantine_v2 ||
+    int authorized = fs_live_resume >= 1 && wk_fs_join_source_locked_v2(source, parent) &&
+        wk_terminal_chain_locked(parent) && wk_terminal_debt_locked(parent) &&
+        parent->children != ~(WkU64)0;
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+    if (source && source->root)
+        authorized = !parent && wk_root_timer_locked_v2(source, delay);
+#endif
+    if (!task || !authorized || wk_fs_quarantine_v2 ||
         wk_timer.state == WK_TIMER_HELD || wk_timer.rejected ||
         wk_batch_pending(&wk_timer.rejection) ||
-        fs_live_resume < 1 || fs_pending_workers == 0x7fffffffffffffffll ||
-        !wk_deadline_counts_locked() || !wk_terminal_inventory_locked(0, 0, 0, 1) ||
+        fs_pending_workers == 0x7fffffffffffffffll ||
+        !wk_deadline_counts_locked() || !wk_terminal_inventory_locked(0, 0, 0, parent ? 1u : 0u) ||
         wk_find_task_locked((WkI64)(WkU64)task)) return out;
 
-    /* Successful exact TLS read and CLAIMED parent above, not guessed
+    /* Verified issuer with a successful exact TLS read, not guessed
      * startup. A pre-cancelled parent still owns this legitimate timer. */
     FsDeadlineReason reason = wk_timer_admission(delay, node != 0, fs_deadline_active, 1);
     out.status = allocation;
@@ -256,10 +285,14 @@ static WkFsTimerV2 wk_timer_take_locked(const WkFsJoinSourceV2 *source, WkTask *
         if (out.status.site != WK_SITE_OK) reason = FS_DEADLINE_UNAVAILABLE;
     }
 
-    ++parent->children;
+    if (parent) ++parent->children;
     task->parent = parent;
     task->registry_next = fs_task_registry;
     fs_task_registry = task;
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+    if (source->root)
+        wk_root_record_timer_locked_v2(task, reason == FS_DEADLINE_NONE ? wk_timer.epoch : 0);
+#endif
     out.task = task;
     if (reason != FS_DEADLINE_NONE) {
         /* No intervening unlock: this fresh leaf has no waiters and
