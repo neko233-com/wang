@@ -1174,6 +1174,7 @@ struct AotCompiler<'a> {
     retained_by: BTreeMap<String, RetainedBy>,
     program: &'a CheckedProject,
     checked_leaf_workers: HashSet<&'a str>,
+    checked_leaf_frames: HashSet<&'a str>,
     root_plan: Option<checked_root::RootPlan>,
     hosted_win64_leaf: bool,
     self_link_win64: bool,
@@ -1247,9 +1248,14 @@ impl<'a> AotCompiler<'a> {
         {
             return Err("checked ordinary task leaves require the default Windows x64 MSVC self-linker".into());
         }
-        let checked_leaf_workers = if local_win64 && !hosted_win64_leaf {
-            program.checked_task_leaf_workers().map(|(key, _)| key).collect()
-        } else { HashSet::new() };
+        let (checked_leaf_workers, checked_leaf_frames) = if local_win64 && !hosted_win64_leaf {
+            (
+                program.checked_task_leaf_workers().map(|(key, _)| key).collect(),
+                program.checked_task_leaf_frames().collect(),
+            )
+        } else {
+            (HashSet::new(), HashSet::new())
+        };
         if program.uses_channel_pair_select()
             && (cross
                 || target.operating_system != OperatingSystem::Windows
@@ -1307,6 +1313,7 @@ impl<'a> AotCompiler<'a> {
         let mut compiler = Self {
             program,
             checked_leaf_workers,
+            checked_leaf_frames,
             hosted_win64_leaf,
             self_link_win64: local_win64 && !hosted_win64_leaf,
             root_plan: None,
@@ -1562,7 +1569,7 @@ impl<'a> AotCompiler<'a> {
         let cancel_bb = builder.create_block();
         state.cancel_block = Some(cancel_bb);
         state.fallible_task_frame = self.program.may_unwind_fallible_task(&f.key)
-            || self.checked_leaf_workers.contains(f.key.as_str());
+            || self.checked_leaf_frames.contains(f.key.as_str());
         state.dense_i32 = self.self_link_win64 && self.runtime.dense_i32.is_some()
             && !self.test_mode && !state.fallible_task_frame && resume.is_none()
             && self.program.continuation(&f.key).is_none();
@@ -7805,6 +7812,84 @@ mod tests {
         let exit = destinations(jump)[0].block(&body.dfg.value_lists);
         assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return);
     }
+
+    #[test]
+    fn checked_ordinary_helper_failure_checks_before_later_operand_and_releases_owner() {
+        use cranelift_codegen::ir::{ExternalName, Inst, InstructionData, Opcode, ValueDef};
+
+        let build = in_memory_build(include_str!(
+            "../../../tests/fixtures/checked-task-helper-failure.wang"
+        ));
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        assert!(compiler.checked_leaf_workers.contains("m0::worker"));
+        assert!(!compiler.checked_leaf_workers.contains("m0::gate"));
+        assert!(compiler.checked_leaf_frames.contains("m0::gate"));
+        let f = compiler.program.functions["m0::worker"].clone();
+        let (id, sig) = compiler.funcs["m0::worker"].clone();
+        let mut body = cranelift_codegen::ir::Function::with_name_signature(
+            UserFuncName::user(0, id.as_u32()), sig,
+        );
+        let mut context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut body, &mut context);
+        compiler.compile_function_body(&mut builder, &mut FnState::new(), &f, None).unwrap();
+        builder.seal_all_blocks();
+        builder.finalize(compiler.module.target_config());
+
+        let bound = |id| match id {
+            RuntimeId::Slot(slot) => compiler.runtime.imports[slot].bound.unwrap(),
+            RuntimeId::Bound(id) => id,
+        };
+        let own = bound(compiler.runtime.own_call);
+        let pending = bound(compiler.runtime.task_failure_pending);
+        let helper = compiler.funcs["m0::gate"].0;
+        let late = compiler.funcs["m0::late_operand"].0;
+        let calls = |inst: Inst, id: FuncId| match &body.dfg.insts[inst] {
+            InstructionData::Call { func_ref, .. } => match &body.dfg.ext_funcs[*func_ref].name {
+                ExternalName::User(name) => body.params.user_named_funcs()[*name].index == id.as_u32(),
+                _ => false,
+            },
+            _ => false,
+        };
+        let own_op = |inst: Inst| {
+            if !calls(inst, own) { return None; }
+            let ValueDef::Result(value, _) = body.dfg.value_def(body.dfg.inst_args(inst)[0]) else {
+                return None;
+            };
+            match body.dfg.insts[value] {
+                InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(imm.bits()),
+                _ => None,
+            }
+        };
+        let mut allocations = body.layout.blocks().flat_map(|b| body.layout.block_insts(b))
+            .filter(|&inst| own_op(inst) == Some(220));
+        let first = allocations.next().unwrap();
+        let later = allocations.next().unwrap();
+        assert!(allocations.next().is_none());
+        let probe = body.layout.blocks().find(|&b| {
+            body.layout.block_insts(b).any(|inst| calls(inst, helper))
+        }).expect("first argument invokes the resolved helper");
+        let calls_in_probe: Vec<_> = body.layout.block_insts(probe)
+            .filter(|&i| calls(i, helper) || calls(i, pending) || calls(i, late)).collect();
+        assert_eq!(calls_in_probe.len(), 2);
+        assert!(calls(calls_in_probe[0], helper));
+        assert!(calls(calls_in_probe[1], pending));
+        let destinations = |inst: Inst| body.dfg.insts[inst]
+            .branch_destination(&body.dfg.jump_tables, &body.dfg.exception_tables);
+        let term = body.layout.last_inst(probe).unwrap();
+        assert_eq!(body.dfg.insts[term].opcode(), Opcode::Brif);
+        let cleanup = destinations(term)[0].block(&body.dfg.value_lists);
+        let cleanup_calls: Vec<_> = body.layout.block_insts(cleanup).filter(|&i| calls(i, own)).collect();
+        assert_eq!(cleanup_calls.len(), 1);
+        let release = cleanup_calls[0];
+        assert_eq!(own_op(release), Some(222));
+        assert_eq!(body.dfg.resolve_aliases(body.dfg.inst_args(release)[1]), body.dfg.inst_results(first)[0]);
+        assert_ne!(body.dfg.resolve_aliases(body.dfg.inst_args(release)[1]), body.dfg.inst_results(later)[0]);
+        assert!(!body.layout.block_insts(cleanup).any(|i| calls(i, late)));
+        assert!(body.layout.blocks().any(|b| body.layout.block_insts(b).any(|i| calls(i, late))));
+        let exit = destinations(body.layout.last_inst(cleanup).unwrap())[0].block(&body.dfg.value_lists);
+        assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return);
+    }
+
 
     #[test]
     fn native_checked_sequence_membership_emits_structural_reads() {
