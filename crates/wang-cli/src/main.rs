@@ -112,7 +112,7 @@ enum Command {
     /// List checked declarations and their project-local identities.
     Symbols(inspect::Input),
     /// Inspect the checked local dependency graph and consumed lock hashes.
-    PackageGraph(inspect::Input),
+    PackageGraph(package_graph::Options),
     /// Inspect explicitly stable public symbols from checked, locked source.
     StableSymbols {
         #[command(flatten)]
