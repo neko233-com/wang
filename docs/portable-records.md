@@ -132,3 +132,21 @@ foreach ($step in 'write', 'migrate', 'read') {
 | 迁移成功及读取后 `slot.wngr` | 66 | `49926CCB68B66C276859C36B0F51CC9903AE6CFCA72C6AE342409CD49BDD9BBD` |
 
 这是可信宿主对固定升级线路的显式编排，不是一个新的 C 链式调用。失败可以报告诊断。文件写入和替换策略属于这个宿主，不证明断电持久性、并发替换回滚、外部记录来源认证或热重载。
+
+### 实测：Windows x64 进程间恢复与显式迁移
+
+C 宿主来源 `e6eacf14cd64ee57fbd4ac0c98d50ea5f6634142`，DLL 来源 `e5cff8da261f0782c28ab84284a44fd5fa6df17c`，分别固定宿主和库，不是同一源码树。两者头文件相同，`record.rs` 均为 Git blob `2be3360eb375eddc014d3550262ce7a882d814cc`。编译前发现旧核对脚本固定了资源守卫之前的三个源码标识；对照实际改动后只同步了 `engine.rs`、`ffi.rs` 和 `values.rs` 的标识，不修改输入、拒绝条件或预期字节。复用本次资源守卫的 DLL、导入库和构建依赖清单，没有为本项另编 Rust。
+
+MSVC 14.44.35207 / Windows SDK 10.0.26100.0 按上面的 C11 参数编译一次。`dumpbin /imports:wang_embed.dll` 核出 11 个实际导入：仅用 `init_checked` 初始化，另有 `eval`、`call`、`result_handle`、`value_get_key`、`value_release`、`shutdown` 和四个 `record_` 接口（`export`、`migrate`、`preflight`、`import`），以上省略 `wang_embed_` 前缀。
+
+| 阶段 | 本次 PID | 实测文件：原件 / 目标 | stdout SHA-256（含 CRLF） |
+|---|---:|---|---|
+| `write` | 122204 | 50 / 62 字节，均符合独立预期 | `4B0A03C1B2E7386FB3E10FF3529CF872D383EA4FFB8D0791208468423E453F3C` |
+| `migrate` | 103200 | 50 / 66 字节；拒绝时仍为 50 / 62 字节 | `977CEB907D1DC4F4A3B53DB89CEEC265ADC48129AC0186466CEA2CF3CB446868` |
+| `read` | 83496 | 50 / 66 字节，均未改写 | `59A67DA4C2F410C7815707E680E198EAA36712CB0C8218BF61B2B32FA43AEB18` |
+
+各进程退出后分别留存两份文件，逐字节和 SHA-256 均与上表预期一致。失败现场由宿主在同一进程内检查，不把写完后的快照当作拒绝路径的证据。第二步模板非法时，第一步已经产出了正确的 53 字节，但目标仍是原有内容，暂存文件不存在；成功时 1 号字段保留 41，3 号保留“猫”、NUL 和感叹号，4 号从 v2 继承 7（不是 v3 的 99），5 号按 v3 新 ID 取 9（不是同名旧字段的 41）。v4 直接读取后重编码为 40 字节。
+
+- 本次 `record-persist.exe` SHA-256：`62352E4D3B55AD0C1BF8BF46CEC310AB3F67C9C54D043590C0F03D6DD00509C1`。
+- `wang_embed.dll`：`99806A305119700578884C5799802BEE97C20196DFED7BBFA4D8E574E160D514`；`wang_embed.dll.lib`：`136B8F2C5A667BA5A49CEBEE586BFF891CC8BD404EBF196A5E01E99BB9774CBD`。
+- 五个 Win32 Job 均在首条指令执行前纳管，编译限 60 秒，其余各 15 秒。全部根进程退出码 0，双流 EOF，stderr 为空。三个宿主和导入检查自然清空；仅编译组在 EOF 后等 8 秒仍有已确认组内的 `vctip`，由所属 Job 回收。最后每组活动进程数均为 0。该组总收据 SHA-256：`A42C8351CBA78FB58B2C7FDB64059482642C0462BD36027C49F3C689AB1C0BF3`。
