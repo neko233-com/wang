@@ -149,6 +149,10 @@ Windows x64 自链接程序中，读流、写流、追加流和锁共用 64 个�
 | `create_temp` | `(prefix: string) -> string` | 在沙箱 `.wang-tmp` 下建唯一空文件 |
 | `symlink` | `(target: string, link: string) -> void` | 建 symlink；目标校验仍受沙箱约束 |
 
+**清单顺序。** `fs.walk("assets")` 不列出根本身。每层兄弟名按 UTF-8 字节区分大小写排序，先列目录和它的全部子项，再列下一个兄弟。例如 `a`、`a/child`、`a/next`、`a.txt`、`b`，不是把所有拼接路径一起按字节排。空目录成功返回空表；不存在的目录由 `Sys.FsWalk` 返回 `NotFound`。要自行处理错误请直接检查该信封，`fs.walk` 遇错会抛出运行时错误。
+
+Windows x64 自链接程序沿用当前代码页和根路径检查。对该根下普通、静止的目录，枚举的合法 Unicode 子名按原文输出，不合并组合字符，不进入目录重解析点。能列出某个子名，不表示其它文件操作一定能按该名字打开它。Win64 清单上限为 1,048,576 项、相对名合计 64 MiB（UTF-8，含分隔符，不含终止符）；超出返回 `IoError`。内部路径最多 1,024 个 UTF-16 代码单元（含终止符和查询所需的通配后缀），超出或子名转换失败返回 `InvalidPath`；系统可能更早拒绝。出错不交付部分清单。不是并发快照，不改变删除逻辑。[定向验收范围](../openspec/changes/enumerate-win64-walk-components/validation.md)。
+
 ### 锁
 
 | 函数 | 签名 | 说明 |
