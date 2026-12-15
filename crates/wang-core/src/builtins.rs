@@ -1444,15 +1444,49 @@ fn serve_http<H: Host>(
 fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, span: Span) -> R<Value> {
     let bounds = || err(module, span, format!("{}: byte range out of bounds", op.name()));
     let bad_args = || err(module, span, format!("invalid operands for {}", op.name()));
-    let window = |offset: i64| -> R<std::ops::Range<usize>> {
+    let window = |offset: i64, width: usize| -> R<std::ops::Range<usize>> {
         let start = usize::try_from(offset).map_err(|_| bounds())?;
-        let end = start.checked_add(SimdMemory::WIDTH).ok_or_else(bounds)?;
+        let end = start.checked_add(width).ok_or_else(bounds)?;
         Ok(start..end)
     };
+    if op.is_float32_tail() {
+        const WORD: usize = std::mem::size_of::<u32>();
+        let limit = usize::from(SimdOp::FLOAT32_TAIL_MAX);
+        let offset = |value: i64| -> R<i64> {
+            i32::try_from(value).map(i64::from).map_err(|_| bounds())
+        };
+        let width = |count: i64| -> R<usize> {
+            usize::try_from(count).ok().filter(|&count| count <= limit)
+                .map(|count| count * WORD).ok_or_else(bounds)
+        };
+        return match (memory.writes, args) {
+            (false, [Value::Bytes(data), Value::Int(offset_value), Value::Int(count)]) => {
+                let data = data.borrow();
+                let bytes = data.get(window(offset(*offset_value)?, width(*count)?)?).ok_or_else(bounds)?;
+                let mut lanes = [0.0f32; 4];
+                for (lane, raw) in lanes.iter_mut().zip(bytes.chunks_exact(WORD)) {
+                    let mut word = [0; WORD];
+                    word.copy_from_slice(raw);
+                    *lane = f32::from_bits(u32::from_le_bytes(word));
+                }
+                Ok(Value::Float32x4(Float32x4(lanes)))
+            }
+            (true, [Value::Bytes(data), Value::Int(offset_value), Value::Int(count), Value::Float32x4(v)]) => {
+                let mut data = data.borrow_mut();
+                // Validate against the logical length before any prefix write.
+                let bytes = data.get_mut(window(offset(*offset_value)?, width(*count)?)?).ok_or_else(bounds)?;
+                for (raw, lane) in bytes.chunks_exact_mut(WORD).zip(v.0) {
+                    raw.copy_from_slice(&lane.to_bits().to_le_bytes());
+                }
+                Ok(Value::Void)
+            }
+            _ => Err(bad_args()),
+        };
+    }
     match (memory.writes, args) {
         (false, [Value::Bytes(data), Value::Int(offset)]) => {
             let data = data.borrow();
-            let bytes = data.get(window(*offset)?).ok_or_else(bounds)?;
+            let bytes = data.get(window(*offset, SimdMemory::WIDTH)?).ok_or_else(bounds)?;
             let (chunks, _) = bytes.as_chunks::<4>();
             let words: [u32; 4] = std::array::from_fn(|i| u32::from_le_bytes(chunks[i]));
             Ok(match memory.element {
@@ -1468,7 +1502,7 @@ fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, sp
             };
             let mut data = data.borrow_mut();
             // Validate the entire unaligned window before touching the first byte.
-            let bytes = data.get_mut(window(*offset)?).ok_or_else(bounds)?;
+            let bytes = data.get_mut(window(*offset, SimdMemory::WIDTH)?).ok_or_else(bounds)?;
             for (dst, word) in bytes.chunks_exact_mut(4).zip(words) {
                 dst.copy_from_slice(&word.to_le_bytes());
             }

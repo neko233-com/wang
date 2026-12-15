@@ -113,7 +113,20 @@ impl AotCompiler<'_> {
                 }
             }
         }
+        if op.is_float32_tail() {
+            if !self.self_link_win64 || state.fallible_task_frame {
+                return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
+            }
+            for (arg, expected) in args.iter().zip(op.signature().0) {
+                if self.expr_type(arg.id)? != *expected {
+                    return Err(format!("AOT {} requires exact checked prefix operands", op.name()));
+                }
+            }
+        }
         let values = self.eval_args(builder, state, op.operands(args))?;
+        if op.is_float32_tail() {
+            return self.float32_tail_memory(builder, op, &values);
+        }
         if op.integer_mask_pipeline()
             && values.iter().any(|&v| builder.func.dfg.value_type(v) != types::I32X4)
         {
@@ -184,7 +197,8 @@ impl AotCompiler<'_> {
             SimdOp::Add => builder.ins().iadd(values[0], values[1]),
             SimdOp::Sub => builder.ins().isub(values[0], values[1]),
             SimdOp::Mul => builder.ins().imul(values[0], values[1]),
-            SimdOp::Load | SimdOp::Store | SimdOp::LoadFloat32 | SimdOp::StoreFloat32 => {
+            SimdOp::Load | SimdOp::Store | SimdOp::LoadFloat32 | SimdOp::StoreFloat32
+            | SimdOp::LoadFloat32Tail | SimdOp::StoreFloat32Tail => {
                 unreachable!("memory handled through checked descriptor")
             }
             SimdOp::Lane(index) => signed_lane(builder, values[0], index),
@@ -271,6 +285,147 @@ impl AotCompiler<'_> {
         Ok(builder.block_params(done)[0])
     }
 
+    fn float32_tail_memory(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        op: SimdOp,
+        operands: &[Value],
+    ) -> Result<Value, String> {
+        let (data, offset, count, input) = match (op, operands) {
+            (SimdOp::LoadFloat32Tail, &[data, offset, count]) => (data, offset, count, None),
+            (SimdOp::StoreFloat32Tail, &[data, offset, count, value]) => {
+                (data, offset, count, Some(value))
+            }
+            _ => return Err(format!("AOT invalid prefix operands for {}", op.name())),
+        };
+        if [data, offset, count].into_iter().any(|v| builder.func.dfg.value_type(v) != types::I64)
+            || input.is_some_and(|v| builder.func.dfg.value_type(v) != types::F32X4)
+        {
+            return Err(format!("AOT invalid prefix carriers for {}", op.name()));
+        }
+
+        let invalid = builder.create_block();
+        let inspect_len = builder.create_block();
+        let range_ok = builder.create_block();
+        let empty = builder.create_block();
+        let inspect_pointer = builder.create_block();
+        let dispatch = builder.create_block();
+        let accesses: [_; 4] = std::array::from_fn(|_| builder.create_block());
+        let done = builder.create_block();
+        let result_ty = if input.is_some() { types::I64 } else { types::F32X4 };
+        builder.append_block_param(done, result_ty);
+
+        let has_header = builder.ins().icmp_imm_s(IntCC::NotEqual, data, 0);
+        let valid_offset = builder.ins().icmp_imm_s(
+            IntCC::UnsignedLessThanOrEqual, offset, i64::from(i32::MAX),
+        );
+        let valid_count = builder.ins().icmp_imm_s(
+            IntCC::UnsignedLessThanOrEqual, count, i64::from(SimdOp::FLOAT32_TAIL_MAX),
+        );
+        let indices_ok = builder.ins().band(valid_offset, valid_count);
+        let checked_header = builder.ins().band(has_header, indices_ok);
+        builder.ins().brif(checked_header, inspect_len, &[], invalid, &[]);
+
+        builder.switch_to_block(inspect_len);
+        // The second word is the logical byte length. Capacity is never
+        // consulted, and the count was proved in 0..=4 before multiplying.
+        let len = builder.ins().load(types::I64, MemFlagsData::new(), data, 8);
+        let width = builder.ins().ishl_imm(count, 2);
+        let enough = builder.ins().icmp(IntCC::SignedGreaterThanOrEqual, len, width);
+        let last = builder.ins().isub(len, width);
+        let fits = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, offset, last);
+        let inside = builder.ins().band(enough, fits);
+        builder.ins().brif(inside, range_ok, &[], invalid, &[]);
+
+        builder.switch_to_block(range_ok);
+        let is_empty = builder.ins().icmp_imm_s(IntCC::Equal, count, 0);
+        builder.ins().brif(is_empty, empty, &[], inspect_pointer, &[]);
+
+        builder.switch_to_block(empty);
+        // An empty prefix is valid at logical end, including an empty bytes
+        // buffer. Do not read its payload pointer or form a payload address.
+        let zero = zero_value(builder, result_ty);
+        builder.ins().jump(done, &[BlockArg::Value(zero)]);
+
+        builder.switch_to_block(inspect_pointer);
+        let ptr = builder.ins().load(types::I64, MemFlagsData::new(), data, 0);
+        let present = builder.ins().icmp_imm_s(IntCC::NotEqual, ptr, 0);
+        builder.ins().brif(present, dispatch, &[], invalid, &[]);
+
+        builder.switch_to_block(invalid);
+        self.emit_fail(builder, &format!("{}: byte range out of bounds", op.name()))?;
+        // The native test reporter can return from wang_fail.
+        let failed = zero_value(builder, result_ty);
+        builder.ins().jump(done, &[BlockArg::Value(failed)]);
+
+        builder.switch_to_block(dispatch);
+        let address = builder.ins().iadd(ptr, offset);
+        // The exact positive lane count picks one already bounded access
+        // block. A short prefix never loads a whole vector and masks it later.
+        for (i, &access) in accesses.iter().take(3).enumerate() {
+            let next = if i == 2 { accesses[3] } else { builder.create_block() };
+            let matches = builder.ins().icmp_imm_s(IntCC::Equal, count, i as i64 + 1);
+            builder.ins().brif(matches, access, &[], next, &[]);
+            if i != 2 {
+                builder.switch_to_block(next);
+            }
+        }
+
+        // Little endian and deliberately unaligned; no notrap on payload
+        // accesses. A width below four uses only the addressed bytes and
+        // produces a 128-bit register, not an allocated or scalarized value.
+        let flags = MemFlagsData::new().with_endianness(Endianness::Little);
+        for (i, access) in accesses.into_iter().enumerate() {
+            builder.switch_to_block(access);
+            let lanes = i + 1;
+            let value = if let Some(input) = input {
+                match lanes {
+                    1 => {
+                        let words = builder.ins().bitcast(types::I32X4, flags, input);
+                        let first = builder.ins().extractlane(words, 0);
+                        builder.ins().store(flags, first, address, 0);
+                    }
+                    2 | 3 => {
+                        let pairs = builder.ins().bitcast(types::I64X2, flags, input);
+                        let first_two = builder.ins().extractlane(pairs, 0);
+                        builder.ins().store(flags, first_two, address, 0);
+                        if lanes == 3 {
+                            let words = builder.ins().bitcast(types::I32X4, flags, input);
+                            let third = builder.ins().extractlane(words, 2);
+                            builder.ins().store(flags, third, address, 8);
+                        }
+                    }
+                    4 => { builder.ins().store(flags, input, address, 0); }
+                    _ => unreachable!("four private prefix blocks"),
+                }
+                builder.ins().iconst(types::I64, 0)
+            } else {
+                match lanes {
+                    1 => {
+                        let first = builder.ins().load(types::I32, flags, address, 0);
+                        let words = builder.ins().scalar_to_vector(types::I32X4, first);
+                        builder.ins().bitcast(types::F32X4, flags, words)
+                    }
+                    2 | 3 => {
+                        let first_two = builder.ins().load(types::I64, flags, address, 0);
+                        let mut pairs = builder.ins().scalar_to_vector(types::I64X2, first_two);
+                        if lanes == 3 {
+                            let third = builder.ins().load(types::I32, flags, address, 8);
+                            let third_and_zero = builder.ins().uextend(types::I64, third);
+                            pairs = builder.ins().insertlane(pairs, third_and_zero, 1);
+                        }
+                        builder.ins().bitcast(types::F32X4, flags, pairs)
+                    }
+                    4 => builder.ins().load(types::F32X4, flags, address, 0),
+                    _ => unreachable!("four private prefix blocks"),
+                }
+            };
+            builder.ins().jump(done, &[BlockArg::Value(value)]);
+        }
+        builder.switch_to_block(done);
+        Ok(builder.block_params(done)[0])
+    }
+
     pub(super) fn vector_string(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -295,6 +450,124 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn float32_tail_accesses_are_bounded_before_any_payload_load_or_store() {
+        use cranelift_codegen::dominator_tree::DominatorTree;
+        use cranelift_codegen::flowgraph::ControlFlowGraph;
+        use cranelift_codegen::ir::{Block, Function, InstructionData, Opcode, ValueDef};
+        use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
+
+        let build = crate::tests::in_memory_build(r#"
+            fn read_tail(b: bytes, i: int32, n: int32) -> float32x4 {
+                return Simd.LoadFloat32Tail(b, i, n);
+            }
+            fn write_tail(b: bytes, i: int32, n: int32, v: float32x4) {
+                Simd.StoreFloat32Tail(b, i, n, v);
+            }
+            fn main() {
+                let b = Bytes.New(17);
+                let v = read_tail(b, 1, 4);
+                write_tail(b, 1, 3, v);
+            }
+        "#);
+        let branches = |body: &Function, block: Block| {
+            let last = body.layout.last_inst(block).expect("terminated prefix block");
+            let InstructionData::Brif { blocks, .. } = body.dfg.insts[last] else {
+                panic!("expected checked prefix branch in {block:?}");
+            };
+            blocks.map(|target| target.block(&body.dfg.value_lists))
+        };
+
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        for (name, writes) in [("read_tail", false), ("write_tail", true)] {
+            let key = format!("m{}::{name}", build.program.entry);
+            let f = compiler.program.functions[&key].clone();
+            let (id, sig) = compiler.funcs[&key].clone();
+            let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
+            let mut context = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut body, &mut context);
+            compiler.compile_function_body(&mut builder, &mut FnState::new(), &f, None).unwrap();
+            builder.seal_all_blocks();
+            builder.finalize(compiler.module.target_config());
+
+            let mut headers = Vec::new();
+            let mut payloads = HashMap::new();
+            for block in body.layout.blocks() {
+                let mut accesses = Vec::new();
+                for inst in body.layout.block_insts(block) {
+                    let (value, addr, flags, offset, store) = match body.dfg.insts[inst] {
+                        InstructionData::Load { arg, flags, offset, .. } => {
+                            (body.dfg.inst_results(inst)[0], arg, flags, offset, false)
+                        }
+                        InstructionData::Store { args: [value, addr], flags, offset, .. } => {
+                            (value, addr, flags, offset, true)
+                        }
+                        _ => continue,
+                    };
+                    let ty = body.dfg.value_type(value);
+                    let offset = i32::from(offset);
+                    let flags = body.dfg.mem_flags[flags];
+                    if flags.explicit_endianness().is_none() {
+                        assert!(!store && ty == types::I64 && matches!(offset, 0 | 8));
+                        headers.push((block, offset));
+                        continue;
+                    }
+                    assert_eq!(flags.explicit_endianness(), Some(Endianness::Little));
+                    assert!(!flags.aligned() && !flags.notrap());
+                    assert_eq!(store, writes);
+                    let ValueDef::Result(add, _) = body.dfg.value_def(addr) else {
+                        panic!("payload address not computed after checks");
+                    };
+                    assert_eq!(body.dfg.insts[add].opcode(), Opcode::Iadd);
+                    accesses.push((ty, offset));
+                }
+                if !accesses.is_empty() {
+                    assert!(payloads.insert(block, accesses).is_none());
+                }
+            }
+            assert_eq!(headers.len(), 2, "no capacity header read");
+            let len = headers.iter().find(|(_, off)| *off == 8).unwrap().0;
+            let ptr = headers.iter().find(|(_, off)| *off == 0).unwrap().0;
+
+            let [range_ok, invalid] = branches(&body, len);
+            let [zero, positive] = branches(&body, range_ok);
+            assert_eq!(positive, ptr, "zero must not even inspect the payload pointer");
+            let [dispatch, missing] = branches(&body, ptr);
+            assert_eq!(missing, invalid, "one common non-writing failure edge");
+            assert!(!payloads.contains_key(&zero) && !payloads.contains_key(&invalid));
+
+            let graph = ControlFlowGraph::with_function(&body);
+            let dom = DominatorTree::with_function(&body, &graph);
+            let mut next = dispatch;
+            assert_eq!(payloads.len(), 4);
+            for expected in [
+                vec![(types::I32, 0)], vec![(types::I64, 0)],
+                vec![(types::I64, 0), (types::I32, 8)], vec![(types::F32X4, 0)],
+            ] {
+                let block = if expected[0].0 == types::F32X4 {
+                    next
+                } else {
+                    let [access, rest] = branches(&body, next);
+                    next = rest;
+                    access
+                };
+                assert!(dom.dominates(dispatch, block, &body.layout));
+                assert_eq!(payloads.remove(&block).expect("exact count access"), expected);
+            }
+            assert!(payloads.is_empty());
+        }
+
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(object.architecture(), Architecture::X86_64);
+        for name in ["read_tail", "write_tail"] {
+            let symbol = symbol_for(&format!("m{}::{name}", build.program.entry));
+            assert!(object.symbols().any(|s| s.is_definition() && s.name().ok() == Some(symbol.as_str())));
+        }
+    }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
