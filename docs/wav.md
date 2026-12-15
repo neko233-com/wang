@@ -47,4 +47,12 @@ fn main() {
 - 依次检查 `invalid_limit`、`unsupported_format`（声道数）、`invalid_rate`、`invalid_frames`（负值）、`too_large`（超过 int32）、`invalid_window`、`byte_limit`。失败时 `ok=false`，code 指明原因，data 为空，不分配整段输出。max_bytes 包括 44 字节头。
 - 成功时 `ok=true`、`code=""`，独立 data 只包含 RIFF/WAVE、16 字节 fmt 和 data。原样复制指定的 PCM 字节，不保留附加元数据。输出大小受调用者预算和宿主可用内存约束，预算并不是进程峰值上限。
 
+## 从资源窗口直接提取一个声道
+
+`extract_channel_pcm16(data, offset, length, first_frame, frames, channel, max_frames, max_chunks, max_bytes) -> Encoded`。输入是与 `inspect_pcm16` 相同的完整 WAVE 窗口，不接收已经取出的 `Info` 或裸 PCM。`first_frame`、`channel` 都从零开始；`frames` 是要提取的数量。单声道只能取 0，双声道按 0 左、1 右。零帧可以从原轨末尾提取，仍要求合法声道。
+
+先拒负的输出限额，再完整检查原始 WAVE，直到最后一个块。`max_frames` 限制整个输入轨道，不是所选片段；`max_chunks` 也包括输出所不需要的块。原格式错误保持原 code；非法声道返回 `invalid_channel`，非法子范围返回 `invalid_frames`。`max_bytes` 包括 44 字节头；失败 `ok=false` 且不返回部分负载，限额不足可原样重试。
+
+成功复制各帧的选定样本到同一份最终输出缓冲，不分配片段大小的临时 PCM。样本的两个原字节和采样率不变，输出是独立的标准 PCM16 单声道 WAVE，不保留输入的附加块。不修改或长期持有输入；调用期间不得从其他任务修改它。空片段只写头，不读取样本。此接口不做混音、转换或播放。
+
 新增内置导入名 `wav`。如已有同名外部依赖，修改 `wang.toml` 的依赖键并同步更新导入和限定名。[Windows x64 局部证据](../openspec/changes/exchange-bounded-pcm16-wave/verification.md)，未验其他平台或 Wasm。

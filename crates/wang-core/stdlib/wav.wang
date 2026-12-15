@@ -107,17 +107,8 @@ pub fn encoded_len_pcm16(frames: int32, channels: int32) -> int32 {
     return 44 + frames * width;
 }
 
-pub fn encode_pcm16(pcm: bytes, offset: int32, frames: int32, channels: int32, sample_rate: int32, max_bytes: int32) -> Encoded {
-    if (max_bytes < 0) { return rejected("invalid_limit"); }
-    if (channels != 1 && channels != 2) { return rejected("unsupported_format"); }
-    if (!valid_format(channels as int64, sample_rate as int64)) { return rejected("invalid_rate"); }
-    if (frames < 0) { return rejected("invalid_frames"); }
-    let total = encoded_len_pcm16(frames, channels);
-    if (total < 0) { return rejected("too_large"); }
+fn new_pcm16_output(total: int32, channels: int32, sample_rate: int32) -> bytes {
     let size = total - 44;
-    if (offset < 0 || offset > pcm.Len() - size) { return rejected("invalid_window"); }
-    if (total > max_bytes) { return rejected("byte_limit"); }
-
     let out = Bytes.New(total);
     binary.copy(out, 0, b"RIFF", 0, 4);
     binary.write_le(out, 4, 4, total - 8);
@@ -132,6 +123,49 @@ pub fn encode_pcm16(pcm: bytes, offset: int32, frames: int32, channels: int32, s
     binary.write_le(out, 34, 2, 16);
     binary.copy(out, 36, b"data", 0, 4);
     binary.write_le(out, 40, 4, size);
+    return out;
+}
+
+pub fn encode_pcm16(pcm: bytes, offset: int32, frames: int32, channels: int32, sample_rate: int32, max_bytes: int32) -> Encoded {
+    if (max_bytes < 0) { return rejected("invalid_limit"); }
+    if (channels != 1 && channels != 2) { return rejected("unsupported_format"); }
+    if (!valid_format(channels as int64, sample_rate as int64)) { return rejected("invalid_rate"); }
+    if (frames < 0) { return rejected("invalid_frames"); }
+    let total = encoded_len_pcm16(frames, channels);
+    if (total < 0) { return rejected("too_large"); }
+    let size = total - 44;
+    if (offset < 0 || offset > pcm.Len() - size) { return rejected("invalid_window"); }
+    if (total > max_bytes) { return rejected("byte_limit"); }
+
+    let out = new_pcm16_output(total, channels, sample_rate);
     binary.copy(out, 44, pcm, offset, size);
+    return new Encoded { ok: true, code: "", data: out };
+}
+
+// Extract one channel directly into the final mono RIFF/WAVE bytes.
+// The source is checked here rather than accepting a possibly stale Info.
+pub fn extract_channel_pcm16(data: bytes, offset: int32, length: int32, first_frame: int32, frames: int32, channel: int32, max_frames: int32, max_chunks: int32, max_bytes: int32) -> Encoded {
+    if (max_bytes < 0) { return rejected("invalid_limit"); }
+    let info = inspect_pcm16(data, offset, length, max_frames, max_chunks);
+    if (!info.ok) { return rejected(info.code); }
+    if (channel < 0 || channel >= info.channels) { return rejected("invalid_channel"); }
+    if (first_frame < 0 || frames < 0 || first_frame > info.frames || frames > info.frames - first_frame) {
+        return rejected("invalid_frames");
+    }
+    let total = encoded_len_pcm16(frames, 1);
+    if (total < 0) { return rejected("too_large"); }
+    if (total > max_bytes) { return rejected("byte_limit"); }
+
+    let out = new_pcm16_output(total, 1, info.sample_rate);
+    if (frames > 0) {
+        // A nonempty checked slice implies this sample and every complete row
+        // fit the original PCM window. Do not compute a sample address for an
+        // empty clip at the end, especially for channel 1.
+        let stride = info.channels * 2;
+        let start = info.pcm_offset + first_frame * stride + channel * 2;
+        if (!binary.copy_rows(out, 44, 2, data, start, stride, 2, frames)) {
+            return rejected("invalid_window");
+        }
+    }
     return new Encoded { ok: true, code: "", data: out };
 }
