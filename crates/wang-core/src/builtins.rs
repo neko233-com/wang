@@ -1938,13 +1938,14 @@ pub(crate) fn apply_assertion<H: Host>(
     vm: &mut Vm<H>,
     failure: AssertionFailure,
     args: &[Value],
+    checked_class_equal: Option<bool>,
     module: usize,
     span: Span,
 ) -> R<Value> {
     let left = arg(args, 0, module, span)?;
     let (predicate, comparison) = if let Some(op) = failure.comparison_operator() {
         let right = arg(args, 1, module, span)?;
-        (values_equal(&left, &right), Some((op, right)))
+        (checked_class_equal.unwrap_or_else(|| values_equal(&left, &right)), Some((op, right)))
     } else {
         (as_bool(&left, module, span)?, None)
     };
@@ -1978,7 +1979,7 @@ pub fn call_builtin<H: Host>(
     // The embedding builtin adapter takes evaluated values, but uses the
     // same typed assertion decision as an ordinary checked call.
     if let Some(failure) = AssertionFailure::from_builtin(name) {
-        return apply_assertion(vm, failure, &args, module, span);
+        return apply_assertion(vm, failure, &args, None, module, span);
     }
     match name {
         "Ptr.Null" | "Ptr.Alloc" | "Ptr.Free" | "Ptr.Add" | "Ptr.Cast" | "Ptr.IsNull"

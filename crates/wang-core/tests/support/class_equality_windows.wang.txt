@@ -1,0 +1,29 @@
+class Quote {
+    cents: int32;
+    taxable: bool;
+}
+
+var marks: int32 = 0;
+
+fn mark(value: int32, step: int32) -> int32 {
+    marks = marks * 10 + step;
+    return value;
+}
+
+fn main() {
+    let first = new Quote { cents: -19, taxable: true };
+    let duplicate = new Quote { taxable: true, cents: -19 };
+    let untaxed = new Quote { cents: -19, taxable: false };
+    let repriced = new Quote { cents: -18, taxable: true };
+    let alias = first;
+    let alias_again = alias;
+    Io.Println(first == duplicate);
+    Io.Println(first != untaxed);
+    Io.Println(alias_again == first);
+    AssertEq(alias_again, duplicate);
+    AssertNe(first, repriced);
+
+    let ordered = (new Quote { cents: mark(-19, 1), taxable: true }) == (new Quote { taxable: true, cents: mark(-19, 2) });
+    Assert(ordered);
+    Io.Println(marks);
+}

@@ -21,7 +21,7 @@ use crate::ast::*;
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::host::Host;
 use crate::ir::{
-    executable_body, Body, Call, CallTarget, ConstructorPlan, FieldPlan, FloatRelation, IndexKind,
+    executable_body, Body, Call, CallTarget, ClassEqualityPlan, ConstructorPlan, FieldPlan, FloatRelation, IndexKind,
     IndexOutOfBounds, IndexPlan, Instruction, IntegerArithmeticError, Jump, MatchPlan, NumericTrap,
     PatternPlan, Place, SequenceEqualityPlan, SequenceKind, SequenceLiteralPlan, Statement, StoreValue, TextOperand,
     DynamicFixedFieldIndex, FixedFieldIndex, TextPlan, ValueFieldKind,
@@ -2384,6 +2384,11 @@ impl<H: Host> Vm<H> {
                         let lhs = self.eval(module, scopes, left)?;
                         let rhs = self.eval(module, scopes, right)?;
                         if matches!(bin, BinOp::Eq | BinOp::Ne) {
+                            if let Some(plan) = self.project.as_deref().and_then(|project| {
+                                ClassEqualityPlan::lower(project, expr).ok().flatten()
+                            }) {
+                                return Ok(Value::Bool(plan.evaluate(&lhs, &rhs)));
+                            }
                             let plan = self.project.as_deref().and_then(|project| {
                                 // Other shapes still use VM dynamic equality; only native
                                 // lowering must reject an unsupported concrete shape.
@@ -2692,7 +2697,12 @@ impl<H: Host> Vm<H> {
         let span = expr.span;
         if let Some(assertion) = plan.assertion().map_err(|why| RuntimeError::new(module, span, why))? {
             let values = self.eval_args(module, scopes, assertion.operands())?;
-            return crate::builtins::apply_assertion(self, assertion.failure, &values, module, span);
+            let class_equal = self.project.as_deref().and_then(|project| {
+                let [left, right] = values.as_slice() else { return None };
+                ClassEqualityPlan::lower(project, expr).ok().flatten()
+                    .map(|plan| plan.evaluate(left, right))
+            });
+            return crate::builtins::apply_assertion(self, assertion.failure, &values, class_equal, module, span);
         }
         match plan.target {
             CallTarget::Function { module: target, name, .. }
