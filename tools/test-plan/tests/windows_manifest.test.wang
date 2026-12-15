@@ -1,0 +1,21 @@
+import "../src/windows_manifest.wang" as files;
+
+@test
+fn valid_utf8_preserves_a_discovered_identity() {
+    let raw = Crypto.HexDecodeBytes("7b2266696c65223a22e6b58be8af952e77616e67227d");
+    let result = files.decode_utf8(raw);
+    Assert(result.ok);
+    AssertEq(Json.AsString(Json.Get(result.value, "file")), "测试.wang");
+}
+
+@test
+fn malformed_utf8_is_refused_before_json_or_substitution() {
+    // Invalid continuation in a quoted value, then a truncated final scalar.
+    let invalid = files.decode_utf8(Crypto.HexDecodeBytes("7b2266696c65223a22c328227d"));
+    let truncated = files.decode_utf8(Crypto.HexDecodeBytes("7b2266696c65223a22e6b5"));
+    Assert(!invalid.ok && !truncated.ok);
+    AssertEq(invalid.kind, "InvalidUtf8");
+    AssertEq(truncated.kind, "InvalidUtf8");
+    AssertEq(Json.Stringify(invalid.value), "null");
+    AssertEq(Json.Stringify(truncated.value), "null");
+}

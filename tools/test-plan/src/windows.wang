@@ -1,0 +1,23 @@
+import os;
+import "cli.wang" as cli;
+import "windows_manifest.wang" as files;
+
+fn main() {
+    let selection = cli.options(os.args());
+    if (!selection.ready) { return; }
+    let current = files.read(selection.current);
+    if (!current.ok) {
+        cli.reject("cannot read " + selection.current + ": " + current.kind);
+        return;
+    }
+    var prior = Json.Null();
+    if (selection.compare) {
+        let baseline = files.read(selection.baseline);
+        if (!baseline.ok) {
+            cli.reject("cannot read " + selection.baseline + ": " + baseline.kind);
+            return;
+        }
+        prior = baseline.value;
+    }
+    cli.render(selection, current.value, prior);
+}

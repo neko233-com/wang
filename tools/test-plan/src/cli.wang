@@ -1,0 +1,47 @@
+import flags;
+import os;
+import "inventory.wang" as inventory;
+
+pub class Selection {
+    ready: bool;
+    current: string;
+    baseline: string;
+    compare: bool;
+    allow_empty: bool;
+}
+
+pub fn reject(message: string) {
+    os.stdio_write("stderr", "wang-test-plan: " + message + "\n");
+    os.exit(2);
+}
+
+fn skipped() -> Selection {
+    return new Selection { ready: false, current: "", baseline: "", compare: false, allow_empty: false };
+}
+
+pub fn options(argv: List<string>) -> Selection {
+    let p = flags.parser("wang-test-plan [options] CURRENT.json");
+    p.flag("help", "h", "Show this help");
+    p.flag("allow-empty", "", "Allow no discovered rows, never lost, skipped-only or excluded-only selections");
+    p.option("baseline", "b", "PRIOR.json", "Check for lost runnable tests in the same selection and host");
+    let args = p.parse(argv);
+    if (!args.ok) { reject(args.error); return skipped(); }
+    if (args.enabled("help")) { Io.Println(p.usage()); return skipped(); }
+    let compare = args.has("baseline");
+    let path = args.get_or("baseline", "");
+    if (args.positionals.Len() != 1 || (compare && path == "")) {
+        reject(p.usage());
+        return skipped();
+    }
+    return new Selection {
+        ready: true, current: args.positionals.Get(0), baseline: path,
+        compare: compare, allow_empty: args.enabled("allow-empty")
+    };
+}
+
+pub fn render(selection: Selection, current: json, prior: json) {
+    let result = inventory.plan(current, prior, selection.compare, selection.allow_empty);
+    if (!result.ok) { reject(result.error); return; }
+    os.stdio_write("stdout", Json.Stringify(result.value) + "\n");
+    if (!result.allowed) { os.exit(3); }
+}

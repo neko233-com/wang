@@ -2,6 +2,12 @@
 
 用正式前端生成本机清单，再让 Wang 找出**原来可运行、现在不再可运行**的测试。即使总数不变，也会指出具体文件、函数和原因。不读测试源码、不启动测试、不据清单里的路径访问文件。
 
+## Bounded Windows input
+
+For local Win64 test discovery, use `wang run tools/test-plan/src/windows.wang -- [--baseline PRIOR.json] [--allow-empty] CURRENT.json`. It uses the same CLI options and planner, but admits each inventory through the Windows held-file reader before JSON parsing: at most 1 MiB (1,048,576 bytes) per input, with one extra byte only to check EOF at the exact limit. Oversized input or malformed UTF-8 returns exit 2 and a diagnostic on stderr, with no report on stdout. The regular-file limit applies independently to current and baseline. The general package entry remains available for other hosts.
+
+For a focused Windows check, pad a valid inventory with ASCII spaces to exactly 1,048,576 bytes and verify its report matches the unpadded input. Add one more space and require exit 2 / `LimitExceeded` with empty stdout. Run both with that file as current and as baseline. Independently check malformed UTF-8 in a quoted file label returns `InvalidUtf8`, never a changed label.
+
 ## 本地用法
 
 在仓库根目录用 PowerShell 7。选择同一台主机、同一个测试根、相同的 profile、组和过滤串；先检查生产命令的退出码。以下两份样例故意用同名入口模拟修改前后，不会被普通目录扫描为测试文件。
