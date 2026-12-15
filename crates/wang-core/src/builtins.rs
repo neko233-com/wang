@@ -1774,6 +1774,11 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
             let lanes = std::array::from_fn(|i| value.0[i].max(lo.0[i]).min(hi.0[i]));
             Ok(Value::Int32x4(Int32x4(lanes)))
         }
+        (SimdOp::SumWideInt32, [Value::Int32x4(words)]) => {
+            // Widen each signed lane before adding; even the extremal sum
+            // of four lanes is exact in i64.
+            Ok(Value::Int(words.0.iter().copied().map(i64::from).sum::<i64>()))
+        }
         (SimdOp::MaskBits, [Value::Int32x4(mask)]) => {
             // Lane zero contributes the low bit, regardless of memory or sign.
             let bits = mask.0.iter().enumerate().fold(0, |bits, (i, lane)| {
