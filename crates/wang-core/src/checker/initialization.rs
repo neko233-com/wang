@@ -1,11 +1,13 @@
 //! A cold initializer must not read a required-initializer global before its
 //! own initializer has finished. Follow resolved synchronous Wang calls only;
-//! indirect/host effects and detached bodies are not inferred here.
+//! proven source callbacks contribute edges; opaque and detached effects do not.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
+mod call_effects;
 mod local_interfaces;
+use call_effects::{immutable_callbacks, CallEffect, Callback, ImmutableCallbacks, Invocation};
 use local_interfaces::{Candidates, Locals, Sites};
 
 use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, MatchPattern, Stmt, StrSeg, UnOp};
@@ -54,13 +56,14 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
         .map(|(rank, global)| (global.key.as_str(), rank))
         .collect();
     let classes = immutable_classes(project);
+    let callback_globals = immutable_callbacks(project);
     let mut diagnostics = Vec::new();
     let mut functions = HashMap::new();
     let mut passive_prefix = !project.interfaces.is_empty();
     for (rank, global) in project.globals_in_initialization_order().enumerate() {
         passive_prefix &= !global.hot;
         let Some(init) = &global.init else { continue };
-        let mut scan = Scan::new(project, &classes, &[]);
+        let mut scan = Scan::new(project, &classes, &callback_globals, &[]);
         scan.expr(init);
         if passive_prefix && !passive_initializer(project, init) {
             // Only the first non-passive root may have this one extra edge.
@@ -68,10 +71,7 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
             // and never add the assigned class to reusable function facts.
             passive_prefix = false;
             if let Some(function) = adjacent_method(project, init) {
-                let call = Invocation {
-                    function,
-                    receivers: Vec::new(),
-                };
+                let call = Invocation::direct(function, Vec::new());
                 scan.facts.calls.push((call, init.span));
             }
         }
@@ -89,13 +89,18 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
             let mut queue: VecDeque<_> = scan.facts.calls.into_iter().collect();
             let mut visited = HashSet::new();
             while let Some((call, root_span)) = queue.pop_front() {
+                if call.ready_callback.is_some_and(|slot| ranks[slot.key.as_str()] >= rank) {
+                    // The operand read reports the premature slot. Do not
+                    // invent a callback invocation before it has a value.
+                    continue;
+                }
                 let function = call.function;
                 let key = (function.key.as_str(), call.receivers);
                 if !visited.insert(key.clone()) {
                     continue;
                 }
                 let facts = functions.entry(key).or_insert_with_key(|(_, receivers)| {
-                    let mut scan = Scan::new(project, &classes, receivers);
+                    let mut scan = Scan::new(project, &classes, &callback_globals, receivers);
                     if let (Some(source), Ok(Some(body))) =
                         (&function.body, executable_body(project, function))
                     {
@@ -158,12 +163,6 @@ struct Receiver<'a> {
     name: &'a str,
     interface: &'a str,
     class: &'a str,
-}
-
-#[derive(Clone)]
-struct Invocation<'a> {
-    function: &'a FnDef,
-    receivers: Vec<Receiver<'a>>,
 }
 
 #[derive(Default)]
@@ -282,11 +281,12 @@ fn immutable_classes(project: &CheckedProject) -> HashMap<&str, &StructDef> {
 struct Scan<'a, 'm> {
     project: &'a CheckedProject,
     classes: &'m HashMap<&'a str, &'a StructDef>,
+    callback_globals: &'m ImmutableCallbacks<'a>,
     receivers: &'m [Receiver<'a>],
     shadows: Vec<&'a str>,
     callback_lets: HashMap<ExprId, &'a str>,
     // The innermost binding wins. Even an unknown function masks its outer namesake.
-    callbacks: Vec<(&'a str, Option<&'a FnDef>)>,
+    callbacks: Vec<(&'a str, Option<Callback<'a>>)>,
     local_sites: Sites<'a>,
     active_locals: Option<Rc<Locals<'a>>>,
     facts: Facts<'a>,
@@ -296,11 +296,13 @@ impl<'a, 'm> Scan<'a, 'm> {
     fn new(
         project: &'a CheckedProject,
         classes: &'m HashMap<&'a str, &'a StructDef>,
+        callback_globals: &'m ImmutableCallbacks<'a>,
         receivers: &'m [Receiver<'a>],
     ) -> Self {
         Self {
             project,
             classes,
+            callback_globals,
             receivers,
             shadows: Vec::new(),
             callback_lets: HashMap::new(),
@@ -469,19 +471,18 @@ impl<'a, 'm> Scan<'a, 'm> {
         if !enter_body {
             return;
         }
-        if let CallTarget::InterfaceMethod { interface, method, receiver } = plan.target {
-            if let Some(methods) = self.local_methods(receiver, interface, method) {
-                for function in methods {
-                    if !function.is_async && function.body.is_some() {
-                        self.facts.calls.push((
-                            Invocation { function, receivers: Vec::new() },
-                            expr.span,
-                        ));
-                    }
-                }
-                return;
-            }
+        match self.call_effect(plan) {
+            CallEffect::Finite(calls) => self.facts.calls.extend(
+                calls.into_iter().map(|call| (call, expr.span)),
+            ),
+            CallEffect::NoInvoke => {}
+            // This stage classifies unknown effects without changing their
+            // current acceptance or treating them as proven empty.
+            CallEffect::Unproven => {}
         }
+    }
+
+    fn call_effect(&self, plan: Call<'_>) -> CallEffect<'a> {
         let callee = match plan.target {
             CallTarget::Function {
                 module,
@@ -492,29 +493,28 @@ impl<'a, 'm> Scan<'a, 'm> {
                 self.project.functions.get(&format!("m{module}::{name}"))
             }
             CallTarget::UserMethod { key, .. } => self.project.functions.get(key),
-            CallTarget::InterfaceMethod {
-                interface,
-                method,
-                receiver,
-            } => self.interface_method(receiver, interface, method),
-            // A query invokes its named callback synchronously. Merely
-            // evaluating a function reference elsewhere is not a call.
+            CallTarget::InterfaceMethod { interface, method, receiver } => {
+                if let Some(methods) = self.local_methods(receiver, interface, method) {
+                    return CallEffect::from_calls(
+                        methods.into_iter().map(|f| Invocation::direct(f, Vec::new())),
+                    );
+                }
+                self.interface_method(receiver, interface, method)
+            }
             CallTarget::BuiltinMethod {
-                name: "Where" | "Map" | "Any" | "All" | "Count" | "First",
+                name: name @ ("Where" | "Map" | "Any" | "All" | "Count" | "First"),
                 receiver,
-            } => self.query_callback(receiver, plan.arguments()),
+            } => return self.query_effect(name, receiver, plan.arguments()),
             _ => None,
         };
-        if let Some(function) = callee.filter(|f| !f.is_async && f.body.is_some()) {
+        CallEffect::from_calls(callee.map(|function| {
             let receivers = if matches!(plan.target, CallTarget::Function { .. }) {
                 self.direct_receivers(function, plan.arguments())
             } else {
                 Vec::new()
             };
-            self.facts
-                .calls
-                .push((Invocation { function, receivers }, expr.span));
-        }
+            Invocation::direct(function, receivers)
+        }))
     }
 
     fn direct_receivers(&self, function: &'a FnDef, args: &[Expr]) -> Vec<Receiver<'a>> {
@@ -611,30 +611,41 @@ impl<'a, 'm> Scan<'a, 'm> {
             .get(&format!("{}::{method}", class.key))
     }
 
-    fn query_callback(&self, receiver: &Expr, args: &[Expr]) -> Option<&'a FnDef> {
-        let [callback] = args else { return None };
+    fn query_effect(&self, name: &str, receiver: &Expr, args: &[Expr]) -> CallEffect<'a> {
         if !matches!(
-            self.project.types.get(receiver.id as usize)?,
-            Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_)
+            self.project.types.get(receiver.id as usize),
+            Some(Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_))
         ) {
-            return None;
+            return CallEffect::Unproven;
         }
-        // Only an immediately constructed empty sequence is known empty;
-        // a stored sequence can have changed through another alias.
+        if args.is_empty() && matches!(name, "Count" | "First") {
+            return CallEffect::NoInvoke;
+        }
+        let [callback] = args else { return CallEffect::Unproven };
+        // Only an immediately constructed empty sequence is known empty.
+        // Its callback expression still evaluates as an ordinary operand.
         if matches!(&receiver.kind, ExprKind::Array(items) if items.is_empty())
             || matches!(
                 self.project.resolutions.get(receiver.id as usize),
                 Some(Res::Builtin { name }) if name == "List.New"
             )
         {
-            return None;
+            return CallEffect::NoInvoke;
         }
-        self.callback_target(callback)
+        CallEffect::from_calls(self.callback_target(callback).map(Callback::invocation))
     }
 
-    fn callback_target(&self, callback: &Expr) -> Option<&'a FnDef> {
+    fn callback_target(&self, callback: &Expr) -> Option<Callback<'a>> {
         match self.project.resolutions.get(callback.id as usize)? {
-            Res::FnRef { module, name } => self.project.functions.get(&format!("m{module}::{name}")),
+            Res::FnRef { module, name } => {
+                let function = self.project.functions.get(&format!("m{module}::{name}"))?;
+                Some(Callback { function, ready_slot: None })
+            }
+            Res::Global { .. } => {
+                let slot = resolved_global(self.project, callback)?;
+                let function = *self.callback_globals.get(slot.key.as_str())?;
+                Some(Callback { function, ready_slot: Some(slot) })
+            }
             Res::None if self.is_function(callback) => {
                 let ExprKind::Ident(name) = &callback.kind else {
                     return None;

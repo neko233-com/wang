@@ -574,6 +574,8 @@ pub var shared: int = 0;     // 跨模块可见
 
 数组、`List` 或 `ReadOnlyList` 的 `Where`、`Map`、`Any`、`All`、`Count`、`First` 若直接传入具名同步函数，检查器也沿这条调用边检查。检查器不把单独保存函数名当成调用，也不假设可变集合一定为空。可把依赖的声明提前，或把查询移入入口函数。
 
+这类查询也会检查来自已初始化的不可变、非热更全局槽的具名同步函数，包括按装载顺序建立的同型不可变别名。传入 `Count(predicate)` 或 `Map(transform)` 时，若该函数会读到尚未就绪的全局，仍报 `E_GLOBAL_INIT_ORDER`。仅复制函数值、不传回调，或使用当场构造的空集合，不会去检查回调体的读取；实际执行的实参读取仍要检查。可变、热更或来源无法证明的调用维持现有规则；这里没有增加原生函数值调用。
+
 若 `inspect` 需要全局函数值 `predicate`，请先写 `let predicate = positive;`，再写 `let observed = inspect();`。在 `inspect` 中，`let copy = predicate;` 已经读取了全局值；`rows.Count(predicate)` 即使面对空集合也会先读取实参。提前读取未就绪的函数全局会报 `E_GLOBAL_INIT_ORDER`。这条规则只检查取值，不把复制当成调用，也不新增原生回调支持。
 
 全局初始化调用的辅助函数里，`let predicate = matches_size; let copy = predicate; rows.Count(copy);` 也会检查 `matches_size` 的读取。局部副本保留绑定时的目标；内层同名声明不会改变先前副本。检查器不会仅凭 `var` 的初值或参数名猜测目标。这条检查不改变原生后端对回调写法的限制。
