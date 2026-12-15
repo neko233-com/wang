@@ -48,6 +48,8 @@ mod runtime_cache;
 mod musl_test_runtime;
 #[cfg(test)]
 mod native_case_tests;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod fallible_inline_result_tests;
 mod logging;
 mod ordinary_task;
 mod ordered;
