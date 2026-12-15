@@ -933,6 +933,9 @@ struct FnState {
     /// created during this statement. A consuming copy or a proven final
     /// scalar read can claim a matching value once.
     temps: HashSet<Value>,
+    /// Proof about this function's exact SSA definition, not ownership or
+    /// the initial type of a mutable local. Do not infer across block params.
+    literal_strings: HashSet<Value>,
 }
 
 impl FnState {
@@ -948,6 +951,7 @@ impl FnState {
             ready_await: None,
             packed_local: None,
             temps: HashSet::new(),
+            literal_strings: HashSet::new(),
         }
     }
 
@@ -2850,9 +2854,12 @@ impl<'a> AotCompiler<'a> {
             }
             ExprKind::Float(value) => Ok(builder.ins().f64const(*value)),
             ExprKind::Bool(value) => Ok(builder.ins().iconst(types::I8, i64::from(*value))),
-            ExprKind::Str(_) => {
+            ExprKind::Str(parts) => {
                 let plan = TextPlan::lower(expr).expect("checked text expression");
                 let value = self.string_value(builder, state, plan)?;
+                if parts.iter().all(|part| matches!(part, StrSeg::Text(_))) {
+                    state.literal_strings.insert(value);
+                }
                 state.temps.insert(value);
                 Ok(value)
             }
@@ -2985,7 +2992,7 @@ impl<'a> AotCompiler<'a> {
                     Inputs::Cast(inner) => {
                         let value = self.expr(builder, state, inner)?;
                         let from = self.expr_type(inner.id)?;
-                        self.cast(builder, value, &from, &op.integer.map_or(ty, |i| i.ty()))?
+                        self.cast(builder, state, value, &from, &op.integer.map_or(ty, |i| i.ty()))?
                     }
                 };
                 Ok(Self::wrap_integer(builder, value, op.integer))
@@ -5486,6 +5493,7 @@ impl<'a> AotCompiler<'a> {
     fn cast(
         &mut self,
         builder: &mut FunctionBuilder,
+        state: &FnState,
         value: Value,
         from: &Type,
         to: &Type,
@@ -5538,7 +5546,10 @@ impl<'a> AotCompiler<'a> {
                 | Type::LitFloat(_) => Ok(builder.ins().icmp_imm_s(IntCC::NotEqual, value, 0)),
                 _ => Err("AOT cannot cast this value to bool".to_string()),
             },
-            (Type::Any, Type::Str) => Ok(value),
+            (Type::Any, Type::Str) if state.literal_strings.contains(&value) => Ok(value),
+            (Type::Any, Type::Str) => Err(
+                "E_NATIVE_ANY_STRING: cannot cast `any` to `string` without literal provenance; keep a concrete string or use the VM".into(),
+            ),
             (Type::Any, Type::Struct(_)) => Ok(value),
             (Type::Any, Type::Float(_) | Type::LitFloat(_)) => Ok(value),
             (Type::Any, Type::Int(_) | Type::UInt(_) | Type::LitInt(_)) => Ok(value),
@@ -6969,6 +6980,80 @@ mod tests {
         assert_eq!(body.dfg.insts[jump].opcode(), Opcode::Jump);
         let exit = destinations(jump)[0].block(&body.dfg.value_lists);
         assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return);
+    }
+
+    #[test]
+    fn native_any_string_requires_literal_value_provenance() {
+        fn lower(source: &str) -> Result<(), String> {
+            let build = in_memory_build(source);
+            AotCompiler::new(&build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false)
+                .expect("the checked program must reach code generation")
+                .compile()
+                .map(|_| ())
+        }
+
+        lower(r#"
+            fn main() {
+                let text = "猫\0A";
+                let first: any = text;
+                let second: any = first;
+                let copy = second as string;
+                Io.Println(copy);
+                var same: any = "old";
+                same = "";
+                let empty = same as string;
+                Io.Println(empty.Len());
+            }
+        "#).unwrap();
+
+        // These are compile-only inputs. A frontend error, a different
+        // unsupported feature or an emitted object is not this refusal.
+        for (case, source) in [
+            ("number", r#"fn main() { let x: any = 42; let y = x as string; }"#),
+            ("replaced", r#"fn main() { var x: any = "a"; x = 1; let y = x as string; }"#),
+            ("dynamic parameter", r#"
+                fn read(x: any) -> string { return x as string; }
+                fn main() { Io.Println(read("a")); }
+            "#),
+            ("typed parameter", r#"
+                fn read(x: string) -> string { let a: any = x; return a as string; }
+                fn main() { Io.Println(read("a")); }
+            "#),
+            ("join", r#"
+                fn read(b: bool) -> string {
+                    var x: any = "a";
+                    if (b) { x = 1; }
+                    return x as string;
+                }
+                fn main() { Io.Println(read(false)); }
+            "#),
+            ("loop", r#"
+                fn read(b: bool) -> string {
+                    var x: any = "a";
+                    var more = b;
+                    while (more) { x = 1; more = false; }
+                    return x as string;
+                }
+                fn main() { Io.Println(read(false)); }
+            "#),
+            ("opaque field", r#"
+                class Boxed { text: any; }
+                fn main() {
+                    let holder = new Boxed { text: "a" };
+                    let y = holder.text as string;
+                }
+            "#),
+            ("ordered slot", r#"
+                fn main() {
+                    let doc = Json.Order.New();
+                    Json.Order.Set(doc, "k", "a");
+                    let y = Json.Order.Get(doc, "k") as string;
+                }
+            "#),
+        ] {
+            let message = lower(source).expect_err(case);
+            assert!(message.contains("E_NATIVE_ANY_STRING: cannot cast"), "{case}: {message}");
+        }
     }
 
     #[test]
