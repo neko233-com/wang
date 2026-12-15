@@ -6,5 +6,5 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Verify the focused Windows checker group and capture the exact source revision.
-- [ ] 2.2 Validate this change and the language-core specification in strict mode.
+- [x] 2.1 Verify the focused Windows checker group and capture the exact source revision.
+- [x] 2.2 Validate this change and the language-core specification in strict mode.
