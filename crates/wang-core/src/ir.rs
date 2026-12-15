@@ -129,6 +129,8 @@ pub enum SimdOp {
     StoreFloat32,
     LoadFloat32Tail,
     StoreFloat32Tail,
+    LoadInt32Tail,
+    StoreInt32Tail,
 }
 
 /// Four checked, same-vector selectors, two bits per destination lane.
@@ -219,7 +221,8 @@ pub enum SimdEffect {
 
 impl SimdOp {
     pub const MODULE: &'static str = "Simd";
-    pub const FLOAT32_TAIL_MAX: u8 = 4;
+    pub const TAIL_MAX: u8 = 4;
+    pub const FLOAT32_TAIL_MAX: u8 = Self::TAIL_MAX;
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -264,6 +267,8 @@ impl SimdOp {
             Self::StoreFloat32 => "Simd.StoreFloat32",
             Self::LoadFloat32Tail => "Simd.LoadFloat32Tail",
             Self::StoreFloat32Tail => "Simd.StoreFloat32Tail",
+            Self::LoadInt32Tail => "Simd.LoadInt32Tail",
+            Self::StoreInt32Tail => "Simd.StoreInt32Tail",
         }
     }
 
@@ -310,24 +315,30 @@ impl SimdOp {
             Self::StoreFloat32 => "simd.store_f32",
             Self::LoadFloat32Tail => "simd.load_f32_tail",
             Self::StoreFloat32Tail => "simd.store_f32_tail",
+            Self::LoadInt32Tail => "simd.load_i32_tail",
+            Self::StoreInt32Tail => "simd.store_i32_tail",
         }
     }
 
-    /// An explicit prefix window has one additional, dynamic lane count.
     pub const fn is_float32_tail(self) -> bool {
         matches!(self, Self::LoadFloat32Tail | Self::StoreFloat32Tail)
     }
 
+    /// An explicit prefix window has one additional, dynamic lane count.
+    pub const fn is_tail(self) -> bool {
+        self.is_float32_tail() || matches!(self, Self::LoadInt32Tail | Self::StoreInt32Tail)
+    }
+
     pub const fn memory(self) -> Option<SimdMemory> {
         let element = match self {
-            Self::Load | Self::Store => SimdElement::Int32,
+            Self::Load | Self::Store | Self::LoadInt32Tail | Self::StoreInt32Tail => SimdElement::Int32,
             Self::LoadFloat32 | Self::StoreFloat32
             | Self::LoadFloat32Tail | Self::StoreFloat32Tail => SimdElement::Float32,
             _ => return None,
         };
         Some(SimdMemory {
             element,
-            writes: matches!(self, Self::Store | Self::StoreFloat32 | Self::StoreFloat32Tail),
+            writes: matches!(self, Self::Store | Self::StoreFloat32 | Self::StoreInt32Tail | Self::StoreFloat32Tail),
         })
     }
 
@@ -379,7 +390,7 @@ impl SimdOp {
     /// These slices do not extend annotation or scoped task proofs.
     pub(crate) const fn ordinary_value_only(self) -> bool {
         matches!(self, Self::LessFloat32 | Self::SelectFloat32)
-            || self.integer_mask_pipeline() || self.is_float32_tail()
+            || self.integer_mask_pipeline() || self.is_tail()
             || self.canonical_float32_arithmetic() || self.float32x4_raw_transport()
             || self.lane_permutation().is_some() || self.int32_word_op()
     }
@@ -407,7 +418,8 @@ impl SimdOp {
         const STORE: &[Type] = &[Type::Bytes, I, V];
         const STORE_FLOAT: &[Type] = &[Type::Bytes, I, VF];
         const LOAD_TAIL: &[Type] = &[Type::Bytes, I, I];
-        const STORE_TAIL: &[Type] = &[Type::Bytes, I, I, VF];
+        const STORE_FLOAT_TAIL: &[Type] = &[Type::Bytes, I, I, VF];
+        const STORE_INT_TAIL: &[Type] = &[Type::Bytes, I, I, V];
         match self {
             Self::Int32x4 => (CONSTRUCT, V),
             Self::Float32x4 => (FLOAT_CONSTRUCT, VF),
@@ -435,7 +447,9 @@ impl SimdOp {
             Self::LoadFloat32 => (LOAD, VF),
             Self::StoreFloat32 => (STORE_FLOAT, Type::Void),
             Self::LoadFloat32Tail => (LOAD_TAIL, VF),
-            Self::StoreFloat32Tail => (STORE_TAIL, Type::Void),
+            Self::StoreFloat32Tail => (STORE_FLOAT_TAIL, Type::Void),
+            Self::LoadInt32Tail => (LOAD_TAIL, V),
+            Self::StoreInt32Tail => (STORE_INT_TAIL, Type::Void),
         }
     }
 
@@ -484,6 +498,8 @@ impl SimdOp {
             Self::StoreFloat32,
             Self::LoadFloat32Tail,
             Self::StoreFloat32Tail,
+            Self::LoadInt32Tail,
+            Self::StoreInt32Tail,
         ]
         .into_iter()
         .find(|op| op.name() == name);
