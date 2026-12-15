@@ -20,7 +20,6 @@ async fn worker(first: Task, left: Task, right: Task, last: Task) {
         });
     }
     let exit = await last.Join();
-    Assert(exit);
 }
 fn declare(first: Task, left: Task, right: Task, last: Task) {
     Task.LaunchResumable(worker, first, left, right, last);
@@ -138,11 +137,21 @@ fn one_admitted_frame_survives_repeated_park_and_winning_handoff_tail() {
     }
     finish(vm);
     let id = observed.unwrap_or_else(|failure| resume_unwind(failure));
+    // The fixture itself supplies real Completed results. No assertion or
+    // panic call needs to be embedded in the closed resumable tail.
+    for target in deps {
+        assert_eq!(probe_scope(target), (0, true, true));
+        assert_eq!(probe_resume(target), (0, false, false));
+    }
     let (reserved, live, events) = ledger.snapshot();
     assert_eq!((reserved, live), (0, 0));
     assert_eq!(events.iter().filter(|e| matches!(e, Event::Bound(..))).count(), 1);
     assert_eq!(turns(&ledger, id), [Some(1), Some(2), Some(2), Some(2), Some(2), Some(3)]);
-    assert!(index(&events, Event::BodyRetired(id)) < index(&events, Event::Retired(id)));
+    let final_turn = index(&events, Event::FrameTurn(id, Some(3)));
+    let complete = index(&events, Event::Terminal(id, crate::builtins::TaskOutcome::Completed));
+    let retired = index(&events, Event::Retired(id));
+    assert!(final_turn < complete && complete < retired);
+    assert!(index(&events, Event::BodyRetired(id)) < retired);
 }
 
 #[test]
