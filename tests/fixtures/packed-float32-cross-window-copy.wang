@@ -1,0 +1,62 @@
+fn trace_bound(trace: List<int32>, step: int32, value: int32) -> int32 {
+    trace.Push(step);
+    return value;
+}
+
+fn main() {
+    let current: PackedList<float32> = List.NewPackedFloat32(7);
+    let next: PackedList<float32> = List.NewPackedFloat32(9);
+    let destination = next;
+    Assert(current.TryPush(900.0));
+    Assert(current.TryPush(1.0));
+    Assert(current.TryPush(Math.Float32FromBits(2147483648)));
+    Assert(current.TryPush(Math.Float32FromBits(1)));
+    Assert(current.TryPush(Math.Float32FromBits(4290847557)));
+    Assert(current.TryPush(8.0));
+    Assert(current.TryPush(901.0));
+    Assert(next.TryPush(100.0));
+    Assert(next.TryPush(10.0));
+    Assert(next.TryPush(20.0));
+    Assert(next.TryPush(30.0));
+    Assert(next.TryPush(40.0));
+    Assert(next.TryPush(50.0));
+    Assert(next.TryPush(60.0));
+    Assert(next.TryPush(70.0));
+    Assert(next.TryPush(200.0));
+    let trace: List<int32> = List.New();
+    {
+        let read: PackedRead<float32> = current.ReadSpan(1, 5);
+        let parent: PackedWrite<float32> = destination.WriteSpan(1, 7);
+        {
+            let region: PackedWrite<float32> = parent.WriteSpan(1, 5);
+            Assert(region.CopyFrom(read, trace_bound(trace, 11, 1), trace_bound(trace, 12, 1), trace_bound(trace, 13, 3)));
+            Assert(!region.CopyFrom(read, 4, 0, 2));
+            Assert(!region.CopyFrom(read, 0, 4, 2));
+            Assert(region.CopyFrom(read, region.Len(), read.Len(), 0));
+            Assert(!region.CopyFrom(read, region.Len() + 1, read.Len(), 0));
+            Io.Println(region.Len());
+            Io.Println(read.Len());
+        }
+        Io.Println(Math.Float32ToBits(parent.Get(0)));
+        Io.Println(Math.Float32ToBits(parent.Get(6)));
+    }
+    var row: int32 = 0;
+    while (row < current.Len()) {
+        Io.Println(Math.Float32ToBits(current.Get(row)));
+        row += 1;
+    }
+    row = 0;
+    while (row < next.Len()) {
+        Io.Println(Math.Float32ToBits(destination.Get(row)));
+        row += 1;
+    }
+    Io.Println(current.Len());
+    Io.Println(current.Capacity());
+    Io.Println(next.Len());
+    Io.Println(next.Capacity());
+    row = 0;
+    while (row < trace.Len()) {
+        Io.Println(trace.Get(row));
+        row += 1;
+    }
+}

@@ -564,7 +564,7 @@ An immutable `let` of exact type `PackedWrite<float32>` may bind `owner.WriteSpa
 #### Scenario: Acquire and edit checked elements
 - **WHEN** acquiring an exclusive window over N elements
 - **THEN** start and count are int32 element counts evaluated once left to right, with `0 <= start <= N` and `0 <= count <= N - start`; an empty end window is valid
-- **AND** only Len, Get and Set are supported; Get returns a scalar and Set evaluates index then value once before validating the relative index and replacing one binary32 lane
+- **AND** ordinary lane operations are limited to Len, Get and Set; Get returns a scalar and Set evaluates index then value once before validating the relative index and replacing one binary32 lane
 - **AND** rejected bounds do not change any lane, length or capacity; already evaluated argument effects are not undone
 
 #### Scenario: The canonical owner is reserved
@@ -613,6 +613,25 @@ A checked direct `PackedWrite<float32>` MAY lend one smaller or equal window to 
 #### Scenario: Reject unsupported widening or escape
 - **WHEN** attempting a same-block, nested-again, inactive, non-write or unproved parent, or an escaping child
 - **THEN** the checker rejects it rather than constructing a view value, upgrading authority or retaining a pointer
+
+### Requirement: Atomic range copy between two checked packed windows
+
+An active `PackedWrite<float32>` MAY call `CopyFrom(reader, dstStart, srcStart, count)` with a named active `PackedRead<float32>` of a different local owner in the same synchronous frame. The implementation MUST validate both complete ranges before a write. The reader is a checked place, not a first-class argument. Neither window or its backing is retained or exposed.
+
+#### Scenario: Preserve both logical extents
+- **WHEN** the three signed int32 scalar operands are supplied
+- **THEN** they are evaluated once from left to right while both loans stay live
+- **AND** each relative start and the full count must fit its logical window, and both translated ranges must fit the actual owner lengths before copying
+- **AND** a range miss returns false with both owners unchanged; zero count succeeds without reading or writing a lane only if both empty ranges fit
+
+#### Scenario: Transfer existing binary32 words
+- **WHEN** both ranges fit on independently allocated owners
+- **THEN** the destination lanes receive the corresponding existing binary32 words, including signed zero, subnormal and canonical numeric NaN
+- **AND** no lane outside the destination changes, the source is untouched, lengths/capacities stay fixed and the transfer itself needs no allocation, callback or extra ownership token
+
+#### Scenario: An unproved window is not an operand
+- **WHEN** the source or destination is not active, the source is not a named read loan, ownership is not independent, or the operation would cross a task or value boundary
+- **THEN** the checker rejects the call rather than forwarding a generic view or allowing the suspended parent to act
 
 ### Requirement: F1 二进制正规底数整数幂
 VM 与 Cranelift 对已有 `Math.Pow(a, b)` MUST 一次从左到右求值。若 a 是 binary64 正规值 ±2^e（e 为整数），且 b 为 [-2048, 2048] 内的精确整数，则结果按精确指数构造。其余输入保持各后端原有求幂路径。

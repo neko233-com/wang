@@ -163,18 +163,112 @@ impl AotCompiler<'_> {
         Ok(())
     }
 
+    fn copy_packed_span(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState,
+        dst_loan: PackedLoan, src_loan: PackedLoan, operands: [&Expr; 3],
+    ) -> Result<Value, String> {
+        let [dst_at, src_at, count] = operands;
+        let dst_at = self.expr(builder, state, dst_at)?;
+        let src_at = self.expr(builder, state, src_at)?;
+        let count = self.expr(builder, state, count)?;
+        if [dst_at, src_at, count].into_iter().any(|v| builder.func.dfg.value_type(v) != types::I64) {
+            return Err("invalid packed copy scalar carrier".into());
+        }
+        let dst = state.packed_loans[dst_loan.owner.slot()].filter(|loan| loan.identity == dst_loan)
+            .ok_or("expired packed copy destination")?;
+        let src = state.packed_loans[src_loan.owner.slot()].filter(|loan| loan.identity == src_loan)
+            .ok_or("expired packed copy source")?;
+        let dst_handle = owner_handle(state, dst_loan.owner)?;
+        let src_handle = owner_handle(state, src_loan.owner)?;
+        let same = builder.ins().icmp(IntCC::Equal, dst_handle, src_handle);
+        self.packed_guard(builder, state, same, "invalid checked packed copy")?;
+        let (dst_bytes, dst_len, _) = self.packed_storage(builder, state, dst_handle)?;
+        let (src_bytes, src_len, _) = self.packed_storage(builder, state, src_handle)?;
+        let same = builder.ins().icmp(IntCC::Equal, dst_bytes, src_bytes);
+        self.packed_guard(builder, state, same, "invalid checked packed copy")?;
+
+        let relative_count = builder.create_block();
+        let absolute_start = builder.create_block();
+        let absolute_count = builder.create_block();
+        let setup = builder.create_block();
+        let head = builder.create_block();
+        let row = builder.create_block();
+        let done = builder.create_block();
+        builder.append_block_param(head, types::I64);
+        builder.append_block_param(done, types::I8);
+        let no = builder.ins().iconst(types::I8, 0);
+        let yes = builder.ins().iconst(types::I8, 1);
+
+        // Unsigned comparisons also reject negative signed int32 operands.
+        // Every subtraction happens only on a path where the start fit.
+        let d = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, dst_at, dst.count);
+        let s = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, src_at, src.count);
+        let starts = builder.ins().band(d, s);
+        builder.ins().brif(starts, relative_count, &[], done, &[BlockArg::Value(no)]);
+
+        builder.switch_to_block(relative_count);
+        let d = builder.ins().isub(dst.count, dst_at);
+        let s = builder.ins().isub(src.count, src_at);
+        let d = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, count, d);
+        let s = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, count, s);
+        let widths = builder.ins().band(d, s);
+        builder.ins().brif(widths, absolute_start, &[], done, &[BlockArg::Value(no)]);
+
+        builder.switch_to_block(absolute_start);
+        let dst_at = builder.ins().iadd(dst.start, dst_at);
+        let src_at = builder.ins().iadd(src.start, src_at);
+        let d = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, dst_at, dst_len);
+        let s = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, src_at, src_len);
+        let starts = builder.ins().band(d, s);
+        builder.ins().brif(starts, absolute_count, &[], done, &[BlockArg::Value(no)]);
+
+        builder.switch_to_block(absolute_count);
+        let d = builder.ins().isub(dst_len, dst_at);
+        let s = builder.ins().isub(src_len, src_at);
+        let d = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, count, d);
+        let s = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, count, s);
+        let widths = builder.ins().band(d, s);
+        builder.ins().brif(widths, setup, &[], done, &[BlockArg::Value(no)]);
+
+        // All logical extents on BOTH physical owners are now proved.
+        // Zero count never reaches the row block. No calls, bounds failures,
+        // type conversions or runtime allocation occur in the copy loop.
+        builder.switch_to_block(setup);
+        let zero = builder.ins().iconst(types::I64, 0);
+        builder.ins().jump(head, &[BlockArg::Value(zero)]);
+        builder.switch_to_block(head);
+        let i = builder.block_params(head)[0];
+        let more = builder.ins().icmp(IntCC::UnsignedLessThan, i, count);
+        builder.ins().brif(more, row, &[], done, &[BlockArg::Value(yes)]);
+        builder.switch_to_block(row);
+        let src_at = builder.ins().iadd(src_at, i);
+        let dst_at = builder.ins().iadd(dst_at, i);
+        let from = lane_address(builder, src_bytes, src_at);
+        let to = lane_address(builder, dst_bytes, dst_at);
+        let bits = builder.ins().load(types::I32, MemFlagsData::new(), from, 0);
+        builder.ins().store(MemFlagsData::new(), bits, to, 0);
+        let next = builder.ins().iadd_imm_s(i, 1);
+        builder.ins().jump(head, &[BlockArg::Value(next)]);
+        builder.switch_to_block(done);
+        Ok(builder.block_params(done)[0])
+    }
+
     pub(super) fn packed_span_call(
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedSpanCall<'_>,
     ) -> Result<Value, String> {
-        let args = self.eval_args(builder, state, plan.args)?;
+        if let Some((source, operands)) = plan.copy() {
+            return self.copy_packed_span(builder, state, plan.loan, source, operands);
+        }
+        let (op, args) = plan.lane().ok_or("invalid checked packed span call")?;
+        let args = self.eval_args(builder, state, args)?;
         let loan = state.packed_loans[plan.loan.owner.slot()].filter(|loan| loan.identity == plan.loan
-            && plan.loan.mode.allows_span(plan.op)).ok_or("expired or invalid checked packed span")?;
+            && plan.loan.mode.allows_span(op)).ok_or("expired or invalid checked packed span")?;
         let handle = owner_handle(state, plan.loan.owner)?;
-        match (plan.op, args.as_slice()) {
+        match (op, args.as_slice()) {
             (PackedOp::Len, []) => Ok(loan.count),
             (PackedOp::Get, [index]) | (PackedOp::Set, [index, _]) => {
                 if builder.func.dfg.value_type(*index) != types::I64
-                    || (plan.op == PackedOp::Set && builder.func.dfg.value_type(args[1]) != types::F64)
+                    || (op == PackedOp::Set && builder.func.dfg.value_type(args[1]) != types::F64)
                 {
                     return Err("invalid checked packed span operand carrier".into());
                 }
@@ -188,7 +282,7 @@ impl AotCompiler<'_> {
                 let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, absolute, len);
                 self.packed_guard(builder, state, outside, index_error)?;
                 let address = lane_address(builder, data, absolute);
-                if plan.op == PackedOp::Set {
+                if op == PackedOp::Set {
                     let bits = pack_f32(builder, args[1]);
                     builder.ins().store(MemFlagsData::new(), bits, address, 0);
                     Ok(builder.ins().iconst(types::I64, 0))
