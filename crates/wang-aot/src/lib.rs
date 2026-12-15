@@ -926,7 +926,7 @@ struct FnState {
     test_init_exit: Option<Block>,
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
-    packed_local: Option<(u32, cranelift_codegen::ir::StackSlot)>,
+    packed_local: Option<(u32, cranelift_codegen::ir::StackSlot, wang_core::ir::PackedRecordLayout)>,
     /// Fresh string results (text expressions and non-destructive addition)
     /// created during this statement. A consuming copy or a proven final
     /// scalar read can claim a matching value once.

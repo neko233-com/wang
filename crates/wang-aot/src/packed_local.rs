@@ -21,6 +21,13 @@ impl AotCompiler<'_> {
             layout.bytes() as u32,
             layout.align().trailing_zeros() as u8,
         ));
+        if layout.align() == 8 {
+            let base = builder.ins().stack_addr(word_ptr, slot, 0);
+            let misaligned = builder.ins().band_imm(base, 7);
+            // Independent machine check: a target that fails its requested
+            // stack alignment must not run the program with misaligned rows.
+            builder.ins().trapnz(misaligned, TrapCode::user(1).expect("valid trap code"));
+        }
         for (row, item) in plan.items.iter().enumerate() {
             let value = self.expr(builder, state, item)?;
             if builder.func.dfg.value_type(value) != types::I32X4 {
@@ -34,7 +41,7 @@ impl AotCompiler<'_> {
                     .stack_store(word_ptr, word, slot, offset as i32);
             }
         }
-        state.packed_local = Some((id, slot));
+        state.packed_local = Some((id, slot, layout));
         Ok(())
     }
 
@@ -46,10 +53,10 @@ impl AotCompiler<'_> {
         layout: PackedRecordLayout,
         index: &Expr,
     ) -> Result<Value, String> {
-        let (id, slot) = state
+        let (id, slot, actual_layout) = state
             .packed_local
             .ok_or("missing checked packed local stack slot")?;
-        if id != declaration || state.fallible_task_frame {
+        if id != declaration || layout != actual_layout || state.fallible_task_frame {
             return Err("invalid checked packed local stack access".into());
         }
         let index = self.expr(builder, state, index)?;

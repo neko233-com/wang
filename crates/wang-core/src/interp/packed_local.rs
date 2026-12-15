@@ -3,13 +3,21 @@ use crate::{ast::ExprId, ir::PackedRecordLayout};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct PackedFrame {
-    start: usize,
-    declaration: Option<ExprId>,
+    start4: usize,
+    start8: usize,
+    binding: Option<(ExprId, PackedRecordLayout)>,
 }
+
+// The type gives every pair an actual 8-byte alignment independent of the
+// odd number of u32 words a parent frame may be using in its other slab.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AlignedPair([u32; 2]);
 
 #[derive(Debug, Default)]
 pub(super) struct PackedLocalWords {
     words: Vec<u32>,
+    aligned: Vec<AlignedPair>,
     frame: PackedFrame,
     #[cfg(test)]
     growths: usize,
@@ -22,14 +30,16 @@ impl PackedLocalWords {
         std::mem::replace(
             &mut self.frame,
             PackedFrame {
-                start: self.words.len(),
-                declaration: None,
+                start4: self.words.len(),
+                start8: self.aligned.len(),
+                binding: None,
             },
         )
     }
 
     pub(super) fn leave(&mut self, parent: PackedFrame) {
-        self.words.truncate(self.frame.start);
+        self.words.truncate(self.frame.start4);
+        self.aligned.truncate(self.frame.start8);
         self.frame = parent;
     }
 
@@ -38,17 +48,40 @@ impl PackedLocalWords {
         declaration: ExprId,
         layout: PackedRecordLayout,
     ) -> Option<()> {
-        if self.frame.declaration.is_some() || self.words.len() != self.frame.start {
+        if self.frame.binding.is_some()
+            || self.words.len() != self.frame.start4
+            || self.aligned.len() != self.frame.start8
+        {
             return None;
         }
-        let end = self.frame.start + layout.rows() * layout.row_words();
+        let count = layout.rows() * layout.row_words();
+        match layout.align() {
+            4 => {
+                let end = self.frame.start4 + count;
+                #[cfg(test)]
+                {
+                    self.growths += usize::from(end > self.words.capacity());
+                }
+                self.words.resize(end, 0);
+            }
+            8 => {
+                if count % 2 != 0 || layout.row_words() % 2 != 0 {
+                    return None;
+                }
+                let end = self.frame.start8 + count / 2;
+                #[cfg(test)]
+                {
+                    self.growths += usize::from(end > self.aligned.capacity());
+                }
+                self.aligned.resize(end, AlignedPair([0; 2]));
+            }
+            _ => return None,
+        }
         #[cfg(test)]
         {
-            self.growths += usize::from(end > self.words.capacity());
-            self.peak_words = self.peak_words.max(end);
+            self.peak_words = self.peak_words.max(self.words.len() + self.aligned.len() * 2);
         }
-        self.words.resize(end, 0);
-        self.frame.declaration = Some(declaration);
+        self.frame.binding = Some((declaration, layout));
         Some(())
     }
 
@@ -58,11 +91,8 @@ impl PackedLocalWords {
         layout: PackedRecordLayout,
         index: i64,
     ) -> Option<std::ops::Range<usize>> {
-        if self.frame.declaration != Some(declaration) {
-            return None;
-        }
-        let range = layout.word_range(index)?;
-        Some(self.frame.start + range.start..self.frame.start + range.end)
+        (self.frame.binding == Some((declaration, layout))).then_some(())?;
+        layout.word_range(index)
     }
 
     pub(super) fn write(
@@ -73,9 +103,21 @@ impl PackedLocalWords {
         value: [u32; 4],
     ) -> Option<()> {
         let range = self.row(declaration, layout, index)?;
-        self.words
-            .get_mut(range)?
-            .copy_from_slice(&value[..layout.row_words()]);
+        match layout.align() {
+            4 => {
+                let start = self.frame.start4;
+                self.words.get_mut(start + range.start..start + range.end)?
+                    .copy_from_slice(&value[..layout.row_words()]);
+            }
+            8 => {
+                let start = self.frame.start8;
+                let pair_range = start + range.start / 2..start + range.end / 2;
+                for (pair, words) in self.aligned.get_mut(pair_range)?.iter_mut().zip(value.chunks_exact(2)) {
+                    pair.0.copy_from_slice(words);
+                }
+            }
+            _ => return None,
+        }
         Some(())
     }
 
@@ -87,7 +129,20 @@ impl PackedLocalWords {
     ) -> Option<[u32; 4]> {
         let range = self.row(declaration, layout, index)?;
         let mut value = [0; 4];
-        value[..layout.row_words()].copy_from_slice(self.words.get(range)?);
+        match layout.align() {
+            4 => {
+                let start = self.frame.start4;
+                value[..layout.row_words()].copy_from_slice(self.words.get(start + range.start..start + range.end)?);
+            }
+            8 => {
+                let start = self.frame.start8;
+                let pair_range = start + range.start / 2..start + range.end / 2;
+                for (pair, words) in self.aligned.get(pair_range)?.iter().zip(value.chunks_exact_mut(2)) {
+                    words.copy_from_slice(&pair.0);
+                }
+            }
+            _ => return None,
+        }
         Some(value)
     }
 }
@@ -184,5 +239,36 @@ mod tests {
             assert_eq!(raw.words, [1, 2, 3, 4, 5, 6]);
         }
         println!("mutable packed VM arena: peak words=30, capacity words={capacity}, cold growths={growths}, warm growths=0");
+    }
+
+    #[test]
+    fn actual_eight_byte_pairs_reuse_capacity_and_unwind_under_an_odd_parent() {
+        let fixture = include_str!("../../../../tests/checked-aligned-packed-record-arrays.test.wang");
+        let project = build_sources("main.wang", &[("main.wang".into(), fixture.into())]).unwrap();
+        let module = project.entry;
+        let mut vm = Vm::new(BufferHost::new());
+        vm.load(project, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        let state = &vm.packed_local_words;
+        assert_eq!(std::mem::size_of::<super::AlignedPair>(), 8);
+        assert_eq!(std::mem::align_of::<super::AlignedPair>(), 8);
+        assert!(state.aligned.capacity() >= 12);
+        assert_eq!(state.aligned.as_ptr() as usize % 8, 0);
+        assert_eq!(state.peak_words, 27); // 3 parent, 8 for two Header, 16 for eight Counter
+        let watermarks = (state.words.capacity(), state.aligned.capacity(), state.growths);
+        for index in [-1, 2, i64::MIN, i64::MAX] {
+            assert!(vm.run_function(module, "outer", vec![Value::Int(index)]).is_err());
+            assert!(vm.packed_local_words.words.is_empty());
+            assert!(vm.packed_local_words.aligned.is_empty());
+        }
+        for index in [0, 1].into_iter().cycle().take(16) {
+            assert!(matches!(
+                vm.run_function(module, "outer", vec![Value::Int(index)]).unwrap(),
+                Value::Record([u32::MAX, 0, u32::MAX, u32::MAX])
+            ));
+        }
+        let state = &vm.packed_local_words;
+        assert!(state.words.is_empty() && state.aligned.is_empty());
+        assert_eq!((state.words.capacity(), state.aligned.capacity(), state.growths), watermarks);
     }
 }
