@@ -2750,24 +2750,34 @@ impl<H: Host> Vm<H> {
                 let right = self.eval(module, scopes, pair.right)?;
                 crate::builtins::channel_select_pair(self, &left, &right, module, span)
             }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             CallTarget::Builtin(name @ ("Task.Launch" | "Task.LaunchScoped"))
-                if cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+                if (plan.arguments().len() == 1 || self.ordinary_owner.is_some())
                     && self.project.as_ref().and_then(|project| project.checked_task_leaf(expr.id)).is_some() =>
             {
-                let [target] = plan.arguments() else {
+                let Some((target, captured)) = plan.arguments().split_first() else {
                     return Err(RuntimeError::new(module, span, "invalid checked task leaf"));
                 };
+                // The pure named target is evaluated first as on the ordinary
+                // path. Bind the exact site before evaluating any capture.
                 let function = self.eval(module, scopes, target)?;
-                let Some((worker, link)) = self.project.as_ref().and_then(|project| project.checked_task_leaf(expr.id)) else {
+                let Some((worker, link)) = self.project.as_ref().and_then(|project| {
+                    project.checked_task_leaf_call(expr.id, name, plan.arguments())
+                }) else {
                     return Err(RuntimeError::new(module, span, "missing checked task leaf"));
                 };
-                if name != link.builtin()
-                    || !matches!(&function, Value::Fn(f) if worker == format!("m{}::{}", f.module, f.name))
-                {
+                if !matches!(&function, Value::Fn(f) if worker == format!("m{}::{}", f.module, f.name)) {
                     return Err(RuntimeError::new(module, span, "invalid checked task leaf worker"));
                 }
                 let scoped = link == crate::checker::CheckedTaskLeafLink::Linked;
-                self.launch_task(module, function, Vec::new(), None, scoped, true, span)
+                let values = self.eval_args(module, scopes, captured)?;
+                if !captured.is_empty() {
+                    if !matches!(values.as_slice(), [Value::Bool(_)]) {
+                        return Err(RuntimeError::new(module, span, "invalid checked Task Bool capture"));
+                    }
+                    self.admit_builtin(name, module, span)?;
+                }
+                self.launch_task(module, function, values, None, scoped, true, span)
             }
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             CallTarget::Builtin("Task.Launch") => {

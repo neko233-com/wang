@@ -1225,8 +1225,7 @@ impl<'a> AotCompiler<'a> {
         let cross = target != host;
         let local_win64 = !cross && is_win64_msvc(&target);
         let hosted_win64_leaf = local_win64 && std::env::var_os("WANG_AOT_CC").is_some();
-        if hosted_win64_leaf && program.checked_task_leaf_workers()
-            .any(|(_, link)| link == CheckedTaskLeafLink::Unlinked)
+        if hosted_win64_leaf && program.has_nullary_checked_task_leaf(CheckedTaskLeafLink::Unlinked)
         {
             return Err("checked ordinary task leaves require the default Windows x64 MSVC self-linker".into());
         }
@@ -3835,7 +3834,7 @@ impl<'a> AotCompiler<'a> {
                 );
                 self.bytes_call(builder, 13, &[*buffer, *index, some])
             }
-            CallTarget::Builtin("Task.LaunchScoped") if self.hosted_win64_leaf
+            CallTarget::Builtin("Task.LaunchScoped") if self.hosted_win64_leaf && args.len() == 1
                 && self.program.checked_task_leaf(call_expr.id).is_some_and(|(_, link)| link == CheckedTaskLeafLink::Linked) =>
             {
                 Err("checked scoped task leaves require the default Windows x64 MSVC self-linker".into())
@@ -3843,19 +3842,24 @@ impl<'a> AotCompiler<'a> {
             CallTarget::Builtin(name @ ("Task.Launch" | "Task.LaunchScoped")) if self.program.checked_task_leaf(call_expr.id)
                 .is_some_and(|(key, _)| self.checked_leaf_workers.contains(key)) =>
             {
-                let [target] = args else { return Err("invalid checked task leaf".into()); };
+                let Some((target, captured)) = args.split_first() else {
+                    return Err("invalid checked task leaf".into());
+                };
                 let key = self.fn_key_of(target).ok_or("missing checked task leaf worker")?;
-                let Some((worker, link)) = self.program.checked_task_leaf(call_expr.id) else {
+                let Some((worker, link)) = self.program.checked_task_leaf_call(call_expr.id, name, args) else {
                     return Err("missing checked task leaf".into());
                 };
-                if worker != key || name != link.builtin() {
-                    return Err("checked task leaf worker or linkage mismatch".into());
+                if worker != key {
+                    return Err("checked task leaf worker mismatch".into());
+                }
+                if !captured.is_empty() {
+                    self.require_builtin_module("Task", name)?;
                 }
                 let launch = match link {
                     CheckedTaskLeafLink::Unlinked => TaskLaunch::CheckedLeaf,
                     CheckedTaskLeafLink::Linked => TaskLaunch::Fallible,
                 };
-                self.emit_task_spawn(builder, state, &key, &[], None, launch)
+                self.emit_task_spawn(builder, state, &key, captured, None, launch)
             }
             CallTarget::Builtin(name) => {
                 let result = self.builtin_call(builder, state, call_expr, name, args, plan.assertion()?)?;
