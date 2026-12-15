@@ -1,0 +1,29 @@
+// The input is borrowed for reads. All full and prefix writes use separate owned storage.
+fn copy_windows(input: bytes) {
+    let full_int = Simd.Load(input, 1);
+    let full_float = Simd.LoadFloat32(input, 1);
+    let tail_int = Simd.LoadInt32Tail(input, 1, 2);
+    let tail_float = Simd.LoadFloat32Tail(input, 1, 3);
+
+    let full_int_out = Crypto.HexDecodeBytes("cc00000000000000000000000000000000dd");
+    let full_float_out = Crypto.HexDecodeBytes("cc00000000000000000000000000000000dd");
+    let tail_int_out = Crypto.HexDecodeBytes("cc00000000000000000000000000000000dd");
+    let tail_float_out = Crypto.HexDecodeBytes("cc00000000000000000000000000000000dd");
+
+    Simd.Store(full_int_out, 1, full_int);
+    Simd.StoreFloat32(full_float_out, 1, full_float);
+    Simd.StoreInt32Tail(tail_int_out, 1, 2, tail_int);
+    Simd.StoreFloat32Tail(tail_float_out, 1, 3, tail_float);
+
+    AssertEq(Crypto.HexEncode(input), "a70000803f000000c0000000800000003fe3");
+    AssertEq(Crypto.HexEncode(full_int_out), "cc0000803f000000c0000000800000003fdd");
+    AssertEq(Crypto.HexEncode(full_float_out), "cc0000803f000000c0000000800000003fdd");
+    AssertEq(Crypto.HexEncode(tail_int_out), "cc0000803f000000c00000000000000000dd");
+    AssertEq(Crypto.HexEncode(tail_float_out), "cc0000803f000000c00000008000000000dd");
+}
+
+fn main() {
+    let input = Crypto.HexDecodeBytes("a70000803f000000c0000000800000003fe3");
+    copy_windows(input);
+    Io.Println("owned SIMD windows passed");
+}
