@@ -25,6 +25,8 @@ use crate::profiler::SharedProfiler;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod ordinary_ownership;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod ordinary_join;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct State {
@@ -49,6 +51,8 @@ pub(crate) struct Scheduler {
     parallelism: usize,
     workers: AtomicUsize,
     resumable: AtomicUsize,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ordinary_joins: AtomicUsize,
     identity: u64,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     timers: std::sync::OnceLock<Arc<TimerQueue>>,
@@ -124,6 +128,8 @@ impl OwnedScheduler {
 enum Work {
     Ordinary(Job),
     Resumed(Box<ResumeJob>, ResumeDelivery),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    OrdinaryJoin(Box<ordinary_join::OrdinaryJoinJob>, crate::builtins::ResumeJoin),
     #[cfg(test)]
     Probe(Box<dyn FnOnce() + Send>),
 }
@@ -140,6 +146,8 @@ struct Job {
     fallible: bool,
     ordinary: Option<ordinary_ownership::BodyReceipt>,
     profiler: Option<SharedProfiler>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    join: Option<crate::interp::ordinary_join::OrdinaryJoinPlan>,
 
     ticket: FinishGuard,
 }
@@ -496,6 +504,8 @@ impl Scheduler {
             parallelism,
             workers: AtomicUsize::new(workers),
             resumable: AtomicUsize::new(0),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            ordinary_joins: AtomicUsize::new(0),
             identity: NEXT_SCHEDULER.fetch_add(1, Ordering::Relaxed),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             timers: std::sync::OnceLock::new(),
@@ -712,7 +722,11 @@ impl Scheduler {
         profiler: Option<SharedProfiler>,
     ) {
         // Detached work inherits profile attribution, not ordinary root provenance.
-        self.submit_job(program, module, name, args, None, None, false, None, profiler);
+        self.submit_job(
+            program, module, name, args, None, None, false, None, profiler,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            None,
+        );
     }
 
     pub(crate) fn submit_task(
@@ -737,6 +751,21 @@ impl Scheduler {
             fallible,
             ordinary,
             profiler,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            None,
+        );
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn submit_join_task(
+        self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
+        args: Vec<SendValue>, task_id: i64, cancel: Arc<crate::builtins::TaskCancellation>,
+        ordinary: Option<ordinary_ownership::BodyReceipt>, profiler: Option<SharedProfiler>,
+        join: crate::interp::ordinary_join::OrdinaryJoinPlan,
+    ) {
+        self.submit_job(
+            program, module, name, args, Some(cancel), Some(task_id), false, ordinary,
+            profiler, Some(join),
         );
     }
 
@@ -751,6 +780,8 @@ impl Scheduler {
         fallible: bool,
         ordinary: Option<ordinary_ownership::BodyReceipt>,
         profiler: Option<SharedProfiler>,
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        join: Option<crate::interp::ordinary_join::OrdinaryJoinPlan>,
     ) {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
@@ -764,6 +795,8 @@ impl Scheduler {
             fallible,
             ordinary,
             profiler,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            join,
 
             ticket: FinishGuard(self.clone(), false),
         };
@@ -792,6 +825,8 @@ impl Scheduler {
         };
         match rejected {
             Work::Resumed(frame, _) => frame.discard(true),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::OrdinaryJoin(frame, _) => frame.discard(true),
             #[cfg(test)]
             Work::Probe(_) => panic!("probe needs a live scheduler"),
             Work::Ordinary(Job {
@@ -915,39 +950,66 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 callback();
                 continue;
             }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::OrdinaryJoin(frame, value) => {
+                frame.execute(value);
+                continue;
+            }
         };
-        let ordinary = job.ordinary;
-        let guard = job.ticket;
-        let task_guard = TaskFinishGuard(job.task_id);
+        let Job { scheduler, program, module, name, mut args, cancel, task_id,
+            fallible, ordinary, profiler, ticket: guard,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            mut join,
+        } = job;
+        let task_guard = TaskFinishGuard(task_id);
         let body = ordinary.as_ref();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let owner = body.map(|body| body.start());
+        enum Next {
+            Finished,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Park(ordinary_join::Prepared),
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut owner = body.map(|body| body.start());
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if join.is_some() && !fallible && profiler.is_none()
+                && task_id.zip(cancel.as_ref()).is_some_and(|(id, flag)| {
+                    owner.as_ref().is_some_and(|authority| authority.owns_worker_scope_signal(id, flag))
+                })
+            {
+                // The proved prefix contains only the two captured handle reads.
+                // No worker VM exists until the single checked suffix is delivered.
+                if let Some(park) = ordinary_join::Prepared::take(
+                    &scheduler, &program, module, &name, &mut args, &mut join,
+                    cancel.as_ref(), &mut owner,
+                ) {
+                    return Next::Park(park);
+                }
+            }
             let mut vm = Vm::<StdHost>::new(StdHost::new());
-            vm.attach_scheduler(job.scheduler.clone());
+            vm.attach_scheduler(scheduler.clone());
             vm.mark_worker();
-            vm.attach_worker_profile(index, job.profiler);
-            let cancel = job.cancel.clone();
+            vm.attach_worker_profile(index, profiler);
             if let Some(flag) = &cancel {
-                vm.enter_task(job.task_id, flag.clone());
+                vm.enter_task(task_id, flag.clone());
             }
             let cancelled = || cancel.as_ref().is_some_and(|flag| flag.is_cancelled());
-            if let Err(diagnostics) = vm.load(job.program, false) {
+            if let Err(diagnostics) = vm.load(program.clone(), false) {
                 if !cancelled() {
                     for diagnostic in diagnostics {
                         eprintln!("[wang] coroutine load error: {}", diagnostic.message);
                     }
                 }
-                return;
+                return Next::Finished;
             }
             // Worker globals and their legacy load paths are not covered by
             // this ledger. Only the delivered ordinary body inherits it.
             if let Some(owner) = owner {
                 vm.enter_ordinary_worker(owner);
             }
-            vm.set_fallible_task(job.fallible);
+            vm.set_fallible_task(fallible);
 
-            let args = job.args.into_iter().map(SendValue::into_value).collect();
-            if let Err(diagnostics) = vm.run_function(job.module, &job.name, args) {
+            let args = args.into_iter().map(SendValue::into_value).collect();
+            if let Err(diagnostics) = vm.run_function(module, &name, args) {
                 if !cancelled() {
                     for diagnostic in diagnostics {
                         if diagnostic.code.as_deref() == Some("E_TASK_PANIC") {
@@ -955,14 +1017,24 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                         }
                         eprintln!(
                             "[wang] coroutine `{}` failed: {}",
-                            job.name, diagnostic.message
+                            name, diagnostic.message
                         );
                     }
                 }
             }
+            Next::Finished
         }));
-        if result.is_err() {
-            eprintln!("[wang] a coroutine panicked");
+        match result {
+            Ok(Next::Finished) => {}
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Ok(Next::Park(park)) => {
+                // The checked prefix does not instantiate a VM before publishing
+                // a waiter. Move (do not mint) the real ordinary guards.
+                park.park(program, module, name, task_id, cancel,
+                    task_guard, guard, ordinary.expect("checked owned body"));
+                continue;
+            }
+            Err(_) => eprintln!("[wang] a coroutine panicked"),
         }
         drop(task_guard);
         drop(guard);

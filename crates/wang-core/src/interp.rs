@@ -10,6 +10,8 @@ mod packed_list;
 mod owned_record;
 mod owned_sleep;
 mod root_cli_bridge;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod ordinary_join;
 pub use root_cli_bridge::FreshCliFailure;
 pub mod verified;
 
@@ -2106,6 +2108,25 @@ impl<H: Host> Vm<H> {
         fallible: bool,
         span: Span,
     ) -> Result<Value, RuntimeError> {
+        self.launch_task_impl(
+            module, function, args, token, scoped, fallible, span,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            None,
+        )
+    }
+
+    fn launch_task_impl(
+        &mut self,
+        module: usize,
+        function: Value,
+        args: Vec<Value>,
+        token: Option<Value>,
+        scoped: bool,
+        fallible: bool,
+        span: Span,
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        join: Option<ordinary_join::OrdinaryJoinPlan>,
+    ) -> Result<Value, RuntimeError> {
         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         let Value::Fn(target) = function else {
             return Err(RuntimeError::new(
@@ -2153,6 +2174,15 @@ impl<H: Host> Vm<H> {
                 cancel, parent, scheduler.identity(), reserved,
                 crate::scheduler::ordinary_ownership::Route::Ordinary,
             );
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if let Some(join) = join {
+                debug_assert!(!scoped && !fallible && token.is_none() && ordinary.is_some());
+                scheduler.submit_join_task(
+                    program, target.module, target.name.clone(), values,
+                    task_id, flag, ordinary, self.profile_for_worker(), join,
+                );
+                return Ok(crate::builtins::task_object(task_id));
+            }
             scheduler.submit_task(
                 program,
                 target.module,
@@ -2713,6 +2743,25 @@ impl<H: Host> Vm<H> {
                 }
                 let scoped = link == crate::checker::CheckedTaskLeafLink::Linked;
                 self.launch_task(module, function, Vec::new(), None, scoped, true, span)
+            }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            CallTarget::Builtin("Task.Launch")
+                if self.ordinary_owner.as_ref().is_some_and(|owner| owner.permits_join_offer()) =>
+            {
+                let join = self.project.as_ref()
+                    .and_then(|project| ordinary_join::OrdinaryJoinPlan::prove(project, expr));
+                let values = self.eval_args(module, scopes, plan.operands())?;
+                if let Some(join) = join {
+                    let mut values = values.into_iter();
+                    self.admit_builtin("Task.Launch", module, span)?;
+                    // Same argument effects/order as the ordinary builtin.
+                    // Proof includes this exact checked direct FnRef and arity.
+                    let function = values.next().expect("checked ordinary Join function argument");
+                    return self.launch_task_impl(
+                        module, function, values.collect(), None, false, false, span, Some(join),
+                    );
+                }
+                crate::builtins::call_builtin(self, "Task.Launch", values, module, span)
             }
             CallTarget::Builtin("Net.TcpSendWindow") => {
                 if !self.project.as_ref().is_some_and(|p| p.is_checked_tcp_send_window(module, expr)) {
