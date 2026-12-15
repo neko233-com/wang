@@ -3,8 +3,9 @@
 //! ownership to the runtime or authorize new frees on any exit edge.
 
 use super::TaskLaunch;
-use wang_core::ast::{Expr, ExprKind};
+use wang_core::ast::{Expr, ExprId, ExprKind, Stmt};
 use wang_core::checker::{CheckedProject, FnDef, Res};
+use wang_core::ir::{executable_body, Call, CallTarget, Statement};
 use wang_core::types::{IntTy, Type};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +141,153 @@ fn ordinary_wang(function: &FnDef) -> bool {
         && function.generic_instance.is_none()
 }
 
+
+// This is a private design input, not a runtime mode. The existing emitter
+// still consumes only InvocationPlan and cannot acquire disposal authority.
+#[allow(dead_code)]
+pub(super) struct StagedInvocation<'a> {
+    pub(super) worker: &'a FnDef,
+    args: &'a [Expr],
+    actions: [StageAction; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StageAction {
+    CopyI64,
+    RetainArcI64,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub(super) struct StageSlot<'a> {
+    pub(super) argument: &'a Expr,
+    pub(super) context_offset: usize,
+    pub(super) action: StageAction,
+}
+
+#[allow(dead_code)]
+impl<'a> StagedInvocation<'a> {
+    // Native context words are [count, operand 0, operand 1, unused, unused].
+    pub(super) const CONTEXT_WORDS: usize = 1 + MAX_ARGS;
+    const WORD_BYTES: usize = std::mem::size_of::<i64>();
+
+    /// The first private tier is a bound call in the executable outer entry
+    /// block. This proves staging shape only; it does not authorize admission,
+    /// choose a runtime asset, or dispose anything.
+    pub(super) fn for_entry_site(
+        project: &'a CheckedProject,
+        site: ExprId,
+        win64_msvc: bool,
+    ) -> Result<Option<Self>, String> {
+        if !win64_msvc || !project.globals.is_empty() || project.checked_task_leaf(site).is_some() {
+            return Ok(None);
+        }
+        let Some(entry) = project.functions.get(&format!("m{}::main", project.entry)) else {
+            return Ok(None);
+        };
+        if !ordinary_wang(entry) {
+            return Ok(None);
+        }
+        let Some(source) = entry.body.as_ref() else {
+            return Ok(None);
+        };
+        let Some(body) = executable_body(project, entry).map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
+        let prefix = body.executable_prefix();
+        let Some(call_index) = prefix.iter().position(|instruction| {
+            matches!(&instruction.op, Statement::Bind { init, .. } if init.id == site)
+        }) else {
+            return Ok(None);
+        };
+        let Statement::Bind { name, init } = &prefix[call_index].op else {
+            return Ok(None);
+        };
+        let Some(source_index) = source.stmts.iter().position(|statement| {
+            matches!(statement, Stmt::Let { name: n, init: value, .. } if n == name && value.id == site)
+        }) else {
+            return Ok(None);
+        };
+        let Some(call) = project.resolutions.get(site as usize).and_then(|res| Call::lower(init, res))
+        else {
+            return Ok(None);
+        };
+        if !matches!(call.target, CallTarget::Builtin("Task.Launch")) {
+            return Ok(None);
+        }
+        let Some((target, args)) = call.arguments().split_first() else {
+            return Ok(None);
+        };
+        if !(1..=2).contains(&args.len()) || !matches!(&target.kind, ExprKind::Ident(_)) {
+            return Ok(None);
+        }
+        let Some(Res::FnRef { module, name }) = project.resolutions.get(target.id as usize) else {
+            return Ok(None);
+        };
+        let key = format!("m{module}::{name}");
+        let plan = InvocationPlan::checked(project, &key, args, TaskLaunch::Ordinary(Some(target)), true)?;
+        let mut actions = [StageAction::CopyI64; 2];
+        let (mut scalar, mut arc) = (false, false);
+        for (action, (arg, ty, owner)) in actions.iter_mut().zip(plan.slots()) {
+            if !matches!(project.resolutions.get(arg.id as usize), Some(Res::None)) {
+                return Ok(None);
+            }
+            let immutable_local = || {
+                let ExprKind::Ident(local) = &arg.kind else {
+                    return false;
+                };
+                // Do not skip a nearer mutable or otherwise unsupported binding.
+                let Some(Stmt::Let { mutable: false, init, .. }) = source.stmts[..source_index]
+                    .iter().rev().find(|stmt| matches!(stmt, Stmt::Let { name, .. } if name == local))
+                else {
+                    return false;
+                };
+                project.types.get(init.id as usize) == Some(ty)
+                    && prefix[..call_index].iter().any(|instruction| {
+                        matches!(&instruction.op, Statement::Bind { name, init: lowered }
+                            if name == local && lowered.id == init.id)
+                    })
+            };
+            match (owner, ty) {
+                (Some(CaptureOwner::Scalar), Type::Int(IntTy::I64))
+                    if !scalar && (matches!(&arg.kind, ExprKind::Int(_)) || immutable_local()) =>
+                {
+                    scalar = true;
+                }
+                (Some(CaptureOwner::RetainArc), Type::Arc(inner))
+                    if !arc && **inner == Type::Int(IntTy::I64) && immutable_local() =>
+                {
+                    *action = StageAction::RetainArcI64;
+                    arc = true;
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(Self { worker: plan.worker, args, actions }))
+    }
+
+    pub(super) fn slots(&self) -> impl Iterator<Item = StageSlot<'a>> + '_ {
+        self.args.iter().enumerate().map(|(index, argument)| self.slot(index, argument))
+    }
+
+    /// Only the initialized prefix belongs to the caller before handoff.
+    /// At full initialization this is also the same typed release inventory
+    /// for the future consuming callback. The allocation is not a slot.
+    pub(super) fn rollback(
+        &self,
+        initialized: usize,
+    ) -> Option<impl Iterator<Item = StageSlot<'a>> + '_> {
+        let prefix = self.args.get(..initialized)?;
+        Some(prefix.iter().enumerate().rev().filter_map(|(index, argument)| {
+            (self.actions[index] == StageAction::RetainArcI64).then(|| self.slot(index, argument))
+        }))
+    }
+
+    fn slot(&self, index: usize, argument: &'a Expr) -> StageSlot<'a> {
+        StageSlot { argument, context_offset: (index + 1) * Self::WORD_BYTES, action: self.actions[index] }
+    }
+}
+
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod tests {
     use super::*;
@@ -160,6 +308,110 @@ mod tests {
             panic!("expected a named worker");
         };
         (target, args, format!("m{module}::{name}"))
+    }
+
+
+    fn entry_bind_site(project: &CheckedProject, label: &str) -> ExprId {
+        let entry = &project.functions[&format!("m{}::main", project.entry)];
+        executable_body(project, entry).unwrap().unwrap().executable_prefix().iter()
+            .find_map(|instruction| match &instruction.op {
+                Statement::Bind { name, init } if name == label => Some(init.id),
+                _ => None,
+            }).expect("checked outer entry binding")
+    }
+
+    #[test]
+    fn staged_ordinary_invocation_binds_slot_order_and_initialized_rollback() {
+        use StageAction::*;
+        let source = r#"
+            fn scalar(n: int64) {}
+            fn left(owner: Arc<int64>, n: int64) {}
+            fn right(n: int64, owner: Arc<int64>) {}
+            fn main() {
+                let owner: Arc<int64> = Arc.New(5000000001);
+                let n: int64 = 5000000002;
+                let scalar_only = Task.Launch(scalar, 5000000003);
+                let retain_first = Task.Launch(left, owner, n);
+                let retain_last = Task.Launch(right, n, owner);
+                scalar_only.Join();
+                retain_first.Join();
+                retain_last.Join();
+            }
+        "#;
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        assert_eq!(StagedInvocation::CONTEXT_WORDS, 5);
+        for (label, actions) in [
+            ("scalar_only", &[CopyI64][..]),
+            ("retain_first", &[RetainArcI64, CopyI64][..]),
+            ("retain_last", &[CopyI64, RetainArcI64][..]),
+        ] {
+            let site = entry_bind_site(&project, label);
+            let plan = StagedInvocation::for_entry_site(&project, site, true).unwrap().unwrap();
+            let (_, args, key) = launch(&project, label);
+            assert_eq!(plan.worker.key, key);
+            let slots: Vec<_> = plan.slots().collect();
+            assert_eq!(slots.len(), actions.len());
+            for (index, (slot, action)) in slots.iter().zip(actions).enumerate() {
+                assert_eq!(slot.argument.id, args[index].id);
+                assert_eq!(slot.context_offset, (index + 1) * 8);
+                assert_eq!(slot.action, *action);
+            }
+            for initialized in 0..=actions.len() {
+                let rollback: Vec<_> = plan.rollback(initialized).unwrap()
+                    .map(|slot| (slot.argument.id, slot.context_offset, slot.action)).collect();
+                let gold: Vec<_> = actions[..initialized].iter().enumerate().rev()
+                    .filter(|(_, action)| **action == RetainArcI64)
+                    .map(|(index, action)| (args[index].id, (index + 1) * 8, *action)).collect();
+                assert_eq!(rollback, gold);
+            }
+            assert!(plan.rollback(actions.len() + 1).is_none());
+        }
+    }
+
+    #[test]
+    fn staged_ordinary_invocation_has_no_authority_for_legacy_shapes() {
+        let source = r#"
+            fn scalar(n: int64) {}
+            fn arc(owner: Arc<int64>) {}
+            fn both(left: int64, right: int64) {}
+            fn pair(left: Arc<int64>, right: Arc<int64>) {}
+            fn fresh() -> Arc<int64> { return Arc.New(5000000001); }
+            fn effect() -> int64 { return 5000000002; }
+            fn main() {
+                let n: int64 = 5000000003;
+                let owner: Arc<int64> = Arc.New(5000000004);
+                var changing: Arc<int64> = Arc.New(5000000005);
+                let good = Task.Launch(arc, owner);
+                let scoped = Task.LaunchScoped(arc, owner);
+                let mutable = Task.Launch(arc, changing);
+                let produced = Task.Launch(arc, fresh());
+                let call_scalar = Task.Launch(scalar, effect());
+                let same = Task.Launch(pair, owner, owner);
+                let wide = Task.Launch(both, n, n);
+                good.Join();
+                scoped.Join();
+                mutable.Join();
+                produced.Join();
+                call_scalar.Join();
+                same.Join();
+                wide.Join();
+            }
+        "#;
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        for label in ["mutable", "produced", "call_scalar", "same", "wide"] {
+            let (target, args, key) = launch(&project, label);
+            // Still recognized under preexisting marshalling, not as an owned transfer.
+            assert!(InvocationPlan::checked(&project, &key, args, TaskLaunch::Ordinary(Some(target)), true)
+                .unwrap().owners.is_some());
+        }
+        for label in ["scoped", "mutable", "produced", "call_scalar", "same", "wide"] {
+            let site = entry_bind_site(&project, label);
+            assert!(StagedInvocation::for_entry_site(&project, site, true).unwrap().is_none(), "{label}");
+        }
+        let good = entry_bind_site(&project, "good");
+        assert!(StagedInvocation::for_entry_site(&project, good, true).unwrap().is_some());
+        assert!(StagedInvocation::for_entry_site(&project, good, false).unwrap().is_none());
+        assert!(StagedInvocation::for_entry_site(&project, u32::MAX, true).unwrap().is_none());
     }
 
     #[test]
