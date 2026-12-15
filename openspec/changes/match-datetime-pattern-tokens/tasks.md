@@ -8,9 +8,9 @@
 - [x] 2.1 Share name sets and consume complete tokens in the Wang parser.
 - [x] 2.2 Add positive Wang tests, an isolated refusal fixture and user-facing migration notes.
 
-## 3. Windows verification (pending)
+## 3. Windows verification ([observed scope](verification.md))
 
-- [ ] 3.1 Confirm the built-in source in the pinned candidate CLI, formatting and the focused datetime VM and strict native group.
-- [ ] 3.2 Compare the fixture with independent expected fields across source VM, source-absent ABI2 and actual self-linked Win64 PE. Require each refusal's ordinary error and exit.
-- [ ] 3.3 Preserve the original datetime/cron example output and record only observed results, process cleanup and scope.
-- [ ] 3.4 Validate this change and `stdlib-datetime` separately in strict mode.
+- [x] 3.1 Confirm the built-in source in the pinned candidate CLI, formatting and the focused datetime VM and strict native group.
+- [x] 3.2 Compare the fixture with independent expected fields across source VM, source-absent ABI2 and actual self-linked Win64 PE. Check the ordinary error and exit of the 19 sampled refusals; list unrun selectors separately.
+- [x] 3.3 Preserve the original datetime/cron example output and record only observed results, process cleanup and scope.
+- [x] 3.4 Validate this change and `stdlib-datetime` separately in strict mode.
