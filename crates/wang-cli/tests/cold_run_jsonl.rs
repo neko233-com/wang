@@ -101,7 +101,7 @@ fn one(stderr: &[u8]) -> Value {
 
 fn check_panic(stderr: &[u8], message: &str, cold: bool) {
     let row = one(stderr);
-    let call = format!("Panic(\"{message}\")");
+    let call = format!("Panic(\"{message}\");");
     let (index, line) = SOURCE.lines().enumerate().find(|(_, s)| s.contains(&call)).unwrap();
     let column = line.split_once(&call).unwrap().0.chars().count() + 1;
     let path = row["file"].as_str().unwrap();
