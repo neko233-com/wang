@@ -52,6 +52,7 @@ mod logging;
 mod ordinary_task;
 mod ordered;
 mod checked_root;
+use checked_root::emit::RootFrame;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -956,6 +957,7 @@ struct FnState {
     test_init_exit: Option<Block>,
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
+    root_frame: Option<RootFrame>,
     packed_local: Option<(u32, cranelift_codegen::ir::StackSlot, wang_core::ir::PackedRecordLayout)>,
     /// Fresh string results (text expressions and non-destructive addition)
     /// created during this statement. A consuming copy or a proven final
@@ -984,6 +986,7 @@ impl FnState {
             test_init_exit: None,
             fallible_task_frame: false,
             ready_await: None,
+            root_frame: None,
             packed_local: None,
             temps: HashSet::new(),
             literal_strings: HashSet::new(),
@@ -1149,6 +1152,23 @@ impl<'a> AotCompiler<'a> {
         fast_compile: bool,
         packages: &BTreeSet<String>,
     ) -> Result<Self, String> {
+        let mut compiler = Self::prepare_packages(
+            build, plugins, target, test_entries, fast_compile, packages,
+        )?;
+        compiler.declare_functions()?;
+        Ok(compiler)
+    }
+
+    // Proofs precede all linkage decisions. An explicit checked root must not
+    // also declare the synchronous user entry or export its worker.
+    fn prepare_packages(
+        build: &'a Build,
+        plugins: bool,
+        target: Option<&str>,
+        test_entries: Vec<(String, String)>,
+        fast_compile: bool,
+        packages: &BTreeSet<String>,
+    ) -> Result<Self, String> {
         let program = build.program.as_ref();
         let pruned_names: HashSet<_> = build.pruned_modules.iter()
             .map(|name| name.to_ascii_lowercase()).collect();
@@ -1268,7 +1288,6 @@ impl<'a> AotCompiler<'a> {
         compiler.order_proofs = ordered::prove(&compiler)?;
         // Prove the complete reachable image before declarations or cache lookup.
         compiler.root_plan = checked_root::RootPlan::checked(&compiler)?;
-        compiler.declare_functions()?;
         Ok(compiler)
     }
 
@@ -2086,12 +2105,29 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn resume_thunk(&mut self, key: &str) -> Result<FuncId, String> {
-        use wang_core::ir::{ResumeSlot, RESUME_SLOTS};
         if let Some(id) = self.resume_thunk_ids.get(key) { return Ok(*id); }
+        let id = self.emit_resume_thunk(key, None)?;
+        self.resume_thunk_ids.insert(key.to_owned(), id);
+        Ok(id)
+    }
+
+    // The sole PC dispatcher, including validation and control 2 release.
+    // Checked-entry thunks are local and never use the ordinary thunk cache.
+    fn emit_resume_thunk(
+        &mut self,
+        key: &str,
+        root: Option<&checked_root::RootPlan>,
+    ) -> Result<FuncId, String> {
+        use wang_core::ir::{ResumeSlot, RESUME_SLOTS};
         let plan = self.program.continuation(key).cloned().ok_or("AOT missing checked continuation")?;
         let f = self.program.functions.get(key).cloned().ok_or("AOT missing async worker")?;
         let ptr = self.module.target_config().pointer_type();
-        let mut body_sig = self.funcs.get(key).ok_or("AOT missing emitted async worker")?.1.clone();
+        let mut body_sig = if let Some(proof) = root {
+            proof.check_worker(self, key)?;
+            signature_for(&f, self)?
+        } else {
+            self.funcs.get(key).ok_or("AOT missing emitted async worker")?.1.clone()
+        };
         body_sig.params.extend([AbiParam::new(types::I8), AbiParam::new(ptr)]);
         let n = self.thunk_count;
         self.thunk_count += 1;
@@ -2099,7 +2135,12 @@ impl<'a> AotCompiler<'a> {
         let start = std::iter::once((None, 0, 0)).take(usize::from(plan.deadline_start.is_some()));
         let resumed = plan.sites.iter().map(|site| (Some(site.pc), site.pc.number(), site.incoming_mask));
         for (pc, ordinal, mask) in start.chain(resumed) {
-            let body = self.module.declare_function(&format!("wang_resume_body_{n}_{ordinal}"), Linkage::Local, &body_sig)
+            let name = if root.is_some() {
+                checked_root::emit::PC1.to_owned()
+            } else {
+                format!("wang_resume_body_{n}_{ordinal}")
+            };
+            let body = self.module.declare_function(&name, Linkage::Local, &body_sig)
                 .map_err(|e| format!("cannot declare resume body: {e}"))?;
             let mut ctx = Context::new();
             ctx.func = cranelift_codegen::ir::Function::with_name_signature(
@@ -2108,7 +2149,14 @@ impl<'a> AotCompiler<'a> {
             let mut func_ctx = FunctionBuilderContext::new();
             {
                 let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
-                self.compile_function_body(&mut builder, &mut FnState::new(), &f, Some((pc, &plan)))?;
+                let mut state = FnState::new();
+                if let Some(proof) = root {
+                    state.root_frame = Some(proof.worker_frame(pc)?);
+                }
+                self.compile_function_body(&mut builder, &mut state, &f, Some((pc, &plan)))?;
+                if root.is_some() && state.ready_await.is_some() {
+                    return Err("checked root waiter did not consume its delivery".into());
+                }
                 builder.seal_all_blocks();
                 builder.finalize(self.module.target_config());
             }
@@ -2120,7 +2168,12 @@ impl<'a> AotCompiler<'a> {
         let mut sig = Signature::new(self.call_conv);
         sig.params.extend([AbiParam::new(ptr), AbiParam::new(types::I64), AbiParam::new(types::I64)]);
         sig.returns.push(AbiParam::new(types::I64));
-        let id = self.module.declare_function(&format!("wang_resume_thunk_{n}"), Linkage::Local, &sig)
+        let name = if root.is_some() {
+            checked_root::emit::RESUME.to_owned()
+        } else {
+            format!("wang_resume_thunk_{n}")
+        };
+        let id = self.module.declare_function(&name, Linkage::Local, &sig)
             .map_err(|e| format!("cannot declare resume thunk: {e}"))?;
         let mut ctx = Context::new();
         ctx.func = cranelift_codegen::ir::Function::with_name_signature(
@@ -2149,8 +2202,12 @@ impl<'a> AotCompiler<'a> {
             builder.ins().brif(boolean, check, &[], invalid, &[]);
             builder.switch_to_block(check);
             builder.ins().store(MemFlagsData::trusted(), zero, raw, Self::RESUME_ACTION);
-            let flag = self.call_runtime(&mut builder, self.runtime.cancel_check, &[])
-                .expect("cancel check returns a flag");
+            let flag = if root.is_some() {
+                self.fs_worker_stop(&mut builder)?
+            } else {
+                self.call_runtime(&mut builder, self.runtime.cancel_check, &[])
+                    .expect("cancel check returns a flag")
+            };
             let cancelled = builder.ins().icmp_imm_s(IntCC::NotEqual, flag, 0);
             builder.ins().brif(cancelled, finish, &[], invoke, &[]);
             builder.switch_to_block(invoke);
@@ -2216,7 +2273,6 @@ impl<'a> AotCompiler<'a> {
         }
         self.module.define_function(id, &mut ctx)
             .map_err(|e| format!("cannot define resume thunk: {e:?}"))?;
-        self.resume_thunk_ids.insert(key.to_owned(), id);
         Ok(id)
     }
 
@@ -2389,9 +2445,13 @@ impl<'a> AotCompiler<'a> {
         let Some(cancel_bb) = state.cancel_block else {
             return Ok(());
         };
-        let flag = self
-            .call_runtime(builder, self.runtime.cancel_check, &[])
-            .ok_or_else(|| "AOT cancel check returned no value".to_string())?;
+        let flag = if let Some(role) = state.root_frame {
+            role.require_worker()?;
+            self.fs_worker_stop(builder)?
+        } else {
+            self.call_runtime(builder, self.runtime.cancel_check, &[])
+                .ok_or_else(|| "AOT cancel check returned no value".to_string())?
+        };
         self.emit_task_exit_edge(builder, state, cancel_bb, flag);
         Ok(())
     }
@@ -2667,6 +2727,9 @@ impl<'a> AotCompiler<'a> {
             }
             Statement::Assign(store) => self.compile_store(builder, state, store)?,
             Statement::Evaluate(expr) => {
+                if let Some(role) = state.root_frame {
+                    return self.fs_worker_effect(builder, state, role, expr);
+                }
                 let value = self.expr(builder, state, expr)?;
                 if let Some(op) = drop_op(&self.expr_type(expr.id)?) {
                     if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Match { .. }) { self.own(builder, op, value, None); }
@@ -2957,7 +3020,11 @@ impl<'a> AotCompiler<'a> {
                     Inputs::Constant(bits) => builder.ins().iconst(types::I64, bits),
                     Inputs::AwaitSync(inner) => self.expr(builder, state, inner)?,
                     Inputs::AwaitTaskJoin(join) => {
-                        if let Some((_, result)) = state.ready_await.filter(|(id, _)| *id == expr.id) {
+                        if let Some(role) = state.root_frame {
+                            let result = role.consume(state.ready_await.take(), expr, join.task)?;
+                            self.emit_cancel_check(builder, state)?;
+                            result
+                        } else if let Some((_, result)) = state.ready_await.filter(|(id, _)| *id == expr.id) {
                             // A resumed Bool is still a cancellation delivery boundary.
                             self.emit_cancel_check(builder, state)?;
                             result
@@ -5516,12 +5583,16 @@ impl<'a> AotCompiler<'a> {
 
         builder.switch_to_block(error);
         let message = trap.message();
-        self.emit_checked_task_failure(builder, state, message)?;
-        self.emit_fail(builder, message)?;
-        self.emit_test_failure_check(builder, state)?;
-        // A runtime hook must never fall through to the trapping operation.
-        let fallback = zero_value(builder, result_type);
-        builder.ins().jump(end, &[BlockArg::Value(fallback)]);
+        if let Some(role) = state.root_frame {
+            self.fs_root_fault(builder, state, role, message)?;
+        } else {
+            self.emit_checked_task_failure(builder, state, message)?;
+            self.emit_fail(builder, message)?;
+            self.emit_test_failure_check(builder, state)?;
+            // A runtime hook must never fall through to the trapping operation.
+            let fallback = zero_value(builder, result_type);
+            builder.ins().jump(end, &[BlockArg::Value(fallback)]);
+        }
 
         builder.switch_to_block(valid);
         let result = valid_value(builder);
