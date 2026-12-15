@@ -188,3 +188,53 @@ provisioned, and the local producer was not invoked. These checks cover
 the synthetic report and refusal behavior only. They do not measure
 real COFF of either neutral-directory trial, privacy clearance, whole
 toolchain reads, reproducibility or any distributed use.
+
+## Measured neutral-directory readback
+
+The repaired local producer completed two independently staged trials on
+Windows x64 MSVC. Both used the same reviewed source and tool identities,
+but distinct neutral staging roots and start times. Both raw role digests
+changed, despite matching object sizes and section-header tables.
+
+The non-test example built from source
+3dc125aa34007d79c7bf5a5d00a5034f1d40416f was identified separately from
+the synthetic test harness. A first freeze stopped on unaccounted Cargo
+hardlinks. Read-only file-identity checks later proved exactly two names
+for that one output within the private build target. Its separate
+single-link copy and real compiler dependency record were verified before
+use; Cargo was not rerun. The frozen executable SHA-256 was
+`F3E6BAE9CD455D60AD3D702736CBE5FF93422B54C6B53BE97117927DB8E7C9AD`.
+
+Each trial then had one read-only audit in a separately enrolled 15-second
+Job. A exited naturally with status 3 in 222 ms; B did so in 113 ms. Both
+produced a single validated redacted JSON record of 324,744 bytes, no
+stderr, and EOF on both streams. Each Job drained to zero active
+processes without a forced stop. The audits did not change or execute the
+producer objects or create approval or provisioning state.
+
+| Role | Differing section contents in the report | What stayed equal in the bounded comparison |
+| --- | --- | --- |
+| ENTRY | One CodeView-symbol section and one compiler-metadata section | 1,179 section shapes, 4,490 relocation records as projected, ordered symbol and functional projections |
+| Stack | One CodeView-symbol section | Three section shapes, zero relocations, ordered symbol and functional projections |
+
+The reported COFF header timestamps also differed for both roles. The
+raw changes are **not only timestamps**. Matching projections do not
+prove full link or semantic equivalence and do not explain all changed
+bytes.
+
+Both roles in both trials had a path indicator in a CodeView object-name
+record and the supplementary ASCII scan. Each role reported one CodeView
+contribution and zero decoded filename references; that zero does not
+clear the object-name finding. ENTRY also remained indeterminate for
+opaque compiler metadata, an unclassified section, and unparsed linker
+directives. No metadata strings or input locations are retained here.
+
+The two redacted report SHA-256 values are
+`2C5E9B95A62AC1550AB456153F874B5CC94CE725196451A1FDBAADA08C442A58` and
+`8FA25D00BACE13F90B3270EEC0800D3EBF60D6D63CB4C0CABCACBA43BD46A4B8`.
+The comparison receipt SHA-256 is
+`3B9CC40917D380DE2A2E844DFA8327F7F1A102C171CC014C576E6C83B1959280`.
+These measurements support local diagnosis only. The recipe failed to
+reproduce either role byte-for-byte. Neither trial is cleared for
+privacy or distribution. The ordinary toolchain and runtime remain
+unchanged.
