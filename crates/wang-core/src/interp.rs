@@ -2386,6 +2386,18 @@ impl<H: Host> Vm<H> {
                 let scoped = link == crate::checker::CheckedTaskLeafLink::Linked;
                 self.launch_task(module, function, Vec::new(), None, scoped, true, span)
             }
+            CallTarget::Builtin("Bytes.TryGrow") => {
+                if !self.project.as_ref().is_some_and(|p| p.is_checked_byte_grow(module, expr)) {
+                    return Err(RuntimeError::new(module, span, "missing checked byte growth site"));
+                }
+                let values = self.eval_args(module, scopes, plan.operands())?;
+                let [Value::Bytes(owner), Value::Int(length)] = values.as_slice() else {
+                    return Err(RuntimeError::new(module, span, "invalid checked byte growth operands"));
+                };
+                let mut data = owner.try_borrow_mut()
+                    .map_err(|_| RuntimeError::new(module, span, "byte owner is still borrowed"))?;
+                Ok(Value::Bool(try_grow_bytes(&mut data, *length)))
+            }
             CallTarget::Builtin(name) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;
                 if name == "Reflect.FieldSet" {
@@ -2868,6 +2880,26 @@ fn checked_any_cast(
             ),
         ))
     }
+}
+
+// Keep the owner handle. Never publish partial storage or change the original
+// allocation on rejection. Capacity for prefix and tail is reserved once.
+fn try_grow_bytes(data: &mut Vec<u8>, length: i64) -> bool {
+    if !(0..=i64::from(i32::MAX)).contains(&length) {
+        return false;
+    }
+    let end = length as usize;
+    if end <= data.len() {
+        return end == data.len();
+    }
+    let mut next = Vec::new();
+    if next.try_reserve_exact(end).is_err() {
+        return false;
+    }
+    next.extend_from_slice(data);
+    next.resize(end, 0);
+    *data = next;
+    true
 }
 
 fn read_window_view(owner: &Rc<std::cell::RefCell<Vec<u8>>>, start: i64, end: i64) -> Option<Value> {

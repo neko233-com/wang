@@ -3,15 +3,27 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 #undef _WIN32
 
 typedef uint64_t t_u64;
 typedef struct TWangStr { char *data; uint64_t len, cap; } TWangStr;
-static unsigned allocations, failures;
+static unsigned allocations, releases, failures;
 
-static void *t_alloc(size_t n) { (void)n; ++allocations; return NULL; }
+static void *t_alloc(size_t n) { ++allocations; return malloc(n); }
+static void t_free(void *p) { ++releases; free(p); }
+static void t_copy(void *dst, const void *src, size_t n) { memcpy(dst, src, n); }
+static void t_zero(void *dst, size_t n) { memset(dst, 0, n); }
 static TWangStr *t_wstr_new(const char *s, int64_t n) {
-    (void)s; (void)n; ++allocations; return NULL;
+    TWangStr *out = (TWangStr *)t_alloc(sizeof(*out));
+    if (!out) return NULL;
+    out->data = (char *)t_alloc((size_t)n + 1u);
+    if (!out->data) { t_free(out); return NULL; }
+    if (s && n) t_copy(out->data, s, (size_t)n);
+    out->data[n] = 0;
+    out->len = out->cap = (uint64_t)n;
+    return out;
 }
 static TWangStr *t_decode_crypto_hex(const TWangStr *s) {
     (void)s; ++allocations; return NULL;
@@ -45,5 +57,21 @@ int main(void) {
     TWangStr empty = { NULL, 0, 0 };
     assert(wang_bytes_op(13, (intptr_t)&empty, 0, some_u8, 0) == 0);
     assert(failures == 2 && allocations == 0);
+    /* Independent op0 allocation, not the stack owner or view above. */
+    int64_t owned = wang_bytes_op(0, 2, 0, 0, 0);
+    TWangStr *bytes = (TWangStr *)(intptr_t)owned;
+    assert(bytes && allocations == 2 && releases == 0);
+    bytes->data[0] = 'A';
+    bytes->data[1] = (char)255;
+    assert(wang_bytes_op(14, owned, 5, 0, 0) == 1);
+    assert(bytes->len == 5 && bytes->cap == 5 && allocations == 3 && releases == 1);
+    assert(bytes->data[0] == 'A' && (unsigned char)bytes->data[1] == 255);
+    for (size_t i = 2; i <= 5; ++i) assert(bytes->data[i] == 0);
+    assert(wang_bytes_op(14, owned, 5, 0, 0) == 1);
+    assert(wang_bytes_op(14, owned, 3, 0, 0) == 0);
+    assert(bytes->len == 5 && allocations == 3 && releases == 1 && failures == 2);
+    t_free(bytes->data);
+    t_free(bytes);
+    assert(allocations == releases);
     return 0;
 }

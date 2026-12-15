@@ -1,0 +1,53 @@
+fn patch(var window: memview) -> int32 {
+    window[0] = window.Get(0) + 1;
+    return window[0];
+}
+
+fn first(window: memview) -> int32 {
+    return window.Get(0);
+}
+
+fn exercise_growth() {
+    let data = Bytes.New(2);
+    data[0] = 40;
+    data[1] = 255;
+    AssertEq(Bytes.WithWriteWindow(data, 0, 1, patch), 41);
+    AssertEq(Bytes.WithReadWindow(data, 0, 1, first), 41);
+    let target: int32 = 5;
+    let grew = Bytes.TryGrow(data, target);
+    Assert(grew);
+    AssertEq(data.Len(), 5);
+    AssertEq(data[0], 41);
+    AssertEq(data[1], 255);
+    AssertEq(data[2], 0);
+    AssertEq(data[3], 0);
+    AssertEq(data[4], 0);
+    AssertEq(Bytes.WithWriteWindow(data, 4, 5, patch), 1);
+
+    let same = Bytes.TryGrow(data, 5);
+    let shorter = Bytes.TryGrow(data, 3);
+    Assert(same);
+    Assert(!shorter);
+    AssertEq(data.Len(), 5);
+    AssertEq(Bytes.WithReadWindow(data, 4, 5, first), 1);
+    let again = Bytes.TryGrow(data, 9);
+    Assert(again);
+    AssertEq(data.Len(), 9);
+    AssertEq(data[4], 1);
+    AssertEq(data[8], 0);
+
+    // Raw views can only follow the last growth of this allocation.
+    let tail = data.View().Sub(7, 9);
+    tail.Set(0, 31);
+    AssertEq(data[7], 31);
+}
+
+@test
+fn bytes_grow_preserves_binary_prefix_and_zeroes_new_tail() {
+    exercise_growth();
+}
+
+fn main() {
+    exercise_growth();
+    Io.Println("byte growth passed");
+}

@@ -18,7 +18,7 @@ mod arena;
 mod borrowed;
 mod read_only;
 mod take;
-pub(crate) use take::check_explicit_parameters;
+pub(crate) use take::{check_explicit_parameters, ByteGrowth};
 
 /// Stable diagnostic code for a value that may have been moved before use.
 pub const E_MOVE_USE: &str = "E_MOVE_USE";
