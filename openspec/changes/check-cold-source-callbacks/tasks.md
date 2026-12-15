@@ -6,5 +6,5 @@
 
 ## 2. Verification
 
-- [ ] Run `cargo test --locked --offline -j2 -p wang-core --test cold_source_callbacks -- --test-threads=1` and the affected global readiness and query alias controls. Only the initialized Count/Map fixture executes.
-- [ ] Validate the `check-cold-source-callbacks` change and canonical `language-core` spec in strict mode.
+- [x] Run `cargo test --locked --offline -j2 -p wang-core --test cold_source_callbacks --test global_query_aliases --message-format=json-render-diagnostics -- --test-threads=1`. Only the initialized Count/Map fixture executes.
+- [x] Validate the `check-cold-source-callbacks` change and canonical `language-core` spec in strict mode.
