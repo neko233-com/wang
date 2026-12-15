@@ -406,6 +406,10 @@ int64_t wang_list_len(int64_t h) {
     return s == 0 ? 0 : s->len;
 }
 
+#if defined(WANG_FREESTANDING) && defined(_WIN64) && defined(_M_X64)
+#include "dense_list_runtime.inc"
+#endif
+
 /* ------------------------------------------------------------------ */
 /* S1 ownership handles: rc / weak / arena (single-threaded native)    */
 /*                                                                     */
