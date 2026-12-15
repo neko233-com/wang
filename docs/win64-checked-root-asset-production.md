@@ -1,6 +1,6 @@
 # Proposal: a portable producer for the optional Win64 checked task-root pack
 
-Status: source design only. No pack has been generated or authorized for
+Status: source-only candidate. No pack has been generated or authorized for
 distribution. The public compiler at `44478bad92395b58303aa9c61d1cab11afc2f5e7`
 does not yet carry the production checked-entry source. The private measured
 compiler established that the explicit Win64 source path is viable; it did
@@ -77,7 +77,7 @@ different raw source marker, unknown compiler metadata profile, failed role
 check, read-back mismatch, or unsupported tool halts the producer. It does
 not yield a trusted receipt or a valid partial pack.
 
-## 3. Candidate COFF metadata profile (not implemented)
+## 3. Candidate COFF metadata profile
 
 Read-only inspection of the measured AMD64 MSVC objects showed an absolute
 output path in exactly one `.debug$S` contribution in **each** of ENTRY,
@@ -209,3 +209,85 @@ actual source bytes again. Put optional path changes and ignore rules in
 their own reviewed commit with the producer. No generated objects, private
 manifest, source maps containing internal paths, SDK install, release
 signature or default activation belongs in the source-only merge.
+
+## Source implementation and deferred gate
+
+The detached implementation adds `scripts/checked_root_coff_v1.py`,
+`scripts/prepare_checked_root_assets_v1.py` and the synthetic
+`scripts/test_checked_root_coff_v1.py`. None is used by Cargo or the
+existing runtime build. The producer is report/staging code, not a raw
+compiler process runner, signature verifier, publisher or installer. This
+separation ensures that the Python module cannot implicitly execute a tool
+or install a trust input. It uses standard-library Python 3.12+ on Windows
+for the producer CLI. The pure synthetic parser assertions require no
+Windows process.
+
+Three explicit commands are designed for a later reviewed run:
+
+- `prepare --source <checkout>/crates/wang-aot/src --stage <fresh-stage>
+  --recipe <reviewed-json> --approved-recipe-sha <external-pin>` copies only
+  the exact raw corpus outside the checkout, writes a neutral relative
+  runner plan and does not issue approval.
+- A separately reviewed BeforeExecution Job runner uses only the plan's
+  pinned absolute CL/ML64, relative argv and closed child environment, one
+  independently tracked process per five roles. It records actual source
+  and toolchain reads, exact include list, complete redirected stream EOFs,
+  root rc0, deadline, unique PID and final Job active-zero. For CL alone,
+  a separately proven, exact owned VCTIP auxiliary after actual root rc0
+  and both EOFs may be reaped as such; do not report it as natural.
+  The future runner must capture actual include/read provenance (or decline
+  the run); a claimed source list in JSON is not an observation.
+- `collect --stage <measured-stage> --candidate <fresh-sibling>
+  --recipe <reviewed-json> --approved-recipe-sha <external-pin>
+  --runner-receipt-sha <separately-pinned-runner-receipt>` checks the Job
+  facts, raw corpus, build recipe, raw output identities and semantic
+  projection. It emits exactly five dedicated canonical files and an
+  informational `candidate.json`; the candidate contains no physical
+  source or tool paths and is not a compiler trust file.
+- `compare --first <candidate-A> --second <candidate-B>
+  --comparison <new-sibling>/comparison.json --recipe <reviewed-json>
+  --approved-recipe-sha <external-pin>` requires independent recorded stages,
+  actual distinct timestamps and equal canonical bytes, reparses all five
+  from both, and rechecks the retained ledgers and static privacy. It
+  records a reproducibility candidate, never an approved manifest.
+
+The reviewed recipe binds both producer script bytes, 18 ENTRY sources,
+six Types sources, Sync/Log inputs and raw assembly, pinned tool and
+support-DLL hashes, exact per-role system-input inventory and SDK search
+directories. The execution receipt must bind that regenerated plan, record
+the actual closed child environment and input reads, and be pinned
+externally before collection. The current consumer keeps its trust decision
+outside this pipeline. In particular, no builtin signer, release manifest,
+`.gitignore` policy change or assets installation is included in this step.
+
+First future gate, in order and only with approval:
+
+1. Pure parser/source recipe tests
+   (`python -B -m unittest discover -s scripts -p test_checked_root_coff_v1.py`).
+   Require byte-equivalent retained directive, BSS, unwind and COMDAT
+   semantics and reject real structural mismatch in the synthetic tests.
+2. Two fresh neutral staging roots with different absolute lengths and
+   separate times, the same relative filenames and one approved identical
+   recipe. Run four CL jobs and one ML64 job per stage (60-second cap per
+   job; no linking), compare the witnessed raw closures and the actual five
+   paired canonical byte images. Require exact object/evidence identity
+   and no path or secret audit finding. If strict parsing rejects a real
+   compiler profile, stop rather than adjust an ignore list under the gate.
+3. On an independently authorized and freshly provisioned canonical pack,
+   one new offline Windows x64 CLI build and fresh true ready/abort
+   `wang build-bin <isolated-source> --no-plugins --checked-task-root -o <fresh>`
+   links. Parse generated roles, PE Console/binary identity and pack
+   evidence; run each new PE once under its own bounded Job. Expect
+   `42\n` / stderr empty / rc0, and separately `43\n` / one
+   `wang: root interrupted\n` / rc1. Keep a different first observation
+   and do not adjust timing for a repeat. Add only separately approved
+   ordinary/missing-pack controls; do not use a previously measured raw
+   binary as proof. The measured raw pair is a semantic reference only.
+   Complete output and owned Job exit are not internal park, cancellation
+   or physical Wait/Close receipts.
+
+This source step has not run Python, the synthetic tests, native compilers,
+linkers, or any program. Determinism, portable package eligibility, the
+trusted runner's include/read capture, and the future compiler path remain
+unverified. If an operator cannot meet those gates, keep the opt-in local
+or unavailable rather than distributing objects with unproved semantics.
