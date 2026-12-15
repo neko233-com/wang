@@ -1,0 +1,30 @@
+interface Caption {
+    fn label() -> string;
+}
+
+class Badge implements Caption {
+    title: string;
+
+    fn label() -> string {
+        return self.title;
+    }
+}
+
+fn main() {
+    let first: any = new Badge { title: "猫" };
+    let alias: any = first;
+    let badge = alias as Badge;
+    let caption = first as Caption;
+    let widened: Caption = alias as Badge;
+    let second = Reflect.New("Badge") as Badge;
+    let boxed: any = second;
+    let copy = boxed as Badge;
+
+    Io.Println(badge.title);
+    Io.Println(caption.label());
+    Io.Println(widened.label());
+    Io.Println(copy.title.Len());
+    Assert(Reflect.FieldSet(second, "title", "ready"));
+    Io.Println(copy.title);
+    Io.Println(badge.title);
+}

@@ -50,6 +50,7 @@ mod native_case_tests;
 mod logging;
 mod ordinary_task;
 mod ordered;
+mod checked_root;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -67,6 +68,7 @@ mod linq;
 const RUNTIME_C: &str = include_str!("runtime.c");
 const RUNTIME_TYPES_C: &str = include_str!("runtime_types.c");
 const ANY_STRING_ERROR: &str = "E_NATIVE_ANY_STRING: cannot cast `any` to `string` without literal provenance; keep a concrete string or use the VM";
+const ANY_CLASS_ERROR: &str = "E_NATIVE_ANY_CLASS: cannot cast `any` to a class or interface without matching constructor provenance; keep a typed reference or use the VM";
 
 /// Why a native `build-bin` build failed.
 ///
@@ -919,6 +921,29 @@ enum TaskLaunch<'a> {
     Fallible,
 }
 
+// The checked result can be an interface even for an explicit class cast
+// (contextual class-to-interface coercion). Require both the written target
+// and the effective result to agree with the same concrete allocation.
+fn prove_any_class(
+    project: &CheckedProject,
+    origin: Option<&str>,
+    written: &str,
+    result: &str,
+) -> Result<(), &'static str> {
+    let def = origin.and_then(|key| project.structs.get(key)).ok_or(ANY_CLASS_ERROR)?;
+    if def.is_value || def.generic_instance.is_some() || !def.type_params.is_empty()
+        || (written != def.key && written != result)
+    {
+        return Err(ANY_CLASS_ERROR);
+    }
+    if result == def.key || (project.interfaces.contains_key(result)
+        && def.implements.iter().any(|interface| interface == result))
+    {
+        return Ok(());
+    }
+    Err(ANY_CLASS_ERROR)
+}
+
 struct FnState {
     scopes: Vec<HashMap<String, (Variable, Type)>>,
     // SSA flag per string local. Unlike a codegen-time set it follows the
@@ -938,6 +963,10 @@ struct FnState {
     /// Proof about this function's exact SSA definition, not ownership or
     /// the initial type of a mutable local. Do not infer across block params.
     literal_strings: HashSet<Value>,
+    /// Exact SSA definitions returned by concrete constructors only. This
+    /// never associates provenance with a variable name, type hint or slot.
+    class_origins: HashMap<Value, String>,
+    source_module: Option<usize>,
     order_calls: ordered::Calls,
 }
 
@@ -955,6 +984,8 @@ impl FnState {
             packed_local: None,
             temps: HashSet::new(),
             literal_strings: HashSet::new(),
+            class_origins: HashMap::new(),
+            source_module: None,
             order_calls: ordered::Calls::default(),
         }
     }
@@ -1070,6 +1101,7 @@ struct AotCompiler<'a> {
     retained_by: BTreeMap<String, RetainedBy>,
     program: &'a CheckedProject,
     checked_leaf_workers: HashSet<&'a str>,
+    root_plan: Option<checked_root::RootPlan>,
     hosted_win64_leaf: bool,
     self_link_win64: bool,
     pruned_names: HashSet<String>,
@@ -1202,6 +1234,7 @@ impl<'a> AotCompiler<'a> {
             checked_leaf_workers,
             hosted_win64_leaf,
             self_link_win64: local_win64 && !hosted_win64_leaf,
+            root_plan: None,
             pruned_names,
             pruned_packages: packages.clone(),
             pruned_modules,
@@ -1229,6 +1262,8 @@ impl<'a> AotCompiler<'a> {
             .map(|key| program.functions[key].clone()).collect();
         // The same proof gates cached objects, tests and ordinary native builds.
         compiler.order_proofs = ordered::prove(&compiler)?;
+        // Prove the complete reachable image before declarations or cache lookup.
+        compiler.root_plan = checked_root::RootPlan::checked(&compiler)?;
         compiler.declare_functions()?;
         Ok(compiler)
     }
@@ -1359,6 +1394,7 @@ impl<'a> AotCompiler<'a> {
         for g in defs {
             let Some(expr) = &g.init else { continue };
             let ct = cl_type(&g.ty)?.ok_or("void global")?;
+            state.source_module = Some(g.module);
             let value = self.expr(builder, &mut state, expr)?;
             let value = self.coerce(builder, value, ct);
             let address = self.global_address(builder, &g.key)?;
@@ -1372,6 +1408,9 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn compile(mut self) -> Result<(Vec<u8>, String, MetadataEvidence), String> {
+        if let Some(plan) = &self.root_plan {
+            plan.verify(&self)?;
+        }
         self.check_register_storage()?;
         let mut keys: Vec<_> = self.program.globals.values()
             .filter(|g| !self.pruned_modules.contains_key(&g.module))
@@ -1430,6 +1469,7 @@ impl<'a> AotCompiler<'a> {
         f: &FnDef,
         resume: Option<(Option<wang_core::ir::ResumePc>, &wang_core::ir::ContinuationPlan)>,
     ) -> Result<(), String> {
+        state.source_module = Some(f.module);
         state.order_calls = self.order_proofs.get(&f.key).cloned().unwrap_or_default();
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
@@ -3001,7 +3041,7 @@ impl<'a> AotCompiler<'a> {
                     Inputs::Cast(inner) => {
                         let value = self.expr(builder, state, inner)?;
                         let from = self.expr_type(inner.id)?;
-                        self.cast(builder, state, value, &from, &op.integer.map_or(ty, |i| i.ty()))?
+                        self.cast(builder, state, expr, value, &from, &op.integer.map_or(ty, |i| i.ty()))?
                     }
                 };
                 Ok(Self::wrap_integer(builder, value, op.integer))
@@ -3151,12 +3191,14 @@ impl<'a> AotCompiler<'a> {
             let index = builder.ins().iconst(types::I64, field.index as i64);
             self.call_runtime(builder, self.runtime.obj_set, &[obj, index, slot]);
         }
+        state.class_origins.insert(obj, plan.definition.key.clone());
         Ok(obj)
     }
 
     fn default_struct(
         &mut self,
         builder: &mut FunctionBuilder,
+        state: &mut FnState,
         plan: wang_core::reflection::DefaultConstructor<'_>,
     ) -> Result<Value, String> {
         use wang_core::reflection::FieldDefault::*;
@@ -3201,6 +3243,7 @@ impl<'a> AotCompiler<'a> {
             let idx_v = builder.ins().iconst(types::I64, idx as i64);
             self.call_runtime(builder, self.runtime.obj_set, &[obj, idx_v, zero]);
         }
+        state.class_origins.insert(obj, def.key.clone());
         Ok(obj)
     }
 
@@ -4462,7 +4505,7 @@ impl<'a> AotCompiler<'a> {
                 })?;
             let def = plan.definition();
             self.require_metadata(def.module, &def.key, name, &args[0])?;
-            return self.default_struct(builder, plan);
+            return self.default_struct(builder, state, plan);
         }
         if name == "Reflect.FieldSet" {
             use wang_core::reflection::{FieldWrite, FieldWriteSlot};
@@ -5509,6 +5552,7 @@ impl<'a> AotCompiler<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &FnState,
+        cast: &Expr,
         value: Value,
         from: &Type,
         to: &Type,
@@ -5563,7 +5607,27 @@ impl<'a> AotCompiler<'a> {
             },
             (Type::Any, Type::Str) if state.literal_strings.contains(&value) => Ok(value),
             (Type::Any, Type::Str) => Err(ANY_STRING_ERROR.into()),
-            (Type::Any, Type::Struct(_)) => Ok(value),
+            (Type::Any, Type::Struct(target)) => {
+                // Resolve the written name in its own checked module, never by
+                // scanning display names or inspecting the erased runtime word.
+                let ExprKind::Cast { ty, .. } = &cast.kind else {
+                    return Err(ANY_CLASS_ERROR.into());
+                };
+                let wang_core::ast::TypeRefKind::Named { module, name, args } = &ty.kind else {
+                    return Err(ANY_CLASS_ERROR.into());
+                };
+                if !args.is_empty() { return Err(ANY_CLASS_ERROR.into()); }
+                let owner = state.source_module.ok_or(ANY_CLASS_ERROR)?;
+                let module_id = match module {
+                    Some(alias) => *self.program.modules.get(owner)
+                        .and_then(|m| m.aliases.get(alias)).ok_or(ANY_CLASS_ERROR)?,
+                    None => owner,
+                };
+                let written = format!("m{module_id}::{name}");
+                prove_any_class(self.program, state.class_origins.get(&value).map(String::as_str),
+                    &written, target)?;
+                Ok(value)
+            }
             (Type::Any, Type::Float(_) | Type::LitFloat(_)) => Ok(value),
             (Type::Any, Type::Int(_) | Type::UInt(_) | Type::LitInt(_)) => Ok(value),
             (Type::Any, Type::Bool) => Ok(self.as_bool(builder, value)),
@@ -6994,6 +7058,47 @@ mod tests {
         assert_eq!(body.dfg.insts[jump].opcode(), Opcode::Jump);
         let exit = destinations(jump)[0].block(&body.dfg.value_lists);
         assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return);
+    }
+
+    #[test]
+    fn native_any_class_requires_exact_constructor_keys() {
+        // Only legal declarations. Rejections below classify keys in memory;
+        // no mismatched cast expression is constructed or executed.
+        let build = in_memory_build(r#"
+            interface Caption { fn label() -> string; }
+            interface Other { fn label() -> string; }
+            class Badge implements Caption {
+                title: string;
+                fn label() -> string { return self.title; }
+            }
+            class Tile { title: string; }
+            fn main() {}
+        "#);
+        let p = build.program.as_ref();
+        let owner = p.entry;
+        let badge = format!("m{owner}::Badge");
+        let tile = format!("m{owner}::Tile");
+        let caption = format!("m{owner}::Caption");
+        let other = format!("m{owner}::Other");
+        let foreign = format!("m{}::Badge", p.modules.len());
+        assert!(p.structs.contains_key(&tile) && p.interfaces.contains_key(&other));
+        let source = Some(badge.as_str());
+        assert_eq!(prove_any_class(p, source, &badge, &badge), Ok(()));
+        assert_eq!(prove_any_class(p, source, &caption, &caption), Ok(()));
+        assert_eq!(prove_any_class(p, source, &badge, &caption), Ok(()));
+        for (origin, written, result) in [
+            (None, &badge, &badge),
+            (Some(caption.as_str()), &caption, &caption),
+            (Some(foreign.as_str()), &badge, &badge),
+            (source, &foreign, &foreign),
+            (source, &tile, &tile),
+            (source, &other, &other),
+            (source, &tile, &caption),
+            (source, &foreign, &caption),
+            (Some(tile.as_str()), &caption, &caption),
+        ] {
+            assert_eq!(prove_any_class(p, origin, written, result), Err(ANY_CLASS_ERROR));
+        }
     }
 
     #[test]
