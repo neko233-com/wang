@@ -10,7 +10,11 @@ use crate::host::StdHost;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 use super::{root_eligibility::Eligibility, FnDef, PublicationPhase, RuntimeError, Value};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-use crate::scheduler::{ordinary_join_observation::JoinStats, ordinary_ownership::{CloseScope, Ledger}};
+use crate::scheduler::{
+    ordinary_join_observation::JoinStats,
+    ordinary_ownership::{CloseScope, DrainStatus, Ledger},
+    SchedulerBinding,
+};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 use std::time::Duration;
 
@@ -157,21 +161,36 @@ impl<'p> Root<'p, &'p FnDef> {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 impl Root<'_, Result<Value, RuntimeError>> {
-    fn finish(mut self, grace: Duration) -> Result<i32, FreshCliFailure> {
+    fn finish(self, grace: Duration) -> Result<i32, FreshCliFailure> {
+        self.finish_with_worker_joins(grace).0
+    }
+
+    fn finish_with_worker_joins(
+        mut self, grace: Duration,
+    ) -> (Result<i32, FreshCliFailure>, Option<(usize, usize)>) {
         match self.state {
             Ok(value) => {
                 let code = self.vm.finish_main_success(value);
                 if let Some(stats) = self.join_stats {
                     stats.write_summary();
                 }
-                Ok(code)
+                (Ok(code), None)
             }
             Err(error) => {
                 let original = error.diagnostic(self.project);
                 let drained = self.close.on_error(original, grace);
-                // No run(), whole-pool join, restart, or public reuse
-                // capability on this path, including when it timed out.
-                Err(FreshCliFailure::Run(drained.diagnostics))
+                // Only the fresh CLI owns admission: main has exited, and
+                // Quiet means all reservations, bodies, and wake tails retired.
+                // Do not wait for work or claim reuse if the scope timed out.
+                let joins = if drained.status == DrainStatus::Quiet {
+                    match self.vm.scheduler.take() {
+                        Some(SchedulerBinding::Owned(owner)) => owner.finish_already_quiet(),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                (Err(FreshCliFailure::Run(drained.diagnostics)), joins)
             }
         }
     }

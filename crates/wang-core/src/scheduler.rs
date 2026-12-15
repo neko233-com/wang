@@ -114,6 +114,40 @@ impl OwnedScheduler {
             scheduler.workers.store(0, Ordering::SeqCst);
             break (sender, threads);
         };
+        Some(Self::join_workers(sender, threads))
+    }
+
+    /// Only for the fresh owner after its admission ledger has closed and
+    /// retired: no root caller, worker, or handoff may still submit work.
+    /// Unlike finish(), never wait for pending tasks or an external service.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn finish_already_quiet(self) -> Option<(usize, usize)> {
+        let scheduler = self.0;
+        let (sender, threads) = {
+            let mut pool = scheduler.pool.lock().ok()?;
+            if scheduler.state.pending.load(Ordering::SeqCst) != 0
+                || scheduler.timers.get().is_some()
+                || pool.threads.iter().any(|worker| worker.thread().id() == std::thread::current().id())
+            {
+                return None;
+            }
+            #[cfg(test)]
+            if scheduler.local_io.get().is_some() {
+                return None;
+            }
+            // This gate also serves actual enqueue/grow. Only this owner may
+            // remove the sole sender. Wake and join after releasing the gate.
+            let sender = pool.sender.take()?;
+            let threads = std::mem::take(&mut pool.threads);
+            scheduler.workers.store(0, Ordering::SeqCst);
+            (sender, threads)
+        };
+        Some(Self::join_workers(sender, threads))
+    }
+
+    fn join_workers(
+        sender: mpsc::Sender<Work>, threads: Vec<std::thread::JoinHandle<()>>,
+    ) -> (usize, usize) {
         drop(sender);
         let count = threads.len();
         let mut panicked = 0;
@@ -122,7 +156,7 @@ impl OwnedScheduler {
                 panicked += 1;
             }
         }
-        Some((count, panicked))
+        (count, panicked)
     }
 }
 
