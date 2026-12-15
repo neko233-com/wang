@@ -5605,6 +5605,14 @@ impl<'a> AotCompiler<'a> {
         if self.is_value_type(lhs_ty) || self.is_value_type(rhs_ty) {
             return Err("AOT does not support binary operators on value structs".into());
         }
+        if let Some(layout) = lhs_ty.direct_inline_sum().filter(|layout| layout.float_option().is_some())
+            .or_else(|| rhs_ty.direct_inline_sum().filter(|layout| layout.float_option().is_some()))
+        {
+            if lhs_ty != rhs_ty || !matches!(op, BinOp::Eq | BinOp::Ne) {
+                return Err("AOT floating Option only supports same-width equality".into());
+            }
+            return inline_sum::compare_float_option(builder, layout, lhs, rhs, op == BinOp::Eq);
+        }
         if inline_sum::uses_split_carrier(lhs_ty) || inline_sum::uses_split_carrier(rhs_ty) {
             if lhs_ty != rhs_ty || !matches!(op, BinOp::Eq | BinOp::Ne) {
                 return Err("AOT split inline sums only support same-shape equality".into());

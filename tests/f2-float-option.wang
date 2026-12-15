@@ -1,0 +1,63 @@
+fn sample32(available: bool, measurement: float32) -> Option<float32> {
+    if (available) { return Option.Some(measurement); }
+    return Option.None();
+}
+
+fn sample64(available: bool, measurement: float64) -> Option<float64> {
+    if (available) { return Option.Some(measurement); }
+    return Option.None();
+}
+
+fn relay32(value: Option<float32>) -> Option<float32> { return value; }
+fn relay64(value: Option<float64>) -> Option<float64> { return value; }
+
+fn bits32(value: Option<float32>) -> uint32 {
+    return match (value) {
+        Option.Some(sample) => Math.Float32ToBits(sample),
+        Option.None() => 0,
+    };
+}
+
+fn bits64(value: Option<float64>) -> uint64 {
+    return match (value) {
+        Option.Some(sample) => Math.Float64ToBits(sample),
+        Option.None() => 0,
+    };
+}
+
+fn mark(value: bool) -> int32 {
+    if (value) { return 1; }
+    return 0;
+}
+
+fn main() {
+    let negative32 = Math.Float32FromBits(2147483648 as uint32);
+    let positive32 = sample32(true, 0.0);
+    let zero32 = relay32(Option.Some(negative32));
+    let absent32 = relay32(sample32(false, negative32));
+    let nan32 = relay32(sample32(true, Math.Float32FromBits(2143289344 as uint32)));
+    Io.Println(bits32(zero32));
+    Io.Println(bits32(sample32(true, Math.Float32FromBits(1 as uint32))));
+    Io.Println(bits32(sample32(true, 1.5)));
+    Io.Println(bits32(nan32));
+    Io.Println(mark(absent32 == sample32(false, 1.5)));
+    Io.Println(mark(absent32 == positive32));
+    Io.Println(mark(zero32 == positive32));
+    Io.Println(mark(nan32 == nan32));
+    Io.Println(mark(nan32 != nan32));
+
+    let negative64 = Math.Float64FromBits(9223372036854775808 as uint64);
+    let positive64 = sample64(true, 0.0);
+    let zero64 = relay64(Option.Some(negative64));
+    let absent64 = relay64(sample64(false, negative64));
+    let nan64 = relay64(sample64(true, Math.Float64FromBits(9221120237041090560 as uint64)));
+    Io.Println(bits64(zero64));
+    Io.Println(bits64(sample64(true, Math.Float64FromBits(1 as uint64))));
+    Io.Println(bits64(sample64(true, 1.5)));
+    Io.Println(bits64(nan64));
+    Io.Println(mark(absent64 == sample64(false, 1.5)));
+    Io.Println(mark(absent64 == positive64));
+    Io.Println(mark(zero64 == positive64));
+    Io.Println(mark(nan64 == nan64));
+    Io.Println(mark(nan64 != nan64));
+}

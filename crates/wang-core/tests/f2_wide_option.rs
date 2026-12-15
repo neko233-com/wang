@@ -46,7 +46,7 @@ fn wide_option_is_still_an_internal_inline_scalar() {
         ("async fn f(x:Option<uint64>) {}", "E_OPTION_CONTEXT"),
         ("extern fn f(x:Option<uint64>);", "E_OPTION_CONTEXT"),
         ("fn f(x:Result<uint64,float64>) {}", "E_RESULT_PAYLOAD"),
-        ("fn f(x:Option<float64>) {}", "E_OPTION_PAYLOAD"),
+        ("fn f(x:Option<string>) {}", "E_OPTION_PAYLOAD"),
     ] {
         let errors =
             build_sources("main.wang", &[("main.wang".into(), source.into())]).expect_err(source);
@@ -83,4 +83,32 @@ fn source_vm_executes_the_cross_module_split_option() {
     vm.load(project, false).unwrap();
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "full width Option passed\n");
+}
+
+#[test]
+fn floating_options_keep_checked_payload_bits_and_ordinary_float_equality() {
+    let program = build_sources(
+        "main.wang",
+        &[("main.wang".into(), include_str!("../../../tests/f2-float-option.wang").into())],
+    ).expect("ordinary floating option fixture");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(program, false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(),
+        "2147483648\n1\n1069547520\n2143289344\n1\n0\n1\n0\n1\n\
+         9223372036854775808\n1\n4609434218613702656\n9221120237041090560\n1\n0\n1\n0\n1\n"
+    );
+
+    // Type checking only: the Option lane must not promote Result, storage,
+    // erasure, or foreign ABI to an executable contract.
+    for (source, code) in [
+        ("fn f(x:Result<float32,int32>) {}", "E_RESULT_PAYLOAD"),
+        ("var slot:Option<float32> = Option.None();", "E_OPTION_CONTEXT"),
+        ("fn f(x:Option<float64>)->any { return x; }", "E_OPTION_CONTEXT"),
+        ("extern fn f(x:Option<float32>);", "E_OPTION_CONTEXT"),
+    ] {
+        let issues = build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .expect_err("nonordinary floating option context remains excluded");
+        assert!(issues.iter().any(|issue| issue.code.as_deref() == Some(code)), "{issues:?}");
+    }
 }
