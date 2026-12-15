@@ -3878,6 +3878,12 @@ impl<'a> AotCompiler<'a> {
                         return Ok(builder.ins().f64const(bits));
                     }
                 }
+                if self.self_link_win64 && matches!(&recv_ty, Type::Channel(_)) {
+                    let checked = wang_core::ir::ChannelTransferCall::checked(plan, &self.program.types)?;
+                    if let Some(transfer) = checked.filter(|transfer| transfer.is_native_word()) {
+                        return self.lower_channel_transfer(builder, state, transfer);
+                    }
+                }
                 let receiver = self.expr(builder, state, base)?;
                 match recv_ty {
                     ref ty if drop_op(ty).is_some() => {
@@ -4107,6 +4113,44 @@ impl<'a> AotCompiler<'a> {
             ClTy::I64 => self.store_slot(builder, value),
             ClTy::I32x4 | ClTy::F32x4 => value,
         }
+    }
+
+    fn lower_channel_transfer(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        plan: wang_core::ir::ChannelTransferCall<'_>,
+    ) -> Result<Value, String> {
+        use wang_core::ir::{ChannelTransferOp as Op, ChannelTransferResult};
+        let receiver = self.expr(builder, state, plan.receiver)?;
+        if builder.func.dfg.value_type(receiver) != types::I64 {
+            return Err("AOT invalid checked Channel identity carrier".into());
+        }
+        let symbol = match plan.op {
+            Op::TrySend => self.runtime.channel_try_send,
+            Op::ReceiveOr => self.runtime.channel_receive_or,
+            Op::Close => self.runtime.channel_close,
+            Op::Closed => self.runtime.channel_closed,
+            Op::Length => self.runtime.channel_len,
+        };
+        let result = match plan.args {
+            [] => self.call_runtime(builder, symbol, &[receiver]),
+            [payload] => {
+                let value = self.expr(builder, state, payload)?;
+                if builder.func.dfg.value_type(value) != types::I64 {
+                    return Err("AOT invalid checked Channel int64 payload carrier".into());
+                }
+                self.call_runtime(builder, symbol, &[receiver, value])
+            }
+            _ => return Err("AOT invalid checked buffered Channel arity".into()),
+        }.ok_or("AOT checked Channel call returned no value")?;
+        if plan.op == Op::ReceiveOr {
+            self.emit_cancel_check(builder, state)?;
+        }
+        Ok(match plan.op.result() {
+            ChannelTransferResult::Flag => self.as_bool(builder, result),
+            _ => result,
+        })
     }
 
     fn channel_method(
@@ -7451,6 +7495,39 @@ mod tests {
             &[("main.wang".into(), source.into())],
         ).unwrap();
         Build::from_checked(program, PathBuf::new(), "registers", "0.1.0")
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn native_buffered_channel_uses_exact_closed_and_transfer_symbols() {
+        use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol, RelocationTarget};
+
+        let build = in_memory_build(include_str!("../../../tests/fixtures/checked-buffered-channel-drain.wang"));
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        assert!(compiler.self_link_win64);
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(file.format(), object::BinaryFormat::Coff);
+        assert_eq!(file.architecture(), object::Architecture::X86_64);
+
+        let names = ["wang_channel_closed", "wang_channel_try_send", "wang_channel_receive_or",
+                     "wang_channel_close", "wang_channel_len"];
+        let mut relocations = [0; 5];
+        for section in file.sections() {
+            for (_, reloc) in section.relocations() {
+                if let RelocationTarget::Symbol(index) = reloc.target() {
+                    let symbol = file.symbol_by_index(index).unwrap();
+                    if symbol.is_undefined() {
+                        for (i, name) in names.iter().enumerate() {
+                            if symbol.name().ok() == Some(*name) { relocations[i] += 1; }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(relocations, [4, 2, 3, 1, 2]);
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

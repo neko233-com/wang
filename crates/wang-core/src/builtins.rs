@@ -1271,6 +1271,38 @@ fn new_token() -> Value {
     token_object(id)
 }
 
+pub(crate) fn call_checked_channel_transfer<H: Host>(
+    vm: &mut Vm<H>,
+    op: crate::ir::ChannelTransferOp,
+    receiver: Value,
+    args: Vec<Value>,
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    use crate::ir::ChannelTransferOp::*;
+    let id = handle_id(&receiver, "Channel")
+        .ok_or_else(|| err(module, span, "expected a Channel receiver"))?;
+    let unknown = || err(module, span, format!("unknown channel id {id}"));
+    match op {
+        TrySend => {
+            let value = arg(&args, 0, module, span)?.clone();
+            Ok(Value::Bool(channel_send_value(vm, module, span, id, value, false).unwrap_or(false)))
+        }
+        ReceiveOr => {
+            let fallback = arg(&args, 0, module, span)?.clone();
+            Ok(channel_try_recv_value(vm, id)
+                .map(SendValue::into_value)
+                .unwrap_or(fallback))
+        }
+        Close => {
+            channel_close(module, span, id)?;
+            Ok(Value::Void)
+        }
+        Closed => Ok(Value::Bool(channel_is_closed(id).ok_or_else(unknown)?)),
+        Length => Ok(Value::Int(channel_len(id).ok_or_else(unknown)? as i64)),
+    }
+}
+
 fn call_channel_method<H: Host>(
     vm: &mut Vm<H>,
     name: &str,
@@ -1279,6 +1311,9 @@ fn call_channel_method<H: Host>(
     module: usize,
     span: Span,
 ) -> R<Value> {
+    if let Some(op) = crate::ir::ChannelTransferOp::from_method(name) {
+        return call_checked_channel_transfer(vm, op, receiver, args, module, span);
+    }
     let id = handle_id(&receiver, "Channel")
         .ok_or_else(|| err(module, span, "expected a Channel receiver"))?;
     match name {
@@ -1287,35 +1322,12 @@ fn call_channel_method<H: Host>(
             channel_send_value(vm, module, span, id, value, true)?;
             Ok(Value::Void)
         }
-        "TrySend" => {
-            let value = arg(&args, 0, module, span)?.clone();
-            Ok(Value::Bool(channel_send_value(vm, module, span, id, value, false).unwrap_or(false)))
-        }
         "Receive" | "Recv" => channel_recv_value(vm, module, span, id),
         "TryReceive" | "TryRecv" => {
             Ok(channel_try_recv_value(vm, id)
                 .map(SendValue::into_value)
                 .unwrap_or(Value::Void))
         }
-        "ReceiveOr" => {
-            let fallback = arg(&args, 0, module, span)?.clone();
-            Ok(channel_try_recv_value(vm, id)
-                .map(SendValue::into_value)
-                .unwrap_or(fallback))
-        }
-        "Close" => {
-            channel_close(module, span, id)?;
-            Ok(Value::Void)
-        }
-        "IsClosed" | "IsClosedForSend" | "IsClosedForReceive" => Ok(Value::Bool(
-            channel_is_closed(id)
-                .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?,
-        )),
-        "Len" | "Size" => Ok(Value::Int(
-            channel_len(id)
-                .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?
-                as i64,
-        )),
         "Capacity" => Ok(Value::Int(
             channel_capacity(id)
                 .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?

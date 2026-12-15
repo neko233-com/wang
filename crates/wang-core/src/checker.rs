@@ -4212,18 +4212,19 @@ impl Checker {
                 }
                 _ => return None,
             },
-            Type::Channel(inner) => match name {
-                "Send" | "SendBlocking" => (vec![(**inner).clone()], Type::Void),
-                "TrySend" => (vec![(**inner).clone()], Type::Bool),
-                "Receive" | "Recv" => (vec![], (**inner).clone()),
-                "TryReceive" | "TryRecv" => (vec![], Type::Any),
-                "ReceiveOr" => (vec![(**inner).clone()], (**inner).clone()),
-                "Close" => (vec![], Type::Void),
-                "IsClosed" | "IsClosedForSend" | "IsClosedForReceive" => (vec![], Type::Bool),
-                "Len" | "Size" => (vec![], Type::Int(IntTy::I32)),
-                "Capacity" => (vec![], Type::Int(IntTy::I32)),
-                _ => return None,
-            },
+            Type::Channel(inner) => {
+                if let Some(op) = crate::ir::ChannelTransferOp::from_method(name) {
+                    op.signature(inner)
+                } else {
+                    match name {
+                        "Send" | "SendBlocking" => (vec![(**inner).clone()], Type::Void),
+                        "Receive" | "Recv" => (vec![], (**inner).clone()),
+                        "TryReceive" | "TryRecv" => (vec![], Type::Any),
+                        "Capacity" => (vec![], Type::Int(IntTy::I32)),
+                        _ => return None,
+                    }
+                }
+            }
             Type::Task => match name {
                 "Cancel" => (vec![], Type::Bool),
                 "Join" | "Await" => (vec![], Type::Bool),

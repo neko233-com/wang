@@ -3033,6 +3033,17 @@ impl<H: Host> Vm<H> {
                 crate::builtins::call_simd(op, &values, module, span)
             }
             CallTarget::BuiltinMethod { name, receiver } => {
+                if let Some(project) = self.project.as_ref() {
+                    let transfer = crate::ir::ChannelTransferCall::checked(plan, &project.types)
+                        .map_err(|why| RuntimeError::new(module, span, why))?;
+                    if let Some(transfer) = transfer {
+                        let channel = self.eval(module, scopes, transfer.receiver)?;
+                        let args = self.eval_args(module, scopes, transfer.args)?;
+                        return crate::builtins::call_checked_channel_transfer(
+                            self, transfer.op, channel, args, module, span,
+                        );
+                    }
+                }
                 let receiver = self.eval(module, scopes, receiver)?;
                 let values = self.eval_args(module, scopes, plan.arguments())?;
                 crate::builtins::call_method(self, name, receiver, values, module, span)
