@@ -338,8 +338,12 @@ fn main() {
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `Yaml.Parse` | `text: string` | `json` | 解析 YAML；内部先转 serde_yaml 再转 JSON 值 | 非法 YAML 报 `invalid yaml: ...` |
+| `Yaml.Parse` | `text: string` | `json` | 解析 YAML 为 JSON 值；原生路径仅支持子集 | 非法双引号值报 `invalid yaml: ...` |
 | `Yaml.Stringify` | `j: json` | `string` | 把 JSON 值序列化为 YAML 文本 | |
+
+VM 的 `Yaml.Parse` 通过 serde_yaml 转为 JSON 值；Windows x64 自链接程序不是完整 YAML 解析器。原生平面映射的双引号值须在同一行闭合，引号内的井号是文本，闭引号后以空格或制表符分隔的井号才是注释。缺少闭引号、未知转义、引号后多余正文、原始 NUL 或无效的 Unicode 标量报 `invalid yaml:`，不交付部分结果。多行折叠不在此范围内。
+
+例如 `Yaml.Parse(r#"name: "猫\0A\U0001F642""#)` 中的 `name` 是四个标量，UTF-8 十六进制为 `e78cab0041f09f9982`。转义 `\0`、`\x00`、`\u0000` 和 `\U00000000` 均产生一个 U+0000 而非字符串结束。YAML 的每个数值转义都必须独立表示一个标量；请用 `\U0001F642` 而不是 JSON 风格的两个代理转义。此说明不改变 [yamlconfig](yamlconfig.md) 的独立语法。
 
 ## 7. `math`
 
