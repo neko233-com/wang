@@ -29,8 +29,19 @@ $pin = Join-Path $scratch 'pins.json'
 $utf8 = [Text.UTF8Encoding]::new($false,$true)
 $ascii = [Text.Encoding]::ASCII
 $fixtureSource = '0123456789abcdef0123456789abcdef01234567'
-$required = @('wang_embed_abi_version','wang_embed_init_checked','wang_embed_eval','wang_embed_call',
-    'wang_embed_register_host_fn','wang_embed_shutdown')
+# Independent fixture contract for the checked-in header; do not generate
+# these short-import names with the packager's declaration reader.
+$required = @(
+    'wang_embed_abi_version', 'wang_embed_init_checked', 'wang_embed_init', 'wang_embed_shutdown',
+    'wang_embed_eval', 'wang_embed_load_bytecode', 'wang_embed_call', 'wang_embed_register_host_fn',
+    'wang_embed_hot_reload', 'wang_embed_set_error_cb',
+    'wang_embed_record_preflight', 'wang_embed_record_export', 'wang_embed_record_migrate', 'wang_embed_record_import',
+    'wang_embed_value_new_list', 'wang_embed_value_new_map', 'wang_embed_value_new_obj',
+    'wang_embed_value_kind', 'wang_embed_value_len', 'wang_embed_value_get_index', 'wang_embed_value_get_key',
+    'wang_embed_value_retain_index', 'wang_embed_value_retain_key', 'wang_embed_value_set_index',
+    'wang_embed_value_set_key', 'wang_embed_value_push', 'wang_embed_value_next', 'wang_embed_value_release',
+    'wang_embed_result_handle'
+)
 $fixed = @('LICENSE','wang_embed.dll','wang_embed.dll.lib','wang_embed.h')
 
 function Eq($A,$B,[string]$Label) {
