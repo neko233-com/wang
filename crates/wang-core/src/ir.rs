@@ -12,6 +12,11 @@ pub use assertion::{Assertion, AssertionFailure, AssertionInput};
 mod async_call;
 pub(crate) use async_call::AsyncResult;
 mod call;
+mod class_equality;
+pub use class_equality::{
+    ClassEqualityField, ClassEqualityPlan, CLASS_EQUALITY_ERROR, CLASS_EQUALITY_WRITE_ERROR,
+};
+pub(crate) use class_equality::checked_class_constructor;
 mod constant_call;
 pub(crate) use constant_call::check_required as check_required_const_eval;
 mod constructor;

@@ -442,6 +442,9 @@ pub struct CheckedProject {
     byte_growth: HashMap<ExprId, crate::ownership::ByteGrowth>,
     tcp_send_windows: HashMap<ExprId, crate::ownership::TcpSendWindow>,
     direct_tcp_receives: HashSet<ExprId>,
+    /// Exact immutable local read ID to its checked constructor ID.
+    pub(crate) class_equality_origins: HashMap<ExprId, ExprId>,
+    pub(crate) class_equality_unchecked_write: bool,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
@@ -569,6 +572,7 @@ struct VarInfo {
     ty: Type,
     mutable: bool,
     packed: Option<ExprId>,
+    class_constructor: Option<ExprId>,
 }
 
 pub fn check(
@@ -628,6 +632,8 @@ pub(crate) fn check_with_watch_bodies(
         byte_growth_requests: Vec::new(),
         tcp_send_window_requests: Vec::new(),
         direct_tcp_receives: HashSet::new(),
+        class_equality_origins: HashMap::new(),
+        class_equality_unchecked_write: false,
         async_depth: 0,
         async_views: Default::default(),
         generic_params: std::collections::HashSet::new(),
@@ -819,6 +825,8 @@ struct Checker {
     byte_growth_requests: Vec<(ExprId, usize, Span)>,
     tcp_send_window_requests: Vec<(ExprId, usize, Span)>,
     direct_tcp_receives: HashSet<ExprId>,
+    class_equality_origins: HashMap<ExprId, ExprId>,
+    class_equality_unchecked_write: bool,
     async_depth: usize,
     async_views: async_view::Boundary,
     generic_params: std::collections::HashSet<String>,
@@ -1827,6 +1835,8 @@ impl Checker {
             byte_growth: HashMap::new(),
             tcp_send_windows: HashMap::new(),
             direct_tcp_receives: self.direct_tcp_receives.clone(),
+            class_equality_origins: std::mem::take(&mut self.class_equality_origins),
+            class_equality_unchecked_write: self.class_equality_unchecked_write,
             resumable_tasks: HashMap::new(),
             const_eval_returns: HashMap::new(),
             modules,
@@ -2125,7 +2135,7 @@ impl Checker {
                 );
                 return;
             }
-            scope.insert(name.to_string(), VarInfo { ty, mutable, packed: None });
+            scope.insert(name.to_string(), VarInfo { ty, mutable, packed: None, class_constructor: None });
         }
     }
 
@@ -2233,7 +2243,25 @@ impl Checker {
                         "cannot infer generic type arguments; add a type annotation such as `List<int>`",
                     );
                 }
+                // Certify only an immutable binding of an exact complete
+                // constructor (or another already-proved immutable binding).
+                // Ordinary globals, parameters and rebinding are not evidence.
+                let class_constructor = match &final_ty {
+                    Type::Struct(key) if !*mutable && self.types.get(init.id as usize) == Some(&final_ty) => {
+                        if self.structs.get(key).is_some_and(|def| {
+                            crate::ir::checked_class_constructor(def, init, &self.types, &self.resolutions)
+                        }) {
+                            Some(init.id)
+                        } else {
+                            self.class_equality_origins.get(&init.id).copied()
+                        }
+                    }
+                    _ => None,
+                };
                 self.declare(name, final_ty, *mutable, *span);
+                if let Some(local) = self.scopes.last_mut().and_then(|scope| scope.get_mut(name)) {
+                    local.class_constructor = class_constructor;
+                }
             }
             Stmt::Assign {
                 target,
@@ -2759,7 +2787,11 @@ impl Checker {
                     if local.packed.is_some() {
                         return self.reject_packed_use(e);
                     }
-                    return local.ty.clone();
+                    let ty = local.ty.clone();
+                    if let Some(origin) = local.class_constructor {
+                        self.class_equality_origins.insert(e.id, origin);
+                    }
+                    return ty;
                 }
                 if let Some(ty) = self.lookup_global(module, name).map(|g| g.ty.clone()) {
                     self.set_res(
@@ -5354,6 +5386,9 @@ impl Checker {
                         None => {
                             // Keep legacy erased/dynamic dispatch unchanged. Only a proved
                             // concrete class and literal field gets the typed write plan.
+                            // An unchecked reflective write cannot certify that
+                            // a native scalar slot still has its declared type.
+                            self.class_equality_unchecked_write = true;
                             self.coerce(receiver, receiver_ty, &Type::Any);
                             self.check_expr(value, Some(&Type::Any));
                         }

@@ -33,7 +33,8 @@ use wang_core::checker::{CheckedProject, CheckedTaskLeafLink, FnDef, Res};
 use wang_core::driver::Build;
 use wang_core::ir::{CheckedMember, DynamicFixedFieldIndex, FieldPlan, FixedFieldIndex, ValueFieldKind};
 use wang_core::ir::{
-    executable_body, Assertion, AssertionInput, Body, BufferText, Call, CallTarget, ConstructorPlan,
+    executable_body, Assertion, AssertionInput, Body, BufferText, Call, CallTarget,
+    ClassEqualityField, ClassEqualityPlan, ConstructorPlan, CLASS_EQUALITY_ERROR,
     Division, DivisionResult,
     FloatRelation, IndexPlan, IndexStorage, Inputs, Integer, Jump, LoopId, MatchPlan, NumericTrap,
     Place, SequenceEqualityItem, SequenceEqualityPlan, SequenceKind, SequenceLiteralPlan, Statement,
@@ -46,6 +47,8 @@ mod linker;
 mod runtime_cache;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
 mod musl_test_runtime;
+#[cfg(test)]
+mod class_equality_tests;
 #[cfg(test)]
 mod native_case_tests;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -980,6 +983,8 @@ struct FnState {
     /// Exact SSA definitions returned by concrete constructors only. This
     /// never associates provenance with a variable name, type hint or slot.
     class_origins: HashMap<Value, String>,
+    /// Constructor IDs for actual eligible native object definitions (not Reflect.New).
+    class_equality_origins: HashMap<Value, u32>,
     source_module: Option<usize>,
     order_calls: ordered::Calls,
     #[cfg(test)]
@@ -1004,6 +1009,7 @@ impl FnState {
             literal_strings: HashSet::new(),
             integer_literals: HashMap::new(),
             class_origins: HashMap::new(),
+            class_equality_origins: HashMap::new(),
             source_module: None,
             order_calls: ordered::Calls::default(),
             #[cfg(test)]
@@ -3022,6 +3028,11 @@ impl<'a> AotCompiler<'a> {
                         }
                     }
                     Inputs::Binary(bin, left, right) => {
+                        if matches!(bin, BinOp::Eq | BinOp::Ne) {
+                            if let Some(value) = self.checked_class_equality(builder, state, expr)? {
+                                return Ok(value);
+                            }
+                        }
                         let lhs = self.expr(builder, state, left)?;
                         let rhs = self.expr(builder, state, right)?;
                         let lhs_ty = self.expr_type(left.id)?;
@@ -3164,8 +3175,15 @@ impl<'a> AotCompiler<'a> {
                 self.array_literal(builder, state, plan)
             }
             ExprKind::StructLit { .. } => {
-                let plan = ConstructorPlan::lower(self.program, expr)?;
-                self.struct_lit(builder, state, plan)
+                let program = self.program;
+                let plan = ConstructorPlan::lower(program, expr)?;
+                let value = self.struct_lit(builder, state, plan)?;
+                if is_win64_msvc(self.module.isa().triple())
+                    && ClassEqualityPlan::certifies_constructor(program, expr)
+                {
+                    state.class_equality_origins.insert(value, expr.id);
+                }
+                Ok(value)
             }
             ExprKind::BytesLit(bytes) => self.make_string(builder, bytes),
         }
@@ -3791,7 +3809,7 @@ impl<'a> AotCompiler<'a> {
                 self.emit_task_spawn(builder, state, &key, &[], None, launch)
             }
             CallTarget::Builtin(name) => {
-                let result = self.builtin_call(builder, state, call_expr.id, name, args, plan.assertion()?)?;
+                let result = self.builtin_call(builder, state, call_expr, name, args, plan.assertion()?)?;
                 if self.expr_type(call_expr.id)? == Type::Json {
                     self.json_root(builder, result)
                 } else {
@@ -4569,11 +4587,12 @@ impl<'a> AotCompiler<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        call_id: u32,
+        call_site: &Expr,
         name: &str,
         args: &[Expr],
         assertion: Option<Assertion<'_>>,
     ) -> Result<Value, String> {
+        let call_id = call_site.id;
         self.require_builtin_module(name.split('.').next().unwrap_or(name), name)?;
         if args.iter().any(|a| self.program.types.get(a.id as usize).is_some_and(|ty| self.is_value_type(ty))) {
             return Err(format!("AOT builtin `{name}` cannot accept value structs"));
@@ -4584,7 +4603,7 @@ impl<'a> AotCompiler<'a> {
             self.reject_vector_args(name, args)?;
         }
         if let Some(assertion) = assertion {
-            return self.assertion_value(builder, state, assertion);
+            return self.assertion_value(builder, state, assertion, call_site);
         }
         if matches!(name, "Math.Float64ToBits" | "Math.Float64FromBits") {
             use wang_core::ir::{F64_INFINITY_BITS, F64_MAGNITUDE_BITS, F64_QUIET_NAN_BITS};
@@ -5377,6 +5396,70 @@ impl<'a> AotCompiler<'a> {
         Ok(builder.ins().iconst(types::I64, 0))
     }
 
+    fn checked_class_equality(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        site: &Expr,
+    ) -> Result<Option<Value>, String> {
+        if !is_win64_msvc(self.module.isa().triple()) {
+            return Ok(None);
+        }
+        let program = self.program;
+        let Some(plan) = ClassEqualityPlan::lower(program, site)? else {
+            return Ok(None);
+        };
+        // Evaluate both operands exactly once, in source order. Do not
+        // read slots until both checked constructor identities agree with
+        // actual SSA definitions in this function.
+        let [(left, left_origin), (right, right_origin)] = plan.operands();
+        let lhs = self.expr(builder, state, left)?;
+        let rhs = self.expr(builder, state, right)?;
+        for (value, origin) in [(lhs, left_origin), (rhs, right_origin)] {
+            let value = builder.func.dfg.resolve_aliases(value);
+            if builder.func.dfg.value_type(value) != types::I64
+                || state.class_equality_origins.get(&value) != Some(&origin)
+            {
+                return Err(CLASS_EQUALITY_ERROR.into());
+            }
+        }
+
+        let distinct = builder.create_block();
+        let done = builder.create_block();
+        builder.append_block_param(done, types::I8);
+        let alias_equal = builder.ins().iconst(types::I8, i64::from(plan.result(true)));
+        let same = builder.ins().icmp(IntCC::Equal, lhs, rhs);
+        builder.ins().brif(same, done, &[BlockArg::Value(alias_equal)], distinct, &[]);
+
+        builder.switch_to_block(distinct);
+        let mut equal = builder.ins().iconst(types::I8, 1);
+        for (index, _, kind) in plan.fields() {
+            let slot = builder.ins().iconst(types::I64, index as i64);
+            let left = self.call_runtime(builder, self.runtime.obj_get, &[lhs, slot])
+                .ok_or("AOT class equality missing left slot")?;
+            let right = self.call_runtime(builder, self.runtime.obj_get, &[rhs, slot])
+                .ok_or("AOT class equality missing right slot")?;
+            let (left, right) = match kind {
+                ClassEqualityField::Int32 => (
+                    builder.ins().ireduce(types::I32, left),
+                    builder.ins().ireduce(types::I32, right),
+                ),
+                ClassEqualityField::Bool => (
+                    self.value_from_slot(builder, left, &Type::Bool),
+                    self.value_from_slot(builder, right, &Type::Bool),
+                ),
+            };
+            let same = builder.ins().icmp(IntCC::Equal, left, right);
+            equal = builder.ins().band(equal, same);
+        }
+        let result = if plan.result(true) { equal } else {
+            builder.ins().icmp_imm_s(IntCC::Equal, equal, 0)
+        };
+        builder.ins().jump(done, &[BlockArg::Value(result)]);
+        builder.switch_to_block(done);
+        Ok(Some(builder.block_params(done)[0]))
+    }
+
     fn binary(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -5388,6 +5471,14 @@ impl<'a> AotCompiler<'a> {
         rhs_ty: &Type,
         inplace: bool,
     ) -> Result<Value, String> {
+        if matches!(op, BinOp::Eq | BinOp::Ne) && is_win64_msvc(self.module.isa().triple())
+            && [lhs_ty, rhs_ty].into_iter().any(|ty| {
+                matches!(ty, Type::Struct(key)
+                    if self.program.structs.get(key).is_some_and(|def| !def.is_value))
+            })
+        {
+            return Err(CLASS_EQUALITY_ERROR.into());
+        }
         if let Some(plan) = SequenceEqualityPlan::lower(op, lhs_ty, rhs_ty)
             .map_err(|err| format!("AOT {err}"))?
         {
@@ -6056,15 +6147,20 @@ impl<'a> AotCompiler<'a> {
         builder: &mut FunctionBuilder,
         state: &mut FnState,
         assertion: Assertion<'_>,
+        site: &Expr,
     ) -> Result<Value, String> {
         let predicate = match assertion.input {
             AssertionInput::Condition(condition) => self.expr(builder, state, condition)?,
             AssertionInput::Equality(left, right) => {
-                let lhs = self.expr(builder, state, left)?;
-                let rhs = self.expr(builder, state, right)?;
-                let lhs_ty = self.expr_type(left.id)?;
-                let rhs_ty = self.expr_type(right.id)?;
-                self.binary(builder, state, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty, false)?
+                if let Some(value) = self.checked_class_equality(builder, state, site)? {
+                    value
+                } else {
+                    let lhs = self.expr(builder, state, left)?;
+                    let rhs = self.expr(builder, state, right)?;
+                    let lhs_ty = self.expr_type(left.id)?;
+                    let rhs_ty = self.expr_type(right.id)?;
+                    self.binary(builder, state, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty, false)?
+                }
             }
         };
         let predicate = self.as_bool(builder, predicate);
