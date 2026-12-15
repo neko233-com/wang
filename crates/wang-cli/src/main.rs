@@ -792,6 +792,7 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
     if let Some(mut observer) = observer {
         let slot = vm.reload_slot();
         let lib_path = path.to_path_buf();
+        let trace_stats = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
         std::thread::spawn(move || {
             eprintln!(
                 "[wanglib] watching {}; replace it to hot-swap",
@@ -800,20 +801,18 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
             loop {
                 std::thread::sleep(Duration::from_millis(200));
                 let started = Instant::now();
-                match observer.poll_observed(&lib_path) {
-                    Ok(Some(archive)) => {
-                        let package = archive.package();
-                        let modules = package.program.modules.len();
-                        let notice = format!(
-                            "[wanglib] unload old + install new: {} v{} ({} module(s), checked in {} ms)",
-                            package.name,
-                            package.display_version(),
-                            modules,
-                            started.elapsed().as_millis()
-                        );
-                        Vm::<StdHost>::publish_observed_archive(&slot, archive, notice);
-                    }
-                    Ok(None) => {}
+                let offered = observer.poll_cli_reload(&lib_path, &slot, |package| {
+                    format!(
+                        "[wanglib] unload old + install new: {} v{} ({} module(s), checked in {} ms)",
+                        package.name,
+                        package.display_version(),
+                        package.program.modules.len(),
+                        started.elapsed().as_millis()
+                    )
+                });
+                match offered {
+                    Ok(true) if trace_stats => eprintln!("[wanglib] archive-watch queued=1"),
+                    Ok(_) => {}
                     Err(message) => eprintln!("[wanglib] reload rejected: {}", message),
                 }
             }
