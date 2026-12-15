@@ -1,5 +1,5 @@
-//! Receipts for ordinary VM tasks, resumed frames, and deadlines. No root
-//! is armed in production. The private closer is not a VM entry point.
+//! Receipts for ordinary VM tasks, resumed frames, and deadlines. Only the
+//! explicit fresh CLI bridge and the private tests can mint root authority.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +14,7 @@ use crate::builtins::TaskOutcome;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
-    // Only the private, fenced test entry can mint this authority today.
-    #[cfg(test)]
+    #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     Entry,
     Worker(i64),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -124,10 +123,21 @@ impl State {
 }
 
 impl Ledger {
-    #[cfg(test)]
-    pub(crate) fn test_entry() -> (Arc<Self>, Authority) {
+    #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    fn new_entry() -> (Arc<Self>, Authority) {
         let ledger = Arc::new(Self::default());
         (ledger.clone(), Authority { ledger, origin: Origin::Entry })
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn fresh_cli_scope() -> (CloseScope, Authority) {
+        let (ledger, entry) = Self::new_entry();
+        (CloseScope::new(ledger), entry)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_entry() -> (Arc<Self>, Authority) {
+        Self::new_entry()
     }
 
     #[cfg(test)]
@@ -181,7 +191,7 @@ pub(crate) struct Authority {
 impl Authority {
     pub(crate) fn worker_id(&self) -> Option<i64> {
         match self.origin {
-            #[cfg(test)]
+            #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
             Origin::Entry => None,
             Origin::Worker(id) => Some(id),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -239,8 +249,8 @@ impl Reservation {
                     assert_eq!(linked_parent, Some(parent), "ownership must keep the actual worker link");
                 }
             }
-            #[cfg(test)]
-            Origin::Entry => assert!(linked_parent.is_none(), "test entry is not a linked worker"),
+            #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+            Origin::Entry => assert!(linked_parent.is_none(), "root entry is not a linked worker"),
         }
         let ledger = self.ledger.take().expect("unbound ordinary reservation");
         {

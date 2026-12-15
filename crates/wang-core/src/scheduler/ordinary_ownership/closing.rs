@@ -29,7 +29,6 @@ pub(crate) struct ErrorDrain {
 }
 
 impl CloseScope {
-    #[cfg(test)]
     pub(super) fn new(ledger: Arc<Ledger>) -> Self {
         Self(ledger)
     }
