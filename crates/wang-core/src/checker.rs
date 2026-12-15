@@ -5886,6 +5886,25 @@ impl Checker {
             "Http.Post" => simple(self, args, &[Type::Str, Type::Str], Type::Json),
             "Http.Serve" => simple(self, args, &[Type::Int(IntTy::I32), Type::Str], Type::Void),
             "Sys.FsReadByteBuf" => simple(self, args, &[Type::Str], Type::Bytes),
+            "Sys.FsWriteByteBufAtomic" => {
+                let expected = [Type::Str, Type::Bytes];
+                if args.len() != expected.len() {
+                    simple(self, args, &expected, Type::Error)
+                } else {
+                    let mut valid = true;
+                    for (arg, ty) in args.iter().zip(expected) {
+                        let actual = self.check_expr(arg, None);
+                        if actual != ty {
+                            if !actual.is_error() {
+                                self.error_code(module, arg.span, "E_FS_ATOMIC_BYTES_TYPE",
+                                    "atomic byte writes require a string path and owned bytes");
+                            }
+                            valid = false;
+                        }
+                    }
+                    if valid { Type::Json } else { Type::Error }
+                }
+            }
             "Sys.FsWriteByteBuf" => simple(
                 self,
                 args,
@@ -6011,6 +6030,23 @@ impl Checker {
         }
         self.set_res(id, Res::Builtin { name: name.to_owned() });
         Some(ret)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn atomic_bytes_requires_exact_arguments_without_io() {
+    let check = |source: &str| {
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+    };
+    let valid = check("fn write(path: string, payload: bytes) -> json {
+        return Sys.FsWriteByteBufAtomic(path, payload); } fn main() {}").unwrap();
+    assert!(valid.referenced_capabilities().any(|name| name == "Sys"));
+    for payload in ["any", "memview", "string"] {
+        let source = format!("fn write(path: string, payload: {payload}) -> json {{
+            return Sys.FsWriteByteBufAtomic(path, payload); }} fn main() {{}}");
+        let errors = check(&source).err().unwrap();
+        assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_FS_ATOMIC_BYTES_TYPE")), "{errors:?}");
     }
 }
 

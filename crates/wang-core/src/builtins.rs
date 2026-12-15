@@ -5688,6 +5688,42 @@ fn sys_call_sync<H: Host>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn commit_atomic_file(state: &mut SysState, input: &str, path: &Path, data: &[u8]) -> Result<(), SysErr> {
+    let parent = path.parent().ok_or_else(|| SysErr {
+        kind: "InvalidPath",
+        message: "file has no parent directory".to_string(),
+        path: input.to_string(),
+    })?;
+    fs::create_dir_all(parent).map_err(|e| map_io_err(&e, input))?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(
+        ".{}.tmp-{}-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file"),
+        stamp,
+        state.next_id
+    ));
+    state.next_id += 1;
+    {
+        let mut file = File::create_new(&tmp).map_err(|e| map_io_err(&e, input))?;
+        if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return Err(map_io_err(&e, input));
+        }
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        map_io_err(&e, input)
+    })?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sys_call_native<H: Host>(
     vm: &mut Vm<H>,
     op: &str,
@@ -5816,37 +5852,29 @@ fn sys_call_native<H: Host>(
                 let text = arg_str(1)?;
                 require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, true)?;
-                let parent = path.parent().ok_or_else(|| SysErr {
-                    kind: "InvalidPath",
-                    message: "file has no parent directory".to_string(),
-                    path: input.clone(),
-                })?;
-                fs::create_dir_all(parent).map_err(|e| map_io_err(&e, &input))?;
-                let stamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0);
-                let tmp = parent.join(format!(
-                    ".{}.tmp-{}-{}",
-                    path.file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("file"),
-                    stamp,
-                    state.next_id
-                ));
-                state.next_id += 1;
-                {
-                    let mut file = File::create_new(&tmp).map_err(|e| map_io_err(&e, &input))?;
-                    if let Err(e) = file.write_all(text.as_bytes()).and_then(|_| file.sync_all()) {
-                        drop(file);
-                        let _ = fs::remove_file(&tmp);
-                        return Err(map_io_err(&e, &input));
-                    }
+                commit_atomic_file(&mut state, &input, &path, text.as_bytes())?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "Sys.FsWriteByteBufAtomic" => {
+                let input = arg_str(0)?;
+                require_cap(grants, Cap::Write, &input)?;
+                if input.as_bytes().contains(&0) {
+                    return Err(SysErr {
+                        kind: "InvalidPath", message: "atomic destination contains NUL".into(), path: String::new(),
+                    });
                 }
-                fs::rename(&tmp, &path).map_err(|e| {
-                    let _ = fs::remove_file(&tmp);
-                    map_io_err(&e, &input)
+                let path = resolve(&state, &input, true)?;
+                let Some(Value::Bytes(data)) = args.get(1) else {
+                    return Err(SysErr {
+                        kind: "InvalidPath", message: "expected an owned byte[] payload".into(), path: input,
+                    });
+                };
+                // The exact Bytes owner stays borrowed only for this synchronous file call.
+                // No VM/host callback can mutate or retain this slice.
+                let data = data.try_borrow().map_err(|_| SysErr {
+                    kind: "IoError", message: "atomic byte payload is already mutably borrowed".into(), path: input.clone(),
                 })?;
+                commit_atomic_file(&mut state, &input, &path, data.as_slice())?;
                 Ok(sys_ok(JsonValue::Null))
             }
 

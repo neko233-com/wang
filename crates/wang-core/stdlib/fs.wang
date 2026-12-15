@@ -209,6 +209,11 @@ pub fn write_text_atomic(path: string, text: string) -> void {
     expect_ok(Sys.FsWriteTextAtomic(path, text));
 }
 
+// Publish owned bytes without text or hex conversion.
+pub fn write_byte_buf_atomic(path: string, data: bytes) -> void {
+    expect_ok(Sys.FsWriteByteBufAtomic(path, data));
+}
+
 // ---- streaming --------------------------------------------------------------
 
 pub class Reader {
