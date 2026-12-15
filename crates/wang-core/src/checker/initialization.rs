@@ -698,7 +698,7 @@ fn boolean_paths<'a>(
     }
 }
 
-fn known_bool(expr: &Expr) -> Option<bool> {
+pub(super) fn known_bool(expr: &Expr) -> Option<bool> {
     match &expr.kind {
         ExprKind::Bool(value) => Some(*value),
         ExprKind::Unary {

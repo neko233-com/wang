@@ -1,4 +1,5 @@
 mod async_view;
+mod definite_return;
 mod extensions;
 mod initialization;
 mod initialization_order;
@@ -1714,7 +1715,10 @@ impl Checker {
             .is_some_and(|session| session.replay(f, &mut self.types, &mut self.resolutions));
         if !replayed {
             self.check_block(body, true);
-            if f.ret != Type::Void && !block_returns(body) {
+            if f.ret != Type::Void
+                && !block_returns(body)
+                && !(plain_free && definite_return::proven(body))
+            {
                 self.error(
                     f.module,
                     f.span,

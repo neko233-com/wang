@@ -1,0 +1,76 @@
+class Packet {
+    id: int32;
+    amount: int32;
+}
+
+var probes: int32 = 0;
+
+fn probe() -> bool {
+    probes += 1;
+    return false;
+}
+
+fn packet(early: bool) -> Packet {
+    while (true) {
+        if (early) {
+            return new Packet { id: 1, amount: 7 };
+        }
+        let result = new Packet { amount: 9, id: 2 };
+        return result;
+    }
+}
+
+fn maybe_amount(present: bool) -> Option<int32> {
+    if (true || probe()) {
+        if (present) {
+            return Option.Some(0);
+        }
+        return Option.None();
+    }
+}
+
+fn observed(value: Option<int32>) -> int32 {
+    return match (value) {
+        Option.Some(amount) => amount,
+        Option.None() => -1,
+    };
+}
+
+fn nested(leave_inner: bool) -> int32 {
+    while (!false) {
+        while (true) {
+            if (leave_inner) {
+                break;
+            }
+            return 3;
+        }
+        return 4;
+    }
+}
+
+@test
+fn complete_value_returns() {
+    probes = 0;
+    let first = packet(true);
+    let second = packet(false);
+    AssertEq(first.id, 1);
+    AssertEq(first.amount, 7);
+    AssertEq(second.id, 2);
+    AssertEq(second.amount, 9);
+    AssertEq(observed(maybe_amount(true)), 0);
+    AssertEq(observed(maybe_amount(false)), -1);
+    AssertEq(nested(true), 4);
+    AssertEq(nested(false), 3);
+    AssertEq(probes, 0);
+}
+
+fn main() {
+    complete_value_returns();
+    Io.Println(packet(true).amount);
+    Io.Println(packet(false).amount);
+    Io.Println(observed(maybe_amount(true)));
+    Io.Println(observed(maybe_amount(false)));
+    Io.Println(nested(true));
+    Io.Println(nested(false));
+    Io.Println(probes);
+}
