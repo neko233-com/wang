@@ -278,6 +278,14 @@ impl Authority {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn is_fresh_global_free_entry(&self) -> bool {
+        // Only the genuine fresh CLI can set this provenance bit. The
+        // separate Join test opt-in and worker authority do not qualify.
+        self.origin == Origin::Entry
+            && self.ledger.0.lock().expect("ordinary ownership ledger").fresh_main_join
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn join_offer(&self, direct_main: bool) -> Option<JoinAdmission> {
         if self.origin != Origin::Entry {
             return None;

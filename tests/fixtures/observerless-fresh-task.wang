@@ -1,0 +1,13 @@
+fn leaf() {
+    return;
+}
+
+fn main() -> int32 {
+    Task.Launch(leaf);
+    let observed = Task.Launch(leaf);
+    let alias = observed;
+    Assert(alias.Join());
+    Assert(observed.IsCompleted());
+    Io.Println("ordinary Task observer control completed");
+    return 0;
+}

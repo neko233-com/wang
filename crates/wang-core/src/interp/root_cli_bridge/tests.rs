@@ -415,3 +415,58 @@ fn quiet_fresh_root_error_joins_its_ordinary_worker_pool() {
     assert!(terminal < body && body < once(Event::Retired(*worker)));
     assert_eq!(probe_resume(*worker), (0, true, false));
 }
+
+// Use the same benign accepted program for source and ABI2. The per-VM
+// witness never upgrades during execution and cannot extend the slot's life.
+#[test]
+fn discarded_fresh_task_releases_only_producer_record_after_terminal() {
+    const FIXTURE: &str = include_str!("../../../../../tests/fixtures/observerless-fresh-task.wang");
+    let original = source(FIXTURE);
+    let archive = cold(&original);
+    let allowed = policy(&original);
+    for (program, permissions) in [(&original, Some(&allowed)), (&archive, None)] {
+        let mut entry = armed(program, permissions);
+        let ledger = entry.vm.ordinary_owner.as_ref().unwrap().observe_fresh_join_fixture();
+        entry.vm.producer_only_witness = Some(Vec::new());
+        let root = entry.invoke();
+        assert!(matches!(&root.state, Ok(Value::Int(0))));
+        let seen = root.vm.producer_only_witness.as_ref().unwrap();
+        let [(discarded, weak)] = seen.as_slice() else { panic!("exactly one producer-only Task") };
+        let queue = root.vm.scheduler.as_ref().unwrap().queue().identity();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let events = loop {
+            let (reserved, active, events) = ledger.snapshot();
+            if reserved == 0 && active == 0 { break events; }
+            assert!(std::time::Instant::now() < deadline, "finite leaf retirement did not finish");
+            std::thread::yield_now();
+        };
+        use crate::builtins::{probe_task_registry, probe_task_slot_weak, TaskOutcome};
+        use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
+
+        assert_eq!(weak.strong_count(), 0, "exact private slot remained owned");
+        assert!(probe_task_slot_weak(*discarded).is_none(), "private registry entry remained");
+        assert_eq!(probe_task_registry(queue), (0, 1, 0, 0), "keep only the real observed Task");
+        let ids: Vec<_> = events.iter().filter_map(|event| match event {
+            Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(*id),
+            _ => None,
+        }).collect();
+        let [first, control] = ids.as_slice() else { panic!("two ordinary Task records") };
+        assert_eq!(first, discarded);
+        let control_slot = probe_task_slot_weak(*control).expect("observed slot is still in registry");
+        assert!(control_slot.strong_count() > 0);
+        for id in ids {
+            let index = |event| {
+                let hits: Vec<_> = events.iter().enumerate()
+                    .filter_map(|(i, e)| (*e == event).then_some(i)).collect();
+                let [hit] = hits.as_slice() else { panic!("missing or repeated {event:?}") };
+                *hit
+            };
+            let running = index(Event::Running(id));
+            let terminal = index(Event::Terminal(id, TaskOutcome::Completed));
+            let body = index(Event::BodyRetired(id));
+            let retired = index(Event::Retired(id));
+            assert!(running < terminal && running < body && terminal.max(body) < retired);
+        }
+        assert_eq!(root.finish(ROOT_ERROR_GRACE).unwrap(), 0);
+    }
+}

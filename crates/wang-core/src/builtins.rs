@@ -458,6 +458,17 @@ pub(crate) struct TaskSlot {
     cancel: Arc<TaskCancellation>,
     #[cfg(not(target_arch = "wasm32"))]
     scheduler: u64,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    producer_only: bool,
+}
+
+impl TaskSlot {
+    fn can_observe(&self) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { !self.producer_only }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { true }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -580,6 +591,8 @@ pub(crate) fn create_task_state(
         None,
         #[cfg(not(target_arch = "wasm32"))]
         None,
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        false,
     )
 }
 
@@ -590,6 +603,33 @@ pub(crate) fn create_owned_task_state(
     scheduler: u64,
     reserved: Option<crate::scheduler::ordinary_ownership::Reservation>,
     route: crate::scheduler::ordinary_ownership::Route,
+) -> (i64, Arc<TaskCancellation>, Option<crate::scheduler::ordinary_ownership::BodyReceipt>) {
+    create_owned_task_state_inner(
+        token, parent_id, scheduler, reserved, route,
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        false,
+    )
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn create_producer_only_task_state(
+    scheduler: u64,
+    reservation: crate::scheduler::ordinary_ownership::Reservation,
+) -> (i64, Arc<TaskCancellation>, Option<crate::scheduler::ordinary_ownership::BodyReceipt>) {
+    create_owned_task_state_inner(
+        None, None, scheduler, Some(reservation),
+        crate::scheduler::ordinary_ownership::Route::Ordinary, true,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_owned_task_state_inner(
+    token: Option<Arc<AtomicBool>>,
+    parent_id: Option<i64>,
+    scheduler: u64,
+    reserved: Option<crate::scheduler::ordinary_ownership::Reservation>,
+    route: crate::scheduler::ordinary_ownership::Route,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))] producer_only: bool,
 ) -> (i64, Arc<TaskCancellation>, Option<crate::scheduler::ordinary_ownership::BodyReceipt>) {
     let id = next_task_id();
     let parent = parent_id.and_then(task_record);
@@ -602,7 +642,11 @@ pub(crate) fn create_owned_task_state(
         }
         None => (None, None),
     };
-    let (_, cancel) = create_task_state_at(id, token, parent, scheduler, terminal, scope_close);
+    let (_, cancel) = create_task_state_at(
+        id, token, parent, scheduler, terminal, scope_close,
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        producer_only,
+    );
     (id, cancel, body)
 }
 
@@ -614,6 +658,7 @@ fn create_task_state_at(
     #[cfg(not(target_arch = "wasm32"))]
     ordinary_terminal: Option<crate::scheduler::ordinary_ownership::TerminalReceipt>,
     #[cfg(not(target_arch = "wasm32"))] scope_close: Option<std::sync::Weak<AtomicBool>>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))] producer_only: bool,
 ) -> (i64, Arc<TaskCancellation>) {
     if let Some(parent) = &parent {
         parent.state.lock().expect("task state poisoned").children += 1;
@@ -636,6 +681,8 @@ fn create_task_state_at(
         cancel: Arc::clone(&cancel),
         #[cfg(not(target_arch = "wasm32"))]
         scheduler,
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        producer_only,
     });
     task_table()
         .lock()
@@ -693,6 +740,9 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
         let waiters = std::mem::take(&mut state.waiters);
         #[cfg(not(target_arch = "wasm32"))]
         let ordinary_ack = state.ordinary_terminal.take();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let retire_producer = slot.producer_only && child.is_none() && parent.is_none()
+            && waiters.is_empty() && ordinary_ack.is_some();
         drop(state);
         slot.finished.notify_all();
         #[cfg(not(target_arch = "wasm32"))]
@@ -702,6 +752,14 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(ack) = ordinary_ack {
             ordinary_acks.push((ack, outcome));
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if retire_producer {
+            // The exactly matching private producer slot is no longer
+            // needed after terminal publication and the normal waiter pass.
+            // Finalize the record before acknowledging terminal ownership
+            // and before the worker/queue-refusal path drops pending/body.
+            retire_producer_slot(id, &slot);
         }
         // Only the child publishing its terminal result drops the parent's
         // ticket: no worker needs to park while its descendants execute.
@@ -714,6 +772,24 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
     for (ack, outcome) in ordinary_acks {
         ack.published(outcome);
     }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn retire_producer_slot(id: i64, slot: &Arc<TaskSlot>) {
+    use std::collections::hash_map::Entry;
+    let removed = {
+        let mut table = task_table().lock().expect("task table poisoned");
+        match table.entry(id) {
+            Entry::Occupied(found) if Arc::ptr_eq(found.get(), slot) => Some(found.remove()),
+            _ => None,
+        }
+    };
+    drop(removed);
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn probe_task_slot_weak(id: i64) -> Option<std::sync::Weak<TaskSlot>> {
+    task_record(id).map(|slot| Arc::downgrade(&slot))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -945,8 +1021,15 @@ fn task_record(id: i64) -> Option<Arc<TaskSlot>> {
         .cloned()
 }
 
+fn observed_task_record(id: i64) -> Option<Arc<TaskSlot>> {
+    // Check observer permission under the index before granting a strong
+    // loan. Internal completion/parent paths use the separate task_record.
+    task_table().lock().expect("task table poisoned")
+        .get(&id).filter(|slot| slot.can_observe()).cloned()
+}
+
 fn task_slot(id: i64, module: usize, span: Span) -> R<Arc<TaskSlot>> {
-    task_record(id).ok_or_else(|| err(module, span, format!("unknown task id {id}")))
+    observed_task_record(id).ok_or_else(|| err(module, span, format!("unknown task id {id}")))
 }
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -980,6 +1063,7 @@ fn task_is_done(id: i64) -> bool {
         .lock()
         .expect("task table poisoned")
         .get(&id)
+        .filter(|slot| slot.can_observe())
         .map(|slot| slot.state.lock().expect("task state poisoned").terminal.is_some())
         .unwrap_or(true)
 }
@@ -989,6 +1073,7 @@ fn task_is_cancelled(id: i64) -> bool {
         .lock()
         .expect("task table poisoned")
         .get(&id)
+        .filter(|slot| slot.can_observe())
         .map(|slot| {
             slot.state
                 .lock()
@@ -1029,18 +1114,13 @@ fn task_deadline_failure(id: i64, module: usize, span: Span) -> R<i64> {
 }
 
 fn task_is_failed(id: i64) -> bool {
-    task_record(id).is_some_and(|slot| {
+    observed_task_record(id).is_some_and(|slot| {
         slot.state.lock().expect("task state poisoned").terminal == Some(TaskOutcome::Failed)
     })
 }
 
 fn task_cancel(id: i64) -> bool {
-    let slot = task_table()
-        .lock()
-        .expect("task table poisoned")
-        .get(&id)
-        .cloned();
-    let Some(slot) = slot else { return false };
+    let Some(slot) = observed_task_record(id) else { return false };
     let state = slot.state.lock().expect("task state poisoned");
     let accepted = state.terminal.is_none()
         && !slot.cancel.is_cancelled()
