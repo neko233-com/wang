@@ -1,0 +1,9 @@
+struct pair {
+    left: Arc<int64>;
+    right: Arc<int64>;
+}
+
+fn main() {
+    let value = new pair { left: Arc.New(4000000000), right: Arc.New(5000000000) };
+    let escaped = value.left;
+}

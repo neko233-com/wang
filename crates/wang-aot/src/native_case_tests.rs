@@ -390,3 +390,100 @@ fn standalone_image_never_imports_test_polling_or_setup() {
     let prefix = b"wang_test_";
     assert!(!bytes.windows(prefix.len()).any(|s| s == prefix));
 }
+
+#[test]
+fn paired_owners_roll_back_only_acquired_members_before_the_old_destination() {
+    // Examine actual test-mode CFG edges. Never run a failing native image.
+    let (body, imports) = lower(
+        r#"
+        struct pair { left: Arc<int64>; right: Arc<int64>; }
+        fn stopHere() -> int64 { Assert(false); return 7000000000; }
+        @test fn interrupted() {
+            var x = new pair { right: Arc.New(5000000000), left: Arc.New(4000000000) };
+            let saved = x;
+            x = new pair { right: Arc.New(stopHere()), left: Arc.New(6000000000) };
+        }
+        "#,
+    );
+    let op = |i| ownership_op(&body, imports["wang_ownership"], i);
+    let instructions: Vec<_> = body.layout.blocks()
+        .flat_map(|b| body.layout.block_insts(b))
+        .collect();
+    let allocations: Vec<_> = instructions.iter().copied()
+        .filter(|&i| op(i) == Some(220)).collect();
+    assert_eq!(allocations.len(), 4);
+    let values: Vec<_> = allocations.iter().map(|&i| body.dfg.inst_results(i)[0]).collect();
+
+    // Both allocations occur in the same vector. Walking every insertlane
+    // operand would confuse them: follow *only* the lane that was extracted.
+    let origin = |inst: Inst| {
+        let mut todo = vec![body.dfg.inst_args(inst)[1]];
+        let mut seen = HashSet::new();
+        let mut roots = HashSet::new();
+        while let Some(v) = todo.pop() {
+            let v = body.dfg.resolve_aliases(v);
+            if !seen.insert(v) {
+                continue;
+            }
+            if let Some(index) = values.iter().position(|&x| x == v) {
+                roots.insert(index);
+                continue;
+            }
+            let ValueDef::Result(i, _) = body.dfg.value_def(v) else { continue };
+            if let InstructionData::BinaryImm8 { opcode: Opcode::Extractlane, arg, imm } =
+                body.dfg.insts[i]
+            {
+                let mut vector = arg;
+                loop {
+                    let ValueDef::Result(write, _) =
+                        body.dfg.value_def(body.dfg.resolve_aliases(vector))
+                    else { panic!("missing initialized owner lane") };
+                    let InstructionData::TernaryImm8 {
+                        opcode: Opcode::Insertlane, args, imm: lane,
+                    } = body.dfg.insts[write] else { panic!("unproved owner lane") };
+                    if lane == imm {
+                        todo.push(args[1]);
+                        break;
+                    }
+                    vector = args[0];
+                }
+            } else {
+                todo.extend_from_slice(body.dfg.inst_args(i));
+            }
+        }
+        assert_eq!(roots.len(), 1, "released the wrong pair of words");
+        *roots.iter().next().unwrap()
+    };
+    let drops = |b| body.layout.block_insts(b)
+        .filter(|&i| op(i) == Some(222)).map(&origin).collect::<Vec<_>>();
+    let edges = |inst: Inst| {
+        let block = body.layout.blocks()
+            .find(|&b| body.layout.block_insts(b).any(|i| i == inst)).unwrap();
+        assert!(body.layout.block_insts(block)
+            .any(|i| calls(&body, i, imports["wang_test_failure_pending"])));
+        let next = destinations(&body, block);
+        assert_eq!(next.len(), 2);
+        next
+    };
+    let retains: Vec<_> = instructions.iter().copied()
+        .filter(|&i| op(i) == Some(221)).map(&origin).collect();
+    assert_eq!(retains, [0, 1]);
+    let exit = edges(allocations[0])[0];
+    assert!(drops(exit).is_empty());
+    assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return);
+    let failed = |i| {
+        let release = edges(i)[0];
+        assert_eq!(destinations(&body, release), [exit]);
+        drops(release)
+    };
+    // Construction: the first member is the only live prefix.
+    assert_eq!(failed(allocations[1]), [0]);
+    // Replacement: saved and x still point at the original two cells.
+    assert_eq!(failed(allocations[2]), [1, 0, 1, 0]);
+    let stop = instructions.iter().copied()
+        .find(|&i| calls(&body, i, imports["m0::stopHere"])).unwrap();
+    assert_eq!(failed(stop), [2, 1, 0, 1, 0]);
+    assert_eq!(failed(allocations[3]), [2, 1, 0, 1, 0]);
+    // Success: release outgoing x, then saved, then the two *new* x fields.
+    assert_eq!(drops(edges(allocations[3])[1]), [1, 0, 1, 0, 3, 2]);
+}

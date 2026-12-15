@@ -176,21 +176,23 @@ impl Scan {
         } else {
             e.id
         };
-        let input = if let Some((tag, owner)) = fields(p, e) {
-            self.expression(p, tag, false)?;
-            let retained = if fresh(p, owner) {
-                self.expression(p, owner, false)?;
-                None
-            } else {
-                let id = self.declaration(p, owner)?;
-                self.retained.push((id, p.functions[&self.function].module, owner.span));
-                Some(id)
-            };
-            Input::New { tag: tag.id, owner: owner.id, retained }
+        let shape = shape(p, e).ok_or((e.span, "unsupported owning record layout"))?;
+        let input = if let Some(members) = fields(p, e) {
+            let mut retained = [None; 2];
+            for (index, member) in members.iter().copied().enumerate() {
+                if (index == 0 && shape == OwnerShape::Tagged) || fresh(p, member) {
+                    self.expression(p, member, false)?;
+                } else {
+                    let id = self.declaration(p, member)?;
+                    self.retained.push((id, p.functions[&self.function].module, member.span));
+                    retained[index] = Some(id);
+                }
+            }
+            Input::New { members: members.map(|member| member.id), retained }
         } else {
             Input::Copy(self.declaration(p, e)?)
         };
-        let plan = Write { destination, input, target: target.map(|t| t.id) };
+        let plan = Write { destination, input, shape, target: target.map(|t| t.id) };
         if self.plans.writes.insert(e.id, plan).is_some() {
             return Err((e.span, "ambiguous owning record site"));
         }
@@ -201,13 +203,16 @@ impl Scan {
         let invalid = (e.span, "a strong member is only borrowed by Get or a local Downgrade");
         let Ok(FieldPlan::Instance(member)) = FieldPlan::lower(p, e) else { return Err(invalid) };
         let slot = member.record_slot().ok_or(invalid)?;
-        let index = match (borrow, slot.kind) {
-            (false, ValueFieldKind::UInt32) => 0,
-            (true, ValueFieldKind::OwnedArcI64) => 1,
+        let shape = shape(p, member.receiver).ok_or(invalid)?;
+        let index = member.slot().ok_or(invalid)?.index;
+        match (shape, index, borrow, slot.kind) {
+            (OwnerShape::Tagged, 0, false, ValueFieldKind::UInt32)
+            | (OwnerShape::Pair, 0, true, ValueFieldKind::OwnedArcI64)
+            | (_, 1, true, ValueFieldKind::OwnedArcI64) => {}
             _ => return Err(invalid),
-        };
+        }
         let declaration = self.declaration(p, member.receiver)?;
-        let grant = Read { field: e.id, declaration, index };
+        let grant = Read { field: e.id, declaration, index, shape };
         self.plans.reads.insert(member.receiver.id, grant);
         Ok(())
     }

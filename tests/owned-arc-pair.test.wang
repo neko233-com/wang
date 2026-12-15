@@ -1,0 +1,107 @@
+struct pair {
+    left: Arc<int64>;
+    right: Arc<int64>;
+}
+
+var order: int = 0;
+
+fn mark(step: int, number: int64) -> int64 {
+    order = order * 10 + step;
+    return number;
+}
+
+fn retire(early: bool, first: bool) -> Weak<int64> {
+    order = 0;
+    var live = new pair { right: Arc.New(mark(2, 5000000000)), left: Arc.New(mark(1, 4000000000)) };
+    AssertEq(order, 12);
+    let a = live.left.Downgrade();
+    let b = live.right.Downgrade();
+    live = live;
+    AssertEq(a.StrongCount(), 1);
+    AssertEq(b.StrongCount(), 1);
+    {
+        let saved = live;
+        AssertEq(a.StrongCount(), 2);
+        AssertEq(b.StrongCount(), 2);
+        if (early) {
+            if (first) {
+                return a;
+            }
+            return b;
+        }
+        live = new pair { right: Arc.New(mark(4, 7000000000)), left: Arc.New(mark(3, 6000000000)) };
+        AssertEq(order, 1234);
+        AssertEq(a.StrongCount(), 1);
+        AssertEq(b.StrongCount(), 1);
+        AssertEq(saved.left.Get(), 4000000000);
+        AssertEq(saved.right.Get(), 5000000000);
+    }
+    AssertEq(a.StrongCount(), 0);
+    AssertEq(b.StrongCount(), 0);
+    AssertEq(live.left.Get(), 6000000000);
+    AssertEq(live.right.Get(), 7000000000);
+    let nextLeft = live.left.Downgrade();
+    let nextRight = live.right.Downgrade();
+    if (first) {
+        return nextLeft;
+    }
+    return nextRight;
+}
+
+fn expired(w: Weak<int64>) {
+    AssertEq(w.StrongCount(), 0);
+    let value = match (w.Upgrade()) {
+        Option.Some(owner) => owner.Get(),
+        Option.None() => 0,
+    };
+    AssertEq(value, 0);
+}
+
+fn exercise() {
+    let existing = Arc.New(4000000000);
+    let witness = existing.Downgrade();
+    {
+        var both = new pair { right: existing, left: existing };
+        AssertEq(witness.StrongCount(), 3);
+        let saved = both;
+        AssertEq(witness.StrongCount(), 5);
+        both = both;
+        AssertEq(witness.StrongCount(), 5);
+        both = new pair { left: Arc.New(8000000000), right: existing };
+        AssertEq(witness.StrongCount(), 4);
+        AssertEq(both.left.Get(), 8000000000);
+        AssertEq(saved.left.Get(), 4000000000);
+        both = saved;
+        AssertEq(witness.StrongCount(), 5);
+    }
+    AssertEq(witness.StrongCount(), 1);
+    for i in 0..3 {
+        let row = new pair { left: existing, right: existing };
+        AssertEq(row.right.Get(), 4000000000);
+        AssertEq(witness.StrongCount(), 3);
+        if (i == 0) {
+            continue;
+        }
+        break;
+    }
+    AssertEq(witness.StrongCount(), 1);
+    let a = retire(true, true);
+    let b = retire(true, false);
+    let c = retire(false, true);
+    let d = retire(false, false);
+    expired(a);
+    expired(b);
+    expired(c);
+    expired(d);
+}
+
+@test
+fn both_members_retire_once() {
+    exercise();
+}
+
+fn main() {
+    exercise();
+    Io.Println(order);
+    Io.Println("paired owners passed");
+}

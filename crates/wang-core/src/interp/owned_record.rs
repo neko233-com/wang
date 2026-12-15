@@ -8,12 +8,13 @@ fn bound<'a>(
     scopes: &'a [HashMap<String, Value>],
     operand: &Expr,
     expected: ExprId,
+    paired: bool,
 ) -> Option<&'a OwnedRecord> {
     let ExprKind::Ident(name) = &operand.kind else { return None };
     let Value::OwnedRecord(record) = scopes.iter().rev().find_map(|s| s.get(name))? else {
         return None;
     };
-    (record.binding == expected).then_some(record)
+    (record.binding == expected && record.first.is_some() == paired).then_some(record)
 }
 
 pub(super) fn project(
@@ -22,8 +23,13 @@ pub(super) fn project(
     proof: OwnedProjection,
 ) -> Option<Value> {
     match proof {
-        OwnedProjection::Tag(id) => Some(Value::UInt(u64::from(bound(scopes, base, id)?.tag))),
-        OwnedProjection::BorrowArc(id) => Some(Value::Arc(bound(scopes, base, id)?.owner.clone())),
+        OwnedProjection::Tag(id) => Some(Value::UInt(u64::from(bound(scopes, base, id, false)?.tag))),
+        OwnedProjection::BorrowArc(id) => Some(Value::Arc(bound(scopes, base, id, false)?.owner.clone())),
+        OwnedProjection::PairArc { declaration, first } => {
+            let record = bound(scopes, base, declaration, true)?;
+            let member = if first { record.first.as_ref()? } else { &record.owner };
+            Some(Value::Arc(Arc::clone(member)))
+        }
     }
 }
 
@@ -42,13 +48,14 @@ impl<H: Host> Vm<H> {
         let plan = crate::ir::owned_transfer(&project, rhs, store)
             .map_err(|e| RuntimeError::new(module, rhs.span, e))?
             .ok_or_else(invalid)?;
+        let paired = plan.owns_first();
         if let Some(s) = store {
-            bound(scopes, &s.target, plan.destination).ok_or_else(invalid)?;
+            bound(scopes, &s.target, plan.destination, paired).ok_or_else(invalid)?;
         }
-        let (tag, owner) = match plan.input {
+        let (tag, first, owner) = match plan.input {
             OwnedInput::Copy { source } => {
-                let other = bound(scopes, rhs, source).ok_or_else(invalid)?;
-                (other.tag, other.owner.clone())
+                let other = bound(scopes, rhs, source, paired).ok_or_else(invalid)?;
+                (other.tag, other.first.clone(), Arc::clone(&other.owner))
             }
             OwnedInput::New { tag, owner, .. } => {
                 // Evaluate the tag first. No member is live on a failing edge.
@@ -60,9 +67,21 @@ impl<H: Host> Vm<H> {
                 let Value::Arc(strong) = self.eval(module, scopes, owner)? else {
                     return Err(invalid());
                 };
-                (number, strong)
+                (number, None, strong)
+            }
+            OwnedInput::Pair { owners, .. } => {
+                // eval clones a stable lexical Arc or yields the fresh strong.
+                // Hold the first in a Rust local, not in the destination: every
+                // error while evaluating the second drops that prefix exactly once.
+                let Value::Arc(first) = self.eval(module, scopes, owners[0])? else {
+                    return Err(invalid());
+                };
+                let Value::Arc(second) = self.eval(module, scopes, owners[1])? else {
+                    return Err(invalid());
+                };
+                (0, Some(first), second)
             }
         };
-        Ok(Value::OwnedRecord(OwnedRecord { binding: plan.destination, tag, owner }))
+        Ok(Value::OwnedRecord(OwnedRecord { binding: plan.destination, tag, owner, first }))
     }
 }
