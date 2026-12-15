@@ -7,6 +7,6 @@
 
 ## 2. Windows verification
 
-- [ ] 2.1 Pin the six-input marker, fresh private Types, unchanged companion objects and one matching default CLI.
-- [ ] 2.2 Check focused tests in VM and strict native; compare owned save directories across source VM, source-absent ABI 2 and self-linked Windows x64. Include native exhaustion and the original report PE.
-- [ ] 2.3 Record two format checks, scoped change and stdlib-fs strict validation, process ownership, evidence and omissions.
+- [x] 2.1 Pin the six-input marker, fresh private Types, unchanged companion objects and one matching default CLI.
+- [x] 2.2 Check focused tests in VM and strict native; compare owned save directories across source VM, source-absent ABI 2 and self-linked Windows x64. Include native exhaustion and the original report PE.
+- [x] 2.3 Record two format checks, scoped change and stdlib-fs strict validation, process ownership, evidence and omissions.
