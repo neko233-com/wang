@@ -1787,25 +1787,30 @@ pub fn call_builtin<H: Host>(
         "Reflect.IsType" => {
             let value = arg(&args, 0, module, span)?;
             let target = as_str(&arg(&args, 1, module, span)?, module, span)?;
-            if target == "Any" || value.type_name() == target {
+            if target == "Any" {
                 return Ok(Value::Bool(true));
             }
-            if let (Value::Obj(obj), Some(project)) = (&value, vm.project()) {
-                let obj = obj.borrow();
-                let is_interface = project.interfaces.values().any(|def| def.name == target);
-                if is_interface {
-                    if let Some(def) = project.structs.get(&obj.key) {
-                        return Ok(Value::Bool(def.implements.iter().any(|implemented| {
-                            project
-                                .interfaces
-                                .get(implemented)
-                                .map(|interface| interface.name == target)
-                                .unwrap_or(false)
-                        })));
+            let project = vm.project();
+            let probe = match project {
+                Some(p) => crate::reflection::type_probe::resolve(&target, &p.structs, &p.interfaces)
+                    .map_err(|message| err(module, span, message))?,
+                None => None,
+            };
+            let matches = match &value {
+                Value::Obj(handle) => {
+                    let obj = handle.borrow();
+                    if obj.is_runtime_resource() {
+                        probe.is_none() && obj.key == target
+                    } else {
+                        project
+                            .and_then(|p| p.structs.get(&obj.key))
+                            .zip(probe)
+                            .is_some_and(|(actual, probe)| probe.matches(actual))
                     }
                 }
-            }
-            Ok(Value::Bool(false))
+                _ => probe.is_none() && value.type_name() == target,
+            };
+            Ok(Value::Bool(matches))
         }
         "Reflect.Kind" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;

@@ -1,0 +1,11 @@
+pub interface Ask {
+    fn quantity() -> int32;
+}
+
+pub class Order implements Ask {
+    units: int32;
+
+    fn quantity() -> int32 {
+        return self.units;
+    }
+}

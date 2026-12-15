@@ -1,0 +1,19 @@
+pub interface Bid {
+    fn quantity() -> int32;
+}
+
+pub class Order implements Bid {
+    units: int32;
+
+    fn quantity() -> int32 {
+        return self.units;
+    }
+}
+
+pub class string {
+    units: int32;
+}
+
+pub class Channel {
+    units: int32;
+}

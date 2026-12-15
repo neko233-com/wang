@@ -4937,7 +4937,19 @@ impl Checker {
                 }
                 Type::Str
             }
-            "Reflect.IsType" => simple(self, args, &[Type::Any, Type::Str], Type::Bool),
+            "Reflect.IsType" => {
+                let result = simple(self, args, &[Type::Any, Type::Str], Type::Bool);
+                if let [_, target] = args {
+                    if let Some(name) = crate::reflection::literal(target) {
+                        if let Err(message) = crate::reflection::type_probe::resolve(
+                            &name, &self.structs, &self.interfaces,
+                        ) {
+                            self.error_code(module, target.span, "E_REFLECT_AMBIGUOUS_TYPE", message);
+                        }
+                    }
+                }
+                result
+            }
             "Reflect.Kind" => simple(self, args, &[Type::Str], Type::Str),
             "Reflect.Fields" => simple(self, args, &[Type::Str], Type::Array(Box::new(Type::Str))),
             "Reflect.Annotations" => {
