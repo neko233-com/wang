@@ -1,0 +1,90 @@
+// Each width gets its own ordinary checked frame; the proof is not generic.
+fn decide_batch(allowed: bool, n: int64) -> Result<int64, int32> {
+    if (allowed) {
+        return Result.Ok(n);
+    }
+    return Result.Err(-23);
+}
+
+fn collect_i32(lo: int32, end: int32, fail_at: int32) -> Result<int64, int32> {
+    var running: Arc<int64> = Arc.New(5000000000);
+    for i in lo..end {
+        let batch: Rc<int64> = Rc.New(7000000000);
+        let prior = running.Downgrade();
+        running = Arc.New(running.Get() + 2000000000);
+        AssertEq(prior.StrongCount(), 0);
+        let accepted = Result.Try(decide_batch(i != fail_at, running.Get() + batch.Get()));
+        AssertEq(accepted, running.Get() + batch.Get());
+    }
+    return Result.Ok(running.Get());
+}
+
+fn collect_i64(lo: int64, end: int64, fail_at: int64) -> Result<int64, int32> {
+    var running: Arc<int64> = Arc.New(5000000000);
+    for i in lo..end {
+        let batch: Rc<int64> = Rc.New(7000000000);
+        let prior = running.Downgrade();
+        running = Arc.New(running.Get() + 2000000000);
+        AssertEq(prior.StrongCount(), 0);
+        let accepted = Result.Try(decide_batch(i != fail_at, running.Get() + batch.Get()));
+        AssertEq(accepted, running.Get() + batch.Get());
+    }
+    return Result.Ok(running.Get());
+}
+
+fn collect_u32(lo: uint32, end: uint32, fail_at: uint32) -> Result<int64, int32> {
+    var running: Arc<int64> = Arc.New(5000000000);
+    for i in lo..end {
+        let batch: Rc<int64> = Rc.New(7000000000);
+        let prior = running.Downgrade();
+        running = Arc.New(running.Get() + 2000000000);
+        AssertEq(prior.StrongCount(), 0);
+        let accepted = Result.Try(decide_batch(i != fail_at, running.Get() + batch.Get()));
+        AssertEq(accepted, running.Get() + batch.Get());
+    }
+    return Result.Ok(running.Get());
+}
+
+fn collect_u64(lo: uint64, end: uint64, fail_at: uint64) -> Result<int64, int32> {
+    var running: Arc<int64> = Arc.New(5000000000);
+    for i in lo..end {
+        let batch: Rc<int64> = Rc.New(7000000000);
+        let prior = running.Downgrade();
+        running = Arc.New(running.Get() + 2000000000);
+        AssertEq(prior.StrongCount(), 0);
+        let accepted = Result.Try(decide_batch(i != fail_at, running.Get() + batch.Get()));
+        AssertEq(accepted, running.Get() + batch.Get());
+    }
+    return Result.Ok(running.Get());
+}
+
+fn main() {
+    let complete: Result<int64, int32> = Result.Ok(11000000000);
+    let rejected_batch: Result<int64, int32> = Result.Err(-23);
+    let empty: Result<int64, int32> = Result.Ok(5000000000);
+    Assert(collect_i32(-3, 0, 9) == complete);
+    Assert(collect_i32(-3, 0, -2) == rejected_batch);
+    Assert(collect_i32(-3, -3, -3) == empty);
+
+    Assert(collect_i64(5000000000, 5000000003, 0) == complete);
+    Assert(collect_i64(5000000000, 5000000003, 5000000001) == rejected_batch);
+    Assert(collect_i64(5000000000, 5000000000, 5000000000) == empty);
+
+    // Three steps with a high uint32 endpoint, excluding uint32::MAX itself.
+    let start32: uint32 = 4294967292;
+    let end32: uint32 = 4294967295;
+    let second32: uint32 = 4294967293;
+    Assert(collect_u32(start32, end32, 0) == complete);
+    Assert(collect_u32(start32, end32, second32) == rejected_batch);
+    Assert(collect_u32(end32, end32, end32) == empty);
+
+    // These three cursor values cross 2^63 without going through a float.
+    let start64: uint64 = 9223372036854775807;
+    let end64: uint64 = 9223372036854775810;
+    let second64: uint64 = 9223372036854775808;
+    Assert(collect_u64(start64, end64, 0) == complete);
+    Assert(collect_u64(start64, end64, second64) == rejected_batch);
+    Assert(collect_u64(end64, end64, end64) == empty);
+    Assert(collect_u64(end64, start64, start64) == empty);
+    Io.Println("processed signed and unsigned batches");
+}

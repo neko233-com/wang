@@ -3,6 +3,13 @@ use super::*;
 use crate::tests::in_memory_build;
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/range-result-local-strong.wang");
+const WIDE: &str = include_str!("../../../../tests/fixtures/range-result-owner-widths.wang");
+const WIDTHS: [(&str, Integer); 4] = [
+    ("collect_i32", Integer::Signed(IntTy::I32)),
+    ("collect_i64", Integer::Signed(IntTy::I64)),
+    ("collect_u32", Integer::Unsigned(UIntTy::U32)),
+    ("collect_u64", Integer::Unsigned(UIntTy::U64)),
+];
 
 fn checked(build: &Build, name: &str) -> Option<Box<Plan>> {
     let p = build.program.as_ref();
@@ -46,22 +53,78 @@ fn local_strong_range_result_does_not_admit_a_second_site_or_other_loop_shapes()
         "    }\n    }\n    return Result.Ok(running.Get());",
     );
     let narrow = replace_once(SOURCE, "lo: int64, end: int64, fail_at: int64",
-        "lo: int32, end: int32, fail_at: int32");
-    let unsigned = replace_once(SOURCE, "lo: int64, end: int64, fail_at: int64",
-        "lo: uint64, end: uint64, fail_at: uint64");
+        "lo: int16, end: int16, fail_at: int16");
+    let unsigned_narrow = replace_once(SOURCE, "lo: int64, end: int64, fail_at: int64",
+        "lo: uint16, end: uint16, fail_at: uint16");
     let while_loop = replace_once(SOURCE, RANGE, "    while (false) {\n        let i: int64 = lo;\n");
     let opaque = replace_once(SOURCE, SITE, &SITE.replace("decide_batch(", "forward_batch("));
     let opaque = opaque +
         "\nfn forward_batch(ok: bool, value: int64) -> Result<int64, int32> { return decide_batch(ok, value); }\n";
-    for source in [two_sites, nested, narrow, unsigned, while_loop, opaque] {
+    for source in [two_sites, nested, narrow, unsigned_narrow, while_loop, opaque] {
         let build = in_memory_build(&source);
         assert!(checked(&build, "collect_batches").is_none(), "{source}");
     }
 }
 
+#[test]
+fn local_strong_range_width_binds_both_checked_endpoints_and_one_result_site() {
+    let build = in_memory_build(WIDE);
+    let p = build.program.as_ref();
+    for (name, integer) in WIDTHS {
+        let f = &p.functions[&format!("m0::{name}")];
+        let body = executable_body(p, f).unwrap().unwrap();
+        let ranges: Vec<_> = body.instructions.iter().filter_map(|inst| match &inst.op {
+            Statement::Range { bounds, .. } => Some(bounds),
+            _ => None,
+        }).collect();
+        let [range] = ranges.as_slice() else { panic!("one checked range in {name}") };
+        let source = f.body.as_ref().unwrap();
+        let Stmt::For { start, end, .. } = &source.stmts[1] else { panic!("paired source range in {name}") };
+        assert_eq!((range.start.id, range.end.id, range.integer), (start.id, end.id, integer));
+        for id in [start.id, end.id] {
+            assert_eq!(p.types.get(id as usize), Some(&integer.ty()));
+        }
+        let plan = checked(&build, name).expect("closed frame with static, paired result site");
+        assert_eq!((plan.bindings.len(), plan.writes.len()), (2, 1));
+    }
+}
+
+#[test]
+fn local_strong_range_width_keeps_mixed_bounds_a_source_type_error() {
+    let source = r"
+        fn main() {
+            let lo: int32 = -1;
+            let hi: uint32 = 1;
+            for cursor in lo..hi {
+                Assert(cursor == cursor);
+            }
+        }
+    ";
+    // Type-only control, never build an AOT image or invoke it.
+    let Err(errors) = wang_core::driver::build_sources(
+        "main.wang", &[("main.wang".into(), source.into())],
+    ) else { panic!("a mixed range cannot have checked endpoints") };
+    let rendered = wang_core::source::render_diagnostics(&errors);
+    assert!(rendered.contains("cannot mix signed and unsigned operands; add an explicit cast"), "{rendered}");
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[test]
 fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_err() {
+    assert_clif_edges(&in_memory_build(SOURCE), "collect_batches", Integer::Signed(IntTy::I64));
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn local_strong_range_width_emits_signed_and_unsigned_edges_with_the_same_cleanup() {
+    let build = in_memory_build(WIDE);
+    for (name, integer) in WIDTHS {
+        assert_clif_edges(&build, name, integer);
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn assert_clif_edges(build: &Build, name: &str, integer: Integer) {
     use cranelift_codegen::dominator_tree::DominatorTree;
     use cranelift_codegen::flowgraph::ControlFlowGraph;
     use cranelift_codegen::ir::{ExternalName, Function, Inst, InstructionData, Opcode, ValueDef};
@@ -76,6 +139,8 @@ fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_
         if !path.insert(value) { return None; }
         let out = (|| match f.dfg.value_def(value) {
             ValueDef::Result(def, _) if def != at && dom.dominates(def, at, &f.layout) =>
+                Some(HashSet::from([value])),
+            ValueDef::Param(block, _) if Some(block) == f.layout.entry_block() =>
                 Some(HashSet::from([value])),
             ValueDef::Param(block, slot) if dom.dominates(block, at, &f.layout) => {
                 let mut set = HashSet::new();
@@ -121,10 +186,12 @@ fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_
             if imm.bits() == 0)
     }
 
-    let build = in_memory_build(SOURCE);
-    let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-    let function = compiler.program.functions["m0::collect_batches"].clone();
-    let (id, sig) = compiler.funcs["m0::collect_batches"].clone();
+    let mut compiler = AotCompiler::new(build, false, None, Vec::new(), false).unwrap();
+    let key = format!("m0::{name}");
+    let function = compiler.program.functions[&key].clone();
+    let ty = integer.ty();
+    assert_eq!(function.params.iter().map(|(_, ty)| ty).collect::<Vec<_>>(), [&ty, &ty, &ty]);
+    let (id, sig) = compiler.funcs[&key].clone();
     let helper = compiler.funcs["m0::decide_batch"].0.as_u32();
     let mut f = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
     let mut context = FunctionBuilderContext::new();
@@ -212,6 +279,57 @@ fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_
     let [poll] = polls.as_slice() else { panic!("expected one actual range-entry poll") };
     let header_branch = f.layout.last_inst(*header).unwrap();
     assert_eq!(f.dfg.insts[header_branch].opcode(), Opcode::Brif);
+    let predicate = f.dfg.resolve_aliases(f.dfg.inst_args(header_branch)[0]);
+    let ValueDef::Result(bounds_check, _) = f.dfg.value_def(predicate)
+        else { panic!("the range branch must use its checked comparison") };
+    assert_eq!(block_of(bounds_check), *header);
+    let condition = match integer {
+        Integer::Signed(_) => IntCC::SignedLessThan,
+        Integer::Unsigned(_) => IntCC::UnsignedLessThan,
+    };
+    assert_eq!(f.dfg.insts[bounds_check].cond_code(), Some(condition));
+    let [cursor, limit] = f.dfg.inst_args(bounds_check)
+        else { panic!("a range must compare the cursor and saved upper limit") };
+    let cursor = f.dfg.resolve_aliases(*cursor);
+    let ValueDef::Param(cursor_header, slot) = f.dfg.value_def(cursor)
+        else { panic!("the cursor must be carried by the checked range header") };
+    assert_eq!(cursor_header, *header);
+    let entry = f.layout.entry_block().unwrap();
+    let [lower, upper, _fail_at] = f.dfg.block_params(entry)
+        else { panic!("two bounds and the application failure position") };
+    assert_eq!(f.dfg.value_type(cursor), types::I64);
+    assert_eq!(f.dfg.value_type(*limit), types::I64);
+    assert_eq!(definitions(*limit, bounds_check), HashSet::from([*upper]));
+    let mut initial = None;
+    let mut next = None;
+    for pred in cfg.pred_iter(*header).filter(|pred| dom.is_reachable(pred.block)) {
+        let dests = f.dfg.insts[pred.inst].branch_destination(&f.dfg.jump_tables, &f.dfg.exception_tables);
+        let [to] = dests else { panic!("one actual jump per range predecessor") };
+        assert_eq!(to.block(&f.dfg.value_lists), *header);
+        let Some(BlockArg::Value(arg)) = to.args(&f.dfg.value_lists).nth(slot)
+            else { panic!("missing cursor from actual predecessor") };
+        if pred.inst == *latch {
+            assert!(next.replace(arg).is_none());
+        } else {
+            assert!(initial.replace(definitions(arg, pred.inst)).is_none(), "multiple initial cursor edges");
+        }
+    }
+    assert_eq!(initial, Some(HashSet::from([*lower])));
+    let step = f.dfg.resolve_aliases(next.expect("cursor needs one real backedge"));
+    let ValueDef::Result(add, _) = f.dfg.value_def(step)
+        else { panic!("the latch must compute its next cursor") };
+    assert_eq!(block_of(add), block_of(*latch));
+    // Cranelift 0.138's iadd_imm_s is an Iadd with a materialized constant.
+    assert_eq!(f.dfg.insts[add].opcode(), Opcode::Iadd);
+    let [arg, one] = f.dfg.inst_args(add) else { panic!("the latch must add exactly one") };
+    assert_eq!(f.dfg.resolve_aliases(*arg), cursor);
+    let one = f.dfg.resolve_aliases(*one);
+    assert_eq!(f.dfg.value_type(one), types::I64);
+    let ValueDef::Result(constant, _) = f.dfg.value_def(one)
+        else { panic!("the cursor step must be a constant") };
+    assert!(matches!(f.dfg.insts[constant], InstructionData::UnaryImm { opcode: Opcode::Iconst, imm }
+        if imm.bits() == 1));
+
     let [enter, exhausted] = f.dfg.insts[header_branch]
         .branch_destination(&f.dfg.jump_tables, &f.dfg.exception_tables)
         else { panic!("range header has no true/false targets") };

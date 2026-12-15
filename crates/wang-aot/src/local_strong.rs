@@ -3,7 +3,7 @@
 //! fixed cleanup Value cannot implement this across an SSA join or backedge.
 use super::*;
 use wang_core::ast::{AssignOp, Block as SourceBlock, ExprId, Stmt};
-use wang_core::types::{InlineSum, IntTy};
+use wang_core::types::{InlineSum, IntTy, UIntTy};
 
 mod result;
 #[cfg(test)]
@@ -12,14 +12,16 @@ mod range_result_tests;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RangeContext {
     Outside,
-    SignedI64,
+    Single,
     Unsupported,
 }
 
 impl RangeContext {
     fn enter(self, integer: Integer) -> Self {
-        if self == Self::Outside && integer == Integer::Signed(IntTy::I64) {
-            Self::SignedI64
+        if self == Self::Outside && matches!(integer,
+            Integer::Signed(IntTy::I32 | IntTy::I64) | Integer::Unsigned(UIntTy::U32 | UIntTy::U64))
+        {
+            Self::Single
         } else {
             Self::Unsupported
         }
@@ -225,11 +227,21 @@ impl<'a> Scan<'a> {
                     self.block(then_block, if_true, range)?;
                     if let Some(other) = if_false { self.block(else_block.as_ref()?, other, range)?; }
                 }
-                (Stmt::For { var, body: inner, .. }, Statement::Range { binding, bounds, body, .. })
+                (Stmt::For { var, start, end, body: inner, .. },
+                 Statement::Range { binding, bounds, body, .. })
                     if var == binding && !self.locals.iter().any(|(s, _, _)| *s == binding.as_str())
                         && self.copied(&bounds.start) && self.copied(&bounds.end) =>
                 {
-                    self.block(inner, body, range.enter(bounds.integer))?;
+                    // Use the paired checked operands, never an inferred width
+                    // from the range variable name or its body consumers.
+                    let integer = bounds.integer;
+                    if start.id != bounds.start.id || end.id != bounds.end.id
+                        || self.ty(start) != Some(&integer.ty())
+                        || self.ty(end) != Some(&integer.ty())
+                    {
+                        return None;
+                    }
+                    self.block(inner, body, range.enter(integer))?;
                 }
                 (Stmt::Block(inner), Statement::Scope(child)) => self.block(inner, child, range)?,
                 (Stmt::Return { value: Some(ast), .. }, Statement::Return(Some(e)))
