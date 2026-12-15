@@ -1,0 +1,69 @@
+import hit2d;
+import soa;
+
+fn vertex(map: soa.Int32Table, row: int32, x: int32, y: int32) {
+    map.set(1, row, x);
+    map.set(2, row, y);
+}
+
+fn rect(map: soa.Int32Table, start: int32, x0: int32, y0: int32, x1: int32, y1: int32) {
+    vertex(map, start, x0, y0);
+    vertex(map, start + 1, x1, y0);
+    vertex(map, start + 2, x1, y1);
+    vertex(map, start + 3, x0, y1);
+}
+
+fn region(rows: soa.Int32Table, i: int32, start: int32, count: int32, layer: int32) {
+    rows.set(0, i, start);
+    rows.set(1, i, count);
+    rows.set(2, i, layer);
+}
+
+fn expect(pick: hit2d.LayerPick, row: int32, hit: int32) {
+    AssertEq(pick.region_row, row);
+    AssertEq(pick.hit, hit);
+}
+
+fn print_pick(pick: hit2d.LayerPick) {
+    Io.Println(ToString(pick.region_row) + ":" + ToString(pick.hit));
+}
+
+fn main() {
+    let map = soa.int32_table(14, 3);
+    // A background floor and two intersecting selectable editor overlays.
+    rect(map, 1, 0, 0, 8, 8);
+    rect(map, 5, 2, 2, 6, 6);
+    rect(map, 9, 4, 4, 7, 7);
+    let regions = soa.int32_table(5, 3);
+    region(regions, 0, 1, 4, 99); // configured but not in this viewport
+    region(regions, 1, 1, 4, -5);
+    region(regions, 2, 5, 4, 12);
+    region(regions, 3, 9, 4, 12);
+    region(regions, 4, 1, 4, 100); // likewise outside the selected rows
+
+    let overlap = hit2d.point(5, 5);
+    expect(hit2d.pick_layered(map, 1, 2, regions, 1, 3, 2, 12, overlap), -1, -2);
+    expect(hit2d.pick_layered(map, 1, 2, regions, 1, 3, 3, 11, overlap), -1, -2);
+    expect(hit2d.pick_layered(map, 1, 2, regions, 5, 0, 0, 0, overlap), -1, 0);
+
+    let same_layer = hit2d.pick_layered(map, 1, 2, regions, 1, 3, 3, 12, overlap);
+    let earlier_edge = hit2d.pick_layered(map, 1, 2, regions, 1, 3, 3, 12, hit2d.point(6, 5));
+    let later_edge = hit2d.pick_layered(map, 1, 2, regions, 1, 3, 3, 12, hit2d.point(7, 5));
+    let floor = hit2d.pick_layered(map, 1, 2, regions, 1, 3, 3, 12, hit2d.point(1, 1));
+    let outside = hit2d.pick_layered(map, 1, 2, regions, 1, 3, 3, 12, hit2d.point(10, 10));
+    expect(same_layer, 2, 1);
+    expect(earlier_edge, 2, 2);
+    expect(later_edge, 3, 2);
+    expect(floor, 1, 1);
+    expect(outside, -1, 0);
+    AssertEq(regions.get(2, 0), 99);
+    AssertEq(regions.get(2, 1), -5);
+    AssertEq(regions.get(2, 4), 100);
+    AssertEq(map.get(1, 8), 2);
+
+    print_pick(same_layer);
+    print_pick(earlier_edge);
+    print_pick(later_edge);
+    print_pick(floor);
+    print_pick(outside);
+}

@@ -65,3 +65,12 @@ AssertEq(result, 0); // 在内院里，不在地面上
 ## 兼容性
 
 新内置导入名为 `hit2d`。已有同名外部依赖时，修改 `wang.toml` 中的依赖键并同步更新导入及限定名。初版单轮廓有 [Windows x64 局部证据](../openspec/changes/classify-int32-hit-regions/verification.md)，未验其他平台或 Wasm。
+## 分层地图上的单一命中
+
+`pick_layered(vertices, x_col, y_col, regions, first_region, region_count, max_regions, max_vertices, query) -> LayerPick`。编辑器用一份顶点表和另一份恰好三列的 `soa.Int32Table`。regions 每行是首顶点、顶点数、有符号层级；只处理指定的零基行窗口。每行是一条独立轮廓，沿用 `locate` 的边界与内部规则。带洞的多环区域仍用 `locate_rings`，本接口不跨行拼环。
+
+有效命中中层级较高者胜。层级相同时取较早的区域行；边界和内部均可选，边界不会越过优先级排序。返回的 `region_row` 是区域表绝对行号，`hit` 为 1（内部）或 2（边界）。无命中时两字段为 −1、0；表形状、列或范围非法返回 −1、−1；预算拒绝返回 −1、−2。无区域的有效空窗口是无命中。
+
+先检查表、列、行窗口与非负预算，再用 `max_regions` 限制需要读的区域行数。行数合格后验证这个窗口的全部轮廓范围，以扣减方式核对总顶点数；同一顶点区被多个区域使用时分别计数。总量超限前不读顶点坐标，也不会先返回一个候选命中。放宽预算可直接重试。不修改、复制或保留两个表，调用期间由调用者保证它们不被改写。
+
+[局部地图编辑器样例](../tests/fixtures/hit2d-pick-layered-map.wang)覆盖有符号层、叠加区域的稳定次序、边界、空窗口及安全预算重试。
