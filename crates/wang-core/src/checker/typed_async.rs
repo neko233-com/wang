@@ -132,6 +132,15 @@ impl Checker {
         }
         let result = match AsyncResult::of(worker) {
             Some(AsyncResult::Unit) if self.async_entry => AsyncOutput::Unit,
+            // Provisional typing for one normalized initializer in an inert
+            // checker test. Neither an entry grant nor a driver obligation.
+            #[cfg(test)]
+            Some(AsyncResult::Unit) if self.serial_case_bind == Some(expr.id)
+                && context == ExprContext::AsyncBinding && !self.async_entry
+                && self.current_module == self.entry && self.async_depth == 0
+                && self.current_ret == Type::Void && !captured && !scoped_timer
+                && matches!(worker.params.as_slice(), [(_, Type::Int(IntTy::I32)), (_, Type::Channel(inner))]
+                    if **inner == I32) => AsyncOutput::Unit,
             // Inline observer publication of a two-Task parent must
             // prove the entire ordered pair, not a one-slot C1 handoff.
             Some(AsyncResult::Unit) if nested || (scoped && matches!(

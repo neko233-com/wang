@@ -1,6 +1,8 @@
 mod extensions;
 mod initialization;
 mod typed_async;
+#[cfg(test)]
+mod serial_case;
 mod typed_driver;
 mod initialization_order;
 mod inline_array;
@@ -613,11 +615,36 @@ pub fn check(
 }
 
 pub(crate) fn check_with_watch_bodies(
+    modules: Vec<ModuleUnit>,
+    entry: usize,
+    allowed: Option<&std::collections::BTreeSet<String>>,
+    watch: Option<&mut WatchBodyCheck<'_>>,
+) -> Result<CheckedProject, Vec<Diagnostic>> {
+    #[cfg(not(test))]
+    return check_pass(modules, entry, allowed, watch);
+    #[cfg(test)]
+    match check_pass(modules, entry, allowed, watch, None)? {
+        Completed::Program(project) => Ok(project),
+        Completed::Witness(_) => unreachable!("ordinary checks never request a witness"),
+    }
+}
+
+#[cfg(not(test))]
+type Completed = CheckedProject;
+
+#[cfg(test)]
+enum Completed {
+    Program(CheckedProject),
+    Witness(serial_case::Certificate),
+}
+
+fn check_pass(
     mut modules: Vec<ModuleUnit>,
     entry: usize,
     allowed: Option<&std::collections::BTreeSet<String>>,
     mut watch: Option<&mut WatchBodyCheck<'_>>,
-) -> Result<CheckedProject, Vec<Diagnostic>> {
+    #[cfg(test)] selected: Option<&[(&str, &str)]>,
+) -> Result<Completed, Vec<Diagnostic>> {
     let mut next_id: ExprId = 0;
     for m in &mut modules {
         if let Some(session) = watch.as_deref_mut() {
@@ -626,6 +653,10 @@ pub(crate) fn check_with_watch_bodies(
             m.ast.renumber(&mut next_id);
         }
     }
+    #[cfg(test)]
+    let pending = selected.map(|cases| {
+        serial_case::Pending::prepare(&modules, entry, watch.is_some(), cases)
+    }).transpose()?;
     let total = next_id as usize;
     let payload_non_file_modules = payload_enum::non_file_modules(&modules);
     let mut checker = Checker {
@@ -657,6 +688,8 @@ pub(crate) fn check_with_watch_bodies(
         checked_task_leaf_candidates: Vec::new(),
         async_depth: 0,
         async_entry: false,
+        #[cfg(test)]
+        serial_case_bind: pending.as_ref().map(serial_case::Pending::bind),
         unit_selector_operand: None,
         unit_deadline_init: None,
         driver_obligations: Default::default(),
@@ -800,7 +833,14 @@ pub(crate) fn check_with_watch_bodies(
     diagnostics.extend(crate::ownership::check_explicit_parameters(&project));
     diagnostics.extend(window::check_readers(&project));
     diagnostics.extend(initialization::check(&project));
-    if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
+    if !diagnostics.is_empty() { return Err(diagnostics); }
+    #[cfg(test)]
+    let project = match pending {
+        // No program crosses this boundary, even when every proof succeeded.
+        Some(request) => return request.seal(&project).map(Completed::Witness),
+        None => Completed::Program(project),
+    };
+    Ok(project)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -845,6 +885,8 @@ struct Checker {
     checked_task_leaf_candidates: Vec<(ExprId, String, CheckedTaskLeafLink)>,
     async_depth: usize,
     async_entry: bool,
+    #[cfg(test)]
+    serial_case_bind: Option<ExprId>,
     // Only the exact lexical range selector may be typed before its full IR proof.
     unit_selector_operand: Option<ExprId>,
     // Only the exact immutable local in a candidate may acquire a provisional Unit result.
