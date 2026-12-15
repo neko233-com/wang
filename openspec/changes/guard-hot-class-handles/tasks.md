@@ -6,5 +6,5 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Record the focused Windows VM, declaration and alias checks at a pinned source.
-- [ ] 2.2 Validate the change and hot-reload-modules strictly.
+- [x] 2.1 Record the focused Windows VM, declaration and alias checks at a pinned source.
+- [x] 2.2 Validate the change and hot-reload-modules strictly.
