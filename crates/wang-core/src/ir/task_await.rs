@@ -21,6 +21,14 @@ pub struct TaskJoinOperand<'a> {
 }
 
 impl TaskJoinForm {
+    pub(crate) fn checked_operand<'a>(
+        call: &'a Expr,
+        types: &[Type],
+        resolutions: &[Res],
+    ) -> Option<TaskJoinOperand<'a>> {
+        Self::classify(call, types, resolutions)?.bind(call)
+    }
+
     pub(super) fn classify(call: &Expr, types: &[Type], resolutions: &[Res]) -> Option<Self> {
         let call = Call::lower(call, resolutions.get(call.id as usize)?)?;
         let (form, operand) = match (call.target, call.arguments()) {

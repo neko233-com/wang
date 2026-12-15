@@ -9,7 +9,7 @@ use super::{executable_body, Call, CallTarget, CheckedProject, Expr, ExprId, Exp
     Flow, FnDef, Res, SendValue, Span, Statement, Type, Value, Vm};
 use crate::ast::Stmt;
 use crate::host::StdHost;
-use crate::ir::Body;
+use crate::ir::{Body, TaskJoinForm};
 use crate::scheduler::{ordinary_ownership::{Authority, JoinAdmission}, Scheduler};
 use crate::source::Diagnostic;
 use std::collections::HashMap;
@@ -86,9 +86,8 @@ impl OrdinaryJoinPlan {
                 && matches!(project.resolutions.get(e.id as usize), Some(Res::None))
                 && project.types.get(e.id as usize) == Some(ty)
         };
-        let call = Call::lower(init, project.resolutions.get(init.id as usize)?)?;
-        let CallTarget::BuiltinMethod { name: "Join", receiver } = call.target else { return None };
-        if !call.arguments().is_empty() || !projection(receiver, task, &Type::Task) {
+        let join = TaskJoinForm::checked_operand(init, &project.types, &project.resolutions)?;
+        if !projection(join.task, task, &Type::Task) {
             return None;
         }
         let call = Call::lower(tail, project.resolutions.get(tail.id as usize)?)?;
