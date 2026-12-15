@@ -5,7 +5,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, MatchPattern, Stmt, StrSeg, UnOp};
-use crate::ir::{executable_body, Body, Call, CallTarget, ConstructorPlan, ResultSuccess, Statement};
+use crate::ir::{
+    executable_body, Body, Call, CallTarget, ConstructorPlan, Place, ResultSuccess, Statement,
+    StoreValue,
+};
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
@@ -44,10 +47,25 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
     let classes = immutable_classes(project);
     let mut diagnostics = Vec::new();
     let mut functions = HashMap::new();
+    let mut passive_prefix = !project.interfaces.is_empty();
     for (rank, global) in project.globals_in_initialization_order().enumerate() {
+        passive_prefix &= !global.hot;
         let Some(init) = &global.init else { continue };
         let mut scan = Scan::new(project, &classes, &[]);
         scan.expr(init);
+        if passive_prefix && !passive_initializer(project, init) {
+            // Only the first non-passive root may have this one extra edge.
+            // Keep the helper first (including the slot's own readiness read)
+            // and never add the assigned class to reusable function facts.
+            passive_prefix = false;
+            if let Some(function) = adjacent_method(project, init) {
+                let call = Invocation {
+                    function,
+                    receivers: Vec::new(),
+                };
+                scan.facts.calls.push((call, init.span));
+            }
+        }
         let blocked = |read: &&Read<'_>| ranks[read.global.key.as_str()] >= rank;
         let mut failure = scan
             .facts
@@ -149,6 +167,78 @@ fn resolved_global<'a>(project: &'a CheckedProject, expr: &Expr) -> Option<&'a G
         return None;
     };
     project.globals.get(&format!("m{module}::{name}"))
+}
+
+fn plain_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::WideInt(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::BytesLit(_) => true,
+        ExprKind::Str(parts) => parts.iter().all(|p| matches!(p, StrSeg::Text(_))),
+        _ => false,
+    }
+}
+
+fn literal_class<'a>(project: &'a CheckedProject, expr: &'a Expr) -> Option<&'a StructDef> {
+    let ExprKind::StructLit { fields, .. } = &expr.kind else { return None };
+    let class = ConstructorPlan::lower(project, expr).ok()?.definition;
+    (!class.is_value && fields.iter().all(|(_, field)| plain_literal(field))).then_some(class)
+}
+
+// A preceding call, including a possible worker launch or host callback,
+// ends the proof even if it appears to be harmless. Adjacency alone does
+// not rule out writers already running when initialization reaches a store.
+fn passive_initializer(project: &CheckedProject, expr: &Expr) -> bool {
+    plain_literal(expr)
+        || resolved_global(project, expr).is_some()
+        || literal_class(project, expr).is_some()
+}
+
+fn adjacent_method<'a>(project: &'a CheckedProject, init: &Expr) -> Option<&'a FnDef> {
+    let call = Call::lower(init, project.resolutions.get(init.id as usize)?)?;
+    let CallTarget::Function { module, name, is_extern: false } = call.target else {
+        return None;
+    };
+    let helper = project.functions.get(&format!("m{module}::{name}"))?;
+    if helper.is_async
+        || !call.arguments().is_empty()
+        || !helper.params.is_empty()
+        || !helper.type_params.is_empty()
+        || helper.generic_instance.is_some()
+        || !helper.annotations.is_empty()
+    {
+        return None;
+    }
+    let body = executable_body(project, helper).ok()??;
+    let [write, tail] = body.instructions.as_ref() else { return None };
+    let (Statement::Assign(store), Statement::Return(Some(expr))) = (&write.op, &tail.op) else {
+        return None;
+    };
+    let Place::Global { module, name } = store.destination() else { return None };
+    let StoreValue::Set(rhs) = store.value_plan() else { return None };
+    let class = literal_class(project, rhs)?;
+    let selector = Call::lower(expr, project.resolutions.get(expr.id as usize)?)?;
+    let CallTarget::InterfaceMethod { interface, method, receiver } = selector.target else {
+        return None;
+    };
+    let slot = resolved_global(project, receiver)?;
+    if slot.module != module
+        || slot.name != name
+        || slot.hot
+        || !slot.mutable
+        || store.ty != slot.ty
+        || !matches!(&slot.ty, Type::Struct(key) if key == interface)
+        || !class.implements.iter().any(|key| key == interface)
+        || !selector.arguments().iter().all(plain_literal)
+    {
+        return None;
+    }
+    project
+        .functions
+        .get(&format!("{}::{method}", class.key))
+        .filter(|f| !f.is_async && !f.is_extern && f.body.is_some())
 }
 
 // A class-to-interface coercion changes the checked type, not the object's
