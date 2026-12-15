@@ -9,6 +9,7 @@ use crate::record::RecordWire;
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
+mod handle;
 mod identity;
 
 const SCHEMA: &str = "WangSchema";

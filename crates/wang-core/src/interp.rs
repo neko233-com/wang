@@ -3259,7 +3259,7 @@ impl<'a> HotMigration<'a> {
             | (Type::Weak(_), Value::WeakRc(_) | Value::WeakArc(_)) => {
                 // Cloning shares the old allocation; the tag alone cannot
                 // justify a new payload type, even for numeric widening.
-                if prior != ty {
+                if !self.schemas.same_handle_type(self.previous, self.next, prior, ty) {
                     return Err(format!(
                         "`{path}`: incompatible hot handle type: {prior} -> {ty}"
                     ));
