@@ -24,6 +24,7 @@ mod bundle;
 mod inspect;
 mod native_test;
 mod run_diagnostics;
+mod run_start;
 mod test_list;
 mod verify_lib;
 mod retention;
@@ -625,17 +626,16 @@ fn cmd_run(
         return Err("Task.LaunchResumable does not support hot reload (--watch)".into());
     }
     let mut vm = Vm::new(StdHost::with_args(args));
-    vm.set_allowed_modules(first_build.allowed_modules.as_ref());
-    if let Err(diags) = vm.load(first_build.program.clone(), false) {
+    let startup = run_start::load_source(&mut vm, first_build, session).map_err(|diags| {
         emit_diagnostics(&diags, error_format);
-        return Err("runtime error".to_string());
-    }
-    if let Some(mut session) = session {
+        "runtime error".to_string()
+    })?;
+    if let Some(run_start::Watch {
+        mut session, mut checked_watch_paths, mut last_snapshot, file_count,
+    }) = startup {
         let slot = vm.reload_slot();
         let watch_path = path.to_path_buf();
         let profile_owned = module_profile.map(|s| s.to_string());
-        let mut checked_watch_paths = first_build.watch_paths.clone();
-        let mut last_snapshot = session.snapshot_for_build(&first_build, None);
         let trace_stats = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
         if trace_stats {
             trace_source_watch("initial", ParseStats::default(), session.parse_stats(), true);
@@ -646,7 +646,7 @@ fn cmd_run(
         }
         eprintln!(
             "[wang] watching {} file(s); press Ctrl+C to stop",
-            first_build.files.len()
+            file_count
         );
         std::thread::spawn(move || {
             loop {
@@ -717,7 +717,7 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
         first.entry
     );
     let mut vm = Vm::new(StdHost::with_args(args));
-    vm.load(first.program.clone(), false)
+    vm.load(first.program, false)
         .map_err(|diags| render_diagnostics(&diags))?;
     if let Some(mut observer) = observer {
         let slot = vm.reload_slot();
