@@ -985,6 +985,9 @@ struct FnState {
     class_origins: HashMap<Value, String>,
     /// Constructor IDs for actual eligible native object definitions (not Reflect.New).
     class_equality_origins: HashMap<Value, u32>,
+    /// A particular emitted local definition, not a name or a transient SSA
+    /// block parameter. This never replaces the checker's per-read proof.
+    class_equality_bindings: HashMap<Variable, u32>,
     source_module: Option<usize>,
     order_calls: ordered::Calls,
     #[cfg(test)]
@@ -1010,6 +1013,7 @@ impl FnState {
             integer_literals: HashMap::new(),
             class_origins: HashMap::new(),
             class_equality_origins: HashMap::new(),
+            class_equality_bindings: HashMap::new(),
             source_module: None,
             order_calls: ordered::Calls::default(),
             #[cfg(test)]
@@ -1029,6 +1033,30 @@ impl FnState {
             .iter()
             .rev()
             .find_map(|scope| scope.get(name).map(|(var, _)| *var))
+    }
+
+    fn emitted_class_constructor(
+        &self,
+        builder: &FunctionBuilder,
+        expr: &Expr,
+        value: Value,
+    ) -> Option<u32> {
+        if builder.func.dfg.value_type(value) != types::I64 {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::StructLit { .. } => {
+                let actual = builder.func.dfg.resolve_aliases(value);
+                self.class_equality_origins.get(&actual).copied()
+            }
+            // lower_expr reads exactly this Variable. Before sealing,
+            // Cranelift may expose a block parameter for that same local.
+            ExprKind::Ident(name) => {
+                let var = self.lookup(name)?;
+                self.class_equality_bindings.get(&var).copied()
+            }
+            _ => None,
+        }
     }
 
     /// Declared Wang type of a local, used where the checker left a node untyped
@@ -2566,6 +2594,7 @@ impl<'a> AotCompiler<'a> {
                 let value = self.coerce(builder, value, target_ct);
                 builder.def_var(var, value);
                 state.integer_literals.remove(&var.as_u32());
+                state.class_equality_bindings.remove(&var);
                 state.mark_unique(builder, var, fresh);
             }
             Place::Global { module, name } => {
@@ -2652,9 +2681,21 @@ impl<'a> AotCompiler<'a> {
                 } else { value };
                 // Resolve an alias before installing the new lexical binding.
                 let origin = state.integer_binding(self.program, init, &ty, value);
+                let class_origin = if matches!(&ty, Type::Struct(_))
+                    && is_win64_msvc(self.module.isa().triple())
+                {
+                    state.emitted_class_constructor(builder, init, value)
+                } else {
+                    None
+                };
                 let var = state.bind_typed(builder, name, ct, ty.clone());
                 let stored = self.coerce(builder, value, ct);
                 builder.def_var(var, stored);
+                if stored == value {
+                    if let Some(constructor) = class_origin {
+                        state.class_equality_bindings.insert(var, constructor);
+                    }
+                }
                 if stored == value && builder.func.dfg.value_type(stored) == types::I64 {
                     if let Some(n) = origin {
                         state.integer_literals.insert(var.as_u32(), (stored, n));
@@ -5415,11 +5456,8 @@ impl<'a> AotCompiler<'a> {
         let [(left, left_origin), (right, right_origin)] = plan.operands();
         let lhs = self.expr(builder, state, left)?;
         let rhs = self.expr(builder, state, right)?;
-        for (value, origin) in [(lhs, left_origin), (rhs, right_origin)] {
-            let value = builder.func.dfg.resolve_aliases(value);
-            if builder.func.dfg.value_type(value) != types::I64
-                || state.class_equality_origins.get(&value) != Some(&origin)
-            {
+        for (expr, value, origin) in [(left, lhs, left_origin), (right, rhs, right_origin)] {
+            if state.emitted_class_constructor(builder, expr, value) != Some(origin) {
                 return Err(CLASS_EQUALITY_ERROR.into());
             }
         }
