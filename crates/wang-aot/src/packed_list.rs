@@ -3,7 +3,8 @@
 use super::*;
 use cranelift_codegen::ir::TrapCode;
 use wang_core::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedPlace,
-    PackedSpanBinding, PackedSpanCall, PACKED_CAP_ERROR, PACKED_ROW_ERROR};
+    PackedSpanBinding, PackedSpanCall};
+use wang_core::types::PackedElement;
 
 #[derive(Clone, Copy)]
 pub(super) struct Loan {
@@ -31,6 +32,28 @@ pub(super) fn unpack_f32(builder: &mut FunctionBuilder, bits: Value) -> Value {
     let bits = canonical_bits(builder, bits);
     let single = builder.ins().bitcast(types::F32, MemFlagsData::new(), bits);
     builder.ins().fpromote(types::F64, single)
+}
+
+fn lane_carrier(element: PackedElement) -> ClType {
+    match element {
+        PackedElement::F32 => types::F64,
+        PackedElement::I32 | PackedElement::U32 => types::I64,
+    }
+}
+
+fn pack_lane(b: &mut FunctionBuilder, element: PackedElement, value: Value) -> Value {
+    match element {
+        PackedElement::F32 => pack_f32(b, value),
+        PackedElement::I32 | PackedElement::U32 => b.ins().ireduce(types::I32, value),
+    }
+}
+
+fn unpack_lane(b: &mut FunctionBuilder, element: PackedElement, bits: Value) -> Value {
+    match element {
+        PackedElement::F32 => unpack_f32(b, bits),
+        PackedElement::I32 => b.ins().sextend(types::I64, bits),
+        PackedElement::U32 => b.ins().uextend(types::I64, bits),
+    }
 }
 
 fn owner_handle(state: &FnState, place: PackedPlace) -> Result<Value, String> {
@@ -152,7 +175,15 @@ impl AotCompiler<'_> {
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedBinding<'_>,
     ) -> Result<(), String> {
         if state.fallible_task_frame || !targets::is_win64_msvc(self.module.isa().triple()) {
-            return Err("packed float32 lists require a checked synchronous Win64 frame".into());
+            let element = match &plan {
+                PackedBinding::Allocate { owner, .. } | PackedBinding::Alias { owner } => owner.element(),
+            };
+            let reason = match element {
+                PackedElement::F32 => "packed float32 lists require a checked synchronous Win64 frame",
+                PackedElement::I32 | PackedElement::U32 =>
+                    "packed integer lists require a checked synchronous Win64 frame",
+            };
+            return Err(reason.into());
         }
         match plan {
             PackedBinding::Alias { owner } => {
@@ -163,20 +194,20 @@ impl AotCompiler<'_> {
                 if active != owner.slot() {
                     return Err("packed owners must be created in checked declaration order".into());
                 }
-                self.require_builtin_module("List", "List.NewPackedFloat32")?;
-                self.require_builtin_module("Bytes", "List.NewPackedFloat32")?;
+                self.require_builtin_module("List", owner.constructor())?;
+                self.require_builtin_module("Bytes", owner.constructor())?;
                 let cap = self.expr(builder, state, capacity)?;
                 if builder.func.dfg.value_type(cap) != types::I64 {
                     return Err("invalid packed capacity carrier".into());
                 }
                 // Unsigned comparison excludes negative extents as well.
                 let invalid = builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, cap, PackedF32::MAX);
-                self.packed_guard(builder, state, invalid, PACKED_CAP_ERROR)?;
+                self.packed_guard(builder, state, invalid, owner.capacity_error())?;
                 let bytes = storage_size(builder, cap);
                 let handle = self.bytes_call(builder, 0, &[bytes])?;
                 self.emit_test_failure_check(builder, state)?;
                 let missing = builder.ins().icmp_imm_s(IntCC::Equal, handle, 0);
-                self.packed_guard(builder, state, missing, PACKED_CAP_ERROR)?;
+                self.packed_guard(builder, state, missing, owner.capacity_error())?;
                 state.drops.push(Cleanup::PackedList { owner, handle });
             }
         }
@@ -184,7 +215,7 @@ impl AotCompiler<'_> {
     }
 
     fn packed_storage(
-        &mut self, builder: &mut FunctionBuilder, state: &FnState, handle: Value,
+        &mut self, builder: &mut FunctionBuilder, state: &FnState, handle: Value, owner: PackedPlace,
     ) -> Result<(Value, Value, Value), String> {
         let data = builder.ins().load(types::I64, MemFlagsData::new(), handle, 0);
         let len = builder.ins().load(types::I64, MemFlagsData::new(), handle, 8);
@@ -197,11 +228,11 @@ impl AotCompiler<'_> {
         let missing = builder.ins().icmp_imm_s(IntCC::Equal, data, 0);
         let invalid = builder.ins().bor(outside, partial);
         let invalid = builder.ins().bor(invalid, missing);
-        self.packed_guard(builder, state, invalid, PACKED_CAP_ERROR)?;
+        self.packed_guard(builder, state, invalid, owner.capacity_error())?;
         let word = builder.ins().load(types::I32, MemFlagsData::new(), data, 0);
         let count = builder.ins().uextend(types::I64, word);
         let too_many = builder.ins().icmp(IntCC::UnsignedGreaterThan, count, cap);
-        self.packed_guard(builder, state, too_many, PACKED_CAP_ERROR)?;
+        self.packed_guard(builder, state, too_many, owner.capacity_error())?;
         Ok((data, count, cap))
     }
 
@@ -224,7 +255,7 @@ impl AotCompiler<'_> {
         }
         let len = match parent {
             Some(parent) => parent.count,
-            None => self.packed_storage(builder, state, handle)?.1,
+            None => self.packed_storage(builder, state, handle, plan.loan.owner)?.1,
         };
         // Each unsigned test rejects negative values too. The subtraction is
         // performed only after the first range check; no start + count test.
@@ -255,6 +286,9 @@ impl AotCompiler<'_> {
         if [dst_at, src_at, count].into_iter().any(|v| builder.func.dfg.value_type(v) != types::I64) {
             return Err("invalid packed copy scalar carrier".into());
         }
+        if dst_loan.owner.element() != src_loan.owner.element() {
+            return Err("a checked packed copy requires the same element type".into());
+        }
         let dst = state.packed_loans[dst_loan.owner.slot()].filter(|loan| loan.identity == dst_loan)
             .ok_or("expired packed copy destination")?;
         let src = state.packed_loans[src_loan.owner.slot()].filter(|loan| loan.identity == src_loan)
@@ -263,8 +297,8 @@ impl AotCompiler<'_> {
         let src_handle = owner_handle(state, src_loan.owner)?;
         let same = builder.ins().icmp(IntCC::Equal, dst_handle, src_handle);
         self.packed_guard(builder, state, same, "invalid checked packed copy")?;
-        let (dst_bytes, dst_len, _) = self.packed_storage(builder, state, dst_handle)?;
-        let (src_bytes, src_len, _) = self.packed_storage(builder, state, src_handle)?;
+        let (dst_bytes, dst_len, _) = self.packed_storage(builder, state, dst_handle, dst_loan.owner)?;
+        let (src_bytes, src_len, _) = self.packed_storage(builder, state, src_handle, src_loan.owner)?;
         let same = builder.ins().icmp(IntCC::Equal, dst_bytes, src_bytes);
         self.packed_guard(builder, state, same, "invalid checked packed copy")?;
 
@@ -348,7 +382,7 @@ impl AotCompiler<'_> {
         let view = state.packed_loans[loan.owner.slot()].filter(|active| active.identity == loan)
             .ok_or("expired packed within-copy destination")?;
         let handle = owner_handle(state, loan.owner)?;
-        let (data, len, _) = self.packed_storage(builder, state, handle)?;
+        let (data, len, _) = self.packed_storage(builder, state, handle, loan.owner)?;
         Ok(copy_within_words(builder, data, len, view.start, view.count, dst_at, src_at, count))
     }
 
@@ -366,11 +400,12 @@ impl AotCompiler<'_> {
         let loan = state.packed_loans[plan.loan.owner.slot()].filter(|loan| loan.identity == plan.loan
             && plan.loan.mode.allows_span(op)).ok_or("expired or invalid checked packed span")?;
         let handle = owner_handle(state, plan.loan.owner)?;
+        let element = plan.loan.owner.element();
         match (op, args.as_slice()) {
             (PackedOp::Len, []) => Ok(loan.count),
             (PackedOp::Get, [index]) | (PackedOp::Set, [index, _]) => {
                 if builder.func.dfg.value_type(*index) != types::I64
-                    || (op == PackedOp::Set && builder.func.dfg.value_type(args[1]) != types::F64)
+                    || (op == PackedOp::Set && builder.func.dfg.value_type(args[1]) != lane_carrier(element))
                 {
                     return Err("invalid checked packed span operand carrier".into());
                 }
@@ -380,17 +415,17 @@ impl AotCompiler<'_> {
                 let absolute = builder.ins().iadd(loan.start, *index);
                 // Resolve the backing only after the scalar operands finish.
                 // The lexical token carries indexes, never a storage address.
-                let (data, len, _) = self.packed_storage(builder, state, handle)?;
+                let (data, len, _) = self.packed_storage(builder, state, handle, plan.loan.owner)?;
                 let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, absolute, len);
                 self.packed_guard(builder, state, outside, index_error)?;
                 let address = lane_address(builder, data, absolute);
                 if op == PackedOp::Set {
-                    let bits = pack_f32(builder, args[1]);
+                    let bits = pack_lane(builder, element, args[1]);
                     builder.ins().store(MemFlagsData::new(), bits, address, 0);
                     Ok(builder.ins().iconst(types::I64, 0))
                 } else {
                     let bits = builder.ins().load(types::I32, MemFlagsData::new(), address, 0);
-                    Ok(unpack_f32(builder, bits))
+                    Ok(unpack_lane(builder, element, bits))
                 }
             }
             _ => Err("invalid checked packed span method".into()),
@@ -402,11 +437,14 @@ impl AotCompiler<'_> {
     ) -> Result<Value, String> {
         let handle = owner_handle(state, plan.owner)?;
         let args = self.eval_args(builder, state, plan.args)?;
+        let element = plan.owner.element();
+        let element_carrier = [lane_carrier(element)];
+        let index_and_element = [types::I64, element_carrier[0]];
         let carriers: &[ClType] = match plan.op {
             PackedOp::Len | PackedOp::Capacity => &[],
-            PackedOp::TryPush => &[types::F64],
-            PackedOp::Get => &[types::I64],
-            PackedOp::Set => &[types::I64, types::F64],
+            PackedOp::TryPush => &element_carrier,
+            PackedOp::Get => &index_and_element[..1],
+            PackedOp::Set => &index_and_element,
         };
         if !args.iter().map(|v| builder.func.dfg.value_type(*v)).eq(carriers.iter().copied()) {
             return Err("invalid packed list operand carrier".into());
@@ -420,25 +458,25 @@ impl AotCompiler<'_> {
         {
             return Err(format!("{} still live", loan.identity.mode.label()));
         }
-        let (data, count, cap) = self.packed_storage(builder, state, handle)?;
+        let (data, count, cap) = self.packed_storage(builder, state, handle, plan.owner)?;
         match plan.op {
             PackedOp::Len => Ok(count),
             PackedOp::Capacity => Ok(cap),
             PackedOp::Get | PackedOp::Set => {
                 let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, args[0], count);
-                self.packed_guard(builder, state, outside, PACKED_ROW_ERROR)?;
+                self.packed_guard(builder, state, outside, plan.owner.index_error())?;
                 let address = lane_address(builder, data, args[0]);
                 if plan.op == PackedOp::Get {
                     let bits = builder.ins().load(types::I32, MemFlagsData::new(), address, 0);
-                    Ok(unpack_f32(builder, bits))
+                    Ok(unpack_lane(builder, element, bits))
                 } else {
-                    let bits = pack_f32(builder, args[1]);
+                    let bits = pack_lane(builder, element, args[1]);
                     builder.ins().store(MemFlagsData::new(), bits, address, 0);
                     Ok(builder.ins().iconst(types::I64, 0))
                 }
             }
             PackedOp::TryPush => {
-                let bits = pack_f32(builder, args[0]);
+                let bits = pack_lane(builder, element, args[0]);
                 self.push_packed_list(builder, handle, count, cap, bits)
             }
         }
@@ -491,3 +529,6 @@ impl AotCompiler<'_> {
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod copy_within_tests;
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod integer_lane_tests;

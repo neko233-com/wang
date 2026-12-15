@@ -396,6 +396,58 @@ impl FixedFieldArray {
     }
 }
 
+/// Closed scalar kinds accepted by the private checked packed sequence family.
+/// All use four-byte lanes, but their checked types and scalar codecs differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PackedElement {
+    F32,
+    I32,
+    U32,
+}
+
+impl PackedElement {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "float32" => Some(Self::F32),
+            "int32" => Some(Self::I32),
+            "uint32" => Some(Self::U32),
+            _ => None,
+        }
+    }
+
+    pub const fn scalar(self) -> Type {
+        match self {
+            Self::F32 => Type::Float(FloatTy::F32),
+            Self::I32 => Type::Int(IntTy::I32),
+            Self::U32 => Type::UInt(UIntTy::U32),
+        }
+    }
+
+    pub(crate) const fn list(self) -> Type {
+        match self {
+            Self::F32 => Type::PackedFloat32List,
+            Self::I32 => Type::PackedInt32List,
+            Self::U32 => Type::PackedUInt32List,
+        }
+    }
+
+    pub(crate) const fn read(self) -> Type {
+        match self {
+            Self::F32 => Type::PackedFloat32Read,
+            Self::I32 => Type::PackedInt32Read,
+            Self::U32 => Type::PackedUInt32Read,
+        }
+    }
+
+    pub(crate) const fn write(self) -> Type {
+        match self {
+            Self::F32 => Type::PackedFloat32Write,
+            Self::I32 => Type::PackedInt32Write,
+            Self::U32 => Type::PackedUInt32Write,
+        }
+    }
+}
+
 /// Semantic type. Literal types are resolved before code generation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -424,6 +476,13 @@ pub enum Type {
     PackedFloat32Read,
     /// An exclusive local range of one packed owner; has no value carrier.
     PackedFloat32Write,
+    /// Checked integer packed places have the same lifetime restrictions.
+    PackedInt32List,
+    PackedInt32Read,
+    PackedInt32Write,
+    PackedUInt32List,
+    PackedUInt32Read,
+    PackedUInt32Write,
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Set(Box<Type>),
@@ -643,6 +702,12 @@ impl Type {
             PackedFloat32List => "packed-list<float32>".into(),
             PackedFloat32Read => "packed-read<float32>".into(),
             PackedFloat32Write => "packed-write<float32>".into(),
+            PackedInt32List => "packed-list<int32>".into(),
+            PackedInt32Read => "packed-read<int32>".into(),
+            PackedInt32Write => "packed-write<int32>".into(),
+            PackedUInt32List => "packed-list<uint32>".into(),
+            PackedUInt32Read => "packed-read<uint32>".into(),
+            PackedUInt32Write => "packed-write<uint32>".into(),
             List(t) => unary("list", t),
             Set(t) => unary("set", t),
             Queue(t) => unary("queue", t),
@@ -713,6 +778,12 @@ impl fmt::Display for Type {
             Type::PackedFloat32List => write!(f, "PackedList<float32>"),
             Type::PackedFloat32Read => write!(f, "PackedRead<float32>"),
             Type::PackedFloat32Write => write!(f, "PackedWrite<float32>"),
+            Type::PackedInt32List => write!(f, "PackedList<int32>"),
+            Type::PackedInt32Read => write!(f, "PackedRead<int32>"),
+            Type::PackedInt32Write => write!(f, "PackedWrite<int32>"),
+            Type::PackedUInt32List => write!(f, "PackedList<uint32>"),
+            Type::PackedUInt32Read => write!(f, "PackedRead<uint32>"),
+            Type::PackedUInt32Write => write!(f, "PackedWrite<uint32>"),
             Type::List(inner) => write!(f, "List<{}>", inner),
             Type::Map(key, value) => write!(f, "Map<{}, {}>", key, value),
             Type::Set(inner) => write!(f, "Set<{}>", inner),

@@ -354,7 +354,9 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Int32x4 => ClTy::I32x4,
         Type::Float32x4 => ClTy::F32x4,
         Type::FixedFieldArray(_) => return Err("inline arrays have no standalone ABI slot".into()),
-        Type::PackedFloat32List | Type::PackedFloat32Read | Type::PackedFloat32Write =>
+        Type::PackedFloat32List | Type::PackedFloat32Read | Type::PackedFloat32Write
+        | Type::PackedInt32List | Type::PackedInt32Read | Type::PackedInt32Write
+        | Type::PackedUInt32List | Type::PackedUInt32Read | Type::PackedUInt32Write =>
             return Err("packed lists and spans have no standalone ABI slot".into()),
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) | Type::PayloadEnum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,

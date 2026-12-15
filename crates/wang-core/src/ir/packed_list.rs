@@ -1,4 +1,4 @@
-//! A packed binary32 list is an owned local place, not a mutable byte handle.
+//! A checked packed 32-bit list is an owned local place, not a byte handle.
 //! Only checked operations below can access an owner. Aliases have no carrier.
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -7,14 +7,15 @@ use super::{executable_body, FunctionBody, Statement};
 use crate::ast::{Expr, ExprId, ExprKind};
 use crate::checker::{CheckedProject, Res};
 use crate::source::SourceFile;
-use crate::types::{FloatTy, IntTy, Type};
+use crate::types::{IntTy, PackedElement, Type};
 use crate::Span;
 
 pub const PACKED_NEW: &str = "List.NewPackedFloat32";
 pub const PACKED_CAP_ERROR: &str = "packed float32 capacity out of range";
 pub const PACKED_ROW_ERROR: &str = "packed float32 index out of bounds";
 
-/// The only admitted layout. The count precedes the little-endian lanes.
+/// The existing 32-bit geometry, shared unchanged by all admitted elements.
+/// The count precedes the little-endian lanes.
 /// The maximum makes the *entire* backing length fit the byte operator.
 pub struct PackedF32;
 
@@ -58,17 +59,28 @@ impl PackedOp {
         }
     }
 
-    pub(crate) fn signature(self) -> (&'static [Type], Type) {
+    pub(crate) fn signature(self, element: PackedElement) -> (&'static [Type], Type) {
         const INDEX: Type = Type::Int(IntTy::I32);
-        const ELEM: Type = Type::Float(FloatTy::F32);
         static GET: [Type; 1] = [INDEX];
-        static SET: [Type; 2] = [INDEX, ELEM];
-        static PUSH: [Type; 1] = [ELEM];
+        static SET_F32: [Type; 2] = [INDEX, PackedElement::F32.scalar()];
+        static SET_I32: [Type; 2] = [INDEX, PackedElement::I32.scalar()];
+        static SET_U32: [Type; 2] = [INDEX, PackedElement::U32.scalar()];
+        static PUSH_F32: [Type; 1] = [PackedElement::F32.scalar()];
+        static PUSH_I32: [Type; 1] = [PackedElement::I32.scalar()];
+        static PUSH_U32: [Type; 1] = [PackedElement::U32.scalar()];
         match self {
             Self::Len | Self::Capacity => (&[], INDEX),
-            Self::Get => (&GET, ELEM),
-            Self::Set => (&SET, Type::Void),
-            Self::TryPush => (&PUSH, Type::Bool),
+            Self::Get => (&GET, element.scalar()),
+            Self::Set => (match element {
+                PackedElement::F32 => &SET_F32,
+                PackedElement::I32 => &SET_I32,
+                PackedElement::U32 => &SET_U32,
+            }, Type::Void),
+            Self::TryPush => (match element {
+                PackedElement::F32 => &PUSH_F32,
+                PackedElement::I32 => &PUSH_I32,
+                PackedElement::U32 => &PUSH_U32,
+            }, Type::Bool),
         }
     }
 }
@@ -80,17 +92,48 @@ impl PackedOp {
 pub struct PackedPlace {
     declaration: ExprId,
     slot: usize,
+    element: PackedElement,
 }
 
 impl PackedPlace {
     pub const LIMIT: usize = 2;
 
+    #[cfg(test)]
     pub(crate) fn new(declaration: ExprId, slot: usize) -> Option<Self> {
-        (slot < Self::LIMIT).then_some(Self { declaration, slot })
+        Self::for_element(declaration, slot, PackedElement::F32)
+    }
+
+    pub(crate) fn for_element(declaration: ExprId, slot: usize, element: PackedElement) -> Option<Self> {
+        (slot < Self::LIMIT).then_some(Self { declaration, slot, element })
     }
 
     pub fn declaration(self) -> ExprId { self.declaration }
     pub fn slot(self) -> usize { self.slot }
+    pub fn element(self) -> PackedElement { self.element }
+
+    pub fn constructor(self) -> &'static str {
+        match self.element {
+            PackedElement::F32 => super::PACKED_NEW,
+            PackedElement::I32 => "List.NewPackedInt32",
+            PackedElement::U32 => "List.NewPackedUInt32",
+        }
+    }
+
+    pub fn capacity_error(self) -> &'static str {
+        match self.element {
+            PackedElement::F32 => super::PACKED_CAP_ERROR,
+            PackedElement::I32 => "packed int32 capacity out of range",
+            PackedElement::U32 => "packed uint32 capacity out of range",
+        }
+    }
+
+    pub fn index_error(self) -> &'static str {
+        match self.element {
+            PackedElement::F32 => super::PACKED_ROW_ERROR,
+            PackedElement::I32 => "packed int32 index out of bounds",
+            PackedElement::U32 => "packed uint32 index out of bounds",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -158,7 +201,8 @@ pub fn packed_binding<'a>(project: &CheckedProject, module: usize, init: &'a Exp
         return Ok(None);
     }
     let Some(&declaration) = project.packed_lists.bindings.get(&init.id) else {
-        return if project.types.get(init.id as usize) == Some(&Type::PackedFloat32List) {
+        return if matches!(project.types.get(init.id as usize),
+            Some(Type::PackedFloat32List | Type::PackedInt32List | Type::PackedUInt32List)) {
             Err("missing packed list binding")
         } else { Ok(None) };
     };
@@ -167,13 +211,13 @@ pub fn packed_binding<'a>(project: &CheckedProject, module: usize, init: &'a Exp
         .ok_or("missing checked packed list function")?;
     if !body.executable_prefix().iter().any(|i| matches!(&i.op,
         Statement::Bind { init: checked, .. } if std::ptr::eq(checked, init)))
-        || project.types.get(init.id as usize) != Some(&Type::PackedFloat32List)
+        || project.types.get(init.id as usize) != Some(&owner.element().list())
     {
         return Err("detached packed list initializer");
     }
     match (&init.kind, project.resolutions.get(init.id as usize)) {
         (ExprKind::Call { args, .. }, Some(Res::Builtin { name }))
-            if init.id == owner.declaration() && name == PACKED_NEW && args.len() == 1
+            if init.id == owner.declaration() && name == owner.constructor() && args.len() == 1
                 && project.types.get(args[0].id as usize) == Some(&Type::Int(IntTy::I32)) =>
             Ok(Some(PackedBinding::Allocate { owner, capacity: &args[0] })),
         (ExprKind::Ident(_), Some(Res::None)) if init.id != owner.declaration() =>
@@ -200,9 +244,9 @@ pub fn packed_call<'a>(project: &CheckedProject, module: usize, expr: &'a Expr)
         .ok_or("missing packed list receiver")?;
     let ExprKind::Call { callee, args } = &expr.kind else { return Err("invalid packed call") };
     let ExprKind::Field { base, name } = &callee.kind else { return Err("invalid packed method") };
-    let (params, _) = site.op.signature();
+    let (params, _) = site.op.signature(owner.element());
     if base.id != site.receiver || !matches!(base.kind, ExprKind::Ident(_))
-        || project.types.get(base.id as usize) != Some(&Type::PackedFloat32List)
+        || project.types.get(base.id as usize) != Some(&owner.element().list())
         || !matches!(project.resolutions.get(base.id as usize), Some(Res::None))
         || !matches!(project.resolutions.get(expr.id as usize), Some(Res::Method { name: n }) if n == name)
         || PackedOp::resolve(name) != Some(site.op)
@@ -253,6 +297,66 @@ mod tests {
         assert!(matches!(p.types[init(3).id as usize], Type::List(_)));
         let keys = p.required_capabilities().collect::<Vec<_>>();
         assert!(keys.contains(&"Bytes") && keys.contains(&"List"));
+    }
+
+    #[test]
+    fn packed_integer_owners_keep_exact_birth_types_and_the_shared_slot_limit() {
+        let src = include_str!("../../../../tests/fixtures/packed-int32-uint32-owner-views.wang");
+        let p = build_sources("main.wang", &[("main.wang".into(), src.into())]).unwrap();
+        assert_eq!(p.packed_lists.owners.len(), 4);
+        for (name, elements) in [
+            ("update_entity_rows", [PackedElement::I32, PackedElement::I32]),
+            ("update_flags_and_positions", [PackedElement::U32, PackedElement::F32]),
+        ] {
+            let f = &p.functions[&format!("m{}::{name}", p.entry)];
+            let body = executable_body(&p, f).unwrap().unwrap();
+            let init = |i: usize| match &body.instructions[i].op {
+                Statement::Bind { init, .. } => init,
+                _ => panic!("the first three bindings are owner, alias, owner"),
+            };
+            let place = |i: usize| match packed_binding(&p, p.entry, init(i)).unwrap().unwrap() {
+                PackedBinding::Allocate { owner, .. } => owner,
+                PackedBinding::Alias { .. } => panic!("expected a new owner"),
+            };
+            let left = place(0);
+            let right = place(2);
+            assert_eq!([left.slot(), right.slot()], [0, 1]);
+            assert_eq!([left.element(), right.element()], elements);
+            assert!(matches!(packed_binding(&p, p.entry, init(1)).unwrap(),
+                Some(PackedBinding::Alias { owner }) if owner == left));
+            assert_eq!(p.packed_lists.place(left.declaration()), Some(left));
+            assert_eq!(p.types[init(0).id as usize], elements[0].list());
+            assert_eq!(p.types[init(2).id as usize], elements[1].list());
+        }
+        let exact_signed = PackedPlace::for_element(5, 0, PackedElement::I32).unwrap();
+        let exact_unsigned = PackedPlace::for_element(5, 0, PackedElement::U32).unwrap();
+        assert_ne!(exact_signed, exact_unsigned);
+        assert_eq!(PackedOp::Get.signature(PackedElement::I32).1, Type::Int(IntTy::I32));
+        assert_eq!(PackedOp::Get.signature(PackedElement::U32).1, PackedElement::U32.scalar());
+        assert_ne!(PackedElement::I32.read().key(), PackedElement::U32.read().key());
+
+        // These are checker-only controls for ordinary typed collection calls;
+        // they are never lowered or executed.
+        let owners = "let rows: PackedList<int32> = List.NewPackedInt32(1);
+                      let flags: PackedList<uint32> = List.NewPackedUInt32(1);";
+        for (body, code) in [
+            ("let alias: PackedList<uint32> = rows;", "E_PACKED_LIST_TYPE"),
+            ("{ let view: PackedRead<uint32> = rows.ReadSpan(0, 0); }", "E_PACKED_READ_TYPE"),
+            ("let third: PackedList<float32> = List.NewPackedFloat32(1);", "E_PACKED_LIST_CONTEXT"),
+            ("{ let a: PackedWrite<int32> = rows.WriteSpan(0, 0);
+                let b: PackedRead<uint32> = flags.ReadSpan(0, 0);
+                let copied = a.CopyFrom(b, 0, 0, 0); }", "E_PACKED_WRITE_COPY"),
+            ("let alias = rows;
+              { let a: PackedWrite<int32> = rows.WriteSpan(0, 0);
+                let added = alias.TryPush(1); }", "E_PACKED_WRITE_LOAN"),
+            ("let alias = flags;
+              { let a: PackedRead<uint32> = flags.ReadSpan(0, 0);
+                let added = alias.TryPush(1); }", "E_PACKED_READ_LOAN"),
+        ] {
+            let src = format!("fn main() {{ {owners} {body} }}");
+            let errors = build_sources("main.wang", &[("main.wang".into(), src.clone())]).unwrap_err();
+            assert!(errors.iter().any(|d| d.code.as_deref() == Some(code)), "{src}: {errors:?}");
+        }
     }
 
     #[test]

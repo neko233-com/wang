@@ -1,7 +1,17 @@
-//! Lexical ownership admission for a packed float32 list. Like packed record
-//! arrays these places cannot be read as general expression values.
+//! Lexical ownership admission for checked 32-bit packed lists. Like packed
+//! record arrays, these places cannot be read as general expression values.
 use super::*;
-use crate::ir::{PackedOp, PackedOwner, PackedPlace, PackedUse, PACKED_NEW};
+use crate::ir::{PackedOp, PackedOwner, PackedPlace, PackedUse};
+use crate::types::PackedElement;
+
+pub(super) fn packed_element(args: &[TypeRef]) -> Option<PackedElement> {
+    let [element] = args else { return None };
+    match &element.kind {
+        TypeRefKind::Named { module: None, name, args } if args.is_empty() =>
+            PackedElement::from_name(name),
+        _ => None,
+    }
+}
 
 fn list_args(ty: &TypeRef) -> Option<&[TypeRef]> {
     match &ty.kind {
@@ -40,36 +50,49 @@ impl Checker {
             self.error_code(m, span, "E_PACKED_LIST_BINDING", "a packed list requires a fresh local name");
             return true;
         }
-        if ty.is_some() && !matches!(explicit, Some([element])
-            if matches!(&element.kind, TypeRefKind::Named { module: None, name, args }
-                if name == "float32" && args.is_empty()))
-        {
-            self.error_code(m, span, "E_PACKED_LIST_TYPE", "expected exactly PackedList<float32>");
+        let requested = explicit.and_then(packed_element);
+        if ty.is_some() && requested.is_none() {
+            self.error_code(m, span, "E_PACKED_LIST_TYPE",
+                "expected exactly PackedList<float32>, PackedList<int32> or PackedList<uint32>");
             return true;
         }
 
-        let owner = if let Some(binding) = alias {
-            self.packed_lists.bindings[&binding]
+        let (owner, element) = if let Some(binding) = alias {
+            let birth = self.packed_lists.bindings[&binding];
+            let Some(place) = self.packed_lists.place(birth) else {
+                self.error_code(m, span, "E_PACKED_LIST_BINDING", "missing checked packed list owner");
+                return true;
+            };
+            if requested.is_some_and(|lane| lane != place.element()) {
+                self.error_code(m, span, "E_PACKED_LIST_TYPE", "a packed alias must retain its owner's exact element type");
+                return true;
+            }
+            (birth, place.element())
         } else {
+            let Some(element) = requested else {
+                self.error_code(m, span, "E_PACKED_LIST_TYPE", "a packed constructor requires an explicit element type");
+                return true;
+            };
             let mut occupied = [false; PackedPlace::LIMIT];
             for owner in self.packed_lists.owners.values().filter(|o| o.function == function) {
                 occupied[owner.place.slot()] = true;
             }
             let Some(place) = occupied.iter().position(|&used| !used)
-                .and_then(|slot| PackedPlace::new(init.id, slot)) else {
+                .and_then(|slot| PackedPlace::for_element(init.id, slot, element)) else {
                 self.error_code(m, span, "E_PACKED_LIST_CONTEXT", "at most two packed list owners per function");
                 return true;
             };
+            let constructor = place.constructor();
             let capacity = match &init.kind {
                 ExprKind::Call { callee, args } if args.len() == 1
                     && matches!(&callee.kind, ExprKind::Field { base, name }
-                        if name == "NewPackedFloat32" && matches!(&base.kind,
+                        if constructor.strip_prefix("List.") == Some(name.as_str()) && matches!(&base.kind,
                             ExprKind::Ident(namespace) if namespace == "List"))
                     && !self.is_local("List") && self.lookup_global(m, "List").is_none()
                     && !self.modules[m].aliases.contains_key("List") => &args[0],
                 _ => {
                     self.error_code(m, init.span, "E_PACKED_LIST_INIT",
-                        "use List.NewPackedFloat32(capacity) or a direct packed list alias");
+                        format!("use {constructor}(capacity) or a direct packed list alias"));
                     return true;
                 }
             };
@@ -79,7 +102,7 @@ impl Checker {
                 return true;
             }
             self.check_expr(capacity, Some(&Type::Int(IntTy::I32)));
-            self.set_res(init.id, Res::Builtin { name: PACKED_NEW.into() });
+            self.set_res(init.id, Res::Builtin { name: constructor.into() });
             self.packed_lists.owners.insert(init.id, PackedOwner {
                 place,
                 source: Arc::clone(&self.modules[m].source),
@@ -88,12 +111,13 @@ impl Checker {
                 module: m,
                 span,
             });
-            init.id
+            (init.id, element)
         };
-        self.set_type(init.id, Type::PackedFloat32List);
+        let list_type = element.list();
+        self.set_type(init.id, list_type.clone());
         self.packed_lists.bindings.insert(init.id, owner);
         self.scopes.last_mut().expect("outer let").insert(name.into(), VarInfo {
-            ty: Type::PackedFloat32List, mutable: false, packed: Some(init.id), class_constructor: None,
+            ty: list_type, mutable: false, packed: Some(init.id), class_constructor: None,
         });
         true
     }
@@ -112,7 +136,12 @@ impl Checker {
         if self.forbid_packed_owner_operation(binding, op, call.span) {
             return Some(Type::Error);
         }
-        let (params, output) = op.signature();
+        let Some(owner) = self.packed_lists.place(self.packed_lists.bindings[&binding]) else {
+            self.error_code(m, call.span, "E_PACKED_LIST_USE", "missing checked packed list owner");
+            return Some(Type::Error);
+        };
+        let element = owner.element();
+        let (params, output) = op.signature(element);
         if args.len() != params.len() {
             self.error_code(m, call.span, "E_PACKED_LIST_ARGUMENTS",
                 format!("packed list {name} expects {} argument(s)", params.len()));
@@ -121,7 +150,7 @@ impl Checker {
         for (arg, ty) in args.iter().zip(params) {
             self.check_expr(arg, Some(ty));
         }
-        self.set_type(base.id, Type::PackedFloat32List);
+        self.set_type(base.id, element.list());
         self.set_res(call.id, Res::Method { name: name.clone() });
         self.packed_lists.methods.insert(call.id, PackedUse {
             binding, receiver: base.id, op, operands: args.iter().map(|a| a.id).collect(),

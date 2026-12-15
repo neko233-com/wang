@@ -38,7 +38,9 @@ impl Boundary {
 fn visible<'a>(ty: &'a Type, class: &mut impl FnMut(&'a str) -> bool) -> bool {
     use Type::*;
     match ty {
-        MemView | PackedFloat32List | PackedFloat32Read | PackedFloat32Write => true,
+        MemView | PackedFloat32List | PackedFloat32Read | PackedFloat32Write
+        | PackedInt32List | PackedInt32Read | PackedInt32Write
+        | PackedUInt32List | PackedUInt32Read | PackedUInt32Write => true,
         Struct(key) => class(key),
         Array(t) | List(t) | Set(t) | Queue(t) | ReadOnlyList(t) | ReadOnlySet(t)
         | Channel(t) | Rc(t) | Arc(t) | Weak(t) | ArenaRef(t) => visible(t, class),

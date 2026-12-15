@@ -2,7 +2,8 @@
 //! checked place; it cannot keep a Vec pointer, borrow or storage alive.
 use super::*;
 use crate::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedPlace,
-    PackedReadWindow, PackedSpanBinding, PackedSpanCall, PACKED_CAP_ERROR, PACKED_ROW_ERROR};
+    PackedReadWindow, PackedSpanBinding, PackedSpanCall};
+use crate::types::PackedElement;
 
 #[derive(Clone, Copy)]
 pub(super) struct Loan {
@@ -75,6 +76,23 @@ fn count_and_capacity(data: &[u8]) -> Option<(i64, i64)> {
     (count <= capacity).then_some((count, capacity))
 }
 
+fn pack_lane(element: PackedElement, value: Value) -> Option<u32> {
+    match (element, value) {
+        (PackedElement::F32, Value::Float(v)) => Some(crate::builtins::numeric_f32_bits(v)),
+        (PackedElement::I32, Value::Int(v)) => i32::try_from(v).ok().map(|word| word as u32),
+        (PackedElement::U32, Value::UInt(v)) => u32::try_from(v).ok(),
+        _ => None,
+    }
+}
+
+fn unpack_lane(element: PackedElement, bits: u32) -> Value {
+    match element {
+        PackedElement::F32 => Value::Float(crate::builtins::numeric_f32_value(bits)),
+        PackedElement::I32 => Value::Int(i64::from(bits as i32)),
+        PackedElement::U32 => Value::UInt(u64::from(bits)),
+    }
+}
+
 // Never publish a count before the data. The only possible refusal after
 // validation is a failed reservation, which leaves the original Vec intact.
 fn append(data: &mut Vec<u8>, count: i64, cap: i64, bits: u32,
@@ -102,7 +120,7 @@ impl<H: Host> Vm<H> {
                 }
             }
             PackedBinding::Allocate { owner, capacity } => {
-                let error = || RuntimeError::new(module, span, PACKED_CAP_ERROR);
+                let error = || RuntimeError::new(module, span, owner.capacity_error());
                 let Value::Int(cap) = self.eval(module, scopes, capacity)? else { return Err(error()) };
                 self.packed_lists.install(owner, cap).ok_or_else(error)?;
             }
@@ -160,6 +178,9 @@ impl<H: Host> Vm<H> {
         let count = self.eval(module, scopes, count)?;
         let (Value::Int(dst_at), Value::Int(src_at), Value::Int(count)) = (dst_at, src_at, count)
             else { return Err(invalid()) };
+        if dst_loan.owner.element() != src_loan.owner.element() {
+            return Err(invalid());
+        }
         let dst_owner = self.packed_lists.get(dst_loan.owner).ok_or_else(invalid)?;
         let src_owner = self.packed_lists.get(src_loan.owner).ok_or_else(invalid)?;
         if Rc::ptr_eq(&dst_owner.storage, &src_owner.storage) {
@@ -229,6 +250,7 @@ impl<H: Host> Vm<H> {
         let owner = self.packed_lists.get(plan.loan.owner).ok_or_else(invalid)?;
         let range = owner.loan.filter(|loan| loan.identity == plan.loan).ok_or_else(invalid)?.range;
         let index_error = || RuntimeError::new(module, span, plan.loan.mode.index_error());
+        let element = plan.loan.owner.element();
         match (op, index, value) {
             (PackedOp::Len, None, None) => Ok(Value::Int(range.len())),
             (PackedOp::Get, Some(Value::Int(index)), None) => {
@@ -240,9 +262,9 @@ impl<H: Host> Vm<H> {
                 let at = (PackedF32::HEADER + absolute * PackedF32::WIDTH) as usize;
                 let bytes = data.get(at..at + 4).ok_or_else(invalid)?;
                 let bits = u32::from_le_bytes(bytes.try_into().map_err(|_| invalid())?);
-                Ok(Value::Float(crate::builtins::numeric_f32_value(bits)))
+                Ok(unpack_lane(element, bits))
             }
-            (PackedOp::Set, Some(Value::Int(index)), Some(Value::Float(value))) => {
+            (PackedOp::Set, Some(Value::Int(index)), Some(value)) => {
                 let absolute = range.index(index).ok_or_else(index_error)?;
                 let mut data = owner.storage.try_borrow_mut().map_err(|_| invalid())?;
                 if absolute >= count_and_capacity(&data).ok_or_else(invalid)?.0 {
@@ -250,7 +272,8 @@ impl<H: Host> Vm<H> {
                 }
                 let at = (PackedF32::HEADER + absolute * PackedF32::WIDTH) as usize;
                 let lane = data.get_mut(at..at + 4).ok_or_else(invalid)?;
-                lane.copy_from_slice(&crate::builtins::numeric_f32_bits(value).to_le_bytes());
+                let bits = pack_lane(element, value).ok_or_else(invalid)?;
+                lane.copy_from_slice(&bits.to_le_bytes());
                 Ok(Value::Void)
             }
             _ => Err(invalid()),
@@ -274,27 +297,27 @@ impl<H: Host> Vm<H> {
         }
         let mut data = owner.storage.try_borrow_mut().map_err(|_| invalid())?;
         let (count, capacity) = count_and_capacity(&data).ok_or_else(invalid)?;
+        let element = plan.owner.element();
         match (plan.op, values) {
             (PackedOp::Len, _) => Ok(Value::Int(count)),
             (PackedOp::Capacity, _) => Ok(Value::Int(capacity)),
-            (PackedOp::TryPush, [Value::Float(v), _]) => {
-                let bits = crate::builtins::numeric_f32_bits(v);
+            (PackedOp::TryPush, [v, _]) => {
+                let bits = pack_lane(element, v).ok_or_else(invalid)?;
                 Ok(Value::Bool(append(&mut data, count, capacity, bits, try_grow_bytes)))
             }
             (PackedOp::Get | PackedOp::Set, [Value::Int(index), value]) => {
                 if !(0..count).contains(&index) {
-                    return Err(RuntimeError::new(module, span, PACKED_ROW_ERROR));
+                    return Err(RuntimeError::new(module, span, plan.owner.index_error()));
                 }
                 let at = (PackedF32::HEADER + index * PackedF32::WIDTH) as usize;
                 let lane = &mut data[at..at + 4];
                 if plan.op == PackedOp::Get {
                     let bits = u32::from_le_bytes(lane.try_into().unwrap());
-                    Ok(Value::Float(crate::builtins::numeric_f32_value(bits)))
-                } else if let Value::Float(v) = value {
-                    lane.copy_from_slice(&crate::builtins::numeric_f32_bits(v).to_le_bytes());
-                    Ok(Value::Void)
+                    Ok(unpack_lane(element, bits))
                 } else {
-                    Err(invalid())
+                    let bits = pack_lane(element, value).ok_or_else(invalid)?;
+                    lane.copy_from_slice(&bits.to_le_bytes());
+                    Ok(Value::Void)
                 }
             }
             _ => Err(invalid()),

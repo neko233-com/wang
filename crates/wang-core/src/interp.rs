@@ -3360,7 +3360,9 @@ fn checked_any_cast(
         Type::MemView => matches!(value, Value::MemView(_)),
         Type::Ptr => matches!(value, Value::Ptr(_)),
         Type::Array(_) => matches!(value, Value::Array(_)),
-        Type::FixedFieldArray(_) | Type::PackedFloat32List | Type::PackedFloat32Read | Type::PackedFloat32Write => false, // no standalone runtime value
+        Type::FixedFieldArray(_) | Type::PackedFloat32List | Type::PackedFloat32Read | Type::PackedFloat32Write
+        | Type::PackedInt32List | Type::PackedInt32Read | Type::PackedInt32Write
+        | Type::PackedUInt32List | Type::PackedUInt32Read | Type::PackedUInt32Write => false, // no standalone runtime value
         Type::List(_) | Type::ReadOnlyList(_) => {
             matches!(value, Value::List(_) | Value::Array(_))
         }
@@ -3509,7 +3511,10 @@ fn unpack_record_part(slot: crate::layout::ValueSlot, bits: &[u32; 4]) -> Option
 
 fn default_value(ty: &Type) -> Value {
     match ty {
-        Type::Void | Type::InlineSum(_) | Type::FixedFieldArray(_) | Type::PackedFloat32List | Type::PackedFloat32Read | Type::PackedFloat32Write => Value::Void, // no first-class default
+        Type::Void | Type::InlineSum(_) | Type::FixedFieldArray(_)
+        | Type::PackedFloat32List | Type::PackedFloat32Read | Type::PackedFloat32Write
+        | Type::PackedInt32List | Type::PackedInt32Read | Type::PackedInt32Write
+        | Type::PackedUInt32List | Type::PackedUInt32Read | Type::PackedUInt32Write => Value::Void, // no first-class default
         Type::Bool => Value::Bool(false),
         Type::Int(t) => Value::Int(t.wrap(0)),
         Type::Int32x4 => Value::Int32x4(Int32x4::default()),
