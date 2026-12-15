@@ -1,6 +1,7 @@
 //! A packed span is a checked lexical place, never an expression value.
 use super::*;
 use crate::ir::{PackedLoan, PackedLoanMode, PackedOp, PackedSpanSite, PackedView};
+use crate::types::PackedElement;
 use super::packed_list::packed_element;
 
 impl Checker {
