@@ -5,8 +5,8 @@
 // paths, `\\?\` prefixes, UNC paths, symlink redirects) are rejected with a
 // `SandboxViolation` envelope before any syscall touches the disk.
 //
-// Binary payloads use lowercase hex strings (same convention as `crypto.hex_*`);
-// there is no dedicated bytes type in the language yet.
+// Binary JSON envelopes carry lowercase hex strings. Byte-buffer helpers
+// expose owned bytes so callers need not decode those envelopes themselves.
 //
 // Error model: each `sys.*` primitive returns a JSON envelope
 //   { "ok": bool, "kind": string, "message": string, "path": string, "value": json }
@@ -192,6 +192,27 @@ pub fn write_bytes(path: string, hex: string) -> void {
 // Raw byte[] round trip: no hex expansion, no UTF-8 lossy conversion.
 pub fn read_byte_buf(path: string) -> bytes {
     return Sys.FsReadByteBuf(path);
+}
+
+pub class BoundedByteRead {
+    ok: bool;
+    kind: string;
+    path: string;
+    data: bytes;
+}
+
+// Windows: 0..1048576 bytes, inclusive. Read one extra byte only to check
+// EOF at the limit. InvalidLimit and LimitExceeded never return partial data.
+pub fn read_byte_buf_limited(path: string, max_bytes: int64) -> BoundedByteRead {
+    let result = Sys.FsReadHexLimited(path, max_bytes);
+    if (!envelope_ok(result)) {
+        return new BoundedByteRead {
+            ok: false, kind: envelope_kind(result), path: envelope_path(result), data: Bytes.New(0)
+        };
+    }
+    return new BoundedByteRead {
+        ok: true, kind: "", path: "", data: Crypto.HexDecodeBytes(Json.AsString(envelope_value(result)))
+    };
 }
 
 pub fn write_byte_buf(path: string, data: bytes) -> void {

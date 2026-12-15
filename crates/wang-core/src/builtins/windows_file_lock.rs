@@ -15,9 +15,9 @@ use windows_sys::Win32::{
 
 use super::{map_io_err, SysErr};
 
-// Only this lock operation gets the narrower local regular-file namespace.
-// Its caller has already normalized and checked the sandbox path.
-fn is_plain_local(path: &Path) -> bool {
+// Shared by the Windows operations limited to plain local files. The caller
+// has already normalized and checked the sandbox path.
+pub(super) fn is_plain_local(path: &Path) -> bool {
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
         return false;

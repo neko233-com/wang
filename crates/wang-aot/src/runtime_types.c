@@ -4509,6 +4509,104 @@ static int64_t t_sys_hex_enc(const unsigned char *in, int64_t n) {
     return (intptr_t)out;
 }
 
+#if defined(_WIN32)
+static slot_t t_sys_read_hex_limited(const TWangStr *arg, int64_t max) {
+    const char *input = arg ? arg->data : "";
+    if (!t_sys_cap_read) return t_sys_need(0, input);
+    if (max < 0 || max > 1048576)
+        return t_sys_err("InvalidLimit", "file byte limit must be 0..1048576", input);
+
+    char checked[T_SYS_PATH];
+    TWide path[T_SYS_PATH];
+    slot_t err = 0;
+    if (t_sys_resolve_utf8(arg, checked, &err, TS_FOLLOW) != 0) return err;
+    if (!t_sys_plain_lock_path(checked))
+        return t_sys_err("InvalidPath", "bounded read needs a plain local file", input);
+    if (!t_sys_path_w(checked, path))
+        return t_sys_err("InvalidPath", "invalid filesystem path", input);
+    void *h = CreateFileW(path, 0x80000000ul, 7ul, 0, 3ul /* OPEN_EXISTING */,
+                         0x00200080ul /* OPEN_REPARSE_POINT | NORMAL */, 0);
+    if (h == (void *)(intptr_t)-1 || !h) return t_sys_io_err(input);
+
+    const char *kind = 0, *message = 0;
+    char *hex = 0;
+    int64_t total = 0;
+    TSysLockAttributeTagInfo info;
+    if (GetFileType(h) != 1ul /* FILE_TYPE_DISK */) {
+        kind = "InvalidPath"; message = "bounded read needs a plain local file";
+        goto finish;
+    }
+    if (!GetFileInformationByHandleEx(h, 9 /* FileAttributeTagInfo */, &info, sizeof(info))) {
+        kind = t_sys_kind_of_error(GetLastError()); message = "cannot inspect bounded file handle";
+        goto finish;
+    }
+    if (info.attributes & T_FILE_ATTRIBUTE_REPARSE) {
+        kind = "SandboxViolation"; message = "cannot follow a sandbox redirect";
+        goto finish;
+    }
+    if (info.attributes & T_FILE_ATTRIBUTE_DIRECTORY) {
+        kind = "InvalidPath"; message = "bounded read needs a plain local file";
+        goto finish;
+    }
+
+    /* The checked cap bounds even an eventually rejected allocation. Never
+     * accumulate an unbounded raw buffer or expose a partially filled string. */
+    hex = (char *)t_alloc((t_u64)max * 2 + 1);
+    if (!hex) {
+        kind = "IoError"; message = "bounded file buffer allocation failed";
+        goto finish;
+    }
+    unsigned char scratch[4096];
+    while (total < max) {
+        int64_t left = max - total;
+        unsigned long want = (unsigned long)(left < (int64_t)sizeof(scratch) ? left : sizeof(scratch));
+        unsigned long got = 0;
+        if (!ReadFile(h, scratch, want, &got, 0)) {
+            kind = t_sys_kind_of_error(GetLastError()); message = "bounded file read failed";
+            goto finish;
+        }
+        if (got > want) {
+            kind = "IoError"; message = "file returned an invalid read length";
+            goto finish;
+        }
+        if (!got) break;
+        for (unsigned long i = 0; i < got; ++i) {
+            unsigned char value = scratch[i];
+            hex[(total + i) * 2] = t_hex_digits[value >> 4];
+            hex[(total + i) * 2 + 1] = t_hex_digits[value & 15];
+        }
+        total += got;
+    }
+    if (total == max) {
+        unsigned long got = 0;
+        if (!ReadFile(h, scratch, 1, &got, 0)) {
+            kind = t_sys_kind_of_error(GetLastError()); message = "bounded file EOF probe failed";
+        } else if (got) {
+            kind = "LimitExceeded"; message = "file exceeds the byte limit";
+        }
+    }
+
+finish:
+    if (!CloseHandle(h) && !kind) {
+        kind = t_sys_kind_of_error(GetLastError()); message = "bounded file close failed";
+    }
+    if (kind) {
+        if (hex) t_free(hex);
+        return t_sys_err(kind, message, input);
+    }
+    TWangStr *out = (TWangStr *)t_alloc(sizeof(TWangStr));
+    if (!out) {
+        t_free(hex);
+        return t_sys_err("IoError", "bounded file buffer allocation failed", input);
+    }
+    hex[total * 2] = 0;
+    out->data = hex;
+    out->len = (t_u64)total * 2;
+    out->cap = (t_u64)max * 2;
+    return t_sys_ok((slot_t)(intptr_t)out);
+}
+#endif
+
 static int t_sys_hex_val(int c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -4777,7 +4875,8 @@ enum {
     T_SYS_NET_UDP_RECV,
     T_SYS_FS_SEEK,
     T_SYS_EXEC,      /* 61: unwrapped {code,stdout,stderr} */
-    T_FS_EXISTS      /* 62: plain bool, distinct from Sys.FsExists */
+    T_FS_EXISTS,     /* 62: plain bool, distinct from Sys.FsExists */
+    T_SYS_FS_READ_HEX_LIMITED = 64 /* 63 is the existing raw buffer read */
 };
 
 static slot_t t_net_bad_window(int64_t off, int64_t len, uint64_t cap) {
@@ -5862,6 +5961,9 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
         t_sys_copy(t_sys_root, T_SYS_PATH, path);
         t_sys_root_ready = 1;
         return t_sys_ok(t_sys_str(t_sys_root, t_sys_len(t_sys_root)));
+    }
+    else if (op == T_SYS_FS_READ_HEX_LIMITED) {
+        return t_sys_read_hex_limited(sa, (int64_t)b);
     }
     else if (op == T_SYS_FS_READ_TEXT || op == T_SYS_FS_READ_BYTES) {
         const char *input = sa ? sa->data : "";
