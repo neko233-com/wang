@@ -22,7 +22,7 @@ pub struct FieldInitializer<'a> {
 }
 
 impl<'a> FieldInitializer<'a> {
-    /// Fixed fields consume their checked scalar expressions directly, never
+    /// Fixed fields consume their checked element expressions directly, never
     /// an intermediate heap array. Declaration order is the caller's plan.
     pub fn fixed_elements(
         self,
@@ -36,7 +36,7 @@ impl<'a> FieldInitializer<'a> {
         let ExprKind::Array(items) = &self.expression.kind else {
             return Err("fixed inline field requires a checked literal".into());
         };
-        if slot.words().len() != shape.count() || items.len() != shape.count() {
+        if !slot.matches_type(self.ty) || items.len() != shape.count() {
             return Err("invalid checked inline field shape".into());
         }
         Ok(Some(items.iter().enumerate().map(move |(index, expr)| {
@@ -121,13 +121,30 @@ impl<'a> ConstructorPlan<'a> {
                         ValueFieldKind::Record | ValueFieldKind::OwnedArcI64 => {
                             types.get(expression.id as usize) == Some(ty)
                         }
-                        ValueFieldKind::FixedArray(shape)
-                            if shape.element == FixedArrayElement::UInt32 =>
-                        {
+                        ValueFieldKind::FixedArray(shape) => {
+                            let (Type::FixedFieldArray(decl), ExprKind::Array(items)) =
+                                (ty, &expression.kind)
+                            else {
+                                return Err("invalid checked inline field literal".into());
+                            };
                             types.get(expression.id as usize) == Some(ty)
-                                && matches!(&expression.kind, ExprKind::Array(items)
-                                    if items.len() == shape.count()
-                                        && items.iter().all(|item| unsigned(UIntTy::U32, item)))
+                                && items.len() == shape.count()
+                                && items.iter().enumerate().all(|(index, item)| {
+                                    let Some(part) = slot.fixed_element(index) else {
+                                        return false;
+                                    };
+                                    let Some(actual) = types.get(item.id as usize) else {
+                                        return false;
+                                    };
+                                    match &decl.element {
+                                        FixedArrayElement::UInt32 => unsigned(UIntTy::U32, item),
+                                        FixedArrayElement::UInt64 => unsigned(UIntTy::U64, item),
+                                        FixedArrayElement::Record(key) => {
+                                            matches!(actual, Type::Struct(k) if k == key)
+                                        }
+                                        _ => part.matches_type(actual),
+                                    }
+                                })
                         }
                         _ => true,
                     };

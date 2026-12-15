@@ -95,7 +95,7 @@ impl<'project> CheckedMember<'_, 'project> {
     }
 }
 
-/// Checked scalar projection from an inline array in an immutable record.
+/// Checked projection of one complete inline element from an immutable record.
 pub struct FixedFieldIndex<'a> {
     pub receiver: &'a Expr,
     pub slot: ValueSlot,
@@ -123,11 +123,23 @@ impl<'a> FixedFieldIndex<'a> {
         let FieldPlan::Instance(member) = FieldPlan::lower(project, base)? else {
             return Err("inline array must belong to a checked value record".into());
         };
+        let Some(Type::FixedFieldArray(declared)) = member.slot().map(|field| field.ty) else {
+            return Err("missing fixed field declaration".into());
+        };
+        if !matches!(project.types.get(base.id as usize), Some(Type::FixedFieldArray(shape))
+            if shape == declared)
+        {
+            return Err("inline field does not match its declaration".into());
+        }
+        // Scalar uses may be widened by their context. A projected record
+        // cannot be coerced, even to another record with the same shape.
+        if let crate::types::FixedArrayElement::Record(key) = &declared.element {
+            if !matches!(project.types.get(expr.id as usize), Some(Type::Struct(k)) if k == key) {
+                return Err("inline record does not match its element type".into());
+            }
+        }
         let slot = member
             .record_slot()
-            .filter(|slot| {
-                project.types.get(base.id as usize).is_some_and(|ty| slot.matches_type(ty))
-            })
             .and_then(|slot| slot.fixed_element(usize::from(*lane)))
             .ok_or("checked inline index is outside the field layout")?;
         Ok(Some(Self {

@@ -1185,7 +1185,7 @@ impl Checker {
                 && !crate::layout::arc_i64(&ty)
             {
                 self.error_code(module, field.span, "E_VALUE_LAYOUT",
-                    "value struct fields must be `int32`, `uint32`, `float32`, an inline array of those, `uint64` or a value struct");
+                    "value struct fields require int32, uint32, float32, uint64, a POD struct or an inline array of those, except for a checked local Arc member");
             } else if !decl.is_value && self.is_record(&ty) {
                 self.error(module, field.span, "class fields cannot contain a value struct");
             }
@@ -3044,7 +3044,7 @@ impl Checker {
                     match def.fields.iter().find(|(n, _, _)| n == fname) {
                         Some((_, ty, _)) => {
                             if let Type::FixedFieldArray(shape) = ty {
-                                self.initialize_fixed_field(value, *shape);
+                                self.initialize_fixed_field(value, shape.clone());
                             } else if let (true, Type::UInt(width)) = (def.is_value, ty) {
                                 self.initialize_unsigned_field(value, *width);
                             } else {

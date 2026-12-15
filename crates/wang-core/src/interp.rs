@@ -2161,18 +2161,7 @@ impl<H: Host> Vm<H> {
                                 let slot = slot.ok_or_else(|| RuntimeError::new(
                                     module, expr.span, format!("invalid value struct field `{name}`"),
                                 ))?;
-                                let words = slot.words();
-                                if matches!(slot.kind, ValueFieldKind::Record) {
-                                    let mut copy = [0u32; 4];
-                                    copy[..words.len()].copy_from_slice(&bits[words]);
-                                    return Ok(Value::Record(copy));
-                                }
-                                if matches!(slot.kind, ValueFieldKind::UInt64) {
-                                    let lo = u64::from(bits[words.start]);
-                                    let hi = u64::from(bits[words.start + 1]);
-                                    return Ok(Value::UInt(lo | (hi << 32)));
-                                }
-                                unpack_record_scalar(slot.kind, bits[words.start]).ok_or_else(|| {
+                                unpack_record_part(slot, &bits).ok_or_else(|| {
                                     RuntimeError::new(module, expr.span, "inline array requires a checked index")
                                 })
                             },
@@ -2209,8 +2198,8 @@ impl<H: Host> Vm<H> {
                     let Value::Record(bits) = self.eval(module, scopes, fixed.receiver)? else {
                         return Err(RuntimeError::new(module, expr.span, "inline array requires a value record"));
                     };
-                    return unpack_record_scalar(fixed.slot.kind, bits[fixed.slot.words().start])
-                        .ok_or_else(|| RuntimeError::new(module, expr.span, "invalid checked inline scalar"));
+                    return unpack_record_part(fixed.slot, &bits)
+                        .ok_or_else(|| RuntimeError::new(module, expr.span, "invalid checked inline element"));
                 }
                 let plan = IndexPlan::lower(expr, &project.types)
                     .ok_or_else(|| RuntimeError::new(module, expr.span, "missing checked indexing plan"))?;
@@ -2279,27 +2268,13 @@ impl<H: Host> Vm<H> {
                     {
                         for (slot, item) in elements {
                             let value = self.eval(module, scopes, item)?;
-                            bits[slot.words().start] = pack_record_scalar(slot.kind, value)
-                                .ok_or_else(invalid_field)?;
+                            pack_record_part(slot, &mut bits, value).ok_or_else(invalid_field)?;
                         }
                         continue;
                     }
                     let value = self.eval(module, scopes, field.expression)?;
                     if let Some(slot) = field.register {
-                        let words = slot.words();
-                        match (slot.kind, value) {
-                            (ValueFieldKind::Record, Value::Record(child)) => {
-                                let len = words.len();
-                                bits[words].copy_from_slice(&child[..len]);
-                            }
-                            (ValueFieldKind::UInt64, Value::UInt(n)) => {
-                                bits[words.start] = n as u32;
-                                bits[words.start + 1] = (n >> 32) as u32;
-                            }
-                            (kind, value) => {
-                                bits[words.start] = pack_record_scalar(kind, value).ok_or_else(invalid_field)?;
-                            }
-                        }
+                        pack_record_part(slot, &mut bits, value).ok_or_else(invalid_field)?;
                     } else {
                         values.push((field.name.to_string(), value));
                     }
@@ -2912,20 +2887,37 @@ mod read_window_tests {
     }
 }
 
-fn pack_record_scalar(kind: ValueFieldKind, value: Value) -> Option<u32> {
-    match (kind, value) {
-        (ValueFieldKind::Int32, Value::Int(n)) => Some(n as u32),
-        (ValueFieldKind::UInt32, Value::UInt(n)) => u32::try_from(n).ok(),
-        (ValueFieldKind::Float32, Value::Float(n)) => Some((n as f32).to_bits()),
-        _ => None,
+// Ordinary fields and fixed elements consume exactly the same checked
+// interval. Neither implementation can index beyond it or touch a neighbor.
+fn pack_record_part(slot: crate::layout::ValueSlot, bits: &mut [u32; 4], value: Value) -> Option<()> {
+    let dest = bits.get_mut(slot.words())?;
+    match (slot.kind, value, dest) {
+        (ValueFieldKind::Record, Value::Record(child), out) => {
+            out.copy_from_slice(&child[..out.len()]);
+        }
+        (ValueFieldKind::UInt64, Value::UInt(n), [lo, hi]) => {
+            *lo = n as u32;
+            *hi = (n >> 32) as u32;
+        }
+        (ValueFieldKind::Int32, Value::Int(n), [word]) => *word = n as u32,
+        (ValueFieldKind::UInt32, Value::UInt(n), [word]) => *word = u32::try_from(n).ok()?,
+        (ValueFieldKind::Float32, Value::Float(n), [word]) => *word = (n as f32).to_bits(),
+        _ => return None,
     }
+    Some(())
 }
 
-fn unpack_record_scalar(kind: ValueFieldKind, bits: u32) -> Option<Value> {
-    match kind {
-        ValueFieldKind::Int32 => Some(Value::Int(i64::from(bits as i32))),
-        ValueFieldKind::UInt32 => Some(Value::UInt(u64::from(bits))),
-        ValueFieldKind::Float32 => Some(Value::Float(f64::from(f32::from_bits(bits)))),
+fn unpack_record_part(slot: crate::layout::ValueSlot, bits: &[u32; 4]) -> Option<Value> {
+    match (slot.kind, bits.get(slot.words())?) {
+        (ValueFieldKind::Record, child) => {
+            let mut copy = [0; 4];
+            copy[..child.len()].copy_from_slice(child);
+            Some(Value::Record(copy))
+        }
+        (ValueFieldKind::UInt64, [lo, hi]) => Some(Value::UInt(u64::from(*lo) | (u64::from(*hi) << 32))),
+        (ValueFieldKind::Int32, [word]) => Some(Value::Int(i64::from(*word as i32))),
+        (ValueFieldKind::UInt32, [word]) => Some(Value::UInt(u64::from(*word))),
+        (ValueFieldKind::Float32, [word]) => Some(Value::Float(f64::from(f32::from_bits(*word)))),
         _ => None,
     }
 }
