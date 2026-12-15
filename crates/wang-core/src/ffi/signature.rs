@@ -3,13 +3,13 @@
 use super::{FnDef, Type, MAX_ARGS, MAX_FLOAT_ARGS};
 use crate::ast::FnDecl;
 use crate::source::Span;
-use crate::types::{IntTy, UIntTy};
+use crate::types::{FloatTy, IntTy, UIntTy};
 
 #[derive(Clone, Copy)]
 pub(super) enum Slot {
     Signed(IntTy),
     Unsigned(UIntTy),
-    Float,
+    Float(FloatTy),
     Pointer,
 }
 
@@ -19,7 +19,7 @@ fn scalar(ty: &Type) -> Option<Slot> {
     match ty {
         Type::Int(width) => Some(Slot::Signed(*width)),
         Type::UInt(width) => Some(Slot::Unsigned(*width)),
-        Type::Float(_) => Some(Slot::Float),
+        Type::Float(width) => Some(Slot::Float(*width)),
         Type::Ptr => Some(Slot::Pointer),
         _ => None,
     }
@@ -62,7 +62,7 @@ fn classify(
                 format!("cannot pass parameter `{name}` of type `{ty}` by value"),
             )
         })?;
-        if matches!(slot, Slot::Float) {
+        if matches!(slot, Slot::Float(_)) {
             floats += 1;
             if floats > MAX_FLOAT_ARGS {
                 return Err((

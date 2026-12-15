@@ -1,4 +1,5 @@
-//! Admission only. No invalid declaration is ever installed or called.
+//! No invalid declaration is ever installed or called. Only the separate
+//! Win64 positive test below may enter real exports.
 use std::sync::Arc;
 
 use wang_core::{driver::build_sources, ffi, CheckedProject, Diagnostic, Span};
@@ -76,4 +77,30 @@ fn dll_signature_gate_accepts_concrete_slots_and_keeps_host_text_separate() {
     }
     assert!(checked.functions["m0::echo"].dll.is_none());
     assert_eq!(checked.functions["m0::mixed"].params.len(), 14);
+}
+
+// Only the following test enters real imports. No unsupported declaration or
+// value reaches the loader. The exported signatures are the Win64 ones.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn dll_signature_gate_win64_real_low_arity_exports() {
+    use wang_core::Value;
+
+    let project = check(r#"
+        extern "kernel32.dll" {
+            fn GetCurrentProcessId() -> uint32;
+            fn lstrlenA(text: ptr) -> int32;
+            fn Sleep(milliseconds: uint32);
+        }
+        fn main() {}
+    "#).unwrap();
+    let call = |name: &str, args: &[Value]| {
+        let f = &project.functions[&format!("m0::{name}")];
+        ffi::call_dll(f, args, f.span).unwrap()
+    };
+    let pid = call("GetCurrentProcessId", &[]);
+    assert!(matches!(pid, Value::UInt(n) if n == u64::from(std::process::id())));
+    let text = Value::bytes(b"engine probe\0".to_vec());
+    assert!(matches!(call("lstrlenA", &[text]), Value::Int(12)));
+    assert!(matches!(call("Sleep", &[Value::UInt(0)]), Value::Void));
 }

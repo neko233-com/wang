@@ -23,3 +23,21 @@ before binding. A by-value buffer is not a pointer declaration.
 
 - **WHEN** a Wang buffer or view binds to a declared ptr parameter
 - **THEN** the declaration remains eligible; this does not admit returning a buffer by value or transfer its ownership
+
+### Requirement: VM import capability before binding
+
+VM calls to typed DLL imports SHALL use exactly zero or one integer or ptr
+argument and an integer, ptr or void result. The VM MUST NOT bind a library
+or resolve a symbol for other shapes, even for a valid declaration. The
+native positional ABI adapter is not subject to this VM restriction.
+
+#### Scenario: Valid declaration exceeds VM support
+
+- **WHEN** a VM import has multiple parameters or any floating-point parameter or result
+- **THEN** the VM reports E_FFI_VM_ABI on that declaration before any library lookup
+- **AND** the declaration remains eligible for separate native ABI checks
+
+#### Scenario: Supported import
+
+- **WHEN** a VM import with zero or one integer or ptr argument and integer, ptr or void result is admitted
+- **THEN** the call uses the declared arity and widths and a void export is not called through an integer-return prototype
