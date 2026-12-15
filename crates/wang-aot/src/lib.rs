@@ -62,6 +62,7 @@ mod owned_record;
 use owned_record::Cleanup;
 mod pointer;
 mod reflection;
+mod register_cfg;
 mod simd;
 mod value_struct;
 mod inline_sum;
@@ -973,6 +974,8 @@ struct FnState {
     class_origins: HashMap<Value, String>,
     source_module: Option<usize>,
     order_calls: ordered::Calls,
+    #[cfg(test)]
+    scalar_register_op_count: usize,
 }
 
 impl FnState {
@@ -994,6 +997,8 @@ impl FnState {
             class_origins: HashMap::new(),
             source_module: None,
             order_calls: ordered::Calls::default(),
+            #[cfg(test)]
+            scalar_register_op_count: 0,
         }
     }
 
@@ -1478,7 +1483,11 @@ impl<'a> AotCompiler<'a> {
         f: &FnDef,
         resume: Option<(Option<wang_core::ir::ResumePc>, &wang_core::ir::ContinuationPlan)>,
     ) -> Result<(), String> {
+        let scalar = self.scalar_register_plan(f, &builder.func.signature, resume.is_some());
         state.source_module = Some(f.module);
+        if let Some(plan) = scalar {
+            return self.emit_scalar_register_graph(builder, state, plan);
+        }
         state.order_calls = self.order_proofs.get(&f.key).cloned().unwrap_or_default();
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);

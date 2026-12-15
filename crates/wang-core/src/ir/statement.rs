@@ -148,6 +148,19 @@ pub(crate) fn register_program<'a>(
     }).as_ref()
 }
 
+/// Internal backend view: do not attach a graph from another checked body.
+#[doc(hidden)]
+pub fn checked_scalar_register_graph<'a>(
+    project: &'a CheckedProject,
+    function: &FnDef,
+) -> Option<super::register::ScalarRegisterGraph<'a>> {
+    let current = project.functions.get(&function.key)?;
+    if !function.statements.same_cache(&current.statements) {
+        return None;
+    }
+    register_program(project, current).map(super::register::ScalarRegisterGraph::new)
+}
+
 pub fn executable_body<'a>(
     project: &CheckedProject,
     function: &'a FnDef,

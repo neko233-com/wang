@@ -1,0 +1,46 @@
+fn guarded_mix(enabled: bool, keep: bool, base: int8, delta: int8, divisor: int8) -> int8 {
+    var value: int8 = base;
+    if (enabled && base / divisor > delta) {
+        value += delta;
+    } else {
+        value -= delta;
+    }
+    return match (enabled) {
+        true if (keep) => value,
+        _ => value % divisor,
+    };
+}
+
+fn high_word(value: uint64, threshold: uint64) -> bool {
+    return value > threshold;
+}
+
+fn through_call(enabled: bool, keep: bool, base: int8, delta: int8, divisor: int8) -> int8 {
+    return guarded_mix(enabled, keep, base, delta, divisor);
+}
+
+fn count_backedges(limit: int) -> int {
+    var step: int = 0;
+    while (step < limit) {
+        step += 1;
+    }
+    return step;
+}
+
+fn ordinary_cast(value: int) -> int8 {
+    return value as int8;
+}
+
+fn main() {
+    Io.Println(guarded_mix(true, true, 127, 1, 2));
+    Io.Println(guarded_mix(false, true, 127, 1, 2));
+    Io.Println(guarded_mix(true, false, 127, 1, 2));
+    if (high_word(18446744073709551615, 9223372036854775807)) {
+        Io.Println(1);
+    } else {
+        Io.Println(0);
+    }
+    Io.Println(through_call(true, true, 4, 1, 2));
+    Io.Println(count_backedges(3));
+    Io.Println(ordinary_cast(257));
+}
