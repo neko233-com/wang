@@ -183,7 +183,7 @@ let shader = r"vec3 p = position;";
 - 十进制、十六进制和二进制整数字面量最高可写到 `18446744073709551615`。超过 `int64` 最大值的正数字面量需要已检查的 `uint64` 上下文，例如 `let mask: uint64 = 0xffff_ffff_ffff_ffff;` 或 `18446744073709551615 as uint64`。没有此上下文时不会自动推断无符号类型；超范围报 `E_INT_LITERAL_RANGE`。普通默认整数仍为有符号类型；`-9223372036854775808` 与 `-0x8000_0000_0000_0000` 都是 `int64` 最小值。
 - 无注解自由函数若返回自己的裸类型参数，直接调用按限定声明、槽位和实参具体类型实例化，不再擦除；支持一至两个参数槽位和少量受检函数体。其余普通函数签名仍使用旧的 `TypeParam`，与用户显式的 `any` 不同。
 - `@Specialize` 仍支持限定的自由函数、具体类方法及受检单参数转发。普通自由函数可独立推断两个参数槽，也可用单类型参数执行同型整数加法，或以普通受检操作比较两个完全同型标量并返回 `bool`，见[受检泛型实例](specialized-scalar-generics.md)。不支持显式 `identity<int>(...)` 写法；通用单态化、约束和任意泛型方法仍待做。内置容器 `List/Map/Set/Queue` 有独立类型参数。
-- 单类型参数的泛型 class 可以从 `new` 的唯一 `readonly` 字段推断具体类型；字段及可选的直接 getter 不做擦除。对象仅限同步局部使用，不支持显式 `Box<int>`、动态恢复、容器、持久化或反射构造。见[泛型类实例](specialized-scalar-generics.md#从只读字段推断泛型类)。
+- 泛型 class 可以有一至两个类型参数，从 `new` 的同名条目分别推断每个参数唯一对应的 `readonly` 字段类型；字段及可选的直接 getter 不做擦除。对象仅限同步局部使用，不支持显式 `Box<int>`、动态恢复、容器、持久化或反射构造。见[泛型类实例](specialized-scalar-generics.md#从只读字段推断泛型类)。
 - 所有权句柄类型 `rc<T>` / `arc<T>` / `weak<T>` / `arenaref<T>` 有独立类型参数；`rc<T>` 不能隐式传给 `arc<T>` 形参（检查期报错）。语义见 [`ownership.md`](./ownership.md)。
 
 ```wang
@@ -1210,7 +1210,7 @@ error: `await` is only allowed inside an `async fn`
 | TCP / UDP / WebSocket | `[implemented]`（native） | `net.rs` + tungstenite；wasm 下不可用 |
 | JSON / YAML | `[implemented]` | serde_json / serde_yaml |
 | 泛型容器 List/Map/Set/Queue | `[implemented]` | `types.rs` + `builtins.rs` |
-| 用户自定义泛型 | `[partial]` | 返回自身类型参数的普通自由函数以限定槽推断具体实例；单只读字段泛型类按构造实参实例化；不支持的类用法直接拒绝。其余普通函数签名仍有擦除。`@Specialize` 支持受限自由函数、具体类方法和已证明转发。约束及通用实例化未完成。 |
+| 用户自定义泛型 | `[partial]` | 返回自身类型参数的普通自由函数以限定槽推断具体实例；一至两个参数各自对应一个只读字段的泛型类按构造实参实例化；不支持的类用法直接拒绝。其余普通函数签名仍有擦除。`@Specialize` 支持受限自由函数、具体类方法和已证明转发。约束及通用实例化未完成。 |
 | 内存管理 | `[partial]` | 现状为 `Rc<RefCell<..>>` 引用计数即时回收，无收集器；环引用为设计内泄漏；目标值类型 + 所有权/借用 + 显式堆/arena，见 §15 |
 | LSP / 语法服务器 | `[planned]` | 暂无 |
 

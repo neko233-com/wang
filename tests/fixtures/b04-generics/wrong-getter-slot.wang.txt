@@ -1,0 +1,13 @@
+class Entry<K, V> {
+    readonly payload: V;
+    readonly key: K;
+
+    fn GetKey() -> K {
+        return self.payload;
+    }
+}
+
+fn main() {
+    let wrong = new Entry { key: 44, payload: 45 };
+    Io.Println(wrong.GetKey());
+}

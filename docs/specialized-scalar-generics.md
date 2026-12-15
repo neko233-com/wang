@@ -56,6 +56,25 @@ fn main() {
 }
 ```
 
-此处只有一个类型参数和一个 `readonly T` 字段，可省略 getter，或定义一个无参数、直接 `return self.value` 的 getter。构造值必须为 bool、确定宽度的有/无符号整数、浮点或 string。每个限定类与实参类型组合拥有独立的具体字段和方法，最多 64 个类实例；原生方法是私有符号。VM 与 Cranelift 共享相同已检查的构造器、字段访问和方法签名，不为泛型另设运行时布局。
+支持一个或两个类型参数。每个参数须且只能独立声明一个只读字段，例如 `readonly value: T;`。该字段可有一个无参数的同步 getter，只能直接返回这个字段。构造值必须为 bool、确定宽度的有/无符号整数、浮点或 string。
 
-同步局部可以直接读取字段、调用 getter 或复制引用到同一实例类型的局部。显式类类型实参、不加类型实参地引用类声明、接口、额外字段、可变字段、复杂方法、装箱、容器、全局、异步和反射入口均未开放，检查器不会回退为原有的擦除对象。旧写法 `let x: Holder<int> = new Holder { value: 42 }` 改成 `let x = new Holder { value: 42 }`；需要强制宽度时先把字段值绑定到具有该宽度的变量。
+```wang
+class Entry<K, V> {
+    readonly payload: V;
+    readonly key: K;
+
+    fn GetKey() -> K {
+        return self.key;
+    }
+}
+
+fn main() {
+    let row = new Entry { key: 41, payload: false };
+    Io.Println(row.GetKey()); // 41
+    Io.Println(row.payload); // false
+}
+```
+
+这里用名字找到参数：`K` 是 int32，`V` 是 bool。与普通类一样，初始化表达式按**字段声明顺序**各执行一次，因此先算 payload 再算 key。实例身份看限定类和**类型参数声明顺序**，本例为 (int32, bool)。改写构造条目的顺序不会产生新实例，互换两项类型则会。即使某次构造传入两个 int32，声明返回 K 的 getter 也不能读取 V 字段。
+
+同一项目内的单槽、双槽类共享 64 个不同实例的上限。VM 与 Cranelift 复用已有类构造、字段访问和方法调用；不会生成公开的值结构布局或稳定 ABI。同步局部可以直接读取字段、调用 getter 或复制引用到同一实例类型的局部。显式类类型实参、不加类型实参地引用类声明、接口、额外字段、可变字段、复杂方法、装箱、容器、全局、异步和反射入口均未开放，检查器不会回退为原有的擦除对象。旧写法 `let x: Holder<int> = new Holder { value: 42 }` 改成 `let x = new Holder { value: 42 }`；需要强制宽度时先把字段值绑定到具有该宽度的变量。
