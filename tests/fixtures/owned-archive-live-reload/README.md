@@ -1,7 +1,7 @@
 # Windows x64 R12b: one live ABI 2 archive replacement
 
-Source-only witness for the public Rust owner `wang_host::run_owned_archive`.
-It does not add a runtime mode or a native export. No run is recorded here.
+Targeted Windows witness for the public Rust owner `wang_host::run_owned_archive`.
+It does not add a runtime mode or a native export. The actual W85 run passed; see the [W85 evidence](../../../docs/windows-w85-validation.md).
 
 ## Inputs and owned scope
 

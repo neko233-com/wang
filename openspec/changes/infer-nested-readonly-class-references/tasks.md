@@ -5,6 +5,6 @@
 
 ## Verification
 
-- [ ] Run the two exact new Core checks on the combined Foshan candidate.
-- [ ] Compare the healthy fixture under source VM, source-absent ABI 2 and default Win64 PE. Inspect the actual AMD64 object for private concrete getter symbols.
-- [ ] Run the dedicated strict OpenSpec validator with the release gate.
+- [x] Run the two exact new Core checks on the combined Foshan candidate.
+- [x] Compare the healthy fixture under source VM, source-absent ABI 2 and default Win64 PE. Inspect the actual AMD64 object for private concrete getter symbols.
+- [x] Run the dedicated strict OpenSpec validator with the release gate.

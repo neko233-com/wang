@@ -1,6 +1,6 @@
-# Verification plan: one-level inferred readonly generic references
+# Verification: one-level inferred readonly generic references
 
-No execution is claimed in this source-only change.
+The selected checks and all five application stages passed on the frozen W85 Windows x64 candidate. See [W85 verification](../../../docs/windows-w85-validation.md).
 
 - Compile the scoped Core integration harness `nested_generic_reference_products`. Select `nested_reference_products_keep_qualified_ordered_slots` and `nested_reference_products_stay_closed` exactly. Check static identities, declared field order, field operand ExprIds and types, concrete getter bodies, visibility, lack of inline layout, and expected ordinary checking refusals. Do not execute refused Wang programs.
 - Use the three exact files under `tests/fixtures/nested-generic-reference-products`. Run source VM, build an ABI 2 archive, run it with no loose Wang source, build the default Win64 console executable with no optional plugins, and run that PE. The expected archive is the three-module source graph with no external links or additional capability.
