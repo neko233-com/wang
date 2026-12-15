@@ -89,7 +89,7 @@ let args = vec![];
 let value = vm.run_function(0, "score", args)?;
 ```
 
-> 注意：`run_function` 调用宿主绑定的 `extern fn` 时委托给 `Host::call_extern`；默认宿主对未绑定的 extern 返回错误。替换已有程序时，候选初始化不能执行这类调用（`E_HOT_RELOAD_UNCOMMITTED_HOST_CALL`）。把引擎操作放到 `HotReload` 成功以后再调用；`LoadBytecode` 冷装载行为不变。
+> 注意：`run_function` 调用宿主绑定的 `extern fn` 时先把所选声明的返回类型交给 `Host::call_extern_checked`。该方法默认转给 `Host::call_extern`，原有 Rust 宿主无需修改；默认宿主对未绑定的 extern 返回错误。替换已有程序时，候选初始化不能执行这类调用（`E_HOT_RELOAD_UNCOMMITTED_HOST_CALL`）。把引擎操作放到 `HotReload` 成功以后再调用；`LoadBytecode` 冷装载行为不变。
 
 ## 2. Host trait：嵌入引擎的关键扩展点 [implemented]
 
@@ -107,6 +107,7 @@ let value = vm.run_function(0, "score", args)?;
 | `args(&self) -> Vec<String>` | 读进程命令行参数 | 注入脚本启动参数 |
 | `env(&self, key: &str) -> Option<String>` | 读进程环境变量 | 提供受控的键值表（服务端沙箱常用） |
 | `call_extern(&mut self, name: &str, args: &[Value]) -> Result<Value, String>` | 拒绝未绑定的 extern | 把引擎原生函数暴露给 Wang 的 `extern fn` 声明 |
+| `call_extern_checked(&mut self, name: &str, args: &[Value], result: &Type) -> Result<Value, String>` | 调用 `call_extern` | 需要类型检查的宿主可在这里接收当前声明的返回类型，不按函数名缓存类型 |
 
 ### 2.2 两个内置宿主
 
@@ -202,6 +203,10 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 | `string` | `WANG_KIND_STR` / `s`、`s_len` | 长度按 UTF-8 字节计算；非零长度要求非空指针。 |
 
 入参数量、标量标签或范围不匹配时返回 `WANG_ERR_INVALID`，不进入 Wang 函数体或目标原生回调，不写结果槽，也不替换最近的结果句柄。原有不支持的签名、不可解码的值和失效句柄仍沿用对应错误；`any` 及容器不增加类型转换。宿主仍须保证传入的所有指针和缓冲区有效。
+
+**宿主回调返回值。** `WangHostFn` 的非零状态优先，VM 不解码该次返回值。返回 `WANG_OK` 时，按本次实际调用的 `extern fn` 声明使用上表的布尔、整数、浮点和字符串通道；无返回值时保持 `WANG_KIND_VOID`。例如，同一个注册名在两个模块分别声明返回 `uint8` 与 `int16`，必须分别返回 `WANG_KIND_UINT` 与 `WANG_KIND_INT` 且值不能越界。宿主可直接回显本次借入的字符串实参。其他返回的字符串存储也必须保持可读，直至 VM 按长度复制完毕，不能指向已离开的回调栈帧。
+
+回调已执行后发现状态失败、标量标签不符或值越界时，`wang_embed_call` 返回 `WANG_ERR_RUNTIME`，通过既有诊断回调报告原因，不继续执行调用后的 Wang 语句，不写入调用方的结果槽，不替换最近的结果句柄。已执行过的 Wang 语句及宿主副作用不回滚。此规则不扩展容器或其他返回类型，也不改变外部 DLL 调用规则。
 
 已释放、来自另一引擎或所属引擎已销毁的值句柄，传给存活引擎时都会被拒绝（`WANG_ERR_STALE_HANDLE`，`value_kind` 例外，返回 Void）；那次拒绝不修改输出或已有值。不得将数字句柄持久化、跨进程/库实例使用，也不得将已销毁的 `WangEngine*` 指针传给任何 API。同一个引擎内已有的程序/热重载策略不因本规则变化。
 
