@@ -264,11 +264,21 @@ A value struct MAY contain immutable [int32; N] or [float32; N] fields for N fro
 - **WHEN** 目标是 `string`，来源是未证明的 `any` 参数、字段、容器元素、改写值或其他合流值
 - **THEN** 原生编译 MUST 明确拒绝，不能解释其原始字为字符串，也不能静默退回 VM。这个限制不改变普通静态 `string` 路径。
 
+#### Scenario: 已证明的原生类实例和接口
+
+- **WHEN** 当前函数内的普通类构造或已解析的 `Reflect.New` 产生具体实例，擦除后的局部仍持有同一 SSA 定义
+- **THEN** 原生下转 MUST 只允许该实例的项目内完整类键，或该类显式实现的完整接口键。源码显式下转目标和上下文结果都必须成立；不能只比较显示名。
+
+#### Scenario: 缺失或不匹配的原生类来源
+
+- **WHEN** 原生 `any` 到普通类或接口的下转缺少该构造证明，或实际项目键与所需键不匹配
+- **THEN** 生成对象前 MUST 报 `E_NATIVE_ANY_CLASS: cannot cast ...`，不得通过读取未知运行时字来探测类型，不得静默切换到 VM。参数、字段或不同值的合流不凭声明类型获得证明。
+
 **R10-any 约束与验证依据**
 
 - 任意类型 MUST 可隐式赋给 `any`。
 - `any` MUST NOT 隐式赋给具体类型；必须写 `value as T`。
-- `any -> T` 下转 MUST 在运行期校验真实类型；失败 MUST 抛 `cannot cast ...`，不得静默变 `0` / 空串。原生只证明上述字面量子集；其余 `any -> string` 的构建期拒绝不是完整动态检查。
+- `any -> T` 下转 MUST 在运行期校验真实类型；失败 MUST 抛 `cannot cast ...`，不得静默变 `0` / 空串。原生只静态证明上述字符串字面量和类构造子集；其余字符串、类或接口下转的构建期拒绝不是完整动态检查。
 - `Reflect.IsType(value, "T")` SHALL 作为下转前探测；支持原始类型、容器、`ReadOnly*`、类名、接口名与 `"any"`。
 - 内部泛型擦除占位 MUST 使用 `Type::TypeParam`，不得复用 `Type::Any`；`TypeParam` 保持双向兼容。
 
