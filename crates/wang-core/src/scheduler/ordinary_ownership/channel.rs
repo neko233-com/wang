@@ -50,6 +50,7 @@ mod probe {
     pub(crate) enum BlockingChannelWait {
         Send,
         Receive,
+        SendGrowth,
     }
 
     pub(crate) struct ChannelWaitProbe {

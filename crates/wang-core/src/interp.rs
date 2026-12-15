@@ -657,6 +657,14 @@ impl<H: Host> Vm<H> {
         Some((self.ordinary_owner.as_ref()?, self.current_task?, self.cancel_flag.as_deref()?))
     }
 
+    // A cheap observation before reserving backing is not an admission.
+    // The ready transfer must still acquire the same ledger gate.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn owned_channel_growth_closed(&self) -> Option<bool> {
+        let (owner, id, signal) = self.ordinary_channel_worker()?;
+        owner.owns_worker_scope_signal(id, signal).then(|| signal.scope_is_closed())
+    }
+
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn channel_delivery_guard(
         &self,

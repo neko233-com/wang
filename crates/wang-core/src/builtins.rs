@@ -207,17 +207,53 @@ fn channel_send_value<H: Host>(
     if state.closed {
         return Err(err(module, span, "channel is closed for send"));
     }
-    // Do not allocate under the ledger guard. A sender that waited on a
-    // full queue always has spare backing when it can proceed: popping does
-    // not shrink it. Other growing sends keep their legacy path.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    let commit = if blocking && state.queue.len() < state.queue.capacity() {
-        match vm.channel_delivery_guard() {
-            Ok(guard) => guard,
-            Err(()) => {
-                drop(state);
-                return Err(err(module, span, "coroutine cancelled"));
+    let commit = if blocking {
+        let mut prepared_growth = false;
+        if state.queue.len() == state.queue.capacity() {
+            match vm.owned_channel_growth_closed() {
+                Some(true) => {
+                    drop(state);
+                    return Err(err(module, span, "coroutine cancelled"));
+                }
+                Some(false) => {
+                    // The ready push would grow the same full backing.
+                    // Reserve just its one spare slot, under C but not G.
+                    // Close can win during this allocation; prepared backing
+                    // is not a queue transfer, and must not bypass the gate.
+                    state.queue.reserve(1);
+                    prepared_growth = true;
+                    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                    if let Some((worker, fence)) = vm.take_channel_wait_fence(
+                        id, crate::scheduler::ordinary_ownership::BlockingChannelWait::SendGrowth,
+                    ) {
+                        let prepared = (state.queue.len(), state.queue.capacity(), state.capacity);
+                        drop(state);
+                        fence.pause(worker);
+                        state = slot.state.lock().expect("channel poisoned");
+                        assert_eq!(
+                            (state.queue.len(), state.queue.capacity(), state.capacity), prepared,
+                            "fixture changed the prepared backing or readiness",
+                        );
+                        assert!(!state.closed && state.queue.len() < capacity);
+                    }
+                }
+                None => {} // None of the other callers pre-reserves under this rule.
             }
+        }
+        if state.queue.len() < state.queue.capacity() {
+            match vm.channel_delivery_guard() {
+                Ok(guard) if guard.is_some() || !prepared_growth => guard,
+                _ => {
+                    drop(state);
+                    return Err(err(module, span, "coroutine cancelled"));
+                }
+            }
+        } else {
+            // VecDeque::reserve(1) guarantees a spare. A guarded push is
+            // never permitted to allocate, even if this invariant changes.
+            assert!(!prepared_growth, "missing prepared channel queue slot");
+            None
         }
     } else {
         None
@@ -345,6 +381,16 @@ fn channel_is_closed(id: i64) -> Option<bool> {
 
 fn channel_state_ready(state: &ChannelState) -> bool {
     !state.queue.is_empty() || state.closed
+}
+
+// Only the hermetic growth fixture inspects the real backing capacity.
+// Wang's Channel.Capacity continues to return the configured logical bound.
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn probe_channel_backing(value: &Value) -> Option<(i64, usize, usize, usize, bool)> {
+    let id = handle_id(value, "Channel")?;
+    let slot = channel_slot(id)?;
+    let state = slot.state.lock().expect("channel poisoned");
+    Some((id, state.queue.len(), state.queue.capacity(), state.capacity, state.closed))
 }
 
 fn channel_capacity(id: i64) -> Option<usize> {
