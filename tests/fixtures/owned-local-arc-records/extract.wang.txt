@@ -1,0 +1,10 @@
+struct Entry {
+    id: uint32;
+    owner: Arc<int64>;
+}
+
+fn main() {
+    let x = new Entry { id: 7, owner: Arc.New(4000000000) };
+    let escaped = x.owner;
+    Io.Println(escaped.Get());
+}

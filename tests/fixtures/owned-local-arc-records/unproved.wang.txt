@@ -1,0 +1,13 @@
+struct Entry {
+    id: uint32;
+    owner: Arc<int64>;
+}
+
+fn build() -> Arc<int64> {
+    return Arc.New(4000000000);
+}
+
+fn main() {
+    let x = new Entry { id: 7, owner: build() };
+    Io.Println(x.id);
+}
