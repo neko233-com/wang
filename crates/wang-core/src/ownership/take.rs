@@ -3,7 +3,7 @@ use super::{arena, join_edge, Binding, Edges, State, E_ARENA_ENDED, E_BORROW_ESC
 use crate::ast::{BinOp, Expr, ExprId, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, Res};
 use crate::ir::{
-    executable_body, Body, Call, CallTarget, ConstructorPlan, Jump, MatchPlan, PatternPlan, Place, Statement,
+    executable_body, Body, Call, CallTarget, ConstructorPlan, Jump, MatchPlan, PatternPlan, Place, SimdOp, Statement,
     StoreValue,
 };
 use crate::{Diagnostic, SourceFile, Type};
@@ -191,6 +191,63 @@ impl Proof<'_> {
             && bounds.iter().all(|bound| {
                 self.project.types.get(bound.id as usize) == Some(&Type::Int(crate::types::IntTy::I32))
             })
+    }
+
+    // All resolved SIMD memory operations finish their byte access before
+    // returning a vector or void. They cannot publish a buffer descriptor.
+    // This is an access to an existing owner, not an allocation certificate.
+    fn observe_owned_simd(
+        &mut self,
+        expr: &Expr,
+        call: Call<'_>,
+        op: SimdOp,
+        state: &mut State,
+    ) -> bool {
+        let Some(memory) = op.memory() else { return false };
+        if self.function.is_async {
+            return false;
+        }
+        let (parameters, result) = op.signature();
+        let args = call.arguments();
+        if parameters.first() != Some(&Type::Bytes)
+            || args.len() != parameters.len()
+            || !matches!(
+                (memory.writes, &result),
+                (true, Type::Void) | (false, Type::Int32x4 | Type::Float32x4)
+            )
+            || self.project.types.get(expr.id as usize) != Some(&result)
+            || !args.iter().zip(parameters).all(|(arg, ty)| {
+                self.project.types.get(arg.id as usize) == Some(ty)
+            })
+        {
+            return false;
+        }
+
+        let mut operands = call.operands();
+        let Some(owner) = operands.next() else { return false };
+        if !args.first().is_some_and(|arg| std::ptr::eq(arg, owner)) {
+            return false;
+        }
+        let ExprKind::Ident(name) = &owner.kind else { return false };
+        if !matches!(self.project.resolutions.get(owner.id as usize), Some(Res::None))
+            || !state.binding(name).is_some_and(|binding| {
+                binding.fresh_bytes && !binding.moved && !binding.mutable_formal
+            })
+        {
+            return false;
+        }
+
+        self.inspect_base(owner, state); // Same reservation and liveness checks.
+        if let Some(binding) = state.binding_mut(name) {
+            binding.take_eligible = false;
+            binding.fresh_for_tcp_window = None;
+        }
+        // Later operands may publish this owner; process them in order and
+        // never restore a freshness fact invalidated by any of their effects.
+        for operand in operands {
+            self.expression(operand, state);
+        }
+        true
     }
 
     fn verify_window(&mut self, call: Call<'_>, state: &mut State) {
@@ -533,6 +590,11 @@ impl Proof<'_> {
                         }
                         CallTarget::ReadWindow { .. } | CallTarget::WriteWindow { .. } => {
                             self.verify_window(plan, state);
+                            return;
+                        }
+                        CallTarget::Simd(op)
+                            if self.observe_owned_simd(expr, plan, op, state) =>
+                        {
                             return;
                         }
                         CallTarget::Builtin("Bytes.SnapshotUtf8Window") => {
