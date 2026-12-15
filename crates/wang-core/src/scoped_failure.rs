@@ -8,6 +8,9 @@ use crate::ir::{executable_body, Body, Call, CallTarget, Place, Statement, Store
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
+mod inline_result;
+use self::inline_result::ResultFrame;
+
 pub(crate) struct Root {
     pub module: usize,
     pub span: Span,
@@ -28,6 +31,10 @@ pub(crate) fn check(
             todo: vec![root.target.clone()],
             resume_sites: &root.resume_sites,
             deadline_start: None,
+            // These roots come only from checked LaunchFallible or from
+            // a proved continuation. An empty site list alone is not a grant.
+            plain_fallible: root.resume_sites.is_empty() && project.continuation(&root.target).is_none(),
+            result_frame: None,
         };
         let mut visited = BTreeSet::new();
         while let Some(key) = scan.todo.pop() {
@@ -60,7 +67,10 @@ pub(crate) fn check(
 
 // The caller has separately limited admission to a single checked leaf.
 pub(crate) fn checks_leaf_cleanup(project: &CheckedProject, worker: &FnDef) -> bool {
-    let mut scan = Scan { project, todo: Vec::new(), resume_sites: &[], deadline_start: None };
+    let mut scan = Scan {
+        project, todo: Vec::new(), resume_sites: &[], deadline_start: None,
+        plain_fallible: false, result_frame: None,
+    };
     scan.function(worker, true).is_ok() && scan.todo.is_empty()
 }
 
@@ -69,6 +79,8 @@ struct Scan<'a> {
     todo: Vec<String>,
     resume_sites: &'a [crate::ast::ExprId],
     deadline_start: Option<&'a crate::ir::DeadlineStart>,
+    plain_fallible: bool,
+    result_frame: Option<ResultFrame>,
 }
 
 fn own(ty: &Type) -> bool {
@@ -96,6 +108,9 @@ impl Scan<'_> {
         self.deadline_start = self.project.continuation(&f.key)
             .filter(|_| !self.resume_sites.is_empty() && entry)
             .and_then(|plan| plan.deadline_start.as_ref());
+        self.result_frame = if self.plain_fallible && !entry {
+            ResultFrame::checked(self.project, f, body)
+        } else { None };
         self.block(body)
     }
 
@@ -111,14 +126,25 @@ impl Scan<'_> {
         for instruction in instructions {
             match &instruction.op {
                 Statement::Bind { init, .. } => self.expr(init, true)?,
-                Statement::PropagateResult { .. } => {
-                    return Err("Result.Try is not a checked scoped task return edge".into());
+                Statement::PropagateResult { success, operand, plan } => {
+                    if !self.result_frame.as_ref().is_some_and(|frame|
+                        frame.is_checked_bind(success, operand, *plan))
+                    {
+                        return Err("Result.Try is not a checked scoped task return edge".into());
+                    }
+                    self.expr(operand, false)?;
                 }
                 Statement::Evaluate(expr) => self.expr(expr, false)?,
                 Statement::Assign(store) => self.store(store)?,
                 Statement::Return(value) => {
                     if let Some(value) = value {
-                        self.expr(value, false)?;
+                        // The scoped checker still visits the exact payload.
+                        // This grants only a verified constructor in a direct
+                        // return of the admitted private Result frame.
+                        let expr = self.result_frame.as_ref()
+                            .and_then(|frame| frame.return_payload(self.project, value))
+                            .unwrap_or(value);
+                        self.expr(expr, false)?;
                     }
                 }
                 Statement::Branch {
