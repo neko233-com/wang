@@ -774,6 +774,14 @@
 - [普通 VM 任务账本](openspec/changes/quiesce-failed-root-invocations/verification-ordinary-vm-ledger.md)3/3，仅在测试显式启用，分别确认任务终态和实际工作结束后才退账；默认根失败、计时和挂起续体仍未接入。[发布校验前置](openspec/changes/require-windows-release-checksums/verification.md)实际脚本 AST 顺序、9 个隔离校验和两项 strict，通过的是发布版选择前置与包摘要检查，不是实际安装器生命周期，也未部署站点。这两组分别验证，不能说使用上面同一个 CLI。
 - 当轮估算 73.09%，Windows 核心 93.79%，完整契约仍为 7/25。语言／运行时／库及工具／验收文档分别加 0.33／0.37／0.25／0.22 个百分点。没有运行 GitHub Actions、Windows 整仓、跨平台或生产验收。
 
+### Foshan · 双缓冲、整数 SIMD 掩码、共享整数转换
+
+- 同一实测源码 af424038，一次离线构建实际产出 Win64 CLI（SHA DBCB35E250B98DAEE30E38927F4DF13A1B22038A10CB9C387F4C0416832A8C82）及真正的同源宿主 DLL。Dylib 的实际编译单元依赖文件与聚合目录中同名、实际属于静态库的文件分开留证，没有为后者重编。
+- [双列独立存储](openspec/changes/admit-paired-packed-float32-owners/validation.md)、[整数 SIMD 掩码](openspec/changes/lower-simd-integer-masks/verification.md)、[显式整数转换](openspec/changes/execute-shared-integer-register-casts/verification.md)各自的源码、无源码 ABI 2、真实 Win64 PE 核对 120、48、33 字节。双列定向 Core 5/5，原生命令只在同一个安静 PE 上开启正确的 WANG_AOT_MEMSTATS 补测，实际分配释放 5/5、440/440 字节、余 0、峰 440，没有重新链接。SIMD 核心 3/3、向量对象 1/1；Cast 检查／真实 CLIF／健康 VM 5/5，不运行回退样本。
+- 三项 change strict 及 SIMD 的 canonical type-system-generics 均通过；合齐后的 foundation 仅验一次：规范 SHA 713D80214EA6A9087B34A6853CE0719B17FE013B83D69382F941D0E60D8D6B7C，PID 29432 自然退出 0、双 EOF、无残留，Job SHA 4B098A6A16281B0995DE0111498196E96A03717E4D3C1F18B2ECB478A27F372D。
+- [计时回执](openspec/changes/quiesce-failed-root-invocations/verification-direct-vm-deadline.md)的唯一新增测试证明真实活动数减少后才退账；[挂起回执](openspec/changes/quiesce-failed-root-invocations/verification-resumed-vm-frame.md)保留 PC0 一次原始通过、重复挂起的夹具调整后仅复验该项通过，不重复其它测试。默认根处理不变。[MSI 真实输入预检](openspec/changes/preflight-windows-msi-inputs/verification.md)与历史惰性头部验证互补，当前只校验同源真实输入的角色、架构和哈希，没运行任何载荷、WiX 或安装。所有这些分别留证，不把组件的局部证明当作共同执行或生产签收。
+- 当轮估算 73.33%，Windows 核心 94.14%，完整契约仍 7/25。语言／运行时／库及工具／验收文档分别加 0.37／0.33／0.23／0.21 个百分点。没有跑 GitHub Actions、整仓或其他平台。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
