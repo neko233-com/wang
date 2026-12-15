@@ -4,12 +4,78 @@ use super::*;
 use wang_core::ir::{
     checked_scalar_register_graph, ScalarRegisterGraph, ScalarRegisterKind, ScalarRegisterOp,
 };
+use wang_core::types::IntTy;
 
 pub(super) struct Plan<'a> {
     graph: ScalarRegisterGraph<'a>,
     leaders: Vec<bool>,
     // Only checked Call PCs can carry a preflighted native function ID.
     calls: Vec<Option<FuncId>>,
+    range: Option<SignedRange>,
+}
+
+#[derive(Clone, Copy)]
+struct SignedRange {
+    header: usize,
+    latch: usize,
+    exit: usize,
+}
+
+impl SignedRange {
+    fn checked(graph: &ScalarRegisterGraph<'_>) -> Option<Option<Self>> {
+        use ScalarRegisterOp::*;
+        let ops = graph.instructions();
+        let Some(start) = ops.iter().position(|op| matches!(op, RangeStart { .. })) else {
+            return Some(None);
+        };
+        let signed = ScalarRegisterKind::Integer(Integer::Signed(IntTy::I64));
+        if graph.result() != signed
+            || graph
+                .register_kinds()
+                .iter()
+                .any(|&kind| kind != signed && kind != ScalarRegisterKind::Bool)
+        {
+            return None;
+        }
+
+        let header = start + 1;
+        let RangeStart { cursor, limit, .. } = *ops.get(start)? else {
+            return None;
+        };
+        let RangeCheck {
+            cursor: checked_cursor,
+            limit: checked_limit,
+            exit,
+            ..
+        } = *ops.get(header)? else {
+            return None;
+        };
+        let latch = exit.checked_sub(1)?;
+        if cursor != checked_cursor
+            || limit != checked_limit
+            || latch <= header
+            || !matches!(ops.get(latch), Some(LoopNext { header: site }) if *site == header)
+        {
+            return None;
+        }
+
+        // The checked graph proves typed, hidden induction slots and every
+        // predecessor. This first native loop tier adds no calls or numeric
+        // failure policy, and accepts only one physical range and its latch.
+        for (pc, op) in ops.iter().enumerate() {
+            match *op {
+                RangeStart { .. } if pc == start => {}
+                RangeCheck { .. } if pc == header => {}
+                LoopNext { .. } if pc == latch => {}
+                RangeStart { .. } | RangeCheck { .. } | LoopNext { .. }
+                | WhileHead { .. } | WhileCheck { .. } | Call { .. }
+                | Binary { operator: BinOp::Div | BinOp::Mod, .. } => return None,
+                Return(_) if (header..exit).contains(&pc) => return None,
+                _ => {}
+            }
+        }
+        Some(Some(Self { header, latch, exit }))
+    }
 }
 
 fn carrier(kind: ScalarRegisterKind) -> ClType {
@@ -40,6 +106,10 @@ impl<'a> AotCompiler<'a> {
         }
 
         let graph = checked_scalar_register_graph(self.program, f)?;
+        let range = SignedRange::checked(&graph)?;
+        if range.is_some() && self.test_mode {
+            return None;
+        }
         let params = graph.parameter_count();
         if signature.params.len() != params
             || !graph
@@ -70,11 +140,17 @@ impl<'a> AotCompiler<'a> {
                 Jump(target) => *leaders.get_mut(*target)? = true,
                 Statement(_) | EndStatement | Const(..) | Copy(..) | Unary { .. } | Binary { .. }
                 | Return(_) => {}
-                RangeStart { .. }
-                | RangeCheck { .. }
-                | WhileHead { .. }
-                | WhileCheck { .. }
-                | LoopNext { .. } => return None,
+                RangeStart { .. } => {
+                    range?;
+                }
+                RangeCheck { .. } => {
+                    let range = range?;
+                    *leaders.get_mut(range.header)? = true;
+                    *leaders.get_mut(range.header + 1)? = true;
+                    *leaders.get_mut(range.exit)? = true;
+                }
+                LoopNext { .. } => *leaders.get_mut(range?.latch)? = true,
+                WhileHead { .. } | WhileCheck { .. } => return None,
                 Call {
                     dst,
                     module,
@@ -97,7 +173,12 @@ impl<'a> AotCompiler<'a> {
         if self.test_mode && calls.iter().all(Option::is_none) {
             return None;
         }
-        Some(Plan { graph, leaders, calls })
+        Some(Plan {
+            graph,
+            leaders,
+            calls,
+            range,
+        })
     }
 
     fn scalar_direct_target(
@@ -159,10 +240,10 @@ impl<'a> AotCompiler<'a> {
             .collect();
         let target = |pc: usize| blocks[pc].expect("checked scalar block leader");
         let entry = target(0);
-        let failed_case = self.test_mode.then(|| builder.create_block());
-        // Existing test failure machinery uses this typed return destination.
-        // This graph never admits a task frame or introduces a cancel poll.
-        state.cancel_block = failed_case;
+        let stopped = (self.test_mode || plan.range.is_some()).then(|| builder.create_block());
+        // Test failure and the ordinary range poll keep their own established
+        // checks. Their admitted graph modes are disjoint.
+        state.cancel_block = stopped;
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
 
@@ -185,8 +266,8 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             match *op {
-                // There are no native statement-counter/cancellation polls
-                // in this already admitted ordinary, acyclic scalar tier.
+                // Ordinary native statements have no per-statement poll.
+                // Only the accepted iteration edge below retains its poll.
                 Statement(_) | EndStatement => {}
                 Const(dst, bits) => {
                     let value = builder.ins().iconst(carrier(kinds[dst.index()]), bits);
@@ -261,14 +342,50 @@ impl<'a> AotCompiler<'a> {
                     let value = builder.use_var(vars[reg.index()]);
                     builder.ins().return_(&[value]);
                 }
-                RangeStart { .. }
-                | RangeCheck { .. }
-                | WhileHead { .. }
-                | WhileCheck { .. }
-                | LoopNext { .. } => return Err("AOT scalar register preflight disagrees with emission".into()),
+                RangeStart {
+                    cursor,
+                    limit,
+                    start,
+                    end,
+                } => {
+                    let first = builder.use_var(vars[start.index()]);
+                    let last = builder.use_var(vars[end.index()]);
+                    builder.def_var(vars[cursor.index()], first);
+                    builder.def_var(vars[limit.index()], last);
+                }
+                RangeCheck {
+                    cursor,
+                    limit,
+                    exit,
+                    ..
+                } => {
+                    let current = builder.use_var(vars[cursor.index()]);
+                    let last = builder.use_var(vars[limit.index()]);
+                    let enters = builder.ins().icmp(IntCC::SignedLessThan, current, last);
+                    let poll = builder.create_block();
+                    builder.ins().brif(enters, poll, &[], target(exit), &[]);
+                    builder.switch_to_block(poll);
+                    // The helper can still be called from ordinary worker TLS.
+                    // Empty/exhausted ranges and the latch do not poll.
+                    self.emit_cancel_check(builder, state)?;
+                    builder.ins().jump(target(pc + 1), &[]);
+                }
+                LoopNext { header } => {
+                    let RangeCheck { cursor, .. } = graph.instructions()[header] else {
+                        return Err("AOT scalar range latch has no checked header".into());
+                    };
+                    let word = builder.use_var(vars[cursor.index()]);
+                    let one = builder.ins().iconst(types::I64, 1);
+                    let next = builder.ins().iadd(word, one);
+                    builder.def_var(vars[cursor.index()], next);
+                    builder.ins().jump(target(header), &[]);
+                }
+                WhileHead { .. } | WhileCheck { .. } => {
+                    return Err("AOT scalar register preflight disagrees with emission".into());
+                }
             }
         }
-        if let Some(exit) = failed_case {
+        if let Some(exit) = stopped {
             builder.switch_to_block(exit);
             self.emit_default_return(builder, &graph.result().ty())?;
         }
@@ -546,5 +663,207 @@ mod tests {
         let calls = direct_calls(&func, entry);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].1, target);
+    }
+
+    const RANGE: &str = include_str!("../../../tests/fixtures/shared-native-scalar-range.wang");
+
+    fn integer_branch(func: &Function, block: Block) -> Option<(Inst, IntCC)> {
+        let branch = func.layout.last_inst(block)?;
+        if func.dfg.insts[branch].opcode() != Opcode::Brif {
+            return None;
+        }
+        let ValueDef::Result(cmp, _) = func.dfg.value_def(call_arg(func, branch, 0)) else {
+            return None;
+        };
+        let InstructionData::IntCompare { cond, .. } = &func.dfg.insts[cmp] else {
+            return None;
+        };
+        Some((cmp, *cond))
+    }
+
+    #[test]
+    fn native_scalar_i64_range_emits_exact_checkpoint_and_checked_transfers() {
+        let build = crate::tests::in_memory_build(RANGE);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = "m0::summarize_range";
+        let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key])
+            .unwrap();
+        let range = SignedRange::checked(&graph).unwrap().unwrap();
+        assert!(matches!(
+            graph.instructions()[range.latch],
+            ScalarRegisterOp::LoopNext { header } if header == range.header
+        ));
+        let (func, emitted) = lower(&mut compiler, key);
+        assert_eq!(emitted, graph.instructions().len());
+        let entry = func.layout.entry_block().unwrap();
+        let args = func.dfg.block_params(entry);
+        let cancel = compiler
+            .runtime
+            .imports
+            .iter()
+            .find(|entry| entry.name == "wang_cancel_check")
+            .and_then(|entry| entry.bound)
+            .expect("ordinary native cancellation symbol")
+            .as_u32();
+
+        let heads = func
+            .layout
+            .blocks()
+            .filter_map(|block| {
+                let (cmp, cond) = integer_branch(&func, block)?;
+                (cond == IntCC::SignedLessThan).then_some((block, cmp))
+            })
+            .collect::<Vec<_>>();
+        let [(header, guard)] = heads.as_slice() else {
+            panic!("expected a single signed exclusive range guard");
+        };
+        let cursor = call_arg(&func, *guard, 0);
+        assert_eq!(call_arg(&func, *guard, 1), args[1], "limit remains the pre-loop SSA value");
+        let header_args = func.dfg.block_params(*header);
+        assert!(header_args.contains(&cursor));
+        assert!(header_args.iter().filter(|&&v| func.dfg.value_type(v) == types::I64).count() >= 2,
+            "cursor and accumulator must cross the backedge");
+        let edges = successors(&func, *header);
+        let [poll, leave] = edges.as_slice() else {
+            panic!("range guard needs distinct accepted and exhausted edges");
+        };
+        let calls = func
+            .layout
+            .blocks()
+            .flat_map(|block| direct_calls(&func, block).into_iter().map(move |call| (block, call)))
+            .collect::<Vec<_>>();
+        let [(where_called, (check, actual_target))] = calls.as_slice() else {
+            panic!("only the graph's iteration edge may call the native poll");
+        };
+        assert_eq!(where_called, poll);
+        assert_eq!(*actual_target, cancel);
+        let stop = func.layout.last_inst(*poll).unwrap();
+        assert_eq!(func.dfg.insts[stop].opcode(), Opcode::Brif);
+        let ValueDef::Result(pred, _) = func.dfg.value_def(call_arg(&func, stop, 0)) else {
+            panic!("missing worker TLS poll predicate");
+        };
+        assert!(matches!(
+            &func.dfg.insts[pred],
+            InstructionData::IntCompare { opcode: Opcode::Icmp, cond: IntCC::NotEqual, .. }
+        ));
+        assert_eq!(call_arg(&func, pred, 0), call_result(&func, *check));
+        assert_eq!(constant(&func, call_arg(&func, pred, 1)), 0);
+        let exits = successors(&func, *poll);
+        let [cancelled, enter] = exits.as_slice() else {
+            panic!("poll must guard the body");
+        };
+        assert_ne!(cancelled, leave);
+        assert_eq!(successors(&func, *enter).len(), 1);
+        let abort = func.layout.last_inst(*cancelled).unwrap();
+        let done = func.layout.last_inst(*leave).unwrap();
+        assert_eq!(func.dfg.insts[abort].opcode(), Opcode::Return);
+        assert_eq!(func.dfg.insts[done].opcode(), Opcode::Return);
+        assert_eq!(constant(&func, call_arg(&func, abort, 0)), 0);
+        assert_ne!(call_arg(&func, done, 0), call_arg(&func, abort, 0));
+
+        let latches = func
+            .layout
+            .blocks()
+            .filter(|&block| successors(&func, block) == [*header])
+            .filter_map(|block| {
+                let inc = func.layout.block_insts(block).find(|&inst| {
+                    func.dfg.insts[inst].opcode() == Opcode::Iadd
+                })?;
+                Some((block, inc))
+            })
+            .collect::<Vec<_>>();
+        let [(latch, inc)] = latches.as_slice() else {
+            panic!("only the selected latch may increment the induction variable");
+        };
+        assert_eq!(call_arg(&func, *inc, 0), cursor);
+        assert_eq!(constant(&func, call_arg(&func, *inc, 1)), 1,
+            "the actual CLIF induction increment must be exactly one");
+
+        // The two branch predicates compare against distinct originating
+        // arguments. Compare actual branch successors, not block numbers.
+        for (param, destination) in [(args[2], *latch), (args[3], *leave)] {
+            let taken = func.layout.blocks().find_map(|block| {
+                let (cmp, cond) = integer_branch(&func, block)?;
+                if cond == IntCC::Equal && call_arg(&func, cmp, 1) == param {
+                    Some(successors(&func, block)[0])
+                } else {
+                    None
+                }
+            }).expect("checked continue/break branch");
+            assert_eq!(successors(&func, taken), [destination]);
+        }
+    }
+
+    #[test]
+    fn native_scalar_i64_range_keeps_other_loop_and_case_modes_structured() {
+        let controls = r#"
+            fn passthrough(i: int) -> int { return i; }
+
+            fn bounds_with_call(n: int) -> int {
+                var s: int = 0;
+                for i in 0..passthrough(n) { s += i; }
+                return s;
+            }
+
+            fn nested_ranges(n: int) -> int {
+                var s: int = 0;
+                for i in 0..n { for j in 0..n { s += i + j; } }
+                return s;
+            }
+
+            fn while_before_condition(n: int) -> int {
+                var s: int = 0;
+                while (s < n) { s += 1; }
+                return s;
+            }
+
+            fn divides_by_three(n: int) -> int {
+                var s: int = 0;
+                for i in 0..n { s += i / 3; }
+                return s;
+            }
+
+            fn early_return(n: int) -> int {
+                for i in 0..n { if (i == 2) { return i; } }
+                return -1;
+            }
+
+            @test
+            fn one_range_case() { AssertEq(summarize_range(2, 2, 0, 0), 0); }
+        "#;
+        let build = crate::tests::in_memory_build(&format!("{RANGE}\n{controls}"));
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        for name in [
+            "bounds_with_call",
+            "nested_ranges",
+            "while_before_condition",
+            "divides_by_three",
+            "early_return",
+        ] {
+            let key = format!("m0::{name}");
+            assert!(checked_scalar_register_graph(&build.program, &build.program.functions[&key])
+                .is_some(), "{name} is a real verified graph outside native admission");
+            assert_eq!(lower(&mut compiler, &key).1, 0, "{name} must keep structured lowering");
+        }
+
+        let selected = select_tests(&build.program, None).unwrap();
+        assert_eq!(selected.len(), 1);
+        let mut native_case = AotCompiler::new(&build, false, None, selected, false).unwrap();
+        assert_eq!(lower(&mut native_case, "m0::summarize_range").1, 0);
+    }
+
+    #[test]
+    fn native_scalar_i64_range_healthy_fixture_enters_the_vm_graph() {
+        let project = wang_core::driver::build_sources(
+            "main.wang",
+            &[("main.wang".into(), RANGE.into())],
+        ).unwrap();
+        let analysis = wang_core::AnalysisSink::new();
+        let mut vm = wang_core::Vm::new(wang_core::BufferHost::new());
+        vm.attach_analysis(analysis.clone());
+        vm.load(project, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().out, "-4\n0\n0\n4\n9223372036854775806\n");
+        assert_eq!(analysis.snapshot().register_calls, 5);
     }
 }
