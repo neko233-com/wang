@@ -2,7 +2,12 @@
 
 ### Requirement: R21-bounded-byte-read — Read an owned byte asset within a caller budget
 
-On the Windows interpreter and default Win64 MSVC native backend, `fs.read_byte_buf_limited(path: string, max_bytes: int64) -> BoundedByteRead` SHALL accept only a string path and signed int64 budget (including integer literals checked as int64), require read and traverse capabilities under the existing sandbox policy, and read an existing checked plain file from one held handle. It SHALL consume at most the budget plus a one-byte EOF probe and SHALL return complete owned bytes on success or no payload on failure. The existing unbounded reads SHALL retain their contracts.
+On the Windows interpreter and default Win64 MSVC backend, bounded byte reads SHALL take a string path and signed int64 budget. They SHALL check sandbox, read and traverse authority, use one checked plain-file handle, and read at most the budget plus one EOF byte. Success SHALL return complete owned bytes; failure SHALL return no partial data. Existing unbounded reads SHALL remain unchanged.
+
+#### Scenario: Check the public signature
+
+- **WHEN** a caller invokes `fs.read_byte_buf_limited`
+- **THEN** the call SHALL take a string path and signed int64 budget, accept a fitting integer literal as int64, and return `BoundedByteRead`. A path of another type or a non-int64 typed budget SHALL be refused.
 
 #### Scenario: Succeed at exact EOF
 
