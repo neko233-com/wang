@@ -23,6 +23,7 @@ mod library_profile_tests;
 mod bundle;
 mod build_plan;
 mod hot_session;
+mod archive_interface;
 mod inspect;
 mod native_build_session;
 mod native_test;
@@ -203,6 +204,8 @@ enum Command {
     },
     /// Compare ordinary .wanglib bytes against a fresh local-only check; no hooks or execution.
     VerifyLib(verify_lib::Options),
+    /// Check an ordinary archive and report its local typed scalar interface; never run it.
+    ArchiveInterface(archive_interface::Options),
     /// Build with Cranelift or generate an experimental WebAssembly bundle.
     Build {
         #[arg(default_value = ".")]
@@ -514,6 +517,7 @@ fn main() {
             )
         }
         Command::VerifyLib(options) => exit(verify_lib::run(options)),
+        Command::ArchiveInterface(options) => exit(archive_interface::run(options)),
         Command::BuildLib { path, out, target, provenance } => {
             cmd_build_lib(&path, out.as_deref(), &target, provenance)
         }

@@ -11,6 +11,7 @@ use crate::checker::CheckedProject;
 use crate::driver::{build_sources_with_links, Build};
 use crate::manifest::ModulePolicy;
 
+pub mod inspection;
 pub mod provenance;
 pub mod reproduce;
 mod sidecar;
