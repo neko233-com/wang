@@ -120,9 +120,14 @@ A value struct MAY contain immutable [T; N] fields of int32, uint32, float32, ui
 - **WHEN** an array contains two eight-byte records or two uint64 values
 - **THEN** the second value occupies its own two-word interval, the receiver is evaluated once, and a projection preserves both words, including bit 63.
 
+#### Scenario: Checked runtime lane
+
+- **WHEN** an otherwise admitted POD inline field is read with a nonliteral index of exact type int32
+- **THEN** the receiver and index are each evaluated once, receiver first, and the existing fixed extent is checked before the element is projected by value. A runtime index outside 0 through N-1 follows the checked packed-record array index failure. This does not create a heap array, storage reference or writable field.
+
 #### Scenario: Invalid fixed storage or read
 
-- **WHEN** a fixed array field is initialized from an incorrect element count or type, used as a whole first-class value, or read with a nonliteral/out-of-range index
+- **WHEN** a fixed array field has an incorrect initializer count or type, is used as a whole first-class value, uses an out-of-range literal, or has a nonliteral index not of exact type int32
 - **THEN** source checking rejects the use before execution; dynamic array semantics do not substitute for fixed fields.
 
 ### Requirement: R1-primitive-types — 原始类型全表 [implemented]

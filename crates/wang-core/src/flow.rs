@@ -59,6 +59,7 @@ impl Builder<'_> {
                 opcode: match &self.project.resolutions[expr.id as usize] {
                     Res::Compute { op } => Some(op.opcode()),
                     Res::IntegerShift { op } => Some(op.opcode()),
+                    Res::Fma32 { .. } => Some("float32.fma"),
                     Res::Simd { op } => Some(op.opcode()),
                     _ => None,
                 },

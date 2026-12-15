@@ -19,7 +19,7 @@ use crate::ir::{
     executable_body, Body, Call, CallTarget, ConstructorPlan, FieldPlan, FloatRelation, IndexKind,
     IndexOutOfBounds, IndexPlan, Instruction, IntegerArithmeticError, Jump, MatchPlan, NumericTrap,
     PatternPlan, Place, SequenceEqualityPlan, SequenceKind, SequenceLiteralPlan, Statement, StoreValue, TextOperand,
-    FixedFieldIndex, TextPlan, ValueFieldKind,
+    DynamicFixedFieldIndex, FixedFieldIndex, TextPlan, ValueFieldKind,
 };
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
@@ -2398,6 +2398,24 @@ impl<H: Host> Vm<H> {
                         .map(Value::Record)
                         .ok_or_else(|| RuntimeError::new(module, expr.span, crate::ir::PACKED_INDEX_ERROR));
                 }
+                if let Some(fixed) = DynamicFixedFieldIndex::lower(project, expr)
+                    .map_err(|e| RuntimeError::new(module, expr.span, e))?
+                {
+                    let Value::Record(bits) = self.eval(module, scopes, fixed.receiver)? else {
+                        return Err(RuntimeError::new(module, expr.span, "inline array requires a value record"));
+                    };
+                    let Value::Int(index) = self.eval(module, scopes, fixed.index)? else {
+                        return Err(RuntimeError::new(module, expr.span, "inline array requires an int32 index"));
+                    };
+                    let Some(slot) = fixed.checked_slot(index) else {
+                        let message = crate::ir::PACKED_INDEX_ERROR;
+                        let mut error = RuntimeError::new(module, expr.span, message);
+                        error.captured_task_panic = self.capture_task_panic(message);
+                        return Err(error);
+                    };
+                    return unpack_record_part(slot, &bits)
+                        .ok_or_else(|| RuntimeError::new(module, expr.span, "invalid checked inline element"));
+                }
                 if let Some(fixed) = FixedFieldIndex::lower(project, expr)
                     .map_err(|e| RuntimeError::new(module, expr.span, e))?
                 {
@@ -2672,6 +2690,24 @@ impl<H: Host> Vm<H> {
                 crate::value::InlineSumValue::new(layout, variant, payload.as_ref())
                     .map(Value::InlineSum)
                     .ok_or_else(|| RuntimeError::new(module, span, "invalid checked inline-sum payload"))
+            }
+            CallTarget::Fma32 => {
+                use crate::ir::{Fma32, NumericTrap};
+                let invalid = || RuntimeError::new(module, span, NumericTrap::InvalidFma32Carrier.message());
+                let [a, b, c] = plan.arguments() else { return Err(invalid()) };
+                for arg in [a, b, c] {
+                    if self.expr_type(arg.id) != Fma32::ty() {
+                        return Err(invalid());
+                    }
+                }
+                let mut values = [0.0; 3];
+                for (slot, arg) in values.iter_mut().zip([a, b, c]) {
+                    let Value::Float(value) = self.eval(module, scopes, arg)? else {
+                        return Err(invalid());
+                    };
+                    *slot = value;
+                }
+                Fma32::evaluate(values).map(Value::Float).ok_or_else(invalid)
             }
             CallTarget::IntegerShift(op) => {
                 let input = plan.operands().next()

@@ -70,7 +70,10 @@ impl SignedRange {
                 RangeStart { .. } | RangeCheck { .. } | LoopNext { .. }
                 | WhileHead { .. } | WhileCheck { .. } | Call { .. }
                 | Binary { operator: BinOp::Div | BinOp::Mod, .. } => return None,
-                Return(_) if (header..exit).contains(&pc) => return None,
+                // The verifier already proves the exact result kind and no
+                // successor for each Return. Scalar locals own no cleanup,
+                // so an in-range return is the same terminal ABI edge.
+                Return(_) => {}
                 _ => {}
             }
         }
@@ -910,9 +913,21 @@ mod tests {
                 return s;
             }
 
-            fn early_return(n: int) -> int {
-                for i in 0..n { if (i == 2) { return i; } }
+            fn remainder_by_three(n: int) -> int {
+                var s: int = 0;
+                for i in 0..n { s += i % 3; }
+                return s;
+            }
+
+            fn returns_without_a_latch(n: int) -> int {
+                for i in 0..n { return i; }
                 return -1;
+            }
+
+            fn returns_with_a_local_owner(n: int) -> int {
+                let held: Arc<int> = Arc.New(n);
+                for i in 0..n { if (i == 2) { return held.Get(); } }
+                return 0;
             }
 
             @test
@@ -925,7 +940,9 @@ mod tests {
                 Io.Println(nested_ranges(2));
                 Io.Println(while_before_condition(3));
                 Io.Println(divides_by_three(3));
-                Io.Println(early_return(3));
+                Io.Println(remainder_by_three(3));
+                Io.Println(returns_without_a_latch(3));
+                Io.Println(returns_with_a_local_owner(3));
             }
         "#;
         let build = crate::tests::in_memory_build(&format!("{worker}\n{controls}\n{roots}"));
@@ -935,7 +952,7 @@ mod tests {
             "nested_ranges",
             "while_before_condition",
             "divides_by_three",
-            "early_return",
+            "remainder_by_three",
         ] {
             let key = format!("m0::{name}");
             assert!(checked_scalar_register_graph(&build.program, &build.program.functions[&key])
@@ -943,6 +960,26 @@ mod tests {
             assert!(compiler.funcs.contains_key(&key), "{name} must be retained by the real main");
             assert_eq!(lower(&mut compiler, &key).1, 0, "{name} must keep structured lowering");
         }
+
+        let no_latch = "m0::returns_without_a_latch";
+        let f = &compiler.program.functions[no_latch];
+        let verified = checked_scalar_register_graph(compiler.program, f).unwrap();
+        assert!(verified.instructions().iter()
+            .any(|op| matches!(op, ScalarRegisterOp::RangeStart { .. })));
+        assert!(!verified.instructions().iter()
+            .any(|op| matches!(op, ScalarRegisterOp::LoopNext { .. })));
+        assert!(compiler.funcs.contains_key(no_latch));
+        assert!(compiler.scalar_register_plan(f, &compiler.funcs[no_latch].1, false).is_none());
+
+        let owner = "m0::returns_with_a_local_owner";
+        assert!(compiler.funcs.contains_key(owner));
+        assert!(checked_scalar_register_graph(&build.program, &build.program.functions[owner])
+            .is_none(), "an owning return path must not receive a scalar graph");
+        assert!(compiler.scalar_register_plan(
+            &compiler.program.functions[owner],
+            &compiler.funcs[owner].1,
+            false,
+        ).is_none());
 
         let selected = select_tests(&build.program, None).unwrap();
         assert_eq!(selected.len(), 1);
@@ -969,5 +1006,141 @@ mod tests {
         assert_eq!(vm.run().unwrap(), 0);
         assert_eq!(vm.host().out, "-4\n0\n0\n4\n9223372036854775806\n");
         assert_eq!(analysis.snapshot().register_calls, 5);
+    }
+
+
+    const RANGE_RETURNS: &str =
+        include_str!("../../../tests/fixtures/shared-native-scalar-range-returns.wang");
+
+    #[test]
+    fn native_scalar_i64_range_return_emits_two_distinct_typed_terminal_edges() {
+        let build = crate::tests::in_memory_build(RANGE_RETURNS);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = "m0::route_range";
+        let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key])
+            .unwrap();
+        let range = SignedRange::checked(&graph).unwrap().unwrap();
+        assert_eq!(
+            graph.instructions()[range.header + 1..range.latch]
+                .iter()
+                .filter(|op| matches!(op, ScalarRegisterOp::Return(_)))
+                .count(),
+            2,
+            "both returns are inside the real checked loop"
+        );
+        let (func, emitted) = lower(&mut compiler, key);
+        assert_eq!(emitted, graph.instructions().len());
+        let cfg = cranelift_codegen::flowgraph::ControlFlowGraph::with_function(&func);
+        let dom = cranelift_codegen::dominator_tree::DominatorTree::with_function(&func, &cfg);
+        let args = func.dfg.block_params(func.layout.entry_block().unwrap());
+        let guards = func.layout.blocks().filter_map(|block| {
+            let (cmp, cond) = integer_branch(&func, block)?;
+            (cond == IntCC::SignedLessThan).then_some((block, cmp))
+        }).collect::<Vec<_>>();
+        let [(header, guard)] = guards.as_slice() else {
+            panic!("one signed exclusive-limit range guard");
+        };
+        let cursor = call_arg(&func, *guard, 0);
+        assert!(only_ssa_origin(&func, &cfg, call_arg(&func, *guard, 1), args[1]));
+        let entries = successors(&func, *header);
+        let [poll, exhaust] = entries.as_slice() else {
+            panic!("only the true range edge may poll");
+        };
+        let cancel_id = compiler.runtime.imports.iter()
+            .find(|item| item.name == "wang_cancel_check")
+            .and_then(|item| item.bound).unwrap().as_u32();
+        let calls = func.layout.blocks().flat_map(|block| {
+            direct_calls(&func, block).into_iter().map(move |call| (block, call))
+        }).collect::<Vec<_>>();
+        let [(poll_block, (checked_flag, actual_id))] = calls.as_slice() else {
+            panic!("the body-entry cancellation check is the only call");
+        };
+        assert_eq!(poll_block, poll);
+        assert_eq!(*actual_id, cancel_id);
+        let (cmp, condition) = integer_branch(&func, *poll).unwrap();
+        assert_eq!(condition, IntCC::NotEqual);
+        assert_eq!(call_arg(&func, cmp, 0), call_result(&func, *checked_flag));
+        assert_eq!(constant(&func, call_arg(&func, cmp, 1)), 0);
+        let exits = successors(&func, *poll);
+        let [cancel, enter] = exits.as_slice() else {
+            panic!("the existing native cancel exit must guard the body");
+        };
+
+        let mut returned = HashSet::new();
+        for (which, payload, operator) in [(args[3], args[6], Opcode::Iadd), (args[4], args[7], Opcode::Isub)] {
+            let hits = func.layout.blocks().filter(|&block| {
+                integer_branch(&func, block).is_some_and(|(cmp, cond)| {
+                    cond == IntCC::Equal
+                        && only_ssa_origin(&func, &cfg, call_arg(&func, cmp, 0), cursor)
+                        && only_ssa_origin(&func, &cfg, call_arg(&func, cmp, 1), which)
+                })
+            }).collect::<Vec<_>>();
+            let [branch] = hits.as_slice() else {
+                panic!("each early return keeps its checked predicate");
+            };
+            let targets = successors(&func, *branch);
+            let [take, skip] = targets.as_slice() else {
+                panic!("the return needs separate selected and unselected edges");
+            };
+            assert_ne!(take, skip);
+            assert!(dom.dominates(*enter, *take, &func.layout));
+            assert!(returned.insert(*take), "two distinct explicit native returns");
+            assert!(successors(&func, *take).is_empty(), "return cannot enter body, latch or exit");
+            let ret = func.layout.last_inst(*take).unwrap();
+            assert_eq!(func.dfg.insts[ret].opcode(), Opcode::Return);
+            let value = call_arg(&func, ret, 0);
+            assert_eq!(func.dfg.value_type(value), types::I64);
+            let ValueDef::Result(compute, _) = func.dfg.value_def(value) else {
+                panic!("the returned value is the selected branch's computed result");
+            };
+            assert_eq!(func.layout.inst_block(compute), Some(*take));
+            assert_eq!(func.dfg.insts[compute].opcode(), operator);
+            assert!(only_ssa_origin(&func, &cfg, call_arg(&func, compute, 0), payload));
+            assert!(only_ssa_origin(&func, &cfg, call_arg(&func, compute, 1), cursor));
+        }
+
+        assert!(returned.insert(*exhaust), "the post-range result is not an in-body return");
+        let normal = func.layout.last_inst(*exhaust).unwrap();
+        assert_eq!(func.dfg.insts[normal].opcode(), Opcode::Return);
+        assert_eq!(func.dfg.value_type(call_arg(&func, normal, 0)), types::I64);
+        assert!(returned.insert(*cancel), "cancellation is neither a selected nor a post-range result");
+        let stopped = func.layout.last_inst(*cancel).unwrap();
+        assert_eq!(func.dfg.insts[stopped].opcode(), Opcode::Return);
+        assert_eq!(func.dfg.value_type(call_arg(&func, stopped, 0)), types::I64);
+        assert_eq!(constant(&func, call_arg(&func, stopped, 0)), 0);
+        assert!(successors(&func, *cancel).is_empty());
+    }
+
+    #[test]
+    fn native_scalar_i64_range_return_keeps_case_separate_and_vm_results_exact() {
+        let extended = format!("{RANGE_RETURNS}\n{}", r#"
+            @test
+            fn one_return_case() {
+                AssertEq(route_range(1, 6, 2, 4, 5, 99, 110, -72), 114);
+            }
+        "#);
+        let build = crate::tests::in_memory_build(&extended);
+        let selected = select_tests(&build.program, None).unwrap();
+        assert_eq!(selected.len(), 1);
+        let native_case = AotCompiler::new(&build, false, None, selected, false).unwrap();
+        let key = "m0::route_range";
+        let f = &native_case.program.functions[key];
+        assert!(native_case.funcs.contains_key(key));
+        assert!(SignedRange::checked(&checked_scalar_register_graph(native_case.program, f).unwrap())
+            .unwrap().is_some());
+        assert!(native_case.scalar_register_plan(f, &native_case.funcs[key].1, false).is_none(),
+            "native case remains on its own recovery path");
+
+        let project = wang_core::driver::build_sources(
+            "main.wang",
+            &[("main.wang".into(), RANGE_RETURNS.into())],
+        ).unwrap();
+        let analysis = wang_core::AnalysisSink::new();
+        let mut vm = wang_core::Vm::new(wang_core::BufferHost::new());
+        vm.attach_analysis(analysis.clone());
+        vm.load(project, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().out, "114\n-75\n8\n15\n7\n111\n");
+        assert_eq!(analysis.snapshot().register_calls, 6);
     }
 }

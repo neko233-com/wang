@@ -240,7 +240,7 @@ impl Scan {
                         | CallTarget::WriteWindow { module, writer: name } => Some(format!("m{module}::{name}")),
                         CallTarget::UserMethod { key, .. } => Some(key.to_string()),
                         CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. }
-                        | CallTarget::IntegerShift(_) | CallTarget::Simd(_) | CallTarget::InlineSum { .. }
+                        | CallTarget::IntegerShift(_) | CallTarget::Fma32 | CallTarget::Simd(_) | CallTarget::InlineSum { .. }
                         | CallTarget::PayloadCase(_) | CallTarget::InterfaceMethod { .. } => None,
                     };
                     if let Some(key) = target {

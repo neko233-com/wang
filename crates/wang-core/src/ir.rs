@@ -21,6 +21,8 @@ mod payload_enum;
 pub use payload_enum::{PayloadCase, PayloadLane};
 mod numeric;
 mod integer_shift;
+mod fma32;
+pub use fma32::{fma32_recipe, Fma32, Fma32Words};
 pub use integer_shift::{IntegerShift, IntegerShiftOp};
 mod owned_record;
 pub use owned_record::{owned_projection, owned_transfer, OwnedInput, OwnedProjection, OwnedTransfer};
@@ -61,7 +63,7 @@ pub use constant_call::{
     CONSTANT_CALL_DEPTH_LIMIT, CONSTANT_CALL_STEP_LIMIT,
 };
 pub use constructor::{ConstructorPlan, FieldInitializer};
-pub use field::{CheckedMember, FieldPlan, FieldSlot, FixedFieldIndex};
+pub use field::{CheckedMember, DynamicFixedFieldIndex, FieldPlan, FieldSlot, FixedFieldIndex};
 pub use packed_record::{packed_record_init, packed_record_read, PackedRecordInit, PackedRecordLayout, PackedRecordRead, PACKED_INDEX_ERROR};
 pub(crate) use packed_record::{PackedDecl, PackedRecords, MAX_PACKED_ROWS};
 pub use crate::layout::ValueFieldKind;
