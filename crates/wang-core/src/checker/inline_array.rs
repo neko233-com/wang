@@ -12,28 +12,29 @@ impl Checker {
         else {
             return self.resolve_type(tr, module);
         };
-        let kind = match &element.kind {
-            TypeRefKind::Named {
-                module: None,
-                name,
-                args,
-            } if args.is_empty() && name == "int32" => FixedArrayElement::Int32,
-            TypeRefKind::Named {
-                module: None,
-                name,
-                args,
-            } if args.is_empty() && name == "uint32" => FixedArrayElement::UInt32,
-            TypeRefKind::Named {
-                module: None,
-                name,
-                args,
-            } if args.is_empty() && name == "float32" => FixedArrayElement::Float32,
+        // Resolve the declaration through ordinary import visibility and
+        // nominal lookup. The layout pass checks recursion and ownership.
+        let resolved = match &element.kind {
+            TypeRefKind::Named { module: None, name, .. } if matches!(name.as_str(), "rune" | "uint") => {
+                Type::Error // Preserve the existing explicit-width field spelling.
+            }
+            TypeRefKind::Named { args, .. } if args.is_empty() => self.resolve_type(element, module),
+            _ => Type::Error,
+        };
+        let kind = match resolved {
+            Type::Int(IntTy::I32) => FixedArrayElement::Int32,
+            Type::UInt(UIntTy::U32) => FixedArrayElement::UInt32,
+            Type::UInt(UIntTy::U64) => FixedArrayElement::UInt64,
+            Type::Float(FloatTy::F32) => FixedArrayElement::Float32,
+            Type::Struct(key) if self.structs.get(&key).is_some_and(|d| d.is_value) => {
+                FixedArrayElement::Record(key)
+            }
             _ => {
                 self.error_code(
                     module,
                     element.span,
                     "E_FIXED_ARRAY_ELEMENT",
-                    "inline array fields require int32, uint32 or float32 elements",
+                    "inline array fields require int32, uint32, uint64, float32 or POD record elements",
                 );
                 return Type::Error;
             }
@@ -105,8 +106,20 @@ impl Checker {
         }
         let ty = shape.element.ty();
         for item in items {
-            if shape.element == FixedArrayElement::UInt32 {
-                self.initialize_unsigned_field(item, UIntTy::U32);
+            if let Type::UInt(width) = &ty {
+                self.initialize_unsigned_field(item, *width);
+            } else if matches!(ty, Type::Struct(_)) {
+                // Do not let a common width or a matching display name stand
+                // in for the resolved element declaration.
+                let actual = self.check_slot_expr(item, None);
+                if !actual.is_error() && actual != ty {
+                    self.error_code(
+                        self.current_module,
+                        item.span,
+                        "E_FIXED_ARRAY_INIT",
+                        format!("inline array element must have the same nominal declaration as `{ty}`"),
+                    );
+                }
             } else {
                 self.check_expr(item, Some(&ty));
             }

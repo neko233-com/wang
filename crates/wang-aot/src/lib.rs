@@ -3044,7 +3044,7 @@ impl<'a> AotCompiler<'a> {
                 }
                 if let Some(fixed) = FixedFieldIndex::lower(self.program, expr)? {
                     let packed = self.expr(builder, state, fixed.receiver)?;
-                    return self.value_scalar(builder, packed, fixed.slot);
+                    return self.value_part(builder, packed, fixed.slot);
                 }
                 let plan = IndexPlan::lower(expr, &self.program.types)
                     .ok_or("AOT missing checked indexing plan")?;

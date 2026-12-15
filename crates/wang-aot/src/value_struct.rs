@@ -41,46 +41,48 @@ impl AotCompiler<'_> {
             if let Some(elements) = init.fixed_elements()? {
                 for (element, expr) in elements {
                     let value = self.expr(builder, state, expr)?;
-                    let bits = Self::pack_record_scalar(builder, value, element.kind)?;
-                    packed = builder
-                        .ins()
-                        .insertlane(packed, bits, element.words().start as u8);
+                    packed = Self::insert_part(builder, packed, element, value)?;
                 }
                 continue;
             }
             let raw = self.expr(builder, state, init.expression)?;
-            let words = slot.words();
-            if matches!(slot.kind, ValueFieldKind::Record) {
-                if builder.func.dfg.value_type(raw) != types::I32X4 {
-                    return Err(format!(
-                        "AOT expected checked record field `{key}.{}`",
-                        init.name
-                    ));
-                }
-                for (child, outer) in words.enumerate() {
-                    let bits = builder.ins().extractlane(raw, child as u8);
-                    packed = builder.ins().insertlane(packed, bits, outer as u8);
-                }
-                continue;
-            }
-            if matches!(slot.kind, ValueFieldKind::UInt64) {
-                if builder.func.dfg.value_type(raw) != types::I64 {
-                    return Err("AOT expected a checked uint64 field".into());
-                }
-                let shift = builder.ins().iconst(types::I64, 32);
-                let upper = builder.ins().ushr(raw, shift);
-                let lo = builder.ins().ireduce(types::I32, raw);
-                let hi = builder.ins().ireduce(types::I32, upper);
-                let lane = words.start as u8;
-                packed = builder.ins().insertlane(packed, lo, lane);
-                packed = builder.ins().insertlane(packed, hi, lane + 1);
-                continue;
-            }
-            let bits = Self::pack_record_scalar(builder, raw, slot.kind)
+            packed = Self::insert_part(builder, packed, slot, raw)
                 .map_err(|err| format!("{err} for `{key}.{}`", init.name))?;
-            packed = builder.ins().insertlane(packed, bits, words.start as u8);
         }
         Ok(packed)
+    }
+
+    fn insert_part(
+        builder: &mut FunctionBuilder,
+        mut packed: Value,
+        slot: ValueSlot,
+        raw: Value,
+    ) -> Result<Value, String> {
+        let words = slot.words();
+        if matches!(slot.kind, ValueFieldKind::Record) {
+            if builder.func.dfg.value_type(raw) != types::I32X4 {
+                return Err("AOT expected checked record field".into());
+            }
+            for (child, outer) in words.enumerate() {
+                let bits = builder.ins().extractlane(raw, child as u8);
+                packed = builder.ins().insertlane(packed, bits, outer as u8);
+            }
+            return Ok(packed);
+        }
+        if matches!(slot.kind, ValueFieldKind::UInt64) {
+            if builder.func.dfg.value_type(raw) != types::I64 || words.len() != 2 {
+                return Err("AOT expected a checked uint64 field".into());
+            }
+            let shift = builder.ins().iconst(types::I64, 32);
+            let upper = builder.ins().ushr(raw, shift);
+            let lo = builder.ins().ireduce(types::I32, raw);
+            let hi = builder.ins().ireduce(types::I32, upper);
+            let lane = words.start as u8;
+            packed = builder.ins().insertlane(packed, lo, lane);
+            return Ok(builder.ins().insertlane(packed, hi, lane + 1));
+        }
+        let bits = Self::pack_record_scalar(builder, raw, slot.kind)?;
+        Ok(builder.ins().insertlane(packed, bits, words.start as u8))
     }
 
     fn pack_record_scalar(
@@ -120,6 +122,18 @@ impl AotCompiler<'_> {
                 member.definition.key, member.name
             )
         })?;
+        self.value_part(builder, packed, slot)
+    }
+
+    pub(super) fn value_part(
+        &self,
+        builder: &mut FunctionBuilder,
+        packed: Value,
+        slot: ValueSlot,
+    ) -> Result<Value, String> {
+        if builder.func.dfg.value_type(packed) != types::I32X4 {
+            return Err("invalid packed record receiver".into());
+        }
         let words = slot.words();
         if matches!(slot.kind, ValueFieldKind::Record) {
             let mut child = zero_value(builder, types::I32X4);
@@ -130,8 +144,8 @@ impl AotCompiler<'_> {
             return Ok(child);
         }
         if matches!(slot.kind, ValueFieldKind::UInt64) {
-            if builder.func.dfg.value_type(packed) != types::I32X4 {
-                return Err("invalid packed uint64 receiver".into());
+            if words.len() != 2 {
+                return Err("invalid packed uint64 field width".into());
             }
             let lane = words.start as u8;
             let lo = builder.ins().extractlane(packed, lane);
@@ -142,16 +156,7 @@ impl AotCompiler<'_> {
             let upper = builder.ins().ishl(hi, shift);
             return Ok(builder.ins().bor(upper, lo));
         }
-        self.value_scalar(builder, packed, slot)
-    }
-
-    pub(super) fn value_scalar(
-        &self,
-        builder: &mut FunctionBuilder,
-        packed: Value,
-        slot: ValueSlot,
-    ) -> Result<Value, String> {
-        if builder.func.dfg.value_type(packed) != types::I32X4 || slot.words().len() != 1 {
+        if words.len() != 1 {
             return Err("invalid packed record scalar".into());
         }
         let bits = builder.ins().extractlane(packed, slot.words().start as u8);

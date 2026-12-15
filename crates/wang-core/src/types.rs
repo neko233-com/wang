@@ -343,27 +343,41 @@ impl InlineVariant {
     }
 }
 
-/// Semantic type. Literal types only exist while type checking and are
-/// resolved before code generation or execution.
+/// A field declaration keeps the resolved nominal key. A register descriptor
+/// needs only the physical tag after the declaration has been verified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FixedArrayElement {
+pub enum FixedArrayElement<Key = String> {
     Int32,
     Float32,
     UInt32,
+    UInt64,
+    Record(Key),
 }
 
 impl FixedArrayElement {
-    pub fn ty(self) -> Type {
+    pub fn ty(&self) -> Type {
         match self {
             Self::Int32 => Type::Int(IntTy::I32),
             Self::UInt32 => Type::UInt(UIntTy::U32),
+            Self::UInt64 => Type::UInt(UIntTy::U64),
             Self::Float32 => Type::Float(FloatTy::F32),
+            Self::Record(key) => Type::Struct(key.clone()),
+        }
+    }
+
+    pub(crate) fn storage(&self) -> FixedArrayElement<()> {
+        match self {
+            Self::Int32 => FixedArrayElement::Int32,
+            Self::UInt32 => FixedArrayElement::UInt32,
+            Self::UInt64 => FixedArrayElement::UInt64,
+            Self::Float32 => FixedArrayElement::Float32,
+            Self::Record(_) => FixedArrayElement::Record(()),
         }
     }
 }
 
 /// Field-only value-array shape; never a heap Array or first-class ABI slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FixedFieldArray {
     pub element: FixedArrayElement,
     count: u8,
@@ -374,11 +388,12 @@ impl FixedFieldArray {
         (1..=4).contains(&count).then_some(Self { element, count: count as u8 })
     }
 
-    pub fn count(self) -> usize {
+    pub fn count(&self) -> usize {
         usize::from(self.count)
     }
 }
 
+/// Semantic type. Literal types are resolved before code generation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Void,

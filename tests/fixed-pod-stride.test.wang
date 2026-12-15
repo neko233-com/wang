@@ -1,0 +1,122 @@
+struct Pair {
+    x: int32;
+    y: uint32;
+}
+
+struct Edge {
+    points: [Pair; 2];
+}
+
+struct Tagged {
+    tag: uint32;
+    point: [Pair; 1];
+    tail: uint32;
+}
+
+struct Wide {
+    words: [uint64; 2];
+}
+
+struct Aligned {
+    head: uint32;
+    word: [uint64; 1];
+}
+
+struct Cell {
+    value: [uint64; 1];
+}
+
+struct Grid {
+    cells: [Cell; 2];
+}
+
+var trace: int = 0;
+
+fn marked(step: int, value: uint32) -> uint32 {
+    trace = trace * 10 + step;
+    return value;
+}
+
+fn point(step: int, x: int32, y: uint32) -> Pair {
+    trace = trace * 10 + step;
+    return new Pair { y: y, x: x };
+}
+
+fn tagged() -> Tagged {
+    return new Tagged { tail: marked(3, 9), point: [point(2, -7, 2147483648)], tag: marked(1, 11) };
+}
+
+fn segment() -> Edge {
+    return new Edge { points: [point(4, -5, 2147483648), point(5, -6, 4294967295)] };
+}
+
+fn observed(edge: Edge) -> Edge {
+    trace = trace * 10 + 6;
+    return edge;
+}
+
+fn last(edge: Edge) -> Pair {
+    return observed(edge).points[1];
+}
+
+fn wide() -> Wide {
+    return new Wide { words: [9223372039021348199, 18446744073709551615] };
+}
+
+fn aligned(value: uint64) -> Aligned {
+    return new Aligned { word: [value], head: 1 };
+}
+
+fn exercise(emit: bool) {
+    trace = 0;
+    let high: uint32 = 2147483648;
+    let full: uint32 = 4294967295;
+    let number: uint64 = 9223372039021348199;
+    let max: uint64 = 18446744073709551615;
+    let row = tagged();
+    AssertEq(trace, 123);
+    AssertEq(row.tag, 11 as uint32);
+    AssertEq(row.point[0].x, -7);
+    AssertEq(row.point[0].y, high);
+    AssertEq(row.tail, 9 as uint32);
+    var edge = segment();
+    AssertEq(trace, 12345);
+    let saved = last(edge);
+    AssertEq(trace, 123456);
+    AssertEq(edge.points[0].x, -5);
+    AssertEq(edge.points[0].y, high);
+    edge = new Edge { points: [saved, row.point[0]] };
+    AssertEq(edge.points[0].y, full);
+    AssertEq(edge.points[1].x, -7);
+    AssertEq(saved.x, -6);
+    AssertEq(saved.y, full);
+    let bits = wide();
+    AssertEq(bits.words[0], number);
+    AssertEq(bits.words[1], max);
+    let narrow = new Wide { words: [saved.y, 0] };
+    AssertEq(narrow.words[0], 4294967295 as uint64);
+    AssertEq(narrow.words[1], 0 as uint64);
+    let padded = aligned(bits.words[1]);
+    AssertEq(padded.head, 1 as uint32);
+    AssertEq(padded.word[0], max);
+    let grid = new Grid { cells: [new Cell { value: [max] }, new Cell { value: [number] }] };
+    AssertEq(grid.cells[0].value[0], max);
+    AssertEq(grid.cells[1].value[0], number);
+    if (emit) {
+        Io.Println(trace);
+        Io.Println(saved.x);
+        Io.Println(saved.y);
+        Io.Println(bits.words[0]);
+        Io.Println(bits.words[1]);
+        Io.Println(grid.cells[1].value[0]);
+    }
+}
+
+@test
+fn fixed_fields_keep_element_stride_and_value_identity() {
+    exercise(false);
+}
+
+fn main() {
+    exercise(true);
+}
