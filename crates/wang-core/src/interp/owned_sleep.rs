@@ -25,7 +25,7 @@ impl<H: Host> Vm<H> {
             if let (Some(id), Some(owner), Some(cancel)) =
                 (self.current_task, self.ordinary_owner.as_ref(), self.cancel_flag.as_ref())
             {
-                if owner.owns_sleep_signal(id, cancel) {
+                if owner.owns_worker_scope_signal(id, cancel) {
                     use std::time::{Duration, Instant};
 
                     const SLICE_MS: u64 = 5;

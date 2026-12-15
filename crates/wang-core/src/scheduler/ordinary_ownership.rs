@@ -12,6 +12,13 @@ pub(crate) use closing::{CloseScope, DrainStatus};
 
 use crate::builtins::TaskOutcome;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod channel;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use channel::ChannelDeliveryGuard;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use channel::{BlockingChannelWait, ChannelWaitFence, ChannelWaitProbe};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
     #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -60,6 +67,8 @@ struct State {
     events: Vec<Event>,
     #[cfg(test)]
     handoff_probe: Option<HandoffFence>,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    channel_wait_probe: Option<ChannelWaitFence>,
 }
 
 #[derive(Default)]
@@ -202,7 +211,7 @@ impl Authority {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn owns_sleep_signal(&self, id: i64, cancel: &crate::builtins::TaskCancellation) -> bool {
+    pub(crate) fn owns_worker_scope_signal(&self, id: i64, cancel: &crate::builtins::TaskCancellation) -> bool {
         // Worker authority is minted only by BodyReceipt::start on an
         // actually running ordinary Job, and never by an entry or frame.
         self.origin == Origin::Worker(id) && cancel.uses_scope_signal(&self.ledger.2)

@@ -195,11 +195,36 @@ fn channel_send_value<H: Host>(
             .wait_timeout(state, std::time::Duration::from_millis(5))
             .expect("channel poisoned");
         state = next;
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let Some((worker, fence)) = vm.take_channel_wait_fence(
+            id, crate::scheduler::ordinary_ownership::BlockingChannelWait::Send,
+        ) {
+            drop(state);
+            fence.pause(worker);
+            state = slot.state.lock().expect("channel poisoned");
+        }
     }
     if state.closed {
         return Err(err(module, span, "channel is closed for send"));
     }
+    // Do not allocate under the ledger guard. A sender that waited on a
+    // full queue always has spare backing when it can proceed: popping does
+    // not shrink it. Other growing sends keep their legacy path.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let commit = if blocking && state.queue.len() < state.queue.capacity() {
+        match vm.channel_delivery_guard() {
+            Ok(guard) => guard,
+            Err(()) => {
+                drop(state);
+                return Err(err(module, span, "coroutine cancelled"));
+            }
+        }
+    } else {
+        None
+    };
     state.queue.push_back(payload);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    drop(commit);
     drop(state);
     slot.ready.notify_all();
     wake_channel_waiters();
@@ -226,11 +251,32 @@ fn channel_recv_value<H: Host>(
 ) -> R<Value> {
     let slot = channel_slot(id)
         .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?;
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let mut waited = false;
     loop {
         vm.check_cancelled(module, span)?;
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if waited {
+            if let Some((worker, fence)) = vm.take_channel_wait_fence(
+                id, crate::scheduler::ordinary_ownership::BlockingChannelWait::Receive,
+            ) {
+                fence.pause(worker);
+            }
+        }
         {
             let mut state = slot.state.lock().expect("channel poisoned");
-            if let Some(value) = state.queue.pop_front() {
+            if !state.queue.is_empty() {
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                let commit = match vm.channel_delivery_guard() {
+                    Ok(guard) => guard,
+                    Err(()) => {
+                        drop(state);
+                        return Err(err(module, span, "coroutine cancelled"));
+                    }
+                };
+                let value = state.queue.pop_front().expect("ready channel under slot lock");
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                drop(commit);
                 drop(state);
                 slot.ready.notify_all();
                 wake_channel_waiters();
@@ -268,6 +314,8 @@ fn channel_recv_value<H: Host>(
                 .ready
                 .wait_timeout(state, std::time::Duration::from_millis(5))
                 .expect("channel poisoned");
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            { waited = true; }
         }
     }
 }
