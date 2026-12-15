@@ -1,0 +1,48 @@
+fn mark(label: int32, value: float64) -> float64 {
+    Io.Println(label);
+    return value;
+}
+
+fn pow_word(base: float64, power: float64) -> uint64 {
+    return Math.Float64ToBits(Math.Pow(base, power));
+}
+
+fn main() {
+    let zero_word: uint64 = 0;
+    let tiny_word: uint64 = 1;
+    let sign: uint64 = 9223372036854775808;
+    let negative_tiny_word: uint64 = 9223372036854775809;
+    let one_word: uint64 = 4607182418800017408;
+    let minus_one_word: uint64 = 13830554455654793216;
+    let nine_word: uint64 = 4621256167635550208;
+    let inf_word: uint64 = 9218868437227405312;
+    let negative_inf_word: uint64 = 18442240474082181120;
+    let nan_word: uint64 = 9221120237041090560;
+    let inf = Math.Float64FromBits(inf_word);
+    let negative_inf = Math.Float64FromBits(negative_inf_word);
+    let negative_zero = Math.Float64FromBits(sign);
+    let tiny = Math.Float64FromBits(tiny_word);
+    let negative_tiny = Math.Float64FromBits(negative_tiny_word);
+    let nan = Math.Float64FromBits(nan_word);
+
+    Io.Println(pow_word(mark(10, -2.0), mark(20, inf)) == inf_word);
+    Io.Println(pow_word(-2.0, negative_inf) == zero_word);
+    Io.Println(pow_word(-0.5, negative_inf) == inf_word);
+    Io.Println(pow_word(negative_inf, 0.5) == inf_word);
+    Io.Println(pow_word(negative_inf, -0.5) == zero_word);
+    Io.Println(pow_word(negative_zero, -3.0) == negative_inf_word);
+    Io.Println(pow_word(negative_zero, 2.0) == zero_word);
+    Io.Println(pow_word(negative_zero, 3.0) == sign);
+    Io.Println(pow_word(nan, negative_zero) == one_word);
+    Io.Println(pow_word(1.0, nan) == one_word);
+    Io.Println(pow_word(-2.0, 0.5) == nan_word);
+    Io.Println(pow_word(tiny, 1.0) == tiny_word);
+    Io.Println(pow_word(negative_tiny, 1.0) == negative_tiny_word);
+    Io.Println(pow_word(negative_tiny, -1.0) == negative_inf_word);
+    Io.Println(pow_word(-0.5, 1074.0) == tiny_word);
+    Io.Println(pow_word(-0.5, 1075.0) == sign);
+    Io.Println(pow_word(-2.0, 9007199254740991.0) == negative_inf_word);
+    Io.Println(pow_word(-0.5, 9007199254740992.0) == zero_word);
+    Io.Println(pow_word(-1.0, 9007199254740991.0) == minus_one_word);
+    Io.Println(pow_word(3.0, 2.0) == nine_word);
+}
