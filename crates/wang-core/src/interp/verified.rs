@@ -13,6 +13,13 @@ use crate::Type;
 
 mod scalar;
 mod snapshot;
+mod worker;
+
+#[derive(Clone, Copy)]
+enum Intake {
+    Trusted,
+    PreviewWorker,
+}
 
 pub use scalar::Scalar;
 pub use snapshot::TrustedSnapshot;
@@ -90,13 +97,25 @@ pub struct VerifiedHotSession<H: Host> {
     vm: Vm<H>,
     generation: Generation,
     index: Index,
+    intake: Intake,
 }
 
 impl<H: Host> VerifiedHotSession<H> {
     /// Check the supplied snapshot and install its first generation. A host
     /// belongs to the session; failed construction drops it with the VM.
     pub fn open(host: H, source: TrustedSnapshot) -> Result<Self, Vec<Diagnostic>> {
-        let Candidate { program, allowed, revision, index } = source.check()?;
+        Self::open_with(host, source, Intake::Trusted)
+    }
+
+    /// Install an owner-trusted scalar preview with the worker's closed
+    /// checked subset. Unlike ordinary sessions, no module capability is
+    /// available, even if the source manifest requests one.
+    pub fn open_preview_worker(host: H, source: TrustedSnapshot) -> Result<Self, Vec<Diagnostic>> {
+        Self::open_with(host, source, Intake::PreviewWorker)
+    }
+
+    fn open_with(host: H, source: TrustedSnapshot, intake: Intake) -> Result<Self, Vec<Diagnostic>> {
+        let Candidate { program, allowed, revision, index } = source.check(intake)?;
         let mut vm = Vm::new(host);
         vm.load_with_policy(program, false, ReloadPolicy::Source(allowed))?;
         Ok(Self {
@@ -104,6 +123,7 @@ impl<H: Host> VerifiedHotSession<H> {
             vm,
             generation: Generation { number: 1, revision },
             index,
+            intake,
         })
     }
 
@@ -119,7 +139,7 @@ impl<H: Host> VerifiedHotSession<H> {
     /// Compile exactly one new graph. No initialization, staged values, calls
     /// or notifications occur here. Calls may still update the current state.
     pub fn prepare(&self, source: TrustedSnapshot) -> Result<PreparedSource, Vec<Diagnostic>> {
-        let next = source.check()?;
+        let next = source.check(self.intake)?;
         self.index.accepts(&next.index)?;
         let _ = ReloadPolicy::Source(next.allowed.clone()).preflight(&self.vm.allowed_modules)?;
         Ok(PreparedSource {
