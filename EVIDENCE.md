@@ -944,3 +944,7 @@
 ### W93 · Foshan / Windows x64
 
 [W93 本机证据](docs/windows-w93-validation.md)：仅重建 Types，实际 Win64 PE 改用 CRT `log`，与源码／源码缺席的冷 ABI2 九个数值完全一致；保留真实旧版差异。不作正式 Windows 或跨平台签收。
+
+### W94 · Foshan / Windows x64
+
+[W94 本机证据](docs/windows-w94-validation.md)：普通整型列表的受检局部增长、别名、参数求值顺序与释放；五项 Rust、三路 15 字节对照、独立原生退出存活 0。实际首次构建缓存失败及相关门禁拒绝独立保留；不作正式 Windows 签收。
