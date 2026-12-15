@@ -12,6 +12,9 @@ impl Reload<'_> {
         prior: &Type,
         candidate: &Type,
     ) -> bool {
+        if let Some(key) = super::class_handle::key(prior) {
+            return prior == candidate && self.same_class(previous, next, key);
+        }
         let (old, new) = match (prior, candidate) {
             (Type::Rc(a), Type::Rc(b))
             | (Type::Arc(a), Type::Arc(b))

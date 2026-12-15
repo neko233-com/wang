@@ -9,6 +9,7 @@ use crate::record::RecordWire;
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
+pub(crate) mod class_handle;
 mod handle;
 mod identity;
 

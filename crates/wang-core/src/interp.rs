@@ -938,6 +938,20 @@ impl<H: Host> Vm<H> {
                 let owner = migration.schemas.modules.old[global.module];
                 sources.insert((owner, global.name.as_str()), global);
             }
+            // Record only direct Rc roots selected by the same slot pairing.
+            // Do not decide compatibility here or depend on declaration order.
+            for global in project.globals_in_initialization_order().filter(|g| g.hot) {
+                if !matches!(&global.ty, Type::Rc(t) if matches!(t.as_ref(), Type::Struct(_))) {
+                    continue;
+                }
+                let owner = migration.schemas.modules.new[global.module];
+                let Some(prior) = sources.get(&(owner, global.name.as_str())) else { continue };
+                if prior.ty == global.ty {
+                    if let Some(value) = self.globals.get(&prior.key) {
+                        migration.class_owners.note(&global.ty, value);
+                    }
+                }
+            }
             // Migration stops at the first conflict. Use the same candidate
             // order as cold initialization, not the globals lookup table.
             for global in project.globals_in_initialization_order().filter(|g| g.hot) {
@@ -3055,6 +3069,7 @@ struct HotMigration<'a> {
     previous: &'a CheckedProject,
     next: &'a CheckedProject,
     schemas: crate::hot_schema::Reload<'a>,
+    class_owners: crate::hot_schema::class_handle::Owners<'a>,
     // An address is only an identity within the live source graph. Neither
     // these keys nor the checked type IDs are written into archives.
     copies: HashMap<(usize, Type, Type), Value>,
@@ -3072,6 +3087,7 @@ impl<'a> HotMigration<'a> {
             previous,
             next,
             schemas,
+            class_owners: Default::default(),
             copies: HashMap::new(),
             dropped: Vec::new(),
             defaults: 0,
@@ -3262,7 +3278,16 @@ impl<'a> HotMigration<'a> {
             | (Type::Weak(_), Value::WeakRc(_) | Value::WeakArc(_)) => {
                 // Cloning shares the old allocation; the tag alone cannot
                 // justify a new payload type, even for numeric widening.
-                if !self.schemas.same_handle_type(self.previous, self.next, prior, ty) {
+                let same = self.schemas.same_handle_type(self.previous, self.next, prior, ty);
+                if let Some(class) = crate::hot_schema::class_handle::key(prior)
+                    .or_else(|| crate::hot_schema::class_handle::key(ty))
+                {
+                    if !same || !self.class_owners.accepts(self.previous, class, old) {
+                        return Err(format!(
+                            "`{path}`: incompatible hot class handle {prior} -> {ty}; load cold"
+                        ));
+                    }
+                } else if !same {
                     return Err(format!(
                         "`{path}`: incompatible hot handle type: {prior} -> {ty}"
                     ));
