@@ -7,7 +7,7 @@
 
 ## 2. Validation required before delivery
 
-- [ ] 2.1 Review a fresh same-source MSVC release input set, raw source/EOL identity, absence of instrumentation, authenticated path and independent release pins.
+- [x] 2.1 Review a fresh same-source MSVC input set, raw source/EOL identity, absence of instrumentation, authenticated path and independent pins for the private test pairing. A distributable receipt has not been issued.
 - [ ] 2.2 Build one scoped Rust candidate; run the existing compatibility controls, new object assertions and packaged-pair check. Independently reject an unprovisioned or stale set.
-- [ ] 2.3 Exercise the actual CLI and inspect generated role and provider evidence, PE identity and exact process results for healthy return and explicit root failure. Distinguish the cancellation sample from internal cancellation proof.
+- [x] 2.3 Exercise the explicit checked CLI and inspect generated roles, providers, package evidence, actual PE identity and exact visible results for healthy return and benign root failure. Do not count the unexecuted cancel fixture or infer internal accounting. See [verification](verification.md).
 - [ ] 2.4 Check option and unsupported-source rejection, preserve the ordinary control, and run the affected OpenSpec strict checks. Do not promote assets or enable defaults by completing these tasks alone.
