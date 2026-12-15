@@ -1,0 +1,63 @@
+// Zone batch slots from two existing unsigned counter representations.
+fn allow_batch(ok: bool, n: int64) -> Result<int64, int32> {
+    if (ok) {
+        return Result.Ok(n);
+    }
+    return Result.Err(-23);
+}
+
+fn stop_batch(stop: bool, n: int64) -> Result<int64, int32> {
+    if (stop) {
+        return Result.Err(-23);
+    }
+    return Result.Ok(n);
+}
+
+fn collect_u32(lo: uint32, end: uint32, fail_at: uint32) -> Result<int64, int32> {
+    var running: Arc<int64> = Arc.New(5000000000);
+    for i in lo..end {
+        let batch: Rc<int64> = Rc.New(7000000000);
+        let prior = running.Downgrade();
+        running = Arc.New(running.Get() + 2000000000);
+        AssertEq(prior.StrongCount(), 0);
+        let accepted = Result.Try(allow_batch(i != fail_at, running.Get() + batch.Get()));
+        AssertEq(accepted, running.Get() + batch.Get());
+    }
+    return Result.Ok(running.Get());
+}
+
+fn collect_u64(lo: uint64, end: uint64, fail_at: uint64) -> Result<int64, int32> {
+    var running: Arc<int64> = Arc.New(5000000000);
+    for i in lo..end {
+        let batch: Rc<int64> = Rc.New(7000000000);
+        let prior = running.Downgrade();
+        running = Arc.New(running.Get() + 2000000000);
+        AssertEq(prior.StrongCount(), 0);
+        let accepted = Result.Try(stop_batch(fail_at == i, running.Get() + batch.Get()));
+        AssertEq(accepted, running.Get() + batch.Get());
+    }
+    return Result.Ok(running.Get());
+}
+
+fn main() {
+    let complete: Result<int64, int32> = Result.Ok(11000000000);
+    let err: Result<int64, int32> = Result.Err(-23);
+    let empty: Result<int64, int32> = Result.Ok(5000000000);
+
+    let first32: uint32 = 4294967292;
+    let stop32: uint32 = 4294967293;
+    let limit32: uint32 = 4294967295;
+    Assert(collect_u32(first32, limit32, limit32) == complete);
+    Assert(collect_u32(first32, limit32, stop32) == err);
+    Assert(collect_u32(limit32, limit32, limit32) == empty);
+    Assert(collect_u32(limit32, first32, first32) == empty);
+
+    let first64: uint64 = 9223372036854775807;
+    let stop64: uint64 = 9223372036854775808;
+    let limit64: uint64 = 9223372036854775810;
+    Assert(collect_u64(first64, limit64, limit64) == complete);
+    Assert(collect_u64(first64, limit64, stop64) == err);
+    Assert(collect_u64(limit64, limit64, limit64) == empty);
+    Assert(collect_u64(limit64, first64, first64) == empty);
+    Io.Println("processed unsigned zone batches");
+}

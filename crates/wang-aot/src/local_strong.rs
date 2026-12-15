@@ -6,6 +6,8 @@ use wang_core::ast::{AssignOp, Block as SourceBlock, ExprId, Stmt};
 use wang_core::types::{InlineSum, IntTy};
 
 mod result;
+mod unsigned_range;
+use self::unsigned_range::UnsignedRange;
 #[cfg(test)]
 mod range_result_tests;
 
@@ -13,6 +15,7 @@ mod range_result_tests;
 enum RangeContext {
     Outside,
     Single,
+    Unsigned(LoopId),
     Unsupported,
 }
 
@@ -68,18 +71,30 @@ impl Plan {
         if f.is_async || f.is_extern || f.is_pub || f.dll.is_some() || is_method_key(&f.key)
             || !f.annotations.is_empty() || !f.type_params.is_empty() || f.generic_instance.is_some()
             || !f.take_params.is_empty() || !f.mutable_params.is_empty()
-            || !f.params.iter().all(|(_, t)| scalar(t))
             || !(f.ret == Type::Void || scalar(&f.ret) || weak(&f.ret) || output.is_some())
             || p.may_unwind_fallible_task(&f.key) || p.continuation(&f.key).is_some()
         {
             return None;
         }
-        let mut scan = Scan { p, module: f.module, output, result_binds: 0, locals: vec![], plan: Plan::default() };
-        scan.block(f.body.as_ref()?, body, RangeContext::Outside)?;
+        let source = f.body.as_ref()?;
+        let unsigned = if f.params.iter().all(|(_, ty)| scalar(ty)) {
+            None
+        } else {
+            // No new ABI or scalar rule: only a private Result frame with an
+            // identified unsigned site can account for non-scalar formals.
+            output?;
+            Some(UnsignedRange::checked(p, f, source, body)?)
+        };
+        let mut scan = Scan {
+            p, module: f.module, output, result_binds: 0, locals: vec![], plan: Plan::default(),
+            unsigned, unsigned_checked: false,
+        };
+        scan.block(source, body, RangeContext::Outside)?;
         // Not a worker reachability certificate. Exclude images with possible
         // task/callback dispatch rather than inferring provenance from a name.
         if scan.plan.writes.is_empty()
             || (output.is_some() && scan.result_binds != 1)
+            || (unsigned.is_some() && !scan.unsigned_checked)
             || p.resolutions.iter().any(|r| matches!(r, Res::FnRef { .. })
                 || matches!(r, Res::Builtin { name } if name.starts_with("Task.Launch")))
             || p.functions.values().any(|other| other.is_async || other.body.as_ref().is_some_and(spawns))
@@ -101,6 +116,8 @@ struct Scan<'a> {
     result_binds: usize,
     locals: Vec<(&'a str, ExprId, bool)>,
     plan: Plan,
+    unsigned: Option<UnsignedRange>,
+    unsigned_checked: bool,
 }
 
 impl<'a> Scan<'a> {
@@ -211,7 +228,7 @@ impl<'a> Scan<'a> {
                 (Stmt::Let { name, mutable: false, init, .. },
                  Statement::PropagateResult { success, operand, plan }) if range != RangeContext::Unsupported =>
                 {
-                    self.live_result_bind(init, name, success, operand, *plan)?;
+                    self.live_result_bind(init, name, success, operand, *plan, range)?;
                 }
                 (Stmt::Assign { op: AssignOp::Set, target, value, .. }, Statement::Assign(s))
                     if target.id == s.target.id && value.id == s.rhs.id => self.replace(s)?,
@@ -226,9 +243,8 @@ impl<'a> Scan<'a> {
                     if let Some(other) = if_false { self.block(else_block.as_ref()?, other, range)?; }
                 }
                 (Stmt::For { var, start, end, body: inner, .. },
-                 Statement::Range { binding, bounds, body, .. })
-                    if var == binding && !self.locals.iter().any(|(s, _, _)| *s == binding.as_str())
-                        && self.copied(&bounds.start) && self.copied(&bounds.end) =>
+                 Statement::Range { id, binding, bounds, body })
+                    if var == binding && !self.locals.iter().any(|(s, _, _)| *s == binding.as_str()) =>
                 {
                     // Use the paired checked operands, never an inferred width
                     // from the range variable name or its body consumers.
@@ -239,7 +255,16 @@ impl<'a> Scan<'a> {
                     {
                         return None;
                     }
-                    self.block(inner, body, range.enter(integer))?;
+                    let next = if range == RangeContext::Outside
+                        && self.unsigned.is_some_and(|proof| proof.bounds(*id, bounds))
+                    {
+                        RangeContext::Unsigned(*id)
+                    } else if self.copied(&bounds.start) && self.copied(&bounds.end) {
+                        range.enter(integer)
+                    } else {
+                        return None;
+                    };
+                    self.block(inner, body, next)?;
                 }
                 (Stmt::Block(inner), Statement::Scope(child)) => self.block(inner, child, range)?,
                 (Stmt::Return { value: Some(ast), .. }, Statement::Return(Some(e)))
