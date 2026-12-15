@@ -1957,18 +1957,16 @@ extern fs_handle CreateEventA(fs_ptr attributes, fs_bool manual, fs_bool signall
 extern fs_bool SetEvent(fs_handle handle);
 extern fs_dword WaitForSingleObject(fs_handle handle, fs_dword ms);
 extern fs_u64 GetTickCount64(void);
+/* Non-null only while this exact reactor generation accepts queue pulses. */
 static fs_handle fs_deadline_signal;
-static fs_handle fs_deadline_thread;
-
-/* Only after the former service has left the heap gate permanently. Holding
- * that gate while joining prevents even transient overlap of generations. */
-static void fs_deadline_join_stopped(void) {
-    if (fs_deadline_signal == 0 && fs_deadline_thread != 0) {
-        WaitForSingleObject(fs_deadline_thread, 0xffffffffu);
-        CloseHandle(fs_deadline_thread);
-        fs_deadline_thread = 0;
-    }
-}
+#define FS_DEADLINE_REAP_WAIT_MS 3000u
+typedef enum {
+    FS_DEADLINE_REAP_CLEAR,
+    FS_DEADLINE_REAP_BUSY,
+    FS_DEADLINE_REAP_HELD
+} FsDeadlineReap;
+static FsDeadlineReap fs_deadline_reap_idle(void);
+static int fs_deadline_physically_empty_locked(void);
 
 #if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
 static fs_handle fs_local_io_port;
@@ -1989,17 +1987,48 @@ static void fs_local_io_join_stopped(void) {
 #endif
 
 void wang_task_drain(void) {
+    int waiting_for_retirement = 0;
+    fs_u64 retirement_started = 0;
     for (;;) {
         fs_heap_enter();
-        fs_i64 remaining = fs_pending_workers;
-        if (remaining == 0 && fs_deadline_signal == 0) fs_deadline_join_stopped();
-        else if (fs_deadline_signal != 0) ++remaining;
+        int working = fs_pending_workers != 0 || fs_deadline_signal != 0;
 #if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
-        if (remaining == 0 && fs_local_io_port == 0) fs_local_io_join_stopped();
-        else if (fs_local_io_port != 0) ++remaining;
+        if (!working && fs_local_io_port == 0) fs_local_io_join_stopped();
+        else if (fs_local_io_port != 0) working = 1;
 #endif
         fs_heap_leave();
-        if (!remaining) return;
+        if (working) {
+            waiting_for_retirement = 0;
+        } else {
+            if (!waiting_for_retirement) {
+                retirement_started = GetTickCount64();
+                waiting_for_retirement = 1;
+            }
+            FsDeadlineReap result = fs_deadline_reap_idle();
+            if (result == FS_DEADLINE_REAP_CLEAR) {
+                /* Recheck after leaving G for OS work: a new active timer or
+                 * another worker must not be skipped across that window. */
+                fs_heap_enter();
+                int empty = fs_pending_workers == 0 && fs_deadline_physically_empty_locked();
+#if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
+                empty = empty && !fs_local_io_port; /* preserve the independent probe drain contract */
+#endif
+                fs_heap_leave();
+                if (empty) return;
+                waiting_for_retirement = 0;
+                continue;
+            }
+            if (result == FS_DEADLINE_REAP_HELD ||
+                GetTickCount64() - retirement_started >= 2u * FS_DEADLINE_REAP_WAIT_MS) {
+                /* The existing standalone drain ABI is void. Do not return
+                 * a successful root result on unknown physical retirement.
+                 * This is process failure, not a successful handle receipt. */
+                const char *message = "wang: deadline service retirement unproved\n";
+                fs_write_to(FS_STD_ERROR, message, wang_strlen(message));
+                ExitProcess(1);
+                return;
+            }
+        }
         Sleep(1);
     }
 }
