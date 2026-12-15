@@ -143,7 +143,7 @@ fn load_mode(
         application_root: root.clone(),
         local_only: mode == LoadMode::LocalOnly,
         selections: manifest::Selections::default(),
-        native_locks: (mode != LoadMode::StableIdentity).then(BTreeMap::new),
+        native_locks: BTreeMap::new(),
         diagnostics: Vec::new(),
         files: Vec::new(),
         watch_paths: Vec::new(),
@@ -182,8 +182,8 @@ fn load_mode(
         manifests: std::mem::take(&mut loader.manifests),
         locked,
     });
-    let snapshots = loader.native_locks.take().filter(|_| mode == LoadMode::ConfigSnapshot);
-    let consumed_configs = snapshots.map(|locks| {
+    let consumed_configs = (mode == LoadMode::ConfigSnapshot).then(|| {
+        let locks = &loader.native_locks;
         let mut configs: Vec<_> = std::mem::take(&mut loader.manifests).into_iter().map(|(root, manifest)| {
             let lock_digest = locks[&root].as_ref().map(|(_, digest)| *digest);
             let path_manifest_digest = loader.source_watch.as_ref()
@@ -213,7 +213,9 @@ struct Loader<'a> {
     application_root: PathBuf,
     local_only: bool,
     selections: manifest::Selections,
-    native_locks: Option<NativeLocks>,
+    // Keep the validated input, including absence, for both ordinary and
+    // read-only identity resolution. Only config snapshots export digests.
+    native_locks: NativeLocks,
     diagnostics: Vec<Diagnostic>,
     files: Vec<PathBuf>,
     watch_paths: Vec<PathBuf>,
@@ -619,22 +621,31 @@ impl<'a> Loader<'a> {
     }
 
     fn validate_lock(&mut self, root: &Path) -> Result<(), String> {
-        if let Some(locks) = &mut self.native_locks {
-            let input = manifest::read_lock(root)?.map(|(lock, text)| {
-                (lock, Sha256::digest(text.as_bytes()).into())
-            });
-            locks.insert(root.to_owned(), input);
-            Ok(())
-        } else {
-            manifest::validate_lock(root)
-        }
+        let input = manifest::read_lock(root)?.map(|(lock, text)| {
+            (lock, Sha256::digest(text.as_bytes()).into())
+        });
+        self.native_locks.insert(root.to_owned(), input);
+        Ok(())
     }
 
     fn resolve_dependency(
         &mut self, root: &Path, name: &str, dep: &manifest::Dependency,
     ) -> Result<PathBuf, String> {
+        let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let app = self.native_locks.get(&self.application_root)
+            .ok_or("missing application lock input")?.as_ref().map(|(lock, _)| lock);
+        let transitive = key != self.application_root;
+        let parent = if transitive {
+            self.native_locks.get(&key)
+                .ok_or("checked source is missing its package lock input")?.as_ref().map(|(lock, _)| lock)
+        } else {
+            None
+        };
         if let Some(locked) = &mut self.locked {
-            let (root, pin) = manifest::identity_lock::resolve(root, name, dep)?;
+            // A missing transitive parent lock is NOT an invitation to use
+            // the application's pin as authority for that dependency.
+            let (declaring, constraint) = if transitive { (parent, app) } else { (app, None) };
+            let (root, pin) = manifest::identity_lock::resolve(root, name, dep, declaring, constraint)?;
             if let Some(pin) = pin {
                 if locked.insert(root.clone(), pin.clone()).is_some_and(|previous| previous != pin) {
                     return Err(format!("conflicting locked identities for dependency {name}"));
@@ -642,16 +653,7 @@ impl<'a> Loader<'a> {
             }
             Ok(root)
         } else {
-            let locks = self.native_locks.as_ref().ok_or("missing package lock snapshots")?;
-            let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-            let app = locks.get(&self.application_root).ok_or("missing application lock input")?;
-            let parent = if key == self.application_root {
-                None
-            } else {
-                let input = locks.get(&key).ok_or("checked source is missing its package lock input")?;
-                input.as_ref().map(|(lock, _)| lock)
-            };
-            self.selections.load(root, name, dep, app.as_ref().map(|(lock, _)| lock), parent)
+            self.selections.load(root, name, dep, app, parent)
         }
     }
 

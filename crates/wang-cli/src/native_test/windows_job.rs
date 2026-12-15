@@ -217,6 +217,10 @@ pub(super) struct Image<'a> {
     pub tail: &'a str,
     pub cwd: Option<&'a Path>,
     pub environment: Option<&'a [u16]>,
+    // Only the offline CLI fixture supervises nested Git commands. Generated
+    // test images must still outlive all of their descendants.
+    #[cfg(test)]
+    pub nested_git: bool,
 }
 
 impl<'a> Image<'a> {
@@ -226,6 +230,8 @@ impl<'a> Image<'a> {
             tail: "",
             cwd: None,
             environment: None,
+            #[cfg(test)]
+            nested_git: false,
         }
     }
 
@@ -361,6 +367,8 @@ impl<'a> Image<'a> {
             stdout,
             stderr,
             buf: vec![0; 64 * 1024],
+            #[cfg(test)]
+            nested_git: self.nested_git,
         };
         let mut issues = Vec::new();
         if let Err(e) = child.drive(thread, root_id, budget) {
@@ -370,6 +378,12 @@ impl<'a> Image<'a> {
             }
         }
         let status = child.reap(&mut issues);
+        #[cfg(test)]
+        if self.nested_git {
+            eprintln!("git-fixture pid={root_id} exit={:?} stdout_eof={} stderr_eof={} active={:?} issues={issues:?}",
+                status.as_ref().and_then(ExitStatus::code), child.stdout.done, child.stderr.done,
+                child.job.active());
+        }
         Ok(Capture {
             status,
             stdout: child.stdout.bytes,
@@ -385,6 +399,8 @@ struct Running {
     stdout: Stream,
     stderr: Stream,
     buf: Vec<u8>,
+    #[cfg(test)]
+    nested_git: bool,
 }
 
 impl Running {
@@ -444,6 +460,29 @@ impl Running {
                     budget.map_or(POLL, |d| POLL.min(d.saturating_sub(start.elapsed()))),
                 );
             }
+        }
+        #[cfg(test)]
+        if self.nested_git {
+            // Dependency checks own nested Git processes. Bound this one drain
+            // by BOTH the original execution deadline and a two-second cap.
+            let drain = Instant::now();
+            let at_exit = self.job.active()?;
+            let limit = budget.unwrap_or(CLEANUP);
+            loop {
+                let left = limit.saturating_sub(start.elapsed())
+                    .min(CLEANUP.saturating_sub(drain.elapsed()));
+                if left.is_zero() {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut,
+                        format!("nested Git drain timed out (active at root: {at_exit})")));
+                }
+                if self.job.active()? == 0 && self.stdout.done && self.stderr.done {
+                    break;
+                }
+                if !self.pump()? {
+                    std::thread::sleep(POLL.min(left));
+                }
+            }
+            eprintln!("git-fixture pid={root_id} active_at_root={at_exit} drain_ms={}", drain.elapsed().as_millis());
         }
         // Do not wait on EOF behind a surviving writer. The file owns all
         // descendants and the generated image is required to outlive them.

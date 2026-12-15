@@ -1,7 +1,7 @@
 //! Strict read-only Git provenance for durable queries; regular resolution
 //! retains its historical cache/lock behavior.
 
-use super::{load_lock, package_cache_dir, resolve_dependency, Dependency};
+use super::{graph, is_commit_id, package_cache_dir, resolve_dependency, Dependency, LockFile};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -66,6 +66,8 @@ pub(crate) fn resolve(
     parent: &Path,
     name: &str,
     dependency: &Dependency,
+    declaring: Option<&LockFile>,
+    application: Option<&LockFile>,
 ) -> Result<(PathBuf, Option<LockedGit>), String> {
     if dependency.path.is_some() {
         return resolve_dependency(parent, dependency).map(|root| (root, None));
@@ -76,7 +78,7 @@ pub(crate) fn resolve(
         .ok_or("dependency needs either git or path")?;
     let origin_id =
         origin(declared).ok_or("stable identity requires a credential-free HTTPS Git origin")?;
-    let lock = load_lock(parent)?
+    let lock = declaring
         .ok_or_else(|| format!("dependency {name} requires an existing wang.lock pin"))?;
     let pin = lock.git_entry(name, declared)?
         .ok_or_else(|| format!("dependency {name} is not pinned by this wang.lock"))?;
@@ -89,13 +91,16 @@ pub(crate) fn resolve(
     let commit = pin
         .commit
         .as_ref()
-        .filter(|hex| {
-            matches!(hex.len(), 40 | 64)
-                && hex
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
+        .filter(|hex| is_commit_id(hex))
         .ok_or_else(|| format!("dependency {name} requires a full lowercase Git commit pin"))?;
+
+    // Compare the raw declaration, not the normalized origin used in IDs.
+    // No optional row can replace the mandatory declaring lock above.
+    if graph::select(application, name, declared)?
+        .is_some_and(|row| row.commit.as_ref() != Some(commit))
+    {
+        return Err(graph::conflict(name));
+    }
 
     // Do not clone, fetch, update refs, replace the worktree, or fall back to
     // the declared tag. The normal package resolver is not a query primitive.

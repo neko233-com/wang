@@ -486,10 +486,6 @@ pub(crate) fn read_lock(root: &Path) -> Result<Option<(LockFile, String)>, Strin
     Ok(Some((lock, text)))
 }
 
-pub(crate) fn validate_lock(root: &Path) -> Result<(), String> {
-    load_lock(root).map(|_| ())
-}
-
 fn git_head(repo: &Path) -> Result<String, String> {
     let output = Command::new("git")
         .arg("-C")

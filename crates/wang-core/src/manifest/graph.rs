@@ -29,11 +29,11 @@ pub(crate) struct Selections {
     by_key: HashMap<(String, String), PathBuf>,
 }
 
-fn conflict(name: &str) -> String {
+pub(super) fn conflict(name: &str) -> String {
     format!("conflicting wang.lock pins for dependency {name}; align the application and declaring package locks")
 }
 
-fn select<'a>(
+pub(super) fn select<'a>(
     lock: Option<&'a LockFile>,
     name: &str,
     origin: &str,
