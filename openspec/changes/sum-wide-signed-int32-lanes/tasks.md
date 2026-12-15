@@ -6,6 +6,8 @@
 
 ## 2. Evidence
 
-- [ ] Run only the new three named checker tests and one Win64 AOT structural test.
-- [ ] Verify the same healthy fixture in source VM, a no-source ABI 2 archive and a real default no-plugins Win64 PE.
-- [ ] Validate the dedicated change and record actual passing scopes.
+- [x] Run only the new three named checker tests and one Win64 AOT structural test.
+- [x] Verify the same healthy fixture in source VM, a no-source ABI 2 archive and a real default no-plugins Win64 PE.
+- [x] Validate the dedicated change and record actual passing scopes.
+
+See the [W77 local evidence](../../../docs/windows-w77-validation.md) for actual scope and receipts.

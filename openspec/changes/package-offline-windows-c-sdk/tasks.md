@@ -5,9 +5,11 @@
 
 ## Verification
 
-- [ ] Run the isolated inert fixture; confirm deterministic bytes and fail-closed cells.
-- [ ] Validate the scoped change; canonical distribution adoption is separate.
-- [ ] From one genuine approved producer, package twice and compare exact ZIP bytes.
-- [ ] Extract only the fixed entries and build/run the C smoke against the extracted SDK.
+- [x] Run the isolated inert fixture; confirm deterministic bytes and fail-closed cells.
+- [x] Validate the scoped change; canonical distribution adoption is separate.
+- [x] From one genuine approved producer, package twice and compare exact ZIP bytes.
+- [x] Extract only the fixed entries and build/run the C smoke against the extracted SDK.
 
-No test has been run from this source-only candidate.
+The real SDK was checked locally on Windows x64. Installer and release verification remain separate.
+
+See the [W77 local evidence](../../../docs/windows-w77-validation.md) for actual scope and receipts.
