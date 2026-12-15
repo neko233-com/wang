@@ -39,4 +39,36 @@ The four executable/dep-info pairs were selected from the actual Cargo compiler-
 
 Both offline validations exited 0 within their 20 s limits and wrote no stderr. All three Jobs used pre-resume enrollment, complete streams and natural ActiveProcesses = 0. SHA-256 of `cold-local-interface-strict-21fea068/sha256.txt`: `BCD6D9AEF713AE8DDABDB8A2B6FEF818311FDAADB29A25E056858AF491A5D5BF`.
 
-This checks dependency readiness for a tracked local dispatch, not dynamic calls outside that proof or full nullability. No CLI, archive, PE, reflection or host execution was included.
+This checks dependency readiness for a tracked local dispatch, not dynamic calls outside that proof or full nullability. The focused checker and VM pass above did not include CLI, archive, PE, reflection or host execution.
+
+## Measured consumers on the combined Windows candidate
+
+Combined source `dd9ab5c51c3ecba12595aedafb73c23c7d5a69c5`, tree `47fba27a94b486774d28b1bfd0933fbeede17f82`. The twelve N5 paths match the independently checked source and receipt. The shared Cargo producer reported a fresh default `wang` binary and fresh core/AOT units. The aggregate dep-info was stale or incomplete and was not accepted as evidence; the consumer preflight matched the actual units, Cargo compiler-artifact records and frozen runtime objects instead.
+
+Only the same healthy fixture was copied as `main.wang`. The five invocations were:
+
+1. `wang run main.wang` (source VM).
+2. `wang build-lib main.wang -o program.wanglib`.
+3. `wang build-bin main.wang --no-plugins -o native` (self-linked Windows AMD64 PE).
+4. `wang run program.wanglib` from a new directory containing only the byte-identical archive. Its `wanglib/1` ABI was 2, with a single `main.wang` module carrying the exact source and no external links.
+5. The linked `main.exe` from a distinct directory containing only the executable, with no external compiler override or plugin.
+
+All five exited 0 within the 20 s budgets (30 s for link), with both EOFs and no forced stop. The PE briefly had one Job member at root exit; it reached natural ActiveProcesses = 0 before cleanup. Source, cold and PE each emitted the same nine stdout bytes `23\n64\n33\n`. Only the cold run had stderr, exactly `[wanglib] installed main v0.1.0 (1 module(s), entry main.wang)\n`. No checker-only refusal was run, and the original 19 tests and strict selectors were not repeated.
+
+| Frozen input or result | SHA-256 |
+|---|---|
+| Shared `wang.exe` | `1CA12B11B49A6FE3B3638B974903206A3A4A38A5AC86D25A8CB6F4EFD5167E32` |
+| Actual CLI unit `.d` | `ECDD751832559668AED6CA2158DFC885F947381E5E0481387BDE357CD694B2A2` |
+| Actual core unit `.d` | `7E577FB480DD6C8D87485A63453EFB37C755E887672C80C324B1F5713A2D196B` |
+| Actual AOT unit `.d` | `76B283A5B2921F0766E9BB122911FE64B515F27EDBCFCCBA3425AEADFBCCD6A1` |
+| Producer artifact map | `C3087563AA2EABF4AC6133E55932B111A94DC416A742D29515AA5CF69DA24EFE` |
+| Partial producer receipt (unit provenance only) | `D29328E7BC8FDAF159BF8B510929058E4AE8E2D6F7209E5160239B5AB24A6EB8` |
+| Original and isolated ABI 2 archive | `B6F27F2FE480C014B96DABDC541E0CB577888B93FB9DFFAF2F492AC96F4168EF` |
+| Linked and executed `main.exe` | `B3971AFE0EA21DDE7B1A831C5BF0DFFA151F2F7B4AF258F75A65FA5F3FC3A603` |
+| Native pack manifest | `4C6ED8A7CB0A5595BA592EA98166FDA72D17FA9E3572731189B76DEE341EB903` |
+| Each execution's exact stdout | `8137605D3D5E59454666CA0DF1902C7EF3CEB7A61C632FAF28F1203A6EECE790` |
+| Cold stderr | `E7D3515F7FAA0A7FDF779314405B9E8243DB6045C2D9A13818F80EF279927825` |
+| Consumer harness using actual unit deps | `41A1E2EF3386C52691F6A4FF6598582174B0C7D88E56D8739346EE9CA42D700E` |
+| `cold-local-interface-accept-dd9ab5c51c/sha256.txt` | `EB3F815C237F5BFC6BB733E8B3BCD2B97FCBFF1BC365AFA7200CBA264750A256` |
+
+This extends evidence to the supported healthy local-interface dispatch on Windows, not to arbitrary dynamic initialization effects, reflection, host APIs or all nullability.
