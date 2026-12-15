@@ -7,6 +7,9 @@ use crate::checker::CheckedProject;
 use crate::types::IntTy;
 use crate::{Diagnostic, Type};
 
+mod configured;
+pub use configured::{ConfigSlot, ConfiguredRequestService, PreparedConfiguredRequest};
+
 struct Published {
     generation: Generation,
     checked: Candidate,

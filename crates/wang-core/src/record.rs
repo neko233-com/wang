@@ -356,6 +356,36 @@ pub fn import(project: &CheckedProject, expected_id: &str, bytes: &[u8]) -> Resu
     }))
 }
 
+/// A checked configuration projection carries neither a VM object nor a borrow.
+pub(crate) enum ConfigScalar {
+    Bool(bool),
+    I64(i64),
+}
+
+/// Validate the entirety of the exact record before selecting caller-bound
+/// numeric IDs. Reuse the actual wire decoder; do not construct a class.
+pub(crate) fn project_configuration(
+    project: &CheckedProject,
+    id: &str,
+    bytes: &[u8],
+    ids: &[u32],
+) -> Result<(u32, Vec<ConfigScalar>), String> {
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err("record exceeds the byte limit".into());
+    }
+    let (_, schema) = select(project, id)?;
+    let fields = decode_fields(&schema, bytes, true)?;
+    let selected = ids.iter().map(|&id| {
+        let field = schema.fields.get(&id).ok_or_else(|| format!("configuration field {id} is not active"))?;
+        match (field.ty, fields.get(field.name)) {
+            (Type::Bool, Some(Value::Bool(value))) => Ok(ConfigScalar::Bool(*value)),
+            (Type::Int(IntTy::I64), Some(Value::Int(value))) => Ok(ConfigScalar::I64(*value)),
+            _ => Err(format!("configuration field {id} must be bool or int64")),
+        }
+    }).collect::<Result<Vec<_>, _>>()?;
+    Ok((schema.version, selected))
+}
+
 // Ordinary import permits compatible older records and checks missing fields
 // in declaration order above. Both migration inputs require the exact version
 // and every active ID, including IDs the next release will retire.

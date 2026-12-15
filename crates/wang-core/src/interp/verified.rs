@@ -23,7 +23,10 @@ enum Intake {
     RequestService,
 }
 
-pub use request::{PreparedRequestSource, RequestRetirement, VerifiedRequest, VerifiedRequestService};
+pub use request::{
+    ConfigSlot, ConfiguredRequestService, PreparedConfiguredRequest, PreparedRequestSource,
+    RequestRetirement, VerifiedRequest, VerifiedRequestService,
+};
 pub use scalar::Scalar;
 pub use snapshot::TrustedSnapshot;
 
