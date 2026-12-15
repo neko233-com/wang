@@ -10,7 +10,7 @@ use crate::host::StdHost;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 use super::{root_eligibility::Eligibility, FnDef, PublicationPhase, RuntimeError, Value};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-use crate::scheduler::ordinary_ownership::{CloseScope, Ledger};
+use crate::scheduler::{ordinary_join_observation::JoinStats, ordinary_ownership::{CloseScope, Ledger}};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 use std::time::Duration;
 
@@ -111,9 +111,12 @@ impl<'p> FreshCli<'p> {
 
     fn arm(mut self) -> Result<Root<'p, &'p FnDef>, Self> {
         let Some(entry) = self.eligible() else { return Err(self); };
-        let (close, authority) = Ledger::fresh_cli_scope(self.project.globals.is_empty());
+        let global_free = self.project.globals.is_empty();
+        let join_stats = (global_free && std::env::var("WANG_JOIN_STATS").as_deref() == Ok("1"))
+            .then(|| Arc::new(JoinStats::default()));
+        let (close, authority) = Ledger::fresh_cli_scope(global_free, join_stats.clone());
         self.vm.ordinary_owner = Some(authority);
-        Ok(Root { vm: self.vm, project: self.project.as_ref(), state: entry, close })
+        Ok(Root { vm: self.vm, project: self.project.as_ref(), state: entry, close, join_stats })
     }
 }
 
@@ -128,6 +131,7 @@ struct Root<'p, State> {
     project: &'p CheckedProject,
     state: State,
     close: CloseScope,
+    join_stats: Option<Arc<JoinStats>>,
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -146,7 +150,8 @@ impl<'p> Root<'p, &'p FnDef> {
     fn invoke(mut self) -> Root<'p, Result<Value, RuntimeError>> {
         let outcome = self.vm.invoke_main(self.state, PublicationPhase::OneShotMain);
         self.vm.ordinary_owner = None;
-        Root { vm: self.vm, project: self.project, state: outcome, close: self.close }
+        Root { vm: self.vm, project: self.project, state: outcome, close: self.close,
+            join_stats: self.join_stats }
     }
 }
 
@@ -154,7 +159,13 @@ impl<'p> Root<'p, &'p FnDef> {
 impl Root<'_, Result<Value, RuntimeError>> {
     fn finish(mut self, grace: Duration) -> Result<i32, FreshCliFailure> {
         match self.state {
-            Ok(value) => Ok(self.vm.finish_main_success(value)),
+            Ok(value) => {
+                let code = self.vm.finish_main_success(value);
+                if let Some(stats) = self.join_stats {
+                    stats.write_summary();
+                }
+                Ok(code)
+            }
             Err(error) => {
                 let original = error.diagnostic(self.project);
                 let drained = self.close.on_error(original, grace);
