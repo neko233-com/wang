@@ -1,4 +1,4 @@
-struct Entry {
+struct entry {
     id: uint32;
     owner: Arc<int64>;
 }
@@ -8,6 +8,6 @@ fn build() -> Arc<int64> {
 }
 
 fn main() {
-    let x = new Entry { id: 7, owner: build() };
+    let x = new entry { id: 7, owner: build() };
     Io.Println(x.id);
 }
