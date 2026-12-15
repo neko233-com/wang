@@ -727,6 +727,11 @@ A reachable synchronous interface call on a lexical local tracked from a fully c
 - **WHEN** the tracked implementations only read already initialized globals on reachable edges
 - **THEN** initialization remains valid and runtime dispatch still chooses the actual object's method
 
+#### Scenario: Choose an interface local with a Boolean value match
+- **WHEN** a cold helper's interface local receives a checked exhaustive Boolean match with two unguarded arms, and each reachable arm is a complete checked class literal with scalar literal fields
+- **THEN** only exact implemented classes from the reachable arms contribute method read edges; a proven Boolean value can exclude only the arm it cannot take
+- **AND** the existing subject and operand reads still precede dispatch, and a guarded shape or any unproved reachable arm adds no new receiver fact
+
 ### Requirement: Source-owned global callbacks in cold sequence queries
 
 A reachable checked sequence query MUST include the exact synchronous source target of a proved immutable non-hot function global, or an earlier same-type immutable alias, once that slot is initialized. The checker MUST distinguish a proved invocation, no invocation and an unproven invocation. This step does not forbid unrelated opaque calls or extend native callback support.
