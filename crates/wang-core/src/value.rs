@@ -230,8 +230,11 @@ const _: () = assert!(std::mem::size_of::<LocalRcOption>() <= std::mem::size_of:
 #[derive(Clone, Debug)]
 pub struct OwnedRecord {
     pub(crate) binding: crate::ast::ExprId,
+    // Rust drops struct fields in declaration order: retire the upper
+    // member before the optional lower one, even for identical handles.
     pub(crate) tag: u32,
     pub(crate) owner: Arc<Mutex<Shared>>,
+    pub(crate) first: Option<Arc<Mutex<Shared>>>,
 }
 
 #[derive(Clone, Debug)]

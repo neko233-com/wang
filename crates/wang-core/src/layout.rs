@@ -68,6 +68,14 @@ pub(crate) fn arc_i64(ty: &Type) -> bool {
     matches!(ty, Type::Arc(payload) if **payload == Type::Int(IntTy::I64))
 }
 
+/// Exactly two checked owner masks. Bit i is a strong reference at word 2*i;
+/// equal-width POD data never carries either permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnerShape {
+    Tagged = 0b10,
+    Pair = 0b11,
+}
+
 /// A proved interval within the private four-word carrier. Its range is not a
 /// byte-storage API; neither backend may reinterpret a different layout here.
 #[derive(Debug, Clone, Copy)]
@@ -97,7 +105,9 @@ impl ValueSlot {
             (ValueFieldKind::UInt64, Type::UInt(UIntTy::U64)) => {
                 self.start % 2 == 0 && self.words().len() == 2
             }
-            (ValueFieldKind::OwnedArcI64, _) => self.words() == (2..4) && arc_i64(ty),
+            (ValueFieldKind::OwnedArcI64, _) => {
+                matches!((self.start, self.end), (0, 2) | (2, 4)) && arc_i64(ty)
+            }
             (ValueFieldKind::Record, Type::Struct(_)) => true,
             _ => false,
         }
@@ -171,6 +181,26 @@ pub struct ValueLayout {
 }
 
 impl ValueLayout {
+    /// The source declaration is constrained when computing the layout. Recheck
+    /// each interval and concrete type here before authorizing any ownership op.
+    pub(crate) fn owner_shape(&self) -> Option<OwnerShape> {
+        let [first, last] = self.fields.as_slice() else { return None };
+        if (self.size, self.align) != (16, 8)
+            || (last.offset, last.size, last.align) != (8, 8, 8)
+            || last.register.words() != (2..4)
+            || !matches!(last.checked_slot(&last.declared)?.kind, ValueFieldKind::OwnedArcI64)
+            || first.offset != 0
+        {
+            return None;
+        }
+        let low = first.checked_slot(&first.declared)?;
+        match (low.kind, first.size, first.align) {
+            (ValueFieldKind::UInt32, 4, 4) if low.words() == (0..1) => Some(OwnerShape::Tagged),
+            (ValueFieldKind::OwnedArcI64, 8, 8) if low.words() == (0..2) => Some(OwnerShape::Pair),
+            _ => None,
+        }
+    }
+
     /// Permission to copy checked fields as plain words, not a storage or ABI
     /// guarantee. New field kinds are non-POD until explicitly proved here.
     pub fn is_pod(&self) -> bool {
@@ -308,7 +338,8 @@ fn resolve<'a>(
                 && !def.is_pub
                 && def.type_params.is_empty()
                 && def.generic_instance.is_none()
-                && matches!(def.fields.as_slice(), [(_, Type::UInt(UIntTy::U32), _), _]) =>
+                && matches!(def.fields.as_slice(), [(_, low, _), (_, high, _)]
+                    if arc_i64(high) && (arc_i64(low) || *low == Type::UInt(UIntTy::U32))) =>
             {
                 (ValueFieldKind::OwnedArcI64, 8, 8, None)
             }
