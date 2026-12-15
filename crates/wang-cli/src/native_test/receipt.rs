@@ -1,5 +1,5 @@
 //! W3b.1: private, test-only settlement rules for a *future* owned case image.
-//! No decoder, transport or CLI mode. The records below are typed facts, not
+//! No production path. The records below are typed facts, not
 //! evidence that a pipe is private. In particular stdout is not an input.
 //! A real producer needs a separately reviewed, per-image ownership boundary.
 
@@ -276,3 +276,4 @@ impl Receipt<'_> {
 
 mod tests;
 mod transport;
+mod wire;
