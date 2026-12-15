@@ -23,8 +23,8 @@ static void foo_detached(fs_ptr unused) {
     fs_heap_leave();
 }
 
-static void fs_ordinary_probe_tail(FsTaskRec *t) {
-    int detached = t->detached;
+static void fs_ordinary_probe_tail(FsOrdinaryThreadTask *worker) {
+    int detached = worker->task.detached;
     unsigned char ch = 0;
     fs_dword size = 0;
     int ok = ReadFile(GetStdHandle((fs_dword)0xfffffff6u), &ch, 1, &size, 0) &&
@@ -35,12 +35,14 @@ static void fs_ordinary_probe_tail(FsTaskRec *t) {
     fs_heap_leave();
 }
 
-static void fs_ordinary_probe_claim(FsTaskRec *t, fs_u64 birth, fs_handle thread, fs_dword tid) {
+static void fs_ordinary_probe_claim(FsOrdinaryThreadTask *worker, fs_u64 birth,
+                                    fs_handle thread, fs_dword tid) {
+    const FsTaskRec *t = &worker->task;
     fs_heap_enter();
     int expected = !fs_pending_workers && fs_ordinary_debt == 1 &&
-        fs_ordinary_claimed == t && t->ordinary.birth == birth &&
-        t->ordinary.thread == thread && t->ordinary.tid == tid &&
-        t->ordinary.phase == FS_ORDINARY_LEASE_CLAIMED &&
+        fs_ordinary_claimed == worker && worker->lease.birth == birth &&
+        worker->lease.thread == thread && worker->lease.tid == tid &&
+        worker->lease.phase == FS_ORDINARY_LEASE_CLAIMED &&
         t->body_finished && t->done && claim_count == tail_replies &&
         ((claim_count == 0 && !t->detached && handled_body == 1 &&
           !fs_ordinary_test_waits && !fs_ordinary_test_closes) ||

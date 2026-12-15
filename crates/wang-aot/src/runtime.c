@@ -1916,19 +1916,9 @@ struct FsResume {
     int admitted;
 };
 
-/* Only ordinary Task workers use this lease; resumed activations use thread. */
-typedef struct {
-    fs_handle thread;
-    FsTaskRec *next;
-    fs_u64 birth;
-    fs_dword tid;
-    int phase;
-} FsOrdinaryWorkerLease;
-
 struct FsTaskRec {
     fs_i64 worker_id;
-    fs_handle thread; /* existing resumable activation owner */
-    FsOrdinaryWorkerLease ordinary;
+    fs_handle thread;
     fs_task_entry entry;
     fs_ptr ctx;
     fs_i32 done; /* protected by the heap lock */
@@ -2190,10 +2180,12 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     for (int i = 0; i < FS_ORDINARY_REAP_BUDGET; ++i) {
         if (fs_ordinary_reap_one(0) != FS_ORDINARY_REAP_PROGRESS) break;
     }
-    FsTaskRec *t = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
-    if (t == 0) {
+    FsOrdinaryThreadTask *worker =
+        (FsOrdinaryThreadTask *)wang_rt_alloc(sizeof(FsOrdinaryThreadTask));
+    if (!worker) {
         return 0;
     }
+    FsTaskRec *t = &worker->task;
     /* Allocate the TLS slot before any worker starts, not competitively
      * inside the trampolines. Freestanding workers have one task each. */
     fs_heap_enter();
@@ -2201,7 +2193,7 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->worker_id = fs_next_worker_id++;
     fs_heap_leave();
     if (fs_task_tls == 0xFFFFFFFFu) {
-        wang_rt_free(t);
+        wang_rt_free(worker);
         return 0;
     }
     t->entry = (fs_task_entry)(fs_size_t)entry;
@@ -2225,26 +2217,26 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
 
     t->registry_next = 0;
     t->thread = 0;
-    t->ordinary = (FsOrdinaryWorkerLease){0};
+    worker->lease = (FsOrdinaryWorkerLease){0};
     /* Allocate the record before the OS call and publish every successful
      * returned handle under G. The entrant also acquires G before its body. */
     fs_heap_enter();
     if (fs_ordinary_last_birth == ~(fs_u64)0 || fs_ordinary_debt == ~(fs_size_t)0) {
         fs_heap_leave();
-        wang_rt_free(t);
+        wang_rt_free(worker);
         return 0;
     }
-    t->ordinary.birth = ++fs_ordinary_last_birth;
+    worker->lease.birth = ++fs_ordinary_last_birth;
     fs_dword tid = 0;
-    fs_handle thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)t, 0, &tid);
+    fs_handle thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)worker, 0, &tid);
     if (!thread) {
         fs_heap_leave();
-        wang_rt_free(t);
+        wang_rt_free(worker);
         return 0; /* no OS handle transferred; unchanged caller ownership */
     }
-    t->ordinary.thread = thread;
-    t->ordinary.tid = tid;
-    t->ordinary.phase = FS_ORDINARY_LEASE_RUNNING;
+    worker->lease.thread = thread;
+    worker->lease.tid = tid;
+    worker->lease.phase = FS_ORDINARY_LEASE_RUNNING;
     ++fs_ordinary_debt;
     if (!tid) fs_ordinary_fault = 1; /* ambiguous success stays owed */
     ++fs_pending_workers;
@@ -2615,12 +2607,15 @@ fs_i64 wang_task_record_panic(const char *ptr, fs_i64 len) {
 }
 
 static fs_dword fs_task_tramp(fs_ptr raw) {
-    FsTaskRec *t = (FsTaskRec *)raw;
+    /* Only the ordinary CreateThread call can enter this trampoline. Its
+     * parameter is the allocated wrapper, never a bare timer/resume record. */
+    FsOrdinaryThreadTask *worker = (FsOrdinaryThreadTask *)raw;
+    FsTaskRec *t = &worker->task;
     fs_dword tid = GetCurrentThreadId();
     fs_heap_enter();
-    fs_u64 birth = t->ordinary.birth;
-    int admitted = tid && birth && t->ordinary.tid == tid && t->ordinary.thread &&
-        t->ordinary.phase == FS_ORDINARY_LEASE_RUNNING;
+    fs_u64 birth = worker->lease.birth;
+    int admitted = tid && birth && worker->lease.tid == tid && worker->lease.thread &&
+        worker->lease.phase == FS_ORDINARY_LEASE_RUNNING;
     if (!admitted) fs_ordinary_fault = 1;
     fs_heap_leave();
     if (!admitted) return 0; /* no user execution or fabricated logical completion */
@@ -2642,7 +2637,7 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     --fs_pending_workers;
     fs_heap_leave();
     fs_dispatch_resumes(ready);
-    fs_ordinary_publish_tail(t, birth, tid);
+    fs_ordinary_publish_tail(worker, birth, tid);
     return 0;
 }
 
