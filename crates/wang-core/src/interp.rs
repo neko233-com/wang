@@ -287,6 +287,36 @@ impl PendingReload {
     pub fn program(&self) -> &Arc<CheckedProject> {
         &self.program
     }
+
+    pub(crate) fn offer_archive(
+        slot: &ReloadSlot,
+        archive: crate::wanglib::ObservedArchive,
+        notice: String,
+    ) -> bool {
+        let (program, image) = archive.into_program();
+        let candidate = Self {
+            program,
+            policy: ReloadPolicy::Keep,
+            commit_notice: Some(notice),
+            archive_image: Some(image),
+        };
+        let displaced = {
+            let Ok(mut pending) = slot.lock() else { return false };
+            pending.replace(candidate)
+        };
+        drop(displaced);
+        true
+    }
+
+    pub(crate) fn withdraw_archive_offer(slot: &ReloadSlot, rejected_image: [u8; 32]) {
+        let obsolete = slot.lock().ok().and_then(|mut pending| {
+            let image = pending.as_ref()?.archive_image?;
+            if image != rejected_image { pending.take() } else { None }
+        });
+        // The restartable VM owns any offer it already took. Destroy only
+        // the unconsumed offer, after releasing the mailbox mutex.
+        drop(obsolete);
+    }
 }
 
 pub type ReloadSlot = Arc<Mutex<Option<PendingReload>>>;
@@ -830,10 +860,7 @@ impl<H: Host> Vm<H> {
         archive: crate::wanglib::ObservedArchive,
         notice: String,
     ) {
-        let (program, image) = archive.into_program();
-        Self::publish_candidate(slot, PendingReload {
-            program, policy: ReloadPolicy::Keep, commit_notice: Some(notice), archive_image: Some(image),
-        });
+        PendingReload::offer_archive(slot, archive, notice);
     }
 
     fn publish_candidate(slot: &ReloadSlot, candidate: PendingReload) {

@@ -6,9 +6,17 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::{open_bytes_for_consumer, ArchiveConsumer, LibPackage};
+use crate::interp::{PendingReload, ReloadSlot};
+
+use super::{check_decoded_header, open_bytes_for_consumer, read_header, ArchiveConsumer, LibPackage};
 
 type Fingerprint = [u8; 32];
+
+struct PollArchiveError {
+    message: String,
+    // Set only if a complete supported envelope parsed from the exact bytes.
+    complete_rejected_image: Option<Fingerprint>,
+}
 
 /// One checked archive and the fingerprint of exactly the image decoded.
 #[doc(hidden)]
@@ -79,19 +87,48 @@ impl ArchiveWatch {
     ) -> Result<Option<LibPackage>, String> {
         self.poll_observed_until_stopped(path, stopped)
             .map(|result| result.map(|archive| archive.package))
+            .map_err(|error| error.message)
     }
 
     /// Observe changed bytes with the exact decoded image's identity.
     #[doc(hidden)]
     pub fn poll_observed(&mut self, path: &Path) -> Result<Option<ObservedArchive>, String> {
         self.poll_observed_until_stopped(path, || false)
+            .map_err(|error| error.message)
+    }
+
+    /// Poll and update the CLI interpreter's single-producer reload mailbox.
+    /// A true result means an offer was queued, not installed.
+    #[doc(hidden)]
+    pub fn poll_cli_reload(
+        &mut self,
+        path: &Path,
+        slot: &ReloadSlot,
+        notice: impl FnOnce(&LibPackage) -> String,
+    ) -> Result<bool, String> {
+        if self.consumer != ArchiveConsumer::Interpreter {
+            return Err("CLI archive reload requires an interpreter observer".into());
+        }
+        match self.poll_observed_until_stopped(path, || false) {
+            Ok(Some(archive)) => {
+                let notice = notice(archive.package());
+                Ok(PendingReload::offer_archive(slot, archive, notice))
+            }
+            Ok(None) => Ok(false),
+            Err(error) => {
+                if let Some(image) = error.complete_rejected_image {
+                    PendingReload::withdraw_archive_offer(slot, image);
+                }
+                Err(error.message)
+            }
+        }
     }
 
     fn poll_observed_until_stopped(
         &mut self,
         path: &Path,
         mut stopped: impl FnMut() -> bool,
-    ) -> Result<Option<ObservedArchive>, String> {
+    ) -> Result<Option<ObservedArchive>, PollArchiveError> {
         let image = match self.read_changed(path, &mut stopped) {
             Ok(image) => {
                 self.read_error = None;
@@ -103,7 +140,10 @@ impl ArchiveWatch {
                 if kind == io::ErrorKind::NotFound || previous == Some(kind) {
                     return Ok(None);
                 }
-                return Err(read_diagnostic(path, self.consumer, error));
+                return Err(PollArchiveError {
+                    message: read_diagnostic(path, self.consumer, error),
+                    complete_rejected_image: None,
+                });
             }
         };
         let Some((fingerprint, bytes)) = image else {
@@ -115,8 +155,16 @@ impl ArchiveWatch {
         // A checked or rejected image is still the image observed. An
         // unavailable file never replaces this observation.
         self.observed = fingerprint;
-        decode(path, self.consumer, &bytes)
+        // EOF alone does not distinguish a complete image from an unfinished
+        // save. Only the existing strict envelope parser makes that distinction.
+        let failure = |message, complete_rejected_image| PollArchiveError {
+            message: decode_diagnostic(path, self.consumer, message),
+            complete_rejected_image,
+        };
+        let header = read_header(&bytes).map_err(|error| failure(error, None))?;
+        check_decoded_header(header, self.consumer)
             .map(|package| Some(ObservedArchive { package, fingerprint }))
+            .map_err(|error| failure(error, Some(fingerprint)))
     }
 
     fn read_changed(
@@ -143,13 +191,15 @@ fn read_diagnostic(path: &Path, consumer: ArchiveConsumer, error: io::Error) -> 
 }
 
 fn decode(path: &Path, consumer: ArchiveConsumer, bytes: &[u8]) -> Result<LibPackage, String> {
-    open_bytes_for_consumer(bytes, consumer).map_err(|error| {
-        if consumer == ArchiveConsumer::NativePlugin {
-            error
-        } else {
-            format!("{}: {error}", path.display())
-        }
-    })
+    open_bytes_for_consumer(bytes, consumer).map_err(|error| decode_diagnostic(path, consumer, error))
+}
+
+fn decode_diagnostic(path: &Path, consumer: ArchiveConsumer, error: String) -> String {
+    if consumer == ArchiveConsumer::NativePlugin {
+        error
+    } else {
+        format!("{}: {error}", path.display())
+    }
 }
 
 fn visit_chunks(

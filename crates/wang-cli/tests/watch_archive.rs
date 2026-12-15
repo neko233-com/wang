@@ -82,7 +82,11 @@ fn main() { Io.Println("incompatible must not execute"); }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["input.wang", "live.wanglib", "parked.wanglib", "v1.wanglib", "v2.wanglib", "v3.wanglib", "incompatible.wanglib", "bad-init.wanglib"] {
+        for name in [
+            "input.wang", "live.wanglib", "parked.wanglib", "v1.wanglib", "v2.wanglib",
+            "v3.wanglib", "incompatible.wanglib", "bad-init.wanglib", "pending.wanglib",
+            "first.release", "second.release",
+        ] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(self.archive("live"));
@@ -422,4 +426,158 @@ fn archive_restore_live_image_supersedes_pending_without_hiding_a_real_install()
     assert_eq!(vm.run().unwrap(), 10);
     assert_eq!(vm.reload_count, 4);
     assert_eq!(vm.host().take_err(), "accepted A after source\n");
+}
+
+fn archive_offer_image(root: &Path, source: &str, version: &str, restrict_io: bool) -> Vec<u8> {
+    use wang_core::driver::{self, Build};
+    use wang_core::wanglib;
+
+    let checked = driver::build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let mut build = Build::from_checked(checked, root.to_owned(), "watch-archive-offer", version);
+    if restrict_io {
+        // A normal well-formed ABI2 image whose baked policy does not admit
+        // its checked Io use. It is only offered to the watcher, never run.
+        build.allowed_modules = Some(["Time".to_owned()].into_iter().collect());
+    }
+    wanglib::encode_for(&build, "server").unwrap()
+}
+
+#[test]
+fn archive_watch_only_complete_refusals_withdraw_archive_offers() {
+    use std::sync::Arc;
+    use wang_core::driver;
+    use wang_core::wanglib::ArchiveWatch;
+    use wang_core::{BufferHost, Vm};
+
+    let fixture = Fixture(support::exclusive_temp_dir("watch-archive-observations"));
+    let live = fixture.archive("live");
+    let parked = fixture.archive("parked");
+    let a = archive_offer_image(&fixture.0, "fn main() -> int64 { return 11; }", "1.0.0", false);
+    let b = archive_offer_image(&fixture.0, "fn main() -> int64 { return 22; }", "2.0.0", false);
+    let c = archive_offer_image(&fixture.0, r#"fn main() { Io.Println("refused"); }"#, "3.0.0", true);
+    let d = archive_offer_image(&fixture.0, "fn main() -> int64 { return 44; }", "4.0.0", false);
+    fs::write(&live, &a).unwrap();
+    let (start, mut observer) = ArchiveWatch::open_observed(&live).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load_observed_archive(start).unwrap();
+    let slot = vm.reload_slot();
+
+    fs::write(&live, &b).unwrap();
+    let mut poll = || observer.poll_cli_reload(&live, &slot, |_| "committed".into());
+    assert!(poll().unwrap());
+    let queued_b = Arc::downgrade(slot.lock().unwrap().as_ref().unwrap().program());
+    let b_still_pending = || {
+        let pending = slot.lock().unwrap();
+        assert!(Arc::downgrade(pending.as_ref().unwrap().program()).ptr_eq(&queued_b));
+    };
+
+    fs::rename(&live, &parked).unwrap();
+    assert!(!poll().unwrap());
+    b_still_pending();
+    fs::create_dir(&live).unwrap();
+    assert!(poll().unwrap_err().contains("not a regular archive file"));
+    b_still_pending();
+    assert!(!poll().unwrap(), "ordinary read diagnostic remained deduplicated");
+    fs::remove_dir(&live).unwrap();
+    fs::rename(&parked, &live).unwrap();
+    assert!(!poll().unwrap(), "restored identical bytes must not reoffer");
+    b_still_pending();
+
+    assert_eq!(b.last().copied(), Some(b'}'));
+    fs::write(&live, &b[..b.len() - 1]).unwrap();
+    assert!(poll().unwrap_err().contains("invalid .wanglib header"));
+    b_still_pending();
+
+    fs::write(&live, &c).unwrap();
+    assert!(poll().unwrap_err().contains("module Io not allowed by profile default"));
+    assert!(slot.lock().unwrap().is_none());
+    assert_eq!(queued_b.strong_count(), 0);
+    assert!(!poll().unwrap(), "same rejected bytes must not withdraw or report again");
+
+    fs::write(&live, &d).unwrap();
+    assert!(poll().unwrap());
+    let source = driver::build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
+    Vm::<BufferHost>::publish_source_reload(&slot, Arc::clone(&source), None);
+    fs::write(&live, &c).unwrap();
+    assert!(poll().unwrap_err().contains("module Io not allowed by profile default"));
+    assert!(Arc::ptr_eq(slot.lock().unwrap().as_ref().unwrap().program(), &source));
+    assert_eq!(vm.reload_count, 0);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn archive_watch_rejected_new_image_withdraws_only_pending_program() {
+    const A: &str = r#"
+hot var count: int64 = 10;
+
+fn hold(marker: string, file: string) {
+    Io.Println(marker);
+    var ticks: int64 = 0;
+    while (!Fs.Exists(file) && ticks < 1000) {
+        Time.SleepMs(10);
+        ticks += 1;
+    }
+    Assert(Fs.Exists(file));
+}
+
+fn main() {
+    count += 1;
+    hold("A-held", "first.release");
+    Io.Println("A-resumed:{count}");
+    hold("A-held-again", "second.release");
+    Io.Println("A must not finish after D is queued");
+}
+"#;
+    const B: &str = r#"
+hot var count: int64 = 70;
+fn main() { Io.Println("obsolete B:{count}"); }
+"#;
+    const C: &str = r#"fn main() { Io.Println("C must not execute"); }"#;
+    const D: &str = r#"
+hot var count: int64 = 90;
+fn main() { Io.Println("D:{count}"); }
+"#;
+    const QUEUED: &str = "[wanglib] archive-watch queued=1";
+    let fixture = Fixture(support::exclusive_temp_dir("watch-archive-supersede"));
+    let live = fixture.archive("live");
+    let replace = |source, version, restrict_io| {
+        let staging = fixture.archive("pending");
+        let image = archive_offer_image(&fixture.0, source, version, restrict_io);
+        fs::write(&staging, image).unwrap();
+        fs::rename(&staging, &live).unwrap();
+    };
+    replace(A, "1.0.0", false);
+    let (mut watcher, stdout, stderr) = watch_process::spawn(
+        fixture.command().env("WANG_WATCH_STATS", "1").args(["run", "live.wanglib", "--watch"]),
+    );
+    let pid = watcher.id();
+    let next = |expected: &str| {
+        let line = stdout.recv_timeout(Duration::from_secs(8)).expect("missing stdout line");
+        assert_eq!(line, expected);
+    };
+    next("A-held");
+    wait_log(&stderr, "[wanglib] watching");
+
+    replace(B, "2.0.0", false);
+    assert_eq!(wait_log(&stderr, QUEUED), QUEUED);
+    replace(C, "3.0.0", true);
+    let rejected = stderr.recv_timeout(Duration::from_secs(8)).expect("missing complete refusal");
+    assert!(rejected.starts_with("[wanglib] reload rejected:"), "{rejected}");
+    assert!(rejected.contains("module Io not allowed by profile default"), "{rejected}");
+    fs::write(fixture.0.join("first.release"), []).unwrap();
+    next("A-resumed:11");
+    next("A-held-again");
+
+    replace(D, "4.0.0", false);
+    // No commit may have happened while the second nested call still held A.
+    assert_eq!(stderr.recv_timeout(Duration::from_secs(8)).unwrap(), QUEUED);
+    fs::write(fixture.0.join("second.release"), []).unwrap();
+    next("D:11");
+    let installed = stderr.recv_timeout(Duration::from_secs(8)).expect("missing D commit notice");
+    assert!(installed.starts_with("[wanglib] unload old + install new: watch-archive-offer v4.0.0"));
+    assert_eq!(watcher.id(), pid);
+    watcher.finish();
+    assert!(stdout.try_iter().next().is_none());
+    assert!(stderr.try_iter().next().is_none());
+    println!("same PID {pid}: rejected complete image withdrew B, preserved hot value 11, committed D");
 }

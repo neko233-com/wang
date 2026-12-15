@@ -309,7 +309,10 @@ fn include_capabilities(program: &CheckedProject, required: &mut Vec<String>) {
 }
 
 fn decode(bytes: &[u8], consumer: ArchiveConsumer) -> Result<LibPackage, String> {
-    let header = read_header(bytes)?;
+    check_decoded_header(read_header(bytes)?, consumer)
+}
+
+fn check_decoded_header(header: LibHeader, consumer: ArchiveConsumer) -> Result<LibPackage, String> {
     if header.abi != ABI_VERSION {
         return Err(format!(
             ".wanglib ABI {} is not supported by this runtime (expected ABI {}); rebuild it with `wang build-lib`",
