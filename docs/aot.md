@@ -21,7 +21,7 @@ Wang 已删除 wang2cpp、`build-cpp` 和 `--emit-cpp`。没有兼容别名，�
 wang build-bin crates/wang-aot/tests/fixtures/checked_task_root/ready --no-plugins --checked-task-root -o build/checked-ready
 ```
 
-仅限本机原生 Console（`--mode server`），不接受目标覆盖、VM、插件、增量对象、快速编译、模块裁剪/选择或自定义工具链。编译器要证明一个计时器、同一局部目标和一个只观察一次 Join 的任务。成功后 `wang.pack.json` 的 `retention.checked_task_root` 给出入口 ABI 和链接输入摘要。它不是运行收据。缺少受审包、图形超出范围或对象不匹配都会明确失败；不要运行旧输出。请使用独立输出目录。
+仅限本机原生 Console（`--mode server`），不接受目标覆盖、VM、插件、增量对象、快速编译、模块裁剪/选择或自定义工具链。若项目在 `[build]` 声明了 `before`、`after` 或 `on_fail`，显式请求会在执行任何 hook 前拒绝，普通构建的 hook 不变。这项检查不是项目沙箱；受检源码加载仍遵循常规依赖解析。编译器要证明一个计时器、同一局部目标和一个只观察一次 Join 的任务。成功后 `wang.pack.json` 的 `retention.checked_task_root` 给出入口 ABI 和链接输入摘要。它不是运行收据。缺少受审包、图形超出范围或对象不匹配都会明确失败；不要运行旧输出。请使用独立输出目录。
 
 **错误行为不同。** 受证主函数在登记观察者后显式 Panic，会保留根错误和非零退出码，并尝试撤销自有计时器、等观察者收尾。与普通立即终止不同，观察者仍可能打印一行。此时两个分支都只能输出整数，不能再触发独立的用户 Panic。取消和到期可竞速，Join 为假也可能是任务失败；不能从布尔值或耗时反推取消是否成功。详见[范围与限制](../openspec/changes/admit-checked-task-root/design.md)。
 

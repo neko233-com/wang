@@ -91,7 +91,12 @@ Use two separately identified compiler builds of the same source and frozen
 ordinary SDK. The first has no dedicated assets or approval file: a benign
 ordinary no-plugins program should build and run normally, and an eligible
 explicit request must fail with the missing-pair error and no new output or
-cache. The second has the independently approved exact local pair. Link
+cache. In the unprovisioned build, also submit the `checked_task_root/hooked`
+fixture once: its entry is the ready source, but its manifest names a harmless
+stdout marker hook in all three slots. The request must fail at the
+`[build]` lifecycle diagnostic, not the asset diagnostic; no marker, object,
+PE, pack or cache should appear. The second build has the independently
+approved exact local pair. Link
 only the fresh `ready` and `abort` checked source fixtures, then check their
 80-byte role image, actual import/relocation closure, AMD64 Console PE and
 fresh `wang.pack.json` with `win64-fs-entry-v1` and no incremental mode.

@@ -1,0 +1,8 @@
+[package]
+name = "checked"
+entry = "main.wang"
+
+[build]
+before = "lifecycle.wang"
+after = "lifecycle.wang"
+on_fail = "lifecycle.wang"

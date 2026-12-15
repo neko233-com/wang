@@ -14,6 +14,11 @@ A native build MUST require an explicit opt-in and a driver-owned checked source
 - **WHEN** the explicit request has another graph, conflicting options, stale role evidence, an unsupported target, or missing or mismatched assets
 - **THEN** the build reports an error, never silently retries an ordinary emitter, cached object, Hosted linker or VM bundle, and never reports an older executable as this build's result.
 
+#### Scenario: Project lifecycle hooks
+
+- **WHEN** the explicit request selects a project declaring a `[build]` `before`, `after`, or `on_fail` hook
+- **THEN** the command rejects the request without executing any hook. The ordinary build still uses its existing lifecycle policy.
+
 #### Scenario: Compatibility is not permission
 
 - **WHEN** an identical source is built without the new selector
