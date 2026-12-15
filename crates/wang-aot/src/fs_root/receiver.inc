@@ -22,6 +22,7 @@ static fs_dword wk_fs_receive_v2(fs_ptr raw) {
     slot->work.frame = 0;
     slot->entry = 0;
     int begun = slot->kind == WK_FS_V2_IN_FLIGHT && slot->first.site == WK_SITE_OK &&
+        wk_worker.native_id == GetCurrentThreadId() &&
         wk_worker_matches_locked(WK_WORKER_ATTACHED, issued, retained) &&
         fs_root_v1.f == FR_FLIGHT && wk_root_frame_locked(&slot->pending, r.work.frame) &&
         wk_turn_begin_locked_v1(&r, ref);
@@ -140,7 +141,8 @@ static WkSubmission wk_exec_submit_locked_v2(WkWork work, WkPrepared *prepared,
 
     /* The original x64 FS CreateThread declaration uses an fs_ptr start
      * slot. Its actual worker receives only the enrolled non-stack POD. */
-    fs_handle handle = CreateThread(0, 0, (fs_ptr)wk_fs_receive_v2, slot, 0, 0);
+    fs_dword native_id = 0;
+    fs_handle handle = CreateThread(0, 0, (fs_ptr)wk_fs_receive_v2, slot, 0, &native_id);
     if (!handle) {
         out.status = wk_fs_last(WK_SITE_THREAD);
         --wk_fs_outstanding_v2;
@@ -151,6 +153,7 @@ static WkSubmission wk_exec_submit_locked_v2(WkWork work, WkPrepared *prepared,
      * publisher barrier. Root owns the original OS result even when
      * the following dispatch proof fails. No fallible work in between. */
     wk_worker.handle = handle;
+    wk_worker.native_id = native_id;
     wk_worker.generation = fs_root_v1.generation;
     wk_worker.stamp = slot->stamp;
     wk_worker.phase = WK_WORKER_ATTACHED;
@@ -159,7 +162,7 @@ static WkSubmission wk_exec_submit_locked_v2(WkWork work, WkPrepared *prepared,
     work.task->worker_id = fs_next_worker_id++;
     prepared->kind = WK_NO_WORK;
     out.accepted = 1;
-    if (fsra_dispatched_locked(slot)) {
+    if (native_id && native_id != fs_root_v1.thread && fsra_dispatched_locked(slot)) {
         out.status = wk_ok();
     } else {
         /* The worker is still behind G. Preserve BOTH owners until the
