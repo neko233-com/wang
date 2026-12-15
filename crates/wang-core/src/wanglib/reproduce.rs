@@ -10,7 +10,10 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{encode_header, ordinary_header, ArchiveTarget};
-use crate::{driver, loader, manifest::Project, source::render_diagnostics};
+use crate::{
+    driver, loader, manifest::Project,
+    source::{render_diagnostics, Diagnostic},
+};
 
 #[derive(Debug, Serialize)]
 pub struct Artifact {
@@ -87,6 +90,45 @@ fn compare_bytes(file: File, expected: &[u8]) -> io::Result<(Artifact, Option<u6
     Ok((Artifact { bytes, sha256: hex::encode(hash.finalize()) }, first))
 }
 
+/// Internal bridge to the CLI's versioned comparison report.
+#[doc(hidden)]
+pub enum CompareFailure {
+    Options(String),
+    ReferenceSetup(String),
+    ReferenceValidation(Vec<Diagnostic>),
+    ReferenceEncoding(String),
+    CandidateRead(String),
+}
+
+impl CompareFailure {
+    pub fn stage(&self) -> &'static str {
+        match self {
+            Self::Options(_) => "options",
+            Self::ReferenceSetup(_) => "reference_setup",
+            Self::ReferenceValidation(_) => "reference_validation",
+            Self::ReferenceEncoding(_) => "reference_encoding",
+            Self::CandidateRead(_) => "candidate_read",
+        }
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        match self {
+            Self::ReferenceValidation(diagnostics) => diagnostics,
+            _ => &[],
+        }
+    }
+
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Options(message)
+            | Self::ReferenceSetup(message)
+            | Self::ReferenceEncoding(message)
+            | Self::CandidateRead(message) => message,
+            Self::ReferenceValidation(diagnostics) => render_diagnostics(&diagnostics),
+        }
+    }
+}
+
 /// Compare against the ordinary, non-provenance encoder. Never invoke build
 /// hooks, fetch or repair a checkout, write an output, or decode the candidate.
 /// A completed comparison may report different bytes. Errors mean unverified.
@@ -96,22 +138,41 @@ pub fn compare_local(
     target: ArchiveTarget,
     profile: Option<&str>,
 ) -> Result<Comparison, String> {
+    compare_local_for_cli(archive, source, target, profile).map_err(CompareFailure::into_message)
+}
+
+/// The same local comparison without flattening reference diagnostics.
+#[doc(hidden)]
+pub fn compare_local_for_cli(
+    archive: &Path,
+    source: &Path,
+    target: ArchiveTarget,
+    profile: Option<&str>,
+) -> Result<Comparison, CompareFailure> {
     if target == ArchiveTarget::App || (target != ArchiveTarget::Server && profile.is_some()) {
-        return Err("only server libraries support a source profile; app is not a library target".into());
+        return Err(CompareFailure::Options(
+            "only server libraries support a source profile; app is not a library target".into(),
+        ));
     }
-    let project = Project::discover(source)?;
+    let project = Project::discover(source).map_err(CompareFailure::ReferenceSetup)?;
     if project.entry.extension().and_then(|v| v.to_str()) != Some("wang") {
-        return Err("the reference entry must be a .wang source file".into());
+        return Err(CompareFailure::ReferenceSetup(
+            "the reference entry must be a .wang source file".into(),
+        ));
     }
-    project.validate_profile(profile)?;
+    project.validate_profile(profile).map_err(CompareFailure::ReferenceSetup)?;
     let build = loader::load_local(&project, profile)
         .and_then(|loaded| driver::check_loaded(&project, profile, loaded))
-        .map_err(|errors| render_diagnostics(&errors))?;
-    let header = ordinary_header(&build, target)?;
-    let expected = encode_header(&header)?;
-    let failure = |err: io::Error| format!("cannot compare {}: {err}", archive.display());
+        .map_err(CompareFailure::ReferenceValidation)?;
+    let header = ordinary_header(&build, target).map_err(CompareFailure::ReferenceEncoding)?;
+    let expected = encode_header(&header).map_err(CompareFailure::ReferenceEncoding)?;
+    let failure = |err: io::Error| {
+        CompareFailure::CandidateRead(format!("cannot compare {}: {err}", archive.display()))
+    };
     if !fs::symlink_metadata(archive).map_err(failure)?.is_file() {
-        return Err("candidate must be a regular file, not a directory or symbolic link".into());
+        return Err(CompareFailure::CandidateRead(
+            "candidate must be a regular file, not a directory or symbolic link".into(),
+        ));
     }
     let file = File::open(archive).map_err(failure)?;
     let (candidate, first_difference) = compare_bytes(file, &expected).map_err(failure)?;

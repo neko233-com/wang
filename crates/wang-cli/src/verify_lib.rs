@@ -3,7 +3,12 @@
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
-use wang_core::wanglib::{reproduce::compare_local, ArchiveTarget};
+use wang_core::wanglib::{
+    reproduce::{compare_local_for_cli, CompareFailure},
+    ArchiveTarget,
+};
+
+use super::inspect::query_diagnostics;
 
 #[derive(clap::Args)]
 pub(crate) struct Options {
@@ -26,14 +31,16 @@ pub(crate) struct Options {
 const FORMAT: &str = "wang-verify-lib/1";
 
 fn report(options: &Options) -> (i32, Value) {
-    let compared = ArchiveTarget::parse_library_option(&options.target).and_then(|target| {
-        compare_local(
-            &options.archive,
-            &options.source,
-            target,
-            options.profile.as_deref(),
-        )
-    });
+    let compared = ArchiveTarget::parse_library_option(&options.target)
+        .map_err(CompareFailure::Options)
+        .and_then(|target| {
+            compare_local_for_cli(
+                &options.archive,
+                &options.source,
+                target,
+                options.profile.as_deref(),
+            )
+        });
     match compared {
         Ok(evidence) => {
             let same = evidence.first_difference.is_none();
@@ -44,10 +51,20 @@ fn report(options: &Options) -> (i32, Value) {
             });
             (if same { 0 } else { 1 }, doc)
         }
-        Err(error) => (2, json!({
-            "format": FORMAT, "ok": false, "status": "unverified",
-            "evidence": null, "error": error,
-        })),
+        Err(error) => {
+            let structured = options.json.then(|| {
+                (error.stage(), query_diagnostics(error.diagnostics()))
+            });
+            let mut doc = json!({
+                "format": FORMAT, "ok": false, "status": "unverified",
+                "evidence": null, "error": error.into_message(),
+            });
+            if let Some((stage, diagnostics)) = structured {
+                doc["failure_stage"] = json!(stage);
+                doc["diagnostics"] = json!(diagnostics);
+            }
+            (2, doc)
+        }
     }
 }
 

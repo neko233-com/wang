@@ -43,3 +43,17 @@ switch ($status) {
 前两种结果的 `evidence` 包含 `expected` 和 `candidate` 的字节数及小写 SHA-256、`first_difference`（相同为 null）、**本次参考源码**的包名、版本、编译器版本、目标、ABI、入口，以及按归档相对名排序的 `inputs[].name/sha256`。这些名字不是可打开的路径或永久身份。两个时点的参考清单可定位哪份源码改变；清单相同但字节不同时，继续检查编译器版本、目标、包元数据和有效模块策略。
 
 候选只按普通文件读取，不解析其内容。字节不同不表明它无法加载，字节相等也不代表签名、发布许可、热迁移、配套 `.pack.json` 或启动检查通过。只比较普通编码实际包含的内容，不对所有配置、钩子或锁文件的原文作身份承诺。带 `--provenance` 的归档应改用[来源核验](archive-provenance.md)，不能把这一命令当作身份认证。
+
+## Additive failure fields
+
+仅在 `--json` 返回退出码 2 时，`wang-verify-lib/1` 追加 `failure_stage` 和 `diagnostics`。`error` 仍是原有文本，单独读取它的工具不需要改动；退出码 0/1 的文档及默认文本输出不变。新调用端应容许将来新增字段。
+
+| `failure_stage` | 边界 |
+|---|---|
+| `options` | 目标或目标与 profile 的组合无效 |
+| `reference_setup` | 工程发现、入口或 profile 无法使用 |
+| `reference_validation` | 本地依赖、锁、源码或模块权限检查未通过 |
+| `reference_encoding` | 受检参考工程不能编码为所选目标 |
+| `candidate_read` | 候选无法作为稳定的普通文件读完 |
+
+`diagnostics` 按[查询诊断](query-diagnostics.md)的既有次序和字段返回参考工程诊断，包括现有代码、文件、行列和 UTF-8 起止字节 `span`（结束位置不含在内）。没有诊断的位置或代码仍为 `null`；没有检查器诊断时数组为空。候选从不解码，所以不会为候选字节猜测源码位置。

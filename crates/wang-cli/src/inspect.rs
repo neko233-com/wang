@@ -259,7 +259,7 @@ fn document(format: &str, result: Result<Value, Vec<Diagnostic>>) -> Value {
 
 /// Single-document query diagnostics use positions that can address the
 /// original UTF-8 source, independent of presentation columns.
-fn query_diagnostics(errors: &[Diagnostic]) -> Vec<Value> {
+pub(super) fn query_diagnostics(errors: &[Diagnostic]) -> Vec<Value> {
     let mut rows: Vec<_> = errors
         .iter()
         .map(|d| {
