@@ -1374,7 +1374,9 @@ impl<'a> AotCompiler<'a> {
                 return Err("AOT does not support global ownership handles".into());
             }
             let default = match &g.ty {
-                Type::Str => self.make_string(builder, b"")?,
+                // A default byte buffer uses the same fresh handle as b"".
+                // Earlier initializers can retain it across a later store.
+                Type::Str | Type::Bytes => self.make_string(builder, b"")?,
                 Type::Json => {
                     let null = builder.ins().iconst(types::I64, 0);
                     self.json_root(builder, null)?

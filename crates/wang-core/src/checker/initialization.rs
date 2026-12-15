@@ -225,11 +225,41 @@ impl<'a> Scan<'a> {
                 self.project.functions.get(&format!("m{module}::{name}"))
             }
             CallTarget::UserMethod { key, .. } => self.project.functions.get(key),
+            // A query invokes its named callback synchronously. Merely
+            // evaluating a function reference elsewhere is not a call.
+            CallTarget::BuiltinMethod {
+                name: "Where" | "Map" | "Any" | "All" | "Count" | "First",
+                receiver,
+            } => self.query_callback(receiver, plan.arguments()),
             _ => None,
         };
         if let Some(function) = callee.filter(|f| !f.is_async && f.body.is_some()) {
             self.facts.calls.push((function, expr.span));
         }
+    }
+
+    fn query_callback(&self, receiver: &Expr, args: &[Expr]) -> Option<&'a FnDef> {
+        let [callback] = args else { return None };
+        if !matches!(
+            self.project.types.get(receiver.id as usize)?,
+            Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_)
+        ) {
+            return None;
+        }
+        // Only an immediately constructed empty sequence is known empty;
+        // a stored sequence can have changed through another alias.
+        if matches!(&receiver.kind, ExprKind::Array(items) if items.is_empty())
+            || matches!(
+                self.project.resolutions.get(receiver.id as usize),
+                Some(Res::Builtin { name }) if name == "List.New"
+            )
+        {
+            return None;
+        }
+        let Res::FnRef { module, name } = self.project.resolutions.get(callback.id as usize)? else {
+            return None;
+        };
+        self.project.functions.get(&format!("m{module}::{name}"))
     }
 
     fn expr(&mut self, expr: &Expr) {

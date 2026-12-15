@@ -68,3 +68,18 @@ Write diagnostics: `E_WRITE_WINDOW` (shape or signature),
 `E_WRITE_WINDOW_OWNER` (provenance), `E_WRITE_WINDOW_WRITER` (effects),
 `E_WRITE_WINDOW_TARGET` (ordinary direct invocation). Existing var parameter
 diagnostics still apply to callable values and unrelated declarations.
+
+## Raw views and async code
+
+A raw `memview` cannot be a direct parameter, result or expression value
+of an `async fn`, including methods (`E_VIEW_ASYNC`). This also rules out
+a temporary such as `bytes.View().Len()` in an async body with no `await`.
+There is no proof that a raw borrow ends before a possible suspension.
+Use `bytes.Slice(start, end)` for an independent copy, or keep `View` and
+`Sub` in a synchronous helper and return a scalar, as in
+[`async-view-boundary.test.wang`](../tests/async-view-boundary.test.wang).
+
+The check follows resolved direct types, not method names. It runs before
+conversion to `any`; it does not recover the provenance of values already
+erased in other code or prove the contents of aggregates. The synchronous
+window rules above still apply.
