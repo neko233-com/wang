@@ -4301,8 +4301,22 @@ impl<'a> AotCompiler<'a> {
                 Ok(zero)
             }
             "Contains" => {
-                let tag = builder.ins().iconst(types::I64, Self::coll_key_tag(recv_ty));
                 let ty = self.expr_type(args[0].id)?;
+                if is_win64_msvc(self.module.isa().triple()) {
+                    let element = match recv_ty {
+                        Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => Some(t.as_ref()),
+                        _ => None,
+                    };
+                    if let Some(element) = element.filter(|element| *element == &ty) {
+                        // Each candidate is compared at depth zero, as in VM Contains.
+                        // Only the existing exact concrete sequence plan can replace the
+                        // old slot comparator; leaves outside it keep their old route.
+                        if let Ok(Some(plan)) = SequenceEqualityPlan::lower(BinOp::Eq, element, &ty) {
+                            return self.sequence_contains(builder, state, receiver, vals[0], plan);
+                        }
+                    }
+                }
+                let tag = builder.ins().iconst(types::I64, Self::coll_key_tag(recv_ty));
                 let slot = self.slot_from_value(builder, vals[0], &ty);
                 self.call_runtime(builder, self.runtime.list_contains, &[receiver, slot, tag])
                     .ok_or_else(|| "AOT list_contains returned no value".to_string())
@@ -4313,6 +4327,43 @@ impl<'a> AotCompiler<'a> {
             }
             other => Err(format!("AOT does not support `List.{}` yet", other)),
         }
+    }
+
+    fn sequence_contains(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+        receiver: Value,
+        needle: Value,
+        plan: SequenceEqualityPlan<'_>,
+    ) -> Result<Value, String> {
+        // The receiver and needle have already executed, in source order.
+        let length = self.call_runtime(builder, self.runtime.list_len, &[receiver])
+            .ok_or("AOT list_len returned no length")?;
+        let scan = builder.create_block();
+        let compare = builder.create_block();
+        let done = builder.create_block();
+        builder.append_block_param(scan, types::I64);
+        builder.append_block_param(done, types::I8);
+        let first = builder.ins().iconst(types::I64, 0);
+        let present = builder.ins().iconst(types::I8, 1);
+        let absent = builder.ins().iconst(types::I8, 0);
+        builder.ins().jump(scan, &[BlockArg::Value(first)]);
+
+        builder.switch_to_block(scan);
+        let index = builder.block_params(scan)[0];
+        let end = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, length);
+        builder.ins().brif(end, done, &[BlockArg::Value(absent)], compare, &[]);
+
+        builder.switch_to_block(compare);
+        let candidate = self.call_runtime(builder, self.runtime.list_get, &[receiver, index])
+            .ok_or("AOT list_get returned no slot")?;
+        let equal = self.sequence_equality(builder, state, candidate, needle, plan)?;
+        let next = builder.ins().iadd_imm_s(index, 1);
+        builder.ins().brif(equal, done, &[BlockArg::Value(present)], scan, &[BlockArg::Value(next)]);
+
+        builder.switch_to_block(done);
+        Ok(builder.block_params(done)[0])
     }
 
     fn map_method(
@@ -7461,6 +7512,29 @@ mod tests {
         assert_eq!(body.dfg.insts[jump].opcode(), Opcode::Jump);
         let exit = destinations(jump)[0].block(&body.dfg.value_lists);
         assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return);
+    }
+
+    #[test]
+    fn native_checked_sequence_membership_emits_structural_reads() {
+        use cranelift_object::object::{self, Object, ObjectSymbol};
+
+        let build = in_memory_build(include_str!(
+            "../../../tests/fixtures/checked-sequence-membership.wang"
+        ));
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(file.format(), object::BinaryFormat::Coff);
+        assert_eq!(file.architecture(), object::Architecture::X86_64);
+        // Checked nested membership scans and compares slots. The separate
+        // scalar control still imports the original membership primitive.
+        for symbol in ["wang_list_len", "wang_list_get", "wang_list_contains"] {
+            assert!(file.symbols().any(|entry| {
+                entry.is_undefined() && entry.name().ok() == Some(symbol)
+            }), "{symbol}");
+        }
     }
 
     #[test]

@@ -1,0 +1,25 @@
+fn board(first: List<int32>, second: List<int32>) -> List<List<int32>> {
+    Io.Println(10);
+    return [first, second];
+}
+
+fn desired(recipe: List<int32>) -> List<int32> {
+    Io.Println(20);
+    return recipe;
+}
+
+fn main() {
+    let ore: List<int32> = [2, 7];
+    let same_components: List<int32> = [2, 7];
+    let other_order: List<int32> = [7, 2];
+    let empty_recipe: List<int32> = [];
+    let other_empty_recipe: List<int32> = [];
+    let recipes: List<List<int32>> = [ore, empty_recipe];
+    let empty_board: List<List<int32>> = [];
+    Io.Println(board(other_order, ore).Contains(desired(same_components)));
+    Io.Println(recipes.Contains(other_order));
+    Io.Println(recipes.Contains(ore));
+    Io.Println(empty_board.Contains(same_components));
+    Io.Println(recipes.Contains(other_empty_recipe));
+    Io.Println(ore.Contains(7));
+}
