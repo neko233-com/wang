@@ -6,5 +6,5 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Record a focused Windows checker run at the pinned revision.
-- [ ] 2.2 Validate this change and the language-core specification strictly.
+- [x] 2.1 Record a focused Windows checker run at the pinned revision.
+- [x] 2.2 Validate this change and the language-core specification strictly.
