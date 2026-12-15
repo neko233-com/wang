@@ -6,5 +6,5 @@
 
 ## 2. Focused verification
 
-- [ ] 2.1 Compare source VM, source-free ABI 2 archive VM and default self-linked AMD64 output with the independent oracle.
-- [ ] 2.2 Validate this change and the type-system-generics specification in strict mode.
+- [x] 2.1 Compare source VM, source-free ABI 2 archive VM and default self-linked AMD64 output with the independent oracle.
+- [x] 2.2 Validate this change and the type-system-generics specification in strict mode.
