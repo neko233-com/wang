@@ -138,7 +138,7 @@ fn self_link_private_ordinary_worker_retire_probe() {
         let import = import.unwrap();
         if import.library().eq_ignore_ascii_case(b"kernel32.dll") {
             for (index, name) in required.iter().enumerate() {
-                if import.name() == name.as_bytes() {
+                if import.name().into_name() == Some(name.as_bytes()) {
                     occurrences[index] += 1;
                 }
             }
