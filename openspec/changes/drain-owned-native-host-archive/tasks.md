@@ -6,8 +6,8 @@
 
 ## 2. Windows evidence
 
-- [ ] Run the four focused host cases once with owned process scope and capture diagnostics.
-- [ ] Strictly validate this change and the canonical hot-reload spec.
+- [x] Run the four focused host cases once with owned process scope and capture diagnostics.
+- [x] Strictly validate this change and the canonical hot-reload spec.
 
 ## 3. Native-loader boundary
 
