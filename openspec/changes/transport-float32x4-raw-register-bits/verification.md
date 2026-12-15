@@ -24,4 +24,15 @@ Expected: **10 LF lines, 84 bytes**, SHA-256 95311E9204DDA9F3F2C28AF2A3303BFF51C
 12
 ```
 
-Source and plan only; no compiler, CLI, sample or validation has run. No claim about broad determinism, FP arithmetic, task/proof scope, custom environments, performance beyond the specific lowering, or unmeasured native targets.
+## Actual scoped compiler evidence (Foshan, Windows x64 MSVC)
+
+Both jobs ran sequentially on exact source 0722d31165d480c2491a69425caf5b37874c44a3, tree 15fccc6b1cfae9e47d109f5bac0abff4dc62ef63, with the planned locked and offline arguments. The 180-second Jobs enrolled before execution; each returned 0, reached EOF on both raw streams, and reached Active=0 naturally without any forced stop. No other Cargo root was present at either enrollment.
+
+| First-pass scoped result | PID and wall time | Raw evidence SHA-256 |
+| --- | --- | --- |
+| Core 3/3. Exact eager unary operands and return carriers, independent static refusal controls, and the existing Simd module authority. | 107836, 24,963 ms | Job A46BFF453395D29FF3F25E6C18A746603F14B48BCFD58EC09279D1EBC1B2EF77; frozen executable/dependencies 82494A576F87F18ED65A67E86E4318512D7C3A8A08048FB6E5B902E6DE44A9F6 |
+| AOT 1/1 selected unit. One real packed bitcast and its linked SSA return are the entire reachable body for each checked by-value direction. | 74524, 28,869 ms | Job 5AC7873914A4386C193B4B5408AAA1886788049BDB3156770123A1C9A5D766CE; frozen executable/dependencies 28D779F7B2F141005475433ED50AC11CD44157930E6CD2AEA30FE472CB3C8D65 |
+
+The AOT unit identified the compiler-owned default-return stub, verified that it has no predecessor and is unreachable, and checked the typed zero/vector splat/return dataflow separately. The successful live leaves contain no memory, allocation or numeric instructions in CLIF. The same unit emitted and parsed a genuine in-memory x86-64 object defining the two checked functions. This verifies the lowering, not a specific machine instruction sequence or spill behavior. No rejected Wang code, native sample, default CLI, or OpenSpec command ran.
+
+The healthy source, source-free ABI 2, direct linked PE and dedicated strict gate remain pending. There is no broader determinism, effect-admission, FP arithmetic, platform or performance claim.
