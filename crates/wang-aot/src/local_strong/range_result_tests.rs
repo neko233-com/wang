@@ -113,6 +113,14 @@ fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_
         found
     }
 
+    fn i64_zero(f: &Function, value: Value) -> bool {
+        let value = f.dfg.resolve_aliases(value);
+        if f.dfg.value_type(value) != types::I64 { return false; }
+        let ValueDef::Result(inst, _) = f.dfg.value_def(value) else { return false };
+        matches!(f.dfg.insts[inst], InstructionData::UnaryImm { opcode: Opcode::Iconst, imm }
+            if imm.bits() == 0)
+    }
+
     let build = in_memory_build(SOURCE);
     let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
     let function = compiler.program.functions["m0::collect_batches"].clone();
@@ -134,6 +142,11 @@ fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_
         RuntimeId::Slot(slot) => compiler.runtime.imports[slot].bound.unwrap(),
         RuntimeId::Bound(id) => id,
     }.as_u32();
+    let cancel = match compiler.runtime.cancel_check {
+        RuntimeId::Slot(slot) => compiler.runtime.imports[slot].bound.unwrap(),
+        RuntimeId::Bound(id) => id,
+    }.as_u32();
+    let mut polls = Vec::new();
     let mut calls = Vec::new();
     let mut acquired = Vec::new();
     let mut drops = Vec::new();
@@ -155,6 +168,7 @@ fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_
             let ExternalName::User(key) = &f.dfg.ext_funcs[*func_ref].name else { continue };
             let callee = f.params.user_named_funcs()[*key].index;
             if callee == helper { calls.push(inst); }
+            if callee == cancel { polls.push(inst); }
             if callee != own { continue; }
             let args = f.dfg.inst_args(inst);
             let ValueDef::Result(at, _) = f.dfg.value_def(args[0]) else { panic!("missing own opcode") };
@@ -192,6 +206,64 @@ fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_
     assert!(dom.dominates(*replace_at, *call, &f.layout));
     let carried = HashSet::from([*initial, *current]);
 
+    // The longstanding range-entry poll is distinct from Result.Err. The
+    // header's true arm polls before any body owner exists; only its clear
+    // path reaches the iteration allocations and the checked helper.
+    let [poll] = polls.as_slice() else { panic!("expected one actual range-entry poll") };
+    let header_branch = f.layout.last_inst(*header).unwrap();
+    assert_eq!(f.dfg.insts[header_branch].opcode(), Opcode::Brif);
+    let [enter, exhausted] = f.dfg.insts[header_branch]
+        .branch_destination(&f.dfg.jump_tables, &f.dfg.exception_tables)
+        else { panic!("range header has no true/false targets") };
+    assert_eq!(enter.block(&f.dfg.value_lists), block_of(*poll));
+    let exhausted = exhausted.block(&f.dfg.value_lists);
+    let poll_branch = f.layout.last_inst(block_of(*poll)).unwrap();
+    assert_eq!(f.dfg.insts[poll_branch].opcode(), Opcode::Brif);
+    let flag = f.dfg.resolve_aliases(f.dfg.inst_args(poll_branch)[0]);
+    let ValueDef::Result(compare, _) = f.dfg.value_def(flag)
+        else { panic!("poll must be tested by its actual comparison") };
+    assert_eq!(f.dfg.insts[compare].cond_code(), Some(IntCC::NotEqual));
+    let [runtime_flag, zero] = f.dfg.inst_args(compare)
+        else { panic!("poll comparison must test its original flag against zero") };
+    assert_eq!(f.dfg.resolve_aliases(*runtime_flag), f.dfg.inst_results(*poll)[0]);
+    assert!(i64_zero(&f, *zero));
+    let [stopping, body] = f.dfg.insts[poll_branch]
+        .branch_destination(&f.dfg.jump_tables, &f.dfg.exception_tables)
+        else { panic!("poll must have distinct cancel and continue successors") };
+    let stopping = stopping.block(&f.dfg.value_lists);
+    let body = body.block(&f.dfg.value_lists);
+    assert_ne!(stopping, body);
+    for inst in [*batch_at, *replace_at, *call] {
+        assert!(dom.dominates(body, block_of(inst), &f.layout));
+        assert!(!dom.dominates(stopping, block_of(inst), &f.layout));
+    }
+    let cancel_drops: Vec<_> = drops.iter().filter(|(i, _)| block_of(*i) == stopping).collect();
+    let [(release_cancel, cancel_owner)] = cancel_drops.as_slice()
+        else { panic!("poll must release only the outer owner before entering any iteration") };
+    assert_eq!(definitions(*cancel_owner, *release_cancel), carried);
+    let only_call: Vec<_> = f.layout.block_insts(stopping)
+        .filter(|&inst| f.dfg.insts[inst].opcode() == Opcode::Call)
+        .collect();
+    assert_eq!(only_call, [*release_cancel]);
+    let cancel_jump = f.layout.last_inst(stopping).unwrap();
+    assert_eq!(f.dfg.insts[cancel_jump].opcode(), Opcode::Jump);
+    assert!(dom.dominates(*release_cancel, cancel_jump, &f.layout));
+    let [cancel_exit] = f.dfg.insts[cancel_jump]
+        .branch_destination(&f.dfg.jump_tables, &f.dfg.exception_tables)
+        else { panic!("cancel cleanup must lead only to its own exit") };
+    let cancel_exit = cancel_exit.block(&f.dfg.value_lists);
+    let cancel_preds: Vec<_> = cfg.pred_iter(cancel_exit).filter(|p| dom.is_reachable(p.block))
+        .map(|pred| pred.inst).collect();
+    assert_eq!(cancel_preds, [cancel_jump]);
+    let cancel_ret = f.layout.last_inst(cancel_exit).unwrap();
+    assert_ne!(cancel_ret, err_ret);
+    assert_ne!(cancel_exit, block_of(*latch));
+    assert_eq!(f.dfg.insts[cancel_ret].opcode(), Opcode::Return);
+    let [fallback] = f.dfg.inst_args(cancel_ret) else { panic!("expected original typed default") };
+    assert_eq!(f.signature.returns.len(), 1);
+    assert_eq!(f.signature.returns[0].value_type, types::I64);
+    assert!(i64_zero(&f, *fallback));
+
     let retired: Vec<_> = drops.iter().filter(|(i, _)| dom.dominates(*i, *call, &f.layout)).collect();
     let [(retire, old)] = retired.as_slice() else { panic!("one pre-call retirement required") };
     assert!(dom.dominates(*replace_at, *retire, &f.layout));
@@ -209,11 +281,13 @@ fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_
     assert_eq!(definitions(*local_arg, *release_iteration), HashSet::from([*batch]));
     assert!(dom.dominates(*release_iteration, *latch, &f.layout));
 
-    assert_eq!((returns.len(), drops.len()), (2, 5));
-    let exit = *returns.iter().find(|&&ret| ret != err_ret).unwrap();
-    let final_drops: Vec<_> = drops.iter().filter(|(i, _)| block_of(*i) == block_of(exit)).collect();
+    assert_eq!((returns.len(), drops.len()), (3, 6));
+    let natural: Vec<_> = returns.iter().copied().filter(|&ret| ret != err_ret && ret != cancel_ret).collect();
+    let [exit] = natural.as_slice() else { panic!("one natural/exhausted return required") };
+    assert!(dom.dominates(exhausted, block_of(*exit), &f.layout));
+    let final_drops: Vec<_> = drops.iter().filter(|(i, _)| block_of(*i) == block_of(*exit)).collect();
     let [(release_final, outer_arg)] = final_drops.as_slice()
         else { panic!("natural or empty exit must release only the final outer owner") };
     assert_eq!(definitions(*outer_arg, *release_final), carried);
-    assert!(dom.dominates(*release_final, exit, &f.layout));
+    assert!(dom.dominates(*release_final, *exit, &f.layout));
 }
