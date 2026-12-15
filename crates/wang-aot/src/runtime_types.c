@@ -1857,16 +1857,99 @@ void wang_json_write(int64_t op, slot_t root, slot_t key, slot_t value) {
 }
 #undef T_JSON_REJECT
 
+/* The native YAML reader supports flat, single-line mappings. Use the
+ * strict scalar codec below, not JSON escapes: YAML accepts \U0001F642
+ * and rejects surrogate code points individually, even in adjacent \u's. */
+static int t_case_decode(const char *text, int64_t len, uint32_t *cp);
+static int t_case_width(uint32_t cp);
+static void t_case_put(char *out, uint32_t cp, int width);
+static int t_hex_nibble(char c);
+
+static int t_yaml_escape(const char *s, int64_t len, int64_t *at, uint32_t *cp) {
+    if (*at >= len) return 0;
+    char esc = s[(*at)++];
+    switch (esc) {
+        case '"': case '\\': case '/': case ' ': case '\t': *cp = (unsigned char)esc; break;
+        case '0': *cp = 0; break;
+        case 'a': *cp = 7; break;
+        case 'b': *cp = 8; break;
+        case 't': *cp = 9; break;
+        case 'n': *cp = 10; break;
+        case 'v': *cp = 11; break;
+        case 'f': *cp = 12; break;
+        case 'r': *cp = 13; break;
+        case 'e': *cp = 27; break;
+        case 'N': *cp = 0x85; break;
+        case '_': *cp = 0xa0; break;
+        case 'L': *cp = 0x2028; break;
+        case 'P': *cp = 0x2029; break;
+        case 'x': case 'u': case 'U': {
+            int digits = esc == 'x' ? 2 : (esc == 'u' ? 4 : 8);
+            if (len - *at < digits) return 0;
+            uint32_t value = 0;
+            for (int j = 0; j < digits; ++j) {
+                int nibble = t_hex_nibble(s[(*at)++]);
+                if (nibble < 0) return 0;
+                value = (value << 4) | (uint32_t)nibble;
+            }
+            if (value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return 0;
+            *cp = value;
+            break;
+        }
+        default: return 0;
+    }
+    return 1;
+}
+
+/* s starts with the opening quote. Validate and measure before allocating:
+ * \L and \P expand to three UTF-8 bytes each. Never construct a Wang string
+ * by subtracting one byte for a presumed final quote. */
+static int64_t t_yaml_quoted(const char *s, int64_t len, char *out, int64_t capacity) {
+    int64_t written = 0;
+    for (int64_t i = 1; i < len;) {
+        if (s[i] == '"') {
+            ++i;
+            if (i < len && s[i] != ' ' && s[i] != '\t') return -1;
+            while (i < len && (s[i] == ' ' || s[i] == '\t')) ++i;
+            return i == len || s[i] == '#' ? written : -1;
+        }
+        uint32_t cp;
+        if (s[i] == '\\') {
+            ++i;
+            if (!t_yaml_escape(s, len, &i, &cp)) return -1;
+        } else {
+            int consumed = t_case_decode(s + i, len - i, &cp);
+            /* Literal line breaks require folding, outside this reader. */
+            if (!consumed || (cp < 0x20 && cp != '\t') || (cp >= 0x7f && cp < 0xa0) ||
+                cp == 0x2028 || cp == 0x2029 || cp == 0xfffe || cp == 0xffff) return -1;
+            i += consumed;
+        }
+        int width = t_case_width(cp);
+        if (width > capacity - written) return -1;
+        if (out) t_case_put(out + written, cp, width);
+        written += width;
+    }
+    return -1;
+}
+
 int64_t wang_yaml_parse(int64_t str_handle) {
     TWangStr *doc = (TWangStr *)(intptr_t)str_handle;
     int64_t map = wang_map_new();
     if (doc == 0 || doc->data == 0) {
         return map;
     }
+    if (doc->len > 0x7ffffffffffffffeULL) {
+        wang_fail("invalid yaml: input too long", sizeof("invalid yaml: input too long") - 1);
+        return 0;
+    }
     const char *p = doc->data;
     int64_t len = (int64_t)doc->len;
     int64_t line_start = 0;
     for (int64_t i = 0; i <= len; ++i) {
+        if (i < len && !p[i]) {
+            wang_fail("invalid yaml: raw NUL", sizeof("invalid yaml: raw NUL") - 1);
+            return 0;
+        }
         if (i == len || p[i] == '\n') {
             int64_t ls = line_start;
             int64_t le = i;
@@ -1902,9 +1985,20 @@ int64_t wang_yaml_parse(int64_t str_handle) {
                     /* value: quoted string, bool, int, else string */
                     slot_t val;
                     if (vs < ve && p[vs] == '"') {
-                        int64_t qs = vs + 1;
-                        int64_t qe = ve - 1;
-                        val = (slot_t)(intptr_t)t_wstr_new(p + qs, qe - qs);
+                        int64_t size = t_yaml_quoted(p + vs, ve - vs, 0, 0x7ffffffffffffffeLL);
+                        if (size < 0) {
+                            wang_fail("invalid yaml: expected a complete single-line double-quoted scalar",
+                                      sizeof("invalid yaml: expected a complete single-line double-quoted scalar") - 1);
+                            return 0;
+                        }
+                        TWangStr *text = t_wstr_new(0, size);
+                        if (!text || t_yaml_quoted(p + vs, ve - vs, text->data, size) != size) {
+                            if (text) { t_free(text->data); t_free(text); }
+                            wang_fail("cannot convert yaml: string allocation or length mismatch",
+                                      sizeof("cannot convert yaml: string allocation or length mismatch") - 1);
+                            return 0;
+                        }
+                        val = (slot_t)(intptr_t)text;
                     } else if (ve - vs == 4 && p[vs] == 't') {
                         val = 1;
                     } else if (ve - vs == 5 && p[vs] == 'f') {
@@ -3652,6 +3746,9 @@ static const char *t_http_reason(int64_t status) {
     return "OK";
 }
 int64_t wang_http_response(int64_t status, int64_t content_type, int64_t body_h) {
+    static const char type_header[] = "\r\nContent-Type: ";
+    static const char length_header[] = "\r\nContent-Length: ";
+    static const char close_header[] = "\r\nConnection: close\r\n\r\n";
     extern void *wang_str_concat(void *a, void *b);
     extern void *wang_str_from_int(int64_t v);
     TWangStr *ct = (TWangStr *)(intptr_t)content_type;
@@ -3661,14 +3758,14 @@ int64_t wang_http_response(int64_t status, int64_t content_type, int64_t body_h)
     s = (TWangStr *)wang_str_concat(s, t_wstr_new(" ", 1));
     s = (TWangStr *)wang_str_concat(
         s, t_wstr_new(t_http_reason(status), t_strlen_(t_http_reason(status))));
-    s = (TWangStr *)wang_str_concat(s, t_wstr_new("\r\nContent-Type: ", 17));
+    s = (TWangStr *)wang_str_concat(s, t_wstr_new(type_header, sizeof(type_header) - 1));
     if (ct != 0) {
         s = (TWangStr *)wang_str_concat(s, ct);
     }
-    s = (TWangStr *)wang_str_concat(s, t_wstr_new("\r\nContent-Length: ", 19));
+    s = (TWangStr *)wang_str_concat(s, t_wstr_new(length_header, sizeof(length_header) - 1));
     s = (TWangStr *)wang_str_concat(
         s, wang_str_from_int(body != 0 ? (int64_t)body->len : 0));
-    s = (TWangStr *)wang_str_concat(s, t_wstr_new("\r\nConnection: close\r\n\r\n", 25));
+    s = (TWangStr *)wang_str_concat(s, t_wstr_new(close_header, sizeof(close_header) - 1));
     if (body != 0) {
         s = (TWangStr *)wang_str_concat(s, body);
     }

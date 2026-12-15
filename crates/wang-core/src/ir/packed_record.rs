@@ -17,13 +17,16 @@ const WORD_BYTES: usize = 4;
 pub struct PackedRecordLayout {
     rows: u8,
     words: u8,
+    alignment: u8,
 }
 
 impl PackedRecordLayout {
     fn new(rows: u8, record: &ValueLayout) -> Option<Self> {
         let size = record.size as usize;
-        if record.align != WORD_BYTES as u32
-            || size % WORD_BYTES != 0
+        let align = record.align as usize;
+        if !record.is_pod()
+            || !matches!(align, 4 | 8)
+            || size % align != 0
             || !(1..=4).contains(&(size / WORD_BYTES))
             || !(1..=MAX_PACKED_ROWS).contains(&i64::from(rows))
         {
@@ -32,6 +35,7 @@ impl PackedRecordLayout {
         Some(Self {
             rows,
             words: (size / WORD_BYTES) as u8,
+            alignment: align as u8,
         })
     }
 
@@ -45,7 +49,7 @@ impl PackedRecordLayout {
         self.row_words() * WORD_BYTES
     }
     pub fn align(self) -> usize {
-        WORD_BYTES
+        usize::from(self.alignment)
     }
     pub fn bytes(self) -> usize {
         self.rows() * self.stride()
@@ -117,11 +121,7 @@ impl PackedRecords {
                     Some(modules[decl.module].source.clone()),
                     decl.span,
                     "E_PACKED_LOCAL_LAYOUT",
-                    if record.is_some_and(|row| row.align != WORD_BYTES as u32) {
-                        "packed local rows require a 4-byte-aligned record"
-                    } else {
-                        "missing valid checked POD element layout"
-                    },
+                    "packed local rows require a checked POD element with 4- or 8-byte alignment",
                 ));
             }
         }

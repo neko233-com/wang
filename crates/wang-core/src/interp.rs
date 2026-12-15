@@ -57,6 +57,11 @@ impl RuntimeError {
         }
     }
 
+    pub(crate) fn with_code(mut self, code: &'static str) -> Self {
+        self.diagnostic_code = Some(code);
+        self
+    }
+
     fn hot_reload() -> Self {
         Self {
             message: "hot reload requested".to_string(),

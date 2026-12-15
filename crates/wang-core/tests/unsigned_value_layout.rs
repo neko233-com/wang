@@ -152,10 +152,12 @@ fn signed_sources_width_changes_and_nonliteral_lanes_are_not_implicit() {
 }
 
 #[test]
-fn only_four_word_records_and_four_aligned_packed_places_are_admitted() {
+fn record_limit_is_four_words_and_eight_aligned_packed_places_are_supported() {
     reject(include_str!("../../../tests/fixtures/value-uint32/limit.wang.txt"), "E_VALUE_LAYOUT", None);
     reject(include_str!("../../../tests/fixtures/value-uint32/padded-overflow.wang.txt"), "E_VALUE_LAYOUT", None);
-    reject(include_str!("../../../tests/fixtures/value-uint32/aligned-rows.wang.txt"), "E_PACKED_LOCAL_LAYOUT", None);
+    let input = include_str!("../../../tests/fixtures/value-uint32/aligned-rows.wang.txt");
+    wang_core::driver::build_sources("main.wang", &[("main.wang".into(), input.into())])
+        .expect("checked eight-byte layout can be used as a packed place");
     reject("struct Bad { x: [uint64; 1]; } fn main() {}", "E_FIXED_ARRAY_ELEMENT", Some("uint64"));
     reject(
         "struct S { x: uint64; tag: uint32; } struct T { s: S; y: uint32; } fn main() {}",

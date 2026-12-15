@@ -87,6 +87,20 @@
 - 约束：`Http.Serve` 只提供单连接串行处理；提供 `Http.Method/path/query/header/response` 基础路由 helper，不提供路由表/HTTP2/streaming/超时参数。
 - 约束：Wasm 不提供 HTTP 网络请求。Cranelift 的 `Http.Response` 仅构造响应文本，不提供 `Http.Get`、`Http.Post` 或 `Http.Serve`；这些调用 MUST 在构建期显式失败。未来开放明文 HTTP 后仍须显式拒绝未实现的 TLS，不能用明文请求替代。
 
+### Requirement: R4-response — exact in-memory response bytes
+
+For ordinary status and media text, `Http.Response(status, media, body)` MUST emit the VM's HTTP/1.1 status line, Content-Type, Content-Length and Connection: close fields with CRLF, a blank CRLF, then the original body. The length MUST count UTF-8 bytes, including U+0000. No header literal terminators, trailing padding or other bytes may be inserted. This is text construction, not network I/O.
+
+#### Scenario: Empty and ASCII responses
+
+- **WHEN** the caller supplies a 204 empty body or the three router responses
+- **THEN** the byte counts are respectively 0, 2, 14 and 9; the first body starts immediately after the last header separator and contains no bytes.
+
+#### Scenario: Body containing multiple scalar widths and NUL
+
+- **WHEN** the caller supplies `猫🙂` or `a\0b\r\n猫🙂` as Wang text
+- **THEN** Content-Length is respectively 7 or 12, and the exact body bytes including the suffix after the NUL are retained.
+
 ### Requirement: R5-boundary — 平台可用面 [partial]
 
 - native 解释器：四个命名空间全部可用。

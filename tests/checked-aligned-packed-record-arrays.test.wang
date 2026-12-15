@@ -1,0 +1,77 @@
+struct Counter {
+    bits: uint64;
+}
+
+struct Header {
+    tag: uint32;
+    count: Counter;
+}
+
+struct Parent {
+    a: uint32;
+    b: uint32;
+    c: uint32;
+}
+
+var trace: int = 0;
+
+fn last(index: int) -> Counter {
+    let rows: [Counter; 8] = [
+    new Counter { bits: 0 },
+    new Counter { bits: 1 },
+    new Counter { bits: 2 },
+    new Counter { bits: 3 },
+    new Counter { bits: 4 },
+    new Counter { bits: 5 },
+    new Counter { bits: 6 },
+    new Counter { bits: 18446744073709551615 },
+    ];
+    return rows[index];
+}
+
+fn replacement() -> Header {
+    trace = trace * 10 + 1;
+    return new Header { tag: 4294967295, count: last(7) };
+}
+
+fn index_once(index: int) -> int {
+    trace = trace * 10 + 2;
+    return index;
+}
+
+fn overwrite(index: int) -> Header {
+    var rows: [Header; 2] = [
+    new Header { tag: 21, count: new Counter { bits: 9223372036854775808 } },
+    new Header { tag: 22, count: new Counter { bits: 99 } },
+    ];
+    let old = rows[0];
+    rows[index_once(index)] = replacement();
+    let high: uint64 = 9223372036854775808;
+    AssertEq(old.count.bits, high);
+    AssertEq(rows[1 - index].tag, (22 - index) as uint32);
+    return rows[index];
+}
+
+fn outer(index: int) -> Header {
+    let rows: [Parent; 1] = [new Parent { a: 4, b: 5, c: 6 }];
+    let result = overwrite(index);
+    AssertEq(rows[0].c, 6 as uint32);
+    return result;
+}
+
+@test
+fn aligned_packed_word_order_and_warm_frames() {
+    trace = 0;
+    let result = outer(0);
+    let top: uint32 = 4294967295;
+    AssertEq(result.tag, top);
+    let all: uint64 = 18446744073709551615;
+    AssertEq(result.count.bits, all);
+    AssertEq(outer(1).count.bits, result.count.bits);
+    AssertEq(trace, 1212);
+}
+
+fn main() {
+    aligned_packed_word_order_and_warm_frames();
+    Io.Println(trace);
+}
