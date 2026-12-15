@@ -3,6 +3,10 @@
 //! indirect/host effects and detached bodies are not inferred here.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+
+mod local_interfaces;
+use local_interfaces::{Candidates, Locals, Sites};
 
 use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, MatchPattern, Stmt, StrSeg, UnOp};
 use crate::ir::{
@@ -96,6 +100,7 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                         (&function.body, executable_body(project, function))
                     {
                         scan.index_callback_lets(source);
+                        scan.local_sites = local_interfaces::prove(project, &classes, body);
                         scan.body(body);
                     }
                     scan.facts
@@ -282,6 +287,8 @@ struct Scan<'a, 'm> {
     callback_lets: HashMap<ExprId, &'a str>,
     // The innermost binding wins. Even an unknown function masks its outer namesake.
     callbacks: Vec<(&'a str, Option<&'a FnDef>)>,
+    local_sites: Sites<'a>,
+    active_locals: Option<Rc<Locals<'a>>>,
     facts: Facts<'a>,
 }
 
@@ -298,6 +305,8 @@ impl<'a, 'm> Scan<'a, 'm> {
             shadows: Vec::new(),
             callback_lets: HashMap::new(),
             callbacks: Vec::new(),
+            local_sites: Sites::new(),
+            active_locals: None,
             facts: Facts::default(),
         }
     }
@@ -384,7 +393,13 @@ impl<'a, 'm> Scan<'a, 'm> {
                         self.expr(expr);
                     }
                 }
-                Statement::Spawn(call) => self.call(call, false),
+                Statement::Spawn(call) => {
+                    let prior = std::mem::replace(
+                        &mut self.active_locals, self.local_sites.get(&call.id).cloned(),
+                    );
+                    self.call(call, false);
+                    self.active_locals = prior;
+                }
                 Statement::Scope(body) => {
                     if !self.body(body) {
                         return false;
@@ -454,6 +469,19 @@ impl<'a, 'm> Scan<'a, 'm> {
         if !enter_body {
             return;
         }
+        if let CallTarget::InterfaceMethod { interface, method, receiver } = plan.target {
+            if let Some(methods) = self.local_methods(receiver, interface, method) {
+                for function in methods {
+                    if !function.is_async && function.body.is_some() {
+                        self.facts.calls.push((
+                            Invocation { function, receivers: Vec::new() },
+                            expr.span,
+                        ));
+                    }
+                }
+                return;
+            }
+        }
         let callee = match plan.target {
             CallTarget::Function {
                 module,
@@ -520,6 +548,39 @@ impl<'a, 'm> Scan<'a, 'm> {
             }
         }
         bindings
+    }
+
+    fn local_methods(
+        &self, receiver: &Expr, interface: &str, method: &str,
+    ) -> Option<Vec<&'a FnDef>> {
+        let ExprKind::Ident(name) = &receiver.kind else { return None };
+        if !matches!(self.project.resolutions.get(receiver.id as usize)?, Res::None)
+            || !matches!(self.project.types.get(receiver.id as usize)?, Type::Struct(key) if key == interface)
+        {
+            return None;
+        }
+        let candidates = self.active_locals.as_ref()?.get(name)?;
+        let implemented = |key: &str| {
+            let class = self.project.structs.get(key)?;
+            if !class.implements.iter().any(|key| key == interface) {
+                return None;
+            }
+            self.project.functions.get(&format!("{key}::{method}"))
+        };
+        match candidates {
+            Candidates::Untracked => return None,
+            Candidates::Closed(classes) => {
+                if let Some(methods) = classes.iter().map(|key| implemented(key)).collect() {
+                    return Some(methods);
+                }
+            }
+            Candidates::Open => {}
+        }
+        // A tracked binding with an unknown origin isn't a read-free edge.
+        // Use the same checked nominal implementation set as interface dispatch.
+        let mut methods: Vec<_> = self.project.structs.keys().filter_map(|key| implemented(key)).collect();
+        methods.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+        Some(methods)
     }
 
     fn interface_method(&self, receiver: &Expr, interface: &str, method: &str) -> Option<&'a FnDef> {
@@ -589,6 +650,16 @@ impl<'a, 'm> Scan<'a, 'm> {
     }
 
     fn expr(&mut self, expr: &Expr) {
+        if let Some(state) = self.local_sites.get(&expr.id).cloned() {
+            let prior = self.active_locals.replace(state);
+            self.scan_expr(expr);
+            self.active_locals = prior;
+        } else {
+            self.scan_expr(expr);
+        }
+    }
+
+    fn scan_expr(&mut self, expr: &Expr) {
         if let Some(global) = resolved_global(self.project, expr) {
             if requires_initializer(&global.ty) {
                 self.facts.reads.push(Read {
