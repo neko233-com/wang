@@ -15,8 +15,7 @@ pub(super) fn run_source(path: &Path, args: Vec<String>, profile: Option<&str>) 
         let project = Project::discover(path).map_err(setup_failure)?;
         validate_profile(&project, profile).map_err(setup_failure)?;
         let build = build_project(&project, profile)?;
-        Vm::<StdHost>::run_fresh_cli(build.program, build.allowed_modules.as_ref(), args)
-            .map_err(fresh_diagnostics)
+        Vm::<StdHost>::run_fresh_cli_source(build, args).map_err(fresh_diagnostics)
     };
     finish(result(), "source run failed");
 }
@@ -27,8 +26,7 @@ pub(super) fn run_archive(path: &Path, args: Vec<String>) {
         // The opener returns one string, not structured source locations.
         let package = wang_core::wanglib::open(path)
             .map_err(|message| vec![Diagnostic::error_plain(message)])?;
-        let allowed = package.runtime_capability_ceiling();
-        Vm::<StdHost>::run_fresh_cli(package.program, allowed.as_ref(), args).map_err(fresh_diagnostics)
+        Vm::<StdHost>::run_fresh_cli_archive(package, args).map_err(fresh_diagnostics)
     };
     finish(result(), "archive run failed");
 }

@@ -694,10 +694,8 @@ fn cmd_run(
     let first_build = compile_with_cache(path, module_profile, session.as_mut())
         .map_err(|_| "build failed".to_string())?;
     if !watch {
-        return run_fresh_vm_once(
-            first_build.program,
-            first_build.allowed_modules.as_ref(),
-            args,
+        return finish_fresh_vm_once(
+            Vm::<StdHost>::run_fresh_cli_source(first_build, args),
             |diags| {
                 emit_diagnostics(&diags, error_format);
                 "runtime error".to_string()
@@ -844,8 +842,10 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
     );
     let archive = match initial {
         Initial::Once(package) => {
-            let allowed = package.runtime_capability_ceiling();
-            return run_fresh_vm_once(package.program, allowed.as_ref(), args, |diags| render_diagnostics(&diags));
+            return finish_fresh_vm_once(
+                Vm::<StdHost>::run_fresh_cli_archive(package, args),
+                |diags| render_diagnostics(&diags),
+            );
         }
         Initial::Watched(archive) => archive,
     };
@@ -893,15 +893,13 @@ fn run_embedded(payload: &[u8], args: Vec<String>) -> Result<(), String> {
     run_vm_once(&mut vm, true)
 }
 
-fn run_fresh_vm_once(
-    program: Arc<wang_core::CheckedProject>,
-    allowed_modules: Option<&BTreeSet<String>>,
-    args: Vec<String>,
+fn finish_fresh_vm_once(
+    dispatched: Result<i32, wang_core::interp::FreshCliFailure>,
     on_load_error: impl FnOnce(Vec<wang_core::Diagnostic>) -> String,
 ) -> Result<(), String> {
     use wang_core::interp::FreshCliFailure;
 
-    let result = match Vm::<StdHost>::run_fresh_cli(program, allowed_modules, args) {
+    let result = match dispatched {
         Ok(code) => Ok(code),
         Err(FreshCliFailure::Run(diags)) => Err(diags),
         Err(FreshCliFailure::Load(diags)) => return Err(on_load_error(diags)),
