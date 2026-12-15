@@ -714,6 +714,8 @@
 - **复合赋值定向验收：**[原始记录](openspec/changes/check-compound-number-operands/verification.md)对应实测 8fc73f79。源码／隔离 ABI 2／真 Win64 PE 各 17 行 108 字节。五组 46 处坏组合只作检查；窄除宽 256 和宽浮点最后写回等真实用例通过。未将 P0 numbers 全部签收。
 - 未跑整仓、跨平台或 GitHub Actions；此前单分支临时 PowerShell 路径假设未重跑已通过的 Cargo。所有前置 Windows Job 最终清零。
 
+- **有序 JSON 局部验收：**[原始记录](openspec/changes/guard-native-ordered-slots/verification.md)对应 Windows 实测 dc61c9de。编译器 4/4，VM 与原生的有序 JSON 测试分别 4/4，独立消费者三路各 135 字节完全一致；拒绝只在检查阶段验证，未运行。仅支持原生可追溯局部槽，未验动态坏输入或整仓。总进度估算 67.83%，Windows 核心 85.69%，5/25 基础契约。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
