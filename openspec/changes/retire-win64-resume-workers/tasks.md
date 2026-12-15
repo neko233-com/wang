@@ -9,6 +9,6 @@
 - [x] 2.1 Build the measured Win64 FS object and prove that the real offline stock CLI embeds its exact bytes.
 - [x] 2.2 Run the bounded stock fixture `crates/wang-cli/tests/support/task_resume_worker_retire.wang` as a no-plugin stock self-link, then run the standalone default-Win64 PE in an independent empty working directory (2/2). Check two ordered continuations, cancellation without cancelling the pending dependency, and owner cleanup. This does not certify exact OS-handle retirement.
 - [x] 2.3 Link and run the private native fixture `crates/wang-aot/tests/fixtures/private_resume_worker_retire_runtime.c` under the isolated Windows Job; prove original-handle retirement and same-frame repark debt without relying on stdout alone. Windows syscall-failure injection remains unverified.
-- [x] 2.4 Validate the exact original change using `openspec validate --type change --strict retire-win64-resume-workers`. Original check passed; this follow-up only corrects documentary evidence.
+- [x] 2.4 Validate the exact original change using `openspec validate --type change --strict retire-win64-resume-workers`. The original and its exact evidence-correction follow-up passed; no canonical spec sweep was run.
 
 No stable full sweep or cross-platform test is part of this change.

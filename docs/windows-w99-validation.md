@@ -14,6 +14,8 @@ Foshan / Windows x64 MSVC。基线 `b63327b9488da6d17945b5b9c484632e6447eb6a`；
 - **Rust 两项定向检查。** 冻结的 wang-core libtest 只跑受限读取与 EOF 探针、签名拒绝两项各一次；两次独立 Job 在 1 项实跑后均自然退出 0 / 双 EOF / 活跃进程 0。收据 `245941B94E283CBAD91AF63B7E3C4E935076100BF7D3BAC3B0A193C4525FD1D1`。受限读取真正的盘上路径由上面的三路应用另验，不把模拟 Reader 当成 MSVC 物证。
 - **本地元数据护栏。** 在 PowerShell 7.7 独立测试了 2 份有效元数据样本和 34 份拒绝样本；测试 Job 自然退出 0，证据 `A93B72763F3BEEBD613BF25CBF04184BB172580B153B6FDD4D2D221D58B8D504`。不据此宣称 PowerShell 7.4 或真实文件句柄已经覆盖。
 
+- **严格规范。** 仅验证 add-bounded-file-read、retire-win64-resume-workers 两项变更。首轮 bounded strict 因规范性段落长度返回 1（FFCBE49613325DF595C5FB96F4DDE69FD9D50AA9B5329EBAFE6F339529F5B463），把详细行为移入场景后通过；runtime 初稿与说明更正版也单独通过。最后两个定向 Job 均退出 0、双 EOF、空 stderr、正常归零，收据 B4C2565FECA9B0179638E696D3B6F14308908502BBB19C374FAC86080FB5E66D。
+
 ## 构建与失败记录
 
 - 原生 FS `C7D7AA671F21C552F1BAC862ABE40CF1E993D3ADD8EF11B756B54B8A09420F5A`，Types `10CDBFEB88D8D033FB3BDDEFDCEAFBB2061E3D2B33F241BD748F3C81B25A0F55`；Sync、Log 未变。FS 用原 MSVC 与受限对象合并链路，Types 的实际 op64 在同一宽路径、已检查的文件句柄上分块读取、做单字节探测，临时堆只按已收字节扩展，复制最终结果后释放。相关实编收据 `DCBBE7A9F32BFD13F4C78737CC4E3E3807B8C06659F6D16BE0BD8351BF70AF95` 与 `37B503AA70666AB1C9055ED7FF6EF9CB8A147AFF8E8B5E75A05A201A5D7291CC`。编译器真实退出 0 并达到双 EOF，另行回收已核验属于各自 Job 的唯一辅助进程；不记为自然退出。
