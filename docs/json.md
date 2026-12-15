@@ -51,6 +51,12 @@ fn main() {
 - `Json.Keys` 对普通对象按键排序，对数组返回十进制下标字符串，对标量返回空数组。`Json.Len` 计算字符串的 Unicode 标量数，不是 UTF-8 字节数。普通 JSON 的紧凑输出和缩进输出均按键排序，独立 `Json.Order` 仍要求插入序。
 - 复制子树的成本与内容大小相关。测试入口：[Wang 路径用例](../tests/json_paths.test.wang)、[子进程用例](../crates/wang-cli/tests/cli_tools.rs) 的 `json_root_writes_match_across_backends`。解释器、native 和归档均待集中验收，不能据此推断浮点格式或所有数值转换已一致。
 
+### 普通 JSON 的数组下标
+
+`Json.Get`、`Json.Has`、`Json.Set` 和 `Json.Remove` 及其方法形式只在方括号内裁去下标两端的 Unicode White_Space。比如 Wang 字符串 `"players[\u{3000}+01\u{00A0}].id"` 与 `"players[1].id"` 指向同一字段。下标可有一个 ASCII 加号和前导零，数字之间不能插入空白。补位和删除仍按数组位置处理；要区分显式 null 与缺失字段，用 `Has`，不能只看 `Get`。
+
+路径外层和裸键不裁边。`Json.Put` 和 `Json.Order` 仍按字面键处理。U+FEFF、U+200B 和 NUL 都不是此处的空白。无效下标片段按原有规则跳过，并不保证整条路径失败；不要用它校验外部输入。旧原生程序如果依赖非 ASCII 空白使有效数字被跳过，请改用明确路径并重新构建。见[定向存档样例](../tests/fixtures/json-path-spaces.wang)。
+
 ## 普通 JSON 的回归边界
 
 `tests/json_paths.test.wang` 验证代理对和 BMP 转义、重复键末值、显式 null、下标删除、数组压缩及缩进输出。畸形转义、孤立代理项、过深嵌套、残缺数字和输入尾随其他值需另测失败路径。不能据此推断全部数值范围和深拷贝语义一致。独立的 Wang 子集编译器使用自己生成的 C11 运行时，见[自举 JSON](selfhost-compiler.md#json队列数学与编码)。

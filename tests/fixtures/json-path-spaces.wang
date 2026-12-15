@@ -1,0 +1,44 @@
+import os;
+
+// Model the players array in a room checkpoint; no clock, file or network.
+fn checkpoint() {
+    let room = Json.Parse(r#"{"players":[{"id":"save"},null,{"id":"二号🙂"}]}"#);
+    let alias = room;
+    let before = room.Get("players");
+    let second = "players[\u{3000}+01\u{00A0}]";
+    let fourth = "players[\u{202F}3\u{2009}]";
+    Assert(Json.Has(room, second));
+    Assert(!room.Has(fourth));
+    Io.Println(room.Get(second).TypeName() + ":" + Json.Type(Json.Get(room, fourth)));
+    Json.Set(alias, second + ".id", Json.FromString("new"));
+    room.Set("players[\u{0085}4\u{205F}].id", Json.FromString("reserve"));
+    Assert(alias.Has(fourth));
+    Io.Println(Json.Stringify(room));
+    alias.Remove(second);
+    Io.Println(Json.Get(room, second + ".id").AsString());
+    Json.Remove(room, "players[\u{1680}2\u{2007}]");
+    Io.Println(alias.Stringify());
+    Io.Println(before.Stringify());
+}
+
+fn main() {
+    let args = os.args();
+    if (args.Len() == 0) {
+        checkpoint();
+        return;
+    }
+    AssertEq(args.Len(), 1);
+    let key = args.Get(0);
+    let doc = Json.Array();
+    if (key == "depth") {
+        var path = "";
+        for i in 0..128 {
+            path += "[0]";
+        }
+        doc.Set(path + "[\u{3000}+0\u{00A0}]", Json.Null());
+    } else if (key == "growth") {
+        Json.Set(doc, "[\u{202F}1048576\u{0085}]", Json.Null());
+    } else {
+        Panic("unknown json path fixture selector");
+    }
+}

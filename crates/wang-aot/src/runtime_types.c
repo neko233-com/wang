@@ -1556,6 +1556,8 @@ static int t_path_index(const char *p, int64_t n, uint64_t *out) {
     return 1;
 }
 
+static void t_trim_bounds(const char *text, int64_t len, int64_t *begin, int64_t *end);
+
 static int t_path_next(TWangStr *path, int64_t *offset, TPathPart *part) {
     if (!path || !path->data) return 0;
     char *p = path->data;
@@ -1567,9 +1569,10 @@ static int t_path_next(TWangStr *path, int64_t *offset, TPathPart *part) {
             while (i < n && p[i] != ']') ++i;
             int64_t end = i;
             if (i < n) ++i;
-            while (start < end && (p[start] == ' ' || (p[start] >= 9 && p[start] <= 13))) ++start;
-            while (end > start && (p[end-1] == ' ' || (p[end-1] >= 9 && p[end-1] <= 13))) --end;
-            if (!t_path_index(p + start, end - start, &part->index)) continue;
+            /* VM trims only bracket contents, never a bare key or the path. */
+            int64_t left, right;
+            t_trim_bounds(p + start, end - start, &left, &right);
+            if (!t_path_index(p + start + left, right - left, &part->index)) continue;
             part->indexed = 1;
         } else {
             int64_t start = i;
