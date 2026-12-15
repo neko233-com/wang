@@ -110,8 +110,11 @@ impl Checker {
             self.packed_span_error(call.span, mode, "LOAN", format!("inactive {}", mode.label()));
             return Some(Type::Error);
         }
+        if name == PackedSpanSite::COPY_METHOD {
+            return Some(self.check_packed_copy(call, base, loan, args));
+        }
         let Some(op) = PackedOp::resolve(name).filter(|&op| self.async_depth == 0 && mode.allows_span(op)) else {
-            let allowed = match mode { PackedLoanMode::Read => "Len and Get", PackedLoanMode::Write => "Len, Get and Set" };
+            let allowed = match mode { PackedLoanMode::Read => "Len and Get", PackedLoanMode::Write => "Len, Get, Set and CopyFrom" };
             self.packed_span_error(call.span, mode, "USE", format!("{} only supports {allowed}", mode.label()));
             return Some(Type::Error);
         };
@@ -126,10 +129,39 @@ impl Checker {
         }
         self.set_type(base.id, mode.ty());
         self.set_res(call.id, Res::Method { name: name.clone() });
-        self.packed_lists.span_calls.insert(call.id, PackedSpanSite {
-            loan, receiver: base.id, op, operands: [args.first().map(|a| a.id), args.get(1).map(|a| a.id)],
-        });
+        self.packed_lists.span_calls.insert(call.id, PackedSpanSite::lane(loan, base.id, op, args));
         Some(output)
+    }
+
+    fn check_packed_copy(&mut self, call: &Expr, base: &Expr, loan: PackedLoan, args: &[Expr]) -> Type {
+        let mode = loan.mode;
+        if mode != PackedLoanMode::Write || self.async_depth != 0 {
+            self.packed_span_error(call.span, mode, "COPY", "CopyFrom needs an active synchronous packed write destination");
+            return Type::Error;
+        }
+        let [source_expr, dst_at, src_at, count] = args else {
+            self.packed_span_error(call.span, mode, "COPY", "expected CopyFrom(reader, dstStart, srcStart, count)");
+            return Type::Error;
+        };
+        let source = self.packed_binding(source_expr).and_then(|id| self.packed_lists.views.get(&id))
+            .map(|view| view.loan).filter(|source| source.mode == PackedLoanMode::Read
+                && source.owner != loan.owner && source.owner.slot() != loan.owner.slot()
+                && self.packed_borrows[source.owner.slot()] == Some(*source));
+        let Some(source) = source else {
+            self.packed_span_error(source_expr.span, mode, "COPY",
+                "CopyFrom requires a named active packed read span from a different local owner");
+            return Type::Error;
+        };
+        let scalar = Type::Int(IntTy::I32);
+        for expression in [dst_at, src_at, count] {
+            self.check_expr(expression, Some(&scalar));
+        }
+        self.set_type(base.id, mode.ty());
+        self.set_type(source_expr.id, PackedLoanMode::Read.ty());
+        self.set_res(call.id, Res::Method { name: PackedSpanSite::COPY_METHOD.into() });
+        self.packed_lists.span_calls.insert(call.id, PackedSpanSite::copy(loan, base.id, source,
+            source_expr.id, [dst_at.id, src_at.id, count.id]));
+        Type::Bool
     }
 
     pub(super) fn forbid_packed_owner_operation(&mut self, binding: ExprId, op: PackedOp, span: Span) -> bool {

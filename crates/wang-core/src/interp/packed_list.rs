@@ -149,21 +149,57 @@ impl<H: Host> Vm<H> {
         Ok(())
     }
 
+    fn copy_packed_span(
+        &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>, span: Span,
+        dst_loan: PackedLoan, src_loan: PackedLoan, operands: [&Expr; 3],
+    ) -> Result<Value, RuntimeError> {
+        let invalid = || RuntimeError::new(module, span, "invalid checked packed copy");
+        let [dst_at, src_at, count] = operands;
+        let dst_at = self.eval(module, scopes, dst_at)?;
+        let src_at = self.eval(module, scopes, src_at)?;
+        let count = self.eval(module, scopes, count)?;
+        let (Value::Int(dst_at), Value::Int(src_at), Value::Int(count)) = (dst_at, src_at, count)
+            else { return Err(invalid()) };
+        let dst_owner = self.packed_lists.get(dst_loan.owner).ok_or_else(invalid)?;
+        let src_owner = self.packed_lists.get(src_loan.owner).ok_or_else(invalid)?;
+        if Rc::ptr_eq(&dst_owner.storage, &src_owner.storage) {
+            return Err(invalid());
+        }
+        let dst = dst_owner.loan.filter(|loan| loan.identity == dst_loan).ok_or_else(invalid)?;
+        let src = src_owner.loan.filter(|loan| loan.identity == src_loan).ok_or_else(invalid)?;
+        let mut dst_bytes = dst_owner.storage.try_borrow_mut().map_err(|_| invalid())?;
+        let src_bytes = src_owner.storage.try_borrow().map_err(|_| invalid())?;
+        let dst_len = count_and_capacity(&dst_bytes).ok_or_else(invalid)?.0;
+        let src_len = count_and_capacity(&src_bytes).ok_or_else(invalid)?.0;
+        let (Some(dst_range), Some(src_range)) = (dst.range.copy_bytes(dst_len, dst_at, count),
+            src.range.copy_bytes(src_len, src_at, count)) else { return Ok(Value::Bool(false)) };
+        if count != 0 {
+            let output = dst_bytes.get_mut(dst_range).ok_or_else(invalid)?;
+            let input = src_bytes.get(src_range).ok_or_else(invalid)?;
+            output.copy_from_slice(input);
+        }
+        Ok(Value::Bool(true))
+    }
+
     pub(super) fn eval_packed_span(
         &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>,
         plan: PackedSpanCall<'_>, span: Span,
     ) -> Result<Value, RuntimeError> {
-        let mut args = plan.args.iter();
+        if let Some((source, operands)) = plan.copy() {
+            return self.copy_packed_span(module, scopes, span, plan.loan, source, operands);
+        }
+        let invalid = || RuntimeError::new(module, span, "expired or invalid checked packed span");
+        let (op, args) = plan.lane().ok_or_else(invalid)?;
+        let mut args = args.iter();
         let index = args.next().map(|arg| self.eval(module, scopes, arg)).transpose()?;
         let value = args.next().map(|arg| self.eval(module, scopes, arg)).transpose()?;
-        let invalid = || RuntimeError::new(module, span, "expired or invalid checked packed span");
-        if args.next().is_some() || !plan.loan.mode.allows_span(plan.op) {
+        if args.next().is_some() || !plan.loan.mode.allows_span(op) {
             return Err(invalid());
         }
         let owner = self.packed_lists.get(plan.loan.owner).ok_or_else(invalid)?;
         let range = owner.loan.filter(|loan| loan.identity == plan.loan).ok_or_else(invalid)?.range;
         let index_error = || RuntimeError::new(module, span, plan.loan.mode.index_error());
-        match (plan.op, index, value) {
+        match (op, index, value) {
             (PackedOp::Len, None, None) => Ok(Value::Int(range.len())),
             (PackedOp::Get, Some(Value::Int(index)), None) => {
                 let absolute = range.index(index).ok_or_else(index_error)?;

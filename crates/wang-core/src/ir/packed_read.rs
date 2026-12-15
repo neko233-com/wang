@@ -30,6 +30,16 @@ impl PackedReadWindow {
         Some(Self { start: self.start + local.start, count: local.count })
     }
 
+    pub(crate) fn copy_bytes(
+        self, logical_len: i64, offset: i64, count: i64,
+    ) -> Option<std::ops::Range<usize>> {
+        let part = self.subwindow(offset, count)?;
+        Self::checked(logical_len, part.start, part.count)?;
+        let first = PackedF32::bytes(part.start)?;
+        let end = PackedF32::bytes(part.start + part.count)?;
+        Some(usize::try_from(first).ok()?..usize::try_from(end).ok()?)
+    }
+
     pub fn len(self) -> i64 { self.count }
     pub fn is_empty(self) -> bool { self.count == 0 }
 
@@ -104,11 +114,31 @@ pub(crate) struct PackedView {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum CheckedSpanAction {
+    Lane { op: PackedOp, operands: [Option<ExprId>; 2] },
+    Copy { source: PackedLoan, source_use: ExprId, operands: [ExprId; 3] },
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct PackedSpanSite {
-    pub loan: PackedLoan,
-    pub receiver: ExprId,
-    pub op: PackedOp,
-    pub operands: [Option<ExprId>; 2],
+    loan: PackedLoan,
+    receiver: ExprId,
+    action: CheckedSpanAction,
+}
+
+impl PackedSpanSite {
+    pub(crate) const COPY_METHOD: &str = "CopyFrom";
+
+    pub(crate) fn lane(loan: PackedLoan, receiver: ExprId, op: PackedOp, args: &[Expr]) -> Self {
+        let operands = [args.first().map(|a| a.id), args.get(1).map(|a| a.id)];
+        Self { loan, receiver, action: CheckedSpanAction::Lane { op, operands } }
+    }
+
+    pub(crate) fn copy(
+        loan: PackedLoan, receiver: ExprId, source: PackedLoan, source_use: ExprId, operands: [ExprId; 3],
+    ) -> Self {
+        Self { loan, receiver, action: CheckedSpanAction::Copy { source, source_use, operands } }
+    }
 }
 
 pub struct PackedSpanBinding<'a> {
@@ -118,10 +148,26 @@ pub struct PackedSpanBinding<'a> {
     pub count: &'a Expr,
 }
 
+#[derive(Clone, Copy)]
+enum PackedSpanAction<'a> {
+    Lane(PackedOp, &'a [Expr]),
+    Copy(PackedLoan, [&'a Expr; 3]),
+}
+
 pub struct PackedSpanCall<'a> {
     pub loan: PackedLoan,
-    pub op: PackedOp,
-    pub args: &'a [Expr],
+    action: PackedSpanAction<'a>,
+}
+
+impl<'a> PackedSpanCall<'a> {
+    pub fn lane(&self) -> Option<(PackedOp, &'a [Expr])> {
+        match self.action { PackedSpanAction::Lane(op, args) => Some((op, args)), _ => None }
+    }
+
+    /// The source is a proved active loan, not an expression/argument value.
+    pub fn copy(&self) -> Option<(PackedLoan, [&'a Expr; 3])> {
+        match self.action { PackedSpanAction::Copy(source, args) => Some((source, args)), _ => None }
+    }
 }
 
 fn int32(project: &CheckedProject, e: &Expr) -> bool {
@@ -225,27 +271,54 @@ pub fn packed_span_call<'a>(project: &CheckedProject, module: usize, expr: &'a E
 {
     let plans = &project.packed_lists;
     let Some(site) = plans.span_calls.get(&expr.id) else { return Ok(None) };
+    let body_of = |loan: PackedLoan| {
+        let view = plans.views.get(&loan.view)?;
+        if view.loan != loan || plans.bindings.get(&view.binding) != Some(&loan.owner.declaration()) {
+            return None;
+        }
+        plans.body(project, module, loan.owner)
+    };
     let loan = site.loan;
-    let view = plans.views.get(&loan.view).ok_or("missing checked packed span")?;
+    let body = body_of(loan).ok_or("missing checked packed span source")?;
     let ExprKind::Call { callee, args } = &expr.kind else { return Err("invalid packed span call") };
     let ExprKind::Field { base, name } = &callee.kind else { return Err("invalid packed span method") };
-    // The result may be contextually widened by the checker, just like a
-    // packed owner method result. Only its argument types are fixed here.
-    let (params, _) = site.op.signature();
-    let operands = [args.first().map(|a| a.id), args.get(1).map(|a| a.id)];
-    if view.loan != loan || plans.bindings.get(&view.binding) != Some(&loan.owner.declaration())
-        || base.id != site.receiver || !place(project, base, loan.mode.ty())
+    if base.id != site.receiver || !place(project, base, loan.mode.ty())
         || !matches!(project.resolutions.get(expr.id as usize), Some(Res::Method { name: n }) if n == name)
-        || PackedOp::resolve(name) != Some(site.op) || !loan.mode.allows_span(site.op)
-        || args.len() != params.len() || operands != site.operands
-        || !args.iter().zip(params).all(|(arg, ty)| project.types.get(arg.id as usize) == Some(ty))
-        || plans.body(project, module, loan.owner).is_none()
     {
         return Err("stale packed span access");
     }
-    // Both backends additionally require this exact (owner, view, mode)
-    // token to be live in the current activation.
-    Ok(Some(PackedSpanCall { loan, op: site.op, args }))
+    // The expression result may be contextually widened. Proofs bind the
+    // receiver, source window (if any) and operand types, not a coerced result.
+    let action = match site.action {
+        CheckedSpanAction::Lane { op, operands } => {
+            let (params, _) = op.signature();
+            let seen = [args.first().map(|a| a.id), args.get(1).map(|a| a.id)];
+            if PackedOp::resolve(name) != Some(op) || !loan.mode.allows_span(op)
+                || args.len() != params.len() || seen != operands
+                || !args.iter().zip(params).all(|(arg, ty)| project.types.get(arg.id as usize) == Some(ty))
+            {
+                return Err("stale packed span access");
+            }
+            PackedSpanAction::Lane(op, args)
+        }
+        CheckedSpanAction::Copy { source, source_use, operands } => {
+            let [source_expr, dst_at, src_at, count] = args.as_slice()
+                else { return Err("invalid checked packed copy operands") };
+            if name != PackedSpanSite::COPY_METHOD || loan.mode != PackedLoanMode::Write
+                || source.mode != PackedLoanMode::Read || loan.owner == source.owner
+                || loan.owner.slot() == source.owner.slot()
+                || source_expr.id != source_use || !place(project, source_expr, source.mode.ty())
+                || [dst_at.id, src_at.id, count.id] != operands
+                || ![dst_at, src_at, count].into_iter().all(|arg| int32(project, arg))
+                || !body_of(source).is_some_and(|other| std::ptr::eq(other, body))
+            {
+                return Err("stale checked packed copy");
+            }
+            PackedSpanAction::Copy(source, [dst_at, src_at, count])
+        }
+    };
+    // Both backends additionally require the exact token(s) to be active.
+    Ok(Some(PackedSpanCall { loan, action }))
 }
 
 #[cfg(test)]
@@ -307,7 +380,7 @@ mod tests {
         let call = packed_span_call(&project, project.entry, read).unwrap().unwrap();
         assert_eq!(call.loan.view, binding.loan.view);
         assert_eq!(call.loan.owner, binding.loan.owner);
-        assert!(matches!(call.op, PackedOp::Get));
+        assert_eq!(call.lane().unwrap().0, PackedOp::Get);
     }
 
     #[test]
@@ -466,6 +539,99 @@ mod tests {
         check(include_str!("../../../../tests/fixtures/packed-float32-write-reborrow.wang")).unwrap();
     }
 
+    #[test]
+    fn packed_window_copy_bounded_byte_ranges_are_exact() {
+        for len in 0..=9 {
+            for base in 0..=len {
+                for width in 0..=len - base {
+                    let range = PackedReadWindow::checked(len, base, width).unwrap();
+                    for start in -1..=len + 1 {
+                        for count in -1..=len + 1 {
+                            let expected = (start >= 0 && count >= 0 && start + count <= width)
+                                .then(|| (4 + 4 * (base + start)) as usize..(4 + 4 * (base + start + count)) as usize);
+                            assert_eq!(range.copy_bytes(len, start, count), expected);
+                        }
+                    }
+                }
+            }
+        }
+        let end = PackedF32::MAX;
+        let tail = PackedReadWindow::checked(end, end - 2, 2).unwrap();
+        assert_eq!(tail.copy_bytes(end, 1, 1), Some(2_147_483_640..2_147_483_644));
+        assert_eq!(tail.copy_bytes(end, 2, 0), Some(2_147_483_644..2_147_483_644));
+        assert!(tail.copy_bytes(end - 1, 1, 1).is_none()); // absolute logical length
+        assert!(tail.copy_bytes(end - 1, 2, 0).is_none()); // an empty range still checks
+        for (offset, count) in [(i64::MIN, 0), (i64::MAX, 1), (0, i64::MAX), (0, i64::MIN)] {
+            assert!(tail.copy_bytes(end, offset, count).is_none());
+        }
+    }
+
+    #[test]
+    fn packed_window_copy_plan_captures_two_checked_births_in_source_order() {
+        let src = "fn main() {
+            let left: PackedList<float32> = List.NewPackedFloat32(0);
+            let right: PackedList<float32> = List.NewPackedFloat32(0);
+            {
+                let read: PackedRead<float32> = left.ReadSpan(0, 0);
+                let write: PackedWrite<float32> = right.WriteSpan(0, 0);
+                let copied = write.CopyFrom(read, 0, 0, 0);
+            }
+        }";
+        let p = check(src).unwrap();
+        let body = super::super::executable_body(&p, &p.functions[&p.main_key().unwrap()]).unwrap().unwrap();
+        let Statement::Scope(block) = &body.instructions[2].op else { panic!("loan scope") };
+        let bind = |index: usize| match &block.instructions[index].op {
+            Statement::Bind { init, .. } => init,
+            _ => panic!("bound operation"),
+        };
+        let read = packed_span_binding(&p, p.entry, bind(0)).unwrap().unwrap();
+        let write = packed_span_binding(&p, p.entry, bind(1)).unwrap().unwrap();
+        let plan = packed_span_call(&p, p.entry, bind(2)).unwrap().unwrap();
+        let (source, operands) = plan.copy().unwrap();
+        assert_eq!(source, read.loan);
+        assert_eq!(plan.loan, write.loan);
+        assert_ne!(source.owner, plan.loan.owner);
+        assert_ne!(source.owner.slot(), plan.loan.owner.slot());
+        assert!(plan.lane().is_none());
+        let mut moved = bind(2).clone();
+        let ExprKind::Call { args, .. } = &mut moved.kind else { panic!("copy call") };
+        assert_eq!(operands.map(|item| item.id), [args[1].id, args[2].id, args[3].id]);
+        args.swap(1, 2);
+        assert!(packed_span_call(&p, p.entry, &moved).is_err());
+    }
+
+    #[test]
+    fn packed_window_copy_rejects_unproved_uses_at_check_time() {
+        let owners = "let l: PackedList<float32> = List.NewPackedFloat32(0);
+            let r: PackedList<float32> = List.NewPackedFloat32(0);";
+        let spans = "let src: PackedRead<float32> = l.ReadSpan(0, 0);
+            let dst: PackedWrite<float32> = r.WriteSpan(0, 0);";
+        let reject = |s: String, code: &str| {
+            let errors = check(&s).unwrap_err();
+            assert!(errors.iter().any(|d| d.code.as_deref() == Some(code)), "{s}: {errors:?}");
+        };
+        for (case, code) in [
+            ("let n = dst.CopyFrom(dst, 0, 0, 0);", "E_PACKED_WRITE_COPY"),
+            ("let n = src.CopyFrom(src, 0, 0, 0);", "E_PACKED_READ_COPY"),
+            ("let n = dst.CopyFrom(l, 0, 0, 0);", "E_PACKED_WRITE_COPY"),
+            ("let unknown: any = 0; let n = dst.CopyFrom(unknown, 0, 0, 0);", "E_PACKED_WRITE_COPY"),
+            ("let n = dst.CopyFrom(src, 0, 0);", "E_PACKED_WRITE_COPY"),
+            ("{ let child: PackedWrite<float32> = dst.WriteSpan(0, 0); let n = dst.CopyFrom(src, 0, 0, 0); }",
+                "E_PACKED_WRITE_LOAN"),
+            ("let same: PackedRead<float32> = r.ReadSpan(0, 0); let n = dst.CopyFrom(same, 0, 0, 0);",
+                "E_PACKED_WRITE_LOAN"),
+        ] {
+            reject(format!("fn main() {{ {owners} {{ {spans} {case} }} }}"), code);
+        }
+        reject(format!("fn main() {{ {owners}
+            {{ let dead: PackedRead<float32> = l.ReadSpan(0, 0); }}
+            {{ let dst: PackedWrite<float32> = r.WriteSpan(0, 0); let n = dst.CopyFrom(dead, 0, 0, 0); }}
+        }}"), "E_PACKED_WRITE_COPY");
+        reject(format!("async fn bad() {{ {owners} {{ {spans} let n = dst.CopyFrom(src, 0, 0, 0); }} }} fn main() {{}}"),
+            "E_PACKED_LIST_CONTEXT");
+        check(include_str!("../../../../tests/fixtures/packed-float32-cross-window-copy.wang")).unwrap();
+    }
+
     const WRITABLE: &str = include_str!("../../../../tests/fixtures/packed-float32-write-span.wang");
 
     #[test]
@@ -505,8 +671,8 @@ mod tests {
         let Statement::Evaluate(set) = &block.instructions[1].op else { panic!("set") };
         let call = packed_span_call(&project, project.entry, set).unwrap().unwrap();
         assert_eq!(call.loan, binding.loan);
-        assert_eq!(call.op, PackedOp::Set);
-        assert_eq!(call.args.len(), 2);
+        assert_eq!(call.lane().unwrap().0, PackedOp::Set);
+        assert_eq!(call.lane().unwrap().1.len(), 2);
         let mut detached = set.clone();
         let ExprKind::Call { args, .. } = &mut detached.kind else { panic!("call") };
         args.swap(0, 1);
