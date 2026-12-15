@@ -214,7 +214,7 @@ fn sys_op(name: &str) -> Option<(i64, usize)> {
         "Sys.FsWriteText" | "Sys.FsWriteByteBuf" => (8, 2),
         "Sys.FsWriteBytes" => (9, 2),
         "Sys.FsAppendText" => (10, 2),
-        "Sys.FsWriteTextAtomic" => (11, 2),
+        "Sys.FsWriteTextAtomic" | "Sys.FsWriteByteBufAtomic" => (11, 2),
         "Sys.FsOpenReader" => (12, 1),
         "Sys.FsOpenWriter" => (13, 1),
         "Sys.FsOpenAppend" => (14, 1),
@@ -5054,6 +5054,14 @@ impl<'a> AotCompiler<'a> {
             if args.len() != arity {
                 return Err(format!("AOT {name} expects {arity} arguments"));
             }
+            if name == "Sys.FsWriteByteBufAtomic" {
+                if !targets::is_win64_msvc(self.module.isa().triple()) {
+                    return Err("AOT atomic byte writes require Win64 MSVC".into());
+                }
+                if self.expr_type(args[0].id)? != Type::Str || self.expr_type(args[1].id)? != Type::Bytes {
+                    return Err("AOT atomic byte writes require a string path and owned bytes".into());
+                }
+            }
             if name == "Sys.Exec" {
                 let argv = self.expr_type(args[1].id)?;
                 if self.expr_type(args[0].id)? != Type::Str
@@ -7592,6 +7600,32 @@ mod tests {
             &[("main.wang".into(), source.into())],
         ).unwrap();
         Build::from_checked(program, PathBuf::new(), "registers", "0.1.0")
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn native_atomic_bytes_reuses_existing_windows_fs_commit_op() {
+        use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol, RelocationTarget};
+        assert_eq!(sys_op("Sys.FsWriteByteBufAtomic"), Some((11, 2)));
+        assert_eq!(sys_op("Sys.FsWriteTextAtomic"), Some((11, 2)));
+        let build = in_memory_build("fn main() {
+            let data: bytes = b\"atlas\"; Sys.FsWriteByteBufAtomic(\"preview.png\", data); }");
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let coff = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(coff.format(), object::BinaryFormat::Coff);
+        assert_eq!(coff.architecture(), object::Architecture::X86_64);
+        let mut calls = 0;
+        for section in coff.sections() {
+            for (_, relocation) in section.relocations() {
+                let RelocationTarget::Symbol(index) = relocation.target() else { continue };
+                let target = coff.symbol_by_index(index).unwrap();
+                if target.is_undefined() && target.name().ok() == Some("wang_win_fs") { calls += 1; }
+            }
+        }
+        assert_eq!(calls, 1);
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

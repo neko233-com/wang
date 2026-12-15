@@ -1,0 +1,32 @@
+// Run only in a private, preseeded asset-export working directory.
+import binary;
+import png;
+import fs;
+
+fn main() {
+    let tile = Crypto.HexDecodeBytes("ff0000ff00ff00ff0000ff80ffffffff");
+    let atlas = Bytes.New(32);
+    Assert(binary.copy_rows(atlas, 4, 16, tile, 0, 8, 8, 2));
+    let image = png.encode_rgba8(atlas, 4, 2, 2, 16, 1024);
+    Assert(image.ok);
+    AssertEq(image.data.Len(), 86);
+
+    let hex = Crypto.HexEncode(image.data);
+    fs.write_byte_buf_atomic("preview.png", image.data);
+    fs.write_byte_buf_atomic("empty.bin", Bytes.New(0));
+    AssertEq(Crypto.HexEncode(image.data), hex);
+
+    fs.revoke("write");
+    let failure = Sys.FsWriteByteBufAtomic("preview.png", b"unpublished");
+    Assert(!Json.AsBool(Json.Get(failure, "ok")));
+    let kind = Json.AsString(Json.Get(failure, "kind"));
+    AssertEq(kind, "PermissionDenied");
+
+    let preview = fs.read_byte_buf("preview.png");
+    let empty = fs.read_byte_buf("empty.bin");
+    AssertEq(Crypto.HexEncode(preview), hex);
+    AssertEq(empty.Len(), 0);
+    Io.Println(preview.Len());
+    Io.Println(empty.Len());
+    Io.Println(kind);
+}
