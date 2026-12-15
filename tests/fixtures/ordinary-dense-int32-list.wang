@@ -1,0 +1,37 @@
+fn scratch() -> int32 {
+    let ed: List<int32> = List.New();
+    ed.Push(42);
+    return ed.Get(0);
+}
+
+fn update_index(order: List<int64>) -> int32 {
+    order.Push(1);
+    return 3;
+}
+
+fn update_value(order: List<int64>) -> int32 {
+    order.Push(2);
+    return scratch();
+}
+
+fn rows_demo() {
+    let rows: List<int32> = List.New();
+    let editing = rows;
+    let order: List<int64> = List.New();
+    for i in 0..17 {
+        let lane: int32 = i as int32;
+        editing.Push(lane - 8);
+    }
+    let saved = rows.Get(3);
+    editing.Set(update_index(order), update_value(order));
+    Io.Println(rows.Len());
+    Io.Println(saved);
+    Io.Println(rows.Get(3));
+    Io.Println(editing.Get(16));
+    Io.Println(order.Get(0));
+    Io.Println(order.Get(1));
+}
+
+fn main() {
+    rows_demo();
+}

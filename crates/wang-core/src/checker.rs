@@ -480,6 +480,7 @@ pub struct CheckedProject {
     pub(crate) value_layouts: HashMap<String, crate::layout::ValueLayout>,
     pub(crate) packed_records: crate::ir::PackedRecords,
     pub(crate) packed_lists: crate::ir::PackedLists,
+    pub(crate) dense_lists: crate::ir::DenseLists,
     pub(crate) owned_records: crate::ir::OwnedRecords,
     pub interfaces: HashMap<String, InterfaceDef>,
     pub enums: HashMap<String, EnumDef>,
@@ -875,7 +876,12 @@ pub(crate) fn check_with_watch_bodies(
     project.tcp_send_windows = tcp_send_windows;
     diagnostics.extend(window::check_consumers(&project));
     diagnostics.extend(initialization::check(&project));
-    if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
+    if diagnostics.is_empty() {
+        project.dense_lists = crate::ir::collect_dense_lists(&project);
+        Ok(project)
+    } else {
+        Err(diagnostics)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1951,6 +1957,7 @@ impl Checker {
             value_layouts: HashMap::new(),
             packed_records: self.packed_records.clone(),
             packed_lists: self.packed_lists.clone(),
+            dense_lists: Default::default(),
             owned_records: Default::default(),
             interfaces: self.interfaces.clone(),
             enums: self.enums.clone(),

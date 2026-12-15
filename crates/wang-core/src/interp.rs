@@ -9,6 +9,7 @@ mod register;
 mod packed_local;
 mod hot_arenas;
 mod packed_list;
+mod dense_list;
 mod owned_record;
 mod owned_sleep;
 mod root_cli_bridge;
@@ -448,6 +449,9 @@ pub struct Vm<H: Host> {
     register_words: Vec<i64>,
     packed_local_words: packed_local::PackedLocalWords,
     packed_lists: packed_list::Frame,
+    dense_list: dense_list::Frame,
+    #[cfg(test)]
+    dense_list_audit: Option<dense_list::Audit>,
     profiler: Option<Profiler>,
     profiler_tag: String,
     analysis: Option<AnalysisSink>,
@@ -510,6 +514,9 @@ impl<H: Host> Vm<H> {
             register_words: Vec::new(),
             packed_local_words: Default::default(),
             packed_lists: Default::default(),
+            dense_list: Default::default(),
+            #[cfg(test)]
+            dense_list_audit: None,
             profiler: None,
             profiler_tag: "main".to_string(),
             analysis: None,
@@ -1804,7 +1811,14 @@ impl<H: Host> Vm<H> {
         }
         let parent = self.packed_local_words.enter();
         let parent_lists = std::mem::take(&mut self.packed_lists);
+        let parent_dense = std::mem::take(&mut self.dense_list);
         let outcome = self.exec_block(f.module, &mut scopes, body, false);
+        let finished_dense = std::mem::replace(&mut self.dense_list, parent_dense);
+        #[cfg(test)]
+        if let Some(audit) = self.dense_list_audit.as_mut() {
+            audit.record(&finished_dense);
+        }
+        drop(finished_dense);
         drop(std::mem::replace(&mut self.packed_lists, parent_lists));
         self.packed_local_words.leave(parent);
         outcome
@@ -1919,6 +1933,12 @@ impl<H: Host> Vm<H> {
             Statement::Bind { name, init } => {
                 let project = self.project.as_deref()
                     .ok_or_else(|| RuntimeError::new(module, init.span, "missing checked binding project"))?;
+                if let Some(plan) = crate::ir::dense_list_binding(project, module, init)
+                    .map_err(|e| RuntimeError::new(module, init.span, e))?
+                {
+                    self.bind_dense_list(module, plan, init.span)?;
+                    return Ok(Flow::Normal);
+                }
                 if let Some(plan) = crate::ir::packed_span_binding(project, module, init)
                     .map_err(|e| RuntimeError::new(module, init.span, e))?
                 {
@@ -2911,6 +2931,11 @@ impl<H: Host> Vm<H> {
         expr: &Expr,
     ) -> Result<Value, RuntimeError> {
         if let Some(project) = self.project.as_deref() {
+            if let Some(plan) = crate::ir::dense_list_call(project, module, expr)
+                .map_err(|e| RuntimeError::new(module, expr.span, e))?
+            {
+                return self.eval_dense_list(module, scopes, plan, expr.span);
+            }
             if let Some(plan) = crate::ir::packed_span_call(project, module, expr)
                 .map_err(|e| RuntimeError::new(module, expr.span, e))?
             {
