@@ -31,6 +31,71 @@ fn valid_window(data: bytes, offset: int32, count: int32) -> bool {
     return offset >= 0 && count >= 0 && offset <= data.Len() - count;
 }
 
+// A scalar description of bytes observed in one input window, not a view,
+// owner, or promise about later caller writes. No input reference is retained.
+pub class FrameWindow {
+    ok: bool;
+    ready: bool;
+    code: string;
+    next: int32;
+    payload_offset: int32;
+    payload_count: int32;
+}
+
+fn unavailable_window(offset: int32, ok: bool, code: string) -> FrameWindow {
+    return new FrameWindow {
+        ok: ok, ready: false, code: code, next: offset, payload_offset: offset, payload_count: 0
+    };
+}
+
+// Inspect at most one complete frame in bytes the caller already owns. The
+// logical count can be smaller than capacity. Unlike Decoder.next_window,
+// this does not retain partial bytes or progress: retry at the same offset.
+// Only the prefix is inspected; the caller can read the reported payload
+// from the original buffer immediately, without copying it here.
+pub fn inspect_window(format: string, data: bytes, offset: int32, count: int32, max_payload: int32) -> FrameWindow {
+    if (!valid_window(data, offset, count)) { return unavailable_window(offset, false, "invalid_window"); }
+    if (max_payload < 0) { return unavailable_window(offset, false, "invalid_limit"); }
+
+    var prefix: int32 = 4;
+    var length: int64 = 0;
+    if (format == "varint") {
+        var header_limit = count;
+        if (header_limit > 10) { header_limit = 10; }
+        let parsed = binary.read_uvarint_window(data, offset, header_limit);
+        if (!parsed.ok) {
+            if (parsed.code == "truncated") { return unavailable_window(offset, true, "incomplete_header"); }
+            return unavailable_window(offset, false, parsed.code);
+        }
+        prefix = parsed.size;
+        // Negative int64 bit patterns were unsigned lengths of at least 2^63.
+        length = parsed.value as int64;
+    } else if (format == "le" || format == "be") {
+        if (count < 4) { return unavailable_window(offset, true, "incomplete_header"); }
+        if (format == "le") {
+            length = binary.read_le(data, offset, 4);
+        } else {
+            length = binary.read_be(data, offset, 4);
+        }
+    } else {
+        return unavailable_window(offset, false, "invalid_format");
+    }
+
+    if (length < 0 || length > (max_payload as int64)) {
+        return unavailable_window(offset, false, "too_large");
+    }
+    if (length > ((count - prefix) as int64)) {
+        return unavailable_window(offset, true, "incomplete_payload");
+    }
+    // The full range was checked before addition: both positions are <= data.Len().
+    let payload_offset = offset + prefix;
+    let payload_count = length as int32;
+    return new FrameWindow {
+        ok: true, ready: true, code: "", next: payload_offset + payload_count,
+        payload_offset: payload_offset, payload_count: payload_count
+    };
+}
+
 // Admit both windows before the first store. The prefix itself may overlap
 // unread source bytes, so move the payload before writing any header byte.
 fn put_payload(dst: bytes, offset: int32, src: bytes, src_offset: int32, count: int32, prefix: int32) -> int32 {
