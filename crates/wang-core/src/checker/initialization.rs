@@ -33,6 +33,9 @@ pub(super) fn requires_initializer(ty: &Type) -> bool {
             | Type::Enum(_)
             | Type::Struct(_)
             | Type::MemView
+            // The raw FFI pointer can be explicitly null (Ptr.Null), but
+            // an untouched slot is not a typed pointer value in the VM.
+            | Type::Ptr
             | Type::Channel(_)
             | Type::Task
             | Type::Cancellation

@@ -1,0 +1,10 @@
+// A raw ptr can be null, but only after explicit initialization.
+var selected: ptr = Ptr.Null();
+let snapshot: ptr = selected;
+var default_count: int32;
+
+fn main() {
+    Io.Println(Ptr.IsNull(selected));
+    Io.Println(Ptr.IsNull(snapshot));
+    Io.Println(default_count);
+}
