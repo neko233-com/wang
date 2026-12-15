@@ -37,6 +37,8 @@ pub(super) type Blocked<'a> = (Read<'a>, Span, Option<&'a FnDef>);
 enum Failure<'a> {
     Unproven,
     Blocked(Blocked<'a>),
+    #[cfg(test)]
+    Split(audit::BranchSite<'a>),
 }
 use Failure::Unproven;
 type Proof<'a, T> = Result<T, Failure<'a>>;
@@ -72,6 +74,8 @@ impl<'a, 'r> Prefix<'a, 'r> {
             staged: Stores::new(), stack: Vec::new(), remaining: STEPS_PER_ROOT,
             #[cfg(test)]
             visits: &mut self.visits,
+            #[cfg(test)]
+            choice: None,
         };
         match walker.expr(init, &Frame::default()) {
             Ok(value) if value.fits(&slot.ty) => {
@@ -110,6 +114,8 @@ struct Walker<'a, 'r> {
     remaining: usize,
     #[cfg(test)]
     visits: &'r mut Vec<(String, bool)>,
+    #[cfg(test)]
+    choice: Option<audit::Choice<'a>>,
 }
 
 impl<'a> Walker<'a, '_> {
@@ -244,6 +250,12 @@ impl<'a> Walker<'a, '_> {
             return Err(Unproven);
         }
         let body = executable_body(program, f).map_err(|_| Unproven)?.ok_or(Unproven)?;
+        #[cfg(test)]
+        if let Some(choice) = &mut self.choice {
+            if let Some(receiver) = receiver {
+                choice.record_call(f, receiver, &lexical, e.id);
+            }
+        }
         let mut called = Frame {
             function: Some(f),
             initiating: Some(frame.initiating.unwrap_or(e.span)),
@@ -298,7 +310,11 @@ impl<'a> Walker<'a, '_> {
                 Statement::Evaluate(e) => { self.expr(e, frame)?; None }
                 Statement::Scope(child) => self.body(child, frame)?,
                 Statement::Branch { condition, if_true, if_false } => {
-                    let Value::Bool(taken) = self.expr(condition, frame)? else { return Err(Unproven) };
+                    #[cfg(not(test))]
+                    let guard = self.expr(condition, frame)?;
+                    #[cfg(test)]
+                    let guard = self.audit_condition(condition, frame)?;
+                    let Value::Bool(taken) = guard else { return Err(Unproven) };
                     #[cfg(test)]
                     if let Some(f) = frame.function { self.visits.push((f.key.clone(), taken)); }
                     match (taken, if_false) {
@@ -319,5 +335,7 @@ impl<'a> Walker<'a, '_> {
     }
 }
 
+#[cfg(test)]
+mod audit;
 #[cfg(test)]
 mod tests;
