@@ -2199,26 +2199,8 @@ impl Checker {
                     return;
                 }
                 let target_ty = self.check_lvalue(target);
-                if *op == AssignOp::Set {
-                    self.check_expr(value, Some(&target_ty));
-                } else {
-                    let value_ty = self.check_expr(value, None);
-                    let op_bin = match op {
-                        AssignOp::Add => BinOp::Add,
-                        AssignOp::Sub => BinOp::Sub,
-                        AssignOp::Mul => BinOp::Mul,
-                        AssignOp::Div => BinOp::Div,
-                        AssignOp::Mod => BinOp::Mod,
-                        AssignOp::Set => unreachable!(),
-                    };
-                    self.check_binary_types(
-                        &target_ty,
-                        &value_ty,
-                        op_bin,
-                        *span,
-                        Some(target),
-                        Some(value),
-                    );
+                if let Some(operator) = crate::ir::compound(*op) {
+                    self.check_compound_rhs(&target_ty, operator, value, *span);
                     if !target_ty.is_numeric() && target_ty != Type::Str {
                         self.error(
                             self.current_module,
@@ -2227,6 +2209,8 @@ impl Checker {
                         );
                     }
                     self.set_type(target.id, target_ty);
+                } else {
+                    self.check_expr(value, Some(&target_ty));
                 }
             }
             Stmt::Expr(e) => {
@@ -3370,17 +3354,14 @@ impl Checker {
         }
     }
 
-    fn check_binary_types(
-        &mut self,
-        left: &Type,
-        right: &Type,
-        op: BinOp,
-        span: Span,
-        _lhs: Option<&Expr>,
-        _rhs: Option<&Expr>,
-    ) {
+    fn check_compound_rhs(&mut self, left: &Type, op: BinOp, rhs: &Expr, span: Span) {
+        // As for binary operands, only an otherwise untypable high word needs
+        // context up front. In particular, keep -1 signed until the range check.
+        let wide = matches!(rhs.kind, ExprKind::WideInt(_)) && *left == Type::UInt(UIntTy::U64);
+        let before = self.diagnostics.len();
+        let right = self.check_expr(rhs, wide.then_some(left));
         if op == BinOp::Add && *left == Type::Str {
-            if *right != Type::Str {
+            if right != Type::Str {
                 self.error(
                     self.current_module,
                     span,
@@ -3400,7 +3381,36 @@ impl Checker {
                     ),
                 );
             }
+            return;
         }
+        if right.is_literal() {
+            // As in array inference, also contextualize an inner literal after
+            // checking its signed value (e.g. multiply a float by -0).
+            if self.diagnostics.len() == before
+                && !self.coerce(rhs, right, left).is_error()
+                && !matches!(rhs.kind, ExprKind::Int(_) | ExprKind::Float(_))
+            {
+                self.check_expr(rhs, Some(left));
+            }
+        } else {
+            // Do not retag the place or narrow a wider RHS before division.
+            let _ = self.check_numeric_families(left, &right, rhs.span);
+        }
+    }
+
+    fn check_numeric_families(&mut self, left: &Type, right: &Type, span: Span) -> Result<(), ()> {
+        use Type::*;
+        let message = match (left, right) {
+            (Int(_) | UInt(_), Float(_)) | (Float(_), Int(_) | UInt(_)) => {
+                "cannot mix integer and float operands; add an explicit `as float64`"
+            }
+            (Int(_), UInt(_)) | (UInt(_), Int(_)) => {
+                "cannot mix signed and unsigned operands; add an explicit cast"
+            }
+            _ => return Ok(()),
+        };
+        self.error(self.current_module, span, message);
+        Err(())
     }
 
     fn check_equality(&mut self, span: Span, lt: &Type, rt: &Type, left: &Expr, right: &Expr) {
@@ -3453,6 +3463,7 @@ impl Checker {
     ) -> Result<Type, ()> {
         use Type::*;
         let module = self.current_module;
+        self.check_numeric_families(&lt, &rt, span)?;
         let result = match (&lt, &rt) {
             (LitInt(a), LitInt(b)) => {
                 let ty = if *a >= i32::MIN as i64
@@ -3560,22 +3571,6 @@ impl Checker {
                 } else {
                     Type::Float(FloatTy::F32)
                 }
-            }
-            (Int(_), Float(_)) | (Float(_), Int(_)) | (UInt(_), Float(_)) | (Float(_), UInt(_)) => {
-                self.error(
-                    module,
-                    span,
-                    "cannot mix integer and float operands; add an explicit `as float64`",
-                );
-                return Err(());
-            }
-            (Int(_), UInt(_)) | (UInt(_), Int(_)) => {
-                self.error(
-                    module,
-                    span,
-                    "cannot mix signed and unsigned operands; add an explicit cast",
-                );
-                return Err(());
             }
             (Float(_), _)
             | (_, Float(_))

@@ -1,0 +1,69 @@
+class Score {
+    points: int32;
+}
+
+fn bonus() -> int64 {
+    Io.Println("rhs");
+    return 1;
+}
+
+fn main() {
+    var f: float32 = 1.5;
+    f += 2;
+    Io.Println(Math.Float32ToBits(f));
+    f -= 0.5;
+    f *= 2;
+    f /= 3;
+    f %= 1.5;
+    Io.Println(Math.Float32ToBits(f));
+
+    // Contextual literal versus a real double: do not pre-round the latter.
+    var x: float32 = -16777216.0;
+    x += 16777217;
+    Io.Println(Math.Float32ToBits(x));
+    x = -16777216.0;
+    let delta: float64 = 16777217.0;
+    x += delta;
+    Io.Println(Math.Float32ToBits(x));
+
+    var sign: float32 = 1.0;
+    sign *= -0;
+    Io.Println(Math.Float32ToBits(sign));
+    var tiny: float32 = Math.Float32FromBits(3);
+    tiny /= 2;
+    Io.Println(Math.Float32ToBits(tiny));
+    var zero: float64 = 0.0;
+    zero /= 0;
+    Io.Println(Math.Float64ToBits(zero));
+
+    // Both operations would trap if the right operand were narrowed first.
+    var n: uint8 = 255;
+    let divisor: uint16 = 256;
+    n /= divisor;
+    Io.Println(n);
+    n -= 1;
+    n %= divisor;
+    Io.Println(n);
+    let one: uint8 = 1;
+    n += one;
+    Io.Println(n);
+
+    var small: int8 = -128;
+    small /= -1;
+    Io.Println(small);
+    small %= -1;
+    Io.Println(small);
+    var all: uint64 = 1;
+    all += 18446744073709551615;
+    Io.Println(all);
+
+    var score = new Score { points: 2147483647 };
+    score.points += bonus();
+    Io.Println(score.points);
+    let signed: int32 = 3;
+    n += signed as uint8;
+    Io.Println(n);
+    var name = "wa";
+    name += "ng";
+    Io.Println(name);
+}
