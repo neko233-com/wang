@@ -61,6 +61,12 @@ Log.Event("warning", "player left", fields);
 
 pattern 在消息后追加 `level=42 player="Neko"`。空对象不留尾空格；数组或标量写成 `fields=<紧凑 JSON>`。JSON 布局的 `fields` 保留原始值类型，不把对象再编码成字符串。对象键按普通 JSON 的字典序输出，嵌套对象也排序。
 
+### 房间计时器事件（Windows 专项，待验）
+
+[独立夹具](../tests/fixtures/room-event-journal.wang) 用 `queue.advance` 分批取出事件，用队列当前时间设置日志时钟。36 ms 的两个批次分别交付 save 和 timeout；45 ms 同时到期的 save 排在 report 前，46 ms 交付 closed。夹在前两条记录之间的 DEBUG 仍检查实参顺序，但不应写入任一目标或占用轮换条数。
+
+仅在独立空工作目录运行。每卷两条、保留两卷时，按 `events-1970-01-01.2.log`、`events-1970-01-01.1.log`、`events.log` 顺序读取才能还原五条记录。分别比对 stdout 和 stderr，不推断两条管道的相对次序。详见[固定输入、逐条期望和文件摘要](../openspec/changes/verify-structured-timer-journal/validation.md)。
+
 ## 两种输出格式
 
 ### pattern（默认）

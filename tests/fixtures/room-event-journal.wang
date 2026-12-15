@@ -1,0 +1,83 @@
+// Standalone fixture: run only in a fresh private directory (writes events.log).
+import timer;
+
+// Make every argument observable, even on a filtered dynamic event.
+class Arguments {
+    order: int32;
+
+    fn level(value: string) -> string {
+        self.order = self.order * 10 + 1;
+        return value;
+    }
+
+    fn message() -> string {
+        self.order = self.order * 10 + 2;
+        return r#"room {}"#;
+    }
+
+    fn fields(event: timer.Event) -> json {
+        self.order = self.order * 10 + 3;
+        let data = Json.Object();
+        Json.Put(data, "skipped", Json.FromI64(event.skipped));
+        Json.Put(data, "next", Json.FromI64(event.next_ms));
+        Json.Put(data, "meta", Json.Parse(r#"{"z":"猫","a":[true,null]}"#));
+        Json.Put(data, "late", Json.FromI64(event.late_ms));
+        Json.Put(data, "key", Json.FromString(event.key));
+        Json.Put(data, "due", Json.FromI64(event.due_ms));
+        return data;
+    }
+}
+
+fn record(level: string, event: timer.Event) {
+    let args = new Arguments { order: 0 };
+    if (level == "info") {
+        Log.InfoFields(args.message(), args.fields(event));
+        AssertEq(args.order, 23);
+    } else {
+        Log.Event(args.level(level), args.message(), args.fields(event));
+        AssertEq(args.order, 123);
+    }
+}
+
+fn main() {
+    let queue = timer.schedule(0, 4);
+    Assert(queue.every("save", 5, 10));
+    Assert(queue.at("timeout", 5));
+    Assert(queue.at("report", 45));
+    Assert(queue.at("closed", 46));
+
+    Log.Configure("events.log", "info", 1048576, 2);
+    Log.SetLogger("room");
+    Log.SetAppender("both");
+    Log.SetMaxLines(2);
+    Log.SetFormat("pattern");
+
+    let first = queue.advance(36, 1);
+    Assert(first.ok && first.more);
+    AssertEq(first.events.Len(), 1);
+    Log.SetClock(queue.now_ms());
+    record("info", first.events.Get(0));
+    record("debug", first.events.Get(0));
+
+    let second = queue.advance(36, 1);
+    Assert(second.ok && !second.more);
+    AssertEq(second.events.Len(), 1);
+    record("warning", second.events.Get(0));
+
+    // Rescheduling the periodic save preserves its original tie precedence.
+    let tied = queue.advance(45, 2);
+    Assert(tied.ok && !tied.more);
+    AssertEq(tied.events.Len(), 2);
+    Log.SetClock(queue.now_ms());
+    Log.SetFormat("json");
+    record("info", tied.events.Get(0));
+    record("error", tied.events.Get(1));
+
+    let last = queue.advance(46, 1);
+    Assert(last.ok && !last.more);
+    AssertEq(last.events.Len(), 1);
+    Log.SetClock(queue.now_ms());
+    record("info", last.events.Get(0));
+    AssertEq(queue.next_due_ms(), 55);
+    Log.Flush();
+}
