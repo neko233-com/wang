@@ -36,3 +36,31 @@ Both jobs ran sequentially on exact source 0722d31165d480c2491a69425caf5b37874c4
 The AOT unit identified the compiler-owned default-return stub, verified that it has no predecessor and is unreachable, and checked the typed zero/vector splat/return dataflow separately. The successful live leaves contain no memory, allocation or numeric instructions in CLIF. The same unit emitted and parsed a genuine in-memory x86-64 object defining the two checked functions. This verifies the lowering, not a specific machine instruction sequence or spill behavior. No rejected Wang code, native sample, default CLI, or OpenSpec command ran.
 
 The healthy source, source-free ABI 2, direct linked PE and dedicated strict gate remain pending. There is no broader determinism, effect-admission, FP arithmetic, platform or performance claim.
+
+## W71 integrated consumers
+
+On the exact Win64 product tree `dea587fecdd677c19642cf798c12f5a774c3f511`
+(tree `2ecbfc8f05b1e38531f618b6390b9cf308b36ae7`), all five scoped product
+steps and the dedicated strict OpenSpec check passed. The same CLI built
+the archive and the default self-linked program. It did not use a plugin
+or an external linker.
+
+- Source VM, a separate directory containing only the ABI 2 archive,
+  and the actual Win64 program printed identical 10-line, 84-byte stdout
+  (SHA-256 `95311E9204DDA9F3F2C28AF2A3303BFF51CDE40AC21CA975308E372FBAE1423A`).
+  Only the cold launcher wrote its normal one-module install notice to
+  stderr. The two directions start with independently seeded inputs.
+- ABI 2 file SHA-256
+  `D1768CE4D0BF3064140616AA13080D65520E5FE90DF3EAC8C83C8AF2DE2DF9BA`:
+  exactly one checked module, requires Simd, no archive dependencies.
+- Genuine COFF SHA-256
+  `9F6A9E60BCA0A2B8F725EE5FAA5A14D235DEB2B9851472B903F94CA6A17BBD99`;
+  independently launched AMD64 PE32+ SHA-256
+  `9EECB358EEBC4913FBF8EC090DF9DE92A64F2E199C91A18D5E231770E5F00E6B`.
+  It listed only kernel32, with no delayed imports.
+- All six processes were admitted before execution, drained both streams
+  and ended with zero active processes naturally. Consumer receipt SHA-256
+  `B71CFC0107812CB0A43F293466310E729637EAC81ABE279C84FBF774EEE42988`,
+  scoped strict index
+  `5EE7459E8077CE9860E45BBAB2E98DD285AEF85B0A8063AC37A9D51000E5068A`.
+  This is not full SIMD, other OS, task, or production acceptance.
