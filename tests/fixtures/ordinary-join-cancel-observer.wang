@@ -16,14 +16,6 @@ fn observe(target: Task, report: Channel<bool>) {
     report.Send(joined);
 }
 
-fn wait_done(task: Task) {
-    var remaining = 120;
-    while (!task.IsDone() && remaining > 0) {
-        Time.SleepMs(5);
-        remaining -= 1;
-    }
-}
-
 fn main() {
     let release: Channel<bool> = Channel.Create(1);
     let acknowledged: Channel<bool> = Channel.Create(1);
@@ -31,15 +23,14 @@ fn main() {
     let target = Task.Launch(peer, release, acknowledged);
     let observer = Task.Launch(observe, target, report);
 
-    wait_done(observer);
+    let observer_result = observer.Join();
     let observer_done_before_release = observer.IsDone();
     let peer_still_pending = !target.IsDone();
     let no_report_before_release = report.Len() == 0;
 
     // Release unconditionally before assertions, even on a missed park or cancel.
     let released = release.TrySend(true);
-    wait_done(target);
-    wait_done(observer);
+    let peer_result = target.Join();
 
     Assert(released);
     Assert(observer_done_before_release);
@@ -47,9 +38,9 @@ fn main() {
     Assert(no_report_before_release);
     Assert(target.IsDone());
     Assert(observer.IsDone());
-    Assert(target.Join());
+    Assert(peer_result);
     Assert(acknowledged.ReceiveOr(false));
-    Assert(!observer.Join());
+    Assert(!observer_result);
     Assert(observer.IsCancelled());
     Assert(!observer.IsFailed());
     AssertEq(report.Len(), 0);
