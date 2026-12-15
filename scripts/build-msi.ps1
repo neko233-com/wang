@@ -77,7 +77,7 @@ function Read-WangMsiPayload([string]$Path, [UInt16]$ExpectedMachine, [bool]$IsD
 
 function Assert-WangMsiPlainDir([string]$Path) {
     $full = [IO.Path]::GetFullPath($Path)
-    if ($full -notmatch '^[A-Za-z]:\') { throw 'MSI staging needs a local fully resolved directory' }
+    if ($full -cnotmatch '^[A-Za-z]:\\') { throw 'MSI staging needs a local fully resolved directory' }
     $dir = Get-Item -LiteralPath $full -Force
     if ($dir -isnot [IO.DirectoryInfo] -or $dir.FullName -ine $full) {
         throw 'MSI staging directory identity changed'
