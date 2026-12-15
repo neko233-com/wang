@@ -1,0 +1,65 @@
+fn ok(reply: json) -> bool {
+    return Json.AsBool(Json.Get(reply, "ok"));
+}
+
+fn int_value(reply: json) -> int64 {
+    Assert(ok(reply));
+    return Json.AsI64(Json.Get(reply, "value"));
+}
+
+fn bool_value(reply: json) -> bool {
+    Assert(ok(reply));
+    return Json.AsBool(Json.Get(reply, "value"));
+}
+
+fn mark_handle(handle: int64) -> int64 {
+    Io.Println(10);
+    return handle;
+}
+
+fn mark_bool(label: int32) -> bool {
+    Io.Println(label);
+    return false;
+}
+
+fn mark_order() -> string {
+    Io.Println(40);
+    return "acq_rel";
+}
+
+fn publish(payload: int64, ready: int64) {
+    Assert(ok(Sys.SyncAtomI64Store(payload, 37, "relaxed")));
+    Assert(ok(Sys.SyncAtomBoolStore(ready, true, "release")));
+}
+
+fn observe_publication(ready: int64, order: string) -> bool {
+    var attempts: int32 = 0;
+    while (attempts < 1000) {
+        // While the flag is false this is an idempotent successful write.
+        // A failure can only have read the producer's single true publication.
+        if (!bool_value(Sys.SyncAtomBoolCas(ready, false, false, order))) {
+            return true;
+        }
+        Time.SleepMs(1);
+        attempts += 1;
+    }
+    return false;
+}
+
+fn main() {
+    let control = int_value(Sys.SyncAtomBoolNew(false));
+    Io.Println(bool_value(Sys.SyncAtomBoolCas(mark_handle(control), mark_bool(20),
+        mark_bool(30), mark_order())));
+
+    let payload = int_value(Sys.SyncAtomI64New(0));
+    let ready = int_value(Sys.SyncAtomBoolNew(false));
+    let sender = Task.Launch(publish, payload, ready);
+    let observed = observe_publication(ready, "acq_rel");
+    if (observed) {
+        // Read before Join; no Join or alternative acquiring read precedes it.
+        Io.Println(int_value(Sys.SyncAtomI64Load(payload, "relaxed")));
+    }
+    let joined = sender.Join();
+    Assert(observed);
+    Io.Println(joined);
+}

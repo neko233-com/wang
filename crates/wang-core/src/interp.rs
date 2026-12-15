@@ -2883,6 +2883,16 @@ impl<H: Host> Vm<H> {
                     .map_err(|_| RuntimeError::new(module, span, "byte owner is still borrowed"))?;
                 Ok(Value::Bool(try_grow_bytes(&mut data, *length)))
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            CallTarget::Builtin(name) if crate::ir::OrderedAtomicOp::from_builtin(name).is_some() => {
+                let project = self.project.as_ref()
+                    .ok_or_else(|| RuntimeError::new(module, span, "missing checked atomic project"))?;
+                let atomic = crate::ir::OrderedAtomicCall::checked(plan, &project.types)
+                    .map_err(|why| RuntimeError::new(module, span, why))?
+                    .ok_or_else(|| RuntimeError::new(module, span, "missing checked atomic call"))?;
+                let values = self.eval_args(module, scopes, atomic.operands())?;
+                crate::builtins::call_checked_ordered_atomic(self, atomic.op(), &values, module, span)
+            }
             CallTarget::Builtin(name) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;
                 if name == "Reflect.FieldSet" {
