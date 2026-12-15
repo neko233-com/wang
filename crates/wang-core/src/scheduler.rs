@@ -22,6 +22,9 @@ use crate::host::StdHost;
 use crate::interp::{SendValue, Vm};
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod ordinary_ownership;
+
+#[cfg(not(target_arch = "wasm32"))]
 struct State {
     pending: AtomicUsize,
     lock: Mutex<()>,
@@ -133,6 +136,7 @@ struct Job {
     cancel: Option<Arc<crate::builtins::TaskCancellation>>,
     task_id: Option<i64>,
     fallible: bool,
+    ordinary: Option<ordinary_ownership::BodyReceipt>,
 
     ticket: FinishGuard,
 }
@@ -586,7 +590,8 @@ impl Scheduler {
         name: String,
         args: Vec<SendValue>,
     ) {
-        self.submit_job(program, module, name, args, None, None, false);
+        // An explicitly detached job never inherits ordinary root provenance.
+        self.submit_job(program, module, name, args, None, None, false, None);
     }
 
     pub(crate) fn submit_task(
@@ -598,6 +603,7 @@ impl Scheduler {
         task_id: i64,
         cancel: Arc<crate::builtins::TaskCancellation>,
         fallible: bool,
+        ordinary: Option<ordinary_ownership::BodyReceipt>,
     ) {
         self.submit_job(
             program,
@@ -607,6 +613,7 @@ impl Scheduler {
             Some(cancel),
             Some(task_id),
             fallible,
+            ordinary,
         );
     }
 
@@ -619,6 +626,7 @@ impl Scheduler {
         cancel: Option<Arc<crate::builtins::TaskCancellation>>,
         task_id: Option<i64>,
         fallible: bool,
+        ordinary: Option<ordinary_ownership::BodyReceipt>,
     ) {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
@@ -630,6 +638,7 @@ impl Scheduler {
             cancel,
             task_id,
             fallible,
+            ordinary,
 
             ticket: FinishGuard(self.clone(), false),
         };
@@ -637,6 +646,10 @@ impl Scheduler {
     }
 
     fn enqueue(&self, job: Work) {
+        let observation = match &job {
+            Work::Ordinary(job) => job.ordinary.as_ref().map(|body| body.observe_queue()),
+            _ => None,
+        };
         let rejected = {
             let pool = self.pool.lock().expect("worker pool poisoned");
             match (pool.sender.as_ref(), pool.threads.is_empty()) {
@@ -647,6 +660,9 @@ impl Scheduler {
         // Rejection can publish task outcomes and enqueue their waiters;
         // never hold the pool gate across that path.
         let Some(rejected) = rejected else {
+            if let Some(observation) = observation {
+                observation.accepted();
+            }
             return;
         };
         match rejected {
@@ -657,8 +673,12 @@ impl Scheduler {
                 args,
                 task_id,
                 mut ticket,
+                ordinary,
                 ..
             }) => {
+                if let Some(body) = &ordinary {
+                    body.reject_queue();
+                }
                 drop(args);
                 ticket.release_slot();
                 if let Some(id) = task_id {
@@ -668,6 +688,7 @@ impl Scheduler {
                     eprintln!("[wang] could not admit a coroutine");
                 }
                 drop(ticket);
+                drop(ordinary);
             }
         }
     }
@@ -770,10 +791,12 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 continue;
             }
         };
-        let _guard = job.ticket;
-        let task_id = job.task_id;
-        let _task_guard = TaskFinishGuard(task_id);
+        let ordinary = job.ordinary;
+        let guard = job.ticket;
+        let task_guard = TaskFinishGuard(job.task_id);
+        let body = ordinary.as_ref();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let owner = body.map(|body| body.start());
             let mut vm = Vm::<StdHost>::new(StdHost::new());
             vm.attach_scheduler(job.scheduler.clone());
             vm.mark_worker();
@@ -790,6 +813,11 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                     }
                 }
                 return;
+            }
+            // Worker globals and their legacy load paths are not covered by
+            // this ledger. Only the delivered ordinary body inherits it.
+            if let Some(owner) = owner {
+                vm.enter_ordinary_worker(owner);
             }
             vm.set_fallible_task(job.fallible);
 
@@ -811,6 +839,9 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         if result.is_err() {
             eprintln!("[wang] a coroutine panicked");
         }
+        drop(task_guard);
+        drop(guard);
+        drop(ordinary);
     }
 }
 
