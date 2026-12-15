@@ -6,5 +6,5 @@
 
 ## Verification
 
-- [ ] Run only the two new `watch_archive` cases under bounded Win64 Jobs.
-- [ ] Validate the dedicated change and affected canonical spec at the approved pins.
+- [x] Run only the two new `watch_archive` cases under bounded Win64 Jobs.
+- [x] Validate the dedicated change and affected canonical spec at the approved pins.

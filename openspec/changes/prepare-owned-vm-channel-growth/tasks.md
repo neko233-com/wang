@@ -7,4 +7,4 @@
 ## 2. Verification
 
 - [x] 2.1 Run exactly the new Windows VM growth unit case.
-- [ ] 2.2 Validate this dedicated delta and the resulting canonical change separately.
+- [x] 2.2 Validate this dedicated delta and the resulting canonical change separately.

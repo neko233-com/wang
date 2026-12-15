@@ -5,5 +5,5 @@
 
 ## 2. Focused verification
 
-- [ ] On the same pinned Windows CLI, compare the finite fixture with the independent 369-byte oracle in source VM, source-free ABI 2 archive, and direct Win64 PE.
-- [ ] Validate this change with focused OpenSpec strict; optionally run the untouched order-link example once as a compatibility control.
+- [x] On the same pinned Windows CLI, compare the finite fixture with the independent 369-byte oracle in source VM, source-free ABI 2 archive, and direct Win64 PE.
+- [x] Validate this change with focused OpenSpec strict; optionally run the untouched order-link example once as a compatibility control.

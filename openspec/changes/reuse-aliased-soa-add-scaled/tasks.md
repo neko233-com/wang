@@ -5,5 +5,5 @@
 
 ## 2. Evidence
 
-- [ ] Check the exact product diff and verify a freshly embedded package through source, source-free ABI 2 and default Windows x64 executable.
-- [ ] Run dedicated strict validation and preserve raw output and bounded process receipts.
+- [x] Check the exact product diff and verify a freshly embedded package through source, source-free ABI 2 and default Windows x64 executable.
+- [x] Run dedicated strict validation and preserve raw output and bounded process receipts.

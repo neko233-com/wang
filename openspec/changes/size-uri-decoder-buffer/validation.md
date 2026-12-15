@@ -32,3 +32,24 @@ The optional unchanged consumer has two LF-terminated lines, 91 bytes, SHA-256 5
 https://shop.test/v1/orders/%E8%8C%B6%2F42?tag=new+arrivals&tag=C%2B%2B
 new arrivals | C++
 ```
+
+## W74 integrated verification
+
+The same frozen CLI from `d1164ebd48b5b38e19f674fafec2b9930482caca`,
+tree `645c8b5a52faf734f9e43336755de1caa98e720e`, passed the focused source
+program, a genuinely source-free ABI 2 archive and a fresh Win64
+no-plugin program against the independent 15-line, 369-byte output
+(SHA-256 `FBE5EA574606E72108882C7B042BD99D897472968D8034626D8892902081550B`).
+The archive carries exactly the original three source bodies, the
+two `main -> uri -> utf8` package edges and only the required `uri` and
+`utf8` capabilities. All six actual jobs passed, including the
+independent strict check and one untouched `order_link` control at
+the original 91 bytes. All jobs were owned before execution, reached
+dual EOF and drained naturally to zero. The canonical URI spec was
+checked separately.
+
+Functional receipt SHA-256
+`E36CA4B64A209E79F85014FB4BC6115E5F81D969245CDA535C3705AB6408E49C`;
+sorted receipt index
+`5D10255364BF64A9328E7005ED8CEED9039C884FFF020541E52439F9E315D00D`.
+This is not a throughput or zero-allocation claim and used no network.

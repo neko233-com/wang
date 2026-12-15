@@ -16,3 +16,28 @@ Exact stdout is two lowercase hex lines with LF, 434 bytes, SHA-256 2E99EF1C871A
 ```
 
 Source only; no measured allocation, timing, compiler behavior, Hosted, cross-platform or full P0 claim.
+
+## W74 integrated verification
+
+The same frozen CLI from `d1164ebd48b5b38e19f674fafec2b9930482caca`
+passed five healthy steps plus the dedicated strict check. Source VM,
+the actual source-free ABI 2 archive and a freshly self-linked AMD64
+PE each emitted the identical 434 bytes (two LF lines), SHA-256
+`2E99EF1C871A6C8454B29F7FD34367526C2CDFB78D3A20CD79ADC03A3D79D46B`.
+The same-column optimization is compared to independent arithmetic
+and actual distinct-column and sentinel readbacks. The original
+10,000-frame example was not rerun and no timing win is claimed.
+
+The genuine archive SHA-256
+`6F409F65F0CB48F6BD2720A68F1EE6DE99727EF05B1CC3BD647516C8803EBBCA`
+contains the exact three original sources and the two package links
+`main -> soa -> binary`, requiring `soa,binary,Simd`. Cold stderr was its
+normal install notice only. New AMD64 COFF SHA-256
+`314B27211A3F6B0B3DBE5FB5AF8E0F55A79E18E0BD91C9D20AD779D538A87986`
+and actual plugin-free PE32+
+`BA1D5AF9663EBE8D032E19AD9229AFB47E0BC96E0746EEE256F5CE095CB9EF0D`
+were verified. All six Jobs reached natural zero with genuine rc0
+and both EOFs. Consumer receipt
+`87FE19B7885E0ABBE87AFA316AB8079F717738ECCBE739318C80D6E268484351`;
+dedicated validation index
+`B9D0D59BCD8603D99603D574C7D8E5A3A3D515265D66316C4F3CD0F36CA8D79B`.

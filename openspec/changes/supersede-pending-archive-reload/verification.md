@@ -25,3 +25,15 @@ cargo test --locked --offline -j2 -p wang-cli --test watch_archive -- --exact --
 | Actual CLI PE, selected by the test dep-info | `1AA0CA862C8AEF71FE50C86F1C5617B7941AB3F645DFD46BC070315DFF536FA1` |
 
 This proves the specified CLI observer and mailbox transition on Windows. It does not revoke an offer the VM already took, attest a producer transaction or archive authenticity, prove a separate internal watcher thread join, or cover native-plugin adapters, C ABI or other platforms. No OpenSpec command, full regression suite, old archive scenario or extra CLI build was run in this gate.
+
+## W74 integrated verification
+
+The dedicated strict check passed on the exact docs-only
+`68b63266` with genuine Node Job SHA-256
+`95CB3ECB07C2AD27A3ED00AFD8392EEA5E363BE33C9CA47464C7560475C250CA`.
+The integrated canonical hot-reload spec was validated independently;
+it does not replace the two earlier focused tests. Those are the
+evidence for positively observed complete refusals and the actual
+bounded same-process Windows watcher. No package, watcher, runtime
+integration rerun, arbitrary incomplete or missing input cancellation,
+or host ABI change is claimed by this spec check.

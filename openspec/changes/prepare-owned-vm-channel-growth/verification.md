@@ -53,3 +53,18 @@ under 180 seconds; not used as cleanup proof. All digests are SHA-256.
 | Matching unit `.d` | `B42F96DBC87954A97B09047A1A9D9B33F2B7206213C2F409AA76F38939FE4073` |
 | Local VecDeque source HTML | `D0220684C30DA1ABA64E6658FAD1EC41B6C3D2B8631180157EA67AC7F14E5CC8` |
 | Local RawVec source HTML | `A8D57236ECA09DB2DB0AE2FB3B213D29B9B3B8F9BBCC56A859F6C3E044642569` |
+
+## W74 integrated verification
+
+The original measured VM unit remains the runtime evidence. On the
+older producer-only parent, the dedicated spec initially validated
+syntax but could not preview archiving because the W73 canonical
+requirement was absent (index `9418BE71F717C9FF15849ED28F09C6E7677D16D4360648F007F67708D88FA007`).
+On actual W73 ancestry the next exact check found that a MODIFIED
+delta must retain the old scenario heading (index
+`4A5C871DA63435CDBF61BB3DB0C59B58CFFCDB35FA53B0813DDED4B1890B983F`).
+Restoring only that heading produced a clean dedicated check on
+`6b2ac13f`; actual receipt
+`D36A711530E77E645D5ABC782B23A7EE231BF30AE2E153E543B514CA7D666BB9`.
+The canonical coroutine spec was validated separately on the integrated
+docs tree, not by repeating a VM unit or claiming a standalone CLI race.
