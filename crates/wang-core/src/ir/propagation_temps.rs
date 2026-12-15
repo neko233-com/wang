@@ -1,13 +1,23 @@
 //! Narrow non-retention proof for strong arguments of synchronous Wang observers.
+use std::cell::Cell;
+
 use super::{executable_body, Body, Call, CallTarget, Statement};
-use crate::ast::{Expr, ExprKind};
-use crate::checker::{CheckedProject, Res};
+use crate::ast::{Expr, ExprId, ExprKind};
+use crate::checker::{CheckedProject, FnDef, Res};
 use crate::types::{InlineSum, InlineVariant, IntTy, SumPayload, Type};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Site {
     ResultTry,
     Direct,
+}
+
+// The Result-only observer may prove one exact reader expression. The
+// nested proof has no hop of its own and ordinary observers never get one.
+#[derive(Clone, Copy)]
+struct ReaderHop<'a> {
+    observer: &'a FnDef,
+    used: &'a Cell<Option<ExprId>>,
 }
 
 #[derive(Clone, Copy)]
@@ -152,7 +162,17 @@ fn prove<'a>(
         .ok()
         .flatten()
         .ok_or(first)?;
-    if !observer_body(project, body, &target.params, site, returns) {
+    let read_site = Cell::new(None);
+    let reader = (site == Site::ResultTry && private_ordinary(target, module, name)
+        && project.types.get(operand.id as usize) == Some(&target.ret)
+        && target.params.len() == call.arguments().len()
+        && !call.transfers()
+        && call.arguments().iter().zip(&target.params).enumerate().all(|(index, (arg, (_, ty)))| {
+            !call.borrows_argument_mutably(index) && project.types.get(arg.id as usize) == Some(ty)
+                && (!integer_strong(ty) || looks_owning(project, arg) || local(project, arg))
+        }))
+        .then_some(ReaderHop { observer: target, used: &read_site });
+    if !observer_body(project, body, &target.params, site, returns, reader) {
         return Err(first);
     }
     Ok(Some(StrongTemporaryCall {
@@ -252,7 +272,7 @@ fn scalar_option_return(
         (InlineVariant::None, []) => true,
         (InlineVariant::Some, [arg]) => {
             project.types.get(arg.id as usize) == Some(&payload.ty())
-                && observer_value(project, arg, params, Site::Direct)
+                && observer_value(project, arg, params, Site::Direct, None)
         }
         _ => false,
     }
@@ -291,22 +311,80 @@ fn weak_return(project: &CheckedProject, value: &Expr, params: &[(String, Type)]
         })
 }
 
+fn private_ordinary(f: &FnDef, module: usize, name: &str) -> bool {
+    f.module == module && f.name == name && f.key == format!("m{module}::{name}")
+        && !f.is_pub && !f.is_async && !f.is_extern && f.dll.is_none()
+        && f.annotations.is_empty() && f.type_params.is_empty() && f.generic_instance.is_none()
+        && f.take_params.is_empty() && f.mutable_params.is_empty()
+}
+
+fn prove_reader(project: &CheckedProject, expr: &Expr, call: Call<'_>, hop: ReaderHop<'_>) -> bool {
+    let CallTarget::Function { module, name, is_extern: false } = call.target else { return false; };
+    if hop.used.get().is_some() || module != hop.observer.module || name == hop.observer.name
+        || call.transfers()
+    {
+        return false;
+    }
+    let Some(reader) = project.functions.get(&format!("m{module}::{name}")) else { return false; };
+    if !private_ordinary(reader, module, name) || !scalar(&reader.ret)
+        || project.types.get(expr.id as usize) != Some(&reader.ret)
+        || reader.params.len() != call.arguments().len()
+    {
+        return false;
+    }
+
+    let mut borrowed = false;
+    for (index, (argument, (_, wanted))) in call.arguments().iter().zip(&reader.params).enumerate() {
+        if call.borrows_argument_mutably(index) || project.types.get(argument.id as usize) != Some(wanted) {
+            return false;
+        }
+        if integer_strong(wanted) {
+            let ExprKind::Ident(name) = &argument.kind else { return false; };
+            // The enclosing scan rejects shadowing strong formals. Res::None
+            // distinguishes a local formal from a same-named global/import.
+            if !local(project, argument) || !hop.observer.params.iter()
+                .any(|(formal, ty)| formal == name && ty == wanted)
+            {
+                return false;
+            }
+            borrowed = true;
+        } else if !scalar(wanted)
+            || !observer_value(project, argument, &hop.observer.params, Site::ResultTry, None)
+        {
+            return false;
+        }
+    }
+    if !borrowed { return false; }
+
+    let Ok(Some(body)) = executable_body(project, reader) else { return false; };
+    let [only] = body.instructions.as_ref() else { return false; };
+    let Statement::Return(Some(value)) = &only.op else { return false; };
+    if project.types.get(value.id as usize) != Some(&reader.ret)
+        || !observer_value(project, value, &reader.params, Site::ResultTry, None)
+    {
+        return false;
+    }
+    hop.used.set(Some(expr.id));
+    true
+}
+
 fn observer_body(
     project: &CheckedProject,
     body: &Body,
     params: &[(String, Type)],
     site: Site,
     returns: ObserverReturn,
+    reader: Option<ReaderHop<'_>>,
 ) -> bool {
     let mut safe = true;
     for instruction in body.executable_prefix() {
         safe &= match &instruction.op {
             Statement::Bind { name, init } => {
                 !params.iter().any(|(param, ty)| param == name && strong(ty))
-                    && observer_value(project, init, params, site)
+                    && observer_value(project, init, params, site, reader)
             }
             Statement::Return(Some(value)) => match returns {
-                ObserverReturn::ScalarOrResult => observer_value(project, value, params, site),
+                ObserverReturn::ScalarOrResult => observer_value(project, value, params, site, reader),
                 ObserverReturn::ScalarOption(payload) => {
                     scalar_option_return(project, value, params, payload)
                 }
@@ -317,13 +395,13 @@ fn observer_body(
                 if_true,
                 if_false,
             } => {
-                observer_value(project, condition, params, site)
-                    && observer_body(project, if_true, params, site, returns)
+                observer_value(project, condition, params, site, reader)
+                    && observer_body(project, if_true, params, site, returns, reader)
                     && if_false
                         .as_ref()
-                        .is_none_or(|other| observer_body(project, other, params, site, returns))
+                        .is_none_or(|other| observer_body(project, other, params, site, returns, reader))
             }
-            Statement::Scope(body) => observer_body(project, body, params, site, returns),
+            Statement::Scope(body) => observer_body(project, body, params, site, returns, reader),
             _ => false,
         };
         if !safe {
@@ -340,6 +418,7 @@ fn observer_value(
     expr: &Expr,
     params: &[(String, Type)],
     site: Site,
+    reader: Option<ReaderHop<'_>>,
 ) -> bool {
     let Some(ty) = project.types.get(expr.id as usize) else {
         return false;
@@ -347,7 +426,7 @@ fn observer_value(
     if !scalar(ty) && !matches!(ty.direct_inline_sum(), Some(InlineSum::Result(..))) {
         return false;
     }
-    let value = |expr| observer_value(project, expr, params, site);
+    let value = |expr| observer_value(project, expr, params, site, reader);
     match &expr.kind {
         ExprKind::Int(_) | ExprKind::WideInt(_) | ExprKind::Bool(_) => true,
         ExprKind::Ident(_) => local(project, expr),
@@ -378,6 +457,9 @@ fn observer_value(
                     },
                     [payload],
                 ) => value(payload),
+                (CallTarget::Function { .. }, _) if site == Site::ResultTry => {
+                    reader.is_some_and(|proof| prove_reader(project, expr, call, proof))
+                }
                 _ => false,
             }
         }
