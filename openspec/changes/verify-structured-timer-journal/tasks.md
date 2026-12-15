@@ -6,6 +6,6 @@
 
 ## 2. Windows x64 evidence
 
-- [ ] 2.1 Check the frozen CLI and package closure; run the source VM, isolated ABI 2 archive and direct self-linked PE in separate private directories.
-- [ ] 2.2 Compare stdout, stderr and all three journal files byte for byte per route, accounting for the cold installation notice separately.
-- [ ] 2.3 Record artifact identities, format, both scoped strict checks and bounded Job results; keep platform and concurrency limits explicit.
+- [x] 2.1 Check the frozen CLI and package closure; run the source VM, isolated ABI 2 archive and direct self-linked PE in separate private directories.
+- [x] 2.2 Compare stdout, stderr and all three journal files byte for byte per route, accounting for the cold installation notice separately.
+- [x] 2.3 Record artifact identities, format, both scoped strict checks and bounded Job results; keep platform and concurrency limits explicit.
