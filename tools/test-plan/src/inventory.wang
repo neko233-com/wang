@@ -1,0 +1,217 @@
+// A successful query is discovery, not execution. No source parsing,
+// process launch, filesystem probes or platform inference in this module.
+pub class Plan {
+    ok: bool;
+    allowed: bool;
+    error: string;
+    value: json;
+}
+
+class Identity {
+    file: string;
+    name: string;
+}
+
+class Inventory {
+    states: Map<string, string>;
+    live: List<Identity>;
+}
+
+fn invalid(message: string) -> Plan {
+    return new Plan { ok: false, allowed: false, error: message, value: Json.Null() };
+}
+
+fn fresh() -> Inventory {
+    return new Inventory { states: Map.New(), live: List.New() };
+}
+
+fn text(row: json, field: string) -> string {
+    let v = Json.Get(row, field);
+    if (Json.Type(v) != "string") { return ""; }
+    return Json.AsString(v);
+}
+
+fn number(row: json, field: string) -> int64 {
+    let v = Json.Get(row, field);
+    if (Json.Type(v) != "int") { return -1; }
+    return Json.AsI64(v);
+}
+
+fn known_host(name: string) -> bool {
+    return name == "windows" || name == "linux" || name == "macos";
+}
+
+// The file is a label only. Never open it or interpolate it into a command.
+fn relative_file(file: string) -> bool {
+    let padded = "/" + file + "/";
+    if (padded.Contains("//") || padded.Contains("/../") || padded.Contains("/./")) { return false; }
+    return !file.Contains("\\") && !file.Contains(":") && !file.Contains("\n") && !file.Contains("\r");
+}
+
+// Module numbers are local to one check. Reject ambiguous identities
+// rather than pairing unrelated functions by graph numbering or position.
+fn key(file: string, name: string) -> string {
+    return ToString(file.Len()) + ":" + file + name;
+}
+
+fn selection(row: json, host: string, file: string) -> string {
+    let group = text(row, "group");
+    if (group == "") { return ""; }
+    if (file.EndsWith(".test.wang")) {
+        if (group + ".test.wang" != file) { return ""; }
+    } else if (group != file || file.Contains("/")) { return ""; }
+    if (!Json.Has(row, "platform") || !Json.Has(row, "skip_reason")) { return ""; }
+    let platform = text(row, "platform");
+    let reason = text(row, "skip_reason");
+    if (Json.Type(Json.Get(row, "platform")) != "null") {
+        if (!known_host(platform)) { return ""; }
+        if (platform != host) {
+            if (reason == "platform") { return "platform:" + platform; }
+            return "";
+        }
+    }
+    if (Json.Type(Json.Get(row, "skip_reason")) == "null") { return "runnable"; }
+    if (reason == "skip" || reason == "ignore") { return reason; }
+    return "";
+}
+
+fn collect_rows(rows: json, host: string, excluded: bool, index: Inventory, files: Set<string>) -> string {
+    var i: int64 = 0;
+    while (i < Json.Len(rows)) {
+        let row = Json.Get(rows, "[" + ToString(i) + "]");
+        let file = text(row, "file");
+        let name = text(row, "function");
+        if (!relative_file(file) || name == "" || number(row, "module") < 0) {
+            return "invalid file, function or module at row " + ToString(i);
+        }
+        let id = key(file, name);
+        if (index.states.Has(id)) { return "duplicate or ambiguous test: " + file + "::" + name; }
+        var state = "";
+        if (excluded) {
+            let reason = text(row, "reason");
+            if (reason == "") { return "missing exclusion reason"; }
+            state = "excluded:" + reason;
+        } else {
+            state = selection(row, host, file);
+            if (state == "") { return "invalid group, platform or skip reason for " + file + "::" + name; }
+        }
+        files.Add(file);
+        index.states.Set(id, state);
+        if (state == "runnable") {
+            index.live.Push(new Identity { file: file, name: name });
+        }
+        i += 1;
+    }
+    return "";
+}
+
+fn collect(doc: json, index: Inventory) -> string {
+    if (Json.Type(doc) != "object" || text(doc, "format") != "wang-tests/1") {
+        return "expected wang-tests/1";
+    }
+    let ok = Json.Get(doc, "ok");
+    let diagnostics = Json.Get(doc, "diagnostics");
+    if (Json.Type(ok) != "bool" || !Json.AsBool(ok) || Json.Type(diagnostics) != "array"
+        || Json.Len(diagnostics) != 0) { return "failed or incomplete discovery"; }
+    let host = text(doc, "host");
+    if (!known_host(host)) { return "missing or unsupported discovery host"; }
+    let rows = Json.Get(doc, "tests");
+    let excluded = Json.Get(doc, "excluded");
+    if (Json.Type(rows) != "array" || Json.Type(excluded) != "array") {
+        return "expected tests and excluded arrays";
+    }
+    let files: Set<string> = Set.New();
+    let issue = collect_rows(rows, host, false, index, files);
+    if (issue != "") { return issue; }
+    let rejection = collect_rows(excluded, host, true, index, files);
+    if (rejection != "") { return rejection; }
+    // A selected file may have no matching rows. Never synthesize its name.
+    if (number(doc, "files") < files.Len() || number(doc, "total") != Json.Len(rows)
+        || number(doc, "runnable") != index.live.Len()
+        || number(doc, "skipped") != Json.Len(rows) - index.live.Len()) {
+        return "contradictory discovery counts";
+    }
+    return "";
+}
+
+fn summary(doc: json) -> json {
+    let value = Json.Object();
+    Json.Put(value, "files", Json.Get(doc, "files"));
+    Json.Put(value, "runnable", Json.Get(doc, "runnable"));
+    Json.Put(value, "skipped", Json.Get(doc, "skipped"));
+    Json.Put(value, "excluded", Json.FromI64(Json.Len(Json.Get(doc, "excluded"))));
+    return value;
+}
+
+// Set difference with the other side's reason. Use literal object keys,
+// not JSON paths: e.g. a.b[2].test.wang is one filename. The ordinary
+// Json serializer sorts both levels independently of the input ordering.
+fn difference(source: Inventory, other: Inventory) -> json {
+    let names: List<string> = List.New();
+    let groups: Map<string, json> = Map.New();
+    var count: int64 = 0;
+    var i: int32 = 0;
+    while (i < source.live.Len()) {
+        let row = source.live.Get(i);
+        let id = key(row.file, row.name);
+        var reason = "missing";
+        if (other.states.Has(id)) { reason = other.states.Get(id); }
+        if (reason != "runnable") {
+            if (!groups.Has(row.file)) {
+                names.Push(row.file);
+                groups.Set(row.file, Json.Object());
+            }
+            let leaf = groups.Get(row.file);
+            Json.Put(leaf, row.name, Json.FromString(reason));
+            count += 1;
+        }
+        i += 1;
+    }
+    let files = Json.Object();
+    var j: int32 = 0;
+    while (j < names.Len()) {
+        let file = names.Get(j);
+        Json.Put(files, file, groups.Get(file));
+        j += 1;
+    }
+    let value = Json.Object();
+    Json.Put(value, "count", Json.FromI64(count));
+    Json.Put(value, "by_file", files);
+    return value;
+}
+
+pub fn plan(current: json, baseline: json, compare: bool, allow_empty: bool) -> Plan {
+    let now = fresh();
+    let issue = collect(current, now);
+    if (issue != "") { return invalid("current: " + issue); }
+    let result = Json.Object();
+    Json.Put(result, "format", Json.FromString("wang-test-plan/1"));
+    Json.Put(result, "host", Json.Get(current, "host"));
+    Json.Put(result, "current", summary(current));
+    var lost: int64 = 0;
+    if (compare) {
+        let prior = fresh();
+        let problem = collect(baseline, prior);
+        if (problem != "") { return invalid("baseline: " + problem); }
+        if (text(current, "host") != text(baseline, "host")) {
+            return invalid("different discovery hosts");
+        }
+        let changes = difference(prior, now);
+        lost = number(changes, "count");
+        Json.Put(result, "baseline", summary(baseline));
+        Json.Put(result, "lost", changes);
+        Json.Put(result, "gained", difference(now, prior));
+    }
+    var state = "discovered";
+    if (lost > 0) {
+        state = "loss";
+    } else if (now.states.Len() == 0) {
+        state = "empty";
+    } else if (now.live.Len() == 0) {
+        state = "no-runnable";
+    }
+    let allowed = state == "discovered" || (state == "empty" && allow_empty);
+    Json.Put(result, "status", Json.FromString(state));
+    Json.Put(result, "allowed", Json.FromBool(allowed));
+    return new Plan { ok: true, allowed: allowed, error: "", value: result };
+}

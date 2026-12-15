@@ -1,0 +1,41 @@
+import flags;
+import fs;
+import os;
+import "inventory.wang" as inventory;
+
+fn reject(message: string) {
+    os.stdio_write("stderr", "wang-test-plan: " + message + "\n");
+    os.exit(2);
+}
+
+fn document(path: string) -> json {
+    let input = fs.read_text_result(path);
+    if (!Json.AsBool(Json.Get(input, "ok"))) {
+        reject("cannot read " + path + ": " + Json.AsString(Json.Get(input, "kind")));
+        return Json.Null();
+    }
+    return Json.Parse(Json.AsString(Json.Get(input, "value")));
+}
+
+fn main() {
+    let p = flags.parser("wang-test-plan [options] CURRENT.json");
+    p.flag("help", "h", "Show this help");
+    p.flag("allow-empty", "", "Allow no discovered rows, never lost, skipped-only or excluded-only selections");
+    p.option("baseline", "b", "PRIOR.json", "Check for lost runnable tests in the same selection and host");
+    let args = p.parse(os.args());
+    if (!args.ok) { reject(args.error); return; }
+    if (args.enabled("help")) { Io.Println(p.usage()); return; }
+    let compare = args.has("baseline");
+    let path = args.get_or("baseline", "");
+    if (args.positionals.Len() != 1 || (compare && path == "")) {
+        reject(p.usage());
+        return;
+    }
+    let current = document(args.positionals.Get(0));
+    var prior = Json.Null();
+    if (compare) { prior = document(path); }
+    let result = inventory.plan(current, prior, compare, args.enabled("allow-empty"));
+    if (!result.ok) { reject(result.error); return; }
+    os.stdio_write("stdout", Json.Stringify(result.value) + "\n");
+    if (!result.allowed) { os.exit(3); }
+}

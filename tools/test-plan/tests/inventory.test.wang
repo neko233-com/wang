@@ -1,0 +1,146 @@
+import "../src/inventory.wang" as inventory;
+
+fn empty_inventory() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-tests/1","host":"windows","ok":true,"diagnostics":[],
+        "files":1,"total":0,"skipped":0,"runnable":0,"tests":[],"excluded":[]
+    }"#);
+}
+
+fn current() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-tests/1","host":"windows","ok":true,"diagnostics":[],
+        "files":2,"total":4,"skipped":2,"runnable":2,
+        "tests":[
+            {"file":"z.test.wang","group":"z","function":"paint","module":0,"platform":null,"skip_reason":null},
+            {"file":"ui/a.b[2].test.wang","group":"ui/a.b[2]","function":"paint","module":2,"platform":null,"skip_reason":"ignore"},
+            {"file":"ui/a.b[2].test.wang","group":"ui/a.b[2]","function":"mouse","module":0,"platform":"linux","skip_reason":"platform"},
+            {"file":"z.test.wang","group":"z","function":"added","module":0,"platform":"windows","skip_reason":null}
+        ],
+        "excluded":[{"file":"z.test.wang","function":"moved","module":0,"reason":"test functions must take no parameters"}]
+    }"#);
+}
+
+fn prior() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-tests/1","host":"windows","ok":true,"diagnostics":[],
+        "files":2,"total":6,"skipped":1,"runnable":5,
+        "tests":[
+            {"file":"z.test.wang","group":"z","function":"removed","module":0,"platform":null,"skip_reason":null},
+            {"file":"z.test.wang","group":"z","function":"paint","module":9,"platform":null,"skip_reason":null},
+            {"file":"z.test.wang","group":"z","function":"moved","module":0,"platform":null,"skip_reason":null},
+            {"file":"z.test.wang","group":"z","function":"added","module":0,"platform":null,"skip_reason":"skip"},
+            {"file":"ui/a.b[2].test.wang","group":"ui/a.b[2]","function":"paint","module":2,"platform":null,"skip_reason":null},
+            {"file":"ui/a.b[2].test.wang","group":"ui/a.b[2]","function":"mouse","module":0,"platform":null,"skip_reason":null}
+        ],
+        "excluded":[]
+    }"#);
+}
+
+@test
+fn compare_literal_identities_and_explain_losses() {
+    let report = inventory.plan(current(), prior(), true, true);
+    Assert(report.ok && !report.allowed);
+    AssertEq(Json.AsString(Json.Get(report.value, "status")), "loss");
+    AssertEq(Json.AsI64(Json.Get(report.value, "lost.count")), 4);
+    AssertEq(Json.AsI64(Json.Get(report.value, "gained.count")), 1);
+    AssertEq(Json.Stringify(Json.Get(report.value, "lost.by_file")),
+        r#"{"ui/a.b[2].test.wang":{"mouse":"platform:linux","paint":"ignore"},"z.test.wang":{"moved":"excluded:test functions must take no parameters","removed":"missing"}}"#);
+    AssertEq(Json.Stringify(Json.Get(report.value, "gained.by_file")), r#"{"z.test.wang":{"added":"skip"}}"#);
+}
+
+@test
+fn a_single_snapshot_is_not_a_run_or_a_baseline() {
+    let result = inventory.plan(current(), Json.Null(), false, false);
+    Assert(result.ok && result.allowed);
+    AssertEq(Json.Stringify(result.value), r#"{"allowed":true,"current":{"excluded":1,"files":2,"runnable":2,"skipped":2},"format":"wang-test-plan/1","host":"windows","status":"discovered"}"#);
+    let stable = inventory.plan(current(), current(), true, false);
+    Assert(stable.ok && stable.allowed);
+    AssertEq(Json.AsI64(Json.Get(stable.value, "lost.count")), 0);
+    AssertEq(Json.AsI64(Json.Get(stable.value, "gained.count")), 0);
+}
+
+@test
+fn allow_empty_never_hides_existing_losses_or_skips() {
+    let empty = empty_inventory();
+    let report = inventory.plan(empty, Json.Null(), false, false);
+    Assert(report.ok && !report.allowed);
+    AssertEq(Json.AsString(Json.Get(report.value, "status")), "empty");
+    Assert(inventory.plan(empty, Json.Null(), false, true).allowed);
+    Assert(!inventory.plan(empty, prior(), true, true).allowed);
+    Json.Set(empty, "files", Json.FromI64(0));
+    Assert(inventory.plan(empty, Json.Null(), false, true).allowed);
+    Json.Set(empty, "files", Json.FromI64(1));
+    Json.Set(empty, "excluded", Json.Get(current(), "excluded"));
+    let excluded = inventory.plan(empty, Json.Null(), false, true);
+    Assert(excluded.ok && !excluded.allowed);
+    AssertEq(Json.AsString(Json.Get(excluded.value, "status")), "no-runnable");
+    let skipped = current();
+    Json.Set(skipped, "tests[0].skip_reason", Json.FromString("skip"));
+    Json.Set(skipped, "tests[3].skip_reason", Json.FromString("ignore"));
+    Json.Set(skipped, "skipped", Json.FromI64(4));
+    Json.Set(skipped, "runnable", Json.FromI64(0));
+    let blocked = inventory.plan(skipped, Json.Null(), false, true);
+    Assert(blocked.ok && !blocked.allowed);
+    AssertEq(Json.AsString(Json.Get(blocked.value, "status")), "no-runnable");
+}
+
+@test
+fn reject_duplicate_or_module_ambiguous_rows() {
+    let duplicate = current();
+    Json.Set(duplicate, "tests[3].function", Json.FromString("paint"));
+    Assert(!inventory.plan(duplicate, Json.Null(), false, true).ok);
+    Json.Set(duplicate, "tests[3].module", Json.FromI64(8));
+    Assert(!inventory.plan(current(), duplicate, true, false).ok);
+    let overlap = current();
+    Json.Set(overlap, "excluded[0].function", Json.FromString("paint"));
+    Assert(!inventory.plan(overlap, Json.Null(), false, false).ok);
+}
+
+@test
+fn reject_failed_discovery_and_contradictory_counts() {
+    let failed = empty_inventory();
+    Json.Set(failed, "ok", Json.FromBool(false));
+    Assert(!inventory.plan(failed, Json.Null(), false, true).ok);
+    let diagnostic = current();
+    Json.Set(diagnostic, "diagnostics", Json.Parse(r#"[{"message":"a problem"}]"#));
+    Assert(!inventory.plan(current(), diagnostic, true, false).ok);
+    let totals = current();
+    Json.Set(totals, "skipped", Json.FromI64(1));
+    Json.Set(totals, "runnable", Json.FromI64(3));
+    Assert(!inventory.plan(totals, Json.Null(), false, false).ok);
+    let fewer_files = current();
+    Json.Set(fewer_files, "files", Json.FromI64(1));
+    Assert(!inventory.plan(fewer_files, Json.Null(), false, false).ok);
+    Assert(!inventory.plan(current(), Json.Null(), true, true).ok);
+}
+
+@test
+fn reject_different_hosts_and_inconsistent_platform_data() {
+    let other = empty_inventory();
+    Json.Set(other, "host", Json.FromString("linux"));
+    let cross = inventory.plan(current(), other, true, false);
+    Assert(!cross.ok);
+    AssertEq(cross.error, "different discovery hosts");
+    Json.Remove(other, "host");
+    Assert(!inventory.plan(other, Json.Null(), false, true).ok);
+    let wrong = current();
+    Json.Set(wrong, "tests[2].platform", Json.FromString("windows"));
+    Assert(!inventory.plan(wrong, Json.Null(), false, false).ok);
+    let missing = current();
+    Json.Remove(missing, "tests[0].skip_reason");
+    Assert(!inventory.plan(missing, Json.Null(), false, false).ok);
+}
+
+@test
+fn reject_unknown_format_and_unreliable_paths() {
+    let stale = current();
+    Json.Set(stale, "format", Json.FromString("wang-tests/2"));
+    Assert(!inventory.plan(stale, Json.Null(), false, false).ok);
+    let mismatch = current();
+    Json.Set(mismatch, "tests[0].group", Json.FromString("other"));
+    Assert(!inventory.plan(mismatch, Json.Null(), false, false).ok);
+    let unsafe_file = current();
+    Json.Set(unsafe_file, "excluded[0].file", Json.FromString("../z.test.wang"));
+    Assert(!inventory.plan(unsafe_file, Json.Null(), false, false).ok);
+}
