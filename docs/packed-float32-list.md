@@ -31,3 +31,20 @@ fn main() {
 连续区域为 4 字节小端长度，后接容量个 4 字节小端槽。有效载荷是 `4 * Len()`，不是整个分配。首部、未使用的容量、运行时描述、终止字节和分配器开销另计。扩容保留原内容，在更新数据前可能同时占用新旧两块空间；确认成功后更新新槽，最后发布长度。VM 堆记录与 Win64 运行时分配器不同，不据此承诺通用零分配、操作系统立即回收或无内存峰值。
 
 见[正常用例](../tests/fixtures/packed-float32-list.wang)和[有限验证方案](../openspec/changes/add-checked-packed-float32-list/validation.md)。
+
+## 作用域内按区间读取
+
+已有局部列表时，可在嵌套块中创建一个不复制元素的 `PackedRead<float32>`：
+
+```wang
+{
+    let rows: PackedRead<float32> = samples.ReadSpan(1, 2);
+    Io.Println(rows.Get(0));
+}
+```
+
+`start` 和 `count` 是两个 `int32` 元素数，不是字节。按从左到右各求值一次；求完后须同时满足 `0 <= start <= samples.Len()` 和 `0 <= count <= samples.Len() - start`。可在末尾申请零长度；读取只通过相对下标 `Get`，合法范围为 `0 <= index < rows.Len()`。Get 返回普通浮点值，不返回引用。
+
+同一所有者一次只允许一个活跃只读区间；块内通过原名或任一列表别名调用 `Set` 或 `TryPush` 都被拒绝，即使不需要扩容。离开块（含 `break`、`continue` 和返回）后才可改动该列表；没有可保留到后续扩容的指针。这不是可传递值，不能作为参数、返回、装箱、另起任务或转换为 bytes/memview，也不能给区间本身起别名。普通独立函数创建自己的列表不受调用者区间影响。当前只支持这一种不可写的局部区间，不表示通用借用或跨平台验收。
+
+见[正常样本](../tests/fixtures/packed-float32-read-span.wang)及[验证方案](../openspec/changes/add-checked-packed-read-spans/validation.md)。
