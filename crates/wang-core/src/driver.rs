@@ -287,8 +287,12 @@ fn build_memory(
         }
     }
     let entry_name = normalize_name(entry_name);
+    // An opt-in embedder entry is caller-supplied application source, not
+    // an implicit package load with no named edge to check.
+    let supplied_entry_only = sealed
+        || matches!(input, Memory::Linked { embed_packages: Some(_), .. });
     if !available.contains_key(&entry_name)
-        && (sealed || crate::builtin_packages::lookup(&entry_name).is_none())
+        && (supplied_entry_only || crate::builtin_packages::lookup(&entry_name).is_none())
     {
         return Err(vec![Diagnostic::error_plain(format!(
             "bundle is missing entry `{}`",
@@ -573,4 +577,33 @@ fn normalize_relative(base: &str, path: &str) -> String {
         }
     }
     parts.join("/")
+}
+
+#[cfg(test)]
+mod embed_entry_tests {
+    use super::*;
+
+    #[test]
+    fn checked_embed_requires_a_supplied_entry_even_if_the_name_is_embedded() {
+        let links = HashMap::new();
+        let ceiling = EmbedPackageCeiling::embedded_only(["minstd".into()].into_iter().collect())
+            .expect("fixture package is installed");
+        let refused = build_sources_for_embed("minstd", &[], &links, &ceiling)
+            .err().expect("checked host requires the caller to supply the entry");
+        assert_eq!(refused[0].message, "bundle is missing entry `minstd`");
+
+        let src = "fn main() -> int64 { return 17; }";
+        let supplied = [("minstd".into(), src.into())];
+        let checked = build_sources_for_embed("minstd", &supplied, &links, &ceiling).unwrap();
+        assert_eq!(checked.modules[checked.entry].source.text, src);
+        ceiling.check(&checked).unwrap();
+
+        // The normal loader may still use its already supported embedded
+        // source fallback. This is a compile-only compatibility control.
+        let legacy = build_sources_with_links("minstd", &[], &links).unwrap();
+        assert_eq!(
+            legacy.modules[legacy.entry].source.text,
+            builtin_package("minstd").unwrap().source,
+        );
+    }
 }
