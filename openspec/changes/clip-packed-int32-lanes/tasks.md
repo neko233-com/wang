@@ -6,6 +6,6 @@
 
 ## 2. Evidence
 
-- [ ] Measure the three checker-only cases and the one Win64 compiler-level structural unit.
-- [ ] Compare the same healthy fixture in source VM, genuinely source-free ABI 2 and a new default self-linked Win64 PE.
-- [ ] Run the dedicated strict change validation and record real hashes and owned Job cleanup.
+- [x] Measure the three checker-only cases and the one Win64 compiler-level structural unit.
+- [x] Compare the same healthy fixture in source VM, genuinely source-free ABI 2 and a new default self-linked Win64 PE.
+- [x] Run the dedicated strict change validation and record real hashes and owned Job cleanup.

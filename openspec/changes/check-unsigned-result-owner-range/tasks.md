@@ -6,5 +6,5 @@
 ## 2. Verification
 
 - [x] 2.1 Record the original check/CLIF group and both exact structural attempts separately.
-- [ ] 2.2 Compare the healthy fixture in source, source-free cold ABI2 and actual self-linked Win64 modes through one shared compiler.
-- [ ] 2.3 Validate this dedicated change specification.
+- [x] 2.2 Compare the healthy fixture in source, source-free cold ABI2 and actual self-linked Win64 modes through one shared compiler.
+- [x] 2.3 Validate this dedicated change specification.

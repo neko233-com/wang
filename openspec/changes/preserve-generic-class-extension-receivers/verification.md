@@ -1,0 +1,3 @@
+## W75 integrated verification
+
+The exact two `generic_classes` checker-only cases passed, without executing rejected source. One frozen CLI produced the healthy three-module fixture through source, truly source-free ABI 2 and a freshly self-linked no-plugins Win64 PE. All three applications printed exactly 6 bytes `7\n9\n5\n`; cold installation notice was separate. Each of the five Jobs ended naturally, exit 0, both streams closed, Active0. Integrated receipt `75372CD5C65A1B2270AA9D93C7FDBFE585B1048C805F4BC39994E113CD503322`; dedicated and resulting canonical specs passed strict. No generalized dynamic recovery or cache/ABI change.

@@ -39,3 +39,7 @@ stream:2:🍵A
 tail:ok:1
 row:🍵A
 ```
+
+## W75 integrated verification
+
+A fixture-only manifest adjustment explicitly added its seven required names while retaining `deny = ["Bytes"]`. The same CLI produced source, truly source-free ABI 2 and a no-plugins standalone Win64 PE; all application streams matched the independent 432-byte/28-line SHA256 `86818E2A95E0189EBDD71371D74369B8AC66F8662AC3A86F46A48D40EF85B26C`. Archive policy retains case-sensitive `Bytes`; native pruning metadata intentionally reports `bytes`. The original link succeeded but the first wrapper stopped before PE execution because it expected the archive casing. The unchanged PE then ran once in a fresh directory with exit 0, both streams closed, Active0. Confirmation `8189734C8722471FC3A42106225835966527CAEDFCB836E9CA8C36650E2F610E`. Dedicated and canonical strict passed. No order-report rerun, allocation benchmark, byte grant, or streaming Reader behavior change.

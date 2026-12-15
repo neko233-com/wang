@@ -5,5 +5,5 @@
 
 ## 2. Focused validation
 
-- [ ] Compare VM, source-free ABI 2 and real standalone Windows PE against the complete oracle on the same pinned CLI; check only the dedicated change with OpenSpec strict.
+- [x] Compare VM, source-free ABI 2 and real standalone Windows PE against the complete oracle on the same pinned CLI; check only the dedicated change with OpenSpec strict.
 - [ ] If approved, run the untouched order-report CSV consumer as one local compatibility control.

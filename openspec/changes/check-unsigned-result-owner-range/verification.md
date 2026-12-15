@@ -28,3 +28,7 @@ After the last inner job recorded rc 0 and one actual pass, the outer guard retu
 | Frozen catch-path artifact index | `5AF778760E3F4309F9C75E8A03B90E5F9BFE7CFCC85CB5E2EA368ECEB5A1AC90` | `44494B221AB546C9664B10E4D4D034682D6E52EBD598BD1E0C0965F1A2663025` | `632873A93AD27C7DAC7C2F1B8E5B87A888B4F91E2C4BF02814D979DC387D430E` |
 
 The unchanged healthy fixture is 2,423 LF bytes (SHA-256 `8DFFE60944BCF28B82789B72FBFF8B83A61457574C7253AB08128DC697F99096`). Its independently expected stdout is 32 bytes, `processed unsigned zone batches\n` (SHA-256 `853EBEECBBE7A9AD4FB7A91A137BB92F559464433CAFEFE5F82753585D78783D`). Source execution, source-free cold ABI2, a real Win64 executable and dedicated specification validation remain pending.
+
+## W75 integrated verification
+
+The shared source, truly source-free ABI 2 and self-linked Win64 PE returned exactly 32 bytes (SHA256 `853EBEECBBE7A9AD4FB7A91A137BB92F559464433CAFEFE5F82753585D78783D`), using the same stock CLI. The pack had one source and an empty required/link set. Five consumer Jobs ended naturally, exit 0, both streams closed and Active0; receipt `606CD5E8FD3542E2A612E78CC064E22485C376D0319F585DE14319BA247791A3`. The earlier CLIF attempts above remain recorded, including their failed assertions and the final post-test public-base hold. The targeted change and canonical specification passed strict. This does not admit unsigned nesting, arbitrary comparison edges, or dynamic bounds beyond the specified proof.
