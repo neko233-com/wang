@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
+use crate::ast::{BinOp, Expr, ExprKind, MatchPattern, StrSeg, UnOp};
 use crate::ir::{executable_body, Body, Call, CallTarget, Statement};
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
@@ -286,15 +286,36 @@ impl<'a> Scan<'a> {
             ExprKind::Field { base, .. } => self.expr(base),
             ExprKind::Match { subject, arms } => {
                 self.expr(subject);
+                // This is runtime reachability, not exhaustiveness: check_match
+                // has already checked every pattern, guard and result.
+                let ty = self.project.types.get(subject.id as usize);
+                let mut remaining = (ty == Some(&Type::Bool)).then(|| {
+                    let truth = known_bool(subject);
+                    [truth != Some(true), truth != Some(false)]
+                });
                 for arm in arms {
+                    if remaining == Some([false, false]) {
+                        break;
+                    }
+                    let paths = boolean_paths(&mut remaining, &arm.pattern);
+                    if paths.as_deref().is_some_and(|p| !p.contains(&true)) {
+                        continue;
+                    }
                     arm.pattern.visit(&mut |expr| self.expr(expr));
-                    if let Some(guard) = &arm.guard {
+                    let guard = if let Some(guard) = &arm.guard {
                         self.expr(guard);
-                        if known_bool(guard) == Some(false) {
-                            continue;
-                        }
+                        known_bool(guard)
+                    } else {
+                        Some(true)
+                    };
+                    if guard == Some(false) {
+                        continue;
                     }
                     self.expr(&arm.result);
+                    // An unknown guard can fall through to the next arm.
+                    if let (Some(true), Some(paths)) = (guard, paths) {
+                        paths.fill(false);
+                    }
                 }
             }
             ExprKind::Array(items) => {
@@ -308,6 +329,23 @@ impl<'a> Scan<'a> {
                 }
             }
         }
+    }
+}
+
+/// Select the still-possible subject values (false, true) tested by
+/// this arm. None means no proof: scan normally and consume nothing.
+fn boolean_paths<'a>(
+    remaining: &'a mut Option<[bool; 2]>,
+    pattern: &MatchPattern,
+) -> Option<&'a mut [bool]> {
+    let values = remaining.as_mut()?;
+    match pattern {
+        MatchPattern::Any => Some(&mut values[..]),
+        MatchPattern::Constant(Expr {
+            kind: ExprKind::Bool(value),
+            ..
+        }) => Some(std::slice::from_mut(&mut values[*value as usize])),
+        _ => None,
     }
 }
 
