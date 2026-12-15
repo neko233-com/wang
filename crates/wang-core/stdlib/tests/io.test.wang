@@ -126,7 +126,7 @@ fn traversal_escape_still_rejected_through_sys_envelope() {
 @test
 fn absolute_path_escape_still_rejected() {
     var outside: string = "";
-    if os.platform() == "windows" {
+    if (os.platform() == "windows") {
         outside = "C:/Windows";
     } else {
         outside = "/etc";

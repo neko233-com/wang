@@ -67,7 +67,7 @@ fn sunday_endpoint_is_folded_only_after_stepping() {
     let wildcard = cron.parse("0 9 * * */2");
     // 2024-01-01 is Monday, 2024-01-07 is Sunday.
     var day: int64 = 1;
-    while day <= 7 {
+    while (day <= 7) {
         AssertEq(odd.matches_date(2024, 1, day, 9, 0), day == 5 || day == 7);
         AssertEq(even.matches_date(2024, 1, day, 9, 0), day == 4 || day == 6);
         Assert(week.matches_date(2024, 1, day, 9, 0));

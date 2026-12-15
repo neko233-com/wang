@@ -33,7 +33,7 @@ fn args_is_string_list() {
     let args = os.args();
     Assert(args.Len() >= 0);
     var i: int64 = 0;
-    while i < args.Len() {
+    while (i < args.Len()) {
         let item: string = args.Get(i as int32);
         Assert(item.Len() >= 0);
         i += 1;

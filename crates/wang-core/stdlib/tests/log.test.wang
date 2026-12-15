@@ -62,9 +62,9 @@ fn count_based_rotation_publishes_fixed_sequence() {
     var rotated: bool = false;
     var i: int64 = 0;
     let n: int64 = files.Len();
-    while i < n {
+    while (i < n) {
         let name = files.Get(i as int32);
-        if name.Contains("app-") && name.Contains(".log") {
+        if (name.Contains("app-") && name.Contains(".log")) {
             rotated = true;
         }
         i += 1;
@@ -81,7 +81,7 @@ fn size_based_rotation_respects_byte_budget() {
     Log.SetAppender("file");
 
     var i: int64 = 0;
-    while i < 12 {
+    while (i < 12) {
         Log.Info("size roll line \{\}", i);
         i += 1;
     }
@@ -90,9 +90,9 @@ fn size_based_rotation_respects_byte_budget() {
     let n: int64 = files.Len();
     var count: int64 = 0;
     var j: int64 = 0;
-    while j < n {
+    while (j < n) {
         let name = files.Get(j as int32);
-        if name.EndsWith(".log") || name.Contains(".log.") {
+        if (name.EndsWith(".log") || name.Contains(".log.")) {
             let full = fs.join(dir, name);
             let meta = fs.stat(full, false);
             let size = Json.AsI64(Json.Get(meta, "size"));
