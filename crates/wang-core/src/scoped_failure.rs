@@ -65,13 +65,15 @@ pub(crate) fn check(
     }
 }
 
-// The caller has separately limited admission to a single checked leaf.
-pub(crate) fn checks_leaf_cleanup(project: &CheckedProject, worker: &FnDef) -> bool {
+// The caller has independently proved one closed ordinary direct-call graph.
+pub(crate) fn checks_leaf_cleanup(
+    project: &CheckedProject, frame: &FnDef, entry: bool, proved: &BTreeSet<String>,
+) -> bool {
     let mut scan = Scan {
         project, todo: Vec::new(), resume_sites: &[], deadline_start: None,
         plain_fallible: false, result_frame: None,
     };
-    scan.function(worker, true).is_ok() && scan.todo.is_empty()
+    scan.function(frame, entry).is_ok() && scan.todo.iter().all(|callee| proved.contains(callee))
 }
 
 struct Scan<'a> {
