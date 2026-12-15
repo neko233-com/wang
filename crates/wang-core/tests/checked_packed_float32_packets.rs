@@ -32,7 +32,7 @@ fn checked_packed_float_packets_keep_exact_loan_and_archive_authority() {
     assert!(!build.program.resolutions.iter().any(|res| matches!(res, Res::Simd { .. })));
     let bytes = wanglib::encode_for(&build, "server").unwrap();
     let reopened = wanglib::open_bytes(&bytes).unwrap();
-    assert_eq!(reopened.required, ["Bytes", "List", "Simd"]);
+    assert_eq!(reopened.required, ["Simd", "Bytes", "List"]);
     let policy = ModulePolicy { deny: vec!["Simd".into()], ..Default::default() };
     assert!(reopened.check_capabilities(Some(&policy), None).is_err());
     let errors = check(&read, &["Bytes", "List"]).err().unwrap();
