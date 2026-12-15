@@ -6,6 +6,6 @@
 
 ## 2. Local Windows acceptance
 
-- [ ] 2.1 Check admission, alias lifetime, refusal, arithmetic boundaries and VM allocation identity without invoking OOM.
-- [ ] 2.2 Compare normal source, isolated ABI 2 archive and actual Windows PE to an independent numeric oracle and measure an allocation-only consumer.
-- [ ] 2.3 Check the focused fixture format and both scoped specifications.
+- [x] 2.1 Check admission, alias lifetime, refusal, arithmetic boundaries and VM allocation identity without invoking OOM.
+- [x] 2.2 Compare normal source, isolated ABI 2 archive and actual Windows PE to an independent numeric oracle and measure an allocation-only consumer.
+- [x] 2.3 Check the focused fixture format and both scoped specifications.
