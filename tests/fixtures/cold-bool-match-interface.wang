@@ -1,0 +1,35 @@
+interface Reader {
+    fn sample() -> int32;
+}
+
+class Early implements Reader {
+    bias: int32;
+    fn sample() -> int32 { return self.bias + ready.Len(); }
+}
+
+class Alternate implements Reader {
+    bias: int32;
+    fn sample() -> int32 { return self.bias + ready.Len() * 2; }
+}
+
+class Deferred implements Reader {
+    bias: int32;
+    fn sample() -> int32 { return self.bias + later.Len(); }
+}
+
+fn select_reader(prefer: bool) -> int32 {
+    let receiver: Reader = match (prefer) {
+        true => new Early { bias: 10 },
+        false => new Alternate { bias: 20 },
+    };
+    return receiver.sample();
+}
+
+let ready: memview = b"abc".View();
+let first = select_reader(ready.Len() > 0);
+let later: memview = b"four".View();
+
+fn main() {
+    Io.Println(first);
+    Io.Println(select_reader(ready.Len() == 0));
+}
