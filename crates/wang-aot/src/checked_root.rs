@@ -3,7 +3,7 @@
 //! dispatch change until the runtime can return every admitted obligation.
 
 use super::{AotCompiler, CheckedProject, FnDef, Res, Type};
-use wang_core::ast::{Expr, ExprId, ExprKind, Stmt, StrSeg};
+use wang_core::ast::{Expr, ExprId, ExprKind, Stmt, StrSeg, TypeRefKind};
 use wang_core::ir::{
     executable_body, Call, CallTarget, Inputs, Instruction, ResumeEdge, ResumePc, ResumeRegion,
     ResumeSlot, Statement,
@@ -197,8 +197,20 @@ fn root_sites<'a>(p: &'a CheckedProject, f: &'a FnDef) -> Result<Option<RootSite
     }
     for (stmt, inst) in source.iter().zip(body.instructions.iter()) {
         match (stmt, &inst.op) {
-            (Stmt::Let { mutable: false, name, init, .. }, Statement::Bind { name: n, init: e })
-                if name == n && init.id == e.id => {}
+            (Stmt::Let { mutable: false, name, init, ty: annotation, .. }, Statement::Bind { name: n, init: e })
+                if name == n && init.id == e.id =>
+            {
+                // Coercion writes the declared top type onto the launch or
+                // Cancel expression itself. Only an actual erased binding
+                // widens the graph; a stale type on an inferred call is not OK.
+                if ty(p, e) == Some(&Type::Any)
+                    && matches!(annotation.as_ref().map(|a| &a.kind),
+                        Some(TypeRefKind::Named { module: None, name, args })
+                            if args.is_empty() && Type::from_name(name) == Some(Type::Any))
+                {
+                    return Ok(None);
+                }
+            }
             (Stmt::Expr(a), Statement::Evaluate(b)) if a.id == b.id => {}
             _ => return Ok(None),
         }
@@ -235,7 +247,7 @@ fn root_sites<'a>(p: &'a CheckedProject, f: &'a FnDef) -> Result<Option<RootSite
             let Some(call) = resolved(p, e) else { return Ok(None) };
             let receiver = match (call.target, call.arguments()) {
                 (CallTarget::BuiltinMethod { name: "Cancel", receiver }, []) => receiver,
-                (CallTarget::Builtin("Task.Cancel"), [target]) => target,
+                // The compatibility emitter has no static Task.Cancel route.
                 _ => return Ok(None),
             };
             if !matches!(&receiver.kind, ExprKind::Ident(n) if n == name) {
@@ -340,12 +352,11 @@ mod tests {
     }
 
     #[test]
-    fn fs_root_plan_admits_static_operands_and_dropped_waiter_without_magic_values() {
+    fn fs_root_plan_admits_static_join_and_dropped_waiter_without_magic_values() {
         let source = SOURCE.replace("event.Join()", "Task.Join(event)")
             .replace("report", "relay").replace("let waiter = ", "")
-            .replace("Task.AfterMs(interval)", "Task.AfterMs(0)")
-            .replace("target.Cancel()", "Task.Cancel(target)");
-        let no_cancel = source.replace("let applied = Task.Cancel(target);", "");
+            .replace("Task.AfterMs(interval)", "Task.AfterMs(0)");
+        let no_cancel = source.replace("let applied = target.Cancel();", "");
         for (text, count) in [(source, 10), (no_cancel, 8)] {
             let build = in_memory_build(&text);
             let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
@@ -357,6 +368,7 @@ mod tests {
     fn fs_root_plan_keeps_wider_valid_images_on_one_compatibility_path() {
         for source in [
             SOURCE.replace("target.Cancel()", "waiter.Cancel()"),
+            SOURCE.replace("target.Cancel()", "Task.Cancel(target)"),
             SOURCE.replace("let interval:", "let other = Task.AfterMs(1); let interval:"),
             SOURCE.replace("target.Cancel()", "target.IsDone()"),
             SOURCE.replace("let ok = await event.Join();",
@@ -365,6 +377,24 @@ mod tests {
             let build = in_memory_build(&source);
             let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
             assert!(compiler.root_plan.is_none());
+        }
+    }
+
+    #[test]
+    fn fs_root_plan_does_not_claim_explicitly_erased_results() {
+        for binding in ["waiter", "applied"] {
+            let source = SOURCE.replace(&format!("let {binding} ="), &format!("let {binding}: any ="));
+            let build = in_memory_build(&source);
+            let p = build.program.as_ref();
+            let main = &p.functions[&p.main_key().unwrap()];
+            let body = executable_body(p, main).unwrap().unwrap();
+            let erased = body.instructions.iter().find_map(|inst| match &inst.op {
+                Statement::Bind { name, init } if name == binding => Some(init),
+                _ => None,
+            }).unwrap();
+            assert_eq!(ty(p, erased), Some(&Type::Any));
+            let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+            assert!(compiler.root_plan.is_none(), "{binding}");
         }
     }
 
