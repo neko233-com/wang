@@ -37,7 +37,7 @@ let w: weak<int> = a.downgrade();  // 派生弱引用
 ```wang
 fn worker(a: Arc<int>, rounds: int64, ch: Channel<int>) {
     var i: int64 = 0;
-    while i < rounds {
+    while (i < rounds) {
         let c: Arc<int> = a.clone();
         i += 1;
     }

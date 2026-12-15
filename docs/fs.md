@@ -190,7 +190,7 @@ fn main() {
 
     let entries = fs.walk(".");
     var i: int64 = 0;
-    while i < entries.len() {
+    while (i < entries.len()) {
         Io.Println(entries.get(i as int32));
         i += 1;
     }

@@ -701,7 +701,7 @@ fn main() {
     Io.Println("listening on 127.0.0.1:9000");
 
     var count: int32 = 0;
-    while count < 2 {
+    while (count < 2) {
         var client: int64 = Net.TcpAccept(server);
         var data: string = Net.TcpRecv(client, 1024);
         Net.TcpSend(client, "echo: " + data);
@@ -884,7 +884,7 @@ fn main() {
 
 ```wang
 fn handle(request: string) -> string {
-    if Http.Path(request) == "/health" {
+    if (Http.Path(request) == "/health") {
         return Http.Response(200, "text/plain", "ok");
     }
     return Http.Response(404, "text/plain", "not found");

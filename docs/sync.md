@@ -216,20 +216,20 @@ NEKO233 的源码 VM 和 MSVC Win64 原生已实测；hosted POSIX 原生的既�
 fn chunk_worker(lo: int64, hi: int64, ch: Channel<int>) {
     var acc: int64 = 0;
     var i: int64 = lo;
-    while i < hi { acc += i; i += 1; }
+    while (i < hi) { acc += i; i += 1; }
     ch.send(acc);
 }
 
 // main: 切 0..n 成 w 块，launch w 个 worker，channel 回收 w 个部分和
 let ch: Channel<int> = Channel.Create(w);
 var k: int64 = 0;
-while k < w {
+while (k < w) {
     let t: Task = Task.Launch(chunk_worker, k * chunk, (k + 1) * chunk, ch);
     k += 1;
 }
 var total: int64 = 0;
 k = 0;
-while k < w { total += ch.receive(); k += 1; }
+while (k < w) { total += ch.receive(); k += 1; }
 ```
 
 完整可跑示例：`examples/par_for_manual.wang`。代价：每个分块一次 `Task.Launch` +

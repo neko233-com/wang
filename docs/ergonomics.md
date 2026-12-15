@@ -107,7 +107,7 @@ import sync;
 
 fn worker(mutex_h: int64, counter_h: int64, ch: Channel<int>) {
     var i: int64 = 0;
-    while i < 1000 {
+    while (i < 1000) {
         Sys.SyncMutexLock(mutex_h, 1000);
         Sys.SyncAtomI64Add(counter_h, 1, "seq_cst");
         Sys.SyncMutexUnlock(mutex_h);
