@@ -1,6 +1,6 @@
 //! Logical data layout, independent of VM tags and the native calling convention.
 use crate::checker::{CheckedProject, StructDef};
-use crate::types::{FixedArrayElement, FixedFieldArray, FloatTy, IntTy, Type};
+use crate::types::{FixedArrayElement, FixedFieldArray, FloatTy, IntTy, Type, UIntTy};
 use crate::Diagnostic;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -9,12 +9,20 @@ const MAX_WORDS: usize = 4;
 const MAX_RECORD_DEPTH: usize = 16;
 const WORD_BYTES: u32 = 4;
 
+/// The checker normalizes in-range literals at the destination. Computed
+/// operands keep their own arithmetic width until packing, with no narrowing.
+pub(crate) fn unsigned_operand(dest: UIntTy, ty: &Type) -> bool {
+    matches!(ty, Type::UInt(src) if src.bits() <= dest.bits())
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum ValueFieldKind {
     Int32,
     Float32,
     Record,
     FixedArray(FixedFieldArray),
+    UInt32,
+    UInt64,
 }
 
 /// A proved interval within the private four-word carrier. Its range is not a
@@ -31,6 +39,24 @@ impl ValueSlot {
         self.start..self.end
     }
 
+    /// Equal width is not enough: signed and unsigned records use different
+    /// projections even when their physical offsets are identical.
+    pub(crate) fn matches_type(self, ty: &Type) -> bool {
+        match (self.kind, ty) {
+            (ValueFieldKind::Int32, Type::Int(IntTy::I32))
+            | (ValueFieldKind::UInt32, Type::UInt(UIntTy::U32))
+            | (ValueFieldKind::Float32, Type::Float(FloatTy::F32)) => self.words().len() == 1,
+            (ValueFieldKind::FixedArray(shape), Type::FixedFieldArray(declared)) => {
+                shape == *declared && self.words().len() == shape.count()
+            }
+            (ValueFieldKind::UInt64, Type::UInt(UIntTy::U64)) => {
+                self.start % 2 == 0 && self.words().len() == 2
+            }
+            (ValueFieldKind::Record, Type::Struct(_)) => true,
+            _ => false,
+        }
+    }
+
     pub fn fixed_element(self, index: usize) -> Option<Self> {
         let ValueFieldKind::FixedArray(shape) = self.kind else {
             return None;
@@ -41,6 +67,7 @@ impl ValueSlot {
         let start = self.start + index;
         let kind = match shape.element {
             FixedArrayElement::Int32 => ValueFieldKind::Int32,
+            FixedArrayElement::UInt32 => ValueFieldKind::UInt32,
             FixedArrayElement::Float32 => ValueFieldKind::Float32,
         };
         Some(Self {
@@ -62,6 +89,15 @@ pub struct FieldLayout {
     pub nested_layout_hash: Option<String>,
     #[serde(skip)]
     pub(crate) register: ValueSlot,
+    #[serde(skip)]
+    declared: Type,
+}
+
+impl FieldLayout {
+    /// A nominal child key is as significant as the shared word interval.
+    pub(crate) fn checked_slot(&self, ty: &Type) -> Option<ValueSlot> {
+        (&self.declared == ty && self.register.matches_type(ty)).then_some(self.register)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,14 +151,18 @@ fn resolve<'a>(
     }
     path.push(&def.key);
     let mut fields = Vec::with_capacity(def.fields.len());
-    let mut next_word = 0;
+    let mut next_word: usize = 0;
+    let mut align_words: usize = 1;
     for (name, ty, _) in &def.fields {
-        let (kind, size, nested_layout_hash) = match ty {
-            Type::Int(IntTy::I32) => (ValueFieldKind::Int32, WORD_BYTES, None),
-            Type::Float(FloatTy::F32) => (ValueFieldKind::Float32, WORD_BYTES, None),
+        let (kind, size, align, nested_layout_hash) = match ty {
+            Type::Int(IntTy::I32) => (ValueFieldKind::Int32, WORD_BYTES, WORD_BYTES, None),
+            Type::UInt(UIntTy::U32) => (ValueFieldKind::UInt32, WORD_BYTES, WORD_BYTES, None),
+            Type::UInt(UIntTy::U64) => (ValueFieldKind::UInt64, 8, 8, None),
+            Type::Float(FloatTy::F32) => (ValueFieldKind::Float32, WORD_BYTES, WORD_BYTES, None),
             Type::FixedFieldArray(shape) => (
                 ValueFieldKind::FixedArray(*shape),
                 shape.count() as u32 * WORD_BYTES,
+                WORD_BYTES,
                 None,
             ),
             Type::Struct(key) if project.structs.get(key).is_some_and(|d| d.is_value) => {
@@ -130,17 +170,29 @@ fn resolve<'a>(
                 (
                     ValueFieldKind::Record,
                     child.size,
+                    child.align,
                     Some(child.fingerprint()),
                 )
             }
             _ => {
                 return Err(format!(
-                    "field {name} must be int32, float32 or a value struct"
+                    "field {name} must be int32, uint32, float32, an inline array of those, uint64 or a value struct"
                 ))
             }
         };
+        // Scalar and child layouts are 1- or 2-word aligned. The child size
+        // includes its own tail padding, never free space for the next field.
+        let field_align = (align / WORD_BYTES) as usize;
+        align_words = align_words.max(field_align);
+        next_word = next_word.next_multiple_of(field_align);
         let end_word = next_word + (size / WORD_BYTES) as usize;
         if end_word > MAX_WORDS {
+            if align_words > 1 {
+                return Err(format!(
+                    "value struct {} exceeds 16 bytes including alignment at field {name}",
+                    def.name
+                ));
+            }
             return Err(format!(
                 "value struct {} exceeds 4 scalar leaves at field {name}",
                 def.name
@@ -151,7 +203,8 @@ fn resolve<'a>(
             type_id: ty.key(),
             offset: next_word as u32 * WORD_BYTES,
             size,
-            align: WORD_BYTES,
+            align,
+            declared: ty.clone(),
             nested_layout_hash,
             register: ValueSlot {
                 start: next_word,
@@ -163,8 +216,9 @@ fn resolve<'a>(
     }
     path.pop();
     Ok(ValueLayout {
-        size: next_word as u32 * WORD_BYTES,
-        align: WORD_BYTES,
+        // MAX_WORDS is a multiple of every admitted field alignment.
+        size: next_word.next_multiple_of(align_words) as u32 * WORD_BYTES,
+        align: align_words as u32 * WORD_BYTES,
         fields,
     })
 }

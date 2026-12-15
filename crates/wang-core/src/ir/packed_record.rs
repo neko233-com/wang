@@ -110,15 +110,18 @@ impl PackedRecords {
     ) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
         for decl in self.declarations.values_mut() {
-            decl.layout = layouts
-                .get(&decl.record)
-                .and_then(|row| PackedRecordLayout::new(decl.rows, row));
+            let record = layouts.get(&decl.record);
+            decl.layout = record.and_then(|row| PackedRecordLayout::new(decl.rows, row));
             if decl.layout.is_none() {
                 errors.push(Diagnostic::error_code(
                     Some(modules[decl.module].source.clone()),
                     decl.span,
                     "E_PACKED_LOCAL_LAYOUT",
-                    "missing valid checked POD element layout",
+                    if record.is_some_and(|row| row.align != WORD_BYTES as u32) {
+                        "packed local rows require a 4-byte-aligned record"
+                    } else {
+                        "missing valid checked POD element layout"
+                    },
                 ));
             }
         }

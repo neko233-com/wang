@@ -1,7 +1,8 @@
 //! Small immutable Wang structs are values, never pointers to WangObj.
 //! The internal call ABI uses one vector register. Only the first layout.size
 //! bytes are payload: e.g. three float32 fields occupy bytes 0..12, not 0..16.
-//! The unused register lanes stay zero and are not part of the data layout.
+//! Unused lanes stay zero. Natural alignment holes and tail padding inside
+//! layout.size are zero too; no address into this carrier is exposed.
 use super::*;
 use wang_core::layout::ValueSlot;
 
@@ -62,6 +63,19 @@ impl AotCompiler<'_> {
                 }
                 continue;
             }
+            if matches!(slot.kind, ValueFieldKind::UInt64) {
+                if builder.func.dfg.value_type(raw) != types::I64 {
+                    return Err("AOT expected a checked uint64 field".into());
+                }
+                let shift = builder.ins().iconst(types::I64, 32);
+                let upper = builder.ins().ushr(raw, shift);
+                let lo = builder.ins().ireduce(types::I32, raw);
+                let hi = builder.ins().ireduce(types::I32, upper);
+                let lane = words.start as u8;
+                packed = builder.ins().insertlane(packed, lo, lane);
+                packed = builder.ins().insertlane(packed, hi, lane + 1);
+                continue;
+            }
             let bits = Self::pack_record_scalar(builder, raw, slot.kind)
                 .map_err(|err| format!("{err} for `{key}.{}`", init.name))?;
             packed = builder.ins().insertlane(packed, bits, words.start as u8);
@@ -76,7 +90,7 @@ impl AotCompiler<'_> {
     ) -> Result<Value, String> {
         let source = builder.func.dfg.value_type(raw);
         match kind {
-            ValueFieldKind::Int32 if source == types::I64 => {
+            ValueFieldKind::Int32 | ValueFieldKind::UInt32 if source == types::I64 => {
                 Ok(builder.ins().ireduce(types::I32, raw))
             }
             ValueFieldKind::Float32 => {
@@ -115,6 +129,19 @@ impl AotCompiler<'_> {
             }
             return Ok(child);
         }
+        if matches!(slot.kind, ValueFieldKind::UInt64) {
+            if builder.func.dfg.value_type(packed) != types::I32X4 {
+                return Err("invalid packed uint64 receiver".into());
+            }
+            let lane = words.start as u8;
+            let lo = builder.ins().extractlane(packed, lane);
+            let hi = builder.ins().extractlane(packed, lane + 1);
+            let lo = builder.ins().uextend(types::I64, lo);
+            let hi = builder.ins().uextend(types::I64, hi);
+            let shift = builder.ins().iconst(types::I64, 32);
+            let upper = builder.ins().ishl(hi, shift);
+            return Ok(builder.ins().bor(upper, lo));
+        }
         self.value_scalar(builder, packed, slot)
     }
 
@@ -130,6 +157,7 @@ impl AotCompiler<'_> {
         let bits = builder.ins().extractlane(packed, slot.words().start as u8);
         match slot.kind {
             ValueFieldKind::Int32 => Ok(builder.ins().sextend(types::I64, bits)),
+            ValueFieldKind::UInt32 => Ok(builder.ins().uextend(types::I64, bits)),
             ValueFieldKind::Float32 => {
                 let float = builder.ins().bitcast(types::F32, MemFlagsData::new(), bits);
                 Ok(builder.ins().fpromote(types::F64, float))

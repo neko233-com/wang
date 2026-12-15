@@ -3,12 +3,13 @@
 use crate::ast::{Expr, ExprKind};
 use crate::checker::{CheckedProject, Res, StructDef};
 use crate::layout::{ValueFieldKind, ValueLayout, ValueSlot};
-use crate::Type;
+use crate::types::{FixedArrayElement, Type, UIntTy};
 
 pub struct ConstructorPlan<'a> {
     pub definition: &'a StructDef,
     layout: Option<&'a ValueLayout>,
     source_fields: &'a [(String, Expr)],
+    checked_types: &'a [Type],
 }
 
 #[derive(Clone, Copy)]
@@ -77,12 +78,14 @@ impl<'a> ConstructorPlan<'a> {
             definition,
             layout,
             source_fields: fields,
+            checked_types: &project.types,
         })
     }
 
     pub fn initializers(&self) -> impl Iterator<Item = Result<FieldInitializer<'a>, String>> {
         let source_fields = self.source_fields;
         let layout = self.layout;
+        let types = self.checked_types;
         self.definition
             .fields
             .iter()
@@ -101,10 +104,35 @@ impl<'a> ConstructorPlan<'a> {
                             .fields
                             .get(index)
                             .filter(|field| &field.name == name)
-                            .map(|field| field.register)
+                            .and_then(|field| field.checked_slot(ty))
                             .ok_or("incompatible checked constructor layout")
                     })
                     .transpose()?;
+                // Both integer kinds arrive as I64 on the native backend.
+                // Authorize the operand by its checked type, not that carrier.
+                if let Some(slot) = register {
+                    let unsigned = |dest, expr: &Expr| {
+                        types.get(expr.id as usize)
+                            .is_some_and(|ty| crate::layout::unsigned_operand(dest, ty))
+                    };
+                    let valid = match slot.kind {
+                        ValueFieldKind::UInt32 => unsigned(UIntTy::U32, expression),
+                        ValueFieldKind::UInt64 => unsigned(UIntTy::U64, expression),
+                        ValueFieldKind::Record => types.get(expression.id as usize) == Some(ty),
+                        ValueFieldKind::FixedArray(shape)
+                            if shape.element == FixedArrayElement::UInt32 =>
+                        {
+                            types.get(expression.id as usize) == Some(ty)
+                                && matches!(&expression.kind, ExprKind::Array(items)
+                                    if items.len() == shape.count()
+                                        && items.iter().all(|item| unsigned(UIntTy::U32, item)))
+                        }
+                        _ => true,
+                    };
+                    if !valid {
+                        return Err("unverified record initializer".into());
+                    }
+                }
                 Ok(FieldInitializer {
                     index,
                     name,

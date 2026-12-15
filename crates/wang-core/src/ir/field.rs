@@ -87,11 +87,11 @@ impl<'project> CheckedMember<'_, 'project> {
     }
 
     pub fn record_slot(self) -> Option<ValueSlot> {
-        self.layout?
-            .fields
-            .iter()
-            .find(|field| field.name == self.name)
-            .map(|field| field.register)
+        let layout = self.layout?;
+        let slot = self.slot()?;
+        let field = layout.fields.get(slot.index)?;
+        (field.name == self.name).then_some(())?;
+        field.checked_slot(slot.ty)
     }
 }
 
@@ -103,17 +103,31 @@ pub struct FixedFieldIndex<'a> {
 
 impl<'a> FixedFieldIndex<'a> {
     pub fn lower(project: &CheckedProject, expr: &'a Expr) -> Result<Option<Self>, String> {
-        let Some(Res::FixedFieldIndex { lane }) = project.resolutions.get(expr.id as usize) else {
+        let resolution = project.resolutions.get(expr.id as usize);
+        let Some(Res::FixedFieldIndex { lane }) = resolution else {
+            if matches!(&expr.kind, ExprKind::Index { base, .. }
+                if matches!(project.types.get(base.id as usize), Some(Type::FixedFieldArray(_))))
+            {
+                return Err("missing checked inline field index".into());
+            }
             return Ok(None);
         };
-        let ExprKind::Index { base, .. } = &expr.kind else {
+        let ExprKind::Index { base, index } = &expr.kind else {
             return Err("expected checked inline field indexing".into());
         };
+        if !matches!(index.kind, ExprKind::Int(n) if n == i64::from(*lane))
+            || project.types.get(index.id as usize) != Some(&Type::Int(crate::types::IntTy::I32))
+        {
+            return Err("inline lane does not match its checked literal".into());
+        }
         let FieldPlan::Instance(member) = FieldPlan::lower(project, base)? else {
             return Err("inline array must belong to a checked value record".into());
         };
         let slot = member
             .record_slot()
+            .filter(|slot| {
+                project.types.get(base.id as usize).is_some_and(|ty| slot.matches_type(ty))
+            })
             .and_then(|slot| slot.fixed_element(usize::from(*lane)))
             .ok_or("checked inline index is outside the field layout")?;
         Ok(Some(Self {
