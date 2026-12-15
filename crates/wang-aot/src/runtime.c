@@ -2555,6 +2555,153 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     return 0;
 }
 
+#if defined(WANG_FREESTANDING) && defined(WANG_PRIVATE_ORDINARY_OWNED_PROBE)
+/* Private compile-time probe only. The caller supplies exactly the trusted
+ * generated two-mode thunk and an initialized 5-word arena context, once.
+ * Calling with that pair transfers ownership even when admission returns 0.
+ * The thunk releases the typed slots; C is the sole owner of the base free. */
+typedef void (*fs_ordinary_owned_entry)(fs_ptr, fs_i64);
+typedef enum {
+    FS_OWNED_NORMAL = 0,
+    FS_OWNED_REFUSE_BEFORE_THREAD,
+    FS_OWNED_REFUSE_BEFORE_TLS
+} FsOrdinaryOwnedProbe;
+typedef enum {
+    FS_OWNED_TLS_UNSETTLED = 1,
+    FS_OWNED_HANDLE_UNSETTLED
+} FsOrdinaryOwnedUnsettled;
+typedef struct FsOrdinaryOwnedStart {
+    FsTaskRec *task;
+    fs_ordinary_owned_entry entry;
+    fs_ptr ctx;
+    FsOrdinaryOwnedProbe probe;
+    FsOrdinaryOwnedUnsettled unsettled;
+    struct FsOrdinaryOwnedStart *next;
+} FsOrdinaryOwnedStart;
+
+/* The private worker retains its actual task/handle/pending obligation on
+ * an unproved return. Neither the graph nor a future worker may retry it. */
+static FsOrdinaryOwnedStart *fs_ordinary_owned_unsettled;
+
+static void fs_ordinary_owned_consume(fs_ordinary_owned_entry entry, fs_ptr ctx, fs_i64 mode) {
+    entry(ctx, mode);
+    wang_rt_free(ctx);
+}
+
+static int fs_ordinary_owned_tls_empty(fs_dword tls) {
+    fs_ptr current = TlsGetValue(tls);
+    return current == 0 && GetLastError() == 0;
+}
+
+static int fs_ordinary_owned_clear_tls(fs_dword tls, FsTaskRec *own) {
+    fs_ptr current = TlsGetValue(tls);
+    if (current == 0) return GetLastError() == 0;
+    if (current != (fs_ptr)own || !TlsSetValue(tls, (fs_ptr)0)) return 0;
+    return fs_ordinary_owned_tls_empty(tls);
+}
+
+/* Caller holds G, and this worker already consumed its thunk and context. */
+static void fs_ordinary_owned_hold(FsOrdinaryOwnedStart *start, FsOrdinaryOwnedUnsettled why) {
+    start->unsettled = why;
+    start->next = fs_ordinary_owned_unsettled;
+    fs_ordinary_owned_unsettled = start;
+}
+
+static fs_dword fs_ordinary_owned_tramp(fs_ptr raw) {
+    FsOrdinaryOwnedStart *start = (FsOrdinaryOwnedStart *)raw;
+    /* Creation occurs under G. Crossing G is the publication barrier:
+     * the real handle, registry slot and pending ticket are committed. */
+    fs_heap_enter();
+    FsTaskRec *task = start->task;
+    fs_dword tls = fs_task_tls;
+    int cancelled = fs_task_cancel_requested(task);
+    fs_heap_leave();
+
+    int empty = fs_ordinary_owned_tls_empty(tls);
+    int installed = 0;
+    if (empty && !cancelled && start->probe != FS_OWNED_REFUSE_BEFORE_TLS) {
+        installed = TlsSetValue(tls, (fs_ptr)task) && TlsGetValue(tls) == (fs_ptr)task;
+    }
+    /* Only clean verified TLS permits body entry. Mode 1 uses no TLS or
+     * business code. Clear the one-shot duty before entering either mode. */
+    fs_ordinary_owned_entry entry = start->entry;
+    fs_ptr ctx = start->ctx;
+    start->entry = 0;
+    start->ctx = 0;
+    fs_ordinary_owned_consume(entry, ctx, installed ? 0 : 1);
+    int clean = fs_ordinary_owned_clear_tls(tls, task);
+    int entry_failed = !installed && (!cancelled || !empty);
+
+    fs_heap_enter();
+    if (!clean) {
+        fs_ordinary_owned_hold(start, FS_OWNED_TLS_UNSETTLED);
+        fs_heap_leave();
+        return 1;
+    }
+    if (!CloseHandle(task->thread)) {
+        fs_ordinary_owned_hold(start, FS_OWNED_HANDLE_UNSETTLED);
+        fs_heap_leave();
+        return 1;
+    }
+    task->thread = 0;
+    fs_heap_leave();
+
+    wang_rt_free(start);
+    FsResume *ready = 0;
+    fs_heap_enter();
+    if (entry_failed) task->body_failed = 1;
+    fs_task_finish(task, &ready);
+    --fs_pending_workers;
+    fs_heap_leave();
+    fs_dispatch_resumes(ready);
+    return 0;
+}
+
+/* The last operand is a private C-fixture seam, never a Wang argument.
+ * Unknown nonnull pointers are outside the trusted call contract. */
+static fs_i64 fs_ordinary_owned_start(fs_ordinary_owned_entry entry, fs_ptr ctx,
+                                      FsOrdinaryOwnedProbe probe) {
+    if (ctx == 0 || entry == 0) return 0; /* no valid transfer */
+    FsTaskRec *task = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
+    FsOrdinaryOwnedStart *start = 0;
+    if (task != 0) start = (FsOrdinaryOwnedStart *)wang_rt_alloc(sizeof(FsOrdinaryOwnedStart));
+    if (start != 0 && probe != FS_OWNED_REFUSE_BEFORE_THREAD) {
+        wang_memset(task, 0, sizeof(*task));
+        task->fallible = 1; /* existing checked failure reporting; no new outcome */
+        start->task = task;
+        start->entry = entry;
+        start->ctx = ctx;
+        start->probe = probe;
+        start->next = 0;
+
+        fs_heap_enter();
+        if (fs_task_tls == 0xFFFFFFFFu) fs_task_tls = TlsAlloc();
+        if (fs_task_tls != 0xFFFFFFFFu && fs_next_worker_id < 0x7fffffffffffffffll
+            && fs_pending_workers < 0x7fffffffffffffffll) {
+            task->worker_id = fs_next_worker_id;
+            task->thread = CreateThread(0, 0, (fs_ptr)fs_ordinary_owned_tramp, (fs_ptr)start, 0, 0);
+            if (task->thread != 0) {
+                ++fs_next_worker_id;
+                ++fs_pending_workers;
+                task->registry_next = fs_task_registry;
+                fs_task_registry = task;
+                fs_heap_leave();
+                return (fs_i64)(fs_size_t)task;
+            }
+        }
+        fs_heap_leave();
+    }
+    if (start != 0) wang_rt_free(start);
+    if (task != 0) wang_rt_free(task);
+    fs_ordinary_owned_consume(entry, ctx, 1);
+    return 0;
+}
+
+fs_i64 wang_task_spawn_ordinary_owned_v1(fs_ordinary_owned_entry entry, fs_ptr ctx) {
+    return fs_ordinary_owned_start(entry, ctx, FS_OWNED_NORMAL);
+}
+#endif
+
 /* A token is a single 64-bit flag on the shared arena: 0 = live, 1 = cancelled.
  * Every task launched with it polls the flag at its blocking safe points. */
 fs_i64 wang_token_new(void) {
