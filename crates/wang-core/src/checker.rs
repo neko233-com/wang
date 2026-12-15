@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::ast::*;
-use crate::ir::{AsyncResult, Integer, IntegerShift, SimdOp};
+use crate::ir::{AsyncResult, Fma32, Integer, IntegerShift, SimdOp};
 use crate::source::{Diagnostic, SourceFile, Span};
 use crate::types::{FloatTy, InlineFamily, InlineSum, InlineVariant, IntTy, SumPayload, SumWidth, Type, UIntTy};
 
@@ -289,6 +289,7 @@ pub enum Res {
     },
     Compute { op: crate::ir::Compute },
     IntegerShift { op: IntegerShift },
+    Fma32 { op: Fma32 },
     InlineSum { variant: InlineVariant, layout: InlineSum },
     ResultPropagation { plan: crate::ir::ResultPropagation },
     ReadWindow { module: usize, reader: String },
@@ -532,6 +533,7 @@ impl CheckedProject {
         self.required_capabilities().chain(self.resolutions.iter().filter_map(|res| match res {
             Res::Builtin { name } => name.split('.').next(),
             Res::IntegerShift { .. } => Some(IntegerShift::MODULE),
+            Res::Fma32 { .. } => Some(Fma32::MODULE),
             _ => None,
         }))
     }
@@ -4627,6 +4629,40 @@ impl Checker {
                     }
                 }
                 Type::Str
+            }
+            Fma32::NAME => {
+                let before = self.diagnostics.len();
+                let Ok(args) = <&[Expr; 3]>::try_from(args) else {
+                    simple(self, args, &[Fma32::ty(), Fma32::ty(), Fma32::ty()], Type::Error);
+                    return Some(Type::Error);
+                };
+                let ty = Fma32::ty();
+                // Legacy erased parameters can coerce to any ordinary scalar.
+                // This intrinsic needs three concrete binary32 carriers. Only
+                // a numeric literal (possibly negated) receives a width hint.
+                if !self.generic_params.is_empty() {
+                    self.error_code(module, span, "E_FMA32_OPERAND",
+                        "Math.Fma32 requires a concrete binary32 body, not an unresolved generic body");
+                }
+                for arg in args {
+                    let literal = {
+                        let mut leaf = arg;
+                        while let ExprKind::Unary { op: UnOp::Neg, expr } = &leaf.kind {
+                            leaf = expr;
+                        }
+                        matches!(&leaf.kind, ExprKind::Int(_) | ExprKind::Float(_))
+                    };
+                    let actual = self.check_expr(arg, literal.then_some(&ty));
+                    if actual != ty && !actual.is_error() {
+                        self.error_code(module, arg.span, "E_FMA32_OPERAND",
+                            format!("Math.Fma32 expected a concrete float32 operand, found {actual}"));
+                    }
+                }
+                if self.diagnostics.len() != before {
+                    return Some(Type::Error);
+                }
+                self.set_res(id, Res::Fma32 { op: Fma32::new(id, args) });
+                return Some(ty);
             }
             "Math.ShiftLeft" | "Math.ShiftRight" => {
                 return Some(self.check_integer_shift(id, name, args, span));

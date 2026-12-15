@@ -1,0 +1,76 @@
+class FmaOrder {
+    step: int32;
+}
+
+fn first(state: FmaOrder, value: float32) -> float32 {
+    AssertEq(state.step, 0);
+    state.step = 1;
+    return value;
+}
+
+fn second(state: FmaOrder, value: float32) -> float32 {
+    AssertEq(state.step, 1);
+    state.step = 2;
+    return value;
+}
+
+fn third(state: FmaOrder, value: float32) -> float32 {
+    AssertEq(state.step, 2);
+    state.step = 3;
+    return value;
+}
+
+fn fused(state: FmaOrder, a: float32, b: float32, c: float32) -> float32 {
+    state.step = 0;
+    let value = Math.Fma32(first(state, a), second(state, b), third(state, c));
+    AssertEq(state.step, 3);
+    return value;
+}
+
+fn separate(a: float32, b: float32, c: float32) -> float32 {
+    return a * b + c;
+}
+
+fn widen(a: float32, b: float32, c: float32) -> float64 {
+    return Math.Fma32(a, b, c);
+}
+
+fn main() {
+    let state = new FmaOrder { step: 0 };
+    let one_up = Math.Float32FromBits(0x3f80_0001);
+    let one_down = Math.Float32FromBits(0x3f7f_fffe);
+    let minus_one = Math.Float32FromBits(0xbf80_0000);
+    Io.Println(Math.Float32ToBits(fused(state, one_up, one_down, minus_one)));
+    Io.Println(Math.Float32ToBits(separate(one_up, one_down, minus_one)));
+
+    let one_up_three = Math.Float32FromBits(0x3f80_0003);
+    let one_and_half = Math.Float32FromBits(0x3fc0_0000);
+    let tiny = Math.Float32FromBits(0x0d80_0000);
+    let minus_tiny = Math.Float32FromBits(0x8d80_0000);
+    let minus_one_up = Math.Float32FromBits(0xbf80_0001);
+    Io.Println(Math.Float32ToBits(fused(state, one_up, one_and_half, minus_tiny)));
+    Io.Println(Math.Float32ToBits(fused(state, one_up_three, one_and_half, tiny)));
+    Io.Println(Math.Float32ToBits(fused(state, minus_one_up, one_and_half, tiny)));
+
+    let max = Math.Float32FromBits(0x7f7f_ffff);
+    let minus_max = Math.Float32FromBits(0xff7f_ffff);
+    let two = Math.Float32FromBits(0x4000_0000);
+    Io.Println(Math.Float32ToBits(fused(state, max, two, minus_max)));
+    Io.Println(Math.Float32ToBits(separate(max, two, minus_max)));
+
+    let min_sub = Math.Float32FromBits(1);
+    let minus_min_sub = Math.Float32FromBits(0x8000_0001);
+    let third_sub = Math.Float32FromBits(3);
+    let half = Math.Float32FromBits(0x3f00_0000);
+    let zero = Math.Float32FromBits(0);
+    let minus_zero = Math.Float32FromBits(0x8000_0000);
+    let infinity = Math.Float32FromBits(0x7f80_0000);
+    Io.Println(Math.Float32ToBits(fused(state, min_sub, half, zero)));
+    Io.Println(Math.Float32ToBits(fused(state, minus_min_sub, half, zero)));
+    Io.Println(Math.Float32ToBits(fused(state, third_sub, half, zero)));
+    Io.Println(Math.Float32ToBits(fused(state, minus_zero, half, minus_zero)));
+    Io.Println(Math.Float32ToBits(fused(state, zero, infinity, half)));
+    Io.Println(Math.Float32ToBits(fused(state, minus_zero, half, zero)));
+
+    Io.Println(Math.Float64ToBits(widen(one_up_three, one_and_half, tiny)));
+}

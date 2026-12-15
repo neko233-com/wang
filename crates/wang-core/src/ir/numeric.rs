@@ -98,6 +98,7 @@ pub const fn boolean_integer_bits(value: bool) -> i64 {
 pub enum NumericTrap {
     ZeroDivisor,
     UnorderedComparison,
+    InvalidFma32Carrier,
 }
 
 impl NumericTrap {
@@ -105,6 +106,7 @@ impl NumericTrap {
         match self {
             Self::ZeroDivisor => "division by zero",
             Self::UnorderedComparison => "cannot compare NaN",
+            Self::InvalidFma32Carrier => "invalid checked binary32 Fma32 carrier",
         }
     }
 }
