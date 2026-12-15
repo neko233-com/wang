@@ -747,3 +747,9 @@ Cold initialization analysis MAY add evidence from a bounded checked prefix that
 #### Scenario: Unknown inputs, aliases and effects
 - **WHEN** a continuation cannot be proved, an earlier effect may change state, or a source belongs to a different qualified slot
 - **THEN** the checker does not transfer its facts across that boundary or change the existing rules for unproved calls
+
+#### Scenario: A small range completes before a later cold read
+- **WHEN** the cold-prefix analysis reaches a checked exclusive `int64` range with direct literal bounds
+- **THEN** the proof MAY follow the range; it MUST prove the operands in order, preserve the induction and body scopes and real early returns, and spend at most eight range iterations across the root
+- **AND** its normal state participates in the existing cold-prefix proof, with an empty range contributing no body effects and a return exiting its function
+- **AND** unsupported bounds, effects, executed jumps and budget exhaustion form unproved edges; the checker MUST NOT publish provisional root writes for an unproved path
