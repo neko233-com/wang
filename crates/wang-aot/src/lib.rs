@@ -74,6 +74,7 @@ mod register_cfg;
 mod simd;
 mod value_struct;
 mod inline_sum;
+mod float_literal;
 mod linq;
 
 const RUNTIME_C: &str = include_str!("runtime.c");
@@ -3872,6 +3873,11 @@ impl<'a> AotCompiler<'a> {
             CallTarget::BuiltinMethod { name, receiver: base } => {
                 self.reject_vector_args(name, args)?;
                 let recv_ty = self.expr_type(base.id)?;
+                if self.self_link_win64 && name == "ToF64" && recv_ty == Type::Str && args.is_empty() {
+                    if let Some(bits) = float_literal::checked_finite_bits(base) {
+                        return Ok(builder.ins().f64const(bits));
+                    }
+                }
                 let receiver = self.expr(builder, state, base)?;
                 match recv_ty {
                     ref ty if drop_op(ty).is_some() => {
@@ -5170,6 +5176,15 @@ impl<'a> AotCompiler<'a> {
             return self.signed_decimal(builder, width, text);
         }
         if name == "ParseF64" {
+            if self.self_link_win64 {
+                if let [text] = args {
+                    if self.expr_type(text.id)? == Type::Str {
+                        if let Some(bits) = float_literal::checked_finite_bits(text) {
+                            return Ok(builder.ins().f64const(bits));
+                        }
+                    }
+                }
+            }
             let s = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.str_to_f64, &[s])

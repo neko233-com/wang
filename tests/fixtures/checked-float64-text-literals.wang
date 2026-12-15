@@ -1,0 +1,15 @@
+fn observed_plain() -> string {
+    Io.Println(10);
+    return "2.5";
+}
+
+fn main() {
+    let speed = ParseF64("2.5e1");
+    let drag = "\u{2009}1.25E-1\u{00a0}".ToF64();
+    let zero = ParseF64("-0.0");
+    let sign: uint64 = 9223372036854775808;
+    Io.Println(speed == 25.0);
+    Io.Println(drag == 0.125);
+    Io.Println(Math.Float64ToBits(zero) == sign);
+    Io.Println(observed_plain().ToF64() == 2.5);
+}
