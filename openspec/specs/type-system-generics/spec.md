@@ -579,3 +579,31 @@ The eight explicit SIMD word operations MUST take concrete int32x4 values in ord
 #### Scenario: Packed native execution
 - **WHEN** ordinary Win64 AOT code lowers these operations
 - **THEN** it works on packed words without scalar lane extraction/reconstruction or an allocated buffer, and the shift count is not an executable source operand
+
+### Requirement: Explicit SIMD Int32 extrema and clamp
+
+In the existing ordinary integer-mask scope, Simd.MinInt32, Simd.MaxInt32 and Simd.ClampInt32 MUST evaluate concrete int32x4 operands once in source order and return one int32x4. Each lane uses signed ordering; clamp is min(max(value, lo), hi). Win64 MUST use packed lowering without requiring SSE4.1. Simd authority, pruning and effect restrictions MUST remain unchanged.
+
+#### Scenario: Signed values and inverted bounds
+
+- **WHEN** operands contain negative words, signed extrema, equal bounds or a lower bound above its upper bound
+- **THEN** each lane follows the signed composition without overflow, trap, bound swapping, or dependency on other lanes, and an inverted lane returns its upper argument
+
+#### Scenario: A small packed atlas sample has a scalar remainder
+
+- **WHEN** a caller clips four coordinates together and handles the last one to three coordinates separately before using its checked byte copy
+- **THEN** the packed coordinate results match signed scalar clipping without modifying the existing copy checks or neighboring bytes
+
+### Requirement: Exact checked extension receiver for inferred generic classes
+
+After ordinary extension resolution selects a candidate, the checker MUST reject the call with `E_GENERIC_CLASS_TARGET` if the implicit receiver and the first parameter have different checked types and either type contains an inferred readonly generic class instance. The check MUST NOT change candidate discovery or authorize an otherwise unsupported receiver.
+
+#### Scenario: Implicit receiver cannot cross the existing dynamic boundary
+
+- **WHEN** an inferred readonly generic class instance is used as the receiver of a selected extension whose first parameter is `any`
+- **THEN** checking MUST reject the call with `E_GENERIC_CLASS_TARGET`, just as for passing that instance to the same parameter in an ordinary direct call
+
+#### Scenario: Scoped class identities and ordinary scalar extensions are preserved
+
+- **WHEN** two modules each define a readonly generic class with the same short name, both are instantiated with `int32`, and a scalar returned by a checked getter is passed to an ordinary scalar-compatible extension
+- **THEN** the checked instances and their getters MUST retain distinct declaration origins, and the scalar extension MUST keep its ordinary resolution
