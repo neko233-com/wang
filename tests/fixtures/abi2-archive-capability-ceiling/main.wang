@@ -1,0 +1,6 @@
+hot var visits: int = 10;
+
+fn main() {
+    visits += 1;
+    Io.Println(visits);
+}

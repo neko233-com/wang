@@ -131,7 +131,7 @@ impl ArchiveWatch {
         match self.poll_observed_until_stopped(path, || false) {
             Ok(Some(archive)) => {
                 let notice = notice(archive.package());
-                Ok(PendingReload::offer_archive(slot, archive, Some(notice)))
+                Ok(PendingReload::offer_cli_archive(slot, archive, notice))
             }
             Ok(None) => Ok(false),
             Err(error) => {
