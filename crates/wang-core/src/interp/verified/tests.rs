@@ -214,7 +214,10 @@ fn sealed_input_requires_one_canonical_reachable_file_graph() {
     reverse.reverse();
     let first = TrustedSnapshot::new(MANIFEST.into(), all_files).unwrap();
     let same = TrustedSnapshot::new(MANIFEST.into(), reverse).unwrap();
-    assert_eq!(first.revision, same.revision);
+    assert_eq!(
+        session.prepare(first).unwrap().next.revision,
+        session.prepare(same).unwrap().next.revision,
+    );
     let duplicate = format!("{COUNTER}\n@WangSymbol(id = \"entrypoint\") pub fn alias() {{}}");
     rejected(session.prepare(input(MANIFEST, &duplicate)), "E_STABLE_SYMBOL");
 }
