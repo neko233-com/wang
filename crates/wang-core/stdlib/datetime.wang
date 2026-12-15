@@ -393,9 +393,12 @@ pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTim
             pi += 1;
             ti += digit_count(clean, ti, 2);
         } else if (starts_at(pattern, pi, "S")) {
-            milli = parse_variable(clean, ti, 3);
+            if (digit_count(clean, ti, 1) != 1) {
+                Panic("invalid datetime fraction");
+            }
+            milli = parse_fixed(clean, ti, 1) * 100;
             pi += 1;
-            ti += digit_count(clean, ti, 3);
+            ti += 1;
         } else if (starts_at(pattern, pi, "'")) {
             let literal: [string] = quoted_literal(pattern, pi);
             let closing = ParseI64(literal[1]);
