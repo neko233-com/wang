@@ -1,5 +1,5 @@
 use wang_core::driver::build_sources;
-use wang_core::reflection::{DefaultConstructor, FieldDefault};
+use wang_core::reflection::{ConstructorError, DefaultConstructor, FieldDefault};
 
 #[test]
 fn reflection_class_may_have_defaults_but_must_not_use_void_as_typed_member() {
@@ -56,27 +56,118 @@ class Simple { first: int32; value: uint32; }
 }
 
 #[test]
-fn reflection_chooses_the_same_checked_identity_as_the_metadata_table() {
+fn reflection_new_rejects_ambiguous_literal_in_either_module_order() {
+    for imports in [
+        r#"import "a.wang" as a; import "b.wang" as b;"#,
+        r#"import "b.wang" as b; import "a.wang" as a;"#,
+    ] {
+        let main = format!("{imports}\n// 中文\nfn main() {{ Reflect.New(\"Cell\"); }}");
+        for other in [
+            "pub class Cell { a: int32; }",
+            "pub class Cell { b: int32; }",
+            "pub class Cell { channel: Channel<bool>; }",
+            "pub class Cell<T> { value: T; }",
+        ] {
+            let errors = build_sources(
+                "main.wang",
+                &[
+                    ("main.wang".into(), main.clone()),
+                    ("a.wang".into(), "pub class Cell { a: int32; }".into()),
+                    ("b.wang".into(), other.into()),
+                ],
+            )
+            .unwrap_err();
+            assert_eq!(errors.len(), 1, "{imports} {other}: {errors:?}");
+            let error = &errors[0];
+            assert_eq!(error.code.as_deref(), Some("E_REFLECT_AMBIGUOUS_TYPE"));
+            assert_eq!(
+                error.message,
+                "ambiguous class name `Cell` in Reflect.New; construct the class explicitly using its import alias"
+            );
+            let span = error.span.unwrap();
+            assert_eq!(&main[span.start as usize..span.end as usize], "\"Cell\"");
+        }
+    }
+}
+
+fn distinct_classes() -> [(String, String); 3] {
+    [
+        (
+            "main.wang",
+            include_str!("../../../tests/fixtures/reflect-distinct-classes/main.wang"),
+        ),
+        (
+            "left.wang",
+            include_str!("../../../tests/fixtures/reflect-distinct-classes/left.wang"),
+        ),
+        (
+            "right.wang",
+            include_str!("../../../tests/fixtures/reflect-distinct-classes/right.wang"),
+        ),
+    ]
+    .map(|(name, source)| (name.into(), source.into()))
+}
+
+#[test]
+fn reflection_new_resolver_uses_distinct_declaration_keys() {
+    let project = build_sources("main.wang", &distinct_classes()).unwrap();
+    let cells: Vec<_> = project
+        .structs
+        .values()
+        .filter(|s| s.name == "Cell")
+        .collect();
+    assert_eq!(cells.len(), 2);
+    let (a, b) = (cells[0], cells[1]);
+    assert_ne!(a.module, b.module);
+    assert_ne!(a.key, b.key);
+    for order in [[a, b], [b, a]] {
+        assert!(matches!(
+            DefaultConstructor::resolve("Cell", order.into_iter()),
+            Err(ConstructorError::AmbiguousClass(name)) if name == "Cell"
+        ));
+    }
+    let repeated = DefaultConstructor::resolve("Cell", [a, a].into_iter()).unwrap();
+    assert_eq!(repeated.definition().key, a.key);
+}
+
+#[test]
+fn reflection_new_unique_class_keeps_its_checked_key() {
+    let project = build_sources("main.wang", &distinct_classes()).unwrap();
+    let metadata = project
+        .reflection
+        .types
+        .iter()
+        .find(|ty| ty.name == "Summary")
+        .unwrap();
+    let plan = DefaultConstructor::resolve("Summary", project.structs.values()).unwrap();
+    assert_eq!(metadata.key, plan.definition().key);
+    assert_eq!(plan.fields().count(), 1);
+}
+
+#[test]
+fn reflection_new_value_struct_is_not_a_class_candidate() {
     let project = build_sources(
         "main.wang",
         &[
             (
                 "main.wang".into(),
-                r#"import "b.wang" as b; import "a.wang" as a; fn main() { Reflect.New("Cell"); }"#
+                r#"import "lib.wang" as lib; struct Cell { a: int32; } fn main() { Reflect.New("Cell"); }"#
                     .into(),
             ),
-            ("a.wang".into(), "pub class Cell { a: int32; }".into()),
-            ("b.wang".into(), "pub class Cell { b: int32; }".into()),
+            ("lib.wang".into(), "pub class Cell { b: int32; }".into()),
         ],
     )
     .unwrap();
-    let metadata = project
-        .reflection
-        .types
-        .iter()
-        .find(|ty| ty.name == "Cell")
-        .unwrap();
     let plan = DefaultConstructor::resolve("Cell", project.structs.values()).unwrap();
-    assert_eq!(metadata.key, plan.definition().key);
-    assert_eq!(plan.fields().count(), 1);
+    assert!(!plan.definition().is_value);
+    assert_eq!(plan.fields().next().unwrap().0, "b");
+    let values = project.structs.values().filter(|s| s.is_value);
+    assert!(matches!(
+        DefaultConstructor::resolve("Cell", values),
+        Err(ConstructorError::ValueStruct)
+    ));
+    assert!(matches!(
+        DefaultConstructor::resolve("Missing", project.structs.values()),
+        Err(ConstructorError::UnknownClass(name)) if name == "Missing"
+    ));
 }

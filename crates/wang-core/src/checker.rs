@@ -4964,6 +4964,9 @@ impl Checker {
                     if let Some(target) = literal(arg) {
                         match DefaultConstructor::resolve(&target, self.structs.values()) {
                             Ok(_) | Err(ConstructorError::UnknownClass(_)) => {}
+                            Err(err @ ConstructorError::AmbiguousClass(_)) => self.error_code(
+                                module, arg.span, "E_REFLECT_AMBIGUOUS_TYPE", err.to_string(),
+                            ),
                             Err(err @ ConstructorError::ValueStruct) => {
                                 self.error(module, arg.span, err.to_string());
                             }

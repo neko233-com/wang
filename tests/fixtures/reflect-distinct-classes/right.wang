@@ -1,0 +1,3 @@
+pub class Cell {
+    b: int32;
+}
