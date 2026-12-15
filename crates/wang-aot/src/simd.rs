@@ -41,6 +41,19 @@ fn nonzero_int32_lanes(builder: &mut FunctionBuilder, vector: Value) -> Value {
     builder.ins().icmp(IntCC::NotEqual, vector, zero)
 }
 
+fn signed_int32_extreme(
+    builder: &mut FunctionBuilder,
+    a: Value,
+    b: Value,
+    minimum: bool,
+) -> Value {
+    // Packed compare + selection uses baseline SSE2. Do not lower this
+    // contract through a SIMD min/max opcode that could require SSE4.1.
+    let below = builder.ins().icmp(IntCC::SignedLessThan, a, b);
+    let (yes, no) = if minimum { (a, b) } else { (b, a) };
+    builder.ins().bitselect(below, yes, no)
+}
+
 fn canonical_float32_lanes(builder: &mut FunctionBuilder, vector: Value) -> Value {
     let words = builder.ins().bitcast(types::I32X4, MemFlagsData::new(), vector);
     let signless = builder.ins().iconst(types::I32, i64::from(F32_MAGNITUDE_BITS));
@@ -298,6 +311,13 @@ impl AotCompiler<'_> {
             SimdOp::SelectInt32 => {
                 let mask = nonzero_int32_lanes(builder, values[0]);
                 builder.ins().bitselect(mask, values[1], values[2])
+            }
+            SimdOp::MinInt32 | SimdOp::MaxInt32 => {
+                signed_int32_extreme(builder, values[0], values[1], op == SimdOp::MinInt32)
+            }
+            SimdOp::ClampInt32 => {
+                let clamped_low = signed_int32_extreme(builder, values[0], values[1], false);
+                signed_int32_extreme(builder, clamped_low, values[2], true)
             }
             SimdOp::MaskBits => {
                 let mask = nonzero_int32_lanes(builder, values[0]);
@@ -567,6 +587,123 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn signed_int32_extrema_use_baseline_packed_compare_and_selection() {
+        use cranelift_codegen::control::ControlPlane;
+        use cranelift_codegen::dominator_tree::DominatorTree;
+        use cranelift_codegen::flowgraph::ControlFlowGraph;
+        use cranelift_codegen::ir::{Function, Inst, InstructionData, Opcode};
+        use cranelift_codegen::{isa, Context};
+        use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
+
+        fn pick(
+            body: &Function,
+            cmp: Inst,
+            select: Inst,
+            a: Value,
+            b: Value,
+            minimum: bool,
+        ) -> Value {
+            assert!(matches!(body.dfg.insts[cmp], InstructionData::IntCompare {
+                cond: IntCC::SignedLessThan, ..
+            }));
+            assert_eq!(body.dfg.inst_args(cmp), [a, b]);
+            let [mask] = body.dfg.inst_results(cmp) else { panic!("one packed mask"); };
+            assert_eq!(body.dfg.value_type(*mask), types::I32X4);
+            assert_eq!(body.dfg.insts[select].opcode(), Opcode::Bitselect);
+            let (yes, no) = if minimum { (a, b) } else { (b, a) };
+            assert_eq!(body.dfg.inst_args(select), [*mask, yes, no]);
+            let [lanes] = body.dfg.inst_results(select) else { panic!("one packed result"); };
+            assert_eq!(body.dfg.value_type(*lanes), types::I32X4);
+            *lanes
+        }
+
+        let build = crate::tests::in_memory_build(r#"
+            fn lower(a: int32x4, b: int32x4) -> int32x4 { return Simd.MinInt32(a, b); }
+            fn upper(a: int32x4, b: int32x4) -> int32x4 { return Simd.MaxInt32(a, b); }
+            fn limit(a: int32x4, lo: int32x4, hi: int32x4) -> int32x4 { return Simd.ClampInt32(a, lo, hi); }
+            fn main() {
+                let a = Simd.Int32x4(-7, 4, 5, 8);
+                let b = Simd.Int32x4(9, -1, 0, 3);
+                Io.Println(Simd.Lane(lower(a, b), 0));
+                Io.Println(Simd.Lane(upper(a, b), 1));
+                Io.Println(Simd.Lane(limit(a, b, a), 2));
+            }
+        "#);
+        let cases = [("lower", 2, 1), ("upper", 2, 1), ("limit", 3, 2)];
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let baseline = isa::lookup(compiler.module.isa().triple().clone()).unwrap()
+            .finish(settings::Flags::new(settings::builder())).unwrap();
+        for (name, arity, compare_count) in cases {
+            let key = format!("m{}::{name}", build.program.entry);
+            let f = compiler.program.functions[&key].clone();
+            let (id, sig) = compiler.funcs[&key].clone();
+            assert_eq!(sig.params.len(), arity);
+            assert!(sig.params.iter().all(|param| param.value_type == types::I32X4));
+            assert_eq!(sig.returns.len(), 1);
+            assert_eq!(sig.returns[0].value_type, types::I32X4);
+            let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
+            let mut builder_context = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut body, &mut builder_context);
+            let mut state = FnState::new();
+            compiler.compile_function_body(&mut builder, &mut state, &f, None).unwrap();
+            let abort = state.cancel_block.expect("compiler default-return stub");
+            builder.seal_all_blocks();
+            builder.finalize(compiler.module.target_config());
+
+            let flow = ControlFlowGraph::with_function(&body);
+            let dom = DominatorTree::with_function(&body, &flow);
+            let entry = body.layout.entry_block().unwrap();
+            assert_eq!(body.layout.blocks().collect::<Vec<_>>(), [entry, abort]);
+            assert!(dom.is_reachable(entry));
+            assert!(!dom.is_reachable(abort) && flow.pred_iter(abort).next().is_none());
+            let normal: Vec<_> = body.layout.block_insts(entry).collect();
+            let params = body.dfg.block_params(entry);
+            // This proves every reachable instruction in the pure kernel;
+            // there is no lane extraction, scalar loop, call or memory step.
+            let (result, ret) = if name == "limit" {
+                let [lower_cmp, lower_sel, upper_cmp, upper_sel, ret] = normal.as_slice() else {
+                    panic!("clamp must contain exactly two packed choices and its return");
+                };
+                let raised = pick(&body, *lower_cmp, *lower_sel, params[0], params[1], false);
+                (pick(&body, *upper_cmp, *upper_sel, raised, params[2], true), *ret)
+            } else {
+                let [cmp, select, ret] = normal.as_slice() else {
+                    panic!("min/max must contain exactly one packed choice and its return");
+                };
+                (pick(&body, *cmp, *select, params[0], params[1], name == "lower"), *ret)
+            };
+            assert_eq!(body.dfg.insts[ret].opcode(), Opcode::Return);
+            assert_eq!(body.dfg.inst_args(ret), [result]);
+
+            let mut context = Context::for_function(body);
+            context.set_disasm(true);
+            let code = context.compile(baseline.as_ref(), &mut ControlPlane::default()).unwrap();
+            assert!(!code.code_buffer().is_empty() && code.buffer.relocs().is_empty());
+            let printed = code.vcode.as_deref().expect("actual baseline MachInst listing");
+            let names: Vec<_> = printed.lines()
+                .filter_map(|line| line.split_ascii_whitespace().next()).collect();
+            assert_eq!(names.iter().filter(|&&op| op == "pcmpgtd").count(), compare_count, "{printed}");
+            for packed in ["pand", "pandn", "por"] {
+                assert!(names.contains(&packed), "{name} missing {packed}:\n{printed}");
+            }
+            assert!(!names.iter().any(|op| op.starts_with("call")
+                || matches!(*op, "pminsd" | "pmaxsd" | "pblendvb")), "{printed}");
+        }
+
+        // The real checked object also retains each by-value kernel.
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let coff = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(coff.architecture(), Architecture::X86_64);
+        for (name, _, _) in cases {
+            let label = symbol_for(&format!("m{}::{name}", build.program.entry));
+            assert!(coff.symbols().any(|s| s.is_definition()
+                && s.kind() == SymbolKind::Text && s.name().ok() == Some(label.as_str())));
+        }
+    }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]

@@ -1754,6 +1754,18 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
             let lanes = std::array::from_fn(|i| if mask.0[i] != 0 { yes.0[i] } else { no.0[i] });
             Ok(Value::Int32x4(Int32x4(lanes)))
         }
+        (SimdOp::MinInt32, [Value::Int32x4(a), Value::Int32x4(b)]) => {
+            Ok(Value::Int32x4(Int32x4(std::array::from_fn(|i| a.0[i].min(b.0[i])))))
+        }
+        (SimdOp::MaxInt32, [Value::Int32x4(a), Value::Int32x4(b)]) => {
+            Ok(Value::Int32x4(Int32x4(std::array::from_fn(|i| a.0[i].max(b.0[i])))))
+        }
+        (SimdOp::ClampInt32, [Value::Int32x4(value), Value::Int32x4(lo), Value::Int32x4(hi)]) => {
+            // Explicit composition, not i32::clamp: inverted ranges also
+            // have a defined result (the upper lane), without a panic.
+            let lanes = std::array::from_fn(|i| value.0[i].max(lo.0[i]).min(hi.0[i]));
+            Ok(Value::Int32x4(Int32x4(lanes)))
+        }
         (SimdOp::MaskBits, [Value::Int32x4(mask)]) => {
             // Lane zero contributes the low bit, regardless of memory or sign.
             let bits = mask.0.iter().enumerate().fold(0, |bits, (i, lane)| {

@@ -1,0 +1,71 @@
+import binary;
+
+class EvaluationOrder {
+    trace: int32;
+}
+
+fn next(state: EvaluationOrder, id: int32, value: int32x4) -> int32x4 {
+    state.trace = state.trace * 10 + id;
+    return value;
+}
+
+fn print4(value: int32x4) {
+    Io.Println(Simd.Lane(value, 0));
+    Io.Println(Simd.Lane(value, 1));
+    Io.Println(Simd.Lane(value, 2));
+    Io.Println(Simd.Lane(value, 3));
+}
+
+fn tile_columns(columns: int32x4, width: int32) -> int32x4 {
+    let last = width - 1;
+    return Simd.ClampInt32(columns, Simd.Int32x4(0, 0, 0, 0), Simd.Int32x4(last, last, last, last));
+}
+
+fn copy_alpha(dst: bytes, at: int32, src: bytes, x: int32) {
+    Assert(binary.copy_rows(dst, at, 1, src, x, 1, 1, 1));
+}
+
+fn sample_alpha_row() {
+    let tile = Crypto.HexDecodeBytes("0102030405060708");
+    let result = Crypto.HexDecodeBytes("aa00000000000000bb");
+    let sample_x: [int32] = [-2147483648, -2, 3, 2147483647, -1, 4, 8];
+    let first = tile_columns(Simd.Int32x4(sample_x[0], sample_x[1], sample_x[2], sample_x[3]), tile.Len());
+    copy_alpha(result, 1, tile, Simd.Lane(first, 0));
+    copy_alpha(result, 2, tile, Simd.Lane(first, 1));
+    copy_alpha(result, 3, tile, Simd.Lane(first, 2));
+    copy_alpha(result, 4, tile, Simd.Lane(first, 3));
+
+    // The remainder reads exactly three scalar coordinates. Do not fetch a
+    // fourth lane or ask binary.copy_rows to repair an out-of-range window.
+    var i: int32 = 4;
+    while (i < sample_x.Len()) {
+        var x = sample_x[i];
+        if (x < 0) { x = 0; }
+        if (x >= tile.Len()) { x = tile.Len() - 1; }
+        copy_alpha(result, 1 + i, tile, x);
+        i += 1;
+    }
+    AssertEq(Crypto.HexEncode(tile), "0102030405060708");
+    AssertEq(Crypto.HexEncode(result), "aa01010408010508bb");
+    Io.Println(Crypto.HexEncode(result));
+}
+
+fn main() {
+    let state = new EvaluationOrder { trace: 0 };
+    let a = Simd.Int32x4(-2147483648, -1, 7, 2147483647);
+    let b = Simd.Int32x4(0, -1, -8, 2147483646);
+    let lo = Simd.Int32x4(-3, -1, 10, -2147483648);
+    let hi = Simd.Int32x4(4, -1, -10, 2147483646);
+    let min_value = Simd.MinInt32(next(state, 1, a), next(state, 2, b));
+    let max_value = Simd.MaxInt32(next(state, 3, a), next(state, 4, b));
+    let clamped = Simd.ClampInt32(next(state, 5, a), next(state, 6, lo), next(state, 7, hi));
+    Assert(min_value == Simd.Int32x4(-2147483648, -1, -8, 2147483646));
+    Assert(max_value == Simd.Int32x4(0, -1, 7, 2147483647));
+    Assert(clamped == Simd.Int32x4(-3, -1, -10, 2147483646));
+    AssertEq(state.trace, 1234567);
+    print4(min_value);
+    print4(max_value);
+    print4(clamped);
+    Io.Println(state.trace);
+    sample_alpha_row();
+}
