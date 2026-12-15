@@ -303,13 +303,13 @@ impl PendingReload {
     pub(crate) fn offer_archive(
         slot: &ReloadSlot,
         archive: crate::wanglib::ObservedArchive,
-        notice: String,
+        notice: Option<String>,
     ) -> bool {
         let (program, image) = archive.into_program();
         let candidate = Self {
             program,
             policy: ReloadPolicy::Keep,
-            commit_notice: Some(notice),
+            commit_notice: notice,
             archive_image: Some(image),
         };
         let displaced = {
@@ -890,7 +890,17 @@ impl<H: Host> Vm<H> {
         archive: crate::wanglib::ObservedArchive,
         notice: String,
     ) {
-        PendingReload::offer_archive(slot, archive, notice);
+        PendingReload::offer_archive(slot, archive, Some(notice));
+    }
+
+    /// Offer an exact NativePlugin observation for the explicit Rust owner.
+    /// The owner VM, not the watcher, decides whether these bytes are live.
+    #[doc(hidden)]
+    pub fn publish_owned_observed_archive(
+        slot: &ReloadSlot,
+        archive: crate::wanglib::ObservedArchive,
+    ) -> bool {
+        PendingReload::offer_archive(slot, archive, None)
     }
 
     fn publish_candidate(slot: &ReloadSlot, candidate: PendingReload) {
@@ -1000,6 +1010,19 @@ impl<H: Host> Vm<H> {
     ) -> Result<(), Vec<Diagnostic>> {
         let (program, image) = archive.into_program();
         self.load(program, false)?;
+        self.installed_archive_image = Some(image);
+        Ok(())
+    }
+
+    /// Install the exact first observed image using owned cold admission.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn load_owned_observed_archive(
+        &mut self,
+        archive: crate::wanglib::ObservedArchive,
+    ) -> Result<(), LoadFailure> {
+        let (program, image) = archive.into_program();
+        self.load_for_owned_archive(program)?;
         self.installed_archive_image = Some(image);
         Ok(())
     }

@@ -63,6 +63,12 @@ impl ArchiveWatch {
         Self::open_observed_for_consumer(path, ArchiveConsumer::Interpreter)
     }
 
+    /// Pin the first exact archive observation for the explicit Rust owner.
+    #[doc(hidden)]
+    pub fn open_owned_native(path: &Path) -> Result<(ObservedArchive, Self), String> {
+        Self::open_observed_for_consumer(path, ArchiveConsumer::NativePlugin)
+    }
+
     fn open_observed_for_consumer(
         path: &Path,
         consumer: ArchiveConsumer,
@@ -97,6 +103,19 @@ impl ArchiveWatch {
             .map_err(|error| error.message)
     }
 
+    /// Deliver a digest-bearing checked observation to the Rust owner only.
+    #[doc(hidden)]
+    pub fn poll_owned_native_until_stopped(
+        &mut self,
+        path: &Path,
+        stopped: impl FnMut() -> bool,
+    ) -> Result<Option<ObservedArchive>, String> {
+        if self.consumer != ArchiveConsumer::NativePlugin {
+            return Err("owned native archive reload requires a NativePlugin observer".into());
+        }
+        self.poll_observed_until_stopped(path, stopped).map_err(|error| error.message)
+    }
+
     /// Poll and update the CLI interpreter's single-producer reload mailbox.
     /// A true result means an offer was queued, not installed.
     #[doc(hidden)]
@@ -112,7 +131,7 @@ impl ArchiveWatch {
         match self.poll_observed_until_stopped(path, || false) {
             Ok(Some(archive)) => {
                 let notice = notice(archive.package());
-                Ok(PendingReload::offer_archive(slot, archive, notice))
+                Ok(PendingReload::offer_archive(slot, archive, Some(notice)))
             }
             Ok(None) => Ok(false),
             Err(error) => {

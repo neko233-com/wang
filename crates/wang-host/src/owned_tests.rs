@@ -1,4 +1,4 @@
-use super::{open_initial, run_owned_archive, run_owned_initial, OwnedWorkerShutdown};
+use super::{open_owned_initial, run_owned_archive, run_owned_initial, OwnedWorkerShutdown};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -69,7 +69,7 @@ fn owned_archive_watch_publishes_real_replacement_then_joins_watcher_and_workers
     // Exactly the production first open: a checked old generation and a
     // watcher seeded with its original fingerprint. Replace after this read
     // to avoid relying on a sleep to keep the first open on the old image.
-    let (initial, observer) = open_initial(&path, true).unwrap();
+    let (initial, observer) = open_owned_initial(&path, true).unwrap();
     assert!(observer.is_some());
     fixture.replace(NEW);
     let result = run_owned_initial(&path, initial, observer);
@@ -190,11 +190,11 @@ fn watched_archive_old_graph_retires_before_live_successor_exits() {
     let stage = fixture.dir.0.join("staged.wanglib");
     archive(&path, &fixture.source(WEAK_V1));
     archive(&stage, &fixture.source(WEAK_V2));
-    let (initial, observer) = open_initial(&path, true).unwrap();
+    let (initial, observer) = open_owned_initial(&path, true).unwrap();
     assert!(observer.is_some());
     // Take only a Weak of the actual initial installation, not of a second
     // decode. Moving the package into the owner adds no proof-side strong Arc.
-    let old = std::sync::Arc::downgrade(&initial.program);
+    let old = std::sync::Arc::downgrade(&initial.package().program);
 
     let completion = std::thread::scope(|scope| {
         let controller = scope.spawn(|| {
@@ -231,4 +231,51 @@ fn watched_archive_old_graph_retires_before_live_successor_exits() {
     let workers = completion.workers.expect("the owner must attest its worker pool");
     assert!(workers.joined > 0);
     assert_eq!(workers.panicked, 0);
+}
+
+
+#[test]
+fn owned_archive_digest_skips_restored_live_bytes_at_vm_boundary() {
+    const LIVE: &str = r#"
+hot var points: int64 = 10;
+fn main() -> int64 {
+    points += 1;
+    return points;
+}
+"#;
+    const REJECTED: &str = include_str!("../../../tests/fixtures/owned-archive-rollback-recovery/rejected.wang");
+    const RECOVERY: &str = r#"
+hot var points: int64 = 100;
+fn main() -> int64 { return points + 25; }
+"#;
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    archive(&path, LIVE);
+    let raw_live = fs::read(&path).unwrap();
+    let (first, observer) = open_owned_initial(&path, true).unwrap();
+    let mut observer = observer.expect("the owned watch must keep an exact observer");
+    let mut vm = wang_core::Vm::new(wang_core::host::StdHost::with_args(Vec::new()));
+    first.install(&mut vm).unwrap();
+    let slot = vm.reload_slot();
+
+    assert_eq!(vm.run().unwrap(), 11);
+    fixture.replace(REJECTED);
+    let rejected = observer.poll_owned_native_until_stopped(&path, || false).unwrap().unwrap();
+    assert!(wang_core::Vm::<wang_core::host::StdHost>::publish_owned_observed_archive(&slot, rejected));
+    assert_eq!(vm.run().unwrap(), 12, "initializer failure keeps the old hot value and entry");
+    assert_eq!(vm.reload_count, 0);
+
+    let staged = fixture.0.join("staged.wanglib");
+    fs::write(&staged, &raw_live).unwrap();
+    fs::rename(staged, &path).unwrap();
+    let restored = observer.poll_owned_native_until_stopped(&path, || false).unwrap().unwrap();
+    assert!(wang_core::Vm::<wang_core::host::StdHost>::publish_owned_observed_archive(&slot, restored));
+    assert_eq!(vm.run().unwrap(), 13);
+    assert_eq!(vm.reload_count, 0, "the VM must consume but not publish the still-installed bytes");
+
+    fixture.replace(RECOVERY);
+    let recovery = observer.poll_owned_native_until_stopped(&path, || false).unwrap().unwrap();
+    assert!(wang_core::Vm::<wang_core::host::StdHost>::publish_owned_observed_archive(&slot, recovery));
+    assert_eq!(vm.run().unwrap(), 38);
+    assert_eq!(vm.reload_count, 1, "a distinct checked image still commits normally");
 }
