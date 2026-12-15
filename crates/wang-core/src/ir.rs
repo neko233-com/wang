@@ -24,6 +24,10 @@ mod owned_record;
 pub use owned_record::{owned_projection, owned_transfer, OwnedInput, OwnedProjection, OwnedTransfer};
 pub(crate) use owned_record::{check_owned_records, OwnedRecords};
 mod packed_record;
+mod packed_list;
+pub use packed_list::{packed_binding, packed_call, PackedBinding, PackedCall, PackedF32, PackedOp,
+    PACKED_CAP_ERROR, PACKED_ROW_ERROR};
+pub(crate) use packed_list::{PackedLists, PackedOwner, PackedUse, PACKED_NEW};
 mod propagation;
 mod propagation_temps;
 pub use propagation::ResultPropagation;

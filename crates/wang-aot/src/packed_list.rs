@@ -1,0 +1,193 @@
+//! A checked packed list has a stable private header. Only the owner enters
+//! the cleanup stack: aliases share its identity, never a cached data pointer.
+use super::*;
+use cranelift_codegen::ir::TrapCode;
+use wang_core::ir::{PackedBinding, PackedCall, PackedF32, PackedOp, PACKED_CAP_ERROR, PACKED_ROW_ERROR};
+
+// Share the existing Math.Float32{To,From}Bits numeric contract, not the raw
+// Bytes convention. In particular, both zero signs pass through unchanged.
+fn canonical_bits(builder: &mut FunctionBuilder, bits: Value) -> Value {
+    let magnitude = builder.ins().band_imm_s(bits, 0x7fff_ffff);
+    let nan = builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, magnitude, 0x7f80_0000);
+    let quiet = builder.ins().iconst(types::I32, 0x7fc0_0000);
+    builder.ins().select(nan, quiet, bits)
+}
+
+pub(super) fn pack_f32(builder: &mut FunctionBuilder, value: Value) -> Value {
+    let single = builder.ins().fdemote(types::F32, value);
+    let bits = builder.ins().bitcast(types::I32, MemFlagsData::new(), single);
+    canonical_bits(builder, bits)
+}
+
+pub(super) fn unpack_f32(builder: &mut FunctionBuilder, bits: Value) -> Value {
+    let bits = canonical_bits(builder, bits);
+    let single = builder.ins().bitcast(types::F32, MemFlagsData::new(), bits);
+    builder.ins().fpromote(types::F64, single)
+}
+
+fn owner_handle(state: &FnState, id: u32) -> Result<Value, String> {
+    state.drops.iter().find_map(|entry| match *entry {
+        Cleanup::PackedList { declaration, handle } if declaration == id => Some(handle),
+        _ => None,
+    }).ok_or_else(|| "missing checked packed list owner".into())
+}
+
+// Only called for an already bounded capacity or index.
+fn storage_size(builder: &mut FunctionBuilder, n: Value) -> Value {
+    let width = builder.ins().iconst(types::I64, PackedF32::WIDTH);
+    let bytes = builder.ins().imul(n, width);
+    builder.ins().iadd_imm_s(bytes, PackedF32::HEADER)
+}
+
+fn lane_address(builder: &mut FunctionBuilder, data: Value, index: Value) -> Value {
+    let offset = storage_size(builder, index);
+    builder.ins().iadd(data, offset)
+}
+
+impl AotCompiler<'_> {
+    fn packed_guard(
+        &mut self, builder: &mut FunctionBuilder, state: &FnState, invalid: Value, message: &str,
+    ) -> Result<(), String> {
+        let fail = builder.create_block();
+        let valid = builder.create_block();
+        builder.ins().brif(invalid, fail, &[], valid, &[]);
+        builder.switch_to_block(fail);
+        self.emit_fail(builder, message)?;
+        self.emit_test_failure_check(builder, state)?;
+        builder.ins().trap(TrapCode::user(1).expect("valid trap code"));
+        builder.switch_to_block(valid);
+        Ok(())
+    }
+
+    pub(super) fn bind_packed_list(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedBinding<'_>,
+    ) -> Result<(), String> {
+        if state.fallible_task_frame || !targets::is_win64_msvc(self.module.isa().triple()) {
+            return Err("packed float32 lists require a checked synchronous Win64 frame".into());
+        }
+        match plan {
+            PackedBinding::Alias { owner } => {
+                owner_handle(state, owner)?;
+            }
+            PackedBinding::Allocate { owner, capacity } => {
+                self.require_builtin_module("List", "List.NewPackedFloat32")?;
+                self.require_builtin_module("Bytes", "List.NewPackedFloat32")?;
+                let cap = self.expr(builder, state, capacity)?;
+                if builder.func.dfg.value_type(cap) != types::I64 {
+                    return Err("invalid packed capacity carrier".into());
+                }
+                // Unsigned comparison excludes negative extents as well.
+                let invalid = builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, cap, PackedF32::MAX);
+                self.packed_guard(builder, state, invalid, PACKED_CAP_ERROR)?;
+                let bytes = storage_size(builder, cap);
+                let handle = self.bytes_call(builder, 0, &[bytes])?;
+                self.emit_test_failure_check(builder, state)?;
+                let missing = builder.ins().icmp_imm_s(IntCC::Equal, handle, 0);
+                self.packed_guard(builder, state, missing, PACKED_CAP_ERROR)?;
+                state.drops.push(Cleanup::PackedList { declaration: owner, handle });
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn packed_list_call(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedCall<'_>,
+    ) -> Result<Value, String> {
+        let handle = owner_handle(state, plan.owner)?;
+        let args = self.eval_args(builder, state, plan.args)?;
+        let carriers: &[ClType] = match plan.op {
+            PackedOp::Len | PackedOp::Capacity => &[],
+            PackedOp::TryPush => &[types::F64],
+            PackedOp::Get => &[types::I64],
+            PackedOp::Set => &[types::I64, types::F64],
+        };
+        if !args.iter().map(|v| builder.func.dfg.value_type(*v)).eq(carriers.iter().copied()) {
+            return Err("invalid packed list operand carrier".into());
+        }
+
+        // Operands may call back into this owner. Load both fields *after*
+        // evaluating them. Only op0 and grow can set len = 4 + 4 * capacity,
+        // and only a committed TryPush increments the initially zero prefix.
+        let data = builder.ins().load(types::I64, MemFlagsData::new(), handle, 0);
+        let len = builder.ins().load(types::I64, MemFlagsData::new(), handle, 8);
+        let bytes = builder.ins().iadd_imm_s(len, -PackedF32::HEADER);
+        let shift = builder.ins().iconst(types::I64, PackedF32::WIDTH.trailing_zeros() as i64);
+        let cap = builder.ins().ushr(bytes, shift);
+        let outside = builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, cap, PackedF32::MAX);
+        let remainder = builder.ins().band_imm_s(bytes, PackedF32::WIDTH - 1);
+        let partial = builder.ins().icmp_imm_s(IntCC::NotEqual, remainder, 0);
+        let missing = builder.ins().icmp_imm_s(IntCC::Equal, data, 0);
+        let invalid = builder.ins().bor(outside, partial);
+        let invalid = builder.ins().bor(invalid, missing);
+        self.packed_guard(builder, state, invalid, PACKED_CAP_ERROR)?;
+        let word = builder.ins().load(types::I32, MemFlagsData::new(), data, 0);
+        let count = builder.ins().uextend(types::I64, word);
+        let too_many = builder.ins().icmp(IntCC::UnsignedGreaterThan, count, cap);
+        self.packed_guard(builder, state, too_many, PACKED_CAP_ERROR)?;
+        match plan.op {
+            PackedOp::Len => Ok(count),
+            PackedOp::Capacity => Ok(cap),
+            PackedOp::Get | PackedOp::Set => {
+                let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, args[0], count);
+                self.packed_guard(builder, state, outside, PACKED_ROW_ERROR)?;
+                let address = lane_address(builder, data, args[0]);
+                if plan.op == PackedOp::Get {
+                    let bits = builder.ins().load(types::I32, MemFlagsData::new(), address, 0);
+                    Ok(unpack_f32(builder, bits))
+                } else {
+                    let bits = pack_f32(builder, args[1]);
+                    builder.ins().store(MemFlagsData::new(), bits, address, 0);
+                    Ok(builder.ins().iconst(types::I64, 0))
+                }
+            }
+            PackedOp::TryPush => {
+                let bits = pack_f32(builder, args[0]);
+                self.push_packed_list(builder, handle, count, cap, bits)
+            }
+        }
+    }
+
+    fn push_packed_list(
+        &mut self, builder: &mut FunctionBuilder, handle: Value, count: Value, cap: Value, bits: Value,
+    ) -> Result<Value, String> {
+        let decide = builder.create_block();
+        let grow = builder.create_block();
+        let commit = builder.create_block();
+        let done = builder.create_block();
+        builder.append_block_param(done, types::I8);
+        let no = builder.ins().iconst(types::I8, 0);
+        let at_limit = builder.ins().icmp_imm_s(IntCC::Equal, count, PackedF32::MAX);
+        builder.ins().brif(at_limit, done, &[BlockArg::Value(no)], decide, &[]);
+
+        builder.switch_to_block(decide);
+        let full = builder.ins().icmp(IntCC::Equal, count, cap);
+        builder.ins().brif(full, grow, &[], commit, &[]);
+
+        builder.switch_to_block(grow);
+        let one = builder.ins().iconst(types::I64, 1);
+        let max = builder.ins().iconst(types::I64, PackedF32::MAX);
+        let empty = builder.ins().icmp_imm_s(IntCC::Equal, cap, 0);
+        let twice = builder.ins().iadd(cap, cap);
+        let beyond = builder.ins().icmp(IntCC::UnsignedGreaterThan, twice, max);
+        let bounded = builder.ins().select(beyond, max, twice);
+        let next = builder.ins().select(empty, one, bounded);
+        let size = storage_size(builder, next);
+        let grown = self.bytes_call(builder, 14, &[handle, size])?;
+        let ok = builder.ins().icmp_imm_s(IntCC::NotEqual, grown, 0);
+        builder.ins().brif(ok, commit, &[], done, &[BlockArg::Value(no)]);
+
+        // The old data pointer may now be stale. No callbacks or fallible
+        // operations after reservation: install the value, then publish Len.
+        builder.switch_to_block(commit);
+        let data = builder.ins().load(types::I64, MemFlagsData::new(), handle, 0);
+        let address = lane_address(builder, data, count);
+        let next = builder.ins().iadd_imm_s(count, 1);
+        let prefix = builder.ins().ireduce(types::I32, next);
+        builder.ins().store(MemFlagsData::new(), bits, address, 0);
+        builder.ins().store(MemFlagsData::new(), prefix, data, 0);
+        let yes = builder.ins().iconst(types::I8, 1);
+        builder.ins().jump(done, &[BlockArg::Value(yes)]);
+        builder.switch_to_block(done);
+        Ok(builder.block_params(done)[0])
+    }
+}

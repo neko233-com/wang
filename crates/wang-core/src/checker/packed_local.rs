@@ -154,7 +154,9 @@ impl Checker {
         let Some(declaration) = self.packed_binding(base) else {
             return false;
         };
-        let decl = &self.packed_records.declarations[&declaration];
+        let Some(decl) = self.packed_records.declarations.get(&declaration) else {
+            return false; // Other packed places must not fall through to row storage.
+        };
         let module = self.current_module;
         if !decl.mutable || op != AssignOp::Set {
             let (code, message) = if decl.mutable {
@@ -199,6 +201,15 @@ impl Checker {
     }
 
     pub(super) fn reject_packed_use(&mut self, expression: &Expr) -> Type {
+        let binding = match &expression.kind {
+            ExprKind::Index { base, .. } => self.packed_binding(base),
+            _ => self.packed_binding(expression),
+        };
+        if binding.is_some_and(|id| self.packed_lists.bindings.contains_key(&id)) {
+            self.error_code(self.current_module, expression.span, "E_PACKED_LIST_USE",
+                "use a checked packed list method or direct immutable local alias");
+            return Type::Error;
+        }
         self.error_code(
             self.current_module,
             expression.span,

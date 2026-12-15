@@ -415,6 +415,8 @@ pub enum Type {
     MemView,
     Array(Box<Type>),
     FixedFieldArray(FixedFieldArray),
+    /// Identity for one private, scoped packed place, not a generic List.
+    PackedFloat32List,
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Set(Box<Type>),
@@ -631,6 +633,7 @@ impl Type {
             FixedFieldArray(shape) => format!(
                 "fixed-array<{},{}>", shape.element.ty().key(), shape.count()
             ),
+            PackedFloat32List => "packed-list<float32>".into(),
             List(t) => unary("list", t),
             Set(t) => unary("set", t),
             Queue(t) => unary("queue", t),
@@ -698,6 +701,7 @@ impl fmt::Display for Type {
             Type::Ptr => write!(f, "ptr"),
             Type::Array(inner) => write!(f, "[{}]", inner),
             Type::FixedFieldArray(shape) => write!(f, "[{}; {}]", shape.element.ty(), shape.count()),
+            Type::PackedFloat32List => write!(f, "PackedList<float32>"),
             Type::List(inner) => write!(f, "List<{}>", inner),
             Type::Map(key, value) => write!(f, "Map<{}, {}>", key, value),
             Type::Set(inner) => write!(f, "Set<{}>", inner),

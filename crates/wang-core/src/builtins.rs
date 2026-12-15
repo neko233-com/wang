@@ -27,6 +27,17 @@ use sha2::{Digest, Sha256, Sha512};
 
 type R<T> = Result<T, RuntimeError>;
 
+// The numeric lane contract is shared with packed binary32 storage.
+// Raw byte operations remain the way to preserve an arbitrary NaN payload.
+pub(crate) fn numeric_f32_bits(value: f64) -> u32 {
+    if value.is_nan() { 0x7fc0_0000 } else { (value as f32).to_bits() }
+}
+
+pub(crate) fn numeric_f32_value(bits: u32) -> f64 {
+    let bits = if (bits & 0x7fff_ffff) > 0x7f80_0000 { 0x7fc0_0000 } else { bits };
+    f32::from_bits(bits) as f64
+}
+
 fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
     RuntimeError::new(module, span, message)
 }
@@ -1559,12 +1570,7 @@ pub fn call_builtin<H: Host>(
             let Value::Float(value) = arg(&args, 0, module, span)? else {
                 return Err(err(module, span, "Math.Float32ToBits expects float32"));
             };
-            let bits = if value.is_nan() {
-                0x7fc0_0000
-            } else {
-                (value as f32).to_bits()
-            };
-            Ok(Value::UInt(bits as u64))
+            Ok(Value::UInt(u64::from(numeric_f32_bits(value))))
         }
         "Math.Float32FromBits" => {
             let Value::UInt(bits) = arg(&args, 0, module, span)? else {
@@ -1572,14 +1578,7 @@ pub fn call_builtin<H: Host>(
             };
             let bits = u32::try_from(bits)
                 .map_err(|_| err(module, span, "Math.Float32FromBits expects uint32"))?;
-            // Normalize the bit pattern before widening, including signaling
-            // NaNs. The raw byte API remains the path for exact payloads.
-            let bits = if (bits & 0x7fff_ffff) > 0x7f80_0000 {
-                0x7fc0_0000
-            } else {
-                bits
-            };
-            Ok(Value::Float(f32::from_bits(bits) as f64))
+            Ok(Value::Float(numeric_f32_value(bits)))
         }
         "Math.Abs" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.abs(),

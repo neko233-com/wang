@@ -1,0 +1,14 @@
+fn main() {
+    let samples: PackedList<float32> = List.NewPackedFloat32(8);
+    let alias = samples;
+    var i: int32 = 0;
+    while (i < 8) {
+        Assert(samples.TryPush(i as float32));
+        i += 1;
+    }
+    AssertEq(alias.Capacity(), 8);
+    Assert(alias.TryPush(samples.Get(7)));
+    AssertEq(samples.Len(), 9);
+    AssertEq(samples.Capacity(), 16);
+    AssertEq(Math.Float32ToBits(samples.Get(8)), 1088421888);
+}

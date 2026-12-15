@@ -5,6 +5,7 @@ mod initialization;
 mod initialization_order;
 mod inline_array;
 mod packed_local;
+mod packed_list;
 mod payload_enum;
 mod patterns;
 mod generic_class;
@@ -445,6 +446,7 @@ pub struct CheckedProject {
     pub structs: HashMap<String, StructDef>,
     pub(crate) value_layouts: HashMap<String, crate::layout::ValueLayout>,
     pub(crate) packed_records: crate::ir::PackedRecords,
+    pub(crate) packed_lists: crate::ir::PackedLists,
     pub(crate) owned_records: crate::ir::OwnedRecords,
     pub interfaces: HashMap<String, InterfaceDef>,
     pub enums: HashMap<String, EnumDef>,
@@ -516,7 +518,9 @@ impl CheckedProject {
         let simd = self.resolutions.iter().any(|r| matches!(r, Res::Simd { .. }));
         let windows = self.resolutions.iter()
             .any(|r| matches!(r, Res::ReadWindow { .. } | Res::WriteWindow { .. }));
-        self.imported_packages().chain(simd.then_some(SimdOp::MODULE)).chain(windows.then_some("Bytes"))
+        let packed = !self.packed_lists.owners.is_empty();
+        self.imported_packages().chain(simd.then_some(SimdOp::MODULE))
+            .chain((windows || packed).then_some("Bytes")).chain(packed.then_some("List"))
     }
 
     /// Admission checks also cover resolved builtins, not just wire metadata.
@@ -586,6 +590,7 @@ pub(crate) fn check_with_watch_bodies(
         current_module: entry,
         scopes: Vec::new(),
         packed_records: Default::default(),
+        packed_lists: Default::default(),
         packed_function: None,
         payload_function: false,
         payload_non_file_modules,
@@ -700,6 +705,16 @@ pub(crate) fn check_with_watch_bodies(
             ));
         }
     }
+    for owner in project.packed_lists.owners.values() {
+        if project.fallible_task_functions.contains(&owner.function)
+            || project.resumable_tasks.contains_key(&owner.function)
+        {
+            diagnostics.push(Diagnostic::error_code(
+                Some(project.modules[owner.module].source.clone()), owner.span,
+                "E_PACKED_LIST_CONTEXT", "packed lists cannot cross scoped task or resume boundaries",
+            ));
+        }
+    }
     project.owned_records = crate::ir::check_owned_records(&project)?;
     diagnostics.extend(crate::hot_schema::check(&project));
     diagnostics.extend(crate::effects::check(&project));
@@ -750,6 +765,7 @@ struct Checker {
     current_module: usize,
     scopes: Vec<HashMap<String, VarInfo>>,
     packed_records: crate::ir::PackedRecords,
+    packed_lists: crate::ir::PackedLists,
     packed_function: Option<String>,
     payload_function: bool,
     payload_non_file_modules: HashSet<usize>,
@@ -1779,6 +1795,7 @@ impl Checker {
             structs: self.structs.clone(),
             value_layouts: HashMap::new(),
             packed_records: self.packed_records.clone(),
+            packed_lists: self.packed_lists.clone(),
             owned_records: Default::default(),
             interfaces: self.interfaces.clone(),
             enums: self.enums.clone(),
@@ -2127,6 +2144,9 @@ impl Checker {
                 init,
                 span,
             } => {
+                if self.check_list_place(name, *mutable, ty.as_ref(), init, *span) {
+                    return;
+                }
                 if let Some(annotation) = ty.as_ref().filter(|ty| matches!(ty.kind, TypeRefKind::FixedArray { .. })) {
                     self.check_packed_local(name, *mutable, annotation, init, *span);
                     return;
@@ -3612,6 +3632,9 @@ impl Checker {
     // ------------------------------------------------------------------
 
     fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Type>) -> Type {
+        if let Some(result) = self.check_list_operation(call, callee, args) {
+            return result;
+        }
         if self.packed_binding(callee).is_some() {
             return self.reject_packed_use(callee);
         }

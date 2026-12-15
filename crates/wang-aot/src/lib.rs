@@ -57,6 +57,7 @@ pub use native_cache::NativeObjectCache;
 mod patterns;
 mod package_pruning;
 mod packed_local;
+mod packed_list;
 mod local_strong;
 mod owned_record;
 use owned_record::Cleanup;
@@ -345,6 +346,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Int32x4 => ClTy::I32x4,
         Type::Float32x4 => ClTy::F32x4,
         Type::FixedFieldArray(_) => return Err("inline arrays have no standalone ABI slot".into()),
+        Type::PackedFloat32List => return Err("packed lists have no standalone ABI slot".into()),
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) | Type::PayloadEnum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
         Type::Str | Type::Ptr => ClTy::I64,
@@ -2606,6 +2608,11 @@ impl<'a> AotCompiler<'a> {
                 if state.local_strong.as_ref().is_some_and(|plan| plan.owns(init.id)) {
                     return self.bind_local_strong(builder, state, name, init);
                 }
+                if let Some(module) = state.source_module {
+                    if let Some(plan) = wang_core::ir::packed_binding(self.program, module, init)? {
+                        return self.bind_packed_list(builder, state, plan);
+                    }
+                }
                 if let Some(plan) = wang_core::ir::packed_record_init(self.program, init)? {
                     return self.init_packed_local(builder, state, init.id, plan);
                 }
@@ -3518,6 +3525,11 @@ impl<'a> AotCompiler<'a> {
         state: &mut FnState,
         call_expr: &Expr,
     ) -> Result<Value, String> {
+        if let Some(module) = state.source_module {
+            if let Some(plan) = wang_core::ir::packed_call(self.program, module, call_expr)? {
+                return self.packed_list_call(builder, state, plan);
+            }
+        }
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
         match plan.target {
@@ -4473,25 +4485,12 @@ impl<'a> AotCompiler<'a> {
             if builder.func.dfg.value_type(raw) != carrier {
                 return Err(format!("AOT `{name}` received an incompatible scalar carrier"));
             }
-            let bits = if to_bits {
-                let single = builder.ins().fdemote(types::F32, raw);
-                builder.ins().bitcast(types::I32, MemFlagsData::new(), single)
-            } else {
-                builder.ins().ireduce(types::I32, raw)
-            };
-            let magnitude = builder.ins().band_imm_s(bits, 0x7fff_ffff);
-            let is_nan = builder.ins().icmp_imm_u(
-                IntCC::UnsignedGreaterThan,
-                magnitude,
-                0x7f80_0000,
-            );
-            let quiet_nan = builder.ins().iconst(types::I32, 0x7fc0_0000);
-            let bits = builder.ins().select(is_nan, quiet_nan, bits);
             return Ok(if to_bits {
+                let bits = packed_list::pack_f32(builder, raw);
                 builder.ins().uextend(types::I64, bits)
             } else {
-                let single = builder.ins().bitcast(types::F32, MemFlagsData::new(), bits);
-                builder.ins().fpromote(types::F64, single)
+                let bits = builder.ins().ireduce(types::I32, raw);
+                packed_list::unpack_f32(builder, bits)
             });
         }
         if matches!(name, "Rc.New" | "Arc.New") {
