@@ -112,6 +112,9 @@ pub enum SimdOp {
     LessInt32,
     SelectInt32,
     MaskBits,
+    MinInt32,
+    MaxInt32,
+    ClampInt32,
     LaneFloat32(u8),
     Add,
     Sub,
@@ -245,6 +248,9 @@ impl SimdOp {
             Self::LessInt32 => "Simd.LessInt32",
             Self::SelectInt32 => "Simd.SelectInt32",
             Self::MaskBits => "Simd.MaskBits",
+            Self::MinInt32 => "Simd.MinInt32",
+            Self::MaxInt32 => "Simd.MaxInt32",
+            Self::ClampInt32 => "Simd.ClampInt32",
             Self::LaneFloat32(_) => "Simd.LaneFloat32",
             Self::Add => "Simd.Add",
             Self::Sub => "Simd.Sub",
@@ -288,6 +294,9 @@ impl SimdOp {
             Self::LessInt32 => "simd.less_i32",
             Self::SelectInt32 => "simd.select_i32",
             Self::MaskBits => "simd.mask_bits",
+            Self::MinInt32 => "simd.min_i32",
+            Self::MaxInt32 => "simd.max_i32",
+            Self::ClampInt32 => "simd.clamp_i32",
             Self::LaneFloat32(_) => "simd.lane_f32",
             Self::Add => "simd.add",
             Self::Sub => "simd.sub",
@@ -338,9 +347,14 @@ impl SimdOp {
         }
     }
 
-    /// The comparison, selection and scalar crossover take only int32x4 operands.
+    /// Signed comparison/extrema, whole-lane selection and the scalar mask
+    /// crossover share the existing concrete ordinary int32x4 admission.
     pub const fn integer_mask_pipeline(self) -> bool {
-        matches!(self, Self::LessInt32 | Self::SelectInt32 | Self::MaskBits)
+        matches!(
+            self,
+            Self::LessInt32 | Self::SelectInt32 | Self::MaskBits
+                | Self::MinInt32 | Self::MaxInt32 | Self::ClampInt32
+        )
     }
 
     pub const fn canonical_float32_arithmetic(self) -> bool {
@@ -410,8 +424,9 @@ impl SimdOp {
             Self::LessFloat32 => (FLOAT_BINARY, V),
             Self::SelectFloat32 => (FLOAT_SELECT, VF),
             Self::LaneFloat32(_) => (FLOAT_LANE, F),
-            Self::Add | Self::Sub | Self::Mul | Self::LessInt32 => (BINARY, V),
-            Self::SelectInt32 => (SELECT, V),
+            Self::Add | Self::Sub | Self::Mul | Self::LessInt32
+            | Self::MinInt32 | Self::MaxInt32 => (BINARY, V),
+            Self::SelectInt32 | Self::ClampInt32 => (SELECT, V),
             Self::MaskBits => (QUERY, Type::UInt(UIntTy::U32)),
             Self::Lane(_) => (LANE, I),
             Self::SizeOf | Self::AlignOf => (QUERY, I),
@@ -453,6 +468,9 @@ impl SimdOp {
             Self::LessInt32,
             Self::SelectInt32,
             Self::MaskBits,
+            Self::MinInt32,
+            Self::MaxInt32,
+            Self::ClampInt32,
             Self::LaneFloat32(0),
             Self::Add,
             Self::Sub,
