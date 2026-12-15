@@ -8,7 +8,7 @@
       Scope="perMachine"
       Compressed="yes">
 
-    <MajorUpgrade AllowDowngrades="yes" />
+    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ROOTDRIVE" Value="C:\" />
