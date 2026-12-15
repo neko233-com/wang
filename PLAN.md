@@ -1,6 +1,6 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 67.56% · Windows 核心估算 85.36% · 完整基础契约 4/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 67.61% · Windows 核心估算 85.47% · 完整基础契约 4/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
@@ -20,15 +20,17 @@
 
 **Windows 默认嵌入 ABI 与 WNGR1 存档：基础验收完成。** [嵌入资源隔离](openspec/changes/hide-internal-resources-from-embed/verification.md)在输出、回调、迭代和嵌套值上拒绝不可公开的运行时资源，保留正常宿主对象和释放。独立 C 进程用同源 DLL 完成[存档写入、逐版迁移和恢复](docs/portable-records.md)，验证稳定编号、未知字段、墓碑、旧版拒绝及坏输入不会替换已有存档或活状态。运行时能力增加 0.40、库工具增加 0.08 个百分点；不计其他平台、未承诺类型以及通用热换。
 
+**局部强引用与字符串来源 · Windows x64**：私有强引用成员[已验证](openspec/changes/own-local-arc-records/verification.md)替换、复制、离域与早退的真实所有权，且三路实物输出一致。原生 [Any 转字符串](openspec/changes/guard-native-any-string/verification.md)只接受可追溯值；不明来源在生成对象前拒绝。语言与运行时能力各增加 0.12、0.10 个百分点。通用布局和字符串动态边界仍未整项签收。
+
 | 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
-| Windows 语言语义、检查与可执行 IR | 22% | 84.30% |
-| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 86.38% |
+| Windows 语言语义、检查与可执行 IR | 22% | 84.42% |
+| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 86.48% |
 | Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 81.36% |
 | Windows 可复现门禁、性能、长稳及交付文档 | 10% | 88.08% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 67.5614%；Windows 核心只取前两域，除以其合计权重 45%，得 85.3631%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）及 P1 `const-eval` 限定子集。其余 18 项 P0 与 3 项 P1 尚未整项签收。
+总进度为五域加权和 67.6108%；Windows 核心只取前两域，除以其合计权重 45%，得 85.4729%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）及 P1 `const-eval` 限定子集。其余 18 项 P0 与 3 项 P1 尚未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 
@@ -97,7 +99,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 | memory、layout、views | W33 Arena [VM](openspec/changes/release-ended-vm-arena-storage/verification.md) 与 [Win64](openspec/changes/return-win64-arena-slots/verification.md) 槽数组归还、[W44 同步调用的临时强引用](openspec/changes/check-direct-strong-temporaries/verification.md) | 跨线程或逃逸、复杂借用、异常清理与长期内存曲线。 |
 | tasks、memory-order | [S06 受限任务续体](docs/resumable-task-join.md)、[普通异步迁移边界](docs/ordinary-async-migration-proposal.md) | 受限续体或私有原型不等于默认普通异步。类型化结果、取消与失败清理、作用域排空和通用异步 I/O 仍未闭合。 |
 | reload、schema、abi | [W35 托管回调](openspec/changes/guard-managed-embed-callbacks/verification.md)、[W39 相邻版本补值](openspec/changes/migrate-adjacent-portable-records/verification.md)、[W41 首错定位](openspec/changes/locate-first-hot-global-conflict/verification.md) | Rust 显式版本链与 C 宿主逐步迁移已验；在途帧、旧代回收、通用热换的外部副作用与卸载仍待关闭。 |
-| strings、runtime、E04 | [W31 文本与字节](openspec/changes/verify-text-byte-ingress/verification.md)、[W38 顺序文件句柄](openspec/changes/retire-win64-file-handles/verification.md)、[W42 标准错误](openspec/changes/lower-win64-text-stderr/verification.md) | W58 已验 Windows 路径，之后补 YAML 畸形引号和 HTTP 原字节。原生 Any 转换及 JSON 槽来源仍待统一硬约束；字素算法另见 E02。文件并发、递归删除及故障注入未核齐。 |
+| strings、runtime、E04 | [W31 文本与字节](openspec/changes/verify-text-byte-ingress/verification.md)、[W38 顺序文件句柄](openspec/changes/retire-win64-file-handles/verification.md)、[W42 标准错误](openspec/changes/lower-win64-text-stderr/verification.md) | W58 已验 Windows 路径，之后补 YAML 畸形引号和 HTTP 原字节。原生未证明的 Any → string 已在生成对象前拒绝；Json.Order 的 Map 别名与槽来源仍待验证。字素算法另见 E02。文件并发、递归删除及故障注入未核齐。 |
 | numbers、containers、simd、determinism | [W40 标量极值](openspec/changes/align-binary64-extrema/verification.md)、[W43 UUID](openspec/changes/align-win64-uuid/verification.md)、[W45 SoA 查询](openspec/changes/query-ordered-soa-rows/verification.md) | 样本不证明随机唯一性；有序查询要求索引有效。向量归约、全局可重放性、布局和分配分别验证。 |
 | modules、F04 | [W36 显式刷新](openspec/changes/refresh-exact-git-dependency-ref/verification.md)、[W46 传递锁与检出](openspec/changes/honor-transitive-package-pins/verification.md) | Windows 默认模块基础契约已验；Git 归档的离线镜像验证使用显式来源，verify-lib 仍只支持本地路径。并发缓存、发布认证、运行时插件策略与其他平台分开验收。 |
 

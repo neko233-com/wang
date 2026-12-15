@@ -709,6 +709,7 @@
 - **Windows 基础模块契约已验：**[声明包／应用传递双锁](openspec/changes/reconcile-durable-transitive-pins/verification.md)。Foshan 首候选只验过拒绝组；健康组因测试进程守卫过早判定而保留失败。更正后健康/拒绝两条图验证在 32 个私有子 Job 中实际通过，两份规范校验通过。与 W46 的离线真实检出和 W60/W63 归档／裁切证据共同覆盖默认模块语义；不归因发行、动态插件绕过或全平台。
 - **8 字节紧密行、YAML/HTTP、DLL 已验局部：**同一实测 212e0066 的 Windows 编译器；[紧密行 3 路](openspec/changes/align-eight-byte-packed-locals/verification.md)、[引号](openspec/changes/validate-native-yaml-quoted-scalars/verification.md)及[HTTP](openspec/changes/fix-native-http-response-lengths/verification.md)输出按原字节核对；[DLL](openspec/changes/check-dll-signatures-before-binding/verification.md)的实际 PID 和 void 表明三路确实调用本机约定。单组 CLI/DLL 产物复用，不归因新存档实现、ABI 运行时资源隔离、完整布局、字符串或其他系统。
 - **Windows 默认嵌入 ABI 与 WNGR1 基础契约已验：**实测 e5cff8da 的 [Rust 宿主隔离](openspec/changes/hide-internal-resources-from-embed/verification.md)三项过，真实 DLL 供独立 [MSVC C 宿主](docs/portable-records.md)写入、迁移、读取三次分进程使用。目标原有 62 字节，迁移成功后为 66 字节，原始 50 字节始终不变；失败保持旧目标和活引擎。未将通用热换、非 Windows 或其他 FFI 约定签收。
+- **O1 与 Any 原生窄门已验：**共用编译器实测 5c162e9f；[局部引用记录](openspec/changes/own-local-arc-records/verification.md) 的核心弱引用和 SSA 清理定向通过，源码／独立 ABI 2／真实 PE 一致；[Any 转字符串](openspec/changes/guard-native-any-string/verification.md) 的不明来源只做生成前拒绝，不运行异常样本，健康三路一致。两组不证明任意析构或动态 JSON。
 - 未跑整仓、跨平台或 GitHub Actions；此前单分支临时 PowerShell 路径假设未重跑已通过的 Cargo。所有前置 Windows Job 最终清零。
 
 ## 旧版远景
