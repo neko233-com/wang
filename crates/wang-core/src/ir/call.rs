@@ -24,6 +24,7 @@ pub enum CallTarget<'a> {
     InlineSum { variant: InlineVariant, layout: InlineSum },
     PayloadCase(&'a PayloadCase),
     ReadWindow { module: usize, reader: &'a str },
+    WriteWindow { module: usize, writer: &'a str },
     BuiltinMethod {
         name: &'a str,
         receiver: &'a Expr,
@@ -93,6 +94,7 @@ impl<'a> Call<'a> {
             Res::InlineSum { variant, layout } => CallTarget::InlineSum { variant: *variant, layout: *layout },
             Res::PayloadConstructor(case) => CallTarget::PayloadCase(case),
             Res::ReadWindow { module, reader } if args.len() == 4 => CallTarget::ReadWindow { module: *module, reader },
+            Res::WriteWindow { module, writer } if args.len() == 4 => CallTarget::WriteWindow { module: *module, writer },
             Res::Method { name } => CallTarget::BuiltinMethod {
                 name,
                 receiver: receiver()?,
@@ -138,11 +140,11 @@ impl<'a> Call<'a> {
             | CallTarget::BuiltinMethod { receiver, .. }
             | CallTarget::UserMethod { receiver, .. }
             | CallTarget::InterfaceMethod { receiver, .. } => Some(receiver),
-            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) | CallTarget::ReadWindow { .. } => None,
+            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) | CallTarget::ReadWindow { .. } | CallTarget::WriteWindow { .. } => None,
         };
         let args = match self.target {
             CallTarget::Simd(op) => op.operands(self.args),
-            CallTarget::ReadWindow { .. } => &self.args[..3],
+            CallTarget::ReadWindow { .. } | CallTarget::WriteWindow { .. } => &self.args[..3],
             _ => self.args,
         };
         receiver.into_iter().chain(args)

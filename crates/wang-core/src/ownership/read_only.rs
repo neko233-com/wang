@@ -266,7 +266,8 @@ fn call_targets(project: &CheckedProject, expr: &Expr, out: &mut Vec<String>) {
                     name,
                     is_extern: false,
                 }
-                | CallTarget::Extension { module, name, .. } => {
+                | CallTarget::Extension { module, name, .. }
+                | CallTarget::WriteWindow { module, writer: name } => {
                     out.push(format!("m{module}::{name}"))
                 }
                 CallTarget::UserMethod { key, .. } => out.push(key.to_owned()),

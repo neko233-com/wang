@@ -2410,14 +2410,26 @@ impl<H: Host> Vm<H> {
                 }
                 crate::builtins::call_builtin(self, name, values, module, span)
             }
-            CallTarget::ReadWindow { module: target, reader } => {
+            CallTarget::ReadWindow { module: target, reader }
+            | CallTarget::WriteWindow { module: target, writer: reader } => {
+                let write = matches!(plan.target, CallTarget::WriteWindow { .. });
                 let operands = self.eval_args(module, scopes, plan.operands())?;
                 let [Value::Bytes(owner), Value::Int(start), Value::Int(end)] = operands.as_slice() else {
-                    return Err(RuntimeError::new(module, span, "invalid checked read window operands"));
+                    return Err(RuntimeError::new(module, span, "invalid checked byte window operands"));
                 };
                 let view = read_window_view(owner, *start, *end)
                     .ok_or_else(|| RuntimeError::new(module, span, "read window range out of bounds"))?;
-                self.invoke_function(target, reader, vec![view], span, false)
+                if write {
+                    let key = format!("m{target}::{reader}");
+                    let project = self.project.clone();
+                    let writer = project.as_ref()
+                        .and_then(|p| p.functions.get(&key))
+                        .filter(|f| f.is_window_writer())
+                        .ok_or_else(|| RuntimeError::new(module, span, "invalid checked window writer"))?;
+                    self.invoke_resolved_function(writer, target, vec![view], span, true)
+                } else {
+                    self.invoke_function(target, reader, vec![view], span, false)
+                }
             }
             CallTarget::PayloadCase(case) => {
                 let payload = match plan.arguments() {
