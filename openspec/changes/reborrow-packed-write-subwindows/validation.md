@@ -25,3 +25,18 @@ The independent expected transcript is 15 LF-terminated lines / 124 bytes, SHA-2
 ```
 
 This does not establish arbitrary pointer/view ownership, async, native accounting beyond the existing measured single/paired owner paths, or non-Windows availability.
+
+## Observed Core slice: Foshan Windows x64
+
+The exact source was `9223a6a6d7460315d6a3b425cb2c916476a32adf` (tree `66db0d7135349617678ab1d666560167b2388753`, parent `54fb19788c761e59613b2051f1c7ba0e040d0e88`). The single scoped command above ran **3 passed, 0 failed**, 180 filtered. It checked finite and near-limit relative bounds without allocation, the original cached direct parent and its one lexical child, and static rejection of conflicting owner/parent access, an unsupported parent or an escaping child. The normal Wang fixture was checked as source in this group, not executed. Rejected Wang input was not executed.
+
+The before-execution Job was PID 111192 with a 180-second deadline. There was one other heavy root just before launch. The test completed in 55.508 seconds with exit 0, both raw streams at EOF, a confirmed root exit and zero active members without stopping a child.
+
+| Measured artifact | SHA-256 |
+| --- | --- |
+| Actual AMD64 test image `wang_core-2f0902cb067af24b.exe` | `917012119B40D575B6EA51905A6618D692C4A7EAC09E73D4D799C9A29FB2F213` |
+| Actual unit dependency `wang_core-2f0902cb067af24b.d` | `19E12DF6706ED31F68502422BDF6FB4B0121E97E5590FA9E27B652EC0BDD4999` |
+| `test.out` / `test.err` | `53252E74725D183C6BA6449CBE5E9645D4814A39B1E4A30C3F317F1F6F035646` / `56E3CCFE24165130570E81FE9FCCE86AF8A4A86561E5AF2595FBD0035804AB68` |
+| `artifacts.json` / 11-entry receipt index | `C450E88C37B5942203D30EFF363000483F18323D1563340D85EA772B841401BF` / `22D1AC50965EAFBC7047065796929DCB98E95C4CB197085AA6BCC20C13110584` |
+
+Source execution, source-free ABI 2 cold execution, standalone Win64 lowering/execution and strict OpenSpec remain unverified by this Core slice.
