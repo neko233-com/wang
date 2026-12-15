@@ -4262,6 +4262,20 @@ static slot_t t_sys_need(int cap, const char *path) {
     return 0;
 }
 
+/* Decide independently of error-envelope construction. A zero error slot
+ * is never permission to copy. The VM checks the source before the target. */
+static int t_sys_copy_guard(const char *from, const char *to, slot_t *err) {
+    if (!t_sys_cap_read) {
+        *err = t_sys_need(0, from);
+        return 0;
+    }
+    if (!t_sys_cap_write) {
+        *err = t_sys_need(1, to);
+        return 0;
+    }
+    return 1;
+}
+
 /* Call only after the existing capability and path checks. Claim capacity
  * before CreateFileA: closing an excess handle cannot undo truncation. */
 static slot_t t_sys_open_file(const char *raw, const char *path, unsigned long access,
@@ -6006,9 +6020,14 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
     else if (op == T_SYS_FS_RENAME || op == T_SYS_FS_COPY) {
         {
             const char *from = sa != 0 ? sa->data : "";
-            slot_t cap_err = t_sys_need(1, from);
-            if (cap_err != 0) {
-                return cap_err;
+            if (op == T_SYS_FS_COPY) {
+                const char *to = sb != 0 ? sb->data : "";
+                if (!t_sys_copy_guard(from, to, &err)) return err;
+            } else {
+                slot_t cap_err = t_sys_need(1, from);
+                if (cap_err != 0) {
+                    return cap_err;
+                }
             }
             char dst[T_SYS_PATH];
             if (t_sys_resolve_a(sa, path, &err, TS_FOLLOW) != 0) {

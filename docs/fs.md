@@ -32,12 +32,14 @@
 
 | 令牌 | 守卫的操作 |
 |---|---|
-| `read` | 读文本 / 读字节 / 打开 reader / `stat` / `exists` |
+| `read` | 读文本 / 读字节 / 打开 reader / `stat` / `exists` / 复制来源 |
 | `write` | 写文本 / 写字节 / 追加 / 原子写 / 打开 writer / 建目录 / 复制目标 / 重命名 / 建 symlink |
 | `delete` | `remove` / `remove_all` |
 | `traverse` | `walk` 列目录 |
 
 `fs.grant(cap)` / `fs.revoke(cap)` 接受 `read` / `write` / `delete` / `traverse` / `all`。未授权操作返回 `PermissionDenied`，且不改动文件。
+
+在 VM 和 Windows x64 自链接程序中，`fs.copy(from, to)` 先检查来源的 `read`，再检查目标的 `write`。未授权时不解析路径、不改动文件。对不含 NUL 的普通路径，`Sys.FsCopy` 的错误信封在 `path` 中保留首个未授权参数的原路径；两项都缺失时先报来源。两项都授予后仍须通过各自的路径检查。`fs.rename` 保留原来的写权限规则。
 
 ## 错误分类
 
