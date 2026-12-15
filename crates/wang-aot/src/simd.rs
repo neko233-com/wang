@@ -542,7 +542,7 @@ mod tests {
         use cranelift_codegen::control::ControlPlane;
         use cranelift_codegen::dominator_tree::DominatorTree;
         use cranelift_codegen::flowgraph::ControlFlowGraph;
-        use cranelift_codegen::ir::{Function, InstructionData, Opcode};
+        use cranelift_codegen::ir::{Function, InstructionData, Opcode, SourceLoc};
         use cranelift_codegen::{isa, Context};
         use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
 
@@ -630,14 +630,38 @@ mod tests {
             assert_eq!(body.dfg.insts[*finish].opcode(), Opcode::Return);
             assert_eq!(body.dfg.inst_args(*finish), [packed]);
 
+            // Tag the already checked live CLIF shuffle, not a replacement
+            // machine leaf. The baseline emitter supplies the exact range of
+            // instructions attributed to this mark, excluding other operations.
+            let mark = SourceLoc::new(0x5349_4d44);
+            assert!(body.layout.blocks().flat_map(|b| body.layout.block_insts(b))
+                .all(|inst| body.srcloc(inst) != mark));
+            body.set_srcloc(*shuffle, mark);
+
             let mut context = Context::for_function(body);
             let mut control = ControlPlane::default();
             let code = context.compile(baseline.as_ref(), &mut control).unwrap();
-            // PSHUFD xmm,xmm,imm8: identify the register-form mnemonic plus
-            // exact immediate in the tiny baseline-compiled real leaf.
-            assert_eq!(code.code_buffer().windows(5).filter(|b| {
-                b[..3] == [0x66, 0x0f, 0x70] && (b[3] & 0xc0) == 0xc0 && b[4] == expected_imm
-            }).count(), 1);
+            assert!(code.buffer.relocs().is_empty(), "unexpected relocation in leaf");
+            let tagged: Vec<_> = code.buffer.get_srclocs_sorted().iter()
+                .filter(|r| r.loc.is_abs() && r.loc.as_abs() == mark)
+                .collect();
+            let [range] = tagged.as_slice() else {
+                panic!("expected one baseline emission range tied to the actual shuffle");
+            };
+            let bytes = code.code_buffer()
+                .get(range.start as usize .. range.end as usize)
+                .expect("shuffle emission range belongs to the leaf");
+            // Decode the entire single tagged instruction. SSE2 PSHUFD has
+            // legacy 66 first, then optional REX.R/B (no W or X), 0F 70,
+            // register-register ModRM and the complete lane selector.
+            let (modrm, imm) = match bytes {
+                [0x66, 0x0f, 0x70, modrm, imm] => (*modrm, *imm),
+                [0x66, rex, 0x0f, 0x70, modrm, imm]
+                    if matches!(*rex, 0x41 | 0x44 | 0x45) => (*modrm, *imm),
+                _ => panic!("expected exactly one baseline register PSHUFD in its range: {bytes:02x?}"),
+            };
+            assert_eq!(modrm & 0xc0, 0xc0, "expected two registers, not memory");
+            assert_eq!(imm, expected_imm, "wrong packed lane order");
         }
 
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
