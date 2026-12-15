@@ -378,6 +378,8 @@ pub struct Vm<H: Host> {
     #[cfg(not(target_arch = "wasm32"))]
     scheduler: Option<crate::scheduler::SchedulerBinding>,
     #[cfg(not(target_arch = "wasm32"))]
+    ordinary_owner: Option<crate::scheduler::ordinary_ownership::Authority>,
+    #[cfg(not(target_arch = "wasm32"))]
     in_worker: bool,
     #[cfg(target_arch = "wasm32")]
     coroutines: VecDeque<WebCoroutine>,
@@ -424,6 +426,8 @@ impl<H: Host> Vm<H> {
             fs_grants: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             scheduler: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ordinary_owner: None,
             #[cfg(not(target_arch = "wasm32"))]
             in_worker: false,
             #[cfg(target_arch = "wasm32")]
@@ -472,6 +476,16 @@ impl<H: Host> Vm<H> {
     pub(crate) fn enter_task(&mut self, task_id: Option<i64>, flag: Arc<TaskCancellation>) {
         self.current_task = task_id;
         self.cancel_flag = Some(flag);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn enter_ordinary_worker(
+        &mut self,
+        owner: crate::scheduler::ordinary_ownership::Authority,
+    ) {
+        assert!(self.in_worker && self.ordinary_owner.is_none());
+        assert!(owner.worker_id().is_some_and(|id| self.current_task == Some(id)));
+        self.ordinary_owner = Some(owner);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1999,7 +2013,15 @@ impl<H: Host> Vm<H> {
                 return Err(RuntimeError::new(module, span, "no program loaded"));
             };
             let scheduler = self.ensure_scheduler();
-            let (task_id, flag) = crate::builtins::create_task_state(cancel, parent, scheduler.identity());
+            let reserved = match &self.ordinary_owner {
+                Some(owner) => Some(owner.reserve().ok_or_else(|| {
+                    RuntimeError::new(module, span, "ordinary task ownership is no longer active")
+                })?),
+                None => None,
+            };
+            let (task_id, flag, ordinary) = crate::builtins::create_ordinary_task_state(
+                cancel, parent, scheduler.identity(), reserved,
+            );
             scheduler.submit_task(
                 program,
                 target.module,
@@ -2008,6 +2030,7 @@ impl<H: Host> Vm<H> {
                 task_id,
                 flag,
                 fallible,
+                ordinary,
             );
             let _ = args;
             Ok(crate::builtins::task_object(task_id))
@@ -3189,6 +3212,8 @@ fn default_value(ty: &Type) -> Value {
 mod hot_snapshot;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod owned_workers;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod ordinary_ownership_tests;
 
 const MAX_HOT_DEPTH: usize = 32;
 const MAX_HOT_DEFAULTS: usize = 65_536;

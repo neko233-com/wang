@@ -332,7 +332,8 @@ struct TaskState {
     deadline_failure: Option<crate::ir::DeadlineFailure>,
     #[cfg(not(target_arch = "wasm32"))]
     waiters: HashMap<i64, Arc<ResumeRegistration>>,
-
+    #[cfg(not(target_arch = "wasm32"))]
+    ordinary_terminal: Option<crate::scheduler::ordinary_ownership::TerminalReceipt>,
 }
 
 pub(crate) struct TaskCancellation {
@@ -387,8 +388,46 @@ pub(crate) fn create_task_state(
     parent_id: Option<i64>,
     #[cfg(not(target_arch = "wasm32"))] scheduler: u64,
 ) -> (i64, Arc<TaskCancellation>) {
+    create_task_state_at(
+        next_task_id(),
+        token,
+        parent_id.and_then(task_record),
+        #[cfg(not(target_arch = "wasm32"))]
+        scheduler,
+        #[cfg(not(target_arch = "wasm32"))]
+        None,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn create_ordinary_task_state(
+    token: Option<Arc<AtomicBool>>,
+    parent_id: Option<i64>,
+    scheduler: u64,
+    reserved: Option<crate::scheduler::ordinary_ownership::Reservation>,
+) -> (i64, Arc<TaskCancellation>, Option<crate::scheduler::ordinary_ownership::BodyReceipt>) {
     let id = next_task_id();
     let parent = parent_id.and_then(task_record);
+    let linked_parent = parent_id.filter(|_| parent.is_some());
+    let (body, terminal) = match reserved {
+        Some(reserved) => {
+            let (body, terminal) = reserved.bind(id, linked_parent);
+            (Some(body), Some(terminal))
+        }
+        None => (None, None),
+    };
+    let (_, cancel) = create_task_state_at(id, token, parent, scheduler, terminal);
+    (id, cancel, body)
+}
+
+fn create_task_state_at(
+    id: i64,
+    token: Option<Arc<AtomicBool>>,
+    parent: Option<Arc<TaskSlot>>,
+    #[cfg(not(target_arch = "wasm32"))] scheduler: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    ordinary_terminal: Option<crate::scheduler::ordinary_ownership::TerminalReceipt>,
+) -> (i64, Arc<TaskCancellation>) {
     if let Some(parent) = &parent {
         parent.state.lock().expect("task state poisoned").children += 1;
     }
@@ -398,7 +437,12 @@ pub(crate) fn create_task_state(
         parent: parent.as_ref().map(|p| Arc::clone(&p.cancel)),
     });
     let slot = Arc::new(TaskSlot {
-        state: Mutex::new(TaskState { parent, ..TaskState::default() }),
+        state: Mutex::new(TaskState {
+            parent,
+            #[cfg(not(target_arch = "wasm32"))]
+            ordinary_terminal,
+            ..TaskState::default()
+        }),
         finished: Condvar::new(),
         cancel: Arc::clone(&cancel),
         #[cfg(not(target_arch = "wasm32"))]
@@ -433,6 +477,8 @@ pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadComplet
 fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState)) {
     let mut task = task_record(id);
     let mut child = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut ordinary_acks = Vec::new();
     while let Some(slot) = task {
         let mut state = slot.state.lock().expect("task state poisoned");
         if let Some(outcome) = child {
@@ -442,7 +488,7 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
             state.body_finished = true;
         }
         if !state.body_finished || state.children != 0 || state.terminal.is_some() {
-            return;
+            break;
         }
         let cancelled = slot.cancel.is_cancelled();
         if cancelled {
@@ -456,16 +502,28 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
         let parent = state.parent.take();
         #[cfg(not(target_arch = "wasm32"))]
         let waiters = std::mem::take(&mut state.waiters);
+        #[cfg(not(target_arch = "wasm32"))]
+        let ordinary_ack = state.ordinary_terminal.take();
         drop(state);
         slot.finished.notify_all();
         #[cfg(not(target_arch = "wasm32"))]
         for waiter in waiters.into_values() {
             waiter.resolve(Some(ResumeJoin::Terminal(outcome)));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ack) = ordinary_ack {
+            ordinary_acks.push((ack, outcome));
+        }
         // Only the child publishing its terminal result drops the parent's
         // ticket: no worker needs to park while its descendants execute.
         child = Some(outcome);
         task = parent;
+    }
+    // All waiter notifications and any structured parent cascade above
+    // retain their existing order. A body receipt alone is not terminal.
+    #[cfg(not(target_arch = "wasm32"))]
+    for (ack, outcome) in ordinary_acks {
+        ack.published(outcome);
     }
 }
 
