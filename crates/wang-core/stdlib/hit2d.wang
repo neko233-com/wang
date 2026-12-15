@@ -139,3 +139,77 @@ pub fn locate_rings(table: soa.Int32Table, x_col: int32, y_col: int32, first: in
     }
     return parity;
 }
+
+pub struct LayerPick {
+    region_row: int32;
+    hit: int32;
+}
+
+fn layer_pick(region_row: int32, hit: int32) -> LayerPick {
+    return new LayerPick { region_row: region_row, hit: hit };
+}
+
+fn pick_table_fits(table: soa.Int32Table, min_columns: int32) -> bool {
+    if (table.columns < min_columns || table.rows < 0 || table.rows > 536870911 / table.columns) {
+        return false;
+    }
+    return table.data.Len() == table.rows * table.columns * 4;
+}
+
+// Each region row contains (first vertex, vertex count, signed layer).
+// Its contour is independent; hit=2 remains a hit, not a tie-breaker.
+pub fn pick_layered(vertices: soa.Int32Table, x_col: int32, y_col: int32, regions: soa.Int32Table,
+    first_region: int32, region_count: int32, max_regions: int32, max_vertices: int32, query: Point) -> LayerPick {
+    if (!pick_table_fits(vertices, 2) || !pick_table_fits(regions, 3) || regions.columns != 3) {
+        return layer_pick(-1, -1);
+    }
+    if (x_col < 0 || y_col < 0 || x_col >= vertices.columns || y_col >= vertices.columns || x_col == y_col ||
+        first_region < 0 || region_count < 0 || first_region > regions.rows - region_count || max_regions < 0 || max_vertices < 0) {
+        return layer_pick(-1, -1);
+    }
+    if (region_count > max_regions) { return layer_pick(-1, -2); }
+
+    let end = first_region + region_count;
+    var row = first_region;
+    var remaining = max_vertices;
+    var over = false;
+    while (row < end) {
+        let start = regions.get(0, row);
+        let count = regions.get(1, row);
+        if (start < 0 || count < 3 || start > vertices.rows - count) { return layer_pick(-1, -1); }
+        // Overlapping spans still count their full size each time. Keep
+        // checking descriptors after exceeding the budget, without summing
+        // their potentially overflowing total or reading any geometry.
+        if (count > remaining) {
+            over = true;
+            remaining = 0;
+        } else {
+            remaining -= count;
+        }
+        row += 1;
+    }
+    if (over) { return layer_pick(-1, -2); }
+
+    var winner: int32 = -1;
+    var layer: int32 = 0;
+    var winning_hit: int32 = 0;
+    row = first_region;
+    while (row < end) {
+        let priority = regions.get(2, row);
+        // An equal layer cannot beat an earlier hit. Skip geometry only
+        // after admission and after actually finding that earlier hit.
+        if (winner < 0 || priority > layer) {
+            let start = regions.get(0, row);
+            let count = regions.get(1, row);
+            let hit = locate(vertices, x_col, y_col, start, count, count, query);
+            if (hit < 0) { return layer_pick(-1, hit); }
+            if (hit > 0) {
+                winner = row;
+                layer = priority;
+                winning_hit = hit;
+            }
+        }
+        row += 1;
+    }
+    return layer_pick(winner, winning_hit);
+}
