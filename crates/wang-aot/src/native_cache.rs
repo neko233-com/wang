@@ -65,6 +65,9 @@ pub(super) fn key(
     field(b"native-bin-self-link-without-plugins");
     field(store.image());
     field(origin.fingerprint());
+    if let Some(plan) = &compiler.root_plan {
+        plan.bind_compat_cache(&mut field);
+    }
     let isa = compiler.module.isa();
     field(isa.triple().to_string().as_bytes());
     field(format!("{:?}", compiler.call_conv).as_bytes());

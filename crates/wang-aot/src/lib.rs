@@ -50,6 +50,7 @@ mod native_case_tests;
 mod logging;
 mod ordinary_task;
 mod ordered;
+mod checked_root;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -1070,6 +1071,7 @@ struct AotCompiler<'a> {
     retained_by: BTreeMap<String, RetainedBy>,
     program: &'a CheckedProject,
     checked_leaf_workers: HashSet<&'a str>,
+    root_plan: Option<checked_root::RootPlan>,
     hosted_win64_leaf: bool,
     self_link_win64: bool,
     pruned_names: HashSet<String>,
@@ -1202,6 +1204,7 @@ impl<'a> AotCompiler<'a> {
             checked_leaf_workers,
             hosted_win64_leaf,
             self_link_win64: local_win64 && !hosted_win64_leaf,
+            root_plan: None,
             pruned_names,
             pruned_packages: packages.clone(),
             pruned_modules,
@@ -1229,6 +1232,8 @@ impl<'a> AotCompiler<'a> {
             .map(|key| program.functions[key].clone()).collect();
         // The same proof gates cached objects, tests and ordinary native builds.
         compiler.order_proofs = ordered::prove(&compiler)?;
+        // Prove the complete reachable image before declarations or cache lookup.
+        compiler.root_plan = checked_root::RootPlan::checked(&compiler)?;
         compiler.declare_functions()?;
         Ok(compiler)
     }
@@ -1372,6 +1377,9 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn compile(mut self) -> Result<(Vec<u8>, String, MetadataEvidence), String> {
+        if let Some(plan) = &self.root_plan {
+            plan.verify(&self)?;
+        }
         self.check_register_storage()?;
         let mut keys: Vec<_> = self.program.globals.values()
             .filter(|g| !self.pruned_modules.contains_key(&g.module))
