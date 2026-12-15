@@ -68,6 +68,56 @@ fn owner(objs: &[ObjIn], name: &str, at: usize, kind: &str) -> Result<Part, Stri
     owner.ok_or_else(|| format!("missing checked FS owner: {name}"))
 }
 
+// The shared scalar plan check can survive inlining. It is NOT a
+// provider, an import, or a reason to retain a section. Authenticate
+// against the same pinned ENTRY bytes, including dormant aliases.
+const VALIDATOR: &str = "wang_resume_valid_plan";
+fn validator_part(objs: &[ObjIn], entry: &[u8]) -> Result<Option<Part>, String> {
+    use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, SymbolKind};
+
+    let mut part = None;
+    for (oi, obj) in objs.iter().enumerate() {
+        for s in obj.symbols.iter().flatten().filter(|s| s.name == VALIDATOR) {
+            if oi != FS || s.class != 3 || s.section <= 0 || s.value != 0 || part.is_some() {
+                return Err("invalid or ambiguous local FS validator".into());
+            }
+            part = Some((oi, s.section as usize - 1));
+        }
+    }
+    let Some((oi, si)) = part else { return Ok(None) };
+    let sec = objs[oi].sections.get(si).ok_or("missing local FS validator section")?;
+    if map_section(&sec.name) != Some(".text") || sec.parent.is_some()
+        || sec.data.is_empty() || !sec.relocs.is_empty()
+    {
+        return Err("invalid local FS validator contribution".into());
+    }
+
+    // SymIn omits COFF types. Distinguish the actual local function from
+    // its section metadata, with no extra definitions, labels or data.
+    let file = object::File::parse(entry).map_err(|e| e.to_string())?;
+    let index = SectionIndex(si + 1);
+    let code = file.section_by_index(index).map_err(|e| e.to_string())?;
+    if code.kind() != SectionKind::Text {
+        return Err("local FS validator is not code".into());
+    }
+    let (mut function, mut metadata) = (false, false);
+    for s in file.symbols().filter(|s| s.section_index() == Some(index)) {
+        let name = s.name_bytes().map_err(|e| e.to_string())?;
+        if !s.is_local() || s.address() != code.address() {
+            return Err("misplaced local FS validator symbol".into());
+        }
+        match s.kind() {
+            SymbolKind::Text if !function && s.is_definition() && name == VALIDATOR.as_bytes() => {
+                function = true;
+            }
+            SymbolKind::Section if !metadata && name == sec.name.as_bytes() => metadata = true,
+            _ => return Err("shared local FS validator section".into()),
+        }
+    }
+    if !function || !metadata { return Err("incomplete local FS validator section".into()); }
+    Ok(part)
+}
+
 fn retained_text(name: &str, class: u8, oi: usize) -> bool {
     // Legacy static helpers can be inside an otherwise innocuous
     // contribution. No synchronous wait, fatal bridge or old scheduler.
@@ -99,6 +149,7 @@ pub(super) fn preflight(bytes: &[&[u8]; 6]) -> Result<Evidence, String> {
         owner(&objs, name, oi, ".text")?;
     }
 
+    let validator = validator_part(&objs, bytes[FS])?;
     let plan = reach::plan(&mut objs)?;
     for name in &plan.externals {
         if !allowed_external(name) {
@@ -120,6 +171,7 @@ pub(super) fn preflight(bytes: &[&[u8]; 6]) -> Result<Evidence, String> {
             if plan.live.contains(&(oi, si)) && map_section(&obj.sections[si].name) == Some(".text")
                 && !retained_text(&s.name, s.class, oi)
             {
+                if s.name == VALIDATOR && validator == Some((oi, si)) { continue; }
                 return Err(format!("disallowed retained support: {}", s.name));
             }
         }
