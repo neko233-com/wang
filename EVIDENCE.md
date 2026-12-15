@@ -761,6 +761,12 @@
 - 合齐三个变更条款后只运行一次共享 foundation strict：规范 SHA B4F0B56ED1F9189818F0CB22C8CC867D24799C415AC7990E56013548457D5934；真实进程 PID 49548，自然退出码 0、双 EOF、无残留；Job SHA F8EDFA1979C89AF64F2989A3EC2C32126E11AF446A3B6FDAE342F967AF13AF7D。仅局部 Windows 验证，没有跑整仓、跨平台或生产验收。
 - 当轮估算 72.74%，Windows 核心 93.22%，仍 7/25。语言、运行时、库及工具、验收文档分别上调 0.34、0.30、0.19、0.18 个百分点；不把有限的视图、数字或 IR 子集当完整契约。
 
+### Foshan · 恢复当前归档不重启、普通扩展参数进入冷启动检查
+
+- [归档恢复](openspec/changes/skip-installed-archive-restores/verification.md)原始源码 3b1c208。实际 Windows CLI PID 77628 拒绝不兼容候选，恢复当前归档字节保持普通和热状态计数，无安装或重启动作，随后装入真实不同包并退出。另有确定性观测用例核对待提交候选被恢复包替换、不同包装入后可换回以及非归档装入清除旧记录。2/2 与两项 strict，通过首轮；未声称 DLL、原生宿主或 watcher 线程 join。
+- [普通扩展参数](openspec/changes/prove-cold-extension-interface-arguments/verification.md)原始源码 bd04f039，实际 4 项扩展测试和 5 项直接调用对照，另两项 strict；只验证检查器，不执行 Wang 样本。普通、直接已解析调用使用同一操作数序列，未知转发仍不推断。
+- 中英文 README 和安装指南已区分历史公开 tag 与未发布的本地开发包。Windows 的实际安装、升级和回滚仍待 §10；这次未运行安装器或更改系统设置。当前按实际语言／运行时结果估算 72.85%、Windows 核心 93.44%，完整契约仍为 7/25。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。

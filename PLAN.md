@@ -1,10 +1,12 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 72.74% · Windows 核心估算 93.22% · 完整基础契约 7/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 72.85% · Windows 核心估算 93.44% · 完整基础契约 7/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
 ## 0. 总进度与验收口径
+
+**Foshan / Windows x64 热换回退和扩展参数检查：**[CLI 归档热换](openspec/changes/skip-installed-archive-restores/verification.md)区分磁盘看到的包和实际装入的包。实测同一进程拒绝不兼容包，恢复原包不重启入口、不重置计数，然后成功安装真正不同的新包；2/2。 [普通扩展方法的冷启动检查](openspec/changes/prove-cold-extension-interface-arguments/verification.md)采用实际受检参数顺序，按已证的接口接收者跟踪读取，不推定未知调用；9/9 检查器定向通过。两条证据各通过两项严格规范检查，不签收完整热换、非空性或任务契约。
 
 **Foshan / Windows x64 同一 CLI：**[独占写视图](openspec/changes/add-exclusive-packed-write-spans/verification.md)让局部 float32 列表只能通过有界窗口读取或写入，存活时原列表及别名均不可用；不扩展为通用借用。[定宽位移](openspec/changes/check-fixed-integer-shifts/verification.md)保留有符号、无符号原位宽和字面计数范围，拒绝不受证的动态计数。[共享原生区间](openspec/changes/execute-native-scalar-i64-range/verification.md)执行一个受检的有符号 int64 排他区间，保留原生取消检查位置；不包含 while、嵌套区间或带调用的循环。三项用同一个 Windows CLI 分别验证源码、无源码 ABI 2 冷包及独立 Win64 PE，输出各为 108、82、29 字节，三项变更及共享基础规范的严格校验通过。未新增完整契约勾选。
 
@@ -100,13 +102,13 @@
 
 | 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
-| Windows 语言语义、检查与可执行 IR | 22% | 91.71% |
-| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 94.67% |
+| Windows 语言语义、检查与可执行 IR | 22% | 91.88% |
+| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 94.94% |
 | Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 86.10% |
-| Windows 可复现门禁、性能、长稳及交付文档 | 10% | 92.66% |
+| Windows 可复现门禁、性能、长稳及交付文档 | 10% | 92.73% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 72.7413%；Windows 核心只取前两域，除以其合计权重 45%，得 93.2229%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）、P0 layout（Windows 当前支持的逻辑值布局）、P0 strings（Windows 公开受检字符串路径）及 P1 `const-eval` 与本地固定工程 `incremental`。其余 16 项 P0 与 2 项 P1 尚未整项签收。
+总进度为五域加权和 72.8478%；Windows 核心只取前两域，除以其合计权重 45%，得 93.4440%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）、P0 layout（Windows 当前支持的逻辑值布局）、P0 strings（Windows 公开受检字符串路径）及 P1 `const-eval` 与本地固定工程 `incremental`。其余 16 项 P0 与 2 项 P1 尚未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 
@@ -289,6 +291,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 
 ## 10. 发布签收
 
+- [ ] **Windows 安装路径分别验收**：在隔离环境验证独立 MSI 的实际安装／卸载与脚本升级／回滚；新开的 shell 核对首条 Get-Command wang、实际文件哈希和版本。分别验证缺少整个 SHA256SUMS 与比对错误都拒绝并保留现用版本。不能用解包、绝对路径打印或模拟执行代替。
 - [ ] 同一候选通过 PLAN §2 的具名契约、PLAN §4 的 L0–L3、PLAN §8 G1–G4 和 §9，以及正式冻结发布所需的三次干净完整复验；日常稳定批次不采用这个次数。
 - [ ] 五类 OS 分别验证承诺的 CLI/SDK 分发、源工程和真机输出。桌面 Windows MSVC、Linux static musl、Darwin 测应支持的 x64/ARM64；iOS/Android ARM64 真机。Linux 核静态，Windows 核净 PATH、自链接与插件；非当前平台不计门禁。
 - [ ] server/app/lib、显式 VM 包、插件、工作区、裁切、嵌入多实例和至少 27 库逐项签收；实验路径不计当前发行。
