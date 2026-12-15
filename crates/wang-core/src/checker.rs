@@ -443,10 +443,20 @@ struct CheckedTaskLeafSite {
     boolean: Option<ExprId>,
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Debug)]
+struct ArcTaskHandoffSite {
+    worker: String,
+    target: ExprId,
+    owner: ExprId,
+}
+
 #[derive(Clone, Debug)]
 pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, CheckedTaskLeafSite>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    arc_task_handoffs: HashMap<ExprId, ArcTaskHandoffSite>,
     byte_growth: HashMap<ExprId, crate::ownership::ByteGrowth>,
     tcp_send_windows: HashMap<ExprId, crate::ownership::TcpSendWindow>,
     direct_tcp_receives: HashSet<ExprId>,
@@ -566,6 +576,24 @@ impl CheckedProject {
         Some((&proof.worker, proof.link))
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn binds_arc_task_handoff(
+        &self, site: ExprId, args: &[Expr], actual_module: usize, actual_name: &str,
+    ) -> bool {
+        let Some(proof) = self.arc_task_handoffs.get(&site) else { return false };
+        let [target, owner] = args else { return false };
+        let Some(Res::FnRef { module, name }) = self.resolutions.get(target.id as usize) else { return false };
+        matches!(self.resolutions.get(site as usize), Some(Res::Builtin { name }) if name == "Task.Launch")
+            && target.id == proof.target && owner.id == proof.owner
+            && actual_module == *module && actual_name == name.as_str()
+            && matches!(self.resolutions.get(owner.id as usize), Some(Res::None))
+            && self.types.get(owner.id as usize).is_some_and(crate::arc_task_handoff::i64_arc)
+            && self.functions.get(&proof.worker).is_some_and(|worker| {
+                worker.key == proof.worker && worker.module == *module && worker.name == *name
+                    && crate::arc_task_handoff::signature(worker)
+            })
+    }
+
     /// The full checked order, before optional native pruning or VM hot-slot preservation.
     pub fn globals_in_initialization_order(&self) -> impl Iterator<Item = &GlobalDef> {
         self.global_initialization_keys.iter().map(|key| &self.globals[key])
@@ -670,6 +698,8 @@ pub(crate) fn check_with_watch_bodies(
         resume_target_operands: std::collections::BTreeSet::new(),
         deferred_async_deadlines: Vec::new(),
         checked_task_leaf_candidates: Vec::new(),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        arc_task_handoffs: HashMap::new(),
         byte_growth_requests: Vec::new(),
         tcp_send_window_requests: Vec::new(),
         direct_tcp_receives: HashSet::new(),
@@ -697,6 +727,8 @@ pub(crate) fn check_with_watch_bodies(
     let resume_target_operands = std::mem::take(&mut checker.resume_target_operands);
     let deferred_async_deadlines = std::mem::take(&mut checker.deferred_async_deadlines);
     let checked_task_leaf_candidates = std::mem::take(&mut checker.checked_task_leaf_candidates);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let arc_task_handoffs = std::mem::take(&mut checker.arc_task_handoffs);
     let byte_growth_requests = std::mem::take(&mut checker.byte_growth_requests);
     let tcp_send_window_requests = std::mem::take(&mut checker.tcp_send_window_requests);
     let mut project = checker.finish();
@@ -706,6 +738,13 @@ pub(crate) fn check_with_watch_bodies(
     }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        project.arc_task_handoffs = arc_task_handoffs.into_iter().filter(|(_, site)| {
+            project.functions.get(&site.worker)
+                .is_some_and(|worker| crate::arc_task_handoff::leaf(&project, worker))
+        }).collect();
     }
     let mut resume_errors = Vec::new();
     for mut root in resume_roots {
@@ -866,6 +905,8 @@ struct Checker {
     resume_target_operands: std::collections::BTreeSet<ExprId>,
     deferred_async_deadlines: Vec<(ExprId, usize, Span)>,
     checked_task_leaf_candidates: Vec<(ExprId, CheckedTaskLeafSite)>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    arc_task_handoffs: HashMap<ExprId, ArcTaskHandoffSite>,
     byte_growth_requests: Vec<(ExprId, usize, Span)>,
     tcp_send_window_requests: Vec<(ExprId, usize, Span)>,
     direct_tcp_receives: HashSet<ExprId>,
@@ -1876,6 +1917,8 @@ impl Checker {
         CheckedProject {
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            arc_task_handoffs: HashMap::new(),
             byte_growth: HashMap::new(),
             tcp_send_windows: HashMap::new(),
             direct_tcp_receives: self.direct_tcp_receives.clone(),
@@ -4573,6 +4616,27 @@ impl Checker {
         }
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn note_arc_task_handoff(&mut self, id: ExprId, args: &[Expr]) {
+        if self.in_global_init || self.async_depth != 0 {
+            return;
+        }
+        let [target, owner] = args else { return };
+        let (ExprKind::Ident(_), ExprKind::Ident(local)) = (&target.kind, &owner.kind) else { return };
+        if !matches!(self.resolutions.get(owner.id as usize), Some(Res::None))
+            || !self.types.get(owner.id as usize).is_some_and(crate::arc_task_handoff::i64_arc)
+            || !self.lookup_local(local).is_some_and(|binding| {
+                !binding.mutable && crate::arc_task_handoff::i64_arc(&binding.ty)
+            })
+        {
+            return;
+        }
+        let Some(Res::FnRef { module, name }) = self.resolutions.get(target.id as usize) else { return };
+        self.arc_task_handoffs.insert(id, ArcTaskHandoffSite {
+            worker: format!("m{module}::{name}"), target: target.id, owner: owner.id,
+        });
+    }
+
     fn check_builtin_module(&mut self, name: &str, span: Span) -> bool {
         if self.allowed.as_ref().is_some_and(|allowed| !allowed.contains(name)) {
             self.error_code(
@@ -5128,6 +5192,8 @@ impl Checker {
                 }
                 self.reject_explicit_task_target(args.first());
                 self.note_task_leaf(id, args, CheckedTaskLeafLink::Unlinked);
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                self.note_arc_task_handoff(id, args);
                 Type::Task
             }
             "Task.AfterMs" => {

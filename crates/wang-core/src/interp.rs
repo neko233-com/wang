@@ -126,6 +126,14 @@ enum Flow {
     Return(Value),
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskTransport {
+    Legacy,
+    ProducerOnly,
+    MoveArc,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum SendValue {
     Void,
@@ -423,6 +431,8 @@ pub struct Vm<H: Host> {
     ordinary_owner: Option<crate::scheduler::ordinary_ownership::Authority>,
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     producer_only_witness: Option<Vec<(i64, std::sync::Weak<crate::builtins::TaskSlot>)>>,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    task_arc_offer_witness: Option<Vec<(usize, std::sync::Weak<Mutex<crate::value::Shared>>)>>,
     #[cfg(not(target_arch = "wasm32"))]
     in_worker: bool,
     #[cfg(target_arch = "wasm32")]
@@ -476,6 +486,8 @@ impl<H: Host> Vm<H> {
             ordinary_owner: None,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             producer_only_witness: None,
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            task_arc_offer_witness: None,
             #[cfg(not(target_arch = "wasm32"))]
             in_worker: false,
             #[cfg(target_arch = "wasm32")]
@@ -1871,7 +1883,8 @@ impl<H: Host> Vm<H> {
                             let function = self.eval(module, scopes, target)?;
                             self.admit_builtin("Task.Launch", module, e.span)?;
                             self.launch_task_impl(
-                                module, function, Vec::new(), None, false, false, e.span, None, true,
+                                module, function, Vec::new(), None, false, false, e.span,
+                                None, TaskTransport::ProducerOnly,
                             )?;
                             return Ok(Flow::Normal);
                         }
@@ -2155,7 +2168,7 @@ impl<H: Host> Vm<H> {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             None,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            false,
+            TaskTransport::Legacy,
         )
     }
 
@@ -2171,7 +2184,7 @@ impl<H: Host> Vm<H> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         join: Option<ordinary_join::OrdinaryJoinPlan>,
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        producer_only: bool,
+        transport: TaskTransport,
     ) -> Result<Value, RuntimeError> {
         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         let Value::Fn(target) = function else {
@@ -2182,6 +2195,19 @@ impl<H: Host> Vm<H> {
             ));
         };
         let mut values = Vec::with_capacity(args.len());
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let args = if transport == TaskTransport::MoveArc {
+            let Ok([Value::Arc(owner)]) = <[Value; 1]>::try_from(args) else {
+                return Err(RuntimeError::new(module, span, "invalid checked Task Arc capture"));
+            };
+            // The evaluated lexical read already owns one strong reference.
+            // Transfer that exact owner to the ordinary job, retaining no
+            // source Value or extra Arc across the enqueue.
+            values.push(SendValue::Arc(owner));
+            Vec::new()
+        } else {
+            args
+        };
         for value in &args {
             values.push(
                 SendValue::from_value(value)
@@ -2217,7 +2243,7 @@ impl<H: Host> Vm<H> {
                 None => None,
             };
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            if producer_only {
+            if transport == TaskTransport::ProducerOnly {
                 let reservation = reserved.filter(|_| {
                     !scoped && !fallible && token.is_none() && join.is_none() && values.is_empty()
                 }).ok_or_else(|| RuntimeError::new(module, span, "missing owned Task producer reservation"))?;
@@ -2246,6 +2272,13 @@ impl<H: Host> Vm<H> {
                     task_id, flag, ordinary, self.profile_for_worker(), join,
                 );
                 return Ok(crate::builtins::task_object(task_id));
+            }
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if transport == TaskTransport::MoveArc {
+                if let Some(witness) = &mut self.task_arc_offer_witness {
+                    let [SendValue::Arc(offer)] = values.as_slice() else { unreachable!("checked Arc offer") };
+                    witness.push((Arc::strong_count(offer), Arc::downgrade(offer)));
+                }
             }
             scheduler.submit_task(
                 program,
@@ -2844,7 +2877,26 @@ impl<H: Host> Vm<H> {
                     // Proof includes this exact checked direct FnRef and arity.
                     let function = values.next().expect("checked ordinary Join function argument");
                     return self.launch_task_impl(
-                        module, function, values.collect(), None, false, false, span, Some(join), false,
+                        module, function, values.collect(), None, false, false, span,
+                        Some(join), TaskTransport::Legacy,
+                    );
+                }
+                let move_arc = direct_main && self.mocks.is_empty()
+                    && matches!(values.as_slice(), [Value::Fn(target), Value::Arc(_)] if
+                        self.project.as_deref().is_some_and(|project| {
+                            project.binds_arc_task_handoff(expr.id, plan.arguments(), target.module, &target.name)
+                        }))
+                    && self.ordinary_owner.as_ref().is_some_and(|owner| owner.is_fresh_global_free_entry());
+                if move_arc {
+                    // Keep ordinary argument evaluation and both admissions in
+                    // the original order. Do not enter call_builtin's cloning
+                    // path or move anything out of the caller's lexical slot.
+                    self.admit_builtin("Task.Launch", module, span)?;
+                    let mut values = values.into_iter();
+                    let function = values.next().expect("checked direct Task target");
+                    return self.launch_task_impl(
+                        module, function, values.collect(), None, false, false, span,
+                        None, TaskTransport::MoveArc,
                     );
                 }
                 crate::builtins::call_builtin(self, "Task.Launch", values, module, span)

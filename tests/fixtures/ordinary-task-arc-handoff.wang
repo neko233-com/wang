@@ -1,0 +1,13 @@
+fn read_capture(capture: Arc<int64>) {
+    Io.Println(capture.Get());
+}
+
+fn main() -> int32 {
+    let original: Arc<int64> = Arc.New(42);
+    let task = Task.Launch(read_capture, original);
+    Assert(task.Join());
+    Assert(task.IsCompleted());
+    AssertEq(original.Get(), 42);
+    Io.Println("caller kept its Arc");
+    return 0;
+}
