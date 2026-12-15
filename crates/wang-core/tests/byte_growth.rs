@@ -119,3 +119,30 @@ fn growth_uses_resolution_not_the_spelling_of_a_user_function() {
     assert!(matches!(&project.resolutions[init.id as usize], Res::Fn { name, .. } if name == "TryGrow"));
     assert!(!project.is_checked_byte_grow(project.entry, init));
 }
+
+#[test]
+fn resolved_simd_packet_keeps_growth_and_scoped_window_authority() {
+    let source = include_str!("../../../tests/f2-simd-owned-packet.test.wang");
+    let project = check(source).expect("no SIMD operation publishes the packet owner");
+    let function = &project.functions[&format!("m{}::encode_packet", project.entry)];
+    let body = executable_body(&project, function).unwrap().unwrap();
+    let authority_sites = body.executable_prefix().iter().filter_map(|statement| {
+        let Statement::Bind { init, .. } = &statement.op else { return None };
+        match &project.resolutions[init.id as usize] {
+            Res::Builtin { name } if name == "Bytes.TryGrow" => Some(("grow", init)),
+            Res::WriteWindow { module, writer }
+                if *module == project.entry && writer == "fill_stamp" => Some(("write", init)),
+            Res::ReadWindow { module, reader }
+                if *module == project.entry && reader == "stamp_total" => Some(("read", init)),
+            _ => None,
+        }
+    }).collect::<Vec<_>>();
+    let [("grow", grow), ("write", _), ("read", _)] = authority_sites.as_slice() else {
+        panic!("expected growth and then the two exact scoped windows")
+    };
+    assert!(project.is_checked_byte_grow(project.entry, grow));
+    let detached = (**grow).clone();
+    assert!(!project.is_checked_byte_grow(project.entry, &detached));
+    let diagnostics = ownership::check(&project);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}

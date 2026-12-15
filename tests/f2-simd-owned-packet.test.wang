@@ -1,0 +1,53 @@
+// An owned tile packet is edited in place, grown, then updated by a scoped writer.
+fn fill_stamp(var tail: memview) -> int32 {
+    tail[0] = 0x38;
+    tail[1] = 0x4e;
+    tail[2] = 0x21;
+    return tail[2];
+}
+
+fn stamp_total(tail: memview) -> int32 {
+    return tail[0] + tail[1] + tail[2];
+}
+
+fn encode_packet() {
+    let packet = Bytes.New(18);
+    packet[0] = 0xa7;
+    packet[17] = 0xe3;
+
+    // Identical raw words as signed integer lanes and as binary32 lanes:
+    // negative zero, 1.0, smallest subnormal, -2.0.
+    let words = Simd.Int32x4(-2147483648, 1065353216, 1, -1073741824);
+    Simd.Store(packet, 1, words);
+    let as_float = Simd.LoadFloat32(packet, 1);
+    Assert(Simd.Float32x4ToRawBits(as_float) == words);
+    Simd.StoreFloat32(packet, 1, as_float);
+
+    let i_prefix = Simd.LoadInt32Tail(packet, 1, 3);
+    Assert(i_prefix == Simd.Int32x4(-2147483648, 1065353216, 1, 0));
+    Simd.StoreInt32Tail(packet, 1, 3, i_prefix);
+    let f_prefix = Simd.LoadFloat32Tail(packet, 5, 2);
+    Assert(Simd.Float32x4ToRawBits(f_prefix) == Simd.Int32x4(1065353216, 1, 0, 0));
+    Simd.StoreFloat32Tail(packet, 5, 2, f_prefix);
+    Assert(Simd.Load(packet, 1) == words);
+
+    let grew = Bytes.TryGrow(packet, 25);
+    Assert(grew);
+    AssertEq(packet.Len(), 25);
+    AssertEq(packet[0], 0xa7);
+    AssertEq(packet[17], 0xe3);
+    Assert(Simd.Load(packet, 1) == words);
+    for i in 18..25 {
+        AssertEq(packet[i], 0);
+    }
+
+    let written = Bytes.WithWriteWindow(packet, 18, 21, fill_stamp);
+    AssertEq(written, 0x21);
+    let confirmed = Bytes.WithReadWindow(packet, 18, 21, stamp_total);
+    AssertEq(confirmed, 167);
+    Io.Println(Crypto.HexEncode(packet));
+}
+
+fn main() {
+    encode_packet();
+}
