@@ -21,6 +21,7 @@ use wang_core::Vm;
 #[cfg(test)]
 mod library_profile_tests;
 mod bundle;
+mod build_plan;
 mod hot_session;
 mod inspect;
 mod native_test;
@@ -217,6 +218,9 @@ enum Command {
         /// Build every member of the surrounding `wang.project.toml` workspace.
         #[arg(long)]
         all: bool,
+        /// Report checked local workspace routing without building (requires --all and --out).
+        #[arg(long)]
+        plan: bool,
         /// Select a named `[modules.profiles]` entry for module gating.
         #[arg(long)]
         profile: Option<String>,
@@ -493,18 +497,26 @@ fn main() {
             mode,
             no_plugins,
             all,
+            plan,
             profile,
             error_format,
-        } => cmd_build(
-            &path,
-            &target,
-            out.as_deref(),
-            &mode,
-            !no_plugins,
-            all,
-            profile.as_deref(),
-            &error_format,
-        ),
+        } => {
+            if plan {
+                exit(build_plan::run(
+                    &path, &target, out.as_deref(), &mode, !no_plugins, all, profile.as_deref(),
+                ));
+            }
+            cmd_build(
+                &path,
+                &target,
+                out.as_deref(),
+                &mode,
+                !no_plugins,
+                all,
+                profile.as_deref(),
+                &error_format,
+            )
+        }
         Command::Pprof { path, top, json, sample_rate } => {
             cmd_pprof(&path, top, json, sample_rate)
         }
