@@ -5,5 +5,5 @@
 
 ## 2. Verification
 
-- [ ] Run `cargo test --locked --offline -j2 -p wang-core --test subset_conditions -- --test-threads=1`. Do not evaluate the snippets.
-- [ ] Run `openspec validate align-subset-condition-parens --strict` and `openspec validate selfhost-subset --type spec --strict`.
+- [x] Run `cargo test --locked --offline -j2 -p wang-core --test subset_conditions -- --test-threads=1`. Do not evaluate the snippets.
+- [x] Run `openspec validate align-subset-condition-parens --strict` and `openspec validate selfhost-subset --type spec --strict`.
