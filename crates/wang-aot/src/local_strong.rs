@@ -94,15 +94,21 @@ impl Plan {
         } else {
             None
         };
+        let result_pair = if output.is_some() && unsigned.is_none() && nested.is_none() {
+            result::linear_pair(body)
+        } else {
+            None
+        };
+        let required_result_binds = if result_pair.is_some() { 2 } else { 1 };
         let mut scan = Scan {
-            p, module: f.module, output, result_binds: 0, locals: vec![], plan: Plan::default(),
+            p, module: f.module, output, result_binds: 0, result_pair, locals: vec![], plan: Plan::default(),
             unsigned, unsigned_checked: false, nested, nested_checked: false,
         };
         scan.block(source, body, RangeContext::Outside)?;
         // Not a worker reachability certificate. Exclude images with possible
         // task/callback dispatch rather than inferring provenance from a name.
         if scan.plan.writes.is_empty()
-            || (output.is_some() && scan.result_binds != 1)
+            || (output.is_some() && scan.result_binds != required_result_binds)
             || (unsigned.is_some() && !scan.unsigned_checked)
             || (nested.is_some() && !scan.nested_checked)
             || p.resolutions.iter().any(|r| matches!(r, Res::FnRef { .. })
@@ -124,6 +130,7 @@ struct Scan<'a> {
     module: usize,
     output: Option<InlineSum>,
     result_binds: usize,
+    result_pair: Option<[ExprId; 2]>,
     locals: Vec<(&'a str, ExprId, bool)>,
     plan: Plan,
     unsigned: Option<UnsignedRange>,
