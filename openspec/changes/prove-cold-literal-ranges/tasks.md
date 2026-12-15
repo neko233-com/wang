@@ -5,5 +5,5 @@
 
 ## 2. Verification
 
-- [ ] Run only the four test cases under `checker::initialization::root_proof::ranges::tests::`; no fixture executes Wang source.
-- [ ] Validate this change and canonical `language-core` in strict mode.
+- [x] Run only the four test cases under `checker::initialization::root_proof::ranges::tests::`; no fixture executes Wang source.
+- [x] Validate this change and canonical `language-core` in strict mode.
