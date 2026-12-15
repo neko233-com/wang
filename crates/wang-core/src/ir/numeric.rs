@@ -255,8 +255,9 @@ pub fn float_remainder(dividend: f64, divisor: f64) -> f64 {
 }
 
 
-/// Exact binary64 result of a checked Math.Pow on a normal base ±2^e and an
-/// integer exponent within ±2048. A miss keeps the backend's existing pow.
+/// Deterministic part of checked binary64 Math.Pow: IEEE special operands,
+/// the real domain of negative finite bases, and every integral exponent of
+/// an exact power of two. Other finite inputs retain the backend's pow.
 pub struct DyadicFloat64Pow;
 
 impl DyadicFloat64Pow {
@@ -265,57 +266,171 @@ impl DyadicFloat64Pow {
     pub const SIGN_BIT: u64 = !F64_MAGNITUDE_BITS;
     pub const BIAS: i64 = 1023;
     pub const SPECIAL_EXP_FIELD: i64 = (F64_INFINITY_BITS >> Self::FRACTION_WIDTH) as i64;
-    pub const MIN_NONZERO_POWER_BITS: u64 = (Self::BIAS as u64) << Self::FRACTION_WIDTH;
-    // 2048 = 2^11. These positive words order exactly by signed-free magnitude.
-    pub const MAX_NONZERO_POWER_BITS: u64 = ((Self::BIAS + 11) as u64) << Self::FRACTION_WIDTH;
+    pub const ONE_BITS: u64 = (Self::BIAS as u64) << Self::FRACTION_WIDTH;
+    pub const MIN_NONZERO_POWER_BITS: u64 = Self::ONE_BITS;
+    // 2048 exceeds the magnitude of every finite nonzero result exponent.
+    pub const MAX_PRODUCT_POWER_BITS: u64 = ((Self::BIAS + 11) as u64) << Self::FRACTION_WIDTH;
+    pub const MAX_NONZERO_POWER_BITS: u64 = Self::MAX_PRODUCT_POWER_BITS;
+    // At and above 2^53 every representable finite binary64 integer is even.
+    pub const FIRST_EVEN_ONLY_POWER_BITS: u64 = ((Self::BIAS + 53) as u64) << Self::FRACTION_WIDTH;
     pub const IMPLICIT_BIT: u64 = 1 << Self::FRACTION_WIDTH;
     pub const POWER_SHIFT_BASE: i64 = Self::BIAS + Self::FRACTION_WIDTH;
     pub const MIN_NORMAL_EXP: i64 = 1 - Self::BIAS;
-    pub const MAX_NORMAL_EXP: i64 = Self::SPECIAL_EXP_FIELD - 1 - Self::BIAS;
+    pub const MAX_NORMAL_EXP: i64 = Self::BIAS;
     pub const MIN_SUBNORMAL_EXP: i64 = Self::MIN_NORMAL_EXP - Self::FRACTION_WIDTH;
 
-    pub fn evaluate(base: f64, power: f64) -> Option<f64> {
-        let bits = base.to_bits();
-        let field = ((bits & F64_INFINITY_BITS) >> Self::FRACTION_WIDTH) as i64;
-        if bits & Self::FRACTION_MASK != 0 || field == 0 || field == Self::SPECIAL_EXP_FIELD {
+    /// If the power is integral, return its parity and a signed exponent only
+    /// when small enough to multiply by a binary64 base exponent.
+    fn integer_power(bits: u64) -> Option<(bool, Option<i64>)> {
+        let magnitude = bits & F64_MAGNITUDE_BITS;
+        if magnitude == 0 {
+            return Some((false, Some(0)));
+        }
+        if !(Self::ONE_BITS..F64_INFINITY_BITS).contains(&magnitude) {
             return None;
         }
-        let power_bits = power.to_bits();
-        let abs_power = power_bits & F64_MAGNITUDE_BITS;
-        let n = if abs_power == 0 {
-            0 // either signed zero is an integer exponent
-        } else {
-            if !(Self::MIN_NONZERO_POWER_BITS..=Self::MAX_NONZERO_POWER_BITS).contains(&abs_power) {
-                return None;
-            }
-            // The admitted raw magnitude has exponent 0..11, hence shift 41..52.
-            let shift = Self::POWER_SHIFT_BASE - (abs_power >> Self::FRACTION_WIDTH) as i64;
-            let significand = Self::IMPLICIT_BIT | (abs_power & Self::FRACTION_MASK);
-            let whole = significand >> shift;
-            if (whole << shift) != significand {
-                return None; // not an integer: some fractional bits were lost
-            }
-            if power_bits & Self::SIGN_BIT != 0 {
+        if magnitude >= Self::FIRST_EVEN_ONLY_POWER_BITS {
+            return Some((false, None));
+        }
+        // The guard admits unbiased exponents 0..52, so the shift is 0..52.
+        let shift = Self::POWER_SHIFT_BASE - (magnitude >> Self::FRACTION_WIDTH) as i64;
+        let significand = Self::IMPLICIT_BIT | (magnitude & Self::FRACTION_MASK);
+        let whole = significand >> shift;
+        if (whole << shift) != significand {
+            return None;
+        }
+        let bounded = (magnitude <= Self::MAX_PRODUCT_POWER_BITS).then(|| {
+            if bits & Self::SIGN_BIT != 0 {
                 -(whole as i64)
             } else {
                 whole as i64
             }
-        };
+        });
+        Some((whole & 1 != 0, bounded))
+    }
 
-        // The product lives well inside i64 (|e| <= 1023, |n| <= 2048).
-        let k = (field - Self::BIAS) * n;
-        let magnitude = if k > Self::MAX_NORMAL_EXP {
+    /// Encode 2^exponent without FP arithmetic, rounding exactly half a
+    /// minimum subnormal to even (zero) and saturating distant exponents.
+    fn encode_exponent(exponent: i64) -> u64 {
+        if exponent > Self::MAX_NORMAL_EXP {
             F64_INFINITY_BITS
-        } else if k >= Self::MIN_NORMAL_EXP {
-            ((k + Self::BIAS) as u64) << Self::FRACTION_WIDTH
-        } else if k >= Self::MIN_SUBNORMAL_EXP {
-            1_u64 << (k - Self::MIN_SUBNORMAL_EXP)
+        } else if exponent >= Self::MIN_NORMAL_EXP {
+            ((exponent + Self::BIAS) as u64) << Self::FRACTION_WIDTH
+        } else if exponent >= Self::MIN_SUBNORMAL_EXP {
+            1_u64 << (exponent - Self::MIN_SUBNORMAL_EXP)
         } else {
-            // Exactly half a minimum subnormal rounds to even (zero).
-            // Below half also rounds to zero.
+            0
+        }
+    }
+
+    pub fn evaluate(base: f64, power: f64) -> Option<f64> {
+        Self::evaluate_bits(base.to_bits(), power.to_bits()).map(f64::from_bits)
+    }
+
+    fn evaluate_bits(base: u64, power: u64) -> Option<u64> {
+        let magnitude = base & F64_MAGNITUDE_BITS;
+        let power_magnitude = power & F64_MAGNITUDE_BITS;
+        let negative_power = power & Self::SIGN_BIT != 0;
+        if power_magnitude == 0 || base == Self::ONE_BITS {
+            return Some(Self::ONE_BITS);
+        }
+        if magnitude > F64_INFINITY_BITS || power_magnitude > F64_INFINITY_BITS {
+            return Some(F64_QUIET_NAN_BITS);
+        }
+        if power_magnitude == F64_INFINITY_BITS {
+            return Some(if magnitude == Self::ONE_BITS {
+                Self::ONE_BITS
+            } else if (magnitude > Self::ONE_BITS) ^ negative_power {
+                F64_INFINITY_BITS
+            } else {
+                0
+            });
+        }
+
+        let integral = Self::integer_power(power);
+        let sign = if integral.is_some_and(|(odd, _)| odd) {
+            base & Self::SIGN_BIT
+        } else {
             0
         };
-        let sign = if n & 1 != 0 { bits & Self::SIGN_BIT } else { 0 };
-        Some(f64::from_bits(sign | magnitude))
+        if magnitude == 0 || magnitude == F64_INFINITY_BITS {
+            let infinity = (magnitude == F64_INFINITY_BITS) ^ negative_power;
+            return Some(sign | if infinity { F64_INFINITY_BITS } else { 0 });
+        }
+        if integral.is_none() && base & Self::SIGN_BIT != 0 {
+            return Some(F64_QUIET_NAN_BITS);
+        }
+        let (_, bounded) = integral?;
+        let field = (magnitude >> Self::FRACTION_WIDTH) as i64;
+        let fraction = magnitude & Self::FRACTION_MASK;
+        let base_exponent = if field == 0 && fraction.is_power_of_two() {
+            Self::MIN_SUBNORMAL_EXP + i64::from(fraction.trailing_zeros())
+        } else if field != 0 && fraction == 0 {
+            field - Self::BIAS
+        } else {
+            return None;
+        };
+        let exponent = match bounded {
+            // At most 1074 * 2048; larger powers are never converted.
+            Some(n) => base_exponent * n,
+            None if base_exponent == 0 => 0,
+            None if (base_exponent > 0) ^ negative_power => Self::MAX_NORMAL_EXP + 1,
+            None => Self::MIN_SUBNORMAL_EXP - 1,
+        };
+        Some(sign | Self::encode_exponent(exponent))
+    }
+}
+
+#[cfg(test)]
+mod pow_tests {
+    use super::{DyadicFloat64Pow as Pow, F64_QUIET_NAN_BITS};
+
+    #[test]
+    fn checked_dynamic_pow_exact_binary64_domain() {
+        let tiny = f64::from_bits(1);
+        let min_normal = f64::from_bits(1_u64 << 52);
+        let sign = Pow::SIGN_BIT;
+        let infinity = f64::INFINITY.to_bits();
+        let one = 1.0_f64.to_bits();
+        let table = [
+            (-2.0, f64::INFINITY, infinity),
+            (-2.0, f64::NEG_INFINITY, 0),
+            (-0.5, f64::INFINITY, 0),
+            (-0.5, f64::NEG_INFINITY, infinity),
+            (-1.0, f64::INFINITY, one),
+            (f64::NEG_INFINITY, 0.5, infinity),
+            (f64::NEG_INFINITY, -0.5, 0),
+            (f64::NEG_INFINITY, 3.0, sign | infinity),
+            (-0.0, -3.0, sign | infinity),
+            (-0.0, 2.0, 0),
+            (-0.0, 3.0, sign),
+            (f64::NAN, -0.0, one),
+            (1.0, f64::NAN, one),
+            (-2.0, f64::NAN, F64_QUIET_NAN_BITS),
+            (-2.0, 0.5, F64_QUIET_NAN_BITS),
+            (tiny, 1.0, 1),
+            (-tiny, 1.0, sign | 1),
+            (-tiny, -1.0, sign | infinity),
+            (min_normal, 1.0, 1_u64 << 52),
+            (-0.5, 1073.0, sign | 2),
+            (-0.5, 1074.0, 1),
+            (-0.5, 1075.0, sign),
+            (-2.0, 2049.0, sign | infinity),
+            (-2.0, 9_007_199_254_740_991.0, sign | infinity),
+            (-0.5, 9_007_199_254_740_992.0, 0),
+            (-1.0, 9_007_199_254_740_991.0, (-1.0_f64).to_bits()),
+            (-1.0, f64::MAX, one),
+        ];
+        for (base, exponent, bits) in table {
+            assert_eq!(
+                Pow::evaluate(base, exponent).map(f64::to_bits),
+                Some(bits),
+                "{base:?}^{exponent:?}",
+            );
+        }
+        assert_eq!(Pow::evaluate(3.0, 2.0), None);
+        assert_eq!(Pow::evaluate(-3.0, 3.0), None);
+        assert_eq!(Pow::evaluate(2.0, 0.5), None);
+        assert_eq!(Pow::evaluate(f64::from_bits(3), 2.0), None);
     }
 }
