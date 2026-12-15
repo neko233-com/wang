@@ -421,6 +421,8 @@ pub struct Vm<H: Host> {
     scheduler: Option<crate::scheduler::SchedulerBinding>,
     #[cfg(not(target_arch = "wasm32"))]
     ordinary_owner: Option<crate::scheduler::ordinary_ownership::Authority>,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    producer_only_witness: Option<Vec<(i64, std::sync::Weak<crate::builtins::TaskSlot>)>>,
     #[cfg(not(target_arch = "wasm32"))]
     in_worker: bool,
     #[cfg(target_arch = "wasm32")]
@@ -472,6 +474,8 @@ impl<H: Host> Vm<H> {
             scheduler: None,
             #[cfg(not(target_arch = "wasm32"))]
             ordinary_owner: None,
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            producer_only_witness: None,
             #[cfg(not(target_arch = "wasm32"))]
             in_worker: false,
             #[cfg(target_arch = "wasm32")]
@@ -1850,6 +1854,29 @@ impl<H: Host> Vm<H> {
                 Ok(Flow::Normal)
             }
             Statement::Evaluate(e) => {
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if self.publication_phase == PublicationPhase::OneShotMain && self.call_depth == 1
+                    && !self.in_worker && self.current_task.is_none() && self.mocks.is_empty()
+                {
+                    let target = self.project.as_deref().and_then(|project| {
+                        root_eligibility::discarded_task_target(project, e)
+                    });
+                    if let Some(target) = target {
+                        let ExprKind::Ident(name) = &target.kind else { unreachable!("checked named Task leaf") };
+                        if !scopes.iter().any(|scope| scope.contains_key(name))
+                            && self.ordinary_owner.as_ref().is_some_and(|owner| owner.is_fresh_global_free_entry())
+                        {
+                            // Same target evaluation and builtin/worker guards
+                            // as plain Task.Launch, without admitting an observer.
+                            let function = self.eval(module, scopes, target)?;
+                            self.admit_builtin("Task.Launch", module, e.span)?;
+                            self.launch_task_impl(
+                                module, function, Vec::new(), None, false, false, e.span, None, true,
+                            )?;
+                            return Ok(Flow::Normal);
+                        }
+                    }
+                }
                 self.eval(module, scopes, e)?;
                 Ok(Flow::Normal)
             }
@@ -2127,6 +2154,8 @@ impl<H: Host> Vm<H> {
             module, function, args, token, scoped, fallible, span,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             None,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            false,
         )
     }
 
@@ -2141,6 +2170,8 @@ impl<H: Host> Vm<H> {
         span: Span,
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         join: Option<ordinary_join::OrdinaryJoinPlan>,
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        producer_only: bool,
     ) -> Result<Value, RuntimeError> {
         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         let Value::Fn(target) = function else {
@@ -2185,6 +2216,24 @@ impl<H: Host> Vm<H> {
                 })?),
                 None => None,
             };
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if producer_only {
+                let reservation = reserved.filter(|_| {
+                    !scoped && !fallible && token.is_none() && join.is_none() && values.is_empty()
+                }).ok_or_else(|| RuntimeError::new(module, span, "missing owned Task producer reservation"))?;
+                let (task_id, flag, ordinary) =
+                    crate::builtins::create_producer_only_task_state(scheduler.identity(), reservation);
+                #[cfg(test)]
+                if let Some(witness) = &mut self.producer_only_witness {
+                    let weak = crate::builtins::probe_task_slot_weak(task_id).expect("producer just inserted");
+                    witness.push((task_id, weak));
+                }
+                scheduler.submit_task(
+                    program, target.module, target.name.clone(), values,
+                    task_id, flag, false, ordinary, self.profile_for_worker(),
+                );
+                return Ok(Value::Void);
+            }
             let (task_id, flag, ordinary) = crate::builtins::create_owned_task_state(
                 cancel, parent, scheduler.identity(), reserved,
                 crate::scheduler::ordinary_ownership::Route::Ordinary,
@@ -2795,7 +2844,7 @@ impl<H: Host> Vm<H> {
                     // Proof includes this exact checked direct FnRef and arity.
                     let function = values.next().expect("checked ordinary Join function argument");
                     return self.launch_task_impl(
-                        module, function, values.collect(), None, false, false, span, Some(join),
+                        module, function, values.collect(), None, false, false, span, Some(join), false,
                     );
                 }
                 crate::builtins::call_builtin(self, "Task.Launch", values, module, span)

@@ -335,5 +335,43 @@ fn known_leaf_method(receiver: &Type, name: &str) -> bool {
     }
 }
 
+// Called only for the checked `Statement::Evaluate` of the active fresh
+// root. A worker reloads the whole project after enter_task, so check the
+// graph's global set, not just the body or its own module.
+pub(super) fn discarded_task_target<'e>(project: &CheckedProject, call: &'e Expr) -> Option<&'e Expr> {
+    if !project.globals.is_empty() || project.types.get(call.id as usize) != Some(&Type::Task)
+        || project.checked_task_leaf(call.id).is_some()
+    {
+        return None;
+    }
+    let ExprKind::Call { args, .. } = &call.kind else { return None };
+    let [target] = args.as_slice() else { return None };
+    let plan = Call::lower(call, project.resolutions.get(call.id as usize)?)?;
+    if !matches!(plan.target, CallTarget::Builtin("Task.Launch"))
+        || !matches!(plan.arguments(), [exact] if std::ptr::eq(exact, target))
+    {
+        return None;
+    }
+    let ExprKind::Ident(ident) = &target.kind else { return None };
+    let Res::FnRef { module, name } = project.resolutions.get(target.id as usize)? else { return None };
+    if ident != name {
+        return None;
+    }
+    let key = format!("m{module}::{name}");
+    let function = project.functions.get(&key)?;
+    if function.key != key || function.module != *module || function.name != *name
+        || !function.params.is_empty() || function.ret != Type::Void || function.is_async
+        || function.is_extern || function.is_specialization_template()
+        || !function.type_params.is_empty() || function.generic_instance.is_some()
+    {
+        return None;
+    }
+    let body = executable_body(project, function).ok().flatten()?;
+    // Deliberately accept only an empty body / bare void return, even
+    // checking unreachable instructions. No host call, nested producer,
+    // dynamic target, resource-bearing local or re-entry can see its ID.
+    body.instructions.iter().all(|ins| matches!(&ins.op, Statement::Return(None))).then_some(target)
+}
+
 #[cfg(test)]
 mod tests;
