@@ -5,7 +5,7 @@
 
 ## 2. Windows
 
-- [ ] 2.1 Verify typed refusal before body entry or replacement and healthy prior calls.
-- [ ] 2.2 Verify dynamic and nested refusal without new handles; retain ordinary class, JSON and list behavior.
-- [ ] 2.3 Verify a real resource never enters a host callback and the unsupported result contract is refused before dispatch.
-- [ ] 2.4 Validate the scoped specification.
+- [x] 2.1 Verify typed refusal before body entry or replacement and healthy prior calls.
+- [x] 2.2 Verify dynamic and nested refusal without new handles; retain ordinary class, JSON and list behavior.
+- [x] 2.3 Verify a real resource never enters a host callback and the unsupported result contract is refused before dispatch.
+- [x] 2.4 Validate the scoped specification.
