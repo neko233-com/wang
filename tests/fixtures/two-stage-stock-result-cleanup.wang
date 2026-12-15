@@ -1,0 +1,46 @@
+fn prepare(permit: bool, captured: int64) -> Result<int64, int32> {
+    if (permit) {
+        return Result.Ok(captured);
+    }
+    return Result.Err(-17);
+}
+
+fn apply(permit: bool, amount: int64) -> Result<int64, int32> {
+    if (permit) {
+        return Result.Ok(amount);
+    }
+    return Result.Err(-31);
+}
+
+// Recovery before the replacement and after the inner allocation is different.
+fn update_stock(allow_prepare: bool, allow_apply: bool) -> Result<int64, int32> {
+    var stock: Arc<int64> = Arc.New(5000000000);
+    let previous = stock.Downgrade();
+    let prepared = Result.Try(prepare(allow_prepare, stock.Get()));
+    stock = Arc.New(7000000000);
+    AssertEq(previous.StrongCount(), 0);
+    {
+        let reservation: Rc<int64> = Rc.New(4000000000);
+        let applied = Result.Try(apply(allow_apply, stock.Get() + reservation.Get()));
+        return Result.Ok(applied + (prepared - 5000000000) + 23);
+    }
+}
+
+fn outcome(value: Result<int64, int32>) -> int64 {
+    return match (value) {
+        Result.Ok(amount) => amount,
+        Result.Err(code) => code as int64,
+    };
+}
+
+fn main() {
+    let no_preparation = outcome(update_stock(false, true));
+    let no_application = outcome(update_stock(true, false));
+    let complete = outcome(update_stock(true, true));
+    AssertEq(no_preparation, -17);
+    AssertEq(no_application, -31);
+    AssertEq(complete, 11000000023);
+    Io.Println(no_preparation);
+    Io.Println(no_application);
+    Io.Println(complete);
+}
