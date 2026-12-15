@@ -1,0 +1,35 @@
+enum GateEvent {
+    Pending(),
+    Unlocked(bool),
+    Impact(int32),
+}
+
+fn gate_path() -> string {
+    Io.Println(10);
+    return "spawn:blue";
+}
+
+fn gate_rule() -> string {
+    Io.Println(20);
+    return "spawn:";
+}
+
+fn action_code(event: GateEvent) -> int32 {
+    return match (event) {
+        GateEvent.Unlocked(flag) if (flag) => 100,
+        GateEvent.Unlocked(_) => -100,
+        GateEvent.Impact(amount) => amount,
+        GateEvent.Pending() => 0,
+    };
+}
+
+fn main() {
+    let opened = GateEvent.Unlocked(gate_path().StartsWith(gate_rule()));
+    let blocked = GateEvent.Unlocked("blocked:blue".StartsWith("spawn:"));
+    let knockback: int32 = -7;
+    Io.Println(action_code(opened));
+    Io.Println(action_code(blocked));
+    Io.Println(action_code(GateEvent.Unlocked(true)));
+    Io.Println(action_code(GateEvent.Impact(knockback)));
+    Io.Println(action_code(GateEvent.Pending()));
+}
