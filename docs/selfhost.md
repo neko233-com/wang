@@ -22,10 +22,11 @@ stmt      := ("let" | "var") IDENT "=" expr ";"
            | IDENT ("=" | "+=" | "-=" | "*=" | "/=" | "%=") expr ";"
            | ("break" | "continue") ";"
            | "return" expr ";"
-           | "if" "(" expr ")" block [ "else" block ]
+           | if_stmt
            | "while" "(" expr ")" block
            | "fn" IDENT "(" [ IDENT { "," IDENT } ] ")" block
            | expr [ ";" ]
+if_stmt   := "if" "(" expr ")" block [ "else" ( block | if_stmt ) ]
 block     := "{" stmt* "}"
 expr      := add [ cmp add ]                  # one comparison, not chainable
 add       := mul { ("+" | "-") mul }
