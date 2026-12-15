@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 mod register;
 mod packed_local;
+mod owned_record;
 
 use crate::analysis::AnalysisSink;
 use crate::builtins::TaskCancellation;
@@ -1529,7 +1530,7 @@ impl<H: Host> Vm<H> {
                     }
                     return Ok(Flow::Normal);
                 }
-                let value = self.eval(module, scopes, init)?;
+                let value = self.local_value(module, scopes, init, None)?;
                 scopes
                     .last_mut()
                     .expect("scope stack is never empty")
@@ -1561,7 +1562,7 @@ impl<H: Host> Vm<H> {
             }
             Statement::Assign(store) => {
                 let value = match store.value_plan() {
-                    StoreValue::Set(rhs) => self.eval(module, scopes, rhs)?,
+                    StoreValue::Set(rhs) => self.local_value(module, scopes, rhs, Some(store))?,
                     StoreValue::Compound { read, operator, rhs } => {
                         let left = self.eval(module, scopes, read)?;
                         let right = self.eval(module, scopes, rhs)?;
@@ -1938,6 +1939,9 @@ impl<H: Host> Vm<H> {
             ExprKind::Ident(name) => {
                 for scope in scopes.iter().rev() {
                     if let Some(value) = scope.get(name) {
+                        if matches!(value, Value::OwnedRecord(_)) {
+                            return Err(RuntimeError::new(module, expr.span, "unproved owning record read"));
+                        }
                         return Ok(value.clone());
                     }
                 }
@@ -2146,6 +2150,12 @@ impl<H: Host> Vm<H> {
                         })
                     }
                     FieldPlan::Instance(member) => {
+                        if let Some(read) = crate::ir::owned_projection(project, expr.id, member)
+                            .map_err(|e| RuntimeError::new(module, expr.span, e))?
+                        {
+                            return owned_record::project(scopes, member.receiver, read).ok_or_else(||
+                                RuntimeError::new(module, expr.span, "invalid owning record receiver"));
+                        }
                         // Keep only the operand and checked lane range across
                         // evaluation, never a stale project definition.
                         let (base, name, slot) = (member.receiver, member.name, member.record_slot());
@@ -2253,6 +2263,9 @@ impl<H: Host> Vm<H> {
                 let plan = ConstructorPlan::lower(&project, expr)
                     .map_err(|e| RuntimeError::new(module, expr.span, e))?;
                 let definition = plan.definition;
+                if project.value_layout(&definition.key).is_some_and(|l| !l.is_pod()) {
+                    return Err(RuntimeError::new(module, expr.span, "unproved owning record construction"));
+                }
                 let mut values = if definition.is_value {
                     Vec::new()
                 } else {
@@ -2504,7 +2517,8 @@ impl<H: Host> Vm<H> {
                     .rev()
                     .find_map(|scope| scope.get_mut(name))
                     .ok_or_else(|| RuntimeError::new(module, span, format!("unknown local `{name}`")))?;
-                *slot = value;
+                // Acquire first, publish, then release the outgoing owner.
+                drop(std::mem::replace(slot, value));
                 Ok(())
             }
             Place::Global { module: target_module, name } => {

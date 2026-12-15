@@ -50,7 +50,7 @@ pub(crate) fn borrowed_value(value: &Value) -> WangValue {
             out.kind = WangValueKind::Array as i32;
         }
         Value::Obj(_) | Value::Json(_) => out.kind = WangValueKind::Obj as i32,
-        Value::InlineSum(_) | Value::LocalRcOption(_) | Value::Fn(_) | Value::Int32x4(_) | Value::Float32x4(_) | Value::Record(_) => {
+        Value::InlineSum(_) | Value::LocalRcOption(_) | Value::Fn(_) | Value::Int32x4(_) | Value::Float32x4(_) | Value::Record(_) | Value::OwnedRecord(_) => {
             out.kind = WangValueKind::Unsupported as i32;
         }
         Value::Bytes(_) | Value::MemView(_) | Value::Ptr(_) => {
