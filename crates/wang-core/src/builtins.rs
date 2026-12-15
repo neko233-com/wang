@@ -409,11 +409,29 @@ fn channel_recv_value<H: Host>(
     }
 }
 
-fn channel_close(module: usize, span: Span, id: i64) -> R<()> {
+fn channel_close<H: Host>(_vm: &Vm<H>, module: usize, span: Span, id: i64) -> R<()> {
     let slot = channel_slot(id)
         .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?;
     let mut state = slot.state.lock().expect("channel poisoned");
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        state = pause_ready_try_delivery(
+            _vm, id, &slot, state, crate::scheduler::ordinary_ownership::BlockingChannelWait::Close,
+        );
+    }
+    // Setting closed changes what both peers may do. Like a push or pop, an
+    // owned worker's close must commit before its root revokes delivery.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let commit = match _vm.channel_delivery_guard() {
+        Ok(guard) => guard,
+        Err(()) => {
+            drop(state);
+            return Err(err(module, span, "coroutine cancelled"));
+        }
+    };
     state.closed = true;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    drop(commit);
     drop(state);
     slot.ready.notify_all();
     wake_channel_waiters();
@@ -1444,7 +1462,7 @@ pub(crate) fn call_checked_channel_transfer<H: Host>(
                 .ok_or_else(|| err(module, span, "invalid checked Channel.TryReceiveOption result"))
         }
         Close => {
-            channel_close(module, span, id)?;
+            channel_close(vm, module, span, id)?;
             Ok(Value::Void)
         }
         Closed => Ok(Value::Bool(channel_is_closed(id).ok_or_else(unknown)?)),
