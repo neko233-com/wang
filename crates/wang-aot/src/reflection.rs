@@ -3,6 +3,8 @@ use super::*;
 use wang_core::reflection::{Answer, Projection};
 
 mod nominal;
+#[cfg(test)]
+mod field_target_tests;
 
 // Binary format shared with wang_meta_find in runtime_types.c:
 // width, normalize-key, then rows of width length-prefixed strings and
@@ -85,7 +87,49 @@ impl AotCompiler<'_> {
         }
 
         self.metadata.dynamic_calls += 1;
-        let bytes = encode(&plan)?;
+        if !plan.ambiguous_targets.is_empty() {
+            // Guard the first selector alone, after evaluating every operand
+            // once. A missing field or annotation cannot disambiguate a class.
+            let message = wang_core::reflection::AMBIGUOUS_FIELD_TARGET;
+            if plan.dynamic.first() != Some(&0) {
+                return Err(message.into());
+            }
+            let mut bytes = vec![1, 0]; // one column, no numeric normalization
+            for alias in &plan.ambiguous_targets {
+                field(&mut bytes, alias.as_bytes())?;
+                field(&mut bytes, &[])?;
+            }
+            let hit = self.metadata_find(builder, bytes, plan.ambiguous_targets.len(), vec![values[0]])?;
+            let conflict = builder.ins().icmp_imm_s(IntCC::NotEqual, hit, 0);
+            let failed = builder.create_block();
+            let next = builder.create_block();
+            builder.ins().brif(conflict, failed, &[], next, &[]);
+            builder.switch_to_block(failed);
+            self.emit_checked_task_failure(builder, state, message)?;
+            self.emit_fail(builder, message)?;
+            self.emit_test_failure_check(builder, state)?;
+            builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
+            builder.switch_to_block(next);
+            if plan.rows.is_empty() {
+                return self.static_answer(builder, &plan.fallback);
+            }
+        }
+        let hit = self.metadata_find(builder, encode(&plan)?, plan.rows.len(), values)?;
+        let decode = match plan.fallback {
+            Answer::Flag(_) => return Ok(builder.ins().icmp_imm_s(IntCC::NotEqual, hit, 0)),
+            Answer::Text(_) => self.runtime.meta_text,
+            Answer::Names(_) => self.runtime.meta_names,
+        };
+        self.call_runtime(builder, decode, &[hit]).ok_or_else(|| "AOT metadata decode failed".into())
+    }
+
+    fn metadata_find(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        bytes: Vec<u8>,
+        rows: usize,
+        mut values: Vec<Value>,
+    ) -> Result<Value, String> {
         let len = bytes.len();
         let id = if let Some(&id) = self.meta_tables.get(&bytes) {
             id
@@ -99,7 +143,7 @@ impl AotCompiler<'_> {
                 .map_err(|e| format!("cannot emit metadata projection: {e}"))?;
             self.meta_tables.insert(bytes, id);
             self.metadata.table_bytes += len;
-            self.metadata.rows += plan.rows.len();
+            self.metadata.rows += rows;
             id
         };
         let global = self.module.declare_data_in_func(id, builder.func);
@@ -107,14 +151,8 @@ impl AotCompiler<'_> {
         let table = builder.ins().symbol_value(ptr, global);
         let size = builder.ins().iconst(types::I64, len as i64);
         values.resize_with(4, || builder.ins().iconst(ptr, 0));
-        let hit = self.call_runtime(builder, self.runtime.meta_find,
+        self.call_runtime(builder, self.runtime.meta_find,
             &[table, size, values[0], values[1], values[2], values[3]])
-            .ok_or("AOT metadata lookup returned no value")?;
-        let decode = match plan.fallback {
-            Answer::Flag(_) => return Ok(builder.ins().icmp_imm_s(IntCC::NotEqual, hit, 0)),
-            Answer::Text(_) => self.runtime.meta_text,
-            Answer::Names(_) => self.runtime.meta_names,
-        };
-        self.call_runtime(builder, decode, &[hit]).ok_or_else(|| "AOT metadata decode failed".into())
+            .ok_or_else(|| "AOT metadata lookup returned no value".into())
     }
 }

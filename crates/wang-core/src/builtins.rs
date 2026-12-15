@@ -31,6 +31,13 @@ fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
     RuntimeError::new(module, span, message)
 }
 
+fn field_target<'a, H: Host>(
+    vm: &'a Vm<H>, target: &str, module: usize, span: Span,
+) -> R<crate::reflection::field_target::Fields<'a>> {
+    let Some(p) = vm.project() else { return Ok(Default::default()) };
+    p.reflection.field_target(target).map_err(|message| err(module, span, message))
+}
+
 fn signed_decimal(width: SignedDecimal, text: &str, module: usize, span: Span) -> R<Value> {
     width.parse(text).map(Value::Int)
         .map_err(|_| err(module, span, format!("cannot parse `{text}` as {}", width.error_type())))
@@ -1822,10 +1829,7 @@ pub fn call_builtin<H: Host>(
         }
         "Reflect.Fields" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
-            let fields = vm
-                .project()
-                .map(|p| p.reflection.fields_of(&target))
-                .unwrap_or_default();
+            let fields = field_target(vm, &target, module, span)?.names();
             Ok(Value::array(fields.into_iter().map(Value::str).collect()))
         }
         "Reflect.Annotations" => {
@@ -1858,19 +1862,13 @@ pub fn call_builtin<H: Host>(
         "Reflect.FieldType" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
-            let ty = vm
-                .project()
-                .map(|p| p.reflection.field_type_of(&target, &field))
-                .unwrap_or_default();
+            let ty = field_target(vm, &target, module, span)?.type_name(&field);
             Ok(Value::str(ty))
         }
         "Reflect.FieldAnnotations" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
-            let annos = vm
-                .project()
-                .map(|p| p.reflection.field_annotations(&target, &field))
-                .unwrap_or_default();
+            let annos = field_target(vm, &target, module, span)?.annotations(&field);
             Ok(Value::array(annos.into_iter().map(Value::str).collect()))
         }
         "Reflect.FieldGet" => {
@@ -1878,10 +1876,7 @@ pub fn call_builtin<H: Host>(
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let anno = as_str(&arg(&args, 2, module, span)?, module, span)?;
             let key = as_str(&arg(&args, 3, module, span)?, module, span)?;
-            let value = vm
-                .project()
-                .map(|p| p.reflection.field_get(&target, &field, &anno, &key))
-                .unwrap_or_default();
+            let value = field_target(vm, &target, module, span)?.get(&field, &anno, &key);
             Ok(Value::str(value))
         }
         // Dynamic VM names take the same initializer proof as literals.

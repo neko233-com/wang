@@ -1,7 +1,9 @@
 //! Lower read-only metadata queries from a checked program. Do not treat
 //! metadata references as calls or capture the whole project in the binary.
 mod constructor;
+pub(crate) mod field_target;
 mod field_write;
+pub use field_target::AMBIGUOUS_FIELD_TARGET;
 pub(crate) mod type_probe;
 pub use constructor::{ConstructorError, DefaultConstructor, FieldDefault};
 pub use field_write::{FieldWrite, FieldWriteSlot};
@@ -41,7 +43,9 @@ pub struct Projection {
     pub normalize_last: bool,
     pub rows: Vec<Row>,
     pub fallback: Answer,
-    /// A statically resolved target, or dynamic targets with observable data.
+    /// Conflicting field selectors are errors, not empty or omitted rows.
+    pub ambiguous_targets: BTreeSet<String>,
+    /// A statically resolved target, or dynamic targets with observable data/errors.
     pub sources: BTreeSet<Source>,
 }
 
@@ -59,7 +63,9 @@ impl Projection {
     }
 
     pub fn constant(&self) -> Option<&Answer> {
-        if self.rows.is_empty() {
+        if !self.ambiguous_targets.is_empty() {
+            None
+        } else if self.rows.is_empty() {
             Some(&self.fallback)
         } else if self.dynamic.is_empty() {
             Some(&self.rows[0].answer)
@@ -184,14 +190,25 @@ fn project_args(program: &CheckedProject, builtin: &str, args: Option<&[Expr]>) 
         normalize_last: with_key && fixed[arity - 1].is_none(),
         rows: Vec::new(),
         fallback,
+        ambiguous_targets: if op.starts_with("Field") {
+            field_target::conflicts(&program.reflection.types, fixed[0].as_deref())
+        } else {
+            BTreeSet::new()
+        },
         sources: BTreeSet::new(),
     };
     let mut seen = BTreeSet::new();
     let mut add = |target: Target<'_>, prefix: &str| {
-        // Reflection is already ordered by checked key. Resolve shadowing
-        // BEFORE dropping empty results; never fall through to a later match.
+        // Keep all participants in a conflicting field query. Other queries
+        // retain their existing cross-kind precedence before empty filtering.
         for alias in [target.name.to_owned(), target.key.to_owned(),
                       format!("{prefix}:{}", target.name), format!("{prefix}:{}", target.key)] {
+            if plan.ambiguous_targets.contains(&alias) {
+                plan.sources.insert(Source {
+                    module: target.module, kind: target.kind, key: target.key.to_owned(),
+                });
+                continue;
+            }
             if fixed[0].as_ref().is_some_and(|name| *name != alias) || !seen.insert(alias.clone()) {
                 continue;
             }

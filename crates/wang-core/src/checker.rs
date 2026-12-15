@@ -412,32 +412,22 @@ impl Reflection {
             .unwrap_or_default()
     }
 
+    // Compatibility readers have no diagnostic channel; a non-unique
+    // target supplies no fields. The builtins propagate field_target errors.
     pub fn fields_of(&self, target: &str) -> Vec<String> {
-        self.find_type(target)
-            .map(|t| t.fields.iter().map(|f| f.name.clone()).collect())
-            .unwrap_or_default()
+        self.field_target(target).unwrap_or_default().names()
     }
 
     pub fn field_type_of(&self, target: &str, field: &str) -> String {
-        self.find_type(target)
-            .and_then(|t| t.fields.iter().find(|f| f.name == field))
-            .map(|f| f.ty.to_string())
-            .unwrap_or_default()
+        self.field_target(target).unwrap_or_default().type_name(field)
     }
 
     pub fn field_annotations(&self, target: &str, field: &str) -> Vec<String> {
-        self.find_type(target)
-            .and_then(|t| t.fields.iter().find(|f| f.name == field))
-            .map(|f| f.annotations.iter().map(|a| a.name.clone()).collect())
-            .unwrap_or_default()
+        self.field_target(target).unwrap_or_default().annotations(field)
     }
 
     pub fn field_get(&self, target: &str, field: &str, annotation: &str, key: &str) -> String {
-        self.find_type(target)
-            .and_then(|t| t.fields.iter().find(|f| f.name == field))
-            .and_then(|f| f.annotations.iter().find(|a| a.name == annotation))
-            .and_then(|a| a.get_arg(key))
-            .unwrap_or_default()
+        self.field_target(target).unwrap_or_default().get(field, annotation, key)
     }
 
     pub fn kind_of(&self, target: &str) -> &'static str {
@@ -1749,7 +1739,7 @@ impl Checker {
         let mut reflection = Reflection::default();
         // Dynamic object construction and field setters only apply to classes.
         let mut structs: Vec<StructDef> = self.structs.values()
-            .filter(|s| !s.is_value && s.generic_instance.is_none()).cloned().collect();
+            .filter(|s| crate::reflection::field_target::visible(s)).cloned().collect();
         structs.sort_by(|a, b| a.key.cmp(&b.key));
         for s in &structs {
             reflection.types.push(MetaType {
@@ -4951,25 +4941,29 @@ impl Checker {
                 result
             }
             "Reflect.Kind" => simple(self, args, &[Type::Str], Type::Str),
-            "Reflect.Fields" => simple(self, args, &[Type::Str], Type::Array(Box::new(Type::Str))),
             "Reflect.Annotations" => {
                 simple(self, args, &[Type::Str], Type::Array(Box::new(Type::Str)))
             }
             "Reflect.Has" => simple(self, args, &[Type::Str, Type::Str], Type::Bool),
             "Reflect.Get" => simple(self, args, &[Type::Str, Type::Str, Type::Str], Type::Str),
-            "Reflect.FieldType" => simple(self, args, &[Type::Str, Type::Str], Type::Str),
-            "Reflect.FieldAnnotations" => simple(
-                self,
-                args,
-                &[Type::Str, Type::Str],
-                Type::Array(Box::new(Type::Str)),
-            ),
-            "Reflect.FieldGet" => simple(
-                self,
-                args,
-                &[Type::Str, Type::Str, Type::Str, Type::Str],
-                Type::Str,
-            ),
+            "Reflect.Fields" | "Reflect.FieldType" | "Reflect.FieldAnnotations" | "Reflect.FieldGet" => {
+                let (arity, ret) = match name {
+                    "Reflect.Fields" => (1, Type::Array(Box::new(Type::Str))),
+                    "Reflect.FieldAnnotations" => (2, Type::Array(Box::new(Type::Str))),
+                    "Reflect.FieldType" => (2, Type::Str),
+                    _ => (4, Type::Str),
+                };
+                let result = simple(self, args, &[Type::Str, Type::Str, Type::Str, Type::Str][..arity], ret);
+                if args.len() == arity {
+                    if let Some(target) = crate::reflection::literal(&args[0]) {
+                        if !crate::reflection::field_target::unambiguous(&target, self.structs.values()) {
+                            self.error_code(module, args[0].span, "E_REFLECT_AMBIGUOUS_TYPE",
+                                format!("ambiguous class name `{target}` in {name}"));
+                        }
+                    }
+                }
+                result
+            }
             "Reflect.New" => {
                 use crate::reflection::{literal, ConstructorError, DefaultConstructor};
                 if let Some(arg) = args.first() {

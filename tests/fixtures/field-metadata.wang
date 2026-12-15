@@ -1,0 +1,30 @@
+import "reflect-distinct-classes/left.wang" as left;
+import "reflect-distinct-classes/right.wang" as right;
+
+class Summary {
+    @column("code", "units")
+    count: int32;
+}
+
+fn mark(text: string) -> string {
+    Io.Println(text);
+    return text;
+}
+
+fn main() {
+    let a = new left.Cell { a: 17 };
+    let b = new right.Cell { b: 25 };
+    let summary = new Summary { count: a.a + b.b };
+    let target = "type:Summary";
+    let names = Reflect.Fields(target);
+    let tags = Reflect.FieldAnnotations(target, "count");
+    let column = Reflect.FieldGet(mark(target), mark("count"), mark("column"), mark("+001"));
+    let missing = Reflect.FieldType(mark("Unknown"), "absent");
+    AssertEq(names[0], "count");
+    AssertEq(tags[0], "column");
+    AssertEq(Reflect.FieldType("Summary", "count"), "int32");
+    AssertEq(Reflect.FieldType(target, "count"), "int32");
+    AssertEq(column, "units");
+    AssertEq(missing, "");
+    Io.Println(summary.count);
+}
