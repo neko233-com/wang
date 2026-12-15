@@ -1,0 +1,14 @@
+pub fn First(quantity: int32) -> int32 {
+    Io.Println(11);
+    return quantity + 1;
+}
+
+pub fn Second(quantity: int32) -> int32 {
+    Io.Println(12);
+    return quantity + 3;
+}
+
+pub fn Next(first: int32, second: int32) -> int32 {
+    Io.Println(13);
+    return first * 10 + second + 100;
+}

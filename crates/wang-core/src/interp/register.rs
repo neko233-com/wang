@@ -231,6 +231,7 @@ impl<H: Host> Vm<H> {
                     ref name,
                     ref args,
                     span,
+                    ..
                 } => {
                     let project = self.project.clone();
                     let key = format!("m{target}::{name}");

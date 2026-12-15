@@ -1,0 +1,14 @@
+import "west.wang" as west;
+import "east.wang" as east;
+
+fn inspect(use_west: bool, quantity: int32) -> int32 {
+    if (use_west) {
+        return west.Next(west.First(quantity), east.Second(quantity));
+    }
+    return east.Next(east.First(quantity), west.Second(quantity));
+}
+
+fn main() {
+    Io.Println(inspect(true, 4));
+    Io.Println(inspect(false, 4));
+}
