@@ -51,4 +51,21 @@ The three process trees ran sequentially, each locked and offline under a 180 s 
 
 The corrected observer matches the compiler-owned cancel block, proves it has no predecessor and is unreachable, and checks its entire f32 positive-zero constant, splat, and SSA-linked return. The one reachable result is checked separately. For both opt-in operations the live function CLIF carries packed F32X4 operands/result, integer signless comparison and the canonical-or-original bit selection; the multiply/add cascade keeps two distinct arithmetic instructions. The two ordinary arithmetic functions have zero canonicalization selects. None of the five kernels scalarizes or calls a helper. The successful unit also emitted and parsed a genuine x86-64 object with all five checked symbols. This is not an assertion of specific machine instruction encodings or of the future application link/run.
 
-Source VM, source-free ABI 2, direct linked PE and dedicated strict validation are still pending. Existing SoA reduction order, Math.Fma32, ordinary unannotated floating behavior, custom host FP environments, other platforms and broad determinism do not acquire a new guarantee from this scope.
+## Measured healthy default Windows consumers and dedicated strict gate
+
+The identical SIMD implementation, test and fixture were included in joint source f2378869e656d5541093773aacf7d1b333ac3302, tree dac6a12c73ae92079403b12e6136bd2a36ba3433. Its actual frozen default CLI SHA-256 is 0B8A7FC7140D954864DB2A635591FE353A446B73D279E6D7969296733E7353BC and the real aggregate dependency file is BA5B939BDF43C0029D1528467596239D74798B3AD5D5F2EF5432D5B8AB9CC44C. Producer PID 103148 exited 0 with both EOFs and natural Active=0; build Job C8B62680940CA637E02B141923131C4CD24F80CD259BA2E666D6469769511A8C and immutable producer receipt 90FF1D6B073FBCEDA02EFDC48532C94EE246DA1C2BE2BF65C8284EAAC3B896B6 record the actual dependencies. This slice consumed only the CLI, not the accompanying host DLL.
+
+| Actual job | PID | Measured result |
+| --- | ---: | --- |
+| Source VM | 61108 | All 233 raw stdout bytes matched; empty stderr |
+| build-lib | 38232 | 3,368-byte ABI 2 artifact; empty stderr |
+| Isolated no-source cold ABI 2 VM | 131080 | Same 233 stdout bytes; only the normal 63-byte install banner on stderr |
+| build-bin --no-plugins | 58352 | Genuine AMD64 object and self-linked PE32+; empty stderr |
+| Direct execution of that linked PE | 38972 | Same 233 stdout bytes; empty stderr |
+| Dedicated change --strict | 49408 | Change valid; empty stderr |
+
+All six consumer Jobs enrolled BeforeExecution, exited 0 with both raw streams at EOF, and naturally reached Active=0 before cleanup. Archive creation, cold execution and direct PE execution briefly reported one active member at EOF before naturally draining; no forced stop occurred. All three actual execution streams matched the same independent raw 25-line oracle, including the preserved raw selection, separate multiply/add and four-digit eager trace. No rejected Wang program or repeat was run.
+
+The ABI 2 archive initially had no adjacent loose source and carries one byte-identical main.wang, empty default policy, no links and exactly ["Simd"] as required capabilities. Its SHA-256 is 95BAADFA07B575215D848AEEA163ADAEFFB74D6F62B94AC1FC85B6B9DEF40E95. The real AMD64 COFF is 5,728 bytes, SHA-256 001D6ABA568CE77594458AFCCA36829A664E0D35552A4AFDC375702D2DE72F67. The directly executed PE is 14,848 bytes, SHA-256 E3B74C3AFFFD704FFAA6FA76635211D7A868E5AB5A6C81D519AE0C5F63BBCDEE, and imports only kernel32.dll with no delay imports. Consumer receipt 9E9EF1FA092A640BBBBE27528F09F634271A1CA85F77B95C00DA25C9B75F41A6 and dedicated strict index 15DA413368317F202A2CA0AF00CF1C1812DAE37E403B838F3ABBC9E5BC0F2819 bind the raw results.
+
+No canonical specification validation, arbitrary floating-point environment, additional CPU or platform, Hosted AOT, @Deterministic admission, global reduction guarantee, exact instruction encoding or full P0 numbers/SIMD closure is claimed by these measurements.
