@@ -5,6 +5,6 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Run only the three new native proof checks on Windows x64.
-- [ ] 2.2 Compare the healthy fixture in source VM, isolated ABI2 archive VM and an actual self-linked AMD64 PE.
-- [ ] 2.3 Strictly validate the change and the ownership-memory specification.
+- [x] 2.1 Run only the three new native proof checks on Windows x64.
+- [x] 2.2 Compare the healthy fixture in source VM, isolated ABI2 archive VM and an actual self-linked AMD64 PE.
+- [x] 2.3 Strictly validate the change and the ownership-memory specification.

@@ -282,10 +282,10 @@ For a checked nonescaping mutable local Rc<int64> or Arc<int64>, the default sel
 
 ### Requirement: Checked Result propagation with live native owners
 
-Default self-linked Windows x64 without plugins MUST use the existing Result error-return cleanup for a proved local Rc<int64> or Arc<int64> replacement followed by one immutable, non-loop Result.Try binding. The operand MUST be a checked direct call to a same-module private synchronous leaf whose parameters and Result arms carry only copied scalars. Both Result layouts MUST match. The source binding, checked operand and propagation plan MUST agree. On Err, the original error is returned without running the success continuation; each departing scope releases its current strong owners once. On Ok, the payload continues in the lexical scope, with ownership still live until its normal exit.
+After proved local Rc<int64> or Arc<int64> replacement, default self-linked Windows x64 without plugins MUST use ordinary cleanup for one immutable Result.Try binding outside a loop. Its checked operand MUST directly call a private same-module synchronous leaf with copied scalar arguments and matching scalar Result layouts. Err MUST return the original error and release current departing owners once; Ok MUST bind the payload and retain owners until lexical exit.
 
 #### Scenario: A replaced owner is still live on Err
-- **WHEN** a valid replacement precedes the checked call and the helper returns Err inside a nested scope
+- **WHEN** the source binding and operand agree with the checked propagation plan, a valid replacement precedes the leaf call, and the leaf returns Err inside a nested scope
 - **THEN** the old owner has already been released, the helper evaluates once, and the return edge releases the current local and nested owners without running the Ok continuation.
 
 #### Scenario: Ok still owns the current values
@@ -293,5 +293,5 @@ Default self-linked Windows x64 without plugins MUST use the existing Result err
 - **THEN** the copied value is bound and each live owner remains until normal exit, where reverse lexical cleanup releases the current slots.
 
 #### Scenario: An operand lacks a local proof
-- **WHEN** the binding is mutable or repeated, the callee can call out or read globals, an argument carries a strong handle, or the layouts differ
+- **WHEN** the binding is mutable or repeated, the source binding or operand differs from the checked plan, the callee can call out or read globals, an argument carries a strong handle, or the layouts differ
 - **THEN** this proof grants no native owner replacement; it does not change the existing ordinary Result.Try rules.
