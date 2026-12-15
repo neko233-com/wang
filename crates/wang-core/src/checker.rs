@@ -4519,6 +4519,31 @@ impl Checker {
         match SimdOp::resolve(name, args) {
             Ok(Some(op)) => {
                 let (params, ret) = op.signature();
+                if op.integer_mask_pipeline() {
+                    if args.len() != params.len() {
+                        return Some(simple(self, args, params, Type::Error));
+                    }
+                    let mut exact = self.async_depth == 0;
+                    if !exact {
+                        self.error_code(module, span, "E_SIMD_MASK_SCOPE",
+                            format!("{name} requires ordinary synchronous execution"));
+                    }
+                    for (arg, expected) in args.iter().zip(params) {
+                        let actual = self.check_expr(arg, None);
+                        if &actual != expected {
+                            exact = false;
+                            if !actual.is_error() {
+                                self.error_code(module, arg.span, "E_SIMD_MASK_TYPE",
+                                    format!("{name} requires a concrete {expected} operand, found {actual}"));
+                            }
+                        }
+                    }
+                    if !exact {
+                        return Some(Type::Error);
+                    }
+                    self.set_res(id, Res::Simd { op });
+                    return Some(ret);
+                }
                 let ret = if matches!(op, SimdOp::LoadFloat32 | SimdOp::StoreFloat32)
                     && args.len() == params.len()
                 {
