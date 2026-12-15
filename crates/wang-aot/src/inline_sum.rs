@@ -1,7 +1,7 @@
 //! The private native carriers of checked inline sums. Only typed sum arms
 //! may pack or decode them; the split shape is not a Wang vector.
 use super::*;
-use wang_core::types::{InlineSum, InlineVariant, SumCarrier, SumPayload};
+use wang_core::types::{FloatTy, InlineSum, InlineVariant, SumCarrier, SumPayload};
 
 pub(super) fn register(layout: InlineSum) -> ClTy {
     match layout.carrier() {
@@ -33,9 +33,17 @@ pub(super) fn pack(
     let bits = match (layout.payload(variant), payload) {
         (None, None) => builder.ins().iconst(types::I64, 0),
         (Some(codec), Some(value)) => {
-            let wide = match builder.func.dfg.value_type(value) {
-                types::I64 => value,
-                types::I8 if codec == SumPayload::Bool => builder.ins().uextend(types::I64, value),
+            let wide = match (codec, builder.func.dfg.value_type(value)) {
+                (SumPayload::Float(FloatTy::F32), types::F64) => {
+                    let single = builder.ins().fdemote(types::F32, value);
+                    let bits = builder.ins().bitcast(types::I32, MemFlagsData::new(), single);
+                    builder.ins().uextend(types::I64, bits)
+                }
+                (SumPayload::Float(FloatTy::F64), types::F64) => {
+                    builder.ins().bitcast(types::I64, MemFlagsData::new(), value)
+                }
+                (SumPayload::Bool, types::I8) => builder.ins().uextend(types::I64, value),
+                (SumPayload::Bool | SumPayload::Signed(_) | SumPayload::Unsigned(_), types::I64) => value,
                 _ => return Err("AOT invalid checked inline-sum payload register".into()),
             };
             builder.ins().band_imm_u(wide, codec.mask() as i64)
@@ -107,11 +115,20 @@ pub(super) fn payload(
         SumCarrier::SplitU64 => split_payload(builder, value),
         SumCarrier::RcNiche => return Err("a retained handle is not a scalar payload".into()),
     };
-    let typed = if codec == SumPayload::Bool {
-        let bit = builder.ins().band_imm_u(raw, 1);
-        builder.ins().ireduce(types::I8, bit)
-    } else {
-        AotCompiler::normalize_number(builder, raw, &codec.ty())
+    let typed = match codec {
+        SumPayload::Bool => {
+            let bit = builder.ins().band_imm_u(raw, 1);
+            builder.ins().ireduce(types::I8, bit)
+        }
+        SumPayload::Float(FloatTy::F32) => {
+            let bits = builder.ins().ireduce(types::I32, raw);
+            let single = builder.ins().bitcast(types::F32, MemFlagsData::new(), bits);
+            // Scalar float32 uses the same promoted private register as its
+            // ordinary checked arguments and operations.
+            builder.ins().fpromote(types::F64, single)
+        }
+        SumPayload::Float(FloatTy::F64) => builder.ins().bitcast(types::F64, MemFlagsData::new(), raw),
+        _ => AotCompiler::normalize_number(builder, raw, &codec.ty()),
     };
     Ok((typed, codec))
 }
@@ -124,6 +141,43 @@ fn split_payload(builder: &mut FunctionBuilder, value: Value) -> Value {
     let shift = builder.ins().iconst(types::I64, 32);
     let hi = builder.ins().ishl(hi, shift);
     builder.ins().bor(hi, lo)
+}
+
+/// Same-width Option float equality. Only a pair of present values reaches
+/// the ordinary IEEE equality operation; identical NaN bits are not equal.
+pub(super) fn compare_float_option(
+    builder: &mut FunctionBuilder,
+    layout: InlineSum,
+    lhs: Value,
+    rhs: Value,
+    eq: bool,
+) -> Result<Value, String> {
+    let some = InlineVariant::Some;
+    let left_some = is_variant(builder, layout, lhs, some);
+    let right_some = is_variant(builder, layout, rhs, some);
+    let both_some = builder.ins().band(left_some, right_some);
+    let compare = builder.create_block();
+    let tags = builder.create_block();
+    let done = builder.create_block();
+    builder.append_block_param(done, types::I8);
+    builder.ins().brif(both_some, compare, &[], tags, &[]);
+
+    builder.switch_to_block(compare);
+    builder.seal_block(compare);
+    let (left, _) = payload(builder, layout, lhs, some)?;
+    let (right, _) = payload(builder, layout, rhs, some)?;
+    let equal = builder.ins().fcmp(FloatCC::Equal, left, right);
+    builder.ins().jump(done, &[equal.into()]);
+
+    builder.switch_to_block(tags);
+    builder.seal_block(tags);
+    let equal_tags = builder.ins().icmp(IntCC::Equal, left_some, right_some);
+    builder.ins().jump(done, &[equal_tags.into()]);
+
+    builder.switch_to_block(done);
+    builder.seal_block(done);
+    let equal = builder.block_params(done)[0];
+    Ok(if eq { equal } else { builder.ins().icmp_imm_s(IntCC::Equal, equal, 0) })
 }
 
 pub(super) fn compare_split(

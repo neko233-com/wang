@@ -96,7 +96,9 @@ fn prove<'a>(
         && project.types.get(operand.id as usize) == Some(&target.ret);
     let returns = match target.ret.direct_inline_sum() {
         Some(InlineSum::Result(..)) => ObserverReturn::ScalarOrResult,
-        Some(InlineSum::Option(payload)) if direct => ObserverReturn::ScalarOption(payload),
+        Some(layout @ InlineSum::Option(payload)) if direct && layout.float_option().is_none() => {
+            ObserverReturn::ScalarOption(payload)
+        }
         _ if site == Site::Direct && scalar(&target.ret) => ObserverReturn::ScalarOrResult,
         _ if direct && weak_i64(&target.ret) => ObserverReturn::WeakI64,
         _ => return Err(first),

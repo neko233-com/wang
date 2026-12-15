@@ -132,9 +132,12 @@ pub enum SumPayload {
     Bool,
     Signed(SumWidth),
     Unsigned(SumWidth),
+    /// An ordinary checked Option float; Result remains integer/bool only.
+    Float(FloatTy),
 }
 
 impl SumPayload {
+    // Keep the existing Result and integer-only ownership proof classifier.
     pub fn from_type(ty: &Type) -> Option<Self> {
         use SumWidth::*;
         Some(match ty {
@@ -149,6 +152,13 @@ impl SumPayload {
             Type::UInt(UIntTy::U64) => Self::Unsigned(W64),
             _ => return None,
         })
+    }
+
+    pub fn from_option_scalar(ty: &Type) -> Option<Self> {
+        match ty {
+            Type::Float(width) => Some(Self::Float(*width)),
+            _ => Self::from_type(ty),
+        }
     }
 
     pub const fn is_unsigned(self) -> bool {
@@ -167,6 +177,7 @@ impl SumPayload {
             Self::Unsigned(W16) => Type::UInt(UIntTy::U16),
             Self::Unsigned(W32) => Type::UInt(UIntTy::U32),
             Self::Unsigned(W64) => Type::UInt(UIntTy::U64),
+            Self::Float(width) => Type::Float(width),
         }
     }
 
@@ -174,6 +185,8 @@ impl SumPayload {
         match self {
             Self::Bool => 1,
             Self::Signed(width) | Self::Unsigned(width) => width as u8,
+            Self::Float(FloatTy::F32) => 32,
+            Self::Float(FloatTy::F64) => 64,
         }
     }
 
@@ -236,14 +249,21 @@ impl InlineSum {
     pub fn from_option_type(payload: &Type) -> Option<Self> {
         match payload {
             Type::Rc(inner) if **inner == Type::Int(IntTy::I64) => Some(Self::RcOptionI64),
-            _ => SumPayload::from_type(payload).map(Self::Option),
+            _ => SumPayload::from_option_scalar(payload).map(Self::Option),
         }
     }
 
     pub const fn owns_rc(self) -> bool { matches!(self, Self::RcOptionI64) }
 
+    pub const fn float_option(self) -> Option<FloatTy> {
+        match self {
+            Self::Option(SumPayload::Float(width)) => Some(width),
+            _ => None,
+        }
+    }
+
     /// Pattern bindings use the semantic payload; scalar bit packing still
-    /// uses the separate numeric-only codec.
+    /// uses the separate scalar codec.
     pub fn payload_type(self, variant: InlineVariant) -> Option<Type> {
         match (self, variant) {
             (Self::RcOptionI64, InlineVariant::Some) => Some(Type::Rc(Box::new(Type::Int(IntTy::I64)))),
@@ -251,7 +271,7 @@ impl InlineSum {
         }
     }
 
-    /// Both Result arms use the same scalar classifier as Option.
+    /// Result retains its bool/integer classifier; float admission is Option only.
     pub fn from_result_types(ok: &Type, err: &Type) -> Option<Self> {
         Some(Self::Result(SumPayload::from_type(ok)?, SumPayload::from_type(err)?))
     }

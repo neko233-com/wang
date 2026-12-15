@@ -140,7 +140,7 @@ impl Checker {
     fn reject_sum_payload(&mut self, module: usize, span: Span, family: InlineFamily) -> Type {
         let (code, message) = match family {
             InlineFamily::Option => ("E_OPTION_PAYLOAD",
-                "Option<P> requires bool, an integer payload, or the local rc<int64> produced by Weak.Upgrade"),
+                "Option<P> requires bool, an integer or float payload, or the local rc<int64> produced by Weak.Upgrade"),
             InlineFamily::Result => ("E_RESULT_PAYLOAD",
                 "each Result<Ok, Err> arm requires bool or a signed/unsigned 8-, 16-, 32-, or 64-bit integer payload"),
         };
@@ -193,7 +193,7 @@ impl Checker {
             let actual = self.check_expr(expr, None);
             let payload = if matches!(actual, Type::LitInt(_)) {
                 SumPayload::Signed(SumWidth::W32)
-            } else if let Some(payload) = SumPayload::from_type(&actual) {
+            } else if let Some(payload) = SumPayload::from_option_scalar(&actual) {
                 payload
             } else if actual.is_error() {
                 return Type::Error;

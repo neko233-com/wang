@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value as JsonValue;
 
-use crate::types::{InlineFamily, InlineSum, InlineVariant, SumCarrier, SumPayload};
+use crate::types::{FloatTy, InlineFamily, InlineSum, InlineVariant, SumCarrier, SumPayload};
 
 /// Fixed layout of the vector payload, independent of the VM's tagged Value.
 #[repr(C, align(16))]
@@ -170,6 +170,10 @@ impl InlineSumValue {
             (Some(SumPayload::Bool), Some(Value::Bool(value))) => u64::from(*value),
             (Some(codec @ SumPayload::Signed(_)), Some(Value::Int(value))) => *value as u64 & codec.mask(),
             (Some(codec), Some(Value::UInt(value))) if codec.is_unsigned() => *value & codec.mask(),
+            (Some(SumPayload::Float(FloatTy::F32)), Some(Value::Float(value))) => {
+                u64::from((*value as f32).to_bits())
+            }
+            (Some(SumPayload::Float(FloatTy::F64)), Some(Value::Float(value))) => value.to_bits(),
             _ => return None,
         };
         let (word, split_tag) = match layout.carrier() {
@@ -209,7 +213,21 @@ impl InlineSumValue {
                 let shift = 64 - codec.bits();
                 Value::Int(((bits << shift) as i64) >> shift)
             }
+            SumPayload::Float(FloatTy::F32) => Value::Float(f64::from(f32::from_bits(bits as u32))),
+            SumPayload::Float(FloatTy::F64) => Value::Float(f64::from_bits(bits)),
         })
+    }
+
+    fn value_eq(self, other: Self) -> bool {
+        if self.layout != other.layout { return false; }
+        if self.layout.float_option().is_none() { return self == other; }
+        // The tag precedes payload equality; absence does not contain bits
+        // that may be compared as an ordinary float.
+        match (self.payload(), other.payload()) {
+            (None, None) => true,
+            (Some(Value::Float(left)), Some(Value::Float(right))) => left == right,
+            _ => false,
+        }
     }
 }
 
@@ -710,7 +728,7 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
     match (a, b) {
         (Value::Void, Value::Void) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::InlineSum(a), Value::InlineSum(b)) => a == b,
+        (Value::InlineSum(a), Value::InlineSum(b)) => a.value_eq(*b),
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Int32x4(a), Value::Int32x4(b)) => a == b,
         (Value::UInt(a), Value::UInt(b)) => a == b,
