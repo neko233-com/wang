@@ -767,6 +767,13 @@
 - [普通扩展参数](openspec/changes/prove-cold-extension-interface-arguments/verification.md)原始源码 bd04f039，实际 4 项扩展测试和 5 项直接调用对照，另两项 strict；只验证检查器，不执行 Wang 样本。普通、直接已解析调用使用同一操作数序列，未知转发仍不推断。
 - 中英文 README 和安装指南已区分历史公开 tag 与未发布的本地开发包。Windows 的实际安装、升级和回滚仍待 §10；这次未运行安装器或更改系统设置。当前按实际语言／运行时结果估算 72.85%、Windows 核心 93.44%，完整契约仍为 7/25。
 
+### Foshan · 共用 Windows CLI：固定数组动态读、Range 提前返回、Fma32
+
+- 一次实际构建（源码 7d9e833d，Win64 CLI SHA 8829E47324614D7ABA727C57D44429FEA19F79E82FD40A13A3B85B2E83BDC041），三组均实跑源码、无源码 ABI 2 及独立 Win64 PE。[固定 POD 读取](openspec/changes/read-runtime-inline-pod-indices/validation.md)核心 9/9，健康三路各 90 字节；先做的四步未因门禁错期待读取头而重跑，只续跑尚未启动的冷包、PE 及两项 strict。[Range 提前返回](openspec/changes/return-from-native-scalar-range/verification.md)核心 3/3，健康三路各 19 字节；[Math.Fma32](openspec/changes/fuse-checked-binary32-multiply-add/verification.md)核心 4/4、真实 Win64 对象检查 1/1、健康三路各 127 字节。Fma32 与 Range 的各自变更 strict 单独通过。
+- 合齐条款后的共享 foundation strict 只跑一次：规范 SHA 73D0E670A5D563A44C10FEFB07734CD3C1FD0EF77D2C3BEC13D5F6BBA9DB5B18；PID 35012，自然退出 0、双 EOF、无残留；Job SHA 804691122C5CFCEB155CD18AC4135A465D5CB17DE7DF6D26D72ACCE40423AA64。固定 POD 的 canonical type-system-generics 是另一规范，单独核对。未重跑旧样例或整仓。
+- [普通 VM 任务账本](openspec/changes/quiesce-failed-root-invocations/verification-ordinary-vm-ledger.md)3/3，仅在测试显式启用，分别确认任务终态和实际工作结束后才退账；默认根失败、计时和挂起续体仍未接入。[发布校验前置](openspec/changes/require-windows-release-checksums/verification.md)实际脚本 AST 顺序、9 个隔离校验和两项 strict，通过的是发布版选择前置与包摘要检查，不是实际安装器生命周期，也未部署站点。这两组分别验证，不能说使用上面同一个 CLI。
+- 当轮估算 73.09%，Windows 核心 93.79%，完整契约仍为 7/25。语言／运行时／库及工具／验收文档分别加 0.33／0.37／0.25／0.22 个百分点。没有运行 GitHub Actions、Windows 整仓、跨平台或生产验收。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
