@@ -81,9 +81,12 @@ enum Command {
         /// Analyze the program under the single-owner (no-GC) model.
         #[arg(long)]
         ownership: bool,
-        /// Produce a single versioned document, including diagnostics.
+        /// Produce a single versioned document per check, including diagnostics.
         #[arg(long, conflicts_with_all = ["all", "error_format"])]
         json: bool,
+        /// Read bounded wang-check-session/1 JSON lines for one local project (no Git).
+        #[arg(long, requires = "json", conflicts_with = "all")]
+        session: bool,
     },
     /// Inspect logical value layouts, not VM object or C ABI sizes.
     Layout {
@@ -413,7 +416,10 @@ fn main() {
         Command::Run { path, watch, args, profile, error_format } => {
             cmd_run(&path, watch, args, profile.as_deref(), &error_format)
         }
-        Command::Check { path, all, profile, error_format, ownership, json } => {
+        Command::Check { path, all, profile, error_format, ownership, json, session } => {
+            if session {
+                exit(inspect::check_session::run(inspect::Input { path, profile, json }, ownership));
+            }
             if json {
                 inspect::query(inspect::Input { path, profile, json }, inspect::View::Check(ownership));
                 return;

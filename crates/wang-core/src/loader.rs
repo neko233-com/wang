@@ -95,8 +95,10 @@ pub(crate) fn load_watch_snapshot(
     profile: Option<&str>,
     cache: &mut ParseCache,
     failed: &mut FailedWatchLoad,
+    local_only: bool,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_mode(project, profile, None, Some(cache), LoadMode::ConfigSnapshot, Some(failed))
+    let mode = if local_only { LoadMode::LocalSnapshot } else { LoadMode::ConfigSnapshot };
+    load_mode(project, profile, None, Some(cache), mode, Some(failed))
 }
 
 /// Project-relative target without using the filesystem or escaping the
@@ -124,6 +126,7 @@ enum LoadMode {
     LocalOnly,
     StableIdentity,
     ConfigSnapshot,
+    LocalSnapshot,
 }
 
 fn load_mode(
@@ -141,7 +144,7 @@ fn load_mode(
         by_path: HashMap::new(),
         manifests: HashMap::new(),
         application_root: root.clone(),
-        local_only: mode == LoadMode::LocalOnly,
+        local_only: matches!(mode, LoadMode::LocalOnly | LoadMode::LocalSnapshot),
         selections: manifest::Selections::default(),
         native_locks: BTreeMap::new(),
         diagnostics: Vec::new(),
@@ -182,7 +185,8 @@ fn load_mode(
         manifests: std::mem::take(&mut loader.manifests),
         locked,
     });
-    let consumed_configs = (mode == LoadMode::ConfigSnapshot).then(|| {
+    let snapshot = matches!(mode, LoadMode::ConfigSnapshot | LoadMode::LocalSnapshot);
+    let consumed_configs = snapshot.then(|| {
         let locks = &loader.native_locks;
         let mut configs: Vec<_> = std::mem::take(&mut loader.manifests).into_iter().map(|(root, manifest)| {
             let lock_digest = locks[&root].as_ref().map(|(_, digest)| *digest);
@@ -347,6 +351,14 @@ impl<'a> Loader<'a> {
                 return None;
             }
         };
+        // A local session may follow declared path packages, each with its
+        // own root. A file import or entry is not a new package grant.
+        if self.local_only && self.source_watch.is_some() && !canonical.starts_with(package_root) {
+            self.diagnostics.push(io_diagnostic(
+                "check session source is outside its package root; use a local path dependency".into(),
+            ));
+            return None;
+        }
         if let Some(&id) = self.by_path.get(&canonical) {
             if self.locked.is_some() && self.modules[id].package_root != package_root {
                 self.diagnostics.push(Diagnostic::error_code(
@@ -552,9 +564,14 @@ impl<'a> Loader<'a> {
                             continue;
                         };
                         if self.local_only && (dep.path.is_none() || dep.git.is_some()) {
+                            let (code, action) = if self.source_watch.is_some() {
+                                ("E_CHECK_SESSION_NONLOCAL", "check")
+                            } else {
+                                ("E_VERIFY_NONLOCAL", "reproduce")
+                            };
                             self.diagnostics.push(Diagnostic::error_code(
-                                Some(source.clone()), import.span, "E_VERIFY_NONLOCAL",
-                                format!("cannot reproduce dependency `{name}`: only local path and embedded packages are supported"),
+                                Some(source.clone()), import.span, code,
+                                format!("cannot {action} dependency `{name}`: only local path and embedded packages are supported"),
                             ));
                             continue;
                         }

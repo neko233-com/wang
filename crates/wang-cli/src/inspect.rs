@@ -7,6 +7,10 @@ use wang_core::layout::ValueLayout;
 use wang_core::types::Type;
 use wang_core::Diagnostic;
 
+pub(crate) mod check_session;
+
+const CHECK_FORMAT: &str = "wang-check/1";
+
 #[derive(clap::Args)]
 pub struct Input {
     #[arg(default_value = ".")]
@@ -163,6 +167,16 @@ fn symbols(p: &CheckedProject) -> Value {
     json!({"scope":"checked-project","modules":modules,"symbols":rows})
 }
 
+fn check_result(p: &CheckedProject, ownership: bool) -> Result<Value, Vec<Diagnostic>> {
+    if ownership {
+        let diags = wang_core::ownership::check(p);
+        if !diags.is_empty() {
+            return Err(diags);
+        }
+    }
+    Ok(json!({"modules":p.modules.len(),"functions":p.functions.len(),"ownership":ownership}))
+}
+
 fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
     let plain = |e: String| vec![Diagnostic::error_plain(e)];
     if let View::StableSymbols(reference) = &view {
@@ -193,15 +207,7 @@ fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
     let build = build_project(&project, input.profile.as_deref())?;
     let p = &build.program;
     Ok(match view {
-        View::Check(ownership) => {
-            if ownership {
-                let diags = wang_core::ownership::check(p);
-                if !diags.is_empty() {
-                    return Err(diags);
-                }
-            }
-            json!({"modules":p.modules.len(),"functions":p.functions.len(),"ownership":ownership})
-        }
+        View::Check(ownership) => check_result(p, ownership)?,
         View::Layout(selector) => layouts(p, selector.as_deref()).map_err(plain)?,
         View::Symbols => symbols(p),
         View::StableSymbols(_) => unreachable!("stable queries use strict source resolution"),
@@ -223,27 +229,31 @@ fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
 
 pub fn query(input: Input, view: View) {
     let format = match view {
-        View::Check(_) => "wang-check/1",
+        View::Check(_) => CHECK_FORMAT,
         View::Layout(_) => "wang-layout/1",
         View::Symbols => "wang-symbols/1",
         View::StableSymbols(_) => "wang-stable-symbols/1",
         View::Ir => "wang-ir/1",
     };
-    match inspect(&input, view) {
+    let result = inspect(&input, view);
+    let failed = result.is_err();
+    output(document(format, result), input.json);
+    if failed {
+        std::process::exit(1);
+    }
+}
+
+fn document(format: &str, result: Result<Value, Vec<Diagnostic>>) -> Value {
+    match result {
         Ok(mut value) => {
             value["format"] = json!(format);
             value["ok"] = json!(true);
             value["diagnostics"] = json!([]);
-            output(value, input.json);
+            value
         }
-        Err(errors) => {
-            let diags = query_diagnostics(&errors);
-            output(
-                json!({"format":format,"ok":false,"diagnostics":diags}),
-                input.json,
-            );
-            std::process::exit(1);
-        }
+        Err(errors) => json!({
+            "format":format,"ok":false,"diagnostics":query_diagnostics(&errors)
+        }),
     }
 }
 
