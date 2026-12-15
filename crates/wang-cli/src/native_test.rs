@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 use std::process::Command;
 use std::time::Duration;
+#[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+mod receipt;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows_job;
 use std::sync::atomic::{AtomicUsize, Ordering};
