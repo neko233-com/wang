@@ -1,0 +1,16 @@
+import fs;
+
+// The host provides all three ordinary files in a fresh private directory.
+fn main() {
+    let source = "sprite-source.bin";
+    let target = "sprite-cache.bin";
+    let sibling = "sprite-keep.bin";
+    AssertEq(fs.read_bytes(source), "00ff410062");
+    AssertEq(fs.read_bytes(target), "6f6c64");
+    AssertEq(fs.read_bytes(sibling), "6b657074");
+    fs.copy(source, target);
+    AssertEq(fs.read_bytes(source), "00ff410062");
+    AssertEq(fs.read_bytes(target), "00ff410062");
+    AssertEq(fs.read_bytes(sibling), "6b657074");
+    Io.Println("copy ok");
+}
