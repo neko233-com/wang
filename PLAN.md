@@ -1,22 +1,22 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 66.62% · Windows 核心估算 84.11% · 完整基础契约 1/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 66.72% · Windows 核心估算 84.28% · 完整基础契约 1/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
 ## 0. 总进度与验收口径
 
-**W62 · Foshan / Windows x64 MSVC**：[实测源码 `55b3f96`](https://github.com/neko233-com/wang/commit/55b3f964fd9e2e3f72c09c1f4f977f4b302b1250) 正式要求 `if`、`else if`、`while` 用小括号括住完整条件。裸条件或只括住一个操作数均报 `E_CONDITION_PARENS`，`for` 和 `match` 守卫规则不变。已迁移仓内代码、模板和示例；[实测](openspec/changes/require-condition-parentheses/verification.md)覆盖 7 个语法用例、674 份跟踪源码的语法诊断及源码 VM／无源冷包／Win64 自链接三个入口。只增加语言检查估分 0.37 个百分点，不整项关闭 §2 的基础契约。
+**W64–W65 · Foshan / Windows x64 MSVC**：[字符串核心](openspec/changes/check-string-scalar-contract/verification.md)按同一语料验证 Unicode 标量、字节窗口、原始比较、字符串快照及明确拒绝；公开文件路径仍待消除旧码页到字符串的混入。[嵌入式 C ABI](openspec/changes/check-embed-abi-before-init/verification.md)新增显式版本和三种结构尺寸协商，在真实独立 C 程序和 DLL 上验证；Wang 直接 DLL 导入仍需在绑定前拒绝未经证明的签名。运行时、标准库能力估分分别增加 0.33、0.10 个百分点；均未整项关闭。
 
 | 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
 | Windows 语言语义、检查与可执行 IR | 22% | 83.50% |
-| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 84.70% |
-| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 79.88% |
+| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 85.03% |
+| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 79.98% |
 | Windows 可复现门禁、性能、长稳及交付文档 | 10% | 87.98% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 66.6190%；Windows 核心只取前两域，除以其合计权重 45%，得 84.1133%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。唯一关闭项是 §2 的 P1 `const-eval` 限定子集。21 项 P0 和其余 3 项 P1 均未整项签收。
+总进度为五域加权和 66.7199%；Windows 核心只取前两域，除以其合计权重 45%，得 84.2820%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。唯一关闭项是 §2 的 P1 `const-eval` 限定子集。21 项 P0 和其余 3 项 P1 均未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 
