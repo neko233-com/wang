@@ -319,7 +319,7 @@ class Node {
 
 fn main() {
     var i: int = 0;
-    while i < 500 {
+    while (i < 500) {
         var a = new Node { children: list.new() };
         a.children.push(a);
         i += 1;
@@ -334,7 +334,7 @@ class Node {
 
 fn main() {
     var i: int = 0;
-    while i < 500 {
+    while (i < 500) {
         var a = new Node { children: list.new() };
         i += 1;
     }

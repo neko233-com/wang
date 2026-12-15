@@ -379,7 +379,7 @@ $hotV1 = @'
 hot var counter: int = 0;
 var tag: string = "v1";
 fn main() {
-    while true {
+    while (true) {
         counter += 1;
         io.println("hot tag={tag} n={counter}");
         time.sleep_ms(100);
