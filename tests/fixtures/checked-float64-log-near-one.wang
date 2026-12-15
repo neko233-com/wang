@@ -1,0 +1,26 @@
+// Read-only scalar Math.Log baseline: print observed binary64 words in order.
+fn log_word(word: uint64) -> uint64 {
+    return Math.Float64ToBits(Math.Log(Math.Float64FromBits(word)));
+}
+
+fn main() {
+    let below_near: uint64 = 4607182418800017407;
+    let below_far: uint64 = 4607182418800017405;
+    let one: uint64 = 4607182418800017408;
+    let above_near: uint64 = 4607182418800017409;
+    let pos_zero: uint64 = 0;
+    let neg_zero: uint64 = 9223372036854775808;
+    let neg_one: uint64 = 13830554455654793216;
+    let pos_inf: uint64 = 9218868437227405312;
+    let nan: uint64 = 9221120237041090560;
+
+    Io.Println(log_word(below_near));
+    Io.Println(log_word(below_far));
+    Io.Println(log_word(one));
+    Io.Println(log_word(above_near));
+    Io.Println(log_word(pos_zero));
+    Io.Println(log_word(neg_zero));
+    Io.Println(log_word(neg_one));
+    Io.Println(log_word(pos_inf));
+    Io.Println(log_word(nan));
+}
