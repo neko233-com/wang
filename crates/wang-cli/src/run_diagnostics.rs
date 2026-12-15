@@ -1,6 +1,5 @@
-//! Machine-readable diagnostics for an ordinary, non-watching source run.
-//! Archive and watch entry points also report lifecycle events; they don't
-//! use this single-run JSONL stream.
+//! JSONL diagnostics for one explicit, non-watching run. Watch lifecycle
+//! events and the program's own stderr are not CLI diagnostics.
 use std::path::Path;
 use std::process::exit;
 
@@ -18,12 +17,30 @@ pub(super) fn run_source(path: &Path, args: Vec<String>, profile: Option<&str>) 
         vm.load(build.program, false)?;
         vm.run()
     };
-    match result() {
+    finish(result(), "source run failed");
+}
+
+pub(super) fn run_archive(path: &Path, args: Vec<String>) {
+    let result = || -> Result<i32, Vec<Diagnostic>> {
+        // Same interpreter target, ABI and capability checks as a text run.
+        // The opener returns one string, not structured source locations.
+        let package = wang_core::wanglib::open(path)
+            .map_err(|message| vec![Diagnostic::error_plain(message)])?;
+        let mut vm = Vm::new(StdHost::with_args(args));
+        vm.load(package.program, false)?;
+        vm.run()
+    };
+    finish(result(), "archive run failed");
+}
+
+// The VM and its loaded program leave scope before an explicit process exit.
+fn finish(result: Result<i32, Vec<Diagnostic>>, fallback: &str) {
+    match result {
         Ok(0) => {}
         Ok(code) => exit(code),
         Err(mut diagnostics) => {
             if diagnostics.is_empty() {
-                diagnostics.push(Diagnostic::error_plain("source run failed"));
+                diagnostics.push(Diagnostic::error_plain(fallback));
             }
             emit_diagnostics(&diagnostics, "json");
             // A returned error string would add a non-JSON footer in main.
