@@ -1,0 +1,53 @@
+import csvstream;
+
+fn display_field(text: string) -> string {
+    return text.Replace("\\", "\\\\").Replace("|", "\\|").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\u{0}", "\\0").Replace("\u{feff}", "\\uFEFF");
+}
+
+fn emit(label: string, result: csvstream.Batch) {
+    if (!result.ok) {
+        AssertEq(result.rows.Len(), 0);
+        Io.Println(label + ":" + result.code + ":" + ToString(result.record) + ":" + ToString(result.column) + ":0");
+        return;
+    }
+    AssertEq(result.code, "");
+    AssertEq(result.record, 0);
+    AssertEq(result.column, 0);
+    Io.Println(label + ":ok:" + ToString(result.rows.Len()));
+    var i: int32 = 0;
+    while (i < result.rows.Len()) {
+        let row = result.rows.Get(i).fields;
+        var line = "row:";
+        var j: int32 = 0;
+        while (j < row.Len()) {
+            if (j != 0) { line += "|"; }
+            line += display_field(row.Get(j));
+            j += 1;
+        }
+        Io.Println(line);
+        i += 1;
+    }
+}
+
+fn main() {
+    emit("mixed", csvstream.parse("\u{feff}USD,0001,茶\r\n\n,e\u{301},🍵\rN\u{0}X,,\n", ",", 3, 16, 4));
+    emit("blank", csvstream.parse("", ",", 1, 1, 1));
+    emit("bom", csvstream.parse("\u{feff}", ",", 1, 1, 1));
+    emit("double-bom", csvstream.parse("\u{feff}\u{feff}x", ",", 1, 2, 1));
+    emit("exact", csvstream.parse("🍵,x", ",", 2, 3, 1));
+    emit("short", csvstream.parse("x\r\n🍵,x", ",", 2, 2, 2));
+    emit("width-first", csvstream.parse("a,b,c", ",", 2, 3, 1));
+    emit("columns", csvstream.parse("a,b,c", ",", 2, 4, 1));
+    emit("crlf", csvstream.parse("a\r\n", ",", 1, 1, 1));
+    emit("records", csvstream.parse("a\r\nb", ",", 1, 1, 1));
+    emit("late-quote", csvstream.parse("x,y\r\nq\u{0}\"z", ",", 2, 12, 2));
+    emit("quoted", csvstream.parse("\"a,b\",\"two\r\nlines\",\"e\"\"x\"\r\n", ",", 3, 32, 1));
+    emit("delimiter", csvstream.parse("茶🍵x\r\n🍵", "🍵", 2, 3, 2));
+    emit("nul-delimiter", csvstream.parse("a\u{0}b", "\u{0}", 2, 3, 1));
+
+    let stream = csvstream.reader(",", 2, 3, 1);
+    let part = stream.feed("🍵A");
+    Assert(part.ok && part.rows.Len() == 0);
+    Io.Println("stream:" + ToString(stream.chars.Len()) + ":" + display_field(stream.chars.Join("")));
+    emit("tail", stream.finish());
+}

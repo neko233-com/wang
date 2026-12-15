@@ -195,11 +195,14 @@ pub class Reader {
     }
 }
 
-pub fn reader(delimiter: string, max_columns: int32, max_chars: int32, max_records: int32) -> Reader {
+fn check_reader_options(delimiter: string, max_columns: int32, max_chars: int32, max_records: int32) {
     check_delimiter(delimiter);
     if (max_columns <= 0 || max_chars <= 0 || max_records <= 0) {
         Panic("csvstream: limits must be positive");
     }
+}
+
+fn new_reader(delimiter: string, max_columns: int32, max_chars: int32, max_records: int32) -> Reader {
     return new Reader {
         delimiter: delimiter, max_columns: max_columns, max_chars: max_chars,
         max_records: max_records as int64, first: true, skip_lf: false, finished: false,
@@ -207,8 +210,90 @@ pub fn reader(delimiter: string, max_columns: int32, max_chars: int32, max_recor
     };
 }
 
+pub fn reader(delimiter: string, max_columns: int32, max_chars: int32, max_records: int32) -> Reader {
+    check_reader_options(delimiter, max_columns, max_chars, max_records);
+    return new_reader(delimiter, max_columns, max_chars, max_records);
+}
+
+fn plain_failure(code: string, number: int64, column: int64) -> Batch {
+    return new Batch { ok: false, code: code, record: number, column: column, rows: List.New() };
+}
+
+// A quote-free record has no unescaping. Fields are already independent
+// text values after Split; validate each field and its following separator
+// in source order so a later column limit cannot hide an earlier width limit.
+fn append_plain_row(batch: Batch, raw: string, terminated: bool, number: int64, delimiter: string, max_columns: int32, max_chars: int32, max_records: int64) -> Batch {
+    var row = raw;
+    if (number == 1 && row.StartsWith("\u{feff}")) { row = row.Substr(1, row.Len() - 1); }
+    if (!terminated && row == "") { return batch; }
+    if (number > max_records) { return plain_failure("too_many_records", number, 1); }
+    let parts = row.Split(delimiter);
+    let fields: List<string> = List.New();
+    var remaining = max_chars;
+    var i: int32 = 0;
+    let last = parts.Len() - 1;
+    while (i <= last) {
+        let field = parts[i];
+        let width = field.Len();
+        let column = (i as int64) + 1;
+        if (width > remaining) { return plain_failure("record_too_long", number, column); }
+        remaining -= width;
+        if (i != last) {
+            if (remaining == 0) { return plain_failure("record_too_long", number, column); }
+            remaining -= 1;
+            if (i >= max_columns - 1) { return plain_failure("too_many_columns", number, column + 1); }
+        }
+        fields.Push(field);
+        i += 1;
+    }
+    batch.rows.Push(new Row { fields: fields });
+    return batch;
+}
+
+fn parse_plain(text: string, delimiter: string, max_columns: int32, max_chars: int32, max_records: int64) -> Batch {
+    let batch = empty_batch();
+    let lines = text.Split("\n");
+    let last_line = lines.Len() - 1;
+    var number: int64 = 1;
+    var i: int32 = 0;
+    while (i <= last_line) {
+        let line = lines[i];
+        let lf = i != last_line;
+        if (!line.Contains("\r")) {
+            let step = append_plain_row(batch, line, lf, number, delimiter, max_columns, max_chars, max_records);
+            if (!step.ok) { return step; }
+            number += 1;
+        } else {
+            let fragments = line.Split("\r");
+            let last_fragment = fragments.Len() - 1;
+            var j: int32 = 0;
+            while (j <= last_fragment) {
+                let fragment = fragments[j];
+                let cr = j != last_fragment;
+                // A trailing CR already ended its row. Its empty tail is
+                // neither another row at EOF nor another row at the paired LF.
+                if (!cr && fragment == "") { break; }
+                let step = append_plain_row(batch, fragment, cr || lf, number, delimiter, max_columns, max_chars, max_records);
+                if (!step.ok) { return step; }
+                number += 1;
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    return batch;
+}
+
 pub fn parse(text: string, delimiter: string, max_columns: int32, max_chars: int32, max_records: int32) -> Batch {
-    let decoder = reader(delimiter, max_columns, max_chars, max_records);
+    check_reader_options(delimiter, max_columns, max_chars, max_records);
+    if (!text.Contains("\"")) {
+        // A split can have one more piece than the original scalar count.
+        let length = text.Len();
+        if (length >= 0 && length < 2147483647) {
+            return parse_plain(text, delimiter, max_columns, max_chars, max_records as int64);
+        }
+    }
+    let decoder = new_reader(delimiter, max_columns, max_chars, max_records);
     let batch = decoder.feed(text);
     if (!batch.ok) {
         batch.rows.Clear();
