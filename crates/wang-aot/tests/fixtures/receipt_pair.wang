@@ -1,0 +1,13 @@
+fn finite(gate: Channel<int>) {
+    let timer = Task.AfterMs(1);
+}
+
+@test fn beta() {
+    Io.Print("tail");
+}
+
+@test fn alpha() {
+    let zero = Task.AfterMs(0);
+    let gate: Channel<int> = Channel.Create(1);
+    let job = Task.Launch(finite, gate);
+}
