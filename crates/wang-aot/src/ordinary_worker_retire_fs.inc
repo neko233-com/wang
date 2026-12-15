@@ -4,6 +4,34 @@
 extern fs_dword GetThreadId(fs_handle);
 extern fs_dword GetCurrentThreadId(void);
 
+/* One allocation, owned only by fs_task_start. The base keeps the existing
+ * handle address, layout and observer rules. Lease links never point to a
+ * generic FsTaskRec, and no lease operation casts a base back to its wrapper. */
+typedef struct FsOrdinaryThreadTask FsOrdinaryThreadTask;
+typedef struct {
+    fs_handle thread;
+    FsOrdinaryThreadTask *next;
+    fs_u64 birth;
+    fs_dword tid;
+    int phase;
+} FsOrdinaryWorkerLease;
+
+struct FsOrdinaryThreadTask {
+    FsTaskRec task;
+    FsOrdinaryWorkerLease lease;
+};
+
+/* MSVC uses this form of offsetof in its C stddef.h. Keep the freestanding
+ * translation unit independent of the SDK/UCRT header search path. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#define FS_ORDINARY_OFFSETOF(type, member) ((fs_size_t)&(((type *)0)->member))
+#else
+#define FS_ORDINARY_OFFSETOF(type, member) __builtin_offsetof(type, member)
+#endif
+_Static_assert(FS_ORDINARY_OFFSETOF(FsOrdinaryThreadTask, task) == 0,
+    "ordinary worker base and allocator pointer must share offset zero");
+#undef FS_ORDINARY_OFFSETOF
+
 enum {
     FS_ORDINARY_LEASE_RUNNING = 1,
     FS_ORDINARY_LEASE_QUEUED,
@@ -24,16 +52,16 @@ typedef enum {
     FS_ORDINARY_RECEIPT_SETTLED
 } FsOrdinaryReceipt;
 
-static FsTaskRec *fs_ordinary_head, *fs_ordinary_tail;
-static FsTaskRec *fs_ordinary_claimed;
+static FsOrdinaryThreadTask *fs_ordinary_head, *fs_ordinary_tail;
+static FsOrdinaryThreadTask *fs_ordinary_claimed;
 static fs_size_t fs_ordinary_debt;
 static fs_u64 fs_ordinary_last_birth;
 static int fs_ordinary_fault;
 
 #if defined(WANG_PRIVATE_ORDINARY_WORKER_RETIRE_PROBE)
 /* Test-only synchronization; neither notification authorizes a Close. */
-static void fs_ordinary_probe_tail(FsTaskRec *);
-static void fs_ordinary_probe_claim(FsTaskRec *, fs_u64, fs_handle, fs_dword);
+static void fs_ordinary_probe_tail(FsOrdinaryThreadTask *);
+static void fs_ordinary_probe_claim(FsOrdinaryThreadTask *, fs_u64, fs_handle, fs_dword);
 static fs_u64 fs_ordinary_test_waits, fs_ordinary_test_closes, fs_ordinary_test_detached_frees;
 #endif
 
@@ -42,10 +70,10 @@ static int fs_ordinary_physically_empty_locked(void) {
         !fs_ordinary_claimed && !fs_ordinary_fault;
 }
 
-static void fs_ordinary_enqueue_locked(FsTaskRec *t) {
-    t->ordinary.phase = FS_ORDINARY_LEASE_QUEUED;
-    t->ordinary.next = 0;
-    if (fs_ordinary_tail) fs_ordinary_tail->ordinary.next = t;
+static void fs_ordinary_enqueue_locked(FsOrdinaryThreadTask *t) {
+    t->lease.phase = FS_ORDINARY_LEASE_QUEUED;
+    t->lease.next = 0;
+    if (fs_ordinary_tail) fs_ordinary_tail->lease.next = t;
     else fs_ordinary_head = t;
     fs_ordinary_tail = t;
 }
@@ -71,27 +99,27 @@ static FsOrdinaryReap fs_ordinary_reap_one(fs_dword limit) {
         fs_heap_leave();
         return FS_ORDINARY_REAP_BUSY;
     }
-    FsTaskRec *t = fs_ordinary_head;
+    FsOrdinaryThreadTask *t = fs_ordinary_head;
     if (!t) {
         FsOrdinaryReap out = fs_ordinary_physically_empty_locked()
             ? FS_ORDINARY_REAP_EMPTY : FS_ORDINARY_REAP_BUSY;
         fs_heap_leave();
         return out;
     }
-    fs_handle thread = t->ordinary.thread;
-    fs_dword tid = t->ordinary.tid;
-    fs_u64 birth = t->ordinary.birth;
+    fs_handle thread = t->lease.thread;
+    fs_dword tid = t->lease.tid;
+    fs_u64 birth = t->lease.birth;
     if (!fs_ordinary_debt || !thread || !tid || !birth ||
-        t->ordinary.phase != FS_ORDINARY_LEASE_QUEUED ||
-        ((t == fs_ordinary_tail) != (t->ordinary.next == 0))) {
+        t->lease.phase != FS_ORDINARY_LEASE_QUEUED ||
+        ((t == fs_ordinary_tail) != (t->lease.next == 0))) {
         fs_ordinary_fault = 1;
         fs_heap_leave();
         return FS_ORDINARY_REAP_HELD;
     }
-    fs_ordinary_head = t->ordinary.next;
+    fs_ordinary_head = t->lease.next;
     if (!fs_ordinary_head) fs_ordinary_tail = 0;
-    t->ordinary.next = 0;
-    t->ordinary.phase = FS_ORDINARY_LEASE_CLAIMED;
+    t->lease.next = 0;
+    t->lease.phase = FS_ORDINARY_LEASE_CLAIMED;
     fs_ordinary_claimed = t;
     fs_heap_leave();
 
@@ -117,8 +145,8 @@ static FsOrdinaryReap fs_ordinary_reap_one(fs_dword limit) {
 
     fs_heap_enter();
     if (fs_ordinary_claimed != t || !fs_ordinary_debt ||
-        t->ordinary.phase != FS_ORDINARY_LEASE_CLAIMED ||
-        t->ordinary.thread != thread || t->ordinary.tid != tid || t->ordinary.birth != birth) {
+        t->lease.phase != FS_ORDINARY_LEASE_CLAIMED ||
+        t->lease.thread != thread || t->lease.tid != tid || t->lease.birth != birth) {
         /* If the OS returned Close success, even a contradictory ledger must
          * never issue another Close. Keep the claimed slot unusable. */
         fs_ordinary_fault = 1;
@@ -137,15 +165,15 @@ static FsOrdinaryReap fs_ordinary_reap_one(fs_dword limit) {
         fs_heap_leave();
         return out;
     }
-    t->ordinary.thread = 0;
-    t->ordinary.phase = FS_ORDINARY_LEASE_RETIRED;
+    t->lease.thread = 0;
+    t->lease.phase = FS_ORDINARY_LEASE_RETIRED;
     fs_ordinary_claimed = 0;
 #if defined(WANG_PRIVATE_ORDINARY_WORKER_RETIRE_PROBE)
     ++fs_ordinary_test_waits;
     ++fs_ordinary_test_closes;
 #endif
-    if (t->detached) {
-        /* Detached t is not in the registry, has no parent/observer, and
+    if (t->task.detached) {
+        /* The detached base is not in the registry, has no parent/observer, and
          * dispatch is over. No worker can still read it after the signal. */
         fs_free_unlocked(t);
 #if defined(WANG_PRIVATE_ORDINARY_WORKER_RETIRE_PROBE)
@@ -158,11 +186,11 @@ static FsOrdinaryReap fs_ordinary_reap_one(fs_dword limit) {
     return out;
 }
 
-static void fs_ordinary_publish_tail(FsTaskRec *t, fs_u64 birth, fs_dword tid) {
+static void fs_ordinary_publish_tail(FsOrdinaryThreadTask *t, fs_u64 birth, fs_dword tid) {
     fs_heap_enter();
-    if (!birth || !tid || t->ordinary.phase != FS_ORDINARY_LEASE_RUNNING ||
-        !t->ordinary.thread || t->ordinary.birth != birth || t->ordinary.tid != tid ||
-        !t->body_finished || t->ordinary.next) {
+    if (!birth || !tid || t->lease.phase != FS_ORDINARY_LEASE_RUNNING ||
+        !t->lease.thread || t->lease.birth != birth || t->lease.tid != tid ||
+        !t->task.body_finished || t->lease.next) {
         fs_ordinary_fault = 1;
         fs_heap_leave();
         return;

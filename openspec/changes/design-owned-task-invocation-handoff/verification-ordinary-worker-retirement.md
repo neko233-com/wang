@@ -5,8 +5,12 @@ Source candidate only. The tests and object regeneration below have not run.
 ## Contract
 
 The default freestanding ordinary CreateThread family uses one private,
-intrusive worker lease in its existing task record, with no separate
-allocation, observable handle, public ABI, compiler or cache-key change.
+intrusive worker lease alongside the observer record, at the tail of the
+same allocation. Only ordinary admission allocates the offset-zero wrapper;
+timer and resumable records keep their original layout and allocation size.
+The start parameter and ready/claimed list are wrapper pointers throughout,
+with no base-to-wrapper cast, extra allocation, observable handle, public
+ABI, compiler or cache-key change.
 
 - Publish the original CreateThread handle, its actual out-TID, one
   non-reusable ordinary birth, and physical debt together under the heap
