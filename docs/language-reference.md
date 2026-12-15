@@ -982,6 +982,8 @@ fn main(args: [string]) {
 
 目标可以使用名称或检查器完整键，未限定时按类型、函数（含方法）、全局变量查找；`type:`、`fn:`、`global:` 限定种类，例如 `fn:Account.describe`。重复同名注解按声明顺序列出，取参数时只查第一个。`"value"` 优先使用同名参数，否则取首个位置参数；`"+001"` 与 `"1"` 都表示第二个位置参数。字段与注解列表可以独立修改，后续查询不受影响。示例：[reflection_schema.wang](../examples/reflection_schema.wang)。
 
+`Reflect.Kind`、`Reflect.Annotations`、`Reflect.Has`、`Reflect.Get` 先确定声明，再看注解。两个模块都声明了 `Cell` 时，`"Cell"` 和 `"type:Cell"` 都有歧义；即使只有一个类带目标注解，也不会选它或改查同名函数。字面量在首参报 `E_REFLECT_AMBIGUOUS_TYPE`，计算得到的名称在各实参依次求值一次后判定。请使用名称唯一的类；要查同名函数或全局变量时，仍可显式写 `fn:Cell` 或 `global:Cell`。参见[声明元数据示例](../tests/fixtures/class-metadata.wang)。
+
 字段查询 `Reflect.Fields`、`Reflect.FieldType`、`Reflect.FieldAnnotations`、`Reflect.FieldGet` 先确定类，再查字段。两个模块若各有一个 `Cell`，`"Cell"` 和 `"type:Cell"` 都有歧义；即使只有一个类含有该字段，也不能按导入顺序选一个。字面量在首参报 `E_REFLECT_AMBIGUOUS_TYPE`，动态名在实参按顺序求值后报错。未知目标仍返回空数组或空串。请改用名称唯一的类，例如[字段元数据示例](../tests/fixtures/field-metadata.wang)中的 `Summary`。检查器完整键只在本次检查图内有效，不应存档。`FieldType` 结果用于显示，不是类型身份。
 
 反射目标名约定：类型用类型名（如 `"Player"`）；方法用 `"Class.method"`（如 `"Player.heal"`）。

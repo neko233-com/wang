@@ -354,16 +354,10 @@ pub struct Reflection {
 }
 
 impl Reflection {
+    // Legacy readers cannot report ambiguity. Leave it unresolved instead
+    // of returning an arbitrary class or a lower-priority declaration.
     pub fn find_type(&self, name: &str) -> Option<&MetaType> {
-        let name = name.strip_prefix("type:").unwrap_or(name);
-        self.types
-            .iter()
-            .find(|t| t.name == name || t.key == name)
-            .or_else(|| {
-                self.types
-                    .iter()
-                    .find(|t| t.key.rsplit("::").next() == Some(name))
-            })
+        self.checked_class(name).ok().flatten()
     }
 
     pub fn find_fn(&self, name: &str) -> Option<&MetaFn> {
@@ -381,35 +375,19 @@ impl Reflection {
     }
 
     pub fn target_annotations(&self, target: &str) -> Option<&Vec<Annotation>> {
-        if target.starts_with("fn:") {
-            return self.find_fn(target).map(|f| &f.annotations);
-        }
-        if target.starts_with("global:") {
-            return self.find_global(target).map(|g| &g.annotations);
-        }
-        self.find_type(target)
-            .map(|t| &t.annotations)
-            .or_else(|| self.find_fn(target).map(|f| &f.annotations))
-            .or_else(|| self.find_global(target).map(|g| &g.annotations))
+        self.declaration(target).ok()?.annotations
     }
 
     pub fn has(&self, target: &str, annotation: &str) -> bool {
-        self.target_annotations(target)
-            .map(|annos| annos.iter().any(|a| a.name == annotation))
-            .unwrap_or(false)
+        self.declaration(target).unwrap_or_default().has(annotation)
     }
 
     pub fn get(&self, target: &str, annotation: &str, key: &str) -> String {
-        self.target_annotations(target)
-            .and_then(|annos| annos.iter().find(|a| a.name == annotation))
-            .and_then(|a| a.get_arg(key))
-            .unwrap_or_default()
+        self.declaration(target).unwrap_or_default().get(annotation, key)
     }
 
     pub fn annotation_names(&self, target: &str) -> Vec<String> {
-        self.target_annotations(target)
-            .map(|annos| annos.iter().map(|a| a.name.clone()).collect())
-            .unwrap_or_default()
+        self.declaration(target).unwrap_or_default().names()
     }
 
     // Compatibility readers have no diagnostic channel; a non-unique
@@ -431,33 +409,7 @@ impl Reflection {
     }
 
     pub fn kind_of(&self, target: &str) -> &'static str {
-        if target.starts_with("fn:") {
-            return match self.find_fn(target) {
-                Some(f) if f.kind == "method" => "method",
-                Some(_) => "fn",
-                None => "",
-            };
-        }
-        if target.starts_with("global:") {
-            return if self.find_global(target).is_some() {
-                "global"
-            } else {
-                ""
-            };
-        }
-        if self.find_type(target).is_some() {
-            "type"
-        } else if let Some(f) = self.find_fn(target) {
-            if f.kind == "method" {
-                "method"
-            } else {
-                "fn"
-            }
-        } else if self.find_global(target).is_some() {
-            "global"
-        } else {
-            ""
-        }
+        self.declaration(target).unwrap_or_default().kind
     }
 }
 
@@ -4940,15 +4892,13 @@ impl Checker {
                 }
                 result
             }
-            "Reflect.Kind" => simple(self, args, &[Type::Str], Type::Str),
-            "Reflect.Annotations" => {
-                simple(self, args, &[Type::Str], Type::Array(Box::new(Type::Str)))
-            }
-            "Reflect.Has" => simple(self, args, &[Type::Str, Type::Str], Type::Bool),
-            "Reflect.Get" => simple(self, args, &[Type::Str, Type::Str, Type::Str], Type::Str),
-            "Reflect.Fields" | "Reflect.FieldType" | "Reflect.FieldAnnotations" | "Reflect.FieldGet" => {
+            "Reflect.Kind" | "Reflect.Annotations" | "Reflect.Has" | "Reflect.Get"
+            | "Reflect.Fields" | "Reflect.FieldType" | "Reflect.FieldAnnotations" | "Reflect.FieldGet" => {
                 let (arity, ret) = match name {
-                    "Reflect.Fields" => (1, Type::Array(Box::new(Type::Str))),
+                    "Reflect.Kind" => (1, Type::Str),
+                    "Reflect.Has" => (2, Type::Bool),
+                    "Reflect.Get" => (3, Type::Str),
+                    "Reflect.Annotations" | "Reflect.Fields" => (1, Type::Array(Box::new(Type::Str))),
                     "Reflect.FieldAnnotations" => (2, Type::Array(Box::new(Type::Str))),
                     "Reflect.FieldType" => (2, Type::Str),
                     _ => (4, Type::Str),

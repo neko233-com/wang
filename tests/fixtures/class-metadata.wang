@@ -1,0 +1,38 @@
+import "reflect-distinct-classes/left.wang" as left;
+import "reflect-distinct-classes/right.wang" as right;
+
+@entity("total", "units")
+@entity("ignored")
+class Report {
+    count: int32;
+}
+
+@route("cells")
+fn Cell() {}
+
+@scope("app")
+var trace: string = "";
+
+fn mark(text: string) -> string {
+    Io.Println(text);
+    return text;
+}
+
+fn main() {
+    let a = new left.Cell { a: 17 };
+    let b = new right.Cell { b: 25 };
+    let report = new Report { count: a.a + b.b };
+    let target = "type:Report";
+    AssertEq(Reflect.Kind(target), "type");
+    let tags = Reflect.Annotations(target);
+    AssertEq(tags[0], "entity");
+    AssertEq(tags[1], "entity");
+    Assert(Reflect.Has("Report", "entity"));
+    AssertEq(Reflect.Get(target, "entity", "value"), "total");
+    AssertEq(Reflect.Get("fn:Cell", "route", "value"), "cells");
+    AssertEq(Reflect.Get("global:trace", "scope", "value"), "app");
+    AssertEq(Reflect.Kind("Missing"), "");
+    Assert(!Reflect.Has("Missing", "entity"));
+    Io.Println(Reflect.Get(mark(target), mark("entity"), mark("+001")));
+    Io.Println(report.count);
+}

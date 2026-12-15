@@ -1,6 +1,8 @@
 //! Lower read-only metadata queries from a checked program. Do not treat
 //! metadata references as calls or capture the whole project in the binary.
+pub(crate) mod class_target;
 mod constructor;
+pub use class_target::AMBIGUOUS_CLASS_TARGET;
 pub(crate) mod field_target;
 mod field_write;
 pub use field_target::AMBIGUOUS_FIELD_TARGET;
@@ -43,7 +45,7 @@ pub struct Projection {
     pub normalize_last: bool,
     pub rows: Vec<Row>,
     pub fallback: Answer,
-    /// Conflicting field selectors are errors, not empty or omitted rows.
+    /// Conflicting class selectors are errors, not empty or omitted rows.
     pub ambiguous_targets: BTreeSet<String>,
     /// A statically resolved target, or dynamic targets with observable data/errors.
     pub sources: BTreeSet<Source>,
@@ -190,23 +192,21 @@ fn project_args(program: &CheckedProject, builtin: &str, args: Option<&[Expr]>) 
         normalize_last: with_key && fixed[arity - 1].is_none(),
         rows: Vec::new(),
         fallback,
-        ambiguous_targets: if op.starts_with("Field") {
-            field_target::conflicts(&program.reflection.types, fixed[0].as_deref())
-        } else {
-            BTreeSet::new()
-        },
+        ambiguous_targets: field_target::conflicts(&program.reflection.types, fixed[0].as_deref()),
         sources: BTreeSet::new(),
     };
     let mut seen = BTreeSet::new();
     let mut add = |target: Target<'_>, prefix: &str| {
-        // Keep all participants in a conflicting field query. Other queries
-        // retain their existing cross-kind precedence before empty filtering.
         for alias in [target.name.to_owned(), target.key.to_owned(),
                       format!("{prefix}:{}", target.name), format!("{prefix}:{}", target.key)] {
             if plan.ambiguous_targets.contains(&alias) {
-                plan.sources.insert(Source {
-                    module: target.module, kind: target.kind, key: target.key.to_owned(),
-                });
+                // Only class declarations participate in this conflict. A
+                // shadowed function/global may still have its own explicit alias.
+                if target.kind == "type" {
+                    plan.sources.insert(Source {
+                        module: target.module, kind: target.kind, key: target.key.to_owned(),
+                    });
+                }
                 continue;
             }
             if fixed[0].as_ref().is_some_and(|name| *name != alias) || !seen.insert(alias.clone()) {
