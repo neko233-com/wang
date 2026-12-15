@@ -22,8 +22,8 @@ static void wk_arm_locked(WkFrame *frame, WkTask *target, WkBatch *batch);
  * thunk, revokes the lease and chooses rearm vs discard. Serial uses its
  * own existing authenticated trampoline, never an ordinary TLS entry twice.
  * Drain only a concrete ordinary Join owner's original batch outside G.
- * The old FS timer-only owner still needs a separate fallible handoff.
- * Its former void wk_finish_locked/wk_flush are NOT offered here. */
+ * FS timers own an independent posting slot and use the same fallible
+ * terminal proof + v2 notification transfer. No void finish/flush. */
 static void wk_run(WkWork work, WkI64 worker_id);
 static WkStatus wk_should_stop(int *requested);
 
@@ -100,6 +100,7 @@ static WkStatus wk_service_pulse_locked(void);
 static WkWait wk_service_wait(fs_handle event, WkU32 ms);
 static WkStatus wk_service_stop_locked(void); /* service alone clears event, then leaves G forever */
 static WkStatus wk_service_join_stopped_locked(void);
+static void wk_deadline_cancel_pulse_locked(void); /* G, service owner only */
 static void wk_deadline_run(void); /* service entry to kernel, no worker TLS */
 static WkStatus wk_pulse_selectors(void); /* after releasing C, or G -> S */
 #endif

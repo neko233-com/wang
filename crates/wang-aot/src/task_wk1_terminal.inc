@@ -118,6 +118,17 @@ static int wk_terminal_position_locked(WkFrame *f, WkTask *target) {
     return found;
 }
 
+#if defined(WANG_FREESTANDING)
+/* A timer remains charged across terminal publication and the whole
+ * unlocked notification handoff. A Join may never borrow that charge
+ * just because the queue no longer contains the timer's node. */
+static int wk_deadline_counts_locked(void) {
+    return fs_deadline_active <= FS_DEADLINE_MAX_COUNT &&
+        fs_live_resume >= 0 && fs_live_resume <= WANG_MAX_RESUMABLE_TASKS &&
+        fs_pending_workers >= fs_live_resume + (WkI64)fs_deadline_active;
+}
+#endif
+
 /* Distinct, bounded obligations. A detached ready/discard tail cannot
  * also belong to the other list; two singly linked lists that intersect
  * have the same tail. No known parked or transferred frame can be claimed
@@ -125,6 +136,9 @@ static int wk_terminal_position_locked(WkFrame *f, WkTask *target) {
  * workers. Only the true caller can attest to its own physical return. */
 static int wk_terminal_inventory_locked(const WkFrame *ready, const WkFrame *discard,
                                          const WkTask *spent, unsigned own) {
+#if defined(WANG_FREESTANDING)
+    if (!wk_deadline_counts_locked()) return 0;
+#endif
     if (fs_live_resume < 0 || fs_live_resume > WANG_MAX_RESUMABLE_TASKS ||
         fs_pending_workers < fs_live_resume || own > (unsigned)fs_live_resume)
         return 0;
@@ -163,7 +177,7 @@ static int wk_sweep_valid_locked(const WkBatch *batch) {
 
 static void wk_cancel_wake_locked(void) {
 #if defined(WANG_FREESTANDING)
-    if (wk_service_event_locked()) wk_graph_note(wk_service_pulse_locked());
+    wk_deadline_cancel_pulse_locked();
     wk_graph_note(wk_pulse_selectors());
 #if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
     fs_local_io_cancel_pulse();
