@@ -1,9 +1,13 @@
 # selfhost 语法子集扩展（Wang-in-Wang）
 
-> 状态：本文件描述 `selfhost/` 纯 Wang 子集解释器的**扩展语法子集**。它仍是
-> 子集解释器，**不是**自举编译器。[独立的子集编译器](selfhost-compiler.md)
-> 已通过三代重建，不能将其能力归给求值器。上游契约见 [`selfhost.md`](./selfhost.md)，
-> 实现说明见 [`../selfhost/README.md`](../selfhost/README.md)。
+> **历史研究原型，不是正式工具链。** 本页描述的是可选的 Wang 子集解释器。
+> 它和[独立的子集编译器](selfhost-compiler.md)共用 [Wang 解析器](../selfhost/parser.wang)，
+> 不代替[正式的 Rust 编译器](implementation-policy.md)，也不要求编译器自举。
+
+输入给该解析器的文本也要把 `if`、`else if`、`while` 的**完整条件**放在圆括号内。
+例如将 `if ready() { ... }` 改成 `if (ready()) { ... }`，将 `while (a) && b { ... }`
+改成 `while ((a) && b) { ... }`。子集解析器沿用自己的分隔符错误，不输出
+[正式解析器](language-reference.md)的 `E_CONDITION_PARENS`。
 
 ## 1. 新增语法子集
 
@@ -89,7 +93,7 @@
 
 1. 真类型系统：`int64/int32/string/bool/List<T>/Map<K,V>/any` 的静态检查与
    转换，子集把一切当 `Value`。
-2. 控制流：`for in`、无括号 `if cond {}`。
+2. 控制流：共享解析器可识别 `for i in 0..n`，但本页的历史求值器不执行这种区间循环。
 3. 表达式：链式比较、`&&`/`||`、索引 `xs[i]`、方法链、插值串、
    转义串、raw string。
 4. 声明面：`pub`、`class` 方法、`self`、trait/impl、`extern`、`async`/`await`。
