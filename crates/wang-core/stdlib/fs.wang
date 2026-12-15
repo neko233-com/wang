@@ -334,9 +334,9 @@ pub fn symlink_result(target: string, link: string) -> json {
 
 // ---- locks -------------------------------------------------------------------
 
-// Process-local advisory exclusive lock. Cross-process OS file locking is
-// [partial] on the current toolchain: the slot holds the file open but no
-// flock / LockFileEx is taken yet.
+// Windows: nonblocking OS share reservation on a plain local lock file.
+// Unlock closes this token, never removes or rewrites the lock file.
+// Other platforms keep the legacy process-local advisory hold.
 pub fn lock_exclusive(path: string) -> int64 {
     return Json.AsI64(expect_ok(Sys.FsLockExclusive(path)));
 }

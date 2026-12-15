@@ -31,6 +31,8 @@ type R<T> = Result<T, RuntimeError>;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_receive;
+#[cfg(windows)]
+mod windows_file_lock;
 
 // The numeric lane contract is shared with packed binary32 storage.
 // Raw byte operations remain the way to preserve an arbitrary NaN payload.
@@ -4871,9 +4873,9 @@ enum StreamSlot {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct LockSlot {
+    #[cfg(not(windows))]
     path: String,
-    #[allow(dead_code)]
-    file: Option<File>,
+    _file: File,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -6142,24 +6144,28 @@ fn sys_call_native<H: Host>(
                 let input = arg_str(0)?;
                 require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, true)?;
-                // Process-local advisory lock only. Cross-process OS file locks
-                // are [partial] on this toolchain: the slot keeps the file open
-                // as a hold, but no flock/LockFileEx is taken yet.
-                if state.locks.values().any(|slot| slot.path == input) {
-                    return Err(SysErr {
-                        kind: "AlreadyExists",
-                        message: format!("`{input}` is already locked"),
-                        path: input.clone(),
-                    });
-                }
-                let file = File::create(&path).map_err(|e| map_io_err(&e, &input))?;
+                #[cfg(windows)]
+                let file = windows_file_lock::acquire(&path, &input)?;
+                #[cfg(not(windows))]
+                let file = {
+                    // Legacy process-local hold; POSIX behavior is unchanged.
+                    if state.locks.values().any(|slot| slot.path == input) {
+                        return Err(SysErr {
+                            kind: "AlreadyExists",
+                            message: format!("`{input}` is already locked"),
+                            path: input.clone(),
+                        });
+                    }
+                    File::create(&path).map_err(|e| map_io_err(&e, &input))?
+                };
                 let id = state.next_id;
                 state.next_id += 1;
                 state.locks.insert(
                     id,
                     LockSlot {
-                        path: input.clone(),
-                        file: Some(file),
+                        #[cfg(not(windows))]
+                        path: input,
+                        _file: file,
                     },
                 );
                 Ok(sys_ok(JsonValue::from(id)))
