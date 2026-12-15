@@ -13,8 +13,13 @@ use std::{
 const MAX_PENDING: usize = 256;
 
 pub(crate) trait DeadlineTicket: Send + 'static {
+    type Retirement: Send + 'static;
+
     fn cancelled(&self) -> bool;
-    fn finish(self);
+
+    /// Publish this item outside the service gate. If supplied, the
+    /// retirement receipt must outlive this item's active-count decrement.
+    fn finish(self) -> Option<Self::Retirement>;
 }
 
 struct Deadline<T, K = Instant> {
@@ -57,6 +62,8 @@ struct State<T> {
     thread: Option<thread::JoinHandle<()>>,
     #[cfg(test)]
     sleeping_on: Option<Instant>,
+    #[cfg(test)]
+    retirement_fence: Option<RetirementFence>,
     // A reactor may own a ticket after it is unlinked and before publishing
     // terminal outcome. It still counts against the service admission cap.
     active: usize,
@@ -65,6 +72,20 @@ struct State<T> {
 pub(crate) struct TimerQueue<T> {
     state: Mutex<State<T>>,
     changed: Condvar,
+}
+
+#[cfg(test)]
+pub(crate) struct RetirementProbe {
+    pub(crate) terminal: std::sync::mpsc::Receiver<usize>,
+    pub(crate) release: std::sync::mpsc::Sender<()>,
+    pub(crate) retired: std::sync::mpsc::Receiver<usize>,
+}
+
+#[cfg(test)]
+struct RetirementFence {
+    terminal: std::sync::mpsc::Sender<usize>,
+    release: std::sync::mpsc::Receiver<()>,
+    retired: std::sync::mpsc::Sender<usize>,
 }
 
 impl<T: DeadlineTicket> TimerQueue<T> {
@@ -76,6 +97,8 @@ impl<T: DeadlineTicket> TimerQueue<T> {
                 thread: None,
                 #[cfg(test)]
                 sleeping_on: None,
+                #[cfg(test)]
+                retirement_fence: None,
                 active: 0,
             }),
             changed: Condvar::new(),
@@ -144,6 +167,17 @@ impl<T: DeadlineTicket> TimerQueue<T> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn probe_retirement(&self) -> RetirementProbe {
+        let mut state = self.state.lock().expect("deadline queue poisoned");
+        assert!(state.retirement_fence.is_none());
+        let (terminal, terminal_seen) = std::sync::mpsc::channel();
+        let (release, proceed) = std::sync::mpsc::channel();
+        let (retired, retirement_seen) = std::sync::mpsc::channel();
+        state.retirement_fence = Some(RetirementFence { terminal, release: proceed, retired });
+        RetirementProbe { terminal: terminal_seen, release, retired: retirement_seen }
+    }
+
     fn run(&self) {
         let mut state = self.state.lock().expect("deadline queue poisoned");
         loop {
@@ -155,9 +189,33 @@ impl<T: DeadlineTicket> TimerQueue<T> {
                 drop(state);
                 // Never hold the service gate when publishing terminal Task
                 // state or dispatching waiters into the existing scheduler.
-                ticket.finish();
+                let retirement = ticket.finish();
                 state = self.state.lock().expect("deadline queue poisoned");
+                #[cfg(test)]
+                let fence = retirement.as_ref().and_then(|_| state.retirement_fence.take());
+                #[cfg(test)]
+                if let Some(fence) = &fence {
+                    let active = state.active;
+                    drop(state);
+                    if fence.terminal.send(active).is_ok() {
+                        let _ = fence.release.recv_timeout(std::time::Duration::from_secs(5));
+                    }
+                    state = self.state.lock().expect("deadline queue poisoned");
+                }
                 state.active -= 1;
+                if let Some(receipt) = retirement {
+                    #[cfg(test)]
+                    let active = state.active;
+                    // Never acquire the ownership ledger under the timer
+                    // gate. This reactor still owns this service generation.
+                    drop(state);
+                    drop(receipt);
+                    #[cfg(test)]
+                    if let Some(fence) = fence {
+                        let _ = fence.retired.send(active);
+                    }
+                    state = self.state.lock().expect("deadline queue poisoned");
+                }
                 continue;
             }
             let Some(next) = state.deadlines.next() else {
@@ -228,13 +286,16 @@ mod tests {
     }
 
     impl DeadlineTicket for Ticket {
+        type Retirement = ();
+
         fn cancelled(&self) -> bool {
             self.flag.load(Ordering::SeqCst)
         }
-        fn finish(self) {
+        fn finish(self) -> Option<Self::Retirement> {
             self.done
                 .send((self.id, self.cancelled(), thread::current().id()))
                 .unwrap();
+            None
         }
     }
 

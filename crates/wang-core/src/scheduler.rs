@@ -244,7 +244,8 @@ impl ResumeJob {
                 {
                     if self.cancel.is_cancelled() { self.discard(false); return; }
                     let scheduler = self.ticket.0.clone();
-                    let produced = scheduler.produce_deadline(Some(self.id), delay);
+                    // The resumed frame is not enrolled in the root ledger.
+                    let produced = scheduler.produce_deadline(Some(self.id), delay, None);
                     let value = crate::builtins::task_object(produced);
                     match crate::builtins::resume_target(&value, scheduler.identity(), self.module, crate::Span::default()) {
                         Ok(target) => crate::builtins::register_resume(target, self.id, self),
@@ -310,17 +311,43 @@ type TimerQueue = crate::timer_queue::TimerQueue<TimerTicket>;
 struct TimerTicket {
     id: i64,
     cancel: Arc<crate::builtins::TaskCancellation>,
-    _pending: FinishGuard,
+    pending: FinishGuard,
+    ownership: Option<ordinary_ownership::BodyReceipt>,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl TimerTicket {
+    fn publish_terminal(self) -> Option<ordinary_ownership::BodyReceipt> {
+        let Self { id, cancel, pending, ownership } = self;
+        crate::builtins::task_finish(id);
+        drop(cancel);
+        drop(pending);
+        ownership
+    }
+
+    fn reject(self, reason: crate::ir::DeadlineFailure) {
+        if let Some(ownership) = &self.ownership {
+            ownership.reject_offer();
+        }
+        crate::builtins::task_mark_deadline_failed(self.id, reason);
+        // No queue entry or service-active increment to account for.
+        drop(self.publish_terminal());
+    }
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 impl crate::timer_queue::DeadlineTicket for TimerTicket {
+    type Retirement = ordinary_ownership::BodyReceipt;
+
     fn cancelled(&self) -> bool {
         self.cancel.is_cancelled()
     }
 
-    fn finish(self) {
-        crate::builtins::task_finish(self.id);
+    fn finish(self) -> Option<Self::Retirement> {
+        if let Some(ownership) = &self.ownership {
+            ownership.claim_deadline();
+        }
+        self.publish_terminal()
     }
 }
 
@@ -441,7 +468,12 @@ impl Scheduler {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn schedule_deadline(self: &Arc<Self>, parent: Option<i64>, at: std::time::Instant) -> i64 {
+    pub(crate) fn schedule_deadline(
+        self: &Arc<Self>,
+        parent: Option<i64>,
+        at: std::time::Instant,
+        reserved: Option<ordinary_ownership::Reservation>,
+    ) -> i64 {
         let service = self.timers.get_or_init(|| {
             let service = TimerQueue::new();
             let mut services = timer_services().lock().expect("timer service index poisoned");
@@ -449,18 +481,31 @@ impl Scheduler {
             services.push(Arc::downgrade(&service));
             service
         });
-        let (task, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
+        let (task, cancel, ownership) = crate::builtins::create_owned_task_state(
+            None, parent, self.identity(), reserved, ordinary_ownership::Route::Deadline,
+        );
         self.state.pending.fetch_add(1, Ordering::SeqCst);
+        let observation = ownership.as_ref().map(|body| body.observe_queue());
         let ticket = TimerTicket {
             id: task,
             cancel,
-            _pending: FinishGuard(self.clone(), false),
+            pending: FinishGuard(self.clone(), false),
+            ownership,
         };
-        if let Err((ticket, reason)) = service.register(at, ticket) {
-            crate::builtins::task_mark_deadline_failed(task, reason);
-            crate::timer_queue::DeadlineTicket::finish(ticket);
+        match service.register(at, ticket) {
+            Ok(()) => {
+                if let Some(observation) = observation {
+                    observation.accepted();
+                }
+            }
+            Err((ticket, reason)) => ticket.reject(reason),
         }
         task
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn probe_deadline_retirement(&self) -> crate::timer_queue::RetirementProbe {
+        self.timers.get().expect("existing deadline service").probe_retirement()
     }
 
     pub(crate) fn prepare_resume(
@@ -501,12 +546,17 @@ impl Scheduler {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn produce_deadline(self: &Arc<Self>, parent: Option<i64>, delay: i64) -> i64 {
+    pub(crate) fn produce_deadline(
+        self: &Arc<Self>,
+        parent: Option<i64>,
+        delay: i64,
+        reserved: Option<ordinary_ownership::Reservation>,
+    ) -> i64 {
         match crate::ir::task_delay_ms(delay) {
-            None => self.reject_deadline(parent, crate::ir::DeadlineFailure::OutOfRange),
+            None => self.reject_deadline(parent, crate::ir::DeadlineFailure::OutOfRange, reserved),
             Some(ms) => match std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms)) {
-                Some(at) => self.schedule_deadline(parent, at),
-                None => self.reject_deadline(parent, crate::ir::DeadlineFailure::ServiceUnavailable),
+                Some(at) => self.schedule_deadline(parent, at, reserved),
+                None => self.reject_deadline(parent, crate::ir::DeadlineFailure::ServiceUnavailable, reserved),
             },
         }
     }
@@ -516,12 +566,19 @@ impl Scheduler {
         &self,
         parent: Option<i64>,
         reason: crate::ir::DeadlineFailure,
+        reserved: Option<ordinary_ownership::Reservation>,
     ) -> i64 {
-        // A failed Task still belongs to its scope and registry, but no
-        // pending deadline/worker ticket is allocated for invalid input.
-        let (task, _) = crate::builtins::create_task_state(None, parent, self.identity());
+        // An actual Failed Task still joins its structured parent. It is
+        // never linked to the service and has no scheduler pending ticket.
+        let (task, _, ownership) = crate::builtins::create_owned_task_state(
+            None, parent, self.identity(), reserved, ordinary_ownership::Route::Deadline,
+        );
+        if let Some(ownership) = &ownership {
+            ownership.reject_offer();
+        }
         crate::builtins::task_mark_deadline_failed(task, reason);
         crate::builtins::task_finish(task);
+        drop(ownership);
         task
     }
 
@@ -677,7 +734,7 @@ impl Scheduler {
                 ..
             }) => {
                 if let Some(body) = &ordinary {
-                    body.reject_queue();
+                    body.reject_offer();
                 }
                 drop(args);
                 ticket.release_slot();
@@ -1710,7 +1767,7 @@ mod resume_tests {
         )
         .unwrap();
         let owner = create_task_state(None, None, scheduler.identity()).0;
-        let long = scheduler.schedule_deadline(Some(owner), Instant::now() + Duration::from_secs(60));
+        let long = scheduler.schedule_deadline(Some(owner), Instant::now() + Duration::from_secs(60), None);
         let (waiter, cancel) = create_task_state(None, None, scheduler.identity());
         let value = task_object(long);
         let awaited = resume_target(&value, scheduler.identity(), 0, Span::default()).unwrap();
@@ -1723,7 +1780,7 @@ mod resume_tests {
         assert_eq!(probe_resume(long), (1, false, false));
         assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 2);
 
-        let earlier = scheduler.schedule_deadline(None, Instant::now());
+        let earlier = scheduler.schedule_deadline(None, Instant::now(), None);
         let limit = Instant::now() + TIMEOUT;
         while !probe_scope(earlier).2 {
             assert!(Instant::now() < limit, "earlier deadline did not preempt the far-future head");
@@ -1731,7 +1788,7 @@ mod resume_tests {
         }
         assert_eq!(probe_resume(earlier), (0, false, false));
         let due = Instant::now() + Duration::from_millis(40);
-        let later = scheduler.schedule_deadline(None, due);
+        let later = scheduler.schedule_deadline(None, due, None);
         while !probe_scope(later).2 {
             assert!(Instant::now() < limit, "a short positive timer never matured");
             std::thread::yield_now();
@@ -1758,7 +1815,7 @@ mod resume_tests {
     fn rejected_deadline_task_never_admits_timer_ticket_or_creates_reactor() {
         let scheduler = Scheduler::new(1, Arc::default());
         let parent = create_task_state(None, None, scheduler.identity()).0;
-        let failed = scheduler.reject_deadline(Some(parent), crate::ir::DeadlineFailure::OutOfRange);
+        let failed = scheduler.reject_deadline(Some(parent), crate::ir::DeadlineFailure::OutOfRange, None);
         assert!(scheduler.timers.get().is_none());
         assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 0);
         assert_eq!(probe_resume(failed), (0, false, true));

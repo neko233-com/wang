@@ -1,7 +1,7 @@
 use super::{OwnedWorkerShutdown, Vm};
 use crate::builtins::TaskOutcome;
 use crate::host::StdHost;
-use crate::scheduler::ordinary_ownership::{Event, Ledger, Origin};
+use crate::scheduler::ordinary_ownership::{Event, Ledger, Origin, Route};
 use crate::scheduler::{OwnedScheduler, SchedulerBinding};
 use crate::{Span, Value};
 
@@ -79,7 +79,7 @@ fn index(events: &[Event], item: Event) -> usize {
 }
 
 fn assert_completed(events: &[Event], id: i64, origin: Origin, parent: Option<i64>) {
-    let bound = index(events, Event::Bound(id, origin, parent));
+    let bound = index(events, Event::Bound(id, origin, parent, Route::Ordinary));
     let queued = index(events, Event::Queued(id));
     let running = index(events, Event::Running(id));
     let body = index(events, Event::BodyRetired(id));
@@ -111,7 +111,7 @@ fn actual_ordinary_routes_keep_invocation_ownership_distinct_from_linkage() {
     let (reserved, live, events) = ledger.snapshot();
     assert_eq!((reserved, live), (0, 0));
     let bound = events.iter().filter_map(|event| match *event {
-        Event::Bound(id, origin, parent) => Some((id, origin, parent)),
+        Event::Bound(id, origin, parent, Route::Ordinary) => Some((id, origin, parent)),
         _ => None,
     }).collect::<Vec<_>>();
     let [(root, Origin::Entry, None), (linked, a, Some(parent)), (ordinary, b, None), (with_token, c, None)] =
@@ -148,11 +148,101 @@ fn ordinary_receipts_do_not_change_the_existing_first_error_or_cancel_a_finite_j
 
     let (reserved, live, events) = ledger.snapshot();
     assert_eq!((reserved, live), (0, 0));
-    let Some(Event::Bound(id, Origin::Entry, None)) = events.first() else {
+    let Some(Event::Bound(id, Origin::Entry, None, Route::Ordinary)) = events.first() else {
         panic!("expected one checked entry admission: {events:?}");
     };
     assert_completed(&events, *id, Origin::Entry, None);
     assert_eq!(events.len(), 6);
+}
+
+const DEADLINES: &str = r#"
+fn hold_later() -> Task {
+    let ms: int32 = 60000;
+    return Task.AfterMs(ms);
+}
+fn linked_deadline() {
+    let ms: int32 = 0;
+    Task.AfterMs(ms);
+}
+fn begin_deadline() -> Task {
+    return Task.Launch(linked_deadline);
+}
+fn done(task: Task) -> bool {
+    return task.IsDone();
+}
+fn cancel_held(task: Task) -> bool {
+    return task.Cancel();
+}
+"#;
+
+#[test]
+fn deadline_receipt_retires_after_service_active_decrement() {
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    use std::time::Duration;
+
+    let mut vm = loaded(DEADLINES);
+    install_single_worker(&mut vm);
+    let mut attached = loaded(DEADLINES);
+    attached.attach_scheduler(vm.scheduler.as_ref().unwrap().queue().clone());
+    let foreign = call(&mut attached, "hold_later", Vec::new());
+    assert_eq!(attached.finish_owned_workers(), None);
+    // This exact queue already has a real unrelated timer. The fence is
+    // consumed only by a ticket that has a retirement receipt.
+    let probe = vm.scheduler.as_ref().unwrap().queue().probe_deadline_retirement();
+    let mut control = loaded(DEADLINES);
+    let (ledger, entry) = Ledger::test_entry();
+    vm.ordinary_owner = Some(entry);
+    const WAIT: Duration = Duration::from_secs(5);
+
+    let observed = catch_unwind(AssertUnwindSafe(|| {
+        call(&mut vm, "begin_deadline", Vec::new());
+        assert_eq!(probe.terminal.recv_timeout(WAIT).unwrap(), 2);
+        let (reserved, live, events) = ledger.snapshot();
+        assert_eq!(reserved, 0);
+        assert!(live >= 1);
+        let mut bindings = events.iter().filter(|event| matches!(event, Event::Bound(..)));
+        let Some(Event::Bound(worker, Origin::Entry, None, Route::Ordinary)) = bindings.next() else {
+            panic!("missing actual parent admission");
+        };
+        let Some(Event::Bound(timer, Origin::Worker(starter), Some(link), Route::Deadline)) = bindings.next() else {
+            panic!("missing actual linked deadline admission");
+        };
+        assert_eq!((starter, link), (worker, worker));
+        assert!(bindings.next().is_none(), "an unrelated timer was enrolled");
+        let parent = *worker;
+        let owned = *timer;
+        let bound = index(&events, Event::Bound(owned, Origin::Worker(parent), Some(parent), Route::Deadline));
+        let queued = index(&events, Event::Queued(owned));
+        let claimed = index(&events, Event::DeadlineClaimed(owned));
+        let terminal = index(&events, Event::Terminal(owned, TaskOutcome::Completed));
+        assert!(bound < queued && queued < claimed && claimed < terminal);
+        assert!(crate::builtins::probe_scope(owned).2, "real Task terminal published");
+        assert!(!events.contains(&Event::BodyRetired(owned)));
+        assert!(!events.contains(&Event::Retired(owned)));
+        assert!(matches!(call(&mut control, "done", vec![foreign.clone()]), Value::Bool(false)));
+
+        probe.release.send(()).unwrap();
+        assert_eq!(probe.retired.recv_timeout(WAIT).unwrap(), 1);
+        let (_, _, events) = ledger.snapshot();
+        assert!(terminal < index(&events, Event::BodyRetired(owned)));
+        assert!(index(&events, Event::BodyRetired(owned)) < index(&events, Event::Retired(owned)));
+        assert!(matches!(call(&mut control, "done", vec![foreign.clone()]), Value::Bool(false)));
+        (parent, owned)
+    }));
+    // On a failed assertion the fence is disconnected, not left blocking.
+    // Only this test cancels its own second fixture, using the old API.
+    drop(probe);
+    let released = call(&mut control, "cancel_held", vec![foreign]);
+    finish(vm);
+    let (parent, owned) = observed.unwrap_or_else(|failure| resume_unwind(failure));
+    assert!(matches!(released, Value::Bool(true)));
+    let (reserved, live, events) = ledger.snapshot();
+    assert_eq!((reserved, live), (0, 0));
+    assert_completed(&events, parent, Origin::Entry, None);
+    // The worker and reactor may acknowledge their immutable outcomes on
+    // separate threads; their ledger events need not share one order.
+    index(&events, Event::Terminal(owned, TaskOutcome::Completed));
+    assert_eq!(events.len(), 12);
 }
 
 #[test]

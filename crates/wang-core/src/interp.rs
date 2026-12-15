@@ -1918,7 +1918,13 @@ impl<H: Host> Vm<H> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             let scheduler = self.ensure_scheduler();
-            let task = scheduler.produce_deadline(self.current_task, delay);
+            let reserved = match &self.ordinary_owner {
+                Some(owner) => Some(owner.reserve().ok_or_else(|| {
+                    RuntimeError::new(module, span, "ordinary task ownership is no longer active")
+                })?),
+                None => None,
+            };
+            let task = scheduler.produce_deadline(self.current_task, delay, reserved);
             Ok(crate::builtins::task_object(task))
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -2059,8 +2065,9 @@ impl<H: Host> Vm<H> {
                 })?),
                 None => None,
             };
-            let (task_id, flag, ordinary) = crate::builtins::create_ordinary_task_state(
+            let (task_id, flag, ordinary) = crate::builtins::create_owned_task_state(
                 cancel, parent, scheduler.identity(), reserved,
+                crate::scheduler::ordinary_ownership::Route::Ordinary,
             );
             scheduler.submit_task(
                 program,
