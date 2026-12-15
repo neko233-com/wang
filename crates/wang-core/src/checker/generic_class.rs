@@ -88,6 +88,27 @@ fn prove_template(decl: &StructDecl) -> Option<ClassTemplate> {
     Some(ClassTemplate { fields })
 }
 
+fn scalar_slot(ty: &Type) -> bool {
+    matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str)
+}
+
+fn append_instance_argument(name: &mut String, ty: &Type) {
+    name.push('$');
+    let key = ty.key();
+    if matches!(ty, Type::Struct(_)) {
+        use std::fmt::Write as _;
+        // A scalar never starts with this reserved marker. Encode the full
+        // canonical key, including the child's nominal owner, without exposing
+        // another `::` method separator or a `$` argument separator.
+        name.push_str("ref_");
+        for byte in key.bytes() {
+            write!(name, "{byte:02x}").expect("write to String");
+        }
+    } else {
+        name.push_str(&key);
+    }
+}
+
 impl Checker {
     /// The prefilled declaration is metadata only; no erased methods enter
     /// the checked function table, even when an unproven class is unused.
@@ -131,6 +152,19 @@ impl Checker {
         Type::Error
     }
 
+    fn is_scalar_class_reference(&self, ty: &Type) -> bool {
+        let Type::Struct(key) = ty else { return false };
+        let Some(def) = self.structs.get(key) else { return false };
+        let Some(origin) = &def.generic_instance else { return false };
+        // Trust the checked instantiated declaration, not its display name
+        // or object carrier. A nested instance cannot itself be embedded.
+        !def.is_value && !def.is_pub && def.type_params.is_empty()
+            && self.class_specialization.templates.get(&origin.template).is_some_and(|template| {
+                template.fields.len() == origin.concrete_types.len()
+                    && origin.concrete_types.iter().all(scalar_slot)
+            })
+    }
+
     pub(super) fn check_generic_class_constructor(
         &mut self, key: &str, whole: &Expr, fields: &[(String, Expr)],
     ) -> Type {
@@ -165,9 +199,13 @@ impl Checker {
                 return Type::Error;
             }
             let concrete = settle_literal(actual.clone());
-            if !matches!(concrete, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str) {
-                self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_INFERENCE",
-                    "generic class field must determine an exact concrete bool, integer, float or string type");
+            if !scalar_slot(&concrete) && !self.is_scalar_class_reference(&concrete) {
+                let message = if matches!(concrete, Type::Struct(_)) {
+                    "generic class reference field requires a closed scalar-only inferred readonly class instance"
+                } else {
+                    "generic class field must determine an exact concrete bool, integer, float or string type"
+                };
+                self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_INFERENCE", message);
                 return Type::Error;
             }
             if actual != concrete && self.coerce(value, actual, &concrete).is_error() {
@@ -175,15 +213,14 @@ impl Checker {
             }
             inferred[field.ordinal] = Some(concrete);
         }
-        // Distinct fields cover all slots once; keep the original one-slot
-        // key and append a second scalar key only for two-slot declarations.
+        // Distinct fields cover all slots once. Preserve existing scalar
+        // key bytes; append each argument in declared parameter order.
         let concrete_types: Vec<_> = inferred.into_iter().take(fields.len())
             .map(|ty| ty.expect("verified generic class slot has a named initializer")).collect();
         let def = &self.structs[key];
         let mut name = format!("{PREFIX}{}", def.name);
         for ty in &concrete_types {
-            name.push('$');
-            name.push_str(&ty.key());
+            append_instance_argument(&mut name, ty);
         }
         let concrete_key = format!("m{}::{name}", def.module);
         if !self.structs.contains_key(&concrete_key) {
