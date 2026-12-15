@@ -810,6 +810,10 @@
 
 [W78 本机证据](docs/windows-w78-validation.md)保留早期真实诊断、修复版阶段产物、14 项定向测试、3 项局部 strict 和四个应用三路结果。总进度估算 75.30%、Windows 核心 96.99%、完整基础契约 7/25；尚未运行完整 Windows 或跨平台验收。
 
+### W79 · Foshan / Windows x64
+
+[W79 本机证据](docs/windows-w79-validation.md)记录同一份 CLI 的四个程序三路结果、7 项定向测试、4 项 CLI 行为检查和 3 项局部规范。总进度估算 75.61%，Windows 核心 97.26%，基础契约 7/25。未跑整仓、跨平台或 GitHub Actions。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
