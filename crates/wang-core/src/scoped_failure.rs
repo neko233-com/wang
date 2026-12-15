@@ -179,6 +179,9 @@ impl Scan<'_> {
         let ty = &self.project.types[e.id as usize];
         let res = &self.project.resolutions[e.id as usize];
         if let Some(start) = self.deadline_start {
+            if start.start_local_escapes(e) {
+                return Err("the deadline start local cannot be read outside its one duration operand".into());
+            }
             if matches!(&e.kind, ExprKind::Ident(name) if name == &start.binding) {
                 return Err("the local deadline cannot escape its single checked await".into());
             }
