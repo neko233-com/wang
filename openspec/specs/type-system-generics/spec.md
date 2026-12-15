@@ -85,12 +85,22 @@ A value struct MAY embed other value structs up to sixteen levels and four total
 
 ### Requirement: Checked fixed-length inline array fields
 
-A value struct MAY contain immutable [int32; N] or [float32; N] fields for N from one to four, within its four-word payload. Constructors MUST require an exact-length literal; elements MUST be evaluated once left to right. Literal index projection MUST read the checked lane without any heap array fallback.
+A value struct MAY contain immutable [T; N] fields of int32, uint32, float32, uint64 or a nominal POD record. The padded payload MUST fit 16 bytes and N MUST be 1 through 4. Construction MUST require an exact-length literal, evaluating elements once left to right. In-range literal indices MUST project the full aligned element by value without a heap array fallback.
 
 #### Scenario: Compact grouped coordinates
 
 - **WHEN** a value struct declares xy: [float32; 2] followed by z: float32
 - **THEN** its alignment is 4, size is 12, and the inline xy occupies the first eight bytes. The VM and native code preserve by-value copy and scalar projection.
+
+#### Scenario: Same width is not a type proof
+
+- **WHEN** a field expects a POD record but the supplied element has a different declaration, or a local owner record is used as an element
+- **THEN** the checker rejects it, even if the names, sizes or structural fingerprints agree.
+
+#### Scenario: Whole element projection
+
+- **WHEN** an array contains two eight-byte records or two uint64 values
+- **THEN** the second value occupies its own two-word interval, the receiver is evaluated once, and a projection preserves both words, including bit 63.
 
 #### Scenario: Invalid fixed storage or read
 
