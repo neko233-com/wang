@@ -67,6 +67,14 @@ fn main() {
 
 原生使用带标签的整数槽（解析范围 −2⁶¹ 到 2⁶¹−1），小数尾数和指数有界；不承诺任意双精度数字最短往返、异常类型转换和循环对象序列化。对照用例：`crates/wang-core/stdlib/tests/json_order.test.wang`。
 
+### 原生保序值：仅限局部闭合用法
+
+解释器保留原有动态值。原生端不能只凭 `Map<string, any>` 或 `any` 这一层表面类型识别 JSON 槽。原生 `New`、`Parse`、`Get` 的结果可以直接嵌套，或绑定为同步函数内不重写的局部别名；别名仍指向同一个对象。它们不是可由普通 Map 读写的容器。`Parse` 不强制根为对象，数组、标量和 null 可以保序序列化，只有对象支持键操作。缺失与显式 null 均可序列化为 null，用 `Has` 区分。
+
+- 对普通 Map、未知来源的参数或未经证明的键/值，原生报 `E_NATIVE_ORDER_SOURCE`。首版的文本证明限字面量、受控的文本相加、保序 `AsString/Stringify` 结果及其稳定局部；循环内只特判字符串局部的 `s += s`。同名局部的其他赋值也可能使证明保守失效。数值和布尔写入使用具体字面量、数值取负、相应保序标量结果及其稳定局部。不能把现有保序槽直接回填到 `Set`。
+- 将保序槽交给通用 Map 读取或写入、外部调用、字段、数组、返回或可重写位置，或在全局初始化、异步函数中使用保序调用，原生报 `E_NATIVE_ORDER_ESCAPE`。将 `Get` 结果强转为字符串仍按 `E_NATIVE_ANY_STRING` 处理。改用 `Json.Order.Get` 加具体 `As*`、`Has`、`Keys`、`Set` 和 `Remove`。
+- 只需跨函数读取文本时可输出 `Stringify` 快照，快照不携带对象身份。调用边的输入字符串本身不会自动获得原生 `Parse` 证明；需要动态解析、传递身份或混用通用容器时，请保留 VM 路线，或用普通 `Json` 并接受按键排序。此限制没有引入可传递的独立保序类型。见[边界与验收](../openspec/changes/guard-native-ordered-slots/validation.md)。
+
 ## 嵌套资源清单
 
 在解释器与 Windows x64 Cranelift 中，用 `Json.Has(doc, "packages.demo")` 判断条目，含 null 的键仍存在。`Json.Remove(doc, "packages.demo")` 原位删除，缺失中间键不改变原值。数组下标用 `[n]`；末段下标越界、父类型不正确或删除根值会报错。路径不转义点号，不能把含点的包名当成单个路径段。此项不改变对象键排序。复验：`wang test tests/player-math.test.wang` 和同命令加 `--native`。

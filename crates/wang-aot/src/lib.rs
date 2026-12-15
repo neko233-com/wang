@@ -49,6 +49,7 @@ mod musl_test_runtime;
 mod native_case_tests;
 mod logging;
 mod ordinary_task;
+mod ordered;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -63,6 +64,7 @@ mod linq;
 
 const RUNTIME_C: &str = include_str!("runtime.c");
 const RUNTIME_TYPES_C: &str = include_str!("runtime_types.c");
+const ANY_STRING_ERROR: &str = "E_NATIVE_ANY_STRING: cannot cast `any` to `string` without literal provenance; keep a concrete string or use the VM";
 
 /// Why a native `build-bin` build failed.
 ///
@@ -934,6 +936,7 @@ struct FnState {
     /// Proof about this function's exact SSA definition, not ownership or
     /// the initial type of a mutable local. Do not infer across block params.
     literal_strings: HashSet<Value>,
+    order_calls: ordered::Calls,
 }
 
 impl FnState {
@@ -950,6 +953,7 @@ impl FnState {
             packed_local: None,
             temps: HashSet::new(),
             literal_strings: HashSet::new(),
+            order_calls: ordered::Calls::default(),
         }
     }
 
@@ -1078,6 +1082,7 @@ struct AotCompiler<'a> {
     global_slots: HashMap<String, cranelift_module::DataId>,
     runtime: Runtime,
     reachable: Vec<FnDef>, // Sorted by the same keys as retained_by.
+    order_proofs: HashMap<String, ordered::Calls>,
     strings: u32,
     thunks: String,
     thunk_count: u32,
@@ -1208,6 +1213,7 @@ impl<'a> AotCompiler<'a> {
             runtime,
             retained_by: BTreeMap::new(),
             reachable: Vec::new(),
+            order_proofs: HashMap::new(),
             strings: 0,
             thunks: String::new(),
             thunk_count: 0,
@@ -1219,6 +1225,8 @@ impl<'a> AotCompiler<'a> {
         compiler.retained_by = compiler.collect_reachable()?;
         compiler.reachable = compiler.retained_by.keys()
             .map(|key| program.functions[key].clone()).collect();
+        // The same proof gates cached objects, tests and ordinary native builds.
+        compiler.order_proofs = ordered::prove(&compiler)?;
         compiler.declare_functions()?;
         Ok(compiler)
     }
@@ -1420,6 +1428,7 @@ impl<'a> AotCompiler<'a> {
         f: &FnDef,
         resume: Option<(Option<wang_core::ir::ResumePc>, &wang_core::ir::ContinuationPlan)>,
     ) -> Result<(), String> {
+        state.order_calls = self.order_proofs.get(&f.key).cloned().unwrap_or_default();
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
@@ -3518,7 +3527,7 @@ impl<'a> AotCompiler<'a> {
                 self.emit_task_spawn(builder, state, &key, &[], None, launch)
             }
             CallTarget::Builtin(name) => {
-                let result = self.builtin_call(builder, state, name, args, plan.assertion()?)?;
+                let result = self.builtin_call(builder, state, call_expr.id, name, args, plan.assertion()?)?;
                 if self.expr_type(call_expr.id)? == Type::Json {
                     self.json_root(builder, result)
                 } else {
@@ -4294,6 +4303,7 @@ impl<'a> AotCompiler<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
+        call_id: u32,
         name: &str,
         args: &[Expr],
         assertion: Option<Assertion<'_>>,
@@ -4631,24 +4641,23 @@ impl<'a> AotCompiler<'a> {
             return Ok(builder.ins().iconst(types::I64, 0));
         }
         if let Some(method) = name.strip_prefix("Json.Order.") {
+            use ordered::Input;
+            let inputs = state.order_calls.require(call_id, method, args)?;
             if method == "New" {
                 return self.call_runtime(builder, self.runtime.map_new, &[])
                     .ok_or_else(|| "AOT Json.Order.New returned no map".into());
             }
-            let slot = |this: &mut Self, b: &mut FunctionBuilder, arg: &Expr| -> Result<Value, String> {
-                let raw = this.expr(b, state, arg)?;
-                let (encoder, v) = match this.expr_type(arg.id)? {
-                    Type::Any | Type::Str => return Ok(raw),
-                    Type::Map(k, v) if *k == Type::Str && *v == Type::Any => return Ok(raw),
-                    Type::Bool => (this.runtime.json_from_bool, this.bool_widen(b, raw)),
-                    Type::Int(_) | Type::LitInt(_) => (this.runtime.json_from_i64, raw),
-                    Type::Float(_) | Type::LitFloat(_) => (this.runtime.json_from_f64, raw),
-                    ty => return Err(format!("AOT does not support Json.Order value {ty:?}")),
+            let mut slot = |this: &mut Self, b: &mut FunctionBuilder, i: usize| -> Result<Value, String> {
+                let raw = this.expr(b, state, &args[i])?;
+                let (encoder, v) = match inputs[i] {
+                    Input::Slot | Input::Text => return Ok(raw),
+                    Input::Bool => (this.runtime.json_from_bool, this.bool_widen(b, raw)),
+                    Input::Integer => (this.runtime.json_from_i64, raw),
+                    Input::Float => (this.runtime.json_from_f64, raw),
                 };
                 this.call_runtime(b, encoder, &[v]).ok_or_else(|| "AOT JSON boxing failed".into())
             };
-            let mut slot = slot;
-            let doc = slot(self, builder, &args[0])?;
+            let doc = slot(self, builder, 0)?;
             let scalar = match method {
                 "Parse" => Some(self.runtime.json_parse),
                 "Stringify" => Some(self.runtime.json_stringify),
@@ -4667,8 +4676,8 @@ impl<'a> AotCompiler<'a> {
                 _ => return Err(format!("AOT does not support builtin `{name}` yet")),
             };
             let zero = builder.ins().iconst(types::I64, 0);
-            let key = if args.len() > 1 { slot(self, builder, &args[1])? } else { zero };
-            let val = if args.len() > 2 { slot(self, builder, &args[2])? } else { zero };
+            let key = if args.len() > 1 { slot(self, builder, 1)? } else { zero };
+            let val = if args.len() > 2 { slot(self, builder, 2)? } else { zero };
             let code = builder.ins().iconst(types::I64, op);
             let result = self.call_runtime(builder, self.runtime.json_order, &[code, doc, key, val])
                 .ok_or_else(|| format!("AOT {name} returned no value"))?;
@@ -5532,9 +5541,7 @@ impl<'a> AotCompiler<'a> {
                 _ => Err("AOT cannot cast this value to bool".to_string()),
             },
             (Type::Any, Type::Str) if state.literal_strings.contains(&value) => Ok(value),
-            (Type::Any, Type::Str) => Err(
-                "E_NATIVE_ANY_STRING: cannot cast `any` to `string` without literal provenance; keep a concrete string or use the VM".into(),
-            ),
+            (Type::Any, Type::Str) => Err(ANY_STRING_ERROR.into()),
             (Type::Any, Type::Struct(_)) => Ok(value),
             (Type::Any, Type::Float(_) | Type::LitFloat(_)) => Ok(value),
             (Type::Any, Type::Int(_) | Type::UInt(_) | Type::LitInt(_)) => Ok(value),
@@ -6972,8 +6979,7 @@ mod tests {
         fn lower(source: &str) -> Result<(), String> {
             let build = in_memory_build(source);
             AotCompiler::new(&build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false)
-                .expect("the checked program must reach code generation")
-                .compile()
+                .and_then(|compiler| compiler.compile())
                 .map(|_| ())
         }
 

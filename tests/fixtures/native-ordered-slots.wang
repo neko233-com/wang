@@ -1,0 +1,41 @@
+// Native and VM: explicit ordered operations own every document slot.
+fn main() {
+    let normal: Map<string, int> = Map.New();
+    normal.Set("k", 9);
+    let doc = Json.Order.New();
+    let alias = doc;
+    Json.Order.Set(alias, "b", 1);
+    Json.Order.Set(doc, "a", true);
+    Json.Order.Set(alias, "b", 31);
+    Json.Order.Set(doc, "discard", false);
+    Json.Order.Remove(alias, "discard");
+    Io.Println(Json.Order.Stringify(doc));
+    Io.Println(Json.Order.AsI64(Json.Order.Get(alias, "b")));
+    Io.Println(normal.Get("k"));
+
+    let nested = Json.Order.Parse(r#"{"x.y":2,"child":{"n":null,"k":"猫\u0000🙂"},"x.y":3}"#);
+    let child = Json.Order.Get(nested, "child");
+    Assert(Json.Order.Has(child, "n"));
+    Assert(!Json.Order.Has(child, "missing"));
+    Io.Println(Json.Order.Stringify(Json.Order.Get(child, "n")));
+    Io.Println(Json.Order.Stringify(Json.Order.Get(child, "missing")));
+    Io.Println(Crypto.HexEncode(Json.Order.AsString(Json.Order.Get(child, "k"))));
+    Io.Println(Json.Order.Stringify(nested));
+
+    var text = "x";
+    var i = 0;
+    while (i < 5) {
+        text += text;
+        i += 1;
+    }
+    Json.Order.Set(child, "k", text);
+    let frozen = Json.Order.Stringify(nested);
+    let copy = Json.Order.Parse(frozen);
+    let value = Json.Order.Get(Json.Order.Get(copy, "child"), "k");
+    Io.Println(Json.Order.AsString(value).Len());
+    Io.Println(Json.Order.Stringify(Json.Order.Parse("[true,null,2]")));
+    Io.Println(Json.Order.Stringify(Json.Order.Parse(r#""ok""#)));
+    Io.Println(Json.Order.Stringify(Json.Order.Parse("-7")));
+    Io.Println(Json.Order.Stringify(Json.Order.Parse("false")));
+    Io.Println(Json.Order.Stringify(Json.Order.Parse("null")));
+}
