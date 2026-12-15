@@ -3489,6 +3489,14 @@ double wang_math_pow(double a, double b) {
 
 double wang_math_log(double a) {
 #if defined(WANG_FREESTANDING)
+#if defined(_WIN64) && defined(_M_X64)
+    /* Use the x64 PE linker's existing msvcrt log import for the positive
+     * finite domain; the freestanding reduction loses precision near 1. */
+    if (t_finite_d(a) && a > 0.0) {
+        extern double log(double);
+        return log(a);
+    }
+#endif
     return t_ln(a);
 #else
     extern double log(double);
