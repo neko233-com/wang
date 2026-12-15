@@ -5,6 +5,6 @@
 
 ## 2. Windows evidence
 
-- [ ] 2.1 Run the targeted compiler checks without executing any unsupported program.
+- [x] 2.1 Run the targeted compiler checks without executing any unsupported program.
 - [ ] 2.2 Compare the healthy source interpreter, source-absent ABI 2 archive and an actual plugin-free Win64 PE.
 - [ ] 2.3 Validate the focused change and corresponding ownership-memory requirement.
