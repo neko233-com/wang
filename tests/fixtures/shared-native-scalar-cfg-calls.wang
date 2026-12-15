@@ -1,0 +1,38 @@
+var trace: int = 0;
+
+fn tag(mark: int, value: int) -> int {
+    Assert(mark > 0);
+    trace = trace * 10 + mark;
+    return value;
+}
+
+fn pair(left: int, right: int, enabled: bool) -> int {
+    if (enabled) {
+        return left * 10 + right;
+    }
+    return right;
+}
+
+fn choose(enabled: bool) -> int {
+    if (enabled) {
+        return pair(tag(1, 4), tag(2, 5), enabled);
+    }
+    return tag(3, 0);
+}
+
+@test
+fn shared_direct_call_order() {
+    trace = 0;
+    AssertEq(choose(true), 45);
+    AssertEq(trace, 12);
+    AssertEq(choose(false), 0);
+    AssertEq(trace, 123);
+}
+
+fn main() {
+    trace = 0;
+    Io.Println(choose(true));
+    Io.Println(trace);
+    Io.Println(choose(false));
+    Io.Println(trace);
+}
