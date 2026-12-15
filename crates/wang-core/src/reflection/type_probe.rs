@@ -64,5 +64,47 @@ pub(crate) fn resolve<'a>(
     Ok(first)
 }
 
+/// Read-only comparison in this check. The caller must separately prove the
+/// actual constructor of the value; this is not a cast or an object test.
+pub struct NominalProbe<'a> {
+    pub origin: &'a StructDef,
+    pub target_module: usize,
+    pub target_key: &'a str,
+    pub matches: bool,
+}
+
+impl<'a> NominalProbe<'a> {
+    /// None means the comparison is not statically supported, never "false".
+    pub fn project(
+        project: &'a crate::checker::CheckedProject,
+        origin: &str,
+        selector: &crate::ast::Expr,
+    ) -> Result<Option<Self>, String> {
+        let Some(actual) = project.structs.get(origin) else { return Ok(None) };
+        if actual.key != origin || actual.is_value || actual.generic_instance.is_some()
+            || !actual.type_params.is_empty()
+        {
+            return Ok(None);
+        }
+        let Some(name) = super::literal(selector) else { return Ok(None) };
+        let Some(probe) = resolve(&name, &project.structs, &project.interfaces)? else {
+            return Ok(None);
+        };
+        let matches = probe.matches(actual);
+        let (target_module, target_key) = match probe {
+            Probe::Class(key) => {
+                let Some(def) = project.structs.get(key) else { return Ok(None) };
+                if !def.type_params.is_empty() { return Ok(None); }
+                (def.module, key)
+            }
+            Probe::Interface(key) => {
+                let Some(def) = project.interfaces.get(key) else { return Ok(None) };
+                (def.module, key)
+            }
+        };
+        Ok(Some(Self { origin: actual, target_module, target_key, matches }))
+    }
+}
+
 #[cfg(test)]
 mod tests;

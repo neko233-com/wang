@@ -1,0 +1,37 @@
+import "reflect-nominal-probe/bids.wang" as bids;
+import "reflect-nominal-probe/asks.wang" as asks;
+
+class Quote {
+    units: int32;
+}
+
+fn mark() -> int32 {
+    Io.Println(7);
+    return 0;
+}
+
+fn main() {
+    let buy: any = new bids.Order { units: 17 };
+    let alias: any = buy;
+    let sell: any = new asks.Order { units: 25 };
+    let buy_is_bid = Reflect.IsType(alias, "Bid");
+    let sell_is_bid = Reflect.IsType(sell, "Bid");
+    let sell_is_ask = Reflect.IsType(sell, "Ask");
+    let buy_is_ask = Reflect.IsType(alias, "Ask");
+    let buy_is_quote = Reflect.IsType(buy, "Quote");
+
+    let bid = alias as bids.Bid;
+    let ask = sell as asks.Ask;
+    let quote = Reflect.New("Quote");
+    let has_quote = Reflect.IsType(quote, "Quote");
+    let marked_is_bid = Reflect.IsType(new Quote { units: mark() }, "Bid");
+
+    Assert(buy_is_bid);
+    Assert(!sell_is_bid);
+    Assert(sell_is_ask);
+    Assert(!buy_is_ask);
+    Assert(has_quote);
+    Assert(!buy_is_quote);
+    Assert(!marked_is_bid);
+    Io.Println(bid.quantity() + ask.quantity());
+}

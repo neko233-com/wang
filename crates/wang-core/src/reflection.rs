@@ -5,6 +5,7 @@ mod field_write;
 pub(crate) mod type_probe;
 pub use constructor::{ConstructorError, DefaultConstructor, FieldDefault};
 pub use field_write::{FieldWrite, FieldWriteSlot};
+pub use type_probe::NominalProbe;
 
 use std::collections::{BTreeMap, BTreeSet};
 
