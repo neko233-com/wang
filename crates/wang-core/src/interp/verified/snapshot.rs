@@ -4,6 +4,9 @@ use crate::manifest::Manifest;
 use crate::{driver, stable_symbols, Diagnostic, Type};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::checker::CheckedProject;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILES: usize = 1024;
@@ -69,6 +72,23 @@ impl TrustedSnapshot {
             part(&mut hash, text);
         }
         Ok(Self { manifest, files, revision: hash.finalize().into() })
+    }
+
+    // A separate closed schema source, never installed in a request VM.
+    pub(super) fn check_configuration_schema(
+        self,
+    ) -> Result<(Arc<CheckedProject>, String, String), Vec<Diagnostic>> {
+        let Self { manifest, files, .. } = self;
+        let allowed = BTreeSet::new();
+        let program = driver::check_snapshot(&manifest.package.entry, &files, Some(&allowed))?;
+        if program.structs.len() != 1 || !program.globals.is_empty() || !program.functions.is_empty()
+            || !program.enums.is_empty() || !program.interfaces.is_empty()
+            || program.referenced_capabilities().next().is_some()
+        {
+            return Err(error("E_SESSION_CONFIG", "expected one data-only configuration declaration"));
+        }
+        let (package, _) = stable_symbols::snapshot_exports(&program, &manifest)?;
+        Ok((program, package, manifest.package.entry))
     }
 
     pub(super) fn check(self, intake: Intake) -> Result<Candidate, Vec<Diagnostic>> {

@@ -29,7 +29,7 @@ use wang_core::wanglib::{self, ArchiveWatch, LibPackage};
 use wang_core::Vm;
 
 pub mod verified_requests;
-pub use verified_requests::open_verified_request_service;
+pub use verified_requests::{open_configured_request_service, open_verified_request_service};
 
 pub const ABI_VERSION: u32 = 1;
 

@@ -3,8 +3,9 @@
 //! path does not use the archive watcher, C ABI, or an ambient StdHost.
 
 pub use wang_core::interp::verified::{
-    Generation, PreparedRequestSource, RequestRetirement, Scalar, TrustedSnapshot,
-    VerifiedRequest, VerifiedRequestService,
+    ConfigSlot, ConfiguredRequestService, Generation, PreparedConfiguredRequest,
+    PreparedRequestSource, RequestRetirement, Scalar, TrustedSnapshot, VerifiedRequest,
+    VerifiedRequestService,
 };
 use wang_core::Diagnostic;
 
@@ -14,5 +15,19 @@ pub fn open_verified_request_service(source: TrustedSnapshot) -> Result<Verified
     VerifiedRequestService::open(source)
 }
 
+/// Open one stable service with a separately checked, read-only WNGR1
+/// configuration. Neither this role nor the ordinary entry shares a live VM.
+pub fn open_configured_request_service(
+    source: TrustedSnapshot,
+    schema: TrustedSnapshot,
+    record_id: &str,
+    bytes: &[u8],
+    slots: Vec<ConfigSlot>,
+) -> Result<ConfiguredRequestService, Vec<Diagnostic>> {
+    ConfiguredRequestService::open(source, schema, record_id, bytes, slots)
+}
+
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod tests;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod configuration_tests;
