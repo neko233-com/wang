@@ -1,0 +1,56 @@
+class OperandOrder {
+    trace: int32;
+}
+
+fn mark_buffer(state: OperandOrder, id: int32, value: bytes) -> bytes {
+    state.trace = state.trace * 10 + id;
+    return value;
+}
+
+fn mark_int(state: OperandOrder, id: int32, value: int32) -> int32 {
+    state.trace = state.trace * 10 + id;
+    return value;
+}
+
+fn mark_lanes(state: OperandOrder, id: int32, value: int32x4) -> int32x4 {
+    state.trace = state.trace * 10 + id;
+    return value;
+}
+
+// A variable-length signed tile-delta packet with bytes outside the record.
+// Process the active 0..4 words with the same packed clipping step.
+fn clamp_packet(count: int32, incoming: string, result: string, loaded: int32x4, expected: string) {
+    let packet = Crypto.HexDecodeBytes(incoming);
+    let output = Crypto.HexDecodeBytes(result);
+    var base: int32 = 1;
+    if (count == 0) { base = packet.Len(); }
+    let state = new OperandOrder { trace: 0 };
+    let lanes = Simd.LoadInt32Tail(mark_buffer(state, 1, packet),
+        mark_int(state, 2, base), mark_int(state, 3, count));
+    Assert(lanes == loaded);
+
+    let bounded = Simd.ClampInt32(lanes, Simd.Int32x4(-7, -2, -3, 0), Simd.Int32x4(7, -1, 11, 123));
+    Simd.StoreInt32Tail(mark_buffer(state, 4, output), mark_int(state, 5, base),
+        mark_int(state, 6, count), mark_lanes(state, 7, bounded));
+    AssertEq(state.trace, 1234567);
+    AssertEq(Crypto.HexEncode(packet), incoming);
+    AssertEq(Crypto.HexEncode(output), expected);
+    Io.Println(Crypto.HexEncode(output));
+}
+
+fn main() {
+    let empty = Bytes.New(0);
+    Assert(Simd.LoadInt32Tail(empty, 0, 0) == Simd.Int32x4(0, 0, 0, 0));
+    Simd.StoreInt32Tail(empty, 0, 0, Simd.Int32x4(-1, -1, -1, -1));
+    AssertEq(empty.Len(), 0);
+
+    clamp_packet(0, "a7e3", "aabb", Simd.Int32x4(0, 0, 0, 0), "aabb");
+    clamp_packet(1, "a700000080e3", "aa00000000bb",
+        Simd.Int32x4(-2147483648, 0, 0, 0), "aaf9ffffffbb");
+    clamp_packet(2, "a700000080ffffffffe3", "aa0000000000000000bb",
+        Simd.Int32x4(-2147483648, -1, 0, 0), "aaf9ffffffffffffffbb");
+    clamp_packet(3, "a700000080ffffffff2a000000e3", "aa000000000000000000000000bb",
+        Simd.Int32x4(-2147483648, -1, 42, 0), "aaf9ffffffffffffff0b000000bb");
+    clamp_packet(4, "a700000080ffffffff2a000000ffffff7fe3", "aa00000000000000000000000000000000bb",
+        Simd.Int32x4(-2147483648, -1, 42, 2147483647), "aaf9ffffffffffffff0b0000007b000000bb");
+}

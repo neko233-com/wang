@@ -1596,9 +1596,9 @@ fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, sp
         let end = start.checked_add(width).ok_or_else(bounds)?;
         Ok(start..end)
     };
-    if op.is_float32_tail() {
+    if op.is_tail() {
         const WORD: usize = std::mem::size_of::<u32>();
-        let limit = usize::from(SimdOp::FLOAT32_TAIL_MAX);
+        let limit = usize::from(SimdOp::TAIL_MAX);
         let offset = |value: i64| -> R<i64> {
             i32::try_from(value).map(i64::from).map_err(|_| bounds())
         };
@@ -1610,20 +1610,28 @@ fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, sp
             (false, [Value::Bytes(data), Value::Int(offset_value), Value::Int(count)]) => {
                 let data = data.borrow();
                 let bytes = data.get(window(offset(*offset_value)?, width(*count)?)?).ok_or_else(bounds)?;
-                let mut lanes = [0.0f32; 4];
-                for (lane, raw) in lanes.iter_mut().zip(bytes.chunks_exact(WORD)) {
+                let mut words = [0u32; 4];
+                for (lane, raw) in words.iter_mut().zip(bytes.chunks_exact(WORD)) {
                     let mut word = [0; WORD];
                     word.copy_from_slice(raw);
-                    *lane = f32::from_bits(u32::from_le_bytes(word));
+                    *lane = u32::from_le_bytes(word);
                 }
-                Ok(Value::Float32x4(Float32x4(lanes)))
+                Ok(match memory.element {
+                    SimdElement::Int32 => Value::Int32x4(Int32x4(words.map(|word| word as i32))),
+                    SimdElement::Float32 => Value::Float32x4(Float32x4(words.map(f32::from_bits))),
+                })
             }
-            (true, [Value::Bytes(data), Value::Int(offset_value), Value::Int(count), Value::Float32x4(v)]) => {
+            (true, [Value::Bytes(data), Value::Int(offset_value), Value::Int(count), vector]) => {
+                let words = match (memory.element, vector) {
+                    (SimdElement::Int32, Value::Int32x4(v)) => v.0.map(|lane| lane as u32),
+                    (SimdElement::Float32, Value::Float32x4(v)) => v.0.map(f32::to_bits),
+                    _ => return Err(bad_args()),
+                };
                 let mut data = data.borrow_mut();
                 // Validate against the logical length before any prefix write.
                 let bytes = data.get_mut(window(offset(*offset_value)?, width(*count)?)?).ok_or_else(bounds)?;
-                for (raw, lane) in bytes.chunks_exact_mut(WORD).zip(v.0) {
-                    raw.copy_from_slice(&lane.to_bits().to_le_bytes());
+                for (raw, word) in bytes.chunks_exact_mut(WORD).zip(words) {
+                    raw.copy_from_slice(&word.to_le_bytes());
                 }
                 Ok(Value::Void)
             }

@@ -145,7 +145,7 @@ impl AotCompiler<'_> {
                 }
             }
         }
-        if op.is_float32_tail() {
+        if op.is_tail() {
             if !self.self_link_win64 || state.fallible_task_frame {
                 return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
             }
@@ -200,15 +200,16 @@ impl AotCompiler<'_> {
         {
             return Err(format!("AOT {} requires float32x4 registers", op.name()));
         }
-        if op.is_float32_tail() {
-            return self.float32_tail_memory(builder, op, &values);
-        }
+
         if op.integer_mask_pipeline()
             && values.iter().any(|&v| builder.func.dfg.value_type(v) != types::I32X4)
         {
             return Err(format!("AOT {} requires int32x4 registers", op.name()));
         }
         if let Some(memory) = op.memory() {
+            if op.is_tail() {
+                return self.vector_tail_memory(builder, memory, op.name(), &values);
+            }
             return self.vector_memory(builder, memory, op.name(), &values);
         }
         Ok(match op {
@@ -335,7 +336,8 @@ impl AotCompiler<'_> {
             SimdOp::Sub => builder.ins().isub(values[0], values[1]),
             SimdOp::Mul => builder.ins().imul(values[0], values[1]),
             SimdOp::Load | SimdOp::Store | SimdOp::LoadFloat32 | SimdOp::StoreFloat32
-            | SimdOp::LoadFloat32Tail | SimdOp::StoreFloat32Tail => {
+            | SimdOp::LoadFloat32Tail | SimdOp::StoreFloat32Tail
+            | SimdOp::LoadInt32Tail | SimdOp::StoreInt32Tail => {
                 unreachable!("memory handled through checked descriptor")
             }
             SimdOp::Lane(index) => signed_lane(builder, values[0], index),
@@ -422,23 +424,26 @@ impl AotCompiler<'_> {
         Ok(builder.block_params(done)[0])
     }
 
-    fn float32_tail_memory(
+    fn vector_tail_memory(
         &mut self,
         builder: &mut FunctionBuilder,
-        op: SimdOp,
+        memory: SimdMemory,
+        name: &str,
         operands: &[Value],
     ) -> Result<Value, String> {
-        let (data, offset, count, input) = match (op, operands) {
-            (SimdOp::LoadFloat32Tail, &[data, offset, count]) => (data, offset, count, None),
-            (SimdOp::StoreFloat32Tail, &[data, offset, count, value]) => {
-                (data, offset, count, Some(value))
-            }
-            _ => return Err(format!("AOT invalid prefix operands for {}", op.name())),
+        let (data, offset, count, input) = match (memory.writes, operands) {
+            (false, &[data, offset, count]) => (data, offset, count, None),
+            (true, &[data, offset, count, value]) => (data, offset, count, Some(value)),
+            _ => return Err(format!("AOT invalid prefix operands for {name}")),
+        };
+        let vector_type = match memory.element {
+            SimdElement::Int32 => types::I32X4,
+            SimdElement::Float32 => types::F32X4,
         };
         if [data, offset, count].into_iter().any(|v| builder.func.dfg.value_type(v) != types::I64)
-            || input.is_some_and(|v| builder.func.dfg.value_type(v) != types::F32X4)
+            || input.is_some_and(|v| builder.func.dfg.value_type(v) != vector_type)
         {
-            return Err(format!("AOT invalid prefix carriers for {}", op.name()));
+            return Err(format!("AOT invalid prefix carriers for {name}"));
         }
 
         let invalid = builder.create_block();
@@ -449,7 +454,7 @@ impl AotCompiler<'_> {
         let dispatch = builder.create_block();
         let accesses: [_; 4] = std::array::from_fn(|_| builder.create_block());
         let done = builder.create_block();
-        let result_ty = if input.is_some() { types::I64 } else { types::F32X4 };
+        let result_ty = if input.is_some() { types::I64 } else { vector_type };
         builder.append_block_param(done, result_ty);
 
         let has_header = builder.ins().icmp_imm_s(IntCC::NotEqual, data, 0);
@@ -457,7 +462,7 @@ impl AotCompiler<'_> {
             IntCC::UnsignedLessThanOrEqual, offset, i64::from(i32::MAX),
         );
         let valid_count = builder.ins().icmp_imm_s(
-            IntCC::UnsignedLessThanOrEqual, count, i64::from(SimdOp::FLOAT32_TAIL_MAX),
+            IntCC::UnsignedLessThanOrEqual, count, i64::from(SimdOp::TAIL_MAX),
         );
         let indices_ok = builder.ins().band(valid_offset, valid_count);
         let checked_header = builder.ins().band(has_header, indices_ok);
@@ -490,7 +495,7 @@ impl AotCompiler<'_> {
         builder.ins().brif(present, dispatch, &[], invalid, &[]);
 
         builder.switch_to_block(invalid);
-        self.emit_fail(builder, &format!("{}: byte range out of bounds", op.name()))?;
+        self.emit_fail(builder, &format!("{name}: byte range out of bounds"))?;
         // The native test reporter can return from wang_fail.
         let failed = zero_value(builder, result_ty);
         builder.ins().jump(done, &[BlockArg::Value(failed)]);
@@ -512,13 +517,17 @@ impl AotCompiler<'_> {
         // accesses. A width below four uses only the addressed bytes and
         // produces a 128-bit register, not an allocated or scalarized value.
         let flags = MemFlagsData::new().with_endianness(Endianness::Little);
+        let words_for_store = |builder: &mut FunctionBuilder, input| match memory.element {
+            SimdElement::Int32 => input,
+            SimdElement::Float32 => builder.ins().bitcast(types::I32X4, flags, input),
+        };
         for (i, access) in accesses.into_iter().enumerate() {
             builder.switch_to_block(access);
             let lanes = i + 1;
             let value = if let Some(input) = input {
                 match lanes {
                     1 => {
-                        let words = builder.ins().bitcast(types::I32X4, flags, input);
+                        let words = words_for_store(builder, input);
                         let first = builder.ins().extractlane(words, 0);
                         builder.ins().store(flags, first, address, 0);
                     }
@@ -527,7 +536,7 @@ impl AotCompiler<'_> {
                         let first_two = builder.ins().extractlane(pairs, 0);
                         builder.ins().store(flags, first_two, address, 0);
                         if lanes == 3 {
-                            let words = builder.ins().bitcast(types::I32X4, flags, input);
+                            let words = words_for_store(builder, input);
                             let third = builder.ins().extractlane(words, 2);
                             builder.ins().store(flags, third, address, 8);
                         }
@@ -541,7 +550,10 @@ impl AotCompiler<'_> {
                     1 => {
                         let first = builder.ins().load(types::I32, flags, address, 0);
                         let words = builder.ins().scalar_to_vector(types::I32X4, first);
-                        builder.ins().bitcast(types::F32X4, flags, words)
+                        match memory.element {
+                            SimdElement::Int32 => words,
+                            SimdElement::Float32 => builder.ins().bitcast(types::F32X4, flags, words),
+                        }
                     }
                     2 | 3 => {
                         let first_two = builder.ins().load(types::I64, flags, address, 0);
@@ -551,9 +563,9 @@ impl AotCompiler<'_> {
                             let third_and_zero = builder.ins().uextend(types::I64, third);
                             pairs = builder.ins().insertlane(pairs, third_and_zero, 1);
                         }
-                        builder.ins().bitcast(types::F32X4, flags, pairs)
+                        builder.ins().bitcast(vector_type, flags, pairs)
                     }
-                    4 => builder.ins().load(types::F32X4, flags, address, 0),
+                    4 => builder.ins().load(vector_type, flags, address, 0),
                     _ => unreachable!("four private prefix blocks"),
                 }
             };
@@ -1230,12 +1242,7 @@ mod tests {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     fn float32_tail_accesses_are_bounded_before_any_payload_load_or_store() {
-        use cranelift_codegen::dominator_tree::DominatorTree;
-        use cranelift_codegen::flowgraph::ControlFlowGraph;
-        use cranelift_codegen::ir::{Block, Function, InstructionData, Opcode, ValueDef};
-        use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
-
-        let build = crate::tests::in_memory_build(r#"
+        assert_tail_memory_accesses(r#"
             fn read_tail(b: bytes, i: int32, n: int32) -> float32x4 {
                 return Simd.LoadFloat32Tail(b, i, n);
             }
@@ -1247,7 +1254,35 @@ mod tests {
                 let v = read_tail(b, 1, 4);
                 write_tail(b, 1, 3, v);
             }
-        "#);
+        "#, types::F32X4);
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn int32_tail_accesses_are_bounded_and_preserve_integer_registers() {
+        assert_tail_memory_accesses(r#"
+            fn read_tail(b: bytes, i: int32, n: int32) -> int32x4 {
+                return Simd.LoadInt32Tail(b, i, n);
+            }
+            fn write_tail(b: bytes, i: int32, n: int32, v: int32x4) {
+                Simd.StoreInt32Tail(b, i, n, v);
+            }
+            fn main() {
+                let b = Bytes.New(17);
+                let v = read_tail(b, 1, 4);
+                write_tail(b, 1, 3, v);
+            }
+        "#, types::I32X4);
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn assert_tail_memory_accesses(source: &str, vector_type: ClType) {
+        use cranelift_codegen::dominator_tree::DominatorTree;
+        use cranelift_codegen::flowgraph::ControlFlowGraph;
+        use cranelift_codegen::ir::{Block, Function, InstructionData, Opcode, ValueDef};
+        use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
+
+        let build = crate::tests::in_memory_build(source);
         let branches = |body: &Function, block: Block| {
             let last = body.layout.last_inst(block).expect("terminated prefix block");
             let InstructionData::Brif { blocks, .. } = body.dfg.insts[last] else {
@@ -1261,6 +1296,14 @@ mod tests {
             let key = format!("m{}::{name}", build.program.entry);
             let f = compiler.program.functions[&key].clone();
             let (id, sig) = compiler.funcs[&key].clone();
+            assert_eq!(sig.params.len(), if writes { 4 } else { 3 });
+            assert!(sig.params[..3].iter().all(|param| param.value_type == types::I64));
+            if writes {
+                assert_eq!(sig.params[3].value_type, vector_type);
+            } else {
+                assert_eq!(sig.returns.len(), 1);
+                assert_eq!(sig.returns[0].value_type, vector_type);
+            }
             let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
             let mut context = FunctionBuilderContext::new();
             let mut builder = FunctionBuilder::new(&mut body, &mut context);
@@ -1273,6 +1316,12 @@ mod tests {
             for block in body.layout.blocks() {
                 let mut accesses = Vec::new();
                 for inst in body.layout.block_insts(block) {
+                    if vector_type == types::I32X4 {
+                        for &v in body.dfg.inst_args(inst).iter().chain(body.dfg.inst_results(inst)) {
+                            assert!(!matches!(body.dfg.value_type(v), types::F32 | types::F64 | types::F32X4),
+                                "signed prefix must not round trip through a float register");
+                        }
+                    }
                     let (value, addr, flags, offset, store) = match body.dfg.insts[inst] {
                         InstructionData::Load { arg, flags, offset, .. } => {
                             (body.dfg.inst_results(inst)[0], arg, flags, offset, false)
@@ -1320,9 +1369,9 @@ mod tests {
             assert_eq!(payloads.len(), 4);
             for expected in [
                 vec![(types::I32, 0)], vec![(types::I64, 0)],
-                vec![(types::I64, 0), (types::I32, 8)], vec![(types::F32X4, 0)],
+                vec![(types::I64, 0), (types::I32, 8)], vec![(vector_type, 0)],
             ] {
-                let block = if expected[0].0 == types::F32X4 {
+                let block = if expected[0].0 == vector_type {
                     next
                 } else {
                     let [access, rest] = branches(&body, next);

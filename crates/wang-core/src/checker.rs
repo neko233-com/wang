@@ -4563,7 +4563,7 @@ impl Checker {
         match SimdOp::resolve(name, args) {
             Ok(Some(op)) => {
                 let (params, ret) = op.signature();
-                if op.is_float32_tail() {
+                if op.is_tail() {
                     let before = self.diagnostics.len();
                     if args.len() != params.len() {
                         return Some(simple(self, args, params, Type::Error));
@@ -4577,7 +4577,7 @@ impl Checker {
                     for (index, (arg, expected)) in args.iter().zip(params).enumerate() {
                         let mut actual = self.check_expr(arg, None);
                         if let Type::LitInt(value) = &actual {
-                            if index == 2 && !(0..=i64::from(SimdOp::FLOAT32_TAIL_MAX)).contains(value) {
+                            if index == 2 && !(0..=i64::from(SimdOp::TAIL_MAX)).contains(value) {
                                 self.error_code(module, arg.span, "E_SIMD_TAIL_COUNT",
                                     format!("{name} requires a lane count in 0..=4"));
                                 exact = false;
