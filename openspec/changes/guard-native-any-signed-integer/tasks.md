@@ -6,6 +6,8 @@
 
 ## 2. Focused Windows verification
 
-- [ ] 2.1 Run only the three `native_any_signed_` AOT library tests. Rejected sources stop at compilation; never execute them.
-- [ ] 2.2 Compare `tests/fixtures/native-any-signed.wang` in source VM, source-absent ABI 2 VM and independent default Win64 PE to the same exact stdout: `42\n-128\n127\n32767\n2147483647\n9223372036854775807\n1\n`.
-- [ ] 2.3 Validate `guard-native-any-signed-integer` in strict mode.
+- [x] 2.1 Run only the three `native_any_signed_` AOT library tests. Rejected sources stop at compilation; never execute them.
+- [x] 2.2 Compare `tests/fixtures/native-any-signed.wang` in source VM, source-absent ABI 2 VM and independent default Win64 PE to the same exact stdout: `42\n-128\n127\n32767\n2147483647\n9223372036854775807\n1\n`.
+- [x] 2.3 Validate `guard-native-any-signed-integer` in strict mode.
+
+See [verification.md](verification.md) for the measured scope and artifact hashes.
