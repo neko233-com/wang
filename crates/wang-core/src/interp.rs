@@ -132,6 +132,7 @@ enum TaskTransport {
     Legacy,
     ProducerOnly,
     MoveArc,
+    MoveArcPair,
 }
 
 #[derive(Clone, Debug)]
@@ -2196,17 +2197,27 @@ impl<H: Host> Vm<H> {
         };
         let mut values = Vec::with_capacity(args.len());
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        let args = if transport == TaskTransport::MoveArc {
-            let Ok([Value::Arc(owner)]) = <[Value; 1]>::try_from(args) else {
-                return Err(RuntimeError::new(module, span, "invalid checked Task Arc capture"));
-            };
-            // The evaluated lexical read already owns one strong reference.
-            // Transfer that exact owner to the ordinary job, retaining no
-            // source Value or extra Arc across the enqueue.
-            values.push(SendValue::Arc(owner));
-            Vec::new()
-        } else {
-            args
+        let args = match transport {
+            TaskTransport::MoveArc => {
+                let Ok([Value::Arc(owner)]) = <[Value; 1]>::try_from(args) else {
+                    return Err(RuntimeError::new(module, span, "invalid checked Task Arc capture"));
+                };
+                // The evaluated lexical read already owns one strong reference.
+                values.push(SendValue::Arc(owner));
+                Vec::new()
+            }
+            TaskTransport::MoveArcPair => {
+                let Ok([Value::Arc(left), Value::Arc(right)]) = <[Value; 2]>::try_from(args) else {
+                    return Err(RuntimeError::new(module, span, "invalid checked Task Arc pair capture"));
+                };
+                debug_assert!(!Arc::ptr_eq(&left, &right), "unproved Task Arc pair");
+                // These owners were evaluated once in source order. Transfer
+                // both before reserving; neither source Value is retained.
+                values.push(SendValue::Arc(left));
+                values.push(SendValue::Arc(right));
+                Vec::new()
+            }
+            _ => args,
         };
         for value in &args {
             values.push(
@@ -2274,10 +2285,12 @@ impl<H: Host> Vm<H> {
                 return Ok(crate::builtins::task_object(task_id));
             }
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            if transport == TaskTransport::MoveArc {
+            if matches!(transport, TaskTransport::MoveArc | TaskTransport::MoveArcPair) {
                 if let Some(witness) = &mut self.task_arc_offer_witness {
-                    let [SendValue::Arc(offer)] = values.as_slice() else { unreachable!("checked Arc offer") };
-                    witness.push((Arc::strong_count(offer), Arc::downgrade(offer)));
+                    for value in &values {
+                        let SendValue::Arc(offer) = value else { unreachable!("checked Arc offer") };
+                        witness.push((Arc::strong_count(offer), Arc::downgrade(offer)));
+                    }
                 }
             }
             scheduler.submit_task(
@@ -2881,23 +2894,30 @@ impl<H: Host> Vm<H> {
                         Some(join), TaskTransport::Legacy,
                     );
                 }
-                let move_arc = direct_main && self.mocks.is_empty()
-                    && matches!(values.as_slice(), [Value::Fn(target), Value::Arc(_)] if
-                        self.project.as_deref().is_some_and(|project| {
+                let arc_capture = match values.as_slice() {
+                    [Value::Fn(target), Value::Arc(_)] => Some((target, TaskTransport::MoveArc)),
+                    [Value::Fn(target), Value::Arc(left), Value::Arc(right)]
+                        if !Arc::ptr_eq(left, right) => Some((target, TaskTransport::MoveArcPair)),
+                    _ => None,
+                };
+                if let Some((target, transport)) = arc_capture {
+                    if direct_main && self.mocks.is_empty()
+                        && self.project.as_deref().is_some_and(|project| {
                             project.binds_arc_task_handoff(expr.id, plan.arguments(), target.module, &target.name)
-                        }))
-                    && self.ordinary_owner.as_ref().is_some_and(|owner| owner.is_fresh_global_free_entry());
-                if move_arc {
-                    // Keep ordinary argument evaluation and both admissions in
-                    // the original order. Do not enter call_builtin's cloning
-                    // path or move anything out of the caller's lexical slot.
-                    self.admit_builtin("Task.Launch", module, span)?;
-                    let mut values = values.into_iter();
-                    let function = values.next().expect("checked direct Task target");
-                    return self.launch_task_impl(
-                        module, function, values.collect(), None, false, false, span,
-                        None, TaskTransport::MoveArc,
-                    );
+                        })
+                        && self.ordinary_owner.as_ref().is_some_and(|owner| owner.is_fresh_global_free_entry())
+                    {
+                        // The captures are already evaluated. In particular,
+                        // true aliases use the unchanged ordinary path with
+                        // those values; do not reread either caller binding.
+                        self.admit_builtin("Task.Launch", module, span)?;
+                        let mut values = values.into_iter();
+                        let function = values.next().expect("checked direct Task target");
+                        return self.launch_task_impl(
+                            module, function, values.collect(), None, false, false, span,
+                            None, transport,
+                        );
+                    }
                 }
                 crate::builtins::call_builtin(self, "Task.Launch", values, module, span)
             }
