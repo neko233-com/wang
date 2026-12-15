@@ -3,7 +3,7 @@
 //! fixed cleanup Value cannot implement this across an SSA join or backedge.
 use super::*;
 use wang_core::ast::{AssignOp, Block as SourceBlock, ExprId, Stmt};
-use wang_core::types::{InlineSum, IntTy, UIntTy};
+use wang_core::types::{InlineSum, IntTy};
 
 mod result;
 #[cfg(test)]
@@ -18,9 +18,7 @@ enum RangeContext {
 
 impl RangeContext {
     fn enter(self, integer: Integer) -> Self {
-        if self == Self::Outside && matches!(integer,
-            Integer::Signed(IntTy::I32 | IntTy::I64) | Integer::Unsigned(UIntTy::U32 | UIntTy::U64))
-        {
+        if self == Self::Outside && matches!(integer, Integer::Signed(IntTy::I32 | IntTy::I64)) {
             Self::Single
         } else {
             Self::Unsupported

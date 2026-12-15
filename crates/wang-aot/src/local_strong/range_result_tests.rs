@@ -3,12 +3,10 @@ use super::*;
 use crate::tests::in_memory_build;
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/range-result-local-strong.wang");
-const WIDE: &str = include_str!("../../../../tests/fixtures/range-result-owner-widths.wang");
-const WIDTHS: [(&str, Integer); 4] = [
+const SIGNED: &str = include_str!("../../../../tests/fixtures/range-result-owner-widths.wang");
+const SIGNED_WIDTHS: [(&str, Integer); 2] = [
     ("collect_i32", Integer::Signed(IntTy::I32)),
     ("collect_i64", Integer::Signed(IntTy::I64)),
-    ("collect_u32", Integer::Unsigned(UIntTy::U32)),
-    ("collect_u64", Integer::Unsigned(UIntTy::U64)),
 ];
 
 fn checked(build: &Build, name: &str) -> Option<Box<Plan>> {
@@ -64,13 +62,31 @@ fn local_strong_range_result_does_not_admit_a_second_site_or_other_loop_shapes()
         let build = in_memory_build(&source);
         assert!(checked(&build, "collect_batches").is_none(), "{source}");
     }
+
+    // The ordinary checker already supports both widths; that does not
+    // grant the native local-strong Result proof or authorize execution.
+    use wang_core::types::UIntTy;
+    for (label, width) in [("uint32", UIntTy::U32), ("uint64", UIntTy::U64)] {
+        let source = replace_once(SOURCE, "lo: int64, end: int64, fail_at: int64",
+            &format!("lo: {label}, end: {label}, fail_at: {label}"));
+        let build = in_memory_build(&source);
+        let p = build.program.as_ref();
+        let f = &p.functions["m0::collect_batches"];
+        let body = executable_body(p, f).unwrap().unwrap();
+        let ranges: Vec<_> = body.instructions.iter().filter_map(|inst| match &inst.op {
+            Statement::Range { bounds, .. } => Some(bounds.integer),
+            _ => None,
+        }).collect();
+        assert_eq!(ranges, [Integer::Unsigned(width)]);
+        assert!(checked(&build, "collect_batches").is_none(), "{label}");
+    }
 }
 
 #[test]
 fn local_strong_range_width_binds_both_checked_endpoints_and_one_result_site() {
-    let build = in_memory_build(WIDE);
+    let build = in_memory_build(SIGNED);
     let p = build.program.as_ref();
-    for (name, integer) in WIDTHS {
+    for (name, integer) in SIGNED_WIDTHS {
         let f = &p.functions[&format!("m0::{name}")];
         let body = executable_body(p, f).unwrap().unwrap();
         let ranges: Vec<_> = body.instructions.iter().filter_map(|inst| match &inst.op {
@@ -84,7 +100,8 @@ fn local_strong_range_width_binds_both_checked_endpoints_and_one_result_site() {
         for id in [start.id, end.id] {
             assert_eq!(p.types.get(id as usize), Some(&integer.ty()));
         }
-        let plan = checked(&build, name).expect("closed frame with static, paired result site");
+        let plan = checked(&build, name)
+            .unwrap_or_else(|| panic!("{name}: closed frame with static, paired result site"));
         assert_eq!((plan.bindings.len(), plan.writes.len()), (2, 1));
     }
 }
@@ -116,9 +133,9 @@ fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[test]
-fn local_strong_range_width_emits_signed_and_unsigned_edges_with_the_same_cleanup() {
-    let build = in_memory_build(WIDE);
-    for (name, integer) in WIDTHS {
+fn local_strong_range_width_emits_signed_edges_with_the_same_cleanup() {
+    let build = in_memory_build(SIGNED);
+    for (name, integer) in SIGNED_WIDTHS {
         assert_clif_edges(&build, name, integer);
     }
 }

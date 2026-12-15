@@ -1,7 +1,7 @@
 ## 1. Proof and fixture
 
 - [x] 1.1 Pair source and checked operands at the one admitted range.
-- [x] 1.2 Add one healthy four-width fixture and compiler-only width/edge and rejection controls.
+- [x] 1.2 Add one healthy two-width signed fixture and compiler-only width/edge and rejection controls.
 
 ## 2. Verification
 

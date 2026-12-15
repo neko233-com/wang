@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Local strong Result cleanup honors the checked range width
-The default Win64 compiler SHALL apply the existing single-site local strong Result proof to a nonnested exclusive int32, int64, uint32, or uint64 range only when both source bounds are paired to exact checked operands. The existing comparison sign, body-entry poll, result carrier, replacement ownership, and lexical cleanup SHALL remain unchanged. Unsupported shapes or widths SHALL NOT gain eligibility through this rule.
+The default Win64 compiler SHALL apply the existing single-site local strong Result proof to a nonnested exclusive int32 or int64 range only when both source bounds are paired to exact checked operands. The existing comparison sign, body-entry poll, result carrier, replacement ownership, and lexical cleanup SHALL remain unchanged. Unsigned widths or otherwise unsupported shapes SHALL NOT gain eligibility through this rule.
 
 #### Scenario: Range width does not change cleanup exits
 - **WHEN** a proved range contains a single checked Result propagation after replacing a live local strong owner
