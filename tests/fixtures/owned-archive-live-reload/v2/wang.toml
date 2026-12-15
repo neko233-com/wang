@@ -1,0 +1,6 @@
+[package]
+name = "r12b-owned-live"
+version = "2.0.0"
+entry = "main.wang"
+
+[dependencies]

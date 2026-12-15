@@ -1,0 +1,44 @@
+import "revision.wang" as revision;
+
+hot var points: int64 = 10;
+
+fn nested_root() -> bool {
+    Io.Println("R12B_V1_NESTED_READY");
+    let deadline = Time.NowMs() + 12000;
+    while (!Fs.Exists("release-root")) {
+        if (Time.NowMs() >= deadline) {
+            Io.Println("R12B_V1_NESTED_TIMEOUT");
+            return false;
+        }
+        Time.SleepMs(5);
+    }
+    let value = revision.Root();
+    Io.Println("R12B_V1_NESTED_{value}");
+    return value == 107;
+}
+
+fn old_worker() {
+    Io.Println("R12B_V1_WORKER_READY");
+    let deadline = Time.NowMs() + 12000;
+    while (!Fs.Exists("release-old-worker")) {
+        if (Time.NowMs() >= deadline) {
+            Io.Println("R12B_V1_WORKER_TIMEOUT");
+            return;
+        }
+        Time.SleepMs(5);
+    }
+    // This helper is resolved only after the external owner observes v2 work.
+    let value = revision.Worker();
+    Io.Println("R12B_V1_WORKER_{value}");
+}
+
+fn main() -> int64 {
+    points += 1;
+    Task.Launch(old_worker);
+    let completed = nested_root();
+    // The next root statement is eligible to consume the already queued v2.
+    if (!completed) {
+        return 92;
+    }
+    return 91;
+}
