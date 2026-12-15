@@ -701,7 +701,7 @@ mod tests {
         for (name, _, _) in cases {
             let label = symbol_for(&format!("m{}::{name}", build.program.entry));
             assert!(coff.symbols().any(|s| s.is_definition()
-                && s.kind() == SymbolKind::Text && s.name().ok() == Some(label.as_str())));
+                && s.kind() == object::SymbolKind::Text && s.name().ok() == Some(label.as_str())));
         }
     }
 
