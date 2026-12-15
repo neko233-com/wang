@@ -6,6 +6,7 @@ use crate::scheduler::{OwnedScheduler, SchedulerBinding};
 use crate::{Span, Value};
 
 mod channel;
+mod channel_close;
 mod channel_growth;
 mod channel_try;
 mod closing;
