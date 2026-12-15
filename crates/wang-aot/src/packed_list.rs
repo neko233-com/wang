@@ -52,6 +52,87 @@ fn lane_address(builder: &mut FunctionBuilder, data: Value, index: Value) -> Val
     builder.ins().iadd(data, offset)
 }
 
+// Storage/header validation is complete before entering this emission.
+// Prove the entire active view fits in the backing logical length, which
+// then proves both subranges without forming unchecked absolute addresses.
+fn copy_within_words(
+    b: &mut FunctionBuilder, data: Value, len: Value, view_start: Value,
+    view_count: Value, dst: Value, src: Value, count: Value,
+) -> Value {
+    let extent = b.create_block();
+    let starts = b.create_block();
+    let widths = b.create_block();
+    let valid = b.create_block();
+    let setup = b.create_block();
+    let head = b.create_block();
+    let word = b.create_block();
+    let done = b.create_block();
+    b.append_block_param(head, types::I64);
+    b.append_block_param(done, types::I8);
+    let no = b.ins().iconst(types::I8, 0);
+    let yes = b.ins().iconst(types::I8, 1);
+    let base_fits = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, view_start, len);
+    b.ins().brif(base_fits, extent, &[], done, &[BlockArg::Value(no)]);
+
+    b.switch_to_block(extent);
+    let remaining = b.ins().isub(len, view_start);
+    let view_fits = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, view_count, remaining);
+    b.ins().brif(view_fits, starts, &[], done, &[BlockArg::Value(no)]);
+
+    b.switch_to_block(starts);
+    let d = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, dst, view_count);
+    let s = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, src, view_count);
+    let both = b.ins().band(d, s);
+    b.ins().brif(both, widths, &[], done, &[BlockArg::Value(no)]);
+
+    b.switch_to_block(widths);
+    let d = b.ins().isub(view_count, dst);
+    let s = b.ins().isub(view_count, src);
+    let d = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, count, d);
+    let s = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, count, s);
+    let both = b.ins().band(d, s);
+    b.ins().brif(both, valid, &[], done, &[BlockArg::Value(no)]);
+
+    b.switch_to_block(valid);
+    let zero = b.ins().icmp_imm_s(IntCC::Equal, count, 0);
+    let same = b.ins().icmp(IntCC::Equal, dst, src);
+    let untouched = b.ins().bor(zero, same);
+    b.ins().brif(untouched, done, &[BlockArg::Value(yes)], setup, &[]);
+
+    b.switch_to_block(setup);
+    // src + count is now bounded by view_count. A rightward overlap must
+    // read high words first. Every other case can copy forward.
+    let src_end = b.ins().iadd(src, count);
+    let rightward = b.ins().icmp(IntCC::UnsignedGreaterThan, dst, src);
+    let overlap = b.ins().icmp(IntCC::UnsignedLessThan, dst, src_end);
+    let reverse = b.ins().band(rightward, overlap);
+    let last = b.ins().iadd_imm_s(count, -1);
+    let from = b.ins().iadd(view_start, src);
+    let to = b.ins().iadd(view_start, dst);
+    let zero = b.ins().iconst(types::I64, 0);
+    b.ins().jump(head, &[BlockArg::Value(zero)]);
+
+    b.switch_to_block(head);
+    let i = b.block_params(head)[0];
+    let more = b.ins().icmp(IntCC::UnsignedLessThan, i, count);
+    b.ins().brif(more, word, &[], done, &[BlockArg::Value(yes)]);
+
+    b.switch_to_block(word);
+    let rev_i = b.ins().isub(last, i);
+    let i_at = b.ins().select(reverse, rev_i, i);
+    let src_index = b.ins().iadd(from, i_at);
+    let dst_index = b.ins().iadd(to, i_at);
+    let from = lane_address(b, data, src_index);
+    let to = lane_address(b, data, dst_index);
+    let bits = b.ins().load(types::I32, MemFlagsData::new(), from, 0);
+    b.ins().store(MemFlagsData::new(), bits, to, 0);
+    let next = b.ins().iadd_imm_s(i, 1);
+    b.ins().jump(head, &[BlockArg::Value(next)]);
+
+    b.switch_to_block(done);
+    b.block_params(done)[0]
+}
+
 impl AotCompiler<'_> {
     fn packed_guard(
         &mut self, builder: &mut FunctionBuilder, state: &FnState, invalid: Value, message: &str,
@@ -253,11 +334,32 @@ impl AotCompiler<'_> {
         Ok(builder.block_params(done)[0])
     }
 
+    fn copy_within_packed_span(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState,
+        loan: PackedLoan, operands: [&Expr; 3],
+    ) -> Result<Value, String> {
+        let [dst_at, src_at, count] = operands;
+        let dst_at = self.expr(builder, state, dst_at)?;
+        let src_at = self.expr(builder, state, src_at)?;
+        let count = self.expr(builder, state, count)?;
+        if [dst_at, src_at, count].into_iter().any(|v| builder.func.dfg.value_type(v) != types::I64) {
+            return Err("invalid packed within-copy scalar carrier".into());
+        }
+        let view = state.packed_loans[loan.owner.slot()].filter(|active| active.identity == loan)
+            .ok_or("expired packed within-copy destination")?;
+        let handle = owner_handle(state, loan.owner)?;
+        let (data, len, _) = self.packed_storage(builder, state, handle)?;
+        Ok(copy_within_words(builder, data, len, view.start, view.count, dst_at, src_at, count))
+    }
+
     pub(super) fn packed_span_call(
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedSpanCall<'_>,
     ) -> Result<Value, String> {
         if let Some((source, operands)) = plan.copy() {
             return self.copy_packed_span(builder, state, plan.loan, source, operands);
+        }
+        if let Some(operands) = plan.copy_within() {
+            return self.copy_within_packed_span(builder, state, plan.loan, operands);
         }
         let (op, args) = plan.lane().ok_or("invalid checked packed span call")?;
         let args = self.eval_args(builder, state, args)?;
@@ -386,3 +488,6 @@ impl AotCompiler<'_> {
         Ok(builder.block_params(done)[0])
     }
 }
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod copy_within_tests;

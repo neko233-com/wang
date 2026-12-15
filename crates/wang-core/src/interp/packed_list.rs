@@ -181,12 +181,42 @@ impl<H: Host> Vm<H> {
         Ok(Value::Bool(true))
     }
 
+    fn copy_within_packed_span(
+        &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>, span: Span,
+        loan: PackedLoan, operands: [&Expr; 3],
+    ) -> Result<Value, RuntimeError> {
+        let invalid = || RuntimeError::new(module, span, "invalid checked packed within-copy");
+        let [dst_at, src_at, count] = operands;
+        let dst_at = self.eval(module, scopes, dst_at)?;
+        let src_at = self.eval(module, scopes, src_at)?;
+        let count = self.eval(module, scopes, count)?;
+        let (Value::Int(dst_at), Value::Int(src_at), Value::Int(count)) = (dst_at, src_at, count)
+            else { return Err(invalid()) };
+        let owner = self.packed_lists.get(loan.owner).ok_or_else(invalid)?;
+        let view = owner.loan.filter(|active| active.identity == loan).ok_or_else(invalid)?.range;
+        let mut data = owner.storage.try_borrow_mut().map_err(|_| invalid())?;
+        let (len, _) = count_and_capacity(&data).ok_or_else(invalid)?;
+        if view.copy_bytes(len, 0, view.len()).is_none() {
+            return Ok(Value::Bool(false));
+        }
+        let (Some(dst), Some(src)) = (view.copy_bytes(len, dst_at, count), view.copy_bytes(len, src_at, count))
+            else { return Ok(Value::Bool(false)) };
+        // count_and_capacity validated the actual allocation size and len <= cap.
+        if !src.is_empty() && src.start != dst.start {
+            data.copy_within(src, dst.start);
+        }
+        Ok(Value::Bool(true))
+    }
+
     pub(super) fn eval_packed_span(
         &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>,
         plan: PackedSpanCall<'_>, span: Span,
     ) -> Result<Value, RuntimeError> {
         if let Some((source, operands)) = plan.copy() {
             return self.copy_packed_span(module, scopes, span, plan.loan, source, operands);
+        }
+        if let Some(operands) = plan.copy_within() {
+            return self.copy_within_packed_span(module, scopes, span, plan.loan, operands);
         }
         let invalid = || RuntimeError::new(module, span, "expired or invalid checked packed span");
         let (op, args) = plan.lane().ok_or_else(invalid)?;

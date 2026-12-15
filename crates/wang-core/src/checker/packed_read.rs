@@ -113,8 +113,11 @@ impl Checker {
         if name == PackedSpanSite::COPY_METHOD {
             return Some(self.check_packed_copy(call, base, loan, args));
         }
+        if name == PackedSpanSite::COPY_WITHIN_METHOD {
+            return Some(self.check_packed_copy_within(call, base, loan, args));
+        }
         let Some(op) = PackedOp::resolve(name).filter(|&op| self.async_depth == 0 && mode.allows_span(op)) else {
-            let allowed = match mode { PackedLoanMode::Read => "Len and Get", PackedLoanMode::Write => "Len, Get, Set and CopyFrom" };
+            let allowed = match mode { PackedLoanMode::Read => "Len and Get", PackedLoanMode::Write => "Len, Get, Set, CopyFrom and CopyWithin" };
             self.packed_span_error(call.span, mode, "USE", format!("{} only supports {allowed}", mode.label()));
             return Some(Type::Error);
         };
@@ -161,6 +164,29 @@ impl Checker {
         self.set_res(call.id, Res::Method { name: PackedSpanSite::COPY_METHOD.into() });
         self.packed_lists.span_calls.insert(call.id, PackedSpanSite::copy(loan, base.id, source,
             source_expr.id, [dst_at.id, src_at.id, count.id]));
+        Type::Bool
+    }
+
+    fn check_packed_copy_within(&mut self, call: &Expr, base: &Expr, loan: PackedLoan, args: &[Expr]) -> Type {
+        let mode = loan.mode;
+        if mode != PackedLoanMode::Write || self.async_depth != 0 {
+            self.packed_span_error(call.span, mode, "COPY_WITHIN",
+                "CopyWithin needs an active synchronous packed write span");
+            return Type::Error;
+        }
+        let [dst_at, src_at, count] = args else {
+            self.packed_span_error(call.span, mode, "COPY_WITHIN",
+                "expected CopyWithin(dstStart, srcStart, count)");
+            return Type::Error;
+        };
+        let scalar = Type::Int(IntTy::I32);
+        for arg in [dst_at, src_at, count] {
+            self.check_expr(arg, Some(&scalar));
+        }
+        self.set_type(base.id, mode.ty());
+        self.set_res(call.id, Res::Method { name: PackedSpanSite::COPY_WITHIN_METHOD.into() });
+        self.packed_lists.span_calls.insert(call.id,
+            PackedSpanSite::copy_within(loan, base.id, [dst_at.id, src_at.id, count.id]));
         Type::Bool
     }
 
