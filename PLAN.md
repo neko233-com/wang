@@ -1,6 +1,6 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 69.50% · Windows 核心估算 88.19% · 完整基础契约 7/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 69.60% · Windows 核心估算 88.34% · 完整基础契约 7/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
@@ -54,15 +54,15 @@
 
 **连续浮点列的 VM 存储回执。** [同机实际量测](docs/soa-float32-vm-storage.md)的 5 行与百万行对照确认，百万行有效长度、容量及最大数据请求均为 4,000,000 字节，固定元数据 310 字节单列；读写样本没有搬移数据区。解释器的临时分配另计，原生容量、普通 List 和完整容器契约未签收。本组为语言、运行时、库工具和验收域分别增加 0.24、0.12、0.14、0.18 个百分点。
 
-**宿主初始化错误与二进制容器 · Windows x64。** [嵌入初始化](openspec/changes/classify-embedded-initializer-errors/verification.md)在已检查源码或 ABI 2 冷包执行初始值时返回运行期错误 4，不替换原程序和句柄；宿主 2/2、严格规范 2/2。受检 [Bytes / MemView 容器键](openspec/changes/align-binary-collection-keys/verification.md)按真实字节范围比较，含 NUL、差异尾字节及带偏移的窗口；源码、独立无源码冷包和实际 Win64 PE 同为 22 行 62 字节，各定向环节 8/8。本组增语言、运行时、库工具和验收域 0.06、0.22、0.10、0.09 个百分点，不勾全项错误、容器或确定性。\n\n| 交付域 | 权重 | 能力估分 |
+**宿主初始化错误与二进制容器 · Windows x64。** [嵌入初始化](openspec/changes/classify-embedded-initializer-errors/verification.md)在已检查源码或 ABI 2 冷包执行初始值时返回运行期错误 4，不替换原程序和句柄；宿主 2/2、严格规范 2/2。受检 [Bytes / MemView 容器键](openspec/changes/align-binary-collection-keys/verification.md)按真实字节范围比较，含 NUL、差异尾字节及带偏移的窗口；源码、独立无源码冷包和实际 Win64 PE 同为 22 行 62 字节，各定向环节 8/8。本组增语言、运行时、库工具和验收域 0.06、0.22、0.10、0.09 个百分点，不勾全项错误、容器或确定性。\n\n**冷初始化接口与原生连续列 · Windows x64。** [冷启动相邻读写](openspec/changes/check-adjacent-interface-initializers/verification.md)只对首个非纯初始化、已检查 helper 中确切同槽的新类赋值及直接接口调用补充读取证明；遇不透明调用、可疑调度或热初始化不作推断。检查器 5/5、严格规范 2/2。[Win64 float32 列](docs/soa-float32-win64-storage.md)用同一真实代码对象链接普通 PE 和私有测量 PE。百万行长度/容量 4,000,000 字节，数据请求 4,000,001（含终止位），四个分配块总 4,000,208 字节；区域申请独立记录，不是进程内存或通用 List。本组为语言、运行时、库工具和验收域分别增加 0.14、0.17、0.02、0.27 个百分点，不勾全项非空性或容器。\n\n| 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
-| Windows 语言语义、检查与可执行 IR | 22% | 86.99% |
-| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 89.33% |
-| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 83.58% |
-| Windows 可复现门禁、性能、长稳及交付文档 | 10% | 89.20% |
+| Windows 语言语义、检查与可执行 IR | 22% | 87.13% |
+| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 89.50% |
+| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 83.60% |
+| Windows 可复现门禁、性能、长稳及交付文档 | 10% | 89.47% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 69.4987%；Windows 核心只取前两域，除以其合计权重 45%，得 88.1860%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）、P0 layout（Windows 当前支持的逻辑值布局）、P0 strings（Windows 公开受检字符串路径）及 P1 `const-eval` 与本地固定工程 `incremental`。其余 16 项 P0 与 2 项 P1 尚未整项签收。
+总进度为五域加权和 69.6006%；Windows 核心只取前两域，除以其合计权重 45%，得 88.3413%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）、P0 layout（Windows 当前支持的逻辑值布局）、P0 strings（Windows 公开受检字符串路径）及 P1 `const-eval` 与本地固定工程 `incremental`。其余 16 项 P0 与 2 项 P1 尚未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 
