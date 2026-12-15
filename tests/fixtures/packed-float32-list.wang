@@ -1,0 +1,46 @@
+fn nested(value: float32, trace: List<int32>) -> float32 {
+    trace.Push(2);
+    let scratch: PackedList<float32> = List.NewPackedFloat32(0);
+    Assert(scratch.TryPush(value));
+    AssertEq(scratch.Len(), 1);
+    AssertEq(scratch.Capacity(), 1);
+    return scratch.Get(0);
+}
+
+fn index_once(trace: List<int32>) -> int32 {
+    trace.Push(1);
+    return 1;
+}
+
+fn main() {
+    let samples: PackedList<float32> = List.NewPackedFloat32(8);
+    let alias = samples;
+    let reader: PackedList<float32> = alias;
+    let trace: List<int32> = List.New();
+    Io.Println(samples.Len());
+    Io.Println(alias.Capacity());
+    Assert(samples.TryPush(0.0));
+    Assert(alias.TryPush(Math.Float32FromBits(2147483648)));
+    Assert(samples.TryPush(Math.Float32FromBits(1)));
+    Assert(alias.TryPush(Math.Float32FromBits(2139095039)));
+    Assert(samples.TryPush(Math.Float32FromBits(2139095040)));
+    Assert(alias.TryPush(Math.Float32FromBits(4286578688)));
+    Assert(samples.TryPush(Math.Float32FromBits(4290847557)));
+    Assert(alias.TryPush(1.5));
+    let saved = reader.Get(1);
+    Io.Println(alias.Len());
+    Io.Println(samples.Capacity());
+    Assert(alias.TryPush(reader.Get(1)));
+    Io.Println(samples.Len());
+    Io.Println(reader.Capacity());
+    samples.Set(index_once(trace), nested(-12.5, trace));
+    Io.Println(Math.Float32ToBits(saved));
+    var i: int32 = 0;
+    while (i < reader.Len()) {
+        Io.Println(Math.Float32ToBits(reader.Get(i)));
+        i += 1;
+    }
+    Io.Println(trace.Len());
+    Io.Println(trace.Get(0));
+    Io.Println(trace.Get(1));
+}

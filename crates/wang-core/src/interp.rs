@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 mod register;
 mod packed_local;
+mod packed_list;
 mod owned_record;
 pub mod verified;
 
@@ -348,6 +349,7 @@ pub struct Vm<H: Host> {
     call_depth: usize,
     register_words: Vec<i64>,
     packed_local_words: packed_local::PackedLocalWords,
+    packed_list: Option<packed_list::Owner>,
     profiler: Option<Profiler>,
     profiler_tag: String,
     analysis: Option<AnalysisSink>,
@@ -394,6 +396,7 @@ impl<H: Host> Vm<H> {
             call_depth: 0,
             register_words: Vec::new(),
             packed_local_words: Default::default(),
+            packed_list: None,
             profiler: None,
             profiler_tag: "main".to_string(),
             analysis: None,
@@ -1477,7 +1480,9 @@ impl<H: Host> Vm<H> {
             scopes[0].insert(name.clone(), value);
         }
         let parent = self.packed_local_words.enter();
+        let parent_list = self.packed_list.take();
         let outcome = self.exec_block(f.module, &mut scopes, body, false);
+        self.packed_list = parent_list;
         self.packed_local_words.leave(parent);
         outcome
     }
@@ -1577,6 +1582,12 @@ impl<H: Host> Vm<H> {
             Statement::Bind { name, init } => {
                 let project = self.project.as_deref()
                     .ok_or_else(|| RuntimeError::new(module, init.span, "missing checked binding project"))?;
+                if let Some(plan) = crate::ir::packed_binding(project, module, init)
+                    .map_err(|e| RuntimeError::new(module, init.span, e))?
+                {
+                    self.packed_bind(module, scopes, plan, init.span)?;
+                    return Ok(Flow::Normal);
+                }
                 if let Some(plan) = crate::ir::packed_record_init(project, init)
                     .map_err(|e| RuntimeError::new(module, init.span, e))?
                 {
@@ -2402,6 +2413,13 @@ impl<H: Host> Vm<H> {
         scopes: &mut Vec<HashMap<String, Value>>,
         expr: &Expr,
     ) -> Result<Value, RuntimeError> {
+        if let Some(project) = self.project.as_deref() {
+            if let Some(plan) = crate::ir::packed_call(project, module, expr)
+                .map_err(|e| RuntimeError::new(module, expr.span, e))?
+            {
+                return self.packed_method(module, scopes, plan, expr.span);
+            }
+        }
         let resolution = self.resolution(expr.id);
         let plan = Call::lower(expr, &resolution)
             .ok_or_else(|| RuntimeError::new(module, expr.span, "unresolved function call"))?;
@@ -2923,7 +2941,7 @@ fn checked_any_cast(
         Type::MemView => matches!(value, Value::MemView(_)),
         Type::Ptr => matches!(value, Value::Ptr(_)),
         Type::Array(_) => matches!(value, Value::Array(_)),
-        Type::FixedFieldArray(_) => false, // no standalone runtime value
+        Type::FixedFieldArray(_) | Type::PackedFloat32List => false, // no standalone runtime value
         Type::List(_) | Type::ReadOnlyList(_) => {
             matches!(value, Value::List(_) | Value::Array(_))
         }
@@ -3064,7 +3082,7 @@ fn unpack_record_part(slot: crate::layout::ValueSlot, bits: &[u32; 4]) -> Option
 
 fn default_value(ty: &Type) -> Value {
     match ty {
-        Type::Void | Type::InlineSum(_) | Type::FixedFieldArray(_) => Value::Void, // no first-class default
+        Type::Void | Type::InlineSum(_) | Type::FixedFieldArray(_) | Type::PackedFloat32List => Value::Void, // no first-class default
         Type::Bool => Value::Bool(false),
         Type::Int(t) => Value::Int(t.wrap(0)),
         Type::Int32x4 => Value::Int32x4(Int32x4::default()),

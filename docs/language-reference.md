@@ -167,6 +167,7 @@ let shader = r"vec3 p = position;";
 |---|---|
 | `[T]` | 定长风格数组，字面量 `[1, 2, 3]` |
 | `List<T>` | 可变列表，`List.New()` 构造 |
+| [`PackedList<float32>`](packed-float32-list.md) | 局部紧密浮点列表，显式 `let` + `List.NewPackedFloat32(capacity)`，不与普通列表互转 |
 | `Map<K, V>` | 键值映射，`Map.New()` 构造 |
 | `Set<T>` | 去重集合，`Set.New()` 构造 |
 | `Queue<T>` | 先进先出队列，`Queue.New()` 构造 |

@@ -7,6 +7,7 @@ use wang_core::ir::{OwnedInput, OwnedProjection, OwnedTransfer};
 #[derive(Clone, Copy)]
 pub(super) enum Cleanup {
     Fixed(Value, i64),
+    PackedList { declaration: u32, handle: Value },
     LocalStrong { declaration: u32, variable: Variable },
     // A replacement can occur on just one CFG edge. Read the current value at
     // the exit, never the SSA value that happened to initialize this binding.
@@ -64,6 +65,7 @@ impl AotCompiler<'_> {
         for &entry in state.drops[start..].iter().rev() {
             match entry {
                 Cleanup::Fixed(value, op) => { self.own(builder, op, value, None); }
+                Cleanup::PackedList { handle, .. } => self.free_rt(builder, handle),
                 Cleanup::LocalStrong { variable, .. } => {
                     let current = builder.use_var(variable);
                     self.own(builder, 222, current, None);
