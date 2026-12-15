@@ -1618,7 +1618,8 @@ pub fn call_builtin<H: Host>(
         "Math.Pow" => {
             let a = as_f64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_f64(&arg(&args, 1, module, span)?, module, span)?;
-            Ok(Value::Float(a.powf(b)))
+            let result = crate::ir::DyadicFloat64Pow::evaluate(a, b).unwrap_or_else(|| a.powf(b));
+            Ok(Value::Float(result))
         }
         "Math.Min" => {
             let a = as_f64(&arg(&args, 0, module, span)?, module, span)?;

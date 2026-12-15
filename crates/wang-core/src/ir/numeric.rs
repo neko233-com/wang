@@ -238,3 +238,69 @@ pub const fn canonical_f64_bits(bits: u64) -> u64 {
 pub fn float_remainder(dividend: f64, divisor: f64) -> f64 {
     f64::from_bits(canonical_f64_bits((dividend % divisor).to_bits()))
 }
+
+
+/// Exact binary64 result of a checked Math.Pow on a normal base ±2^e and an
+/// integer exponent within ±2048. A miss keeps the backend's existing pow.
+pub struct DyadicFloat64Pow;
+
+impl DyadicFloat64Pow {
+    pub const FRACTION_WIDTH: i64 = 52;
+    pub const FRACTION_MASK: u64 = F64_MAGNITUDE_BITS ^ F64_INFINITY_BITS;
+    pub const SIGN_BIT: u64 = !F64_MAGNITUDE_BITS;
+    pub const BIAS: i64 = 1023;
+    pub const SPECIAL_EXP_FIELD: i64 = (F64_INFINITY_BITS >> Self::FRACTION_WIDTH) as i64;
+    pub const MIN_NONZERO_POWER_BITS: u64 = (Self::BIAS as u64) << Self::FRACTION_WIDTH;
+    // 2048 = 2^11. These positive words order exactly by signed-free magnitude.
+    pub const MAX_NONZERO_POWER_BITS: u64 = ((Self::BIAS + 11) as u64) << Self::FRACTION_WIDTH;
+    pub const IMPLICIT_BIT: u64 = 1 << Self::FRACTION_WIDTH;
+    pub const POWER_SHIFT_BASE: i64 = Self::BIAS + Self::FRACTION_WIDTH;
+    pub const MIN_NORMAL_EXP: i64 = 1 - Self::BIAS;
+    pub const MAX_NORMAL_EXP: i64 = Self::SPECIAL_EXP_FIELD - 1 - Self::BIAS;
+    pub const MIN_SUBNORMAL_EXP: i64 = Self::MIN_NORMAL_EXP - Self::FRACTION_WIDTH;
+
+    pub fn evaluate(base: f64, power: f64) -> Option<f64> {
+        let bits = base.to_bits();
+        let field = ((bits & F64_INFINITY_BITS) >> Self::FRACTION_WIDTH) as i64;
+        if bits & Self::FRACTION_MASK != 0 || field == 0 || field == Self::SPECIAL_EXP_FIELD {
+            return None;
+        }
+        let power_bits = power.to_bits();
+        let abs_power = power_bits & F64_MAGNITUDE_BITS;
+        let n = if abs_power == 0 {
+            0 // either signed zero is an integer exponent
+        } else {
+            if !(Self::MIN_NONZERO_POWER_BITS..=Self::MAX_NONZERO_POWER_BITS).contains(&abs_power) {
+                return None;
+            }
+            // The admitted raw magnitude has exponent 0..11, hence shift 41..52.
+            let shift = Self::POWER_SHIFT_BASE - (abs_power >> Self::FRACTION_WIDTH) as i64;
+            let significand = Self::IMPLICIT_BIT | (abs_power & Self::FRACTION_MASK);
+            let whole = significand >> shift;
+            if (whole << shift) != significand {
+                return None; // not an integer: some fractional bits were lost
+            }
+            if power_bits & Self::SIGN_BIT != 0 {
+                -(whole as i64)
+            } else {
+                whole as i64
+            }
+        };
+
+        // The product lives well inside i64 (|e| <= 1023, |n| <= 2048).
+        let k = (field - Self::BIAS) * n;
+        let magnitude = if k > Self::MAX_NORMAL_EXP {
+            F64_INFINITY_BITS
+        } else if k >= Self::MIN_NORMAL_EXP {
+            ((k + Self::BIAS) as u64) << Self::FRACTION_WIDTH
+        } else if k >= Self::MIN_SUBNORMAL_EXP {
+            1_u64 << (k - Self::MIN_SUBNORMAL_EXP)
+        } else {
+            // Exactly half a minimum subnormal rounds to even (zero).
+            // Below half also rounds to zero.
+            0
+        };
+        let sign = if n & 1 != 0 { bits & Self::SIGN_BIT } else { 0 };
+        Some(f64::from_bits(sign | magnitude))
+    }
+}

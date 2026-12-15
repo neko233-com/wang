@@ -59,6 +59,7 @@ mod package_pruning;
 mod packed_local;
 mod packed_list;
 mod local_strong;
+mod numeric_pow;
 mod owned_record;
 use owned_record::Cleanup;
 mod pointer;
@@ -5087,6 +5088,12 @@ impl<'a> AotCompiler<'a> {
                     builder.ins().fcvt_from_sint(types::F64, value)
                 };
                 operands.push(number);
+            }
+            if name == "Math.Pow" {
+                let [base, power] = operands.as_slice() else {
+                    return Err("AOT Math.Pow expects two arguments".into());
+                };
+                return self.dyadic_float64_pow(builder, id, *base, *power);
             }
             return self.call_runtime(builder, id, &operands)
                 .ok_or_else(|| format!("AOT {name} returned no value"));

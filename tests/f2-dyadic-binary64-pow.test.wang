@@ -1,0 +1,50 @@
+class PowOrder {
+    step: int32;
+}
+
+fn base_once(state: PowOrder, value: float64) -> float64 {
+    AssertEq(state.step, 0);
+    state.step = 1;
+    return value;
+}
+
+fn power_once(state: PowOrder, value: float64) -> float64 {
+    AssertEq(state.step, 1);
+    state.step = 2;
+    return value;
+}
+
+fn checked_pow(state: PowOrder, base: float64, power: float64) -> float64 {
+    state.step = 0;
+    let result = Math.Pow(base_once(state, base), power_once(state, power));
+    AssertEq(state.step, 2);
+    return result;
+}
+
+fn assert_word(state: PowOrder, base: float64, power: float64, word: uint64) {
+    AssertEq(Math.Float64ToBits(checked_pow(state, base, power)), word);
+}
+
+fn main() {
+    let state = new PowOrder { step: 0 };
+    assert_word(state, 4.0, -536.0, 4);
+    assert_word(state, 4.0, -537.0, 1);
+    assert_word(state, -4.0, -537.0, 0x8000_0000_0000_0001);
+
+    assert_word(state, 2.0, -1022.0, 0x0010_0000_0000_0000);
+    assert_word(state, 2.0, -1023.0, 0x0008_0000_0000_0000);
+    assert_word(state, -2.0, -1075.0, 0x8000_0000_0000_0000);
+    assert_word(state, -2.0, -1076.0, 0);
+    assert_word(state, 2.0, 1023.0, 0x7fe0_0000_0000_0000);
+    assert_word(state, 2.0, 1024.0, 0x7ff0_0000_0000_0000);
+    assert_word(state, -2.0, 1025.0, 0xfff0_0000_0000_0000);
+    assert_word(state, -2.0, -0.0, 0x3ff0_0000_0000_0000);
+    assert_word(state, -0.5, -2048.0, 0x7ff0_0000_0000_0000);
+    assert_word(state, -0.5, 2048.0, 0);
+
+    // Outside the specialization: neither fallback call may repeat an argument.
+    AssertEq(checked_pow(state, 3.0, 2.0), 9.0);
+    let root = checked_pow(state, 4.0, 0.5);
+    Assert(root > 1.999999999999 && root < 2.000000000001);
+    Io.Println("dyadic binary64 pow passed");
+}
