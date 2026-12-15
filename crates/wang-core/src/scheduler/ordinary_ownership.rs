@@ -51,6 +51,9 @@ enum Dispatch {
     Rejected,
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use super::ordinary_join_observation::{JoinAttempt, JoinStats};
+
 struct Active {
     route: Route,
     dispatch: Dispatch,
@@ -60,6 +63,8 @@ struct Active {
     wake: Option<closing::Wake>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     frame_deadline_reserved: bool,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    join_observation: Option<Arc<JoinAttempt>>,
 }
 
 #[derive(Default)]
@@ -85,6 +90,8 @@ pub(crate) struct Ledger(
     Condvar,
     // Task slots hold only Weak references to this signal, never the ledger.
     Arc<AtomicBool>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    Option<Arc<JoinStats>>,
 );
 
 #[cfg(test)]
@@ -149,21 +156,25 @@ impl State {
 
 impl Ledger {
     #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-    fn new_entry() -> (Arc<Self>, Authority) {
-        let ledger = Arc::new(Self::default());
+    fn new_entry(ledger: Self) -> (Arc<Self>, Authority) {
+        let ledger = Arc::new(ledger);
         (ledger.clone(), Authority { ledger, origin: Origin::Entry })
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn fresh_cli_scope(global_free: bool) -> (CloseScope, Authority) {
-        let (ledger, entry) = Self::new_entry();
-        ledger.0.lock().expect("ordinary ownership ledger").fresh_main_join = global_free;
+    pub(crate) fn fresh_cli_scope(
+        global_free: bool, observation: Option<Arc<JoinStats>>,
+    ) -> (CloseScope, Authority) {
+        let mut ledger = Self::default();
+        ledger.0.get_mut().expect("fresh ordinary ownership ledger").fresh_main_join = global_free;
+        ledger.3 = observation;
+        let (ledger, entry) = Self::new_entry(ledger);
         (CloseScope::new(ledger), entry)
     }
 
     #[cfg(test)]
     pub(crate) fn test_entry() -> (Arc<Self>, Authority) {
-        Self::new_entry()
+        Self::new_entry(Self::default())
     }
 
     #[cfg(test)]
@@ -297,6 +308,11 @@ impl Authority {
         })
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn fresh_join_observation(&self) -> Option<Arc<JoinAttempt>> {
+        self.ledger.3.as_ref().map(|stats| stats.attempt())
+    }
+
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn observe_fresh_join_fixture(&self) -> Arc<Ledger> {
         assert_eq!(self.origin, Origin::Entry);
@@ -371,6 +387,8 @@ impl Reservation {
                 wake: None,
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 frame_deadline_reserved: false,
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                join_observation: None,
             });
             assert!(previous.is_none(), "ordinary Task identity may bind only once");
             #[cfg(test)]
@@ -498,11 +516,12 @@ impl BodyReceipt {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(super) fn park_join(&self) -> FrameHandoffTail {
+    pub(super) fn park_join(&self, observation: Option<Arc<JoinAttempt>>) -> FrameHandoffTail {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         let row = state.live.get_mut(&self.id).expect("ordinary Join body");
         assert_eq!((row.route, row.dispatch), (Route::Ordinary, Dispatch::Running));
         row.dispatch = Dispatch::JoinParked;
+        row.join_observation = observation;
         row.handoff_tails = row.handoff_tails.checked_add(1).expect("handoff tail bound");
         #[cfg(test)]
         state.record(Event::JoinParked(self.id));
@@ -648,6 +667,12 @@ impl TerminalReceipt {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         let row = state.live.get_mut(&self.id).expect("ordinary terminal retirement");
         assert!(row.terminal.replace(outcome).is_none(), "one ordinary terminal publication");
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if outcome == TaskOutcome::Completed {
+            if let Some(observation) = &row.join_observation {
+                observation.completed_terminal();
+            }
+        }
         #[cfg(test)]
         state.record(Event::Terminal(self.id, outcome));
         state.retire_if_complete(self.id);
@@ -659,9 +684,9 @@ impl TerminalReceipt {
 #[test]
 fn fresh_main_join_authority_requires_same_live_ordinary_ledger_target() {
     // Pure admission/ledger oracle, separate from the real scheduler witness.
-    let (_close, fresh) = Ledger::fresh_cli_scope(true);
+    let (_close, fresh) = Ledger::fresh_cli_scope(true, None);
     let (_foreign_ledger, foreign) = Ledger::test_entry();
-    let (_globals_close, globals) = Ledger::fresh_cli_scope(false);
+    let (_globals_close, globals) = Ledger::fresh_cli_scope(false, None);
     assert_eq!(fresh.join_offer(true), Some(JoinAdmission::FreshMainOnly));
     assert_eq!(fresh.join_offer(false), None);
     assert_eq!(foreign.join_offer(true), None);
