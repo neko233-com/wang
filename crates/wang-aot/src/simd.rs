@@ -495,6 +495,8 @@ mod tests {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     fn canonical_float_math_lowers_to_packed_word_selection_without_changing_plain_math() {
+        use cranelift_codegen::dominator_tree::DominatorTree;
+        use cranelift_codegen::flowgraph::ControlFlowGraph;
         use cranelift_codegen::ir::{Function, Inst, InstructionData, Opcode, ValueDef};
         use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
 
@@ -581,14 +583,43 @@ mod tests {
             let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
             let mut context = FunctionBuilderContext::new();
             let mut builder = FunctionBuilder::new(&mut body, &mut context);
-            compiler.compile_function_body(&mut builder, &mut FnState::new(), &f, None).unwrap();
+            let mut state = FnState::new();
+            compiler.compile_function_body(&mut builder, &mut state, &f, None).unwrap();
+            let abort = state.cancel_block.expect("ordinary backend abort stub");
             builder.seal_all_blocks();
             builder.finalize(compiler.module.target_config());
+
+            // The ordinary compiler emits a default-return stub even when this
+            // pure vector helper has no path to it. Prove the exact exception.
+            let cfg = ControlFlowGraph::with_function(&body);
+            let dom = DominatorTree::with_function(&body, &cfg);
+            let entry = body.layout.entry_block().unwrap();
+            assert_ne!(entry, abort);
+            assert!(!dom.is_reachable(abort));
+            assert!(cfg.pred_iter(abort).next().is_none());
+            let abort_ops: Vec<_> = body.layout.block_insts(abort).collect();
+            let [zero, splat, ret] = abort_ops.as_slice() else {
+                panic!("unexpected code in unreachable default-return stub");
+            };
+            let InstructionData::UnaryIeee32 { opcode: Opcode::F32const, imm } = body.dfg.insts[*zero]
+            else {
+                panic!("default return does not construct an f32 zero");
+            };
+            assert_eq!(imm.bits(), 0, "default return must use positive zero");
+            assert_eq!(body.dfg.insts[*splat].opcode(), Opcode::Splat);
+            assert_eq!(body.dfg.value_type(body.dfg.inst_results(*splat)[0]), types::F32X4);
+            assert_eq!(body.dfg.inst_args(*splat), body.dfg.inst_results(*zero));
+            assert_eq!(body.dfg.insts[*ret].opcode(), Opcode::Return);
+            assert_eq!(body.dfg.inst_args(*ret), body.dfg.inst_results(*splat));
 
             let mut returns = Vec::new();
             let mut selected = 0;
             let mut arithmetic = 0;
             for block in body.layout.blocks() {
+                if block == abort {
+                    continue;
+                }
+                assert!(dom.is_reachable(block), "unexpected second unreachable block");
                 for inst in body.layout.block_insts(block) {
                     match body.dfg.insts[inst].opcode() {
                         Opcode::Extractlane | Opcode::Insertlane => panic!("FP kernel was scalarized"),
