@@ -3054,8 +3054,9 @@ impl<H: Host> Vm<H> {
             }
             CallTarget::BuiltinMethod { name, receiver } => {
                 if let Some(project) = self.project.as_ref() {
-                    let transfer = crate::ir::ChannelTransferCall::checked(plan, &project.types)
-                        .map_err(|why| RuntimeError::new(module, span, why))?;
+                    let transfer = crate::ir::ChannelTransferCall::checked(
+                        plan, &project.types, project.types.get(expr.id as usize),
+                    ).map_err(|why| RuntimeError::new(module, span, why))?;
                     if let Some(transfer) = transfer {
                         let channel = self.eval(module, scopes, transfer.receiver)?;
                         let args = self.eval_args(module, scopes, transfer.args)?;

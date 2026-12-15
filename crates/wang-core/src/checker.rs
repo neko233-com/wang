@@ -4244,7 +4244,15 @@ impl Checker {
             },
             Type::Channel(inner) => {
                 if let Some(op) = crate::ir::ChannelTransferOp::from_method(name) {
-                    op.signature(inner)
+                    if !op.supports_element(inner) {
+                        self.error_code(
+                            module, span, "E_CHANNEL_PAYLOAD_TYPE",
+                            "Channel.TryReceiveOption requires an exact Channel<int64> receiver",
+                        );
+                        (vec![], Type::Error)
+                    } else {
+                        op.signature(inner)
+                    }
                 } else {
                     match name {
                         "Send" | "SendBlocking" => (vec![(**inner).clone()], Type::Void),

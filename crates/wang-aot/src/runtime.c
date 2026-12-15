@@ -1766,20 +1766,31 @@ fs_i64 wang_channel_send(fs_i64 h, fs_i64 v) {
     }
 }
 
-fs_i64 wang_channel_try_receive(fs_i64 h) {
+static fs_i64 fs_channel_try_pop(fs_i64 h, fs_i64 *out) {
     FsChan *ch = fs_chan(h);
-    if (ch == 0) {
+    if (ch == 0 || out == 0) {
         return 0;
     }
-    fs_i64 value = 0;
     EnterCriticalSection((fs_ptr)ch->cs);
-    if (ch->len > 0) {
-        value = ch->data[ch->head];
+    fs_i64 present = ch->len > 0;
+    if (present) {
+        *out = ch->data[ch->head];
         ch->head = (ch->head + 1) % ch->cap;
         ch->len -= 1;
     }
     LeaveCriticalSection((fs_ptr)ch->cs);
+    return present;
+}
+
+fs_i64 wang_channel_try_receive(fs_i64 h) {
+    fs_i64 value = 0;
+    fs_channel_try_pop(h, &value);
     return value;
+}
+
+/* Private checked Win64 bridge: only a present word writes the caller's slot. */
+fs_i64 wang_channel_try_receive_i64_v1(fs_i64 h, fs_i64 *out) {
+    return fs_channel_try_pop(h, out);
 }
 
 fs_i64 wang_channel_receive(fs_i64 h) {

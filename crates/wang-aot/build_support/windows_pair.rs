@@ -1,6 +1,5 @@
-//! On Windows x64 the hex decoder moved from the tracked FS object into
-//! generated types. Check the actual two selected entries before embedding;
-//! never treat a mere reference, local helper or data symbol as the owner.
+//! Validate private helper ownership in the actual selected Win64 COFF assets
+//! before embedding. A reference, local helper or data symbol is not an owner.
 
 use std::{fs, path::Path};
 
@@ -14,16 +13,20 @@ use selection::{selected_index, RUNTIME_TYPES_PREFIX, RUNTIME_X64_WIN_PREFIX};
 
 const ENCODE: &str = "wang_hex_encode";
 const DECODE: &str = "wang_hex_decode";
+const CHANNEL_OPTION: &str = "wang_channel_try_receive_i64_v1";
 
 pub fn validate(assets: &Path, names: &[String]) -> Result<(), String> {
-    for (prefix, required) in [(RUNTIME_X64_WIN_PREFIX, ENCODE), (RUNTIME_TYPES_PREFIX, DECODE)] {
+    for (prefix, required, types_asset) in [
+        (RUNTIME_X64_WIN_PREFIX, &[ENCODE, CHANNEL_OPTION][..], false),
+        (RUNTIME_TYPES_PREFIX, &[DECODE][..], true),
+    ] {
         let Some(index) = selected_index(names.iter().map(String::as_str), prefix) else {
             // Missing companions retain the existing partial-build warning.
             continue;
         };
         let name = &names[index];
         let bytes = fs::read(assets.join(name)).map_err(|e| format!("{name}: {e}"))?;
-        let marker = if required == DECODE {
+        let marker = if types_asset {
             Some(windows_types::marker(&assets.with_file_name("src"))?)
         } else {
             None
@@ -33,7 +36,7 @@ pub fn validate(assets: &Path, names: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_owner(bytes: &[u8], required: &str, marker: Option<&str>) -> Result<(), String> {
+fn check_owner(bytes: &[u8], required: &[&str], marker: Option<&str>) -> Result<(), String> {
     let file = object::File::parse(bytes).map_err(|e| e.to_string())?;
     if file.format() != BinaryFormat::Coff
         || file.kind() != ObjectKind::Relocatable
@@ -42,12 +45,12 @@ fn check_owner(bytes: &[u8], required: &str, marker: Option<&str>) -> Result<(),
         return Err("expected an AMD64 COFF object".into());
     }
 
-    let mut found = false;
+    let mut found = vec![false; required.len()];
     let mut found_marker = false;
     for symbol in file.symbols().filter(|s| s.is_global() && s.is_definition()) {
         let name = symbol.name_bytes().map_err(|e| e.to_string())?;
         let is_marker = marker.is_some() && name.starts_with(windows_types::PREFIX.as_bytes());
-        if !is_marker && name != ENCODE.as_bytes() && name != DECODE.as_bytes() {
+        if !is_marker && ![ENCODE, DECODE, CHANNEL_OPTION].iter().any(|owner| name == owner.as_bytes()) {
             continue;
         }
         let is_code = symbol
@@ -62,17 +65,19 @@ fn check_owner(bytes: &[u8], required: &str, marker: Option<&str>) -> Result<(),
             found_marker = true;
             continue;
         }
-        if name != required.as_bytes() {
+        let Some(index) = required.iter().position(|owner| name == owner.as_bytes()) else {
             return Err(format!("unexpected definition of {}", String::from_utf8_lossy(name)));
+        };
+        if found[index] || !function {
+            return Err(format!("expected one external function definition of {}", required[index]));
         }
-        if found || !function {
-            return Err(format!("expected one external function definition of {required}"));
-        }
-        found = true;
+        found[index] = true;
     }
 
-    if !found {
-        return Err(format!("missing external function definition of {required}"));
+    for (owner, found) in required.iter().zip(found) {
+        if !found {
+            return Err(format!("missing external function definition of {owner}"));
+        }
     }
     if marker.is_some() && !found_marker {
         return Err("missing types source marker".into());
