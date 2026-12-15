@@ -6,6 +6,8 @@
 
 ## 2. Focused Windows verification
 
-- [ ] 2.1 Run the focused AOT gate and the existing Any cast control; require exact native refusal diagnostics with no execution of unproved programs.
-- [ ] 2.2 Verify the four existing ordered tests in VM and native mode, and the single healthy consumer in source VM, cold ABI 2 and self-linked AMD64 PE.
-- [ ] 2.3 Check the fixture's format and both affected specifications.
+- [x] 2.1 Run the focused AOT gate and the existing Any cast control; require exact native refusal diagnostics with no execution of unproved programs.
+- [x] 2.2 Verify the four existing ordered tests in VM and native mode, and the single healthy consumer in source VM, cold ABI 2 and self-linked AMD64 PE.
+- [x] 2.3 Check the fixture's format and both affected specifications.
+
+[Measured results and limits](verification.md)
