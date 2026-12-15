@@ -1,0 +1,29 @@
+fn decide(flag: bool, n: int64) -> Result<int64, int32> {
+    if (flag) {
+        return Result.Ok(n);
+    }
+    return Result.Err(-23);
+}
+
+fn with_replacement(flag: bool) -> Result<int64, int32> {
+    let peer = Arc.New(4000000000);
+    var live = Arc.New(5000000000);
+    let old = live.Downgrade();
+    live = peer.Clone();
+    AssertEq(old.StrongCount(), 0);
+    {
+        let nested = Arc.New(7000000000);
+        let copied = Result.Try(decide(flag, live.Get() + nested.Get()));
+        Assert(flag);
+        AssertEq(copied, 11000000000);
+        return Result.Ok(copied);
+    }
+}
+
+fn main() {
+    let expected_ok: Result<int64, int32> = Result.Ok(11000000000);
+    let expected_err: Result<int64, int32> = Result.Err(-23);
+    Assert(with_replacement(false) == expected_err);
+    Assert(with_replacement(true) == expected_ok);
+    Io.Println("result live owner cleanup passed");
+}
