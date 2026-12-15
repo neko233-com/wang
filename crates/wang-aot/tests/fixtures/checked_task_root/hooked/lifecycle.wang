@@ -1,0 +1,3 @@
+fn main() {
+    Io.Println("checked-root-lifecycle-hook-ran");
+}

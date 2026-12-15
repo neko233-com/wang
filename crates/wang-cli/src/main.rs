@@ -1436,7 +1436,12 @@ fn cmd_build_bin(
     }
     let cache = if incremental { wang_aot::NativeObjectCache::open_current() } else { None };
     let project = Project::discover(path)?;
-    with_lifecycle(&project, || {
+    if checked_task_root && project.manifest.build.as_ref().is_some_and(|hooks| {
+        hooks.before.is_some() || hooks.after.is_some() || hooks.on_fail.is_some()
+    }) {
+        return Err("--checked-task-root does not support project [build] lifecycle hooks: before, after, on_fail".into());
+    }
+    let build = || {
         cmd_build_bin_inner(
             path,
             out,
@@ -1451,7 +1456,12 @@ fn cmd_build_bin(
             module_profile,
             cache.as_ref(),
         )
-    })
+    };
+    if checked_task_root {
+        build()
+    } else {
+        with_lifecycle(&project, build)
+    }
 }
 
 fn cmd_build_bin_inner(

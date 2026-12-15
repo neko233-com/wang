@@ -10,4 +10,4 @@
 - [ ] 2.1 Review a fresh same-source MSVC release input set, raw source/EOL identity, absence of instrumentation, authenticated path and independent release pins.
 - [ ] 2.2 Build one scoped Rust candidate; run the existing compatibility controls, new object assertions and packaged-pair check. Independently reject an unprovisioned or stale set.
 - [ ] 2.3 Exercise the actual CLI and inspect generated role and provider evidence, PE identity and exact process results for healthy return and explicit root failure. Distinguish the cancellation sample from internal cancellation proof.
-- [ ] 2.4 Check option and unsupported-source rejection, preserve the ordinary control, and run the affected OpenSpec strict checks. Do not promote assets or enable defaults by completing these tasks alone.
+- [ ] 2.4 Check option, lifecycle-hook and unsupported-source rejection, preserve the ordinary control, and run the affected OpenSpec strict checks. Do not promote assets or enable defaults by completing these tasks alone.
