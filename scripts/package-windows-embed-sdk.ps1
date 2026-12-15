@@ -92,7 +92,32 @@ function Confirm-SdkDll([byte[]]$Bytes) {
     }
 }
 
-function Confirm-SdkImportLibrary([byte[]]$Bytes) {
+function Get-SdkDeclaredImports([string]$Header) {
+    # This is a check for our authenticated, size-bounded public SDK header,
+    # not a C parser. Every wang_embed_ identifier must be a recognized
+    # public declaration using the v1 header's existing return shapes.
+    $regex = [Text.RegularExpressions.RegexOptions]::CultureInvariant
+    $timeout = [TimeSpan]::FromSeconds(1)
+    $source = [regex]::Replace($Header, '/\*[\s\S]*?\*/|//[^\r\n]*', ' ', $regex, $timeout)
+    $pattern = '(?m)^[ \t]*(?:u?int(?:32|64)_t|WangEngine[ \t]*\*|void)[ \t]+(wang_embed_[a-z0-9_]+)[ \t]*\([^;{}]*\)[ \t]*;[ \t]*\r?$'
+    $declared = [Collections.Generic.List[string]]::new()
+    $unique = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($match in [regex]::Matches($source, $pattern, $regex, $timeout)) {
+        $symbol = $match.Groups[1].Value
+        if (!$unique.Add($symbol)) { throw 'Duplicate Wang public SDK declaration.' }
+        $declared.Add($symbol)
+    }
+    $mentions = [regex]::Matches($source, '\bwang_embed_[A-Za-z0-9_]*\b', $regex, $timeout)
+    if (!$declared.Count -or $mentions.Count -ne $declared.Count) {
+        throw 'Unsupported Wang public SDK declaration format.'
+    }
+    foreach ($match in $mentions) {
+        if (!$unique.Contains($match.Value)) { throw 'Unrecognized Wang public SDK declaration.' }
+    }
+    ,$declared.ToArray()
+}
+
+function Confirm-SdkImportLibrary([byte[]]$Bytes, [string[]]$Declared) {
     $ascii = [Text.Encoding]::ASCII
     if ($Bytes.Length -lt 68 -or $ascii.GetString($Bytes, 0, 8) -cne ('!<arch>' + [char]10)) {
         throw 'SDK .dll.lib must be an AMD64 MSVC import archive.'
@@ -146,6 +171,9 @@ function Confirm-SdkImportLibrary([byte[]]$Bytes) {
     foreach ($required in @('wang_embed_abi_version', 'wang_embed_init_checked', 'wang_embed_eval', 'wang_embed_call',
         'wang_embed_register_host_fn', 'wang_embed_shutdown')) {
         if (!$symbols.Contains($required)) { throw ('SDK import library lacks ' + $required) }
+    }
+    foreach ($symbol in $Declared) {
+        if (!$symbols.Contains($symbol)) { throw ('SDK import library lacks declared C entry point ' + $symbol) }
     }
 }
 
@@ -206,11 +234,11 @@ foreach ($leaf in $names) {
     $records[$leaf] = [ordered]@{ sha256 = $pins.files[$leaf]; bytes = $payload[$leaf].Length }
 }
 Confirm-SdkDll $payload['wang_embed.dll']
-Confirm-SdkImportLibrary $payload['wang_embed.dll.lib']
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $header = $utf8.GetString($payload['wang_embed.h'])
 if ($header -cnotmatch '(?m)^#define WANG_EMBED_ABI_VERSION 1\r?$' -or
     $header -cnotmatch '(?m)^int32_t wang_embed_init_checked\(') { throw 'Expected the public checked Wang C ABI v1 header.' }
+Confirm-SdkImportLibrary $payload['wang_embed.dll.lib'] (Get-SdkDeclaredImports $header)
 $license = $utf8.GetString($payload['LICENSE'])
 if (!$license.StartsWith('MIT License',[StringComparison]::Ordinal) -or
     !$license.Contains('The above copyright notice and this permission notice',[StringComparison]::Ordinal)) {
