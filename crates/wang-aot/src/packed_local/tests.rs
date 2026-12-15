@@ -58,6 +58,22 @@ fn paired_pod_places_lower_to_distinct_bounded_win64_stack_slots() {
         ("mixed_frame", [(12, 4), (16, 8)], false),
     ];
     let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    // Direct body lowering bypasses AotCompiler::compile's normal global-data
+    // declarations. Set up the same sorted, non-pruned slots for this fixture
+    // (which reads trace); the full compile below still emits the real object.
+    let mut keys: Vec<_> = compiler.program.globals.values()
+        .filter(|g| !compiler.pruned_modules.contains_key(&g.module))
+        .map(|g| &g.key).collect();
+    keys.sort();
+    for (index, key) in keys.into_iter().enumerate() {
+        let slot = compiler.module.declare_data(&format!("wang_global_{index}"), Linkage::Local, true, false)
+            .expect("declare actual fixture global slot");
+        let mut data = DataDescription::new();
+        data.set_align(8);
+        data.define(vec![0; 8].into_boxed_slice());
+        compiler.module.define_data(slot, &data).expect("define actual fixture global slot");
+        compiler.global_slots.insert(key.clone(), slot);
+    }
     for (name, shapes, writes) in cases {
         let key = format!("m{}::{name}", build.program.entry);
         let f = compiler.program.functions[&key].clone();
