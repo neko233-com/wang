@@ -4337,7 +4337,7 @@ typedef struct {
     unsigned long attributes;
     unsigned long tag;
 } TSysLockAttributeTagInfo;
-_Static_assert(sizeof(TSysLockAttributeTagInfo) == 8, "Win32 FILE_ATTRIBUTE_TAG_INFO ABI");
+typedef char TSysLockAttributeTagInfoSize[(sizeof(TSysLockAttributeTagInfo) == 8) ? 1 : -1];
 
 /* Call only after the existing capability and path checks. Claim capacity
  * before CreateFileA: closing an excess handle cannot undo truncation. */
