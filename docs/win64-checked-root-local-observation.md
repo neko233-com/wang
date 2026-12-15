@@ -106,3 +106,38 @@ compiler trust digest manifest or release authorization is made.
 Neither this source assessment nor the earlier ten synthetic COFF tests
 established actual include sidebands, real closure, reproducible native
 artifacts, or new Windows program results.
+
+## Standalone runner contract (source only)
+
+The source runner is `scripts/watch-checked-root-assets-v1.ps1`. Its only
+route requires `-LocalObservation -Reviewed <external review JSON>
+-ReviewedSHA <its independently approved lowercase SHA-256>`. There is no
+release switch, trust manifest writer, compiler provisioning path or
+fallback. A future invocation also needs the suspended-process support
+already exercised by the private Job template; it must reject older hosts
+without that API rather than start and attach a live process.
+
+The external review pins the runner's own bytes, exact producer recipe
+bytes, exact separate stage A and B plan bytes, both raw-corpus markers, the
+reviewed installed MSVC 1.2 dependency sideband schema, and actual allowed
+per-role SDK include paths. The two stages and fresh private evidence
+directory must be three distinct direct children of the explicitly
+reviewed scratch scope. The two stages have different path lengths. Paths
+in the recipe and in the two plans are operationally private and are not
+part of a publishable receipt. The reviewer, not the runner, supplies and
+approves this JSON. No authority envelope was created in this source step.
+
+The ten observed jobs would be two groups of the existing five role
+commands, with the observation-only MSVC dependency switch added to the
+four C commands in each group. Each Job has a 60-second process bound,
+bounded pipe close and owner-only cleanup. A nonzero, absent sideband,
+unrecognized field, unknown allowed read, timeout, unverifiable owned
+auxiliary or mismatch stops the group at once and preserves the private
+streams/result. MSVC header paths must be in the reviewed installed VC
+include or Windows Kits roots. The private Bank may contain paths in its
+raw stdout/stderr, raw exception record or sidebands under the stage;
+never distribute that Bank. The machine-readable final record is named
+`local-observation-only.json` and carries
+`releaseEligible=false`, `allToolReadsProved=false` and
+`artifactCollectionAllowed=false`, independently of exit status. It is
+deliberately not the format consumed by the portable candidate collector.
