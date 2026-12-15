@@ -392,7 +392,7 @@ fn wang_returned_list_is_readable_by_handle() {
 #[test]
 fn container_handle_argument_reaches_wang() {
     let mut e = engine(false);
-    e.eval("fn sum(items: List<int64>) -> int64 { var acc: int64 = 0; var i: int64 = 0; while i < items.Len() { acc += items.Get(i as int32); i += 1; } return acc; }", std::ptr::null_mut());
+    e.eval("fn sum(items: List<int64>) -> int64 { var acc: int64 = 0; var i: int64 = 0; while (i < items.Len()) { acc += items.Get(i as int32); i += 1; } return acc; }", std::ptr::null_mut());
 
     let handle = e.value_register(wang_core::value::Value::list(vec![
         wang_core::value::Value::Int(10),

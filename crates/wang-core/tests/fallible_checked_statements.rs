@@ -76,7 +76,7 @@ fn resume_proof_does_not_skip_unapproved_await_locations() {
     for worker in [
         "async fn worker(task: Task) {
             let done = await task.Join();
-            if done { let again = await task.Await(); }
+            if (done) { let again = await task.Await(); }
         }",
         "async fn worker(task: Task) {
             let done = await task.Join();
@@ -120,7 +120,7 @@ fn a_prior_legacy_proof_does_not_mask_a_stricter_resumable_helper_rejection() {
 fn legacy_still_checks_live_branches_return_values_and_all_launch_sites() {
     for (source, through) in [
         (
-            "fn worker(flag: bool) { if flag { return; } Math.Abs(1.0); }
+            "fn worker(flag: bool) { if (flag) { return; } Math.Abs(1.0); }
              fn main() { let task = Task.LaunchFallible(worker, true); }",
             "::worker",
         ),
