@@ -1,0 +1,16 @@
+hot var points: int64 = 100;
+
+fn checked_setting(value: int64) -> int64 {
+    // This write is only to the candidate's staged scalar globals.
+    points = 77;
+    // A normal configuration domain check fails for this version's default.
+    Assert(value >= 0);
+    return value;
+}
+
+var candidate_setting: int64 = checked_setting(-1);
+
+fn main() -> int64 {
+    Io.Println("W87_REJECTED_ENTRY_{candidate_setting}");
+    return 94;
+}

@@ -1,0 +1,47 @@
+hot var points: int64 = 10;
+
+fn root_revision() -> int64 {
+    return 107;
+}
+
+fn worker_revision() -> int64 {
+    return 117;
+}
+
+fn parked_old_worker() {
+    Io.Println("W87_V1_WORKER_READY");
+    let deadline = Time.NowMs() + 18000;
+    while (!Fs.Exists("allow-v1-worker-return")) {
+        if (Time.NowMs() >= deadline) {
+            Io.Println("W87_V1_WORKER_TIMEOUT");
+            return;
+        }
+        Time.SleepMs(5);
+    }
+    let value = worker_revision();
+    Io.Println("W87_V1_WORKER_{value}");
+}
+
+fn main() -> int64 {
+    points += 1;
+    Task.Launch(parked_old_worker);
+    Io.Println("W87_V1_ROOT_READY");
+    let probe_deadline = Time.NowMs() + 14000;
+    while (!Fs.Exists("allow-v1-rollback-probe")) {
+        if (Time.NowMs() >= probe_deadline) {
+            return 91;
+        }
+        Time.SleepMs(5);
+    }
+    let value = root_revision();
+    Assert(value == 107);
+    Assert(points == 11);
+    Io.Println("W87_V1_ROLLBACK_PROBE_{value}_POINTS_{points}");
+
+    // The ordinary restartable root keeps giving the watcher safe points.
+    let recovery_deadline = Time.NowMs() + 14000;
+    while (Time.NowMs() < recovery_deadline) {
+        Time.SleepMs(5);
+    }
+    return 92;
+}
