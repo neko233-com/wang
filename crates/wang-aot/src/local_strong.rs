@@ -3,7 +3,9 @@
 //! fixed cleanup Value cannot implement this across an SSA join or backedge.
 use super::*;
 use wang_core::ast::{AssignOp, Block as SourceBlock, ExprId, Stmt};
-use wang_core::types::IntTy;
+use wang_core::types::{InlineSum, IntTy};
+
+mod result;
 
 #[derive(Default)]
 pub(super) struct Plan {
@@ -43,20 +45,22 @@ fn spawns(source: &SourceBlock) -> bool {
 
 impl Plan {
     pub(super) fn checked(p: &CheckedProject, f: &FnDef, body: &Body) -> Option<Box<Self>> {
+        let output = result::layout(&f.ret);
         if f.is_async || f.is_extern || f.is_pub || f.dll.is_some() || is_method_key(&f.key)
             || !f.annotations.is_empty() || !f.type_params.is_empty() || f.generic_instance.is_some()
             || !f.take_params.is_empty() || !f.mutable_params.is_empty()
             || !f.params.iter().all(|(_, t)| scalar(t))
-            || !(f.ret == Type::Void || scalar(&f.ret) || weak(&f.ret))
+            || !(f.ret == Type::Void || scalar(&f.ret) || weak(&f.ret) || output.is_some())
             || p.may_unwind_fallible_task(&f.key) || p.continuation(&f.key).is_some()
         {
             return None;
         }
-        let mut scan = Scan { p, locals: vec![], plan: Plan::default() };
-        scan.block(f.body.as_ref()?, body)?;
+        let mut scan = Scan { p, module: f.module, output, result_binds: 0, locals: vec![], plan: Plan::default() };
+        scan.block(f.body.as_ref()?, body, false)?;
         // Not a worker reachability certificate. Exclude images with possible
         // task/callback dispatch rather than inferring provenance from a name.
         if scan.plan.writes.is_empty()
+            || (output.is_some() && scan.result_binds != 1)
             || p.resolutions.iter().any(|r| matches!(r, Res::FnRef { .. })
                 || matches!(r, Res::Builtin { name } if name.starts_with("Task.Launch")))
             || p.functions.values().any(|other| other.is_async || other.body.as_ref().is_some_and(spawns))
@@ -73,6 +77,9 @@ impl Plan {
 
 struct Scan<'a> {
     p: &'a CheckedProject,
+    module: usize,
+    output: Option<InlineSum>,
+    result_binds: usize,
     locals: Vec<(&'a str, ExprId, bool)>,
     plan: Plan,
 }
@@ -167,7 +174,7 @@ impl<'a> Scan<'a> {
 
     // The source retains mutability. Pair it with the executable lexical
     // region, including the checked suffix after any early transfer.
-    fn block(&mut self, source: &SourceBlock, body: &'a Body) -> Option<()> {
+    fn block(&mut self, source: &SourceBlock, body: &'a Body, in_range: bool) -> Option<()> {
         if source.stmts.len() != body.instructions.len() { return None; }
         let mark = self.locals.len();
         for (stmt, inst) in source.stmts.iter().zip(body.instructions.iter()) {
@@ -182,6 +189,11 @@ impl<'a> Scan<'a> {
                         return None;
                     }
                 }
+                (Stmt::Let { name, mutable: false, init, .. },
+                 Statement::PropagateResult { success, operand, plan }) if !in_range =>
+                {
+                    self.live_result_bind(init, name, success, operand, *plan)?;
+                }
                 (Stmt::Assign { op: AssignOp::Set, target, value, .. }, Statement::Assign(s))
                     if target.id == s.target.id && value.id == s.rhs.id => self.replace(s)?,
                 (Stmt::Expr(ast), Statement::Evaluate(e)) if ast.id == e.id => {
@@ -191,16 +203,15 @@ impl<'a> Scan<'a> {
                 (Stmt::If { then_block, else_block, .. }, Statement::Branch { condition, if_true, if_false })
                     if self.copied(condition) && else_block.is_some() == if_false.is_some() =>
                 {
-                    self.block(then_block, if_true)?;
-                    if let Some(other) = if_false { self.block(else_block.as_ref()?, other)?; }
+                    self.block(then_block, if_true, in_range)?;
+                    if let Some(other) = if_false { self.block(else_block.as_ref()?, other, in_range)?; }
                 }
                 (Stmt::For { var, body: inner, .. }, Statement::Range { binding, bounds, body, .. })
                     if var == binding && !self.locals.iter().any(|(s, _, _)| *s == binding.as_str())
-                        && self.copied(&bounds.start) && self.copied(&bounds.end) => self.block(inner, body)?,
-                (Stmt::Block(inner), Statement::Scope(child)) => self.block(inner, child)?,
+                        && self.copied(&bounds.start) && self.copied(&bounds.end) => self.block(inner, body, true)?,
+                (Stmt::Block(inner), Statement::Scope(child)) => self.block(inner, child, in_range)?,
                 (Stmt::Return { value: Some(ast), .. }, Statement::Return(Some(e)))
-                    if ast.id == e.id && (self.copied(e) || self.downgrade(e)
-                        || (self.local(e) && weak(self.ty(e)?))) => {}
+                    if ast.id == e.id && self.return_value(e) => {}
                 (Stmt::Return { value: None, .. }, Statement::Return(None))
                 | (Stmt::Break(_), Statement::Jump(Jump::Break(_)))
                 | (Stmt::Continue(_), Statement::Jump(Jump::Continue(_))) => {}
