@@ -968,3 +968,7 @@
 ### W99 · Foshan / Windows x64
 
 [W99 本机证据](docs/windows-w99-validation.md)：默认 Win64 可恢复任务 2/2，独立 C 链接与三代物理退休通过；关卡迁移源码、归档、独立 PE 的六次拒绝／发布和两次生成通过。离线 Rust 两项，保留首轮编译、真实产物及清理边界；没有 Windows 全量、72 小时长稳、MSI 或其他平台验收。
+
+### W100 · Foshan / Windows x64
+
+[W100 本机证据](docs/windows-w100-validation.md)：六项独立 Core 进程验证普通 Bool 挂起／单次交付和私有 i32 成功发布；五组 Windows Wang 测试清单检查实测输入上限、拒绝和 UTF-8。严格规范通过；未开放类型化任务或签收整平台。
