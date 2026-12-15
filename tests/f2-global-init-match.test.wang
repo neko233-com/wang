@@ -1,0 +1,51 @@
+var guard_visits: int32 = 0;
+
+let literal: int32 = match (!false) {
+    false if (later.Len() > 0) => later.Len(),
+    true if (false && later.Len() > 0) => later.Len(),
+    _ => 7,
+};
+let chosen_true: int32 = pick(true);
+let chosen_false: int32 = pick(false);
+let nested: int32 = match (false) {
+    false => match (!true) {
+        true => later.Len(),
+        false => 31,
+    },
+    true => later.Len(),
+};
+let later: memview = b"wang".View();
+
+fn counted_guard() -> bool {
+    guard_visits += 1;
+    return false;
+}
+
+fn pick(flag: bool) -> int32 {
+    return match (flag) {
+        true if (counted_guard()) => 1,
+        true if (!false) => 11,
+        true if (later.Len() > 0) => later.Len(),
+        false => 22,
+        _ => later.Len(),
+    };
+}
+
+@test
+fn only_selected_arms_read_during_initialization() {
+    AssertEq(literal, 7);
+    AssertEq(chosen_true, 11);
+    AssertEq(chosen_false, 22);
+    AssertEq(nested, 31);
+    AssertEq(guard_visits, 1);
+    AssertEq(later.Len(), 4);
+}
+
+fn main() {
+    only_selected_arms_read_during_initialization();
+    Io.Println(literal);
+    Io.Println(chosen_true);
+    Io.Println(chosen_false);
+    Io.Println(nested);
+    Io.Println(guard_visits);
+}

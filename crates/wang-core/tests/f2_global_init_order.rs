@@ -218,3 +218,81 @@ fn unresolved_implicit_forward_type_is_rejected_at_the_read() {
     let span = issues[0].span.unwrap();
     assert_eq!(&source[span.start as usize..span.end as usize], "later");
 }
+
+#[test]
+fn boolean_match_initialization_visits_only_selected_results_and_applicable_guards() {
+    let source = include_str!("../../../tests/f2-global-init-match.test.wang");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(checked(source).unwrap(), false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "7\n11\n22\n31\n1\n");
+}
+
+#[test]
+fn boolean_match_initialization_preserves_reachable_reads_and_exact_spans() {
+    for expr in [
+        "match (later.Len() > 0) { true => 1, _ => 0 }",
+        "match (true) { true if (later.Len() > 0 && false) => 1, _ => 0 }",
+        "match (true) { true if (decision) => 1, _ => later.Len() }",
+        "match (decision) { true if (true) => 1, false if (later.Len() > 0) => 2, _ => 3 }",
+        "match (true) { true if (false) => 1, _ => match (false) { false => later.Len(), _ => 2 } }",
+        "match (0) { 0 => later.Len(), _ => 0 }",
+    ] {
+        let source = format!(
+            "var decision: bool = false; let early: int32 = {expr}; \
+             let later: memview = b\"wang\".View(); fn main() {{}}"
+        );
+        let issues = checked(&source).unwrap_err();
+        assert_eq!(issues.len(), 1, "{expr}: {issues:?}");
+        let issue = &issues[0];
+        assert_eq!(issue.code.as_deref(), Some("E_GLOBAL_INIT_ORDER"), "{expr}");
+        let span = issue.span.unwrap();
+        assert_eq!(span.start as usize, source.find("later").unwrap(), "{expr}");
+        assert_eq!(&source[span.start as usize..span.end as usize], "later");
+    }
+}
+
+#[test]
+fn boolean_match_initialization_reports_only_the_reachable_helper() {
+    let source = r#"
+let early: int32 = inspect();
+let later: memview = b"wang".View();
+fn inspect() -> int32 {
+    return match (false) {
+        true if (dead_guard()) => 1,
+        _ => read_view(),
+    };
+}
+fn dead_guard() -> bool { return later.Len() > 0; }
+fn read_view() -> int32 { return later.Len(); }
+fn main() {}
+"#;
+    let issues = checked(source).unwrap_err();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    let issue = &issues[0];
+    assert_eq!(issue.code.as_deref(), Some("E_GLOBAL_INIT_ORDER"));
+    let span = issue.span.unwrap();
+    assert_eq!(&source[span.start as usize..span.end as usize], "inspect()");
+    assert!(issue.notes.iter().any(|n| n.contains("read in `read_view`")));
+}
+
+#[test]
+fn boolean_match_initialization_still_checks_all_arms_and_static_coverage() {
+    let source = "let early: int32 = match (true) { true => 1, false => false }; fn main() {}";
+    let issues = checked(source).unwrap_err();
+    assert!(issues
+        .iter()
+        .any(|issue| issue.message.contains("type mismatch")));
+    for (arms, code) in [
+        ("true => 1", "E_MATCH_MISSING"),
+        ("_ => 1, false => 2", "E_MATCH_UNREACHABLE"),
+        ("[1] => 1, _ => 2", "E_MATCH_PATTERN"),
+    ] {
+        let source = format!("let early: int32 = match (true) {{ {arms} }}; fn main() {{}}");
+        let issues = checked(&source).unwrap_err();
+        assert!(
+            issues.iter().any(|issue| issue.code.as_deref() == Some(code)),
+            "{issues:?}"
+        );
+    }
+}
