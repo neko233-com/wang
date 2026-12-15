@@ -1,0 +1,54 @@
+interface Reader {
+    fn cost() -> int32;
+}
+
+class Standard implements Reader {
+    value: int32;
+    fn cost() -> int32 { return self.value; }
+}
+
+class Premium implements Reader {
+    value: int32;
+    fn cost() -> int32 { return self.value; }
+}
+
+var active: Reader = new Standard { value: 3 };
+var standby: Reader = new Premium { value: 5 };
+
+fn publish_premium(enabled: bool) -> bool {
+    if (enabled) {
+        active = new Premium { value: 42 };
+    }
+    return enabled;
+}
+
+fn select_fallback() -> Reader {
+    standby = new Standard { value: 17 };
+    return standby;
+}
+
+fn choose_reader(enabled: bool) -> Reader {
+    let chosen: Reader = match (publish_premium(enabled)) {
+        true => active,
+        _ => select_fallback(),
+    };
+    return chosen;
+}
+
+let picked: Reader = choose_reader(true);
+let charge = picked.cost();
+let untouched = standby.cost();
+let fallback: Reader = choose_reader(false);
+let fallback_charge = fallback.cost();
+let live_charge = active.cost();
+
+fn main() {
+    AssertEq(charge, 42);
+    AssertEq(untouched, 5);
+    AssertEq(fallback_charge, 17);
+    AssertEq(live_charge, 42);
+    Io.Println(charge);
+    Io.Println(untouched);
+    Io.Println(fallback_charge);
+    Io.Println(live_charge);
+}

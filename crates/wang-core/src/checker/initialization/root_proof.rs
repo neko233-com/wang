@@ -9,6 +9,7 @@ use std::collections::HashMap;
 const STEPS_PER_ROOT: usize = 512;
 const MAX_CALL_DEPTH: usize = 12;
 
+mod boolean_match;
 mod ranges;
 
 #[derive(Clone, Copy)]
@@ -179,6 +180,7 @@ impl<'a> Walker<'a, '_> {
                 let field = def.field_type(name).ok_or(Unproven)?;
                 if Value::Integer.fits(field) && field == ty { Ok(Value::Integer) } else { Err(Unproven) }
             }
+            (ExprKind::Match { .. }, _) => self.boolean_match(e, ty, frame),
             (ExprKind::Call { .. }, _) => self.call(e, frame),
             (_, Res::Compute { op }) => match op.bind(e).map_err(|_| Unproven)? {
                 Inputs::Unary(UnOp::Not, inner) => {
