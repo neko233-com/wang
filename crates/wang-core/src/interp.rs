@@ -3062,6 +3062,8 @@ fn default_value(ty: &Type) -> Value {
     }
 }
 
+mod hot_snapshot;
+
 const MAX_HOT_DEPTH: usize = 32;
 const MAX_HOT_DEFAULTS: usize = 65_536;
 
@@ -3176,7 +3178,7 @@ impl<'a> HotMigration<'a> {
         path: &str,
         depth: usize,
     ) -> Result<Value, String> {
-        let mismatch = || format!("`{path}`: expected {}, found {}", ty, old.type_name());
+        let mismatch = || format!("`{path}`: expected {}, found {}", ty, hot_snapshot::name(old));
         match (ty, old) {
             (Type::Bool, Value::Bool(_)) | (Type::Str, Value::Str(_)) => Ok(old.clone()),
             (Type::Int(t), Value::Int(v)) if *v == t.wrap(*v) => Ok(old.clone()),
@@ -3185,8 +3187,8 @@ impl<'a> HotMigration<'a> {
                 Ok(old.clone())
             }
             (Type::Float(FloatTy::F64), Value::Float(_)) => Ok(old.clone()),
-            (Type::Json, Value::Json(v)) => Ok(Value::json(v.borrow().clone())),
-            (Type::Bytes, Value::Bytes(v)) => Ok(Value::bytes(v.borrow().clone())),
+            (Type::Json, Value::Json(v)) => Ok(Value::json(hot_snapshot::read(v, path)?.clone())),
+            (Type::Bytes, Value::Bytes(v)) => Ok(Value::bytes(hot_snapshot::read(v, path)?.clone())),
             (
                 Type::Any | Type::TypeParam,
                 Value::Void
@@ -3198,7 +3200,7 @@ impl<'a> HotMigration<'a> {
             ) => Ok(old.clone()),
             (Type::Any | Type::TypeParam, _) => Err(format!(
                 "`{path}`: cannot isolate erased hot `{}` state; use a supported declared hot type or reinitialize it",
-                old.type_name()
+                hot_snapshot::name(old)
             )),
             (Type::Array(elem), Value::Array(items))
             | (
@@ -3214,7 +3216,7 @@ impl<'a> HotMigration<'a> {
                     | Type::ReadOnlySet(t) => t,
                     _ => return Err(mismatch()),
                 };
-                let borrowed = items.borrow();
+                let borrowed = hot_snapshot::read(items, path)?;
                 let mut out = Vec::with_capacity(borrowed.len());
                 for (index, item) in borrowed.iter().enumerate() {
                     out.push(self.migrate_hot_value(
@@ -3235,7 +3237,7 @@ impl<'a> HotMigration<'a> {
                 let Type::Queue(from) = prior else {
                     return Err(mismatch());
                 };
-                let items = items.borrow();
+                let items = hot_snapshot::read(items, path)?;
                 let mut out = std::collections::VecDeque::with_capacity(items.len());
                 for (index, item) in items.iter().enumerate() {
                     out.push_back(self.migrate_hot_value(
@@ -3252,7 +3254,7 @@ impl<'a> HotMigration<'a> {
                 let (Type::Map(pk, pv) | Type::ReadOnlyMap(pk, pv)) = prior else {
                     return Err(mismatch());
                 };
-                let borrowed = entries.borrow();
+                let borrowed = hot_snapshot::read(entries, path)?;
                 let mut out = Vec::with_capacity(borrowed.len());
                 for (index, (key, value)) in borrowed.iter().enumerate() {
                     let key = self.migrate_hot_value(
@@ -3297,7 +3299,8 @@ impl<'a> HotMigration<'a> {
             (Type::Arena, Value::Arena(_))
             | (Type::ArenaRef(_), Value::ArenaRef(_)) => Ok(old.clone()),
             (Type::Struct(key), Value::Obj(object)) => {
-                self.migrate_object(key, &object.borrow(), path, depth)
+                let object = hot_snapshot::read(object, path)?;
+                self.migrate_object(key, &object, path, depth)
             }
             _ => Err(mismatch()),
         }

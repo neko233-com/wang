@@ -47,6 +47,8 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 
 类型匹配判定覆盖：`bool`、各宽度整型/无符号型、`float32`/`float64`、`string`、`json`、数组、`List`、`Map`、`Set`、`Queue`、结构体对象；其余组合不匹配，拒绝换装（不再静默回退默认值）。完整判定矩阵见规格 R5c：整型拓宽保留、收窄须值能往返 `wrap`，`float64→float32` 须值能往返精度，跨种类（int↔float、int↔string、bool↔其他）一律拒绝。
 
+Rust 宿主若从 `Vm::globals()` 保留了可变容器或普通 class 的引用，换装前应先结束对其内容的独占借用。快照需要读取的旧槽位仍被独占时，本次准备以 `E_HOT_SCHEMA_INCOMPATIBLE` 和状态路径拒绝；释放借用后可再次提交候选。只读借用不影响兼容快照，旧引用仍指向旧副本。这不扩展显式共享句柄的迁移规则，也不允许在执行 Wang 代码或其他 VM 操作期间任意借用和改写状态。
+
 ### 1.3 CLI 文件监听与运行中整工程换入
 
 `wang run [PATH] -w`（`main.rs` `cmd_run`）的流程：
