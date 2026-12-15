@@ -171,9 +171,9 @@ fn owner_cycles_overflow_and_equal_width_nominal_mismatch_are_not_pod() {
 #[test]
 fn only_exact_literals_and_in_range_immediate_indices_are_supported() {
     let pre = "struct P { x: uint32; y: uint32; } struct Edge { points: [P; 2]; }";
-    for index in ["i", "-1", "2", "0 + 1"] {
+    for index in ["lane", "-1", "2", "0 + 1"] {
         reject(&format!(
-            "{pre} fn read(e: Edge, i: int) -> P {{ return e.points[{index}]; }} fn main() {{}}"
+            "{pre} fn read(e: Edge, lane: int) -> P {{ return e.points[{index}]; }} fn main() {{}}"
         ), "E_FIXED_ARRAY_INDEX", Some(index));
     }
     reject(&format!("{pre} fn bad(e: Edge) {{ let all = e.points; }} fn main() {{}}"),
