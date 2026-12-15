@@ -29,6 +29,8 @@ pub(crate) mod ordinary_ownership;
 pub(crate) mod ordinary_join;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_join_observation;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod ordinary_receive;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct State {
@@ -166,6 +168,8 @@ enum Work {
     Resumed(Box<ResumeJob>, ResumeDelivery),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     OrdinaryJoin(Box<ordinary_join::OrdinaryJoinJob>, crate::builtins::ResumeJoin),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    OrdinaryReceive(crate::builtins::ordinary_receive::Check),
     #[cfg(test)]
     Probe(Box<dyn FnOnce() + Send>),
 }
@@ -183,7 +187,7 @@ struct Job {
     ordinary: Option<ordinary_ownership::BodyReceipt>,
     profiler: Option<SharedProfiler>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    join: Option<crate::interp::ordinary_join::OrdinaryJoinPlan>,
+    park: Option<crate::interp::OrdinaryParkPlan>,
 
     ticket: FinishGuard,
 }
@@ -793,15 +797,15 @@ impl Scheduler {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn submit_join_task(
+    pub(crate) fn submit_park_task(
         self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
         args: Vec<SendValue>, task_id: i64, cancel: Arc<crate::builtins::TaskCancellation>,
         ordinary: Option<ordinary_ownership::BodyReceipt>, profiler: Option<SharedProfiler>,
-        join: crate::interp::ordinary_join::OrdinaryJoinPlan,
+        park: crate::interp::OrdinaryParkPlan,
     ) {
         self.submit_job(
             program, module, name, args, Some(cancel), Some(task_id), false, ordinary,
-            profiler, Some(join),
+            profiler, Some(park),
         );
     }
 
@@ -817,7 +821,7 @@ impl Scheduler {
         ordinary: Option<ordinary_ownership::BodyReceipt>,
         profiler: Option<SharedProfiler>,
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        join: Option<crate::interp::ordinary_join::OrdinaryJoinPlan>,
+        park: Option<crate::interp::OrdinaryParkPlan>,
     ) {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
@@ -832,7 +836,7 @@ impl Scheduler {
             ordinary,
             profiler,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            join,
+            park,
 
             ticket: FinishGuard(self.clone(), false),
         };
@@ -863,6 +867,8 @@ impl Scheduler {
             Work::Resumed(frame, _) => frame.discard(true),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Work::OrdinaryJoin(frame, _) => frame.discard(true),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::OrdinaryReceive(check) => check.reject(),
             #[cfg(test)]
             Work::Probe(_) => panic!("probe needs a live scheduler"),
             Work::Ordinary(Job {
@@ -991,34 +997,55 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 frame.execute(value);
                 continue;
             }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::OrdinaryReceive(check) => {
+                check.execute();
+                continue;
+            }
         };
         let Job { scheduler, program, module, name, mut args, cancel, task_id,
             fallible, ordinary, profiler, ticket: guard,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            mut join,
+            park,
         } = job;
         let task_guard = TaskFinishGuard(task_id);
         let body = ordinary.as_ref();
         enum Next {
             Finished,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            Park(ordinary_join::Prepared),
+            ParkJoin(ordinary_join::Prepared),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            ParkReceive(ordinary_receive::Prepared),
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut owner = body.map(|body| body.start());
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            if join.is_some() && !fallible && profiler.is_none()
+            if park.is_some() && !fallible && profiler.is_none()
                 && task_id.zip(cancel.as_ref()).is_some_and(|(id, flag)| {
                     owner.as_ref().is_some_and(|authority| authority.owns_worker_scope_signal(id, flag))
                 })
             {
                 // The proved prefix contains only the two captured handle reads.
                 // No worker VM exists until the single checked suffix is delivered.
-                if let Some(park) = ordinary_join::Prepared::take(
-                    &scheduler, &program, module, &name, &mut args, &mut join,
-                    cancel.as_ref(), &mut owner,
-                ) {
-                    return Next::Park(park);
+                match park.expect("checked park candidate") {
+                    crate::interp::OrdinaryParkPlan::Join(join) => {
+                        let mut join = Some(join);
+                        if let Some(park) = ordinary_join::Prepared::take(
+                            &scheduler, &program, module, &name, &mut args, &mut join,
+                            cancel.as_ref(), &mut owner,
+                        ) {
+                            return Next::ParkJoin(park);
+                        }
+                    }
+                    crate::interp::OrdinaryParkPlan::Receive(receive) => {
+                        if let Some(park) = ordinary_receive::Prepared::take(
+                            &scheduler, &program, module, &name, &mut args, receive,
+                            task_id.expect("owned worker identity"),
+                            cancel.as_ref().expect("owned worker cancellation"), &mut owner,
+                        ) {
+                            return Next::ParkReceive(park);
+                        }
+                    }
                 }
             }
             let mut vm = Vm::<StdHost>::new(StdHost::new());
@@ -1063,7 +1090,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         match result {
             Ok(Next::Finished) => {}
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            Ok(Next::Park(park)) => {
+            Ok(Next::ParkJoin(park)) => {
                 // The checked prefix does not instantiate a VM before publishing
                 // a waiter. Move (do not mint) the real ordinary guards.
                 let observation = park.park(program, module, name, task_id, cancel,
@@ -1071,6 +1098,12 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 if let Some(observation) = observation {
                     observation.dispatch_returned();
                 }
+                continue;
+            }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Ok(Next::ParkReceive(park)) => {
+                park.park(program, module, name, cancel.expect("owned worker cancellation"),
+                    task_guard, guard, ordinary.expect("checked owned body"));
                 continue;
             }
             Err(_) => eprintln!("[wang] a coroutine panicked"),

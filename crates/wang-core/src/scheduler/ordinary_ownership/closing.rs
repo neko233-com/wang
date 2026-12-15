@@ -11,6 +11,8 @@ use crate::source::Diagnostic;
 pub(super) enum Wake {
     Frame(Weak<crate::builtins::ResumeRegistration>),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    Receive(Weak<crate::builtins::ordinary_receive::Registration>),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     Deadline(Weak<super::super::TimerQueue>),
 }
 
@@ -60,6 +62,12 @@ impl CloseScope {
                 Wake::Frame(registration) => {
                     if let Some(registration) = registration.upgrade() {
                         registration.cancel_for_scope();
+                    }
+                }
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                Wake::Receive(registration) => {
+                    if let Some(registration) = registration.upgrade() {
+                        registration.cancel();
                     }
                 }
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

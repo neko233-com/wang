@@ -1,0 +1,18 @@
+fn relay(input: Channel<int64>, output: Channel<int64>) {
+    let n = input.Receive();
+    output.TrySend(n);
+}
+
+fn marker() { AssertEq(17, 17); }
+
+fn offer(target: Channel<int64>, n: int64) -> bool { return target.TrySend(n); }
+fn next(target: Channel<int64>) -> int64 { return target.ReceiveOr(-7); }
+fn seal(target: Channel<int64>) { target.Close(); }
+
+fn main() -> int32 {
+    let input: Channel<int64> = Channel.Create(2);
+    let output: Channel<int64> = Channel.Create(2);
+    let pending = Task.Launch(relay, input, output);
+    let independent = Task.Launch(marker);
+    return 0;
+}
