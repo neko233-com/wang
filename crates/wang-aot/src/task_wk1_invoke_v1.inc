@@ -20,8 +20,15 @@ static WkPhaseV1 wk_exec_enter_v1(const WkReceiverV1 *r, WkBorrowV1 ref);
 static WkPhaseV1 wk_exec_leave_v1(const WkReceiverV1 *r, WkBorrowV1 ref);
 static WkPhaseV1 wk_exec_return_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
                                           WkPhysicalV1 *receipt);
+/* Function type, not a second definition of the custody adapter's
+ * WkJoinSubmitV2 pointer typedef. The C types must match exactly in one
+ * TU. Only the statically bound receivers below supply this operation;
+ * no user slot, TLS value, dynamic selector or default fallback. */
+typedef WkSubmission WkSubmitJoinLocked(WkWork work, WkPrepared *prepared);
 static WkSubmission wk_exec_submit_locked_v1(WkWork work, WkPrepared *prepared);
-#if !defined(WANG_FREESTANDING)
+#if defined(WANG_FREESTANDING)
+static WkSubmission wk_exec_submit_locked_v2(WkWork work, WkPrepared *prepared);
+#else
 /* The Hosted owner must provide real bounded supply and admission from the
  * SAME running lifecycle and its own absolute budget, never an old bare
  * queue push. An unaccepted prepared node uses wk_exec_unprepare. */
@@ -126,8 +133,11 @@ static int wk_join_head_locked_v1(const WkBatch *batch, int fresh) {
  * appending new waiters to tasks that are about to fail dispatch.
  * Only an EMPTY original batch means all these notifications transferred
  * or actually completed disposition. No separate ACK bit can manufacture
- * it. This is not a generic/discard/CaseV2 flush or process quiescence. */
-static void wk_flush_join_v1(WkBatch *batch) {
+ * it. This is not a generic/discard/CaseV2 flush or process quiescence.
+ * The SAME submit operation follows rearm AND every newly prepended
+ * notification from failed dispatch or disposal. No discard authority:
+ * an unexpected discard list and any ready suffix stay in original custody. */
+static void wk_drain_join_ready(WkBatch *batch, WkSubmitJoinLocked *submit_locked) {
     int fresh = 1;
     for (unsigned n = 0; n < WANG_MAX_RESUMABLE_TASKS && batch->ready; ++n) {
         wk_exec_lock(wk_graph_key());
@@ -169,7 +179,7 @@ static void wk_flush_join_v1(WkBatch *batch) {
         frame->next_dormant = 0;
         WkSubmission sent = {0, prep};
         if (!cancelled && reserved)
-            sent = wk_exec_submit_locked_v1(work, &prepared);
+            sent = submit_locked(work, &prepared);
         wk_exec_unlock(wk_graph_key());
 
         wk_graph_note(sent.status);
@@ -183,6 +193,14 @@ static void wk_flush_join_v1(WkBatch *batch) {
         wk_dispose_join(frame, !cancelled, batch);
     }
 }
+
+#if !defined(WANG_FREESTANDING)
+/* Hosted registration may itself publish after rejected initial dispatch.
+ * No FS custody record may ever enter this v1-only convenience edge. */
+static void wk_flush_join_v1(WkBatch *batch) {
+    wk_drain_join_ready(batch, wk_exec_submit_locked_v1);
+}
+#endif
 
 /* G held, same physical receiver that began this one turn. R requires the
  * canonical adapter's real proof as well as its committed turn transition.
@@ -225,10 +243,11 @@ static int wk_join_returned_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
  * pending: if either list remains, the real receiver must hand that whole
  * original batch to a trusted owner before its stack expires. No completion
  * claim, replay, old-path flush, or worker reuse on an unresolved obligation.
- * These fault sinks and the Hosted turn adapter are integration prerequisites.
+ * A physical return or SPENT alone does not certify an empty batch.
  */
-static WkPhaseV1 wk_run_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
-                           WkPhysicalV1 *receipt, WkBatch *pending) {
+static WkPhaseV1 wk_run_join_bound(const WkReceiverV1 *r, WkBorrowV1 ref,
+                                   WkPhysicalV1 *receipt, WkBatch *pending,
+                                   WkSubmitJoinLocked *submit_locked) {
     if (!wk_turn_matches_v1(r, ref, WK_V1_ENTERING) || !receipt ||
         receipt->ref.live || receipt->ref.stamp.incarnation || receipt->ref.stamp.ordinal ||
         receipt->proof != WK_V1_NO_PROOF || receipt->thread ||
@@ -282,6 +301,26 @@ static WkPhaseV1 wk_run_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
      * original terminal cascade, never by projecting the target result. */
     if (step != WK_REARM)
         wk_dispose_join(frame, path == WK_V1_CLEAN_DENIAL || step == WK_INVALID_STEP, pending);
-    wk_flush_join_v1(pending);
+    wk_drain_join_ready(pending, submit_locked);
     return WK_V1_SPENT;
 }
+
+/* Original four-argument receiver. Hosted uses only this edge. The
+ * historical FS turn keeps its own separate unresolved fault obligations. */
+static WkPhaseV1 wk_run_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
+                           WkPhysicalV1 *receipt, WkBatch *pending) {
+    return wk_run_join_bound(r, ref, receipt, pending, wk_exec_submit_locked_v1);
+}
+
+#if defined(WANG_FREESTANDING)
+/* Only the physical receiver owning the enrolled FS v2 record may pass
+ * its original pending member. Reject before touching the lease/outputs;
+ * an old submitter, even with an identical signature, cannot release or
+ * requeue work on behalf of this receiver. No alternate graph or R/N. */
+static WkPhaseV1 wk_run_with_submit_v2(const WkReceiverV1 *r, WkBorrowV1 ref,
+                                       WkPhysicalV1 *receipt, WkBatch *pending,
+                                       WkSubmitJoinLocked *submit_locked) {
+    if (submit_locked != wk_exec_submit_locked_v2) return WK_V1_MISMATCH;
+    return wk_run_join_bound(r, ref, receipt, pending, submit_locked);
+}
+#endif
