@@ -2,9 +2,24 @@
 
 ### Requirement: R20-atomic-byte-buffer — Publish owned byte assets by replacement
 
-Sys.FsWriteByteBufAtomic MUST accept a string path and owned bytes, not a raw pointer or a non-owning view. The operation MUST obey the existing Sys module, write-grant, sandbox and commit fences. The Wang fs.write_byte_buf_atomic wrapper MUST surface failures using the ordinary fs error convention.
+`Sys.FsWriteByteBufAtomic` MUST accept only a string path and owned bytes, honor existing Sys, write, sandbox and commit fences, and report ordinary fs errors through `fs.write_byte_buf_atomic`. VM and default Win64 MUST stage and flush the exact byte extent without text conversion or NUL truncation, then atomically replace the target; denial before commit MUST leave it unchanged.
 
-The ordinary VM and default Windows x64 self-link MUST write the explicit received byte extent without text/hex conversion or NUL truncation, then flush the complete staged file before publishing it over the target. Denial before commit MUST not truncate or replace the old target. Native self-link MUST retain the existing atomic file operation's staging and commit-point semantics; support for concurrent path mutation, crash recovery and power-loss durability is outside this requirement.
+#### Scenario: Reject non-owned input
+
+- **WHEN** a caller supplies a raw pointer or non-owning memory view instead of owned bytes
+- **THEN** the operation MUST refuse it.
+
+#### Scenario: Preserve bytes without hex conversion
+
+- **WHEN** the ordinary VM or default Windows x64 self-link stages an owned byte buffer for publication
+- **THEN** the operation MUST NOT convert the payload to hex.
+
+#### Scenario: Preserve native staging and commit semantics
+
+- **WHEN** the default Windows x64 self-linked runtime publishes an owned byte buffer
+- **THEN** it MUST retain the existing atomic file operation's staging and commit-point semantics.
+
+Concurrent path mutation, crash recovery, and power-loss durability are outside this requirement.
 
 #### Scenario: Replace a previously published atlas and an empty asset
 
