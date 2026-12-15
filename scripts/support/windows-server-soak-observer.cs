@@ -15,23 +15,56 @@ using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 public static class WangSoakObserver {
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern bool QueryFullProcessImageName(SafeProcessHandle process, uint flags, StringBuilder image, ref uint size);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool GetProcessTimes(SafeProcessHandle process, out long created, out long exited, out long kernel, out long user);
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeFileTime { public uint Low; public uint High; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, StringBuilder image, ref uint size);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetProcessTimes(SafeProcessHandle process, out NativeFileTime created,
+        out NativeFileTime exited, out NativeFileTime kernel, out NativeFileTime user);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    static extern uint GetProcessId(SafeProcessHandle process);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    static extern uint WaitForSingleObject(SafeProcessHandle process, uint milliseconds);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetExitCodeProcess(SafeProcessHandle process, out uint code);
     [DllImport("iphlpapi.dll", SetLastError = false)]
     static extern uint GetExtendedTcpTable(IntPtr table, ref uint bytes, bool order, uint family, uint tableClass, uint reserved);
 
     public static string Image(SafeProcessHandle process) {
         var text = new StringBuilder(32768);
         uint size = (uint)text.Capacity;
-        if (!QueryFullProcessImageName(process, 0, text, ref size)) throw new Win32Exception();
+        if (!QueryFullProcessImageNameW(process, 0, text, ref size)) throw new Win32Exception();
+        if (size == 0 || size >= text.Capacity || size != text.Length)
+            throw new IOException("invalid held process image length");
         return text.ToString();
     }
     public static long StartFileTime(SafeProcessHandle process) {
-        if (!GetProcessTimes(process, out long value, out _, out _, out _) || value <= 0)
+        if (!GetProcessTimes(process, out NativeFileTime value, out _, out _, out _))
             throw new Win32Exception();
-        return value;
+        long raw = ((long)value.High << 32) | value.Low;
+        if (raw <= 0) throw new IOException("invalid raw process creation FILETIME");
+        return raw;
+    }
+    public static uint ProcessId(SafeProcessHandle process) {
+        uint id = GetProcessId(process);
+        if (id == 0) throw new Win32Exception();
+        return id;
+    }
+    public static uint WaitZero(SafeProcessHandle process) {
+        uint state = WaitForSingleObject(process, 0);
+        if (state == UInt32.MaxValue) throw new Win32Exception();
+        if (state != 0 && state != 0x102) throw new IOException("unexpected held process wait result");
+        return state;
+    }
+    public static int ExitWhenSignaled(SafeProcessHandle process) {
+        // Do not interpret a live process's STILL_ACTIVE sentinel as an exit.
+        if (WaitZero(process) != 0) throw new IOException("held process has not exited");
+        if (!GetExitCodeProcess(process, out uint code)) throw new Win32Exception();
+        return unchecked((int)code);
     }
 
     const int LoopbackV4 = 0x0100007f;

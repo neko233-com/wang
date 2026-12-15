@@ -261,9 +261,57 @@ function Remaining($Scope,[long]$Until,[int]$Cap) {
     Require ($left -gt 0) 'Owned phase deadline.'
     [int][Math]::Min($Cap,$left)
 }
+function Read-HeldCustody($Scope) {
+    $row=[ordered]@{elapsed_ms=$Scope.watch.ElapsedMilliseconds;pid=$null;creation_filetime=$null;image=$null;
+        native_wait_zero=$null;native_exit_rc=$null;managed_has_exited=$null;managed_exit_rc=$null;
+        job_active=$null;job_member=$null;same_managed_handle=$null;errors=[ordered]@{}}
+    if ($null -ne $Scope.proc) {
+        try { $row.managed_has_exited=$Scope.proc.HasExited } catch { $row.errors['managed_has_exited']=$_.Exception.Message }
+        if ($row.managed_has_exited -eq $true) {
+            try { $row.managed_exit_rc=$Scope.proc.ExitCode } catch { $row.errors['managed_exit_rc']=$_.Exception.Message }
+        }
+        try { $row.job_member=$Scope.job.Contains($Scope.proc) } catch { $row.errors['job_member']=$_.Exception.Message }
+    }
+    try { $row.job_active=$Scope.job.Active } catch { $row.errors['job_active']=$_.Exception.Message }
+    if ($null -ne $Scope.handle) {
+        try { $row.same_managed_handle=[object]::ReferenceEquals($Scope.handle,$Scope.proc.SafeHandle) }
+        catch { $row.errors['same_managed_handle']=$_.Exception.Message }
+        try { $row.pid=[WangSoakObserver]::ProcessId($Scope.handle) } catch { $row.errors['pid']=$_.Exception.Message }
+        try { $row.creation_filetime=[WangSoakObserver]::StartFileTime($Scope.handle) }
+        catch { $row.errors['creation_filetime']=$_.Exception.Message }
+        try { $row.image=[WangSoakObserver]::Image($Scope.handle) } catch { $row.errors['image']=$_.Exception.Message }
+        try { $row.native_wait_zero=[WangSoakObserver]::WaitZero($Scope.handle) }
+        catch { $row.errors['native_wait_zero']=$_.Exception.Message }
+        if ($null -ne $row.native_wait_zero -and $row.native_wait_zero -eq 0) {
+            try { $row.native_exit_rc=[WangSoakObserver]::ExitWhenSignaled($Scope.handle) }
+            catch { $row.errors['native_exit_rc']=$_.Exception.Message }
+        }
+    }
+    $row
+}
 function Alive($Scope) {
-    Require (!$Scope.proc.HasExited -and $Scope.job.Active -eq 1 -and $Scope.job.Contains($Scope.proc) -and
-        [WangSoakObserver]::StartFileTime($Scope.proc.SafeHandle) -eq $Scope.born) 'Owned service identity or membership changed.'
+    # Read each original veto independently and preserve the timing of the poll.
+    # A follow-up custody snapshot is explicitly not the original poll.
+    $at=$Scope.watch.ElapsedMilliseconds
+    $exited=$null; $active=$null; $member=$null; $created=$null
+    $exitError=$null; $activeError=$null; $memberError=$null; $creationError=$null
+    try { $exited=$Scope.proc.HasExited } catch { $exitError=$_.Exception.Message }
+    try { $active=$Scope.job.Active } catch { $activeError=$_.Exception.Message }
+    try { $member=$Scope.job.Contains($Scope.proc) } catch { $memberError=$_.Exception.Message }
+    try { $created=[WangSoakObserver]::StartFileTime($Scope.handle) } catch { $creationError=$_.Exception.Message }
+    $failed=if ($exitError -or $exited -ne $false) { 'managed_has_exited' }
+        elseif ($activeError -or $active -ne 1) { 'job_active_not_one' }
+        elseif ($memberError -or $member -ne $true) { 'same_job_membership' }
+        elseif ($creationError -or $created -ne $Scope.born) { 'raw_creation_filetime' }
+    if ($failed) {
+        $Scope.record.first_identity_failure=[ordered]@{first_predicate=$failed;poll_start_ms=$at;
+            poll_end_ms=$Scope.watch.ElapsedMilliseconds;managed_has_exited=$exited;job_active=$active;
+            same_job_member=$member;raw_creation_filetime=$created;admitted_creation_filetime=$Scope.born;
+            errors=[ordered]@{managed_has_exited=$exitError;job_active=$activeError;same_job_member=$memberError;
+                raw_creation_filetime=$creationError};
+            followup_held_custody=(Read-HeldCustody $Scope)}
+        throw "Owned service identity or membership changed: $failed."
+    }
     if ($Scope.stdout.Drain.IsFaulted) { $Scope.stdout.Drain.GetAwaiter().GetResult() }
     if ($Scope.stderr.Drain.IsFaulted) { $Scope.stderr.Drain.GetAwaiter().GetResult() }
     [void](Remaining $Scope $Scope.limit 1)
@@ -386,24 +434,31 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
     $err=Join-Path $iso 'stderr.raw'
     $trace=Join-Path $iso 'buckets.jsonl'
     $scope=[ordered]@{job=[WangResumableJob]::new();watch=[Diagnostics.Stopwatch]::StartNew();
-        limit=([long]$Buckets*$SpanMs+50000);proc=$null;born=0L;stdout=$null;stderr=$null;expiry=$null}
+        limit=([long]$Buckets*$SpanMs+50000);proc=$null;handle=$null;born=0L;stdout=$null;stderr=$null;
+        expiry=$null;release_requested=$false;record=$null}
     $roleWall=[DateTime]::UtcNow
     $client=[WangSoakObserver+OwnedPeer[]]::new(4)
     $lines=[Collections.Generic.List[string]]::new()
     $roleRows=[Collections.Generic.List[object]]::new()
     $jobEvidence=[ordered]@{mode='BeforeExecution';pid=$null;start_filetime=$null;image=$null;root_rc=$null;
        stdout_eof=$false;stderr_eof=$false;active_at_exit=$null;active_final=$null;natural=$false;forced=$false;deadline_fired=$false;
-       stage='admission';first=$null;cleanup=$null}
+       stage='admission';first=$null;cleanup=$null;admission_custody=$null;first_identity_failure=$null;
+       pre_cleanup_custody=$null;pre_cleanup_spontaneous_rc=$null;forced_cleanup_custody=$null;post_forced_cleanup_observed_rc=$null}
+    $scope.record=$jobEvidence
     $traceStream=$null
     try {
         $si=Child-Info $exe $argv $cwd $iso $hosted
         Require ($scope.job.Active -eq 0) 'New private Job is not empty.'
         $scope.proc=$scope.job.Start($si)
         $scope.expiry=[WangSoakObserver+Deadline]::new($scope.job,(Remaining $scope $scope.limit 259250000))
+        # Keep this single Process-owned SafeProcessHandle through EOF and Job
+        # cleanup. The diagnostics never open a PID again or close its handle.
+        $scope.handle=$scope.proc.SafeHandle
         $jobEvidence.pid=$scope.proc.Id
-        $scope.born=[WangSoakObserver]::StartFileTime($scope.proc.SafeHandle)
+        $scope.born=[WangSoakObserver]::StartFileTime($scope.handle)
         $jobEvidence.start_filetime=$scope.born
-        $jobEvidence.image=[WangSoakObserver]::Image($scope.proc.SafeHandle)
+        $jobEvidence.image=[WangSoakObserver]::Image($scope.handle)
+        $jobEvidence.admission_custody=Read-HeldCustody $scope
         Require ($jobEvidence.image -ieq $exe -and $scope.job.Active -eq 1 -and $scope.job.Contains($scope.proc)) 'Suspended Job image or ownership differs.'
         $scope.proc.StandardInput.Close()
         $scope.stdout=[WangSoakObserver+Pipe]::new($scope.proc.StandardOutput.BaseStream,$out)
@@ -411,7 +466,7 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
         $traceStream=[IO.FileStream]::new($trace,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
         Json-New (Join-Path $iso 'admitted.json') $jobEvidence
         [void](Remaining $scope 15000 1)
-        $scope.proc.SafeHandle.Resume()
+        $scope.handle.Resume()
         $jobEvidence.stage='health'
         $ready=Marker $scope 0 '^SOAK/1 READY 127\.0\.0\.1:[1-9][0-9]{0,4}$' 15000
         $lines.Add($ready)
@@ -521,6 +576,7 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
             in_flight=$accepted;reported_elapsed_us=[int]($drained.Split(' ')[-1]);
             owner_table_listener_absent=$true;quiet_after=$quietAfter})
         New-Bytes (Join-Path $cwd 'release.root') ([byte[]]@())
+        $scope.release_requested=$true
         $quit=$scope.watch.ElapsedMilliseconds+8000
         Require ($scope.proc.WaitForExit((Remaining $scope $quit 8000))) 'Root did not exit naturally at release.'
         $exitAt=[long]$scope.watch.ElapsedMilliseconds-$base
@@ -575,8 +631,26 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
                     $jobEvidence.cleanup=$(if ($scope.expiry.StopError) { $scope.expiry.StopError } else { 'Owned absolute deadline expired.' })
                 }
             }
+            # Capture spontaneous exit before Stop can write its own exit code.
+            # A deadline-fired record is never a spontaneous process exit.
+            if ($jobEvidence.stage -cne 'complete' -and $null -ne $scope.proc) {
+                $pre=Read-HeldCustody $scope
+                $jobEvidence.pre_cleanup_custody=$pre
+                if (!$jobEvidence.forced -and !$scope.release_requested -and
+                    $null -ne $pre.native_exit_rc -and $pre.same_managed_handle -and
+                    $pre.pid -eq $jobEvidence.pid -and $pre.creation_filetime -eq $scope.born) {
+                    $jobEvidence.pre_cleanup_spontaneous_rc=$pre.native_exit_rc
+                }
+            }
             if ($scope.job.Active -ne 0) { $jobEvidence.forced=$true;$scope.job.Stop(5000) }
-            if ($scope.proc -and $scope.proc.HasExited) { $jobEvidence.root_rc=$scope.proc.ExitCode }
+            if ($jobEvidence.forced -and $null -ne $scope.proc) {
+                $post=Read-HeldCustody $scope
+                $jobEvidence.forced_cleanup_custody=$post
+                if ($null -ne $post.native_exit_rc -and $post.same_managed_handle -and
+                    $post.pid -eq $jobEvidence.pid -and $post.creation_filetime -eq $scope.born) {
+                    $jobEvidence.post_forced_cleanup_observed_rc=$post.native_exit_rc
+                }
+            }
             $jobEvidence.active_final=$scope.job.Active
             if ($scope.stdout -and $scope.stderr) {
                 $cleanupPumps=[Threading.Tasks.Task[]]@($scope.stdout.Drain,$scope.stderr.Drain)
