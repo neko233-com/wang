@@ -29,7 +29,7 @@ P0 表示锁定设计并优先实现最小闭环，不表示已经达到生产�
 | P0 · 数值规则 `numbers` | 禁止隐式有损收窄；除零、边界与移位必须有定义；严格模式固定浮点和归约顺序。 | [partial] 整数收窄回绕与 int32x4 逐路回绕；浮点跨平台仍有限制。 | 最小负数、NaN、负零、次正规数、FMA 及固定归约金向量。 |
 | P0 · ABI 隔离 `abi` | 内部 ABI 仅限同版本；C ABI 独立版本、长度和所有权；禁止把内部对象裸传。 | [Windows 核心已验](../openspec/changes/hide-internal-resources-from-embed/verification.md)：独立 checked C ABI 和受限 FFI 拒绝不兼容描述和内部资源。 | 跨语言往返、拒绝不兼容版本和非 FFI 安全类型，验证释放责任。 |
 | P0 · 包与模块 `modules` | 包身份包含来源、名称与锁定版本；限定名包含模块路径与声明；依赖别名不改变身份。 | [Windows 核心已验](../openspec/changes/reconcile-durable-transitive-pins/verification.md)：同名双源、私有与传递能力、双锁、离线复算和真实裁切。 | 同名包、传递依赖隔离、离线还原，导入及最终产物双检。 |
-| P0 · UTF-8 字符串 `strings` | 不可变 UTF-8；字符 API 按 Unicode 标量，不等于字素簇；字节窗口显式标注单位。 | [partial] 区分 string 与 bytes，提供字符长度和字节操作。 | 非法 UTF-8、组合字符、嵌入 NUL 与边界行为双端对齐。 |
+| P0 · UTF-8 字符串 `strings` | 不可变 UTF-8；字符 API 按 Unicode 标量，不等于字素簇；字节窗口显式标注单位。 | [Windows x64 公开受检路径已验](../openspec/changes/check-string-scalar-contract/verification.md)：标量位置、字节窗口、不可变快照与错误边界；[文件路径](../openspec/changes/require-utf8-win64-fs-paths/verification.md)另验，字素切分与正规化属 E02。 | 非法 UTF-8、组合字符、嵌入 NUL 与边界行为双端对齐。 |
 | P0 · 连续容器 `containers` | 具体值元素采用连续步幅，动态装箱必须显式。固定长度数组与 AoSoA 按需演进。 | [partial] 已有 bytes、按列连续 int32 和受限局部紧密记录数组（可按值替换 `var` 行）；通用 List 不能保证紧密存储。 | 百万 float32 有效载荷 4,000,000 字节；容量、头部和分配次数单独核对。 |
 | P0 · SIMD128 `simd` | 向量操作显式；指定越界、溢出、通道次序与对齐；无隐式自动向量化承诺。 | [partial] int32x4 与 float32x4 均有未对齐小端字节读写；float32x4 构造、加乘、取路和原始位模式复制（Win64 已验证）。 | 标量尾部不越列；扩展浮点向量需有 x64/ARM64 同语料证据。 |
 | P0 · 零拷贝视图 `views` | Span/Slice 绑定拥有者、范围、可写权和有效期；重分配后失效。 | [partial] 已有 bytes 和受限视图，Simd.Load 返回快照而非借用。 | 越界、过期、别名写、跨异步逃逸均有拒绝用例。 |
