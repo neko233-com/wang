@@ -450,7 +450,19 @@ mod tests {
         assert_eq!(entries.len(), 1);
         let case = entries[0].0.clone();
         let mut compiler = AotCompiler::new(&build, false, None, entries, false).unwrap();
-        assert_eq!(lower(&mut compiler, &case).1, 0, "annotated entry stays structured");
+        // The annotated entry itself uses the production preflight. Its
+        // ordinary body needs global slots from the full object builder;
+        // this CLIF harness compiles only the selected scalar helper.
+        assert!(
+            compiler
+                .scalar_register_plan(
+                    &compiler.program.functions[&case],
+                    &compiler.funcs[&case].1,
+                    false,
+                )
+                .is_none(),
+            "annotated entry stays structured",
+        );
         assert_eq!(lower(&mut compiler, "m0::pair").1, 0, "call-free test helper stays on its prior path");
         let (func, emitted) = lower(&mut compiler, "m0::choose");
         assert!(emitted > 0);
