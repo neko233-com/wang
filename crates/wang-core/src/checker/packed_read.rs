@@ -94,7 +94,7 @@ impl Checker {
             start: start.id, count: count.id, block, parent: parent.map(|view| view.loan) });
         self.packed_borrows[owner.slot()] = Some(loan);
         self.scopes.last_mut().expect("packed span scope").insert(name.into(), VarInfo {
-            ty: mode.ty(), mutable: false, packed: Some(init.id),
+            ty: mode.ty(), mutable: false, packed: Some(init.id), class_constructor: None,
         });
         true
     }

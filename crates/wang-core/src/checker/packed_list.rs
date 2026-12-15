@@ -93,7 +93,7 @@ impl Checker {
         self.set_type(init.id, Type::PackedFloat32List);
         self.packed_lists.bindings.insert(init.id, owner);
         self.scopes.last_mut().expect("outer let").insert(name.into(), VarInfo {
-            ty: Type::PackedFloat32List, mutable: false, packed: Some(init.id),
+            ty: Type::PackedFloat32List, mutable: false, packed: Some(init.id), class_constructor: None,
         });
         true
     }

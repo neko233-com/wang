@@ -111,6 +111,7 @@ impl Checker {
                 ty: Type::Void,
                 mutable,
                 packed: Some(init.id),
+                class_constructor: None,
             },
         );
         self.packed_declarations += 1;
