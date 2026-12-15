@@ -7,7 +7,7 @@ import os;
 
 fn arc_worker(a: Arc<int>, rounds: int64, ch: Channel<int>) {
     var i: int64 = 0;
-    while i < rounds {
+    while (i < rounds) {
         let c: Arc<int> = a.Clone();
         i += 1;
     }
@@ -22,12 +22,12 @@ fn main() {
 
     let t0: int64 = os.now_ms();
     var k: int64 = 0;
-    while k < workers {
+    while (k < workers) {
         let t: Task = Task.Launch(arc_worker, a, rounds, ch);
         k += 1;
     }
     k = 0;
-    while k < workers {
+    while (k < workers) {
         ch.Receive();
         k += 1;
     }

@@ -34,7 +34,7 @@ fn exercise(emit: bool) {
     AssertEq(score, 0);
     AssertEq(operands, 1234);
     AssertEq(physics.Trace(), 4345);
-    if emit {
+    if (emit) {
         Io.Println(read(original));
         Io.Println(read(advanced));
         Io.Println(read(backwards));

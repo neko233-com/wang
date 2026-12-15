@@ -26,7 +26,7 @@ fn main() {
 
     var ok = true;
     for i in 0..n_reply {
-        if reply[i] != sent[i] {
+        if (reply[i] != sent[i]) {
             ok = false;
         }
     }

@@ -307,7 +307,7 @@ fn task_spin(token: CancellationToken) {
 fn test_string_concat_churn() {
     var s: string = "";
     var i: int64 = 0;
-    while i < 64 {
+    while (i < 64) {
         s = s + "ab";
         i += 1;
     }

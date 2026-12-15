@@ -8,7 +8,7 @@ hot var counter: int = 0;
 hot var room: Room = new Room { hp: "x" };
 
 fn main() {
-    while true {
+    while (true) {
         Io.Println("bad");
         Time.SleepMs(300);
     }

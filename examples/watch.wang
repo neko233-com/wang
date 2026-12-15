@@ -3,7 +3,7 @@
 hot var generation: int = 1;
 
 fn main() {
-    while true {
+    while (true) {
         Io.Println("watch gen={generation}");
         Time.SleepMs(1000);
     }

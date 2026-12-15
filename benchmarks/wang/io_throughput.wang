@@ -9,7 +9,7 @@ fn main() {
 
     var block: string = "";
     var inner: int64 = 0;
-    while inner < 4096 {
+    while (inner < 4096) {
         block += "0123456789abcdef";
         inner += 1;
     }
@@ -18,7 +18,7 @@ fn main() {
     let w = iof.open(path, "w");
     var t0 = Time.NowMs();
     var chunk: int64 = 0;
-    while chunk < 128 {
+    while (chunk < 128) {
         iof.write(w, block);
         chunk += 1;
     }
@@ -30,7 +30,7 @@ fn main() {
     var total: int64 = 0;
     t0 = Time.NowMs();
     var data: string = r.read(65536);
-    while data.Len() > 0 {
+    while (data.Len() > 0) {
         total += data.Len();
         data = r.read(65536);
     }

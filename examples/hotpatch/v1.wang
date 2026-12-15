@@ -13,7 +13,7 @@ fn describe() -> string {
 }
 
 fn main() {
-    while true {
+    while (true) {
         counter += 1;
         room.hp += 5;
         Io.Println("v1 c={counter} hp={room.hp} owner={room.owner} label={describe()}");

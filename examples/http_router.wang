@@ -1,9 +1,9 @@
 fn handle(request: string) -> string {
     let path = Http.Path(request);
-    if path == "/health" {
+    if (path == "/health") {
         return Http.Response(200, "text/plain", "ok");
     }
-    if path == "/players" {
+    if (path == "/players") {
         return Http.Response(200, "application/json", r#"{"players":[]}"#);
     }
     return Http.Response(404, "text/plain", "not found");

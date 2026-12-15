@@ -8,7 +8,7 @@ fn main() {
     server.start(srv, "echo");
     let addr = server.addr(srv);
     Io.Println("listen={addr}");
-    while true {
+    while (true) {
         Time.SleepMs(1000);
     }
 }

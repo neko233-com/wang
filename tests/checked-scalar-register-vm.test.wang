@@ -11,7 +11,7 @@ fn bundle(left: int, right: int) -> int {
 
 fn select(base: int, enabled: bool) -> int {
     let candidate = base + 1;
-    if enabled {
+    if (enabled) {
         let candidate = bundle(mark(1), mark(2));
         return candidate + 100;
     }

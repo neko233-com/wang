@@ -8,9 +8,9 @@ fn observe(a: bool, b: bool, effects: Channel<int>) {
 
 fn cancelled_waiter(self_slot: Channel<Task>, target: Task, effects: Channel<int>, mode: int) {
     let own = self_slot.Receive();
-    if mode == 0 {
+    if (mode == 0) {
         observe(own.Cancel(), target.Join(), effects);
-    } else if mode == 1 {
+    } else if (mode == 1) {
         observe(own.Cancel(), Task.Join(target), effects);
     } else {
         observe(own.Cancel(), target.Await(), effects);

@@ -16,7 +16,7 @@ fn compute(id: int, round: int) -> int {
 
 fn worker(id: int) {
     var r = 0;
-    while r < 5 {
+    while (r < 5) {
         let v = compute(id, r);
         Io.Println("worker {id} cc-v1 round={r} v={v}");
         Time.SleepMs(10);
@@ -26,7 +26,7 @@ fn worker(id: int) {
 
 fn main() {
     var i = 0;
-    while true {
+    while (true) {
         counter += 1;
         wang func worker(1);
         wang func worker(2);
