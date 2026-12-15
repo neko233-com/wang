@@ -6040,6 +6040,19 @@ pub fn build_bin_selected(
             (origin.build(), false, entry)
         }
     };
+    build_bin_impl(build, out, plugins, target, fast_compile, cache, subsystem, packages)
+}
+
+fn build_bin_impl(
+    build: &Build,
+    out: Option<&Path>,
+    plugins: bool,
+    target: Option<&str>,
+    fast_compile: bool,
+    cache: Option<(&wang_core::driver::CheckedNativeSource, &dyn native_cache::Store)>,
+    subsystem: WindowsSubsystem,
+    packages: &BTreeSet<String>,
+) -> Result<NativeBuild, AotError> {
     let host = Triple::host();
     let triple = match target {
         Some(raw) => {
