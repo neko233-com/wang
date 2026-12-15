@@ -3573,6 +3573,7 @@ impl<'a> AotCompiler<'a> {
                     // Only checked class handles reach take slots.
                     let moved = builder.ins().iconst(types::I64, 0);
                     builder.def_var(variable, moved);
+                    state.class_equality_bindings.remove(&variable);
                 }
             }
             if owned_temporaries.binary_search(&i).is_ok() {
