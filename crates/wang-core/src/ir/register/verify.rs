@@ -44,6 +44,16 @@ impl Program {
         {
             return None;
         }
+        // Keep the first conversion tier free of calls, backedges and numeric
+        // failure paths. No existing no-cast program changes eligibility.
+        if self.ops.iter().any(|op| matches!(op, Op::CastInteger { .. }))
+            && self.ops.iter().any(|op| matches!(op,
+                Op::Call { .. } | Op::RangeStart { .. } | Op::RangeCheck { .. }
+                | Op::WhileHead { .. } | Op::WhileCheck { .. } | Op::LoopNext { .. }
+                | Op::Binary { operator: BinOp::Div | BinOp::Mod, .. }))
+        {
+            return None;
+        }
         let params = (1u128 << self.params) - 1;
         let (regions, hidden) = self.loop_regions()?;
         if hidden & params != 0 {
@@ -228,6 +238,11 @@ impl Program {
                 if kind(dst)? != read(src)? {
                     return None;
                 }
+                Some(dst)
+            }
+            Op::CastInteger { dst, input } => {
+                read(input)?.integer()?;
+                kind(dst)?.integer()?;
                 Some(dst)
             }
             Op::Unary {

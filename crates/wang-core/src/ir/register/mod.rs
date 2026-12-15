@@ -90,6 +90,12 @@ pub enum Op {
     EndStatement,
     Const(Reg, i64),
     Copy(Reg, Reg),
+    /// Explicit integer cast. Both widths and signedness come from the verified
+    /// register kinds, not from the containing expression's expected type.
+    CastInteger {
+        dst: Reg,
+        input: Reg,
+    },
     Unary {
         dst: Reg,
         operator: UnOp,
@@ -209,7 +215,9 @@ pub(crate) fn compile(project: &CheckedProject, f: &FnDef, body: &Body) -> Optio
     }
     // Cache only a local property of verified code. Resolving bodies here
     // would re-enter the OnceLock for a self or mutually recursive call.
-    program.direct_leaf = !program.ops.iter().any(|op| matches!(op, Op::Call { .. }));
+    // Keep casts on the regular scalar invocation in this first tier.
+    program.direct_leaf = !program.ops.iter()
+        .any(|op| matches!(op, Op::Call { .. } | Op::CastInteger { .. }));
     Some(program)
 }
 
@@ -536,6 +544,31 @@ mod tests {
         assert_eq!(wide.bits(&Value::UInt(u64::MAX)), Some(-1));
         assert!(matches!(wide.value(-1), Some(Value::UInt(u64::MAX))));
     }
+    #[test]
+    fn scalar_integer_cast_verifier_demands_assigned_integer_registers() {
+        use crate::types::UIntTy;
+        let project =
+            build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
+        let input = Kind::Integer(Integer::Unsigned(UIntTy::U64));
+        let result = Kind::Integer(Integer::Signed(IntTy::I8));
+        let check = |params, from, result| {
+            Program {
+                direct_leaf: false,
+                params,
+                kinds: Box::new([from, result]),
+                ops: Box::new([
+                    Op::CastInteger { dst: Reg(1), input: Reg(0) },
+                    Op::Return(Reg(1)),
+                ]),
+                result,
+            }.verify(&project)
+        };
+        assert!(check(1, input, result));
+        assert!(!check(0, input, result), "an uninitialized source is not a cast operand");
+        assert!(!check(1, Kind::Bool, result), "Bool is not an integer source");
+        assert!(!check(1, input, Kind::Bool), "Bool is not an integer destination");
+    }
+
     #[test]
     fn narrow_signed_register_words_require_canonical_sign_extension() {
         let project =

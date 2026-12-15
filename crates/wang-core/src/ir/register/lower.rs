@@ -390,6 +390,23 @@ impl Lower<'_> {
                 Inputs::Constant(bits) if op.integer.is_some() && op.integer == kind.integer() => {
                     Op::Const(dst, bits)
                 }
+                Inputs::Cast(input) => {
+                    let from = Integer::of(project.types.get(input.id as usize)?)?;
+                    let to = kind.integer()?;
+                    // Compute recorded the written width before contextual
+                    // coercion. A widened expression cannot replace that cast.
+                    if op.integer != Some(to)
+                        || Integer::of(ty) != Some(to)
+                        || matches!(&input.kind, ExprKind::Int(_) | ExprKind::WideInt(_))
+                    {
+                        return None;
+                    }
+                    let input = self.expr(input)?;
+                    if self.kinds[input.index()] != Kind::Integer(from) {
+                        return None;
+                    }
+                    Op::CastInteger { dst, input }
+                }
                 Inputs::Unary(operator, input) => Op::Unary {
                     dst,
                     operator,
