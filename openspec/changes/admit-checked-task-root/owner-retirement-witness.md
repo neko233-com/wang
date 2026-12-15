@@ -75,7 +75,7 @@ actual retained provider/relocation closure. Keep it local, no executable or
 object distribution, and no change to a stock build. A clean wrapper or
 a manifest is not a runtime pass.
 
-## One checked owner-retirement gate, not run
+## Checked owner-retirement gate criteria
 
 Use only the existing dependency-free Ready and benign Abort sources with
 the actual local verified `build-bin --no-plugins --checked-task-root`
@@ -98,3 +98,48 @@ is the existing drained root error, never successful exit. A racing actual
 `42` on Abort or any missing fact is unproven, not a reason to rerun.
 No absence of a parked interval or source-level Cancel can be inferred from
 these fields. The uninstrumented Phase A/B receipts remain separate.
+
+## Measured private result
+
+At source 11ffc2cde1d2a5f8bcf143ce32adb81a3ba73c57, one fresh private
+compiler build produced the selected witness recipe and embedded the five
+reviewed object roles. The ordinary inventory recipe did not change. The
+explicit checked CLI linked both unchanged Wang sources into fresh AMD64
+Console executables; the retained imports and generated relocations were
+checked against the link report. Neither executable reused the earlier
+uninstrumented images.
+
+- Ready exited 0 after 1.574 seconds. Stdout was exactly 42 then LF. Stderr
+  was exactly this record then LF:
+
+      FRW1:A=11,W=11,S=11,D=0000,E=1
+
+- Abort exited 1 after 69 milliseconds. Stdout was exactly 43 then LF.
+  Stderr kept the original diagnostic first, then the record, each ending
+  in LF:
+
+      wang: root interrupted
+      FRW1:A=11,W=11,S=11,D=0000,E=2
+
+Both records show genuine timer and frame admission for the same root
+generation. Each role's Wait bit was captured only after its original
+owned OS thread handle was signaled and revalidated; its Close bit only
+after successful Close and the corresponding REAPED transition. The
+post-settlement snapshot had no remaining timer, frame, receiver or
+notice debt. These are observations of the actual transitions, not
+deductions from exit status, elapsed time or an outer Job returning zero.
+E=2 is the drained root error; it is not a successful return.
+
+All five jobs (compiler, two links and two applications) were admitted
+before execution, reached both stream EOFs and exited with natural zero
+Job membership; there was no application watchdog cleanup or repeat.
+In the earlier object-only stage, the C compiler itself exited 0 and both
+streams reached EOF, but one independently identified, owned compiler
+helper was stopped separately. That compiler Job did not drain naturally.
+The assembler Job did.
+
+This proves the retirement edges for these two instrumented Win64
+freestanding graphs only. Stock or uninstrumented builds did not emit
+these receipts. This gate does not establish a parked interval, the
+terminal kind of every task, source-level cancellation, broader runtime
+behavior, or availability of a distributable asset pack.
