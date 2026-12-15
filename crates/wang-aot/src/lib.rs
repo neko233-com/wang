@@ -4502,6 +4502,9 @@ impl<'a> AotCompiler<'a> {
                 "AOT `gc.collect` is removed: no automatic collector".to_string(),
             );
         }
+        if name == "Reflect.IsType" {
+            return self.nominal_probe(builder, state, args);
+        }
         if let Some(plan) = wang_core::reflection::project(self.program, name, args) {
             return self.metadata_call(builder, state, name, args, plan);
         }

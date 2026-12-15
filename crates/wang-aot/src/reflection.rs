@@ -2,6 +2,8 @@
 use super::*;
 use wang_core::reflection::{Answer, Projection};
 
+mod nominal;
+
 // Binary format shared with wang_meta_find in runtime_types.c:
 // width, normalize-key, then rows of width length-prefixed strings and
 // one length-prefixed answer. A list payload is a sequence of such strings.
