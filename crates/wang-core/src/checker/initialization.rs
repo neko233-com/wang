@@ -511,8 +511,14 @@ impl<'a, 'm> Scan<'a, 'm> {
             _ => None,
         };
         CallEffect::from_calls(callee.map(|function| {
-            let receivers = if matches!(plan.target, CallTarget::Function { .. }) {
-                self.direct_receivers(function, plan.arguments())
+            let ordinary_extension = matches!(plan.target, CallTarget::Extension { .. })
+                && !function.is_extern
+                && !function.is_async
+                && function.body.is_some()
+                && function.annotations.is_empty()
+                && !function.has_payload_signature();
+            let receivers = if matches!(plan.target, CallTarget::Function { .. }) || ordinary_extension {
+                self.direct_receivers(function, plan)
             } else {
                 Vec::new()
             };
@@ -520,18 +526,20 @@ impl<'a, 'm> Scan<'a, 'm> {
         }))
     }
 
-    fn direct_receivers(&self, function: &'a FnDef, args: &[Expr]) -> Vec<Receiver<'a>> {
+    fn direct_receivers(&self, function: &'a FnDef, call: Call<'_>) -> Vec<Receiver<'a>> {
         if self.classes.is_empty()
             || !function.type_params.is_empty()
             || function.generic_instance.is_some()
             || !function.mutable_params.is_empty()
             || !function.take_params.is_empty()
-            || function.params.len() != args.len()
+            || function.params.len() != call.operands().count()
         {
             return Vec::new();
         }
+        // The operand projection is also used for actual evaluation. An
+        // extension receiver is formal zero, not a separate method receiver.
         let mut bindings = Vec::new();
-        for (index, ((name, ty), arg)) in function.params.iter().zip(args).enumerate() {
+        for (index, ((name, ty), arg)) in function.params.iter().zip(call.operands()).enumerate() {
             let Type::Struct(interface) = ty else { continue };
             if !self.project.interfaces.contains_key(interface)
                 || self.project.types.get(arg.id as usize) != Some(ty)
