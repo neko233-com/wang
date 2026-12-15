@@ -6,5 +6,7 @@
 
 ## 2. Focused Windows validation
 
-- [ ] 2.1 Verify the assembled source and default CLI. Compare source VM, isolated source-free ABI 2 archive and direct Win64 PE against the fixed oracle.
-- [ ] 2.2 Check the fixture's format and strictly validate this change and language-core. Record the bounded process and artifact receipts described in [validation.md](validation.md).
+- [x] 2.1 Verify the assembled source and default CLI. Compare source VM, isolated source-free ABI 2 archive and direct Win64 PE against the fixed oracle.
+- [x] 2.2 Check the fixture's format and strictly validate this change and language-core. Record the bounded process and artifact receipts described in [validation.md](validation.md).
+
+[Measured results and limits](verification.md).
