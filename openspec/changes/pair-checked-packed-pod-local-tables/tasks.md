@@ -6,6 +6,8 @@
 
 ## Evidence
 
-- [ ] Run only the focused Core checker/storage tests and the Win64 structural compiler test.
-- [ ] Compare the healthy fixture in source VM, source-free ABI 2 cold execution and a real default Win64 PE.
-- [ ] Validate the dedicated change. Keep the P0 containers row partial.
+- [x] Run only the focused Core checker/storage tests and the Win64 structural compiler test.
+- [x] Compare the healthy fixture in source VM, source-free ABI 2 cold execution and a real default Win64 PE.
+- [x] Validate the dedicated change. Keep the P0 containers row partial.
+
+See the [W78 local evidence](../../../docs/windows-w78-validation.md) for exact measured scope and receipts.
