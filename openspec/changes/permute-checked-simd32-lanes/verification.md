@@ -41,3 +41,26 @@ Both bounded runs used source a00290be9d0bd70438de8d8da8efd1bb9a577da4, tree 8f2
 The AOT test checks each live by-value leaf and its returned SSA value, and independently checks the unreachable compiler return stub. It tags the actual already-verified CLIF shuffle and requires one bounded emitted range tied to that tag, not a global opcode substring match. The baseline compile has no host CPU feature discovery. The complete range must decode as one SSE2 register PSHUFD with the exact immediate (0x72 for int32x4, 0x4D for float32x4); no relocations are allowed in these leaves. The ordinary compiler path separately produced a genuine in-memory AMD64 object with both definitions. This does not assert a specific host-feature encoding in that object, a general disassembly proof, or end-to-end performance.
 
 Healthy source VM, source-free ABI 2, real Windows PE and dedicated strict validation remain pending. No default CLI build, linked Wang executable, canonical validator, or prior tests ran in this stage. No dynamic shuffle, full P0, cross-platform, Hosted or global effect claim.
+
+## W72 integrated verification
+
+The shared default Windows x64 CLI from `1d6cef46390477976e74488efe716dc2f54c09f4`
+passed five scope-specific product steps and the dedicated strict spec
+check. Source VM, an ABI 2 archive in a genuinely source-free directory,
+and a newly self-linked Win64 PE returned identical stdout (17 LF lines,
+111 bytes, SHA-256 `844128B4E022549BDF0B8570CDD8AE3B9055D7BD8606F55ACF4736F991AFE63A`).
+The archive requires only `Simd`, has one module and no archive links.
+The actual AMD64 PE was built without plugins, listed only kernel32 and
+no delayed imports, and ran without a host DLL or alternate linker.
+All six Jobs returned zero, both streams reached EOF and the owned
+processes stopped naturally. Only the cold route wrote its normal
+one-module notice to stderr.
+
+- Actual ABI 2 SHA-256: `BCC92E95977FD1A11E1BBD5F2816588ACBBBFD3ECB4A81040A73D4D15138474A`.
+- Actual AMD64 COFF SHA-256: `6FFAE4DB138FCBF22D19A0BE1A7F421329310E137B573C4DC90BAE2F39530843`.
+- Actual PE32+ SHA-256: `6EA9C6CD9D0D61250281CAA53C31D546080C493E8FB8206C4EE73AC4F041D7C4`.
+- Consumer receipt SHA-256: `927D294F76CA27A3DA35634CD32C358D21B510E67E714F5B731B06B084A17739`.
+- Dedicated strict index SHA-256: `17D81328903CF0E5A47AF577B2A371A2D663D1AFA43BF534F849699C7F572B94`.
+
+Scope remains same-input packed lane reordering/repetition with literal
+indices, not general shuffles or any other architecture.

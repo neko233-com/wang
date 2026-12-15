@@ -54,3 +54,13 @@ receipt directory. Source, Cargo, command, and test scope did not change.
 This evidence does not establish general definite assignment or opaque cold
 initialization soundness, runtime or archive behavior, or additional
 calling forms. No existing proof gate was replayed.
+
+## W72 integrated verification
+
+The dedicated OpenSpec change passed independently on `19d62801`
+(receipt index SHA-256 `59D2DEC5903B55EFAA63BC7B8FA564AEC168F2682DDE187CF3910C0A6E002F1F`).
+The amended language-core canonical spec passed on `1eef49de` (tree
+`12f51aa1bc4a05f57a88b697e2bd448c19641259`; exact Job
+`20DBC6EE65A2B7DFC5D07DBA64777CF9E564E53493AB8FBF2E34E40293097E1F`).
+These are spec checks. The earlier five checker-only tests are the
+language evidence; no negative or unproved program was executed.

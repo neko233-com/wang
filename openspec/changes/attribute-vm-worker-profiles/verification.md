@@ -25,3 +25,19 @@ openspec validate --type spec --strict profiler
 | Canonical strict stdout / Job | `3BB3BAEE30FF21032FD8E6CFC8A775AA6233E8C104B49F8ECFC81D59DDDBBD13` / `BC873974E449B1396766737A664EDF630A88D8211629CE99F33C6FBC41A2EC0E` |
 
 This is VM-run attribution, not an end-to-end `wang pprof --json` check. The recorder is propagated through continuation jobs, but this fixture does not exercise continuation turns or count direct resumed-body time. Native execution, other platforms, allocation attribution, and the broader observability contract are not verified here.
+
+## W72 integrated verification
+
+The default CLI from `1d6cef46390477976e74488efe716dc2f54c09f4`
+(tree `d2ea5b88861d59acda5732f632cf7f0738b58c0c`) ran exactly one
+bounded local VM `pprof --json --sample-rate 1` case. Its complete
+`wang-pprof/1` report contains the six expected functions once each:
+`main`, `ordinary_proof`, `nested_child_proof`, `ordinary_leaf_proof`,
+`detached_proof` and `detached_leaf_proof`. Exactly one sample belonged
+to main and five to worker tags; zero skipped. The process returned 0,
+stderr was empty, and both streams and the Job drained naturally.
+Worker identities and timing are not portable assertions. No native
+profiling or resumed-frame timing is certified.
+
+Stdout SHA-256 `3EB8FDCC5AA2AC70A50DBFF8421A4EEA82B27D9B2CB123B713BFEA1FCA5613E9`,
+Job SHA-256 `04D7CA9C3F2815C4A8EDEDDE6C440664231C1A25264E870D0F2ED606E1B3F653`.

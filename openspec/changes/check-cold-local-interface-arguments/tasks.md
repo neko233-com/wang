@@ -7,5 +7,5 @@
 ## 2. Verification
 
 - [x] 2.1 Run only the new Windows checker test target; do not evaluate probe programs.
-- [ ] 2.2 Validate this dedicated spec delta independently.
-- [ ] 2.3 Integrate the change with the current canonical language-core contract.
+- [x] 2.2 Validate this dedicated spec delta independently.
+- [x] 2.3 Integrate the change with the current canonical language-core contract.

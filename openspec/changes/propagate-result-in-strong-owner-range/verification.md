@@ -91,3 +91,23 @@ link or strict spec check was run in this verification. The proof
 does not cover nested ranges, while, other widths in the new
 path, ownership escape, Hosted or worker execution, or full
 error or lifetime contract closure.
+
+## W72 integrated verification
+
+The shared Windows x64 MSVC CLI from `1d6cef46390477976e74488efe716dc2f54c09f4`
+ran the healthy source, built and ran a real ABI 2 with no source files
+in the consumer directory, and built and ran a real no-plugin, self-linked
+AMD64 PE. All three paths printed exactly the same 34-byte expected output
+(SHA-256 `2A0C19973EE0E8A7160C57E133AEBFBC4B52BB376F5192F2E542ED4120DBAAAE`).
+The archive has exactly one checked source and no linked archives or
+required capabilities. The cold route wrote only its normal installation
+notice to stderr. Five consumer steps and one dedicated strict check
+returned zero, drained both streams and ended with zero Job members
+naturally. The canonical ownership-memory spec was checked separately.
+
+Actual ABI 2: `1A804C9B5FCAA1167E8AEA43A569ABC13DFC4E6343BD0C8ED2911C0324E55356`.
+Actual PE: `E152C53D193B98FF2DE9C987EF70B437DA141B335DF3AD0478F96CF9345FBD4A`.
+Consumer receipt: `4765303C0E751C0404A32AA8C4A62F59EE6856C04A8CE20BF0DD9F319BF4EE95`.
+The existing compiler test receipts remain independent; this healthy
+consumer does not execute rejected shapes or establish runtime cancellation
+of arbitrary loops.

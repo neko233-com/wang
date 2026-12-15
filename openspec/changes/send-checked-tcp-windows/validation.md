@@ -51,3 +51,25 @@ used. Neither the healthy fixture nor any rejected program ran. The
 source VM, source-free ABI 2, Win64 code generation and standalone PE
 transport behavior, and strict change validation still await the one
 shared CLI. This is not a runtime, AOT, or general view-ownership claim.
+
+## W72 integrated verification
+
+The frozen Windows x64 MSVC CLI from `1d6cef46390477976e74488efe716dc2f54c09f4`
+ran only the owned loopback fixture. Each execution bound its own
+`127.0.0.1:0` endpoint, connected to the port returned by that listener,
+and closed its own sockets. Source VM, a source-free ABI 2 consumer and
+an actually self-linked Win64 PE printed identical five LF lines (41 bytes,
+SHA-256 `550922FCD53FA9F941C5F425741A792AEDCAC2546892DF4E2987DD50E0D24FD1`).
+The archive had exactly one module, no archive links, and required
+exactly Bytes and Net. The bounded reads protect the machine; success
+comes from the observed counts and bytes, not a timeout. No outside
+endpoint, OS setting, or installer was used.
+
+All five scoped checks passed including dedicated strict validation, with
+genuine exit 0, both streams closed and no Job members remaining. The
+canonical stdlib-network spec was checked separately. Functional receipt
+SHA-256 `815EF39C6AD7F108F9BD26AC7D008AF4DFFFD189021C09A89E4A0D98797EAB7D`;
+receipt index SHA-256
+`23495041A9291ABE56805B3B04B52EF862FCADBD29022DDDDE22F30921C656F5`.
+This does not certify general borrows, public endpoint behavior,
+bandwidth, or socket failure atomicity.
