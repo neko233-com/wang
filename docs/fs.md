@@ -108,6 +108,7 @@ fn main() {
 | `read_text_result` | `(path: string) -> json` | 读文本，返回错误信封 |
 | `read_bytes` | `(path: string) -> string` | 整文件读为小写 hex 字符串（旧 hex 通路，保留兼容） |
 | `read_byte_buf` | `(path: string) -> byte[]` | 整文件读为原始字节序列，不经 hex / UTF-8 有损转换 |
+| `read_byte_buf_limited` | `(path: string, max_bytes: int64) -> BoundedByteRead` | Windows 限额读取完整的独立字节缓冲区；失败返回空缓冲区 |
 | `write_text` | `(path: string, text: string) -> void` | 覆盖写文本 |
 | `write_bytes` | `(path: string, hex: string) -> void` | 覆盖写 hex 解码后的字节（旧 hex 通路，保留兼容） |
 | `write_byte_buf` | `(path: string, data: byte[]) -> void` | 覆盖写原始字节序列 |
@@ -118,6 +119,8 @@ fn main() {
 **Windows x64 自链接程序。** 在现有权限和路径检查通过后，此操作会在根内补建缺失的父目录。目标文件名后追加 `.tmp-00` 至 `.tmp-0f`，逐个尝试独占新建；16 个普通文件均已占用时返回 `AlreadyExists`，不会截断旧目标或旁文件。沿用当前 Windows 文件 API 的代码页与路径上限；路径必须能够无损转换且有空间容纳后缀。文本按 UTF-8 字节写入，空串会清空旧内容，正文中的 NUL 不结束写入。
 
 `Sys.FsWriteTextAtomic` 返回错误信封；`fs.write_text_atomic` 遇错抛出运行时错误。按同一暂存句柄改名成功才算提交。提交前写入、刷新或改名失败时，旧目标不变，只尝试通过该句柄清理暂存，不回滚已建父目录。清理本身失败时首个错误类别不变，`staging cleanup uncertain` 表示可能残留暂存文件。若收到 `[IoError] atomic replacement committed; close failed`，替换已发生，请先核对实际存档，勿直接重试。以上不保证掉电恢复或并发改动路径时的安全。见[定向验收范围](../openspec/changes/commit-win64-atomic-text/validation.md)。
+
+有界读取返回 `BoundedByteRead`（`ok: bool`、`kind: string`、`path: string`、`data: bytes`）。当前仅支持 Windows VM 和默认 Win64 MSVC 原生后端。它先查读权限，再检查预算；对有效路径还须有遍历权限。同一打开的普通文件最多读取预算内字节，并用最多一个额外字节区分恰好 EOF 和超限。超限返回 `LimitExceeded`，超出 0–1,048,576 的参数返回 `InvalidLimit`；失败没有部分数据。Win64 使用宽字符路径；不提供文件快照或网络文件系统保证。原来的 `read_byte_buf` 不受影响。
 
 `Sys.FsWriteByteBufAtomic` 与 `fs.write_byte_buf_atomic` 复用同一个文件提交点、写权限和路径检查，但只接受自有 `bytes`，不接收视图或原始指针。按显式长度原样写入，含 NUL 或高位字节也不会转换，空缓冲会提交为零长度文件。拒绝写入不会截断旧内容；沿用上文暂存、提交后错误及并发/掉电范围限制。以上先验收普通 VM 与 Windows x64 默认自链接。
 
