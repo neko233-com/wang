@@ -121,7 +121,9 @@ static int jp_number(TJsonParser *j, slot_t *out) {
         if (v > 1.7976931348623157e308) return 0;
         *out = wang_json_from_f64(neg ? -v : v);
     }
-    return 1;
+    /* A number is tagged or boxed, never the zero slot reserved for null.
+     * The native test wrapper can return after a recorded allocation failure. */
+    return *out != 0;
 }
 
 static int jp_value(TJsonParser *j, slot_t *out, unsigned depth) {

@@ -1,0 +1,65 @@
+fn flag(doc: json, key: string, expected: bool) {
+    let item = Json.Get(doc, key);
+    AssertEq(Json.Type(item), "bool");
+    AssertEq(Json.AsBool(item), expected);
+    Io.Println(key + ":bool:" + Json.Stringify(item));
+}
+
+fn number(doc: json, key: string) {
+    let item = Json.Get(doc, key);
+    AssertEq(Json.Type(item), "int");
+    let value = ToString(Json.AsI64(item));
+    AssertEq(Json.Stringify(item), value);
+    Io.Println(key + ":int:" + value);
+}
+
+fn label(doc: json, key: string) {
+    let item = Json.Get(doc, key);
+    AssertEq(Json.Type(item), "string");
+    Io.Println(key + ":text:" + Crypto.HexEncode(Json.AsString(item)));
+}
+
+fn main() {
+    var config = "engine: wang\nhot: true\n";
+    config += "cold: false\nmusic: True\nmuted: False\nready: TRUE\npaused: FALSE\n";
+    config += "zero: 0\nplusZero: +0\nminusZero: -0\n";
+    config += "gain: +42\nloss: -42\nid: 9007199254740993\n";
+    config += "inlineMax: 2305843009213693951\nwideNext: 2305843009213693952\n";
+    config += "inlineMin: -2305843009213693952\nwidePrev: -2305843009213693953\n";
+    config += "low: -9223372036854775808\nhigh: +9223372036854775807\n";
+    config += "plant: tree\neffect: flame\nmixed: TrUe\nwidth: 16px\n";
+    config += "code: 007\nplusCode: +007\nminusCode: -007\n";
+    config += "switchText: \"true\"\nnumberText: \"-42\"\n";
+    config += r#"title: "猫\u0000音""#;
+
+    let doc = Yaml.Parse(config);
+    flag(doc, "hot", true);
+    flag(doc, "cold", false);
+    flag(doc, "music", true);
+    flag(doc, "muted", false);
+    flag(doc, "ready", true);
+    flag(doc, "paused", false);
+    number(doc, "zero");
+    number(doc, "plusZero");
+    number(doc, "minusZero");
+    number(doc, "gain");
+    number(doc, "loss");
+    number(doc, "id");
+    number(doc, "inlineMax");
+    number(doc, "wideNext");
+    number(doc, "inlineMin");
+    number(doc, "widePrev");
+    number(doc, "low");
+    number(doc, "high");
+    label(doc, "engine");
+    label(doc, "plant");
+    label(doc, "effect");
+    label(doc, "mixed");
+    label(doc, "width");
+    label(doc, "code");
+    label(doc, "plusCode");
+    label(doc, "minusCode");
+    label(doc, "switchText");
+    label(doc, "numberText");
+    label(doc, "title");
+}

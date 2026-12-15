@@ -1082,6 +1082,10 @@ typedef struct TJsonWide {
 static slot_t t_json_int(int64_t v) {
     if (v < -(1LL << 61) || v >= (1LL << 61)) {
         TJsonWide *wide = (TJsonWide *)t_alloc(sizeof(TJsonWide));
+        if (!wide) {
+            wang_fail("json integer allocation failed", sizeof("json integer allocation failed") - 1);
+            return 0;
+        }
         wide->tag = 7;
         wide->value = v;
         return (slot_t)(intptr_t)wide;
@@ -1932,6 +1936,46 @@ static int64_t t_yaml_quoted(const char *s, int64_t len, char *out, int64_t capa
     return -1;
 }
 
+/* Match the complete plain token; only the six forms used by the VM are
+ * booleans. A length or an initial letter is not a discriminator. */
+static int t_yaml_word(const char *s, int64_t len, const char *word) {
+    int64_t i = 0;
+    while (i < len && word[i] && s[i] == word[i]) ++i;
+    return i == len && !word[i];
+}
+
+static slot_t t_yaml_plain(const char *s, int64_t len) {
+    if (len == 4 && (t_yaml_word(s, len, "true") || t_yaml_word(s, len, "True") ||
+                     t_yaml_word(s, len, "TRUE"))) return t_json_bool(1);
+    if (len == 5 && (t_yaml_word(s, len, "false") || t_yaml_word(s, len, "False") ||
+                     t_yaml_word(s, len, "FALSE"))) return t_json_bool(0);
+
+    /* Classify before accumulating: a long digit prefix can still be text.
+     * An optional sign does not turn a zero-padded identifier into a number. */
+    TJsonParser j = {s, len, 0};
+    if (!jp_take(&j, '+')) jp_take(&j, '-');
+    int64_t first = j.i;
+    while (jp_digit(&j)) ++j.i;
+    if (first == len || j.i != len || (len - first > 1 && s[first] == '0')) {
+        TWangStr *text = t_wstr_new(s, len);
+        if (!text) wang_fail("cannot convert yaml: string allocation failed",
+                             sizeof("cannot convert yaml: string allocation failed") - 1);
+        return (slot_t)(intptr_t)text;
+    }
+
+    /* YAML's -0 denotes integer zero, unlike JSON's preserved negative zero.
+     * Only a complete nonzero decimal can reach the shared signed-i64 path. */
+    if (s[first] == '0') return t_json_int(0);
+    j.i = s[0] == '+' ? 1 : 0;
+    slot_t value;
+    if (!jp_number(&j, &value) || j.i != len) {
+        wang_fail("cannot convert yaml: integer outside native signed 64-bit range",
+                  sizeof("cannot convert yaml: integer outside native signed 64-bit range") - 1);
+        return 0;
+    }
+    return value;
+}
+
 int64_t wang_yaml_parse(int64_t str_handle) {
     TWangStr *doc = (TWangStr *)(intptr_t)str_handle;
     int64_t map = wang_map_new();
@@ -1999,32 +2043,9 @@ int64_t wang_yaml_parse(int64_t str_handle) {
                             return 0;
                         }
                         val = (slot_t)(intptr_t)text;
-                    } else if (ve - vs == 4 && p[vs] == 't') {
-                        val = 1;
-                    } else if (ve - vs == 5 && p[vs] == 'f') {
-                        val = 0;
                     } else {
-                        int64_t n = 0;
-                        int64_t k = vs;
-                        int neg = 0;
-                        if (k < ve && p[k] == '-') {
-                            neg = 1;
-                            ++k;
-                        }
-                        int is_num = k < ve;
-                        while (k < ve) {
-                            if (p[k] < '0' || p[k] > '9') {
-                                is_num = 0;
-                                break;
-                            }
-                            n = n * 10 + (p[k] - '0');
-                            ++k;
-                        }
-                        if (is_num) {
-                            val = neg ? -n : n;
-                        } else {
-                            val = (slot_t)(intptr_t)t_wstr_new(p + vs, ve - vs);
-                        }
+                        val = t_yaml_plain(p + vs, ve - vs);
+                        if (!val) return 0;
                     }
                     wang_map_set(map, key, val, 1);
                 }
