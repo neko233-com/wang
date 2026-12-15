@@ -3,8 +3,10 @@
 
 use std::ffi::{c_char, c_void};
 
+use wang_core::value::Value;
+
 use crate::abi::{
-    WangConfig, WangErrorCb, WangHostFn, WangStatus, WangValue, WangValueKind,
+    WangConfig, WangErrorCb, WangHostFn, WangStatus, WangValue, WangValueHandle, WangValueKind,
     WANG_EMBED_ABI_VERSION,
 };
 use crate::engine::WangEngine;
@@ -615,6 +617,85 @@ pub extern "C" fn wang_embed_value_get_key(
         Ok(item) => write_value_out(engine, out, &item).as_i32(),
         Err(status) => status.as_i32(),
     }
+}
+
+// A getter reports the legacy boundary kind only. Explicit retention is
+// separate so an existing getter or iterator never incurs a release duty.
+fn retain_child(
+    engine: &mut WangEngine,
+    parent: WangValueHandle,
+    out: *mut WangValueHandle,
+    select: impl FnOnce(&Value) -> Result<Value, WangStatus>,
+) -> i32 {
+    if out.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    // Projection clones the selected reference and drops the parent's
+    // borrow before registration. The new entry follows the cell, not the
+    // slot. Do not infer eligibility from the ABI kind (e.g. JSON is Obj).
+    let child = match engine.value_get(parent).and_then(select) {
+        Ok(child) => child,
+        Err(status) => return status.as_i32(),
+    };
+    match child {
+        Value::Array(_)
+        | Value::List(_)
+        | Value::Map(_)
+        | Value::Set(_)
+        | Value::Queue(_)
+        | Value::Obj(_) => register_value_out(engine, child, out),
+        _ => WangStatus::UnsupportedValue.as_i32(),
+    }
+}
+
+/// Acquire a separately releasable reference to an indexed child.
+///
+/// # Safety
+/// Use a live, exclusively held engine. A non-null output must be aligned,
+/// writable for one token and disjoint from the engine and its storage.
+#[no_mangle]
+pub unsafe extern "C" fn wang_embed_value_retain_index(
+    engine: *mut WangEngine,
+    parent: WangValueHandle,
+    index: usize,
+    out: *mut WangValueHandle,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    retain_child(engine, parent, out, |value| {
+        crate::values_abi::value_get_index(value, index)
+    })
+}
+
+/// Acquire a separately releasable reference to a map value or class field.
+///
+/// # Safety
+/// The engine and output requirements of [`wang_embed_value_retain_index`]
+/// apply. A non-null key must be readable for key_len bytes, or through the
+/// NUL terminator when key_len is zero, and disjoint from engine and output.
+#[no_mangle]
+pub unsafe extern "C" fn wang_embed_value_retain_key(
+    engine: *mut WangEngine,
+    parent: WangValueHandle,
+    key: *const c_char,
+    key_len: usize,
+    out: *mut WangValueHandle,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if key.is_null() && key_len != 0 {
+        return WangStatus::Null.as_i32();
+    }
+    retain_child(engine, parent, out, |value| {
+        // Same lookup convention as get_key: NULL + 0 selects ""; a
+        // non-null key + 0 is a C string, not necessarily the empty key.
+        let name = unsafe { read_str(key, key_len) }?;
+        crate::values_abi::value_get_key(value, name)
+    })
 }
 
 /// Write a sequence element by ordinal.

@@ -208,6 +208,17 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 
 回调已执行后发现状态失败、标量标签不符或值越界时，`wang_embed_call` 返回 `WANG_ERR_RUNTIME`，通过既有诊断回调报告原因，不继续执行调用后的 Wang 语句，不写入调用方的结果槽，不替换最近的结果句柄。已执行过的 Wang 语句及宿主副作用不回滚。此规则不扩展容器或其他返回类型，也不改变外部 DLL 调用规则。
 
+**嵌套容器与实例。** `wang_embed_value_get_index`、`wang_embed_value_get_key` 和 `wang_embed_value_next` 只读出边界值。看到 `ARRAY` 或 `OBJ` 时，不能把 `WangValue.u` 或 `wang_embed_result_handle` 当作这个子项的句柄。需要继续读取时，用下表中的 `retain` 接口显式持有。它们是 ABI v1 的可选增量导出，旧动态库可能没有；请核对符号或部署配套版本。调用约定与其他 C 导出相同，不要求修改既有调用方。
+
+| 函数 | 选择方式 |
+|---|---|
+| `wang_embed_value_retain_index(engine, parent, index, out)` | 从 array、list、set 或 queue 按从零开始的序号选择。 |
+| `wang_embed_value_retain_key(engine, parent, key, key_len, out)` | 从 map 按字符串键或从类实例按字段名选择。与 `get_key` 一样，正长度按 UTF-8 字节计，可含零字节；非空指针加零长度表示以 NUL 结尾的字符串，`NULL, 0` 表示空键。 |
+
+例如，Wang 返回装有角色的列表后，先取顶层结果句柄，再用 `retain_index` 取得某个角色的句柄，用 `retain_key` 取得其背包列表。每次成功都通过 `wang_value_handle_t* out` 交付一个新句柄，引用当时选中的同一个容器或实例，不复制整棵树。通过其他别名修改它可见；父槽改指别处、父句柄释放或同一子项的另一句柄释放，不会转移或撤销这份引用。每个句柄都要在原引擎上分别释放。操作不改变最近一次调用的结果句柄。
+
+找不到目标或父类型不支持该查询时返回 `WANG_ERR_INVALID`；选中标量、JSON 等非容器或非实例子项时返回 `WANG_ERR_UNSUPPORTED_VALUE`。正长度的键要求非空指针，输出槽须有效、对齐，与键及引擎存储互不重叠。失败不写输出槽，不登记新句柄。这不是跨引擎传输或热更迁移机制。
+
 已释放、来自另一引擎或所属引擎已销毁的值句柄，传给存活引擎时都会被拒绝（`WANG_ERR_STALE_HANDLE`，`value_kind` 例外，返回 Void）；那次拒绝不修改输出或已有值。不得将数字句柄持久化、跨进程/库实例使用，也不得将已销毁的 `WangEngine*` 指针传给任何 API。同一个引擎内已有的程序/热重载策略不因本规则变化。
 
 Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，随后在 MSVC 开发者 pwsh 运行 `pwsh -NoProfile -File ./tests/embed-handle-abi.ps1`。
@@ -281,6 +292,6 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | 宿主函数注册与回调 | `[implemented]` | `host.rs` `call_extern`；测试 `host_function_registered_and_called` | 逐个名字绑定 |
 | 归档加载与整包热更回滚 | `[implemented]` | `wanglib::open_bytes` + `load(..., true)`；测试 `hot_reload_swaps_and_rolls_back_on_failure` | 失败保留旧版 |
 | 单线程阻塞降级 | `[partial]` | `EmbedHost::sleep_ms` 降级 + `blocked` 记录 | 协程线程池 gating 待 core |
-| 容器 / 实例值跨边界 | `[implemented]` | `values_abi.rs` + 13 个 `wang_embed_value_*` 导出；测试 list/map/obj 往返、句柄回传 Wang、1e4 释放不泄漏 | 句柄引擎本地；宿主必须释放；陈旧句柄返 `WANG_ERR_STALE_HANDLE` |
+| 容器 / 实例值跨边界 | `[implemented]` | `values_abi.rs` + `wang_embed_value_*` 导出；测试 list/map/obj 往返、句柄回传 Wang、1e4 释放不泄漏 | 句柄引擎本地；宿主必须释放；陈旧句柄返 `WANG_ERR_STALE_HANDLE` |
 | FS 沙箱路径 capability | `[partial]` 占位 | 配置字段已存 | 待 FS 车道 |
 | WebGL wasm 宿主桥接 | `[blocked]` | 依赖 wasm 目标链路 | 需浏览器内逐值一致验证 |

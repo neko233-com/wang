@@ -1,0 +1,275 @@
+//! Exercise the C exports on serially owned live engines. The only Rust-side
+//! observation is a count of outstanding registry entries between calls.
+use std::ptr;
+use wang_embed::*;
+
+struct Engine(*mut WangEngine);
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        wang_embed_shutdown(self.0);
+    }
+}
+
+impl Engine {
+    fn new() -> Self {
+        let raw = wang_embed_init(&WangConfig::default());
+        assert!(!raw.is_null());
+        Self(raw)
+    }
+
+    fn eval(&self, source: &str) {
+        assert_eq!(
+            wang_embed_eval(self.0, source.as_ptr().cast(), source.len(), ptr::null_mut()),
+            0
+        );
+    }
+
+    fn call(&self, name: &str, args: &[WangValue]) -> WangValue {
+        let mut out = WangValue::default();
+        assert_eq!(
+            wang_embed_call(
+                self.0, ptr::null(), 0, name.as_ptr().cast(), name.len(),
+                args.as_ptr(), args.len(), &mut out,
+            ),
+            0
+        );
+        out
+    }
+
+    fn live(&self) -> usize {
+        // SAFETY: exclusive owner, no call or callback is in progress.
+        unsafe { (*self.0).values_live() }
+    }
+
+    fn release(&self, token: u64) {
+        assert_eq!(wang_embed_value_release(self.0, token), 0);
+    }
+
+    fn at(&self, parent: u64, index: usize, status: WangStatus) -> u64 {
+        assert_ne!(parent, 0);
+        let mut out = parent;
+        // SAFETY: this live engine and the distinct writable slot are idle.
+        let rc = unsafe { wang_embed_value_retain_index(self.0, parent, index, &mut out) };
+        assert_eq!(rc, status.as_i32());
+        if status == WangStatus::Ok {
+            assert_ne!(out, 0);
+            assert_ne!(out, parent);
+        } else {
+            assert_eq!(out, parent);
+        }
+        out
+    }
+
+    fn key(&self, parent: u64, name: &str, status: WangStatus) -> u64 {
+        assert!(!name.is_empty());
+        assert_ne!(parent, 0);
+        let mut out = parent;
+        // SAFETY: a complete sized key, separate output and idle live engine.
+        let rc = unsafe {
+            wang_embed_value_retain_key(self.0, parent, name.as_ptr().cast(), name.len(), &mut out)
+        };
+        assert_eq!(rc, status.as_i32());
+        if status == WangStatus::Ok {
+            assert_ne!(out, 0);
+            assert_ne!(out, parent);
+        } else {
+            assert_eq!(out, parent);
+        }
+        out
+    }
+
+    fn first(&self, token: u64) -> i64 {
+        let mut out = WangValue::default();
+        assert_eq!(wang_embed_value_get_index(self.0, token, 0, &mut out), 0);
+        assert_eq!(out.kind, WangValueKind::Int as i32);
+        out.i
+    }
+}
+
+fn handle(u: u64) -> WangValue {
+    WangValue { kind: WangValueKind::Handle as i32, u, ..Default::default() }
+}
+
+fn integer(i: i64) -> WangValue {
+    WangValue { kind: WangValueKind::Int as i32, i, ..Default::default() }
+}
+
+#[test]
+fn nested_wang_inventory_shares_cells_not_slots() {
+    let e = Engine::new();
+    e.eval(r#"
+        class Hero { bag: List<int>; }
+        fn party() -> List<Hero> {
+            let items: List<int> = List.New();
+            items.Push(21);
+            let heroes: List<Hero> = List.New();
+            heroes.Push(new Hero { bag: items });
+            return heroes;
+        }
+        fn equipped(hero: Hero) -> int { return hero.bag.Get(0); }
+        fn item(items: List<int>) -> int { return items.Get(0); }
+    "#);
+    assert_eq!(e.call("party", &[]).kind, WangValueKind::Array as i32);
+    let party = wang_embed_result_handle(e.0);
+    let mut view = WangValue::default();
+    let mut key = WangValue::default();
+    let mut cursor = 0;
+    assert_eq!(wang_embed_value_get_index(e.0, party, 0, &mut view), 0);
+    assert_eq!(view.kind, WangValueKind::Obj as i32);
+    assert_eq!(wang_embed_value_next(e.0, party, &mut cursor, &mut key, &mut view), 0);
+    assert_eq!(cursor, 1);
+    assert_eq!(e.live(), 1);
+
+    let hero = e.at(party, 0, WangStatus::Ok);
+    let name = b"bag".as_ptr().cast();
+    assert_eq!(wang_embed_value_get_key(e.0, hero, name, 3, &mut view), 0);
+    assert_eq!(view.kind, WangValueKind::Array as i32);
+    assert_eq!(e.live(), 2);
+    let bag = e.key(hero, "bag", WangStatus::Ok);
+    let alias = e.key(hero, "bag", WangStatus::Ok);
+    assert_ne!(alias, bag);
+    assert_eq!(e.live(), 4);
+    assert_eq!(wang_embed_result_handle(e.0), party);
+
+    e.release(party);
+    assert_eq!(wang_embed_value_set_index(e.0, bag, 0, &integer(37)), 0);
+    assert_eq!(e.first(alias), 37);
+    assert_eq!(e.call("equipped", &[handle(hero)]).i, 37);
+    let mut replacement = 0;
+    assert_eq!(wang_embed_value_new_list(e.0, &mut replacement), 0);
+    assert_eq!(wang_embed_value_push(e.0, replacement, &integer(99)), 0);
+    assert_eq!(wang_embed_value_set_key(e.0, hero, name, 3, &handle(replacement)), 0);
+    e.release(replacement);
+    let current = e.key(hero, "bag", WangStatus::Ok);
+    assert_eq!(wang_embed_result_handle(e.0), 0);
+    assert_eq!(e.call("equipped", &[handle(hero)]).i, 99);
+    e.release(hero);
+    e.release(bag);
+    assert_eq!(e.live(), 2);
+    assert_eq!(e.call("item", &[handle(alias)]).i, 37);
+    assert_eq!(e.first(current), 99);
+    e.release(alias);
+    e.release(current);
+    assert_eq!(e.live(), 0);
+}
+
+#[test]
+fn class_collection_fields_survive_owner_release() {
+    let e = Engine::new();
+    e.eval(r#"
+        class Loadout {
+            stats: Map<string, int>;
+            badges: Set<int>;
+            waiting: Queue<int>;
+        }
+        fn gear() -> Loadout {
+            let stats: Map<string, int> = Map.New();
+            let badges: Set<int> = Set.New();
+            let waiting: Queue<int> = Queue.New();
+            stats.Set("hp", 64);
+            badges.Add(8);
+            waiting.Enqueue(3);
+            return new Loadout { stats: stats, badges: badges, waiting: waiting };
+        }
+    "#);
+    assert_eq!(e.call("gear", &[]).kind, WangValueKind::Obj as i32);
+    let owner = wang_embed_result_handle(e.0);
+    let stats = e.key(owner, "stats", WangStatus::Ok);
+    let badges = e.key(owner, "badges", WangStatus::Ok);
+    let waiting = e.key(owner, "waiting", WangStatus::Ok);
+    e.release(owner);
+    let mut hp = WangValue::default();
+    assert_eq!(wang_embed_value_get_key(e.0, stats, b"hp".as_ptr().cast(), 2, &mut hp), 0);
+    assert_eq!((hp.kind, hp.i), (WangValueKind::Int as i32, 64));
+    assert_eq!(e.first(badges), 8);
+    assert_eq!(e.first(waiting), 3);
+    for child in [stats, badges, waiting] {
+        e.release(child);
+    }
+    assert_eq!(e.live(), 0);
+}
+
+#[test]
+fn map_keys_distinguish_sized_text_c_strings_and_empty_keys() {
+    let e = Engine::new();
+    let mut map = 0;
+    assert_eq!(wang_embed_value_new_map(e.0, &mut map), 0);
+    for (key, n) in [("a\0甲", 11), ("a", 22), ("", 33)] {
+        let mut list = 0;
+        assert_eq!(wang_embed_value_new_list(e.0, &mut list), 0);
+        assert_eq!(wang_embed_value_push(e.0, list, &integer(n)), 0);
+        let data = if key.is_empty() { ptr::null() } else { key.as_ptr().cast() };
+        assert_eq!(wang_embed_value_set_key(e.0, map, data, key.len(), &handle(list)), 0);
+        e.release(list);
+    }
+    assert_eq!(e.live(), 1);
+    let sized = e.key(map, "a\0甲", WangStatus::Ok);
+    let (mut terminated, mut empty) = (0, 0);
+    // SAFETY: valid terminated input or the explicit NULL+0 empty key.
+    // The writable outputs are disjoint from the inputs and the live engine.
+    unsafe {
+        assert_eq!(
+            wang_embed_value_retain_key(e.0, map, b"a\0".as_ptr().cast(), 0, &mut terminated),
+            0
+        );
+        assert_eq!(wang_embed_value_retain_key(e.0, map, ptr::null(), 0, &mut empty), 0);
+    }
+    e.release(map);
+    for (token, expected) in [(sized, 11), (terminated, 22), (empty, 33)] {
+        assert_eq!(e.first(token), expected);
+        e.release(token);
+    }
+    assert_eq!(e.live(), 0);
+}
+
+#[test]
+fn refused_children_preserve_ownership_and_issued_tokens_are_independent() {
+    let e = Engine::new();
+    let other = Engine::new();
+    e.eval(r#"
+        fn rows() -> [[int]] { return [[42]]; }
+        fn documents() -> List<json> {
+            let docs: List<json> = List.New();
+            docs.Push(Json.Array());
+            return docs;
+        }
+    "#);
+    e.call("documents", &[]);
+    let docs = wang_embed_result_handle(e.0);
+    e.at(docs, 0, WangStatus::UnsupportedValue);
+    e.release(docs);
+    e.call("rows", &[]);
+    let rows = wang_embed_result_handle(e.0);
+    let row = e.at(rows, 0, WangStatus::Ok);
+    let mut map = 0;
+    assert_eq!(wang_embed_value_new_map(e.0, &mut map), 0);
+    assert_eq!(wang_embed_value_set_key(e.0, map, b"n".as_ptr().cast(), 1, &integer(3)), 0);
+    e.key(map, "n", WangStatus::UnsupportedValue);
+    e.key(map, "missing", WangStatus::Invalid);
+    e.at(row, 0, WangStatus::UnsupportedValue);
+    e.at(rows, 1, WangStatus::Invalid);
+    e.at(map, 0, WangStatus::Invalid);
+    e.key(rows, "n", WangStatus::Invalid);
+    other.at(rows, 0, WangStatus::StaleHandle);
+    other.key(map, "n", WangStatus::StaleHandle);
+    assert_eq!(wang_embed_value_release(other.0, row), WangStatus::StaleHandle.as_i32());
+    assert_eq!(other.live(), 0);
+    assert_eq!(e.live(), 3);
+    assert_eq!(wang_embed_result_handle(e.0), rows);
+
+    for _ in 0..64 {
+        let temporary = e.at(rows, 0, WangStatus::Ok);
+        assert_eq!(e.live(), 4);
+        e.release(temporary);
+        assert_eq!(e.live(), 3);
+    }
+    e.release(rows);
+    e.release(map);
+    e.key(map, "n", WangStatus::StaleHandle);
+    e.at(rows, 0, WangStatus::StaleHandle);
+    assert_eq!(e.first(row), 42);
+    e.release(row);
+    assert_eq!(wang_embed_value_release(e.0, row), WangStatus::StaleHandle.as_i32());
+    assert_eq!(e.live(), 0);
+}

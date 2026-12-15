@@ -225,6 +225,27 @@ int32_t wang_embed_value_get_index(WangEngine* engine, uint64_t handle,
 int32_t wang_embed_value_get_key(WangEngine* engine, uint64_t handle,
                                  const char* key, size_t key_len, WangValue* out);
 
+/*
+ * Optional C ABI v1 exports. Retain the array/list/map/set/queue or class
+ * selected by zero-based index, string map key or field name. The original
+ * getters and iterator do NOT issue tokens. Each successful retain writes a
+ * fresh token for the same child, not a copy or a reference to a parent slot.
+ * Release each token on its issuing engine, even after replacing the slot or
+ * releasing the parent. No retain changes wang_embed_result_handle.
+ *
+ * A positive key_len counts UTF-8 bytes, including embedded zero bytes.
+ * For key_len == 0 supply a NUL-terminated key, or NULL for the empty key.
+ * Use a live idle engine exclusively; supply an aligned writable token slot
+ * and readable key (if present), separate from each other and engine storage.
+ * A missing selection is INVALID; a non-container/non-class child (including
+ * JSON) is UNSUPPORTED_VALUE. A released or foreign parent is STALE_HANDLE.
+ * Failure leaves *out unchanged. Older ABI v1 builds may lack both symbols.
+ */
+int32_t wang_embed_value_retain_index(WangEngine* engine, wang_value_handle_t parent,
+                                      size_t index, wang_value_handle_t* out);
+int32_t wang_embed_value_retain_key(WangEngine* engine, wang_value_handle_t parent,
+                                    const char* key, size_t key_len, wang_value_handle_t* out);
+
 /* Write a sequence element by ordinal. */
 int32_t wang_embed_value_set_index(WangEngine* engine, uint64_t handle,
                                    size_t index, const WangValue* item);
