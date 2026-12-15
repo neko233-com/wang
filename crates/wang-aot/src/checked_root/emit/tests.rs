@@ -74,7 +74,9 @@ fn fs_root_image_explicit_abort_only_after_two_real_receipts() {
     let source = PROGRAM.replace("let interval: int32 = 23;", "")
         .replace("AfterMs(interval)", "AfterMs(30000)")
         .replace("let applied = target.Cancel();", "Panic(\"root interrupted\");");
-    let build = in_memory_build(&source);
+    let overlapping = in_memory_build(&source);
+    assert!(Selected::prepare(&overlapping).is_err());
+    let build = in_memory_build(&source.replace("Panic(\"observer\")", "Io.Println(43)"));
     let selected = Selected::prepare(&build).unwrap();
     assert!(matches!(selected.proof.end, RootEnd::Abort { .. }));
     let generated = selected.emit().unwrap();
@@ -84,6 +86,7 @@ fn fs_root_image_explicit_abort_only_after_two_real_receipts() {
     let symbols = imports(bytes);
     assert!(symbols.contains("wang_fs_root_body_fault_v1"));
     assert!(!symbols.contains("wang_fail") && !symbols.contains("wang_fs_root_cancel_v1"));
+    assert!(!symbols.contains("wang_fs_root_worker_fault_v1"));
 }
 
 #[test]
@@ -126,4 +129,30 @@ fn fs_root_image_cannot_pair_a_different_role_table_or_legacy_object() {
     let alternative = in_memory_build(&PROGRAM.replace("let applied = target.Cancel();", ""));
     let other = Selected::prepare(&alternative).unwrap().emit().unwrap().bytes;
     assert!(audit::check(&other, &proof).is_err());
+}
+
+// Use the production source loader and provenance, not the in-memory
+// constructor, for the three graphs consumed by the CLI acceptance gate.
+#[test]
+fn fs_root_image_driver_owned_roles_are_not_interchangeable() {
+    use wang_core::driver::build_native_source;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/checked_task_root");
+    let mut identities = std::collections::HashSet::new();
+    for (name, cancel, abort) in [
+        ("ready", false, false), ("cancel", true, false), ("abort", false, true),
+    ] {
+        let source = build_native_source(&root.join(name), None).unwrap();
+        let mut fields = Vec::new();
+        let selected = Selected::from_source(&source, |bytes| fields.push(bytes.to_vec())).unwrap();
+        assert!(fields.iter().any(|f| f.as_slice() == source.fingerprint()));
+        assert!(identities.insert(fields));
+        let generated = selected.emit().unwrap();
+        assert_eq!((generated.cancel, generated.abort), (cancel, abort));
+        let refs = imports(&generated.bytes);
+        assert_eq!(refs.contains("wang_fs_root_cancel_v1"), cancel);
+        assert_eq!(refs.contains("wang_fs_root_body_fault_v1"), abort);
+        assert_eq!(refs.contains("wang_fs_root_worker_fault_v1"), name == "ready");
+        assert!(refs.contains("wang_println_int"));
+        assert!(!refs.contains("wang_fail") && !refs.iter().any(|n| n.starts_with("wang_task_")));
+    }
 }

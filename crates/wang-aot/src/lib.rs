@@ -43,6 +43,7 @@ use wang_core::types::Type;
 
 mod any_integer;
 mod linker;
+pub use linker::build_checked_task_root;
 mod runtime_cache;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
 mod musl_test_runtime;
@@ -1100,6 +1101,15 @@ pub struct NativeBuild {
 
 impl NativeBuild {
     pub fn function_symbol(&self, key: &str) -> String {
+        // In the checked image the two source bodies are local code roles,
+        // not the public main trampoline or the ordinary worker export.
+        if self.pe_runtime.as_ref().is_some_and(|p| p.kept_entries.contains("wang_fs_root_run_v1")) {
+            match self.retained_by.get(key) {
+                Some(RetainedBy::Entry) => return checked_root::emit::BODY.into(),
+                Some(RetainedBy::Caller(_)) => return checked_root::emit::PC1.into(),
+                _ => {}
+            }
+        }
         symbol_for(key)
     }
 }

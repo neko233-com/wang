@@ -229,9 +229,13 @@ impl RootPlan {
         let Statement::Bind { name, init } = &first.op else { return Err(CONTRADICTION.into()) };
         let Statement::Branch { condition, if_true, if_false: Some(other) } = &last.op
             else { return Err(UNSUPPORTED.into()) };
+        // Never have a root and its worker both emitting diagnostics.
+        // Both possible terminal arms are inspected, even for a long delay.
+        let allow_worker_fault = self.end == RootEnd::Return;
         if init.id != self.wait || !matches!(&condition.kind, ExprKind::Ident(n) if n == name)
             || !matches!(p.resolutions.get(condition.id as usize), Some(Res::None))
-            || !entry_arm(p, if_true) || !entry_arm(p, other)
+            || !entry_arm(p, if_true, allow_worker_fault)
+            || !entry_arm(p, other, allow_worker_fault)
         {
             return Err(UNSUPPORTED.into());
         }
@@ -239,7 +243,7 @@ impl RootPlan {
     }
 }
 
-fn entry_arm(p: &CheckedProject, body: &wang_core::ir::Body) -> bool {
+fn entry_arm(p: &CheckedProject, body: &wang_core::ir::Body, allow_fault: bool) -> bool {
     let [only] = body.instructions.as_ref() else { return false };
     let Statement::Evaluate(e) = &only.op else { return false };
     let Some(call) = resolved(p, e) else { return false };
@@ -251,7 +255,7 @@ fn entry_arm(p: &CheckedProject, body: &wang_core::ir::Body) -> bool {
         (CallTarget::Builtin("Io.Println"), ExprKind::Int(n)) =>
             i32::try_from(*n).is_ok() && matches!(ty(p, value),
                 Some(Type::Int(IntTy::I32) | Type::LitInt(_))),
-        (CallTarget::Builtin("Panic"), ExprKind::Str(parts)) =>
+        (CallTarget::Builtin("Panic"), ExprKind::Str(parts)) if allow_fault =>
             ty(p, value) == Some(&Type::Str) && matches!(parts.as_slice(), [StrSeg::Text(s)]
                 if !s.is_empty() && s.len() <= 96 && s.bytes().all(|n| (32..=126).contains(&n))),
         _ => false,
@@ -501,7 +505,9 @@ mod tests {
         for name in ["wang_task_after_ms", "wang_task_spawn_resumable", "wang_task_drain"] {
             assert!(imports.contains(name), "missing compatibility import {name}");
         }
-        assert!(!imports.iter().any(|name| name.starts_with("wang_task_run_root")));
+        assert!(!imports.iter().any(|name|
+            name.starts_with("wang_task_run_root") || name.starts_with("wang_fs_root_")
+        ));
         assert!(file.symbols().any(|s| s.is_definition() && s.name().ok() == Some("main")));
     }
 

@@ -152,6 +152,10 @@ enum Command {
         /// Compile without the hot-plugin host for maximum AOT performance.
         #[arg(long)]
         no_plugins: bool,
+        /// Require an uncached checked task root (Win64 MSVC console,
+        /// --no-plugins). A checked root panic cancels and drains its timer.
+        #[arg(long)]
+        checked_task_root: bool,
         /// Cross-compile for a target triple (for example x86_64-unknown-linux-gnu).
         #[arg(long)]
         target: Option<String>,
@@ -450,6 +454,7 @@ fn main() {
             runtime,
             vm,
             no_plugins,
+            checked_task_root,
             target,
             backend,
             fast_compile,
@@ -463,6 +468,7 @@ fn main() {
             runtime.as_deref(),
             vm,
             !no_plugins,
+            checked_task_root,
             target.as_deref(),
             backend.as_deref(),
             fast_compile,
@@ -1359,6 +1365,7 @@ fn cmd_build_bin(
     runtime: Option<&Path>,
     vm: bool,
     plugins: bool,
+    checked_task_root: bool,
     target: Option<&str>,
     backend: Option<&str>,
     fast_compile: bool,
@@ -1394,6 +1401,14 @@ fn cmd_build_bin(
     if use_bundle && target.is_some() {
         return Err("`--target` requires the native backend; VM bundles are host-only".into());
     }
+    if checked_task_root && (mode != "server" || use_bundle || plugins || target.is_some()
+        || fast_compile || incremental || !prune.is_empty() || module_profile.is_some()
+        || !wang_aot::native_object_cache_supported(plugins, target)
+        || std::env::var_os("WANG_AOT_RELOC").is_some())
+    {
+        return Err("--checked-task-root requires native Win64 MSVC server with --no-plugins; \
+            unsupported with VM, target/toolchain overrides, pruning, profiles, --fast-compile or --incremental".into());
+    }
     if incremental && (use_bundle || !wang_aot::native_object_cache_supported(plugins, target)) {
         return Err("`--incremental` requires the Win64 MSVC native self-linker with `--no-plugins` and no `WANG_AOT_CC` override".into());
     }
@@ -1407,6 +1422,7 @@ fn cmd_build_bin(
             runtime,
             use_bundle,
             plugins,
+            checked_task_root,
             target,
             fast_compile,
             prune,
@@ -1423,6 +1439,7 @@ fn cmd_build_bin_inner(
     runtime: Option<&Path>,
     use_bundle: bool,
     plugins: bool,
+    checked_task_root: bool,
     target: Option<&str>,
     fast_compile: bool,
     prune: &[String],
@@ -1442,7 +1459,7 @@ fn cmd_build_bin_inner(
             pruning.insert(selector.to_owned());
         }
     }
-    let checked = if cache.is_some() {
+    let checked = if checked_task_root || cache.is_some() {
         let mut origin = wang_core::driver::build_native_source(path, module_profile)
             .map_err(|diags| {
                 print_diagnostics(&diags);
@@ -1469,20 +1486,32 @@ fn cmd_build_bin_inner(
         } else {
             wang_aot::WindowsSubsystem::Console
         };
-        let input = match (checked.as_ref(), cache) {
-            (Some(origin), Some(cache)) => wang_aot::NativeInput::Incremental(origin, cache),
-            _ => wang_aot::NativeInput::Ordinary { build, plugins },
+        let product = if checked_task_root {
+            let source = checked.as_ref().ok_or("checked task root has no checked source")?;
+            wang_aot::build_checked_task_root(source, out)
+                .map(|(product, digest)| (product, Some(digest)))
+        } else {
+            let input = match (checked.as_ref(), cache) {
+                (Some(origin), Some(cache)) => wang_aot::NativeInput::Incremental(origin, cache),
+                _ => wang_aot::NativeInput::Ordinary { build, plugins },
+            };
+            wang_aot::build_bin_selected(input, out, target, fast_compile, subsystem, &packages)
+                .map(|product| (product, None))
         };
-        let product = wang_aot::build_bin_selected(
-            input, out, target, fast_compile, subsystem, &packages,
-        );
         match product {
-            Ok(product) => {
+            Ok((product, checked_digest)) => {
                 if timing { eprintln!("[timing] aot+link={:?}", t1.elapsed()); }
                 let dir = out
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(|| build.root.join("build"));
-                let evidence = retention::describe(build, &product, plugins)?;
+                let mut evidence = retention::describe(build, &product, plugins)?;
+                if let Some(digest) = checked_digest {
+                    evidence["checked_task_root"] = serde_json::json!({
+                        "abi": "win64-fs-entry-v1",
+                        "link_input_sha256": digest,
+                        "incremental": false,
+                    });
+                }
                 write_pack_manifest(build, &dir.join("wang.pack.json"), mode, "bin-aot", Some(evidence))?;
                 println!(
                     "wang-aot: wrote {} ({} module(s), plugins {})",
@@ -1493,6 +1522,9 @@ fn cmd_build_bin_inner(
                 return Ok(());
             }
             Err(error) => {
+                if checked_task_root {
+                    return Err(format!("checked task root build failed: {error}"));
+                }
                 if !prune.is_empty() {
                     return Err(format!("native AOT backend failed with `--prune`: {error}"));
                 }
@@ -1594,7 +1626,7 @@ fn cmd_build_inner(
     validate_binary_mode(&mode)?;
     match target {
         "native" => cmd_build_bin_inner(
-            path, out, &mode, None, false, plugins, None, false, &[], module_profile, None,
+            path, out, &mode, None, false, plugins, false, None, false, &[], module_profile, None,
         ),
         "wasm" | "web" => {
             let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;

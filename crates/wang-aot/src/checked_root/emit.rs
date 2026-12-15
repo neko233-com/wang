@@ -115,6 +115,9 @@ pub(crate) struct Generated {
 
 impl<'a> Selected<'a> {
     fn prepare(build: &'a Build) -> Result<Self, String> {
+        if !build.pruned_modules.is_empty() || build.allowed_modules.is_some() {
+            return Err("checked task root does not support module policy exclusions or allowlists".into());
+        }
         let mut compiler = AotCompiler::prepare_packages(
             build, false, None, Vec::new(), false, &BTreeSet::new(),
         )?;

@@ -3,11 +3,9 @@
  * service handle slots. Replaces (does not accompany) the old scheduler.
  * No process entry, root grant issuance, public symbol or object selection.
  * Only the checked startup can issue this kernel an authority. */
-#if defined(FS_DEADLINE_MAX_COUNT) || defined(WANG_WK1_HOSTED_X64) || \
+#if !defined(WANG_FS_ROOT_ENTRY_V1) || defined(FS_DEADLINE_MAX_COUNT) || \
     !defined(WANG_FREESTANDING) || !defined(_WIN64) || !defined(_M_X64) || \
-    !defined(_MSC_VER) || defined(__cplusplus) || defined(WANG_PRIVATE_SERIAL_I32_V1) || \
-    defined(WANG_FS_OWNED_PACKET_V1) || defined(WANG_FS_CASE_V1) || \
-    defined(WANG_FS_CASE_LINKED_V2) || defined(WANG_PRIVATE_LOCAL_IO_PROBE)
+    !defined(_MSC_VER) || defined(__cplusplus)
 #error "checked FS kernel requires exclusive ordinary Win64 x64 C storage"
 #endif
 

@@ -106,7 +106,11 @@ pub(super) fn check(bytes: &[u8], proof: &RootPlan) -> Result<(), String> {
     if proof.end == super::RootEnd::Return && imports.contains(Hook::BodyFault.abi().0) {
         return Err(format!("{BAD}: unexpected root fault"));
     }
-    allowed.insert((PC1, Hook::WorkerFault.abi().0));
+    if proof.end == super::RootEnd::Return {
+        allowed.insert((PC1, Hook::WorkerFault.abi().0));
+    } else if imports.contains(Hook::WorkerFault.abi().0) {
+        return Err(format!("{BAD}: worker diagnostic in an aborting image"));
+    }
     for text in file.sections().filter(|s| s.kind() == SectionKind::Text) {
         for (offset, relocation) in text.relocations() {
             let RelocationTarget::Symbol(index) = relocation.target() else { continue };
