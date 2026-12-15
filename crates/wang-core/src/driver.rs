@@ -200,7 +200,7 @@ pub fn build_sources_with_links(
     let mut modules: Vec<ModuleUnit> = Vec::new();
     let mut ids: HashMap<String, usize> = HashMap::new();
     let mut diagnostics = Vec::new();
-    let mut ambiguous_aliases = false;
+    let mut ambiguous_aliases = HashSet::new();
     let mut imports_by_module: Vec<Vec<(ImportPath, Option<String>, crate::source::Span)>> =
         Vec::new();
 
@@ -213,7 +213,7 @@ pub fn build_sources_with_links(
         ids: &mut HashMap<String, usize>,
         imports_by_module: &mut Vec<Vec<(ImportPath, Option<String>, crate::source::Span)>>,
         diagnostics: &mut Vec<Diagnostic>,
-        ambiguous_aliases: &mut bool,
+        ambiguous_aliases: &mut HashSet<usize>,
     ) -> Option<usize> {
         if let Some(&id) = ids.get(name) {
             return Some(id);
@@ -342,7 +342,10 @@ pub fn build_sources_with_links(
             if checked_file {
                 source_file_aliases.insert(alias.clone());
             }
-            *ambiguous_aliases |= aliases.insert(alias, target_id).is_some();
+            if let Some(hidden) = aliases.insert(alias, target_id) {
+                ambiguous_aliases.insert(hidden);
+                ambiguous_aliases.insert(target_id);
+            }
         }
         modules[id].aliases = aliases;
         modules[id].source_file_aliases = source_file_aliases;
@@ -366,14 +369,18 @@ pub fn build_sources_with_links(
     if crate::source::has_errors(&diagnostics) {
         return Err(diagnostics);
     }
-    if ambiguous_aliases {
+    if !ambiguous_aliases.is_empty() {
         // Keep legacy archive resolution for other language features, but
         // a lossy import graph cannot prove named-enum source provenance.
         for module in &mut modules {
             module.source_file_aliases.clear();
         }
     }
-    checker::check(modules, entry, None).map(Arc::new)
+    let mut project = checker::check(modules, entry, None)?;
+    for target in ambiguous_aliases {
+        project.modules[target].ambiguous_link_target = true;
+    }
+    Ok(Arc::new(project))
 }
 
 fn normalize_name(name: &str) -> String {
