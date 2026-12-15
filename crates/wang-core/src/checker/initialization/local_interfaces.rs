@@ -2,6 +2,8 @@
 //!
 //! This pass interprets checked control edges, not expressions. The existing
 //! initialization scanner still determines which expression operands execute.
+mod boolean_match;
+
 use super::{known_bool, resolved_global, CheckedProject, Res, StructDef};
 use crate::ast::{Expr, ExprId, ExprKind};
 use crate::ir::{Body, ConstructorPlan, Jump, Place, ResultSuccess, Statement, StoreValue};
@@ -145,6 +147,9 @@ impl<'a> Proof<'a, '_> {
             Some(Res::None) => {
                 if let ExprKind::Ident(name) = &expr.kind {
                     return state.get(name).cloned().unwrap_or_default();
+                }
+                if matches!(expr.kind, ExprKind::Match { .. }) {
+                    return boolean_match::candidates(self.project, expr).unwrap_or_default();
                 }
             }
             _ => {}
