@@ -40,8 +40,14 @@ wang test --all
 - 末尾打印汇总行：`workspace: <N> member(s), <M> ok, <K> failed`。
 - 任一成员失败，命令退出码非 0；其余成员仍继续跑完。
 - `wang test --all` 按已发现成员的目录划分测试文件。父成员不递归进入另一个已发现成员的根目录；子成员仍单独执行，VM、native 和 `--list-groups` 使用相同范围。严格模式中，父成员没有选中自有测试会失败，不能借子成员的测试通过。普通目录测试不受影响。
-- **没有** `wang.project.toml` 时，`--all` 与省略它行为一致，保留命令指定的文件或目录。例如 `wang check tools/probe.wang --all` 检查该文件，`wang build tools/probe.wang --all --mode lib` 也不会改用清单的默认入口。`wang test tests/unit --all --list-groups` 仅列出该子树内的测试组，子目录本身无需是包。
+- 普通执行及组路径列举：**没有** `wang.project.toml` 时，`--all` 与省略它行为一致，保留命令指定的文件或目录。例如 `wang check tools/probe.wang --all` 检查该文件，`wang build tools/probe.wang --all --mode lib` 也不会改用清单的默认入口。`wang test tests/unit --all --list-groups` 仅列出该子树内的测试组，子目录本身无需是包。
 - 若要操作整个普通包，请显式指定包目录。找到工作区时，`--all` 仍以声明的成员为准；工作区清单损坏会报错，不会退回单包。
+
+### 工作区测试清单
+
+`wang test . --list --all --json` 从已声明的本地工作区返回单份 `wang-workspace-tests/1` 清单，不启动测试、钩子、初始化或程序。省略 `--json` 可读缩进版。每个成员用相对于工作区的 UTF-8 路径识别（根成员为 `.`，分隔符为 `/`）；同名包仍分别列出，成员保留自己的文件、组、用例、排除记录和计数。
+
+筛选、`--profile` 与 `--group` 按各成员执行同一选择规则，组路径相对成员；只要有成员找不到所指定的组或检查失败，就退出 1，返回诊断和空 `members`，不返回部分目录。只读取受信本地工程、内置包和声明的本地路径依赖，不启动 Git 或写锁及缓存。这不是文件系统沙箱，不改变普通单工程 `wang-tests/1` 或实际测试运行。
 
 ### 工作区输出目录
 
