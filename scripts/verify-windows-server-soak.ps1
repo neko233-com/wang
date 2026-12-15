@@ -261,19 +261,34 @@ function Remaining($Scope,[long]$Until,[int]$Cap) {
     Require ($left -gt 0) 'Owned phase deadline.'
     [int][Math]::Min($Cap,$left)
 }
+function Read-HeldMembership($Scope) {
+    # These three readings are not atomic. Keep the boundaries and never
+    # explain a veto using a later sample as though it were the same poll.
+    $m=[ordered]@{start_ms=$Scope.watch.ElapsedMilliseconds;end_ms=$null;
+        active_before=$null;active_after=$null;pids=$null;consistent=$false;root_listed=$null;errors=[ordered]@{}}
+    try { $m.active_before=$Scope.job.Active } catch { $m.errors['active_before']=$_.Exception.Message }
+    try { $m.pids=@($Scope.job.LivePids()) } catch { $m.errors['pids']=$_.Exception.Message }
+    try { $m.active_after=$Scope.job.Active } catch { $m.errors['active_after']=$_.Exception.Message }
+    $m.end_ms=$Scope.watch.ElapsedMilliseconds
+    if ($null -ne $m.pids -and $null -ne $Scope.record.pid) {
+        $m.root_listed=$Scope.record.pid -in $m.pids
+    }
+    $m.consistent=($m.errors.Count -eq 0 -and $m.active_before -eq $m.active_after -and
+        $m.active_before -eq $m.pids.Count)
+    $m
+}
 function Read-HeldCustody($Scope) {
-    $row=[ordered]@{elapsed_ms=$Scope.watch.ElapsedMilliseconds;pid=$null;creation_filetime=$null;image=$null;
+    $row=[ordered]@{elapsed_ms=$Scope.watch.ElapsedMilliseconds;end_ms=$null;pid=$null;creation_filetime=$null;image=$null;
         native_wait_zero=$null;native_exit_rc=$null;managed_has_exited=$null;managed_exit_rc=$null;
-        job_active=$null;job_member=$null;same_managed_handle=$null;errors=[ordered]@{}}
+        job_active=$null;job_member=$null;job_membership=$null;same_managed_handle=$null;errors=[ordered]@{}}
     if ($null -ne $Scope.proc) {
         try { $row.managed_has_exited=$Scope.proc.HasExited } catch { $row.errors['managed_has_exited']=$_.Exception.Message }
         if ($row.managed_has_exited -eq $true) {
             try { $row.managed_exit_rc=$Scope.proc.ExitCode } catch { $row.errors['managed_exit_rc']=$_.Exception.Message }
         }
-        try { $row.job_member=$Scope.job.Contains($Scope.proc) } catch { $row.errors['job_member']=$_.Exception.Message }
     }
-    try { $row.job_active=$Scope.job.Active } catch { $row.errors['job_active']=$_.Exception.Message }
     if ($null -ne $Scope.handle) {
+        try { $row.job_member=$Scope.job.ContainsHandle($Scope.handle) } catch { $row.errors['job_member']=$_.Exception.Message }
         try { $row.same_managed_handle=[object]::ReferenceEquals($Scope.handle,$Scope.proc.SafeHandle) }
         catch { $row.errors['same_managed_handle']=$_.Exception.Message }
         try { $row.pid=[WangSoakObserver]::ProcessId($Scope.handle) } catch { $row.errors['pid']=$_.Exception.Message }
@@ -287,7 +302,14 @@ function Read-HeldCustody($Scope) {
             catch { $row.errors['native_exit_rc']=$_.Exception.Message }
         }
     }
+    $row.job_membership=Read-HeldMembership $Scope
+    $row.job_active=$row.job_membership.active_after
+    $row.end_ms=$Scope.watch.ElapsedMilliseconds
     $row
+}
+function Same-HeldRoot($Scope,$Row) {
+    $Row.same_managed_handle -eq $true -and $Row.pid -eq $Scope.record.pid -and
+        $Row.creation_filetime -eq $Scope.born -and $Scope.born -gt 0
 }
 function Alive($Scope) {
     # Read each original veto independently and preserve the timing of the poll.
@@ -297,7 +319,7 @@ function Alive($Scope) {
     $exitError=$null; $activeError=$null; $memberError=$null; $creationError=$null
     try { $exited=$Scope.proc.HasExited } catch { $exitError=$_.Exception.Message }
     try { $active=$Scope.job.Active } catch { $activeError=$_.Exception.Message }
-    try { $member=$Scope.job.Contains($Scope.proc) } catch { $memberError=$_.Exception.Message }
+    try { $member=$Scope.job.ContainsHandle($Scope.handle) } catch { $memberError=$_.Exception.Message }
     try { $created=[WangSoakObserver]::StartFileTime($Scope.handle) } catch { $creationError=$_.Exception.Message }
     $failed=if ($exitError -or $exited -ne $false) { 'managed_has_exited' }
         elseif ($activeError -or $active -ne 1) { 'job_active_not_one' }
@@ -442,7 +464,7 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
     $roleRows=[Collections.Generic.List[object]]::new()
     $jobEvidence=[ordered]@{mode='BeforeExecution';pid=$null;start_filetime=$null;image=$null;root_rc=$null;
        stdout_eof=$false;stderr_eof=$false;active_at_exit=$null;active_final=$null;natural=$false;forced=$false;deadline_fired=$false;
-       stage='admission';first=$null;cleanup=$null;admission_custody=$null;first_identity_failure=$null;
+       stage='admission';first=$null;cleanup=$null;admission_custody=$null;first_identity_failure=$null;terminal_custody=$null;
        pre_cleanup_custody=$null;pre_cleanup_spontaneous_rc=$null;forced_cleanup_custody=$null;post_forced_cleanup_observed_rc=$null}
     $scope.record=$jobEvidence
     $traceStream=$null
@@ -458,8 +480,12 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
         $scope.born=[WangSoakObserver]::StartFileTime($scope.handle)
         $jobEvidence.start_filetime=$scope.born
         $jobEvidence.image=[WangSoakObserver]::Image($scope.handle)
-        $jobEvidence.admission_custody=Read-HeldCustody $scope
-        Require ($jobEvidence.image -ieq $exe -and $scope.job.Active -eq 1 -and $scope.job.Contains($scope.proc)) 'Suspended Job image or ownership differs.'
+        $admitted=Read-HeldCustody $scope
+        $jobEvidence.admission_custody=$admitted
+        Require ($jobEvidence.image -ieq $exe -and $admitted.image -ieq $exe -and (Same-HeldRoot $scope $admitted) -and
+            $admitted.native_wait_zero -eq 258 -and $admitted.managed_has_exited -eq $false -and $admitted.job_member -eq $true -and
+            $admitted.job_membership.consistent -and $admitted.job_membership.root_listed -eq $true -and
+            $admitted.job_membership.active_before -eq 1 -and $scope.job.Active -eq 1) 'Suspended Job image or ownership differs.'
         $scope.proc.StandardInput.Close()
         $scope.stdout=[WangSoakObserver+Pipe]::new($scope.proc.StandardOutput.BaseStream,$out)
         $scope.stderr=[WangSoakObserver+Pipe]::new($scope.proc.StandardError.BaseStream,$err)
@@ -593,8 +619,15 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
             Start-Sleep -Milliseconds (Remaining $scope $quit 10)
         }
         [void](Remaining $scope $quit 1)
-        $jobEvidence.active_final=$scope.job.Active
-        $jobEvidence.natural=($jobEvidence.active_final -eq 0 -and $jobEvidence.stdout_eof -and $jobEvidence.stderr_eof)
+        $terminal=Read-HeldCustody $scope
+        $jobEvidence.terminal_custody=$terminal
+        $jobEvidence.active_final=$terminal.job_membership.active_after
+        $jobEvidence.natural=(!$jobEvidence.forced -and !$scope.expiry.Fired -and (Same-HeldRoot $scope $terminal) -and
+            $terminal.native_wait_zero -eq 0 -and $null -ne $terminal.native_exit_rc -and $terminal.native_exit_rc -eq $jobEvidence.root_rc -and
+            $terminal.managed_has_exited -eq $true -and $terminal.managed_exit_rc -eq $jobEvidence.root_rc -and
+            $terminal.job_membership.consistent -and $jobEvidence.active_final -eq 0 -and
+            $jobEvidence.stdout_eof -and $jobEvidence.stderr_eof)
+        [void](Remaining $scope $quit 1)
         [void](Remaining $scope $scope.limit 1)
         Require ($jobEvidence.root_rc -eq 0 -and $jobEvidence.natural -and !$scope.expiry.Fired) 'Nonzero root or unnatural owned teardown.'
         $lines.Add('SOAK/1 EXIT')
@@ -636,9 +669,9 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
             if ($jobEvidence.stage -cne 'complete' -and $null -ne $scope.proc) {
                 $pre=Read-HeldCustody $scope
                 $jobEvidence.pre_cleanup_custody=$pre
-                if (!$jobEvidence.forced -and !$scope.release_requested -and
-                    $null -ne $pre.native_exit_rc -and $pre.same_managed_handle -and
-                    $pre.pid -eq $jobEvidence.pid -and $pre.creation_filetime -eq $scope.born) {
+                if (!$jobEvidence.forced -and !$scope.release_requested -and (Same-HeldRoot $scope $pre) -and
+                    $pre.native_wait_zero -eq 0 -and $null -ne $pre.native_exit_rc -and
+                    $pre.managed_has_exited -eq $true -and $pre.managed_exit_rc -eq $pre.native_exit_rc) {
                     $jobEvidence.pre_cleanup_spontaneous_rc=$pre.native_exit_rc
                 }
             }
@@ -646,8 +679,8 @@ function Invoke-Role([int]$Role,[int]$Buckets,[int]$SpanMs,[int]$PackageCount) {
             if ($jobEvidence.forced -and $null -ne $scope.proc) {
                 $post=Read-HeldCustody $scope
                 $jobEvidence.forced_cleanup_custody=$post
-                if ($null -ne $post.native_exit_rc -and $post.same_managed_handle -and
-                    $post.pid -eq $jobEvidence.pid -and $post.creation_filetime -eq $scope.born) {
+                if ((Same-HeldRoot $scope $post) -and $post.native_wait_zero -eq 0 -and $null -ne $post.native_exit_rc -and
+                    $post.managed_has_exited -eq $true -and $post.managed_exit_rc -eq $post.native_exit_rc) {
                     $jobEvidence.post_forced_cleanup_observed_rc=$post.native_exit_rc
                 }
             }

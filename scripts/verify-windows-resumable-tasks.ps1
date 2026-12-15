@@ -52,6 +52,8 @@ public sealed class WangResumableJob : IDisposable {
     static extern bool SetInformationJobObject(SafeFileHandle job, int cls, ref ExtendedLimits info, int size);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool QueryInformationJobObject(SafeFileHandle job, int cls, out Accounting info, int size, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError=true, EntryPoint="QueryInformationJobObject")]
+    static extern bool ReadJobPids(SafeFileHandle job, int cls, IntPtr data, int size, IntPtr returned);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -85,10 +87,34 @@ public sealed class WangResumableJob : IDisposable {
             throw;
         }
     }
-    public bool Contains(Process process) {
+    public bool Contains(Process process) { return ContainsHandle(process.SafeHandle); }
+    public bool ContainsHandle(SafeProcessHandle process) {
         bool member;
-        if (!IsProcessInJob(process.SafeHandle, job, out member)) throw new Win32Exception();
+        if (!IsProcessInJob(process, job, out member)) throw new Win32Exception();
         return member;
+    }
+    // Query only our held Job; no process lookup or handle reopen by PID.
+    public int[] LivePids() {
+        const int slots = 512;
+        const int header = 8; // two DWORDs followed by ULONG_PTR ProcessIdList[]
+        int size = header + IntPtr.Size * slots;
+        IntPtr block = Marshal.AllocHGlobal(size);
+        try {
+            if (!ReadJobPids(job, 3, block, size, IntPtr.Zero)) throw new Win32Exception();
+            int assigned = Marshal.ReadInt32(block, 0);
+            int used = Marshal.ReadInt32(block, 4);
+            if (used < 0 || used > slots || assigned != used)
+                throw new InvalidOperationException("Incomplete owned Job PID list.");
+            var ids = new int[used];
+            for (int i = 0; i < used; i++) {
+                long id = Marshal.ReadIntPtr(block, header + IntPtr.Size * i).ToInt64();
+                if (id <= 0 || id > int.MaxValue || Array.IndexOf(ids, (int)id, 0, i) >= 0)
+                    throw new InvalidOperationException("Invalid owned Job PID list.");
+                ids[i] = (int)id;
+            }
+            Array.Sort(ids);
+            return ids;
+        } finally { Marshal.FreeHGlobal(block); }
     }
     public uint Active {
         get {
