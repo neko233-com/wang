@@ -681,6 +681,63 @@ mod tests {
         Some((cmp, *cond))
     }
 
+    fn only_ssa_origin(
+        func: &Function,
+        cfg: &cranelift_codegen::flowgraph::ControlFlowGraph,
+        value: Value,
+        expected: Value,
+    ) -> bool {
+        let expected = func.dfg.resolve_aliases(expected);
+        let mut pending = vec![value];
+        let mut seen = HashSet::new();
+        let mut edges = Vec::new();
+        while let Some(value) = pending.pop() {
+            let value = func.dfg.resolve_aliases(value);
+            if !seen.insert(value) || value == expected {
+                continue;
+            }
+            let ValueDef::Param(block, slot) = func.dfg.value_def(value) else {
+                return false;
+            };
+            let mut has_input = false;
+            for pred in cfg.pred_iter(block) {
+                for target in func.dfg.insts[pred.inst]
+                    .branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)
+                {
+                    if target.block(&func.dfg.value_lists) != block {
+                        continue;
+                    }
+                    let Some(BlockArg::Value(incoming)) = target.args(&func.dfg.value_lists).nth(slot)
+                    else {
+                        return false;
+                    };
+                    let incoming = func.dfg.resolve_aliases(incoming);
+                    edges.push((value, incoming));
+                    pending.push(incoming);
+                    has_input = true;
+                }
+            }
+            if !has_input {
+                return false;
+            }
+        }
+
+        // An invariant carried by a self-referential phi is valid only when
+        // all leaves match, and every traversed phi reaches that real origin.
+        let mut anchored = HashSet::from([expected]);
+        loop {
+            let prior = anchored.len();
+            for (value, incoming) in &edges {
+                if anchored.contains(incoming) {
+                    anchored.insert(*value);
+                }
+            }
+            if anchored.len() == prior {
+                return seen.is_subset(&anchored);
+            }
+        }
+    }
+
     #[test]
     fn native_scalar_i64_range_emits_exact_checkpoint_and_checked_transfers() {
         let build = crate::tests::in_memory_build(RANGE);
@@ -695,6 +752,7 @@ mod tests {
         ));
         let (func, emitted) = lower(&mut compiler, key);
         assert_eq!(emitted, graph.instructions().len());
+        let cfg = cranelift_codegen::flowgraph::ControlFlowGraph::with_function(&func);
         let entry = func.layout.entry_block().unwrap();
         let args = func.dfg.block_params(entry);
         let cancel = compiler
@@ -718,9 +776,16 @@ mod tests {
             panic!("expected a single signed exclusive range guard");
         };
         let cursor = call_arg(&func, *guard, 0);
-        assert_eq!(call_arg(&func, *guard, 1), args[1], "limit remains the pre-loop SSA value");
+        assert!(
+            only_ssa_origin(&func, &cfg, call_arg(&func, *guard, 1), args[1]),
+            "each limit predecessor must preserve the original captured end argument"
+        );
+        let ValueDef::Param(cursor_header, cursor_slot) = func.dfg.value_def(cursor) else {
+            panic!("cursor must be a loop-header SSA argument");
+        };
+        assert_eq!(cursor_header, *header);
         let header_args = func.dfg.block_params(*header);
-        assert!(header_args.contains(&cursor));
+        assert_eq!(header_args[cursor_slot], cursor);
         assert!(header_args.iter().filter(|&&v| func.dfg.value_type(v) == types::I64).count() >= 2,
             "cursor and accumulator must cross the backedge");
         let edges = successors(&func, *header);
@@ -775,16 +840,38 @@ mod tests {
         let [(latch, inc)] = latches.as_slice() else {
             panic!("only the selected latch may increment the induction variable");
         };
-        assert_eq!(call_arg(&func, *inc, 0), cursor);
+        assert!(only_ssa_origin(&func, &cfg, call_arg(&func, *inc, 0), cursor));
         assert_eq!(constant(&func, call_arg(&func, *inc, 1)), 1,
             "the actual CLIF induction increment must be exactly one");
+        let next_cursor = func.dfg.inst_results(*inc)[0];
+        let mut cursor_edges = [0; 2];
+        for pred in cfg.pred_iter(*header) {
+            for target in func.dfg.insts[pred.inst]
+                .branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)
+            {
+                if target.block(&func.dfg.value_lists) != *header {
+                    continue;
+                }
+                let Some(BlockArg::Value(word)) = target.args(&func.dfg.value_lists).nth(cursor_slot)
+                else {
+                    panic!("missing real cursor argument on an incoming edge");
+                };
+                let back = usize::from(pred.block == *latch);
+                cursor_edges[back] += 1;
+                let expected = if back == 0 { args[0] } else { next_cursor };
+                assert!(only_ssa_origin(&func, &cfg, word, expected));
+            }
+        }
+        assert_eq!(cursor_edges, [1, 1], "one captured start edge and one real latch edge");
 
         // The two branch predicates compare against distinct originating
         // arguments. Compare actual branch successors, not block numbers.
         for (param, destination) in [(args[2], *latch), (args[3], *leave)] {
             let taken = func.layout.blocks().find_map(|block| {
                 let (cmp, cond) = integer_branch(&func, block)?;
-                if cond == IntCC::Equal && call_arg(&func, cmp, 1) == param {
+                if cond == IntCC::Equal
+                    && only_ssa_origin(&func, &cfg, call_arg(&func, cmp, 1), param)
+                {
                     Some(successors(&func, block)[0])
                 } else {
                     None
@@ -831,7 +918,17 @@ mod tests {
             @test
             fn one_range_case() { AssertEq(summarize_range(2, 2, 0, 0), 0); }
         "#;
-        let build = crate::tests::in_memory_build(&format!("{RANGE}\n{controls}"));
+        let (worker, _) = RANGE.split_once("fn main()").unwrap();
+        let roots = r#"
+            fn main() {
+                Io.Println(bounds_with_call(3));
+                Io.Println(nested_ranges(2));
+                Io.Println(while_before_condition(3));
+                Io.Println(divides_by_three(3));
+                Io.Println(early_return(3));
+            }
+        "#;
+        let build = crate::tests::in_memory_build(&format!("{worker}\n{controls}\n{roots}"));
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         for name in [
             "bounds_with_call",
@@ -843,13 +940,20 @@ mod tests {
             let key = format!("m0::{name}");
             assert!(checked_scalar_register_graph(&build.program, &build.program.functions[&key])
                 .is_some(), "{name} is a real verified graph outside native admission");
+            assert!(compiler.funcs.contains_key(&key), "{name} must be retained by the real main");
             assert_eq!(lower(&mut compiler, &key).1, 0, "{name} must keep structured lowering");
         }
 
         let selected = select_tests(&build.program, None).unwrap();
         assert_eq!(selected.len(), 1);
-        let mut native_case = AotCompiler::new(&build, false, None, selected, false).unwrap();
-        assert_eq!(lower(&mut native_case, "m0::summarize_range").1, 0);
+        let native_case = AotCompiler::new(&build, false, None, selected, false).unwrap();
+        let key = "m0::summarize_range";
+        assert!(native_case.funcs.contains_key(key), "the real case retains its loop helper");
+        assert!(native_case.scalar_register_plan(
+            &native_case.program.functions[key],
+            &native_case.funcs[key].1,
+            false,
+        ).is_none(), "the selected case keeps the ordinary loop path");
     }
 
     #[test]
