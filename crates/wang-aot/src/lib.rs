@@ -964,8 +964,8 @@ struct FnState {
     /// Proof about this function's exact SSA definition, not ownership or
     /// the initial type of a mutable local. Do not infer across block params.
     literal_strings: HashSet<Value>,
-    /// Same-function (local slot, exact SSA definition) and its signed literal.
-    signed_literals: HashMap<u32, (Value, i64)>,
+    /// Same-function (local slot, exact SSA definition) and its literal family.
+    integer_literals: HashMap<u32, (Value, wang_core::ir::IntegerPayload)>,
     /// Exact SSA definitions returned by concrete constructors only. This
     /// never associates provenance with a variable name, type hint or slot.
     class_origins: HashMap<Value, String>,
@@ -987,7 +987,7 @@ impl FnState {
             packed_local: None,
             temps: HashSet::new(),
             literal_strings: HashSet::new(),
-            signed_literals: HashMap::new(),
+            integer_literals: HashMap::new(),
             class_origins: HashMap::new(),
             source_module: None,
             order_calls: ordered::Calls::default(),
@@ -2529,7 +2529,7 @@ impl<'a> AotCompiler<'a> {
                 let value = Self::normalize_number(builder, value, &store.ty);
                 let value = self.coerce(builder, value, target_ct);
                 builder.def_var(var, value);
-                state.signed_literals.remove(&var.as_u32());
+                state.integer_literals.remove(&var.as_u32());
                 state.mark_unique(builder, var, fresh);
             }
             Place::Global { module, name } => {
@@ -2604,13 +2604,13 @@ impl<'a> AotCompiler<'a> {
                     owned
                 } else { value };
                 // Resolve an alias before installing the new lexical binding.
-                let origin = state.signed_binding(self.program, init, &ty, value);
+                let origin = state.integer_binding(self.program, init, &ty, value);
                 let var = state.bind_typed(builder, name, ct, ty.clone());
                 let stored = self.coerce(builder, value, ct);
                 builder.def_var(var, stored);
                 if stored == value && builder.func.dfg.value_type(stored) == types::I64 {
                     if let Some(n) = origin {
-                        state.signed_literals.insert(var.as_u32(), (stored, n));
+                        state.integer_literals.insert(var.as_u32(), (stored, n));
                     }
                 }
                 if matches!(ty, Type::Str) {
@@ -5607,8 +5607,8 @@ impl<'a> AotCompiler<'a> {
                 }
                 _ => Err("AOT cannot cast this value to float".to_string()),
             },
-            (Type::Any, Type::Int(target)) => {
-                state.recover_signed_literal(self.program, cast, value, *target)
+            (Type::Any, Type::Int(_) | Type::UInt(_)) => {
+                state.recover_integer_literal(self.program, cast, value, to)
             }
             (_, Type::Int(_) | Type::UInt(_) | Type::LitInt(_)) => match from {
                 Type::Float(_) | Type::LitFloat(_) => {

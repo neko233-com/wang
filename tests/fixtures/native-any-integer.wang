@@ -1,0 +1,32 @@
+fn main() {
+    let octet: uint8 = 255;
+    let boxed: any = octet;
+    let alias: any = boxed;
+    let score: int16 = alias as int16;
+    let floor: int16 = 250;
+    Assert(score > floor);
+    let scores: List<int16> = List.New();
+    scores.Push(score);
+    Assert(scores[0] > floor);
+    Io.Println(scores[0]);
+
+    let size: int32 = 127;
+    let erased: any = size;
+    let count: uint8 = erased as uint8;
+    let ceiling: uint8 = 128;
+    Assert(count < ceiling);
+    let counts: List<uint8> = List.New();
+    counts.Push(count);
+    Assert(counts[0] < ceiling);
+    Io.Println(counts[0]);
+
+    let highest: uint64 = 18446744073709551615;
+    let wide: any = highest;
+    let restored: uint64 = wide as uint64;
+    let threshold: uint64 = 9223372036854775807;
+    Assert(restored > threshold);
+    Io.Println(restored);
+
+    let typed: int32 = 257;
+    Io.Println(typed as uint8);
+}

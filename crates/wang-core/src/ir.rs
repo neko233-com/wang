@@ -5,6 +5,8 @@ use crate::checker::Res;
 use crate::types::{FloatTy, IntTy, Type, UIntTy};
 use crate::Span;
 
+mod any_integer;
+pub use any_integer::IntegerPayload;
 mod assertion;
 pub use assertion::{Assertion, AssertionFailure, AssertionInput};
 mod async_call;
