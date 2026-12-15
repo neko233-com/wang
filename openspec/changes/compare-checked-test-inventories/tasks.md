@@ -6,6 +6,6 @@
 
 ## 2. Focused acceptance
 
-- [ ] 2.1 Validate this change with OpenSpec strict and run only `tools/test-plan/tests/inventory.test.wang` in strict VM and native.
-- [ ] 2.2 Generate both example manifests with the actual checked public CLI. Confirm equal counts and exact differing identities; check the current-only, same, changed and genuinely empty policies.
-- [ ] 2.3 Compare compact results and exits via source VM, isolated source-absent desktop archive and Win64 default self-link. Record hashes, errors, job cleanup and limits.
+- [x] 2.1 Validate this change with OpenSpec strict and run only `tools/test-plan/tests/inventory.test.wang` in strict VM and native.
+- [x] 2.2 Generate both example manifests with the actual checked public CLI. Confirm equal counts and exact differing identities; check the current-only, same, changed and genuinely empty policies.
+- [x] 2.3 Compare compact results and exits via source VM, isolated source-absent desktop archive and Win64 default self-link. Record hashes, errors, job cleanup and limits.
