@@ -6,5 +6,5 @@
 
 ## 2. Windows verification
 
-- [ ] 2.1 Run only the initializer_status integration target and retain both case outcomes.
-- [ ] 2.2 Validate this change and the embed-value-handles capability in strict mode.
+- [x] 2.1 Run only the initializer_status integration target and retain both case outcomes.
+- [x] 2.2 Validate this change and the embed-value-handles capability in strict mode.
