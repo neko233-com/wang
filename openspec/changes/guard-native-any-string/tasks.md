@@ -6,5 +6,7 @@
 
 ## 2. Windows verification
 
-- [ ] 2.1 Check only the scoped lowering matrix and representative CLI refusal without executing rejected programs.
-- [ ] 2.2 Compare the healthy consumer in source VM, a source-absent cold archive and a self-linked AMD64 PE; check its format and both scoped specifications.
+- [x] 2.1 Check only the scoped lowering matrix and representative CLI refusal without executing rejected programs.
+- [x] 2.2 Compare the healthy consumer in source VM, a source-absent cold archive and a self-linked AMD64 PE; check its format and both scoped specifications.
+
+[Measured results and limits](verification.md)
