@@ -131,6 +131,7 @@ pub(super) fn describe(build: &Build, product: &NativeBuild, plugins: bool) -> R
             "imports": imports,
             "packages": m.package_imports,
             "excluded": product.excluded_modules.contains_key(&m.id),
+            "excluded_by": product.excluded_modules.get(&m.id),
             "state": if product.excluded_modules.contains_key(&m.id) { "excluded" } else { "included" },
         })
     }).collect();

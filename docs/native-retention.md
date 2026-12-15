@@ -19,11 +19,24 @@ wang run tools/retention -- --why m0 build/hello/wang.pack.json
 
 ## 怎么验收裁切
 
-1. 固定源码、目标、链接方式和插件设置，在不同输出目录分别构建含可选模块和排除该模块的版本。显式排除可用 `--prune=模块名`。当前 Cranelift 按源码文件名去掉扩展名后、忽略 ASCII 大小写匹配；同名文件可能一起命中，逐行核对模块编号。
+1. 固定源码、目标、链接方式和插件设置，在不同输出目录分别构建含可选模块和排除该模块的版本。显式排除可用 `--prune=模块名`。裸名称仍按文件名去掉扩展名后、忽略 ASCII 大小写匹配；同名文件可能一起命中。要只排除一个已导入的直接依赖，用下面的包选择器。
 2. 区分**请求**、**决定**和**产物行为**。核对模块状态与直接依赖，比较模块独有数据或初始化副作用、相关运行时能力域、导入库、实际输出、退出码和文件大小。未排除模块的全局初始化可能有副作用；不涉及被裁行为的业务输出应保持一致。不能只凭大小变化或找不到某个符号签收。
 3. 如果可达调用、全局变量、枚举常量或反射查询仍依赖被排除的模块，构建应明确失败，不恢复该模块，也不回退 VM。模块授权在前端独立检查；被授权策略拒绝的导入可能在生成报告前就失败。
 
 在明确的词法 return、break 或 continue 后不会求值的调用不产生原生保留边；返回操作数、初始化器和可能继续执行的分支仍参与保留。见[共用词法执行前缀](checked-lexical-prefix.md)。
+
+## 按已检查的直接依赖裁剪
+
+例如，应用在 `wang.toml` 中声明 `day` 和 `night`，二者内部都叫 `palette`，入口都是 `src/lib.wang`。源码写 `import day as morning;` 时：
+
+```powershell
+wang build-bin . --no-plugins --prune=pkg:day -o build/night
+```
+
+- 用声明键 `day`，区分大小写；`morning`、`palette`、`lib` 都不是这条边的键。工程自身文件里的包导入也算直接边。多个键指向相同已检查包时，裁掉同一份入口和它的包内文件。不按文件夹、目录扫描顺序或装载编号猜身份。
+- 保留其他包，包括传递依赖和内置库。一个外部包即使看起来只剩未用代码，也可能有独立初始化行为。裸 `--prune=LiB` 仍会匹配**全部**同名入口；可与新形式逗号组合，取并集。
+- `pkg:` 是原生构建的显式选择器，不是权限语法。禁用导入（含传递导入）先报 `E_MODULE_DENIED`。仅依赖内部有此键、未导入、虚拟模块或跨包文件导入混用时，无法证明选中唯一独立源码包则拒绝。保留代码仍引用已裁目标也拒绝；不会改成 VM 包。
+- 此处身份仅在同一次已检查源码图内有效。不把磁盘根或报告编号当成持久 ID，不为未锁定的路径依赖补造版本，也不证明工作树与远端一致。普通归档不传递该选择器。
 
 ## 默认清单字段
 
@@ -33,14 +46,14 @@ wang run tools/retention -- --why m0 build/hello/wang.pack.json
 |---|---|
 | `format` / `granularity` | `wang-retention/1` / `module`。开启可选诊断也不改变验收粒度。 |
 | `triple` / `plugins` | 目标三元组、是否开启插件支持。实际追加字节数见 `image.appended_bytes`。 |
-| `requested_pruning` | 清单 deny 与显式 `--prune` 合并后转为 ASCII 小写的请求，不是已删除模块的清单。 |
+| `requested_pruning` | 清单 deny 和裸请求转 ASCII 小写；显式 `pkg:KEY` 保留键的大小写。请求不是已删除模块的清单。 |
 | `modules` | 按 `id` 排序的已加载模块。每项含文件名 `file`、直接导入编号 `imports`、包名与编号对 `packages`、`state` 和 `excluded`。未加载的包不在此表中。 |
 | `reflection` | 只读元数据查询的静态折叠、动态查表与表大小统计。 |
 | `object` | 实际 COFF / ELF / Mach-O 对象的 `file`、`format`、`bytes` 和 `sections`。 |
 | `pe_runtime` | Windows x64 自链时的运行时输入块和能力域统计；其他路径为 null，旧报告可能无此字段。 |
 | `image` | 最终文件名、格式、总字节 `bytes`、追加前 `linked_bytes`、附加字节 `appended_bytes`（含尾部描述）、节、导入库和常规符号表是否存在 `has_symbol_table`。 |
 
-模块 `state = "included"` 对应 `excluded = false`，`state = "excluded"` 对应 `excluded = true`。入口编号来自外层 `entry_module`。旧版模块表未写 `state` 时，查询工具依据 `excluded` 还原状态。
+`modules[].excluded_by` 为实际裁剪原因之一（裸规则优先，否则取命中的首个字典序包选择器），未裁为 null；旧报告可能没有该字段。模块 `state = "included"` 对应 `excluded = false`，`state = "excluded"` 对应 `excluded = true`。入口编号来自外层 `entry_module`。旧版模块表未写 `state` 时，查询工具依据 `excluded` 还原状态。
 
 - `sections` 每项提供 name、逻辑 size 和 file_bytes，后者不可用时为 null。头部、对齐、符号等并非普通节，节大小之和不要求等于文件大小。
 - `image.imports.libraries` 仅保留可观察库名的末段。无法解析时返回 `image.imports.error`，不写虚假的空集合。这里不枚举延迟加载、运行时动态解析、无符号关联的依赖或附加宿主内部依赖；空列表不能证明静态链接。

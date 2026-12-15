@@ -159,7 +159,8 @@ enum Command {
         /// Reuse a verified local object (Win64 MSVC native self-link only, with --no-plugins).
         #[arg(long)]
         incremental: bool,
-        /// Exclude named modules or builtin namespaces from native output. Never falls back to VM.
+        /// Exclude native module stems or builtin namespaces, or pkg:KEY for the exact
+        /// direct dependency's own files. Other packages remain. Never falls back to VM.
         #[arg(long, value_delimiter = ',')]
         prune: Vec<String>,
         /// Select a named `[modules.profiles]` entry for module gating.
@@ -1416,7 +1417,17 @@ fn cmd_build_bin_inner(
 ) -> Result<(), String> {
     let timing = std::env::var("WANG_AOT_TIMING").is_ok();
     let t0 = std::time::Instant::now();
-    let pruning = prune.iter().map(|name| name.trim().to_owned()).collect();
+    let mut packages = BTreeSet::new();
+    let mut pruning = std::collections::HashSet::new();
+    for selector in prune.iter().map(|name| name.trim()) {
+        if let Some(key) = selector.strip_prefix("pkg:") {
+            packages.insert(key.to_owned());
+        } else if selector.split_once(':').is_some_and(|(tag, _)| tag.eq_ignore_ascii_case("pkg")) {
+            return Err("use `--prune=pkg:KEY` with the exact direct dependency key".into());
+        } else {
+            pruning.insert(selector.to_owned());
+        }
+    }
     let checked = if cache.is_some() {
         let mut origin = wang_core::driver::build_native_source(path, module_profile)
             .map_err(|diags| {
@@ -1444,14 +1455,13 @@ fn cmd_build_bin_inner(
         } else {
             wang_aot::WindowsSubsystem::Console
         };
-        let product = match (checked.as_ref(), cache) {
-            (Some(origin), Some(cache)) => wang_aot::build_bin_incremental_with_subsystem(
-                origin, cache, out, target, fast_compile, subsystem,
-            ),
-            _ => wang_aot::build_bin_with_subsystem(
-                build, out, plugins, target, fast_compile, subsystem,
-            ),
+        let input = match (checked.as_ref(), cache) {
+            (Some(origin), Some(cache)) => wang_aot::NativeInput::Incremental(origin, cache),
+            _ => wang_aot::NativeInput::Ordinary { build, plugins },
         };
+        let product = wang_aot::build_bin_selected(
+            input, out, target, fast_compile, subsystem, &packages,
+        );
         match product {
             Ok(product) => {
                 if timing { eprintln!("[timing] aot+link={:?}", t1.elapsed()); }
