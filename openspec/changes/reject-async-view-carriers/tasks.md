@@ -6,6 +6,6 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Check structural, nominal, cyclic, imported and receiver cases with exact source spans.
+- [x] 2.1 Check structural, nominal, cyclic, imported and receiver cases with exact source spans.
 - [ ] 2.2 Confirm the neighboring direct-view checks still report the same code and locations.
-- [ ] 2.3 Validate the scoped specification and record the measured limits.
+- [x] 2.3 Validate the scoped specification and record the measured limits.

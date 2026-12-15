@@ -6,6 +6,6 @@
 
 ## 2. Evidence
 
-- [ ] 2.1 Run the focused checker group on Windows.
-- [ ] 2.2 Compare the healthy consumer through source, isolated cold archive and native output.
-- [ ] 2.3 Strictly validate this change and the language-core specification.
+- [x] 2.1 Run the focused checker group on Windows.
+- [x] 2.2 Compare the healthy consumer through source, isolated cold archive and native output.
+- [x] 2.3 Strictly validate this change and the language-core specification.
