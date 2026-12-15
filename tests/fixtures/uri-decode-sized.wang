@@ -1,0 +1,46 @@
+import uri;
+
+fn emit_text(label: string, item: uri.Decoded) {
+    AssertEq(item.ok, item.code == "");
+    if (!item.ok) {
+        AssertEq(item.value, "");
+        Io.Println(label + ":" + item.code + ":");
+        return;
+    }
+    Io.Println(label + ":ok:" + Crypto.HexEncode(item.value.AsBytes()));
+}
+
+fn emit_refusal(label: string, item: uri.Form) {
+    Assert(!item.ok);
+    AssertEq(item.pairs.Len(), 0);
+    Io.Println(label + ":" + item.code + ":" + ToString(item.pairs.Len()));
+}
+
+fn main() {
+    emit_text("mix", uri.unescape("茶%00%EF%BB%BF%F0%9F%8D%B5+%2b%252F"));
+    emit_text("plain", uri.unescape("e\u{301}🍵"));
+    emit_text("plus", uri.form_unescape("tea+%2B%26%3D"));
+    emit_text("empty", uri.unescape(""));
+    emit_text("shape", uri.unescape("%FF%"));
+    emit_text("utf8", uri.unescape("%E2%82"));
+
+    let pairs = uri.form("&&tag=a%26b&tag=+%2b&tag=%252F&empty=&flag&=v&x%3dy=a=b&&", 7);
+    Assert(pairs.ok);
+    AssertEq(pairs.pairs.Len(), 7);
+    Assert(pairs.pairs.Get(3).has_equals);
+    Assert(!pairs.pairs.Get(4).has_equals);
+    AssertEq(pairs.values("").Get(0), "v");
+    AssertEq(pairs.values("x=y").Get(0), "a=b");
+    Io.Println("form:" + ToString(pairs.pairs.Len()) + ":" + pairs.text());
+    Io.Println("tags:" + Crypto.HexEncode(pairs.values("tag").Join("|").AsBytes()));
+    let empty = uri.form("&&", 0);
+    Assert(empty.ok);
+    Io.Println("empty-form:" + ToString(empty.pairs.Len()));
+
+    emit_refusal("edge", uri.form("a=%2&b=0", 2));
+    emit_refusal("earlier", uri.form("ok=yes&x=%FF&y=%", 3));
+    emit_refusal("key", uri.form("ok=yes&%=%FF", 2));
+    emit_refusal("limit", uri.form("ok=yes&x=%", 1));
+    emit_refusal("earlier-limit", uri.form("x=%&ok=yes", 1));
+    emit_refusal("negative", uri.form("x=%", -1));
+}
