@@ -1,7 +1,7 @@
 ## 1. Source
 
 - [x] 1.1 Extend required global read checks for resolved sequence callbacks and add focused admission tests.
-- [ ] 1.2 Materialize empty native byte-buffer defaults and add a healthy consumer with an early retained view.
+- [x] 1.2 Materialize empty native byte-buffer defaults and add a healthy consumer with an early retained view.
 
 ## 2. Focused Windows evidence
 

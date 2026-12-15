@@ -582,3 +582,18 @@ A reachable built-in sequence query with a direct checked synchronous Wang callb
 - **WHEN** a function is only referenced, a callback is not supplied, the query is statically skipped or the same name resolves to a different function
 - **THEN** the checker does not add an invocation of the uncalled function
 - **AND** queries after initialization keep their existing evaluation order
+
+### Requirement: Empty global byte-buffer defaults
+
+Before evaluating explicit initializers, native execution MUST provide each retained byte-buffer global a valid empty buffer just as the VM does. A later explicit initializer MUST replace the slot without invalidating an earlier retained reference or view of the default.
+
+#### Scenario: Reading an empty buffer before and after another initializer
+
+- **WHEN** an earlier initializer takes a view of a later byte-buffer slot and the later slot is then assigned a one-byte payload
+- **THEN** the view retains length zero, the initialized slot exposes its one byte and a separate buffer without an initializer remains empty
+- **AND** an optional lookup distinguishes a stored zero from the absence of an element
+
+#### Scenario: A byte view is not a byte buffer
+
+- **WHEN** a query attempts to read a required memview before its initializer completes
+- **THEN** the empty byte-buffer default does not provide an implicit view or change the required-global diagnostic
