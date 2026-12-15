@@ -10,7 +10,7 @@ fn release(fire: Channel<int>, gate: Channel<int>) {
 
 async fn continuation(target: Task, effects: Channel<int>) {
     let ok = await target.Join();
-    if ok {
+    if (ok) {
         effects.TrySend(1);
     }
 }
@@ -42,11 +42,11 @@ fn main() {
         Assert(scope.IsCancelled() != scoped_ok);
         Assert(child.IsCancelled() != child_ok);
         Assert(accepted != scoped_ok);
-        if scoped_ok { Assert(child_ok); }
+        if (scoped_ok) { Assert(child_ok); }
         let count = effects.Len();
         Assert(count <= 1);
-        if child_ok { AssertEq(count, 1); }
-        if count == 1 { AssertEq(effects.Receive(), 1); }
+        if (child_ok) { AssertEq(count, 1); }
+        if (count == 1) { AssertEq(effects.Receive(), 1); }
     }
     Io.Println("100 scoped cancellation races");
 }

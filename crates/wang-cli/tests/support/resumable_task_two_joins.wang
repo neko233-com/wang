@@ -6,7 +6,7 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 fn done() {}
 
 fn signed(ok: bool, value: int) -> int {
-    if ok {
+    if (ok) {
         return value;
     }
     return -value;
@@ -54,7 +54,7 @@ async fn drain_two(first: Task, second: Task, out: Channel<int>) {
     let started = await first.Join();
     out.TrySend(1);
     let finished = await second.Join();
-    if started && finished {
+    if (started && finished) {
         Io.Println("second-drained");
     }
 }

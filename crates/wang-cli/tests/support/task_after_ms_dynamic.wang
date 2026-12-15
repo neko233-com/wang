@@ -4,7 +4,7 @@ fn computed(ms: int32) -> int32 {
 }
 
 fn must(value: bool) {
-    if !value { Panic("incorrect dynamic deadline outcome"); }
+    if (!value) { Panic("incorrect dynamic deadline outcome"); }
 }
 
 async fn observe_failure(timer: Task) {

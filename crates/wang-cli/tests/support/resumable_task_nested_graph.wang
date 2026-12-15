@@ -5,27 +5,27 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 
 fn decide(value: bool, marker: int, payload: int) -> bool {
     Io.Println(marker);
-    if marker == 20 && payload == -5 { Panic("nested condition fault"); }
+    if (marker == 20 && payload == -5) { Panic("nested condition fault"); }
     return value;
 }
 
 fn must(value: bool) {
-    if !value { Panic("invalid nested continuation"); }
+    if (!value) { Panic("invalid nested continuation"); }
 }
 
 fn use_inner(value: int) {
-    if value == -7 { Panic("nested arm fault"); }
+    if (value == -7) { Panic("nested arm fault"); }
 }
 
 async fn nested(first: Task, middle: Task, other: Task, owner: Arc<int>) {
     let a = await first.Join();
     let held = owner.Clone();
     let value = held.Get();
-    if decide(a, 10, value) {
+    if (decide(a, 10, value)) {
         let b = await middle.Join();
         let value = 100 + value;
         let scale = 1.5;
-        if decide(b, 20, held.Get()) {
+        if (decide(b, 20, held.Get())) {
             let yes = await other.Await();
             let ephemeral = held.Clone();
             let value = 1000 + value;
@@ -70,9 +70,9 @@ fn drive(outer: bool, inner: bool, value: int) {
     ready.Receive();
     ready.Receive();
     let worker = Task.LaunchResumable(nested, a, b, c, owner);
-    if outer {
+    if (outer) {
         ga.Send(1);
-        if inner {
+        if (inner) {
             gb.Send(1);
         } else {
             Assert(b.Cancel());
@@ -83,7 +83,7 @@ fn drive(outer: bool, inner: bool, value: int) {
         Assert(!a.Join());
     }
     gc.Send(1);
-    if value > 0 {
+    if (value > 0) {
         Assert(worker.Join());
     } else {
         Assert(!worker.Join());
@@ -91,12 +91,12 @@ fn drive(outer: bool, inner: bool, value: int) {
         Assert(!worker.IsCancelled());
     }
     AssertEq(owner.StrongCount(), baseline);
-    if !outer {
+    if (!outer) {
         Assert(!b.IsDone());
         gb.Send(1);
     }
-    if outer { Assert(a.Join()); }
-    if inner || !outer { Assert(b.Join()); }
+    if (outer) { Assert(a.Join()); }
+    if (inner || !outer) { Assert(b.Join()); }
     Assert(c.Join());
 }
 

@@ -2,7 +2,7 @@ async fn activate(delay: int32, shared: Arc<int64>, effects: Channel<int64>) {
     Io.Println("deadline prologue");
     let deadline = Task.AfterMs(delay);
     let ready = await deadline.Join();
-    if ready {
+    if (ready) {
         effects.TrySend(shared.Get());
     }
 }
@@ -21,7 +21,7 @@ fn main() {
     let service = Task.AfterMs(delay);
     Assert(!service.IsDone());
     Io.Println("timer baseline");
-    while !Fs.Exists("start-produced-deadline") {
+    while (!Fs.Exists("start-produced-deadline")) {
         Time.SleepMs(2);
     }
 
@@ -29,7 +29,7 @@ fn main() {
     let activation = report.Receive();
     Assert(!activation.IsDone() && !scope.IsDone());
     Io.Println("scope waiting");
-    while !Fs.Exists("cancel-produced-deadline") {
+    while (!Fs.Exists("cancel-produced-deadline")) {
         Time.SleepMs(2);
     }
 

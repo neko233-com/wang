@@ -4,13 +4,13 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 }
 
 fn observe(index: int, payload: int, ready: bool) {
-    if !ready { Panic("invalid awaited target"); }
+    if (!ready) { Panic("invalid awaited target"); }
     Io.Println(index);
-    if payload < 0 && index == 2 { Panic("counted iteration fault"); }
+    if (payload < 0 && index == 2) { Panic("counted iteration fault"); }
 }
 
 fn must(value: bool) {
-    if !value { Panic("invalid counted convergence"); }
+    if (!value) { Panic("invalid counted convergence"); }
 }
 
 async fn counted(first: Task, step: Task, last: Task, owner: Arc<int>) {
@@ -44,7 +44,7 @@ fn drive(value: int) {
     let task = Task.LaunchResumable(counted, a, b, c, owner);
     fa.Send(1);
     fb.Send(1);
-    if value > 0 {
+    if (value > 0) {
         fc.Send(1);
         Assert(task.Join());
     } else {

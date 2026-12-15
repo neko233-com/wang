@@ -4,17 +4,17 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 }
 
 fn score(ready: bool, i: int) -> int {
-    if ready { return 10 + i; }
+    if (ready) { return 10 + i; }
     return -10 - i;
 }
 
 fn mark_next(i: int) {
-    if i == 0 { Io.Println("odd target pending"); }
-    if i == 3 { Io.Println("alternating exit pending"); }
+    if (i == 0) { Io.Println("odd target pending"); }
+    if (i == 3) { Io.Println("alternating exit pending"); }
 }
 
 fn must(value: bool) {
-    if !value { Panic("invalid alternating delivery"); }
+    if (!value) { Panic("invalid alternating delivery"); }
 }
 
 async fn alternate(first: Task, left: Task, right: Task, last: Task) {
@@ -53,15 +53,15 @@ fn main() {
     ready.Receive();
     let pending = Task.LaunchResumable(alternate, a, l, r, z);
     Io.Println("alternating baseline");
-    while !Fs.Exists("alternating-release-first") { Time.SleepMs(2); }
+    while (!Fs.Exists("alternating-release-first")) { Time.SleepMs(2); }
     ga.Send(1);
-    while !Fs.Exists("alternating-release-even") { Time.SleepMs(2); }
+    while (!Fs.Exists("alternating-release-even")) { Time.SleepMs(2); }
     Assert(l.Cancel());
     Assert(!l.Join());
-    while !Fs.Exists("alternating-release-odd") { Time.SleepMs(2); }
+    while (!Fs.Exists("alternating-release-odd")) { Time.SleepMs(2); }
     Assert(!r.IsDone());
     gr.Send(1);
-    while !Fs.Exists("alternating-release-final") { Time.SleepMs(2); }
+    while (!Fs.Exists("alternating-release-final")) { Time.SleepMs(2); }
     gz.Send(1);
     Assert(pending.Join());
     Assert(a.Join());

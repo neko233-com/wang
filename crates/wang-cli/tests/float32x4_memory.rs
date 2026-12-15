@@ -97,11 +97,11 @@ fn bad_store() {
     Simd.StoreFloat32(data, 2, Simd.Float32x4(0.0, 1.0, 2.0, 3.0));
     var unchanged = true;
     for i in 0..17 {
-        if data[i] != 90 {
+        if (data[i] != 90) {
             unchanged = false;
         }
     }
-    if unchanged {
+    if (unchanged) {
         Io.Println("invalid SIMD store left every byte intact");
     } else {
         Io.Println("partial write detected");

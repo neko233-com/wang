@@ -4,21 +4,21 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 }
 
 fn decide(value: bool, phase: int) -> bool {
-    if phase == 1 { Io.Println("outer condition committed"); }
+    if (phase == 1) { Io.Println("outer condition committed"); }
     else { Io.Println("inner condition committed"); }
     return value;
 }
 
 fn must(value: bool) {
-    if !value { Panic("invalid nested delivery"); }
+    if (!value) { Panic("invalid nested delivery"); }
 }
 
 async fn nested(first: Task, outer: Task, inner: Task, merge: Task) {
     let a = await first.Join();
-    if decide(a, 1) {
+    if (decide(a, 1)) {
         let b = await outer.Join();
         let local = 23;
-        if decide(b, 2) {
+        if (decide(b, 2)) {
             let c = await inner.Join();
             must(c && local == 23);
             Io.Println("inner arm completed");
@@ -53,13 +53,13 @@ fn main() {
     ready.Receive();
     let worker = Task.LaunchResumable(nested, a, b, c, d);
     Io.Println("nested baseline");
-    while !Fs.Exists("nested-release-first") { Time.SleepMs(2); }
+    while (!Fs.Exists("nested-release-first")) { Time.SleepMs(2); }
     ga.Send(1);
-    while !Fs.Exists("nested-release-outer") { Time.SleepMs(2); }
+    while (!Fs.Exists("nested-release-outer")) { Time.SleepMs(2); }
     gb.Send(1);
-    while !Fs.Exists("nested-release-inner") { Time.SleepMs(2); }
+    while (!Fs.Exists("nested-release-inner")) { Time.SleepMs(2); }
     gc.Send(1);
-    while !Fs.Exists("nested-release-merge") { Time.SleepMs(2); }
+    while (!Fs.Exists("nested-release-merge")) { Time.SleepMs(2); }
     gd.Send(1);
     Assert(worker.Join());
     Assert(a.Join());

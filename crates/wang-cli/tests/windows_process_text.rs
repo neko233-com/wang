@@ -23,24 +23,24 @@ import os;
 
 fn main() {
     let cwd = os.cwd();
-    if cwd.EndsWith("raw-only") {
+    if (cwd.EndsWith("raw-only")) {
         Io.Println(Os.Args().Len());
         return;
     }
     let result = Sys.OsArgs();
     Io.Println(Json.Stringify(result));
-    if !Json.AsBool(Json.Get(result, "ok")) {
+    if (!Json.AsBool(Json.Get(result, "ok"))) {
         return;
     }
     let raw = Os.Args();
     let wrapped = os.args();
     AssertEq(raw.Len(), wrapped.Len());
     var i: int32 = 0;
-    while i < raw.Len() {
+    while (i < raw.Len()) {
         AssertEq(raw.Get(i), wrapped.Get(i));
         i += 1;
     }
-    if raw.Len() > 0 {
+    if (raw.Len() > 0) {
         let first = wrapped.Get(0);
         raw.Set(0, "changed");
         AssertEq(Os.Args().Get(0), first);

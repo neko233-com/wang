@@ -4,17 +4,17 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 }
 
 fn score(ready: bool, i: int) -> int {
-    if ready { return 10 + i; }
+    if (ready) { return 10 + i; }
     return -10 - i;
 }
 
 fn mark_next(i: int) {
-    if i == 1 { Io.Println("scheduled primary pending"); }
-    if i == 3 { Io.Println("scheduled exit pending"); }
+    if (i == 1) { Io.Println("scheduled primary pending"); }
+    if (i == 3) { Io.Println("scheduled exit pending"); }
 }
 
 fn must(value: bool) {
-    if !value { Panic("invalid scheduled delivery"); }
+    if (!value) { Panic("invalid scheduled delivery"); }
 }
 
 async fn scheduled(first: Task, left: Task, right: Task, last: Task) {
@@ -57,15 +57,15 @@ fn main() {
     ready.Receive();
     let pending = Task.LaunchResumable(scheduled, a, l, r, z);
     Io.Println("scheduled baseline");
-    while !Fs.Exists("scheduled-release-first") { Time.SleepMs(2); }
+    while (!Fs.Exists("scheduled-release-first")) { Time.SleepMs(2); }
     ga.Send(1);
-    while !Fs.Exists("scheduled-release-alternate") { Time.SleepMs(2); }
+    while (!Fs.Exists("scheduled-release-alternate")) { Time.SleepMs(2); }
     Assert(r.Cancel());
     Assert(!r.Join());
-    while !Fs.Exists("scheduled-release-primary") { Time.SleepMs(2); }
+    while (!Fs.Exists("scheduled-release-primary")) { Time.SleepMs(2); }
     Assert(!l.IsDone());
     gl.Send(1);
-    while !Fs.Exists("scheduled-release-final") { Time.SleepMs(2); }
+    while (!Fs.Exists("scheduled-release-final")) { Time.SleepMs(2); }
     gz.Send(1);
     Assert(pending.Join());
     Assert(a.Join());
@@ -75,7 +75,7 @@ fn main() {
     let held = Task.Launch(gated, ready, late);
     ready.Receive();
     let scope = Task.Launch(parent, a, l, held, z);
-    while !Fs.Exists("scheduled-release-scope") { Time.SleepMs(2); }
+    while (!Fs.Exists("scheduled-release-scope")) { Time.SleepMs(2); }
     Assert(scope.Cancel());
     Assert(!scope.Join());
     Assert(!held.IsDone());

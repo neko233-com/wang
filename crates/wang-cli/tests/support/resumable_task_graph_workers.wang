@@ -4,7 +4,7 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 }
 
 fn must(value: bool) {
-    if !value { Panic("invalid selected delivery"); }
+    if (!value) { Panic("invalid selected delivery"); }
 }
 
 fn choose_first(value: bool) -> bool {
@@ -19,7 +19,7 @@ fn choose_second(value: bool) -> bool {
 
 async fn graph(first: Task, left: Task, right: Task, last: Task) {
     let a = await first.Join();
-    if choose_first(a) {
+    if (choose_first(a)) {
         let ready = await left.Join();
         must(ready);
         Io.Println("first left completed");
@@ -29,7 +29,7 @@ async fn graph(first: Task, left: Task, right: Task, last: Task) {
         Io.Println("first right completed");
     }
     let b = await first.Join();
-    if choose_second(!b) {
+    if (choose_second(!b)) {
         let ready = await left.Join();
         must(ready);
         Io.Println("second left completed");
@@ -59,30 +59,30 @@ fn main() {
     ready.Receive();
     let worker = Task.LaunchResumable(graph, a, l, r, z);
     Io.Println("graph baseline");
-    while !Fs.Exists("graph-release-first") { Time.SleepMs(2); }
+    while (!Fs.Exists("graph-release-first")) { Time.SleepMs(2); }
     let right_first = Fs.Exists("graph-right-first");
-    if right_first {
+    if (right_first) {
         Assert(a.Cancel());
         Assert(!a.Join());
     } else {
         ga.Send(1);
         Assert(a.Join());
     }
-    while !Fs.Exists("graph-release-chosen") { Time.SleepMs(2); }
-    if right_first {
+    while (!Fs.Exists("graph-release-chosen")) { Time.SleepMs(2); }
+    if (right_first) {
         gr.Send(1);
     } else {
         gl.Send(1);
     }
-    while !Fs.Exists("graph-release-other") { Time.SleepMs(2); }
-    if right_first {
+    while (!Fs.Exists("graph-release-other")) { Time.SleepMs(2); }
+    if (right_first) {
         Assert(!l.IsDone());
         gl.Send(1);
     } else {
         Assert(!r.IsDone());
         gr.Send(1);
     }
-    while !Fs.Exists("graph-release-final") { Time.SleepMs(2); }
+    while (!Fs.Exists("graph-release-final")) { Time.SleepMs(2); }
     gz.Send(1);
     Assert(worker.Join());
     Assert(l.Join());

@@ -9,14 +9,14 @@ fn release(fire: Channel<int>, gate: Channel<int>) {
 }
 
 fn arm(ready: bool, out: Channel<int>, marker: int) {
-    if !ready { Panic("active gate should not fail"); }
+    if (!ready) { Panic("active gate should not fail"); }
     out.TrySend(marker);
 }
 
 async fn branch(first: Task, left: Task, right: Task, out: Channel<int>) {
     let choice = await first.Join();
     out.TrySend(1);
-    if choice {
+    if (choice) {
         let ready = await left.Join();
         arm(ready, out, 2);
     } else {
@@ -53,7 +53,7 @@ fn main() {
         let scope = Task.LaunchScoped(parent, a, l, children, out);
         AssertEq(out.Receive(), 10);
         let waiting = children.Receive();
-        if take_left {
+        if (take_left) {
             ga.Send(1);
             Assert(a.Join());
         } else {
@@ -62,7 +62,7 @@ fn main() {
         }
         AssertEq(out.Receive(), 1);
         var selected = gl;
-        if !take_left { selected = gr; }
+        if (!take_left) { selected = gr; }
         let trigger = Task.Launch(release, fire, selected);
         fire.Send(1);
         let accepted = scope.Cancel();
@@ -72,16 +72,16 @@ fn main() {
         Assert(!scope.IsFailed());
         Assert(!waiting.IsFailed());
         Assert(accepted != scope_ok);
-        if scope_ok { Assert(child_ok); }
+        if (scope_ok) { Assert(child_ok); }
         let count = out.Len();
         Assert(count <= 2);
-        if child_ok { AssertEq(count, 2); }
-        if count > 0 {
-            if take_left { AssertEq(out.Receive(), 2); }
+        if (child_ok) { AssertEq(count, 2); }
+        if (count > 0) {
+            if (take_left) { AssertEq(out.Receive(), 2); }
             else { AssertEq(out.Receive(), -2); }
         }
-        if count == 2 { AssertEq(out.Receive(), 3); }
-        if take_left {
+        if (count == 2) { AssertEq(out.Receive(), 3); }
+        if (take_left) {
             Assert(!r.IsDone());
             gr.Send(1);
         } else {

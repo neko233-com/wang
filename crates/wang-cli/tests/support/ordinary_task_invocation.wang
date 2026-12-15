@@ -18,7 +18,7 @@ fn worker(left: int64, owner: Arc<int64>, right: int64, release: Channel<int64>)
     // Calibrate with the same parameter and receiver shape, not a local.
     let claims = owner.StrongCount() - parameter_count(Arc.New(0)) + 1;
     let payload = owner.Get();
-    if left == 1 {
+    if (left == 1) {
         Assert(right == 3 && payload == 70 && claims == 2);
     } else {
         Assert(left == 4 && right == 6 && payload == 84 && claims == 1);

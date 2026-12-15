@@ -27,15 +27,15 @@ fn main() {
     Io.Println("baseline");
     let probe = Task.LaunchResumable(parked, a, b, c, out);
     Io.Println("pc1 dormant");
-    while !Fs.Exists("resume-stage-one") { Time.SleepMs(2); }
+    while (!Fs.Exists("resume-stage-one")) { Time.SleepMs(2); }
     ga.Send(1);
     AssertEq(out.Receive(), 1);
     Io.Println("pc2 dormant");
-    while !Fs.Exists("resume-stage-two") { Time.SleepMs(2); }
+    while (!Fs.Exists("resume-stage-two")) { Time.SleepMs(2); }
     gb.Send(1);
     AssertEq(out.Receive(), 2);
     Io.Println("pc3 dormant");
-    while !Fs.Exists("resume-stage-three") { Time.SleepMs(2); }
+    while (!Fs.Exists("resume-stage-three")) { Time.SleepMs(2); }
     Assert(probe.Cancel());
     Assert(!probe.Join());
     gc.Send(1);

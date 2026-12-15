@@ -211,7 +211,7 @@ import os;
     AssertEq(Json.AsI64(Json.Get(r, "code")), 0);
     AssertEq(Json.AsString(Json.Get(r, "stdout")), "wang VERSION\n");
     var i = 0;
-    while i < 64 {
+    while (i < 64) {
         os.stdio_write("stderr", "ERR-BLOCK");
         Io.Print("OUT-BLOCK");
         i += 1;

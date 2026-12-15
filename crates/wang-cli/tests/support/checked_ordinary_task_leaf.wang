@@ -16,7 +16,7 @@ fn assert_leaf() {
 
 fn success_leaf() {
     let value: int64 = 42;
-    if true {
+    if (true) {
         let owner: Arc<int64> = Arc.New(value);
         Assert(true);
         Io.Println("ordinary leaf returned");

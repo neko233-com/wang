@@ -23,18 +23,18 @@ fn main() {
     ready.Receive();
     ready.Receive();
     Io.Println("baseline");
-    while !Fs.Exists("resume-stage-one") {
+    while (!Fs.Exists("resume-stage-one")) {
         Time.SleepMs(2);
     }
     let frame = Task.LaunchResumable(middle, t1, t2, out, owner);
     Io.Println("first dormant");
-    while !Fs.Exists("resume-stage-two") {
+    while (!Fs.Exists("resume-stage-two")) {
         Time.SleepMs(2);
     }
     g1.Send(1);
     AssertEq(out.Receive(), 55);
     Io.Println("second dormant");
-    while !Fs.Exists("resume-stage-three") {
+    while (!Fs.Exists("resume-stage-three")) {
         Time.SleepMs(2);
     }
     Assert(!frame.IsDone());
