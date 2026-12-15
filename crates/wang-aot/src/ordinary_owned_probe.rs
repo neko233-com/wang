@@ -97,7 +97,7 @@ impl AotCompiler<'_> {
                         if id == print { seen += 1; }
                         else if Some(id) != cancel { return Err("unapproved worker call".into()); }
                     }
-                    Opcode::Iconst | Opcode::Icmp | Opcode::IcmpImm | Opcode::Ireduce
+                    Opcode::Iconst | Opcode::Icmp | Opcode::Ireduce
                     | Opcode::Uextend | Opcode::Brif | Opcode::Jump | Opcode::Return => {}
                     _ => return Err(format!("unapproved private worker opcode {}", data.opcode())),
                 }
@@ -249,7 +249,7 @@ impl AotCompiler<'_> {
                 let data = &f.dfg.insts[inst];
                 match data.opcode() {
                     Opcode::Call => calls.push(only_direct_call(f, data).ok_or("unbound callback call")?),
-                    Opcode::Load | Opcode::Iconst | Opcode::Icmp | Opcode::IcmpImm
+                    Opcode::Load | Opcode::Iconst | Opcode::Icmp
                     | Opcode::Brif | Opcode::Jump | Opcode::Return => {}
                     _ => return Err(format!("unapproved private callback opcode {}", data.opcode())),
                 }
