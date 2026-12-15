@@ -1,0 +1,22 @@
+fn pending(started: Channel<bool>) {
+    started.Send(true);
+    Time.SleepMs(400);
+}
+
+fn observe(target: Task, report: Channel<bool>) {
+    let joined = target.Join();
+    report.Send(joined);
+}
+
+fn main() {
+    let started: Channel<bool> = Channel.Create(1);
+    let report: Channel<bool> = Channel.Create(1);
+    let target = Task.Launch(pending, started);
+    Assert(started.Receive());
+    let observer = Task.Launch(observe, target, report);
+    Assert(report.Receive());
+    Assert(target.Join());
+    Assert(observer.Join());
+    AssertEq(report.Len(), 0);
+    Io.Println("ordinary join: true");
+}

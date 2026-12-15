@@ -2,7 +2,8 @@
 //! original task, pending ticket and body receipt. No continuation slot, child
 //! task, VM stack, worker thread, or profile stays alive for this wait.
 
-use super::{ordinary_ownership::{Authority, BodyReceipt, FrameHandoffTail, JoinAdmission},
+use super::{ordinary_join_observation::JoinAttempt,
+    ordinary_ownership::{Authority, BodyReceipt, FrameHandoffTail, JoinAdmission},
     FinishGuard, Scheduler, TaskFinishGuard, Work};
 use crate::builtins::{self, ResumeJoin, TaskCancellation, TaskOutcome, TaskSlot};
 use crate::checker::CheckedProject;
@@ -30,6 +31,7 @@ pub(super) struct Prepared {
     output: SendValue,
     authority: Authority,
     permit: JoinPermit,
+    observation: Option<Arc<JoinAttempt>>,
 }
 
 impl Prepared {
@@ -54,7 +56,9 @@ impl Prepared {
         let required_owner = match checked.admission {
             JoinAdmission::FreshMainOnly => {
                 // No check should mint or consume a receipt before eligibility.
-                if scheduler.parallelism() < 2 { return None; }
+                if scheduler.parallelism() < 2 || scheduler.workers.load(Ordering::SeqCst) < 2 {
+                    return None;
+                }
                 Some(owner.as_ref()?)
             }
             #[cfg(test)]
@@ -70,24 +74,28 @@ impl Prepared {
             return None;
         }
         let permit = JoinPermit(scheduler.clone());
+        let observation = required_owner.and_then(Authority::fresh_join_observation);
         let output = args.pop().expect("checked channel parameter");
         args.clear(); // only the nominal Task observer, no owning value
         let authority = owner.take().expect("owned ordinary Join");
-        Some(Self { target, plan: plan.take().expect("checked split"), output, authority, permit })
+        Some(Self { target, plan: plan.take().expect("checked split"), output, authority, permit,
+            observation })
     }
 
     pub(super) fn park(
         self, program: Arc<CheckedProject>, module: usize, name: String,
         task_id: Option<i64>, cancel: Option<Arc<TaskCancellation>>,
         task_guard: TaskFinishGuard, ticket: FinishGuard, body: BodyReceipt,
-    ) {
-        let Self { target, plan, output, authority, permit } = self;
+    ) -> Option<Arc<JoinAttempt>> {
+        let Self { target, plan, output, authority, permit, observation } = self;
         let id = task_id.expect("owned worker id");
         let cancel = cancel.expect("owned worker cancellation");
+        let after_dispatch = observation.clone();
         builtins::register_ordinary_join(target, id, Box::new(OrdinaryJoinJob {
-            plan, output, permit, program, module, name, id, cancel, authority,
+            plan, output, permit, program, module, name, id, cancel, authority, observation,
             guards: Guards { _task_guard: task_guard, ticket, body },
         }));
+        after_dispatch
     }
 }
 
@@ -109,12 +117,17 @@ pub(crate) struct OrdinaryJoinJob {
     id: i64,
     cancel: Arc<TaskCancellation>,
     authority: Authority,
+    observation: Option<Arc<JoinAttempt>>,
     guards: Guards,
 }
 
 impl OrdinaryJoinJob {
+    pub(crate) fn observation(&self) -> Option<&Arc<JoinAttempt>> {
+        self.observation.as_ref()
+    }
+
     pub(crate) fn registration_tail(&self) -> FrameHandoffTail {
-        self.guards.body.park_join()
+        self.guards.body.park_join(self.observation.clone())
     }
 
     pub(crate) fn handoff_tail(&self) -> FrameHandoffTail {
@@ -129,8 +142,8 @@ impl OrdinaryJoinJob {
 
     pub(crate) fn discard(self: Box<Self>, dispatch_failed: bool) {
         let Self { plan, output, permit, program, module: _, name, id,
-            cancel, authority, guards } = *self;
-        drop((plan, output, permit, program, name, cancel, authority));
+            cancel, authority, observation, guards } = *self;
+        drop((plan, output, permit, program, name, cancel, authority, observation));
         if dispatch_failed {
             builtins::task_mark_failed(id);
         }
@@ -139,19 +152,28 @@ impl OrdinaryJoinJob {
 
     pub(super) fn execute(self: Box<Self>, delivered: ResumeJoin) {
         let Self { plan, output, permit, program, module, name, id,
-            cancel, authority, guards } = *self;
+            cancel, authority, observation, guards } = *self;
         guards.body.run_join_suffix();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if cancel.is_cancelled() {
                 return; // caller cancellation is checked even for ready delivery
             }
             let qualified = matches!(delivered, ResumeJoin::Terminal(TaskOutcome::Completed));
-            if let Err(diagnostic) = Vm::<StdHost>::run_ordinary_join_suffix(
+            match Vm::<StdHost>::run_ordinary_join_suffix(
                 &program, guards.ticket.0.clone(), authority, id,
                 cancel.clone(), &plan, module, &name, output, qualified,
             ) {
-                if !cancel.is_cancelled() && diagnostic.code.as_deref() != Some("E_TASK_PANIC") {
-                    eprintln!("[wang] coroutine `{name}` failed: {}", diagnostic.message);
+                Ok(()) => {
+                    if qualified {
+                        if let Some(observation) = &observation {
+                            observation.suffix_succeeded();
+                        }
+                    }
+                }
+                Err(diagnostic) => {
+                    if !cancel.is_cancelled() && diagnostic.code.as_deref() != Some("E_TASK_PANIC") {
+                        eprintln!("[wang] coroutine `{name}` failed: {}", diagnostic.message);
+                    }
                 }
             }
         }));

@@ -881,6 +881,11 @@ pub(crate) fn register_ordinary_join(
 #[cfg(not(target_arch = "wasm32"))]
 fn register_join_wait(target: Arc<TaskSlot>, id: i64, frame: ParkedJoin) {
     let slot = task_record(id).expect("new resumed task state");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let observation = match &frame {
+        ParkedJoin::Ordinary(frame) => frame.observation().cloned(),
+        ParkedJoin::Resumable(_) => None,
+    };
     let registering = frame.registration_tail();
     let registration = Arc::new(ResumeRegistration {
         id,
@@ -905,6 +910,10 @@ fn register_join_wait(target: Arc<TaskSlot>, id: i64, frame: ParkedJoin) {
         } else {
             state.waiters.insert(id, registration.clone());
             dormant.insert(id, registration.clone());
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if let Some(observation) = &observation {
+                observation.linked();
+            }
             return;
         }
     };

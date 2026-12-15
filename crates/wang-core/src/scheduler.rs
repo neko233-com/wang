@@ -27,6 +27,8 @@ use crate::profiler::SharedProfiler;
 pub(crate) mod ordinary_ownership;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_join;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod ordinary_join_observation;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct State {
@@ -1030,8 +1032,11 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             Ok(Next::Park(park)) => {
                 // The checked prefix does not instantiate a VM before publishing
                 // a waiter. Move (do not mint) the real ordinary guards.
-                park.park(program, module, name, task_id, cancel,
+                let observation = park.park(program, module, name, task_id, cancel,
                     task_guard, guard, ordinary.expect("checked owned body"));
+                if let Some(observation) = observation {
+                    observation.dispatch_returned();
+                }
                 continue;
             }
             Err(_) => eprintln!("[wang] a coroutine panicked"),
