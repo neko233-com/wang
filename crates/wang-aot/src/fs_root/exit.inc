@@ -152,11 +152,19 @@ static void wk_root_wait_service_locked(const FsRootProgramV1 *image, WkU64 gene
  * real failed task; a blank slot is NOT a fabricated return. */
 static int wk_root_exits_paid_locked(void) {
     const FsRootAuthorityV1 *a = &fs_root_v1;
-    if (!a->generation || !a->image || !a->timer || !a->waiter ||
-        wk_worker.handle || wk_worker.fault.site != WK_SITE_OK || a->waiter->thread ||
-        fs_deadline_thread || wk_timer.thread || wk_timer.event || fs_deadline_signal)
+    if (!a->generation || !a->image || wk_worker.handle ||
+        wk_worker.fault.site != WK_SITE_OK || fs_deadline_thread || wk_timer.thread ||
+        wk_timer.event || fs_deadline_signal) return 0;
+    /* An omitted stage needs no dummy Task, generation or
+     * physical receipt. In contrast, any REGISTERED task without a
+     * physical worker/service must still prove its own actual failure. */
+    if (!a->waiter) {
+        if (a->returned != FR_BODY_ERROR || (a->prefix != FR_EMPTY && a->prefix != FR_T) ||
+            !wk_worker_unused_locked() || a->turn.incarnation || a->turn.ordinal)
+            return 0;
+    } else if (a->waiter->thread) {
         return 0;
-    if (a->turn.incarnation) {
+    } else if (a->turn.incarnation) {
         if (wk_worker.phase != WK_WORKER_REAPED || wk_worker.generation != a->generation ||
             a->admission != WK_TICKET_ADMITTED || a->turn.incarnation < 2 ||
             wk_worker.stamp.incarnation != a->turn.incarnation || a->turn.ordinal != 1 ||
@@ -165,6 +173,10 @@ static int wk_root_exits_paid_locked(void) {
     } else if (a->turn.ordinal || !wk_worker_unused_locked() ||
                (a->admission != WK_TAKEN_REJECTED && a->admission != WK_TICKET_ADMITTED) ||
                a->waiter->worker_id || !a->waiter->terminal_failed) return 0;
+    if (!a->timer)
+        return a->returned == FR_BODY_ERROR && a->prefix == FR_EMPTY &&
+            !a->service && wk_timer.state == WK_TIMER_IDLE && !wk_timer.epoch &&
+            !wk_timer.owner_generation && !wk_timer.left_graph;
     if (a->service)
         return wk_timer.state == WK_TIMER_REAPED && wk_timer.left_graph &&
             wk_timer.epoch == a->service && wk_timer.owner_generation == a->generation;

@@ -31,6 +31,11 @@ typedef enum { FR_FRESH, FR_ARMED, FR_OPEN, FR_SEALED, FR_SETTLED_ONCE } FsRootP
 typedef enum { FR_NO_T, FR_REJECTING_T, FR_TIMER, FR_TIMER_PAID } FsRootTimerV1;
 typedef enum { FR_NO_F, FR_POST, FR_PARKED, FR_FLIGHT, FR_RELEASED, FR_FRAME_PAID } FsRootFrameV1;
 typedef enum { FR_NO_CANCEL, FR_LATE, FR_NOTIFY, FR_NOTIFIED } FsRootCancelV1;
+/* Only the trusted synchronous return edge may freeze the source prefix.
+ * NONE is unsealed, EMPTY is an authenticated failure before any receipt.
+ * The application error is independent of an unresolved custody fault. */
+typedef enum { FR_PREFIX_NONE, FR_EMPTY, FR_T, FR_TF, FR_TFC } FsRootPrefixV1;
+typedef enum { FR_NO_RETURN, FR_BODY_OK, FR_BODY_ERROR } FsRootReturnV1;
 
 /* Addresses below are only identity checks. No task gets the stack grant.
  * Logical handles are registry-owned for process lifetime. The posting
@@ -51,9 +56,15 @@ typedef struct {
     WkStampV1 turn;
     const WkBatch *notice, *request;
     WkStatus first;
+    FsRootPrefixV1 prefix;
+    FsRootReturnV1 returned;
 } FsRootAuthorityV1;
 typedef char FsRootBoundV1[sizeof(FsRootAuthorityV1) <= 128 ? 1 : -1];
 static FsRootAuthorityV1 fs_root_v1;
+/* A single durable N-only reservation. Used only if the synchronous body
+ * fails with its own timer still live. Never a source-level Cancel site,
+ * receiver, allocator object, or substitute for another owner's post. */
+static WkFsCustodyV2 fs_root_abort_post;
 
 static int fsra_hold_locked(WkStatus cause) {
     if (cause.site == WK_SITE_OK) cause = wk_fs_contract();
@@ -98,6 +109,7 @@ static int fsra_issue_locked(FsRootBodyV1 body, fs_resume_entry resume,
                               const FsRootSitesV1 *sites, FsRootGrantV1 *local) {
     FsRootAuthorityV1 *a = &fs_root_v1;
     if (a->phase != FR_ARMED || !local || local->generation || a->borrow ||
+        a->prefix != FR_PREFIX_NONE || a->returned != FR_NO_RETURN ||
         a->image->body != body || a->image->resume != resume || &a->image->sites != sites ||
         !fsra_thread_locked() || a->first.site != WK_SITE_OK || fs_task_registry ||
         fs_live_resume || fs_pending_workers || fs_dormant_resumes ||
@@ -115,9 +127,38 @@ static int fsra_issue_locked(FsRootBodyV1 body, fs_resume_entry resume,
     return 1;
 }
 
-/* The trusted synchronous caller consumes its borrow even on early error.
- * A TLS fault must not leave an address pointing into a returned stack. */
-static int fsra_revoke_locked(FsRootGrantV1 *local) {
+static int fsra_member_locked(const WkTask *task);
+
+/* G held. Count actual registry entries, NOT attempted calls or the
+ * compiler's expected total. Posting owners may still be active. Do not
+ * inspect any foreign frame or in-flight notification contents here. */
+static FsRootPrefixV1 fsra_prefix_locked(void) {
+    const FsRootAuthorityV1 *a = &fs_root_v1;
+    if (!a->image || a->request) return FR_PREFIX_NONE;
+    if (!a->waiter) {
+        if (a->f != FR_NO_F || a->notice || a->turn.incarnation || a->turn.ordinal ||
+            a->admission != WK_CALLER_OWNS || a->c != FR_NO_CANCEL ||
+            !wk_worker_unused_locked() || fs_task_registry != a->timer)
+            return FR_PREFIX_NONE;
+        if (!a->timer)
+            return a->t == FR_NO_T && !a->service ? FR_EMPTY : FR_PREFIX_NONE;
+    }
+    if (!fsra_member_locked(a->timer) || a->timer->registry_next ||
+        (a->t != FR_TIMER && a->t != FR_TIMER_PAID)) return FR_PREFIX_NONE;
+    if (!a->waiter) return FR_T;
+    if (a->f == FR_NO_F || !fsra_member_locked(a->waiter) ||
+        (a->admission != WK_TICKET_ADMITTED && a->admission != WK_TAKEN_REJECTED) ||
+        fs_task_registry != a->waiter || a->waiter->registry_next != a->timer)
+        return FR_PREFIX_NONE;
+    if (a->c == FR_NO_CANCEL) return FR_TF;
+    return a->image->sites.has_cancel && (a->c == FR_LATE || a->c == FR_NOTIFIED)
+        ? FR_TFC : FR_PREFIX_NONE;
+}
+
+/* Every issued borrow is spent before any fallible TLS/ownership
+ * recheck. Only its original root stack can take this edge. An ordinary
+ * body error allows a SHORTER prefix, never weaker receipts for it. */
+static int fsra_seal_locked(FsRootGrantV1 *local, FsRootReturnV1 returned) {
     FsRootAuthorityV1 *a = &fs_root_v1;
     if (a->phase != FR_OPEN || !local || local != a->borrow ||
         a->thread != GetCurrentThreadId()) return 0;
@@ -125,10 +166,22 @@ static int fsra_revoke_locked(FsRootGrantV1 *local) {
     a->phase = FR_SEALED;
     WkU64 used = local->generation;
     local->generation = 0;
-    if (used != a->generation || !fsra_thread_locked() || !a->timer || !a->waiter ||
-        (a->image->sites.has_cancel && a->c != FR_LATE && a->c != FR_NOTIFIED))
+    if (used != a->generation || !fsra_thread_locked() || a->first.site != WK_SITE_OK ||
+        a->prefix != FR_PREFIX_NONE || a->returned != FR_NO_RETURN ||
+        (returned != FR_BODY_ERROR && returned != FR_BODY_OK) ||
+        wk_fs_quarantine_v2 || wk_timer.state == WK_TIMER_HELD)
         return fsra_hold_locked(wk_fs_contract());
-    return a->first.site == WK_SITE_OK;
+    FsRootPrefixV1 prefix = fsra_prefix_locked();
+    if (prefix == FR_PREFIX_NONE ||
+        (returned == FR_BODY_OK && prefix != (a->image->sites.has_cancel ? FR_TFC : FR_TF)))
+        return fsra_hold_locked(wk_fs_contract());
+    a->prefix = prefix;
+    a->returned = returned;
+    return 1;
+}
+
+static int fsra_revoke_locked(FsRootGrantV1 *local) {
+    return fsra_seal_locked(local, FR_BODY_OK);
 }
 
 static int fsra_binding_locked(const FsRootGrantV1 *grant, WkI64 site, unsigned role) {
@@ -394,6 +447,16 @@ static int fsra_posted_locked(const WkFsCustodyV2 *post) {
     if (!post || !wk_fs_outstanding_v2 || post->retained || post->stamp.incarnation ||
         post->stamp.ordinal || post->kind != WK_FS_V2_IN_FLIGHT || post->next ||
         wk_batch_pending(&post->pending)) return fsra_hold_locked(wk_fs_contract());
+    if (post == &fs_root_abort_post) {
+        if (a->phase != FR_SEALED || a->returned != FR_BODY_ERROR ||
+            (a->prefix != FR_T && a->prefix != FR_TF) ||
+            a->request != &post->pending || a->c != FR_NO_CANCEL ||
+            !fsra_member_locked(a->timer) || !a->timer->requested ||
+            wk_timer.first.site != WK_SITE_OK || !fsra_thread_locked())
+            return fsra_hold_locked(wk_fs_contract());
+        a->request = 0; /* no source Cancel was performed */
+        return 1;
+    }
     if (a->request == &post->pending && a->c == FR_NOTIFY && a->timer->requested &&
         wk_timer.first.site == WK_SITE_OK) {
         a->request = 0;
@@ -411,10 +474,12 @@ static int fsra_posted_locked(const WkFsCustodyV2 *post) {
 /* Sole settlement. Never wait under G. Exact physical receipts for both
  * roles are required IN ADDITION to logical accounting below. A graph
  * count, an empty post or a closed handle can never establish either. */
-typedef enum { FR_HOLD, FR_WAIT, FR_SETTLED } FsRootBalanceV1;
+typedef enum { FR_HOLD, FR_WAIT, FR_SETTLED, FR_ABORT_DRAINED } FsRootBalanceV1;
 static FsRootBalanceV1 fsra_balance_locked(void) {
     FsRootAuthorityV1 *a = &fs_root_v1;
     if (a->phase != FR_SEALED || a->borrow || a->first.site != WK_SITE_OK ||
+        (a->returned != FR_BODY_OK && a->returned != FR_BODY_ERROR) ||
+        a->prefix == FR_PREFIX_NONE || !a->image ||
         !fsra_thread_locked() || wk_fs_quarantine_v2 || wk_timer.state == WK_TIMER_HELD ||
         wk_fs_service_join_uncertain || wk_fs_service_fault.site != WK_SITE_OK ||
         wk_worker.phase == WK_WORKER_HELD || wk_worker.fault.site != WK_SITE_OK)
@@ -423,17 +488,17 @@ static FsRootBalanceV1 fsra_balance_locked(void) {
         wk_timer.state == WK_TIMER_LEFT || wk_timer.state == WK_TIMER_JOINING ||
         wk_worker.phase == WK_WORKER_LEFT || wk_worker.phase == WK_WORKER_JOINING)
         return FR_WAIT;
-    if (a->t != FR_TIMER_PAID || a->f != FR_FRAME_PAID || a->notice || a->request ||
-        (a->image->sites.has_cancel ? a->c != FR_LATE && a->c != FR_NOTIFIED : a->c != FR_NO_CANCEL) ||
-        !fsra_member_locked(a->timer) || !fsra_member_locked(a->waiter) ||
-        fs_task_registry != a->waiter || a->waiter->registry_next != a->timer ||
-        a->timer->registry_next || !a->timer->done || !a->waiter->done ||
-        a->timer->waiters || a->waiter->waiters ||
+    if (fsra_prefix_locked() != a->prefix ||
+        (a->returned == FR_BODY_OK &&
+         a->prefix != (a->image->sites.has_cancel ? FR_TFC : FR_TF)) ||
+        (a->timer && (a->t != FR_TIMER_PAID || !a->timer->done || a->timer->waiters)) ||
+        (a->waiter && (a->f != FR_FRAME_PAID || !a->waiter->done || a->waiter->waiters)) ||
+        a->notice || wk_batch_pending(&fs_root_abort_post.pending) ||
         fs_live_resume || fs_dormant_resumes || fs_pending_workers || fs_deadlines ||
         fs_deadline_thread || fs_deadline_signal || !wk_root_exits_paid_locked() ||
         wk_timer.first.site != WK_SITE_OK || wk_timer.claim.phase != WK_TIMER_EMPTY ||
         wk_timer.rejected || wk_batch_pending(&wk_timer.rejection) ||
         wk_batch_pending(&wk_timer.claim.pending)) return FR_HOLD;
     a->phase = FR_SETTLED_ONCE;
-    return FR_SETTLED;
+    return a->returned == FR_BODY_OK ? FR_SETTLED : FR_ABORT_DRAINED;
 }

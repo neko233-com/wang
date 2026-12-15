@@ -204,3 +204,63 @@ static WkCancellation wk_fs_cancel_v2(const FsRootGrantV1 *grant, WkI64 site,
     if (scratch && !out.held) wk_exec_free(scratch);
     return out;
 }
+
+/* Sole failed-body edge. Same trusted root stack, no locks on entry or
+ * return. Freeze/revoke first: even an allocation failure must not depend
+ * on another allocation to request the timer or retain an unpaid suffix.
+ * A successful result means only "sealed", never "drained".
+ *
+ * The process owner may stop only its registered, uncompleted timer, not
+ * the waiter. A timer's Cancelled still delivers the existing Join(false).
+ * This uses a distinct N owner, not the optional application Cancel site.
+ * After a genuine source request or terminal race there is nothing to
+ * submit. No receiver, disposal or wait is invoked while G is held. */
+static int wk_fs_revoke_error_v1(FsRootGrantV1 *local) {
+    FsRootAuthorityV1 *a = &fs_root_v1;
+    WkFsCustodyV2 *post = &fs_root_abort_post;
+    wk_exec_lock(wk_graph_key());
+    if (!fsra_seal_locked(local, FR_BODY_ERROR)) {
+        wk_exec_unlock(wk_graph_key());
+        return 0;
+    }
+    if (!a->timer || a->timer->done || a->c == FR_NOTIFIED) {
+        wk_exec_unlock(wk_graph_key());
+        return 1;
+    }
+    if ((a->prefix != FR_T && a->prefix != FR_TF) ||
+        a->c != FR_NO_CANCEL || a->request || a->timer->requested ||
+        !fsra_timer_origin_locked(a->timer, a->service) ||
+        !wk_timer_queue_locked(a->service) ||
+        wk_fs_outstanding_v2 >= WK_FS_CUSTODY_LIMIT_V2 ||
+        post->kind != WK_FS_V2_IN_FLIGHT || post->next ||
+        post->work.kind != WK_NO_WORK || post->retained || wk_batch_pending(&post->pending)) {
+        (void)fsra_hold_locked(wk_fs_contract());
+        wk_exec_unlock(wk_graph_key());
+        return 0;
+    }
+
+    ++wk_fs_outstanding_v2;
+    WkRequest request = wk_request_owned_locked(a->timer, 0, &post->pending);
+    if (request == WK_REQUEST_REFUSED || request == WK_REQUEST_UNCHANGED) {
+        /* Prechecked under the same G; inconsistent refusal did not take
+         * the request and consumed no post. Never retry via a different owner. */
+        --wk_fs_outstanding_v2;
+        (void)fsra_hold_locked(wk_fs_contract());
+        wk_exec_unlock(wk_graph_key());
+        return 0;
+    }
+    a->request = &post->pending;
+    wk_exec_unlock(wk_graph_key());
+
+    int held = 0;
+    WkStatus status = wk_ok();
+    if (request == WK_REQUEST_APPLIED && wk_drain_cancelled(&post->pending, request)) {
+        wk_fs_end_post_v2(post, &status, &held);
+    } else {
+        wk_exec_lock(wk_graph_key());
+        (void)fsra_hold_locked(wk_fs_contract());
+        wk_fs_hold_post_locked_v2(post, &status, &held);
+        wk_exec_unlock(wk_graph_key());
+    }
+    return !held;
+}
