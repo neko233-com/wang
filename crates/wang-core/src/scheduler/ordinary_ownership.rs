@@ -172,7 +172,7 @@ impl Ledger {
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn test_join_scope() -> (Arc<Self>, CloseScope, Authority) {
         let (ledger, scope, authority) = Self::test_scope();
-        ledger.0.lock().expect("ordinary ownership ledger").ordinary_join_opt_in = true;
+        authority.enable_join_fixture();
         (ledger, scope, authority)
     }
 
@@ -244,6 +244,15 @@ impl Authority {
             row.route == Route::Ordinary && row.dispatch == Dispatch::Running && !row.body_retired
         }));
         state.record(Event::SleepWait(id));
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn enable_join_fixture(&self) -> Arc<Ledger> {
+        assert_eq!(self.origin, Origin::Entry);
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        assert!(!state.closing && state.quiet() && !state.ordinary_join_opt_in);
+        state.ordinary_join_opt_in = true;
+        self.ledger.clone()
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
