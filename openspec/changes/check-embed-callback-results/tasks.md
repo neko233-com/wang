@@ -6,5 +6,5 @@
 
 ## 2. Windows proof
 
-- [ ] 2.1 Run `cargo test --locked --offline -j 2 -p wang-embed --test callback_returns` once on the approved Windows candidate and retain the scoped receipts.
-- [ ] 2.2 Validate `openspec validate check-embed-callback-results --strict` and `openspec validate embed-value-handles --type spec --strict` offline.
+- [x] 2.1 Run `cargo test --locked --offline -j 2 -p wang-embed --test callback_returns` once on the approved Windows candidate and retain the scoped receipts.
+- [x] 2.2 Validate `openspec validate check-embed-callback-results --strict` and `openspec validate embed-value-handles --type spec --strict` offline.
