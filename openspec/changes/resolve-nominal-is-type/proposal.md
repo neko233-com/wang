@@ -5,7 +5,7 @@ The VM compared an object's display name and the short names of its interfaces. 
 ## What Changes
 
 - **BREAKING**: a class or interface name shared by distinct declarations is not a valid nominal `Reflect.IsType` selector. Check literals and resolve computed names by the same rule.
-- Keep ordinary value tags, the existing `Any` wildcard, opaque resource tags and `Reflect.TypeOf` display unchanged.
+- Reserve existing value tags, the `Any` wildcard and resource tags before selecting declarations. A user class spelled `string` is not a string; `Reflect.TypeOf` still displays its name.
 
 ## Capabilities
 

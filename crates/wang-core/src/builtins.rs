@@ -1800,7 +1800,7 @@ pub fn call_builtin<H: Host>(
                 Value::Obj(handle) => {
                     let obj = handle.borrow();
                     if obj.is_runtime_resource() {
-                        obj.key == target
+                        probe.is_none() && obj.key == target
                     } else {
                         project
                             .and_then(|p| p.structs.get(&obj.key))
@@ -1808,7 +1808,7 @@ pub fn call_builtin<H: Host>(
                             .is_some_and(|(actual, probe)| probe.matches(actual))
                     }
                 }
-                _ => value.type_name() == target,
+                _ => probe.is_none() && value.type_name() == target,
             };
             Ok(Value::Bool(matches))
         }

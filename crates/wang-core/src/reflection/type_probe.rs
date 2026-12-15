@@ -2,6 +2,20 @@
 use std::collections::HashMap;
 
 use crate::checker::{InterfaceDef, StructDef};
+use crate::value::Obj;
+
+/// Reserve only the existing wildcard and runtime labels that can collide
+/// with declarations. `byte[]`, `value struct`, sums and enum labels are
+/// already disjoint from identifiers. These are not new type spellings.
+fn intrinsic(name: &str) -> bool {
+    matches!(
+        name,
+        "Any" | Obj::CHANNEL_KEY | Obj::TASK_KEY | Obj::TOKEN_KEY
+            | "void" | "bool" | "int" | "uint" | "int32x4" | "float32x4" | "float64"
+            | "string" | "json" | "array" | "list" | "map" | "set" | "queue" | "fn"
+            | "memview" | "ptr" | "rc" | "weak" | "arc" | "arena" | "arenaref"
+    )
+}
 
 #[derive(Debug)]
 pub(crate) enum Probe<'a> {
@@ -11,7 +25,7 @@ pub(crate) enum Probe<'a> {
 
 impl Probe<'_> {
     pub(crate) fn matches(&self, actual: &StructDef) -> bool {
-        if actual.is_value || actual.generic_instance.is_some() || !actual.type_params.is_empty() {
+        if actual.is_value || !actual.type_params.is_empty() {
             return false;
         }
         match self {
@@ -26,8 +40,8 @@ pub(crate) fn resolve<'a>(
     classes: &'a HashMap<String, StructDef>,
     interfaces: &'a HashMap<String, InterfaceDef>,
 ) -> Result<Option<Probe<'a>>, String> {
-    if name == "Any" {
-        return Ok(None); // Existing wildcard, not a user declaration.
+    if intrinsic(name) {
+        return Ok(None);
     }
     let mut candidates = classes
         .values()

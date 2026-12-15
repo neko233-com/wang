@@ -6,7 +6,7 @@ For ordinary checked class objects, `Reflect.IsType` MUST use a unique declarati
 
 #### Scenario: Distinct declarations share a name
 
-- **WHEN** the target names two checked classes, two interfaces, or a class and an interface in different modules
+- **WHEN** a non-intrinsic target names two checked classes, two interfaces, or a class and an interface in different modules
 - **THEN** a literal target reports `E_REFLECT_AMBIGUOUS_TYPE` on the target argument and a computed target fails resolution rather than choosing by import order.
 
 #### Scenario: Identically shaped classes declare different roles
@@ -16,5 +16,10 @@ For ordinary checked class objects, `Reflect.IsType` MUST use a unique declarati
 
 #### Scenario: Unique or missing class
 
-- **WHEN** a class name resolves to one declaration or none
+- **WHEN** a non-intrinsic class name resolves to one declaration or none
 - **THEN** only the exact concrete declaration key matches; unknown names and missing ordinary object identities give no nominal match.
+
+#### Scenario: A declaration shares an intrinsic label
+
+- **WHEN** a user declaration shares an existing VM label such as `string` or `Channel`
+- **THEN** the selector MUST keep its intrinsic meaning, never match the user object or trigger nominal ambiguity; `Any` remains the wildcard.

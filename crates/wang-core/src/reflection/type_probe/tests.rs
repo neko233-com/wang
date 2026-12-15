@@ -97,3 +97,52 @@ fn nominal_probe_matches_checked_keys_not_shared_shapes() {
         assert!(Probe::Class(&order.key).matches(order));
     }
 }
+
+#[test]
+fn nominal_probe_reserves_intrinsic_labels_before_declaration_lookup() {
+    let labels = "pub class string { units: int32; } pub class Channel { units: int32; }";
+    let project = build_sources(
+        "main.wang",
+        &[
+            (
+                "main.wang".into(),
+                format!(
+                    "{} fn main() {{ Assert(Reflect.IsType(\"order\", \"string\")); }}",
+                    ORDERS[0]
+                ),
+            ),
+            ("a.wang".into(), labels.into()),
+            ("b.wang".into(), labels.into()),
+        ],
+    )
+    .unwrap();
+    for name in ["string", "Channel"] {
+        assert_eq!(project.structs.values().filter(|def| def.name == name).count(), 2);
+        assert!(resolve(name, &project.structs, &project.interfaces).unwrap().is_none());
+    }
+    assert!(super::intrinsic("Any"));
+    assert!(!super::intrinsic("String"));
+    assert!(!super::intrinsic("int32")); // VM integers report "int".
+}
+
+#[test]
+fn nominal_probe_never_equates_an_inferred_instance_with_its_template() {
+    let source = r#"
+        interface Quantity { fn amount() -> int32; }
+        class Cell<T> { readonly value: T; }
+        fn main() { let cell = new Cell { value: 42 }; }
+    "#;
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let lookup = |name: &str| resolve(name, &project.structs, &project.interfaces);
+    let actual = project.structs.values().find(|s| s.generic_instance.is_some()).unwrap();
+    let instance = actual.generic_instance.as_ref().unwrap();
+    let template = &project.structs[&instance.template];
+    assert_eq!(template.name, actual.name);
+    assert_ne!(template.key, actual.key);
+    assert!(actual.implements.is_empty()); // The supported template catalog requires this.
+    assert!(lookup(&actual.key).unwrap().is_none());
+    let cell = lookup("Cell").unwrap().unwrap();
+    assert!(!cell.matches(actual));
+    assert!(!cell.matches(template));
+    assert!(!lookup("Quantity").unwrap().unwrap().matches(actual));
+}

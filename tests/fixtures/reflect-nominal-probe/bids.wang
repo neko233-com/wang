@@ -9,3 +9,11 @@ pub class Order implements Bid {
         return self.units;
     }
 }
+
+pub class string {
+    units: int32;
+}
+
+pub class Channel {
+    units: int32;
+}

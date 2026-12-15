@@ -24,6 +24,10 @@ fn main() {
     Assert(!probe(sell, "Quote"));
     Assert(!probe(quote, "Missing"));
     Assert(probe(buy, "Any"));
+    let label = new bids.string { units: 1 };
+    let venue = new bids.Channel { units: 2 };
+    Assert(!Reflect.IsType(label, "string"));
+    Assert(!probe(venue, "Channel"));
     Assert(probe("order", "string"));
     let pipe: Channel<int> = Channel.Create(1);
     Assert(probe(pipe, "Channel"));
