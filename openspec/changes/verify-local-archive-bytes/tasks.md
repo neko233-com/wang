@@ -6,6 +6,6 @@
 
 ## 2. Targeted verification
 
-- [ ] 2.1 Validate this change strictly and run only `cargo test --locked --offline -j 2 -p wang-cli --bin wang verify_lib::tests::`.
-- [ ] 2.2 Exercise a real ordinary package, equal and changed reference bytes, then restore. Check hashes and confirm no hook execution or publication by verification.
-- [ ] 2.3 Observe nonlocal refusal without Git activity and record the separate mismatch and unverified outcomes, process cleanup and limitations.
+- [x] 2.1 Validate this change strictly and run only `cargo test --locked --offline -j 2 -p wang-cli --bin wang verify_lib::tests::`.
+- [x] 2.2 Exercise a real ordinary package, equal and changed reference bytes, then restore. Check hashes and confirm no hook execution or publication by verification.
+- [x] 2.3 Observe nonlocal refusal without Git activity and record the separate mismatch and unverified outcomes, process cleanup and limitations.

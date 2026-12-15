@@ -1,6 +1,6 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 66.72% · Windows 核心估算 84.28% · 完整基础契约 1/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 66.83% · Windows 核心估算 84.28% · 完整基础契约 1/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
@@ -8,15 +8,17 @@
 
 **W64–W65 · Foshan / Windows x64 MSVC**：[字符串核心](openspec/changes/check-string-scalar-contract/verification.md)按同一语料验证 Unicode 标量、字节窗口、原始比较、字符串快照及明确拒绝；公开文件路径仍待消除旧码页到字符串的混入。[嵌入式 C ABI](openspec/changes/check-embed-abi-before-init/verification.md)新增显式版本和三种结构尺寸协商，在真实独立 C 程序和 DLL 上验证；Wang 直接 DLL 导入仍需在绑定前拒绝未经证明的签名。运行时、标准库能力估分分别增加 0.33、0.10 个百分点；均未整项关闭。
 
+**W60 / W63 · Foshan / Windows x64 MSVC**：[离线归档复算](openspec/changes/verify-local-archive-bytes/validation.md)对真实 ABI 2 包区分逐字节一致、内容不同与不可验证，不触发钩子或联网；[按检查包身份裁切](openspec/changes/prune-by-checked-package/validation.md)用源码、无源码归档和真实 Win64 PE 核对同名包分离、传递保留、拒绝场景与缓存键。库工具和本机交付能力分别增 0.42、0.10 个百分点。P0 modules 仍待整项签收。
+
 | 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
 | Windows 语言语义、检查与可执行 IR | 22% | 83.50% |
 | Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 85.03% |
-| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 79.98% |
-| Windows 可复现门禁、性能、长稳及交付文档 | 10% | 87.98% |
+| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 80.40% |
+| Windows 可复现门禁、性能、长稳及交付文档 | 10% | 88.08% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 66.7199%；Windows 核心只取前两域，除以其合计权重 45%，得 84.2820%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。唯一关闭项是 §2 的 P1 `const-eval` 限定子集。21 项 P0 和其余 3 项 P1 均未整项签收。
+总进度为五域加权和 66.8349%；Windows 核心只取前两域，除以其合计权重 45%，得 84.2820%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。唯一关闭项是 §2 的 P1 `const-eval` 限定子集。21 项 P0 和其余 3 项 P1 均未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 
@@ -87,7 +89,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 | reload、schema、abi | [W35 托管回调](openspec/changes/guard-managed-embed-callbacks/verification.md)、[W39 相邻版本补值](openspec/changes/migrate-adjacent-portable-records/verification.md)、[W41 首错定位](openspec/changes/locate-first-hot-global-conflict/verification.md) | 在途帧、旧代回收、任意跨版迁移、外部副作用与卸载。 |
 | strings、runtime、E04 | [W31 文本与字节](openspec/changes/verify-text-byte-ingress/verification.md)、[W38 顺序文件句柄](openspec/changes/retire-win64-file-handles/verification.md)、[W42 标准错误](openspec/changes/lower-win64-text-stderr/verification.md) | 字素、系统路径、并发资源访问及故障注入。 |
 | numbers、containers、simd、determinism | [W40 标量极值](openspec/changes/align-binary64-extrema/verification.md)、[W43 UUID](openspec/changes/align-win64-uuid/verification.md)、[W45 SoA 查询](openspec/changes/query-ordered-soa-rows/verification.md) | 样本不证明随机唯一性；有序查询要求索引有效。向量归约、全局可重放性、布局和分配分别验证。 |
-| modules、F04 | [W36 显式刷新](openspec/changes/refresh-exact-git-dependency-ref/verification.md)、[W46 传递锁与检出](openspec/changes/honor-transitive-package-pins/verification.md) | 并发缓存隔离、缓存回滚、写入故障及断电恢复、真实远端身份与持续监听。 |
+| modules、F04 | [W36 显式刷新](openspec/changes/refresh-exact-git-dependency-ref/verification.md)、[W46 传递锁与检出](openspec/changes/honor-transitive-package-pins/verification.md) | W60/W63 已验证本地归档复算与按检查包身份裁切；未证明锁定 Git 的完整离线复算、所有依赖图隔离或全部失效路径。 |
 
 ## 4. 语言先行的执行路线与开发约束
 

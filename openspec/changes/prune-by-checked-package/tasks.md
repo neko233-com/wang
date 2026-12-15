@@ -6,6 +6,6 @@
 
 ## 2. Focused acceptance
 
-- [ ] 2.1 Verify the private cache-key domain and case distinction without opening user cache storage.
-- [ ] 2.2 Verify source and source-free archive, retained order, both exact cuts, legacy stems, manifest evidence, object and PE markers and clean rejection paths on Windows.
-- [ ] 2.3 Validate change and module-gating specification strictly and record measured scope.
+- [x] 2.1 Verify the private cache-key domain and case distinction without opening user cache storage.
+- [x] 2.2 Verify source and source-free archive, retained order, both exact cuts, legacy stems, manifest evidence, object and PE markers and clean rejection paths on Windows.
+- [x] 2.3 Validate change and module-gating specification strictly and record measured scope.
