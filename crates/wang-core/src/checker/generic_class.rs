@@ -133,18 +133,80 @@ impl Checker {
         self.class_specialization.templates.insert(key.to_owned(), template);
     }
 
-    pub(super) fn generic_class_type_reference(
-        &mut self, module: usize, qualifier: Option<&str>, name: &str, span: Span,
-    ) -> Option<Type> {
+    fn visible_generic_class_key(
+        &self, module: usize, qualifier: Option<&str>, name: &str,
+    ) -> Option<String> {
         let owner = qualifier.map_or(Some(module), |alias| self.modules[module].aliases.get(alias).copied())?;
         let key = format!("m{owner}::{name}");
         let def = self.structs.get(&key)?;
-        if def.type_params.is_empty() || (owner != module && !def.is_pub) {
+        (!def.type_params.is_empty() && (owner == module || def.is_pub)).then_some(key)
+    }
+
+    pub(super) fn generic_class_type_reference(
+        &mut self, module: usize, qualifier: Option<&str>, name: &str, span: Span,
+    ) -> Option<Type> {
+        self.visible_generic_class_key(module, qualifier, name)?;
+        self.error_code(module, span, "E_GENERIC_CLASS_TARGET",
+            "generic class types are not supported here; use direct construction or an exact readonly local annotation");
+        Some(Type::Error)
+    }
+
+    fn local_annotation_template<'a>(
+        &self, annotation: &'a TypeRef,
+    ) -> Option<(String, &'a [TypeRef])> {
+        let TypeRefKind::Named { module, name, args } = &annotation.kind else { return None };
+        if args.is_empty() {
             return None;
         }
-        self.error_code(module, span, "E_GENERIC_CLASS_TARGET",
-            "generic class instances require direct construction; explicit and unapplied type references are not supported");
-        Some(Type::Error)
+        let key = self.visible_generic_class_key(self.current_module, module.as_deref(), name)?;
+        self.class_specialization.templates.contains_key(&key).then_some((key, args.as_slice()))
+    }
+
+    pub(super) fn is_readonly_generic_local_annotation(&self, annotation: &TypeRef) -> bool {
+        self.local_annotation_template(annotation).is_some()
+    }
+
+    fn matches_readonly_generic_local(
+        &self, annotation: &TypeRef, actual: &Type, permit_child: bool,
+    ) -> bool {
+        let Some((template, written)) = self.local_annotation_template(annotation) else { return false };
+        let Type::Struct(key) = actual else { return false };
+        let Some(def) = self.structs.get(key) else { return false };
+        let Some(origin) = &def.generic_instance else { return false };
+        if def.is_value || def.is_pub || !def.type_params.is_empty()
+            || origin.template != template || !(1..=2).contains(&written.len())
+            || written.len() != origin.concrete_types.len()
+        {
+            return false;
+        }
+        written.iter().zip(&origin.concrete_types).all(|(arg, ty)| {
+            if scalar_slot(ty) {
+                // The same primitive table used by ordinary type resolution;
+                // a visible generic declaration with that spelling still wins.
+                let TypeRefKind::Named { module: None, name, args } = &arg.kind else { return false };
+                args.is_empty()
+                    && self.visible_generic_class_key(self.current_module, None, name).is_none()
+                    && Type::from_name(name).as_ref() == Some(ty)
+            } else {
+                permit_child && self.is_scalar_class_reference(ty)
+                    && self.matches_readonly_generic_local(arg, ty, false)
+            }
+        })
+    }
+
+    pub(super) fn check_readonly_generic_local(
+        &mut self, annotation: &TypeRef, initializer: &Expr,
+    ) -> Type {
+        // The annotation is only an assertion; it cannot choose a type for
+        // the expression or materialize a class instance on its own.
+        let actual = self.check_expr(initializer, None);
+        if actual.is_error() || self.matches_readonly_generic_local(annotation, &actual, true) {
+            actual
+        } else {
+            self.error_code(self.current_module, annotation.span, "E_GENERIC_CLASS_ANNOTATION",
+                "readonly generic annotation must match the checked initializer's qualified class and ordered type arguments");
+            Type::Error
+        }
     }
 
     pub(super) fn reject_generic_class_use(&mut self, span: Span, reason: &str) -> Type {

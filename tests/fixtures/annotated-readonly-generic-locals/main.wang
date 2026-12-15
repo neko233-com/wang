@@ -1,0 +1,48 @@
+import "west.wang" as west;
+import "east.wang" as east;
+
+class Survey<Near, Far> {
+    readonly far: Far;
+    readonly near: Near;
+
+    fn NearCell() -> Near {
+        return self.near;
+    }
+
+    fn FarCell() -> Far {
+        return self.far;
+    }
+}
+
+fn observe(label: int32, coordinate: int8) -> int8 {
+    Io.Println(label);
+    return coordinate;
+}
+
+fn main() {
+    let near_coordinate: int8 = -18;
+    let far_coordinate: int8 = 42;
+    let update_coordinate: int8 = -33;
+    let existing = new Survey {
+        near: new west.Cell { coordinate: near_coordinate, occupied: true },
+        far: new east.Cell { coordinate: far_coordinate, occupied: false },
+    };
+
+    {
+        let annotated: Survey<west.Cell<int8,bool>,east.Cell<int8,bool>> = existing;
+        let inside_near: west.Cell<int8,bool> = annotated.NearCell();
+        let inside_far: east.Cell<int8,bool> = annotated.FarCell();
+        Io.Println(inside_near.Coordinate());
+        Io.Println(inside_far.Coordinate());
+        Io.Println(inside_near.Occupied());
+        Io.Println(inside_far.Occupied());
+    }
+
+    let after = existing.NearCell();
+    Io.Println(after.Coordinate());
+    let updated: west.Cell<int8,bool> = new west.Cell {
+        coordinate: observe(77, update_coordinate),
+        occupied: false,
+    };
+    Io.Println(updated.Coordinate());
+}
