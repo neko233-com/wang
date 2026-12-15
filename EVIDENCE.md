@@ -924,3 +924,7 @@
 ### W88 · Foshan / Windows x64
 
 [W88 本机证据](docs/windows-w88-validation.md)：七项定向 Rust、借用值三路执行、真实同版本不重启与换版恢复、原生产物新目录发布和两份新增规范。范围为 Windows x64 受影响路径，未经正式 Windows 或跨平台签收。
+
+### W89 · Foshan / Windows x64
+
+[W89 本机证据](docs/windows-w89-validation.md)：普通 i64 通道等待转发、受检 uint64 宽值的三路执行、本地包图跨目录稳定标识。五项定向 Rust 和唯一新增规范通过；不作全量、Windows 正式或跨平台签收。
