@@ -146,7 +146,6 @@ fn conflicting_run_flags_are_rejected_before_execution() {
     for opt in [
         "--strict",
         "--native",
-        "--all",
         "--list-groups",
         "-q",
         "-v",
@@ -157,4 +156,60 @@ fn conflicting_run_flags_are_rejected_before_execution() {
         assert!(out.stdout.is_empty());
     }
     assert_eq!(suite.run(&["--json"]).status.code(), Some(2));
+}
+
+#[test]
+fn workspace_catalog_keeps_same_name_members_and_nested_tests_separate() {
+    let suite = Suite::new();
+    let base = &suite.0;
+    fs::create_dir_all(base.join("unit/child/unit")).unwrap();
+    suite.write("wang.project.toml", "[workspace]\nmembers = ['.']\n");
+    let member = concat!(
+        "[package]\nname='same-package'\nversion='0.1.0'\nentry='unit/a.test.wang'\n",
+        "[build]\nbefore='hook.wang'\nafter='hook.wang'\n",
+        "[modules.profiles.local]\nallow=['Io']\n",
+    );
+    suite.write("wang.toml", member);
+    suite.write("unit/child/wang.toml", member);
+    let hook = "fn main() { Io.Println(\"hook output should not be in discovery\"); }\n";
+    suite.write("hook.wang", hook);
+    suite.write("unit/child/hook.wang", hook);
+    suite.write("unit/a.test.wang", concat!(
+        "fn startup() -> int32 { Io.Println(\"initializer should not run\"); return 7; }\n",
+        "var state: int32 = startup();\n",
+        "@test fn same_case() { Io.Println(\"test should not run\"); }\n",
+    ));
+    suite.write("unit/child/unit/a.test.wang", "@skip @test fn same_case() {}\n");
+
+    let args = [".", "same_case", "--list", "--all", "--json", "--group", "unit/a", "--profile", "local"];
+    let out = suite.run(&args);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    assert!(std::str::from_utf8(&out.stdout).unwrap().lines().count() == 1);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["format"], "wang-workspace-tests/1");
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["host"], std::env::consts::OS);
+    assert_eq!(doc["diagnostics"], json!([]));
+
+    let members = doc["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    for (index, label) in [".", "unit/child"].into_iter().enumerate() {
+        let found = &members[index];
+        assert_eq!(found["path"], label);
+        assert_eq!(found["package"], "same-package");
+        assert_eq!(found["files"], 1);
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["skipped"], index);
+        assert_eq!(found["runnable"], 1 - index);
+        assert_eq!(found["excluded"], json!([]));
+        let tests = found["tests"].as_array().unwrap();
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0]["file"], "unit/a.test.wang");
+        assert_eq!(tests[0]["group"], "unit/a");
+        assert_eq!(tests[0]["function"], "same_case");
+        assert_eq!(tests[0]["skip_reason"], if index == 0 { Value::Null } else { json!("skip") });
+    }
+    assert!(!base.join("wang.lock").exists());
+    assert!(!base.join("unit/child/wang.lock").exists());
 }

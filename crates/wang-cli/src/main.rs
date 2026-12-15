@@ -267,7 +267,7 @@ enum Command {
         #[arg(long, conflicts_with_all = ["filter", "strict"])]
         list_groups: bool,
         /// List checked test functions as JSON, without hooks or execution.
-        #[arg(long, conflicts_with_all = ["list_groups", "strict", "quiet", "verbose", "all", "native", "jobs"])]
+        #[arg(long, conflicts_with_all = ["list_groups", "strict", "quiet", "verbose", "native", "jobs"])]
         list: bool,
         /// Compact output for --list.
         #[arg(long, requires = "list")]
@@ -512,8 +512,12 @@ fn main() {
             top,
             json,
         } => cmd_analysis(&path, serve, &addr, idle_timeout, top, json),
-        Command::Test { path, filter, group, profile, list: true, json, .. } => {
-            test_list::query(&path, filter.as_deref(), group.as_deref(), profile.as_deref(), json);
+        Command::Test { path, filter, group, profile, list: true, json, all, .. } => {
+            if all {
+                test_list::query_workspace(&path, filter.as_deref(), group.as_deref(), profile.as_deref(), json);
+            } else {
+                test_list::query(&path, filter.as_deref(), group.as_deref(), profile.as_deref(), json);
+            }
             Ok(())
         }
         Command::Test {
