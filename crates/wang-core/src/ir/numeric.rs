@@ -3,6 +3,16 @@ use crate::ast::BinOp;
 use crate::types::{FloatTy, Type};
 use crate::value::Value;
 
+/// Materialize a contextually typed integer literal in the shared f64 carrier.
+/// Near a binary32 midpoint, first converting the integer to f64 can erase the
+/// deciding low bit. Widen only *after* rounding to the checked width.
+pub fn integer_literal_as_float(value: i64, width: FloatTy) -> f64 {
+    match width {
+        FloatTy::F32 => f64::from(value as f32),
+        FloatTy::F64 => value as f64,
+    }
+}
+
 /// The operand family of a checked explicit cast to binary32. It is fixed
 /// before a surrounding binary64 context can replace the expression type.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

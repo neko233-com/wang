@@ -1959,7 +1959,10 @@ impl<H: Host> Vm<H> {
         ty: Type,
     ) -> Result<Value, RuntimeError> {
         match &expr.kind {
-            ExprKind::Int(v) => Ok(int_value(*v, &ty)),
+            ExprKind::Int(v) => Ok(match ty {
+                Type::Float(width) => Value::Float(crate::ir::integer_literal_as_float(*v, width)),
+                _ => int_value(*v, &ty),
+            }),
             ExprKind::Float(v) => Ok(float_value(*v, &ty)),
             ExprKind::Bool(v) => Ok(Value::Bool(*v)),
             ExprKind::Str(_) => {
