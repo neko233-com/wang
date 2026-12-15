@@ -1,0 +1,41 @@
+import "./src/report.wang" as report;
+import yamlconfig;
+
+fn ledger(sep: string) -> string {
+    return "currency: CNY\r\norders:\r\n  -" + sep + "id: '0001#茶'\r\n"
+        + "    status: paid\r\n    price: '19.99'\r\n    quantity: 3\r\n"
+        + "  -" + sep + "id: '0002'\r\n"
+        + "    status: refunded\r\n    price: '4.20'\r\n    quantity: 1\r\n";
+}
+
+fn main() {
+    let statuses: List<string> = List.New();
+    let spaces = report.summarize(yamlconfig.parse(ledger(" ")), statuses);
+    let tabs = report.summarize(yamlconfig.parse(ledger("\t")), statuses);
+    Assert(spaces.ok && tabs.ok);
+    AssertEq(Json.Stringify(tabs.data), Json.Stringify(spaces.data));
+    Io.Println(Json.AsString(Json.Get(tabs.data, "paid")));
+    Io.Println(Json.AsString(Json.Get(tabs.data, "refunded")));
+    Io.Println(Json.AsString(Json.Get(tabs.data, "net")));
+    Io.Println(Json.AsString(Json.Get(tabs.data, "orders[0].id")));
+
+    let source = "matrix:\r\n  -\t-\t'Keep #茶'\r\n    -\t+42\r\n  -\t";
+    let short_document = yamlconfig.parse_number_text(source, 40, 0);
+    let short_line = yamlconfig.parse_number_text(source, 41, 14);
+    let exact = yamlconfig.parse_number_text(source, 41, 15);
+    Assert(exact.ok);
+    Assert(!short_document.ok && !short_line.ok);
+    AssertEq(Json.Type(short_document.value), "null");
+    AssertEq(Json.Type(short_line.value), "null");
+    Io.Println(Json.AsString(Json.Get(exact.value, "matrix[0][0]")));
+    Io.Println(Json.AsString(Json.Get(exact.value, "matrix[0][1]")));
+    Io.Println(Json.Type(Json.Get(exact.value, "matrix[1]")));
+    Io.Println(short_document.code);
+    Io.Println(short_line.code);
+    Io.Println(short_line.line);
+
+    // U+00A0 is content, not a separator. A tab within quotes is data too.
+    Io.Println(Json.AsString(yamlconfig.parse("-\u{00a0}kept")));
+    AssertEq(Json.AsString(yamlconfig.parse("\"-\\t# kept\"")), "-\t# kept");
+    AssertEq(Json.AsI64(yamlconfig.parse("-42")), -42);
+}

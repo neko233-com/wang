@@ -71,7 +71,7 @@ fn plain_text(s: string, line: int32) -> string {
         if (body.Replace("''", "").Contains("'")) { fail(line, "invalid single quote"); }
         return body.Replace("''", "'");
     }
-    if (s == "" || "!&*|>[%@?\{\}".Contains(s.Substr(0, 1)) || s.StartsWith("- ")) {
+    if (s == "" || "!&*|>[%@?\{\}".Contains(s.Substr(0, 1)) || has_dash_separator(s)) {
         fail(line, "unsupported scalar");
     }
     return s;
@@ -167,8 +167,14 @@ fn begin_item(stack: List<Frame>, indent: int32, sequence: bool, line: int32) ->
     return current;
 }
 
+fn has_dash_separator(s: string) -> bool {
+    // Same ASCII layout predicate as boundary(). This is one scalar after
+    // the dash, not line indentation and not a visual tab stop.
+    return s.StartsWith("-") && s.Len() > 1 && space(s.Substr(1, 1));
+}
+
 fn dash(s: string) -> bool {
-    return s == "-" || s.StartsWith("- ");
+    return s == "-" || has_dash_separator(s);
 }
 
 fn item(stack: List<Frame>, column: int32, text: string, line: int32, number_text: bool) {
