@@ -21,11 +21,13 @@ $ErrorActionPreference = "Stop"
 
 # This inspects the same open file stream that supplies the input digest. It
 # identifies the requested PE shape, not a valid signature or a runnable image.
-function Read-WangMsiPayload([string]$Path, [UInt16]$ExpectedMachine, [bool]$IsDll) {
+function Read-WangMsiPayload([string]$Path, [UInt16]$ExpectedMachine, [bool]$IsDll,
+    [System.Collections.Generic.List[IO.FileStream]]$Retain = $null) {
     $name = [IO.Path]::GetFileName($Path)
     if (-not [IO.File]::Exists($Path)) { throw "MSI payload missing: $name in $([IO.Path]::GetDirectoryName($Path))" }
 
     $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $retained = $false
     try {
         $reader = [IO.BinaryReader]::new($stream, [Text.Encoding]::UTF8, $true)
         try {
@@ -60,17 +62,117 @@ function Read-WangMsiPayload([string]$Path, [UInt16]$ExpectedMachine, [bool]$IsD
             $hasher = [Security.Cryptography.SHA256]::Create()
             try { $digest = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '') }
             finally { $hasher.Dispose() }
+            if ($null -ne $Retain) {
+                $Retain.Add($stream)
+                $retained = $true
+            }
             [ordered]@{ file = $name; role = $role; machine = ('0x{0:X4}' -f $machine); sha256 = $digest }
         } finally {
             $reader.Dispose()
         }
     } finally {
-        $stream.Dispose()
+        if (!$retained) { $stream.Dispose() }
     }
+}
+
+function Assert-WangMsiPlainDir([string]$Path) {
+    $full = [IO.Path]::GetFullPath($Path)
+    if ($full -notmatch '^[A-Za-z]:\') { throw 'MSI staging needs a local fully resolved directory' }
+    $dir = Get-Item -LiteralPath $full -Force
+    if ($dir -isnot [IO.DirectoryInfo] -or $dir.FullName -ine $full) {
+        throw 'MSI staging directory identity changed'
+    }
+    for ($p = $dir; $null -ne $p; $p = $p.Parent) {
+        if ($p.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Refusing an MSI staging directory or ancestor that is a link'
+        }
+    }
+    $dir
+}
+
+function New-WangMsiStage([string]$Root) {
+    $parent = Assert-WangMsiPlainDir $Root
+    $name = 'wang-msi-' + [guid]::NewGuid().ToString('N')
+    $dir = Join-Path $parent.FullName $name
+    # No -Force: claim a previously absent leaf, never reuse a directory.
+    [void](New-Item -Path $dir -ItemType Directory -ErrorAction Stop)
+    $verified = Assert-WangMsiPlainDir $dir
+    if ($verified.Parent.FullName -ine $parent.FullName -or $verified.Name -cne $name) {
+        throw 'MSI staging directory is not the owned child'
+    }
+    @{
+        Directory = $verified.FullName
+        Parent = $parent.FullName
+        Name = $name
+        Files = [System.Collections.Generic.List[string]]::new()
+        Locks = [System.Collections.Generic.List[IO.FileStream]]::new()
+    }
+}
+
+function Assert-WangMsiOwnedStage($Stage) {
+    $dir = Assert-WangMsiPlainDir $Stage.Directory
+    if ($dir.Name -cne $Stage.Name -or $dir.Parent.FullName -ine $Stage.Parent -or
+        $dir.Name -cnotmatch '^wang-msi-[0-9a-f]{32}$') {
+        throw 'MSI staging ownership no longer matches'
+    }
+    $dir
+}
+
+function Copy-WangMsiSealedPayload($Stage, [IO.FileStream]$InputHandle, $Receipt) {
+    if ($Receipt.file -cnotin @('wang.exe', 'wang_host.dll')) { throw 'Unexpected MSI staged payload name' }
+    $dir = Assert-WangMsiOwnedStage $Stage
+    $path = Join-Path $dir.FullName $Receipt.file
+    $dest = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $Stage.Files.Add($path)
+        $InputHandle.Position = 0
+        $InputHandle.CopyTo($dest)
+        $dest.Flush($true)
+    } finally {
+        $dest.Dispose()
+    }
+    # WiX can read the staged payload. The lock rejects writes and deletion
+    # through the entire bind; verify bytes while holding that same lock.
+    $verified = Get-Item -LiteralPath $path -Force
+    if ($verified -isnot [IO.FileInfo] -or $verified.FullName -ine $path -or
+        ($verified.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'MSI staged payload is not the owned normal file'
+    }
+    $seal = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $locked = $false
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $digest = [BitConverter]::ToString($sha.ComputeHash($seal)).Replace('-', '') }
+        finally { $sha.Dispose() }
+        if ($digest -cne $Receipt.sha256) { throw 'MSI staged payload bytes differ from the checked stream' }
+        $Stage.Locks.Add($seal)
+        $locked = $true
+    } finally {
+        if (!$locked) { $seal.Dispose() }
+    }
+}
+
+function Remove-WangMsiOwnedStage($Stage) {
+    foreach ($seal in $Stage.Locks) { $seal.Dispose() }
+    $dir = Assert-WangMsiOwnedStage $Stage
+    foreach ($path in $Stage.Files) {
+        $file = Get-Item -LiteralPath $path -Force
+        if ($file -isnot [IO.FileInfo] -or $file.FullName -ine $path -or
+            $file.Directory.FullName -ine $dir.FullName -or
+            $file.Name -cnotin @('wang.exe', 'wang_host.dll') -or
+            ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Refusing to remove a changed MSI staged payload path'
+        }
+        [IO.File]::Delete($file.FullName)
+    }
+    [IO.Directory]::Delete($dir.FullName, $false)
 }
 
 $repo = Split-Path -Parent $PSScriptRoot
 Push-Location $repo
+$payloadStreams = $null
+$stage = $null
+$operationError = $null
 try {
 
     if ($PreflightOnly -and ([string]::IsNullOrWhiteSpace($SourceDir) -or [string]::IsNullOrWhiteSpace($Version))) {
@@ -85,9 +187,10 @@ try {
         throw "MSI source directory not found: $SourceDir; build for $target or pass -SourceDir"
     }
     $source = (Resolve-Path -LiteralPath $SourceDir).ProviderPath
+    if (!$PreflightOnly) { $payloadStreams = [System.Collections.Generic.List[IO.FileStream]]::new() }
     $payloads = @(
-        Read-WangMsiPayload (Join-Path $source "wang.exe") $machine $false
-        Read-WangMsiPayload (Join-Path $source "wang_host.dll") $machine $true
+        Read-WangMsiPayload (Join-Path $source "wang.exe") $machine $false $payloadStreams
+        Read-WangMsiPayload (Join-Path $source "wang_host.dll") $machine $true $payloadStreams
     )
     if ($PreflightOnly) {
         [ordered]@{
@@ -168,12 +271,21 @@ try {
     $name = "wang-$Version-$target.msi"
     $out = Join-Path $OutDir $name
 
+    if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        throw 'A local user profile is required for MSI payload staging'
+    }
+    $stage = New-WangMsiStage (Join-Path $env:LOCALAPPDATA 'Temp')
+    for ($index = 0; $index -lt $payloads.Count; $index++) {
+        Copy-WangMsiSealedPayload $stage $payloadStreams[$index] $payloads[$index]
+    }
+    $binderSource = (Assert-WangMsiOwnedStage $stage).FullName
+
     $wixArgs = @()
     $wixArgs += @(
         "build",
         "-arch", $Arch,
         "-d", "Version=$Version",
-        "-d", "SourceDir=$source",
+        "-d", "SourceDir=$binderSource",
         "deploy\wang.msi.wxs",
         "-o", $out
     )
@@ -183,6 +295,18 @@ try {
     $size = (Get-Item -LiteralPath $out).Length
     "{0} ({1:N2} MB)" -f $out, ($size / 1MB)
 }
+catch {
+    $operationError = $_
+    throw
+}
 finally {
-    Pop-Location
+    try {
+        foreach ($stream in $payloadStreams) { $stream.Dispose() }
+        if ($null -ne $stage) { Remove-WangMsiOwnedStage $stage }
+    } catch {
+        if ($null -eq $operationError) { throw }
+        Write-Warning ("Could not clean owned MSI input staging: " + $_.Exception.Message)
+    } finally {
+        Pop-Location
+    }
 }
