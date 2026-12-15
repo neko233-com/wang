@@ -7,6 +7,7 @@ use crate::{Span, Value};
 
 mod closing;
 mod resume;
+mod sleep;
 
 const ROUTES: &str = r#"
 fn signal() -> Channel<int64> {

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use crate::ast::{Expr, ExprId, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::ir::{executable_body, Body, Call, CallTarget, ConstructorPlan, FieldPlan, Inputs, Statement};
+use crate::types::IntTy;
 use crate::Type;
 
 const MAX_DEPTH: usize = 96;
@@ -17,8 +18,15 @@ enum Mode {
     // Both actual cold initialization and synchronous helpers of a frame
     // have no propagated ordinary authority. Neither may create Task work.
     NoProducer,
-    Owned,
+    Root,
+    Worker,
     Frame(Option<ExprId>),
+}
+
+impl Mode {
+    fn admits_ordinary(self) -> bool {
+        matches!(self, Self::Root | Self::Worker)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,7 +66,7 @@ impl<'p> Eligibility<'p> {
                 pass.expr(init, Mode::NoProducer, 0)?;
             }
         }
-        pass.function(entry, Mode::Owned, 0)?;
+        pass.function(entry, Mode::Root, 0)?;
         Ok(Self { project, entry })
     }
 
@@ -217,7 +225,7 @@ impl<'p> Pass<'p> {
         for operand in call.operands() {
             self.expr(operand, mode, depth)?;
         }
-        let inline = if mode == Mode::Owned { Mode::Owned } else { Mode::NoProducer };
+        let inline = if mode.admits_ordinary() { mode } else { Mode::NoProducer };
         match call.target {
             CallTarget::Function { module, name, is_extern: false }
             | CallTarget::Extension { module, name, .. } => {
@@ -240,14 +248,29 @@ impl<'p> Pass<'p> {
     fn builtin(&mut self, name: &str, source: &Expr, args: &[Expr], mode: Mode, depth: usize) -> Proof {
         match name {
             "Http.Serve" => Err(Declined::Reentry),
+            "Time.SleepMs" => {
+                let [ms] = args else { return Err(Declined::Identity); };
+                if mode != Mode::Worker {
+                    return Err(Declined::Opaque);
+                }
+                // Call::lower resolved the builtin and all actual operands
+                // have already passed the same effect walk. SleepMs settles
+                // its argument (including literals) to checked signed i32.
+                if self.project.types.get(ms.id as usize) != Some(&Type::Int(IntTy::I32))
+                    || self.project.types.get(source.id as usize) != Some(&Type::Void)
+                {
+                    return Err(Declined::Identity);
+                }
+                Ok(())
+            }
             "Task.AfterMs" => match (mode, args) {
-                (Mode::Owned, [_]) => Ok(()),
+                (Mode::Root | Mode::Worker, [_]) => Ok(()),
                 (Mode::Frame(Some(site)), [_]) if site == source.id => Ok(()),
                 _ => Err(Declined::UnownedProducer),
             },
             "Task.Launch" | "Task.LaunchScoped" | "Task.LaunchWith"
             | "Task.LaunchFallible" | "Task.LaunchResumable" => {
-                if mode != Mode::Owned {
+                if !mode.admits_ordinary() {
                     return Err(Declined::UnownedProducer);
                 }
                 let target_index = usize::from(name == "Task.LaunchWith");
@@ -284,7 +307,7 @@ impl<'p> Pass<'p> {
                     };
                     self.function(f, Mode::Frame(producer), depth)
                 } else {
-                    self.function(f, Mode::Owned, depth)
+                    self.function(f, Mode::Worker, depth)
                 }
             }
             // Canonical VM operations known not to enter another Wang body or
