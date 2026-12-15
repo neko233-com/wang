@@ -1,0 +1,80 @@
+fn widen(left: int8, right: int8) -> int64 {
+    return left + right;
+}
+
+fn staged(left: int8, right: int8) -> int64 {
+    let sum = left + right;
+    return sum;
+}
+
+fn difference(left: int16, right: int16) -> int64 {
+    let value: int64 = left - right;
+    return value;
+}
+
+fn product(left: uint16, right: uint16) -> uint64 {
+    return left * right;
+}
+
+fn quotient(left: int8, right: int8) -> int64 {
+    return left / right;
+}
+
+fn residual(left: int32, right: int32) -> int64 {
+    return left % right;
+}
+
+fn nested(left: int8, right: int8, extra: int64) -> int64 {
+    return (left + right) + extra;
+}
+
+fn argument(left: uint8, right: uint8) -> uint64 {
+    return unsigned_echo(left + right);
+}
+
+fn unsigned_echo(value: uint64) -> uint64 {
+    return value;
+}
+
+fn asymmetric(left: int8, right: int16) -> int64 {
+    return left + right;
+}
+
+fn explicitly_wide(left: int8, right: int8) -> int64 {
+    return (left as int64) + right;
+}
+
+fn contextual(left: int8) -> int64 {
+    return left + 1;
+}
+
+fn high_word(left: uint8) -> uint64 {
+    return left + 18446744073709551615;
+}
+
+@test
+fn integer_width_survives_consumers() {
+    AssertEq(widen(127, 1), -128);
+    AssertEq(widen(127, 1), staged(127, 1));
+    AssertEq(difference(-32768, 1), 32767);
+    AssertEq(product(256, 256), 0);
+    AssertEq(quotient(-128, -1), -128);
+    AssertEq(residual(-7, 3), -1);
+    AssertEq(nested(127, 1, 1), -127);
+    AssertEq(nested(127, 1, 256), 128);
+    AssertEq(asymmetric(127, 1), 128);
+    AssertEq(asymmetric(1, 32767), -32768);
+    AssertEq(argument(255, 1), 0);
+    AssertEq(explicitly_wide(127, 1), 128);
+    AssertEq(contextual(127), 128);
+    AssertEq(high_word(1), 0);
+}
+
+fn main() {
+    integer_width_survives_consumers();
+    Io.Println(widen(127, 1));
+    Io.Println(difference(-32768, 1));
+    Io.Println(product(256, 256));
+    Io.Println(nested(127, 1, 1));
+    Io.Println(explicitly_wide(127, 1));
+}
