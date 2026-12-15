@@ -436,9 +436,17 @@ impl CheckedTaskLeafLink {
 }
 
 #[derive(Clone, Debug)]
+struct CheckedTaskLeafSite {
+    worker: String,
+    link: CheckedTaskLeafLink,
+    target: ExprId,
+    boolean: Option<ExprId>,
+}
+
+#[derive(Clone, Debug)]
 pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
-    checked_task_leaf_sites: std::collections::BTreeMap<ExprId, (String, CheckedTaskLeafLink)>,
+    checked_task_leaf_sites: std::collections::BTreeMap<ExprId, CheckedTaskLeafSite>,
     byte_growth: HashMap<ExprId, crate::ownership::ByteGrowth>,
     tcp_send_windows: HashMap<ExprId, crate::ownership::TcpSendWindow>,
     direct_tcp_receives: HashSet<ExprId>,
@@ -517,12 +525,45 @@ impl CheckedProject {
 
     /// Exact resolved launch site, with its checked worker and linkage.
     pub fn checked_task_leaf(&self, site: ExprId) -> Option<(&str, CheckedTaskLeafLink)> {
-        self.checked_task_leaf_sites.get(&site).map(|(worker, link)| (worker.as_str(), *link))
+        self.checked_task_leaf_sites.get(&site).map(|proof| (proof.worker.as_str(), proof.link))
     }
 
     /// Names used for checked return edges, not authority for any particular launch.
     pub fn checked_task_leaf_workers(&self) -> impl Iterator<Item = (&str, CheckedTaskLeafLink)> {
-        self.checked_task_leaf_sites.values().map(|(worker, link)| (worker.as_str(), *link))
+        self.checked_task_leaf_sites.values().map(|proof| (proof.worker.as_str(), proof.link))
+    }
+
+    /// Keep the pre-existing hosted refusal limited to the original nullary cohort.
+    #[doc(hidden)]
+    pub fn has_nullary_checked_task_leaf(&self, link: CheckedTaskLeafLink) -> bool {
+        self.checked_task_leaf_sites.values().any(|proof| proof.link == link && proof.boolean.is_none())
+    }
+
+    /// Bind the existing executor inputs to one frontend certificate, including
+    /// the captured operand. The caller still provides its original arguments.
+    #[doc(hidden)]
+    pub fn checked_task_leaf_call(
+        &self, site: ExprId, builtin: &str, args: &[Expr],
+    ) -> Option<(&str, CheckedTaskLeafLink)> {
+        let proof = self.checked_task_leaf_sites.get(&site)?;
+        let (target, captured) = args.split_first()?;
+        if builtin != proof.link.builtin() || target.id != proof.target {
+            return None;
+        }
+        let Res::FnRef { module, name } = self.resolutions.get(target.id as usize)? else {
+            return None;
+        };
+        let worker = self.functions.get(&proof.worker)?;
+        if worker.module != *module || worker.name != *name || worker.key != proof.worker {
+            return None;
+        }
+        match (proof.boolean, captured, worker.params.as_slice()) {
+            (None, [], []) => {}
+            (Some(id), [capture], [(_, Type::Bool)]) if capture.id == id
+                && self.types.get(id as usize) == Some(&Type::Bool) => {}
+            _ => return None,
+        }
+        Some((&proof.worker, proof.link))
     }
 
     /// The full checked order, before optional native pruning or VM hot-slot preservation.
@@ -719,13 +760,16 @@ pub(crate) fn check_with_watch_bodies(
         Err(diagnostics) => return Err(diagnostics),
     }
     let mut checked_leaves = HashMap::new();
-    for (site, key, link) in checked_task_leaf_candidates {
-        let proved = *checked_leaves.entry(key.clone()).or_insert_with(|| {
-            project.functions.get(&key)
-                .is_some_and(|worker| crate::checked_task_leaf::check(&project, worker))
+    for (site, proof) in checked_task_leaf_candidates {
+        let Some(worker) = project.functions.get(&proof.worker) else { continue };
+        if worker.params.len() != usize::from(proof.boolean.is_some()) {
+            continue;
+        }
+        let proved = *checked_leaves.entry(proof.worker.clone()).or_insert_with(|| {
+            crate::checked_task_leaf::check(&project, worker)
         });
         if proved {
-            project.checked_task_leaf_sites.insert(site, (key, link));
+            project.checked_task_leaf_sites.insert(site, proof);
         }
     }
     for decl in project.packed_records.declarations.values() {
@@ -821,7 +865,7 @@ struct Checker {
     resume_roots: Vec<crate::scoped_failure::Root>,
     resume_target_operands: std::collections::BTreeSet<ExprId>,
     deferred_async_deadlines: Vec<(ExprId, usize, Span)>,
-    checked_task_leaf_candidates: Vec<(ExprId, String, CheckedTaskLeafLink)>,
+    checked_task_leaf_candidates: Vec<(ExprId, CheckedTaskLeafSite)>,
     byte_growth_requests: Vec<(ExprId, usize, Span)>,
     tcp_send_window_requests: Vec<(ExprId, usize, Span)>,
     direct_tcp_receives: HashSet<ExprId>,
@@ -4507,10 +4551,25 @@ impl Checker {
         if self.in_global_init || self.async_depth != 0 {
             return;
         }
-        if let [target] = args {
-            if let Some(Res::FnRef { module, name }) = self.resolutions.get(target.id as usize) {
-                self.checked_task_leaf_candidates.push((id, format!("m{module}::{name}"), link));
+        let (target, boolean) = match args {
+            [target] => (target, None),
+            [target, capture] if matches!(&target.kind, ExprKind::Ident(_))
+                && self.types.get(capture.id as usize) == Some(&Type::Bool) => {
+                let supported = match &capture.kind {
+                    ExprKind::Bool(_) => true,
+                    ExprKind::Ident(name) => matches!(self.resolutions.get(capture.id as usize), Some(Res::None))
+                        && self.lookup_local(name).is_some_and(|local| !local.mutable && local.ty == Type::Bool),
+                    _ => false,
+                };
+                if !supported { return }
+                (target, Some(capture.id))
             }
+            _ => return,
+        };
+        if let Some(Res::FnRef { module, name }) = self.resolutions.get(target.id as usize) {
+            self.checked_task_leaf_candidates.push((id, CheckedTaskLeafSite {
+                worker: format!("m{module}::{name}"), link, target: target.id, boolean,
+            }));
         }
     }
 

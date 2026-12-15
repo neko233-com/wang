@@ -284,10 +284,11 @@ impl<'p> Pass<'p> {
                     return Err(Declined::Opaque);
                 }
                 let f = self.named(*module, worker, captured.len())?;
-                if let Some((key, linkage)) = self.project.checked_task_leaf(source.id) {
-                    if f.key != key || name != linkage.builtin() || !captured.is_empty() {
-                        return Err(Declined::Identity);
-                    }
+                if self.project.checked_task_leaf(source.id).is_some()
+                    && !self.project.checked_task_leaf_call(source.id, name, args)
+                        .is_some_and(|(key, _)| f.key == key)
+                {
+                    return Err(Declined::Identity);
                 }
                 if name == "Task.LaunchResumable" {
                     let plan = self.project.continuation(&f.key).filter(|plan| {

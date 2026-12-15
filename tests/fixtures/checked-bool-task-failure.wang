@@ -1,0 +1,35 @@
+fn apply_rule(enabled: bool) {
+    Assert(enabled);
+    Io.Println("rule applied");
+}
+
+fn parent(enabled: bool) {
+    let child = Task.LaunchScoped(apply_rule, enabled);
+    Assert(!child.Join());
+    Assert(child.IsDone());
+    Assert(child.IsFailed());
+    Assert(!child.IsCancelled());
+}
+
+fn main() {
+    let disabled: bool = false;
+    let ruled_out = Task.Launch(apply_rule, disabled);
+    Assert(!ruled_out.Join());
+    Assert(ruled_out.IsDone());
+    Assert(ruled_out.IsFailed());
+    Assert(!ruled_out.IsCancelled());
+    Io.Println("rule not applied");
+
+    let owner = Task.Launch(parent, disabled);
+    Assert(!owner.Join());
+    Assert(owner.IsDone());
+    Assert(owner.IsFailed());
+    Assert(!owner.IsCancelled());
+    Io.Println("parent saw failure");
+
+    let accepted = Task.Launch(apply_rule, true);
+    Assert(accepted.Join());
+    Assert(accepted.IsCompleted());
+    Assert(!accepted.IsFailed());
+    Io.Println("caller continued");
+}
