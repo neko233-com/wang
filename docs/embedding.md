@@ -188,9 +188,25 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 
 - **引擎状态相互隔离**：全局表、函数表、宿主注册表、输出缓冲、错误回调和值表全部挂在各自的 `WangEngine*` 上；同一份已加载的库只共享不回绕的值句柄编号分配，不共享值。一份解释器实例非线程安全，宿主仍应按线程绑定，不能在回调中重入同一引擎。core 的 channel / task / logger 注册表不属于引擎实例状态。
 - **domain reload**：`wang_embed_shutdown` 彻底释放实例；之后 `wang_embed_init` 的新实例看不到旧实例的全局、热变量与函数（测试 `domain_reload_drops_old_state`）。
-- **字符串边界**：所有跨边界字符串为指针 + 长度，不依赖 NUL 结尾；返回字符串由引擎持有，在下一次同句柄调用前有效。
+- **字符串边界**：`WangValue.s_len` 是 UTF-8 字节数，零长度表示空串，其间可以含零字节。返回字符串由引擎持有，须在同一引擎下一次调用或销毁前复制。回调中的诊断与实参仅在回调期间借用。记录 API 的名称一律使用显式长度。旧源码、名称、键和 `sandbox_root` 入参在非空指针配零长度时按 C 字符串读，`allowed_modules` 的每个元素也须以 NUL 结尾。
 - **错误传播**：编译 / 运行 / 绑定失败返回结构化错误码；诊断经 `WangErrorCb` 回调给出 `code / module / path / message` 字段。同输入同诊断，确定性可复现；不靠 panic 冒泡跨边界。
-- **值映射**：标量与字符串直接走 `WangValue`；容器（array/list/map/set/queue）与 class 实例经不透明句柄 `wang_value_handle_t` 跨边界（引擎注册表持有克隆，宿主用完必须 `wang_embed_value_release`）。json、fn 引用仍返回 `WANG_ERR_UNSUPPORTED_VALUE`，不做隐式扁平化。
+- **值映射**：标量与字符串直接走 `WangValue`；容器（array/list/map/set/queue）与 class 实例经不透明句柄 `wang_value_handle_t` 跨边界（引擎注册表持有克隆，宿主用完必须 `wang_embed_value_release`）。当前实现把顶层 JSON 也标为 `OBJ` 并登记不透明结果，不提供 JSON 内部布局；嵌套 JSON 不能显式 retain。函数引用不支持直接映射。
+
+**C 宿主先握手。** 新宿主要求加载与头文件配套的库，使用以下入口；如果动态查找时找不到符号，不自动降级。传入宿主编译时的常量，不能把 DLL 报告的版本号原样传回。版本号与 .wanglib 的 ABI、WNGR1 记录版本彼此独立。
+
+```c
+WangConfig cfg = {0};
+WangEngine *engine = NULL;
+int32_t status = wang_embed_init_checked(
+    WANG_EMBED_ABI_VERSION, sizeof(WangConfig), sizeof(WangValue),
+    sizeof(WangError), &cfg, &engine);
+if (status == WANG_OK) {
+    /* 使用 engine。 */
+    wang_embed_shutdown(engine);
+}
+```
+
+版本或任一大小不符时先返回 10，不读配置、不调用回调、不创建实例，也不写入输出槽。布局匹配时，配置或输出指针为空返回 1。须使用自然对齐的有效配置和独立可写输出槽，不用已有引擎的唯一引用接收新实例。大小检查不能识别同尺寸的字段重排、无效指针、调用约定或其它可选导出的存在。老入口 `wang_embed_init` 不做握手；既有 C# 包装单独在创建前检查版本。详见[独立 C 宿主](../tests/embed-checked-abi.c)。
 
 **`wang_embed_call` 入参。** 传入实际声明的参数个数；`args == NULL` 时 `argc` 必须为 0。已可解码的标量按以下通道传递，不做跨通道隐式转换。原先依赖错误参数个数、错误标签或超宽整数的宿主应修正调用端，无需更新 ABI 布局或版本。
 
@@ -228,7 +244,8 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | 函数 | 入参 | 返回 | 状态 |
 |---|---|---|---|
 | `wang_embed_abi_version()` | — | `uint32` ABI 版本 | `[implemented]` |
-| `wang_embed_init(cfg)` | `const WangConfig*`（可为 null） | `WangEngine*`；配置非法返回 null | `[implemented]` |
+| `wang_embed_init_checked(version, config_size, value_size, error_size, cfg, out)` | `uint32_t`、三个 `size_t`、`const WangConfig*`、`WangEngine**` | 状态码，成功时交付一个须关闭的独立实例 | `[implemented]` 新增 v1 符号 |
+| `wang_embed_init(cfg)` | `const WangConfig*` | 未协商版本的旧入口；空配置指针返回 null | `[implemented]` |
 | `wang_embed_shutdown(engine)` | `WangEngine*` | void；彻底释放，可再次 init | `[implemented]` |
 | `wang_embed_eval(engine, src, src_len, out)` | 源码字节段；`WangValue* out`（可空） | `int32` 状态码；`out` 接 `main` 返回值 | `[implemented]` |
 | `wang_embed_load_bytecode(engine, buf, len)` | `.wanglib` 归档镜像字节段 | `int32` 状态码 | `[implemented]` |
@@ -249,10 +266,11 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | 3 | `WANG_ERR_COMPILE` | 解析 / 类型检查失败 |
 | 4 | `WANG_ERR_RUNTIME` | 执行期错误；含热更 schema 不兼容回滚 |
 | 5 | `WANG_ERR_NO_FUNCTION` | 模块不存在、模块短名有歧义或函数不存在 |
-| 6 | `WANG_ERR_UNSUPPORTED_VALUE` | 跨边界值类型不可映射（容器 / 实例 / fn 引用） |
+| 6 | `WANG_ERR_UNSUPPORTED_VALUE` | 跨边界值或签名不支持（例如函数引用、内联 Option/Result 签名） |
 | 7 | `WANG_ERR_BLOCKING` | 单线程模式下拒绝阻塞宿主线程的调用（预留） |
 | 8 | `WANG_ERR_UNKNOWN` | 其他内部失败（包括值句柄的编号耗尽） |
 | 9 | `WANG_ERR_STALE_HANDLE` | 给存活引擎传了已释放的值句柄、另一个引擎的值句柄或旧引擎遗留的值句柄 |
+| 10 | `WANG_ERR_ABI_MISMATCH` | 新初始化入口拒绝所请求的嵌入 ABI 版本或结构体大小 |
 
 ### 6.4 `WangConfig` 字段
 

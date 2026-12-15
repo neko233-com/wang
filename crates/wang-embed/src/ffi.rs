@@ -44,7 +44,42 @@ pub extern "C" fn wang_embed_abi_version() -> u32 {
     WANG_EMBED_ABI_VERSION
 }
 
-/// Construct a new isolated engine. Returns null on an invalid config.
+/// Admit a C host before inspecting any ABI-dependent storage. This is an
+/// additive v1 symbol, unrelated to the archive ABI and record wire format.
+///
+/// # Safety
+/// Supply a valid, initialized config and its referenced data, and a separate
+/// aligned, writable engine-pointer slot. Success transfers one engine to the
+/// caller; release it once with `wang_embed_shutdown`. No error changes `*out`.
+#[no_mangle]
+pub unsafe extern "C" fn wang_embed_init_checked(
+    expected_abi: u32,
+    config_size: usize,
+    value_size: usize,
+    error_size: usize,
+    cfg: *const WangConfig,
+    out: *mut *mut WangEngine,
+) -> i32 {
+    if expected_abi != WANG_EMBED_ABI_VERSION
+        || config_size != std::mem::size_of::<WangConfig>()
+        || value_size != std::mem::size_of::<WangValue>()
+        || error_size != std::mem::size_of::<crate::abi::WangError>()
+    {
+        return WangStatus::AbiMismatch.as_i32();
+    }
+    if cfg.is_null() || out.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let engine = wang_embed_init(cfg);
+    if engine.is_null() {
+        return WangStatus::Invalid.as_i32();
+    }
+    // SAFETY: the caller owns this separate output slot.
+    unsafe { *out = engine };
+    WangStatus::Ok.as_i32()
+}
+
+/// Legacy construction without ABI negotiation; null config returns null.
 #[no_mangle]
 pub extern "C" fn wang_embed_init(cfg: *const WangConfig) -> *mut WangEngine {
     if cfg.is_null() {
