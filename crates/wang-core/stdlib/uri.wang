@@ -69,15 +69,35 @@ pub class Decoded {
     value: string;
 }
 
+// The caller owns data, and only this window is part of the component.
+// Check the full escape syntax before allocating decoded storage. This
+// also keeps bad_escape ahead of invalid_utf8 within the same component.
+fn decoded_size(data: bytes, start: int32, end: int32) -> int32 {
+    var i = start;
+    var size: int32 = 0;
+    while (i < end) {
+        if ((data[i] as int32) == 37) {
+            if (octet(data, i, end) < 0) { return -1; }
+            i += 3;
+        } else {
+            i += 1;
+        }
+        size += 1;
+    }
+    return size;
+}
+
 fn decode(data: bytes, start: int32, end: int32, plus: bool) -> Decoded {
-    let result = Bytes.New(end - start);
+    let size = decoded_size(data, start, end);
+    if (size < 0) { return new Decoded { ok: false, code: "bad_escape", value: "" }; }
+    let result = Bytes.New(size);
     var i = start;
     var j: int32 = 0;
+    // data is the private source snapshot and cannot change between passes.
     while (i < end) {
         var c = data[i] as int32;
         if (c == 37) {
             c = octet(data, i, end);
-            if (c < 0) { return new Decoded { ok: false, code: "bad_escape", value: "" }; }
             i += 2;
         } else if (plus && c == 43) {
             c = 32;
@@ -86,11 +106,10 @@ fn decode(data: bytes, start: int32, end: int32, plus: bool) -> Decoded {
         j += 1;
         i += 1;
     }
-    let decoded = result.Slice(0, j);
-    if (!utf8.valid(decoded)) {
+    if (!utf8.valid(result)) {
         return new Decoded { ok: false, code: "invalid_utf8", value: "" };
     }
-    return new Decoded { ok: true, code: "", value: decoded.AsString() };
+    return new Decoded { ok: true, code: "", value: result.AsString() };
 }
 
 pub fn unescape(text: string) -> Decoded {
