@@ -47,7 +47,7 @@ fn nested_signed_owner_range_other_width_or_third_level_gains_no_plan() {
 fn nested_signed_owner_range_emits_exact_cleanup_for_inner_jump_and_result() {
     use cranelift_codegen::dominator_tree::DominatorTree;
     use cranelift_codegen::flowgraph::ControlFlowGraph;
-    use cranelift_codegen::ir::{ExternalName, Function, Inst, InstructionData, Opcode, ValueDef};
+    use cranelift_codegen::ir::{Block, ExternalName, Function, Inst, InstructionData, Opcode, ValueDef};
 
     let build = in_memory_build(FIXTURE);
     let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
@@ -85,9 +85,11 @@ fn nested_signed_owner_range_emits_exact_cleanup_for_inner_jump_and_result() {
     let own_op = |i, op| callees(i) == Some(own)
         && matches!(dfg.insts[definition(dfg.inst_args(i)[0])],
             InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } if imm.bits() == op);
-    let exact_origins = |v, leaves: &[Value]| {
+    let exact_origins_from = |v, leaves: &[Value], within: Option<Block>| {
         // A reachable header phi may carry itself. All reachable leaves must
-        // be real lexical owner values, and each phi must reach such a leaf.
+        // be actual owner values, and each phi must reach such a leaf.
+        // For an iteration owner, also reject transport through a block
+        // outside the dominating acquisition, including the prior iteration.
         let mut pending = vec![v];
         let mut seen = HashSet::new();
         let mut edges = Vec::new();
@@ -96,8 +98,14 @@ fn nested_signed_owner_range_emits_exact_cleanup_for_inner_jump_and_result() {
             let v = dfg.resolve_aliases(v);
             if !seen.insert(v) || anchored.contains(&v) { continue; }
             let ValueDef::Param(block, slot) = dfg.value_def(v) else { return false; };
+            if within.is_some_and(|region| !dom.dominates(region, block, &f.layout)) {
+                return false;
+            }
             let mut any = false;
             for pred in cfg.pred_iter(block).filter(|p| dom.is_reachable(p.block)) {
+                if within.is_some_and(|region| !dom.dominates(region, pred.block, &f.layout)) {
+                    return false;
+                }
                 let mut matched = false;
                 for edge in dests(pred.inst) {
                     if edge.block(&dfg.value_lists) != block { continue; }
@@ -121,6 +129,7 @@ fn nested_signed_owner_range_emits_exact_cleanup_for_inner_jump_and_result() {
             if anchored.len() == n { return seen.is_subset(&anchored); }
         }
     };
+    let exact_origins = |v, leaves: &[Value]| exact_origins_from(v, leaves, None);
     let all: Vec<_> = f.layout.blocks().filter(|&b| dom.is_reachable(b))
         .flat_map(|b| f.layout.block_insts(b)).collect();
     let calls = |id| all.iter().copied().filter(|&i| callees(i) == Some(id)).collect::<Vec<_>>();
@@ -193,9 +202,12 @@ fn nested_signed_owner_range_emits_exact_cleanup_for_inner_jump_and_result() {
     assert!(dom.dominates(*replacement, *invocation, &f.layout));
     let value = |i| dfg.inst_results(i)[0];
     let initial = value(*root);
-    let row = value(*row);
-    let item = value(*item);
     let current = value(*replacement);
+    let this_iteration = |handle, allocation: Inst, egress: Block| {
+        let block = block_of(allocation);
+        dom.dominates(allocation, f.layout.last_inst(egress).unwrap(), &f.layout)
+            && exact_origins_from(handle, &[value(allocation)], Some(block))
+    };
 
     let result = f.layout.last_inst(block_of(*invocation)).unwrap();
     let edges = targets(result);
@@ -205,7 +217,12 @@ fn nested_signed_owner_range_emits_exact_cleanup_for_inner_jump_and_result() {
         && !dom.dominates(*err, block_of(outer_latch), &f.layout));
     let releases = |block| f.layout.block_insts(block).filter(|&i| own_op(i, 222))
         .map(|i| dfg.resolve_aliases(dfg.inst_args(i)[1])).collect::<Vec<_>>();
-    assert_eq!(releases(*err), [item, row, current]);
+    let err_drops = releases(*err);
+    let [err_item, err_row, err_root] = err_drops.as_slice()
+        else { panic!("Err must release exactly item, row, and the replaced root") };
+    assert!(this_iteration(*err_item, *item, *err));
+    assert!(this_iteration(*err_row, *row, *err));
+    assert_eq!(*err_root, current);
 
     let inner_step = block_of(inner_latch);
     let inner_preds: Vec<_> = cfg.pred_iter(inner_step).filter(|p| dom.is_reachable(p.block)).collect();
@@ -213,7 +230,9 @@ fn nested_signed_owner_range_emits_exact_cleanup_for_inner_jump_and_result() {
     let mut continues = 0;
     for pred in inner_preds {
         assert_eq!(targets(pred.inst), [inner_step]);
-        assert_eq!(releases(pred.block), [item]);
+        let drops = releases(pred.block);
+        let [item_edge] = drops.as_slice() else { panic!("inner latch edge must drop only the item") };
+        assert!(this_iteration(*item_edge, *item, pred.block));
         if !dom.dominates(*ok, pred.block, &f.layout) { continues += 1; }
     }
     assert_eq!(continues, 1);
@@ -223,13 +242,17 @@ fn nested_signed_owner_range_emits_exact_cleanup_for_inner_jump_and_result() {
     let [exit] = inner_breaks.as_slice() else { panic!("one checked break to inner exit") };
     assert!(dom.dominates(*ok, exit.block, &f.layout));
     assert_eq!(targets(exit.inst), [inner_exit]);
-    assert_eq!(releases(exit.block), [item]);
+    let break_drops = releases(exit.block);
+    let [break_item] = break_drops.as_slice() else { panic!("inner break must drop only the item") };
+    assert!(this_iteration(*break_item, *item, exit.block));
 
     assert_eq!(releases(block_of(outer_latch)), Vec::<Value>::new());
     let outer_preds: Vec<_> = cfg.pred_iter(block_of(outer_latch)).filter(|p| dom.is_reachable(p.block)).collect();
     let [row_end] = outer_preds.as_slice() else { panic!("one normal row cleanup") };
     assert!(dom.dominates(inner_exit, row_end.block, &f.layout));
-    assert_eq!(releases(row_end.block), [row]);
+    let row_drops = releases(row_end.block);
+    let [last_row] = row_drops.as_slice() else { panic!("outer latch edge must drop only the row") };
+    assert!(this_iteration(*last_row, *row, row_end.block));
 
     let carried = [initial, current];
     let outer_cancel_drops = releases(outer_cancel);
@@ -238,7 +261,7 @@ fn nested_signed_owner_range_emits_exact_cleanup_for_inner_jump_and_result() {
     let inner_cancel_drops = releases(inner_cancel);
     let [cancel_row, inner_root] = inner_cancel_drops.as_slice()
         else { panic!("inner poll sees the row but precedes item allocation") };
-    assert_eq!(*cancel_row, row);
+    assert!(this_iteration(*cancel_row, *row, inner_cancel));
     assert!(exact_origins(*inner_root, &carried));
     let exits: Vec<_> = all.iter().copied().filter(|&i|
         dfg.insts[i].opcode() == Opcode::Return && dom.dominates(outer_exit, block_of(i), &f.layout)
