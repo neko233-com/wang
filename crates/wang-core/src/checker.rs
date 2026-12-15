@@ -5827,21 +5827,14 @@ impl Checker {
                     _ => Type::Void,
                 }
             }
-            "Sys.SyncAtomI64New" | "Sys.SyncAtomBoolNew" | "Sys.SyncAtomI64Load"
-            | "Sys.SyncAtomI64Store" | "Sys.SyncAtomI64Add" | "Sys.SyncAtomI64Sub"
-            | "Sys.SyncAtomI64Cas" | "Sys.SyncAtomBoolLoad" | "Sys.SyncAtomBoolStore"
-            | "Sys.SyncAtomBoolCas" => {
-                const I: Type = Type::Int(IntTy::I64);
-                const B: Type = Type::Bool;
-                const S: Type = Type::Str;
+            name if name == "Sys.SyncAtomI64New" || name == "Sys.SyncAtomBoolNew"
+                || crate::ir::OrderedAtomicOp::from_builtin(name).is_some() =>
+            {
                 let expected: &[Type] = match name {
-                    "Sys.SyncAtomI64New" => &[I],
-                    "Sys.SyncAtomBoolNew" => &[B],
-                    "Sys.SyncAtomI64Load" | "Sys.SyncAtomBoolLoad" => &[I, S],
-                    "Sys.SyncAtomBoolStore" => &[I, B, S],
-                    "Sys.SyncAtomBoolCas" => &[I, B, B, S],
-                    "Sys.SyncAtomI64Cas" => &[I, I, I, S],
-                    _ => &[I, I, S],
+                    "Sys.SyncAtomI64New" => &[Type::Int(IntTy::I64)],
+                    "Sys.SyncAtomBoolNew" => &[Type::Bool],
+                    _ => crate::ir::OrderedAtomicOp::from_builtin(name)
+                        .expect("resolved ordered atomic signature").signature(),
                 };
                 if args.len() != expected.len() {
                     self.error(module, span, format!(
@@ -5853,8 +5846,7 @@ impl Checker {
                     // the order string or the signed/bool atomic operands.
                     let actual = self.check_expr(arg, None);
                     let Some(ty) = expected.get(index) else { continue };
-                    let valid = actual == *ty
-                        || matches!((ty, &actual), (Type::Int(_), Type::Int(_) | Type::LitInt(_)));
+                    let valid = crate::ir::OrderedAtomicOp::accepts(ty, &actual);
                     if !valid && !actual.is_error() {
                         let message = if *ty == Type::Str {
                             format!("`{name}` requires a concrete `string` memory order, found `{actual}`")

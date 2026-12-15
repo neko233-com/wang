@@ -193,9 +193,15 @@ impl ClTy {
     }
 }
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod ordered_atomic_tests;
+
 /// Maps a `sys.*` builtin to the runtime dispatch opcode and argument count.
 /// The opcodes mirror the `T_SYS_*` enum in `runtime_types.c`.
 fn sys_op(name: &str) -> Option<(i64, usize)> {
+    if let Some(atomic) = wang_core::ir::OrderedAtomicOp::from_builtin(name) {
+        return Some((atomic.opcode(), atomic.signature().len()));
+    }
     Some(match name {
         "Sys.FsNormalize" => (1, 1),
         "Sys.FsJoin" => (2, 2),
@@ -287,15 +293,7 @@ fn sys_op(name: &str) -> Option<(i64, usize)> {
         "Sys.SyncBarrierNew" => (122, 1),
         "Sys.SyncBarrierWait" => (123, 2),
         "Sys.SyncAtomI64New" => (124, 1),
-        "Sys.SyncAtomI64Load" => (125, 2),
-        "Sys.SyncAtomI64Store" => (126, 3),
-        "Sys.SyncAtomI64Add" => (127, 3),
-        "Sys.SyncAtomI64Sub" => (128, 3),
-        "Sys.SyncAtomI64Cas" => (129, 4),
         "Sys.SyncAtomBoolNew" => (130, 1),
-        "Sys.SyncAtomBoolLoad" => (131, 2),
-        "Sys.SyncAtomBoolStore" => (132, 3),
-        "Sys.SyncAtomBoolCas" => (133, 4),
         "Sys.ServerBind" => (200, 1),
         "Sys.ServerStart" => (201, 2),
         "Sys.ServerShutdown" => (202, 2),
@@ -4937,23 +4935,41 @@ impl<'a> AotCompiler<'a> {
             }
             let platform = self.module.isa().triple().operating_system;
             let windows = platform == OperatingSystem::Windows;
-            let win_atomic = windows && matches!(op, 125..=129 | 131..=133);
             let zero = builder.ins().iconst(types::I64, 0);
-            let mut slots = [zero; 4];
+            if windows && wang_core::ir::OrderedAtomicOp::from_builtin(name).is_some() {
+                let program = self.program;
+                let resolved = program.resolutions.get(call_site.id as usize)
+                    .and_then(|res| Call::lower(call_site, res))
+                    .ok_or("AOT missing resolved ordered atomic call")?;
+                let atomic = wang_core::ir::OrderedAtomicCall::checked(resolved, &program.types)?
+                    .ok_or("AOT missing checked ordered atomic call")?;
+                let op = atomic.op();
+                if op.builtin() != name {
+                    return Err("AOT checked ordered atomic builtin mismatch".into());
+                }
+                let mut values = [zero; 3];
+                let mut order = zero;
+                for (i, operand) in atomic.operands().iter().enumerate() {
+                    let value = self.expr(builder, state, operand)?;
+                    let carried = self.coerce_sig_arg(builder, value, types::I64);
+                    if i == op.order_index() {
+                        order = carried;
+                    } else {
+                        values[i] = carried;
+                    }
+                }
+                let dispatch = self.hosted_import("wang_win_atomic", &[types::I64; 5], &[types::I64])?;
+                let opcode = builder.ins().iconst(types::I64, op.opcode());
+                return self
+                    .call_runtime(builder, dispatch, &[opcode, values[0], values[1], values[2], order])
+                    .ok_or_else(|| format!("AOT `{name}` returned no value"));
+            }
+            let mut slots = [zero; 3];
             for (i, arg) in args.iter().enumerate() {
                 let v = self.expr(builder, state, arg)?;
-                if i < 3 || win_atomic {
+                if i < slots.len() {
                     slots[i] = self.coerce_sig_arg(builder, v, types::I64);
                 }
-            }
-            if win_atomic {
-                let order = slots[arity - 1];
-                slots[arity - 1] = zero;
-                let dispatch = self.hosted_import("wang_win_atomic", &[types::I64; 5], &[types::I64])?;
-                let op_value = builder.ins().iconst(types::I64, op);
-                return self
-                    .call_runtime(builder, dispatch, &[op_value, slots[0], slots[1], slots[2], order])
-                    .ok_or_else(|| format!("AOT `{name}` returned no value"));
             }
             // A single switch references every platform feature, so even a
             // clock read used to require file, network and sync imports.

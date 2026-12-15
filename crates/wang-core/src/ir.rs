@@ -11,6 +11,10 @@ mod assertion;
 pub use assertion::{Assertion, AssertionFailure, AssertionInput};
 mod async_call;
 pub(crate) use async_call::AsyncResult;
+mod atomic;
+pub use atomic::{OrderedAtomicCall, OrderedAtomicOp};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use atomic::AtomicAccess;
 mod call;
 mod class_equality;
 pub use class_equality::{
