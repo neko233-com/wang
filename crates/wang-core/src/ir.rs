@@ -66,7 +66,7 @@ pub use crate::layout::ValueFieldKind;
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{
     boolean_integer_bits, canonical_f64_bits, float_remainder, integer_literal_as_float,
-    Division, DivisionResult, DivisorRepair, Float32Arithmetic, Float32Cast, FloatRelation,
+    Division, DivisionResult, DivisorRepair, DyadicFloat64Pow, Float32Arithmetic, Float32Cast, FloatRelation,
     NumericTrap, F64_INFINITY_BITS, F64_MAGNITUDE_BITS, F64_QUIET_NAN_BITS,
 };
 pub use sequence::{

@@ -1,0 +1,7 @@
+## Planned, not yet measured
+
+1. Run a bounded Windows `cargo test --locked --offline -j2 -p wang-core --test dyadic_float64_pow`. The two independent tests use manually specified words and direct non-admission checks, not host pow as an oracle.
+2. Reuse the exact candidate's one default wang.exe for `tests/f2-dyadic-binary64-pow.test.wang`. In private scratch with a finite process deadline, run source, build the archive, link the default native executable, copy and inspect the single-module ABI 2 archive in a source-free directory, then run that archive and the newly linked AMD64 PE. Preserve raw stderr, exits and ownership/cleanup receipts. Only the usual archive informational banner is permitted; all three executions must produce exactly `dyadic binary64 pow passed\n`.
+3. Run only `openspec validate evaluate-dyadic-binary64-pow --strict` and `openspec validate foundation --type spec --strict`.
+
+The Wang fixture passes floats through actual function parameters. Its checked left and right side effects verify once-only ordered evaluation on both the exact and fallback routes. It includes 4^-536 and 4^-537, the minimum-normal transition, a negative least subnormal, ties and below-tie underflow, signed infinities, and both supported bound endpoints. The ordinary fallback controls are 3^2 and a tolerant 4^0.5 check; no bitwise approximation or broader backend identity is required there. No old binary, denied program, or full float/SIMD/platform suite.

@@ -1,0 +1,11 @@
+## Domain and execution
+
+The base word has no fraction bits and its biased exponent field is neither all zero nor all one. The base is then exactly ±2^e with -1022 ≤ e ≤ 1023. Either signed zero as the power means n=0. For a nonzero power, the sign-stripped word must be between the exact binary64 words for 1 and 2048 inclusive. For this interval, shifting the significand right by 41..52 bits gives its integer magnitude, and shifting it back must exactly recover the significand before applying its original sign. This excludes both nonfinite powers and nonzero subnormal powers without a float-to-integer conversion. Subnormal powers-of-two bases intentionally use the fallback.
+
+Calculate k=e*n only after admission (|k| ≤ 2,095,104). Encode normal results with biased exponent k+1023; encode subnormal results with one bit at k+1074 in the closed interval [0, 51]. A power below -1074 rounds to zero, including the exact half-subnormal tie at -1075. A power above 1023 yields infinity. Apply the negative base sign only for an odd n, including when the result is zero or infinite. Constructing the word uses no floating multiply, divide, or change to the current rounding environment.
+
+The Cranelift emitter consumes the same binary64 constants as the Rust evaluator. It decodes an exponent only after raw range admission, using the word for 1 as the safe decode input for signed zero before explicitly choosing the integer zero. It computes the product only after exact significand roundtrip. The variable result shift is clamped to 0..51, independently from the exponent decode shifts bounded to 41..52. It branches around the unchanged runtime call for exact inputs. Both branches see the same already-evaluated left and right values. VM fallback remains its existing powf, AOT fallback remains its existing wang_math_pow symbol.
+
+## Intentional exclusions
+
+The word rule is not a general pow algorithm. Finite non-dyadic or subnormal bases, fractional or larger integer powers, zeros, infinities and NaNs in the base use the old math implementation. Nonfinite powers are also outside this specialization. No new Wang API, C ABI or archive version. No SIMD, hardware floating environment or @Deterministic expansion. Proposed executable proof is default x86-64 Windows only.
