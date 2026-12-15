@@ -102,3 +102,9 @@ Io.Println(samples.Get(1));
 给定唯一活动的写窗口，可以用 `view.CopyWithin(dstStart, srcStart, count)` 将活动粒子向前压紧，或向后移出空间。偏移和数量都是相对于窗口的 `int32` 元素数，先从左到右各求值一次。两个完整范围及实际列表边界全部验证后才访问元素；超出范围返回 `false`，不写数据。合法的零数量和同位置复制不读取或写入元素。
 
 重叠时效果等同于从调用前的源读取，目标之外不改变。复制的是现有 binary32 位，包括符号零、次正规数与已规范化的 NaN；长度、容量和词法借用不变，操作本身不分配临时存储。子窗口活动时仍不能使用父窗口。该操作不替代跨所有者的 `CopyFrom`，也不提供裸地址、通用视图或跨任务共享。见[验证方案](../openspec/changes/copy-within-checked-packed-window/verification.md)。
+
+## 局部有符号行号与无符号标记
+
+用 `List.NewPackedInt32(capacity)` 或 `List.NewPackedUInt32(capacity)` 和明确的 `PackedList<int32>` 或 `PackedList<uint32>` 创建所有者。读写窗口必须使用相同的元素类型。字段按既有四字节小端槽保存；`int32` 读出时保留符号，`uint32` 保留高位而不变成负数。它们不经过浮点转换，原有 float32 数值规则不变。
+
+三种类型合计仍至多两个所有者；同类型的直接别名跟随原所有者扩容。活动窗口存续时不允许通过同一所有者或别名扩容，另一独立列不受限。只有同一元素类型才能 `CopyFrom`，即使槽大小一样也不会隐式解释位。没有任意泛型元素、可传给其他函数的窗口、可逃逸地址、异步借用、装箱或公开 ABI。见[Windows 定向验收方案](../openspec/changes/admit-packed-int32-and-uint32-lanes/verification.md)。

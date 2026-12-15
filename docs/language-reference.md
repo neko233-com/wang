@@ -167,8 +167,8 @@ let shader = r"vec3 p = position;";
 |---|---|
 | `[T]` | 定长风格数组，字面量 `[1, 2, 3]` |
 | `List<T>` | 可变列表，`List.New()` 构造 |
-| [`PackedList<float32>`](packed-float32-list.md) | 局部紧密浮点列表，显式 `let` + `List.NewPackedFloat32(capacity)`，不与普通列表互转 |
-| [`PackedRead<float32>` / `PackedWrite<float32>`](packed-float32-list.md) | 只允许普通同步函数嵌套块中的局部只读 / 独占写窗口，不是可传递的值类型 |
+| [`PackedList<T>`](packed-float32-list.md) | 局部紧密列表；这里只接受 `float32`、`int32` 或 `uint32`，用显式 `let` 和对应的 `List.NewPackedFloat32`、`List.NewPackedInt32` 或 `List.NewPackedUInt32` 建立，不与普通列表互转 |
+| [`PackedRead<T>` / `PackedWrite<T>`](packed-float32-list.md) | 这里只接受 `float32`、`int32` 或 `uint32`，且必须与所有者一致。只允许普通同步函数嵌套块中的局部只读 / 独占写窗口，不是可传递的值类型 |
 | `Map<K, V>` | 键值映射，`Map.New()` 构造 |
 | `Set<T>` | 去重集合，`Set.New()` 构造 |
 | `Queue<T>` | 先进先出队列，`Queue.New()` 构造 |

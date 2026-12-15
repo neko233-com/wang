@@ -1,6 +1,7 @@
 //! A packed span is a checked lexical place, never an expression value.
 use super::*;
 use crate::ir::{PackedLoan, PackedLoanMode, PackedOp, PackedSpanSite, PackedView};
+use super::packed_list::packed_element;
 
 impl Checker {
     pub(super) fn packed_span_error(
@@ -24,12 +25,11 @@ impl Checker {
         if args.is_empty() || self.structs.contains_key(&format!("m{m}::{family}")) {
             return false;
         }
-        if !matches!(args.as_slice(), [element] if matches!(&element.kind,
-            TypeRefKind::Named { module: None, name, args } if name == "float32" && args.is_empty()))
-        {
-            self.packed_span_error(span, mode, "TYPE", format!("expected exactly {family}<float32>"));
+        let Some(element) = packed_element(args) else {
+            self.packed_span_error(span, mode, "TYPE",
+                format!("expected {family}<float32>, {family}<int32> or {family}<uint32>"));
             return true;
-        }
+        };
         let Some(block) = self.packed_region.filter(|_| self.packed_function.is_some()
             && self.scopes.len() > 2 && self.async_depth == 0 && !mutable) else {
             self.packed_span_error(span, mode, "SCOPE",
@@ -67,6 +67,10 @@ impl Checker {
             self.packed_span_error(span, mode, "LOAN", "missing checked packed owner");
             return true;
         };
+        if element != owner.element() {
+            self.packed_span_error(span, mode, "TYPE", "a packed span must retain its owner's exact element type");
+            return true;
+        }
         let active = self.packed_borrows[owner.slot()];
         if let Some(parent) = parent {
             if parent.loan.owner != owner || parent.loan.mode != PackedLoanMode::Write
@@ -87,14 +91,14 @@ impl Checker {
         // If reborrowing, the parent stays active even inside those operands.
         self.check_expr(start, Some(&index));
         self.check_expr(count, Some(&index));
-        self.set_type(base.id, if parent.is_some() { Type::PackedFloat32Write } else { Type::PackedFloat32List });
-        self.set_type(init.id, mode.ty());
+        self.set_type(base.id, if parent.is_some() { element.write() } else { element.list() });
+        self.set_type(init.id, mode.ty(element));
         self.set_res(init.id, Res::Method { name: initializer.into() });
         self.packed_lists.views.insert(init.id, PackedView { loan, binding, base: base.id,
             start: start.id, count: count.id, block, parent: parent.map(|view| view.loan) });
         self.packed_borrows[owner.slot()] = Some(loan);
         self.scopes.last_mut().expect("packed span scope").insert(name.into(), VarInfo {
-            ty: mode.ty(), mutable: false, packed: Some(init.id), class_constructor: None,
+            ty: mode.ty(element), mutable: false, packed: Some(init.id), class_constructor: None,
         });
         true
     }
@@ -121,7 +125,8 @@ impl Checker {
             self.packed_span_error(call.span, mode, "USE", format!("{} only supports {allowed}", mode.label()));
             return Some(Type::Error);
         };
-        let (params, output) = op.signature();
+        let element = loan.owner.element();
+        let (params, output) = op.signature(element);
         if args.len() != params.len() {
             self.packed_span_error(call.span, mode, "USE",
                 format!("{} {name} expects {} argument(s)", mode.label(), params.len()));
@@ -130,7 +135,7 @@ impl Checker {
         for (arg, ty) in args.iter().zip(params) {
             self.check_expr(arg, Some(ty));
         }
-        self.set_type(base.id, mode.ty());
+        self.set_type(base.id, mode.ty(element));
         self.set_res(call.id, Res::Method { name: name.clone() });
         self.packed_lists.span_calls.insert(call.id, PackedSpanSite::lane(loan, base.id, op, args));
         Some(output)
@@ -155,12 +160,16 @@ impl Checker {
                 "CopyFrom requires a named active packed read span from a different local owner");
             return Type::Error;
         };
+        if source.owner.element() != loan.owner.element() {
+            self.packed_span_error(source_expr.span, mode, "COPY", "CopyFrom requires the same packed element type");
+            return Type::Error;
+        }
         let scalar = Type::Int(IntTy::I32);
         for expression in [dst_at, src_at, count] {
             self.check_expr(expression, Some(&scalar));
         }
-        self.set_type(base.id, mode.ty());
-        self.set_type(source_expr.id, PackedLoanMode::Read.ty());
+        self.set_type(base.id, mode.ty(loan.owner.element()));
+        self.set_type(source_expr.id, PackedLoanMode::Read.ty(source.owner.element()));
         self.set_res(call.id, Res::Method { name: PackedSpanSite::COPY_METHOD.into() });
         self.packed_lists.span_calls.insert(call.id, PackedSpanSite::copy(loan, base.id, source,
             source_expr.id, [dst_at.id, src_at.id, count.id]));
@@ -183,7 +192,7 @@ impl Checker {
         for arg in [dst_at, src_at, count] {
             self.check_expr(arg, Some(&scalar));
         }
-        self.set_type(base.id, mode.ty());
+        self.set_type(base.id, mode.ty(loan.owner.element()));
         self.set_res(call.id, Res::Method { name: PackedSpanSite::COPY_WITHIN_METHOD.into() });
         self.packed_lists.span_calls.insert(call.id,
             PackedSpanSite::copy_within(loan, base.id, [dst_at.id, src_at.id, count.id]));

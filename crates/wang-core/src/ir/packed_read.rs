@@ -3,7 +3,7 @@
 use super::{Body, PackedF32, PackedOp, PackedPlace, Statement};
 use crate::ast::{Expr, ExprId, ExprKind};
 use crate::checker::{CheckedProject, Res};
-use crate::types::{IntTy, Type};
+use crate::types::{IntTy, PackedElement, Type};
 use crate::Span;
 
 
@@ -77,8 +77,8 @@ impl PackedLoanMode {
         match self { Self::Read => "ReadSpan", Self::Write => "WriteSpan" }
     }
 
-    pub(crate) fn ty(self) -> Type {
-        match self { Self::Read => Type::PackedFloat32Read, Self::Write => Type::PackedFloat32Write }
+    pub(crate) fn ty(self, element: PackedElement) -> Type {
+        match self { Self::Read => element.read(), Self::Write => element.write() }
     }
 
     pub fn allows_span(self, op: PackedOp) -> bool {
@@ -234,7 +234,9 @@ pub fn packed_span_binding<'a>(project: &CheckedProject, module: usize, init: &'
     let plans = &project.packed_lists;
     let Some(view) = plans.views.get(&init.id) else {
         return if matches!(project.types.get(init.id as usize),
-            Some(Type::PackedFloat32Read | Type::PackedFloat32Write))
+            Some(Type::PackedFloat32Read | Type::PackedFloat32Write
+                | Type::PackedInt32Read | Type::PackedInt32Write
+                | Type::PackedUInt32Read | Type::PackedUInt32Write))
         {
             Err("missing checked packed span declaration")
         } else { Ok(None) };
@@ -255,13 +257,14 @@ pub fn packed_span_binding<'a>(project: &CheckedProject, module: usize, init: &'
             Some(parent)
         }
     };
-    let base_type = if parent.is_some() { Type::PackedFloat32Write } else { Type::PackedFloat32List };
+    let element = loan.owner.element();
+    let base_type = if parent.is_some() { element.write() } else { element.list() };
     let initializer = loan.mode.initializer();
     if loan.view != init.id || plans.bindings.get(&view.binding) != Some(&loan.owner.declaration())
         || name != initializer || base.id != view.base || start.id != view.start || count.id != view.count
         || !place(project, base, base_type) || !int32(project, start) || !int32(project, count)
         || !matches!(project.resolutions.get(init.id as usize), Some(Res::Method { name }) if name == initializer)
-        || project.types.get(init.id as usize) != Some(&loan.mode.ty())
+        || project.types.get(init.id as usize) != Some(&loan.mode.ty(element))
     {
         return Err("stale packed span declaration");
     }
@@ -294,7 +297,8 @@ pub fn packed_span_call<'a>(project: &CheckedProject, module: usize, expr: &'a E
     let body = body_of(loan).ok_or("missing checked packed span source")?;
     let ExprKind::Call { callee, args } = &expr.kind else { return Err("invalid packed span call") };
     let ExprKind::Field { base, name } = &callee.kind else { return Err("invalid packed span method") };
-    if base.id != site.receiver || !place(project, base, loan.mode.ty())
+    let element = loan.owner.element();
+    if base.id != site.receiver || !place(project, base, loan.mode.ty(element))
         || !matches!(project.resolutions.get(expr.id as usize), Some(Res::Method { name: n }) if n == name)
     {
         return Err("stale packed span access");
@@ -303,7 +307,7 @@ pub fn packed_span_call<'a>(project: &CheckedProject, module: usize, expr: &'a E
     // receiver, source window (if any) and operand types, not a coerced result.
     let action = match site.action {
         CheckedSpanAction::Lane { op, operands } => {
-            let (params, _) = op.signature();
+            let (params, _) = op.signature(element);
             let seen = [args.first().map(|a| a.id), args.get(1).map(|a| a.id)];
             if PackedOp::resolve(name) != Some(op) || !loan.mode.allows_span(op)
                 || args.len() != params.len() || seen != operands
@@ -318,8 +322,8 @@ pub fn packed_span_call<'a>(project: &CheckedProject, module: usize, expr: &'a E
                 else { return Err("invalid checked packed copy operands") };
             if name != PackedSpanSite::COPY_METHOD || loan.mode != PackedLoanMode::Write
                 || source.mode != PackedLoanMode::Read || loan.owner == source.owner
-                || loan.owner.slot() == source.owner.slot()
-                || source_expr.id != source_use || !place(project, source_expr, source.mode.ty())
+                || loan.owner.slot() == source.owner.slot() || source.owner.element() != element
+                || source_expr.id != source_use || !place(project, source_expr, source.mode.ty(element))
                 || [dst_at.id, src_at.id, count.id] != operands
                 || ![dst_at, src_at, count].into_iter().all(|arg| int32(project, arg))
                 || !body_of(source).is_some_and(|other| std::ptr::eq(other, body))

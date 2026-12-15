@@ -1,0 +1,68 @@
+fn update_entity_rows() {
+    let current: PackedList<int32> = List.NewPackedInt32(1);
+    let route: PackedList<int32> = current;
+    let next: PackedList<int32> = List.NewPackedInt32(1);
+    Assert(route.TryPush(-2147483648));
+    Assert(current.TryPush(-1));
+    Assert(route.TryPush(2147483647));
+    let held: int64 = route.Get(0);
+    Assert(next.TryPush(0));
+    Assert(next.TryPush(0));
+    {
+        let out: PackedWrite<int32> = next.WriteSpan(0, 2);
+        {
+            let in_rows: PackedRead<int32> = route.ReadSpan(0, 2);
+            Assert(out.CopyFrom(in_rows, 0, 0, 2));
+        }
+        Assert(route.TryPush(-64));
+        Assert(current.TryPush(-5));
+        out.Set(1, route.Get(2));
+        let low: int64 = out.Get(0);
+        let high: int64 = out.Get(1);
+        Io.Println(low);
+        Io.Println(high);
+    }
+    Io.Println(held);
+    Io.Println(route.Get(4));
+    Io.Println(route.Len());
+    Io.Println(route.Capacity());
+    Io.Println(next.Capacity());
+}
+
+fn update_flags_and_positions() {
+    let flags: PackedList<uint32> = List.NewPackedUInt32(0);
+    let alias = flags;
+    let positions: PackedList<float32> = List.NewPackedFloat32(1);
+    Assert(alias.TryPush(4294967295));
+    Assert(flags.TryPush(2147483648));
+    Assert(alias.TryPush(5));
+    let held: uint64 = flags.Get(0);
+    Assert(positions.TryPush(Math.Float32FromBits(2147483648)));
+    {
+        let active: PackedWrite<uint32> = alias.WriteSpan(1, 2);
+        Assert(active.CopyWithin(1, 0, 1));
+        let moved: uint64 = active.Get(1);
+        Io.Println(moved);
+        {
+            let picked: PackedWrite<uint32> = active.WriteSpan(1, 1);
+            picked.Set(0, 4294967295);
+        }
+        Assert(positions.TryPush(1.25));
+        Assert(positions.TryPush(2.5));
+        let flag: uint64 = active.Get(0);
+        let selected: uint64 = active.Get(1);
+        Io.Println(flag);
+        Io.Println(selected);
+    }
+    Io.Println(held);
+    Io.Println(alias.Len());
+    Io.Println(alias.Capacity());
+    Io.Println(positions.Len());
+    Io.Println(positions.Capacity());
+    Io.Println(Math.Float32ToBits(positions.Get(0)));
+}
+
+fn main() {
+    update_entity_rows();
+    update_flags_and_positions();
+}
