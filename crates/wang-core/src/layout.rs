@@ -91,6 +91,9 @@ pub struct FieldLayout {
     pub(crate) register: ValueSlot,
     #[serde(skip)]
     declared: Type,
+    // Derived while resolving a nominal child, never from a printed type or hash.
+    #[serde(skip)]
+    nested_pod: Option<bool>,
 }
 
 impl FieldLayout {
@@ -108,6 +111,36 @@ pub struct ValueLayout {
 }
 
 impl ValueLayout {
+    /// Permission to copy checked fields as plain words, not a storage or ABI
+    /// guarantee. New field kinds are non-POD until explicitly proved here.
+    pub fn is_pod(&self) -> bool {
+        !self.fields.is_empty()
+            && self.fields.iter().all(|field| {
+                let slot = field.register;
+                if !slot.matches_type(&field.declared)
+                    || slot.start >= slot.end
+                    || slot.end > MAX_WORDS
+                    || field.offset != slot.start as u32 * WORD_BYTES
+                    || field.size != slot.words().len() as u32 * WORD_BYTES
+                    || field.offset + field.size > self.size
+                {
+                    return false;
+                }
+                match (slot.kind, field.nested_pod) {
+                    (
+                        ValueFieldKind::Int32
+                        | ValueFieldKind::UInt32
+                        | ValueFieldKind::Float32
+                        | ValueFieldKind::UInt64
+                        | ValueFieldKind::FixedArray(_),
+                        None,
+                    ) => field.nested_layout_hash.is_none(),
+                    (ValueFieldKind::Record, Some(true)) => field.nested_layout_hash.is_some(),
+                    _ => false,
+                }
+            })
+    }
+
     /// Structural fingerprint, not nominal identity or serialization authority.
     pub fn fingerprint(&self) -> String {
         let mut h = Sha256::new();
@@ -154,6 +187,7 @@ fn resolve<'a>(
     let mut next_word: usize = 0;
     let mut align_words: usize = 1;
     for (name, ty, _) in &def.fields {
+        let mut nested_pod = None;
         let (kind, size, align, nested_layout_hash) = match ty {
             Type::Int(IntTy::I32) => (ValueFieldKind::Int32, WORD_BYTES, WORD_BYTES, None),
             Type::UInt(UIntTy::U32) => (ValueFieldKind::UInt32, WORD_BYTES, WORD_BYTES, None),
@@ -167,6 +201,7 @@ fn resolve<'a>(
             ),
             Type::Struct(key) if project.structs.get(key).is_some_and(|d| d.is_value) => {
                 let child = resolve(project, &project.structs[key], path)?;
+                nested_pod = Some(child.is_pod());
                 (
                     ValueFieldKind::Record,
                     child.size,
@@ -205,6 +240,7 @@ fn resolve<'a>(
             size,
             align,
             declared: ty.clone(),
+            nested_pod,
             nested_layout_hash,
             register: ValueSlot {
                 start: next_word,
