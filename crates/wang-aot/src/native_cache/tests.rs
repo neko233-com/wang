@@ -76,6 +76,42 @@ fn plan<'a>(origin: &'a CheckedNativeSource, fast: bool) -> AotCompiler<'a> {
 }
 
 #[test]
+fn checked_package_cache_keys_are_exact_and_separate_from_stems() {
+    let fixture = Fixture::new();
+    fixture.write("wang.toml", r#"[package]
+name = "source"
+entry = "main.wang"
+[dependencies]
+Tone = { path = "vendor" }
+tone = { path = "vendor" }
+"#);
+    fs::create_dir(fixture.0.join("vendor")).unwrap();
+    fixture.write("vendor/wang.toml", "[package]\nname=\"palette\"\nentry=\"lib.wang\"\n");
+    fixture.write("vendor/lib.wang", "pub fn ready() -> bool { return true; }");
+    fixture.write("main.wang", "import Tone as a; import tone as b; fn main() {}");
+    let mut origin = build_native_source(&fixture.0, None).unwrap();
+    let store = fixture.store(1, 10);
+    let selected = |name: &str| {
+        let compiler = AotCompiler::with_packages(
+            origin.build(), false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+            &std::collections::BTreeSet::from([name.to_owned()]),
+        ).unwrap();
+        assert_eq!(compiler.pruned_modules.len(), 1);
+        key(&store, &origin, &compiler)
+    };
+    let lower = selected("tone");
+    assert_ne!(selected("Tone"), lower);
+    assert_eq!(selected("tone"), lower);
+    assert_ne!(key(&store, &origin, &plan(&origin, false)), lower);
+    // The old namespace remains literal: it can contain the same text as
+    // the qualified CLI request but must never select a package or hit it.
+    origin.prune_modules(&std::collections::HashSet::from(["pkg:tone".to_owned()]));
+    let bare = plan(&origin, false);
+    assert!(bare.pruned_modules.is_empty());
+    assert_ne!(key(&store, &origin, &bare), lower);
+}
+
+#[test]
 fn persisted_coff_hit_reuses_exact_object_and_never_calls_codegen() {
     let fixture = Fixture::new();
     fixture.write("main.wang", r#"
@@ -210,7 +246,10 @@ fn the_build_entry_point_relinks_after_the_original_outputs_are_removed() {
     let source = build_native_source(&fixture.0, None).unwrap();
     let old = fixture.store(3, 10);
     let compile = |source: &CheckedNativeSource, store: &dyn Store| {
-        super::super::build_bin_impl(source.build(), Some(&fixture.0), false, None, false, Some((source, store)), crate::WindowsSubsystem::Console).unwrap()
+        super::super::build_bin_impl(
+            source.build(), Some(&fixture.0), false, None, false, Some((source, store)),
+            crate::WindowsSubsystem::Console, &std::collections::BTreeSet::new(),
+        ).unwrap()
     };
     let first = compile(&source, &old);
     let object = fs::read(&first.object).unwrap();

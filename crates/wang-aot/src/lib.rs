@@ -52,6 +52,7 @@ mod ordinary_task;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
+mod package_pruning;
 mod packed_local;
 mod pointer;
 mod reflection;
@@ -1062,6 +1063,7 @@ struct AotCompiler<'a> {
     hosted_win64_leaf: bool,
     self_link_win64: bool,
     pruned_names: HashSet<String>,
+    pruned_packages: BTreeSet<String>,
     pruned_modules: HashMap<usize, String>,
     metadata: MetadataEvidence,
     meta_tables: HashMap<Vec<u8>, cranelift_module::DataId>,
@@ -1089,13 +1091,25 @@ impl<'a> AotCompiler<'a> {
         test_entries: Vec<(String, String)>,
         fast_compile: bool,
     ) -> Result<Self, String> {
+        Self::with_packages(build, plugins, target, test_entries, fast_compile, &BTreeSet::new())
+    }
+
+    fn with_packages(
+        build: &'a Build,
+        plugins: bool,
+        target: Option<&str>,
+        test_entries: Vec<(String, String)>,
+        fast_compile: bool,
+        packages: &BTreeSet<String>,
+    ) -> Result<Self, String> {
         let program = build.program.as_ref();
         let pruned_names: HashSet<_> = build.pruned_modules.iter()
             .map(|name| name.to_ascii_lowercase()).collect();
-        let pruned_modules = program.modules.iter().filter_map(|module| {
+        let mut pruned_modules = program.modules.iter().filter_map(|module| {
             let name = module.source.path.file_stem()?.to_str()?.to_ascii_lowercase();
             pruned_names.contains(&name).then_some((module.id, name))
         }).collect();
+        package_pruning::extend(build, packages, &mut pruned_modules)?;
         let test_mode = !test_entries.is_empty();
         let host = Triple::host();
         let target = match target {
@@ -1178,6 +1192,7 @@ impl<'a> AotCompiler<'a> {
             hosted_win64_leaf,
             self_link_win64: local_win64 && !hosted_win64_leaf,
             pruned_names,
+            pruned_packages: packages.clone(),
             pruned_modules,
             module,
             metadata: MetadataEvidence::default(),
@@ -5962,7 +5977,9 @@ pub fn build_bin_with_subsystem(
     fast_compile: bool,
     subsystem: WindowsSubsystem,
 ) -> Result<NativeBuild, AotError> {
-    build_bin_impl(build, out, plugins, target, fast_compile, None, subsystem)
+    build_bin_selected(
+        NativeInput::Ordinary { build, plugins }, out, target, fast_compile, subsystem, &BTreeSet::new(),
+    )
 }
 
 pub fn native_object_cache_supported(plugins: bool, target: Option<&str>) -> bool {
@@ -5993,9 +6010,37 @@ pub fn build_bin_incremental_with_subsystem(
     fast_compile: bool,
     subsystem: WindowsSubsystem,
 ) -> Result<NativeBuild, AotError> {
-    let entry = native_object_cache_supported(false, target)
-        .then_some((origin, native_cache::store(cache)));
-    build_bin_impl(origin.build(), out, false, target, fast_compile, entry, subsystem)
+    build_bin_selected(
+        NativeInput::Incremental(origin, cache), out, target, fast_compile, subsystem, &BTreeSet::new(),
+    )
+}
+
+/// A cached compilation always gets the program and the fingerprint from
+/// the same checked origin. Caller-constructed builds cannot enter the cache.
+pub enum NativeInput<'a> {
+    Ordinary { build: &'a Build, plugins: bool },
+    Incremental(&'a wang_core::driver::CheckedNativeSource, &'a NativeObjectCache),
+}
+
+/// Additional exclusions are exact directly imported package keys. They
+/// are never folded into the checker's policy or the legacy stem namespace.
+pub fn build_bin_selected(
+    input: NativeInput<'_>,
+    out: Option<&Path>,
+    target: Option<&str>,
+    fast_compile: bool,
+    subsystem: WindowsSubsystem,
+    packages: &BTreeSet<String>,
+) -> Result<NativeBuild, AotError> {
+    let (build, plugins, cache) = match input {
+        NativeInput::Ordinary { build, plugins } => (build, plugins, None),
+        NativeInput::Incremental(origin, cache) => {
+            let entry = native_object_cache_supported(false, target)
+                .then_some((origin, native_cache::store(cache)));
+            (origin.build(), false, entry)
+        }
+    };
+    build_bin_impl(build, out, plugins, target, fast_compile, cache, subsystem, packages)
 }
 
 fn build_bin_impl(
@@ -6006,6 +6051,7 @@ fn build_bin_impl(
     fast_compile: bool,
     cache: Option<(&wang_core::driver::CheckedNativeSource, &dyn native_cache::Store)>,
     subsystem: WindowsSubsystem,
+    packages: &BTreeSet<String>,
 ) -> Result<NativeBuild, AotError> {
     let host = Triple::host();
     let triple = match target {
@@ -6028,11 +6074,12 @@ fn build_bin_impl(
     let stem = sanitize_file(&build.name);
     let timing = std::env::var("WANG_AOT_TIMING").is_ok();
     let ta = std::time::Instant::now();
-    let mut compiler = AotCompiler::new(build, plugins, target, Vec::new(), fast_compile)
+    let mut compiler = AotCompiler::with_packages(build, plugins, target, Vec::new(), fast_compile, packages)
         .map_err(AotError::unsupported)?;
     let retained_by = std::mem::take(&mut compiler.retained_by);
     let excluded_modules = compiler.pruned_modules.iter().map(|(&k, v)| (k, v.clone())).collect();
-    let requested_pruning = compiler.pruned_names.iter().cloned().collect();
+    let requested_pruning = compiler.pruned_names.iter().cloned()
+        .chain(packages.iter().map(|key| format!("pkg:{key}"))).collect();
     if timing { eprintln!("[timing] aot-new={:?}", ta.elapsed()); }
     let tb = std::time::Instant::now();
     let entry = cache.map(|(origin, store)| (store, native_cache::key(store, origin, &compiler)));

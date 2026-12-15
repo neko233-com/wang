@@ -79,6 +79,13 @@ pub(super) fn key(
     prune.sort_unstable();
     field(&(prune.len() as u64).to_le_bytes());
     for name in prune { field(name.as_bytes()); }
+    // Exact keys, in their own domain. The origin already binds source,
+    // owners, aliases, import edges, policy and every consumed lock snapshot.
+    if !compiler.pruned_packages.is_empty() {
+        field(b"checked-root-package-pruning-v1");
+        field(&(compiler.pruned_packages.len() as u64).to_le_bytes());
+        for key in &compiler.pruned_packages { field(key.as_bytes()); }
+    }
     input.finalize().into()
 }
 

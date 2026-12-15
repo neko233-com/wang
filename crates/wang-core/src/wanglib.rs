@@ -12,6 +12,7 @@ use crate::driver::{build_sources_with_links, Build};
 use crate::manifest::ModulePolicy;
 
 pub mod provenance;
+pub mod reproduce;
 mod sidecar;
 mod target;
 mod watch;
@@ -193,12 +194,16 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
 }
 
 fn encode_for_target(build: &Build, target: ArchiveTarget) -> Result<Vec<u8>, String> {
+    encode_header(&ordinary_header(build, target)?)
+}
+
+fn ordinary_header(build: &Build, target: ArchiveTarget) -> Result<LibHeader, String> {
     let root = build
         .root
         .canonicalize()
         .unwrap_or_else(|_| build.root.clone());
     let names = module_names(build, &root);
-    encode_header(&build_header(build, target, &names)?)
+    build_header(build, target, &names)
 }
 
 fn build_header(build: &Build, target: ArchiveTarget, names: &[String]) -> Result<LibHeader, String> {
