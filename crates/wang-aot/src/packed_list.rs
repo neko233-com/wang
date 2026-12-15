@@ -127,7 +127,8 @@ impl AotCompiler<'_> {
     pub(super) fn bind_packed_span(
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedSpanBinding<'_>,
     ) -> Result<(), String> {
-        if state.fallible_task_frame || state.packed_loans[plan.loan.owner.slot()].is_some() {
+        let slot = plan.loan.owner.slot();
+        if state.fallible_task_frame || state.packed_loans[slot].map(|loan| loan.identity) != plan.parent {
             return Err("packed span requires an available checked synchronous owner".into());
         }
         let start = self.expr(builder, state, plan.start)?;
@@ -136,7 +137,14 @@ impl AotCompiler<'_> {
             return Err("invalid checked packed span operands".into());
         }
         let handle = owner_handle(state, plan.loan.owner)?;
-        let (_, len, _) = self.packed_storage(builder, state, handle)?;
+        let parent = state.packed_loans[slot];
+        if parent.map(|loan| loan.identity) != plan.parent {
+            return Err("packed span parent is no longer active".into());
+        }
+        let len = match parent {
+            Some(parent) => parent.count,
+            None => self.packed_storage(builder, state, handle)?.1,
+        };
         // Each unsigned test rejects negative values too. The subtraction is
         // performed only after the first range check; no start + count test.
         let bounds_error = plan.loan.mode.bounds_error();
@@ -145,7 +153,13 @@ impl AotCompiler<'_> {
         let remaining = builder.ins().isub(len, start);
         let outside = builder.ins().icmp(IntCC::UnsignedGreaterThan, count, remaining);
         self.packed_guard(builder, state, outside, bounds_error)?;
-        state.packed_loans[plan.loan.owner.slot()] = Some(Loan { identity: plan.loan, start, count });
+        // Only a bounded relative start reaches this sum. Both parent and
+        // child store element offsets, never a backing address.
+        let start = match parent {
+            Some(parent) => builder.ins().iadd(parent.start, start),
+            None => start,
+        };
+        state.packed_loans[slot] = Some(Loan { identity: plan.loan, start, count });
         Ok(())
     }
 
