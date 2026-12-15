@@ -13,6 +13,7 @@ mod dense_list;
 mod owned_record;
 mod owned_sleep;
 mod root_cli_bridge;
+mod archive_policy;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_join;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -325,10 +326,19 @@ impl PendingReload {
         archive: crate::wanglib::ObservedArchive,
         notice: Option<String>,
     ) -> bool {
+        Self::offer_archive_with_policy(slot, archive, notice, ReloadPolicy::Keep)
+    }
+
+    fn offer_archive_with_policy(
+        slot: &ReloadSlot,
+        archive: crate::wanglib::ObservedArchive,
+        notice: Option<String>,
+        policy: ReloadPolicy,
+    ) -> bool {
         let (program, image) = archive.into_program();
         let candidate = Self {
             program,
-            policy: ReloadPolicy::Keep,
+            policy,
             commit_notice: notice,
             archive_image: Some(image),
         };
@@ -392,6 +402,7 @@ struct PreparedGlobals {
 enum ReloadPolicy {
     Keep,
     Source(Option<BTreeSet<String>>),
+    Archive(Option<BTreeSet<String>>),
 }
 
 impl ReloadPolicy {
@@ -399,7 +410,11 @@ impl ReloadPolicy {
         &'a self,
         installed: &'a Option<BTreeSet<String>>,
     ) -> Result<Option<&'a BTreeSet<String>>, Vec<Diagnostic>> {
-        let Self::Source(checked) = self else { return Ok(installed.as_ref()); };
+        let (checked, origin) = match self {
+            Self::Keep => return Ok(installed.as_ref()),
+            Self::Source(next) => (next, "source watch"),
+            Self::Archive(next) => (next, "archive watch"),
+        };
         if let Some(previous) = installed {
             let escalation = match checked {
                 None => Some("the candidate is unrestricted".to_string()),
@@ -414,7 +429,7 @@ impl ReloadPolicy {
                     None,
                     Span::default(),
                     "E_HOT_RELOAD_POLICY_WIDEN",
-                    format!("source watch cannot widen module policy ({detail}); restart to apply it"),
+                    format!("{origin} cannot widen module policy ({detail}); restart to apply it"),
                 )]);
             }
         }
@@ -1268,7 +1283,8 @@ impl<H: Host> Vm<H> {
 
         let old_policy = match policy {
             ReloadPolicy::Keep => None,
-            ReloadPolicy::Source(next) => Some(std::mem::replace(&mut self.allowed_modules, next)),
+            ReloadPolicy::Source(next) | ReloadPolicy::Archive(next)
+                => Some(std::mem::replace(&mut self.allowed_modules, next)),
         };
         let old_project = self.project.replace(project.clone());
         let old_globals = std::mem::replace(&mut self.globals, globals);
@@ -1876,6 +1892,7 @@ impl<H: Host> Vm<H> {
                 return Ok(());
             }
             let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_));
+            let archive_watch = matches!(&candidate.policy, ReloadPolicy::Archive(_));
             let installation = match Self::run_entry(&candidate.program) {
                 Ok(_) => self.load_with_policy(candidate.program, true, candidate.policy),
                 Err(mut diagnostic) => {
@@ -1895,8 +1912,10 @@ impl<H: Host> Vm<H> {
                     let message = diagnostics
                         .first()
                         .map(|diag| {
-                            let mut summary = match (&diag.code, source_watch) {
+                            let mut summary = match (diag.code.as_deref(), source_watch) {
                                 (Some(code), true) => format!("{code}: {}", diag.message),
+                                (Some("E_HOT_RELOAD_POLICY_WIDEN"), false) if archive_watch =>
+                                    format!("E_HOT_RELOAD_POLICY_WIDEN: {}", diag.message),
                                 _ => diag.message.clone(),
                             };
                             if let (Some("E_HOT_SCHEMA_INCOMPATIBLE"), Some(file), Some(span)) =

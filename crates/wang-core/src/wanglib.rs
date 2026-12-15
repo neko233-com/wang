@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -405,6 +405,13 @@ impl LibPackage {
     pub fn display_version(&self) -> &str {
         self.package_version.as_deref().unwrap_or(&self.version)
     }
+    /// Ceiling carried by this image when an ordinary CLI archive is installed.
+    /// Open policy is not the same as an explicit empty allow set.
+    #[doc(hidden)]
+    pub fn runtime_capability_ceiling(&self) -> Option<BTreeSet<String>> {
+        (!self.policy.is_default()).then(|| self.policy.effective_allow(None))
+    }
+
     /// Validate that every required module is permitted by the active policy.
     /// A `host_policy` override replaces the archive-baked snapshot; `profile`
     /// selects a named `[modules.profiles]` entry. Returns the first disallowed

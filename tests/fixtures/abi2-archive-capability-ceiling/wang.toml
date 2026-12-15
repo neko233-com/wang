@@ -1,0 +1,7 @@
+[package]
+name = "abi2-archive-capability-ceiling"
+version = "0.1.0"
+entry = "main.wang"
+
+[modules]
+allow = ["Io", "Math"]

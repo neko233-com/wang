@@ -844,12 +844,13 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
     );
     let archive = match initial {
         Initial::Once(package) => {
-            return run_fresh_vm_once(package.program, None, args, |diags| render_diagnostics(&diags));
+            let allowed = package.runtime_capability_ceiling();
+            return run_fresh_vm_once(package.program, allowed.as_ref(), args, |diags| render_diagnostics(&diags));
         }
         Initial::Watched(archive) => archive,
     };
     let mut vm = Vm::new(StdHost::with_args(args));
-    vm.load_observed_archive(archive)
+    vm.load_cli_observed_archive(archive)
         .map_err(|diags| render_diagnostics(&diags))?;
     if let Some(mut observer) = observer {
         let slot = vm.reload_slot();
