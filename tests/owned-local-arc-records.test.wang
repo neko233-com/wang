@@ -52,6 +52,15 @@ fn exercise() {
         AssertEq(copy.payload.Get(), existing.Get());
     }
     AssertEq(watcher.StrongCount(), 1);
+    for i in 0..3 {
+        let repeated = new Ticket { serial: 0, payload: existing };
+        AssertEq(watcher.StrongCount(), 2);
+        if (i == 0) {
+            continue;
+        }
+        break;
+    }
+    AssertEq(watcher.StrongCount(), 1);
     let early = release(false);
     let replaced = release(true);
     dead(early);

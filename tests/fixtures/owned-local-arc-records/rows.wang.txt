@@ -4,7 +4,9 @@ struct Entry {
 }
 
 fn main() {
-    let x = new Entry { id: 7, owner: Arc.New(4000000000) };
-    let rows: [Entry; 2] = [x, x];
+    let rows: [Entry; 2] = [
+    new Entry { id: 7, owner: Arc.New(4000000000) },
+    new Entry { id: 8, owner: Arc.New(5000000000) },
+    ];
     Io.Println(rows[0].id);
 }
