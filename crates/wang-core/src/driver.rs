@@ -180,6 +180,43 @@ pub fn build_sources_with_links(
     sources: &[(String, String)],
     links: &HashMap<(String, String), String>,
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_memory(entry_name, sources, Memory::Linked(links))
+}
+
+#[derive(Clone, Copy)]
+enum Memory<'a> {
+    Linked(&'a HashMap<(String, String), String>),
+    Snapshot(Option<&'a BTreeSet<String>>),
+}
+
+// Virtual keys, not OS paths. Validate before the legacy normalizer can
+// erase a leading ./, a parent hop, or a duplicate separator.
+pub(crate) fn snapshot_path(name: &str) -> bool {
+    name.len() <= 1024
+        && name.ends_with(".wang")
+        && name.rsplit('/').next() != Some(".wang")
+        && !name.contains(['\\', ':'])
+        && !name.chars().any(char::is_control)
+        && name.split('/').all(|s| !matches!(s, "" | "." | ".."))
+}
+
+pub(crate) fn check_snapshot(
+    entry_name: &str,
+    sources: &[(String, String)],
+    allowed: Option<&BTreeSet<String>>,
+) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_memory(entry_name, sources, Memory::Snapshot(allowed))
+}
+
+fn build_memory(
+    entry_name: &str,
+    sources: &[(String, String)],
+    input: Memory<'_>,
+) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    let sealed = matches!(input, Memory::Snapshot(_));
+    if sealed && (!snapshot_path(entry_name) || sources.iter().any(|(n, _)| !snapshot_path(n))) {
+        return Err(vec![Diagnostic::error_plain("noncanonical trusted snapshot name")]);
+    }
     let mut available = HashMap::new();
     for (name, source) in sources {
         let key = normalize_name(name);
@@ -190,7 +227,9 @@ pub fn build_sources_with_links(
         }
     }
     let entry_name = normalize_name(entry_name);
-    if !available.contains_key(&entry_name) && crate::builtin_packages::lookup(&entry_name).is_none() {
+    if !available.contains_key(&entry_name)
+        && (sealed || crate::builtin_packages::lookup(&entry_name).is_none())
+    {
         return Err(vec![Diagnostic::error_plain(format!(
             "bundle is missing entry `{}`",
             entry_name
@@ -208,7 +247,7 @@ pub fn build_sources_with_links(
         name: &str,
         depth: usize,
         available: &HashMap<String, &str>,
-        links: &HashMap<(String, String), String>,
+        input: Memory<'_>,
         modules: &mut Vec<ModuleUnit>,
         ids: &mut HashMap<String, usize>,
         imports_by_module: &mut Vec<Vec<(ImportPath, Option<String>, crate::source::Span)>>,
@@ -228,7 +267,11 @@ pub fn build_sources_with_links(
         }
         // Preserve the embedded package's precedence for bare package keys.
         // Archive links have already mapped the import to its actual file.
-        let text = match (crate::builtin_packages::lookup(name), available.get(name)) {
+        let embedded = match input {
+            Memory::Linked(_) => crate::builtin_packages::lookup(name),
+            Memory::Snapshot(_) => None,
+        };
+        let text = match (embedded, available.get(name)) {
             (Some(package), _) => package.source,
             (_, Some(&source)) => source,
             _ => {
@@ -277,12 +320,20 @@ pub fn build_sources_with_links(
         for (path, alias, span) in imports {
             let (alias, target_id, checked_file) = match path {
                 ImportPath::File(path) => {
+                    if matches!(input, Memory::Snapshot(_)) && !snapshot_path(&path) {
+                        diagnostics.push(Diagnostic::error(
+                            Some(source_for_errors.clone()),
+                            span,
+                            "trusted snapshot imports require canonical relative .wang names",
+                        ));
+                        continue;
+                    }
                     let target = normalize_relative(name, &path);
                     let Some(target_id) = load(
                         &target,
                         depth + 1,
                         available,
-                        links,
+                        input,
                         modules,
                         ids,
                         imports_by_module,
@@ -307,6 +358,14 @@ pub fn build_sources_with_links(
                     (alias, target_id, checked_file)
                 }
                 ImportPath::Package(name) => {
+                    let Memory::Linked(links) = input else {
+                        diagnostics.push(Diagnostic::error(
+                            Some(source_for_errors.clone()),
+                            span,
+                            "trusted snapshots accept only supplied file imports",
+                        ));
+                        continue;
+                    };
                     let target = if let Some(target) = links.get(&(module_name.clone(), name.clone()))
                     {
                         target.clone()
@@ -327,7 +386,7 @@ pub fn build_sources_with_links(
                         &target,
                         depth + 1,
                         available,
-                        links,
+                        input,
                         modules,
                         ids,
                         imports_by_module,
@@ -356,7 +415,7 @@ pub fn build_sources_with_links(
         &entry_name,
         0,
         &available,
-        links,
+        input,
         &mut modules,
         &mut ids,
         &mut imports_by_module,
@@ -369,6 +428,11 @@ pub fn build_sources_with_links(
     if crate::source::has_errors(&diagnostics) {
         return Err(diagnostics);
     }
+    if sealed && (modules.len() != available.len() || !ambiguous_aliases.is_empty()) {
+        return Err(vec![Diagnostic::error_plain(
+            "trusted snapshot has unreachable files or ambiguous import aliases",
+        )]);
+    }
     if !ambiguous_aliases.is_empty() {
         // Keep legacy archive resolution for other language features, but
         // a lossy import graph cannot prove named-enum source provenance.
@@ -376,7 +440,11 @@ pub fn build_sources_with_links(
             module.source_file_aliases.clear();
         }
     }
-    let mut project = checker::check(modules, entry, None)?;
+    let allowed = match input {
+        Memory::Linked(_) => None,
+        Memory::Snapshot(allowed) => allowed,
+    };
+    let mut project = checker::check(modules, entry, allowed)?;
     for target in ambiguous_aliases {
         project.modules[target].ambiguous_link_target = true;
     }
