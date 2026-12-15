@@ -28,3 +28,12 @@ sha2 = "0.10"
 
 [dev-dependencies]
 hmac = "0.12"
+
+[features]
+local-coff-audit = []
+
+[[example]]
+name = "checked-entry-coff-audit"
+path = "examples/checked_entry_coff_audit/main.rs"
+required-features = ["local-coff-audit"]
+test = true

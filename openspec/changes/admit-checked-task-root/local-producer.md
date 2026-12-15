@@ -120,3 +120,48 @@ be normalized away. Exact bytes across two trials would still not be
 release approval: tool/SDK read provenance, retained-table privacy,
 linked import/retention proof and approval/distribution decisions remain
 separate. This change adds no supported distributable asset pack.
+
+## Read-only COFF audit (optional)
+
+After separate approval, build the cargo example checked-entry-coff-audit
+from package wang-aot with feature local-coff-audit. It is not built for
+the ordinary default feature set. Invoke that locally identified example
+executable with exactly two arguments: the fresh producer trial directory
+(an ASCII, absolute fixed-drive path) and the independently frozen
+lowercase SHA-256 of that trial's unapproved-result.json. This command
+does not produce, modify, approve, provision, link or execute any COFF.
+
+The reader opens only the exact receipt and the two fixed role files. It
+holds directory component handles against replacement, refuses reparse
+points, and requires distinct normal single-link file identities, exact
+bounded sizes and receipt digests. It does not accept an object filename
+or a second interpretation from the working directory.
+
+There is one JSON result, wang-unapproved-coff-audit/1. It contains only
+fixed role/category names, numbers and digests. The structural report
+uses the existing COFF reader and bounded independent range checks to
+identify the actual standard AMD64 objects, raw timestamps, sections,
+selected roles, symbol/COMDAT identities and real relocation targets.
+The functional comparison digest includes linker directives and does
+not replace the raw object digest or a linker's actual live closure.
+
+The metadata reader follows bounded C13 string-table and checksum
+filename references, known object-name, environment and compiler label
+records, and COFF file auxiliaries. Other known opaque metadata and
+unrecognized path-capable records stay indeterminate. A supplementary
+raw scan only flags possible indicators; it cannot certify absence.
+No raw paths, symbol names from untrusted tables, metadata text or
+absolute directories are printed, including on refusal.
+
+Exit 2 means the read was refused or failed; exit 3 means bounded
+structural readback with a possible path or indeterminate privacy data.
+Exit 0 means only bounded readback with no positive or unknown result
+in the inspected categories. Every case has privacy_cleared=false and
+release_eligible=false. Do not treat any return code as an authorization.
+Neither matching structural digests nor a raw-string miss imply
+reproducibility or metadata privacy. Compare complete raw hashes
+from two independently identified trials, not two reads of one file.
+
+The example has only synthetic source fixtures for a small structural
+COFF/report, known-path redaction, unknown or malformed metadata and
+receipt binding. No trial artifacts or generated assets are checked in.
