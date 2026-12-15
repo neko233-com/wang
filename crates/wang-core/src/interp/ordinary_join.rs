@@ -10,7 +10,7 @@ use super::{executable_body, Call, CallTarget, CheckedProject, Expr, ExprId, Exp
 use crate::ast::Stmt;
 use crate::host::StdHost;
 use crate::ir::Body;
-use crate::scheduler::{ordinary_ownership::Authority, Scheduler};
+use crate::scheduler::{ordinary_ownership::{Authority, JoinAdmission}, Scheduler};
 use crate::source::Diagnostic;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,13 +18,14 @@ use std::sync::Arc;
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct OrdinaryJoinPlan {
     launch: ExprId,
+    pub(crate) admission: JoinAdmission,
     function: String,
     bind_init: ExprId,
     tail: ExprId,
 }
 
 impl OrdinaryJoinPlan {
-    pub(super) fn prove(project: &CheckedProject, expr: &Expr) -> Option<Self> {
+    pub(super) fn prove(project: &CheckedProject, expr: &Expr, admission: JoinAdmission) -> Option<Self> {
         // The suffix runs the sole original worker loader. For this slice
         // there is no reconstructible initialized state to carry across turns.
         if !project.globals.is_empty() || project.checked_task_leaf(expr.id).is_some() {
@@ -47,7 +48,7 @@ impl OrdinaryJoinPlan {
             return None;
         }
         let (_, _, init, tail) = Self::checked_body(project, f)?;
-        Some(Self { launch: expr.id, function: f.key.clone(), bind_init: init, tail })
+        Some(Self { launch: expr.id, admission, function: f.key.clone(), bind_init: init, tail })
     }
 
     fn checked_body<'p>(project: &'p CheckedProject, f: &'p FnDef)

@@ -72,6 +72,8 @@ struct State {
     #[cfg(test)]
     handoff_probe: Option<HandoffFence>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fresh_main_join: bool,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ordinary_join_opt_in: bool,
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     channel_wait_probe: Option<ChannelWaitFence>,
@@ -153,8 +155,9 @@ impl Ledger {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn fresh_cli_scope() -> (CloseScope, Authority) {
+    pub(crate) fn fresh_cli_scope(global_free: bool) -> (CloseScope, Authority) {
         let (ledger, entry) = Self::new_entry();
+        ledger.0.lock().expect("ordinary ownership ledger").fresh_main_join = global_free;
         (CloseScope::new(ledger), entry)
     }
 
@@ -218,6 +221,14 @@ pub(crate) struct Authority {
     origin: Origin,
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JoinAdmission {
+    FreshMainOnly,
+    #[cfg(test)]
+    ExistingFixture,
+}
+
 impl Authority {
     pub(crate) fn worker_id(&self) -> Option<i64> {
         match self.origin {
@@ -256,13 +267,42 @@ impl Authority {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn permits_join_offer(&self) -> bool {
-        // Initial producer proof is entry-only. A worker with genuine
-        // ancestry, or a host sharing its scheduler, cannot opt in sideways.
+    pub(crate) fn join_offer(&self, direct_main: bool) -> Option<JoinAdmission> {
         if self.origin != Origin::Entry {
+            return None;
+        }
+        let state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        if state.closing {
+            return None;
+        }
+        if direct_main && state.fresh_main_join {
+            return Some(JoinAdmission::FreshMainOnly);
+        }
+        #[cfg(test)]
+        if state.ordinary_join_opt_in {
+            return Some(JoinAdmission::ExistingFixture);
+        }
+        None
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn admits_fresh_join_target(&self, target: i64) -> bool {
+        if !matches!(self.origin, Origin::Worker(_)) {
             return false;
         }
-        self.ledger.0.lock().expect("ordinary ownership ledger").ordinary_join_opt_in
+        let state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        state.fresh_main_join && !state.closing && state.live.get(&target).is_some_and(|row| {
+            row.route == Route::Ordinary && row.terminal.is_none() && !row.body_retired
+                && matches!(row.dispatch, Dispatch::Offered | Dispatch::Queued | Dispatch::Running)
+        })
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn observe_fresh_join_fixture(&self) -> Arc<Ledger> {
+        assert_eq!(self.origin, Origin::Entry);
+        let state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        assert!(state.fresh_main_join && !state.ordinary_join_opt_in && !state.closing && state.quiet());
+        self.ledger.clone()
     }
 
     pub(crate) fn reserve(&self) -> Option<Reservation> {
@@ -613,4 +653,35 @@ impl TerminalReceipt {
         state.retire_if_complete(self.id);
         self.ledger.signal_if_quiet(&state);
     }
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn fresh_main_join_authority_requires_same_live_ordinary_ledger_target() {
+    // Pure admission/ledger oracle, separate from the real scheduler witness.
+    let (_close, fresh) = Ledger::fresh_cli_scope(true);
+    let (_foreign_ledger, foreign) = Ledger::test_entry();
+    let (_globals_close, globals) = Ledger::fresh_cli_scope(false);
+    assert_eq!(fresh.join_offer(true), Some(JoinAdmission::FreshMainOnly));
+    assert_eq!(fresh.join_offer(false), None);
+    assert_eq!(foreign.join_offer(true), None);
+    assert_eq!(globals.join_offer(true), None);
+
+    let (caller_body, caller_terminal) = fresh.reserve().unwrap().bind(1, None, Route::Ordinary);
+    let worker = caller_body.start();
+    let (target_body, target_terminal) = fresh.reserve().unwrap().bind(2, None, Route::Ordinary);
+    let (other_body, other_terminal) = foreign.reserve().unwrap().bind(3, None, Route::Ordinary);
+    let (deadline_body, deadline_terminal) = fresh.reserve().unwrap().bind(4, None, Route::Deadline);
+
+    assert_eq!(worker.join_offer(true), None);
+    assert!(!fresh.admits_fresh_join_target(2));
+    assert!(worker.admits_fresh_join_target(2));
+    assert!(!worker.admits_fresh_join_target(3));
+    assert!(!worker.admits_fresh_join_target(4));
+    target_terminal.published(TaskOutcome::Completed);
+    assert!(!worker.admits_fresh_join_target(2));
+    drop((caller_body, target_body, other_body, deadline_body));
+    caller_terminal.published(TaskOutcome::Completed);
+    other_terminal.published(TaskOutcome::Completed);
+    deadline_terminal.published(TaskOutcome::Completed);
 }
