@@ -1,0 +1,25 @@
+fn second(bytes: byte[]) -> int32 {
+    let view = bytes.View().Sub(1, 3);
+    return view.Get(0);
+}
+
+async fn increment(n: int32) -> int32 {
+    return n + 1;
+}
+
+async fn measure(seed: int32) -> int32 {
+    let bytes = b"ABC";
+    let snapshot = bytes.Slice(0, 3);
+    let score = second(snapshot);
+    return await increment(score + seed);
+}
+
+@test
+fn only_a_scalar_leaves_the_sync_helper() {
+    AssertEq(measure(2), 69);
+}
+
+fn main() {
+    only_a_scalar_leaves_the_sync_helper();
+    Io.Println("async view boundary passed");
+}
