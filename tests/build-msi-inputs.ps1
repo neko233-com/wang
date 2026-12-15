@@ -149,12 +149,23 @@ function Invoke-SealedPairPositive([switch]$CheckPreflight) {
                     throw 'Preflight receipt differs from the exact inert x64 pair.'
                 }
                 $children = @(Get-ChildItem -LiteralPath $dir -Force)
-                $inputs = @(Get-ChildItem -LiteralPath $inputDir -Force | Sort-Object Name | ForEach-Object Name)
-                if ((Test-Path -LiteralPath $out) -or $children.Count -ne 1 -or $children[0].FullName -ine $inputDir -or
-                    ($inputs -join ',') -cne 'wang.exe,wang_host.dll' -or
-                    (Get-FileHash -LiteralPath $inputExe -Algorithm SHA256).Hash -cne $sourceDigests[0] -or
+                $inputs = @(Get-ChildItem -LiteralPath $inputDir -Force)
+                if ((Test-Path -LiteralPath $out) -or $children.Count -ne 1 -or
+                    $children[0] -isnot [IO.DirectoryInfo] -or $children[0].FullName -ine $inputDir -or
+                    ($children[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw 'Preflight must not create output, staging or unrelated paths.'
+                }
+                # File-set identity is exact and case-sensitive, not locale sort order.
+                $names = @($inputs | ForEach-Object Name)
+                if ($inputs.Count -ne 2 -or $names -cnotcontains 'wang.exe' -or
+                    $names -cnotcontains 'wang_host.dll' -or
+                    @($inputs | Where-Object {$_ -isnot [IO.FileInfo] -or
+                        ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)}).Count) {
+                    throw 'Preflight must preserve exactly the two normal input files.'
+                }
+                if ((Get-FileHash -LiteralPath $inputExe -Algorithm SHA256).Hash -cne $sourceDigests[0] -or
                     (Get-FileHash -LiteralPath $inputDll -Algorithm SHA256).Hash -cne $sourceDigests[1]) {
-                    throw 'Preflight must preserve both inputs and must not create output or staging.'
+                    throw 'Preflight must not write either input file.'
                 }
                 $line[0]
                 'PASS inert x64 preflight preserves inputs and writes no output or staging'
