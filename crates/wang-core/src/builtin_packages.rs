@@ -151,6 +151,11 @@ const PACKAGES: &[BuiltinPackage] = &[
         source: include_str!("../stdlib/png.wang"),
     },
     BuiltinPackage {
+        name: "ticktrace",
+        version: env!("CARGO_PKG_VERSION"),
+        source: include_str!("../stdlib/ticktrace.wang"),
+    },
+    BuiltinPackage {
         name: "minstd",
         version: env!("CARGO_PKG_VERSION"),
         source: include_str!("../stdlib/minstd.wang"),
