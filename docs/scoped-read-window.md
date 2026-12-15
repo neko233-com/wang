@@ -79,7 +79,16 @@ Use `bytes.Slice(start, end)` for an independent copy, or keep `View` and
 `Sub` in a synchronous helper and return a scalar, as in
 [`async-view-boundary.test.wang`](../tests/async-view-boundary.test.wang).
 
-The check follows resolved direct types, not method names. It runs before
-conversion to `any`; it does not recover the provenance of values already
-erased in other code or prove the contents of aggregates. The synchronous
-window rules above still apply.
+The same rule covers a type that can carry a raw view through visible
+storage. This includes arrays, collection elements, either side of a map,
+channels, references and concrete class fields, even through cycles and
+even when an async method never reads its implicit receiver. A class
+holding `List<byte[]>` does not carry a view just because another module
+declares a same-named class holding `List<memview>`.
+
+The check uses resolved types before conversion to `any`. It cannot recover
+a value already erased elsewhere, infer dynamic interface implementations,
+follow pointers or prove the lifetime of a growing buffer. A function
+reference's signature does not itself store its arguments. These are
+limits of the check, not permission to transfer hidden borrows. The
+synchronous window rules above still apply.
