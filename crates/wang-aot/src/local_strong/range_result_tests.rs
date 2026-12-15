@@ -260,9 +260,26 @@ fn local_strong_range_result_routes_cleanup_before_return_and_never_reenters_on_
     assert_ne!(cancel_exit, block_of(*latch));
     assert_eq!(f.dfg.insts[cancel_ret].opcode(), Opcode::Return);
     let [fallback] = f.dfg.inst_args(cancel_ret) else { panic!("expected original typed default") };
+    let layout = function.ret.direct_inline_sum().expect("checked Result ABI layout");
+    assert_eq!(layout.carrier(), wang_core::types::SumCarrier::SplitU64);
+    let expected_register = inline_sum::register(layout).ir();
+    assert_eq!(expected_register, types::I32X4);
     assert_eq!(f.signature.returns.len(), 1);
-    assert_eq!(f.signature.returns[0].value_type, types::I64);
-    assert!(i64_zero(&f, *fallback));
+    assert_eq!(f.signature.returns[0].value_type, expected_register);
+    // emit_default_return uses zero_value for the private split Result
+    // carrier: all lanes are the same canonical I32 zero, not a scalar word.
+    let fallback = f.dfg.resolve_aliases(*fallback);
+    assert_eq!(f.dfg.value_type(fallback), expected_register);
+    let ValueDef::Result(splat, _) = f.dfg.value_def(fallback)
+        else { panic!("fallback vector must come from the typed zero producer") };
+    assert_eq!(f.dfg.insts[splat].opcode(), Opcode::Splat);
+    let [word] = f.dfg.inst_args(splat) else { panic!("zero vector must splat one word") };
+    let word = f.dfg.resolve_aliases(*word);
+    assert_eq!(f.dfg.value_type(word), types::I32);
+    let ValueDef::Result(zero, _) = f.dfg.value_def(word)
+        else { panic!("zero lane must be a checked integer constant") };
+    assert!(matches!(f.dfg.insts[zero], InstructionData::UnaryImm { opcode: Opcode::Iconst, imm }
+        if imm.bits() == 0));
 
     let retired: Vec<_> = drops.iter().filter(|(i, _)| dom.dominates(*i, *call, &f.layout)).collect();
     let [(retire, old)] = retired.as_slice() else { panic!("one pre-call retirement required") };
