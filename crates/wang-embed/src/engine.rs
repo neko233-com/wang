@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use wang_core::checker::CheckedProject;
 use wang_core::driver::build_sources;
-use wang_core::interp::Vm;
+use wang_core::interp::{LoadFailure, Vm};
 use wang_core::source::Diagnostic;
 use wang_core::value::Value;
 use wang_core::wanglib;
@@ -110,6 +110,17 @@ impl WangEngine {
         }
     }
 
+    fn load_initial(&mut self, project: Arc<CheckedProject>) -> Result<(), WangStatus> {
+        self.vm.load_for_embedding(project).map_err(|failure| {
+            let (status, diags) = match failure {
+                LoadFailure::Preflight(diags) => (WangStatus::Compile, diags),
+                LoadFailure::Initialization(diags) => (WangStatus::Runtime, diags),
+            };
+            self.report_diagnostics(status, &diags);
+            status
+        })
+    }
+
     /// Compile and run an in-memory source string; `out` receives `main`'s
     /// return value (void when the program has no `main`).
     pub fn eval(&mut self, src: &str, out: *mut WangValue) -> WangStatus {
@@ -124,9 +135,8 @@ impl WangEngine {
                 "runtime resource signatures are not part of the embedding ABI");
             return WangStatus::UnsupportedValue;
         }
-        if let Err(diags) = self.vm.load(program.clone(), false) {
-            self.report_diagnostics(WangStatus::Compile, &diags);
-            return WangStatus::Compile;
+        if let Err(status) = self.load_initial(program.clone()) {
+            return status;
         }
         let result = if main.is_some() {
             match self.vm.run_function(entry, "main", Vec::new()) {
@@ -155,11 +165,10 @@ impl WangEngine {
                 return WangStatus::Compile;
             }
         };
-        if let Err(diags) = self.vm.load(package.program, false) {
-            self.report_diagnostics(WangStatus::Compile, &diags);
-            return WangStatus::Compile;
+        match self.load_initial(package.program) {
+            Ok(()) => WangStatus::Ok,
+            Err(status) => status,
         }
-        WangStatus::Ok
     }
 
     /// Hot-swap a new `.wanglib` image. On any failure the previous program,

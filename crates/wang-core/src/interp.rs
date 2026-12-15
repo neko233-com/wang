@@ -282,6 +282,21 @@ impl PendingReload {
 
 pub type ReloadSlot = Arc<Mutex<Option<PendingReload>>>;
 
+/// Rust-only distinction for cold embedding. Ordinary VM clients receive the
+/// same diagnostics as before, without interpreting their rendered text.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum LoadFailure {
+    Preflight(Vec<Diagnostic>),
+    Initialization(Vec<Diagnostic>),
+}
+
+struct PreparedGlobals {
+    globals: HashMap<String, Value>,
+    preserved_keys: BTreeSet<String>,
+    dropped: Vec<String>,
+}
+
 enum ReloadPolicy {
     Keep,
     Source(Option<BTreeSet<String>>),
@@ -822,12 +837,28 @@ impl<H: Host> Vm<H> {
         self.load_with_policy(project, preserve_hot, ReloadPolicy::Keep)
     }
 
+    #[doc(hidden)]
+    pub fn load_for_embedding(&mut self, project: Arc<CheckedProject>) -> Result<(), LoadFailure> {
+        self.load_staged(project, false, ReloadPolicy::Keep)
+    }
+
     fn load_with_policy(
         &mut self,
         project: Arc<CheckedProject>,
         preserve_hot: bool,
         policy: ReloadPolicy,
     ) -> Result<(), Vec<Diagnostic>> {
+        self.load_staged(project, preserve_hot, policy).map_err(|failure| match failure {
+            LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
+        })
+    }
+
+    fn prepare_globals(
+        &self,
+        project: &CheckedProject,
+        preserve_hot: bool,
+        policy: &ReloadPolicy,
+    ) -> Result<PreparedGlobals, Vec<Diagnostic>> {
         #[cfg(target_arch = "wasm32")]
         if project.uses_resumable_tasks() {
             return Err(vec![Diagnostic::error_code(
@@ -877,7 +908,7 @@ impl<H: Host> Vm<H> {
         }
         // Check before migrating state or evaluating any initializer.
         if let Some(allowed) = policy.preflight(&self.allowed_modules)? {
-            let denied: Vec<_> = referenced_modules(&project)
+            let denied: Vec<_> = referenced_modules(project)
                 .into_iter()
                 .filter(|module| !allowed.contains(module))
                 .collect();
@@ -899,9 +930,9 @@ impl<H: Host> Vm<H> {
         let mut preserved_keys = BTreeSet::new();
         let mut dropped = Vec::new();
         if let Some(previous) = self.project.as_deref().filter(|_| preserve_hot) {
-            let schemas = crate::hot_schema::preflight(previous, &project)
+            let schemas = crate::hot_schema::preflight(previous, project)
                 .map_err(|diagnostic| vec![diagnostic])?;
-            let mut migration = HotMigration::new(previous, &project, schemas);
+            let mut migration = HotMigration::new(previous, project, schemas);
             let mut sources = HashMap::new();
             for global in previous.globals_in_initialization_order().filter(|g| g.hot) {
                 let owner = migration.schemas.modules.old[global.module];
@@ -932,6 +963,19 @@ impl<H: Host> Vm<H> {
         for global in project.globals_in_initialization_order() {
             globals.entry(global.key.clone()).or_insert_with(|| default_value(&global.ty));
         }
+
+        Ok(PreparedGlobals { globals, preserved_keys, dropped })
+    }
+
+    fn load_staged(
+        &mut self,
+        project: Arc<CheckedProject>,
+        preserve_hot: bool,
+        policy: ReloadPolicy,
+    ) -> Result<(), LoadFailure> {
+        let PreparedGlobals { globals, preserved_keys, dropped } = self
+            .prepare_globals(&project, preserve_hot, &policy)
+            .map_err(LoadFailure::Preflight)?;
 
         let old_policy = match policy {
             ReloadPolicy::Keep => None,
@@ -978,7 +1022,7 @@ impl<H: Host> Vm<H> {
                     self.publication_phase = previous_phase;
                     #[cfg(target_arch = "wasm32")]
                     { self.coroutines = old_coroutines; }
-                    return Err(vec![diag]);
+                    return Err(LoadFailure::Initialization(vec![diag]));
                 }
             }
         }
