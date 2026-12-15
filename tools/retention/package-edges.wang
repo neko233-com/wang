@@ -1,0 +1,55 @@
+import "./src/explain.wang" as explain;
+
+fn graph() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-pack/1","target":"bin-aot","entry_module":0,
+        "retention":{
+            "format":"wang-retention/1","granularity":"module","triple":"sample",
+            "modules":[
+                {"id":0,"file":"main.wang","state":"included","excluded":false,"imports":[1,2],"packages":[["atlas",1],["atlas",1]]},
+                {"id":1,"file":"palette.wang","state":"excluded","excluded":true,"imports":[],"packages":[]},
+                {"id":2,"file":"helper.wang","state":"included","excluded":false,"imports":[3],"packages":[]},
+                {"id":3,"file":"other.wang","state":"included","excluded":false,"imports":[],"packages":[]}
+            ],
+            "image":{"bytes":100,"linked_bytes":100,"appended_bytes":0,"imports":{"libraries":["kernel32.dll"]}},
+            "object":{"bytes":42}
+        }
+    }"#);
+}
+
+fn bad(label: string, packages: string) {
+    let doc = graph();
+    Json.Set(doc, "retention.modules[0].packages", Json.Parse(packages));
+    let result = explain.describe(doc, "", false, true);
+    Assert(!result.ok);
+    Io.Println(label + ": " + result.text);
+}
+
+fn main() {
+    let good = explain.describe(graph(), "m1", true, true);
+    Assert(good.ok);
+    Io.Println(good.text);
+
+    bad("arity", r#"[["atlas",1,2]]"#);
+    bad("name", r#"[["",1]]"#);
+    bad("type", r#"[["atlas","1"]]"#);
+    bad("indirect", r#"[["atlas",3]]"#);
+    bad("unknown", r#"[["atlas",9]]"#);
+
+    let order = graph();
+    Json.Set(order, "retention.modules[0].packages", Json.Parse(r#"[["",1]]"#));
+    Json.Set(order, "retention.modules[2].imports[0]", Json.FromI64(9));
+    let prior = explain.describe(order, "", false, true);
+    Assert(!prior.ok);
+    Io.Println("first: " + prior.text);
+
+    let legacy = Json.Parse(r#"{
+        "format":"wang-pack/1","target":"bin-aot",
+        "retention":{"format":"wang-retention/1","triple":"legacy","retained_count":1,
+            "image":{"bytes":100,"linked_bytes":100,"appended_bytes":0},"object":{"bytes":42},
+            "globals":[],"functions":[{"key":"m0::main","reason":"entry","object_defined":true,"image_visible":false}]}
+    }"#);
+    let detail = explain.describe(legacy, "m0::main", false, false);
+    Assert(detail.ok);
+    Io.Println(detail.text);
+}
