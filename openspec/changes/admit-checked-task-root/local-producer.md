@@ -165,3 +165,26 @@ from two independently identified trials, not two reads of one file.
 The example has only synthetic source fixtures for a small structural
 COFF/report, known-path redaction, unknown or malformed metadata and
 receipt binding. No trial artifacts or generated assets are checked in.
+
+## Measured synthetic check
+
+On Windows x64 MSVC, one scoped Cargo command on the exact source
+3dc125aa34007d79c7bf5a5d00a5034f1d40416f ran only the example's
+seven synthetic tests, with all seven passing and none filtered:
+
+    cargo test --locked --offline -j2 -p wang-aot --no-default-features --features local-coff-audit --example checked-entry-coff-audit --message-format=json-render-diagnostics -- --test-threads=1
+
+The actual Cargo artifact and dependency file identified the test
+harness and the three audited example sources. A single Windows Job
+held the initial process before execution. The command exited 0 after
+90.455 seconds, both captured streams reached EOF and the Job drained
+naturally to zero active processes. There was no forced cleanup,
+second launch, or separate execution of the built harness.
+
+The test inputs were constructed in memory; the fixtures did not open
+a real producer trial or call the Windows trial-path reader. The
+ordinary tracked runtime remained unchanged, no optional pair was
+provisioned, and the local producer was not invoked. These checks cover
+the synthetic report and refusal behavior only. They do not measure
+real COFF of either neutral-directory trial, privacy clearance, whole
+toolchain reads, reproducibility or any distributed use.
