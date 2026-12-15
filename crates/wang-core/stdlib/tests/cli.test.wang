@@ -179,3 +179,39 @@ fn table_aligns_cursor_and_link_cells() {
     AssertEq(cli.strip_ansi(table.render()), expected);
     AssertEq(cli.strip_ansi(table.render()), expected);
 }
+
+@test
+fn table_distinguishes_embedded_separators_and_snapshots() {
+    let table = cli.table(["K", "S"], false);
+    var cells: [string] = ["A\u{001f}B", "95"];
+    table.add_row(cells);
+    cells[0] = "A";
+    cells[1] = "B\u{001f}95";
+    table.add_row(cells);
+    let text = "| K   | S    |\n| A\u{001f}B | 95   |\n| A   | B\u{001f}95 |\n";
+    Assert(cli.strip_ansi(table.render()) == text);
+    Assert(cli.strip_ansi(table.render()) == text);
+}
+
+@test
+fn table_preserves_literal_escape_codes_and_widths() {
+    let table = cli.table(["x", "y"], true);
+    let left = "\u{001e}0\u{001e}1";
+    let right = cli.cyan("🙂\u{001f}\u{001e}\u{0}Z");
+    table.add_row([left, right]);
+    let line = "+------+-------+";
+    let head = "| " + cli.bold("x") + "    | " + cli.bold("y") + "     |";
+    let body = "| " + left + " | " + right + " |";
+    Assert(table.render() == line + "\n" + head + "\n" + line + "\n" + body + "\n" + line);
+}
+
+@test
+fn table_clear_resets_widths_and_keeps_header_arity() {
+    let table = cli.table(["x", "y"], false);
+    table.add_row(["A\u{001f}B", "\u{001e}1"]);
+    table.clear();
+    table.add_row(["x"]);
+    table.add_row(["", "π", "ignored"]);
+    table.add_row(["z", ""]);
+    AssertEq(cli.strip_ansi(table.render()), "| x | y |\n| x |   |\n|   | π |\n| z |   |\n");
+}
