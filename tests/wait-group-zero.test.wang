@@ -1,0 +1,81 @@
+import sync;
+
+fn succeeded(reply: json) -> bool {
+    return Json.AsBool(Json.Get(reply, "ok"));
+}
+
+fn number(reply: json) -> int64 {
+    Assert(succeeded(reply));
+    return Json.AsI64(Json.Get(reply, "value"));
+}
+
+fn waited(reply: json) -> bool {
+    Assert(succeeded(reply));
+    return Json.AsBool(Json.Get(reply, "value"));
+}
+
+fn observe_zero(group: int64, data: int64, results: Channel<int64>) {
+    // Report failures to the joining thread rather than blocking it on receive.
+    let completion = Sys.SyncWgWait(group, 5000);
+    if (succeeded(completion) && Json.AsBool(Json.Get(completion, "value"))) {
+        let read = Sys.SyncAtomI64Load(data, "relaxed");
+        if (succeeded(read)) {
+            results.TrySend(Json.AsI64(Json.Get(read, "value")));
+        }
+    }
+}
+
+@test
+fn zero_is_a_condition_not_a_notification() {
+    let group = sync.wait_group();
+    Assert(group.wait(0));
+    group.add(1);
+    Assert(!group.wait(0));
+    Assert(!group.wait(-1));
+    group.done();
+    Assert(group.wait(0));
+    Assert(group.wait(0));
+
+    // A round with no waiters leaves no permission for the next round.
+    group.add(1);
+    group.done();
+    group.add(1);
+    Assert(!group.wait(0));
+    group.done();
+    Assert(group.wait(0));
+
+    // Balanced int64 adjustments: the live count never goes negative.
+    let block: int64 = 4294967296;
+    group.add(block);
+    Assert(!group.wait(0));
+    group.add(-block);
+    Assert(group.wait(0));
+}
+
+@test
+fn both_observers_see_completion() {
+    let group = number(Sys.SyncWgNew());
+    let data = number(Sys.SyncAtomI64New(0));
+    let results: Channel<int64> = Channel.Create(2);
+    Assert(succeeded(Sys.SyncWgAdd(group, 1)));
+    let first = Task.Launch(observe_zero, group, data, results);
+    let second = Task.Launch(observe_zero, group, data, results);
+
+    // Independent of whether either worker has reached its wait yet.
+    Assert(!waited(Sys.SyncWgWait(group, 1)));
+    Assert(succeeded(Sys.SyncAtomI64Store(data, 37, "relaxed")));
+    Assert(succeeded(Sys.SyncWgDone(group)));
+    Assert(first.Join());
+    Assert(second.Join());
+    AssertEq(results.Len(), 2);
+    AssertEq(results.ReceiveOr(-1), 37);
+    AssertEq(results.ReceiveOr(-1), 37);
+    Assert(waited(Sys.SyncWgWait(group, 0)));
+    Assert(waited(Sys.SyncWgWait(group, 0)));
+}
+
+fn main() {
+    zero_is_a_condition_not_a_notification();
+    both_observers_see_completion();
+    Io.Println("wait group zero: 2 observers");
+}

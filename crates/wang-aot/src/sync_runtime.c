@@ -28,7 +28,7 @@ typedef struct {
     void *h1;          /* primary HANDLE */
     void *h2;          /* secondary HANDLE */
     t_long l1;         /* readers / latch */
-    t_long l2;         /* active writer / wait-group count */
+    t_long l2;         /* active writer */
     t_long rw_waiting; /* writers queued for admission, under the RW gate */
     // Published once by atomic creation; independent of the generic slot.
     atomic_int atom_kind;
@@ -318,48 +318,68 @@ int syncrt_once_done(int64_t id) {
 
 /* ---- WaitGroup ----------------------------------------------------- */
 
+/* Use the same static SRW/CV representation as the barrier below. These
+ * zero-initialized records share the existing, never-reused sync slot IDs;
+ * the array adds no handles or admission capacity. */
+typedef struct {
+    void *lock;
+    void *changed;
+    uint64_t count;
+} TWaitGroup;
+
+static TWaitGroup g_wait_groups[T_SYNC_MAX];
+extern void WakeAllConditionVariable(void *cv);
+extern int SleepConditionVariableSRW(void *cv, void *lock, unsigned long ms, unsigned long flags);
+extern unsigned long GetLastError(void);
+#define T_ERROR_TIMEOUT 1460ul
+
+static TWaitGroup *wg_get(int64_t id) {
+    TSync *s = sync_get(id);
+    if (s == 0 || s->kind != 6) { return 0; }
+    return &g_wait_groups[id - 1];
+}
+
 int64_t syncrt_wg_new(void) {
-    void *gate = CreateMutexA(0, 0, 0);
-    void *ev = CreateEventA(0, 0, 0, 0);
-    if (gate == 0 || ev == 0) {
-        if (gate) CloseHandle(gate);
-        if (ev) CloseHandle(ev);
-        return -1;
-    }
-    int64_t id = sync_alloc(6);
-    if (id < 0) {
-        CloseHandle(gate);
-        CloseHandle(ev);
-        return -1;
-    }
-    g_sync[id - 1].h1 = gate;
-    g_sync[id - 1].h2 = ev;
-    return id;
+    return sync_alloc(6);
 }
 
 void syncrt_wg_add(int64_t id, int64_t delta) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return; }
-    gate_lock();
-    s->l2 += (t_long)delta;
-    gate_unlock();
+    TWaitGroup *wg = wg_get(id);
+    if (wg == 0) { return; }
+    AcquireSRWLockExclusive(&wg->lock);
+    /* Match the VM's wrapping AtomicI64 bits. Only zero is observable. */
+    wg->count += (uint64_t)delta;
+    if (wg->count == 0 && delta != 0) {
+        WakeAllConditionVariable(&wg->changed);
+    }
+    ReleaseSRWLockExclusive(&wg->lock);
 }
 
 void syncrt_wg_done(int64_t id) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return; }
-    gate_lock();
-    s->l2 -= 1;
-    int left = s->l2;
-    gate_unlock();
-    if (left == 0) { SetEvent(s->h2); }
+    syncrt_wg_add(id, -1);
 }
 
 int syncrt_wg_wait(int64_t id, int64_t timeout_ms) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return -1; }
-    unsigned long ms = timeout_ms < 0 ? T_WAIT_INFINITE : (unsigned long)timeout_ms;
-    return WaitForSingleObject(s->h2, ms) == T_WAIT_OBJECT_0 ? 1 : 0;
+    TWaitGroup *wg = wg_get(id);
+    if (wg == 0) { return -1; }
+    uint64_t start = GetTickCount64();
+    uint64_t budget = timeout_ms > 0 ? (uint64_t)timeout_ms : 0;
+    AcquireSRWLockExclusive(&wg->lock);
+    while (wg->count != 0) {
+        uint64_t elapsed = GetTickCount64() - start;
+        if (elapsed >= budget) { break; }
+        uint64_t left = budget - elapsed;
+        unsigned long ms = left >= T_WAIT_INFINITE ? T_WAIT_INFINITE - 1 : (unsigned long)left;
+        if (!SleepConditionVariableSRW(&wg->changed, &wg->lock, ms, 0)
+                && GetLastError() != T_ERROR_TIMEOUT) {
+            break;
+        }
+    }
+    /* A wake is only a hint. Even at timeout, sample the protected count
+     * after reacquiring the lock, without consuming another waiter's success. */
+    int complete = wg->count == 0;
+    ReleaseSRWLockExclusive(&wg->lock);
+    return complete;
 }
 
 /* ---- Barrier ------------------------------------------------------- */
@@ -375,8 +395,6 @@ typedef struct {
 } TBarrier;
 
 static TBarrier g_barriers[T_SYNC_MAX];
-extern void WakeAllConditionVariable(void *cv);
-extern int SleepConditionVariableSRW(void *cv, void *lock, unsigned long ms, unsigned long flags);
 
 int64_t syncrt_barrier_new(int64_t parties) {
     int64_t id = sync_alloc(7);
