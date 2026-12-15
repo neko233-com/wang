@@ -3,9 +3,9 @@
 use std::path::Path;
 use std::process::exit;
 
-use super::{emit_diagnostics, validate_profile};
+use super::emit_diagnostics;
 use wang_core::{
-    driver::build_project, host::StdHost, interp::FreshCliFailure, manifest::Project,
+    driver::build_fresh_cli_source, host::StdHost, interp::FreshCliFailure, manifest::Project,
     source::Diagnostic, Vm,
 };
 
@@ -13,9 +13,8 @@ pub(super) fn run_source(path: &Path, args: Vec<String>, profile: Option<&str>) 
     let result = || -> Result<i32, Vec<Diagnostic>> {
         let setup_failure = |message| vec![Diagnostic::error_plain(message)];
         let project = Project::discover(path).map_err(setup_failure)?;
-        validate_profile(&project, profile).map_err(setup_failure)?;
-        let build = build_project(&project, profile)?;
-        Vm::<StdHost>::run_fresh_cli_source(build, args).map_err(fresh_diagnostics)
+        let source = build_fresh_cli_source(&project, profile)?;
+        Vm::<StdHost>::run_fresh_cli_source(source, args).map_err(fresh_diagnostics)
     };
     finish(result(), "source run failed");
 }

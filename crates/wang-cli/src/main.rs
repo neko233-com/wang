@@ -686,6 +686,30 @@ fn cmd_run(
         run_diagnostics::run_source(path, args, module_profile);
         return Ok(());
     }
+    if !watch {
+        let project = Project::discover(path).map_err(|message| {
+            eprintln!("{message}");
+            "build failed".to_string()
+        })?;
+        // Preserve the text setup diagnostic. The sealed driver constructor
+        // also validates the profile for callers outside this CLI path.
+        validate_profile(&project, module_profile).map_err(|message| {
+            eprintln!("{message}");
+            "build failed".to_string()
+        })?;
+        let source = wang_core::driver::build_fresh_cli_source(&project, module_profile)
+            .map_err(|diags| {
+                print_diagnostics(&diags);
+                "build failed".to_string()
+            })?;
+        return finish_fresh_vm_once(
+            Vm::<StdHost>::run_fresh_cli_source(source, args),
+            |diags| {
+                emit_diagnostics(&diags, error_format);
+                "runtime error".to_string()
+            },
+        );
+    }
     let mut session = watch.then(|| match std::env::var("WANG_WATCH_BODY_REUSE").as_deref() {
         Ok("1") => SourceWatchSession::with_body_replay(true),
         Ok("0") => SourceWatchSession::with_body_replay(false),
@@ -693,15 +717,6 @@ fn cmd_run(
     });
     let first_build = compile_with_cache(path, module_profile, session.as_mut())
         .map_err(|_| "build failed".to_string())?;
-    if !watch {
-        return finish_fresh_vm_once(
-            Vm::<StdHost>::run_fresh_cli_source(first_build, args),
-            |diags| {
-                emit_diagnostics(&diags, error_format);
-                "runtime error".to_string()
-            },
-        );
-    }
     if watch && first_build.program.uses_channel_pair_select() {
         return Err("Channel.Select does not support hot reload (--watch)".into());
     }

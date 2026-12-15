@@ -29,7 +29,7 @@ pub enum FreshCliFailure {
 // Do not derive the execution origin from the shape of a CheckedProject.
 // ABI 2 rechecks bundled source and can produce an identical checked tree.
 enum FreshCliInput {
-    Source(crate::driver::Build),
+    Source(crate::driver::FreshCliSource),
     Archive(crate::wanglib::LibPackage),
 }
 
@@ -37,9 +37,9 @@ impl Vm<StdHost> {
     /// Dispatch a successful source build for a one-shot CLI invocation.
     #[doc(hidden)]
     pub fn run_fresh_cli_source(
-        build: crate::driver::Build, args: Vec<String>,
+        source: crate::driver::FreshCliSource, args: Vec<String>,
     ) -> Result<i32, FreshCliFailure> {
-        Self::run_fresh_cli_input(FreshCliInput::Source(build), args)
+        Self::run_fresh_cli_input(FreshCliInput::Source(source), args)
     }
 
     /// Dispatch a reopened ABI 2 package under its installed capability ceiling.
@@ -54,7 +54,7 @@ impl Vm<StdHost> {
         // Select policy before load or any effect; never treat archive output
         // as the source route just because its reconstructed AST is the same.
         let (project, allowed) = match input {
-            FreshCliInput::Source(build) => (build.program, build.allowed_modules),
+            FreshCliInput::Source(source) => source.into_parts(),
             FreshCliInput::Archive(package) => {
                 let allowed = package.runtime_capability_ceiling();
                 (package.program, allowed)

@@ -72,6 +72,33 @@ pub fn build_project(project: &Project, profile: Option<&str>) -> Result<Build, 
     check_loaded(project, profile, loaded)
 }
 
+/// One checked filesystem source run with the capability policy from that check.
+/// Unlike Build, this packet cannot be created from an already checked program
+/// or have its program/policy replaced by the caller. It is not a typed-task
+/// grant: all current builds still use the ordinary checker.
+#[doc(hidden)]
+pub struct FreshCliSource {
+    program: Arc<CheckedProject>,
+    allowed_modules: Option<BTreeSet<String>>,
+}
+
+impl FreshCliSource {
+    pub(crate) fn into_parts(self) -> (Arc<CheckedProject>, Option<BTreeSet<String>>) {
+        (self.program, self.allowed_modules)
+    }
+}
+
+/// Check a project through the ordinary filesystem source loader, then seal
+/// only the checked program and its selected policy for one-shot CLI dispatch.
+#[doc(hidden)]
+pub fn build_fresh_cli_source(
+    project: &Project, profile: Option<&str>,
+) -> Result<FreshCliSource, Vec<Diagnostic>> {
+    project.validate_profile(profile).map_err(|message| vec![Diagnostic::error_plain(message)])?;
+    let build = build_project(project, profile)?;
+    Ok(FreshCliSource { program: build.program, allowed_modules: build.allowed_modules })
+}
+
 /// Reuse only unchanged file syntax, then resolve dependencies and check the
 /// current project and profile from scratch.
 pub fn build_project_cached(
