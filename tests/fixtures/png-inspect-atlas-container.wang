@@ -1,0 +1,46 @@
+import png;
+
+fn refused(info: png.Container, code: string) {
+    Assert(!info.ok);
+    AssertEq(info.code, code);
+    AssertEq(info.width, 0);
+    AssertEq(info.height, 0);
+    AssertEq(info.idat_offset, -1);
+    AssertEq(info.idat_bytes, 0);
+}
+
+fn checked(info: png.Container, width: int32, height: int32, offset: int32, count: int32) {
+    Assert(info.ok);
+    AssertEq(info.code, "");
+    AssertEq(info.width, width);
+    AssertEq(info.height, height);
+    AssertEq(info.idat_offset, offset);
+    AssertEq(info.idat_bytes, count);
+}
+
+fn describe(info: png.Container) {
+    Io.Println(ToString(info.width) + "x" + ToString(info.height) + " idat " +
+        ToString(info.idat_offset) + "+" + ToString(info.idat_bytes));
+}
+
+fn main() {
+    // Two known-good preview images carried in separate slots of one asset
+    // pack, with unrelated bytes before, between and after those slots.
+    let packed = "a57e89504e470d0a1a0a0000000d494844520000000200000002080600000072b60d240000001d494441547801011200edff00ff0000ff00ff00ff000000ff80ffffffff474d0978f8976af60000000049454e44ae426082deadcafe89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c48900000010494441547801010500faff0012408000020d00d3cc9ae8040000000049454e44ae42608255bb";
+    let pack = Crypto.HexDecodeBytes(packed);
+    AssertEq(pack.Len(), 167);
+
+    refused(png.inspect_rgba8_container(pack, 2, 86, 85, 4), "byte_limit");
+    refused(png.inspect_rgba8_container(pack, 2, 86, 86, 3), "pixel_limit");
+    refused(png.inspect_rgba8_container(pack, 92, 73, 72, 1), "byte_limit");
+    refused(png.inspect_rgba8_container(pack, 92, 73, 73, 0), "pixel_limit");
+    AssertEq(Crypto.HexEncode(pack), packed);
+
+    let sprite = png.inspect_rgba8_container(pack, 2, 86, 86, 4);
+    checked(sprite, 2, 2, 43, 29);
+    let icon = png.inspect_rgba8_container(pack, 92, 73, 73, 1);
+    checked(icon, 1, 1, 133, 16);
+    AssertEq(Crypto.HexEncode(pack), packed);
+    describe(sprite);
+    describe(icon);
+}
