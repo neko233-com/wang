@@ -1,0 +1,49 @@
+fn hold(ready: Channel<int64>, gate: Channel<int64>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn signed(ok: bool, value: int64) -> int64 {
+    if (ok) {
+        return value;
+    }
+    return -value;
+}
+
+async fn stages(first: Task, second: Task, observations: Channel<int64>, owner: Arc<int64>) {
+    let a = await first.Join();
+    let retained = owner.Clone();
+    observations.TrySend(signed(a, retained.Get()));
+    let b = await second.Join();
+    observations.TrySend(signed(b, retained.Get() + 1));
+}
+
+fn main() {
+    let marks: Channel<int64> = Channel.Create(2);
+    let shared: Arc<int64> = Arc.New(41);
+    let baseline = shared.StrongCount();
+    let first = Task.AfterMs(0);
+    let second = Task.AfterMs(0);
+    Assert(first.Join() && second.Join());
+
+    let fast = Task.LaunchResumable(stages, first, second, marks, shared);
+    Assert(fast.Join() && fast.Join() && fast.IsCompleted());
+    AssertEq(marks.Receive(), 41);
+    AssertEq(marks.Receive(), 42);
+    AssertEq(shared.StrongCount(), baseline);
+    Io.Println("two continuations");
+
+    let ready: Channel<int64> = Channel.Create(1);
+    let gate: Channel<int64> = Channel.Create(1);
+    let pending = Task.Launch(hold, ready, gate);
+    AssertEq(ready.Receive(), 1);
+    let stopped = Task.LaunchResumable(stages, first, pending, marks, shared);
+    AssertEq(marks.Receive(), 41);
+    Assert(stopped.Cancel() && !stopped.Join() && stopped.IsCancelled() && !stopped.IsFailed());
+    Assert(!pending.IsDone() && !pending.IsCancelled());
+    AssertEq(marks.Len(), 0);
+    AssertEq(shared.StrongCount(), baseline);
+    gate.Send(1);
+    Assert(pending.Join());
+    Io.Println("cancelled continuation");
+}

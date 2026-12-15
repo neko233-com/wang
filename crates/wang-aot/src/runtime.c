@@ -1888,6 +1888,7 @@ typedef fs_i64 (*fs_resume_entry)(fs_ptr, fs_i64, fs_i64);
 
 typedef struct FsTaskRec FsTaskRec;
 typedef struct FsResume FsResume;
+typedef struct FsResumeWorker FsResumeWorker;
 /* Private to this scheduler. A dormant ticket carries no previous outcome.
  * START and a refused dependency are not target terminal states. */
 typedef enum {
@@ -1901,6 +1902,7 @@ typedef enum {
 
 struct FsResume {
     FsTaskRec *task;
+    FsResumeWorker *worker; /* frame custody while a stage executes under this lease */
     FsResume *next;
     FsResume **target_link;
     FsResume *next_dormant;
@@ -1987,10 +1989,13 @@ static void fs_local_io_join_stopped(void) {
 #endif
 
 #include "ordinary_worker_retire_fs.inc"
+#include "resume_worker_retire_fs.inc"
 
 void wang_task_drain(void) {
     int waiting_for_ordinary = 0;
     fs_u64 ordinary_started = 0;
+    int waiting_for_resume_tail = 0;
+    fs_u64 resume_tail_started = 0;
     int waiting_for_retirement = 0;
     fs_u64 retirement_started = 0;
     for (;;) {
@@ -2001,6 +2006,29 @@ void wang_task_drain(void) {
         else if (fs_local_io_port != 0) working = 1;
 #endif
         fs_heap_leave();
+        FsResumeReap resumed = fs_resume_reap_one(working ? 0 : FS_RESUME_REAP_WAIT_MS);
+        if (resumed == FS_RESUME_REAP_HELD) {
+            fs_resume_fail_integrity();
+            return;
+        }
+        if (working || resumed == FS_RESUME_REAP_EMPTY || resumed == FS_RESUME_REAP_PROGRESS) {
+            waiting_for_resume_tail = 0;
+        } else {
+            /* No logical work, but the final physical tail or its sole claim
+             * is still owed. A lack of evidence never authorizes root exit. */
+            if (!waiting_for_resume_tail) {
+                resume_tail_started = GetTickCount64();
+                waiting_for_resume_tail = 1;
+            }
+            if (GetTickCount64() - resume_tail_started >= 2u * FS_RESUME_REAP_WAIT_MS) {
+                fs_resume_fail_integrity();
+                return;
+            }
+        }
+        if (!working && resumed != FS_RESUME_REAP_EMPTY) {
+            if (resumed != FS_RESUME_REAP_PROGRESS) Sleep(1);
+            continue;
+        }
         FsOrdinaryReap workers = fs_ordinary_reap_one(working ? 0 : FS_ORDINARY_WAIT_MS);
         if (workers == FS_ORDINARY_REAP_HELD) {
             fs_ordinary_fail_drain();
@@ -2033,7 +2061,7 @@ void wang_task_drain(void) {
                  * another worker must not be skipped across that window. */
                 fs_heap_enter();
                 int empty = fs_pending_workers == 0 && fs_ordinary_physically_empty_locked() &&
-                    fs_deadline_physically_empty_locked();
+                    fs_resume_physically_empty_locked() && fs_deadline_physically_empty_locked();
 #if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
                 empty = empty && !fs_local_io_port; /* preserve the independent probe drain contract */
 #endif
@@ -2354,9 +2382,26 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
 }
 
 static fs_dword fs_resume_tramp(fs_ptr raw) {
-    FsResume *frame = (FsResume *)raw;
+    FsResumeWorker *worker = (FsResumeWorker *)raw;
+    /* CreateThread may enter before it returns to the publisher. Share G
+     * with the publisher before reading the returned original handle/TID. */
+    fs_dword tid = GetCurrentThreadId();
+    fs_heap_enter();
+    FsResume *frame = worker->frame;
+    fs_u64 birth = worker->birth;
+    int owns_frame = fs_resume_owns_frame_locked(worker, frame, tid);
+    if (!owns_frame) fs_resume_hold_owner_locked(worker);
+    fs_heap_leave();
+    if (!owns_frame) return 0;
+
     FsTaskRec *task = frame->task;
     int tls = TlsSetValue(fs_task_tls, (fs_ptr)task);
+    if (tls && TlsGetValue(fs_task_tls) != (fs_ptr)task) {
+        fs_heap_enter();
+        fs_resume_hold_owner_locked(worker);
+        fs_heap_leave();
+        return 0;
+    }
     int start = frame->pc == 0 && frame->targets == WANG_RESUME_PRODUCED_DEADLINE;
     fs_i64 action = tls ? fs_resume_invoke(frame) : 0;
     /* The prologue does not yield an arbitrary Task handle. An action in
@@ -2369,15 +2414,33 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
         fs_i64 delay = bits > 0x7fffffffll ? bits - 0x100000000ll : bits;
         produced = fs_deadline_schedule(delay);
     }
-    if (tls) TlsSetValue(fs_task_tls, (fs_ptr)0);
+    /* A failed initial install on the authenticated fresh worker did not
+     * invoke user code; keep its old Failed transition. An installed TLS
+     * slot that cannot be authenticated and cleared cannot hand off a frame. */
+    if (tls && (TlsGetValue(fs_task_tls) != (fs_ptr)task ||
+                !TlsSetValue(fs_task_tls, (fs_ptr)0) ||
+                TlsGetValue(fs_task_tls) != 0 || GetLastError() != 0)) {
+        fs_heap_enter();
+        fs_resume_hold_owner_locked(worker);
+        fs_heap_leave();
+        return 0;
+    }
     FsResume *ready = 0;
     fs_heap_enter();
-    CloseHandle(task->thread);
-    task->thread = 0;
+    if (worker->birth != birth || !fs_resume_owns_frame_locked(worker, frame, tid)) {
+        fs_resume_hold_owner_locked(worker);
+        fs_heap_leave();
+        return 0;
+    }
     int cancelled = fs_task_cancel_requested(task);
     int can_park = start ? produced != 0
         : wang_resume_can_park(frame->edges, frame->sites, frame->pc, action, &frame->remaining);
     int suspended = can_park && !cancelled && !task->body_failed;
+    /* Once unhooked this worker never reads the transferred frame after
+     * publishing it or invoking its single release path. The old lease can
+     * outlive that frame and however many newer workers it causes. */
+    worker->frame = 0;
+    frame->worker = 0;
     if (suspended) {
         frame->pc = start ? 1 : action;
         if (start) frame->slots[WANG_RESUME_DEADLINE_SLOT] = produced;
@@ -2390,6 +2453,7 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
         fs_resume_discard(frame, !tls || failed, &ready);
     }
     fs_dispatch_resumes(ready);
+    fs_resume_publish_tail(worker, birth, tid);
     return 0;
 }
 
@@ -2397,16 +2461,42 @@ static void fs_dispatch_resumes(FsResume *ready) {
     while (ready != 0) {
         FsResume *frame = ready;
         ready = frame->next;
+        /* Poll old original handles before starting a new physical stage.
+         * A timeout can only rotate a claim; never block a dispatch caller. */
+        fs_resume_reap_at_dispatch();
         FsTaskRec *task = frame->task;
         fs_heap_enter();
-        int cancelled = fs_task_cancel_requested(task);
-        if (!cancelled) {
-            task->worker_id = fs_next_worker_id++;
-            task->thread = CreateThread(0, 0, (fs_ptr)fs_resume_tramp, (fs_ptr)frame, 0, 0);
+        if (frame->worker || frame->target_link || frame->dormant_link) {
+            fs_resume_hold_owner_locked(0);
+            fs_heap_leave();
+            return; /* no synthetic release/terminal for a contradictory frame */
         }
-        int started = task->thread != 0;
+        int cancelled = fs_task_cancel_requested(task);
+        FsResumeWorker *worker = 0;
+        if (!cancelled && !fs_resume_worker_fault && !fs_resume_owner_fault &&
+            fs_resume_worker_birth != ~(fs_u64)0 && fs_resume_worker_debt != ~(fs_size_t)0) {
+            /* Same allocator as wang_rt_alloc, with G already held. No
+             * lease allocation for a cancelled or otherwise declined ticket. */
+            worker = (FsResumeWorker *)fs_alloc_raw_unlocked(sizeof(FsResumeWorker), 1);
+        }
+        if (worker) {
+            *worker = (FsResumeWorker){0};
+            worker->frame = frame;
+            worker->birth = ++fs_resume_worker_birth;
+            task->worker_id = fs_next_worker_id++;
+            worker->thread = CreateThread(0, 0, (fs_ptr)fs_resume_tramp, (fs_ptr)worker, 0, &worker->tid);
+            if (worker->thread) {
+                frame->worker = worker;
+                worker->phase = FS_RESUME_WORKER_RUNNING;
+                ++fs_resume_worker_debt;
+                if (!worker->tid) fs_resume_hold_owner_locked(worker); /* ambiguous success is owed */
+                fs_heap_leave();
+                continue; /* neither frame nor worker is ours anymore */
+            }
+        }
+        if (worker) fs_free_unlocked(worker); /* no original OS handle was returned */
         fs_heap_leave();
-        if (!started) fs_resume_discard(frame, !cancelled, &ready);
+        fs_resume_discard(frame, !cancelled, &ready);
     }
 }
 
@@ -2445,6 +2535,9 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     wang_memset(task, 0, sizeof(*task));
     task->fallible = 1;
     frame->task = task;
+    frame->worker = 0;
+    frame->target_link = 0;
+    frame->dormant_link = 0;
     frame->entry = (fs_resume_entry)(fs_size_t)entry;
     wang_memset(frame->slots, 0, sizeof(frame->slots));
     frame->pc = starts ? 0 : 1;
@@ -2537,8 +2630,15 @@ fs_i64 wang_task_join(fs_i64 h) {
         fs_heap_enter();
         int done = t->done;
         int ok = !t->terminal_cancelled && !t->terminal_failed;
+        int owner_fault = fs_resume_owner_fault;
         fs_heap_leave();
         if (done) return ok;
+        if (owner_fault) {
+            /* An ambiguous frame may still owe its logical terminal. Do not
+             * fabricate Join(false) or spin forever waiting on that owner. */
+            fs_resume_fail_integrity();
+            return 0;
+        }
         if (fs_task_should_stop()) return 0;
         Sleep(1);
     }
