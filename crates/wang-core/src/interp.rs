@@ -647,6 +647,34 @@ impl<H: Host> Vm<H> {
         })
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn ordinary_channel_worker(&self) -> Option<(
+        &crate::scheduler::ordinary_ownership::Authority, i64, &TaskCancellation,
+    )> {
+        if !self.in_worker {
+            return None;
+        }
+        Some((self.ordinary_owner.as_ref()?, self.current_task?, self.cancel_flag.as_deref()?))
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn channel_delivery_guard(
+        &self,
+    ) -> Result<Option<crate::scheduler::ordinary_ownership::ChannelDeliveryGuard<'_>>, ()> {
+        match self.ordinary_channel_worker() {
+            Some((owner, id, signal)) => owner.channel_delivery(id, signal),
+            None => Ok(None),
+        }
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn take_channel_wait_fence(
+        &self, channel: i64, operation: crate::scheduler::ordinary_ownership::BlockingChannelWait,
+    ) -> Option<(i64, crate::scheduler::ordinary_ownership::ChannelWaitFence)> {
+        let (owner, id, signal) = self.ordinary_channel_worker()?;
+        Some((id, owner.take_channel_wait_fence(id, signal, channel, operation)?))
+    }
+
     pub(crate) fn can_wait_on_channel_pair(&self) -> bool {
         !self.in_worker || (self.fallible_task && self.current_task.is_some())
     }
