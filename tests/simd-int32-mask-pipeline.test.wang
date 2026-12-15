@@ -1,0 +1,43 @@
+class MaskOrder {
+    steps: int32;
+}
+
+fn observe(state: MaskOrder, expected: int32, value: int32x4) -> int32x4 {
+    AssertEq(state.steps, expected);
+    state.steps += 1;
+    return value;
+}
+
+fn from_float_predicate() -> uint32 {
+    let lower = Simd.Float32x4(-0.0, 1.0, -2.0, 8.0);
+    let upper = Simd.Float32x4(0.0, 2.0, -3.0, 9.0);
+    return Simd.MaskBits(Simd.LessFloat32(lower, upper));
+}
+
+fn main() {
+    let lo = Simd.Int32x4(-2147483648, -1, 7, 2147483647);
+    let hi = Simd.Int32x4(0, -1, -8, 2147483646);
+    let state = new MaskOrder { steps: 0 };
+    let compare = Simd.LessInt32(observe(state, 0, lo), observe(state, 1, hi));
+    Io.Println(Simd.Lane(compare, 0));
+    Io.Println(Simd.Lane(compare, 1));
+    Io.Println(Simd.Lane(compare, 2));
+    Io.Println(Simd.Lane(compare, 3));
+    Io.Println(Simd.MaskBits(observe(state, 2, compare)));
+    Io.Println(Simd.MaskBits(Simd.LessInt32(hi, lo)));
+
+    let raw = Simd.Int32x4(1, 0, -2147483648, 2);
+    let yes = Simd.Int32x4(-9, 11, 13, -2147483648);
+    let no = Simd.Int32x4(90, 91, 92, 2147483647);
+    Io.Println(Simd.MaskBits(raw));
+    let picked = Simd.SelectInt32(observe(state, 3, raw), observe(state, 4, yes), observe(state, 5, no));
+    Io.Println(Simd.Lane(picked, 0));
+    Io.Println(Simd.Lane(picked, 1));
+    Io.Println(Simd.Lane(picked, 2));
+    Io.Println(Simd.Lane(picked, 3));
+
+    Io.Println(from_float_predicate());
+    Io.Println(Simd.MaskBits(Simd.Int32x4(0, 0, 0, 0)));
+    Io.Println(Simd.MaskBits(Simd.Int32x4(1, 2, 4, 8)));
+    Io.Println(state.steps);
+}

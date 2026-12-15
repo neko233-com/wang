@@ -1,0 +1,18 @@
+fn main() {
+    let left: PackedList<float32> = List.NewPackedFloat32(8);
+    let alias = left;
+    let right: PackedList<float32> = List.NewPackedFloat32(8);
+    Assert(alias.TryPush(-1.0));
+    var i: int32 = 0;
+    while (i < 8) {
+        Assert(right.TryPush(2.0));
+        i += 1;
+    }
+    {
+        let keep: PackedRead<float32> = alias.ReadSpan(0, 1);
+        Assert(right.TryPush(3.0));
+        Assert(keep.Get(0) == -1.0);
+    }
+    Assert(left.Len() == 1 && left.Capacity() == 8);
+    Assert(right.Len() == 9 && right.Capacity() == 16 && right.Get(8) == 3.0);
+}

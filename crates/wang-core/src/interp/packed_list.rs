@@ -1,8 +1,8 @@
-//! Stable private owner per invocation. A lexical alias resolves to its
-//! declaration ID; it cannot keep a Vec pointer, borrow or storage alive.
+//! Fixed private owner slots per invocation. A lexical alias resolves to its
+//! checked place; it cannot keep a Vec pointer, borrow or storage alive.
 use super::*;
-use crate::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedReadWindow,
-    PackedSpanBinding, PackedSpanCall, PACKED_CAP_ERROR, PACKED_ROW_ERROR};
+use crate::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedPlace,
+    PackedReadWindow, PackedSpanBinding, PackedSpanCall, PACKED_CAP_ERROR, PACKED_ROW_ERROR};
 
 #[derive(Clone, Copy)]
 pub(super) struct Loan {
@@ -10,14 +10,14 @@ pub(super) struct Loan {
     range: PackedReadWindow,
 }
 
-pub(super) struct Owner {
-    declaration: ExprId,
+struct Owner {
+    place: PackedPlace,
     loan: Option<Loan>,
     storage: Rc<std::cell::RefCell<Vec<u8>>>,
 }
 
 impl Owner {
-    fn allocate(declaration: ExprId, cap: i64) -> Option<Self> {
+    fn allocate(place: PackedPlace, cap: i64) -> Option<Self> {
         let size = PackedF32::bytes(cap)? as usize;
         let mut data = Vec::new();
         data.try_reserve_exact(size).ok()?;
@@ -25,7 +25,43 @@ impl Owner {
         // Use the VM's usual heap accounting without publishing a byte
         // value in the Wang scope or allocating an object for each lane.
         let Value::Bytes(storage) = Value::bytes(data) else { unreachable!() };
-        Some(Self { declaration, loan: None, storage })
+        Some(Self { place, loan: None, storage })
+    }
+}
+
+pub(super) type Loans = [Option<Loan>; PackedPlace::LIMIT];
+
+#[derive(Default)]
+pub(super) struct Frame {
+    owners: [Option<Owner>; PackedPlace::LIMIT],
+}
+
+impl Frame {
+    fn get(&self, place: PackedPlace) -> Option<&Owner> {
+        self.owners[place.slot()].as_ref().filter(|owner| owner.place == place)
+    }
+
+    fn get_mut(&mut self, place: PackedPlace) -> Option<&mut Owner> {
+        self.owners[place.slot()].as_mut().filter(|owner| owner.place == place)
+    }
+
+    fn install(&mut self, place: PackedPlace, capacity: i64) -> Option<()> {
+        let slot = place.slot();
+        // Births are ordered outer binds; a second allocation never
+        // replaces any existing owner, even on the allocation error path.
+        if self.owners[slot].is_some() || self.owners[..slot].iter().any(Option::is_none) {
+            return None;
+        }
+        self.owners[slot] = Some(Owner::allocate(place, capacity)?);
+        Some(())
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        for owner in self.owners.iter_mut().rev() {
+            drop(owner.take());
+        }
     }
 }
 
@@ -61,26 +97,28 @@ impl<H: Host> Vm<H> {
     ) -> Result<(), RuntimeError> {
         match plan {
             PackedBinding::Alias { owner } => {
-                if !self.packed_list.as_ref().is_some_and(|o| o.declaration == owner) {
+                if self.packed_lists.get(owner).is_none() {
                     return Err(RuntimeError::new(module, span, "missing packed owner"));
                 }
             }
             PackedBinding::Allocate { owner, capacity } => {
                 let error = || RuntimeError::new(module, span, PACKED_CAP_ERROR);
                 let Value::Int(cap) = self.eval(module, scopes, capacity)? else { return Err(error()) };
-                self.packed_list = Some(Owner::allocate(owner, cap).ok_or_else(error)?);
+                self.packed_lists.install(owner, cap).ok_or_else(error)?;
             }
         }
         Ok(())
     }
 
-    pub(super) fn packed_loan_state(&self) -> Option<Loan> {
-        self.packed_list.as_ref().and_then(|owner| owner.loan)
+    pub(super) fn packed_loan_state(&self) -> Loans {
+        std::array::from_fn(|slot| self.packed_lists.owners[slot].as_ref().and_then(|owner| owner.loan))
     }
 
-    pub(super) fn restore_packed_loan(&mut self, previous: Option<Loan>) {
-        if let Some(owner) = self.packed_list.as_mut() {
-            owner.loan = previous.filter(|loan| loan.identity.owner == owner.declaration);
+    pub(super) fn restore_packed_loans(&mut self, previous: Loans) {
+        for (owner, loan) in self.packed_lists.owners.iter_mut().zip(previous) {
+            if let Some(owner) = owner {
+                owner.loan = loan.filter(|loan| loan.identity.owner == owner.place);
+            }
         }
     }
 
@@ -94,8 +132,8 @@ impl<H: Host> Vm<H> {
         let (Value::Int(start), Value::Int(count)) = (start, count) else {
             return Err(invalid());
         };
-        let owner = self.packed_list.as_mut()
-            .filter(|o| o.declaration == plan.loan.owner && o.loan.is_none()).ok_or_else(invalid)?;
+        let owner = self.packed_lists.get_mut(plan.loan.owner)
+            .filter(|owner| owner.loan.is_none()).ok_or_else(invalid)?;
         let len = {
             let data = owner.storage.try_borrow().map_err(|_| invalid())?;
             count_and_capacity(&data).ok_or_else(invalid)?.0
@@ -117,8 +155,7 @@ impl<H: Host> Vm<H> {
         if args.next().is_some() || !plan.loan.mode.allows_span(plan.op) {
             return Err(invalid());
         }
-        let owner = self.packed_list.as_ref().filter(|owner| owner.declaration == plan.loan.owner)
-            .ok_or_else(invalid)?;
+        let owner = self.packed_lists.get(plan.loan.owner).ok_or_else(invalid)?;
         let range = owner.loan.filter(|loan| loan.identity == plan.loan).ok_or_else(invalid)?.range;
         let index_error = || RuntimeError::new(module, span, plan.loan.mode.index_error());
         match (plan.op, index, value) {
@@ -160,8 +197,7 @@ impl<H: Host> Vm<H> {
         for (slot, arg) in values.iter_mut().zip(plan.args) {
             *slot = self.eval(module, scopes, arg)?;
         }
-        let owner = self.packed_list.as_ref().filter(|o| o.declaration == plan.owner)
-            .ok_or_else(invalid)?;
+        let owner = self.packed_lists.get(plan.owner).ok_or_else(invalid)?;
         if let Some(loan) = owner.loan.filter(|loan| loan.identity.conflicts_with_owner(plan.owner, plan.op)) {
             return Err(RuntimeError::new(module, span, format!("{} still live", loan.identity.mode.label())));
         }
@@ -214,8 +250,41 @@ mod tests {
     }
 
     #[test]
+    fn packed_pair_backings_grow_and_release_by_exact_place() {
+        let (left, right) = (PackedPlace::new(41, 0).unwrap(), PackedPlace::new(42, 1).unwrap());
+        let mut frame = Frame::default();
+        assert!(frame.install(right, 1).is_none());
+        frame.install(left, 1).unwrap();
+        let before = Rc::downgrade(&frame.get(left).unwrap().storage);
+        assert!(frame.install(left, 2).is_none());
+        frame.install(right, 1).unwrap();
+        let left_data = &frame.get(left).unwrap().storage;
+        let right_data = &frame.get(right).unwrap().storage;
+        assert!(!Rc::ptr_eq(left_data, right_data));
+        assert!(Rc::ptr_eq(left_data, &before.upgrade().unwrap()));
+        assert!(frame.get(PackedPlace::new(left.declaration(), right.slot()).unwrap()).is_none());
+        let after = Rc::downgrade(right_data);
+        {
+            let mut a = left_data.borrow_mut();
+            let mut b = right_data.borrow_mut();
+            assert!(append(&mut a, 0, 1, 0x8000_0000, try_grow_bytes));
+            assert!(append(&mut b, 0, 1, 0x3f80_0000, try_grow_bytes));
+            let stable_left = a.as_ptr();
+            assert!(append(&mut b, 1, 1, 0x4000_0000, try_grow_bytes));
+            assert_eq!(a.as_ptr(), stable_left);
+            assert_eq!(count_and_capacity(&a), Some((1, 1)));
+            assert_eq!(count_and_capacity(&b), Some((2, 2)));
+            assert_eq!(&a[4..], &0x8000_0000u32.to_le_bytes());
+            assert_eq!(&b[4..8], &0x3f80_0000u32.to_le_bytes());
+            assert_eq!(&b[8..12], &0x4000_0000u32.to_le_bytes());
+        }
+        drop(frame);
+        assert!(before.upgrade().is_none() && after.upgrade().is_none());
+    }
+
+    #[test]
     fn packed_float32_refusal_keeps_the_original_buffer_and_prefix() {
-        let owner = Owner::allocate(41, 8).unwrap();
+        let owner = Owner::allocate(PackedPlace::new(41, 0).unwrap(), 8).unwrap();
         let weak = Rc::downgrade(&owner.storage);
         let mut data = owner.storage.borrow_mut();
         assert_eq!(data.len(), 36);

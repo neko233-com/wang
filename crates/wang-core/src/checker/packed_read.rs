@@ -54,9 +54,11 @@ impl Checker {
                 format!("initialize a {} with a checked packed owner.{initializer}(start, count)", mode.label()));
             return true;
         };
-        let owner = self.packed_lists.bindings[&binding];
-        if let Some(active) = self.packed_borrow {
-            // There is only one local owner per admitted function.
+        let Some(owner) = self.packed_lists.place(self.packed_lists.bindings[&binding]) else {
+            self.packed_span_error(span, mode, "LOAN", "missing checked packed owner");
+            return true;
+        };
+        if let Some(active) = self.packed_borrows[owner.slot()] {
             self.packed_span_error(span, active.mode, "LOAN",
                 format!("this owner already has a live {}", active.mode.label()));
             return true;
@@ -71,7 +73,7 @@ impl Checker {
         self.set_res(init.id, Res::Method { name: initializer.into() });
         self.packed_lists.views.insert(init.id, PackedView { loan, binding, base: base.id,
             start: start.id, count: count.id, block });
-        self.packed_borrow = Some(loan);
+        self.packed_borrows[owner.slot()] = Some(loan);
         self.scopes.last_mut().expect("packed span scope").insert(name.into(), VarInfo {
             ty: mode.ty(), mutable: false, packed: Some(init.id),
         });
@@ -85,7 +87,7 @@ impl Checker {
         let view = self.packed_binding(base)?;
         let loan = self.packed_lists.views.get(&view)?.loan;
         let mode = loan.mode;
-        if self.packed_borrow != Some(loan) {
+        if self.packed_borrows[loan.owner.slot()] != Some(loan) {
             self.packed_span_error(call.span, mode, "LOAN", format!("inactive {}", mode.label()));
             return Some(Type::Error);
         }
@@ -112,8 +114,11 @@ impl Checker {
     }
 
     pub(super) fn forbid_packed_owner_operation(&mut self, binding: ExprId, op: PackedOp, span: Span) -> bool {
-        let owner = self.packed_lists.bindings[&binding];
-        if let Some(loan) = self.packed_borrow.filter(|loan| loan.conflicts_with_owner(owner, op)) {
+        let Some(owner) = self.packed_lists.place(self.packed_lists.bindings[&binding]) else {
+            self.error_code(self.current_module, span, "E_PACKED_LIST_USE", "missing checked packed owner");
+            return true;
+        };
+        if let Some(loan) = self.packed_borrows[owner.slot()].filter(|loan| loan.conflicts_with_owner(owner, op)) {
             let message = match loan.mode {
                 PackedLoanMode::Read => "cannot write or grow this owner while its packed read span is live",
                 PackedLoanMode::Write => "cannot access this owner or its aliases while its packed write span is live",

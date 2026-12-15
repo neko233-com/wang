@@ -360,7 +360,7 @@ pub struct Vm<H: Host> {
     call_depth: usize,
     register_words: Vec<i64>,
     packed_local_words: packed_local::PackedLocalWords,
-    packed_list: Option<packed_list::Owner>,
+    packed_lists: packed_list::Frame,
     profiler: Option<Profiler>,
     profiler_tag: String,
     analysis: Option<AnalysisSink>,
@@ -411,7 +411,7 @@ impl<H: Host> Vm<H> {
             call_depth: 0,
             register_words: Vec::new(),
             packed_local_words: Default::default(),
-            packed_list: None,
+            packed_lists: Default::default(),
             profiler: None,
             profiler_tag: "main".to_string(),
             analysis: None,
@@ -1586,9 +1586,9 @@ impl<H: Host> Vm<H> {
             scopes[0].insert(name.clone(), value);
         }
         let parent = self.packed_local_words.enter();
-        let parent_list = self.packed_list.take();
+        let parent_lists = std::mem::take(&mut self.packed_lists);
         let outcome = self.exec_block(f.module, &mut scopes, body, false);
-        self.packed_list = parent_list;
+        drop(std::mem::replace(&mut self.packed_lists, parent_lists));
         self.packed_local_words.leave(parent);
         outcome
     }
@@ -1612,7 +1612,7 @@ impl<H: Host> Vm<H> {
         if push_scope {
             scopes.push(HashMap::new());
         }
-        let prior_loan = self.packed_loan_state();
+        let prior_loans = self.packed_loan_state();
         let result = (|| {
             for instruction in block.executable_prefix() {
                 self.check_cancelled(module, block.span)?;
@@ -1624,7 +1624,7 @@ impl<H: Host> Vm<H> {
             }
             Ok(Flow::Normal)
         })();
-        self.restore_packed_loan(prior_loan);
+        self.restore_packed_loans(prior_loans);
         if push_scope {
             scopes.pop();
         }

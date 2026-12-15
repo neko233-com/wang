@@ -32,6 +32,12 @@ fn signed_lane(builder: &mut FunctionBuilder, vector: Value, index: u8) -> Value
     builder.ins().sextend(types::I64, lane)
 }
 
+fn nonzero_int32_lanes(builder: &mut FunctionBuilder, vector: Value) -> Value {
+    let zero = builder.ins().iconst(types::I32, 0);
+    let zero = builder.ins().splat(types::I32X4, zero);
+    builder.ins().icmp(IntCC::NotEqual, vector, zero)
+}
+
 impl AotCompiler<'_> {
     // Current runtime globals and object fields are fixed-width 8-byte slots.
     // Reject before allocating them, even if there is no explicit initializer.
@@ -100,7 +106,19 @@ impl AotCompiler<'_> {
         if matches!(op, SimdOp::Lane(4..) | SimdOp::LaneFloat32(4..)) {
             return Err(format!("AOT {} index must be in 0..3", op.name()));
         }
+        if op.integer_mask_pipeline() {
+            for (arg, expected) in args.iter().zip(op.signature().0) {
+                if self.expr_type(arg.id)? != *expected {
+                    return Err(format!("AOT {} requires checked int32x4 operands", op.name()));
+                }
+            }
+        }
         let values = self.eval_args(builder, state, op.operands(args))?;
+        if op.integer_mask_pipeline()
+            && values.iter().any(|&v| builder.func.dfg.value_type(v) != types::I32X4)
+        {
+            return Err(format!("AOT {} requires int32x4 registers", op.name()));
+        }
         if let Some(memory) = op.memory() {
             return self.vector_memory(builder, memory, op.name(), &values);
         }
@@ -145,6 +163,19 @@ impl AotCompiler<'_> {
                 let no = builder.ins().bitcast(types::I32X4, MemFlagsData::new(), values[2]);
                 let result = builder.ins().bitselect(mask, yes, no);
                 builder.ins().bitcast(types::F32X4, MemFlagsData::new(), result)
+            }
+            SimdOp::LessInt32 => builder.ins().icmp(IntCC::SignedLessThan, values[0], values[1]),
+            SimdOp::SelectInt32 => {
+                let mask = nonzero_int32_lanes(builder, values[0]);
+                builder.ins().bitselect(mask, values[1], values[2])
+            }
+            SimdOp::MaskBits => {
+                let mask = nonzero_int32_lanes(builder, values[0]);
+                // Vhigh_bits on I32X4 takes each lane's high bit in lane
+                // order, lane 0 to bit 0. Compare first so positive masks
+                // select just like negative masks, not only on their sign.
+                let bits = builder.ins().vhigh_bits(types::I32, mask);
+                builder.ins().uextend(types::I64, bits)
             }
             SimdOp::LaneFloat32(index) => {
                 let lane = builder.ins().extractlane(values[0], index);
@@ -264,6 +295,107 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn integer_mask_pipeline_lowers_to_vector_predicate_select_and_reduce() {
+        use cranelift_codegen::ir::{Function, InstructionData, Opcode};
+        use cranelift_object::object::{self, Architecture, Object, ObjectSection, ObjectSymbol, SymbolKind};
+
+        let build = crate::tests::in_memory_build(r#"
+            fn kernel(a: int32x4, b: int32x4, yes: int32x4, no: int32x4) -> uint32 {
+                return Simd.MaskBits(Simd.SelectInt32(Simd.LessInt32(a, b), yes, no));
+            }
+            fn main() {
+                let a = Simd.Int32x4(-1, 2, 0, 9);
+                let b = Simd.Int32x4( 1, 2, 3, 4);
+                Io.Println(kernel(a, b, a, b));
+            }
+        "#);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = format!("m{}::kernel", build.program.entry);
+        let f = compiler.program.functions[&key].clone();
+        let (id, sig) = compiler.funcs[&key].clone();
+        assert_eq!(sig.params.len(), 4);
+        assert!(sig.params.iter().all(|p| p.value_type == types::I32X4));
+        assert_eq!(sig.returns[0].value_type, types::I64);
+        let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
+        let mut context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut body, &mut context);
+        compiler.compile_function_body(&mut builder, &mut FnState::new(), &f, None).unwrap();
+        builder.seal_all_blocks();
+        builder.finalize(compiler.module.target_config());
+
+        let mut less = 0;
+        let mut nonzero = 0;
+        let mut selected = 0;
+        let mut reduced = 0;
+        for block in body.layout.blocks() {
+            for inst in body.layout.block_insts(block) {
+                let tys = || body.dfg.inst_args(inst).iter().map(|&v| body.dfg.value_type(v));
+                match body.dfg.insts[inst].opcode() {
+                    Opcode::Icmp => {
+                        assert_eq!(tys().collect::<Vec<_>>(), [types::I32X4; 2]);
+                        assert_eq!(body.dfg.value_type(body.dfg.inst_results(inst)[0]), types::I32X4);
+                        let InstructionData::IntCompare { cond, .. } = body.dfg.insts[inst] else {
+                            panic!("unexpected predicate representation");
+                        };
+                        match cond {
+                            IntCC::SignedLessThan => less += 1,
+                            IntCC::NotEqual => nonzero += 1,
+                            _ => panic!("unexpected SIMD predicate: {cond:?}"),
+                        }
+                    }
+                    Opcode::Bitselect => {
+                        assert_eq!(tys().collect::<Vec<_>>(), [types::I32X4; 3]);
+                        selected += 1;
+                    }
+                    Opcode::VhighBits => {
+                        assert_eq!(tys().collect::<Vec<_>>(), [types::I32X4]);
+                        assert_eq!(body.dfg.value_type(body.dfg.inst_results(inst)[0]), types::I32);
+                        reduced += 1;
+                    }
+                    Opcode::Extractlane | Opcode::Insertlane => panic!("integer mask kernel scalarized"),
+                    Opcode::Call => panic!("integer mask kernel must not call a helper or runtime"),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!((less, nonzero, selected, reduced), (1, 2, 1, 1));
+
+        // Compile a fresh object from the same checked kernel, not a
+        // synthetic object based on the expected shape above.
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let coff = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(coff.architecture(), Architecture::X86_64);
+        let name = symbol_for(&key);
+        let symbol = coff.symbols().find(|s| {
+            s.is_definition() && s.kind() == SymbolKind::Text && s.name().ok() == Some(name.as_str())
+        }).expect("checked kernel in object");
+        let section_index = symbol.section_index().expect("kernel section");
+        let section = coff.section_by_index(section_index).unwrap();
+        let data = section.data().unwrap();
+        let start = usize::try_from(symbol.address() - section.address()).unwrap();
+        let next = coff.symbols().filter(|s| {
+            s.is_definition() && s.kind() == SymbolKind::Text
+                && s.section_index() == Some(section_index) && s.address() > symbol.address()
+        }).map(|s| usize::try_from(s.address() - section.address()).unwrap())
+            .min().unwrap_or(data.len());
+        let code = &data[start..next];
+        // Cranelift lowers I32X4 vhigh_bits to MOVMSKPS. Existing AVX
+        // selection may choose the equivalent VEX encoding on this host.
+        let register = |b: u8| b & 0xc0 == 0xc0;
+        let legacy = code.windows(3).any(|w| w[..2] == [0x0f, 0x50] && register(w[2]));
+        let vex2 = code.windows(4).any(|w| {
+            w[0] == 0xc5 && w[1] & 7 == 0 && w[2] == 0x50 && register(w[3])
+        });
+        let vex3 = code.windows(5).any(|w| {
+            w[0] == 0xc4 && w[1] & 0x1f == 1 && w[2] & 7 == 0
+                && w[3] == 0x50 && register(w[4])
+        });
+        assert!(legacy || vex2 || vex3, "no packed mask extraction in the real kernel object");
+    }
 
     #[test]
     fn float32x4_registers_remain_distinct_from_integer_and_private_sum_carriers() {

@@ -576,6 +576,25 @@ An immutable `let` of exact type `PackedWrite<float32>` may bind `owner.WriteSpa
 - **WHEN** a write window is rebound, aliased, cast, stored, passed, returned, used as a byte buffer, or carried across async or ABI boundaries
 - **THEN** the checker refuses the use rather than creating a general view value, pointer or runtime reflection carrier
 
+### Requirement: Two independent local packed binary32 owners
+
+A checked ordinary synchronous free function MAY create up to two separately owned outer `PackedList<float32>` instances. Each constructor MUST have independent storage and a fixed checked identity within its current invocation. Direct aliases preserve that identity. Each owner may have one live packed window independently of the other. This does not admit arbitrary owners, generic lists, escaping borrows or a public ABI.
+
+#### Scenario: Separate backings in the same invocation
+- **WHEN** a function creates position and velocity lists and directly aliases each
+- **THEN** reads, writes, length, capacity and growth apply only to the corresponding owner
+- **AND** growth reloads that owner's storage and preserves the other owner's contents, capacity and live window
+- **AND** on normal function exit both owned backings are released in reverse creation order; aliases and windows never release storage
+
+#### Scenario: Two independent lexical intervals
+- **WHEN** the position owner has an exclusive write window and the velocity owner has a read window, or the owners swap roles
+- **THEN** both windows operate on their checked ranges with the existing evaluation and bounds rules
+- **AND** same-owner conflicts still reject access through any alias; exiting one block ends only its own loans and preserves outer loans
+
+#### Scenario: Refuse wider ownership
+- **WHEN** a function declares a third packed owner, tries to acquire a second live window on the same owner, or tries to store or pass a packed owner or window
+- **THEN** the checker rejects the program without adding any raw address, general handle or fallback to ordinary List
+
 ### Requirement: F1 二进制正规底数整数幂
 VM 与 Cranelift 对已有 `Math.Pow(a, b)` MUST 一次从左到右求值。若 a 是 binary64 正规值 ±2^e（e 为整数），且 b 为 [-2048, 2048] 内的精确整数，则结果按精确指数构造。其余输入保持各后端原有求幂路径。
 
@@ -654,3 +673,23 @@ Inside an already admitted Win64 scalar range, verified int64 return edges SHALL
 #### Scenario: 无穷与规范 NaN
 - **WHEN** 输入是任意 NaN、零乘无穷，或无穷乘积与相反符号的无穷相加
 - **THEN** MUST 返回正 quiet NaN，binary32 位为 `0x7fc00000`；其余无穷按 IEEE 符号规则保留
+
+### Requirement: Explicit integer casts in a verified scalar graph
+
+A verified forward, call-free scalar graph SHALL execute admitted explicit primitive integer casts in the VM and ordinary Win64 self-linking. The selected edge SHALL convert the initialized operand once at its written target width and signedness. Unsupported operand types or contexts SHALL retain existing lowering before emission; no cast adds a trap or checkpoint.
+
+#### Scenario: Narrowing survives an explicit wider result
+
+- **WHEN** a selected branch narrows a wider integer and then explicitly widens that narrowed value
+- **THEN** the result preserves the bits and sign of the first conversion
+- **AND** the unselected branch does not perform its conversion.
+
+#### Scenario: A full-width cast changes interpretation, not bits
+
+- **WHEN** an admitted explicit cast switches signedness between two 64-bit integer types
+- **THEN** the returned value preserves the bits and has the checked target interpretation.
+
+#### Scenario: The graph cannot preserve the cast contract
+
+- **WHEN** an explicit conversion has no supported operand type or exact written target, or the candidate combines it with an unadmitted control or numeric-failure path
+- **THEN** that function retains the previous executor without emitting any scalar graph instructions.

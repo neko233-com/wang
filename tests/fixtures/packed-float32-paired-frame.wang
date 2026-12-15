@@ -1,0 +1,68 @@
+fn step_value(value: float32) -> float32 {
+    let scratch: PackedList<float32> = List.NewPackedFloat32(1);
+    Assert(scratch.TryPush(value));
+    {
+        let read: PackedRead<float32> = scratch.ReadSpan(0, 1);
+        return read.Get(0);
+    }
+}
+
+fn main() {
+    let positions: PackedList<float32> = List.NewPackedFloat32(4);
+    let position_alias = positions;
+    let velocities: PackedList<float32> = List.NewPackedFloat32(2);
+    let velocity_alias = velocities;
+    Assert(positions.TryPush(100.0));
+    Assert(positions.TryPush(10.0));
+    Assert(positions.TryPush(20.0));
+    Assert(positions.TryPush(200.0));
+    Assert(velocity_alias.TryPush(1.0));
+    Assert(velocity_alias.TryPush(-2.0));
+    var tick: int32 = 0;
+    while (tick < 2) {
+        tick += 1;
+        let velocity: PackedRead<float32> = velocity_alias.ReadSpan(0, 2);
+        {
+            let position: PackedWrite<float32> = position_alias.WriteSpan(1, 2);
+            position.Set(0, position.Get(0) + velocity.Get(0));
+            position.Set(1, position.Get(1) + velocity.Get(1));
+            Assert(position.Len() == 2 && velocity.Len() == 2);
+            if (tick == 1) {
+                continue;
+            }
+            break;
+        }
+    }
+    Io.Println(tick);
+    Io.Println(Math.Float32ToBits(positions.Get(1)));
+    Io.Println(Math.Float32ToBits(positions.Get(2)));
+    {
+        let position: PackedWrite<float32> = positions.WriteSpan(1, 2);
+        {
+            let velocity: PackedRead<float32> = velocity_alias.ReadSpan(0, 2);
+            position.Set(1, position.Get(1) + step_value(velocity.Get(0)));
+            Assert(velocity.Get(1) == -2.0);
+        }
+        Assert(velocity_alias.TryPush(-4.0));
+        Io.Println(Math.Float32ToBits(position.Get(1)));
+    }
+    {
+        let position: PackedRead<float32> = position_alias.ReadSpan(1, 2);
+        let velocity: PackedWrite<float32> = velocities.WriteSpan(1, 1);
+        velocity.Set(0, position.Get(0) - position.Get(1));
+    }
+    Io.Println(position_alias.Len());
+    Io.Println(positions.Capacity());
+    Io.Println(velocities.Len());
+    Io.Println(velocity_alias.Capacity());
+    var i: int32 = 0;
+    while (i < positions.Len()) {
+        Io.Println(Math.Float32ToBits(positions.Get(i)));
+        i += 1;
+    }
+    i = 0;
+    while (i < velocity_alias.Len()) {
+        Io.Println(Math.Float32ToBits(velocity_alias.Get(i)));
+        i += 1;
+    }
+}
