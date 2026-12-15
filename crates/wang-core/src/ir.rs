@@ -101,6 +101,8 @@ pub enum SimdOp {
     MulFloat32,
     AddFloat32Canonical,
     MulFloat32Canonical,
+    Float32x4ToRawBits,
+    Float32x4FromRawBits,
     LessFloat32,
     SelectFloat32,
     LessInt32,
@@ -159,6 +161,8 @@ impl SimdOp {
             Self::MulFloat32 => "Simd.MulFloat32",
             Self::AddFloat32Canonical => "Simd.AddFloat32Canonical",
             Self::MulFloat32Canonical => "Simd.MulFloat32Canonical",
+            Self::Float32x4ToRawBits => "Simd.Float32x4ToRawBits",
+            Self::Float32x4FromRawBits => "Simd.Float32x4FromRawBits",
             Self::LessFloat32 => "Simd.LessFloat32",
             Self::SelectFloat32 => "Simd.SelectFloat32",
             Self::LessInt32 => "Simd.LessInt32",
@@ -188,6 +192,8 @@ impl SimdOp {
             Self::MulFloat32 => "simd.mul_f32",
             Self::AddFloat32Canonical => "simd.add_f32_canonical",
             Self::MulFloat32Canonical => "simd.mul_f32_canonical",
+            Self::Float32x4ToRawBits => "simd.f32x4_to_raw_bits",
+            Self::Float32x4FromRawBits => "simd.f32x4_from_raw_bits",
             Self::LessFloat32 => "simd.less_f32",
             Self::SelectFloat32 => "simd.select_f32",
             Self::LessInt32 => "simd.less_i32",
@@ -252,11 +258,15 @@ impl SimdOp {
         matches!(self, Self::AddFloat32Canonical | Self::MulFloat32Canonical)
     }
 
+    pub const fn float32x4_raw_transport(self) -> bool {
+        matches!(self, Self::Float32x4ToRawBits | Self::Float32x4FromRawBits)
+    }
+
     /// These slices do not extend annotation or scoped task proofs.
     pub(crate) const fn ordinary_value_only(self) -> bool {
         matches!(self, Self::LessFloat32 | Self::SelectFloat32)
             || self.integer_mask_pipeline() || self.is_float32_tail()
-            || self.canonical_float32_arithmetic()
+            || self.canonical_float32_arithmetic() || self.float32x4_raw_transport()
     }
 
     /// Source signature, including the compile-time lane operand.
@@ -267,6 +277,8 @@ impl SimdOp {
         const VF: Type = Type::Float32x4;
         const FLOAT_CONSTRUCT: &[Type] = &[F, F, F, F];
         const FLOAT_BINARY: &[Type] = &[VF, VF];
+        const FLOAT_VECTOR: &[Type] = &[VF];
+        const INT_VECTOR: &[Type] = &[V];
         const FLOAT_SELECT: &[Type] = &[V, VF, VF];
         const FLOAT_LANE: &[Type] = &[VF, I];
         const CONSTRUCT: &[Type] = &[I, I, I, I];
@@ -284,6 +296,8 @@ impl SimdOp {
             Self::Float32x4 => (FLOAT_CONSTRUCT, VF),
             Self::AddFloat32 | Self::MulFloat32
             | Self::AddFloat32Canonical | Self::MulFloat32Canonical => (FLOAT_BINARY, VF),
+            Self::Float32x4ToRawBits => (FLOAT_VECTOR, V),
+            Self::Float32x4FromRawBits => (INT_VECTOR, VF),
             Self::LessFloat32 => (FLOAT_BINARY, V),
             Self::SelectFloat32 => (FLOAT_SELECT, VF),
             Self::LaneFloat32(_) => (FLOAT_LANE, F),
@@ -313,6 +327,8 @@ impl SimdOp {
             Self::MulFloat32,
             Self::AddFloat32Canonical,
             Self::MulFloat32Canonical,
+            Self::Float32x4ToRawBits,
+            Self::Float32x4FromRawBits,
             Self::LessFloat32,
             Self::SelectFloat32,
             Self::LessInt32,
