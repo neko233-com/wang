@@ -62,7 +62,7 @@ fn main() {
 Io.Println(samples.Get(1));
 ```
 
-`WriteSpan(start, count)` 的单位、顺序和范围与 `ReadSpan` 相同：先各求值一次，再按当前长度检查区间。零长度只允许 `Len()` 等合法的无访问用法；`Get` / `Set` 对它报告越界。独占期间只能通过该窗口使用 `Len()`、`Get(index: int32)` 和 `Set(index: int32, value: float32)`。通过原列表或任一别名读写、读长度/容量、扩容或再借都在检查时被拒绝。只读区间仍允许原列表的 `Len`、`Capacity`、`Get`。
+`WriteSpan(start, count)` 的单位、顺序和范围与 `ReadSpan` 相同：先各求值一次，再按当前长度检查区间。零长度只允许 `Len()` 等合法的无访问用法；`Get` / `Set` 对它报告越界。独占期间只能通过该窗口使用 `Len()`、`Get(index: int32)` 和 `Set(index: int32, value: float32)`，或在严格嵌套块中按下述规则暂借一个子窗口。通过原列表或任一别名读写、读长度/容量、扩容或再借都在检查时被拒绝。只读区间仍允许原列表的 `Len`、`Capacity`、`Get`。
 
 `Set` 先从左到右各求值一次，再验证窗口相对下标，只在成功后以现有 binary32 数字语义写一个槽；不会改长度、容量或范围外的值。已经发生的实参效果不回滚。退出词法块即结束该次独占，先前成功写入保留；也适用于循环跳转与提前返回。窗口本身不支持起别名、传参、存入容器、装箱、异步、反射或取得原始地址；没有通用视图 ABI，也不承诺通用借用或其他平台已验。
 
@@ -71,3 +71,20 @@ Io.Println(samples.Get(1));
 ## 同一帧的两个独立列
 
 一个所有者的窗口不限制另一个所有者。可在同一词法区间读取速度列并独占更新位置列；位置窗口存续时，若速度自己的窗口已结束，也可扩充速度列。两个窗口各自采用已有的相对下标与借用规则；通过别名再借同一所有者仍不允许。见[位置与速度更新样本](../tests/fixtures/packed-float32-paired-frame.wang)和[双所有者的定向验收方案](../openspec/changes/admit-paired-packed-float32-owners/validation.md)。不涉及普通 List、任意数量所有者、跨函数传递已借窗口或通用帧布局。
+
+## 嵌套更新一小段位置列
+
+在一个直接由列表创建的活动独占窗口内，可在严格嵌套的块中再借一个 `PackedWrite<float32>`：
+
+```wang
+{
+    let positions: PackedWrite<float32> = samples.WriteSpan(1, 4);
+    {
+        let active: PackedWrite<float32> = positions.WriteSpan(1, 2);
+        active.Set(0, active.Get(0) + 0.5);
+    }
+    Io.Println(positions.Get(1));
+}
+```
+
+子窗口的 `start/count` 相对于父窗口，而不是列表。求值时父窗口仍可用，先检查相对范围，再计算绝对元素偏移。进入子窗口后，即使长度为零，父窗口和所属列表／别名也不可访问；另外的所有者及其已借窗口不受影响。离开子窗口后恢复仍处于词法作用域的父窗口；循环跳转和提前返回不会留下悬存子窗口。不允许同块再借、多层链、读窗口升级、将子窗口当值传递、或取得后备指针。见[正常位置列样本](../tests/fixtures/packed-float32-write-reborrow.wang)与[窄 Windows 验收方案](../openspec/changes/reborrow-packed-write-subwindows/validation.md)。

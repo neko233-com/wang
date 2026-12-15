@@ -1,0 +1,71 @@
+fn note(trace: List<int32>, event: int32, value: int32) -> int32 {
+    trace.Push(event);
+    return value;
+}
+
+fn early_value() -> float32 {
+    let scratch: PackedList<float32> = List.NewPackedFloat32(2);
+    Assert(scratch.TryPush(0.0));
+    Assert(scratch.TryPush(1.0));
+    {
+        let parent: PackedWrite<float32> = scratch.WriteSpan(0, 2);
+        {
+            let part: PackedWrite<float32> = parent.WriteSpan(1, 1);
+            part.Set(0, 6.5);
+            return part.Get(0);
+        }
+    }
+}
+
+fn main() {
+    let positions: PackedList<float32> = List.NewPackedFloat32(6);
+    let position_alias = positions;
+    let velocities: PackedList<float32> = List.NewPackedFloat32(2);
+    Assert(positions.TryPush(100.0));
+    Assert(positions.TryPush(10.0));
+    Assert(positions.TryPush(20.0));
+    Assert(positions.TryPush(30.0));
+    Assert(positions.TryPush(40.0));
+    Assert(positions.TryPush(200.0));
+    Assert(velocities.TryPush(2.0));
+    Assert(velocities.TryPush(-3.0));
+    let trace: List<int32> = List.New();
+    {
+        let velocity: PackedRead<float32> = velocities.ReadSpan(0, 2);
+        let parent: PackedWrite<float32> = position_alias.WriteSpan(1, 4);
+        var tick: int32 = 0;
+        while (tick < 2) {
+            if (tick == 1) {
+                Io.Println(Math.Float32ToBits(parent.Get(1)));
+            }
+            tick += 1;
+            {
+                let part: PackedWrite<float32> = parent.WriteSpan(note(trace, tick * 10 + 1, parent.Len() - 3), note(trace, tick * 10 + 2, parent.Len() - 2));
+                part.Set(0, part.Get(0) + velocity.Get(0));
+                part.Set(1, part.Get(1) + velocity.Get(1));
+                if (tick == 1) {
+                    continue;
+                }
+                break;
+            }
+        }
+        Io.Println(Math.Float32ToBits(parent.Get(2)));
+        {
+            let empty: PackedWrite<float32> = parent.WriteSpan(parent.Len(), 0);
+            Io.Println(empty.Len());
+        }
+        parent.Set(3, 41.0);
+        Io.Println(Math.Float32ToBits(velocity.Get(0)));
+        Io.Println(Math.Float32ToBits(early_value()));
+    }
+    var i: int32 = 0;
+    while (i < positions.Len()) {
+        Io.Println(Math.Float32ToBits(positions.Get(i)));
+        i += 1;
+    }
+    i = 0;
+    while (i < trace.Len()) {
+        Io.Println(trace.Get(i));
+        i += 1;
+    }
+}

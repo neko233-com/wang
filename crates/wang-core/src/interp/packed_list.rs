@@ -132,14 +132,19 @@ impl<H: Host> Vm<H> {
         let (Value::Int(start), Value::Int(count)) = (start, count) else {
             return Err(invalid());
         };
-        let owner = self.packed_lists.get_mut(plan.loan.owner)
-            .filter(|owner| owner.loan.is_none()).ok_or_else(invalid)?;
-        let len = {
+        let owner = self.packed_lists.get_mut(plan.loan.owner).ok_or_else(invalid)?;
+        if owner.loan.map(|loan| loan.identity) != plan.parent {
+            return Err(invalid());
+        }
+        let range = if let Some(parent) = owner.loan {
+            parent.range.subwindow(start, count)
+        } else {
             let data = owner.storage.try_borrow().map_err(|_| invalid())?;
-            count_and_capacity(&data).ok_or_else(invalid)?.0
-        };
-        let range = PackedReadWindow::checked(len, start, count)
-            .ok_or_else(|| RuntimeError::new(module, span, plan.loan.mode.bounds_error()))?;
+            let len = count_and_capacity(&data).ok_or_else(invalid)?.0;
+            PackedReadWindow::checked(len, start, count)
+        }.ok_or_else(|| RuntimeError::new(module, span, plan.loan.mode.bounds_error()))?;
+        // A failed relative check leaves the original loan untouched.
+        // The ordinary block snapshot reinstates the parent on lexical exit.
         owner.loan = Some(Loan { identity: plan.loan, range });
         Ok(())
     }

@@ -24,6 +24,12 @@ impl PackedReadWindow {
         Some(Self { start, count })
     }
 
+    pub(crate) fn subwindow(self, start: i64, count: i64) -> Option<Self> {
+        let local = Self::checked(self.count, start, count)?;
+        // The parent and the child bounds together limit the sum to MAX.
+        Some(Self { start: self.start + local.start, count: local.count })
+    }
+
     pub fn len(self) -> i64 { self.count }
     pub fn is_empty(self) -> bool { self.count == 0 }
 
@@ -94,6 +100,7 @@ pub(crate) struct PackedView {
     pub start: ExprId,
     pub count: ExprId,
     pub block: Span,
+    pub parent: Option<PackedLoan>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -106,6 +113,7 @@ pub(crate) struct PackedSpanSite {
 
 pub struct PackedSpanBinding<'a> {
     pub loan: PackedLoan,
+    pub parent: Option<PackedLoan>,
     pub start: &'a Expr,
     pub count: &'a Expr,
 }
@@ -126,18 +134,40 @@ fn place(project: &CheckedProject, e: &Expr, ty: Type) -> bool {
         && matches!(project.resolutions.get(e.id as usize), Some(Res::None))
 }
 
-// A numeric ID or matching source span alone is not proof. Require the
-// binding instruction itself in the exact cached lexical subtree.
-fn has_binding(body: &Body, block: Span, init: &Expr, nested: bool) -> bool {
-    body.executable_prefix().iter().any(|ins| match &ins.op {
-        Statement::Bind { init: original, .. } =>
-            nested && body.span == block && std::ptr::eq(original, init),
-        Statement::Scope(child) | Statement::While { body: child, .. }
-        | Statement::Range { body: child, .. } => has_binding(child, block, init, true),
-        Statement::Branch { if_true, if_false, .. } => has_binding(if_true, block, init, true)
-            || if_false.as_ref().is_some_and(|child| has_binding(child, block, init, true)),
-        _ => false,
-    })
+// The exact cached initializer is the proof of the place, not just the
+// declared type. To reborrow, its original parent must have been bound in
+// an ancestor body before execution enters the child's body.
+fn binding_parent<'a>(
+    body: &'a Body, block: Span, init: &Expr, nested: bool,
+    parent: Option<&PackedView>, inherited: Option<&'a Expr>,
+) -> Option<Option<&'a Expr>> {
+    let mut available = inherited;
+    for instruction in body.executable_prefix() {
+        let found = match &instruction.op {
+            Statement::Bind { init: original, .. } => {
+                if nested && body.span == block && std::ptr::eq(original, init)
+                    && (parent.is_none() || inherited.is_some())
+                {
+                    return Some(inherited);
+                }
+                if parent.is_some_and(|p| p.block == body.span && p.loan.view == original.id) {
+                    available = Some(original);
+                }
+                None
+            }
+            Statement::Scope(child) | Statement::While { body: child, .. }
+            | Statement::Range { body: child, .. } =>
+                binding_parent(child, block, init, true, parent, available),
+            Statement::Branch { if_true, if_false, .. } =>
+                binding_parent(if_true, block, init, true, parent, available).or_else(||
+                    if_false.as_ref().and_then(|child| binding_parent(child, block, init, true, parent, available))),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }
 
 pub fn packed_span_binding<'a>(project: &CheckedProject, module: usize, init: &'a Expr)
@@ -156,17 +186,38 @@ pub fn packed_span_binding<'a>(project: &CheckedProject, module: usize, init: &'
     let ExprKind::Call { callee, args } = &init.kind else { return Err("invalid packed span initializer") };
     let (ExprKind::Field { base, name }, [start, count]) = (&callee.kind, args.as_slice())
         else { return Err("invalid packed span operands") };
+    let parent = match view.parent {
+        None => None,
+        Some(identity) => {
+            let parent = plans.views.get(&identity.view).filter(|parent|
+                parent.loan == identity && parent.parent.is_none() && parent.binding == view.binding
+                && parent.block != view.block && identity.owner == loan.owner
+                && identity.mode == PackedLoanMode::Write && loan.mode == PackedLoanMode::Write)
+                .ok_or("invalid checked packed write span parent")?;
+            Some(parent)
+        }
+    };
+    let base_type = if parent.is_some() { Type::PackedFloat32Write } else { Type::PackedFloat32List };
     let initializer = loan.mode.initializer();
     if loan.view != init.id || plans.bindings.get(&view.binding) != Some(&loan.owner.declaration())
         || name != initializer || base.id != view.base || start.id != view.start || count.id != view.count
-        || !place(project, base, Type::PackedFloat32List) || !int32(project, start) || !int32(project, count)
+        || !place(project, base, base_type) || !int32(project, start) || !int32(project, count)
         || !matches!(project.resolutions.get(init.id as usize), Some(Res::Method { name }) if name == initializer)
         || project.types.get(init.id as usize) != Some(&loan.mode.ty())
-        || !has_binding(body, view.block, init, false)
     {
         return Err("stale packed span declaration");
     }
-    Ok(Some(PackedSpanBinding { loan, start, count }))
+    let original = binding_parent(body, view.block, init, false, parent, None)
+        .ok_or("missing checked lexical packed span binding")?;
+    if let Some(expected) = view.parent {
+        let original = original.ok_or("missing checked packed write span ancestor")?;
+        let checked = packed_span_binding(project, module, original)?
+            .ok_or("missing checked packed write span parent")?;
+        if checked.loan != expected || checked.parent.is_some() {
+            return Err("detached checked packed write span parent");
+        }
+    }
+    Ok(Some(PackedSpanBinding { loan, parent: view.parent, start, count }))
 }
 
 pub fn packed_span_call<'a>(project: &CheckedProject, module: usize, expr: &'a Expr)
@@ -317,6 +368,102 @@ mod tests {
             let errors = check(&src).unwrap_err();
             assert!(errors.iter().any(|d| d.code.as_deref() == Some(code)), "{src}: {errors:?}");
         }
+    }
+
+    #[test]
+    fn packed_reborrow_relative_ranges_are_bounded_by_the_parent() {
+        for len in 0..=6 {
+            for start in 0..=len {
+                for count in 0..=len - start {
+                    let outer = PackedReadWindow::checked(len, start, count).unwrap();
+                    for sub in -1..=len + 1 {
+                        for width in -1..=len + 1 {
+                            let expected = sub >= 0 && width >= 0 && sub + width <= count;
+                            let part = outer.subwindow(sub, width);
+                            assert_eq!(part.is_some(), expected, "{len}/{start}/{count}/{sub}/{width}");
+                            if let Some(part) = part {
+                                assert_eq!(part.len(), width);
+                                for i in -1..=len + 1 {
+                                    assert_eq!(part.index(i), (0..width).contains(&i).then(|| start + sub + i));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let end = PackedF32::MAX;
+        let parent = PackedReadWindow::checked(end, end - 3, 3).unwrap();
+        assert_eq!(parent.subwindow(2, 1).unwrap().index(0), Some(end - 1));
+        assert!(parent.subwindow(3, 0).unwrap().is_empty());
+        assert!(parent.subwindow(3, 1).is_none());
+        assert!(parent.subwindow(i64::MAX, 1).is_none());
+        assert!(parent.subwindow(i64::MIN, 0).is_none());
+        assert!(parent.subwindow(1, i64::MAX).is_none());
+        assert!(parent.subwindow(1, i64::MIN).is_none());
+    }
+
+    #[test]
+    fn packed_reborrow_requires_the_exact_cached_parent_and_child() {
+        let src = "fn main() {
+            let rows: PackedList<float32> = List.NewPackedFloat32(0);
+            {
+                let parent: PackedWrite<float32> = rows.WriteSpan(0, 0);
+                {
+                    let child: PackedWrite<float32> = parent.WriteSpan(parent.Len(), 0);
+                    let length = child.Len();
+                }
+                let length = parent.Len();
+            }
+        }";
+        let p = check(src).unwrap();
+        let other = check(src).unwrap();
+        let body = super::super::executable_body(&p, &p.functions[&p.main_key().unwrap()]).unwrap().unwrap();
+        let Statement::Scope(outer) = &body.instructions[1].op else { panic!("outer block") };
+        let Statement::Bind { init: parent, .. } = &outer.instructions[0].op else { panic!("parent") };
+        let Statement::Scope(inner) = &outer.instructions[1].op else { panic!("inner block") };
+        let Statement::Bind { init: child, .. } = &inner.instructions[0].op else { panic!("child") };
+        let parent = packed_span_binding(&p, p.entry, parent).unwrap().unwrap();
+        let part = packed_span_binding(&p, p.entry, child).unwrap().unwrap();
+        assert!(parent.parent.is_none());
+        assert_eq!(part.parent, Some(parent.loan));
+        assert_eq!(part.loan.owner, parent.loan.owner);
+        assert_ne!(part.loan.view, parent.loan.view);
+        assert!(packed_span_binding(&p, p.entry, &child.clone()).is_err());
+        assert!(packed_span_binding(&other, other.entry, child).is_err());
+        let Statement::Bind { init: len, .. } = &inner.instructions[1].op else { panic!("Len") };
+        assert_eq!(packed_span_call(&p, p.entry, len).unwrap().unwrap().loan, part.loan);
+    }
+
+    #[test]
+    fn packed_reborrow_keeps_parent_and_owner_exclusive_at_check_time() {
+        let owner = "let row: PackedList<float32> = List.NewPackedFloat32(0); let alias = row;";
+        let parent = "let p: PackedWrite<float32> = alias.WriteSpan(0, 0);";
+        let child = "let c: PackedWrite<float32> = p.WriteSpan(p.Len(), 0);";
+        let reject = |s: String, code: &str| {
+            let errors = check(&s).unwrap_err();
+            assert!(errors.iter().any(|d| d.code.as_deref() == Some(code)), "{s}: {errors:?}");
+        };
+        reject(format!("fn main() {{ {owner} {{ {parent} {child} }} }}"), "E_PACKED_WRITE_LOAN");
+        for (site, code) in [
+            ("let n = p.Len();", "E_PACKED_WRITE_LOAN"),
+            ("let n = row.Len();", "E_PACKED_WRITE_LOAN"),
+            ("let ok = alias.TryPush(2.0);", "E_PACKED_WRITE_LOAN"),
+            ("{ let too_deep: PackedWrite<float32> = c.WriteSpan(0, 0); }", "E_PACKED_WRITE_LOAN"),
+            ("{ let busy: PackedWrite<float32> = p.WriteSpan(0, 0); }", "E_PACKED_WRITE_LOAN"),
+            ("let escaped: any = c;", "E_PACKED_WRITE_USE"),
+            ("use_any(c);", "E_PACKED_WRITE_USE"),
+        ] {
+            reject(format!("fn use_any(value: any) {{}} fn main() {{ {owner} {{ {parent} {{ {child} {site} }} }} }}"), code);
+        }
+        reject(format!("fn main() {{ {owner} {{ {parent}
+            {{ let dst: PackedRead<float32> = p.ReadSpan(0, 0); }} }} }}"), "E_PACKED_READ_INIT");
+        reject(format!("fn main() {{ {owner} {{
+            let read: PackedRead<float32> = row.ReadSpan(0, 0);
+            {{ let dst: PackedWrite<float32> = read.WriteSpan(0, 0); }} }} }}"), "E_PACKED_WRITE_LOAN");
+        reject("fn main() { let invented: any = 1;
+            { let dst: PackedWrite<float32> = invented.WriteSpan(0, 0); } }".into(), "E_PACKED_WRITE_INIT");
+        check(include_str!("../../../../tests/fixtures/packed-float32-write-reborrow.wang")).unwrap();
     }
 
     const WRITABLE: &str = include_str!("../../../../tests/fixtures/packed-float32-write-span.wang");

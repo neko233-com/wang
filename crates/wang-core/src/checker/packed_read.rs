@@ -43,36 +43,55 @@ impl Checker {
         let initializer = mode.initializer();
         let origin = match &init.kind {
             ExprKind::Call { callee, args } => match (&callee.kind, args.as_slice()) {
-                (ExprKind::Field { base, name }, [start, count]) if name == initializer =>
-                    self.list_place(base).map(|binding| (binding, base, start, count)),
+                (ExprKind::Field { base, name }, [start, count]) if name == initializer => {
+                    if let Some(binding) = self.list_place(base) {
+                        Some((binding, None, base, start, count))
+                    } else if mode == PackedLoanMode::Write {
+                        self.packed_binding(base).and_then(|id| self.packed_lists.views.get(&id))
+                            .map(|view| (view.binding, Some(*view), base, start, count))
+                    } else {
+                        None
+                    }
+                }
                 _ => None,
             },
             _ => None,
         };
-        let Some((binding, base, start, count)) = origin else {
+        let Some((binding, parent, base, start, count)) = origin else {
+            let reborrow = if mode == PackedLoanMode::Write { " or a direct write span" } else { "" };
             self.packed_span_error(init.span, mode, "INIT",
-                format!("initialize a {} with a checked packed owner.{initializer}(start, count)", mode.label()));
+                format!("initialize a {} with {initializer}(start, count) on a checked packed owner{reborrow}", mode.label()));
             return true;
         };
         let Some(owner) = self.packed_lists.place(self.packed_lists.bindings[&binding]) else {
             self.packed_span_error(span, mode, "LOAN", "missing checked packed owner");
             return true;
         };
-        if let Some(active) = self.packed_borrows[owner.slot()] {
+        let active = self.packed_borrows[owner.slot()];
+        if let Some(parent) = parent {
+            if parent.loan.owner != owner || parent.loan.mode != PackedLoanMode::Write
+                || parent.parent.is_some() || parent.block == block || active != Some(parent.loan)
+            {
+                self.packed_span_error(span, mode, "LOAN",
+                    "reborrow only a live direct packed write span in a strictly nested block");
+                return true;
+            }
+        } else if let Some(active) = active {
             self.packed_span_error(span, active.mode, "LOAN",
                 format!("this owner already has a live {}", active.mode.label()));
             return true;
         }
         let loan = PackedLoan { owner, view: init.id, mode };
         let index = Type::Int(IntTy::I32);
-        // The loan is not live until both scalar expressions finish.
+        // The next loan is not live until both scalar expressions finish.
+        // If reborrowing, the parent stays active even inside those operands.
         self.check_expr(start, Some(&index));
         self.check_expr(count, Some(&index));
-        self.set_type(base.id, Type::PackedFloat32List);
+        self.set_type(base.id, if parent.is_some() { Type::PackedFloat32Write } else { Type::PackedFloat32List });
         self.set_type(init.id, mode.ty());
         self.set_res(init.id, Res::Method { name: initializer.into() });
         self.packed_lists.views.insert(init.id, PackedView { loan, binding, base: base.id,
-            start: start.id, count: count.id, block });
+            start: start.id, count: count.id, block, parent: parent.map(|view| view.loan) });
         self.packed_borrows[owner.slot()] = Some(loan);
         self.scopes.last_mut().expect("packed span scope").insert(name.into(), VarInfo {
             ty: mode.ty(), mutable: false, packed: Some(init.id),
