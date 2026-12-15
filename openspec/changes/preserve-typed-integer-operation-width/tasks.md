@@ -6,6 +6,6 @@
 
 ## 2. Windows evidence
 
-- [ ] 2.1 Check the focused typed-integer plans and refusals.
-- [ ] 2.2 Compare the healthy consumer in the source VM, an isolated rebuilt archive and a fresh native executable.
-- [ ] 2.3 Strictly validate this change and the foundation specification.
+- [x] 2.1 Check the focused typed-integer plans and refusals.
+- [x] 2.2 Compare the healthy consumer in the source VM, an isolated rebuilt archive and a fresh native executable.
+- [x] 2.3 Strictly validate this change and the foundation specification.
