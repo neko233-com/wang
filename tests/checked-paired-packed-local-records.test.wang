@@ -1,0 +1,92 @@
+struct TilePose {
+    x: int32;
+    y: int32;
+    z: int32;
+}
+
+struct FrameStamp {
+    frame: uint64;
+}
+
+var trace: int32 = 0;
+
+fn mark(step: int32, value: int32) -> int32 {
+    trace = trace * 10 + step;
+    return value;
+}
+
+// Previous and current collision tiles have the same nominal layout, not
+// shared storage. The second initializer may read the first table.
+fn positions(index: int32) -> int32 {
+    let previous: [TilePose; 2] = [
+        new TilePose { x: mark(1, 1), y: 2, z: 3 },
+        new TilePose { x: mark(2, 4), y: 5, z: 6 },
+    ];
+    var current: [TilePose; 2] = [
+        new TilePose { x: mark(3, previous[0].x), y: 20, z: 30 },
+        new TilePose { x: mark(4, 40), y: 50, z: 60 },
+    ];
+    let copy = current[index];
+    current[mark(6, index)] = new TilePose { x: mark(5, 7), y: 8, z: 9 };
+    let before = previous[index];
+    let after = current[index];
+    let untouched = current[0];
+    AssertEq(before.x, 4);
+    AssertEq(before.y, 5);
+    AssertEq(before.z, 6);
+    AssertEq(after.y, 8);
+    AssertEq(after.z, 9);
+    AssertEq(copy.x, 40);
+    AssertEq(copy.y, 50);
+    AssertEq(copy.z, 60);
+    AssertEq(untouched.x, 1);
+    AssertEq(untouched.y, 20);
+    AssertEq(untouched.z, 30);
+    return before.x + after.x + copy.x;
+}
+
+fn timestamps(index: int32) -> uint64 {
+    let previous: [FrameStamp; 2] = [
+        new FrameStamp { frame: 4294967399 },
+        new FrameStamp { frame: 4294967400 },
+    ];
+    var current: [FrameStamp; 2] = [
+        new FrameStamp { frame: 4294967499 },
+        new FrameStamp { frame: 4294967500 },
+    ];
+    let copy = current[index];
+    current[index] = new FrameStamp { frame: 4294967700 };
+    let old = previous[index];
+    let fresh = current[index];
+    let untouched = current[0];
+    AssertEq(old.frame, 4294967400 as uint64);
+    AssertEq(copy.frame, 4294967500 as uint64);
+    AssertEq(fresh.frame, 4294967700 as uint64);
+    AssertEq(untouched.frame, 4294967499 as uint64);
+    return old.frame + copy.frame + fresh.frame;
+}
+
+// The caller has two different layouts live across both nested calls.
+fn mixed_frame(index: int32) {
+    let tile: [TilePose; 1] = [new TilePose { x: 99, y: 98, z: 97 }];
+    let time: [FrameStamp; 2] = [
+        new FrameStamp { frame: 4294967998 },
+        new FrameStamp { frame: 4294967999 },
+    ];
+    let pose_sum = positions(index);
+    let timestamp_sum = timestamps(index);
+    let saved_pose = tile[0];
+    let saved_time = time[index];
+    AssertEq(saved_pose.y, 98);
+    AssertEq(saved_pose.z, 97);
+    AssertEq(trace, 123456);
+    Io.Println(pose_sum);
+    Io.Println(timestamp_sum);
+    Io.Println(trace);
+    Io.Println(saved_pose.x);
+    Io.Println(saved_time.frame);
+}
+
+fn main() {
+    mixed_frame(1);
+}

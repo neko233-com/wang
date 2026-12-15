@@ -1,7 +1,14 @@
 //! Private exact-size stack rows for checked packed record locals.
 use super::*;
-use cranelift_codegen::ir::{StackSlotData, StackSlotKind, TrapCode};
+use cranelift_codegen::ir::{StackSlot, StackSlotData, StackSlotKind, TrapCode};
 use wang_core::ir::{PackedRecordInit, PackedRecordLayout, PackedRecordRead, PACKED_INDEX_ERROR};
+
+#[derive(Clone, Copy)]
+pub(super) struct PackedLocalSlot {
+    declaration: u32,
+    slot: StackSlot,
+    layout: PackedRecordLayout,
+}
 
 impl AotCompiler<'_> {
     pub(super) fn init_packed_local(
@@ -11,9 +18,13 @@ impl AotCompiler<'_> {
         id: u32,
         plan: PackedRecordInit<'_>,
     ) -> Result<(), String> {
-        if state.packed_local.is_some() || state.fallible_task_frame {
+        if state.fallible_task_frame
+            || state.packed_local.iter().flatten().any(|place| place.declaration == id)
+        {
             return Err("invalid checked packed local frame".into());
         }
+        let entry = state.packed_local.iter().position(Option::is_none)
+            .ok_or("too many checked packed local stack slots")?;
         let layout = plan.layout;
         let word_ptr = self.module.target_config().pointer_type();
         let slot = builder.create_sized_stack_slot(StackSlotData::new(
@@ -41,7 +52,7 @@ impl AotCompiler<'_> {
                     .stack_store(word_ptr, word, slot, offset as i32);
             }
         }
-        state.packed_local = Some((id, slot, layout));
+        state.packed_local[entry] = Some(PackedLocalSlot { declaration: id, slot, layout });
         Ok(())
     }
 
@@ -53,12 +64,13 @@ impl AotCompiler<'_> {
         layout: PackedRecordLayout,
         index: &Expr,
     ) -> Result<Value, String> {
-        let (id, slot, actual_layout) = state
-            .packed_local
+        let place = state.packed_local.iter().flatten()
+            .find(|place| place.declaration == declaration)
             .ok_or("missing checked packed local stack slot")?;
-        if id != declaration || layout != actual_layout || state.fallible_task_frame {
+        if layout != place.layout || state.fallible_task_frame {
             return Err("invalid checked packed local stack access".into());
         }
+        let slot = place.slot;
         let index = self.expr(builder, state, index)?;
         if builder.func.dfg.value_type(index) != types::I64 {
             return Err("invalid checked packed local index carrier".into());
@@ -133,3 +145,6 @@ impl AotCompiler<'_> {
         Ok(value)
     }
 }
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod tests;

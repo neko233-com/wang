@@ -1,6 +1,6 @@
 //! The fixed-array local is a checked place, not a first-class value.
 use super::*;
-use crate::ir::{PackedDecl, MAX_PACKED_ROWS};
+use crate::ir::{PackedDecl, PackedRecordLayout, MAX_PACKED_ROWS};
 
 impl Checker {
     pub(super) fn check_packed_local(
@@ -35,16 +35,25 @@ impl Checker {
         let Some(function) = self
             .packed_function
             .clone()
-            .filter(|_| self.scopes.len() == 2 && !self.packed_declared)
+            .filter(|_| self.scopes.len() == 2)
         else {
             self.error_code(
                 module,
                 span,
                 "E_PACKED_LOCAL_CONTEXT",
-                "use at most one packed local in an ordinary function's outer body",
+                "use packed locals only in an ordinary function's outer body",
             );
             return;
         };
+        if self.packed_declarations >= PackedRecordLayout::PLACES_PER_FRAME {
+            self.error_code(
+                module,
+                span,
+                "E_PACKED_LOCAL_CONTEXT",
+                "use at most two packed locals in an ordinary function's outer body",
+            );
+            return;
+        }
         if !(1..=MAX_PACKED_ROWS).contains(length) {
             self.error_code(
                 module,
@@ -104,7 +113,7 @@ impl Checker {
                 packed: Some(init.id),
             },
         );
-        self.packed_declared = true;
+        self.packed_declarations += 1;
         self.packed_records.declarations.insert(
             init.id,
             PackedDecl {

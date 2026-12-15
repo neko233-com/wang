@@ -964,7 +964,7 @@ struct FnState {
     test_init_exit: Option<Block>,
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
-    packed_local: Option<(u32, cranelift_codegen::ir::StackSlot, wang_core::ir::PackedRecordLayout)>,
+    packed_local: [Option<packed_local::PackedLocalSlot>; wang_core::ir::PackedRecordLayout::PLACES_PER_FRAME],
     packed_loans: [Option<packed_list::Loan>; wang_core::ir::PackedPlace::LIMIT],
     /// Fresh string results (text expressions and non-destructive addition)
     /// created during this statement. A consuming copy or a proven final
@@ -996,7 +996,7 @@ impl FnState {
             test_init_exit: None,
             fallible_task_frame: false,
             ready_await: None,
-            packed_local: None,
+            packed_local: [None; wang_core::ir::PackedRecordLayout::PLACES_PER_FRAME],
             packed_loans: [None; wang_core::ir::PackedPlace::LIMIT],
             temps: HashSet::new(),
             literal_strings: HashSet::new(),

@@ -1,4 +1,4 @@
-//! One bounded local POD array. The checked binding is storage, never a Wang
+//! Bounded local POD arrays. Each checked binding is storage, never a Wang
 //! array value, reference, or public representation.
 use std::{collections::HashMap, ops::Range};
 
@@ -21,6 +21,9 @@ pub struct PackedRecordLayout {
 }
 
 impl PackedRecordLayout {
+    /// Maximum independent checked lexical places per ordinary function frame.
+    pub const PLACES_PER_FRAME: usize = 2;
+
     fn new(rows: u8, record: &ValueLayout) -> Option<Self> {
         let size = record.size as usize;
         let align = record.align as usize;
