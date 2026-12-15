@@ -294,6 +294,14 @@ mod tests {
 
     #[test]
     fn other_well_typed_programs_are_not_closed_trees() {
+        // The typed dialect rejects this bare start before a checked graph exists.
+        let bare = "async fn f() {} fn main() { f(); }";
+        if crate::ir::TYPED_ASYNC_ENABLED {
+            let errors = build_sources("main.wang", &[("main.wang".into(), bare.into())]).unwrap_err();
+            assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_ASYNC_UNPROVEN")));
+        } else {
+            assert!(inventory(&check(bare)).is_none(), "{bare}");
+        }
         for src in [
             "pub fn f() {} fn main() { f(); }",
             "fn Visible() {} fn main() { Visible(); }",
@@ -301,7 +309,6 @@ mod tests {
             "fn f() {} fn main() { let callback = f; f(); }",
             "fn f() {} fn main() { wang func f(); }",
             "fn f() {} fn main() { let job = Task.Launch(f); }",
-            "async fn f() {} fn main() { f(); }",
             "fn f() {} fn main() { f(); f(); }",
             "fn f() {} fn other() { f(); } fn main() { f(); }",
             "fn f() -> int32 { return 1; } fn main() { f(); Io.Println(f()); }",
