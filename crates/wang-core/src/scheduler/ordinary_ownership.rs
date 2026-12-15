@@ -77,6 +77,8 @@ pub(crate) enum Event {
     Queued(i64),
     Running(i64),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    SleepWait(i64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     DeadlineClaimed(i64),
     Rejected(i64),
     FrameAdmitted(i64),
@@ -197,6 +199,23 @@ impl Authority {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Origin::ResumeProducer(_) => unreachable!("a frame is not ordinary worker authority"),
         }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn owns_sleep_signal(&self, id: i64, cancel: &crate::builtins::TaskCancellation) -> bool {
+        // Worker authority is minted only by BodyReceipt::start on an
+        // actually running ordinary Job, and never by an entry or frame.
+        self.origin == Origin::Worker(id) && cancel.uses_scope_signal(&self.ledger.2)
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn note_sleep_wait(&self, id: i64) {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        assert_eq!(self.origin, Origin::Worker(id));
+        assert!(state.live.get(&id).is_some_and(|row| {
+            row.route == Route::Ordinary && row.dispatch == Dispatch::Running && !row.body_retired
+        }));
+        state.record(Event::SleepWait(id));
     }
 
     pub(crate) fn reserve(&self) -> Option<Reservation> {

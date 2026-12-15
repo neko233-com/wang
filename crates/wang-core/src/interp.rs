@@ -8,6 +8,7 @@ mod register;
 mod packed_local;
 mod packed_list;
 mod owned_record;
+mod owned_sleep;
 mod root_cli_bridge;
 pub use root_cli_bridge::FreshCliFailure;
 pub mod verified;
@@ -484,16 +485,6 @@ impl<H: Host> Vm<H> {
     pub(crate) fn enter_task(&mut self, task_id: Option<i64>, flag: Arc<TaskCancellation>) {
         self.current_task = task_id;
         self.cancel_flag = Some(flag);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn enter_ordinary_worker(
-        &mut self,
-        owner: crate::scheduler::ordinary_ownership::Authority,
-    ) {
-        assert!(self.in_worker && self.ordinary_owner.is_none());
-        assert!(owner.worker_id().is_some_and(|id| self.current_task == Some(id)));
-        self.ordinary_owner = Some(owner);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

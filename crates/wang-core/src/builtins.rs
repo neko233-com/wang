@@ -362,8 +362,13 @@ impl TaskCancellation {
         self.scope_close.is_some()
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn uses_scope_signal(&self, signal: &Arc<AtomicBool>) -> bool {
+        self.scope_close.as_ref().is_some_and(|own| own.as_ptr() == Arc::as_ptr(signal))
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    fn scope_is_closed(&self) -> bool {
+    pub(crate) fn scope_is_closed(&self) -> bool {
         self.scope_close.as_ref().and_then(std::sync::Weak::upgrade)
             .is_some_and(|flag| flag.load(Ordering::SeqCst))
     }
@@ -1833,7 +1838,7 @@ pub fn call_builtin<H: Host>(
             // cooperative yield point for deferred `go` tasks instead.
             #[cfg(target_arch = "wasm32")]
             vm.drain_coroutines();
-            vm.host().sleep_ms(ms.max(0) as u64);
+            vm.sleep_builtin(ms, module, span)?;
             Ok(Value::Void)
         }
         "Thread.Id" => Ok(Value::Int(thread_id())),
