@@ -2863,6 +2863,24 @@ fn cast_value(
     }
 }
 
+#[test]
+fn any_integer_recovery_restores_the_written_vm_tag() {
+    use crate::types::{IntTy, UIntTy};
+    let cast = |v, to| checked_any_cast(v, &to, None, 0, Span::default());
+    assert!(matches!(
+        cast(Value::UInt(255), Type::Int(IntTy::I16)),
+        Ok(Value::Int(255))
+    ));
+    assert!(matches!(
+        cast(Value::Int(127), Type::UInt(UIntTy::U8)),
+        Ok(Value::UInt(127))
+    ));
+    assert!(matches!(
+        cast(Value::UInt(u64::MAX), Type::UInt(UIntTy::U64)),
+        Ok(Value::UInt(u64::MAX))
+    ));
+}
+
 /// A cast out of `any` is a real runtime type assertion. Never silently turn a
 /// mismatched dynamic value into a zero value or an unrelated object.
 fn checked_any_cast(
@@ -2880,16 +2898,20 @@ fn checked_any_cast(
         Type::Bool => matches!(value, Value::Bool(_)),
         Type::Int32x4 => matches!(value, Value::Int32x4(_)),
         Type::Float32x4 => false, // a register vector cannot cross the Any boundary
-        Type::Int(target) => match &value {
-            Value::Int(v) => *v == target.wrap(*v),
-            Value::UInt(v) => *v <= target.max() as u64,
-            _ => false,
-        },
-        Type::UInt(target) => match &value {
-            Value::UInt(v) => *v == target.wrap(*v),
-            Value::Int(v) => *v >= 0 && *v as u64 <= target.max(),
-            _ => false,
-        },
+        Type::Int(_) | Type::UInt(_) => {
+            use crate::ir::{Integer, IntegerPayload};
+            let payload = match &value {
+                Value::Int(v) => Some(IntegerPayload::Signed(*v)),
+                Value::UInt(v) => Some(IntegerPayload::Unsigned(*v)),
+                _ => None,
+            };
+            // Ordered comparisons require the destination tag, not just equal bits.
+            match payload.zip(Integer::of(ty)).and_then(|(n, to)| n.recover(to)) {
+                Some(IntegerPayload::Signed(v)) => return Ok(Value::Int(v)),
+                Some(IntegerPayload::Unsigned(v)) => return Ok(Value::UInt(v)),
+                None => false,
+            }
+        }
         Type::Float(target) => match &value {
             Value::Float(v) => *target == FloatTy::F64 || *v == (*v as f32) as f64,
             _ => false,
