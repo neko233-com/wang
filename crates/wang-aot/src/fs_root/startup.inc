@@ -217,7 +217,14 @@ static fs_i32 fs_root_process_v1(void) {
     if (!fs_root_return.closed || code != fs_root_return.code)
         return fs_root_message(fault, sizeof(fault) - 1);
 #if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3)
+    /* closed + matching nonzero code already required FR_ABORT_DRAINED.
+     * Only the intended fully drained prefix produced a snapshot. This
+     * observation never selects the process result or the revoke path. */
+    if (code == 1 && fs_root_return.reported && fsrl.snapshotted) fsrl_emit();
+#else
     if (!code) fsrl_emit();
+#endif
 #endif
     return code;
 }

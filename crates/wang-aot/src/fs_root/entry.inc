@@ -32,6 +32,14 @@ static void wk_fs_end_post_v2(WkFsCustodyV2 *post, WkStatus *status, int *held) 
         wk_fs_hold_post_locked_v2(post, status, held);
     else
         --wk_fs_outstanding_v2;
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3)
+    /* Only the static error post has this identity. A lost or ambiguous
+     * handoff set held above and did not pay the original charge. */
+    if (post == &fs_root_abort_post && !*held && !fs_root_v1.request &&
+        fs_root_v1.phase == FR_SEALED && fs_root_v1.returned == FR_BODY_ERROR &&
+        fs_root_v1.prefix == FR_TF && fs_root_v1.c == FR_NO_CANCEL)
+        fsrl_timer_locked(FRL_ABORT_PAID, fs_root_v1.service);
+#endif
     wk_exec_unlock(wk_graph_key());
 }
 
@@ -239,6 +247,22 @@ static int wk_fs_revoke_error_v1(FsRootGrantV1 *local) {
         return 0;
     }
 
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3)
+    /* Same G from seal through the service/registry checks and request.
+     * Require the already authenticated double index to still have its
+     * single common head. No turn, claimed timer or physical worker yet.
+     * Do not retain or dereference a frame to observe this boundary. */
+    if (a->returned == FR_BODY_ERROR && a->prefix == FR_TF &&
+        a->phase == FR_SEALED && !a->borrow && !local->generation &&
+        !a->image->sites.has_cancel && a->admission == WK_TICKET_ADMITTED &&
+        a->f == FR_PARKED && a->t == FR_TIMER &&
+        a->notice == &wk_timer.claim.pending && wk_timer.claim.phase == WK_TIMER_EMPTY &&
+        fs_deadline_active == 1 && fs_deadlines && fs_live_resume == 1 &&
+        fs_pending_workers == 2 && !wk_fs_outstanding_v2 &&
+        a->timer->waiters && a->timer->waiters == fs_dormant_resumes &&
+        !a->turn.incarnation && !a->turn.ordinal && wk_worker_unused_locked())
+        fsrl_timer_locked(FRL_REVOKED_PARKED, a->service);
+#endif
     ++wk_fs_outstanding_v2;
     WkRequest request = wk_request_owned_locked(a->timer, 0, &post->pending);
     if (request == WK_REQUEST_REFUSED || request == WK_REQUEST_UNCHANGED) {
@@ -250,6 +274,12 @@ static int wk_fs_revoke_error_v1(FsRootGrantV1 *local) {
         return 0;
     }
     a->request = &post->pending;
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3)
+    /* Not an application Cancel. G still protects this exact request. */
+    if (request == WK_REQUEST_APPLIED && a->timer->requested && a->prefix == FR_TF &&
+        a->request == &fs_root_abort_post.pending && a->c == FR_NO_CANCEL)
+        fsrl_timer_locked(FRL_ABORT_APPLIED, a->service);
+#endif
     wk_exec_unlock(wk_graph_key());
 
     int held = 0;

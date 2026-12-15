@@ -33,6 +33,7 @@ enum EntryKind {
     Ordinary,
     Ledger,
     LedgerCancel,
+    LedgerAbort,
 }
 
 struct Pins {
@@ -81,7 +82,9 @@ fn pair<'a>(
     }
     let mut h = Sha256::new();
     field(&mut h, b"Wang/Win64/Console/FS/ENTRY_V1/AMD64/ASLR/no-plugins");
-    let (selected, base) = Selected::from_source(source, cache, |v| field(&mut h, v))?;
+    let (selected, base) = Selected::from_source(
+        source, cache, pins.kind == EntryKind::LedgerAbort, |v| field(&mut h, v),
+    )?;
     assets::authenticate(pins, runtime, &mut h)?;
     let cache = base.map(|compiler| {
         let mut input = h.clone();

@@ -65,6 +65,11 @@ static FsRootAuthorityV1 fs_root_v1;
  * fails with its own timer still live. Never a source-level Cancel site,
  * receiver, allocator object, or substitute for another owner's post. */
 static WkFsCustodyV2 fs_root_abort_post;
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3)
+#if (WANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3 + 0) != 1 || !defined(WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2)
+#error "abort evidence requires the private FSL2 observation set"
+#endif
+#endif
 #if defined(WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2)
 #if (WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2 + 0) != 1 || \
     !defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) || !defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
@@ -543,7 +548,15 @@ static FsRootBalanceV1 fsra_balance_locked(void) {
         wk_batch_pending(&wk_timer.claim.pending)) return FR_HOLD;
     a->phase = FR_SETTLED_ONCE;
 #if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3)
+    /* The original error is still an error. Only a verified, drained
+     * T+F prefix is eligible for this private error-only snapshot. */
+    if (a->returned == FR_BODY_ERROR && a->prefix == FR_TF &&
+        !a->image->sites.has_cancel && a->c == FR_NO_CANCEL)
+        fsrl_snapshot_locked();
+#else
     if (a->returned == FR_BODY_OK) fsrl_snapshot_locked();
+#endif
 #endif
     return a->returned == FR_BODY_OK ? FR_SETTLED : FR_ABORT_DRAINED;
 }

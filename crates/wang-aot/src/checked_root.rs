@@ -13,8 +13,35 @@ use wang_core::ir::{
 };
 use wang_core::types::IntTy;
 
+// The compatibility proof always starts in Ordinary. There is no
+// alternate selector outside the isolated Windows library test.
+#[derive(Clone, Copy)]
+enum ProofDomain {
+    Ordinary,
+    #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+    AbortV3,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RootEnd {
+    Return,
+    #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+    Abort { call: ExprId, argument: ExprId, text: String },
+}
+
+impl RootEnd {
+    fn domain(&self) -> ProofDomain {
+        match self {
+            Self::Return => ProofDomain::Ordinary,
+            #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+            Self::Abort { .. } => ProofDomain::AbortV3,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct RootPlan {
+    end: RootEnd,
     entry: String,
     worker: String,
     timer: ExprId,
@@ -35,6 +62,10 @@ impl RootPlan {
     /// the exact call graph, disagreement with checked identities is an error,
     /// including on a native-cache hit. No lookup by user function spelling.
     pub(super) fn checked(c: &AotCompiler<'_>) -> Result<Option<Self>, String> {
+        Self::checked_for(c, ProofDomain::Ordinary)
+    }
+
+    fn checked_for(c: &AotCompiler<'_>, domain: ProofDomain) -> Result<Option<Self>, String> {
         let p = c.program;
         if !c.self_link_win64 || c.hosted_win64_leaf || c.test_mode || c.runtime.plugin.is_some()
             || !c.pruned_names.is_empty() || !c.pruned_packages.is_empty()
@@ -48,7 +79,7 @@ impl RootPlan {
         if !plain(main) || main.is_async || !main.params.is_empty() {
             return Ok(None);
         }
-        let Some(sites) = root_sites(p, main)? else { return Ok(None) };
+        let Some(sites) = root_sites(p, main, domain)? else { return Ok(None) };
         let Some(Res::FnRef { module, name }) = p.resolutions.get(sites.function.id as usize)
             else { return Err(CONTRADICTION.into()) };
         if *module != main.module {
@@ -106,6 +137,7 @@ impl RootPlan {
             return Err(CONTRADICTION.into());
         }
         let proof = Self {
+            end: sites.end,
             entry,
             worker: key,
             timer: sites.timer.id,
@@ -121,6 +153,14 @@ impl RootPlan {
         let mut ids = std::collections::HashSet::new();
         if !proof.roles().all(|id| ids.insert(id)) {
             return Err(CONTRADICTION.into());
+        }
+        #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+        if let RootEnd::Abort { call, argument, .. } = &proof.end {
+            // Body-fault operands must be distinct from every capability
+            // site. They are NOT new roles in the 80-byte runtime image.
+            if !ids.insert(*call) || !ids.insert(*argument) {
+                return Err(CONTRADICTION.into());
+            }
         }
         Ok(Some(proof))
     }
@@ -146,7 +186,7 @@ impl RootPlan {
     }
 
     pub(super) fn verify(&self, compiler: &AotCompiler<'_>) -> Result<(), String> {
-        if Self::checked(compiler)?.as_ref() != Some(self) {
+        if Self::checked_for(compiler, self.end.domain())?.as_ref() != Some(self) {
             return Err(CONTRADICTION.into());
         }
         Ok(())
@@ -175,6 +215,7 @@ fn local_task(p: &CheckedProject, e: &Expr, binding: &str) -> bool {
 }
 
 struct RootSites<'a> {
+    end: RootEnd,
     timer: &'a Expr,
     delay: &'a Expr,
     launch: &'a Expr,
@@ -192,7 +233,9 @@ fn expression(inst: &Instruction) -> Option<&Expr> {
 
 /// No aliases, escapes, other observers or hidden launch sites. The AST
 /// retains mutability, while the cached executable body is what AOT emits.
-fn root_sites<'a>(p: &'a CheckedProject, f: &'a FnDef) -> Result<Option<RootSites<'a>>, String> {
+fn root_sites<'a>(
+    p: &'a CheckedProject, f: &'a FnDef, domain: ProofDomain,
+) -> Result<Option<RootSites<'a>>, String> {
     let source = &f.body.as_ref().ok_or(CONTRADICTION)?.stmts;
     let body = executable_body(p, f).map_err(|e| e.to_string())?.ok_or(CONTRADICTION)?;
     if body.instructions.len() != source.len() {
@@ -243,9 +286,9 @@ fn root_sites<'a>(p: &'a CheckedProject, f: &'a FnDef) -> Result<Option<RootSite
     if !local_task(p, capture, name) {
         return Err(CONTRADICTION.into());
     }
-    let cancel = match rest {
-        [] => None,
-        [last] => {
+    let (cancel, end) = match (domain, rest) {
+        (ProofDomain::Ordinary, []) => (None, RootEnd::Return),
+        (ProofDomain::Ordinary, [last]) => {
             let Some(e) = expression(last) else { return Ok(None) };
             let Some(call) = resolved(p, e) else { return Ok(None) };
             let receiver = match (call.target, call.arguments()) {
@@ -259,11 +302,55 @@ fn root_sites<'a>(p: &'a CheckedProject, f: &'a FnDef) -> Result<Option<RootSite
             if !local_task(p, receiver, name) || ty(p, e) != Some(&Type::Bool) {
                 return Err(CONTRADICTION.into());
             }
-            Some((e.id, receiver.id))
+            (Some((e.id, receiver.id)), RootEnd::Return)
+        }
+        #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+        (ProofDomain::AbortV3, [last]) => {
+            // No scalar guard, other effect or opportunity to signal an
+            // earlier root error. Prove the three exact source statements
+            // against the lowered body; never match a name or test value.
+            if source.len() != 3 || !matches!(&next.op, Statement::Evaluate(_)) {
+                return Ok(None);
+            }
+            let ExprKind::Int(ms) = &delay.kind else { return Ok(None) };
+            if *ms <= 0 || wang_core::ir::task_delay_ms(*ms).is_none() {
+                return Ok(None);
+            }
+            let Statement::Evaluate(fault) = &last.op else { return Ok(None) };
+            let Some(site) = resolved(p, fault) else { return Ok(None) };
+            let (CallTarget::Builtin("Panic"), [value]) = (site.target, site.arguments())
+                else { return Ok(None) };
+            let ExprKind::Str(parts) = &value.kind else { return Ok(None) };
+            let [StrSeg::Text(text)] = parts.as_slice() else { return Ok(None) };
+            if text.is_empty() || text.len() > 96 || !text.bytes().all(|n| (32..=126).contains(&n)) {
+                return Ok(None);
+            }
+            if ty(p, fault) != Some(&Type::Void) || ty(p, value) != Some(&Type::Str)
+                || !matches!(p.resolutions.get(value.id as usize), Some(Res::None))
+            {
+                return Err(CONTRADICTION.into());
+            }
+            // The checked body is cached. Re-bind the two literal operands
+            // to the original AST as well, before emitting a diagnostic.
+            let (Stmt::Let { init, .. }, Stmt::Expr(panic)) = (&source[0], &source[2])
+                else { return Err(CONTRADICTION.into()) };
+            let after = resolved(p, init).ok_or(CONTRADICTION)?;
+            let original = resolved(p, panic).ok_or(CONTRADICTION)?;
+            let (CallTarget::Builtin("Task.AfterMs"), [duration]) = (after.target, after.arguments())
+                else { return Err(CONTRADICTION.into()) };
+            let (CallTarget::Builtin("Panic"), [arg]) = (original.target, original.arguments())
+                else { return Err(CONTRADICTION.into()) };
+            if duration.id != delay.id || !matches!(&duration.kind, ExprKind::Int(n) if n == ms)
+                || arg.id != value.id || !matches!(&arg.kind, ExprKind::Str(s)
+                    if matches!(s.as_slice(), [StrSeg::Text(t)] if t == text))
+            {
+                return Err(CONTRADICTION.into());
+            }
+            (None, RootEnd::Abort { call: fault.id, argument: value.id, text: text.clone() })
         }
         _ => return Ok(None),
     };
-    Ok(Some(RootSites { timer, delay, launch, function, capture, cancel }))
+    Ok(Some(RootSites { end, timer, delay, launch, function, capture, cancel }))
 }
 
 /// Inspect all operands, including both arms of short-circuit expressions.

@@ -101,6 +101,10 @@ pub(super) fn check(bytes: &[u8], proof: &RootPlan) -> Result<(), String> {
     } else if imports.contains(Hook::Cancel.abi().0) {
         return Err(format!("{BAD}: unexpected Cancel"));
     }
+    #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+    if matches!(&proof.end, super::RootEnd::Abort { .. }) {
+        required.insert((BODY, Hook::BodyFault.abi().0));
+    }
     let mut allowed = required.clone();
     allowed.insert((BODY, Hook::BodyFault.abi().0));
     allowed.insert((PC1, Hook::WorkerFault.abi().0));
@@ -118,6 +122,12 @@ pub(super) fn check(bytes: &[u8], proof: &RootPlan) -> Result<(), String> {
                 else { return Err(format!("{BAD}: unexpected {caller} -> {target}")) };
             if !matches!(target, IMAGE | BODY | RESUME | PC1) && !s.is_undefined() {
                 return Err(format!("{BAD}: local runtime substitute"));
+            }
+            #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+            if matches!(&proof.end, super::RootEnd::Abort { .. })
+                && caller == BODY && target == Hook::BodyFault.abi().0 && !required.contains(edge)
+            {
+                return Err(format!("{BAD}: duplicate root error edge"));
             }
             required.remove(edge);
         }

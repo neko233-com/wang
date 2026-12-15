@@ -9,6 +9,7 @@ const TYPES_PREFIX: &str = "wang_types_input_v1_";
 const FLAGS: &str = "/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c /DWANG_PRIVATE_FS_ROOT_ENTRY_V1=1 /DWANG_FS_ROOT_INPUT_MARKER=";
 const LEDGER_FLAGS: &str = "/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c /DWANG_PRIVATE_FS_ROOT_ENTRY_V1=1 /DWANG_PRIVATE_FS_ROOT_LEDGER_V1=1 /DWANG_FS_ROOT_LEDGER_INPUT_MARKER=";
 const CANCEL_FLAGS: &str = "/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c /DWANG_PRIVATE_FS_ROOT_ENTRY_V1=1 /DWANG_PRIVATE_FS_ROOT_LEDGER_V1=1 /DWANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2=1 /DWANG_FS_ROOT_LEDGER_INPUT_MARKER=";
+const ABORT_FLAGS: &str = "/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c /DWANG_PRIVATE_FS_ROOT_ENTRY_V1=1 /DWANG_PRIVATE_FS_ROOT_LEDGER_V1=1 /DWANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2=1 /DWANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3=1 /DWANG_FS_ROOT_LEDGER_INPUT_MARKER=";
 const PREBUILT: [&str; 3] = [
     "BC3581C61A49BEB5E027EC2A8F64155B7A9C465377DEB40617A86959C1AC972E",
     "EE2E15FAC0C93ACA4CDB11E7641E038D3EB4D9EAAB0679E8A1F15B52DC9E6942",
@@ -52,13 +53,14 @@ pub(super) fn entry_marker() -> String {
     marker(h, ENTRY_PREFIX, ENTRY_INPUTS)
 }
 
-// No environment switch. The caller is one of three distinct ignored
+// No environment switch. The caller is one of four distinct ignored
 // link-only tests. Keep ordinary ENTRY's 18-file recipe untouched.
 pub(super) fn selected_marker(kind: EntryKind) -> String {
     let flags = match kind {
         EntryKind::Ordinary => return entry_marker(),
         EntryKind::Ledger => LEDGER_FLAGS,
         EntryKind::LedgerCancel => CANCEL_FLAGS,
+        EntryKind::LedgerAbort => ABORT_FLAGS,
     };
     let mut h = Sha256::new();
     field(&mut h, ENTRY_PREFIX.as_bytes());

@@ -3,7 +3,7 @@
 //! No ordinary user declarations or synchronous worker are emitted.
 //! A paired linker and the startup's authenticated grant are still required.
 
-use super::{root_sites, RootPlan, CONTRADICTION};
+use super::{root_sites, ProofDomain, RootEnd, RootPlan, CONTRADICTION};
 use crate::*;
 use wang_core::ast::ExprId;
 use wang_core::ir::ResumePc;
@@ -108,10 +108,22 @@ pub(crate) struct Selected<'a> {
 impl<'a> Selected<'a> {
     #[allow(dead_code)] // No public selector or cache integration yet.
     pub(crate) fn prepare(build: &'a Build) -> Result<Self, String> {
+        Self::prepare_for(build, ProofDomain::Ordinary)
+    }
+
+    fn prepare_for(build: &'a Build, domain: ProofDomain) -> Result<Self, String> {
         let mut compiler = AotCompiler::prepare_packages(
             build, false, None, Vec::new(), false, &BTreeSet::new(),
         )?;
-        let proof = compiler.root_plan.take().ok_or(UNPROVED)?;
+        let proof = match domain {
+            ProofDomain::Ordinary => compiler.root_plan.take().ok_or(UNPROVED)?,
+            #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+            ProofDomain::AbortV3 => {
+                // No overlap with the compatibility/cache classification.
+                if compiler.root_plan.is_some() { return Err(CONTRADICTION.into()); }
+                RootPlan::checked_for(&compiler, domain)?.ok_or(UNPROVED)?
+            }
+        };
         if compiler.module.target_config().pointer_type() != types::I64
             || compiler.call_conv != CallConv::WindowsFastcall
         {
@@ -126,9 +138,23 @@ impl<'a> Selected<'a> {
     pub(crate) fn from_source(
         source: &'a wang_core::driver::CheckedNativeSource,
         cache: Option<&NativeObjectCache>,
+        abort_v3: bool,
         mut field: impl FnMut(&[u8]),
     ) -> Result<(Self, Option<[u8; 32]>), String> {
-        let selected = Self::prepare(source.build())?;
+        let selected = if abort_v3 {
+            if cache.is_some() { return Err(UNPROVED.into()); }
+            Self::prepare_for(source.build(), ProofDomain::AbortV3)?
+        } else {
+            Self::prepare(source.build())?
+        };
+        if let RootEnd::Abort { call, argument, text } = &selected.proof.end {
+            // These are diagnostic operands, not an extra cancellation
+            // site. Bind separately without using either unused role word.
+            field(b"checked-root/body-fault-after-join/3");
+            field(&call.to_le_bytes());
+            field(&argument.to_le_bytes());
+            field(text.as_bytes());
+        }
         // The prepared compiler has removed its compat root. Bind the
         // selected role graph + exact image bytes, not the old compat tag.
         let compiler_key = cache.map(|cache| {
@@ -262,17 +288,17 @@ impl AotCompiler<'_> {
     fn fs_root_body(&mut self, plan: &RootPlan, resume: FuncId) -> Result<FuncId, String> {
         let p = self.program;
         let f = p.functions.get(&plan.entry).ok_or(CONTRADICTION)?;
-        let sites = root_sites(p, f)?.ok_or(CONTRADICTION)?;
+        let sites = root_sites(p, f, plan.end.domain())?.ok_or(CONTRADICTION)?;
         let body = executable_body(p, f).map_err(|e| e.to_string())?.ok_or(CONTRADICTION)?;
         if sites.timer.id != plan.timer || sites.delay.id != plan.delay
             || sites.launch.id != plan.launch || sites.function.id != plan.function
-            || sites.capture.id != plan.capture || sites.cancel != plan.cancel
+            || sites.capture.id != plan.capture || sites.cancel != plan.cancel || sites.end != plan.end
             || self.fn_key_of(sites.function).as_deref() != Some(plan.worker.as_str())
         {
             return Err(CONTRADICTION.into());
         }
-        let prefix = body.instructions.len().checked_sub(2 + usize::from(sites.cancel.is_some()))
-            .ok_or(CONTRADICTION)?;
+        let tail = usize::from(sites.cancel.is_some() || sites.end != RootEnd::Return);
+        let prefix = body.instructions.len().checked_sub(2 + tail).ok_or(CONTRADICTION)?;
 
         self.fs_root_function(BODY, Linkage::Local, &[types::I64], |c, b, entry| {
             let mut state = FnState::new();
@@ -315,8 +341,19 @@ impl AotCompiler<'_> {
                 b.ins().brif(bad, error, &[], done, &[]);
                 b.switch_to_block(done);
             }
-            let ok = b.ins().iconst(types::I32, 0);
-            b.ins().return_(&[ok]);
+            match &plan.end {
+                RootEnd::Return => {
+                    let ok = b.ins().iconst(types::I32, 0);
+                    b.ins().return_(&[ok]);
+                }
+                #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+                RootEnd::Abort { text, .. } => {
+                    // Only both real non-null receipts reach this block.
+                    // Reuse the guard's first-diagnostic/nonzero return,
+                    // not a process trap or a special cancellation hook.
+                    c.fs_root_fault(b, &state, RootFrame::Body(grant), text)?;
+                }
+            }
             b.switch_to_block(error);
             let failed = b.ins().iconst(types::I32, 1);
             b.ins().return_(&[failed]);

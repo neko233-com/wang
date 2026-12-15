@@ -17,6 +17,9 @@ typedef enum {
 #if defined(WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2)
     FRL_APPLIED, FRL_NOTIFIED, FRL_CANCELLED,
 #endif
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3)
+    FRL_REVOKED_PARKED, FRL_ABORT_APPLIED, FRL_ABORT_PAID,
+#endif
     FRL_LEFT_T, FRL_LEFT_F, FRL_LEFT_RECEIVER, FRL_LEFT_NOTICE, FRL_LEFT_PENDING,
     FRL_COUNT
 } FsRootFactV1;
@@ -49,9 +52,14 @@ static void fsrl_worker_locked(FsRootFactV1 fact, WkStampV1 stamp) {
         fsrl_hit_locked(fact);
 }
 
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3)
+/* FSL3 snapshots actual residuals only on the authenticated, drained
+ * error path. No residual is inferred from event counts. */
+#else
 /* Snapshot the actual residual indicators only after the normal,
  * authenticated settlement. These are not admission minus release sums.
  * 2 is the unobserved sentinel if the matching snapshot did not occur. */
+#endif
 static void fsrl_snapshot_locked(void) {
     if (!fsrl.generation || fsrl.generation != fs_root_v1.generation) return;
     fsrl.count[FRL_LEFT_T] = fs_deadline_active != 0;
@@ -67,7 +75,11 @@ static void fsrl_snapshot_locked(void) {
  * The external reader rejects missing/short/duplicate/unexpected output. */
 static void fsrl_emit(void) {
 #if defined(WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2)
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_ABORT_V3)
+    char line[] = "FSL3:T=..,F=..,R=..,N=..,P=.,J=.,W=..,S=..,A=.,B=.,C=.,Q=.,X=.,Y=.,D=.....\n";
+#else
     char line[] = "FSL2:T=..,F=..,R=..,N=..,P=.,J=.,W=..,S=..,A=.,B=.,C=.,D=.....\n";
+#endif
 #else
     char line[] = "FSL1:T=..,F=..,R=..,N=..,P=.,J=.,W=..,S=..,D=.....\n";
 #endif
