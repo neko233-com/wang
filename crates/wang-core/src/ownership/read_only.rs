@@ -4,7 +4,7 @@
 use super::{borrowed, State};
 use crate::ast::{Expr, ExprId, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, Res};
-use crate::ir::{executable_body, Body, Call, CallTarget, MatchPlan, Place, SimdOp, Statement};
+use crate::ir::{executable_body, Body, Call, CallTarget, MatchPlan, Place, Statement};
 use crate::Type;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -103,7 +103,9 @@ pub(super) fn origin(project: &CheckedProject, state: &State, expr: &Expr) -> Or
 pub(super) fn mutated_base<'a>(project: &'a CheckedProject, expr: &'a Expr) -> Option<&'a Expr> {
     let call = Call::lower(expr, project.resolutions.get(expr.id as usize)?)?;
     match call.target {
-        CallTarget::Simd(SimdOp::Store) => call.arguments().first(),
+        CallTarget::Simd(op) if op.memory().is_some_and(|window| window.writes) => {
+            call.arguments().first()
+        }
         CallTarget::BuiltinMethod { name, receiver } => {
             let ty = project.types.get(receiver.id as usize)?;
             match (ty, name) {
@@ -332,5 +334,61 @@ fn call_targets(project: &CheckedProject, expr: &Expr, out: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{driver::build_sources, ir::SimdOp};
+
+    #[test]
+    fn resolved_simd_accesses_distinguish_reads_from_owned_write_destinations() {
+        let source = include_str!("../../tests/support/owned_simd_windows.wang.txt");
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .expect("lawful SIMD copies");
+        let key = format!("m{}::copy_windows", project.entry);
+        let function = project.functions.get(&key).expect("fixture helper");
+        let body = executable_body(&project, function)
+            .expect("checked body")
+            .expect("source body");
+
+        let mut observed = Vec::new();
+        walk(
+            body,
+            &mut |expr| {
+                let Some(Res::Simd { op }) = project.resolutions.get(expr.id as usize) else {
+                    return;
+                };
+                let destination = mutated_base(&project, expr).map(|base| {
+                    let ExprKind::Call { args, .. } = &expr.kind else {
+                        panic!("checked SIMD operation is not a call");
+                    };
+                    assert!(std::ptr::eq(base, &args[0]));
+                    let ExprKind::Ident(name) = &base.kind else {
+                        panic!("fixture destination is not its owned local");
+                    };
+                    name.as_str()
+                });
+                observed.push((*op, destination));
+            },
+            &mut |_| {},
+        );
+
+        assert_eq!(
+            observed,
+            [
+                (SimdOp::Load, None),
+                (SimdOp::LoadFloat32, None),
+                (SimdOp::LoadInt32Tail, None),
+                (SimdOp::LoadFloat32Tail, None),
+                (SimdOp::Store, Some("full_int_out")),
+                (SimdOp::StoreFloat32, Some("full_float_out")),
+                (SimdOp::StoreInt32Tail, Some("tail_int_out")),
+                (SimdOp::StoreFloat32Tail, Some("tail_float_out")),
+            ],
+        );
+        let diagnostics = super::super::check(&project);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 }
