@@ -2588,16 +2588,48 @@ static void fs_ordinary_owned_consume(fs_ordinary_owned_entry entry, fs_ptr ctx,
     wang_rt_free(ctx);
 }
 
-static int fs_ordinary_owned_tls_empty(fs_dword tls) {
+typedef enum {
+    FS_OWNED_TLS_READ_EMPTY,
+    FS_OWNED_TLS_READ_OWN,
+    FS_OWNED_TLS_READ_UNKNOWN
+} FsOrdinaryOwnedTlsRead;
+
+typedef enum {
+    FS_OWNED_TLS_UNBOUND,
+    FS_OWNED_TLS_PARTIAL_OWN,
+    FS_OWNED_TLS_BOUND,
+    FS_OWNED_TLS_UNKNOWN
+} FsOrdinaryOwnedTlsPhase;
+
+static FsOrdinaryOwnedTlsRead fs_ordinary_owned_read_tls(fs_dword tls, FsTaskRec *own) {
     fs_ptr current = TlsGetValue(tls);
-    return current == 0 && GetLastError() == 0;
+    if (current == (fs_ptr)own) return FS_OWNED_TLS_READ_OWN;
+    if (current == 0 && GetLastError() == 0) return FS_OWNED_TLS_READ_EMPTY;
+    return FS_OWNED_TLS_READ_UNKNOWN;
 }
 
-static int fs_ordinary_owned_clear_tls(fs_dword tls, FsTaskRec *own) {
-    fs_ptr current = TlsGetValue(tls);
-    if (current == 0) return GetLastError() == 0;
-    if (current != (fs_ptr)own || !TlsSetValue(tls, (fs_ptr)0)) return 0;
-    return fs_ordinary_owned_tls_empty(tls);
+static FsOrdinaryOwnedTlsPhase fs_ordinary_owned_enter_tls(fs_dword tls, FsTaskRec *own,
+                                                          int release_only) {
+    if (fs_ordinary_owned_read_tls(tls, own) != FS_OWNED_TLS_READ_EMPTY)
+        return FS_OWNED_TLS_UNKNOWN;
+    if (release_only) return FS_OWNED_TLS_UNBOUND;
+
+    fs_bool set = TlsSetValue(tls, (fs_ptr)own);
+    FsOrdinaryOwnedTlsRead actual = fs_ordinary_owned_read_tls(tls, own);
+    if (actual == FS_OWNED_TLS_READ_OWN)
+        return set ? FS_OWNED_TLS_BOUND : FS_OWNED_TLS_PARTIAL_OWN;
+    if (!set && actual == FS_OWNED_TLS_READ_EMPTY) return FS_OWNED_TLS_UNBOUND;
+    return FS_OWNED_TLS_UNKNOWN;
+}
+
+static int fs_ordinary_owned_clear_tls(fs_dword tls, FsTaskRec *own,
+                                       FsOrdinaryOwnedTlsPhase phase) {
+    if (phase == FS_OWNED_TLS_UNBOUND)
+        return fs_ordinary_owned_read_tls(tls, own) == FS_OWNED_TLS_READ_EMPTY;
+    if (phase != FS_OWNED_TLS_BOUND && phase != FS_OWNED_TLS_PARTIAL_OWN) return 0;
+    if (fs_ordinary_owned_read_tls(tls, own) != FS_OWNED_TLS_READ_OWN
+        || !TlsSetValue(tls, (fs_ptr)0)) return 0;
+    return fs_ordinary_owned_read_tls(tls, own) == FS_OWNED_TLS_READ_EMPTY;
 }
 
 /* Caller holds G, and this worker already consumed its thunk and context. */
@@ -2617,20 +2649,18 @@ static fs_dword fs_ordinary_owned_tramp(fs_ptr raw) {
     int cancelled = fs_task_cancel_requested(task);
     fs_heap_leave();
 
-    int empty = fs_ordinary_owned_tls_empty(tls);
-    int installed = 0;
-    if (empty && !cancelled && start->probe != FS_OWNED_REFUSE_BEFORE_TLS) {
-        installed = TlsSetValue(tls, (fs_ptr)task) && TlsGetValue(tls) == (fs_ptr)task;
-    }
-    /* Only clean verified TLS permits body entry. Mode 1 uses no TLS or
+    FsOrdinaryOwnedTlsPhase phase = fs_ordinary_owned_enter_tls(
+        tls, task, cancelled || start->probe == FS_OWNED_REFUSE_BEFORE_TLS);
+    /* Only verified bind permits body entry. Mode 1 uses no task TLS or
      * business code. Clear the one-shot duty before entering either mode. */
     fs_ordinary_owned_entry entry = start->entry;
     fs_ptr ctx = start->ctx;
     start->entry = 0;
     start->ctx = 0;
-    fs_ordinary_owned_consume(entry, ctx, installed ? 0 : 1);
-    int clean = fs_ordinary_owned_clear_tls(tls, task);
-    int entry_failed = !installed && (!cancelled || !empty);
+    int bound = phase == FS_OWNED_TLS_BOUND;
+    fs_ordinary_owned_consume(entry, ctx, bound ? 0 : 1);
+    int clean = fs_ordinary_owned_clear_tls(tls, task, phase);
+    int entry_failed = !bound && !cancelled;
 
     fs_heap_enter();
     if (!clean) {

@@ -21,12 +21,21 @@ The normal worker starts behind the same heap gate that publishes its real handl
 registry entry and single pending count. It invokes only its own consumed-once
 sidecar outside that gate. A never-started or pre-cancelled body is not called.
 The worker releases typed slots and returns the arena block before the graph can see
-terminal. Failed-but-clean TLS setup uses the existing private task failure state.
+terminal. Before entry it records one TLS phase: verified unbound, partial exact
+self-bind, verified bind, or unknown. A never-bound release-only call must still
+read as empty when it returns. Partial self-bind is release-only; it and a verified
+bind require the exact same task pointer before a successful clear plus empty readback.
+An empty read after a previously observed bind is not authenticated retirement.
+An unknown phase never gains permission from a later read. Failed-but-clean TLS setup
+uses the existing private task failure state.
+
 A TLS cleanup or handle-close result that cannot prove safe return records the actual
 unsettled sidecar, task, handle and pending obligation; it does not publish terminal,
 retry the handle, replay the callback or assert clean Drain. Nothing tries to recover
-this deliberately unsupported failure branch. No observer lifetime changes: handled
-records retain the existing process lifetime.
+this deliberately unsupported failure branch. Successful worker-side CloseHandle
+only retires that handle, not the physical thread; the worker can still dispatch
+ready work and return. No observer lifetime changes: handled records retain the
+existing process lifetime.
 
 Future exact Windows-only harness, compiled and run only by separate authorization:
 
