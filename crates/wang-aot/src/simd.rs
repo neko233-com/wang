@@ -3,7 +3,8 @@
 use super::*;
 use cranelift_codegen::ir::Endianness;
 use wang_core::ir::{
-    SimdElement, SimdMemory, SimdOp, F32_INFINITY_BITS, F32_MAGNITUDE_BITS, F32_QUIET_NAN_BITS,
+    SimdElement, SimdMemory, SimdOp, SimdWordBits, SimdWordShiftKind,
+    F32_INFINITY_BITS, F32_MAGNITUDE_BITS, F32_QUIET_NAN_BITS,
 };
 use wang_core::value::Int32x4;
 
@@ -167,7 +168,20 @@ impl AotCompiler<'_> {
                 return Err(format!("AOT {} requires the exact checked vector operand", op.name()));
             }
         }
+        if op.int32_word_op() {
+            if !self.self_link_win64 || state.fallible_task_frame {
+                return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
+            }
+            for (arg, expected) in args.iter().zip(op.signature().0) {
+                if self.expr_type(arg.id)? != *expected {
+                    return Err(format!("AOT {} requires exact checked word operands", op.name()));
+                }
+            }
+        }
         let values = self.eval_args(builder, state, op.operands(args))?;
+        if op.int32_word_op() && values.iter().any(|&v| builder.func.dfg.value_type(v) != types::I32X4) {
+            return Err(format!("AOT {} requires int32x4 registers", op.name()));
+        }
         if op.canonical_float32_arithmetic()
             && values.iter().any(|&v| builder.func.dfg.value_type(v) != types::F32X4)
         {
@@ -261,6 +275,24 @@ impl AotCompiler<'_> {
                 let no = builder.ins().bitcast(types::I32X4, MemFlagsData::new(), values[2]);
                 let result = builder.ins().bitselect(mask, yes, no);
                 builder.ins().bitcast(types::F32X4, MemFlagsData::new(), result)
+            }
+            SimdOp::Int32WordBits(logic) => match logic {
+                SimdWordBits::And => builder.ins().band(values[0], values[1]),
+                SimdWordBits::Or => builder.ins().bor(values[0], values[1]),
+                SimdWordBits::Xor => builder.ins().bxor(values[0], values[1]),
+                SimdWordBits::Not => builder.ins().bnot(values[0]),
+                SimdWordBits::Select => builder.ins().bitselect(values[0], values[1], values[2]),
+            },
+            SimdOp::Int32WordShift(shift) => {
+                // The source count is already checked and is not evaluated.
+                // A scalar I32 constant is the packed shift operand, not a
+                // lane-wise vector of counts or a scalar fallback.
+                let count = builder.ins().iconst(types::I32, i64::from(shift.count()));
+                match shift.kind() {
+                    SimdWordShiftKind::Left => builder.ins().ishl(values[0], count),
+                    SimdWordShiftKind::RightLogical => builder.ins().ushr(values[0], count),
+                    SimdWordShiftKind::RightArithmetic => builder.ins().sshr(values[0], count),
+                }
             }
             SimdOp::LessInt32 => builder.ins().icmp(IntCC::SignedLessThan, values[0], values[1]),
             SimdOp::SelectInt32 => {
@@ -535,6 +567,142 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn int32_word_family_lowers_to_baseline_packed_arithmetic() {
+        use cranelift_codegen::control::ControlPlane;
+        use cranelift_codegen::dominator_tree::DominatorTree;
+        use cranelift_codegen::flowgraph::ControlFlowGraph;
+        use cranelift_codegen::ir::{Function, InstructionData, Opcode, SourceLoc};
+        use cranelift_codegen::{isa, Context};
+        use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
+
+        let build = crate::tests::in_memory_build(r#"
+            fn and_words(a: int32x4, b: int32x4) -> int32x4 { return Simd.BitAndInt32(a, b); }
+            fn or_words(a: int32x4, b: int32x4) -> int32x4 { return Simd.BitOrInt32(a, b); }
+            fn xor_words(a: int32x4, b: int32x4) -> int32x4 { return Simd.BitXorInt32(a, b); }
+            fn not_words(a: int32x4) -> int32x4 { return Simd.BitNotInt32(a); }
+            fn mix_words(m: int32x4, a: int32x4, b: int32x4) -> int32x4 { return Simd.BitSelectInt32(m, a, b); }
+            fn shl_words(a: int32x4) -> int32x4 { return Simd.ShiftLeftInt32(a, 31); }
+            fn lsr_words(a: int32x4) -> int32x4 { return Simd.ShiftRightLogicalInt32(a, 31); }
+            fn asr_words(a: int32x4) -> int32x4 { return Simd.ShiftRightArithmeticInt32(a, 31); }
+            fn main() {
+                let a = Simd.Int32x4(1, -2, 3, 4);
+                let b = Simd.Int32x4(4, 3, 2, 1);
+                Io.Println(Simd.Lane(and_words(a, b), 0));
+                Io.Println(Simd.Lane(or_words(a, b), 0));
+                Io.Println(Simd.Lane(xor_words(a, b), 0));
+                Io.Println(Simd.Lane(not_words(a), 0));
+                Io.Println(Simd.Lane(mix_words(b, a, b), 0));
+                Io.Println(Simd.Lane(shl_words(a), 0));
+                Io.Println(Simd.Lane(lsr_words(a), 0));
+                Io.Println(Simd.Lane(asr_words(a), 0));
+            }
+        "#);
+        let cases: [(&str, usize, Opcode, &[&str], Option<u8>); 8] = [
+            ("and_words", 2, Opcode::Band, &["pand"], None),
+            ("or_words", 2, Opcode::Bor, &["por"], None),
+            ("xor_words", 2, Opcode::Bxor, &["pxor"], None),
+            ("not_words", 1, Opcode::Bnot, &["pcmpeqd", "pxor"], None),
+            ("mix_words", 3, Opcode::Bitselect, &["pand", "pandn", "por"], None),
+            ("shl_words", 1, Opcode::Ishl, &["pslld"], Some(6)),
+            ("lsr_words", 1, Opcode::Ushr, &["psrld"], Some(2)),
+            ("asr_words", 1, Opcode::Sshr, &["psrad"], Some(4)),
+        ];
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let baseline = isa::lookup(compiler.module.isa().triple().clone()).unwrap()
+            .finish(settings::Flags::new(settings::builder())).unwrap();
+        for (name, arity, opcode, expected_mnemonics, shift_digit) in cases {
+            let key = format!("m{}::{name}", build.program.entry);
+            let f = compiler.program.functions[&key].clone();
+            let (id, sig) = compiler.funcs[&key].clone();
+            assert_eq!(sig.params.len(), arity);
+            assert!(sig.params.iter().all(|param| param.value_type == types::I32X4));
+            assert_eq!(sig.returns.len(), 1);
+            assert_eq!(sig.returns[0].value_type, types::I32X4);
+            let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
+            let mut builder_context = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut body, &mut builder_context);
+            let mut state = FnState::new();
+            compiler.compile_function_body(&mut builder, &mut state, &f, None).unwrap();
+            let abort = state.cancel_block.expect("compiler default-return stub");
+            builder.seal_all_blocks();
+            builder.finalize(compiler.module.target_config());
+
+            let flow = ControlFlowGraph::with_function(&body);
+            let dom = DominatorTree::with_function(&body, &flow);
+            let entry = body.layout.entry_block().unwrap();
+            assert_eq!(body.layout.blocks().collect::<Vec<_>>(), [entry, abort]);
+            assert!(dom.is_reachable(entry));
+            assert!(!dom.is_reachable(abort) && flow.pred_iter(abort).next().is_none());
+            let normal: Vec<_> = body.layout.block_insts(entry).collect();
+            let [operation, ret] = if shift_digit.is_some() {
+                let [constant, operation, ret] = normal.as_slice() else { panic!("one typed constant and packed shift"); };
+                let InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } = body.dfg.insts[*constant] else {
+                    panic!("expected the compiler's checked shift immediate");
+                };
+                assert_eq!(imm.bits(), 31);
+                let [count] = body.dfg.inst_results(*constant) else { panic!("one constant value"); };
+                assert_eq!(body.dfg.value_type(*count), types::I32);
+                assert_eq!(body.dfg.inst_args(*operation), [body.dfg.block_params(entry)[0], *count]);
+                [*operation, *ret]
+            } else {
+                let [operation, ret] = normal.as_slice() else { panic!("one packed operation"); };
+                assert_eq!(body.dfg.inst_args(*operation), body.dfg.block_params(entry));
+                [*operation, *ret]
+            };
+            assert_eq!(body.dfg.insts[operation].opcode(), opcode);
+            let [result] = body.dfg.inst_results(operation) else { panic!("one packed result"); };
+            assert_eq!(body.dfg.value_type(*result), types::I32X4);
+            assert_eq!(body.dfg.insts[ret].opcode(), Opcode::Return);
+            assert_eq!(body.dfg.inst_args(ret), [*result]);
+
+            // This source location is only test instrumentation on the proven
+            // shift instruction. Bitwise families are checked by the list of
+            // register-allocated MachInsts that the baseline emitter emits,
+            // not by searching arbitrary instruction bytes.
+            let mark = SourceLoc::new(0x5332_5744);
+            if shift_digit.is_some() {
+                assert!(body.layout.blocks().flat_map(|b| body.layout.block_insts(b))
+                    .all(|inst| body.srcloc(inst) != mark));
+                body.set_srcloc(operation, mark);
+            }
+            let mut context = Context::for_function(body);
+            context.set_disasm(true);
+            let code = context.compile(baseline.as_ref(), &mut ControlPlane::default()).unwrap();
+            assert!(!code.code_buffer().is_empty() && code.buffer.relocs().is_empty());
+            let printed = code.vcode.as_deref().expect("emitter MachInst listing");
+            let mnemonics: Vec<_> = printed.lines()
+                .filter_map(|line| line.split_ascii_whitespace().next()).collect();
+            for &mnemonic in expected_mnemonics {
+                assert!(mnemonics.contains(&mnemonic), "{name} missing packed {mnemonic}:\n{printed}");
+            }
+            assert!(!mnemonics.iter().any(|m| m.starts_with("call") || *m == "pblendvb"));
+            if let Some(digit) = shift_digit {
+                let tagged: Vec<_> = code.buffer.get_srclocs_sorted().iter()
+                    .filter(|r| r.loc.is_abs() && r.loc.as_abs() == mark).collect();
+                let [range] = tagged.as_slice() else { panic!("one genuine shift emission range"); };
+                let bytes = code.code_buffer().get(range.start as usize .. range.end as usize).unwrap();
+                let (modrm, literal) = match bytes {
+                    [0x66, 0x0f, 0x72, modrm, literal] |
+                    [0x66, 0x41, 0x0f, 0x72, modrm, literal] => (*modrm, *literal),
+                    _ => panic!("{name}: expected one SSE2 immediate register shift: {bytes:02x?}"),
+                };
+                assert_eq!(modrm & 0xf8, 0xc0 | (digit << 3), "{name}: wrong register /digit");
+                assert_eq!(literal, 31);
+            }
+        }
+
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let (bin, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bin.as_slice()).unwrap();
+        assert_eq!(object.architecture(), Architecture::X86_64);
+        for (name, _, _, _, _) in cases {
+            let label = symbol_for(&format!("m{}::{name}", build.program.entry));
+            assert!(object.symbols().any(|s| s.is_definition() && s.name().ok() == Some(label.as_str())));
+        }
+    }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
