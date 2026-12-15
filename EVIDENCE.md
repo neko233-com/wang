@@ -936,3 +936,7 @@
 ### W91 · Foshan / Windows x64
 
 [W91 本机证据](docs/windows-w91-validation.md)：受检 Float32 点积结果与 `dot_bits` 兼容；三项 Rust、单项严校、三路 76 字节与旧示例 Win64 的 155 字节通过。保留夹具首个源码拒绝，不宣称正式 Windows 签收。
+
+### W92 · Foshan / Windows x64
+
+[W92 本机证据](docs/windows-w92-validation.md)：默认 Win64 标量 while 的共享 CFG 正负例、三路同输出，以及普通任务私有参数和撤销计划。记录首轮未定宽测试实参失败及仅受影响项的复验；不作正式 Windows 或跨平台签收。
