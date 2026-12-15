@@ -2,8 +2,9 @@
 //! checked place; it cannot keep a Vec pointer, borrow or storage alive.
 use super::*;
 use crate::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedPlace,
-    PackedReadWindow, PackedSpanBinding, PackedSpanCall};
+    PackedFloatPacket, PackedReadWindow, PackedSpanBinding, PackedSpanCall};
 use crate::types::PackedElement;
+use crate::value::Float32x4;
 
 #[derive(Clone, Copy)]
 pub(super) struct Loan {
@@ -239,6 +240,9 @@ impl<H: Host> Vm<H> {
         if let Some(operands) = plan.copy_within() {
             return self.copy_within_packed_span(module, scopes, span, plan.loan, operands);
         }
+        if let Some(packet) = plan.float_packet() {
+            return self.eval_packed_float_packet(module, scopes, plan.loan, packet, span);
+        }
         let invalid = || RuntimeError::new(module, span, "expired or invalid checked packed span");
         let (op, args) = plan.lane().ok_or_else(invalid)?;
         let mut args = args.iter();
@@ -274,6 +278,54 @@ impl<H: Host> Vm<H> {
                 let lane = data.get_mut(at..at + 4).ok_or_else(invalid)?;
                 let bits = pack_lane(element, value).ok_or_else(invalid)?;
                 lane.copy_from_slice(&bits.to_le_bytes());
+                Ok(Value::Void)
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    fn eval_packed_float_packet(
+        &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>,
+        loan: PackedLoan, packet: PackedFloatPacket<'_>, span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let invalid = || RuntimeError::new(module, span, "expired or invalid checked packed SIMD span");
+        let bounds = || RuntimeError::new(module, span, loan.mode.index_error());
+        let (offset_expr, vector_expr) = match packet {
+            PackedFloatPacket::Load { offset } => (offset, None),
+            PackedFloatPacket::Store { offset, value } => (offset, Some(value)),
+        };
+        let offset = self.eval(module, scopes, offset_expr)?;
+        let vector = vector_expr.map(|e| self.eval(module, scopes, e)).transpose()?;
+        let Value::Int(offset) = offset else { return Err(invalid()); };
+        if i32::try_from(offset).is_err() || loan.owner.element() != PackedElement::F32 {
+            return Err(invalid());
+        }
+        // Operand calls can enter other frames. Only now reacquire the exact
+        // loan and its current logical length, never a saved byte address.
+        let owner = self.packed_lists.get(loan.owner).ok_or_else(invalid)?;
+        let window = owner.loan.filter(|active| active.identity == loan).ok_or_else(invalid)?.range;
+        match (loan.mode, vector) {
+            (crate::ir::PackedLoanMode::Read, None) => {
+                let data = owner.storage.try_borrow().map_err(|_| invalid())?;
+                let len = count_and_capacity(&data).ok_or_else(invalid)?.0;
+                let span = window.packet_byte_range(len, offset).ok_or_else(bounds)?;
+                let bytes: &[u8; 16] = data.get(span).and_then(|slice| slice.try_into().ok())
+                    .ok_or_else(invalid)?;
+                let lanes = std::array::from_fn(|i| {
+                    let at = i * 4;
+                    f32::from_bits(u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]))
+                });
+                Ok(Value::Float32x4(Float32x4(lanes)))
+            }
+            (crate::ir::PackedLoanMode::Write, Some(Value::Float32x4(Float32x4(lanes)))) => {
+                let mut data = owner.storage.try_borrow_mut().map_err(|_| invalid())?;
+                let len = count_and_capacity(&data).ok_or_else(invalid)?.0;
+                let span = window.packet_byte_range(len, offset).ok_or_else(bounds)?;
+                let mut packet_bytes = [0u8; 16];
+                for (lane, out) in lanes.into_iter().zip(packet_bytes.chunks_exact_mut(4)) {
+                    out.copy_from_slice(&crate::ir::canonical_f32_bits(lane.to_bits()).to_le_bytes());
+                }
+                data.get_mut(span).ok_or_else(invalid)?.copy_from_slice(&packet_bytes);
                 Ok(Value::Void)
             }
             _ => Err(invalid()),

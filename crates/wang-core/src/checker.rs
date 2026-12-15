@@ -615,7 +615,8 @@ impl CheckedProject {
     /// Capabilities carried in an archive and enforced again at VM load.
     /// A typed intrinsic does not necessarily have a package import edge.
     pub(crate) fn required_capabilities(&self) -> impl Iterator<Item = &str> {
-        let simd = self.resolutions.iter().any(|r| matches!(r, Res::Simd { .. }));
+        let simd = self.resolutions.iter().any(|r| matches!(r, Res::Simd { .. }))
+            || self.packed_lists.span_calls.values().any(crate::ir::PackedSpanSite::uses_simd);
         let windows = self.resolutions.iter()
             .any(|r| matches!(r, Res::ReadWindow { .. } | Res::WriteWindow { .. }));
         let packed = !self.packed_lists.owners.is_empty();

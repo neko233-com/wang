@@ -39,8 +39,8 @@ pub(crate) use owned_record::{check_owned_records, OwnedRecords};
 mod packed_record;
 mod packed_list;
 mod packed_read;
-pub use packed_read::{packed_span_binding, packed_span_call, PackedLoan, PackedLoanMode,
-    PackedReadWindow, PackedSpanBinding, PackedSpanCall};
+pub use packed_read::{packed_span_binding, packed_span_call, PackedFloatPacket, PackedLoan,
+    PackedLoanMode, PackedReadWindow, PackedSpanBinding, PackedSpanCall, PACKED_F32_PACKET_LANES};
 pub(crate) use packed_read::{PackedSpanSite, PackedView};
 pub use packed_list::{packed_binding, packed_call, PackedBinding, PackedCall, PackedF32, PackedOp, PackedPlace,
     PACKED_CAP_ERROR, PACKED_ROW_ERROR};

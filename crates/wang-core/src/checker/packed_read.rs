@@ -120,6 +120,9 @@ impl Checker {
         if name == PackedSpanSite::COPY_WITHIN_METHOD {
             return Some(self.check_packed_copy_within(call, base, loan, args));
         }
+        if matches!(name.as_str(), PackedSpanSite::LOAD4_METHOD | PackedSpanSite::STORE4_METHOD) {
+            return Some(self.check_packed_float_packet(call, base, loan, name, args));
+        }
         let Some(op) = PackedOp::resolve(name).filter(|&op| self.async_depth == 0 && mode.allows_span(op)) else {
             let allowed = match mode { PackedLoanMode::Read => "Len and Get", PackedLoanMode::Write => "Len, Get, Set, CopyFrom and CopyWithin" };
             self.packed_span_error(call.span, mode, "USE", format!("{} only supports {allowed}", mode.label()));
@@ -139,6 +142,55 @@ impl Checker {
         self.set_res(call.id, Res::Method { name: name.clone() });
         self.packed_lists.span_calls.insert(call.id, PackedSpanSite::lane(loan, base.id, op, args));
         Some(output)
+    }
+
+    fn check_packed_float_packet(
+        &mut self, call: &Expr, base: &Expr, loan: PackedLoan, name: &str, args: &[Expr],
+    ) -> Type {
+        let mode = loan.mode;
+        let (offset, value, output) = match (mode, name, args) {
+            (PackedLoanMode::Read, PackedSpanSite::LOAD4_METHOD, [at]) =>
+                (at, None, Type::Float32x4),
+            (PackedLoanMode::Write, PackedSpanSite::STORE4_METHOD, [at, value]) =>
+                (at, Some(value), Type::Void),
+            _ => {
+                self.packed_span_error(call.span, mode, "SIMD",
+                    "Load4 needs a read span and one offset; Store4 needs a write span, offset and vector");
+                return Type::Error;
+            }
+        };
+        if loan.owner.element() != PackedElement::F32 || self.async_depth != 0 || self.in_global_init {
+            self.packed_span_error(call.span, mode, "SIMD", "expected an ordinary active packed float32 span");
+            return Type::Error;
+        }
+        if !self.check_builtin_module(SimdOp::MODULE, call.span) {
+            return Type::Error;
+        }
+        let before = self.diagnostics.len();
+        let signed = Type::Int(IntTy::I32);
+        let mut index = self.check_expr(offset, None);
+        if matches!(&index, Type::LitInt(_)) {
+            index = self.coerce(offset, index, &signed);
+        }
+        if index != signed && !index.is_error() {
+            self.packed_span_error(offset.span, mode, "SIMD", "packet offset must be a concrete int32");
+        }
+        let vector = value.map(|e| self.check_expr(e, None));
+        if let (Some(e), Some(actual)) = (value, &vector) {
+            if *actual != Type::Float32x4 && !actual.is_error() {
+                self.packed_span_error(e.span, mode, "SIMD", "Store4 needs a concrete float32x4 value");
+            }
+        }
+        if index != signed || vector.as_ref().is_some_and(|ty| *ty != Type::Float32x4)
+            || self.diagnostics.len() != before
+        {
+            return Type::Error;
+        }
+        self.set_type(base.id, mode.ty(PackedElement::F32));
+        self.set_res(call.id, Res::Method { name: name.into() });
+        self.packed_lists.span_calls.insert(call.id,
+            PackedSpanSite::float_packet(loan, base.id, offset.id, value.map(|e| e.id)));
+        output
     }
 
     fn check_packed_copy(&mut self, call: &Expr, base: &Expr, loan: PackedLoan, args: &[Expr]) -> Type {
