@@ -38,3 +38,30 @@ fn utf8_snapshot_stays_inside_existing_bytes_capability() {
     assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_MODULE_DENIED")
         && d.message.contains("Bytes")), "{errors:?}");
 }
+
+#[test]
+fn utf8_snapshot_keeps_only_already_fresh_local_growth_proof() {
+    let healthy = include_str!("../../../tests/fixtures/utf8-snapshot-owner-growth.wang");
+    build_sources("main.wang", &[("main.wang".into(), healthy.into())])
+        .expect("an owned string snapshot does not expose the fresh buffer");
+
+    for (before, start, end) in [
+        ("let alias = data;", "0", "1"),
+        ("", "observe(data, 0)", "1"),
+        ("", "0", "observe(data, 1)"),
+    ] {
+        let source = format!(
+            "fn observe(other: bytes, v: int32) -> int32 {{ return v; }}
+             fn main() {{
+                let data = Bytes.New(4);
+                {before}
+                let saved = Bytes.SnapshotUtf8Window(data, {start}, {end});
+                let grew = Bytes.TryGrow(data, 8);
+             }}"
+        );
+        let at = source.rfind("data, 8").unwrap();
+        let errors = build_sources("main.wang", &[("main.wang".into(), source.clone())]).unwrap_err();
+        assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_BYTES_GROW_OWNER")
+            && d.span == Some(Span::new(at, at + "data".len()))), "{errors:?}");
+    }
+}

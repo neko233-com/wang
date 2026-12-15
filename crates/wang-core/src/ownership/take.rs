@@ -535,6 +535,34 @@ impl Proof<'_> {
                             self.verify_window(plan, state);
                             return;
                         }
+                        CallTarget::Builtin("Bytes.SnapshotUtf8Window") => {
+                            if let [owner, start, end] = plan.arguments() {
+                                let types = &self.project.types;
+                                let signed = Type::Int(crate::types::IntTy::I64);
+                                if let ExprKind::Ident(name) = &owner.kind {
+                                    if self.is_bytes(owner)
+                                        && matches!(self.project.resolutions.get(owner.id as usize), Some(Res::None))
+                                        && state.binding(name).is_some_and(|b| {
+                                            b.fresh_bytes && !b.moved && !b.mutable_formal
+                                        })
+                                        && types.get(start.id as usize) == Some(&signed)
+                                        && types.get(end.id as usize) == Some(&signed)
+                                    {
+                                        // The resolved snapshot never publishes a view.
+                                        // Keep only the existing fresh byte fact. Any
+                                        // effects of the bounds can still invalidate it.
+                                        self.inspect_base(owner, state);
+                                        if let Some(binding) = state.binding_mut(name) {
+                                            binding.take_eligible = false;
+                                            binding.fresh_for_tcp_window = None;
+                                        }
+                                        self.expression(start, state);
+                                        self.expression(end, state);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
                         CallTarget::BuiltinMethod { name, receiver }
                             if (matches!(name, "Len" | "Get" | "Set") && self.buffer_base(receiver))
                                 || (name == "Slice"
