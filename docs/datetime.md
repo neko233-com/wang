@@ -80,6 +80,30 @@ constructors and arithmetic have not changed.
 Parsing accepts the same tokens, ISO-8601 (`Z`, `+08:00`, fractional seconds),
 fixed-offset zones, and 12-hour AM/PM.
 
+### Fractions of a second
+
+Pattern fractions count decimal places, not raw milliseconds. The formatter
+drops less precise digits without rounding; `parse` and `parse_at` read the
+matching precision. For instance, one millisecond before the epoch becomes
+`1969-12-31 23:59:59.9` with `yyyy-MM-dd HH:mm:ss.S` in UTC. Reading it back
+gives -100 ms, not -1 ms or zero.
+
+| Token | Example input | Fraction in milliseconds |
+| --- | --- | ---: |
+| `S` | `9` | 900 |
+| `SS` | `09` | 90 |
+| `SSS` | `009` | 9 |
+
+**Migration:** a single unquoted `S` now consumes one ASCII digit. It no
+longer reads up to three digits as a raw millisecond value. If your input
+has two or three decimal places, use `SS` or `SSS`, respectively. If it
+stored raw milliseconds, pad to three digits and use `SSS`: write `009`
+for 9 ms. With `S'7'`, `97` now means nine tenths followed by a literal 7.
+A missing digit, a non-digit or an unmatched suffix causes a panic.
+`parse_iso` keeps its separate variable-width rule.
+
+[Fraction examples and independent reference](../openspec/changes/parse-datetime-tenths/validation.md)
+
 ### Month and weekday names in patterns
 
 Use the exact English spelling emitted by `format`. A token identifies the

@@ -1,0 +1,35 @@
+import datetime;
+
+fn show_precision(epoch_ms: int64, offset: int32) {
+    let value = datetime.from_epoch_ms_at(epoch_ms, offset);
+    let tenths = "yyyy-MM-dd HH:mm:ss.S";
+    let hundredths = "yyyy-MM-dd HH:mm:ss.SS";
+    let millis = "yyyy-MM-dd HH:mm:ss.SSS";
+    Io.Println(datetime.parse_at(value.format(tenths), tenths, offset).to_epoch_ms());
+    Io.Println(datetime.parse_at(value.format(hundredths), hundredths, offset).to_epoch_ms());
+    Io.Println(datetime.parse_at(value.format(millis), millis, offset).to_epoch_ms());
+}
+
+fn main() {
+    var digit: int64 = 0;
+    while (digit < 10) {
+        Io.Println(datetime.parse(ToString(digit), "S").to_epoch_ms());
+        digit += 1;
+    }
+
+    show_precision(-1001, 330);
+    show_precision(-101, -210);
+    show_precision(-1, 0);
+    show_precision(0, 0);
+    show_precision(99, 330);
+    show_precision(100, -210);
+    show_precision(901, 0);
+    show_precision(999, 330);
+    show_precision(1001, -210);
+    show_precision(86399999, 345);
+    show_precision(1709210096789, 480);
+
+    let pattern = "yyyy-MM-dd HH:mm:ss.S'7'ZZ";
+    Io.Println(datetime.parse("1970-01-01 05:30:00.97+05:30", pattern).to_epoch_ms());
+    Io.Println(datetime.parse("S1", "'S'S").to_epoch_ms());
+}

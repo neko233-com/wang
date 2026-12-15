@@ -146,3 +146,32 @@ fn pattern_name_before_clock_and_offset() {
     AssertEq(value.format(pattern), text);
     AssertEq(datetime.parse("Feb29Thu2024", "MMMddEEEyyyy").to_epoch_ms(), 1709164800000);
 }
+
+@test
+fn pattern_single_fraction_reads_tenths() {
+    AssertEq(datetime.parse("0", "S").to_epoch_ms(), 0);
+    AssertEq(datetime.parse("1", "S").to_epoch_ms(), 100);
+    AssertEq(datetime.parse("9", "S").to_epoch_ms(), 900);
+    AssertEq(datetime.parse("09", "SS").to_epoch_ms(), 90);
+    AssertEq(datetime.parse("009", "SSS").to_epoch_ms(), 9);
+}
+
+@test
+fn pattern_fraction_leaves_the_adjacent_digit() {
+    let pattern = "HH:mm:ss.S'7'";
+    let value = datetime.parse_at("05:30:00.97", pattern, 330);
+    AssertEq(value.to_epoch_ms(), 900);
+    AssertEq(value.offset(), 330);
+    AssertEq(value.format(pattern), "05:30:00.97");
+    AssertEq(datetime.parse("S1", "'S'S").to_epoch_ms(), 100);
+}
+
+@test
+fn pattern_fraction_floors_before_the_epoch() {
+    let value = datetime.from_epoch_ms(-1);
+    let pattern = "yyyy-MM-dd HH:mm:ss.S";
+    AssertEq(value.format(pattern), "1969-12-31 23:59:59.9");
+    AssertEq(datetime.parse(value.format(pattern), pattern).to_epoch_ms(), -100);
+    AssertEq(datetime.parse(value.format(pattern + "S"), pattern + "S").to_epoch_ms(), -10);
+    AssertEq(datetime.parse(value.format(pattern + "SS"), pattern + "SS").to_epoch_ms(), -1);
+}
