@@ -67,8 +67,27 @@ older versions reject explicit 7. For a mixed deployment, spell Sunday as
 `CronSchedule` methods: `expression`, `offset`, `with_offset`,
 `matches_epoch_ms`, `matches_date`, `next_after`, `next_matches`.
 
-`next_after` jumps by month, day, hour, and minute instead of scanning every
-minute; a monthly boundary is milliseconds, not seconds.
+## Matching a minute vs. finding the next one
+
+`matches_epoch_ms` tests the **containing** local minute. Offsets are whole
+minutes; -1 ms in UTC still belongs to 23:59 on the previous day. In contrast,
+`next_after` and the `next` wrappers skip the containing minute, even at its
+exact start. For example, an every-minute rule returns 0 from either -1 or
+-60000 ms. Each step of `next_matches` uses the same strict rule.
+
+The search can jump across months, days and hours. It considers at most the
+first later minute through 5 × 366 days after that candidate, inclusive.
+It stops earlier at the last signed int64 millisecond minute start,
+9223372036854720000. From one millisecond before that boundary, an
+every-minute rule still returns the boundary. Starting there or later, or
+finding no match in the window, triggers the existing
+`cron: no match within five years for ...` panic. This is not a saturating API.
+
+Rebuild programs and archives to pick up the
+[minute-domain calculation](../openspec/changes/guard-cron-minute-domain/validation.md).
+Earlier binaries can miss valid events near the upper limit or evaluate a
+shifted minute on the wrong date at either end. No field syntax, timezone
+database, `datetime` conversion or public signature changes.
 
 ## Test
 

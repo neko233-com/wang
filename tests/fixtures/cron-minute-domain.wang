@@ -1,0 +1,31 @@
+import cron;
+
+fn main() {
+    let low: int64 = -9223372036854775807 - 1;
+    let high: int64 = 9223372036854775807;
+    let every = cron.parse("* * * * *");
+    Io.Println(every.next_after(-60001));
+    Io.Println(every.next_after(-60000));
+    Io.Println(every.next_after(-1));
+    Io.Println(every.next_after(low));
+
+    let east = cron.parse_at("12 15 * AUG SUN", 480);
+    let west = cron.parse_at("47 8 * MAY 7", -480);
+    Io.Println(east.next_after(9223372036854719999));
+    Io.Println(east.matches_epoch_ms(high));
+    Io.Println(east.with_offset(0).matches_epoch_ms(high));
+    Io.Println(west.matches_epoch_ms(low));
+    Io.Println(west.with_offset(0).matches_epoch_ms(low));
+
+    let offset_low: int32 = -2147483647 - 1;
+    let offset_high: int32 = 2147483647;
+    Io.Println(cron.parse_at("19 9 9 SEP *", offset_high).matches_epoch_ms(high));
+    Io.Println(cron.parse_at("39 14 23 APR *", offset_low).matches_epoch_ms(low));
+
+    let last = every.next_matches(high - 180000, 3);
+    Io.Println(last.Get(0));
+    Io.Println(last.Get(1));
+    Io.Println(last.Get(2));
+    Io.Println(cron.next_at("5 9 * MAY MON", low, -480));
+    Io.Println(cron.next_at("20 6 * AUG MON", high - 2160000000, 345));
+}

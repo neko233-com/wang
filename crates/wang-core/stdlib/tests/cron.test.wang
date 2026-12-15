@@ -100,3 +100,52 @@ fn largest_step_selects_only_the_first_value_without_wrap() {
     Assert(single.matches_date(2024, 1, 7, 0, 0));
     Assert(!single.matches_date(2024, 1, 6, 0, 0));
 }
+
+@test
+fn floor_before_the_epoch_and_strict_successor() {
+    let every = cron.parse("* * * * *");
+    AssertEq(every.next_after(-60001), -60000);
+    AssertEq(every.next_after(-60000), 0);
+    AssertEq(every.next_after(-1), 0);
+    AssertEq(every.next_after(0), 60000);
+    Assert(cron.matches("59 23 31 DEC *", -1));
+    Assert(!cron.matches("0 0 1 JAN *", -1));
+}
+
+@test
+fn first_and_last_representable_minute_starts() {
+    let low: int64 = -9223372036854775807 - 1;
+    let high: int64 = 9223372036854775807;
+    let every = cron.parse("* * * * *");
+    AssertEq(every.next_after(low), -9223372036854720000);
+    AssertEq(cron.next("* * * * *", 9223372036854719999), 9223372036854720000);
+    let last = every.next_matches(high - 180000, 3);
+    AssertEq(last.Len(), 3);
+    AssertEq(last.Get(0), 9223372036854600000);
+    AssertEq(last.Get(1), 9223372036854660000);
+    AssertEq(last.Get(2), 9223372036854720000);
+}
+
+@test
+fn offsets_are_applied_after_flooring_to_minutes() {
+    let low: int64 = -9223372036854775807 - 1;
+    let high: int64 = 9223372036854775807;
+    let east = cron.parse_at("12 15 * AUG SUN", 480);
+    let west = cron.parse_at("47 8 * MAY 7", -480);
+    Assert(east.matches_epoch_ms(high));
+    Assert(!east.with_offset(0).matches_epoch_ms(high));
+    Assert(west.matches_epoch_ms(low));
+    Assert(!west.with_offset(0).matches_epoch_ms(low));
+    let offset_low: int32 = -2147483647 - 1;
+    let offset_high: int32 = 2147483647;
+    Assert(cron.parse_at("19 9 9 SEP *", offset_high).matches_epoch_ms(high));
+    Assert(cron.parse_at("39 14 23 APR *", offset_low).matches_epoch_ms(low));
+}
+
+@test
+fn calendar_skips_at_fixed_offsets_near_the_endpoints() {
+    let low: int64 = -9223372036854775807 - 1;
+    let high: int64 = 9223372036854775807;
+    AssertEq(cron.next_at("5 9 * MAY MON", low, -480), -9223372036767300000);
+    AssertEq(cron.next_at("20 6 * AUG MON", high - 2160000000, 345), 9223372035707700000);
+}

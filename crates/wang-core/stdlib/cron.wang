@@ -41,12 +41,13 @@ pub class CronSchedule {
     }
 
     pub fn matches_epoch_ms(epoch_ms: int64) -> bool {
-        let local: int64 = epoch_ms + (self.offset_minutes as int64) * 60000;
-        let days: int64 = floor_div(local, 86400000);
-        let rest: int64 = floor_mod(local, 86400000);
+        // Fixed whole-minute offsets commute with floor, even before 1970.
+        let local: int64 = floor_div(epoch_ms, 60000) + (self.offset_minutes as int64);
+        let days: int64 = floor_div(local, 1440);
+        let rest: int64 = floor_mod(local, 1440);
         let ymd: [int64] = civil_from_days(days);
-        let hour: int64 = rest / 3600000;
-        let minute: int64 = (rest % 3600000) / 60000;
+        let hour: int64 = rest / 60;
+        let minute: int64 = rest % 60;
         return matches_fields(self, ymd[0], ymd[1], ymd[2], hour, minute);
     }
 
@@ -56,35 +57,38 @@ pub class CronSchedule {
 
     pub fn next_after(epoch_ms: int64) -> int64 {
         let current: int64 = floor_div(epoch_ms, 60000);
-        var candidate: int64 = (current + 1) * 60000;
-        let limit: int64 = candidate + 5 * 366 * 24 * 60 * 60000;
-        while (candidate <= limit) {
-            let local: int64 = candidate + (self.offset_minutes as int64) * 60000;
-            let days: int64 = floor_div(local, 86400000);
-            let rest: int64 = floor_mod(local, 86400000);
+        // The first strict successor is already above the lower int64-ms bound.
+        // Keep the cursor, horizon and calendar skips in minutes until a hit.
+        var candidate: int64 = current + 1;
+        let limit: int64 = candidate + 5 * 366 * 24 * 60;
+        let last_minute: int64 = 9223372036854775807 / 60000;
+        while (candidate <= limit && candidate <= last_minute) {
+            let local: int64 = candidate + (self.offset_minutes as int64);
+            let days: int64 = floor_div(local, 1440);
+            let rest: int64 = floor_mod(local, 1440);
             let ymd: [int64] = civil_from_days(days);
             let year: int64 = ymd[0];
             let month: int64 = ymd[1];
             let day: int64 = ymd[2];
-            let hour: int64 = rest / 3600000;
-            let minute: int64 = (rest % 3600000) / 60000;
+            let hour: int64 = rest / 60;
+            let minute: int64 = rest % 60;
             if (!self.months.Contains(month)) {
-                candidate = start_of_next_month(year, month, self.offset_minutes);
+                candidate = minute_at_start_of_next_month(year, month, self.offset_minutes);
                 continue;
             }
             if (!matches_day(self, year, month, day)) {
-                candidate = start_of_day(days + 1, self.offset_minutes);
+                candidate = minute_at_start_of_day(days + 1, self.offset_minutes);
                 continue;
             }
             if (!self.hours.Contains(hour)) {
-                candidate += (60 - minute) * 60000;
+                candidate += 60 - minute;
                 continue;
             }
             if (!self.minutes.Contains(minute)) {
-                candidate += 60000;
+                candidate += 1;
                 continue;
             }
-            return candidate;
+            return candidate * 60000;
         }
         Panic("cron: no match within five years for " + self.expression);
         return 0;
@@ -324,18 +328,18 @@ fn floor_mod(value: int64, divisor: int64) -> int64 {
     return r;
 }
 
-fn start_of_day(day_number: int64, offset_minutes: int32) -> int64 {
-    return day_number * 86400000 - (offset_minutes as int64) * 60000;
+fn minute_at_start_of_day(day_number: int64, offset_minutes: int32) -> int64 {
+    return day_number * 1440 - (offset_minutes as int64);
 }
 
-fn start_of_next_month(year: int64, month: int64, offset_minutes: int32) -> int64 {
+fn minute_at_start_of_next_month(year: int64, month: int64, offset_minutes: int32) -> int64 {
     var y: int64 = year;
     var m: int64 = month + 1;
     if (m > 12) {
         m = 1;
         y += 1;
     }
-    return days_from_civil(y, m, 1) * 86400000 - (offset_minutes as int64) * 60000;
+    return minute_at_start_of_day(days_from_civil(y, m, 1), offset_minutes);
 }
 
 fn days_from_civil(year: int64, month: int64, day: int64) -> int64 {
