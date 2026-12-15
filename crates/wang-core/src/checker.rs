@@ -1298,6 +1298,32 @@ impl Checker {
         }
     }
 
+    fn check_async_view_signature(
+        &mut self,
+        module: usize,
+        decl: &FnDecl,
+        params: &[(String, Type)],
+        ret: &Type,
+    ) {
+        if !decl.is_async {
+            return;
+        }
+        // Invalid/duplicate parameter names were already diagnosed. Only
+        // pair resolved types with source spans when the slots line up.
+        if params.len() == decl.params.len() {
+            for ((_, ty), param) in params.iter().zip(&decl.params) {
+                if *ty == Type::MemView {
+                    self.error_code(module, param.ty.span, "E_VIEW_ASYNC",
+                        "async functions cannot borrow a raw memview; pass a byte copy or scalar");
+                }
+            }
+        }
+        if let (Some(annotation), Type::MemView) = (&decl.ret, ret) {
+            self.error_code(module, annotation.span, "E_VIEW_ASYNC",
+                "async functions cannot return a raw memview; return a byte copy or scalar");
+        }
+    }
+
     fn register_method(&mut self, module: usize, class: &str, decl: &FnDecl) {
         let key = format!("m{}::{}::{}", module, class, decl.name);
         if self.functions.contains_key(&key) {
@@ -1347,6 +1373,7 @@ impl Checker {
             .map(|t| self.resolve_type(t, module))
             .unwrap_or(Type::Void);
         self.generic_params = outer;
+        self.check_async_view_signature(module, decl, &params, &ret);
         if (decl.body.is_none() || !method_type_params.is_empty() || decl.is_async)
             && (self.is_record(&ret) || params.iter().any(|(_, ty)| self.is_record(ty)))
         {
@@ -1438,6 +1465,7 @@ impl Checker {
             .map(|t| self.resolve_free_signature_type(t, module, slot_scope))
             .unwrap_or(Type::Void);
         self.generic_params.clear();
+        self.check_async_view_signature(module, &decl, &params, &ret);
         let is_extern = decl.body.is_none();
         let take_params: std::sync::Arc<[usize]> = decl.params.iter().enumerate()
             .filter_map(|(i, p)| (p.mode == ParamMode::Take).then_some(i))
@@ -2540,6 +2568,17 @@ impl Checker {
 
     fn check_expr_context(&mut self, e: &Expr, expected: Option<&Type>, context: ExprContext) -> Type {
         let actual = self.check_expr_inner(e, expected, context);
+        // Do this before contextual conversion (including erasure to any).
+        // Direct raw values have no async lifetime proof, even temporaries
+        // that a future liveness analysis could retire before a suspension.
+        if self.async_depth > 0 && !actual.is_error()
+            && (actual == Type::MemView || matches!(expected, Some(Type::MemView)))
+        {
+            self.error_code(self.current_module, e.span, "E_VIEW_ASYNC",
+                "use raw memview in a synchronous helper and return a byte copy or scalar");
+            self.set_type(e.id, Type::Error);
+            return Type::Error;
+        }
         if actual.contains_payload_enum()
             && (self.in_global_init || !self.payload_function || !matches!(actual, Type::PayloadEnum(_)))
         {
