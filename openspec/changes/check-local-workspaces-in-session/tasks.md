@@ -5,4 +5,4 @@
 
 ## 2. Windows proof
 
-- [ ] Run the bounded workspace editor transcript on the Windows toolchain; verify actual frame and cache outcomes without running Wang applications.
+- [x] Run the bounded workspace editor transcript on the Windows toolchain; verify actual frame and cache outcomes without running Wang applications.

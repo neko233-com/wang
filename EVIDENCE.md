@@ -826,6 +826,10 @@
 
 [W82 本机验收](docs/windows-w82-validation.md)记录实际自有 worker 收尾、两项 Rust 局部测试、两份 Wang 三路样例、离线只读计划、托管 checked 初始化及一项局部规范。总进度估算 76.36%，Windows 核心 98.24%，基础契约仍为 7/25。
 
+### W83 · Foshan / Windows x64
+
+[W83 本机证据](docs/windows-w83-validation.md)记录六项并行改动、同源 Windows CLI/Host/Embed 构建、五项 Rust 定向用例、四份程序的源码／隔离 ABI 2／真实 Win64 PE 分别对拍、托管子句柄保留及两项局部严格规范。总进度估算 76.56%，Windows 核心 98.40%，完整基础契约 7/25；未跑 GitHub Actions、整仓、正式安装或其他平台。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。

@@ -1,4 +1,4 @@
-## Pending Windows proof: one checked Bool task operand
+## Windows proof: one checked Bool task operand
 
 The existing certified ordinary and scoped Task failure path may admit one
 by-value Bool formal. Only a resolved named synchronous Wang worker, an exact
@@ -13,10 +13,10 @@ authority (including an actual scheduler-owned child); it is not installed
 by embedding, watch, or attached hosts. Hosted and cross-target native
 compilation do not adopt the new Bool proof.
 
-Pending one exact checked Core test:
+Passed the exact checked Core test:
 checked_task_leaf::tests::checked_task_leaf_binds_exact_bool_operand_and_keeps_other_sites_legacy.
 This only builds checked facts and does not run a task. The application fixture
-is intended for one measured shared CLI and real no-plugins default Win64 PE:
+passed with one measured shared CLI and real no-plugins default Win64 PE:
 source VM, normally reopened source-free server ABI2, then PE. It observes two
 deliberate normal application assertion failures as Task outcomes (one direct
 and one linked), an independently successful subsequent worker, and the fact
@@ -24,3 +24,5 @@ that the failing worker did not run its suffix. The scope preserves the
 existing task panic reason, parent precedence/retirement, and no changes to
 timer, preemption or admission rollback. It is not a general P0 tasks gate
 or evidence of reclaiming task-record or invocation storage.
+
+See [W83 targeted Windows verification](../../../docs/windows-w83-validation.md) for the exact application receipt and scope.

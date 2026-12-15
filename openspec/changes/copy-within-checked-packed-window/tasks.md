@@ -5,6 +5,6 @@
 
 ## 2. Validation
 
-- [ ] Run the exact Core metadata and Win64 AOT structural proof only.
-- [ ] Check the healthy fixture from source, isolated ABI2 and newly linked Win64 PE against the same independent word oracle.
-- [ ] Validate the dedicated OpenSpec change.
+- [x] Run the exact Core metadata and Win64 AOT structural proof only.
+- [x] Check the healthy fixture from source, isolated ABI2 and newly linked Win64 PE against the same independent word oracle.
+- [x] Validate the dedicated OpenSpec change.
