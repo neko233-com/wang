@@ -490,6 +490,7 @@ impl CheckedTaskLeafLink {
 pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, (String, CheckedTaskLeafLink)>,
+    byte_growth: HashMap<ExprId, crate::ownership::ByteGrowth>,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
@@ -542,6 +543,12 @@ impl CheckedProject {
     /// Checked free-function frames that can receive a scoped Panic return.
     pub fn may_unwind_fallible_task(&self, key: &str) -> bool {
         self.fallible_task_functions.contains(key)
+    }
+
+    /// A growth site is meaningful only within the exact checked function body
+    /// that earned it. No cache or source archive supplies this permission.
+    pub fn is_checked_byte_grow(&self, module: usize, call: &Expr) -> bool {
+        self.byte_growth.get(&call.id).is_some_and(|proof| proof.matches(self, module, call))
     }
 
     /// Exact resolved launch site, with its checked worker and linkage.
@@ -647,6 +654,7 @@ pub(crate) fn check_with_watch_bodies(
         resume_target_operands: std::collections::BTreeSet::new(),
         deferred_async_deadlines: Vec::new(),
         checked_task_leaf_candidates: Vec::new(),
+        byte_growth_requests: Vec::new(),
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
         scalar_specialization: Default::default(),
@@ -668,6 +676,7 @@ pub(crate) fn check_with_watch_bodies(
     let resume_target_operands = std::mem::take(&mut checker.resume_target_operands);
     let deferred_async_deadlines = std::mem::take(&mut checker.deferred_async_deadlines);
     let checked_task_leaf_candidates = std::mem::take(&mut checker.checked_task_leaf_candidates);
+    let byte_growth_requests = std::mem::take(&mut checker.byte_growth_requests);
     let mut project = checker.finish();
     let mut diagnostics = crate::layout::check(&mut project);
     if diagnostics.is_empty() {
@@ -753,7 +762,18 @@ pub(crate) fn check_with_watch_bodies(
         Ok(values) => project.const_eval_returns = values,
         Err(errors) => diagnostics.extend(errors),
     }
-    diagnostics.extend(crate::ownership::check_explicit_parameters(&project));
+    let mut byte_growth = HashMap::new();
+    diagnostics.extend(crate::ownership::check_explicit_parameters(&project, &mut byte_growth));
+    // Neither dead code nor an unvisited initializer earns permission by default.
+    if diagnostics.is_empty() {
+        for (id, module, span) in byte_growth_requests {
+            if !byte_growth.contains_key(&id) {
+                diagnostics.push(Diagnostic::error_code(Some(project.modules[module].source.clone()),
+                    span, "E_BYTES_GROW_SITE", "growth must be a reachable top-level let initializer"));
+            }
+        }
+    }
+    project.byte_growth = byte_growth;
     diagnostics.extend(window::check_consumers(&project));
     diagnostics.extend(initialization::check(&project));
     if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
@@ -796,6 +816,7 @@ struct Checker {
     resume_target_operands: std::collections::BTreeSet<ExprId>,
     deferred_async_deadlines: Vec<(ExprId, usize, Span)>,
     checked_task_leaf_candidates: Vec<(ExprId, String, CheckedTaskLeafLink)>,
+    byte_growth_requests: Vec<(ExprId, usize, Span)>,
     async_depth: usize,
     generic_params: std::collections::HashSet<String>,
     scalar_specialization: specialization::ScalarSpecialization,
@@ -1822,6 +1843,7 @@ impl Checker {
         CheckedProject {
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
+            byte_growth: HashMap::new(),
             resumable_tasks: HashMap::new(),
             const_eval_returns: HashMap::new(),
             modules,
@@ -4538,6 +4560,38 @@ impl Checker {
                 Type::Int(IntTy::I64),
             ),
             "Bytes.New" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Bytes),
+            "Bytes.TryGrow" => {
+                let [owner, length] = args else {
+                    self.error_code(module, span, "E_BYTES_GROW_SITE", "expected Bytes.TryGrow(owner, length)");
+                    return Some(Type::Error);
+                };
+                if self.in_global_init || self.async_depth != 0 {
+                    self.error_code(module, span, "E_BYTES_GROW_SITE",
+                        "byte growth requires a synchronous local binding");
+                    return Some(Type::Error);
+                }
+                // A contextual conversion from any is not evidence of a byte owner.
+                let ty = self.check_expr(owner, None);
+                if ty != Type::Bytes || !matches!(&owner.kind, ExprKind::Ident(local)
+                    if self.lookup_local(local).is_some_and(|v| !v.mutable))
+                {
+                    self.error_code(module, owner.span, "E_BYTES_GROW_OWNER",
+                        "growth requires an immutable local owner from Bytes.New");
+                    return Some(Type::Error);
+                }
+                let ty = self.check_expr(length, None);
+                if !matches!(ty, Type::Int(IntTy::I32) | Type::LitInt(_))
+                    || !(matches!(length.kind, ExprKind::Int(_))
+                        || matches!(&length.kind, ExprKind::Ident(local) if self.is_local(local)))
+                {
+                    self.error_code(module, length.span, "E_BYTES_GROW_LENGTH",
+                        "use an int32 local or integer literal for the new length");
+                    return Some(Type::Error);
+                }
+                self.coerce(length, ty, &Type::Int(IntTy::I32));
+                self.byte_growth_requests.push((id, module, span));
+                Type::Bool
+            }
             "Bytes.WithReadWindow" => return Some(self.check_window(id, args, span, window::Access::Read)),
             "Bytes.WithWriteWindow" => return Some(self.check_window(id, args, span, window::Access::Write)),
             "Bytes.FromString" => simple(self, args, &[Type::Str], Type::Bytes),

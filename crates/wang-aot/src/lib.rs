@@ -3557,6 +3557,17 @@ impl<'a> AotCompiler<'a> {
                 inline_sum::pack(builder, layout, variant, payload)
             }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
+            CallTarget::Builtin("Bytes.TryGrow") => {
+                self.require_builtin_module("Bytes", "Bytes.TryGrow")?;
+                if !state.source_module.is_some_and(|module|
+                    self.program.is_checked_byte_grow(module, call_expr))
+                {
+                    return Err("AOT missing checked byte growth site".into());
+                }
+                let values = self.eval_args(builder, state, args)?;
+                let ok = self.bytes_call(builder, 14, &values)?;
+                Ok(builder.ins().ireduce(types::I8, ok))
+            }
             CallTarget::Builtin("Bytes.TryGetOption") => {
                 self.require_builtin_module("Bytes", "Bytes.TryGetOption")?;
                 let layout = self.expr_type(call_expr.id)?.direct_inline_sum()

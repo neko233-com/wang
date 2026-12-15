@@ -108,6 +108,22 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
     case 13:
         if (b < 0 || (t_u64)b >= buf->len) return 0;
         return c | (unsigned char)buf->data[b];
+    case 14: {
+        /* Only a proved, unexposed op0 owner reaches this operation. Never
+         * replace a view header or invalidate storage during a scoped loan. */
+        if (b < 0 || b > 2147483647 || (t_u64)b < buf->len) return 0;
+        t_u64 end = (t_u64)b;
+        if (end == buf->len) return 1;
+        char *next = (char *)t_alloc(end + 1u);
+        if (!next) return 0;
+        char *previous = buf->data;
+        if (buf->len) t_copy(next, previous, buf->len);
+        t_zero(next + buf->len, end - buf->len + 1u);
+        buf->data = next;
+        buf->len = buf->cap = end;
+        t_free(previous);
+        return 1;
+    }
     default: BYTES_ERROR("unknown bytes operation");
     }
 }

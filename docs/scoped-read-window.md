@@ -69,6 +69,40 @@ Write diagnostics: `E_WRITE_WINDOW` (shape or signature),
 `E_WRITE_WINDOW_TARGET` (ordinary direct invocation). Existing var parameter
 diagnostics still apply to callable values and unrelated declarations.
 
+## Growing an unexposed buffer
+
+Use `Bytes.TryGrow` **before** taking a raw view. It accepts only an immutable
+local bound directly from `Bytes.New`. The result must also be a `let` at the
+top level of the same ordinary synchronous non-generic free function. Pass
+an int32 local or a fitting integer literal. For example:
+
+```wang
+fn main() {
+    let data = Bytes.New(2);
+    data[0] = 255;
+    let ok = Bytes.TryGrow(data, 5);
+    Assert(ok);
+    AssertEq(data[0], 255);
+    AssertEq(data[4], 0);
+}
+```
+
+Growth keeps the same owner, copies the prefix and fills the added bytes
+with zero. Equal length succeeds without a change. Smaller lengths and
+reported reservation failures return false without a change. Hosted malloc
+failure can abort; this is not a portable out-of-memory recovery guarantee.
+
+Direct byte reads and stores and completed checked windows are compatible
+with another growth request. A raw view, alias, erasure, field store or
+ordinary handoff on any reaching path ends permission for that allocation.
+The checker does not restore it when an alias leaves scope. A fresh
+`Bytes.New` binding can grow independently. There is no runtime generation
+test, no change to fixed buffers or existing raw views, and no dynamic
+caller permission. See [the healthy consumer](../tests/bytes-grow.test.wang).
+
+Diagnostics: `E_BYTES_GROW_OWNER` (origin or exposure),
+`E_BYTES_GROW_LENGTH` (operand shape), `E_BYTES_GROW_SITE` (context).
+
 ## Raw views and async code
 
 A raw `memview` cannot be a direct parameter, result or expression value

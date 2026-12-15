@@ -7,8 +7,11 @@ use crate::ir::{
     StoreValue,
 };
 use crate::{Diagnostic, SourceFile, Type};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+mod growth;
+pub(crate) use growth::ByteGrowth;
 
 const E_TAKE_OWNER: &str = "E_TAKE_OWNER";
 const E_TAKE_SIGNATURE: &str = "E_TAKE_SIGNATURE";
@@ -36,13 +39,18 @@ fn class_handle(project: &CheckedProject, ty: &Type) -> bool {
     }
 }
 
-pub(crate) fn check_explicit_parameters(project: &CheckedProject) -> Vec<Diagnostic> {
+pub(crate) fn check_explicit_parameters(
+    project: &CheckedProject,
+    byte_growth: &mut HashMap<ExprId, ByteGrowth>,
+) -> Vec<Diagnostic> {
     if !project
         .functions
         .values()
         .any(|def| !def.take_params.is_empty() || !def.mutable_params.is_empty())
         && !project.resolutions.iter().any(|res|
-            matches!(res, Res::ReadWindow { .. } | Res::WriteWindow { .. } | Res::ResultPropagation { .. }) || arena::begins_frame(res))
+            matches!(res, Res::ReadWindow { .. } | Res::WriteWindow { .. } | Res::ResultPropagation { .. })
+                || matches!(res, Res::Builtin { name } if name == "Bytes.TryGrow")
+                || arena::begins_frame(res))
     {
         return Vec::new();
     }
@@ -105,6 +113,8 @@ pub(crate) fn check_explicit_parameters(project: &CheckedProject) -> Vec<Diagnos
             project,
             file,
             diagnostics: &mut diagnostics,
+            function: def,
+            byte_growth: &mut *byte_growth,
             reported: HashSet::new(),
             reserved: HashSet::new(),
             window_param: window_writer.then(|| def.params[0].0.as_str()),
@@ -118,6 +128,8 @@ struct Proof<'a> {
     project: &'a CheckedProject,
     file: &'a Arc<SourceFile>,
     diagnostics: &'a mut Vec<Diagnostic>,
+    function: &'a crate::checker::FnDef,
+    byte_growth: &'a mut HashMap<ExprId, ByteGrowth>,
     reported: HashSet<(ExprId, &'static str)>,
     // Expressions cannot bind locals; a name here denotes one lexical binding
     // throughout the current operand list, including nested calls.
@@ -208,7 +220,13 @@ impl Proof<'_> {
     fn statement(&mut self, stmt: &Statement, mut state: State) -> Edges {
         match stmt {
             Statement::Bind { name, init } => {
-                self.expression(init, &mut state);
+                if matches!(self.project.resolutions.get(init.id as usize),
+                    Some(Res::Builtin { name }) if name == "Bytes.TryGrow")
+                {
+                    self.verify_growth(init, &mut state);
+                } else {
+                    self.expression(init, &mut state);
+                }
                 let arena = arena::binding(self.project, &state, init);
                 state.declare(
                     name,
@@ -469,6 +487,11 @@ impl Proof<'_> {
                     .and_then(|res| Call::lower(expr, res))
                 {
                     match plan.target {
+                        CallTarget::Builtin("Bytes.TryGrow") => {
+                            self.report(expr, "E_BYTES_GROW_SITE",
+                                "growth cannot be nested; bind the result with let");
+                            return;
+                        }
                         CallTarget::ReadWindow { .. } | CallTarget::WriteWindow { .. } => {
                             self.verify_window(plan, state);
                             return;
