@@ -1,0 +1,64 @@
+import os;
+
+// The host checks both columns independently against fixed signed integers.
+fn emit(value: json) {
+    let direct = Json.AsI64(value);
+    let method = value.AsI64();
+    Io.Println(ToString(direct) + ":" + ToString(method));
+}
+
+fn samples() {
+    let doc = Json.Parse(r#"{"order":{"count":"42","delta":"-007"},"id":9007199254740993}"#);
+    emit(Json.Get(doc, "order.count"));
+    emit(doc.Get("order.delta"));
+    emit(Json.FromString("\u{3000}+0042\u{a0}"));
+    emit(Json.FromString("\t-0\r\n"));
+    emit(Json.FromString("-9223372036854775808"));
+    emit(Json.FromString("+9223372036854775807"));
+    emit(Json.FromString("9007199254740993"));
+    emit(doc.Get("id"));
+    let max: int64 = 9223372036854775807;
+    emit(Json.FromI64(-max - 1));
+    emit(Json.FromI64(max));
+    emit(Json.FromF64(12.75));
+    emit(Json.FromF64(-12.75));
+    AssertEq(doc.Get("order.delta").AsString(), "-007");
+    AssertEq(doc.Get("id").TypeName(), "int");
+
+    // Ordered JSON uses a different reader. Keep its integer path intact.
+    let ordered = Json.Order.Parse(r#"{"count":31}"#);
+    AssertEq(Json.Order.AsI64(Json.Order.Get(ordered, "count")), 31);
+}
+
+fn main() {
+    let args = os.args();
+    if (args.Len() == 0) {
+        samples();
+        return;
+    }
+    AssertEq(args.Len(), 1);
+    let key = args.Get(0);
+    // Each selector runs in its own process. Silence is not enough: require
+    // the ordinary language diagnostic and exit status, never a crash.
+    if (key == "abc") {
+        Io.Println(Json.AsI64(Json.Parse(r#""abc""#)));
+    } else if (key == "suffix") {
+        Io.Println(Json.FromString(" 12px ").AsI64());
+    } else if (key == "nul") {
+        Io.Println(Json.AsI64(Json.Parse(r#""1\u00002""#)));
+    } else if (key == "overflow") {
+        Io.Println(Json.FromString("9223372036854775808").AsI64());
+    } else if (key == "sign") {
+        Io.Println(Json.AsI64(Json.FromString("+")));
+    } else if (key == "bool") {
+        Io.Println(Json.FromBool(true).AsI64());
+    } else if (key == "missing") {
+        Io.Println(Json.AsI64(Json.Get(Json.Object(), "count")));
+    } else if (key == "object") {
+        Io.Println(Json.Object().AsI64());
+    } else if (key == "array") {
+        Io.Println(Json.AsI64(Json.Array()));
+    } else {
+        Panic("unknown json integer fixture selector");
+    }
+}

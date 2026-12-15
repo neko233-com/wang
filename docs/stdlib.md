@@ -312,6 +312,10 @@ fn main() {
 
 与自由函数等价的链式调用形式。
 
+例如 `Json.AsI64(Json.Parse(r#""42""#))` 和 `Json.FromString(" +0042 ").AsI64()` 都返回 42，不改变原字符串。普通 JSON 的字符串按 `ToI64()` 解析：仅裁去首尾 Unicode 空白，允许一个 ASCII 正负号，其余必须是至少一位 ASCII 数字，结果须在 int64 范围内。数字后缀、内嵌 NUL、溢出等会报告包含原文的 i64 解析错误。整数不会先转浮点；要拒绝小数而不是截断，请先用 `Json.Type` 检查类型。
+
+缺失字段得到的 null、布尔值、对象和数组会报 `json value is not a number`。旧原生程序若依赖默认 0 或把布尔值当 0/1，应分别用 `Json.Has`、`Json.Type` 和显式分支处理。这项规则不适用于 `Json.Order.AsI64`。
+
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
 | `stringify` | — | `string` | 同 `Json.Stringify` |
@@ -324,7 +328,7 @@ fn main() {
 | `remove` | `path: string` | `void` | 同 `Json.Remove` |
 | `type_name` | — | `string` | 同 `Json.Type` |
 | `as_string` | — | `string` | 同 `Json.AsString` |
-| `as_i64` | — | `int64` | 同 `Json.AsI64` |
+| `AsI64` | — | `int64` | 同 `Json.AsI64` |
 | `as_f64` | — | `float64` | 同 `Json.AsF64` |
 | `as_bool` | — | `bool` | 同 `Json.AsBool` |
 | `len` | — | `int64` | 同 `Json.Len` |

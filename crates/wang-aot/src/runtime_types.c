@@ -2607,6 +2607,29 @@ double wang_bits_f64(int64_t bits) {
 }
 #endif
 
+/* Ordinary JSON conversions read an unwrapped root. Json.Order and internal
+ * numeric operations keep their existing raw slot reader. */
+int64_t wang_json_checked_i64(slot_t value) {
+    switch (t_json_kind(value)) {
+        case T_JSON_NUM:
+            return wang_json_as_i64(value);
+        case T_JSON_STR:
+            return wang_str_to_i64(value);
+        case T_JSON_FLOAT: {
+            const double number = ((const TJsonFloat *)(intptr_t)value)->value;
+            const uint64_t exponent = 0x7ff0000000000000ULL;
+            /* The VM boxes nonfinite values as JSON null. For finite numbers
+             * Rust's as i64 saturates; +2^63 is not a valid cast operand. */
+            if (((uint64_t)wang_f64_bits(number) & exponent) == exponent) break;
+            if (number >= 9223372036854775808.0) return 9223372036854775807LL;
+            if (number < -9223372036854775808.0) return -9223372036854775807LL - 1;
+            return (int64_t)number;
+        }
+    }
+    wang_fail("json value is not a number", sizeof("json value is not a number") - 1);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* crypto: SHA-256 / SHA-1 / HMAC-SHA256 / base64 (self-contained)      */
 /* ------------------------------------------------------------------ */

@@ -36,8 +36,40 @@ fn signed_boundaries_round_trip() {
     AssertEq(Json.Stringify(copy), text);
 }
 
+@test
+fn ordinary_integer_reads_preserve_text() {
+    let count = Json.Parse(r#""42""#);
+    let alias = count;
+    AssertEq(Json.AsI64(count), 42);
+    AssertEq(alias.AsI64(), 42);
+    AssertEq(Json.Type(count), "string");
+    AssertEq(alias.AsString(), "42");
+
+    let text = "\u{3000}+00073\u{a0}";
+    alias.Set("", Json.FromString(text));
+    AssertEq(count.AsI64(), 73);
+    AssertEq(Json.AsI64(alias), 73);
+    AssertEq(Json.AsString(count), text);
+}
+
+fn record_read(calls: json, text: string) -> json {
+    let item = Json.FromString(text);
+    Json.Push(calls, item);
+    return item;
+}
+
+@test
+fn ordinary_integer_reads_evaluate_once() {
+    let calls = Json.Array();
+    AssertEq(Json.AsI64(record_read(calls, "17")), 17);
+    AssertEq(record_read(calls, "-8").AsI64(), -8);
+    AssertEq(Json.Stringify(calls), r#"["17","-8"]"#);
+}
+
 fn main() {
     scalar_tags_do_not_coerce();
     signed_boundaries_round_trip();
+    ordinary_integer_reads_preserve_text();
+    ordinary_integer_reads_evaluate_once();
     Io.Println("json scalar kinds ok");
 }
