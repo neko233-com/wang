@@ -77,6 +77,10 @@ pub(super) fn self_link(
     Ok(Some(stats))
 }
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[path = "../../build_support/windows_types.rs"]
+mod column_types;
+
 #[cfg(test)]
 mod selflink_test {
     use super::*;
@@ -140,6 +144,179 @@ mod selflink_test {
             &root.join("private_task_lifecycle.exe"),
             WindowsSubsystem::Console,
         ).unwrap();
+    }
+
+    /// Link only. The external, bounded Windows gate compiles the private
+    /// companion and stack probe, pins the six objects, and runs each PE
+    /// separately. No test-generated source or alternate allocator.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires the private column-storage MSVC inputs and an empty output directory"]
+    fn self_link_private_float32_column_probe() {
+        use cranelift_codegen::ir::types;
+        use object::{Object, ObjectSection, ObjectSymbol};
+        use sha2::{Digest, Sha256};
+        use std::fs;
+        use wang_core::types::{IntTy, Type};
+
+        fn sha(bytes: &[u8]) -> String {
+            format!("{:x}", Sha256::digest(bytes))
+        }
+
+        fn coff_image(bytes: &[u8]) -> object::File<'_> {
+            let image = object::File::parse(bytes).unwrap();
+            assert_eq!(image.format(), object::BinaryFormat::Coff);
+            assert_eq!(image.kind(), object::ObjectKind::Relocatable);
+            assert_eq!(image.architecture(), object::Architecture::X86_64);
+            image
+        }
+
+        fn one_owner(images: &[&[u8]], name: &str, owner: usize) {
+            let mut found = 0;
+            for (i, bytes) in images.iter().enumerate() {
+                let image = coff_image(bytes);
+                for sym in image.symbols().filter(|s| {
+                    s.is_global() && s.is_definition() && s.name().ok() == Some(name)
+                }) {
+                    assert_eq!(i, owner, "wrong owner of {name}");
+                    assert!(!sym.is_weak());
+                    let section = image.section_by_index(sym.section_index().unwrap()).unwrap();
+                    assert_eq!(section.kind(), object::SectionKind::Text);
+                    assert!(section.size() > 0);
+                    found += 1;
+                }
+            }
+            assert_eq!(found, 1, "expected one definition of {name}");
+        }
+
+        assert!(std::env::var_os("WANG_AOT_CC").is_none());
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo = manifest.join("../..").canonicalize().unwrap();
+        let dir = repo.join("build").join("column-storage");
+        assert_eq!(dir.canonicalize().unwrap(), dir);
+        let companion = |name: &str| {
+            let path = dir.join(name);
+            assert_eq!(path.canonicalize().unwrap(), path);
+            fs::read(path).unwrap()
+        };
+        let probe = companion("column.obj");
+        let stack = companion("chkstk.obj");
+        let selected = |prefix: &str, name: &str| {
+            let bytes = embedded_asset(prefix).unwrap();
+            assert_eq!(fs::read(manifest.join("assets").join(name)).unwrap(), bytes);
+            bytes
+        };
+        let normal = selected(RUNTIME_X64_WIN_PREFIX, "runtime-fs-x64-windows.obj");
+        let types_obj = selected(RUNTIME_TYPES_PREFIX, "runtime-types-x64-windows.obj");
+        let sync = selected(RUNTIME_SYNC_PREFIX, "runtime-sync-x64-windows.obj");
+        let log = selected(RUNTIME_LOG_PREFIX, "runtime-log-x64-windows.obj");
+        // Fresh companion and stack hashes followed by the independently
+        // verified canonical FS / Types / Sync / Log hashes in this order.
+        let pins = [&probe[..], &stack[..], normal, types_obj, sync, log]
+            .map(sha)
+            .join(":");
+        assert_eq!(
+            pins,
+            std::env::var("WANG_TEST_COLUMN_PINS").unwrap().to_ascii_lowercase()
+        );
+
+        // /DWANG_COLUMN_SOURCE_MARKER=wang_column_source_v1_<lower-case sha256>
+        // Wire: each exact relative path and raw contents prefixed individually
+        // with their u64 little-endian length. Types uses its own regular marker.
+        let mut marker = Sha256::new();
+        for name in [
+            "src/runtime.c", "src/deadline_runtime_fs.inc", "src/deadline_queue.inc",
+            "src/local_io_fs.inc", "src/clock_us.h", "src/plugin_windows.inc",
+            "src/chkstk.asm", "src/sync_runtime.c", "src/log_runtime.c",
+            "tests/fixtures/private_float32_column_runtime.c",
+        ] {
+            let raw = fs::read(manifest.join(name)).unwrap();
+            for field in [name.as_bytes(), raw.as_slice()] {
+                marker.update((field.len() as u64).to_le_bytes());
+                marker.update(field);
+            }
+        }
+        let source_marker = format!("wang_column_source_v1_{:x}", marker.finalize());
+        let types_marker = column_types::marker(&manifest.join("src")).unwrap();
+
+        // Exact checked fixture. The observer invokes the three internal
+        // symbols directly; no global initializer may be bypassed.
+        let source = include_str!("../../../wang-core/tests/support/float32_column_storage.wang.txt");
+        assert_eq!(
+            sha(source.replace("\r\n", "\n").as_bytes()),
+            "622c28182a5959e98fcf97b867b4b7c8e4724f315927ef13d27173bfa1f29f86"
+        );
+        let build = crate::tests::in_memory_build(source);
+        let p = &build.program;
+        assert!(p.globals.is_empty());
+        let compiler = crate::AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let column = &p.functions["m0::make"].ret;
+        let Type::Struct(key) = column else {
+            panic!("expected column class")
+        };
+        let class = &p.structs[key];
+        assert!(!class.is_value && class.name == "Float32Column");
+        let i32_type = Type::Int(IntTy::I32);
+        assert_eq!(class.fields.len(), 2);
+        assert_eq!(class.fields[0].0, "rows");
+        assert_eq!(class.fields[0].1, i32_type);
+        assert_eq!(class.fields[1].0, "data");
+        assert_eq!(class.fields[1].1, Type::Bytes);
+        let expected_id = crate::type_id_of(key);
+        let void = Type::Void;
+        let functions = [
+            ("m0::make", "wang_m0__make", &i32_type, column),
+            ("m0::write_samples", "wang_m0__write_samples", column, &void),
+            ("m0::read_samples", "wang_m0__read_samples", column, &void),
+        ];
+        for (key, symbol, param, result) in functions {
+            let f = &p.functions[key];
+            assert!(!f.is_async && !f.is_extern && f.params.len() == 1);
+            assert_eq!((&f.params[0].1, &f.ret), (param, result));
+            assert_eq!(crate::symbol_for(key), symbol);
+            let sig = &compiler.funcs[key].1;
+            assert_eq!(sig.call_conv, compiler.call_conv);
+            assert_eq!(sig.params.len(), 1);
+            assert_eq!(sig.params[0].value_type, types::I64);
+            assert_eq!(sig.returns.len(), usize::from(result != &Type::Void));
+            assert!(sig.returns.iter().all(|item| item.value_type == types::I64));
+            assert!(coff_image(&probe).symbols().any(|s| {
+                s.is_undefined() && s.name().ok() == Some(symbol)
+            }));
+        }
+        let (code, thunks, _) = compiler.compile().unwrap();
+        assert!(thunks.is_empty());
+        let images = [&code[..], &probe[..], &stack[..], types_obj, sync, log];
+        for (_, symbol, _, _) in functions {
+            one_owner(&images, symbol, 0);
+        }
+        one_owner(&images, "main", 0);
+        one_owner(&images, "mainCRTStartup", 1);
+        one_owner(&images, "wang_rt_alloc", 1);
+        one_owner(&images, &source_marker, 1);
+        one_owner(&images, "__chkstk", 2);
+        for symbol in [
+            "wang_obj_new", "wang_obj_get", "wang_obj_type", "wang_bytes_op", types_marker.as_str(),
+        ] {
+            one_owner(&images, symbol, 3);
+        }
+
+        let products = dir.join("products");
+        fs::create_dir(&products).unwrap();
+        let code_path = products.join("column.obj");
+        fs::write(&code_path, &code).unwrap();
+        let baseline = products.join("ordinary.exe");
+        self_link(&code_path, &baseline, &Triple::host(), WindowsSubsystem::Console).unwrap();
+        assert_eq!(fs::read(&code_path).unwrap(), code);
+        let observed = products.join("observed.exe");
+        coff::link_pe32plus(&images, &observed, WindowsSubsystem::Console).unwrap();
+        println!("column-link/1 type_id={expected_id} source={source_marker} types={types_marker}");
+        println!(
+            "objects={pins} code={} ordinary={} observed={}",
+            sha(&code),
+            sha(&fs::read(baseline).unwrap()),
+            sha(&fs::read(observed).unwrap())
+        );
     }
 
     fn hello_obj() -> Option<PathBuf> {
