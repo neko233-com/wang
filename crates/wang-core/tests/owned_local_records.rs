@@ -26,11 +26,11 @@ fn reject(src: &str, code: &str, token: Option<&str>) {
 #[test]
 fn equal_width_does_not_make_an_owner_plain_data() {
     let program = check(
-        "struct A { id: uint32; owner: Arc<int64>; }
+        "struct recA { id: uint32; owner: Arc<int64>; }
          struct B { id: uint32; owner: uint64; }
          struct C { data: B; } fn main() {}",
     ).unwrap();
-    let a = program.value_layout("m0::A").unwrap();
+    let a = program.value_layout("m0::recA").unwrap();
     let b = program.value_layout("m0::B").unwrap();
     assert_eq!((a.size, a.align), (16, 8));
     assert_eq!((a.size, a.align), (b.size, b.align));
@@ -45,12 +45,12 @@ fn equal_width_does_not_make_an_owner_plain_data() {
 #[test]
 fn checked_transfer_distinguishes_fresh_copy_retained_and_replacement() {
     let p = check(
-        "struct Row { code: uint32; link: Arc<int64>; }
+        "struct row { code: uint32; link: Arc<int64>; }
          fn main() {
              let a = Arc.New(4000000000);
-             var r = new Row { link: Arc.New(5000000000), code: 7 };
+             var r = new row { link: Arc.New(5000000000), code: 7 };
              let s = r;
-             r = new Row { code: 8, link: a };
+             r = new row { code: 8, link: a };
              r = s;
          }",
     ).unwrap();
@@ -111,18 +111,18 @@ fn failure_before_replacement_releases_both_live_instances_without_publication()
     // This callback only retains weak observers. It is not an embed DTO or a
     // native import. No owning record is passed out of its lexical scope.
     let p = check(
-        r#"struct Pair { key: uint32; link: Arc<int64>; }
+        r#"struct pair { key: uint32; link: Arc<int64>; }
         extern fn observe(w: Weak<int64>);
         fn fail() -> uint32 { Assert(false); return 3; }
         fn main() {
-            var x = new Pair { key: 1, link: Arc.New(4000000000) };
+            var x = new pair { key: 1, link: Arc.New(4000000000) };
             let saved = x;
-            x = new Pair { key: 2, link: Arc.New(5000000000) };
+            x = new pair { key: 2, link: Arc.New(5000000000) };
             let a = saved.link.Downgrade();
             let b = x.link.Downgrade();
             observe(a);
             observe(b);
-            x = new Pair { link: Arc.New(6000000000), key: fail() };
+            x = new pair { link: Arc.New(6000000000), key: fail() };
             observe(b);
         }"#,
     ).unwrap();
@@ -147,6 +147,11 @@ fn unsupported_owned_placements_and_unsigned_lookalikes_are_refused() {
     reject(fixture!("unproved"), "E_OWNED_RECORD", Some("build()"));
     reject(fixture!("pass"), "E_OWNED_RECORD", None);
     reject(fixture!("nested"), "E_VALUE_LAYOUT", None);
+    // A leading uppercase letter is also an export in Wang.
+    for head in ["pub struct exposed", "struct Exposed"] {
+        reject(&format!("{head} {{ id: uint32; link: Arc<int64>; }} fn main() {{}}"),
+            "E_VALUE_LAYOUT", None);
+    }
     reject(fixture!("rows"), "E_PACKED_LOCAL_LAYOUT", None);
     for fields in [
         "id: uint64; a: Arc<int64>;",
@@ -155,19 +160,19 @@ fn unsupported_owned_placements_and_unsigned_lookalikes_are_refused() {
         "id: uint32; a: Rc<int64>;",
         "id: uint32; a: Arc<uint64>;",
     ] {
-        reject(&format!("struct A {{ {fields} }} fn main() {{}}"), "E_VALUE_LAYOUT", None);
+        reject(&format!("struct recA {{ {fields} }} fn main() {{}}"), "E_VALUE_LAYOUT", None);
     }
 }
 
 #[test]
 fn dead_escapes_unknown_observers_and_worker_routes_are_not_authorized() {
-    let decl = "struct Packet { n: uint32; v: Arc<int64>; }";
-    let init = "let p = new Packet { n: 1, v: Arc.New(4000000000) };";
+    let decl = "struct packet { n: uint32; v: Arc<int64>; }";
+    let init = "let p = new packet { n: 1, v: Arc.New(4000000000) };";
     for tail in [
         "return; let out = p.v;",
         "let other = p.v.Clone();",
         "let number = p.v.StrongCount();",
-        "let temp = (new Packet { n: 2, v: Arc.New(5000000000) }).v.Get();",
+        "let temp = (new packet { n: 2, v: Arc.New(5000000000) }).v.Get();",
     ] {
         reject(&format!("{decl} fn main() {{ {init} {tail} }}"), "E_OWNED_RECORD", None);
     }
@@ -177,6 +182,6 @@ fn dead_escapes_unknown_observers_and_worker_routes_are_not_authorized() {
     reject(&format!("{decl} fn main() {{
         var x = Arc.New(4000000000);
         x = Arc.New(5000000000);
-        let p = new Packet {{ n: 1, v: x }};
+        let p = new packet {{ n: 1, v: x }};
     }}"), "E_OWNED_RECORD", Some("x"));
 }

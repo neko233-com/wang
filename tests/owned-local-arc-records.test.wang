@@ -1,10 +1,10 @@
-struct Ticket {
+struct ticket {
     serial: uint32;
     payload: Arc<int64>;
 }
 
 fn release(replace: bool) -> Weak<int64> {
-    var live = new Ticket { payload: Arc.New(4000000000), serial: 2147483648 };
+    var live = new ticket { payload: Arc.New(4000000000), serial: 2147483648 };
     let first = live.payload.Downgrade();
     AssertEq(first.StrongCount(), 1);
     live = live;
@@ -13,7 +13,7 @@ fn release(replace: bool) -> Weak<int64> {
         let saved = live;
         AssertEq(first.StrongCount(), 2);
         if (replace) {
-            live = new Ticket { serial: 1, payload: Arc.New(-4000000000) };
+            live = new ticket { serial: 1, payload: Arc.New(-4000000000) };
             AssertEq(first.StrongCount(), 1);
         } else {
             live = saved;
@@ -47,13 +47,13 @@ fn exercise() {
     let existing: Arc<int64> = Arc.New(4000000000);
     let watcher = existing.Downgrade();
     {
-        let copy = new Ticket { serial: 2, payload: existing };
+        let copy = new ticket { serial: 2, payload: existing };
         AssertEq(watcher.StrongCount(), 2);
         AssertEq(copy.payload.Get(), existing.Get());
     }
     AssertEq(watcher.StrongCount(), 1);
     for i in 0..3 {
-        let repeated = new Ticket { serial: 0, payload: existing };
+        let repeated = new ticket { serial: 0, payload: existing };
         AssertEq(watcher.StrongCount(), 2);
         if (i == 0) {
             continue;
