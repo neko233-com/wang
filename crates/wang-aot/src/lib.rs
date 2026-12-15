@@ -63,6 +63,7 @@ mod patterns;
 mod package_pruning;
 mod packed_local;
 mod packed_list;
+mod dense_list;
 mod local_strong;
 mod numeric_pow;
 mod fma32;
@@ -560,6 +561,7 @@ struct Runtime {
     obj_set: RuntimeId,
     obj_set_type: RuntimeId,
     obj_type: RuntimeId,
+    dense_i32: Option<dense_list::DenseListRuntime>,
     list_new: RuntimeId,
     list_push: RuntimeId,
     list_pop: RuntimeId,
@@ -832,6 +834,11 @@ impl Runtime {
             obj_set: declare("wang_obj_set", &[ptr, types::I64, types::I64], &[])?,
             obj_set_type: declare("wang_obj_set_type", &[ptr, types::I64], &[ptr])?,
             obj_type: declare("wang_obj_type", &[ptr], &[types::I64])?,
+            dense_i32: if default_win64 && !plugins {
+                Some(dense_list::DenseListRuntime::declare(&mut declare)?)
+            } else {
+                None
+            },
             list_new: declare("wang_list_new", &[], &[ptr])?,
             list_push: declare("wang_list_push", &[ptr, types::I64], &[])?,
             list_pop: declare("wang_list_pop", &[ptr], &[types::I64])?,
@@ -980,6 +987,7 @@ struct FnState {
     ready_await: Option<(u32, Value)>,
     packed_local: [Option<packed_local::PackedLocalSlot>; wang_core::ir::PackedRecordLayout::PLACES_PER_FRAME],
     packed_loans: [Option<packed_list::Loan>; wang_core::ir::PackedPlace::LIMIT],
+    dense_i32: bool,
     /// Fresh string results (text expressions and non-destructive addition)
     /// created during this statement. A consuming copy or a proven final
     /// scalar read can claim a matching value once.
@@ -1017,6 +1025,7 @@ impl FnState {
             ready_await: None,
             packed_local: [None; wang_core::ir::PackedRecordLayout::PLACES_PER_FRAME],
             packed_loans: [None; wang_core::ir::PackedPlace::LIMIT],
+            dense_i32: false,
             temps: HashSet::new(),
             literal_strings: HashSet::new(),
             integer_literals: HashMap::new(),
@@ -1554,6 +1563,9 @@ impl<'a> AotCompiler<'a> {
         state.cancel_block = Some(cancel_bb);
         state.fallible_task_frame = self.program.may_unwind_fallible_task(&f.key)
             || self.checked_leaf_workers.contains(f.key.as_str());
+        state.dense_i32 = self.self_link_win64 && self.runtime.dense_i32.is_some()
+            && !self.test_mode && !state.fallible_task_frame && resume.is_none()
+            && self.program.continuation(&f.key).is_none();
         let method = is_method_key(&f.key);
         let mut index = 0usize;
         if method {
@@ -2665,6 +2677,11 @@ impl<'a> AotCompiler<'a> {
                     return self.bind_local_strong(builder, state, name, init);
                 }
                 if let Some(module) = state.source_module {
+                    if state.dense_i32 {
+                        if let Some(plan) = wang_core::ir::dense_list_binding(self.program, module, init)? {
+                            return self.bind_dense_list(builder, state, plan);
+                        }
+                    }
                     if let Some(plan) = wang_core::ir::packed_span_binding(self.program, module, init)? {
                         return self.bind_packed_span(builder, state, plan);
                     }
@@ -3613,6 +3630,11 @@ impl<'a> AotCompiler<'a> {
         call_expr: &Expr,
     ) -> Result<Value, String> {
         if let Some(module) = state.source_module {
+            if state.dense_i32 {
+                if let Some(plan) = wang_core::ir::dense_list_call(self.program, module, call_expr)? {
+                    return self.dense_list_call(builder, state, plan);
+                }
+            }
             if let Some(plan) = wang_core::ir::packed_span_call(self.program, module, call_expr)? {
                 return self.packed_span_call(builder, state, plan);
             }

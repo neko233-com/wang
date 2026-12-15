@@ -8,6 +8,7 @@ use wang_core::ir::{OwnedInput, OwnedProjection, OwnedTransfer, PackedPlace};
 pub(super) enum Cleanup {
     Fixed(Value, i64),
     PackedList { owner: PackedPlace, handle: Value },
+    DenseList { declaration: wang_core::ast::ExprId, handle: Value },
     LocalStrong { declaration: u32, variable: Variable },
     // A replacement can occur on just one CFG edge. Read the current value at
     // the exit, never the SSA value that happened to initialize this binding.
@@ -66,6 +67,7 @@ impl AotCompiler<'_> {
             match entry {
                 Cleanup::Fixed(value, op) => { self.own(builder, op, value, None); }
                 Cleanup::PackedList { handle, .. } => self.free_rt(builder, handle),
+                Cleanup::DenseList { handle, .. } => self.drop_dense_list(builder, handle),
                 Cleanup::LocalStrong { variable, .. } => {
                     let current = builder.use_var(variable);
                     self.own(builder, 222, current, None);
