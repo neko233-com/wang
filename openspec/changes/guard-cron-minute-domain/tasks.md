@@ -6,6 +6,8 @@
 
 ## 2. Focused Windows evidence
 
-- [ ] 2.1 Check formatting of the three touched Wang files and the targeted cron test file in VM and native modes using the rebuilt module.
-- [ ] 2.2 Compare the new transcript with the independent reference in source VM, cold ABI2 and direct Win64 PE. Keep the existing calendar example as a normal control.
-- [ ] 2.3 Validate this change and the stdlib-cron specification in strict mode and record the exact evidence. No unavailable-successor panic execution.
+- [x] 2.1 Check formatting of the three touched Wang files and the targeted cron test file in VM and native modes using the rebuilt module.
+- [x] 2.2 Compare the new transcript with the independent reference in source VM, cold ABI2 and direct Win64 PE. Keep the existing calendar example as a normal control.
+- [x] 2.3 Validate this change and the stdlib-cron specification in strict mode and record the exact evidence. No unavailable-successor panic execution.
+
+[Scoped Windows result](verification.md)
