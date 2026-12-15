@@ -29,3 +29,8 @@ _headers text eol=lf
 *.ico binary
 *.zip binary
 *.gz binary
+
+# Portable checked-root producer sources are independently byte-pinned.
+/scripts/checked_root_coff_v1.py text eol=lf
+/scripts/prepare_checked_root_assets_v1.py text eol=lf
+/scripts/test_checked_root_coff_v1.py text eol=lf
