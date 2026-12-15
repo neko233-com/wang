@@ -1,0 +1,91 @@
+fn fold32(x: float32, y: float32, z: float32) -> float32 {
+    let terms: [float32] = [x, y, z];
+    var acc: float32 = 0.0;
+    for i in 0..3 {
+        acc = acc + terms[i];
+    }
+    return acc;
+}
+
+fn scalar32(one: float32) {
+    // No declaration type or surrounding call may supply the context first.
+    let left = -0 * one;
+    let right = one * -0;
+    let even = one * -(-0);
+    let odd = -(-(-0)) * one;
+    let midpoint = -16777217 * one;
+    let saved: int32 = -0;
+    Io.Println(Math.Float32ToBits(left));
+    Io.Println(Math.Float32ToBits(right));
+    Io.Println(Math.Float32ToBits(even));
+    Io.Println(Math.Float32ToBits(odd));
+    Io.Println(Math.Float32ToBits(midpoint));
+    Io.Println(Math.Float32ToBits(saved as float32));
+    Io.Println(Math.Float32ToBits(one / left));
+    Io.Println(Math.Float32ToBits(right / left));
+
+    let least = Math.Float32FromBits(1);
+    let three = Math.Float32FromBits(3);
+    let half: float32 = 0.5;
+    Io.Println(Math.Float32ToBits(least * one));
+    Io.Println(Math.Float32ToBits(-least * half));
+    Io.Println(Math.Float32ToBits(three * half));
+
+    // (1 + 2^-23)(1 - 2^-23) first rounds to one. A fused result would differ.
+    let hi = Math.Float32FromBits(0x3f80_0001);
+    let lo = Math.Float32FromBits(0x3f7f_fffe);
+    Io.Println(Math.Float32ToBits(hi * lo + (-one)));
+    let big: float32 = 16777216.0;
+    Io.Println(Math.Float32ToBits(fold32(big, one, -big)));
+    Io.Println(Math.Float32ToBits(fold32(big, -big, one)));
+}
+
+fn fold64(x: float64, y: float64, z: float64) -> float64 {
+    let terms: [float64] = [x, y, z];
+    var acc: float64 = 0.0;
+    for i in 0..3 {
+        acc = acc + terms[i];
+    }
+    return acc;
+}
+
+fn scalar64(one: float64) {
+    // No declaration type or surrounding call may supply the context first.
+    let left = -0 * one;
+    let right = one * -0;
+    let even = one * -(-0);
+    let odd = -(-(-0)) * one;
+    let midpoint = one * -9007199254740993;
+    let saved: int32 = -0;
+    Io.Println(Math.Float64ToBits(left));
+    Io.Println(Math.Float64ToBits(right));
+    Io.Println(Math.Float64ToBits(even));
+    Io.Println(Math.Float64ToBits(odd));
+    Io.Println(Math.Float64ToBits(midpoint));
+    Io.Println(Math.Float64ToBits(saved as float64));
+    Io.Println(Math.Float64ToBits(one / left));
+    Io.Println(Math.Float64ToBits(right / left));
+
+    let least = Math.Float64FromBits(1);
+    let three = Math.Float64FromBits(3);
+    let half: float64 = 0.5;
+    Io.Println(Math.Float64ToBits(least * one));
+    Io.Println(Math.Float64ToBits(-least * half));
+    Io.Println(Math.Float64ToBits(three * half));
+
+    // (1 + 2^-52)(1 - 2^-52) first rounds to one. A fused result would differ.
+    let hi = Math.Float64FromBits(0x3ff0_0000_0000_0001);
+    let lo = Math.Float64FromBits(0x3fef_ffff_ffff_fffe);
+    Io.Println(Math.Float64ToBits(hi * lo + (-one)));
+    let big: float64 = 9007199254740992.0;
+    Io.Println(Math.Float64ToBits(fold64(big, one, -big)));
+    Io.Println(Math.Float64ToBits(fold64(big, -big, one)));
+}
+
+fn main() {
+    scalar32(1.0);
+    scalar64(1.0);
+    let smallest: int8 = -128;
+    let wrapped = smallest * -1;
+    Io.Println(wrapped);
+}
