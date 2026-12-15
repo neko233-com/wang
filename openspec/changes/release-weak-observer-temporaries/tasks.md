@@ -6,6 +6,6 @@
 
 ## 2. Focused verification
 
-- [ ] 2.1 Verify the three new core proof tests.
-- [ ] 2.2 Compare the normal fixture in the source VM, isolated ABI2 archive and self-linked Windows x64 executable.
-- [ ] 2.3 Validate the change and ownership-memory specification in strict mode.
+- [x] 2.1 Verify the three new core proof tests.
+- [x] 2.2 Compare the normal fixture in the source VM, isolated ABI2 archive and self-linked Windows x64 executable.
+- [x] 2.3 Validate the change and ownership-memory specification in strict mode.
