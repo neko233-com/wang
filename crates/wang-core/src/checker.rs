@@ -3170,6 +3170,7 @@ impl Checker {
             ExprKind::StructLit {
                 module: qualifier,
                 name,
+                type_args,
                 fields,
             } => {
                 let key = if let Some(q) = qualifier {
@@ -3208,7 +3209,11 @@ impl Checker {
                     }
                 };
                 if !self.structs[&key].type_params.is_empty() {
-                    return self.check_generic_class_constructor(&key, e, fields);
+                    return self.check_generic_class_constructor(&key, e, type_args, fields);
+                }
+                if !type_args.is_empty() {
+                    return self.reject_generic_class_use(e.span,
+                        "explicit constructor type arguments require a supported readonly generic class");
                 }
                 let def = self.structs.get(&key).cloned().unwrap();
                 let mut seen = Vec::new();

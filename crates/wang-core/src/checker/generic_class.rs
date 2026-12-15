@@ -1,6 +1,6 @@
 //! Closed, constructor-inferred generic class instances.
 use super::{settle_literal, Checker, FnDef, GenericInstance, Res};
-use crate::ast::{Expr, ExprKind, FnDecl, Stmt, StructDecl};
+use crate::ast::{Expr, ExprKind, FnDecl, Stmt, StructDecl, TypeRef, TypeRefKind};
 use crate::{Span, Type};
 use std::collections::HashMap;
 
@@ -143,7 +143,7 @@ impl Checker {
             return None;
         }
         self.error_code(module, span, "E_GENERIC_CLASS_TARGET",
-            "generic classes must be inferred from direct construction; explicit and unapplied type references are not supported");
+            "generic class instances require direct construction; explicit and unapplied type references are not supported");
         Some(Type::Error)
     }
 
@@ -165,8 +165,40 @@ impl Checker {
             })
     }
 
+    fn explicit_scalar_constructor_tuple(
+        &mut self, span: Span, args: &[TypeRef], arity: usize,
+    ) -> Option<Vec<Type>> {
+        let module = self.current_module;
+        if args.len() != arity {
+            self.error_code(module, span, "E_GENERIC_CLASS_ARGS",
+                format!("expected {arity} explicit class type argument(s), found {}", args.len()));
+            return None;
+        }
+        let mut tuple = Vec::with_capacity(arity);
+        for arg in args {
+            // This is an assertion in the constructor, not general named
+            // generic type resolution or authority to instantiate a child.
+            if let TypeRefKind::Named { module: None, args, .. } = &arg.kind {
+                if args.is_empty() {
+                    let ty = self.resolve_type(arg, module);
+                    if ty.is_error() {
+                        return None;
+                    }
+                    if scalar_slot(&ty) {
+                        tuple.push(ty);
+                        continue;
+                    }
+                }
+            }
+            self.error_code(module, arg.span, "E_GENERIC_CLASS_ARGS",
+                "an explicit class type argument must be a concrete bool, integer, float or string type");
+            return None;
+        }
+        Some(tuple)
+    }
+
     pub(super) fn check_generic_class_constructor(
-        &mut self, key: &str, whole: &Expr, fields: &[(String, Expr)],
+        &mut self, key: &str, whole: &Expr, type_args: &[TypeRef], fields: &[(String, Expr)],
     ) -> Type {
         if self.in_global_init || self.async_depth > 0 || !self.generic_params.is_empty() {
             return self.reject_generic_class_use(whole.span,
@@ -182,6 +214,14 @@ impl Checker {
                 "generic class construction requires each declared field exactly once");
             return Type::Error;
         }
+        let requested = if type_args.is_empty() {
+            None
+        } else {
+            let Some(tuple) =
+                self.explicit_scalar_constructor_tuple(whole.span, type_args, template.fields.len())
+            else { return Type::Error };
+            Some(tuple)
+        };
         let mut inferred = [None, None];
         for (name, value) in fields {
             let Some(field) = template.fields.iter().find(|field| &field.name == name) else {
@@ -207,6 +247,13 @@ impl Checker {
                 };
                 self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_INFERENCE", message);
                 return Type::Error;
+            }
+            if let Some(required) = requested.as_ref().map(|tuple| &tuple[field.ordinal]) {
+                if required != &concrete {
+                    self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_ARGS",
+                        format!("field `{name}` has independently checked type `{concrete}`, expected explicit type `{required}`"));
+                    return Type::Error;
+                }
             }
             if actual != concrete && self.coerce(value, actual, &concrete).is_error() {
                 return Type::Error;
