@@ -171,10 +171,19 @@ impl Root<'_, Result<Value, RuntimeError>> {
         match self.state {
             Ok(value) => {
                 let code = self.vm.finish_main_success(value);
+                // Successful main has waited for accepted work, not for the
+                // OS workers themselves. Consume only this one-shot owner's
+                // pool. The normal finish gate rechecks pending under the
+                // submit lock and joins the actual (possibly grown) pool.
+                // Never close an attached scheduler or cancel successful work.
+                let joins = match self.vm.scheduler.take() {
+                    Some(SchedulerBinding::Owned(owner)) => owner.finish(),
+                    _ => None,
+                };
                 if let Some(stats) = self.join_stats {
                     stats.write_summary();
                 }
-                (Ok(code), None)
+                (Ok(code), joins)
             }
             Err(error) => {
                 let original = error.diagnostic(self.project);
