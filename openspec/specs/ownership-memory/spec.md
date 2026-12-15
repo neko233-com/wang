@@ -282,7 +282,7 @@ For a checked nonescaping mutable local Rc<int64> or Arc<int64>, the default sel
 
 ### Requirement: Checked Result propagation with live native owners
 
-After proved local Rc<int64> or Arc<int64> replacement, default self-linked Windows x64 without plugins MUST clean one immutable Result.Try binding outside loops or in a nonnested signed int64 exclusive range. Its operand MUST directly call a private same-module synchronous leaf with copied scalar arguments and matching scalar Result layouts. Err MUST return the original error and release current departing owners once; Ok MUST bind its payload and keep live owners until lexical exit.
+After proved local Rc<int64> or Arc<int64> replacement, default self-linked Windows x64 without plugins MUST clean one immutable Result.Try binding outside loops or in a nonnested exclusive signed int32 or int64 range. Its operand MUST directly call a private same-module synchronous leaf with copied scalar arguments and matching scalar Result layouts. Err MUST return the original error and release current departing owners once; Ok MUST bind its payload and keep live owners until lexical exit.
 
 #### Scenario: A replaced owner is still live on Err
 - **WHEN** the source binding and operand agree with the checked propagation plan, a valid replacement precedes the leaf call, and the leaf returns Err inside a nested scope
@@ -297,6 +297,17 @@ After proved local Rc<int64> or Arc<int64> replacement, default self-linked Wind
 - **THEN** this proof grants no native owner replacement; it does not change the existing ordinary Result.Try rules.
 
 #### Scenario: Return Err without advancing the range
-- **WHEN** the checked binding is reached on any iteration of a nonnested signed int64 exclusive range
+- **WHEN** the checked binding is reached on any iteration of a nonnested exclusive signed int32 or int64 range
 - **THEN** an Err cleans the current iteration and departing outer owners and returns without the latch; an Ok binds its copied payload and cleans only iteration owners at normal iteration exit
 - **AND** the empty range does not evaluate the operand, and nested or other range shapes do not gain a replacement proof
+
+### Requirement: Local strong Result cleanup honors the checked range width
+The default Win64 compiler SHALL apply the existing single-site local strong Result proof to a nonnested exclusive int32 or int64 range only when both source bounds are paired to exact checked operands. The existing comparison sign, body-entry poll, result carrier, replacement ownership, and lexical cleanup SHALL remain unchanged. Unsigned widths or otherwise unsupported shapes SHALL NOT gain eligibility through this rule.
+
+#### Scenario: Range width does not change cleanup exits
+- **WHEN** a proved range contains a single checked Result propagation after replacing a live local strong owner
+- **THEN** successful iterations release only iteration owners before advancing, recoverable Err returns after releasing the current owners without advancing, and an empty range has no iteration cleanup
+
+#### Scenario: Mixed or unsupported range is not a proof source
+- **WHEN** the range does not have the same checked integer type at both endpoints or the result site is inside an unsupported loop
+- **THEN** it does not gain the local strong Result proof
