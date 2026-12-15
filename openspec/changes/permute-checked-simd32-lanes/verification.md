@@ -29,4 +29,15 @@ The integer fixture exercises different lane positions, a negative lane and a re
 1234
 ```
 
-Source and plan only. No compiler, application, CLI or strict validation has run. No full P0, dynamic shuffle, cross-platform, hosted, global effect or end-to-end performance claim.
+## Actual scoped compiler evidence (Foshan, Windows x64 MSVC)
+
+Both bounded runs used source a00290be9d0bd70438de8d8da8efd1bb9a577da4, tree 8f2bee67639b4ccad0807916b514050193dd8b30. Its sole change from 4a850ee256f479159aeece2367c6bb77c10278c4 is the stronger AOT assertion inside the test module. The product and the independent healthy Wang fixture are byte-identical to the source pin. The fixtures for static refusals were never executed. Both locked/offline jobs were sequential; each enrolled one owned member before execution, exited 0, reached EOF on both raw streams, and reached Active=0 naturally before cleanup. Neither used a forced stop or had a competing Cargo root at enrollment.
+
+| First measured result | Job | Raw SHA-256 |
+| --- | --- | --- |
+| Core 3/3: exact typed selectors and eager value identity; all 256 selector tuples; static type, role and capability boundaries. | PID 64496, 20,410 ms | Receipt 2E16FCC8B875FD5659BE179454612B01252E9132FDA793B44A767BB23D052784; frozen artifacts index 45898CB03D478BFE830A95891F71D514C8E4E520D8BD2E68B0DF61B975B3B334 |
+| AOT 1/1: real packed typed CLIF, baseline SSE2 emission for both checked vector carriers, and genuine AMD64 object symbols. | PID 115472, 26,174 ms | Receipt 7FB70DEBBA856FB127FBAD2C459A85F83264D95AF10DCA1C9EE86EA2E8009D63; frozen artifacts index 92200ABBC467EA10E94DEC52378E36775C5AD82F6E2FE79093967036571D4921 |
+
+The AOT test checks each live by-value leaf and its returned SSA value, and independently checks the unreachable compiler return stub. It tags the actual already-verified CLIF shuffle and requires one bounded emitted range tied to that tag, not a global opcode substring match. The baseline compile has no host CPU feature discovery. The complete range must decode as one SSE2 register PSHUFD with the exact immediate (0x72 for int32x4, 0x4D for float32x4); no relocations are allowed in these leaves. The ordinary compiler path separately produced a genuine in-memory AMD64 object with both definitions. This does not assert a specific host-feature encoding in that object, a general disassembly proof, or end-to-end performance.
+
+Healthy source VM, source-free ABI 2, real Windows PE and dedicated strict validation remain pending. No default CLI build, linked Wang executable, canonical validator, or prior tests ran in this stage. No dynamic shuffle, full P0, cross-platform, Hosted or global effect claim.
