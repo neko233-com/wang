@@ -54,6 +54,8 @@ pub use native_cache::NativeObjectCache;
 mod patterns;
 mod package_pruning;
 mod packed_local;
+mod owned_record;
+use owned_record::Cleanup;
 mod pointer;
 mod reflection;
 mod simd;
@@ -920,7 +922,7 @@ struct FnState {
     // SSA flag per string local. Unlike a codegen-time set it follows the
     // actual path across branch joins and loop backedges.
     unique_strings: HashMap<u32, Variable>,
-    drops: Vec<(Value, i64)>,
+    drops: Vec<Cleanup>,
     loops: Vec<(LoopId, LoopTargets)>,
     cancel_block: Option<Block>,
     test_init_exit: Option<Block>,
@@ -1806,12 +1808,6 @@ impl<'a> AotCompiler<'a> {
             .expect("wang_ownership returns a slot")
     }
 
-    fn cleanup(&mut self, builder: &mut FunctionBuilder, state: &FnState, start: usize) {
-        for &(handle, op) in state.drops[start..].iter().rev() {
-            self.own(builder, op, handle, None);
-        }
-    }
-
     // Calls produce owned results; reading an existing local borrows it.
     fn own_result(&mut self, builder: &mut FunctionBuilder, expr: &Expr, value: Value, op: i64) -> Result<Value, String> {
         match (&expr.kind, op) {
@@ -2426,6 +2422,10 @@ impl<'a> AotCompiler<'a> {
         state: &mut FnState,
         store: &Store,
     ) -> Result<(), String> {
+        let program = self.program;
+        if let Some(plan) = wang_core::ir::owned_transfer(program, &store.rhs, Some(store))? {
+            return self.replace_owned_record(builder, state, store, plan);
+        }
         if drop_op(&self.expr_type(store.rhs.id)?).is_some() {
             return Err("AOT does not support ownership reassignment".into());
         }
@@ -2529,6 +2529,10 @@ impl<'a> AotCompiler<'a> {
                 if let Some(plan) = wang_core::ir::packed_record_init(self.program, init)? {
                     return self.init_packed_local(builder, state, init.id, plan);
                 }
+                let program = self.program;
+                if let Some(plan) = wang_core::ir::owned_transfer(program, init, None)? {
+                    return self.bind_owned_record(builder, state, name, init, plan);
+                }
                 let ty = self.expr_type(init.id)?;
                 let Some(ct) = self.register_type(&ty)? else {
                     return Err("AOT cannot bind a void value".to_string());
@@ -2536,7 +2540,7 @@ impl<'a> AotCompiler<'a> {
                 let value = self.expr(builder, state, init)?;
                 let value = if let Some(op) = drop_op(&ty) {
                     let owned = self.own_result(builder, init, value, op)?;
-                    state.drops.push((owned, op));
+                    state.drops.push(Cleanup::Fixed(owned, op));
                     owned
                 } else { value };
                 let var = state.bind_typed(builder, name, ct, ty.clone());
@@ -2853,6 +2857,9 @@ impl<'a> AotCompiler<'a> {
                 Ok(value)
             }
             ExprKind::Ident(name) => {
+                if matches!(&ty, Type::Struct(k) if self.program.value_layout(k).is_some_and(|l| !l.is_pod())) {
+                    return Err("unproved owning record read".into());
+                }
                 if let Some(var) = state.lookup(name) {
                     // A read may escape through a copy, object, collection or
                     // call. The special append LHS bypasses this read.
@@ -3016,7 +3023,12 @@ impl<'a> AotCompiler<'a> {
                         let ct = cl_type(&ty)?.ok_or("void global")?;
                         Ok(builder.ins().load(ct.ir(), MemFlagsData::trusted(), address, 0))
                     }
-                    FieldPlan::Instance(member) => self.field_access(builder, state, member),
+                    FieldPlan::Instance(member) => {
+                        if let Some(plan) = wang_core::ir::owned_projection(self.program, expr.id, member)? {
+                            return self.read_owned_record(builder, state, member.receiver, plan);
+                        }
+                        self.field_access(builder, state, member)
+                    }
                 }
             }
             ExprKind::Index { .. } => {
@@ -3101,6 +3113,9 @@ impl<'a> AotCompiler<'a> {
         plan: ConstructorPlan<'_>,
     ) -> Result<Value, String> {
         if plan.definition.is_value {
+            if self.program.value_layout(&plan.definition.key).is_some_and(|l| !l.is_pod()) {
+                return Err("unproved owning record construction".into());
+            }
             return self.value_literal(builder, state, plan);
         }
         let count = builder.ins().iconst(types::I64, plan.definition.fields.len() as i64);
@@ -3372,7 +3387,7 @@ impl<'a> AotCompiler<'a> {
                 // As in the VM argument vector, the caller keeps this retained
                 // optional owner alive before evaluating later operands and until return.
                 value = self.own_result(builder, operand, value, 222)?;
-                state.drops.push((value, 222));
+                state.drops.push(Cleanup::Fixed(value, 222));
             }
             if plan.takes_argument(i) {
                 if let ExprKind::Ident(name) = &operand.kind {
@@ -3386,7 +3401,7 @@ impl<'a> AotCompiler<'a> {
             if owned_temporaries.binary_search(&i).is_ok() {
                 // The checked observer cannot retain this integer Rc/Arc.
                 // Stage its actual value before evaluating the next operand.
-                state.drops.push((value, 222));
+                state.drops.push(Cleanup::Fixed(value, 222));
             }
             values.push(value);
         }
