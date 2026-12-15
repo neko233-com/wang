@@ -28,13 +28,18 @@ fn approved(line: Option<&str>, role: &str) -> Result<[u8; 32], String> {
     if pin == [0; 32] { return Err(invalid.into()); }
     Ok(pin)
 }
-fn bundle(root: &Path) -> Result<String, String> {
-    let receipt = fs::read_to_string(root.join("build_support/checked_root_v1.sha256"))
-        .map_err(|_| "no approved checked-task-root runtime for this compiler")?;
+fn bundle(
+    root: &Path,
+    approval: &str,
+    absent: &str,
+    alternate: Option<[&str; 2]>,
+) -> Result<String, String> {
+    let receipt = fs::read_to_string(root.join(approval)).map_err(|_| absent.to_owned())?;
     let mut lines = receipt.lines();
     let mut pins = Vec::<[u8; 32]>::new();
     let mut objects = Vec::new();
-    for (name, path) in ROLES {
+    for (i, (name, ordinary_path)) in ROLES.into_iter().enumerate() {
+        let path = alternate.and_then(|entries| entries.get(i).copied()).unwrap_or(ordinary_path);
         let expected = approved(lines.next(), name)?;
         let bytes = fs::read(root.join(path)).map_err(|_| format!("missing checked-task-root {name}"))?;
         let digest: [u8; 32] = Sha256::digest(&bytes).into();
@@ -60,10 +65,30 @@ pub fn render(root: &Path, msvc: bool) -> String {
     let result = if msvc {
         println!("cargo:rerun-if-changed=build_support");
         println!("cargo:rerun-if-changed=src/chkstk.asm");
-        bundle(root)
+        bundle(root, "build_support/checked_root_v1.sha256",
+            "no approved checked-task-root runtime for this compiler", None)
     } else {
         Err("checked task root requires a Windows x64 MSVC build".into())
     };
+    recipe("embedded", result)
+}
+
+// The observed variant is for a locally reviewed verification image only.
+// Its input receipt does not authorize any ordinary ENTRY object or build.
+pub fn render_retire_witness(root: &Path) -> String {
+    println!("cargo:rerun-if-changed=build_support/checked_root_retire_witness_v1.sha256");
+    println!("cargo:rerun-if-changed=src/chkstk.asm");
+    recipe("embedded_retire_witness", bundle(root,
+        "build_support/checked_root_retire_witness_v1.sha256",
+        "no independently approved private root retirement witness runtime",
+        Some([
+            "assets/checked-root-retire-witness-v1/entry.obj",
+            "assets/checked-root-retire-witness-v1/stack.obj",
+        ]),
+    ))
+}
+
+fn recipe(name: &str, result: Result<String, String>) -> String {
     let body = result.unwrap_or_else(|e| format!("Err({e:?}.into())"));
-    format!("fn embedded() -> Result<([Hash; 6], [&'static [u8]; 5]), String> {{ {body} }}\n")
+    format!("fn {name}() -> Result<([Hash; 6], [&'static [u8]; 5]), String> {{ {body} }}\n")
 }

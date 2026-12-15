@@ -28,6 +28,9 @@
 # 仅供本机独立复核的受证任务入口；不随发行物分发。
 /crates/wang-aot/assets/checked-root-v1/
 /crates/wang-aot/build_support/checked_root_v1.sha256
+# Verification-only witness builds are never part of the local product pair.
+/crates/wang-aot/assets/checked-root-retire-witness-v1/
+/crates/wang-aot/build_support/checked_root_retire_witness_v1.sha256
 
 # benchmark binaries and captured output
 /benchmarks/go/bin/

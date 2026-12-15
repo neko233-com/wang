@@ -66,6 +66,10 @@ static FsRootAuthorityV1 fs_root_v1;
  * receiver, allocator object, or substitute for another owner's post. */
 static WkFsCustodyV2 fs_root_abort_post;
 
+#if defined(WANG_PRIVATE_FS_ROOT_RETIRE_WITNESS_V1)
+#include "fs_root/retire_witness.inc"
+#endif
+
 static int fsra_hold_locked(WkStatus cause) {
     if (cause.site == WK_SITE_OK) cause = wk_fs_contract();
     fs_root_v1.first = wk_first_status(fs_root_v1.first, cause);
@@ -179,6 +183,9 @@ static int fsra_seal_locked(FsRootGrantV1 *local, FsRootReturnV1 returned) {
         return fsra_hold_locked(wk_fs_contract());
     a->prefix = prefix;
     a->returned = returned;
+#if defined(WANG_PRIVATE_FS_ROOT_RETIRE_WITNESS_V1)
+    fsrw_seal_locked(a);
+#endif
     return 1;
 }
 
@@ -502,5 +509,8 @@ static FsRootBalanceV1 fsra_balance_locked(void) {
         wk_timer.rejected || wk_batch_pending(&wk_timer.rejection) ||
         wk_batch_pending(&wk_timer.claim.pending)) return FR_HOLD;
     a->phase = FR_SETTLED_ONCE;
+#if defined(WANG_PRIVATE_FS_ROOT_RETIRE_WITNESS_V1)
+    fsrw_settled_locked(a);
+#endif
     return a->returned == FR_BODY_OK ? FR_SETTLED : FR_ABORT_DRAINED;
 }

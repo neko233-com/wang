@@ -5,8 +5,12 @@ use object::{
 };
 
 const ENTRY_PREFIX: &str = "wang_fs_root_input_v1_";
+const RETIRE_WITNESS_PREFIX: &str = "wang_fs_root_retire_witness_input_v1_";
 const TYPES_PREFIX: &str = "wang_types_input_v1_";
+#[cfg(not(wang_private_fs_root_retire_witness))]
 const FLAGS: &str = "/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c /DWANG_FS_ROOT_ENTRY_V1=1 /DWANG_FS_ROOT_INPUT_MARKER=";
+#[cfg(wang_private_fs_root_retire_witness)]
+const FLAGS: &str = "/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c /DWANG_FS_ROOT_ENTRY_V1=1 /DWANG_PRIVATE_FS_ROOT_RETIRE_WITNESS_V1=1 /DWANG_FS_ROOT_INPUT_MARKER=";
 // Include the selected TU's exact raw inputs (including EOLs). Neither
 // a checkout path nor an object output filename participates. Prefix,
 // selector and flags are part of the digest, not the digest itself.
@@ -38,9 +42,17 @@ fn marker(mut h: Sha256, prefix: &str, files: &[(&str, &[u8])]) -> String {
 
 pub(super) fn entry_marker() -> String {
     let mut h = Sha256::new();
-    field(&mut h, ENTRY_PREFIX.as_bytes());
+    let prefix = if cfg!(wang_private_fs_root_retire_witness) { RETIRE_WITNESS_PREFIX } else { ENTRY_PREFIX };
+    field(&mut h, prefix.as_bytes());
     field(&mut h, FLAGS.as_bytes());
-    marker(h, ENTRY_PREFIX, ENTRY_INPUTS)
+    #[cfg(wang_private_fs_root_retire_witness)]
+    {
+        let raw = sources!["fs_root/retire_witness.inc"];
+        let all = [ENTRY_INPUTS, raw].concat();
+        return marker(h, prefix, &all);
+    }
+    #[cfg(not(wang_private_fs_root_retire_witness))]
+    { marker(h, prefix, ENTRY_INPUTS) }
 }
 
 fn types_marker() -> Result<String, String> {
@@ -110,7 +122,13 @@ fn validate<'a>(bytes: &[u8], expected: &[&'a str], marker: Option<&'a str>) -> 
         if raw.starts_with(b"fsrl") || raw.starts_with(b"wang_fs_root_trial_") {
             return Err("unexpected validation instrumentation in checked FS".into());
         }
-        let mark = raw.starts_with(ENTRY_PREFIX.as_bytes()) || raw.starts_with(TYPES_PREFIX.as_bytes());
+        if raw.starts_with(b"fsrw") && !(cfg!(wang_private_fs_root_retire_witness)
+            && marker.is_some_and(|m| m.starts_with(RETIRE_WITNESS_PREFIX)) && s.is_local() && s.is_definition())
+        {
+            return Err("unexpected or nonlocal root retirement witness contribution".into());
+        }
+        let mark = raw.starts_with(ENTRY_PREFIX.as_bytes()) || raw.starts_with(TYPES_PREFIX.as_bytes())
+            || raw.starts_with(RETIRE_WITNESS_PREFIX.as_bytes());
         if !mark && !expected.iter().any(|n| raw == n.as_bytes()) {
             continue;
         }

@@ -8,6 +8,11 @@
  * this private RS + label + newline only next to a verified result row. */
 #define WANG_TEST_ROW "\036wang-test/1\ntest "
 
+#if defined(WANG_PRIVATE_FS_ROOT_RETIRE_WITNESS_V1) && \
+    ((WANG_PRIVATE_FS_ROOT_RETIRE_WITNESS_V1 + 0) != 1 || !defined(WANG_FS_ROOT_ENTRY_V1))
+#error "root retirement witness is a private checked Win64 FS ENTRY variant"
+#endif
+
 #if defined(WANG_FS_ROOT_ENTRY_V1)
 #if (WANG_FS_ROOT_ENTRY_V1 + 0) != 1 || \
     !defined(WANG_FREESTANDING) || (WANG_FREESTANDING + 0) != 1 || \

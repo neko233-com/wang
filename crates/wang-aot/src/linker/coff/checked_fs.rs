@@ -9,7 +9,12 @@ use wang_core::driver::CheckedNativeSource;
 
 mod assets;
 mod closure;
+#[cfg(not(wang_private_fs_root_retire_witness))]
 include!(concat!(env!("OUT_DIR"), "/checked_root_assets.rs"));
+#[cfg(wang_private_fs_root_retire_witness)]
+include!(concat!(env!("OUT_DIR"), "/checked_root_retire_witness_assets.rs"));
+#[cfg(wang_private_fs_root_retire_witness)]
+use self::embedded_retire_witness as embedded;
 
 const CODE: usize = 0;
 const FS: usize = 1;

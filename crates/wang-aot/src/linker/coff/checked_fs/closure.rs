@@ -119,6 +119,9 @@ fn validator_part(objs: &[ObjIn], entry: &[u8]) -> Result<Option<Part>, String> 
 }
 
 fn retained_text(name: &str, class: u8, oi: usize) -> bool {
+    if name.starts_with("fsrw") {
+        return cfg!(wang_private_fs_root_retire_witness) && class == 3 && oi == FS;
+    }
     // Legacy static helpers can be inside an otherwise innocuous
     // contribution. No synchronous wait, fatal bridge or old scheduler.
     if name.starts_with("fs_task_") || name.starts_with("fs_resume_")

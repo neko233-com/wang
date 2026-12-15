@@ -209,5 +209,8 @@ static fs_i32 fs_root_process_v1(void) {
     fs_i32 code = main(0, (char **)0);
     if (!fs_root_return.closed || code != fs_root_return.code)
         return fs_root_message(fault, sizeof(fault) - 1);
+#if defined(WANG_PRIVATE_FS_ROOT_RETIRE_WITNESS_V1)
+    fsrw_emit();
+#endif
     return code;
 }

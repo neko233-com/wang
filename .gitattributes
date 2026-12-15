@@ -29,3 +29,4 @@ _headers text eol=lf
 *.ico binary
 *.zip binary
 *.gz binary
+/crates/wang-aot/src/fs_root/retire_witness.inc text eol=lf

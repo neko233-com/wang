@@ -39,12 +39,26 @@ fn main() {
     }
 
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let checked = checked_root_assets::render(
-        assets.parent().expect("manifest directory"),
-        env::var("TARGET").is_ok_and(|target| target == "x86_64-pc-windows-msvc"),
-    );
-    fs::write(output.join("checked_root_assets.rs"), checked)
-        .expect("cannot write checked root asset manifest");
+    let root = assets.parent().expect("manifest directory");
+    let msvc = env::var("TARGET").is_ok_and(|target| target == "x86_64-pc-windows-msvc");
+    println!("cargo:rerun-if-env-changed=WANG_PRIVATE_FS_ROOT_RETIRE_WITNESS");
+    println!("cargo:rustc-check-cfg=cfg(wang_private_fs_root_retire_witness)");
+    let witness = match env::var("WANG_PRIVATE_FS_ROOT_RETIRE_WITNESS") {
+        Err(env::VarError::NotPresent) => false,
+        Ok(value) if value.is_empty() => false,
+        Ok(value) if value == "1" => true,
+        _ => panic!("WANG_PRIVATE_FS_ROOT_RETIRE_WITNESS must be unset, empty, or exactly 1"),
+    };
+    let (file, checked) = if witness {
+        assert!(msvc && env::var("HOST").is_ok_and(|host| host == "x86_64-pc-windows-msvc"),
+            "private root retirement witness requires a native Win64 MSVC build");
+        println!("cargo:rustc-cfg=wang_private_fs_root_retire_witness");
+        // No fallback to the regular approval or object directory.
+        ("checked_root_retire_witness_assets.rs", checked_root_assets::render_retire_witness(root))
+    } else {
+        ("checked_root_assets.rs", checked_root_assets::render(root, msvc))
+    };
+    fs::write(output.join(file), checked).expect("cannot write checked root asset manifest");
     let target = output.join("wang_aot_assets.rs");
     fs::write(target, asset_manifest::render(&names)).expect("cannot write AOT asset manifest");
 }
