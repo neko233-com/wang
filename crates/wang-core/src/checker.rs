@@ -4247,7 +4247,7 @@ impl Checker {
                     if !op.supports_element(inner) {
                         self.error_code(
                             module, span, "E_CHANNEL_PAYLOAD_TYPE",
-                            "Channel.TryReceiveOption requires an exact Channel<int64> receiver",
+                            "Channel.TryReceiveOption requires an exact Channel<int64> or Channel<uint64> receiver",
                         );
                         (vec![], Type::Error)
                     } else {

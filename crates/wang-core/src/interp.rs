@@ -3061,7 +3061,7 @@ impl<H: Host> Vm<H> {
                         let channel = self.eval(module, scopes, transfer.receiver)?;
                         let args = self.eval_args(module, scopes, transfer.args)?;
                         return crate::builtins::call_checked_channel_transfer(
-                            self, transfer.op, channel, args, module, span,
+                            self, transfer.op, transfer.word(), channel, args, module, span,
                         );
                     }
                 }
