@@ -117,3 +117,62 @@ fn constructor_instance_budget_is_deterministic() {
     }
     rejects(&format!("{decls} fn main() {{ {calls} }}"), "E_GENERIC_CLASS_BUDGET");
 }
+
+#[test]
+fn inferred_generic_class_cannot_erase_the_implicit_extension_receiver() {
+    for (call, detail) in [
+        ("observe(holder)", "cross a dynamic boundary"),
+        ("holder.Note()", "as an extension receiver"),
+    ] {
+        let source = format!(
+            r#"{HOLDER}
+            @extension("Note")
+            pub fn observe(_receiver:any) -> int32 {{ return 5; }}
+            fn main() {{
+                let holder = new Holder {{ value:7 }};
+                Io.Println({call});
+            }}"#
+        );
+        let diagnostics = check(&source).unwrap_err();
+        assert!(
+            diagnostics.iter().any(|d|
+                d.code.as_deref() == Some("E_GENERIC_CLASS_TARGET") && d.message.contains(detail)
+            ),
+            "{call}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn checked_scalar_extension_keeps_distinct_generic_class_receiver_origins() {
+    let project = build_sources(
+        "main.wang",
+        &[
+            ("main.wang".into(), include_str!("support/generic_extension_receiver/main.wang.txt").into()),
+            ("left.wang".into(), include_str!("support/generic_extension_receiver/left.wang.txt").into()),
+            ("right.wang".into(), include_str!("support/generic_extension_receiver/right.wang.txt").into()),
+        ],
+    )
+    .unwrap();
+    let instances: Vec<_> = project
+        .structs
+        .values()
+        .filter(|s| s.generic_instance.is_some())
+        .collect();
+    assert_eq!(instances.len(), 2);
+    assert_ne!(instances[0].key, instances[1].key);
+    let a = instances[0].generic_instance.as_ref().unwrap();
+    let b = instances[1].generic_instance.as_ref().unwrap();
+    assert_ne!(a.template, b.template);
+    assert!(a.concrete_types == [Type::Int(IntTy::I32)] && b.concrete_types == a.concrete_types);
+    for instance in instances {
+        let getter = &project.functions[&format!("{}::Get", instance.key)];
+        let origin = getter.generic_instance.as_ref().unwrap();
+        assert_eq!(origin.template, format!("{}::Get", instance.generic_instance.as_ref().unwrap().template));
+        assert_eq!(getter.ret, Type::Int(IntTy::I32));
+    }
+    assert_eq!(
+        project.resolutions.iter().filter(|res| matches!(res, Res::Extension { name, .. } if name == "observe")).count(),
+        1,
+    );
+}

@@ -3974,7 +3974,19 @@ impl Checker {
                 return Some(Type::Error);
             }
         };
-        if self.is_record(recv) || self.is_record(&f.params[0].1) {
+        let receiver = &f.params[0].1;
+        // An extension presents its receiver as argument zero, but it does
+        // not pass through the ordinary explicit-argument coercion check.
+        if recv != receiver
+            && (generic_class::carries_instance_type(recv)
+                || generic_class::carries_instance_type(receiver))
+        {
+            return Some(self.reject_generic_class_use(
+                span,
+                "an inferred generic class cannot change its concrete instance or cross a dynamic boundary as an extension receiver",
+            ));
+        }
+        if self.is_record(recv) || self.is_record(receiver) {
             self.error(module, span, "value struct cannot be an extension receiver");
             return Some(Type::Error);
         }

@@ -1,0 +1,15 @@
+import "left.wang" as left;
+import "right.wang" as right;
+
+@extension("Note")
+pub fn observe(_receiver:any) -> int32 { return 5; }
+
+fn main() {
+    let a = new left.Cell { value:7 };
+    let b = new right.Cell { item:9 };
+    let first = a.Get();
+    let second = b.Get();
+    Io.Println(first);
+    Io.Println(second);
+    Io.Println(first.Note());
+}
