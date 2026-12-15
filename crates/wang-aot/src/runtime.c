@@ -1916,9 +1916,19 @@ struct FsResume {
     int admitted;
 };
 
+/* Only ordinary Task workers use this lease; resumed activations use thread. */
+typedef struct {
+    fs_handle thread;
+    FsTaskRec *next;
+    fs_u64 birth;
+    fs_dword tid;
+    int phase;
+} FsOrdinaryWorkerLease;
+
 struct FsTaskRec {
     fs_i64 worker_id;
-    fs_handle thread;
+    fs_handle thread; /* existing resumable activation owner */
+    FsOrdinaryWorkerLease ordinary;
     fs_task_entry entry;
     fs_ptr ctx;
     fs_i32 done; /* protected by the heap lock */
@@ -1986,7 +1996,11 @@ static void fs_local_io_join_stopped(void) {
 }
 #endif
 
+#include "ordinary_worker_retire_fs.inc"
+
 void wang_task_drain(void) {
+    int waiting_for_ordinary = 0;
+    fs_u64 ordinary_started = 0;
     int waiting_for_retirement = 0;
     fs_u64 retirement_started = 0;
     for (;;) {
@@ -1997,9 +2011,28 @@ void wang_task_drain(void) {
         else if (fs_local_io_port != 0) working = 1;
 #endif
         fs_heap_leave();
+        FsOrdinaryReap workers = fs_ordinary_reap_one(working ? 0 : FS_ORDINARY_WAIT_MS);
+        if (workers == FS_ORDINARY_REAP_HELD) {
+            fs_ordinary_fail_drain();
+            return;
+        }
         if (working) {
+            waiting_for_ordinary = 0;
             waiting_for_retirement = 0;
+            if (workers == FS_ORDINARY_REAP_PROGRESS) continue;
+        } else if (workers == FS_ORDINARY_REAP_BUSY) {
+            if (!waiting_for_ordinary) {
+                ordinary_started = GetTickCount64();
+                waiting_for_ordinary = 1;
+            }
+            if (GetTickCount64() - ordinary_started >= 2u * FS_ORDINARY_WAIT_MS) {
+                fs_ordinary_fail_drain();
+                return;
+            }
+        } else if (workers == FS_ORDINARY_REAP_PROGRESS) {
+            continue;
         } else {
+            waiting_for_ordinary = 0;
             if (!waiting_for_retirement) {
                 retirement_started = GetTickCount64();
                 waiting_for_retirement = 1;
@@ -2009,7 +2042,8 @@ void wang_task_drain(void) {
                 /* Recheck after leaving G for OS work: a new active timer or
                  * another worker must not be skipped across that window. */
                 fs_heap_enter();
-                int empty = fs_pending_workers == 0 && fs_deadline_physically_empty_locked();
+                int empty = fs_pending_workers == 0 && fs_ordinary_physically_empty_locked() &&
+                    fs_deadline_physically_empty_locked();
 #if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
                 empty = empty && !fs_local_io_port; /* preserve the independent probe drain contract */
 #endif
@@ -2151,6 +2185,11 @@ fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
 enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
 
 static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
+    /* Healthy long-running roots also retire old leases at admissions.
+     * Never block another worker or apply backpressure on a polling timeout. */
+    for (int i = 0; i < FS_ORDINARY_REAP_BUDGET; ++i) {
+        if (fs_ordinary_reap_one(0) != FS_ORDINARY_REAP_PROGRESS) break;
+    }
     FsTaskRec *t = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (t == 0) {
         return 0;
@@ -2185,14 +2224,29 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->waiters = 0;
 
     t->registry_next = 0;
-    /* Publish the thread handle and parent ticket before completion. */
+    t->thread = 0;
+    t->ordinary = (FsOrdinaryWorkerLease){0};
+    /* Allocate the record before the OS call and publish every successful
+     * returned handle under G. The entrant also acquires G before its body. */
     fs_heap_enter();
-    t->thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)t, 0, 0);
-    if (t->thread == 0) {
+    if (fs_ordinary_last_birth == ~(fs_u64)0 || fs_ordinary_debt == ~(fs_size_t)0) {
         fs_heap_leave();
         wang_rt_free(t);
         return 0;
     }
+    t->ordinary.birth = ++fs_ordinary_last_birth;
+    fs_dword tid = 0;
+    fs_handle thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)t, 0, &tid);
+    if (!thread) {
+        fs_heap_leave();
+        wang_rt_free(t);
+        return 0; /* no OS handle transferred; unchanged caller ownership */
+    }
+    t->ordinary.thread = thread;
+    t->ordinary.tid = tid;
+    t->ordinary.phase = FS_ORDINARY_LEASE_RUNNING;
+    ++fs_ordinary_debt;
+    if (!tid) fs_ordinary_fault = 1; /* ambiguous success stays owed */
     ++fs_pending_workers;
     if (!detached) {
         t->registry_next = fs_task_registry;
@@ -2486,7 +2540,7 @@ fs_i64 wang_task_join(fs_i64 h) {
         }
     }
     fs_heap_leave();
-    /* The trampoline owns the OS handle; multiple joiners only read state. */
+    /* Join is logical. Multiple waiters never claim the OS worker lease. */
     for (;;) {
         fs_heap_enter();
         int done = t->done;
@@ -2562,6 +2616,14 @@ fs_i64 wang_task_record_panic(const char *ptr, fs_i64 len) {
 
 static fs_dword fs_task_tramp(fs_ptr raw) {
     FsTaskRec *t = (FsTaskRec *)raw;
+    fs_dword tid = GetCurrentThreadId();
+    fs_heap_enter();
+    fs_u64 birth = t->ordinary.birth;
+    int admitted = tid && birth && t->ordinary.tid == tid && t->ordinary.thread &&
+        t->ordinary.phase == FS_ORDINARY_LEASE_RUNNING;
+    if (!admitted) fs_ordinary_fault = 1;
+    fs_heap_leave();
+    if (!admitted) return 0; /* no user execution or fabricated logical completion */
     if (fs_task_tls != 0xFFFFFFFFu) {
         TlsSetValue(fs_task_tls, (fs_ptr)t);
     }
@@ -2571,16 +2633,16 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     }
     FsResume *ready = 0;
     fs_heap_enter();
-    CloseHandle(t->thread);
-    t->thread = 0;
     fs_task_finish(t, &ready);
     if (t->detached) {
         wang_rt_free(t->ctx);
-        wang_rt_free(t);
+        t->ctx = 0;
+        /* The worker's embedded lease remains live until a real OS signal. */
     }
     --fs_pending_workers;
     fs_heap_leave();
     fs_dispatch_resumes(ready);
+    fs_ordinary_publish_tail(t, birth, tid);
     return 0;
 }
 

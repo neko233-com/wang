@@ -1,0 +1,19 @@
+fn handled(mark: Arc<int64>) {
+    Assert(mark.Get() == 41);
+    Io.Println("handled");
+}
+
+fn detached() {
+    Io.Println("detached");
+}
+
+fn main() {
+    let word: int64 = 41;
+    let shared: Arc<int64> = Arc.New(word);
+    let saved_claims = shared.StrongCount();
+    let task = Task.Launch(handled, shared);
+    Assert(task.Join() && task.Join() && task.IsCompleted());
+    Assert(shared.StrongCount() == saved_claims && shared.Get() == 41);
+    Io.Println("joined");
+    wang detached();
+}
