@@ -1,0 +1,67 @@
+import fs;
+import os;
+
+// Each run owns a new directory. Refuse to reuse an existing one.
+fn save() {
+    fs.mkdir("save slots");
+    let parent = "save slots/chapters/slot 1";
+    let target = parent + "/checkpoint.txt";
+    fs.write_text_atomic(target, "previous checkpoint");
+    AssertEq(fs.read_text(target), "previous checkpoint");
+    fs.write_text(target + ".tmp-00", "neighbor");
+    fs.write_text_atomic(target, "");
+    AssertEq(fs.read_text(target), "");
+
+    var block = "x";
+    for i in 0..16 {
+        block = block + block;
+    }
+    let text = block + "\0存档🙂\n";
+    fs.write_text_atomic(target, text);
+    AssertEq(fs.read_text(target), text);
+    AssertEq(fs.read_text(target + ".tmp-00"), "neighbor");
+
+    let folder = parent + "/locked";
+    fs.mkdir(folder);
+    fs.write_text(folder + "/kept.txt", "unchanged");
+    let result = Sys.FsWriteTextAtomic(folder, "not a directory");
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    Assert(Json.AsString(Json.Get(result, "kind")) != "");
+    Assert(Json.AsString(Json.Get(result, "message")) != "");
+    AssertEq(Json.AsString(Json.Get(result, "path")), folder);
+    AssertEq(fs.read_text(folder + "/kept.txt"), "unchanged");
+    Io.Println("atomic save: ok");
+}
+
+// Win64-only selector: occupy the finite staging namespace with our own files.
+fn occupied() {
+    fs.mkdir("occupied");
+    let target = "occupied/checkpoint.txt";
+    fs.write_text(target, "live");
+    let digits = "0123456789abcdef";
+    for i in 0..16 {
+        let digit = digits.Substr(i as int32, 1);
+        fs.write_text(target + ".tmp-0" + digit, "neighbor-" + digit);
+    }
+    let result = Sys.FsWriteTextAtomic(target, "not committed");
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), "AlreadyExists");
+    AssertEq(Json.AsString(Json.Get(result, "path")), target);
+    AssertEq(fs.read_text(target), "live");
+    for i in 0..16 {
+        let digit = digits.Substr(i as int32, 1);
+        AssertEq(fs.read_text(target + ".tmp-0" + digit), "neighbor-" + digit);
+    }
+    Io.Println("atomic occupied: ok");
+}
+
+fn main() {
+    let args = os.args();
+    if (args.Len() == 0) {
+        save();
+        return;
+    }
+    AssertEq(args.Len(), 1);
+    AssertEq(args.Get(0), "occupied");
+    occupied();
+}

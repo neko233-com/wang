@@ -5125,6 +5125,118 @@ slot_t wang_win_exec(int64_t op, slot_t a, slot_t b, slot_t c) {
     return t_sys_exec(a, b, c);
 }
 
+/* Win64 FILE_RENAME_INFO for FileRenameInfo (3). The first byte of the
+ * DWORD union is ReplaceIfExists; the name length is in bytes, without NUL. */
+typedef struct TSysRenameInfo {
+    unsigned long replace;
+    void *root;
+    unsigned long bytes;
+    TWide name[T_SYS_PATH];
+} TSysRenameInfo;
+
+extern int AreFileApisANSI(void);
+extern int FlushFileBuffers(void *h);
+extern int SetFileInformationByHandle(void *h, int kind, void *info, unsigned long size);
+
+/* This is the already-resolved *A path. Do not reinterpret it as UTF-8.
+ * Require an exact round trip and reject a separator hidden in a DBCS unit
+ * before using byte offsets to create any missing parents. */
+static int t_sys_rename_target(const char *path, int n, TSysRenameInfo *info, char *stage) {
+    unsigned int cp = AreFileApisANSI() ? 0u /* CP_ACP */ : 1u /* CP_OEMCP */;
+    t_zero(info, sizeof(*info));
+    int count = MultiByteToWideChar(cp, 8 /* MB_ERR_INVALID_CHARS */, path, n,
+                                    info->name, T_SYS_PATH - 1);
+    if (count <= 0 || WideCharToMultiByte(cp, 0, info->name, count, stage,
+                                          T_SYS_PATH - 1, 0, 0) != n) return 0;
+    int separators = 0;
+    for (int i = 0; i < n; ++i) {
+        if (stage[i] != path[i]) return 0;
+        if (stage[i] == '\\') ++separators;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (info->name[i] == '\\') --separators;
+    }
+    if (separators != 0) return 0;
+    stage[n] = 0;
+    info->replace = 1;
+    info->bytes = (unsigned long)(count * sizeof(TWide));
+    return 1;
+}
+
+/* A name is not proof of ownership. Mark only this new file for deletion
+ * while its exclusive handle is still open. Never unlink a path on failure. */
+static slot_t t_sys_abort_atomic(void *h, const char *raw, unsigned long cause) {
+    unsigned char remove = 1; /* FILE_DISPOSITION_INFO.DeleteFile */
+    int marked = SetFileInformationByHandle(h, 4 /* FileDispositionInfo */, &remove, sizeof(remove));
+    int closed = CloseHandle(h);
+    const char *message = marked && closed ? "atomic replacement failed"
+        : "atomic replacement failed; staging cleanup uncertain";
+    return t_sys_err(t_sys_kind_of_error(cause), message, raw);
+}
+
+/* Only after the ordinary write capability, root and reparse checks. */
+static slot_t t_sys_write_atomic(const char *raw, const char *path, const char *text, int64_t size) {
+    TSysRenameInfo target;
+    char stage[T_SYS_PATH];
+    int64_t n = t_sys_len(path);
+    int64_t root = t_sys_len(t_sys_root_ptr());
+    if (n <= root + 1 || path[root] != '\\' || n + 7 >= T_SYS_PATH ||
+        !t_sys_rename_target(path, (int)n, &target, stage)) {
+        return t_sys_err("InvalidPath", "invalid atomic destination or staging path", raw);
+    }
+
+    for (int64_t i = root + 1; i < n; ++i) {
+        if (stage[i] != '\\') continue;
+        stage[i] = 0;
+        unsigned long attrs = GetFileAttributesA(stage);
+        if (attrs == T_INVALID_ATTRIBUTES) {
+            unsigned long cause = GetLastError();
+            if (cause != 2 && cause != 3)
+                return t_sys_err(t_sys_kind_of_error(cause), "cannot inspect atomic parent", raw);
+            if (!CreateDirectoryA(stage, 0)) return t_sys_io_err(raw);
+            attrs = GetFileAttributesA(stage);
+            if (attrs == T_INVALID_ATTRIBUTES) return t_sys_io_err(raw);
+        }
+        if (attrs & T_FILE_ATTRIBUTE_REPARSE)
+            return t_sys_err("SandboxViolation", "cannot follow a sandbox redirect", raw);
+        if (!(attrs & T_FILE_ATTRIBUTE_DIRECTORY))
+            return t_sys_err("InvalidPath", "atomic parent is not a directory", raw);
+        stage[i] = '\\';
+    }
+
+    t_sys_copy(stage + n, T_SYS_PATH - n, ".tmp-00");
+    void *h = 0;
+    for (int i = 0; i < 16; ++i) {
+        stage[n + 6] = "0123456789abcdef"[i];
+        h = CreateFileA(stage, 0x40010000ul /* GENERIC_WRITE | DELETE */, 0, 0,
+                        1ul /* CREATE_NEW */, 0x80ul, 0);
+        if (h && h != (void *)(intptr_t)-1) break;
+        unsigned long cause = GetLastError();
+        if (cause != 80 && cause != 183)
+            return t_sys_err(t_sys_kind_of_error(cause), "cannot stage atomic write", raw);
+        h = 0;
+    }
+    if (!h) return t_sys_err("AlreadyExists", "atomic staging names occupied", raw);
+
+    for (int64_t pos = 0; pos < size; ) {
+        unsigned long chunk = size - pos > 65536 ? 65536ul : (unsigned long)(size - pos);
+        unsigned long wrote = 0;
+        if (!WriteFile(h, text + pos, chunk, &wrote, 0))
+            return t_sys_abort_atomic(h, raw, GetLastError());
+        if (!wrote || wrote > chunk)
+            return t_sys_abort_atomic(h, raw, 29 /* ERROR_WRITE_FAULT */);
+        pos += wrote;
+    }
+    if (!FlushFileBuffers(h)) return t_sys_abort_atomic(h, raw, GetLastError());
+    if (!SetFileInformationByHandle(h, 3 /* FileRenameInfo */, &target, sizeof(target)))
+        return t_sys_abort_atomic(h, raw, GetLastError());
+
+    /* Committed: a cleanup error must not erase or retry the replacement. */
+    if (!CloseHandle(h))
+        return t_sys_err("IoError", "atomic replacement committed; close failed", raw);
+    return t_sys_ok(0);
+}
+
 slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
     char path[T_SYS_PATH];
     slot_t err = 0;
@@ -5211,6 +5323,8 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (cap_err != 0) {
                 return cap_err;
             }
+            if (op == T_SYS_FS_WRITE_TEXT_ATOMIC && sa && sa->len != (t_u64)t_sys_len(raw))
+                return t_sys_err("InvalidPath", "atomic destination contains NUL", "");
             if (t_sys_resolve(raw, path, &err) != 0) {
                 return err;
             }
@@ -5230,39 +5344,7 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             const char *text = sb != 0 ? sb->data : "";
             int64_t tn = sb != 0 ? (int64_t)sb->len : 0;
             if (op == T_SYS_FS_WRITE_TEXT_ATOMIC) {
-                static char tmp_path[T_SYS_PATH];
-                t_sys_copy(tmp_path, T_SYS_PATH, path);
-                int64_t at = t_sys_len(tmp_path);
-                char suffix[32];
-                int64_t s = 0;
-                suffix[s++] = '.';
-                suffix[s++] = 't';
-                suffix[s++] = 'm';
-                suffix[s++] = 'p';
-                suffix[s++] = '-';
-                int64_t id = t_sys_next_id++;
-                char digits[24];
-                int64_t d = 0;
-                if (id == 0) {
-                    digits[d++] = '0';
-                }
-                while (id > 0) {
-                    digits[d++] = (char)('0' + (id % 10));
-                    id /= 10;
-                }
-                while (d > 0) {
-                    suffix[s++] = digits[--d];
-                }
-                suffix[s] = 0;
-                t_sys_copy(tmp_path + at, T_SYS_PATH - at, suffix);
-                if (t_sys_write_all(tmp_path, text, tn, 0) != 0) {
-                    return t_sys_io_err(raw);
-                }
-                if (!MoveFileExA(tmp_path, path, 1ul)) {
-                    DeleteFileA(tmp_path);
-                    return t_sys_io_err(raw);
-                }
-                return t_sys_ok(0);
+                return t_sys_write_atomic(raw, path, text, tn);
             }
             int append = op == T_SYS_FS_APPEND_TEXT;
             if (t_sys_write_all(path, text, tn, append) != 0) {

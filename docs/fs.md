@@ -102,7 +102,11 @@ fn main() {
 | `write_bytes` | `(path: string, hex: string) -> void` | 覆盖写 hex 解码后的字节（旧 hex 通路，保留兼容） |
 | `write_byte_buf` | `(path: string, data: byte[]) -> void` | 覆盖写原始字节序列 |
 | `append_text` | `(path: string, text: string) -> void` | 追加文本 |
-| `write_text_atomic` | `(path: string, text: string) -> void` | 同目录临时文件 + rename 覆盖；中断不留损坏目标 |
+| `write_text_atomic` | `(path: string, text: string) -> void` | 在同目录独占暂存，写全并刷新后再替换目标 |
+
+**Windows x64 自链接程序。** 在现有权限和路径检查通过后，此操作会在根内补建缺失的父目录。目标文件名后追加 `.tmp-00` 至 `.tmp-0f`，逐个尝试独占新建；16 个普通文件均已占用时返回 `AlreadyExists`，不会截断旧目标或旁文件。沿用当前 Windows 文件 API 的代码页与路径上限；路径必须能够无损转换且有空间容纳后缀。文本按 UTF-8 字节写入，空串会清空旧内容，正文中的 NUL 不结束写入。
+
+`Sys.FsWriteTextAtomic` 返回错误信封；`fs.write_text_atomic` 遇错抛出运行时错误。按同一暂存句柄改名成功才算提交。提交前写入、刷新或改名失败时，旧目标不变，只尝试通过该句柄清理暂存，不回滚已建父目录。清理本身失败时首个错误类别不变，`staging cleanup uncertain` 表示可能残留暂存文件。若收到 `[IoError] atomic replacement committed; close failed`，替换已发生，请先核对实际存档，勿直接重试。以上不保证掉电恢复或并发改动路径时的安全。见[定向验收范围](../openspec/changes/commit-win64-atomic-text/validation.md)。
 
 ### 流式
 
