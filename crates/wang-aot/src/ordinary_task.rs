@@ -8,6 +8,9 @@ use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::ir::{executable_body, Call, CallTarget, Statement};
 use wang_core::types::{IntTy, Type};
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod worker_proof;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CaptureOwner {
     Scalar,
