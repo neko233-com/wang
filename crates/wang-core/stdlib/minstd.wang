@@ -43,6 +43,7 @@ pub struct Draw {
 
 // Only a complete bucket range is accepted. A failed attempt commits no
 // step: retry with a larger budget from the same checkpoint, not a new seed.
+@Deterministic
 pub fn draw_below(state: int32, bound: int32, budget: int32) -> Draw {
     if (state < 1 || state > 2147483646 || bound < 1 || bound > 2147483646 || budget < 1 || budget > 64) {
         return new Draw { state: state, index: -1, consumed: 0 };

@@ -301,3 +301,111 @@ fn no_panic_float_divrem_does_not_widen_other_numeric_proofs() {
         assert!(error.message.contains(reason), "{error:?}");
     }
 }
+
+#[test]
+fn deterministic_int_record_follows_the_checked_module_and_all_signed_results() {
+    let entry = r#"
+        import "tile.wang" as tiles;
+        class Draw { x: int32; }
+        @Deterministic fn choose(seed: int32) -> tiles.Draw {
+            let sample = tiles.build_tile(seed as int64);
+            return sample;
+        }
+        @Deterministic fn position(seed: int32) -> int64 {
+            return choose(seed).x as int64;
+        }
+        fn main() {}
+    "#;
+    let helper = r#"
+        pub struct Draw { x: int32; y: int32; z: int32; id: int32; }
+        pub fn build_tile(seed: int64) -> Draw {
+            return new Draw { id: 1, z: 0, x: seed as int32, y: -7 };
+        }
+    "#;
+    build_sources("main.wang", &[
+        ("main.wang".into(), entry.into()),
+        ("tile.wang".into(), helper.into()),
+    ]).expect("checked imported int32 value, not the local class with the same name");
+}
+
+#[test]
+fn deterministic_int_record_checks_unread_fields_cast_inputs_and_producers() {
+    for (body, cause) in [
+        (
+            "let p = new Pair { x: 1, y: Time.NowMs() as int32 }; return p.x;",
+            "Time.NowMs",
+        ),
+        ("return source().x;", "Io.Println"),
+        ("return tick() as int32;", "Time.NowMs"),
+        ("return hidden;", "global access"),
+    ] {
+        let source = format!(r#"
+            struct Pair {{ x: int32; y: int32; }}
+            var hidden: int32 = 3;
+            fn source() -> Pair {{ Io.Println(0); return new Pair {{ x: 1, y: 2 }}; }}
+            fn tick() -> int64 {{ return Time.NowMs(); }}
+            @Deterministic fn choose() -> int32 {{ {body} }}
+        "#);
+        let error = reject(&source, "E_EFFECT_UNPROVEN");
+        assert!(error.message.contains(cause), "{source}: {error:?}");
+        assert_eq!(error.span.unwrap().start as usize, source.find("@Deterministic").unwrap());
+    }
+}
+
+#[test]
+fn deterministic_int_record_keeps_references_nested_values_and_parameters_out() {
+    for source in [
+        "class P { x: int32; } @Deterministic fn f() -> P { return new P { x: 1 }; }",
+        "struct P { x: float32; } @Deterministic fn f() -> P { return new P { x: 1.0 }; }",
+        "struct P { x: uint32; } @Deterministic fn f() -> P { return new P { x: 1 }; }",
+        "struct P { x: int32; } struct N { p: P; } @Deterministic fn f() -> N { return new N { p: new P { x: 1 } }; }",
+        "struct P { x: int32; } @Deterministic fn f(p: P) -> int32 { return p.x; }",
+    ] {
+        reject(source, "E_EFFECT_UNPROVEN");
+    }
+    let entry = r#"
+        import "alias.wang" as other;
+        struct Draw { x: int32; }
+        @Deterministic fn choose() -> int32 { return other.sample().x; }
+        fn main() {}
+    "#;
+    let helper = "pub class Draw { x: int32; } pub fn sample() -> Draw { return new Draw { x: 9 }; }";
+    let errors = build_sources("main.wang", &[
+        ("main.wang".into(), entry.into()),
+        ("alias.wang".into(), helper.into()),
+    ]).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code.as_deref(), Some("E_EFFECT_UNPROVEN"));
+    assert!(errors[0].message.contains("unverified record field owner"), "{errors:?}");
+
+    // Field writes fail in the ordinary checker before an effect is proved.
+    let write = r#"
+        struct P { n: int32; }
+        @Deterministic fn change() { var v = new P { n: 1 }; v.n = 4; }
+        fn main() {}
+    "#;
+    let errors = build_sources("main.wang", &[("main.wang".into(), write.into())]).unwrap_err();
+    assert!(errors.iter().any(|d| d.message.contains("readonly")), "{errors:?}");
+}
+
+#[test]
+fn deterministic_int_record_does_not_expand_casts_or_other_effects() {
+    for source in [
+        "@Deterministic fn f(x: bool) -> int32 { return x as int32; }",
+        "@Deterministic fn f(x: int16) -> int32 { return x as int32; }",
+        "@Deterministic fn f(x: uint32) -> int64 { return x as int64; }",
+        "@Deterministic fn f(x: int32) -> float64 { return x as float64; }",
+        "@Deterministic fn f(x: int32) -> int64 { return x as int16; }",
+        "@Deterministic fn f(x: int32) -> int64 { return (x as int16) as int64; }",
+    ] {
+        reject(source, "E_EFFECT_UNPROVEN");
+    }
+    for effect in ["NoAlloc", "Pure", "NoPanic", "NoBlock"] {
+        let cast = format!("@{effect} fn f(n: int32) -> int64 {{ return n as int64; }}");
+        reject(&cast, "E_EFFECT_UNPROVEN");
+        let record = format!(
+            "struct P {{ n: int32; }} @{effect} fn f() -> P {{ return new P {{ n: 1 }}; }}"
+        );
+        reject(&record, "E_EFFECT_UNPROVEN");
+    }
+}

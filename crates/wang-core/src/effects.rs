@@ -4,10 +4,10 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::ast::{Annotation, AssignOp, BinOp, Block, Expr, ExprKind, Stmt, StrSeg, StructDecl};
-use crate::checker::{CheckedProject, FnDef, Res};
+use crate::checker::{CheckedProject, FnDef, Res, StructDef};
 use crate::ir::{Code, Float32Arithmetic, Integer, SimdEffect};
 use crate::source::{Diagnostic, SourceFile};
-use crate::types::Type;
+use crate::types::{IntTy, Type};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Effect {
@@ -19,6 +19,31 @@ enum Effect {
 }
 
 impl Effect {
+    // A by-value result is not a license for a record parameter, a reference
+    // or an allocation proof. Use the checked key, never the display name.
+    fn integer_record<'a>(self, project: &'a CheckedProject, ty: &Type) -> Option<&'a StructDef> {
+        let Type::Struct(key) = ty else { return None };
+        if self != Self::Deterministic {
+            return None;
+        }
+        let def = project.structs.get(key)?;
+        (&def.key == key
+            && def.is_value
+            && def.type_params.is_empty()
+            && def.generic_instance.is_none()
+            && def.implements.is_empty()
+            && (1..=4).contains(&def.fields.len())
+            && def.fields.iter().all(|(_, t, _)| *t == Type::Int(IntTy::I32)))
+            .then_some(def)
+    }
+
+    fn result(self, project: &CheckedProject, ty: &Type) -> Result<(), String> {
+        if self.integer_record(project, ty).is_some() {
+            return Ok(());
+        }
+        self.value(ty)
+    }
+
     fn value(self, ty: &Type) -> Result<(), String> {
         match ty {
             Type::Void
@@ -197,7 +222,7 @@ impl<'a> Pass<'a> {
         for (_, ty) in &f.params {
             effect.value(ty)?;
         }
-        effect.value(&f.ret)?;
+        effect.result(self.project, &f.ret)?;
         // Finish the AST walk before descending into callees. Stack usage is
         // bounded by the deepest body plus the call depth, not their product.
         let mut scan = Scan {
@@ -223,6 +248,20 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
+    // The final expression type may already have been widened by context.
+    // Require the checked cast width itself to match, before walking its input.
+    fn signed_cast(&self, res: &Res, input: &Expr, ty: &Type) -> bool {
+        let Res::Compute { op } = res else { return false };
+        self.effect == Effect::Deterministic
+            && op.code == Code::Cast
+            && op.integer == Integer::of(ty)
+            && matches!(
+                (self.project.types.get(input.id as usize), ty),
+                (Some(Type::Int(IntTy::I32)), Type::Int(IntTy::I64))
+                    | (Some(Type::Int(IntTy::I64)), Type::Int(IntTy::I32))
+            )
+    }
+
     fn floating_operand(&self, expr: &Expr) -> bool {
         self.project.types.get(expr.id as usize).is_some_and(Type::is_float)
     }
@@ -312,6 +351,7 @@ impl Scan<'_> {
         if let Res::Global { name, .. } = resolution {
             return Err(format!("global access `{name}`"));
         }
+        let ty = project.types.get(i).ok_or("missing expression type")?;
         match &expr.kind {
             ExprKind::Int(_)
             | ExprKind::WideInt(_)
@@ -320,6 +360,38 @@ impl Scan<'_> {
             | ExprKind::EnumVariant { .. } => {}
             ExprKind::Ident(_) if matches!(resolution, Res::None) => {}
             ExprKind::Field { .. } if matches!(resolution, Res::EnumVariant { .. }) => {}
+            ExprKind::Field { base, name }
+                if self.effect == Effect::Deterministic && matches!(resolution, Res::None) =>
+            {
+                let base_ty = project.types.get(base.id as usize).ok_or("missing field owner")?;
+                let def = self.effect.integer_record(project, base_ty)
+                    .ok_or("unverified record field owner")?;
+                if def.field_type(name) != Some(ty) {
+                    return Err("unverified record field type".into());
+                }
+                self.expr(base)?;
+            }
+            ExprKind::StructLit { fields, .. } if self.effect == Effect::Deterministic => {
+                let def = self.effect.integer_record(project, ty)
+                    .ok_or("unverified record construction")?;
+                if !matches!(resolution, Res::StructCtor { key } if key == &def.key)
+                    || fields.len() != def.fields.len()
+                {
+                    return Err("unverified record constructor".into());
+                }
+                // The checker rejects duplicate and missing fields. Scan every
+                // initializer, including fields the caller never projects.
+                for (name, value) in fields {
+                    let declared = def.field_type(name).ok_or("unknown record field")?;
+                    if project.types.get(value.id as usize) != Some(declared) {
+                        return Err("unverified record initializer type".into());
+                    }
+                    self.expr(value)?;
+                }
+            }
+            ExprKind::Cast { expr: input, .. } if self.signed_cast(resolution, input, ty) => {
+                self.expr(input)?;
+            }
             ExprKind::Str(parts) => {
                 for part in parts {
                     if let StrSeg::Expr(inner) = part {
@@ -398,7 +470,6 @@ impl Scan<'_> {
             | ExprKind::Match { .. }
             | ExprKind::Cast { .. } => return Err("unverified index, range, match or cast".into()),
         }
-        self.effect
-            .value(project.types.get(i).ok_or("missing expression type")?)
+        self.effect.result(project, ty)
     }
 }
