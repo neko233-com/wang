@@ -6,6 +6,6 @@
 
 ## 2. Focused acceptance on Windows x64 MSVC
 
-- [ ] 2.1 运行 `cargo test --locked --offline -j 2 -p wang-cli --test compound_numbers -- --nocapture --test-threads=1`，记录真实 CLI、冷归档、PE、输出摘要和子进程退出。受控私有目标，默认运行时，无后端覆盖。
-- [ ] 2.2 运行 `openspec validate check-compound-number-operands --strict` 和 `openspec validate type-system-generics --type spec --strict`；仅验变更与对应规范。
-- [ ] 2.3 根据经过核验的实际范围补证，列明未覆盖项。
+- [x] 2.1 运行 `cargo test --locked --offline -j 2 -p wang-cli --test compound_numbers --message-format=json-render-diagnostics -- --nocapture --test-threads=1`，记录真实 CLI、冷归档、PE、输出摘要和子进程退出。受控私有目标，默认运行时，无后端覆盖。
+- [x] 2.2 运行 `openspec validate check-compound-number-operands --strict` 和 `openspec validate type-system-generics --type spec --strict`；仅验变更与对应规范。
+- [x] 2.3 记录[核验结果及未覆盖项](verification.md)。
