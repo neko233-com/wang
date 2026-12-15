@@ -948,3 +948,7 @@
 ### W94 · Foshan / Windows x64
 
 [W94 本机证据](docs/windows-w94-validation.md)：普通整型列表的受检局部增长、别名、参数求值顺序与释放；五项 Rust、三路 15 字节对照、独立原生退出存活 0。实际首次构建缓存失败及相关门禁拒绝独立保留；不作正式 Windows 签收。
+
+### W95 · Foshan / Windows x64
+
+[W95 本机证据](docs/windows-w95-validation.md)：全局 `ptr` 显式初始化与四路浮点窗口分别实现源码、冷 ABI2 与独立 Win64 PE 一致；实际保留先前编译遗漏和不合法夹具的失败，只修复并补验受影响路径。未做全量、安装或跨平台签收。

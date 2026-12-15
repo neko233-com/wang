@@ -103,6 +103,14 @@ Io.Println(samples.Get(1));
 
 重叠时效果等同于从调用前的源读取，目标之外不改变。复制的是现有 binary32 位，包括符号零、次正规数与已规范化的 NaN；长度、容量和词法借用不变，操作本身不分配临时存储。子窗口活动时仍不能使用父窗口。该操作不替代跨所有者的 `CopyFrom`，也不提供裸地址、通用视图或跨任务共享。见[验证方案](../openspec/changes/copy-within-checked-packed-window/verification.md)。
 
+## 一次读写四个浮点元素
+
+活动的 `PackedRead<float32>` 可调用 `Load4(offset: int32) -> float32x4`；活动的独占 `PackedWrite<float32>` 可调用 `Store4(offset: int32, packet: float32x4)`。偏移相对于窗口，以元素计。两个操作均要求 `Simd` 获准，不替代已有的 `Bytes` 和 `List` 能力。
+
+先从左到右将实参各求值一次，再重新取得该次借用对应的实际存储。四个连续位置必须同时在窗口和所属列表已初始化长度内。否则走原有窗口越界错误，不接触任何一槽；之前的参数副作用不回退。位置按下标增序对应各 lane。写入沿用标量的 binary32 NaN 规范化，其他位型（含正负零）不变，也不更改长度或容量。
+
+受检 Windows x64 原生路径以一次不要求对齐的四路内存读或写完成访问，不暴露后备地址。此范围不包括其他元素类型、普通列表、裸地址、异步借用或公开 ABI。见[正常样本](../tests/fixtures/checked-packed-float32-packets.wang)与[Windows 局部验收](windows-w95-validation.md)。
+
 ## 局部有符号行号与无符号标记
 
 用 `List.NewPackedInt32(capacity)` 或 `List.NewPackedUInt32(capacity)` 和明确的 `PackedList<int32>` 或 `PackedList<uint32>` 创建所有者。读写窗口必须使用相同的元素类型。字段按既有四字节小端槽保存；`int32` 读出时保留符号，`uint32` 保留高位而不变成负数。它们不经过浮点转换，原有 float32 数值规则不变。
