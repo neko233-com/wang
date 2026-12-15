@@ -1,0 +1,53 @@
+fn gate(approved: bool) -> int64 {
+    if (approved) {
+        return 17;
+    }
+    Panic("checked-helper-denied");
+    return 0;
+}
+
+fn late_operand() -> int64 {
+    Io.Println("later operand");
+    return 23;
+}
+
+fn consume(first: int64, second: int64) {
+    Io.Println("both operands consumed");
+}
+
+fn worker(approved: bool) {
+    let seed: int64 = 11;
+    let before: Arc<int64> = Arc.New(seed);
+    consume(gate(approved), late_operand());
+    let after: Arc<int64> = Arc.New(seed);
+    Io.Println("worker completed");
+}
+
+fn fail_with_owned_value() {
+    let seed: int64 = 41;
+    let before: Arc<int64> = Arc.New(seed);
+    consume(gate(false), late_operand());
+    Io.Println("linked worker must not resume");
+}
+
+fn scoped_parent() {
+    let task = Task.LaunchScoped(fail_with_owned_value);
+    Assert(!task.Join());
+    Assert(task.IsDone() && task.IsFailed() && !task.IsCancelled());
+}
+
+fn main() {
+    let unlinked = Task.Launch(worker, false);
+    Assert(!unlinked.Join());
+    Assert(unlinked.IsDone() && unlinked.IsFailed() && !unlinked.IsCancelled());
+    Io.Println("unlinked helper failure");
+
+    let linked = Task.Launch(scoped_parent);
+    Assert(!linked.Join());
+    Assert(linked.IsDone() && linked.IsFailed() && !linked.IsCancelled());
+    Io.Println("linked helper failure");
+
+    let success = Task.Launch(worker, true);
+    Assert(success.Join() && success.IsCompleted());
+    Io.Println("caller continued");
+}

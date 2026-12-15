@@ -4,66 +4,152 @@ use crate::ast::{Expr, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::ir::{executable_body, Body, Call, CallTarget, Statement};
 use crate::types::{IntTy, Type};
+use std::collections::BTreeSet;
 
-pub(crate) fn check(project: &CheckedProject, worker: &FnDef) -> bool {
-    let shape = match worker.params.as_slice() {
-        [] => true,
-        [(_, Type::Bool)] => worker.mutable_params.is_empty() && worker.take_params.is_empty(),
-        _ => false,
+// One small, acyclic direct graph; never turn helper analysis into an
+// unbounded compile-time walk. These are proof budgets, not runtime limits.
+const MAX_DEPTH: usize = 16;
+const MAX_FRAMES: usize = 64;
+const MAX_NODES: usize = 4096;
+
+pub(crate) fn check(project: &CheckedProject, worker: &FnDef) -> Option<BTreeSet<String>> {
+    let mut graph = Graph {
+        project,
+        active: BTreeSet::new(),
+        proved: BTreeSet::new(),
+        remaining: MAX_NODES,
+        failure_site: false,
     };
-    if worker.ret != Type::Void || !shape || worker.is_async
-        || worker.is_extern || worker.is_specialization_template()
-        || !worker.type_params.is_empty() || worker.generic_instance.is_some()
-    {
-        return false;
+    if !graph.frame(worker, true) || !graph.failure_site {
+        return None;
     }
-    let Ok(Some(body)) = executable_body(project, worker) else { return false };
-    let mut failure_site = false;
-    block(project, body, &mut failure_site) && failure_site
-        && crate::scoped_failure::checks_leaf_cleanup(project, worker)
+    // Verify the ordinary graph's cleanup with the shared scoped scanner,
+    // including any live worker Arc when a helper delivers failure. The
+    // checked grammar, not the cleanup scanner, grants new call carriers.
+    graph.proved.iter().all(|key| {
+        let f = &project.functions[key];
+        crate::scoped_failure::checks_leaf_cleanup(project, f, key == &worker.key, &graph.proved)
+    }).then_some(graph.proved)
 }
 
-fn block(project: &CheckedProject, body: &Body, failure_site: &mut bool) -> bool {
-    // Admission intentionally visits the entire body; unreachable unchecked
-    // syntax is not a way to opt a different ordinary body into this subset.
-    body.instructions.iter().all(|instruction| match &instruction.op {
-        Statement::Bind { init, .. } => {
-            scalar(project, init)
-                || (matches!(&project.types[init.id as usize], Type::Arc(inner) if **inner == Type::Int(IntTy::I64))
-                    && matches!(builtin(project, init), Some(("Arc.New", [arg])) if scalar(project, arg)))
+struct Graph<'a> {
+    project: &'a CheckedProject,
+    active: BTreeSet<String>,
+    proved: BTreeSet<String>,
+    remaining: usize,
+    failure_site: bool,
+}
+
+impl Graph<'_> {
+    fn spend(&mut self) -> bool {
+        let Some(left) = self.remaining.checked_sub(1) else { return false };
+        self.remaining = left;
+        true
+    }
+
+    fn frame(&mut self, f: &FnDef, worker: bool) -> bool {
+        if self.active.contains(&f.key) {
+            return false;
         }
-        Statement::Evaluate(expr) => match builtin(project, expr) {
-            Some(("Panic", [text])) if literal_text(text) => {
-                *failure_site = true;
-                true
+        if self.proved.contains(&f.key) {
+            return true;
+        }
+        let shape = if worker {
+            matches!(f.params.as_slice(), [] | [(_, Type::Bool)]) && f.ret == Type::Void
+        } else {
+            f.params.len() <= 4
+                && f.params.iter().all(|(_, ty)| scalar_type(ty))
+                && (f.ret == Type::Void || scalar_type(&f.ret))
+                && f.annotations.is_empty()
+        };
+        if !shape || f.is_async || f.is_extern || f.is_specialization_template()
+            || !f.type_params.is_empty() || f.generic_instance.is_some()
+            || !f.mutable_params.is_empty() || !f.take_params.is_empty()
+            || self.active.len() >= MAX_DEPTH || self.active.len() + self.proved.len() >= MAX_FRAMES
+        {
+            return false;
+        }
+        let Ok(Some(body)) = executable_body(self.project, f) else { return false };
+        self.active.insert(f.key.clone());
+        let ok = self.block(f, body, worker);
+        self.active.remove(&f.key);
+        if ok {
+            self.proved.insert(f.key.clone());
+        }
+        ok
+    }
+
+    fn block(&mut self, f: &FnDef, body: &Body, worker: bool) -> bool {
+        // Visit even unreachable source-shaped edges before a site is admitted.
+        body.instructions.iter().all(|ins| self.spend() && match &ins.op {
+            Statement::Bind { init, .. } => {
+                self.scalar(f, init, 0)
+                    || (worker && matches!(&self.project.types[init.id as usize], Type::Arc(inner) if **inner == Type::Int(IntTy::I64))
+                        && matches!(builtin(self.project, init), Some(("Arc.New", [arg])) if literal_or_local(self.project, arg)))
             }
-            Some(("Assert", [flag])) if project.types[flag.id as usize] == Type::Bool && scalar(project, flag) => {
-                *failure_site = true;
-                true
+            Statement::Evaluate(expr) => match builtin(self.project, expr) {
+                Some(("Panic", [text])) if literal_text(text) => {
+                    self.failure_site = true;
+                    true
+                }
+                Some(("Assert", [flag])) if self.project.types[flag.id as usize] == Type::Bool
+                    && self.scalar(f, flag, 0) => {
+                    self.failure_site = true;
+                    true
+                }
+                Some(("Io.Println" | "Io.Print", [text])) => literal_text(text),
+                _ => self.direct(f, expr, 0),
+            },
+            Statement::Return(None) => f.ret == Type::Void,
+            Statement::Return(Some(value)) => !worker && self.scalar(f, value, 0),
+            Statement::Branch { condition, if_true, if_false } => {
+                self.project.types[condition.id as usize] == Type::Bool && self.scalar(f, condition, 0)
+                    && self.block(f, if_true, worker)
+                    && if_false.as_ref().is_none_or(|body| self.block(f, body, worker))
             }
-            Some(("Io.Println" | "Io.Print", [text])) => literal_text(text),
+            Statement::Scope(body) => self.block(f, body, worker),
             _ => false,
-        },
-        Statement::Return(None) => true,
-        Statement::Branch { condition, if_true, if_false } => {
-            project.types[condition.id as usize] == Type::Bool && scalar(project, condition)
-                && block(project, if_true, failure_site)
-                && if_false.as_ref().is_none_or(|body| block(project, body, failure_site))
+        })
+    }
+
+    fn scalar(&mut self, f: &FnDef, e: &Expr, nesting: usize) -> bool {
+        nesting <= MAX_DEPTH && self.spend() && scalar_type(&self.project.types[e.id as usize])
+            && (literal_or_local(self.project, e) || self.direct(f, e, nesting))
+    }
+
+    fn direct(&mut self, f: &FnDef, e: &Expr, nesting: usize) -> bool {
+        let project = self.project;
+        let Some(call) = Call::lower(e, &project.resolutions[e.id as usize]) else { return false };
+        let CallTarget::Function { module, name, is_extern: false } = call.target else { return false };
+        // Same-module, spelling-resolved ordinary free calls only. No
+        // function values, extensions, alias/host callback, or FFI.
+        if module != f.module || !matches!(&e.kind, ExprKind::Call { .. }) {
+            return false;
         }
-        Statement::Scope(body) => block(project, body, failure_site),
-        _ => false,
-    })
+        let key = format!("m{module}::{name}");
+        let Some(target) = project.functions.get(&key) else { return false };
+        if target.module != module || target.name != name || target.key != key
+            || target.params.len() != call.arguments().len()
+        {
+            return false;
+        }
+        call.arguments().iter().all(|value| self.scalar(f, value, nesting + 1)) && self.frame(target, false)
+    }
 }
 
-fn scalar(project: &CheckedProject, e: &Expr) -> bool {
-    let ty = &project.types[e.id as usize];
+fn scalar_type(ty: &Type) -> bool {
     matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::LitInt(_))
+}
+
+fn literal_or_local(project: &CheckedProject, e: &Expr) -> bool {
+    scalar_type(&project.types[e.id as usize])
         && match &e.kind {
             ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::WideInt(_) => true,
             ExprKind::Ident(_) => matches!(project.resolutions[e.id as usize], Res::None),
             _ => false,
         }
 }
+
 
 fn literal_text(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Str(parts) if parts.iter().all(|part| matches!(part, StrSeg::Text(_))))
@@ -133,5 +219,53 @@ mod tests {
         }
         assert!(checked.has_nullary_checked_task_leaf(CheckedTaskLeafLink::Unlinked));
         assert!(!checked.has_nullary_checked_task_leaf(CheckedTaskLeafLink::Linked));
+    }
+
+    #[test]
+    fn ordinary_task_helper_graph_is_closed_and_separate_from_launch_workers() {
+        let source = include_str!("../../../tests/fixtures/checked-task-helper-failure.wang");
+        let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .unwrap();
+        let mut workers: Vec<_> = checked.checked_task_leaf_workers().collect();
+        workers.sort_unstable_by_key(|&(worker, _)| worker);
+        assert_eq!(workers, vec![
+            ("m0::fail_with_owned_value", CheckedTaskLeafLink::Linked),
+            ("m0::worker", CheckedTaskLeafLink::Unlinked),
+            ("m0::worker", CheckedTaskLeafLink::Unlinked),
+        ]);
+        let frames: Vec<_> = checked.checked_task_leaf_frames().collect();
+        assert_eq!(frames, vec![
+            "m0::consume", "m0::fail_with_owned_value", "m0::gate", "m0::late_operand", "m0::worker",
+        ]);
+    }
+
+    #[test]
+    fn ordinary_task_helper_proof_keeps_recursive_opaque_and_owner_helpers_legacy() {
+        let source = r#"
+            var world: int64 = 7;
+
+            fn cyclic() { Assert(false); cyclic(); }
+            fn recurse() { cyclic(); }
+
+            fn memo() -> int64 { return world; }
+            fn reads_global() { let got = memo(); Assert(false); }
+
+            fn allocate() {
+                let seed: int64 = 1;
+                let owner: Arc<int64> = Arc.New(seed);
+                Assert(false);
+            }
+            fn owns() { allocate(); }
+
+            fn main() {
+                let cycle = Task.Launch(recurse);
+                let read = Task.Launch(reads_global);
+                let owner = Task.Launch(owns);
+            }
+        "#;
+        let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .unwrap();
+        assert_eq!(checked.checked_task_leaf_workers().count(), 0);
+        assert_eq!(checked.checked_task_leaf_frames().count(), 0);
     }
 }

@@ -461,6 +461,7 @@ impl ArcTaskHandoffSite {
 pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, CheckedTaskLeafSite>,
+    checked_task_leaf_frames: std::collections::BTreeSet<String>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     arc_task_handoffs: HashMap<ExprId, ArcTaskHandoffSite>,
     byte_growth: HashMap<ExprId, crate::ownership::ByteGrowth>,
@@ -548,6 +549,13 @@ impl CheckedProject {
     /// Names used for checked return edges, not authority for any particular launch.
     pub fn checked_task_leaf_workers(&self) -> impl Iterator<Item = (&str, CheckedTaskLeafLink)> {
         self.checked_task_leaf_sites.values().map(|proof| (proof.worker.as_str(), proof.link))
+    }
+
+    /// All frames, including helpers, of the proven ordinary task graph.
+    /// Frame membership is not a launch-site or worker-ABI certificate.
+    #[doc(hidden)]
+    pub fn checked_task_leaf_frames(&self) -> impl Iterator<Item = &str> {
+        self.checked_task_leaf_frames.iter().map(String::as_str)
     }
 
     /// Keep the pre-existing hosted refusal limited to the original nullary cohort.
@@ -820,10 +828,11 @@ pub(crate) fn check_with_watch_bodies(
         if worker.params.len() != usize::from(proof.boolean.is_some()) {
             continue;
         }
-        let proved = *checked_leaves.entry(proof.worker.clone()).or_insert_with(|| {
+        let frames = checked_leaves.entry(proof.worker.clone()).or_insert_with(|| {
             crate::checked_task_leaf::check(&project, worker)
         });
-        if proved {
+        if let Some(frames) = frames {
+            project.checked_task_leaf_frames.extend(frames.iter().cloned());
             project.checked_task_leaf_sites.insert(site, proof);
         }
     }
@@ -1940,6 +1949,7 @@ impl Checker {
         CheckedProject {
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
+            checked_task_leaf_frames: std::collections::BTreeSet::new(),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             arc_task_handoffs: HashMap::new(),
             byte_growth: HashMap::new(),
