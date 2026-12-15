@@ -1,0 +1,81 @@
+import os;
+
+fn show(doc: json, key: string) {
+    let item = Json.Get(doc, key);
+    AssertEq(Json.Type(item), "string");
+    let value = Json.AsString(item);
+    AssertEq(value, item.AsString());
+    Io.Println(key + ":" + ToString(value.Len()) + ":" + Crypto.HexEncode(value));
+}
+
+fn samples() {
+    var text = "engine: wang\r\n";
+    text += "empty: \"\"\n";
+    text += "name: \"猫🙂e\u{301}\"\n";
+    text += "title: \"  a: #地图  \"\t# ignored \"quote\"\r\n";
+    text += "tab: \"A\tB\"\n";
+    text += r#"quote: "A\"B\\C\/D""# + "\n";
+    text += r#"end: "A\\""# + "\n";
+    text += r#"zeros: "A\0B\x00C\u0000D\U00000000Z""# + "\n";
+    text += r#"wide: "\xe9\u732B\U0001f642""# + "\n";
+    text += r#"marks: "\N\_\L\P\L\P""# + "\n";
+    text += r#"controls: "\a\b\t\n\v\f\r\e\ ""# + "\n";
+    text += r#"edge: "\x7f\x80\u07ff\u0800\uD7ff\uE000\U00010000\U0010FFFF""# + "\n";
+    text += r#"bom: "\uFEFF猫\uFEFF""#;
+    let doc = Yaml.Parse(text);
+    show(doc, "engine");
+    show(doc, "empty");
+    show(doc, "name");
+    show(doc, "title");
+    show(doc, "tab");
+    show(doc, "quote");
+    show(doc, "end");
+    show(doc, "zeros");
+    show(doc, "wide");
+    show(doc, "marks");
+    show(doc, "controls");
+    show(doc, "edge");
+    show(doc, "bom");
+
+    // JSON takes a surrogate pair, not YAML's eight-digit scalar escape.
+    let plain = Json.Parse(r#"{"pair":"\uD83D\uDE42","nul":"a\u0000b"}"#);
+    show(plain, "pair");
+    show(plain, "nul");
+}
+
+fn reject(text: string) {
+    let doc = Yaml.Parse("first: \"ok\"\n" + text);
+    // No part of the map may be published after the next field fails.
+    Io.Println(Json.AsString(Json.Get(doc, "first")));
+}
+
+fn main() {
+    let args = os.args();
+    if (args.Len() == 0) {
+        samples();
+        return;
+    }
+    AssertEq(args.Len(), 1);
+    let key = args.Get(0);
+    if (key == "open") {
+        reject("name: \"猫");
+    } else if (key == "escaped") {
+        reject("name: \"tail\\\"");
+    } else if (key == "suffix") {
+        reject("name: \"ok\" trailing");
+    } else if (key == "raw") {
+        reject("name: \"A\0B\"");
+    } else if (key == "surrogates") {
+        reject(r#"name: "\uD83D\uDE42""#);
+    } else if (key == "short") {
+        reject(r#"name: "\u732""#);
+    } else if (key == "range") {
+        reject(r#"name: "\U00110000""#);
+    } else if (key == "unknown") {
+        reject(r#"name: "\q""#);
+    } else if (key == "json-high") {
+        Io.Println(Json.AsString(Json.Parse(r#""\uD83D""#)));
+    } else {
+        Panic("unknown YAML quote selector");
+    }
+}
