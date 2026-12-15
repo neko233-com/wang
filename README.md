@@ -481,67 +481,9 @@ Platform compliance is a hard design constraint:
 
 ## Install
 
-Windows PowerShell's default `Restricted` policy blocks a directly-run `.ps1`
-before any line runs; bypass it for the one process only (do not change the global
-policy). Double-clicking `install.ps1` itself is blocked — use ① or ②; ③ skips the
-PowerShell script entirely.
+**Published downloads:** See [GitHub Releases](https://github.com/neko233-com/wang/releases). The published [v0.1.0](https://github.com/neko233-com/wang/releases/tag/v0.1.0) uses the former backend. Use its [version-matched guide](https://github.com/neko233-com/wang/blob/v0.1.0/README.md), and verify the package against that release's SHA256SUMS before unpacking. Its Windows x64 package is a ZIP, not an MSI.
 
-**① `install.cmd` (CMD or double-click entrypoint; Bypass is internal to the process)**
-
-```cmd
-install.cmd
-install.cmd -List
-install.cmd -Use v1.0.0
-```
-
-**② One-shot Bypass command (no pre-downloaded script required)**
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://wang.neko233.com/install.ps1 -OutFile install.ps1; .\install.ps1"
-
-# Already downloaded: run with a one-shot Bypass
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
-.\install.ps1 -List
-.\install.ps1 -Use v1.0.0
-```
-
-**③ MSI installer**
-
-Download the Release MSI for your architecture:
-`wang-1.0.0-x86_64-pc-windows-msvc.msi` (x64) or
-`wang-1.0.0-aarch64-pc-windows-msvc.msi` (ARM64, status below).
-
-Local MSI packaging does not depend on GitHub Actions. Build the CLI for x64 or
-ARM64 first, then run:
-
-```powershell
-.\scripts\build-msi.ps1 -Arch x64
-.\scripts\build-msi.ps1 -Arch arm64 -SourceDir target\aarch64-pc-windows-msvc\release
-```
-
-The script writes `dist\wang-<version>-<target>.msi`, matching `install.ps1`.
-The `SourceDir` must contain `wang.exe` and `wang_host.dll` for that architecture.
-WiX resolves from `-WixPath` / `WANG_WIX` / PATH / the dotnet tools folder / Program
-Files installs, or a portable tree under `<repo>\tools\wix*\...`. A portable .NET
-runtime can live under `<repo>\tools\dotnet*`; the script points `DOTNET_ROOT` at it
-automatically. The x64 MSI (`dist\wang-1.0.0-x86_64-pc-windows-msvc.msi`) built and
-verified via portable WiX 5.0.2 + .NET 8.0.34 on 2026-12-08: **4.84 MB**
-(5,070,848 bytes), SHA256
-`4A620BE7FEFAFA18A7A5B0A9E9FD88523415FF23DB112C160030F3ED1E4A58A1`; `msiexec /a`
-extract, extracted `wang.exe --version` → `wang 1.0.0`, `hello wang, total = 10`.
-ARM64 MSI (`dist\wang-1.0.0-aarch64-pc-windows-msvc.msi`, **4.46 MB** / 4,673,536
-bytes, SHA256 `19B3E5B4061D4601DFB03B1100BB621118C8C37AEBA8C02013B8D355F8E5F295`)
-was built with a portable LLVM 19.1.7 (no admin); `msiexec /a` extract succeeds and
-the PE header is `Machine = 0xAA64` (ARM64), Subsystem 3. It was **not executed on
-this x64 host** — runtime verification needs an ARM64 Windows machine. See
-`docs/install.md` §3.
-
-```sh
-# macOS / Linux
-curl -fsSL https://wang.neko233.com/install.sh | sh
-curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --list
-curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v1.0.0
-```
+**Current development toolchain:** Build this checkout from [source](#build-from-source). 1.0.0 is not a published release. You can [package a local Windows MSI](docs/install.md#3-msi-本地出包) without GitHub Actions; the historical extraction checks there do not establish an installation, upgrade, or rollback pass for the current candidate.
 
 ## Build from source
 

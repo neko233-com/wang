@@ -3,66 +3,20 @@
 > 官网：`https://wang.neko233.com`。Release：`https://github.com/neko233-com/wang/releases`。
 > 脚本：`scripts/install.ps1`、`scripts/install.sh`；站点根目录同文件由 `scripts/build-site.ps1` 复制。
 
-## 1. Windows：三种安装方式（绕过 ExecutionPolicy）
+## 1. 公开版本
 
-Windows 默认 PowerShell 执行策略（`Restricted`）会在脚本加载前拦截直接运行的
-`.ps1`，报错形如：
+[已发布的 v0.1.0](https://github.com/neko233-com/wang/releases/tag/v0.1.0)使用旧后端。它的
+[发布资产](https://github.com/neko233-com/wang/releases/expanded_assets/v0.1.0)包含 Windows x64 ZIP、
+macOS／Linux 归档及 SHA256SUMS，没有 MSI。只使用同一 tag 的[版本说明](https://github.com/neko233-com/wang/blob/v0.1.0/README.md)、
+归档及校验表；校验所下载的确切文件后再解包。若使用发布中的安装脚本，也从同一 tag 的资产取得，不混用开发树脚本。
 
-```text
-File ...\install.ps1 cannot be loaded because running scripts is disabled on this system
-```
+## 2. 当前开发工具链
 
-这个拦截发生在脚本任何一行执行之前，脚本内部无法解除。**不要**改全局执行策略，
-用一次性 Bypass 即可，作用域仅限当前进程。
+1.0.0 是开发树的工具链版本，不是公开可下载的版本。按[主 README](../README.md#build-from-source)
+从当前提交构建。下面的 MSI 命名是本机开发打包约定，不是下载链接：
 
-> 注意：直接双击 `install.ps1` 会被 ExecutionPolicy 拦住；请用下面的 ① 或 ②，
-> ③ 是 MSI 图形/静默安装，不经过 PowerShell 脚本。
-
-### 方式 ①：`install.cmd`（双击或 CMD 入口）
-
-随仓库 / 发布包附带的 `install.cmd`，内部固定以
-`powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1` 启动：
-
-```cmd
-install.cmd
-install.cmd -List
-install.cmd -Use v1.0.0
-```
-
-### 方式 ②：一行 Bypass 命令（无需先下载脚本）
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://wang.neko233.com/install.ps1 -OutFile install.ps1; .\install.ps1"
-```
-
-已下载脚本也可用一次性 Bypass 执行：
-
-```powershell
-irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-### 方式 ③：MSI 安装包
-
-从 Release 下载对应架构的 MSI 直接安装：
-
-- `wang-1.0.0-x86_64-pc-windows-msvc.msi`（x64）
-- `wang-1.0.0-aarch64-pc-windows-msvc.msi`（ARM64，出包状态见第 3 节）
-
-> 说明：`install.ps1` 顶部有策略自检；若当前 shell 策略为 `Restricted` /
-> `AllSigned` 且脚本被放行加载过，会直接打印上面可复制的 Bypass 命令。
-> 注意：策略在加载阶段就拦截时，自检代码本身不会执行，这种情况请用方式 ①/②。
-
-## 2. Release 资产命名
-
-- `wang-<version>-x86_64-pc-windows-msvc.msi`
-- `wang-<version>-aarch64-pc-windows-msvc.msi`（ARM64，见第 5 节状态）
-- `wang-<version>-x86_64-apple-darwin.tar.gz`
-- `wang-<version>-aarch64-apple-darwin.tar.gz`
-- `wang-<version>-x86_64-unknown-linux-musl.tar.gz`
-- `wang-<version>-aarch64-unknown-linux-musl.tar.gz`
-
-解压后得到单个 `wang` / `wang.exe`，无需安装运行时。Linux 为静态 musl。
+- `dist/wang-1.0.0-x86_64-pc-windows-msvc.msi`（x64）
+- `dist/wang-1.0.0-aarch64-pc-windows-msvc.msi`（ARM64）
 
 ## 3. MSI 本地出包
 
@@ -152,63 +106,25 @@ $env:DOTNET_ROOT = "<dotnet8 运行时目录>"   # 便携运行时不在仓库�
     `Microsoft.VisualStudio.Component.VC.Llvm.Clang` / `...VC.Llvm.ClangToolset`
     需提权，非管理员 `--quiet` 修改退出 5007；便携 LLVM 为免提权替代方案。
 
-MSI 安装到 `C:\Languages\wang` 并追加系统 PATH；`install.ps1` 使用同一默认路径，
-按版本目录 + `current` junction 管理，支持多版本回滚。写入 `C:\Languages` 需要
-管理员权限，或安装时用 `-Prefix` 指定其他目录。
+开发 MSI 是按机器注册，使用系统 PATH。脚本路径则管理自己的版本目录和 Windows
+current 目录联接，加入用户 PATH。两条路线的可执行文件来源不同，不要把脚本打印的绝对路径版本
+当作新开的 shell 的命令解析，也不要假定并存时会切换到想要的版本。
 
-## 4. 升级与回滚
+## 4. 升级、回滚和安装验收
 
-重复执行安装命令即升级到 latest。安装器按 GitHub Release 的 `tag_name` 选资产，
-已安装同版本时直接切换，不重复下载。
-
-回滚不删除新版本，随时可以再切回。旧版本目录是唯一事实来源，不依赖网络。
+当前开发候选尚未签收 Windows 安装、升级、卸载或回滚。在完成语言验收后，将干净环境里的
+独立 MSI 安装／卸载与脚本切换／回滚分开测试。在每次切换后重新打开 shell，记录：
 
 ```powershell
-# Windows（install.cmd 与 install.ps1 参数一致）
-.\install.ps1 -List
-.\install.ps1 -Use v1.0.0
+Get-Command wang -All | Select-Object -ExpandProperty Source
+wang --version
 ```
 
-```sh
-# macOS / Linux
-curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --list
-curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v1.0.0
-```
+用首条实际解析路径的文件哈希和匹配该版本的例子核对，不能只看安装器打印的版本。
+ARM64 模拟运行不算原生验收。历史管理性解包没有注册应用或验证正常 PATH 生命周期。
 
-## 5. 指定版本与镜像
+## 5. 校验
 
-```powershell
-.\install.ps1 -Version v1.0.0 -Mirror ghfast
-```
-
-```sh
-curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --version v1.0.0 --mirror ghfast
-```
-
-镜像值：`auto`（默认，依次尝试 GitHub / ghfast.top / gh-proxy.com）、`github`、`ghfast`、`ghproxy`。
-
-GitHub API 对匿名请求有每小时限额；CI 或共享出口可设置 `GITHUB_TOKEN`（只读即可），
-安装器会自动附带认证头。下载资产本身仍按所选镜像走。
-
-## 6. macOS / Linux
-
-```sh
-curl -fsSL https://wang.neko233.com/install.sh | sh
-```
-
-安装器默认根目录：
-
-- Windows：`C:\Languages\wang`
-- macOS / Linux：`~/.local/share/wang`
-
-每次安装进入 `versions/v<version>/`，`current` 指向当前版本；Unix 另在
-`~/.local/bin/wang` 建软链。
-
-## 7. 校验
-
-Release 附带 `SHA256SUMS`。安装器下载后校验，不匹配即中止，不切换 `current`。
-手工校验：
-
-```sh
-sha256sum -c SHA256SUMS --ignore-missing
-```
+从同一发布下载 SHA256SUMS，确认里面有实际下载的文件；缺表、缺目标文件或哈希不符，都不要解包或切换当前版本。
+Windows 可用 `Get-FileHash -Algorithm SHA256 <下载文件>`，将输出与同一发布、同名文件的完整摘要逐字核对。
+开发安装器的缺失和错误校验表应在隔离安装门禁分别验收，不把发布资产存在当作防护已验证。

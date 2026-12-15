@@ -470,61 +470,9 @@ UI 层刻意不放进 `wang-core`。同级 `../wang-gui` 的控件、事件、�
 
 ## 安装
 
-Windows 默认 `Restricted` 策略会在脚本加载前拦截直接运行的 `.ps1`；只用一次性
-Bypass，不要改全局策略。**直接双击 `install.ps1` 会被拦住**，请用 ① 或 ②；③ 不经过
-PowerShell 脚本。
+**公开下载：**看 [GitHub Releases](https://github.com/neko233-com/wang/releases)。已发布的 [v0.1.0](https://github.com/neko233-com/wang/releases/tag/v0.1.0) 使用旧后端，按[该版本的说明](https://github.com/neko233-com/wang/blob/v0.1.0/README.md)使用；先用同一发布的 SHA256SUMS 核对资产。Windows x64 公开包是 ZIP，不是 MSI。
 
-**① `install.cmd`（CMD 或双击入口；Bypass 仅限当前进程）**
-
-```cmd
-install.cmd
-install.cmd -List
-install.cmd -Use v1.0.0
-```
-
-**② 一行 Bypass 命令（无需先下载脚本）**
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://wang.neko233.com/install.ps1 -OutFile install.ps1; .\install.ps1"
-
-# 已下载脚本：一次性 Bypass 执行
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
-.\install.ps1 -List
-.\install.ps1 -Use v1.0.0
-```
-
-**③ MSI 安装包**
-
-从 Release 下载对应架构 MSI：`wang-1.0.0-x86_64-pc-windows-msvc.msi`（x64）或
-`wang-1.0.0-aarch64-pc-windows-msvc.msi`（ARM64，状态见下）。
-
-本地 MSI 打包不依赖 GitHub Actions：先构建对应架构的 CLI，再执行：
-
-```powershell
-.\scripts\build-msi.ps1 -Arch x64
-.\scripts\build-msi.ps1 -Arch arm64 -SourceDir target\aarch64-pc-windows-msvc\release
-```
-
-脚本输出 `dist\wang-<version>-<target>.msi`，与 `install.ps1` 的命名一致；`SourceDir`
-中必须有该架构的 `wang.exe` 与 `wang_host.dll`。WiX 解析顺序：`-WixPath` / `WANG_WIX`
-环境变量 / PATH / dotnet 工具目录 / Program Files 安装，或仓库内便携树
-`<repo>\tools\wix*\...`；便携 .NET 运行时放在 `<repo>\tools\dotnet*` 下时脚本自动
-设置 `DOTNET_ROOT`。2026-12-08 本机实测：x64 MSI（`dist\wang-1.0.0-x86_64-pc-windows-msvc.msi`）
-经便携 WiX 5.0.2 + .NET 8.0.34 出包并验证通过：**4.84 MB**（5,070,848 字节），
-SHA256 `4A620BE7FEFAFA18A7A5B0A9E9FD88523415FF23DB112C160030F3ED1E4A58A1`；
-`msiexec /a` 解包，解出的 `wang.exe --version` → `wang 1.0.0`，`hello wang, total = 10`。
-ARM64 MSI（`dist\wang-1.0.0-aarch64-pc-windows-msvc.msi`，**4.46 MB** / 4,673,536
-字节，SHA256 `19B3E5B4061D4601DFB03B1100BB621118C8C37AEBA8C02013B8D355F8E5F295`）
-已用便携 LLVM 19.1.7（免提权）出包；`msiexec /a` 解包成功，PE 头
-`Machine = 0xAA64`（ARM64）、Subsystem 3。本机为 x64 主机，**未执行**该 ARM64 二进制；
-运行时验证需 ARM64 Windows 机器。见 `docs/install.md` §3。
-
-```sh
-# macOS / Linux
-curl -fsSL https://wang.neko233.com/install.sh | sh
-curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --list
-curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v1.0.0
-```
+**当前开发工具链：**请[从源码构建](#从源码构建)。1.0.0 尚未公开发布；可以[在本机打包 Windows MSI](docs/install.md#3-msi-本地出包)，无需 GitHub Actions。历史解包结果不代表本候选通过安装、升级或回滚验收。
 
 ## 从源码构建
 
