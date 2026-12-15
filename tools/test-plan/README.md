@@ -6,7 +6,11 @@
 
 For local Win64 test discovery, use `wang run tools/test-plan/src/windows.wang -- [--baseline PRIOR.json] [--allow-empty] CURRENT.json`. It uses the same CLI options and planner, but admits each inventory through the Windows held-file reader before JSON parsing: at most 1 MiB (1,048,576 bytes) per input, with one extra byte only to check EOF at the exact limit. Oversized input or malformed UTF-8 returns exit 2 and a diagnostic on stderr, with no report on stdout. The regular-file limit applies independently to current and baseline. The general package entry remains available for other hosts.
 
+The checked VM uses `Bytes.IsValidUtf8` before the existing strict string conversion, so malformed text remains a normal diagnostic. This entry is qualified separately from the general package entry and from native AOT.
+
 For a focused Windows check, pad a valid inventory with ASCII spaces to exactly 1,048,576 bytes and verify its report matches the unpadded input. Add one more space and require exit 2 / `LimitExceeded` with empty stdout. Run both with that file as current and as baseline. Independently check malformed UTF-8 in a quoted file label returns `InvalidUtf8`, never a changed label.
+
+For performance evidence, measure the exact-limit two-file success as its own Windows VM run on the same machine and with byte-identical inputs. Record process creation to natural exit, both output hashes, and the no-leftover result. Compare with the previous CLI using the original source layout; do not report time from adjacent stage start timestamps as the new program runtime.
 
 ## 本地用法
 

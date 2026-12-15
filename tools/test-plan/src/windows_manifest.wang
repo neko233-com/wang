@@ -1,5 +1,4 @@
 import fs;
-import utf8;
 
 pub class Manifest {
     ok: bool;
@@ -12,9 +11,9 @@ fn refusal(kind: string) -> Manifest {
 }
 
 pub fn decode_utf8(data: bytes) -> Manifest {
-    // Bytes.AsString can substitute invalid UTF-8. A manifest must not
-    // silently change a file label or function identity during decoding.
-    if (!utf8.valid(data)) { return refusal("InvalidUtf8"); }
+    // Bytes.AsString traps on malformed UTF-8; use the allocation-free VM
+    // status check first to report a typed refusal instead of a trap.
+    if (!Bytes.IsValidUtf8(data)) { return refusal("InvalidUtf8"); }
     return new Manifest { ok: true, kind: "", value: Json.Parse(data.AsString()) };
 }
 

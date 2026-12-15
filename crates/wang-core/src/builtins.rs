@@ -3260,6 +3260,14 @@ pub fn call_builtin<H: Host>(
                     .expect("a checked optional byte has the uint8 layout"),
             ))
         }
+        "Bytes.IsValidUtf8" => {
+            let [Value::Bytes(owner)] = args.as_slice() else {
+                return Err(err(module, span, "invalid checked UTF-8 status operand"));
+            };
+            let data = owner.try_borrow()
+                .map_err(|_| err(module, span, "byte owner is still borrowed"))?;
+            Ok(Value::Bool(strict_utf8_bytes(&data).is_ok()))
+        }
         "Bytes.SnapshotUtf8Window" => {
             let [Value::Bytes(owner), Value::Int(start), Value::Int(end)] = args.as_slice() else {
                 return Err(err(module, span, "invalid checked UTF-8 snapshot operands"));
@@ -3818,12 +3826,16 @@ fn call_string_method(
     }
 }
 
+fn strict_utf8_bytes(data: &[u8]) -> Result<&str, std::str::Utf8Error> {
+    std::str::from_utf8(data)
+}
+
 fn utf8_from_bytes(
     data: &[u8],
     module: usize,
     span: Span,
 ) -> R<Value> {
-    match std::str::from_utf8(data) {
+    match strict_utf8_bytes(data) {
         Ok(s) => Ok(Value::str(s.to_string())),
         Err(e) => Err(err(
             module,

@@ -6,6 +6,12 @@ fn valid_utf8_preserves_a_discovered_identity() {
     let result = files.decode_utf8(raw);
     Assert(result.ok);
     AssertEq(Json.AsString(Json.Get(result.value, "file")), "测试.wang");
+
+    // U+FFFD supplied by the author is valid UTF-8, not a decoding error.
+    let replacement = files.decode_utf8(Crypto.HexDecodeBytes("7b2266696c65223a22efbfbd2e77616e67227d"));
+    Assert(replacement.ok);
+    let label = Json.AsString(Json.Get(replacement.value, "file"));
+    AssertEq(Crypto.HexEncode(Bytes.FromString(label)), "efbfbd2e77616e67");
 }
 
 @test
@@ -13,7 +19,10 @@ fn malformed_utf8_is_refused_before_json_or_substitution() {
     // Invalid continuation in a quoted value, then a truncated final scalar.
     let invalid = files.decode_utf8(Crypto.HexDecodeBytes("7b2266696c65223a22c328227d"));
     let truncated = files.decode_utf8(Crypto.HexDecodeBytes("7b2266696c65223a22e6b5"));
-    Assert(!invalid.ok && !truncated.ok);
+    let mixed = files.decode_utf8(Crypto.HexDecodeBytes("7b2266696c65223a22efbfbdc328227d"));
+    Assert(!invalid.ok && !truncated.ok && !mixed.ok);
+    AssertEq(mixed.kind, "InvalidUtf8");
+    AssertEq(Json.Stringify(mixed.value), "null");
     AssertEq(invalid.kind, "InvalidUtf8");
     AssertEq(truncated.kind, "InvalidUtf8");
     AssertEq(Json.Stringify(invalid.value), "null");
