@@ -782,6 +782,14 @@
 - [计时回执](openspec/changes/quiesce-failed-root-invocations/verification-direct-vm-deadline.md)的唯一新增测试证明真实活动数减少后才退账；[挂起回执](openspec/changes/quiesce-failed-root-invocations/verification-resumed-vm-frame.md)保留 PC0 一次原始通过、重复挂起的夹具调整后仅复验该项通过，不重复其它测试。默认根处理不变。[MSI 真实输入预检](openspec/changes/preflight-windows-msi-inputs/verification.md)与历史惰性头部验证互补，当前只校验同源真实输入的角色、架构和哈希，没运行任何载荷、WiX 或安装。所有这些分别留证，不把组件的局部证明当作共同执行或生产签收。
 - 当轮估算 73.33%，Windows 核心 94.14%，完整契约仍 7/25。语言／运行时／库及工具／验收文档分别加 0.37／0.33／0.23／0.21 个百分点。没有跑 GitHub Actions、整仓或其他平台。
 
+### Foshan · W69 写子窗口、Float32 SIMD 尾部、冷初始化直接接口实参
+
+- 最初共享构建在私有入口穷举分支遗漏 Fma32，实际退出 101，无新 CLI；只补显式保守拒绝后冻结 caa630a6 源码，实际新 Win64 CLI SHA 16D072F6FE782C0AE43DA86A72AF0C63887034896079C9A15B1A1986E222D1ED。新产物与实际 Core／AOT／CLI 单元及聚合依赖文件相互绑定；第一次失败缓存没有冒充产品。默认入口仍不启用私有回收。
+- 同一 CLI 实跑[独占写子窗口](openspec/changes/reborrow-packed-write-subwindows/validation.md)、[Float32 向量尾部](openspec/changes/check-simd-float32-tail-windows/verification.md)、[冷初始化直接接口实参](openspec/changes/check-fresh-initializer-arguments/verification.md)的真实源码、与松散源码隔离的 ABI 2 冷包和独立 Win64 PE，对应原始输出 124、113、6 字节完全一致。前者的三项 Core 检验独立完成；SIMD 第一次两个断言预期不符，修正测试后只重验两项，真实 AMD64 结构检查一次通过。冷初始化另外五项检查器测试通过，拒绝样本从未运行。
+- 三个定向变更严格检查最终通过；规范只重复首次缺少 SHALL 措辞的写子窗口变更及 foundation，已通过的 language-core、type-system-generics 和 distribution 没有复跑。真实独占范围未扩大，三条健康执行路线没有重跑。
+- [私有 VM 失败回收](openspec/changes/quiesce-failed-root-invocations/verification-private-vm-scope-close.md)在源错误、晚绑定和物理清理延期三例核对首错、作用域及超时，尚未接入默认公开路径。[本地离线输入](openspec/changes/select-offline-windows-release/verification.md)的 14 项与原在线校验 10 项均通过；只运行静态和惰性暂存验证，不安装、不实际激活、不改 PATH、不签名。真实 MSI 安装／卸载与真实升级回滚仍须在隔离 Windows 环境验收。
+- 当轮估算 73.59%，Windows 核心 94.60%，完整契约仍 7/25；语言／运行时／库及工具／验收和文档分别加 0.48／0.44／0.08／0.37 个百分点。只做 Windows 本机定向组，未启动 GitHub Actions、整仓回归或其他平台验证。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
