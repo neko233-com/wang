@@ -6,12 +6,14 @@ use std::{fs, path::Path};
 use sha2::{Digest, Sha256};
 
 pub const PREFIX: &str = "wang_types_input_v1_";
-pub const INPUTS: &str = include_str!("windows_types.inputs");
-
-pub fn marker(src: &Path) -> Result<String, String> {
+pub fn marker(src: &Path, list: &Path) -> Result<String, String> {
+    // Build-script binaries can be reused across checkouts. Resolve the ordered
+    // input list from this checkout at execution, not when rustc built the script.
+    println!("cargo:rerun-if-changed={}", list.display());
+    let inputs = fs::read_to_string(list).map_err(|e| format!("cannot read {}: {e}", list.display()))?;
     let mut hash = Sha256::new();
     let mut seen = std::collections::BTreeSet::new();
-    for name in INPUTS.lines() {
+    for name in inputs.lines() {
         if !name.split_once('.').is_some_and(|(stem, ext)| {
             !stem.is_empty()
                 && stem.bytes().all(|c| c.is_ascii_lowercase() || c == b'_' || c.is_ascii_digit())

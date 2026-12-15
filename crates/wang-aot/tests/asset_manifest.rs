@@ -114,28 +114,44 @@ mod windows_types;
 fn windows_types_id_uses_each_raw_file_but_not_the_checkout_path() {
     let first = Scratch::new("types-a");
     let second = Scratch::new("types-b");
-    for name in windows_types::INPUTS.lines() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let current = fs::read_to_string(manifest.join("build_support/windows_types.inputs")).unwrap();
+    let first_list = first.0.join("windows_types.inputs");
+    let second_list = second.0.join("windows_types.inputs");
+    fs::write(&first_list, &current).unwrap();
+    fs::write(&second_list, &current).unwrap();
+    for name in current.lines() {
         for root in [&first.0, &second.0] {
             fs::write(root.join(name), b"a\r\nb\0").unwrap();
         }
     }
-    let baseline = windows_types::marker(&first.0).unwrap();
-    assert_eq!(baseline, windows_types::marker(&second.0).unwrap());
-    for name in windows_types::INPUTS.lines() {
+    let baseline = windows_types::marker(&first.0, &first_list).unwrap();
+    assert_eq!(baseline, windows_types::marker(&second.0, &second_list).unwrap());
+    for name in current.lines() {
         fs::write(second.0.join(name), b"a\nb\0").unwrap();
-        assert_ne!(baseline, windows_types::marker(&second.0).unwrap(), "{name}");
+        assert_ne!(baseline, windows_types::marker(&second.0, &second_list).unwrap(), "{name}");
         fs::write(second.0.join(name), b"a\r\nb\0").unwrap();
     }
+
+    let mut reordered: Vec<_> = current.lines().collect();
+    reordered.swap(0, 1);
+    fs::write(&second_list, reordered.join("\n")).unwrap();
+    assert_ne!(baseline, windows_types::marker(&second.0, &second_list).unwrap());
+    fs::write(&second_list, &current).unwrap();
+    assert_eq!(baseline, windows_types::marker(&second.0, &second_list).unwrap());
+
     fs::remove_file(second.0.join("runtime_types.c")).unwrap();
-    assert!(windows_types::marker(&second.0).is_err());
+    assert!(windows_types::marker(&second.0, &second_list).is_err());
 }
 
 #[test]
 fn windows_types_list_covers_the_local_includes_in_this_translation_unit() {
     // The only excluded local includes are the POSIX block in runtime_types.c.
     // This is a maintenance check for the current literal includes, not a C parser.
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let listed = windows_types::INPUTS.lines().collect::<std::collections::BTreeSet<_>>();
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let src = manifest.join("src");
+    let inputs = fs::read_to_string(manifest.join("build_support/windows_types.inputs")).unwrap();
+    let listed = inputs.lines().collect::<std::collections::BTreeSet<_>>();
     let mut reachable = std::collections::BTreeSet::new();
     let mut pending = vec!["runtime_types.c".to_owned()];
     while let Some(name) = pending.pop() {

@@ -237,7 +237,8 @@ mod selflink_test {
             }
         }
         let source_marker = format!("wang_column_source_v1_{:x}", marker.finalize());
-        let types_marker = column_types::marker(&manifest.join("src")).unwrap();
+        let list = manifest.join("build_support/windows_types.inputs");
+        let types_marker = column_types::marker(&manifest.join("src"), &list).unwrap();
 
         // Exact checked fixture. The observer invokes the three internal
         // symbols directly; no global initializer may be bypassed.

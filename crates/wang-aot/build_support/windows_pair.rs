@@ -27,7 +27,9 @@ pub fn validate(assets: &Path, names: &[String]) -> Result<(), String> {
         let name = &names[index];
         let bytes = fs::read(assets.join(name)).map_err(|e| format!("{name}: {e}"))?;
         let marker = if types_asset {
-            Some(windows_types::marker(&assets.with_file_name("src"))?)
+            let src = assets.with_file_name("src");
+            let list = assets.with_file_name("build_support").join("windows_types.inputs");
+            Some(windows_types::marker(&src, &list)?)
         } else {
             None
         };
