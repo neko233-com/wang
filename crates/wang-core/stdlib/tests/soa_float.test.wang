@@ -64,9 +64,30 @@ fn only_numeric_writes_canonicalize_nan_in_storage() {
     AssertEq(column.get_bits(1), 2143289344 as uint32);
 }
 
+@test
+fn overlapping_dot_uses_pairwise_rows_without_changing_the_column() {
+    let column = soa.float32_column(6);
+    column.set(0, 1.0);
+    column.set(1, 2.0);
+    column.set(2, 3.0);
+    column.set(3, 4.0);
+    column.set(4, 5.0);
+    column.set(5, 6.0);
+    let snapshot = column.data.Slice(0, column.data.Len());
+    let answer = soa_float.dot_bits(column, 0, column, 1, 5);
+    let bits: uint32 = match (answer) {
+        Result.Ok(word) => word,
+        Result.Err(code) => code as uint32,
+    };
+    // 1*2 + 2*3 + 3*4 + 4*5 + 5*6 = 70.
+    AssertEq(bits, 0x428c_0000 as uint32);
+    AssertEq(column.data, snapshot);
+}
+
 fn main() {
     store_uses_the_existing_row_and_evaluates_arguments_once();
     both_zero_signs_subnormal_and_infinity_survive();
     only_numeric_writes_canonicalize_nan_in_storage();
+    overlapping_dot_uses_pairwise_rows_without_changing_the_column();
     Io.Println("soa float32 passed");
 }

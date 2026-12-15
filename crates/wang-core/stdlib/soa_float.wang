@@ -10,3 +10,37 @@ pub fn read(column: soa.Float32Column, row: int32) -> float32 {
 pub fn write(column: soa.Float32Column, row: int32, value: float32) {
     column.set_bits(row, Math.Float32ToBits(value));
 }
+
+fn valid_window(column: soa.Float32Column, start: int32, count: int32) -> bool {
+    if (column.rows < 0 || column.rows > 536870911) { return false; }
+    if (column.data.Len() != column.rows * 4) { return false; }
+    if (start < 0 || start > column.rows || count < 0) { return false; }
+    return count <= column.rows - start;
+}
+
+// Two read-only windows, in rows. Err: 1 negative count, 2 left, 3 right.
+// Multiply four independent pairs at once, but never reassociate the sum.
+pub fn dot_bits(left: soa.Float32Column, left_start: int32, right: soa.Float32Column, right_start: int32, count: int32) -> Result<uint32, int32> {
+    if (count < 0) { return Result.Err(1); }
+    if (!valid_window(left, left_start, count)) { return Result.Err(2); }
+    if (!valid_window(right, right_start, count)) { return Result.Err(3); }
+
+    var total: float32 = 0.0;
+    var i: int32 = 0;
+    while (count - i >= 4) {
+        let x = Simd.LoadFloat32(left.data, (left_start + i) * 4);
+        let y = Simd.LoadFloat32(right.data, (right_start + i) * 4);
+        let products = Simd.MulFloat32(x, y);
+        total = total + Simd.LaneFloat32(products, 0);
+        total = total + Simd.LaneFloat32(products, 1);
+        total = total + Simd.LaneFloat32(products, 2);
+        total = total + Simd.LaneFloat32(products, 3);
+        i += 4;
+    }
+    while (i < count) {
+        let product: float32 = read(left, left_start + i) * read(right, right_start + i);
+        total = total + product;
+        i += 1;
+    }
+    return Result.Ok(Math.Float32ToBits(total));
+}

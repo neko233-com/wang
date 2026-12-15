@@ -162,6 +162,24 @@ fn main() {
 
 有模块白名单时，在原有 `soa` 及其依赖之外，需允许 `soa_float` 和 `Math`。启用别名不改变授权；若禁止 `Math`，只导入 `soa` 继续使用原始位接口。数值读写保留正零和负零的区别；读取 NaN 不会改写原始行，但把该数值再写到另一行时得到规范 NaN。保存文件中的原始 NaN 负载请复制位型，不要绕经数值。示例和权限见[小列测试](../crates/wang-core/stdlib/tests/soa_float.test.wang)与[隔离策略](../tests/fixtures/soa-float-policy/wang.toml.in)。
 
+### 计算两段行的点积
+
+`soa_float.dot_bits(left, left_start, right, right_start, count)` 适合用一段权重给一段特征打分。两列都是 `soa.Float32Column`，起点和长度为 `int32`，单位是行而非字节。两段可以在同一列重叠。计算只读，不要在调用中途改动列数据。
+
+```wang
+// features 和 weights 已经填好。从第 8 行起取 5 个特征，权重从第 0 行起。
+let score = soa_float.dot_bits(features, 8, weights, 0, 5);
+let line: int64 = match (score) {
+    Result.Ok(bits) => bits as int64,
+    Result.Err(code) => (0 as int64) - (code as int64),
+};
+Io.Println(line);
+```
+
+返回 `Result<uint32, int32>`。成功时可用 `Math.Float32FromBits(bits)` 取数值。负长度先返回 `Err(1)`，左列存储或窗口不合法返回 `Err(2)`，右列不合法返回 `Err(3)`。起点可以等于行数，此时只能取零行。两段都通过检查才读取数据，空点积为 `Ok(0)`。示例中的负数只是用于输出错误码，API 不使用哨兵值。
+
+从正零开始，每四行用 SIMD 算四个乘积，再按 0、1、2、3 的次序逐个累加；余下 0 到 3 行用标量处理。每次乘、加都单独舍入到 binary32，不使用融合乘加，也不把四组部分和最后相加。NaN 的结果位型为 `0x7fc00000`，不改写原列。这是[这项归约](../tests/fixtures/soa-binary32-dot.wang)的运算次序约定，不承诺整个游戏跨平台确定、无分配或加速。
+
 ## 可复现的 10,000 帧粒子回放
 
 [particle_replay.wang](../examples/particle_replay.wang) 用种子 233 初始化 8 个粒子的四列 `x/y/vx/vy`，输出 `帧号:加权X:加权Y`（权重 1 到 8）。默认仍以 `1, 2, 3` 循环推进整数时间。可传一个精确的 `0`、`1` 或 `2` 作为从该周期哪个位置开始的偏移；不传就是 `0`。这是样例输入，不是运行时模式或通用时钟接口。
