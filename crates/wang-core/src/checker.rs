@@ -993,7 +993,7 @@ impl Checker {
             let params: Vec<_> = method
                 .params
                 .iter()
-                .map(|param| (param.name.clone(), self.resolve_type(&param.ty, module)))
+                .map(|param| (param.name.clone(), self.resolve_slot_type(&param.ty, module)))
                 .collect();
             let ret = method
                 .ret
@@ -1177,11 +1177,12 @@ impl Checker {
             };
             if decl.is_value
                 && !ty.is_error()
-                && !matches!(&ty, Type::Int(IntTy::I32) | Type::Float(FloatTy::F32) | Type::FixedFieldArray(_))
+                && !matches!(&ty, Type::Int(IntTy::I32) | Type::UInt(UIntTy::U32 | UIntTy::U64)
+                    | Type::Float(FloatTy::F32) | Type::FixedFieldArray(_))
                 && !self.is_record(&ty)
             {
                 self.error_code(module, field.span, "E_VALUE_LAYOUT",
-                    "value struct fields must be `int32`, `float32` or a value struct");
+                    "value struct fields must be `int32`, `uint32`, `float32`, an inline array of those, `uint64` or a value struct");
             } else if !decl.is_value && self.is_record(&ty) {
                 self.error(module, field.span, "class fields cannot contain a value struct");
             }
@@ -1815,6 +1816,21 @@ impl Checker {
         }
     }
 
+    // Error is a recovery type, not a diagnostic. Reject absence at the
+    // original type/producer before inference or erasure can hide it.
+    fn reject_void_value(&mut self, module: usize, span: Span) -> Type {
+        self.error_code(module, span, "E_VOID_VALUE",
+            "`void` produces no value; use a value or an explicit supported Option instead");
+        Type::Error
+    }
+
+    fn resolve_slot_type(&mut self, tr: &TypeRef, module: usize) -> Type {
+        match self.resolve_type(tr, module) {
+            Type::Void => self.reject_void_value(module, tr.span),
+            ty => ty,
+        }
+    }
+
     fn resolve_type_inner(&mut self, tr: &TypeRef, module: usize) -> Type {
         match &tr.kind {
             TypeRefKind::FixedArray { .. } => {
@@ -1823,7 +1839,7 @@ impl Checker {
                 Type::Error
             }
             TypeRefKind::Array(inner) => {
-                let inner_ty = self.resolve_type(inner, module);
+                let inner_ty = self.resolve_slot_type(inner, module);
                 if let Some(family) = inner_ty.inline_sum() {
                     return self.reject_sum(module, tr.span, family, "arrays");
                 }
@@ -1835,7 +1851,7 @@ impl Checker {
                     self.error(module, tr.span, "arrays cannot contain SIMD vectors (`int32x4` or `float32x4`)");
                     return Type::Error;
                 }
-                if inner_ty == Type::Void || inner_ty.is_error() {
+                if inner_ty.is_error() {
                     Type::Error
                 } else {
                     Type::Array(Box::new(inner_ty))
@@ -1870,7 +1886,7 @@ impl Checker {
                         return Type::Error;
                     }
                     let resolved: Vec<Type> =
-                        args.iter().map(|a| self.resolve_type(a, module)).collect();
+                        args.iter().map(|a| self.resolve_slot_type(a, module)).collect();
                     if let Some(family) = resolved.iter().find_map(Type::inline_sum) {
                         return self.reject_sum(module, tr.span, family, "generic containers or nested sums");
                     }
@@ -1882,7 +1898,7 @@ impl Checker {
                         self.error(module, tr.span, "SIMD vectors (`int32x4` or `float32x4`) cannot be a generic type argument");
                         return Type::Error;
                     }
-                    if resolved.iter().any(|t| t.is_error() || t == &Type::Void) {
+                    if resolved.iter().any(Type::is_error) {
                         return Type::Error;
                     }
                     return match (name.as_str(), resolved.as_slice()) {
@@ -2097,6 +2113,22 @@ impl Checker {
         }
     }
 
+    // parser/script.rs emits a single synthetic return at the end of
+    // the synthetic entry. Its span is the expression itself, without
+    // a return token. Explicit main and explicit returns never match.
+    fn is_script_echo(&self, expr: &Expr, span: Span) -> bool {
+        if self.current_module != self.entry || span != expr.span {
+            return false;
+        }
+        let Some(Item::Fn(entry)) = self.modules[self.entry].ast.items.last() else {
+            return false;
+        };
+        let Some(body) = &entry.body else { return false };
+        entry.name == "main" && body.span == entry.span
+            && matches!(body.stmts.last(), Some(Stmt::Return { value: Some(tail), span })
+                if tail.id == expr.id && *span == tail.span)
+    }
+
     fn check_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Let {
@@ -2270,6 +2302,9 @@ impl Checker {
                         self.error(self.current_module, v.span, "cannot return a value struct as `any`");
                     }
                     if self.current_ret == Type::Any {
+                        if actual == Type::Void && !self.is_script_echo(v, *span) {
+                            self.reject_void_value(self.current_module, v.span);
+                        }
                         if let Some(family) = actual.inline_sum() {
                             self.reject_sum(self.current_module, v.span, family, "erased returns");
                         }
@@ -2496,6 +2531,15 @@ impl Checker {
         self.check_expr_context(e, expected, ExprContext::Value)
     }
 
+    // Uncoerced payloads keep their concrete type, including any existing
+    // dynamic value. A function returning void is a value; a call to it isn't.
+    fn check_slot_expr(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
+        match self.check_expr(e, expected) {
+            Type::Void => self.reject_void_value(self.current_module, e.span),
+            ty => ty,
+        }
+    }
+
     fn check_expr_context(&mut self, e: &Expr, expected: Option<&Type>, context: ExprContext) -> Type {
         let actual = self.check_expr_inner(e, expected, context);
         if actual.contains_payload_enum()
@@ -2561,6 +2605,15 @@ impl Checker {
         {
             self.error_code(self.current_module, e.span, "E_FIXED_ARRAY_CONTEXT",
                 "inline array records are not supported in async bodies");
+            self.set_type(e.id, Type::Error);
+            return Type::Error;
+        }
+        if self.async_depth > 0 && matches!(&actual, Type::Struct(key)
+            if self.structs.get(key).is_some_and(|d| d.is_value
+                && d.fields.iter().any(|(_, ty, _)| matches!(ty, Type::UInt(_)))))
+        {
+            self.error_code(self.current_module, e.span, "E_VALUE_LAYOUT",
+                "unsigned value records are not supported in async bodies");
             self.set_type(e.id, Type::Error);
             return Type::Error;
         }
@@ -2913,7 +2966,7 @@ impl Checker {
                         "cannot infer the type of an empty array; add a type annotation",
                     );
                     Type::Error
-                } else if elem_ty == Type::Void || elem_ty.is_error() {
+                } else if elem_ty.is_error() {
                     Type::Error
                 } else if is_list {
                     Type::List(Box::new(elem_ty))
@@ -2980,6 +3033,8 @@ impl Checker {
                         Some((_, ty, _)) => {
                             if let Type::FixedFieldArray(shape) = ty {
                                 self.initialize_fixed_field(value, *shape);
+                            } else if let (true, Type::UInt(width)) = (def.is_value, ty) {
+                                self.initialize_unsigned_field(value, *width);
                             } else {
                                 let ty = ty.clone();
                                 self.check_expr(value, Some(&ty));
@@ -3011,7 +3066,11 @@ impl Checker {
                 let literal_context = (matches!(expr.kind, ExprKind::WideInt(_))
                     && target == Type::UInt(UIntTy::U64))
                     .then_some(&target);
-                let source = self.check_expr(expr, literal_context);
+                let source = if matches!(target, Type::Any | Type::TypeParam) {
+                    self.check_slot_expr(expr, literal_context)
+                } else {
+                    self.check_expr(expr, literal_context)
+                };
                 if generic_class::carries_instance_type(&source) || generic_class::carries_instance_type(&target) {
                     return self.reject_generic_class_use(e.span, "inferred generic class casts are not supported");
                 }
@@ -3054,7 +3113,7 @@ impl Checker {
             } else {
                 concrete.as_ref()
             };
-            let ty = self.check_expr(item, expected);
+            let ty = self.check_slot_expr(item, expected);
             if ty.is_literal() {
                 let fallback = settle_literal(ty);
                 if literal_default.is_error()
@@ -3069,7 +3128,7 @@ impl Checker {
             }
         }
         let element = concrete.unwrap_or(literal_default);
-        if !element.is_error() && element != Type::Void {
+        if !element.is_error() {
             for item in items {
                 if let Some(literal) = self
                     .types
@@ -3118,6 +3177,10 @@ impl Checker {
             self.set_type(e.id, Type::Error);
             return self.reject_payload_context(e.span,
                 "type mismatch: named payload enum declarations are different, even if their names and cases agree");
+        }
+        if actual == Type::Void && matches!(expected, Type::Any | Type::TypeParam) {
+            self.set_type(e.id, Type::Error);
+            return self.reject_void_value(module, e.span);
         }
         if actual.restores_erased_channel(expected) {
             self.set_type(e.id, Type::Error);
@@ -4099,7 +4162,7 @@ impl Checker {
         for (i, arg) in args.iter().enumerate() {
             if let Some(ty) = param_tys.get(i) {
                 if recv == Type::Arena && name == "Alloc" {
-                    self.check_expr(arg, None);
+                    self.check_slot_expr(arg, None);
                 } else if matches!(recv, Type::Channel(_))
                     && matches!(name, "Send" | "SendBlocking" | "TrySend")
                 {
@@ -4209,6 +4272,9 @@ impl Checker {
                 set_method(self);
                 match actual {
                     Type::Fn(params, ret) if params.len() == 1 && assignable(inner, &params[0]) => {
+                        if *ret == Type::Void {
+                            return self.reject_void_value(module, args[0].span);
+                        }
                         make_container(*ret)
                     }
                     Type::Error => make_container(Type::Error),
@@ -4339,7 +4405,9 @@ impl Checker {
             for (i, arg) in args.iter().enumerate() {
                 if let Some(ty) = params.get(i) {
                     // Retain the concrete payload for native boxing and lifetime checks.
-                    if name.starts_with("Json.Order.") && *ty == Type::Any {
+                    if name == "Json.Order.Set" && i == 2 {
+                        checker.check_slot_expr(arg, None);
+                    } else if name.starts_with("Json.Order.") && *ty == Type::Any {
                         checker.check_expr(arg, None);
                     } else {
                         checker.check_expr(arg, Some(ty));
@@ -5045,7 +5113,7 @@ impl Checker {
             "Queue.New" => simple(self, args, &[], Type::Queue(Box::new(Type::Error))),
             "Rc.New" | "Arc.New" => {
                 let payload = match args {
-                    [arg] => settle_literal(self.check_expr(arg, None)),
+                    [arg] => settle_literal(self.check_slot_expr(arg, None)),
                     _ => simple(self, args, &[Type::Any], Type::Error),
                 };
                 if name == "Rc.New" {
@@ -5270,6 +5338,7 @@ fn assignable(from: &Type, to: &Type) -> bool {
         // `any` is a top type: values flow into it implicitly, but a downcast
         // needs an explicit checked `as`. Generic erasure is bidirectional
         // only outside the typed boundaries checked above.
+        (Void, Any | TypeParam) => false,
         (_, Any) => true,
         (TypeParam, _) | (_, TypeParam) => true,
         (List(inner), ReadOnlyList(view)) | (Array(inner), ReadOnlyList(view)) => {

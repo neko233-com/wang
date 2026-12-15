@@ -2155,6 +2155,11 @@ impl<H: Host> Vm<H> {
                                     copy[..words.len()].copy_from_slice(&bits[words]);
                                     return Ok(Value::Record(copy));
                                 }
+                                if matches!(slot.kind, ValueFieldKind::UInt64) {
+                                    let lo = u64::from(bits[words.start]);
+                                    let hi = u64::from(bits[words.start + 1]);
+                                    return Ok(Value::UInt(lo | (hi << 32)));
+                                }
                                 unpack_record_scalar(slot.kind, bits[words.start]).ok_or_else(|| {
                                     RuntimeError::new(module, expr.span, "inline array requires a checked index")
                                 })
@@ -2271,6 +2276,10 @@ impl<H: Host> Vm<H> {
                             (ValueFieldKind::Record, Value::Record(child)) => {
                                 let len = words.len();
                                 bits[words].copy_from_slice(&child[..len]);
+                            }
+                            (ValueFieldKind::UInt64, Value::UInt(n)) => {
+                                bits[words.start] = n as u32;
+                                bits[words.start + 1] = (n >> 32) as u32;
                             }
                             (kind, value) => {
                                 bits[words.start] = pack_record_scalar(kind, value).ok_or_else(invalid_field)?;
@@ -2890,6 +2899,7 @@ mod read_window_tests {
 fn pack_record_scalar(kind: ValueFieldKind, value: Value) -> Option<u32> {
     match (kind, value) {
         (ValueFieldKind::Int32, Value::Int(n)) => Some(n as u32),
+        (ValueFieldKind::UInt32, Value::UInt(n)) => u32::try_from(n).ok(),
         (ValueFieldKind::Float32, Value::Float(n)) => Some((n as f32).to_bits()),
         _ => None,
     }
@@ -2898,6 +2908,7 @@ fn pack_record_scalar(kind: ValueFieldKind, value: Value) -> Option<u32> {
 fn unpack_record_scalar(kind: ValueFieldKind, bits: u32) -> Option<Value> {
     match kind {
         ValueFieldKind::Int32 => Some(Value::Int(i64::from(bits as i32))),
+        ValueFieldKind::UInt32 => Some(Value::UInt(u64::from(bits))),
         ValueFieldKind::Float32 => Some(Value::Float(f64::from(f32::from_bits(bits)))),
         _ => None,
     }

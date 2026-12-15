@@ -349,12 +349,14 @@ impl InlineVariant {
 pub enum FixedArrayElement {
     Int32,
     Float32,
+    UInt32,
 }
 
 impl FixedArrayElement {
     pub fn ty(self) -> Type {
         match self {
             Self::Int32 => Type::Int(IntTy::I32),
+            Self::UInt32 => Type::UInt(UIntTy::U32),
             Self::Float32 => Type::Float(FloatTy::F32),
         }
     }

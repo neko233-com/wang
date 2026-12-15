@@ -1,0 +1,8 @@
+struct Flags {
+    mask: uint32;
+}
+
+fn main() {
+    let wider: uint64 = 7;
+    let invalid = new Flags { mask: wider };
+}

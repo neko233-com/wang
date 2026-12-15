@@ -1,0 +1,7 @@
+struct TooWide {
+    first: uint32;
+    middle: uint64;
+    last: uint32;
+}
+
+fn main() {}

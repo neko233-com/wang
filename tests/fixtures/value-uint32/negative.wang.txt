@@ -1,0 +1,7 @@
+struct Flags {
+    words: [uint32; 2];
+}
+
+fn main() {
+    let invalid = new Flags { words: [0, -1] };
+}
