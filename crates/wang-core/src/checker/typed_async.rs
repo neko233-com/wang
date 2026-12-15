@@ -135,7 +135,7 @@ impl Checker {
             // Provisional typing for one normalized initializer in an inert
             // checker test. Neither an entry grant nor a driver obligation.
             #[cfg(test)]
-            Some(AsyncResult::Unit) if self.serial_case_bind == Some(expr.id)
+            Some(AsyncResult::Unit) if self.serial_case_bind.as_ref().is_some_and(|b| b.matches(expr, &key))
                 && context == ExprContext::AsyncBinding && !self.async_entry
                 && self.current_module == self.entry && self.async_depth == 0
                 && self.current_ret == Type::Void && !captured && !scoped_timer

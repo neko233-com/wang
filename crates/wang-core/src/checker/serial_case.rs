@@ -8,6 +8,8 @@ use crate::ir::{
     ResumeSlot, Statement, TYPED_ASYNC_ENABLED,
 };
 
+pub(super) mod plan;
+
 const I32: Type = Type::Int(IntTy::I32);
 const CODE: &str = "E_SERIAL_CASE_WITNESS";
 
@@ -149,7 +151,78 @@ pub(super) struct Certificate {
     sites: [[ExprId; 6]; 2],
 }
 
+// A plan request owns the loader snapshot. A synthetic checker witness
+// cannot be upgraded, and neither path can yield a CheckedProject.
+pub(super) enum Purpose<'a> {
+    Ordinary,
+    Witness(&'a [(&'a str, &'a str)]),
+    Plan(plan::Request<'a>),
+}
+
+impl Purpose<'_> {
+    pub(super) fn prepare(
+        &self,
+        modules: &[ModuleUnit],
+        entry: usize,
+        watch: bool,
+    ) -> Result<Option<Pending>, Vec<Diagnostic>> {
+        let selected = match self {
+            Self::Ordinary => return Ok(None),
+            Self::Witness(cases) => *cases,
+            Self::Plan(request) => request.selected(),
+        };
+        Pending::prepare(modules, entry, watch, selected).map(Some)
+    }
+
+    pub(super) fn finish(
+        self,
+        pending: Option<Pending>,
+        p: CheckedProject,
+    ) -> Result<Completed, Vec<Diagnostic>> {
+        match (self, pending) {
+            (Self::Ordinary, None) => Ok(Completed::Program(p)),
+            (Self::Witness(_), Some(case)) => case.seal(&p).map(Completed::Witness),
+            (Self::Plan(request), Some(case)) => {
+                let proof = case.seal(&p)?;
+                request.project(&p, proof).map(Box::new).map(Completed::Plan)
+            }
+            _ => Err(vec![Diagnostic::error_plain("inconsistent serial case request")]),
+        }
+    }
+}
+
+// Re-bind the provisional start to the actual function currently checked.
+// It is never a general async entry, even when keys or spans are similar.
+pub(super) struct Binder {
+    owner: String,
+    target: String,
+    start: ExprId,
+    active: bool,
+}
+
+impl Binder {
+    pub(super) fn enter(&mut self, f: &FnDef) {
+        self.active = self.owner == f.key && bare(&f.annotations) && !f.is_async
+            && f.body.as_ref().and_then(Root::source).is_some_and(|r| {
+                r.start == self.start && r.worker == self.target
+            });
+    }
+
+    pub(super) fn matches(&self, expr: &Expr, target: &str) -> bool {
+        self.active && expr.id == self.start && self.target == target
+    }
+}
+
 impl Pending {
+    pub(super) fn binder(&self) -> Binder {
+        Binder {
+            owner: self.ordered[self.slot].0.clone(),
+            target: self.root.worker.clone(),
+            start: self.bind(),
+            active: false,
+        }
+    }
+
     pub(super) fn bind(&self) -> ExprId {
         self.root.start
     }
@@ -432,9 +505,9 @@ fn parse(text: &str) -> Result<Vec<ModuleUnit>, Vec<Diagnostic>> {
 }
 
 fn witness(text: &str, selected: &[(&str, &str)]) -> Result<Certificate, Vec<Diagnostic>> {
-    match check_pass(parse(text)?, 0, None, None, Some(selected))? {
+    match check_pass(parse(text)?, 0, None, None, Purpose::Witness(selected))? {
         Completed::Witness(cert) => Ok(cert),
-        Completed::Program(_) => unreachable!("a witness must never produce a program"),
+        Completed::Program(_) | Completed::Plan(_) => unreachable!("expected only a witness"),
     }
 }
 
