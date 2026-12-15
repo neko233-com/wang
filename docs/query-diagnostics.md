@@ -10,7 +10,11 @@
 
 ## 单次源码运行
 
-`wang run <源码或包目录> --error-format json` 将项目发现、配置、类型检查、全局初始化和运行错误写为 stderr 上的既有 JSONL 诊断记录，不再附加纯文本的 `build failed` 或 `runtime error`。程序 stdout 与显式退出码不变；没有新增诊断格式。此约定不重新编码程序自己的 stderr，不适用于 `--watch` 或 `.wanglib`。
+`wang run <源码或包目录> --error-format json` 将项目发现、配置、类型检查、全局初始化和运行错误写为 stderr 上的既有 JSONL 诊断记录，不再附加纯文本的 `build failed` 或 `runtime error`。程序 stdout 与显式退出码不变；没有新增诊断格式。此约定不重新编码程序自己的 stderr，不适用于 `--watch`。
+
+## 单次归档运行
+
+`wang run app.wanglib --error-format json` 保留常规归档装载、能力检查和用户参数。仅此非监视模式省略安装提示和文本错误尾行。归档打开或检查失败时，CLI 把已有错误字符串写成一行 JSON 诊断，位置字段为 `null`，不猜测源码位置。VM 初始化或入口的错误保留诊断原有的归档内文件名、行列范围和调用栈注释。正常输出和显式退出状态（包括非零）不因此产生错误诊断。程序自己的 stderr 不经改写；若要混用，调用者须区分这两种来源。默认文本、`--watch` 和独立可执行文件的行为不变。
 
 ## 单工程增量检查
 
