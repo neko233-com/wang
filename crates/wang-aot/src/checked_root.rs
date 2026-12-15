@@ -1,6 +1,9 @@
 //! Whole-image eligibility for a single ordinary Win64 FS deadline owner.
-//! This is compiler evidence, NOT an executable grant. There is no import or
-//! dispatch change until the runtime can return every admitted obligation.
+//! This is compiler evidence, NOT an executable grant. The ordinary path
+//! still uses compatibility imports, declarations and cache identities.
+//! The separate private emitter has no public selector or link route.
+
+pub(crate) mod emit;
 
 use super::{AotCompiler, CheckedProject, FnDef, Res, Type};
 use wang_core::ast::{Expr, ExprId, ExprKind, Stmt, StrSeg, TypeRefKind};
