@@ -1,0 +1,26 @@
+// An ordinary producer fills a two-slot mailbox before the consumer reads it.
+fn produce(mailbox: Channel<int64>, ready: Channel<int64>) {
+    Assert(mailbox.TrySend(0));
+    Assert(mailbox.TrySend(41));
+    Assert(!mailbox.TrySend(70));
+    Assert(ready.TrySend(1));
+}
+fn fallback(audit: Channel<int64>, order: int64) -> int64 {
+    Assert(audit.TrySend(order));
+    return -7;
+}
+fn main() {
+    let mailbox: Channel<int64> = Channel.Create(2);
+    let ready: Channel<int64> = Channel.Create(1);
+    let audit: Channel<int64> = Channel.Create(3);
+    Task.Launch(produce, mailbox, ready);
+    AssertEq(ready.Receive(), 1);
+    AssertEq(mailbox.ReceiveOr(fallback(audit, 1)), 0);
+    AssertEq(mailbox.ReceiveOr(fallback(audit, 2)), 41);
+    AssertEq(mailbox.ReceiveOr(fallback(audit, 3)), -7);
+    AssertEq(audit.Receive(), 1);
+    AssertEq(audit.Receive(), 2);
+    AssertEq(audit.Receive(), 3);
+    AssertEq(mailbox.Len(), 0);
+    Io.Println("channel transfer passed");
+}
