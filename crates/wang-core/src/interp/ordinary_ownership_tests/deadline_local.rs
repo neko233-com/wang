@@ -56,8 +56,11 @@ fn checked_deadline_local_keeps_the_same_layout_after_cold_reproof() {
     assert_plan(&rebuilt);
 
     // The older inline duration is not required to use the new binding.
-    let inline = SOURCE.replace("    let delay: int32 = base + 1;\n", "")
-        .replace("Task.AfterMs(delay)", "Task.AfterMs(base + 1)");
+    let declaration = SOURCE.split_inclusive('\n')
+        .find(|line| line.trim_end_matches(['\r', '\n']) == "    let delay: int32 = base + 1;")
+        .expect("the fixture must contain its exact duration declaration");
+    let inline = SOURCE.replacen(declaration, "", 1)
+        .replacen("Task.AfterMs(delay)", "Task.AfterMs(base + 1)", 1);
     let old = check(&inline).unwrap();
     let key = format!("m{}::wait_local", old.entry);
     let body = executable_body(&old, &old.functions[&key]).unwrap().unwrap();
@@ -143,7 +146,11 @@ fn owned_deadline_local_releases_the_only_worker_before_scope_close() {
             }) {
                 child = id;
             }
-            child != 0 && probe_resume(child).0 == 1 && !probe_scope(child).2
+            // Bound reserves ownership before TaskSlot insertion. Queued is
+            // reported only after the real timer was admitted; still require
+            // this same child to have an actual pending continuation waiter.
+            child != 0 && events.contains(&Event::Queued(child))
+                && probe_resume(child).0 == 1 && !probe_scope(child).2
         });
         assert!(!probe_scope(frame).2);
         assert!(Arc::strong_count(&owner) > 1);
