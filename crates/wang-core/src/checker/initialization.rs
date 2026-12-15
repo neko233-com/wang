@@ -20,6 +20,8 @@ pub(super) fn requires_initializer(ty: &Type) -> bool {
         // An erased slot has no initial value of its own. This is not recursive:
         // an empty collection of dynamic elements is already a valid value.
         Type::Any
+            // A function global needs a value even when it is only copied.
+            | Type::Fn(..)
             | Type::Enum(_)
             | Type::Struct(_)
             | Type::MemView
