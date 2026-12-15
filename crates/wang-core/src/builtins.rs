@@ -5800,6 +5800,7 @@ fn sys_call_native<H: Host>(
                         kind: "InvalidPath", message: "bounded file path contains NUL".into(), path: String::new(),
                     });
                 }
+                require_cap(grants, Cap::Traverse, &input)?;
                 let path = resolve(&state, &input, true)?;
                 let mut file = limited_file_read::open(&path, &input)?;
                 let hex = limited_file_read::read_hex(&mut file, limit, &input)?;
