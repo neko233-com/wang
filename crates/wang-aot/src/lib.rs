@@ -4183,6 +4183,7 @@ impl<'a> AotCompiler<'a> {
         plan: wang_core::ir::ChannelTransferCall<'_>,
         bridge: RuntimeId,
     ) -> Result<Value, String> {
+        use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
         use wang_core::{ir::ChannelTransferOp, types::InlineVariant};
         if plan.op != ChannelTransferOp::TryReceiveOption || !plan.args.is_empty() {
             return Err("AOT invalid checked Channel.TryReceiveOption operands".into());
@@ -4207,7 +4208,7 @@ impl<'a> AotCompiler<'a> {
         builder.ins().brif(present, some, &[], none, &[]);
 
         builder.switch_to_block(some);
-        let payload = builder.ins().stack_load(types::I64, storage, 0);
+        let payload = builder.ins().stack_load(ptr, types::I64, storage, 0);
         let value = inline_sum::pack(builder, layout, InlineVariant::Some, Some(payload))?;
         builder.ins().jump(done, &[BlockArg::Value(value)]);
 
