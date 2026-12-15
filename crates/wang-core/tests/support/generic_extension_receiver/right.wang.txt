@@ -1,0 +1,4 @@
+pub class Cell<T> {
+    readonly item:T;
+    pub fn Get() -> T { return self.item; }
+}
