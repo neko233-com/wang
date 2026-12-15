@@ -79,7 +79,11 @@ An explicit WNGR1 migration MUST compare installed writer and reader declaration
 
 ### Requirement: PR6-explicit-record-chain — One bounded, caller-selected WNGR1 route
 
-The Rust record API MUST support a route of 1 through 32 explicitly supplied adjacent increasing releases for one schema ID. It MUST require exact writer bytes, validate each release pair and accept a re-encode step only when no required ID is added, or a fill step only with newly required IDs and a complete exact destination seed. It MUST preserve retained values by numeric ID and validate all fields, including retired and unused values. This does not change ordinary import, release preflight, the adjacent fill API or the C ABI.
+The Rust record API MUST support a route of 1 through 32 explicitly supplied adjacent increasing releases for one schema ID. It MUST preserve retained values by numeric ID and validate all fields, including retired and unused values. This does not change ordinary import, release preflight, the adjacent fill API or the C ABI.
+
+#### Scenario: Each transition requires its own explicit mode
+- **WHEN** the Rust record API processes a route
+- **THEN** it MUST require exact writer bytes, validate each release pair and accept a re-encode step only when no required ID is added, or a fill step only with newly required IDs and a complete exact destination seed.
 
 #### Scenario: A rename can precede a fill without applying a live record
 - **WHEN** a checked release renames or retires fields, and a later release adds required fields
