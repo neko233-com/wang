@@ -1,13 +1,23 @@
 #[allow(dead_code)]
 mod support;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "support/watch_process.rs"]
+mod watch_process;
+#[cfg(all(windows, target_arch = "x86_64"))]
+use watch_process::Child;
 
 use std::fs::{self, FileTimes, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
-#[cfg(windows)]
+use std::io::Write;
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+use std::io::{BufRead, BufReader, Read};
+#[cfg(all(windows, not(target_arch = "x86_64")))]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+use std::process::Child;
 use std::sync::mpsc::{self, Receiver};
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -60,6 +70,7 @@ struct Running {
     stderr: Receiver<String>,
 }
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 fn lines(reader: impl Read + Send + 'static) -> Receiver<String> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -80,7 +91,7 @@ fn source_command(root: &Path, input: &str) -> Command {
         .env_remove("WANG_WATCH_BODY_REUSE")
         .args(["run", input])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
+    #[cfg(all(windows, not(target_arch = "x86_64")))]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     command
 }
@@ -98,13 +109,20 @@ impl Running {
         if watch {
             command.arg("--watch").env("WANG_WATCH_STATS", "1");
         }
-        let mut child = command.spawn().unwrap();
-        let stdout = lines(child.stdout.take().unwrap());
-        let stderr = lines(child.stderr.take().unwrap());
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let (child, stdout, stderr) = watch_process::spawn(&command);
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let (child, stdout, stderr) = {
+            let mut child = command.spawn().unwrap();
+            let stdout = lines(child.stdout.take().unwrap());
+            let stderr = lines(child.stderr.take().unwrap());
+            (child, stdout, stderr)
+        };
         Self { child, stdout, stderr }
     }
 }
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -132,6 +150,30 @@ fn file_time(file: &Path) -> SystemTime {
 fn touch(file: &Path, mtime: SystemTime) {
     OpenOptions::new().write(true).open(file).unwrap()
         .set_times(FileTimes::new().set_modified(mtime)).unwrap();
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn stopping_one_live_watch_drains_its_pipes_and_leaves_the_other_serving() {
+    let first = Fixture::new();
+    let second = Fixture::new();
+    let mut a = Running::new(&first.0, true);
+    let b = Running::new(&second.0, true);
+    assert_ne!(a.child.id(), b.child.id());
+    for watcher in [&a, &b] {
+        assert_eq!(wait_for(&watcher.stdout, "value="), "value=11");
+        wait_for(&watcher.stderr, "[wang] watching");
+    }
+    // These programs have a finite fallback. Do not mistake natural expiry
+    // for a stop acknowledgement or sleepy dispatch for pipe EOF.
+    assert!(a.child.stop().unwrap());
+    assert_eq!(a.stdout.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(a.stderr.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+
+    replace_input(&second.0.join("dep.wang"), NEW);
+    wait_for(&b.stderr, "[wang] published new program");
+    assert_eq!(wait_for(&b.stdout, "value="), "value=22");
+    // b exercises the same bounded cancellation path through Drop.
 }
 
 #[test]
@@ -334,7 +376,10 @@ fn package_manifest(grant_baseenc: bool) -> String {
 }
 
 fn cold(root: &Path, input: &str) -> std::process::Output {
-    source_command(root, input).output().unwrap()
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    { watch_process::output(&source_command(root, input)) }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    { source_command(root, input).output().unwrap() }
 }
 
 fn fails_before_execution(root: &Path, input: &str) -> String {

@@ -1,13 +1,22 @@
 #[allow(dead_code)]
 mod support;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "support/watch_process.rs"]
+mod watch_process;
+#[cfg(all(windows, target_arch = "x86_64"))]
+use watch_process::Child;
 
 use std::fs::{self, FileTimes, OpenOptions};
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 use std::io::{BufRead, BufReader, Read};
-#[cfg(windows)]
+#[cfg(all(windows, not(target_arch = "x86_64")))]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+use std::process::Child;
 use std::sync::mpsc::{self, Receiver};
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -52,6 +61,11 @@ fn main() { Io.Println("incompatible must not execute"); }
 
     fn pack(&self, stem: &str, source: &str) {
         fs::write(self.0.join("input.wang"), source).unwrap();
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let result = watch_process::output(
+            self.command().args(["build-lib", "input.wang", "-o"]).arg(format!("{stem}.wanglib")),
+        );
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
         let result = self.command().args(["build-lib", "input.wang", "-o"])
             .arg(self.archive(stem)).output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
@@ -60,7 +74,7 @@ fn main() { Io.Println("incompatible must not execute"); }
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wang"));
         command.current_dir(&self.0).env("WANG_HOME", self.0.join("wang-home")).stdin(Stdio::null());
-        #[cfg(windows)]
+        #[cfg(all(windows, not(target_arch = "x86_64")))]
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         command
     }
@@ -87,10 +101,18 @@ struct Running {
 
 impl Running {
     fn new(fixture: &Fixture) -> Self {
-        let mut child = fixture.command().args(["run", "live.wanglib", "--watch"])
-            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let stdout = lines(child.stdout.take().unwrap());
-        let stderr = lines(child.stderr.take().unwrap());
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let (child, stdout, stderr) = watch_process::spawn(
+            fixture.command().args(["run", "live.wanglib", "--watch"]),
+        );
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let (child, stdout, stderr) = {
+            let mut child = fixture.command().args(["run", "live.wanglib", "--watch"])
+                .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            let stdout = lines(child.stdout.take().unwrap());
+            let stderr = lines(child.stderr.take().unwrap());
+            (child, stdout, stderr)
+        };
         Self { child, stdout, stderr, total: 100, local: 0, last_label: String::new() }
     }
 
@@ -119,6 +141,12 @@ impl Running {
         }
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn finish(&mut self) {
+        self.child.finish();
+    }
+
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
     fn finish(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
@@ -132,6 +160,7 @@ impl Running {
     }
 }
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -139,6 +168,7 @@ impl Drop for Running {
     }
 }
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 fn lines(reader: impl Read + Send + 'static) -> Receiver<String> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
