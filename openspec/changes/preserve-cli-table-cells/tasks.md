@@ -6,6 +6,8 @@
 
 ## 2. Windows 局部验收
 
-- [ ] 2.1 核实候选 CLI 包含精确 cli.wang，原有与新增测试均在 VM、严格原生通过。
-- [ ] 2.2 对照 [原始字节预期](validation.md)，核实源码、无源码 ABI 2 和实际 Windows x64 PE，保留各自的产物与回执。
-- [ ] 2.3 三文件格式检查及变更和 stdlib-cli 两项严格验证，核实无进程残留。
+- [x] 2.1 核实候选 CLI 包含精确 cli.wang，原有与新增测试均在 VM、严格原生通过。
+- [x] 2.2 对照 [原始字节预期](validation.md)，核实源码、无源码 ABI 2 和实际 Windows x64 PE，保留各自的产物与回执。
+- [x] 2.3 三文件格式检查及变更和 stdlib-cli 两项严格验证，核实无进程残留。
+
+[Windows 定向验证回执](verification.md)
