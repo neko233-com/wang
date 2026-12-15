@@ -1,0 +1,76 @@
+// Only weak observers cross a function boundary. Signed payloads are i64.
+fn branch(shared_path: bool) -> Weak<int64> {
+    let peer = Arc.New(-4000000000);
+    let shared = peer.Downgrade();
+    var live = Arc.New(4000000000);
+    let first = live.Downgrade();
+    if (shared_path) {
+        live = peer.Clone();
+    } else {
+        live = Arc.New(live.Get() + 1);
+    }
+    AssertEq(first.StrongCount(), 0);
+    let replaced = live.Downgrade();
+    if (shared_path) {
+        AssertEq(shared.StrongCount(), 2);
+        live = live.Clone();
+        AssertEq(shared.StrongCount(), 2);
+        return replaced;
+    }
+    AssertEq(live.Get(), 4000000001);
+    live = peer.Clone();
+    AssertEq(replaced.StrongCount(), 0);
+    AssertEq(shared.StrongCount(), 2);
+    live = Arc.New(live.Get() + 2);
+    AssertEq(shared.StrongCount(), 1);
+    AssertEq(peer.Get(), -4000000000);
+    AssertEq(live.Get(), -3999999998);
+    return live.Downgrade();
+}
+
+fn rotate() -> Weak<int64> {
+    let seed = Rc.New(4000000000);
+    let watched = seed.Downgrade();
+    var current = Rc.New(6000000000);
+    for i in 0..3 {
+        let previous = current.Downgrade();
+        current = Rc.New(current.Get() + 1);
+        AssertEq(previous.StrongCount(), 0);
+        var scratch = Rc.New(5000000000);
+        let before = scratch.Downgrade();
+        AssertEq(watched.StrongCount(), 1);
+        scratch = seed.Clone();
+        AssertEq(before.StrongCount(), 0);
+        AssertEq(watched.StrongCount(), 2);
+        if (i == 0) { continue; }
+        break;
+    }
+    AssertEq(watched.StrongCount(), 1);
+    AssertEq(current.Get(), 6000000002);
+    {
+        var nested = Rc.New(7000000000);
+        nested = seed.Clone();
+        AssertEq(watched.StrongCount(), 2);
+    }
+    AssertEq(watched.StrongCount(), 1);
+    return current.Downgrade();
+}
+
+fn expired(observer: Weak<int64>) {
+    AssertEq(observer.StrongCount(), 0);
+    let gone = match (observer.Upgrade()) {
+        Option.Some(_) => false,
+        Option.None() => true,
+    };
+    Assert(gone);
+}
+
+fn main() {
+    let a = branch(true);
+    let b = branch(false);
+    let c = rotate();
+    expired(a);
+    expired(b);
+    expired(c);
+    Io.Println("local strong replacement passed");
+}

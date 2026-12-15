@@ -117,7 +117,7 @@ The checker MUST preserve the payload type for Rc.New and Arc.New even without a
 S1 在单一引用计数模型上纯增量落地四种显式句柄。解释器语义为准。后端现状（2026-12-10）：
 
 - **解释器**：`rc` / `arc` / `weak` / `arena` 全量实现，生命周期由 Rust `Rc` / `Arc` 与 arena 作用域锁定。
-- Windows x64 Cranelift [partial]：局部整数 `rc` / `arc` / `weak`、帧 `arena`、退出作用域及循环跳转的释放、任务传入 `Arc<int>`、失效弱引用升级为空均有回归。非整数负载、句柄重赋值、跨帧逃逸与任意容器内嵌句柄不在保证范围，不能视为完整借用检查或所有路径无泄漏。
+- Windows x64 Cranelift [partial]：局部整数 `rc` / `arc` / `weak`、帧 `arena`、退出作用域及循环跳转的释放、任务传入 `Arc<int>`、失效弱引用升级为空均有回归。非整数负载、通用句柄重赋值、跨帧逃逸与任意容器内嵌句柄不在保证范围，不能视为完整借用检查或所有路径无泄漏。
 - Cranelift 与 VM 的句柄覆盖范围按类型及目标单独记录，不得由整数句柄支持推断一般对象或值结构可装箱。
 
 native 不支持的构造显式报 `unsupported` 并计入 unsupported，禁止静默回退解释器；后端补齐后必须与解释器逐字节一致。
@@ -259,3 +259,23 @@ For a proved non-retaining direct Wang function whose returns are built-in downg
 #### Scenario: The returned weak type alone is insufficient
 - **WHEN** a return forwards a call, uses an alias, or lacks a matching built-in downgrade of a checked formal
 - **THEN** this proof grants no temporary cleanup, even when a different return has the required shape.
+
+### Requirement: Proved local strong replacement on Win64
+
+For a checked nonescaping mutable local Rc<int64> or Arc<int64>, the default self-linked Windows x64 backend without plugins MUST evaluate a proved same-type New or local Clone once before replacing the slot and releasing its old strong reference. Each normal lexical exit MUST release the current owner once. This rule grants no permission to general assignment of handles.
+
+#### Scenario: A new value reads the old payload
+- **WHEN** the right-hand constructor reads the previous owner's value
+- **THEN** that read precedes release and the previous weak observer expires after the store if that slot was its last owner.
+
+#### Scenario: A clone shares ownership
+- **WHEN** the right-hand side clones a proved local of the same family, even the destination itself
+- **THEN** the retain precedes the old release and every surviving slot keeps exactly its own reference.
+
+#### Scenario: Branch, range and early exit
+- **WHEN** a replacement reaches a branch join, range backedge, break, continue, normal block exit or early return
+- **THEN** cleanup reads the live value for that path and releases only the slots whose lexical scopes end.
+
+#### Scenario: A value has no eligible source
+- **WHEN** ownership is borrowed from a parameter or the store uses a plain alias, a forwarded result or an unproved payload
+- **THEN** this local replacement rule grants no native store.
