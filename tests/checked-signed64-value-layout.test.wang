@@ -1,0 +1,92 @@
+// A rollback timeline keeps signed ticks and deltas in small value snapshots.
+struct FrameDelta64 {
+    tag: uint32;
+    delta: int64;
+}
+struct FrameDeltaU64 {
+    tag: uint32;
+    delta: uint64;
+}
+struct TickPair64 {
+    ticks: [int64; 2];
+}
+struct TickPairU64 {
+    ticks: [uint64; 2];
+}
+struct FrameStamp64 {
+    tag: uint32;
+    ticks: [int64; 1];
+}
+struct Tick64 {
+    value: int64;
+}
+struct WrappedTick64 {
+    tick: Tick64;
+    tag: uint32;
+}
+
+var order: int32 = 0;
+
+fn mark_tag() -> uint32 {
+    order = order * 10 + 1;
+    return 2147483648;
+}
+
+fn mark_tick(step: int32, tick: int64) -> int64 {
+    order = order * 10 + step;
+    return tick;
+}
+
+fn frame_sample(delta: int64) -> FrameDelta64 {
+    return new FrameDelta64 { delta: mark_tick(2, delta), tag: mark_tag() };
+}
+
+fn tick_pair(first: int64, last: int64) -> TickPair64 {
+    return new TickPair64 { ticks: [mark_tick(3, first), mark_tick(4, last)] };
+}
+
+fn tick_at(pair: TickPair64, index: int32) -> int64 {
+    return pair.ticks[index];
+}
+
+fn aligned_stamp(delta: int64) -> FrameStamp64 {
+    return new FrameStamp64 { ticks: [delta], tag: 7 };
+}
+
+fn wrap_tick(delta: int64) -> WrappedTick64 {
+    return new WrappedTick64 { tag: 5, tick: new Tick64 { value: delta } };
+}
+
+fn main() {
+    let minimum: int64 = -9223372036854775808;
+    let maximum: int64 = 9223372036854775807;
+    let negative: int64 = -4294967297;
+    var current = frame_sample(minimum);
+    let saved = current;
+    let pair = tick_pair(negative, maximum);
+    AssertEq(order, 1234);
+    AssertEq(saved.tag, 2147483648 as uint32);
+    AssertEq(saved.delta, minimum);
+
+    let signed32: int32 = -9;
+    current = new FrameDelta64 { tag: 1, delta: signed32 };
+    AssertEq(current.delta, -9);
+    AssertEq(saved.delta, minimum);
+    Assert(tick_at(pair, 0) < 0);
+    AssertEq(tick_at(pair, 0), negative);
+    AssertEq(tick_at(pair, 1), maximum);
+    AssertEq(pair.ticks[1], maximum);
+
+    let stamp = aligned_stamp(negative);
+    AssertEq(stamp.tag, 7 as uint32);
+    AssertEq(stamp.ticks[0], negative);
+    let nested = wrap_tick(saved.delta);
+    AssertEq(nested.tick.value, minimum);
+    AssertEq(nested.tag, 5 as uint32);
+
+    Io.Println(order);
+    Io.Println(nested.tick.value);
+    Io.Println(stamp.ticks[0]);
+    Io.Println(tick_at(pair, 1));
+    Io.Println(current.delta);
+}

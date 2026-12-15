@@ -70,9 +70,9 @@ impl AotCompiler<'_> {
             }
             return Ok(packed);
         }
-        if matches!(slot.kind, ValueFieldKind::UInt64) {
+        if matches!(slot.kind, ValueFieldKind::Int64 | ValueFieldKind::UInt64) {
             if builder.func.dfg.value_type(raw) != types::I64 || words.len() != 2 {
-                return Err("AOT expected a checked uint64 field".into());
+                return Err("AOT expected a checked 64-bit integer field".into());
             }
             let shift = builder.ins().iconst(types::I64, 32);
             let upper = builder.ins().ushr(raw, shift);
@@ -199,9 +199,9 @@ impl AotCompiler<'_> {
             }
             return Ok(child);
         }
-        if matches!(slot.kind, ValueFieldKind::UInt64) {
+        if matches!(slot.kind, ValueFieldKind::Int64 | ValueFieldKind::UInt64) {
             if words.len() != 2 {
-                return Err("invalid packed uint64 field width".into());
+                return Err("invalid packed 64-bit integer field width".into());
             }
             let lane = words.start as u8;
             let lo = builder.ins().extractlane(packed, lane);
