@@ -22,7 +22,7 @@ fn envelope_value(result: json) -> json {
 }
 
 fn expect_ok(result: json) -> json {
-    if !envelope_ok(result) {
+    if (!envelope_ok(result)) {
         Panic("[" + Json.AsString(Json.Get(result, "kind")) + "] "
         + Json.AsString(Json.Get(result, "message")) + ": "
         + Json.AsString(Json.Get(result, "path")));
@@ -58,22 +58,22 @@ pub class Handle {
 // mode: "r" read, "w" truncating write, "a" append, "rw" read-write.
 pub fn open(path: string, mode: string) -> Handle {
     var h: int64 = 0;
-    if mode == "r" {
+    if (mode == "r") {
         h = Json.AsI64(expect_ok(Sys.FsOpenReader(path)));
     }
-    if mode == "w" {
+    if (mode == "w") {
         h = Json.AsI64(expect_ok(Sys.FsOpenWriter(path)));
     }
-    if mode == "a" {
+    if (mode == "a") {
         h = Json.AsI64(expect_ok(Sys.FsOpenAppend(path)));
     }
-    if mode == "rw" {
+    if (mode == "rw") {
         // No dedicated read-write slot exists yet; the reader slot is reused so
         // callers can spell read-write intent explicitly. True O_RDWR open is
         // [planned] alongside the lock and VFS hooks.
         h = Json.AsI64(expect_ok(Sys.FsOpenReader(path)));
     }
-    if mode != "r" && mode != "w" && mode != "a" && mode != "rw" {
+    if (mode != "r" && mode != "w" && mode != "a" && mode != "rw") {
         Panic("io.open: unknown mode `" + mode + "` (r|w|a|rw)");
     }
     return new Handle { handle: h, mode: mode };
@@ -114,7 +114,7 @@ pub fn writev(handle: Handle, buffers: List<string>) -> int64 {
     var aggregated: string = "";
     var i: int64 = 0;
     let n: int64 = buffers.Len();
-    while i < n {
+    while (i < n) {
         aggregated += buffers.Get(i as int32);
         i += 1;
     }
@@ -128,7 +128,7 @@ pub fn readv(handle: Handle, caps: List<int64>) -> List<string> {
     let out: List<string> = List.New();
     var i: int64 = 0;
     let n: int64 = caps.Len();
-    while i < n {
+    while (i < n) {
         out.Push(handle.read(caps.Get(i as int32)));
         i += 1;
     }
@@ -183,10 +183,10 @@ pub fn watch_snapshot(path: string) -> json {
 pub fn watch_poll(path: string, prev: json) -> json {
     let cur = watch_snapshot(path);
     var changed: bool = false;
-    if Json.AsI64(Json.Get(prev, "size")) != Json.AsI64(Json.Get(cur, "size")) {
+    if (Json.AsI64(Json.Get(prev, "size")) != Json.AsI64(Json.Get(cur, "size"))) {
         changed = true;
     }
-    if Json.AsI64(Json.Get(prev, "modified")) != Json.AsI64(Json.Get(cur, "modified")) {
+    if (Json.AsI64(Json.Get(prev, "modified")) != Json.AsI64(Json.Get(cur, "modified"))) {
         changed = true;
     }
     let out = Json.Object();

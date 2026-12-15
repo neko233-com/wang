@@ -35,7 +35,7 @@ fn envelope_value(result: json) -> json {
 }
 
 fn expect_ok(result: json) -> json {
-    if !envelope_ok(result) {
+    if (!envelope_ok(result)) {
         Panic("[" + envelope_kind(result) + "] " + envelope_message(result) + ": " + envelope_path(result));
     }
     return envelope_value(result);
@@ -304,7 +304,7 @@ pub fn walk(path: string) -> List<string> {
     let out: List<string> = List.New();
     let n: int64 = Json.Len(arr);
     var i: int64 = 0;
-    while i < n {
+    while (i < n) {
         out.Push(Json.AsString(Json.Get(arr, "[" + ToString(i) + "]")));
         i += 1;
     }
@@ -357,7 +357,7 @@ pub fn caps() -> List<string> {
     let out: List<string> = List.New();
     let n: int64 = Json.Len(arr);
     var i: int64 = 0;
-    while i < n {
+    while (i < n) {
         out.Push(Json.AsString(Json.Get(arr, "[" + ToString(i) + "]")));
         i += 1;
     }

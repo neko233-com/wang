@@ -74,28 +74,28 @@ pub fn rgb_bg(text: string, r: int64, g: int64, b: int64) -> string {
 fn control_size(data: bytes, at: int32) -> int32 {
     let end = data.Len();
     let left = end - at;
-    if left < 3 { return 0; }
+    if (left < 3) { return 0; }
     let kind = data[at + 1] as int32;
-    if kind == 91 {
+    if (kind == 91) {
         // CSI ?25h / ?25l, or numeric/semicolon parameters and m/H/J/K.
-        if left >= 6 && data[at + 2] == 63 && data[at + 3] == 50 && data[at + 4] == 53 {
+        if (left >= 6 && data[at + 2] == 63 && data[at + 3] == 50 && data[at + 4] == 53) {
             let last = data[at + 5] as int32;
-            if last == 104 || last == 108 { return 6; }
+            if (last == 104 || last == 108) { return 6; }
         }
         var i = at + 2;
-        while i < end {
+        while (i < end) {
             let c = data[i] as int32;
-            if c == 109 || c == 72 || c == 74 || c == 75 { return i - at + 1; }
-            if c != 59 && (c < 48 || c > 57) { return 0; }
+            if (c == 109 || c == 72 || c == 74 || c == 75) { return i - at + 1; }
+            if (c != 59 && (c < 48 || c > 57)) { return 0; }
             i += 1;
         }
-    } else if kind == 93 && left >= 7 && data[at + 2] == 56 && data[at + 3] == 59 && data[at + 4] == 59 {
+    } else if (kind == 93 && left >= 7 && data[at + 2] == 56 && data[at + 3] == 59 && data[at + 4] == 59) {
         // OSC 8;; followed by the URL (empty for close) and ESC backslash.
         var i = at + 5;
-        while i < end {
+        while (i < end) {
             let c = data[i] as int32;
-            if c == 27 && end - i >= 2 && data[i + 1] == 92 { return i - at + 2; }
-            if c < 32 || c == 127 { return 0; }
+            if (c == 27 && end - i >= 2 && data[i + 1] == 92) { return i - at + 2; }
+            if (c < 32 || c == 127) { return 0; }
             i += 1;
         }
     }
@@ -103,26 +103,26 @@ fn control_size(data: bytes, at: int32) -> int32 {
 }
 
 pub fn strip_ansi(text: string) -> string {
-    if !text.Contains(esc()) { return text; }
+    if (!text.Contains(esc())) { return text; }
     // Compact a private copy. Control boundaries are ASCII and the write
     // cursor never passes the read cursor, even for nested styled labels.
     let data = text.AsBytes();
     var i: int32 = 0;
     var out: int32 = 0;
-    while i < data.Len() {
+    while (i < data.Len()) {
         let c = data[i] as int32;
-        if c == 27 {
+        if (c == 27) {
             let size = control_size(data, i);
-            if size > 0 {
+            if (size > 0) {
                 i += size;
                 continue;
             }
         }
-        if out != i { data[out] = c; }
+        if (out != i) { data[out] = c; }
         i += 1;
         out += 1;
     }
-    if out == data.Len() { return text; }
+    if (out == data.Len()) { return text; }
     return data.Slice(0, out).AsString();
 }
 
@@ -131,14 +131,14 @@ pub fn visible_len(text: string) -> int64 {
 }
 
 fn padding_gap(text: string, width: int64) -> int64 {
-    if width <= 0 { return 0; }
+    if (width <= 0) { return 0; }
     let visible = visible_len(text);
-    if width <= visible { return 0; }
+    if (width <= visible) { return 0; }
     let gap = width - visible;
     // Spaces are one byte. Only measure the original encoded size when
     // the four-byte-per-scalar upper bound cannot establish a fit.
-    if gap > 2147483647 - (text.Len() as int64) * 4 {
-        if gap > 2147483647 - (text.AsBytes().Len() as int64) {
+    if (gap > 2147483647 - (text.Len() as int64) * 4) {
+        if (gap > 2147483647 - (text.AsBytes().Len() as int64)) {
             Panic("cli: padded text too long");
             return 0;
         }
@@ -150,29 +150,29 @@ fn spaces(count: int64) -> string {
     var n = count;
     var part = " ";
     var out = "";
-    while n > 0 {
-        if n % 2 == 1 { out += part; }
+    while (n > 0) {
+        if (n % 2 == 1) { out += part; }
         n = n / 2;
-        if n > 0 { part = part + part; }
+        if (n > 0) { part = part + part; }
     }
     return out;
 }
 
 pub fn pad_right(text: string, width: int64) -> string {
     let gap = padding_gap(text, width);
-    if gap == 0 { return text; }
+    if (gap == 0) { return text; }
     return text + spaces(gap);
 }
 
 pub fn pad_left(text: string, width: int64) -> string {
     let gap = padding_gap(text, width);
-    if gap == 0 { return text; }
+    if (gap == 0) { return text; }
     return spaces(gap) + text;
 }
 
 pub fn center(text: string, width: int64) -> string {
     let gap = padding_gap(text, width);
-    if gap == 0 { return text; }
+    if (gap == 0) { return text; }
     let left = gap / 2;
     return spaces(left) + text + spaces(gap - left);
 }
@@ -180,7 +180,7 @@ pub fn center(text: string, width: int64) -> string {
 pub fn repeat(text: string, count: int64) -> string {
     var out: string = "";
     var i: int64 = 0;
-    while i < count {
+    while (i < count) {
         out += text;
         i += 1;
     }
@@ -224,17 +224,17 @@ pub class Table {
         let columns: int64 = self.headers.Len();
         let widths: List<int64> = List.New();
         var i: int64 = 0;
-        while i < columns {
+        while (i < columns) {
             widths.Push(visible_len(self.headers[i]));
             i += 1;
         }
         var r: int64 = 0;
-        while r < self.rows.Len() {
+        while (r < self.rows.Len()) {
             let cells: [string] = self.rows.Get(r as int32).Split(separator());
             var c: int64 = 0;
-            while c < columns && c < cells.Len() {
+            while (c < columns && c < cells.Len()) {
                 let width: int64 = visible_len(cells[c]);
-                if width > widths.Get(c as int32) {
+                if (width > widths.Get(c as int32)) {
                     widths.Set(c as int32, width);
                 }
                 c += 1;
@@ -242,27 +242,27 @@ pub class Table {
             r += 1;
         }
         var out: string = "";
-        if self.border {
+        if (self.border) {
             out += border_line(widths, "+", "+", "+") + "\n";
         }
         out += "|";
         i = 0;
-        while i < columns {
+        while (i < columns) {
             out += " " + pad_right(bold(self.headers[i]), widths.Get(i as int32)) + " |";
             i += 1;
         }
         out += "\n";
-        if self.border {
+        if (self.border) {
             out += border_line(widths, "+", "+", "+") + "\n";
         }
         r = 0;
-        while r < self.rows.Len() {
+        while (r < self.rows.Len()) {
             let cells: [string] = self.rows.Get(r as int32).Split(separator());
             out += "|";
             i = 0;
-            while i < columns {
+            while (i < columns) {
                 var cell: string = "";
-                if i < cells.Len() {
+                if (i < cells.Len()) {
                     cell = cells[i];
                 }
                 out += " " + pad_right(cell, widths.Get(i as int32)) + " |";
@@ -271,7 +271,7 @@ pub class Table {
             out += "\n";
             r += 1;
         }
-        if self.border {
+        if (self.border) {
             out += border_line(widths, "+", "+", "+");
         }
         return out;
@@ -284,9 +284,9 @@ pub class Table {
 
 // floor(current * units / total), without converting large counters to float.
 fn progress_units(current: int64, total: int64, units: int64) -> int64 {
-    if current <= 0 || total <= 0 || units <= 0 { return 0; }
-    if current >= total { return units; }
-    if current <= 9223372036854775807 / units {
+    if (current <= 0 || total <= 0 || units <= 0) { return 0; }
+    if (current >= total) { return units; }
+    if (current <= 9223372036854775807 / units) {
         return current * units / total;
     }
 
@@ -294,21 +294,21 @@ fn progress_units(current: int64, total: int64, units: int64) -> int64 {
     // quotient * total + rest. Compare against the remaining room before
     // doubling rest or adding current so even the carry step fits in int64.
     var bit: int64 = 1;
-    while bit <= units / 2 { bit *= 2; }
+    while (bit <= units / 2) { bit *= 2; }
     var remaining = units;
     var quotient: int64 = 0;
     var rest: int64 = 0;
-    while bit > 0 {
+    while (bit > 0) {
         quotient *= 2;
-        if rest >= total - rest {
+        if (rest >= total - rest) {
             rest -= total - rest;
             quotient += 1;
         } else {
             rest += rest;
         }
-        if remaining >= bit {
+        if (remaining >= bit) {
             remaining -= bit;
-            if rest >= total - current {
+            if (rest >= total - current) {
                 rest -= total - current;
                 quotient += 1;
             } else {
@@ -327,14 +327,14 @@ pub class Progress {
     label: string;
 
     pub fn advance(amount: int64) -> void {
-        if self.total <= 0 {
+        if (self.total <= 0) {
             self.current = 0;
             return;
         }
         let current = clamp(self.current, 0, self.total);
-        if amount >= self.total - current {
+        if (amount >= self.total - current) {
             self.current = self.total;
-        } else if amount <= -current {
+        } else if (amount <= -current) {
             self.current = 0;
         } else {
             self.current = current + amount;
@@ -379,8 +379,8 @@ pub fn spinner(label: string) -> Spinner {
 fn border_line(widths: List<int64>, left: string, middle: string, right: string) -> string {
     var out: string = left;
     var i: int64 = 0;
-    while i < widths.Len() {
-        if i > 0 {
+    while (i < widths.Len()) {
+        if (i > 0) {
             out += middle;
         }
         out += repeat("-", widths.Get(i as int32) + 2);
@@ -392,8 +392,8 @@ fn border_line(widths: List<int64>, left: string, middle: string, right: string)
 fn join_cells(cells: [string]) -> string {
     var out: string = "";
     var i: int64 = 0;
-    while i < cells.Len() {
-        if i > 0 {
+    while (i < cells.Len()) {
+        if (i > 0) {
             out += separator();
         }
         out += cells[i];
@@ -409,35 +409,35 @@ fn separator() -> string {
 fn color_code(color: string, foreground: bool) -> string {
     let name: string = color.Trim().ToLower();
     var base: int64 = 30;
-    if !foreground {
+    if (!foreground) {
         base = 40;
     }
-    if name == "black" {
+    if (name == "black") {
         return ToString(base);
     }
-    if name == "red" {
+    if (name == "red") {
         return ToString(base + 1);
     }
-    if name == "green" {
+    if (name == "green") {
         return ToString(base + 2);
     }
-    if name == "yellow" {
+    if (name == "yellow") {
         return ToString(base + 3);
     }
-    if name == "blue" {
+    if (name == "blue") {
         return ToString(base + 4);
     }
-    if name == "magenta" {
+    if (name == "magenta") {
         return ToString(base + 5);
     }
-    if name == "cyan" {
+    if (name == "cyan") {
         return ToString(base + 6);
     }
-    if name == "white" {
+    if (name == "white") {
         return ToString(base + 7);
     }
-    if name == "gray" || name == "grey" {
-        if foreground {
+    if (name == "gray" || name == "grey") {
+        if (foreground) {
             return "90";
         }
         return "100";
@@ -446,10 +446,10 @@ fn color_code(color: string, foreground: bool) -> string {
 }
 
 fn clamp(value: int64, low: int64, high: int64) -> int64 {
-    if value < low {
+    if (value < low) {
         return low;
     }
-    if value > high {
+    if (value > high) {
         return high;
     }
     return value;

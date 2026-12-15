@@ -9,7 +9,7 @@ fn envelope_value(result: json) -> json {
 }
 
 fn expect_ok(result: json) -> json {
-    if !Json.AsBool(Json.Get(result, "ok")) {
+    if (!Json.AsBool(Json.Get(result, "ok"))) {
         Panic("[" + Json.AsString(Json.Get(result, "kind")) + "] "
         + Json.AsString(Json.Get(result, "message")));
     }
@@ -30,7 +30,7 @@ pub fn args() -> List<string> {
     let out: List<string> = List.New();
     let n: int64 = Json.Len(arr);
     var i: int64 = 0;
-    while i < n {
+    while (i < n) {
         out.Push(Json.AsString(Json.Get(arr, "[" + ToString(i) + "]")));
         i += 1;
     }
