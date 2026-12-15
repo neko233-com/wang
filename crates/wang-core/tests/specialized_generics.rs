@@ -503,3 +503,32 @@ fn contextual_integer_literals_do_not_expand_the_existing_scalar_domains() {
         assert!(ds.iter().any(|d| d.message.contains(expected)), "{tail}: {ds:?}");
     }
 }
+
+#[test]
+fn float_literals_anchor_only_to_their_own_concrete_float_slot() {
+    let project = check(include_str!("../../../tests/fixtures/generic-contextual-floats.wang")).unwrap();
+    let instances: Vec<_> = project.functions.values()
+        .filter_map(|f| f.generic_instance.as_ref())
+        .map(|instance| instance.concrete_types.clone())
+        .collect();
+    let single = Type::Float(FloatTy::F32);
+    let double = Type::Float(FloatTy::F64);
+    assert_eq!(instances.len(), 4, "both literal positions reuse one f32 instance");
+    assert!(instances.contains(&vec![single.clone()]));
+    assert!(instances.contains(&vec![double.clone()]));
+    assert!(instances.contains(&vec![double, single.clone()]));
+    assert!(instances.contains(&vec![single, Type::Bool]));
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "true\ntrue\nfalse\nfalse\ntrue\n");
+}
+
+#[test]
+fn contextual_floats_do_not_coerce_typed_values_or_integer_literals() {
+    let decl = "fn same<T>(a:T,b:T)->bool { return a == b; }";
+    for args in ["a,b", "b,a", "a,1", "1,a", "i,1.0", "1.0,i"] {
+        rejects(&format!("{decl} fn main() {{ let a:float32=1.0; let b:float64=1.0; \
+            let i:int32=1; same({args}); }}"), "E_GENERIC_INFERENCE");
+    }
+}

@@ -507,7 +507,7 @@ impl Checker {
             return Type::Error;
         }
         let mut operands = Vec::new();
-        let mut integer_context: [Option<Type>; 2] = [None, None];
+        let mut numeric_context: [Option<Type>; 2] = [None, None];
         for ((arg, (_, ty)), slot) in args.iter().zip(&template.params).zip(&slots.params) {
             let Some(slot) = *slot else {
                 self.check_expr(arg, Some(ty));
@@ -523,8 +523,10 @@ impl Checker {
             if actual.is_error() {
                 return Type::Error;
             }
-            if matches!(actual, Type::Int(_) | Type::UInt(_)) && integer_context[slot].is_none() {
-                integer_context[slot] = Some(actual.clone());
+            if matches!(actual, Type::Int(_) | Type::UInt(_) | Type::Float(_))
+                && numeric_context[slot].is_none()
+            {
+                numeric_context[slot] = Some(actual.clone());
             }
             operands.push((arg, slot, Some(actual)));
         }
@@ -538,7 +540,7 @@ impl Checker {
                     // No inference from the result, a sibling slot, a previous
                     // instance, or another literal. With no uint64 anchor the
                     // ordinary checker diagnoses this exact magnitude.
-                    let anchor = integer_context[slot].as_ref()
+                    let anchor = numeric_context[slot].as_ref()
                         .filter(|ty| **ty == Type::UInt(UIntTy::U64));
                     let checked = self.check_expr(arg, anchor);
                     if checked.is_error() {
@@ -547,8 +549,9 @@ impl Checker {
                     checked
                 }
             };
-            let concrete = match (&actual, &integer_context[slot]) {
-                (Type::LitInt(_), Some(context)) => context.clone(),
+            let concrete = match (&actual, &numeric_context[slot]) {
+                (Type::LitInt(_), Some(context @ (Type::Int(_) | Type::UInt(_))))
+                | (Type::LitFloat(_), Some(context @ Type::Float(_))) => context.clone(),
                 _ => settle_literal(actual.clone()),
             };
             if !slots.domain.accepts(&concrete)
