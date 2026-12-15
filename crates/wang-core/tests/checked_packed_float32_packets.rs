@@ -9,7 +9,7 @@ use wang_core::{
 
 const HEALTHY: &str = include_str!("../../../tests/fixtures/checked-packed-float32-packets.wang");
 const PREP: &str = "let rows: PackedList<float32> = List.NewPackedFloat32(4);
-    for i in 0..4 { rows.Push(0.0); }";
+    for i in 0..4 { rows.TryPush(0.0); }";
 
 fn check(source: &str, allow: &[&str]) -> Result<Build, Vec<Diagnostic>> {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -53,7 +53,7 @@ fn checked_packed_float_packets_keep_exact_loan_and_archive_authority() {
         assert!(errors.iter().any(|e| e.code.as_deref() == Some(code)), "{errors:?}");
     }
     let integral = "fn main() { let rows: PackedList<int32> = List.NewPackedInt32(4);
-        rows.Push(1); rows.Push(2); rows.Push(3); rows.Push(4);
+        rows.TryPush(1); rows.TryPush(2); rows.TryPush(3); rows.TryPush(4);
         { let r: PackedRead<int32> = rows.ReadSpan(0, 4); let v = r.Load4(0); } }";
     let errors = check(integral, &permitted).err().unwrap();
     assert!(errors.iter().any(|e| e.code.as_deref() == Some("E_PACKED_READ_SIMD")));

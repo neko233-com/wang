@@ -11,18 +11,18 @@ fn marked_packet(mark: int32, packet: float32x4) -> float32x4 {
 fn main() {
     let positions: PackedList<float32> = List.NewPackedFloat32(6);
     let velocities: PackedList<float32> = List.NewPackedFloat32(6);
-    positions.Push(100.0);
-    velocities.Push(900.0);
-    positions.Push(0.0);
-    positions.Push(0.0);
-    positions.Push(0.0);
-    positions.Push(0.0);
-    positions.Push(200.0);
-    velocities.Push(10.0);
-    velocities.Push(20.0);
-    velocities.Push(30.0);
-    velocities.Push(40.0);
-    velocities.Push(901.0);
+    Assert(positions.TryPush(100.0));
+    Assert(velocities.TryPush(900.0));
+    Assert(positions.TryPush(0.0));
+    Assert(positions.TryPush(0.0));
+    Assert(positions.TryPush(0.0));
+    Assert(positions.TryPush(0.0));
+    Assert(positions.TryPush(200.0));
+    Assert(velocities.TryPush(10.0));
+    Assert(velocities.TryPush(20.0));
+    Assert(velocities.TryPush(30.0));
+    Assert(velocities.TryPush(40.0));
+    Assert(velocities.TryPush(901.0));
 
     {
         let v: PackedRead<float32> = velocities.ReadSpan(1, 4);
