@@ -1,0 +1,18 @@
+## Decisions
+
+- The local parent starts the plain Wang CLI explicitly and owns the private pipes and termination deadline. Trust comes from the parent-supplied program bytes, not from a digest, path, user identity, or protocol ticket. Do not expose this command to an untrusted client; it is not a resource sandbox or a preemption guarantee.
+- `TrustedSnapshot` and the existing stable-symbol, policy, migration and generation checks remain authoritative. The worker applies an actual empty capability ceiling to both check and VM installation, and a positive allowlist on the same entire checked project. It admits bool and int64, exact direct synchronous calls and void results, scalar assignments, a limited arithmetic/comparison/boolean operator set, if/block/return, and literal-only global initialization. No loops, Spawn, builtin/module capabilities, method/dynamic calls, aggregate declarations, async, externs, packages or hooks are admitted. Unknown IR rejects.
+- Reuse the CLI line-bound/read/reply discipline, not the check session project loader. Only structured protocol replies go to stdout. There is no polling/acquisition, disk or dependency lookup for a request, implicit program stdio or environment, or background runtime transport. The existing executable startup self-trailer probe is unchanged; clients launch the plain CLI, not a bundled application.
+- This is serialized per process. As frames are dispatched serially, an admitted call finishes before a later commit is applied; this is not concurrent active-frame migration. The Rust API's independently tested retirement evidence is not inferred from the child's stdout.
+
+## Wire version 1
+
+Every request is one UTF-8 JSON object with `"format":"wang-hot-session/1"` and an `op`, terminated by LF or CRLF. Maximum line includes terminator: 1 MiB. At most 128 frames, 1024 virtual source records, 256 checked services and 32 parameters. Unknown or duplicate fields and unexpected object/array shapes are not accepted.
+
+- `open` and `prepare` carry `snapshot: {"manifest":"…","files":[{"name":"src/main.wang","source":"…"}]}`. Open installs once; prepare returns only a ticket, and cannot create a second pending proposal.
+- `call` carries `symbol` (the exact wsym1 ID from an installed reply) and `args`. Only `{"kind":"bool","value":true}` and `{"kind":"i64","value":"-42"}` are valid channels. Integer text must be canonical signed decimal representable exactly in 64 bits; it is never a JSON number. A void return is JSON null.
+- `commit` and `discard` carry the exact current `ticket`, a numeric session-local correlation number. The worker holds the real single-use Rust proposal; a ticket, revision digest or sequence number does not confer authority across processes.
+- `quit` acknowledges and exits. Clean EOF quietly drops the session and pending proposal. Installation replies report generation and sorted stable IDs; successful calls carry their generation and value. Application rejections are alternate replies, not a cached earlier success. Malformed framing/version/limits terminate with one refusal and status 2.
+- A diagnostic reply is capped at 16 diagnostics and 1024 UTF-8 bytes per message or display path. It carries the original diagnostic code when present and an optional virtual path/byte span, not a reclassification based on English. No arbitrary command-line arguments, filesystem paths, native pointers, or bearer credentials are request options.
+
+The command and fixtures follow the repository's MIT license. No external parser or new dependency is required.

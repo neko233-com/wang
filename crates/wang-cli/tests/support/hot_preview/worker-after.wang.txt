@@ -1,0 +1,5 @@
+hot var score: int64 = 100;
+
+pub fn add(delta: int64) -> int64 { score += delta * 2; return score; }
+
+pub fn reset() { score = 0; }

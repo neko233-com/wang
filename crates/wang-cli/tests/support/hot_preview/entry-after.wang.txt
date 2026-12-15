@@ -1,0 +1,18 @@
+import "bias.wang" as constants;
+import "worker.wang" as service;
+
+@WangSymbol(id = "entrypoint")
+pub fn adjusted(delta: int64, bonus: bool) -> int64 {
+    if (bonus) {
+        return service.add(delta + constants.bias());
+    }
+    return service.add(delta);
+}
+
+@WangSymbol(id = "eligibility")
+pub fn eligible(score: int64) -> bool { return score > 10; }
+
+@WangSymbol(id = "clear")
+pub fn clear(bonus: bool) {
+    if (bonus) { service.reset(); }
+}

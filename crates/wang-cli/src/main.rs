@@ -21,6 +21,7 @@ use wang_core::Vm;
 #[cfg(test)]
 mod library_profile_tests;
 mod bundle;
+mod hot_session;
 mod inspect;
 mod native_test;
 mod run_diagnostics;
@@ -48,6 +49,12 @@ struct Cli {
 enum Command {
     /// Run statements or an expression from -e CODE, a script file, or stdin.
     Script(script::Options),
+    /// Serve a caller-trusted scalar preview over the owning process's stdin/stdout.
+    HotSession {
+        /// Explicitly opt in to processing trusted source snapshots over standard I/O.
+        #[arg(long)]
+        trusted_stdio: bool,
+    },
     /// Run a Wang program with the interpreter.
     Run {
         /// File or package directory.
@@ -414,6 +421,7 @@ fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Script(options) => exit(script::run(options)),
+        Command::HotSession { trusted_stdio } => exit(hot_session::run(trusted_stdio)),
         Command::Run { path, watch, args, profile, error_format } => {
             cmd_run(&path, watch, args, profile.as_deref(), &error_format)
         }
