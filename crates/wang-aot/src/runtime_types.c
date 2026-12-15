@@ -4510,6 +4510,11 @@ static int64_t t_sys_hex_enc(const unsigned char *in, int64_t n) {
 }
 
 #if defined(_WIN32)
+extern void *GetProcessHeap(void);
+extern void *HeapAlloc(void *heap, unsigned long flags, uint64_t bytes);
+extern void *HeapReAlloc(void *heap, unsigned long flags, void *p, uint64_t bytes);
+extern int HeapFree(void *heap, unsigned long flags, void *p);
+
 static slot_t t_sys_read_hex_limited(const TWangStr *arg, int64_t max) {
     const char *input = arg ? arg->data : "";
     if (!t_sys_cap_read) return t_sys_need(0, input);
@@ -4530,6 +4535,10 @@ static slot_t t_sys_read_hex_limited(const TWangStr *arg, int64_t max) {
 
     const char *kind = 0, *message = 0;
     char *hex = 0;
+    void *heap = 0;
+    uint64_t capacity = 0;
+    /* The maximum was checked before widening and multiplying. */
+    const uint64_t ceiling = (uint64_t)max * 2u + 1u;
     int64_t total = 0;
     TSysLockAttributeTagInfo info;
     if (GetFileType(h) != 1ul /* FILE_TYPE_DISK */) {
@@ -4549,13 +4558,7 @@ static slot_t t_sys_read_hex_limited(const TWangStr *arg, int64_t max) {
         goto finish;
     }
 
-    /* The checked cap bounds even an eventually rejected allocation. Never
-     * accumulate an unbounded raw buffer or expose a partially filled string. */
-    hex = (char *)t_alloc((t_u64)max * 2 + 1);
-    if (!hex) {
-        kind = "IoError"; message = "bounded file buffer allocation failed";
-        goto finish;
-    }
+
     unsigned char scratch[4096];
     while (total < max) {
         int64_t left = max - total;
@@ -4570,6 +4573,23 @@ static slot_t t_sys_read_hex_limited(const TWangStr *arg, int64_t max) {
             goto finish;
         }
         if (!got) break;
+        // The read count is bounded by want <= max - total. Grow only after
+        // reading actual bytes and keep temporary storage out of the Wang arena.
+        uint64_t need = ((uint64_t)total + got) * 2u + 1u;
+        if (need > capacity) {
+            if (!heap) heap = GetProcessHeap();
+            // Clamp before doubling. Both capacity and need are <= ceiling.
+            uint64_t grow = capacity > ceiling - capacity ? ceiling : capacity * 2u;
+            if (grow < need) grow = need;
+            char *next = heap ? (char *)(hex ? HeapReAlloc(heap, 0, hex, grow)
+                                              : HeapAlloc(heap, 0, grow)) : 0;
+            if (!next) {
+                kind = "IoError"; message = "bounded file buffer allocation failed";
+                goto finish;
+            }
+            hex = next;
+            capacity = grow;
+        }
         for (unsigned long i = 0; i < got; ++i) {
             unsigned char value = scratch[i];
             hex[(total + i) * 2] = t_hex_digits[value >> 4];
@@ -4590,20 +4610,18 @@ finish:
     if (!CloseHandle(h) && !kind) {
         kind = t_sys_kind_of_error(GetLastError()); message = "bounded file close failed";
     }
-    if (kind) {
-        if (hex) t_free(hex);
-        return t_sys_err(kind, message, input);
+    slot_t value = 0;
+    if (!kind) {
+        /* t_sys_str copies exactly these bytes into an owned Wang string.
+         * No temporary storage is allocated at all for an empty file. */
+        value = t_sys_str(hex ? hex : "", total * 2);
+        if (!value) {
+            kind = "IoError"; message = "bounded file result allocation failed";
+        }
     }
-    TWangStr *out = (TWangStr *)t_alloc(sizeof(TWangStr));
-    if (!out) {
-        t_free(hex);
-        return t_sys_err("IoError", "bounded file buffer allocation failed", input);
-    }
-    hex[total * 2] = 0;
-    out->data = hex;
-    out->len = (t_u64)total * 2;
-    out->cap = (t_u64)max * 2;
-    return t_sys_ok((slot_t)(intptr_t)out);
+    if (hex) HeapFree(heap, 0, hex);
+    if (kind) return t_sys_err(kind, message, input);
+    return t_sys_ok(value);
 }
 #endif
 
@@ -5640,10 +5658,6 @@ typedef struct TWalkFindData {
 
 extern void *FindFirstFileW(const TWide *spec, TWalkFindData *data);
 extern int FindNextFileW(void *h, TWalkFindData *data);
-extern void *GetProcessHeap(void);
-extern void *HeapAlloc(void *heap, unsigned long flags, uint64_t bytes);
-extern void *HeapReAlloc(void *heap, unsigned long flags, void *p, uint64_t bytes);
-extern int HeapFree(void *heap, unsigned long flags, void *p);
 
 enum { T_WALK_ROWS = 1048576, T_WALK_BYTES = 64 * 1024 * 1024 };
 
