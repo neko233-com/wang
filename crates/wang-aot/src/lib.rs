@@ -3706,6 +3706,53 @@ impl<'a> AotCompiler<'a> {
                 let ok = self.bytes_call(builder, 14, &values)?;
                 Ok(builder.ins().ireduce(types::I8, ok))
             }
+            CallTarget::Builtin("Bytes.SnapshotUtf8Window") => {
+                self.require_builtin_module("Bytes", "Bytes.SnapshotUtf8Window")?;
+                let [owner, start, end] = args else {
+                    return Err("AOT invalid checked UTF-8 snapshot operands".into());
+                };
+                let signed = Type::Int(wang_core::types::IntTy::I64);
+                if self.expr_type(owner.id)? != Type::Bytes
+                    || self.expr_type(start.id)? != signed
+                    || self.expr_type(end.id)? != signed
+                {
+                    return Err("AOT missing checked UTF-8 snapshot operand types".into());
+                }
+                let owner = self.expr(builder, state, owner)?;
+                let start = self.expr(builder, state, start)?;
+                let end = self.expr(builder, state, end)?;
+
+                use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
+                // op12 sets a private, aligned (pointer, length, capacity)
+                // stack descriptor only on success. No source operation or
+                // callback runs with that descriptor live. op6 validates its
+                // exact range before producing the separately owned string.
+                let slot = builder.create_sized_stack_slot(
+                    StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3),
+                );
+                let address = builder.ins().stack_addr(self.module.target_config().pointer_type(), slot, 0);
+                let window = self.bytes_call(builder, 12, &[owner, start, end, address])?;
+                self.emit_task_failure_check(builder, state)?;
+                self.emit_test_failure_check(builder, state)?;
+
+                let snapshot = builder.create_block();
+                let done = builder.create_block();
+                builder.append_block_param(done, types::I64);
+                let zero = builder.ins().iconst(types::I64, 0);
+                let valid = builder.ins().icmp_imm(IntCC::NotEqual, window, 0);
+                // Even if the failure hook returns, op6 must not consume an
+                // invalid descriptor. The placeholder follows the active error.
+                builder.ins().brif(valid, snapshot, &[], done, &[BlockArg::Value(zero)]);
+                builder.switch_to_block(snapshot);
+                builder.seal_block(snapshot);
+                let text = self.bytes_call(builder, 6, &[window])?;
+                self.emit_task_failure_check(builder, state)?;
+                self.emit_test_failure_check(builder, state)?;
+                builder.ins().jump(done, &[BlockArg::Value(text)]);
+                builder.switch_to_block(done);
+                builder.seal_block(done);
+                Ok(builder.block_params(done)[0])
+            }
             CallTarget::Builtin("Bytes.TryGetOption") => {
                 self.require_builtin_module("Bytes", "Bytes.TryGetOption")?;
                 let layout = self.expr_type(call_expr.id)?.direct_inline_sum()

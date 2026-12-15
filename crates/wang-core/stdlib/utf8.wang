@@ -318,7 +318,7 @@ pub class Decoder {
     // The nonempty validated prefix consists of at most one split scalar
     // and a contiguous run of complete scalars from this window.
     fn prefix(data: bytes, offset: int32, end: int32) -> string {
-        if (self.used == 0) { return data.Slice(offset, end).AsString(); }
+        if (self.used == 0) { return Bytes.SnapshotUtf8Window(data, offset, end); }
         let width = sequence_size(self.pending[0] as int32);
         let first = Bytes.New(width);
         var i: int32 = 0;
@@ -333,7 +333,7 @@ pub class Decoder {
             i += 1;
         }
         if (pos == end) { return first.AsString(); }
-        return first.AsString() + data.Slice(pos, end).AsString();
+        return first.AsString() + Bytes.SnapshotUtf8Window(data, pos, end);
     }
 
     pub fn feed_window(data: bytes, offset: int32, length: int32, max_chunk_bytes: int32) -> Decoded {

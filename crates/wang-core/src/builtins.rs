@@ -2765,6 +2765,14 @@ pub fn call_builtin<H: Host>(
                     .expect("a checked optional byte has the uint8 layout"),
             ))
         }
+        "Bytes.SnapshotUtf8Window" => {
+            let [Value::Bytes(owner), Value::Int(start), Value::Int(end)] = args.as_slice() else {
+                return Err(err(module, span, "invalid checked UTF-8 snapshot operands"));
+            };
+            let data = owner.try_borrow()
+                .map_err(|_| err(module, span, "byte owner is still borrowed"))?;
+            snapshot_utf8_window(&data, *start, *end, module, span)
+        }
         "Bytes.FromString" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::bytes(text.into_bytes()))
@@ -3325,6 +3333,44 @@ fn utf8_from_bytes(
             format!("bytes.as_string: invalid UTF-8 at byte {}", e.valid_up_to()),
         )),
     }
+}
+
+fn snapshot_utf8_window(
+    data: &[u8],
+    start: i64,
+    end: i64,
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    // Mirror native op12: establish signed geometry and the selected length
+    // cap before indexing, then validate and copy only the borrowed range.
+    if start >= 0 && end >= start && end - start <= i64::from(i32::MAX) {
+        if let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) {
+            if let Some(window) = data.get(start..end) {
+                return utf8_from_bytes(window, module, span);
+            }
+        }
+    }
+    Err(err(module, span, "read window range out of bounds"))
+}
+
+#[cfg(test)]
+#[test]
+fn utf8_snapshot_preflights_geometry_before_relative_utf8_validation() {
+    let span = Span::new(0, 0);
+    let data = [0xff, b'A', 0xe2, 0x82, 0xac, 0xfe];
+    for (start, end) in [(-1, 4), (3, 2), (5, 7), (0, i64::MAX), (i64::MAX, i64::MAX)] {
+        let error = snapshot_utf8_window(&data, start, end, 0, span).unwrap_err();
+        assert_eq!(error.message, "read window range out of bounds");
+    }
+    // In this selected range the Euro sign has only two of its three bytes.
+    // Both outer malformed sentinels and the unselected continuation are ignored.
+    let error = snapshot_utf8_window(&data, 1, 4, 0, span).unwrap_err();
+    assert_eq!(error.message, "bytes.as_string: invalid UTF-8 at byte 1");
+    assert!(matches!(snapshot_utf8_window(&data, 1, 5, 0, span),
+        Ok(Value::Str(s)) if s.as_bytes() == [b'A', 0xe2, 0x82, 0xac]));
+    assert!(matches!(snapshot_utf8_window(&data, 6, 6, 0, span),
+        Ok(Value::Str(s)) if s.is_empty()));
 }
 
 fn call_bytes_method(
