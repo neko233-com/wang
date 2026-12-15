@@ -878,7 +878,7 @@ native 与 AOT 可用；Wasm 显式不支持。返回 `json` 对象：
 | `Http.Path(request)` | `string` | `string` | 请求路径，去掉 query |
 | `Http.Query(request)` | `string` | `string` | 原始 query 串，不含 `?` |
 | `Http.Header(request, name)` | `string, string` | `string` | 大小写不敏感读取请求头；缺失返回空串 |
-| `Http.Response(status, content_type, body)` | `int64, string, string` | `string` | 构造完整 HTTP/1.1 响应，自动写 `Content-Length` |
+| `Http.Response(status, content_type, body)` | `int64, string, string` | `string` | 只构造响应文本；各行用 CRLF，空行后接原始正文。`Content-Length` 按 UTF-8 字节计数，正文内的 NUL 也计入；不附加终止符 |
 
 ```wang
 fn main() {

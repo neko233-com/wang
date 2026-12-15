@@ -3746,6 +3746,9 @@ static const char *t_http_reason(int64_t status) {
     return "OK";
 }
 int64_t wang_http_response(int64_t status, int64_t content_type, int64_t body_h) {
+    static const char type_header[] = "\r\nContent-Type: ";
+    static const char length_header[] = "\r\nContent-Length: ";
+    static const char close_header[] = "\r\nConnection: close\r\n\r\n";
     extern void *wang_str_concat(void *a, void *b);
     extern void *wang_str_from_int(int64_t v);
     TWangStr *ct = (TWangStr *)(intptr_t)content_type;
@@ -3755,14 +3758,14 @@ int64_t wang_http_response(int64_t status, int64_t content_type, int64_t body_h)
     s = (TWangStr *)wang_str_concat(s, t_wstr_new(" ", 1));
     s = (TWangStr *)wang_str_concat(
         s, t_wstr_new(t_http_reason(status), t_strlen_(t_http_reason(status))));
-    s = (TWangStr *)wang_str_concat(s, t_wstr_new("\r\nContent-Type: ", 17));
+    s = (TWangStr *)wang_str_concat(s, t_wstr_new(type_header, sizeof(type_header) - 1));
     if (ct != 0) {
         s = (TWangStr *)wang_str_concat(s, ct);
     }
-    s = (TWangStr *)wang_str_concat(s, t_wstr_new("\r\nContent-Length: ", 19));
+    s = (TWangStr *)wang_str_concat(s, t_wstr_new(length_header, sizeof(length_header) - 1));
     s = (TWangStr *)wang_str_concat(
         s, wang_str_from_int(body != 0 ? (int64_t)body->len : 0));
-    s = (TWangStr *)wang_str_concat(s, t_wstr_new("\r\nConnection: close\r\n\r\n", 25));
+    s = (TWangStr *)wang_str_concat(s, t_wstr_new(close_header, sizeof(close_header) - 1));
     if (body != 0) {
         s = (TWangStr *)wang_str_concat(s, body);
     }

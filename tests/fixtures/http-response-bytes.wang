@@ -1,0 +1,15 @@
+// In-memory construction only. No server, sockets, or requests.
+fn response(status: int64, mime: string, body: string) {
+    let result = Http.Response(status, mime, body);
+    Io.Println(Crypto.HexEncode(result));
+}
+
+fn main() {
+    // Same three responses as examples/http_router.wang.
+    response(200, "text/plain", "ok");
+    response(200, "application/json", r#"{"players":[]}"#);
+    response(404, "text/plain", "not found");
+    response(204, "text/plain", "");
+    response(201, "text/plain; charset=utf-8", "猫🙂");
+    response(200, "application/octet-stream", "a\0b\r\n猫🙂");
+}
