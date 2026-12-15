@@ -28,8 +28,7 @@ struct FsOrdinaryThreadTask {
 #else
 #define FS_ORDINARY_OFFSETOF(type, member) __builtin_offsetof(type, member)
 #endif
-_Static_assert(FS_ORDINARY_OFFSETOF(FsOrdinaryThreadTask, task) == 0,
-    "ordinary worker base and allocator pointer must share offset zero");
+typedef char FsOrdinaryTaskBaseAtOffsetZero[(FS_ORDINARY_OFFSETOF(FsOrdinaryThreadTask, task) == 0) ? 1 : -1];
 #undef FS_ORDINARY_OFFSETOF
 
 enum {
