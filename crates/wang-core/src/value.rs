@@ -220,6 +220,16 @@ impl InlineSumValue {
 
     fn value_eq(self, other: Self) -> bool {
         if self.layout != other.layout { return false; }
+        if self.layout.is_float32_result() {
+            return match (self.variant(), other.variant()) {
+                (InlineVariant::Ok, InlineVariant::Ok) => match (self.payload(), other.payload()) {
+                    (Some(Value::Float(left)), Some(Value::Float(right))) => left == right,
+                    _ => false,
+                },
+                (InlineVariant::Err, InlineVariant::Err) => self == other,
+                _ => false,
+            };
+        }
         if self.layout.float_option().is_none() { return self == other; }
         // The tag precedes payload equality; absence does not contain bits
         // that may be compared as an ordinary float.

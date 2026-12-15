@@ -142,7 +142,7 @@ impl Checker {
             InlineFamily::Option => ("E_OPTION_PAYLOAD",
                 "Option<P> requires bool, an integer or float payload, or the local rc<int64> produced by Weak.Upgrade"),
             InlineFamily::Result => ("E_RESULT_PAYLOAD",
-                "each Result<Ok, Err> arm requires bool or a signed/unsigned 8-, 16-, 32-, or 64-bit integer payload"),
+                "Result requires bool or a signed/unsigned 8-, 16-, 32-, or 64-bit integer in each arm, or exactly Result<float32, int32>"),
         };
         self.error_code(module, span, code, message);
         Type::Error

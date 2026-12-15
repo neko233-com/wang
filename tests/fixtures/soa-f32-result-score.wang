@@ -1,0 +1,116 @@
+import soa;
+import soa_float;
+
+var proceeded: int32 = 0;
+
+fn biased(score: Result<float32, int32>) -> Result<float32, int32> {
+    let raw = Result.Try(score);
+    proceeded += 1;
+    return Result.Ok(raw + 0.5);
+}
+
+fn ok_score(value: float32) -> Result<float32, int32> {
+    return Result.Ok(value);
+}
+
+fn err_score(code: int32) -> Result<float32, int32> {
+    return Result.Err(code);
+}
+
+fn score_bits(score: Result<float32, int32>) -> uint32 {
+    return match (score) {
+        Result.Ok(value) => Math.Float32ToBits(value),
+        Result.Err(_) => 4294967295 as uint32,
+    };
+}
+
+fn error_code(score: Result<float32, int32>) -> int32 {
+    return match (score) {
+        Result.Ok(_) => 0,
+        Result.Err(code) => code,
+    };
+}
+
+fn compatibility_bits(score: Result<uint32, int32>) -> uint32 {
+    return match (score) {
+        Result.Ok(bits) => bits,
+        Result.Err(_) => 4294967295 as uint32,
+    };
+}
+
+fn compatibility_error(score: Result<uint32, int32>) -> int32 {
+    return match (score) {
+        Result.Ok(_) => 0,
+        Result.Err(code) => code,
+    };
+}
+
+fn show(flag: bool) {
+    if (flag) { Io.Println(1); } else { Io.Println(0); }
+}
+
+fn main() {
+    let left = soa.float32_column(5);
+    let right = soa.float32_column(5);
+    soa_float.write(left, 0, 1.5);
+    soa_float.write(left, 1, 2.0);
+    soa_float.write(left, 2, -1.0);
+    soa_float.write(left, 3, 4.0);
+    soa_float.write(left, 4, 0.5);
+    soa_float.write(right, 0, 2.0);
+    soa_float.write(right, 1, 0.5);
+    soa_float.write(right, 2, 4.0);
+    soa_float.write(right, 3, 0.5);
+    soa_float.write(right, 4, 3.0);
+
+    let scored = soa_float.dot(left, 0, right, 0, 5);
+    Io.Println(score_bits(scored));
+    Io.Println(compatibility_bits(soa_float.dot_bits(left, 0, right, 0, 5)));
+    Io.Println(score_bits(biased(scored)));
+    Io.Println(proceeded);
+
+    let negative_count = soa_float.dot(left, -1, right, -1, -1);
+    let invalid_left = soa_float.dot(left, -1, right, -1, 0);
+    let invalid_right = soa_float.dot(left, 5, right, 6, 0);
+    Io.Println(error_code(negative_count));
+    Io.Println(error_code(invalid_left));
+    Io.Println(error_code(invalid_right));
+    Io.Println(error_code(biased(invalid_right)));
+    Io.Println(proceeded);
+    Io.Println(compatibility_error(soa_float.dot_bits(left, 5, right, 6, 0)));
+    AssertEq(compatibility_error(soa_float.dot_bits(left, -1, right, -1, -1)), 1);
+    AssertEq(compatibility_error(soa_float.dot_bits(left, -1, right, -1, 0)), 2);
+
+    AssertEq(left.get_bits(0), 1069547520 as uint32);
+    AssertEq(left.get_bits(1), 1073741824 as uint32);
+    AssertEq(left.get_bits(2), 3212836864 as uint32);
+    AssertEq(left.get_bits(3), 1082130432 as uint32);
+    AssertEq(left.get_bits(4), 1056964608 as uint32);
+    AssertEq(right.get_bits(0), 1073741824 as uint32);
+    AssertEq(right.get_bits(1), 1056964608 as uint32);
+    AssertEq(right.get_bits(2), 1082130432 as uint32);
+    AssertEq(right.get_bits(3), 1056964608 as uint32);
+    AssertEq(right.get_bits(4), 1077936128 as uint32);
+
+    let plus_zero = ok_score(Math.Float32FromBits(0 as uint32));
+    let minus_zero = ok_score(Math.Float32FromBits(2147483648 as uint32));
+    let nan_score = ok_score(Math.Float32FromBits(2143289344 as uint32));
+    let zero_error = err_score(0);
+    let same_error = err_score(-3);
+    let other_error = err_score(-2);
+    AssertEq(plus_zero, minus_zero);
+    AssertNe(nan_score, nan_score);
+    AssertEq(same_error, err_score(-3));
+    AssertNe(same_error, other_error);
+    AssertNe(plus_zero, zero_error);
+    Io.Println(score_bits(plus_zero));
+    Io.Println(score_bits(minus_zero));
+    show(plus_zero == minus_zero);
+    show(plus_zero != minus_zero);
+    show(nan_score == nan_score);
+    show(nan_score != nan_score);
+    show(same_error == err_score(-3));
+    show(same_error != other_error);
+    show(plus_zero == zero_error);
+    show(zero_error != plus_zero);
+}

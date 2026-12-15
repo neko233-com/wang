@@ -20,7 +20,7 @@ fn valid_window(column: soa.Float32Column, start: int32, count: int32) -> bool {
 
 // Two read-only windows, in rows. Err: 1 negative count, 2 left, 3 right.
 // Multiply four independent pairs at once, but never reassociate the sum.
-pub fn dot_bits(left: soa.Float32Column, left_start: int32, right: soa.Float32Column, right_start: int32, count: int32) -> Result<uint32, int32> {
+pub fn dot(left: soa.Float32Column, left_start: int32, right: soa.Float32Column, right_start: int32, count: int32) -> Result<float32, int32> {
     if (count < 0) { return Result.Err(1); }
     if (!valid_window(left, left_start, count)) { return Result.Err(2); }
     if (!valid_window(right, right_start, count)) { return Result.Err(3); }
@@ -42,5 +42,11 @@ pub fn dot_bits(left: soa.Float32Column, left_start: int32, right: soa.Float32Co
         total = total + product;
         i += 1;
     }
+    return Result.Ok(total);
+}
+
+// Numeric-to-bits compatibility: preserve the checked score and error order.
+pub fn dot_bits(left: soa.Float32Column, left_start: int32, right: soa.Float32Column, right_start: int32, count: int32) -> Result<uint32, int32> {
+    let total = Result.Try(dot(left, left_start, right, right_start, count));
     return Result.Ok(Math.Float32ToBits(total));
 }

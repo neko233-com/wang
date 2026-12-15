@@ -127,3 +127,58 @@ fn source_vm_uses_the_same_checked_plan_to_propagate_into_the_split_carrier() {
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "full width Result passed\n");
 }
+
+#[test]
+fn binary32_result_preserves_the_existing_packed_carrier_and_typed_propagation() {
+    use wang_core::types::{FloatTy, IntTy, Type};
+
+    let layout = InlineSum::from_result_types(&Type::Float(FloatTy::F32), &Type::Int(IntTy::I32))
+        .expect("one ordinary binary32 Result shape");
+    assert!(layout.is_float32_result());
+    assert!(!layout.is_bool_int_result());
+    assert!(SumPayload::from_type(&Type::Float(FloatTy::F32)).is_none());
+    assert_eq!(layout.carrier(), SumCarrier::Packed { tag_mask: 1u64 << 32 });
+    let minus_zero = InlineSumValue::new(layout, InlineVariant::Ok, Some(&Value::Float(-0.0))).unwrap();
+    assert_eq!(minus_zero.bits(), 0x8000_0000);
+    assert!(matches!(minus_zero.payload(), Some(Value::Float(value)) if value.to_bits() == (-0.0f64).to_bits()));
+    let zero_err = InlineSumValue::new(layout, InlineVariant::Err, Some(&Value::Int(0))).unwrap();
+    assert_eq!(zero_err.bits(), 1u64 << 32);
+    assert_eq!(zero_err.variant(), InlineVariant::Err);
+    let minimum = InlineSumValue::new(layout, InlineVariant::Err, Some(&Value::Int(i64::from(i32::MIN)))).unwrap();
+    assert_eq!(minimum.bits(), (1u64 << 32) | 0x8000_0000);
+    assert!(matches!(minimum.payload(), Some(Value::Int(value)) if value == i64::from(i32::MIN)));
+
+    let text = "fn score(x:Result<float32,int32>) -> Result<float32,int32> { let result = Result.Try(x); return Result.Ok(result); }";
+    let project = build_sources("main.wang", &[("main.wang".into(), text.into())]).expect("checked synchronous score");
+    let body = executable_body(&project, &project.functions["m0::score"]).unwrap().unwrap();
+    let Statement::PropagateResult { success: ResultSuccess::Bind(_), plan, .. } = &body.instructions[0].op
+    else { panic!("expected the shared checked Result edge") };
+    assert_eq!(plan.input(), layout);
+    assert_eq!(plan.output(), layout);
+    assert_eq!(plan.success().ty(), Type::Float(FloatTy::F32));
+    assert_eq!(plan.error().ty(), Type::Int(IntTy::I32));
+}
+
+#[test]
+fn binary32_result_does_not_admit_other_payloads_or_ownership_authority() {
+    for (text, code) in [
+        ("fn f(x:Result<float64,int32>) {}", "E_RESULT_PAYLOAD"),
+        ("fn f(x:Result<float32,uint32>) {}", "E_RESULT_PAYLOAD"),
+        ("fn f(x:Result<int32,float32>) {}", "E_RESULT_PAYLOAD"),
+        ("fn f(x:Result<float32,int32>)->any { return x; }", "E_RESULT_CONTEXT"),
+        ("class R { value: Result<float32,int32>; }", "E_RESULT_CONTEXT"),
+        ("extern fn f(x:Result<float32,int32>);", "E_RESULT_CONTEXT"),
+        ("async fn f()->Result<float32,int32> { return Result.Ok(0.0); }", "E_RESULT_CONTEXT"),
+        (
+            "fn f(x:Result<float32,int32>)->Result<uint32,uint32> { let y = Result.Try(x); return Result.Ok(0); }",
+            "E_RESULT_PROPAGATION_ERROR_TYPE",
+        ),
+        (
+            "fn inspect(p:Arc<int64>)->Result<float32,int32> { return Result.Err(3); } fn f(p:Arc<int64>)->Result<float32,int32> { let value = Result.Try(inspect(p.Clone())); return Result.Ok(value); }",
+            "E_RESULT_TEMP_BORROW",
+        ),
+    ] {
+        let issues = build_sources("main.wang", &[("main.wang".into(), text.into())]).expect_err(text);
+        assert!(issues.iter().any(|d| d.code.as_deref() == Some(code)), "{text}: {issues:?}");
+    }
+}

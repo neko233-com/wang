@@ -105,7 +105,7 @@ fn prove<'a>(
         && target.annotations.is_empty()
         && project.types.get(operand.id as usize) == Some(&target.ret);
     let returns = match target.ret.direct_inline_sum() {
-        Some(InlineSum::Result(..)) => ObserverReturn::ScalarOrResult,
+        Some(layout) if layout.is_bool_int_result() => ObserverReturn::ScalarOrResult,
         Some(layout @ InlineSum::Option(payload)) if direct && layout.float_option().is_none() => {
             ObserverReturn::ScalarOption(payload)
         }
@@ -423,7 +423,7 @@ fn observer_value(
     let Some(ty) = project.types.get(expr.id as usize) else {
         return false;
     };
-    if !scalar(ty) && !matches!(ty.direct_inline_sum(), Some(InlineSum::Result(..))) {
+    if !scalar(ty) && !ty.direct_inline_sum().is_some_and(InlineSum::is_bool_int_result) {
         return false;
     }
     let value = |expr| observer_value(project, expr, params, site, reader);
@@ -452,11 +452,11 @@ fn observer_value(
                 }
                 (
                     CallTarget::InlineSum {
-                        layout: InlineSum::Result(..),
+                        layout,
                         ..
                     },
                     [payload],
-                ) => value(payload),
+                ) if layout.is_bool_int_result() => value(payload),
                 (CallTarget::Function { .. }, _) if site == Site::ResultTry => {
                     reader.is_some_and(|proof| prove_reader(project, expr, call, proof))
                 }

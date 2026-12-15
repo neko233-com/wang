@@ -180,6 +180,56 @@ pub(super) fn compare_float_option(
     Ok(if eq { equal } else { builder.ins().icmp_imm_s(IntCC::Equal, equal, 0) })
 }
 
+/// Checked f32 scoring Result equality. Never decode the payload of an
+/// inactive variant or compare floating payload bits as integer identity.
+pub(super) fn compare_float32_result(
+    builder: &mut FunctionBuilder,
+    layout: InlineSum,
+    lhs: Value,
+    rhs: Value,
+    eq: bool,
+) -> Result<Value, String> {
+    debug_assert!(layout.is_float32_result());
+    let left_ok = is_variant(builder, layout, lhs, InlineVariant::Ok);
+    let right_ok = is_variant(builder, layout, rhs, InlineVariant::Ok);
+    let same_tag = builder.ins().icmp(IntCC::Equal, left_ok, right_ok);
+    let same = builder.create_block();
+    let different = builder.create_block();
+    let oks = builder.create_block();
+    let errs = builder.create_block();
+    let done = builder.create_block();
+    builder.append_block_param(done, types::I8);
+    builder.ins().brif(same_tag, same, &[], different, &[]);
+
+    builder.switch_to_block(same);
+    builder.seal_block(same);
+    builder.ins().brif(left_ok, oks, &[], errs, &[]);
+
+    builder.switch_to_block(different);
+    builder.seal_block(different);
+    let unequal = builder.ins().iconst(types::I8, 0);
+    builder.ins().jump(done, &[unequal.into()]);
+
+    builder.switch_to_block(oks);
+    builder.seal_block(oks);
+    let (left, _) = payload(builder, layout, lhs, InlineVariant::Ok)?;
+    let (right, _) = payload(builder, layout, rhs, InlineVariant::Ok)?;
+    let equal = builder.ins().fcmp(FloatCC::Equal, left, right);
+    builder.ins().jump(done, &[equal.into()]);
+
+    builder.switch_to_block(errs);
+    builder.seal_block(errs);
+    let (left, _) = payload(builder, layout, lhs, InlineVariant::Err)?;
+    let (right, _) = payload(builder, layout, rhs, InlineVariant::Err)?;
+    let equal = builder.ins().icmp(IntCC::Equal, left, right);
+    builder.ins().jump(done, &[equal.into()]);
+
+    builder.switch_to_block(done);
+    builder.seal_block(done);
+    let equal = builder.block_params(done)[0];
+    Ok(if eq { equal } else { builder.ins().icmp_imm_s(IntCC::Equal, equal, 0) })
+}
+
 pub(super) fn compare_split(
     builder: &mut FunctionBuilder,
     lhs: Value,
