@@ -6,5 +6,5 @@
 
 ## 2. Targeted verification
 
-- [ ] 2.1 Exercise exact-origin isolation, agreement, missing/invalid pins, rejection before leaf access, data preservation and identity stability on Windows.
-- [ ] 2.2 Validate this change and the package-registry-git specification strictly and pin the measured scope.
+- [x] 2.1 Exercise exact-origin isolation, agreement, missing/invalid pins, rejection before leaf access, data preservation and identity stability on Windows.
+- [x] 2.2 Validate this change and the package-registry-git specification strictly and pin the measured scope.
