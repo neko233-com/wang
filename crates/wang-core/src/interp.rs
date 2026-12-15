@@ -275,6 +275,7 @@ pub struct PendingReload {
     program: Arc<CheckedProject>,
     policy: ReloadPolicy,
     commit_notice: Option<String>,
+    archive_image: Option<[u8; 32]>,
 }
 
 impl PendingReload {
@@ -366,6 +367,8 @@ pub struct Vm<H: Host> {
     analysis_stmts: u64,
     pub reload_count: u64,
     reload_slot: ReloadSlot,
+    // A live archive stamp, separate from every watcher's observation.
+    installed_archive_image: Option<[u8; 32]>,
     publication_phase: PublicationPhase,
     cancel_flag: Option<Arc<TaskCancellation>>,
     current_task: Option<i64>,
@@ -413,6 +416,7 @@ impl<H: Host> Vm<H> {
             analysis_stmts: 0,
             reload_count: 0,
             reload_slot: Arc::new(Mutex::new(None)),
+            installed_archive_image: None,
             publication_phase: PublicationPhase::Idle,
             cancel_flag: None,
             current_task: None,
@@ -735,7 +739,7 @@ impl<H: Host> Vm<H> {
 
     pub fn publish_reload(slot: &ReloadSlot, program: Arc<CheckedProject>) {
         Self::publish_candidate(slot, PendingReload {
-            program, policy: ReloadPolicy::Keep, commit_notice: None,
+            program, policy: ReloadPolicy::Keep, commit_notice: None, archive_image: None,
         });
     }
 
@@ -747,7 +751,7 @@ impl<H: Host> Vm<H> {
         notice: String,
     ) {
         Self::publish_candidate(slot, PendingReload {
-            program, policy: ReloadPolicy::Keep, commit_notice: Some(notice),
+            program, policy: ReloadPolicy::Keep, commit_notice: Some(notice), archive_image: None,
         });
     }
 
@@ -759,7 +763,21 @@ impl<H: Host> Vm<H> {
         allowed: Option<BTreeSet<String>>,
     ) {
         Self::publish_candidate(slot, PendingReload {
-            program, policy: ReloadPolicy::Source(allowed), commit_notice: None,
+            program, policy: ReloadPolicy::Source(allowed), commit_notice: None, archive_image: None,
+        });
+    }
+
+    /// Enqueue the actual observed archive even when it could already be
+    /// installed. The offer must still supersede any older unconsumed slot.
+    #[doc(hidden)]
+    pub fn publish_observed_archive(
+        slot: &ReloadSlot,
+        archive: crate::wanglib::ObservedArchive,
+        notice: String,
+    ) {
+        let (program, image) = archive.into_program();
+        Self::publish_candidate(slot, PendingReload {
+            program, policy: ReloadPolicy::Keep, commit_notice: Some(notice), archive_image: Some(image),
         });
     }
 
@@ -859,6 +877,19 @@ impl<H: Host> Vm<H> {
         preserve_hot: bool,
     ) -> Result<(), Vec<Diagnostic>> {
         self.load_with_policy(project, preserve_hot, ReloadPolicy::Keep)
+    }
+
+    /// Install the first observed archive, pinning the image only after
+    /// the ordinary cold installation succeeds.
+    #[doc(hidden)]
+    pub fn load_observed_archive(
+        &mut self,
+        archive: crate::wanglib::ObservedArchive,
+    ) -> Result<(), Vec<Diagnostic>> {
+        let (program, image) = archive.into_program();
+        self.load(program, false)?;
+        self.installed_archive_image = Some(image);
+        Ok(())
     }
 
     #[doc(hidden)]
@@ -1082,6 +1113,9 @@ impl<H: Host> Vm<H> {
             }
         }
         self.publication_phase = previous_phase;
+        // Only the successful observed-archive caller can set the new stamp.
+        // Preflight or initializer failure must retain the installed stamp.
+        self.installed_archive_image = None;
         self.reload_count += u64::from(old_project.is_some());
         for name in dropped {
             eprintln!("[wang] hot-swap: dropped field {}", name);
@@ -1585,6 +1619,11 @@ impl<H: Host> Vm<H> {
 
     fn poll_reload_boundary(&mut self) -> Result<(), RuntimeError> {
         if let Some(candidate) = self.take_pending_reload() {
+            if candidate.archive_image.is_some() && candidate.archive_image == self.installed_archive_image {
+                // The publisher already superseded the pending slot. Only
+                // this VM knows which image is actually still live.
+                return Ok(());
+            }
             let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_));
             let installation = match Self::run_entry(&candidate.program) {
                 Ok(_) => self.load_with_policy(candidate.program, true, candidate.policy),
@@ -1595,6 +1634,7 @@ impl<H: Host> Vm<H> {
             };
             match installation {
                 Ok(()) => {
+                    self.installed_archive_image = candidate.archive_image;
                     if let Some(notice) = candidate.commit_notice {
                         self.host.eprint(&format!("{notice}\n"));
                     }

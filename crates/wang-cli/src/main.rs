@@ -702,11 +702,22 @@ fn cmd_run(
 }
 
 fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String> {
-    let (first, observer) = if watch {
-        let (package, observer) = wang_core::wanglib::ArchiveWatch::open(path)?;
-        (package, Some(observer))
+    use wang_core::wanglib::{ArchiveWatch, LibPackage, ObservedArchive};
+
+    enum Initial {
+        Watched(ObservedArchive),
+        Once(LibPackage),
+    }
+
+    let (initial, observer) = if watch {
+        let (archive, observer) = ArchiveWatch::open_observed(path)?;
+        (Initial::Watched(archive), Some(observer))
     } else {
-        (wang_core::wanglib::open(path)?, None)
+        (Initial::Once(wang_core::wanglib::open(path)?), None)
+    };
+    let first = match &initial {
+        Initial::Watched(archive) => archive.package(),
+        Initial::Once(package) => package,
     };
     if watch && first.program.uses_channel_pair_select() {
         return Err("Channel.Select does not support hot reload (--watch)".into());
@@ -725,8 +736,10 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
         first.entry
     );
     let mut vm = Vm::new(StdHost::with_args(args));
-    vm.load(first.program, false)
-        .map_err(|diags| render_diagnostics(&diags))?;
+    match initial {
+        Initial::Watched(archive) => vm.load_observed_archive(archive),
+        Initial::Once(package) => vm.load(package.program, false),
+    }.map_err(|diags| render_diagnostics(&diags))?;
     if let Some(mut observer) = observer {
         let slot = vm.reload_slot();
         let lib_path = path.to_path_buf();
@@ -738,8 +751,9 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
             loop {
                 std::thread::sleep(Duration::from_millis(200));
                 let started = Instant::now();
-                match observer.poll(&lib_path) {
-                    Ok(Some(package)) => {
+                match observer.poll_observed(&lib_path) {
+                    Ok(Some(archive)) => {
+                        let package = archive.package();
                         let modules = package.program.modules.len();
                         let notice = format!(
                             "[wanglib] unload old + install new: {} v{} ({} module(s), checked in {} ms)",
@@ -748,7 +762,7 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
                             modules,
                             started.elapsed().as_millis()
                         );
-                        Vm::<StdHost>::publish_reload_with_notice(&slot, package.program, notice);
+                        Vm::<StdHost>::publish_observed_archive(&slot, archive, notice);
                     }
                     Ok(None) => {}
                     Err(message) => eprintln!("[wanglib] reload rejected: {}", message),

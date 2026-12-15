@@ -305,3 +305,121 @@ fn main() { Io.Println("bad candidate must not serve"); }
     assert_eq!(watcher.child.id(), pid);
     watcher.finish();
 }
+
+#[test]
+fn archive_restore_live_image_after_rejection_keeps_the_current_cli_entry() {
+    let fixture = Fixture(support::exclusive_temp_dir("watch-archive-restore-live"));
+    let finite_a = COUNTER.replace("SEED", "100").replace("LABEL", "v1")
+        .replace("FINISH", "if (local == 240) { return; }");
+    let finite_c = COUNTER.replace("SEED", "900").replace("LABEL", "v3")
+        .replace("FINISH", "if (local == 2) { return; }");
+    fixture.pack("v1", &finite_a);
+    fixture.pack("incompatible", r#"
+hot var total: string = "different schema";
+fn main() { Io.Println("incompatible must not execute"); }
+"#);
+    fixture.pack("v3", &finite_c);
+    let live = fixture.archive("live");
+    fs::copy(fixture.archive("v1"), &live).unwrap();
+    let original = fs::read(&live).unwrap();
+    let mut watcher = Running::new(&fixture);
+    let pid = watcher.child.id();
+    assert_eq!(watcher.wait_label("v1"), "v1:101:1");
+    wait_log(&watcher.stderr, "[wanglib] watching");
+
+    fs::rename(fixture.archive("incompatible"), &live).unwrap();
+    let rejected = wait_log(&watcher.stderr, "[wang] hot-swap rejected:");
+    assert!(rejected.contains("old module kept serving"), "{rejected}");
+
+    fs::rename(fixture.archive("v1"), &live).unwrap();
+    assert_eq!(fs::read(&live).unwrap(), original);
+    // Let several real poll periods elapse while checking consecutive
+    // outputs; buffering alone cannot end this observation window early.
+    let steady_until = Instant::now() + Duration::from_millis(750);
+    let deadline = steady_until + Duration::from_secs(3);
+    let mut visits = 0;
+    while Instant::now() < steady_until || visits < 8 {
+        let line = watcher.read(deadline);
+        assert!(line.starts_with("v1:"), "{line}");
+        visits += 1;
+    }
+    assert_eq!(watcher.stderr.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+    fs::rename(fixture.archive("v3"), &live).unwrap();
+    wait_log(&watcher.stderr, "[wanglib] unload old + install new:");
+    assert!(watcher.wait_label("v3").ends_with(":1"));
+    assert!(watcher.wait_label("v3").ends_with(":2"));
+    assert_eq!(watcher.child.id(), pid);
+    watcher.finish();
+    println!("same PID {pid}: refused candidate, preserved restored live image, applied distinct image");
+}
+
+#[test]
+fn archive_restore_live_image_supersedes_pending_without_hiding_a_real_install() {
+    use std::sync::Arc;
+    use wang_core::driver::{self, Build};
+    use wang_core::wanglib::{self, ArchiveWatch};
+    use wang_core::{BufferHost, Value, Vm};
+
+    const A: &str = "var visits:int64 = 0; fn advance()->int64 { visits += 1; return visits; } fn main()->int64 { return 10 + visits; }";
+    const B: &str = "var visits:int64 = 70; fn main()->int64 { return 100 + visits; }";
+    let fixture = Fixture(support::exclusive_temp_dir("watch-archive-slot-restore"));
+    let path = fixture.archive("live");
+    let checked = |body: &str| {
+        driver::build_sources("main.wang", &[("main.wang".into(), body.into())]).unwrap()
+    };
+    let encode = |body: &str| {
+        let build = Build::from_checked(checked(body), fixture.0.clone(), "restore-slot", "1.0.0");
+        wanglib::encode_for(&build, "server").unwrap()
+    };
+    let a = encode(A);
+    let b = encode(B);
+    assert_ne!(a, b);
+
+    fs::write(&path, &a).unwrap();
+    let (start, mut observer) = ArchiveWatch::open_observed(&path).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load_observed_archive(start).unwrap();
+    let old = Arc::downgrade(vm.project().unwrap());
+    let entry = vm.project().unwrap().entry;
+    assert!(matches!(vm.run_function(entry, "advance", vec![]).unwrap(), Value::Int(1)));
+    let slot = vm.reload_slot();
+    fn queue(
+        path: &Path, image: &[u8], observer: &mut ArchiveWatch, slot: &wang_core::interp::ReloadSlot,
+        notice: &str,
+    ) {
+        fs::write(path, image).unwrap();
+        let archive = observer.poll_observed(path).unwrap().expect("different observation");
+        Vm::<BufferHost>::publish_observed_archive(slot, archive, notice.into());
+    }
+
+    queue(&path, &b, &mut observer, &slot, "superseded B");
+    queue(&path, &a, &mut observer, &slot, "already live A");
+    // No sleep or false absence-of-output proof: the real observer
+    // returned A, and the next actual VM safe point consumed its offer.
+    assert_eq!(vm.run().unwrap(), 11);
+    assert_eq!(vm.reload_count, 0);
+    assert!(vm.host().take_err().is_empty());
+    assert!(old.ptr_eq(&Arc::downgrade(vm.project().unwrap())));
+
+    queue(&path, &b, &mut observer, &slot, "accepted B");
+    assert_eq!(vm.run().unwrap(), 170);
+    assert_eq!(vm.reload_count, 1);
+    assert_eq!(vm.host().take_err(), "accepted B\n");
+    assert_eq!(old.strong_count(), 0);
+
+    // The original A can legitimately install once B really is active.
+    queue(&path, &a, &mut observer, &slot, "accepted A");
+    assert_eq!(vm.run().unwrap(), 10);
+    assert_eq!(vm.reload_count, 2);
+    assert_eq!(vm.host().take_err(), "accepted A\n");
+
+    // A side-effect-free non-archive installation invalidates A's stamp.
+    vm.load(checked(B), false).unwrap();
+    assert_eq!(vm.reload_count, 3);
+    let (archive, _) = ArchiveWatch::open_observed(&path).unwrap();
+    Vm::<BufferHost>::publish_observed_archive(&slot, archive, "accepted A after source".into());
+    assert_eq!(vm.run().unwrap(), 10);
+    assert_eq!(vm.reload_count, 4);
+    assert_eq!(vm.host().take_err(), "accepted A after source\n");
+}
