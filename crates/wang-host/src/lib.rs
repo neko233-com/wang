@@ -26,6 +26,8 @@ use wang_core::host::StdHost;
 #[cfg(not(target_arch = "wasm32"))]
 use wang_core::interp::{LoadFailure, OwnedWorkerShutdown};
 use wang_core::wanglib::{self, ArchiveWatch, LibPackage};
+#[cfg(not(target_arch = "wasm32"))]
+use wang_core::wanglib::ObservedArchive;
 use wang_core::Vm;
 
 pub mod verified_requests;
@@ -90,7 +92,7 @@ fn load_and_run(path: &Path, watch: bool) -> i32 {
 // Both entry roles use the same real watcher. The legacy C role retains its
 // existing precedence; the owned role never masks a prior nonzero outcome.
 fn run_after_initial(
-    path: &Path, vm: &mut Vm<StdHost>, observer: Option<ArchiveWatch>, preserve_primary: bool,
+    path: &Path, vm: &mut Vm<StdHost>, observer: Option<ArchiveWatch>, owned: bool,
 ) -> (i32, bool) {
     let Some(mut observer) = observer else {
         return (run(vm), false);
@@ -104,15 +106,31 @@ fn run_after_initial(
             while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                 stopped.recv_timeout(Duration::from_millis(200))
             {
-                let next = observer.poll_until_stopped(path, stopping);
-                if stopping() { break; }
-                match next {
-                    Ok(Some(package)) => {
-                        report(format!("queued replacement: {} v{}", package.name, package.display_version()));
-                        Vm::<StdHost>::publish_reload(&slot, package.program);
+                if owned {
+                    let next = observer.poll_owned_native_until_stopped(path, stopping);
+                    if stopping() { break; }
+                    match next {
+                        Ok(Some(archive)) => {
+                            let package = archive.package();
+                            let notice = format!("queued replacement: {} v{}", package.name, package.display_version());
+                            if Vm::<StdHost>::publish_owned_observed_archive(&slot, archive) {
+                                report(notice);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => report(format!("hot-swap rejected: {error}")),
                     }
-                    Ok(None) => {}
-                    Err(error) => report(format!("hot-swap rejected: {error}")),
+                } else {
+                    let next = observer.poll_until_stopped(path, stopping);
+                    if stopping() { break; }
+                    match next {
+                        Ok(Some(package)) => {
+                            report(format!("queued replacement: {} v{}", package.name, package.display_version()));
+                            Vm::<StdHost>::publish_reload(&slot, package.program);
+                        }
+                        Ok(None) => {}
+                        Err(error) => report(format!("hot-swap rejected: {error}")),
+                    }
                 }
             }
         });
@@ -127,7 +145,7 @@ fn run_after_initial(
         drop(stop);
         if watcher.join().is_err() {
             report("archive watcher failed");
-            return (if preserve_primary && code != 0 { code } else { 5 }, false);
+            return (if owned && code != 0 { code } else { 5 }, false);
         }
         (code, true)
     })
@@ -155,14 +173,48 @@ pub struct OwnedArchiveCompletion {
     pub watcher_joined: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+enum OwnedArchiveInput {
+    Once(LibPackage),
+    Watched(ObservedArchive),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OwnedArchiveInput {
+    fn package(&self) -> &LibPackage {
+        match self {
+            Self::Once(package) => package,
+            Self::Watched(archive) => archive.package(),
+        }
+    }
+
+    fn install(self, vm: &mut Vm<StdHost>) -> Result<(), LoadFailure> {
+        match self {
+            Self::Once(package) => vm.load_for_owned_archive(package.program),
+            Self::Watched(archive) => vm.load_owned_observed_archive(archive),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_owned_initial(path: &Path, watch: bool) -> Result<(OwnedArchiveInput, Option<ArchiveWatch>), String> {
+    if watch {
+        let (first, observer) = ArchiveWatch::open_owned_native(path)?;
+        Ok((OwnedArchiveInput::Watched(first), Some(observer)))
+    } else {
+        open_host(path).map(|package| (OwnedArchiveInput::Once(package), None))
+    }
+}
+
 /// Run a caller-trusted local native-plugin archive on this owning thread.
 /// Cold initializers cannot launch Wang workers in this role; put such
-/// launches in main. On normal completion, owned workers are joined. This
+/// launches in main. A watched image equal to the committed archive does
+/// not restart the live root. On normal completion, owned workers are joined. This
 /// can wait for accepted finite work and does not certify TCP, FFI, host
 /// callback or caller TLS shutdown, or authorize unloading a DLL.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_owned_archive(path: &Path, watch: bool) -> OwnedArchiveCompletion {
-    match open_initial(path, watch) {
+    match open_owned_initial(path, watch) {
         Ok((first, observer)) => run_owned_initial(path, first, observer),
         Err(error) => {
             report(error);
@@ -172,10 +224,10 @@ pub fn run_owned_archive(path: &Path, watch: bool) -> OwnedArchiveCompletion {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_owned_initial(path: &Path, first: LibPackage, observer: Option<ArchiveWatch>) -> OwnedArchiveCompletion {
-    let greeting = installation_message(&first);
+fn run_owned_initial(path: &Path, first: OwnedArchiveInput, observer: Option<ArchiveWatch>) -> OwnedArchiveCompletion {
+    let greeting = installation_message(first.package());
     let mut vm = Vm::new(StdHost::with_args(Vec::new()));
-    let (mut exit_code, watcher_joined) = match vm.load_for_owned_archive(first.program) {
+    let (mut exit_code, watcher_joined) = match first.install(&mut vm) {
         Ok(()) => {
             report(greeting);
             // This returns after Vm::run's accepted graph drain (or before
