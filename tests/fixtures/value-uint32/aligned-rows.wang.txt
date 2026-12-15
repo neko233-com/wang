@@ -1,0 +1,11 @@
+struct Stamp {
+    count: uint64;
+    tag: uint32;
+}
+
+fn read(index: int) -> uint64 {
+    let rows: [Stamp; 1] = [new Stamp { count: 9, tag: 1 }];
+    return rows[index].count;
+}
+
+fn main() {}
