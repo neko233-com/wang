@@ -1,0 +1,32 @@
+class Score { points: int32; }
+
+fn select_field(route: int32) -> string {
+    Io.Println(1);
+    if (route == 0) { return "points"; }
+    return "absent";
+}
+
+fn target(score: Score) -> Score {
+    Io.Println(2);
+    return score;
+}
+
+fn payload() -> int32 {
+    Io.Println(3);
+    return 9;
+}
+
+fn store(score: Score, field: string) -> bool {
+    if (field == "points") {
+        return Reflect.FieldSet(target(score), "points", payload());
+    }
+    return Reflect.FieldSet(target(score), "absent", payload());
+}
+
+fn main() {
+    let score = new Score { points: 1 };
+    Io.Println(store(score, select_field(0)));
+    Io.Println(score.points);
+    Io.Println(store(score, select_field(1)));
+    Io.Println(score.points);
+}

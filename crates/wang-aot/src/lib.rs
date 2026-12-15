@@ -4651,7 +4651,19 @@ impl<'a> AotCompiler<'a> {
             return self.default_struct(builder, state, plan);
         }
         if name == "Reflect.FieldSet" {
-            use wang_core::reflection::{FieldWrite, FieldWriteSlot};
+            use wang_core::reflection::{literal, FieldWrite, FieldWriteSlot};
+            let [_, field_name, _] = args else {
+                return Err("AOT `reflect.field_set` expects 3 arguments".to_string());
+            };
+            let target = self.module.isa().triple();
+            if target.operating_system == OperatingSystem::Windows
+                && target.architecture == target_lexicon::Architecture::X86_64
+                && literal(field_name).is_none()
+            {
+                // A nonliteral name can have effects and select a valid field.
+                // The native literal path cannot replace either with false.
+                return Err("E_NATIVE_REFLECT_FIELD_NAME: Win64 Reflect.FieldSet requires a literal field name".into());
+            }
             if let Some(write) = FieldWrite::bind(self.program, args) {
                 let object = self.expr(builder, state, &args[0])?;
                 // The checked field name is a pure compile-time string literal.
@@ -4668,9 +4680,6 @@ impl<'a> AotCompiler<'a> {
                         return Ok(builder.ins().iconst(types::I8, 1));
                     }
                 }
-            }
-            if args.len() != 3 {
-                return Err("AOT `reflect.field_set` expects 3 arguments".to_string());
             }
             let mut obj_ty = self.expr_type(args[0].id)?;
             // The checker leaves a bare identifier argument untyped, so fall
