@@ -1,0 +1,5 @@
+// Build this as the native player shell, not as the business archive.
+fn main() -> int32 {
+    Io.Println("SOAK/1 HOST_ARCHIVE_NOT_LOADED");
+    return 1;
+}

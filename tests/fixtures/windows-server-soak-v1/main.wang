@@ -1,0 +1,29 @@
+// Finite by the fixture owner's private control files, not by a kill signal.
+import server;
+
+fn main() -> int32 {
+    let handle = server.bind("127.0.0.1:0");
+    server.start(handle, "echo");
+    let address = server.addr(handle);
+    Io.Println("SOAK/1 READY {address}");
+    while (!Fs.Exists("begin.work")) { Time.SleepMs(50); }
+    let idle = server.count(handle);
+    Io.Println("SOAK/1 BEGIN {idle}");
+    if (idle != 0) {
+        server.shutdown(handle, 0);
+        return 1;
+    }
+
+    while (!Fs.Exists("drain.request")) { Time.SleepMs(50); }
+    let active = server.count(handle);
+    Io.Println("SOAK/1 DRAINING {active}");
+    let drain_us = server.shutdown(handle, 2000);
+    let remaining = server.count(handle);
+    let failed = server.failures(handle);
+    Io.Println("SOAK/1 DRAINED {remaining} {failed} {drain_us}");
+    if (active <= 0 || remaining != 0 || failed != 0) { return 1; }
+
+    while (!Fs.Exists("release.root")) { Time.SleepMs(50); }
+    Io.Println("SOAK/1 EXIT");
+    return 0;
+}
