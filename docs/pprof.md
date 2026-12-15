@@ -29,10 +29,12 @@ JSON output uses `"format": "wang-pprof/1"` and contains `elapsed_ms`,
 
 ## Cross-worker aggregation
 
-The profiler sink is process-level. The entry VM activates a shared sink;
-every scheduler worker VM (`wang func`, `Task.Launch`) records into the same
-aggregated state, tagged `main` or `worker-<index>`. Worker coroutine frames
-are merged into the report instead of being dropped by per-VM isolation.
+Each profiled VM creates its own sink. Work admitted from that VM, including
+`wang func` and `Task.Launch` and their descendants, carries that sink to the
+worker. Calls recorded there are tagged `worker-<index>`; the entry VM is
+tagged `main`. Unprofiled work and other VM sessions do not affect the report.
+Starting a fresh profile does not reassign previously admitted work. This
+does not add timing for resumed code that does not record a function call.
 
 - Call counts and inclusive time are summed across all tags.
 - CLI JSON emits `workers` (distinct tag count) and `worker_samples`

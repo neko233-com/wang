@@ -11,7 +11,7 @@ library. This page states what is implemented per backend; anything marked
 |---|---|---|---|---|
 | Function-level inclusive wall-time sampling | Yes, merged across scheduler workers | No instrumentation | No | `[implemented]` (interpreter only) |
 | `wang pprof` text report | Yes | n/a | n/a | `[implemented]` |
-| `wang pprof --json` (`wang-pprof/1`) | Yes, aggregated call tree + counts | n/a | n/a | `[implemented]` |
+| `wang pprof --json` (`wang-pprof/1`) | Yes, aggregated function counts | n/a | n/a | `[implemented]` |
 | Per-worker sample breakdown (`workers`, per-tag counts) | Core sink `Profiler::workers()` / `worker_samples()`; CLI JSON emits `workers` + `worker_samples` | n/a | n/a | `[implemented]` |
 | OTel counter / gauge / histogram (in-memory) | Core `OtelSink` + `wang-otel` library classes | No | No | `[implemented]` (in-memory) |
 | OTel span start/end/attributes | Core `OtelSink` + `wang-otel` `Tracer`/`Span` | No | No | `[implemented]` (in-memory) |
@@ -22,11 +22,13 @@ library. This page states what is implemented per backend; anything marked
 
 ## pprof cross-worker aggregation
 
-The interpreter runs coroutines on a fixed pool of OS worker threads. The
-profiler sink is process-level: the entry VM activates a shared sink when
-profiling is enabled, and every worker VM records into the same aggregated
-state. Samples are tagged `main` or `worker-<index>`, so frames started by
-`wang func` / `Task.Launch` are no longer lost to per-VM isolation.
+The interpreter records function samples to the sink of the VM that
+admitted the job. The sink follows ordinary and detached work, checked
+continuations, and work they admit; another VM enabling profiling does not
+redirect it. Samples recorded by worker function calls are tagged
+`worker-<index>`, and entry VM samples are tagged `main`. Unprofiled VM
+sessions do not write to any profiler sink. This does not add timing for
+resumed code that does not record a function call.
 
 - Reported entries merge all tags: call counts and inclusive time are summed
   across the main VM and workers.

@@ -725,13 +725,24 @@ impl<H: Host> Vm<H> {
         self.profiler_tag = tag.into();
     }
 
-    /// Enable the instrumented function profiler for subsequent calls.
-    ///
-    /// Attaches to the process-level shared sink so samples recorded by
-    /// scheduler worker VMs are merged into the same report.
+    /// Start a fresh instrumented profile for subsequent calls and admissions.
+    /// Already admitted worker jobs keep the profile they were given.
     pub fn enable_profiler(&mut self) {
-        let shared = crate::profiler::activate_global();
-        self.profiler = Some(Profiler::attach(shared, self.profiler_tag.clone()));
+        self.profiler = Some(Profiler::with_tag(self.profiler_tag.clone()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn profile_for_worker(&self) -> Option<crate::profiler::SharedProfiler> {
+        self.profiler.as_ref().map(Profiler::shared)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn attach_worker_profile(
+        &mut self,
+        index: usize,
+        shared: Option<crate::profiler::SharedProfiler>,
+    ) {
+        self.profiler = shared.map(|shared| Profiler::attach(shared, format!("worker-{index}")));
     }
 
     pub fn profiler(&self) -> Option<&Profiler> {
@@ -1525,12 +1536,9 @@ impl<H: Host> Vm<H> {
         if let Some(sink) = &analysis {
             sink.enter(&f.key);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let profiling = self.profiler.is_some()
-            || (self.in_worker && crate::profiler::global_active());
-        #[cfg(target_arch = "wasm32")]
-        let profiling = self.profiler.is_some();
-        let profile = profiling.then(|| (f.key.clone(), std::time::Instant::now()));
+        // Keep the exact recorder and tag selected at entry through completion.
+        // The unprofiled path takes no clock sample, lock or allocation here.
+        let profile = self.profiler.as_ref().map(Profiler::begin_invocation);
         if crate::profiler::otel_enabled() {
             let otel = crate::profiler::otel_global();
             otel.counter_inc("wang.invocations", 1, Vec::new());
@@ -1546,13 +1554,8 @@ impl<H: Host> Vm<H> {
             }
         }
         let result = run(self);
-        if let Some((key, started)) = profile {
-            let elapsed = started.elapsed();
-            if let Some(profiler) = self.profiler.as_mut() {
-                profiler.record(&key, elapsed);
-            } else if let Some(shared) = crate::profiler::global() {
-                Profiler::record_shared(&shared, &self.profiler_tag, &key, elapsed);
-            }
+        if let Some((shared, tag, started)) = profile {
+            Profiler::record_shared(&shared, &tag, &f.key, started.elapsed());
         }
         if let Some(sink) = &analysis {
             sink.exit();
@@ -1896,7 +1899,7 @@ impl<H: Host> Vm<H> {
                 return Err(RuntimeError::new(module, span, "no program loaded"));
             };
             let scheduler = self.ensure_scheduler();
-            scheduler.submit(program, target_module, name, values);
+            scheduler.submit(program, target_module, name, values, self.profile_for_worker());
             Ok(())
         }
     }
@@ -2011,6 +2014,7 @@ impl<H: Host> Vm<H> {
             );
             if let Some(frame) = scheduler.prepare_owned_resume(
                 program, target.module, target.name.clone(), slots, targets, id, cancel, &mut ownership,
+                self.profile_for_worker(),
             ) {
                 if let Some(awaited) = awaited {
                     crate::builtins::register_resume(awaited, id, frame);
@@ -2095,6 +2099,7 @@ impl<H: Host> Vm<H> {
                 flag,
                 fallible,
                 ordinary,
+                self.profile_for_worker(),
             );
             let _ = args;
             Ok(crate::builtins::task_object(task_id))
@@ -3315,6 +3320,9 @@ mod hot_snapshot;
 mod root_eligibility;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod owned_workers;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod profiling_tests;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod ordinary_ownership_tests;
 

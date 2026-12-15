@@ -1,0 +1,26 @@
+fn ordinary_leaf_proof() -> int64 {
+    return 41;
+}
+
+fn detached_leaf_proof() -> int64 {
+    return 42;
+}
+
+fn nested_child_proof() {
+    AssertEq(ordinary_leaf_proof(), 41);
+}
+
+fn ordinary_proof() {
+    let child = Task.LaunchScoped(nested_child_proof);
+    Assert(child.Join());
+}
+
+fn detached_proof() {
+    AssertEq(detached_leaf_proof(), 42);
+}
+
+fn main() {
+    let task = Task.Launch(ordinary_proof);
+    Assert(task.Join());
+    wang func detached_proof();
+}
