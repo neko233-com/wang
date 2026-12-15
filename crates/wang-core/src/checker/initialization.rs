@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, MatchPattern, Stmt, StrSeg, UnOp};
-use crate::ir::{executable_body, Body, Call, CallTarget, ConstructorPlan, Statement};
+use crate::ir::{executable_body, Body, Call, CallTarget, ConstructorPlan, ResultSuccess, Statement};
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
@@ -46,7 +46,7 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
     let mut functions = HashMap::new();
     for (rank, global) in project.globals_in_initialization_order().enumerate() {
         let Some(init) = &global.init else { continue };
-        let mut scan = Scan::new(project, &classes);
+        let mut scan = Scan::new(project, &classes, &[]);
         scan.expr(init);
         let blocked = |read: &&Read<'_>| ranks[read.global.key.as_str()] >= rank;
         let mut failure = scan
@@ -56,16 +56,19 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
             .find(blocked)
             .map(|read| (*read, read.span, None));
         if failure.is_none() {
-            // Walk the reachable call graph iteratively. Recursive calls
-            // cannot hide a read, and each checked body is scanned once.
+            // Each context comes directly from one checked call site. A
+            // parameter forwarded to another function never creates a new
+            // receiver proof, so recursion cannot grow the context space.
             let mut queue: VecDeque<_> = scan.facts.calls.into_iter().collect();
             let mut visited = HashSet::new();
-            while let Some((function, root_span)) = queue.pop_front() {
-                if !visited.insert(function.key.as_str()) {
+            while let Some((call, root_span)) = queue.pop_front() {
+                let function = call.function;
+                let key = (function.key.as_str(), call.receivers);
+                if !visited.insert(key.clone()) {
                     continue;
                 }
-                let facts = functions.entry(function.key.as_str()).or_insert_with(|| {
-                    let mut scan = Scan::new(project, &classes);
+                let facts = functions.entry(key).or_insert_with_key(|(_, receivers)| {
+                    let mut scan = Scan::new(project, &classes, receivers);
                     if let (Some(source), Ok(Some(body))) =
                         (&function.body, executable_body(project, function))
                     {
@@ -78,7 +81,7 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                     failure = Some((*read, root_span, Some(function)));
                     break;
                 }
-                queue.extend(facts.calls.iter().map(|(callee, _)| (*callee, root_span)));
+                queue.extend(facts.calls.iter().map(|(callee, _)| (callee.clone(), root_span)));
             }
         }
         if let Some((read, root_span, through)) = failure {
@@ -119,10 +122,26 @@ struct Read<'a> {
     span: Span,
 }
 
+// Keys are checked project identities, never display names. The parameter
+// name is only for matching an unshadowed read in this exact function.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Receiver<'a> {
+    index: usize,
+    name: &'a str,
+    interface: &'a str,
+    class: &'a str,
+}
+
+#[derive(Clone)]
+struct Invocation<'a> {
+    function: &'a FnDef,
+    receivers: Vec<Receiver<'a>>,
+}
+
 #[derive(Default)]
 struct Facts<'a> {
     reads: Vec<Read<'a>>,
-    calls: Vec<(&'a FnDef, Span)>,
+    calls: Vec<(Invocation<'a>, Span)>,
 }
 
 fn resolved_global<'a>(project: &'a CheckedProject, expr: &Expr) -> Option<&'a GlobalDef> {
@@ -163,6 +182,8 @@ fn immutable_classes(project: &CheckedProject) -> HashMap<&str, &StructDef> {
 struct Scan<'a, 'm> {
     project: &'a CheckedProject,
     classes: &'m HashMap<&'a str, &'a StructDef>,
+    receivers: &'m [Receiver<'a>],
+    shadows: Vec<&'a str>,
     callback_lets: HashMap<ExprId, &'a str>,
     // The innermost binding wins. Even an unknown function masks its outer namesake.
     callbacks: Vec<(&'a str, Option<&'a FnDef>)>,
@@ -170,10 +191,16 @@ struct Scan<'a, 'm> {
 }
 
 impl<'a, 'm> Scan<'a, 'm> {
-    fn new(project: &'a CheckedProject, classes: &'m HashMap<&'a str, &'a StructDef>) -> Self {
+    fn new(
+        project: &'a CheckedProject,
+        classes: &'m HashMap<&'a str, &'a StructDef>,
+        receivers: &'m [Receiver<'a>],
+    ) -> Self {
         Self {
             project,
             classes,
+            receivers,
+            shadows: Vec::new(),
             callback_lets: HashMap::new(),
             callbacks: Vec::new(),
             facts: Facts::default(),
@@ -218,9 +245,17 @@ impl<'a, 'm> Scan<'a, 'm> {
     /// Return whether this lexical body may fall through.
     fn body(&mut self, body: &'a Body) -> bool {
         let mark = self.callbacks.len();
+        let outer = self.shadows.len();
         let falls_through = self.scan_body(body);
+        self.shadows.truncate(outer);
         self.callbacks.truncate(mark);
         falls_through
+    }
+
+    fn shadow(&mut self, name: &'a str) {
+        if self.receivers.iter().any(|binding| binding.name == name) {
+            self.shadows.push(name);
+        }
     }
 
     fn scan_body(&mut self, body: &'a Body) -> bool {
@@ -228,6 +263,7 @@ impl<'a, 'm> Scan<'a, 'm> {
             match &instruction.op {
                 Statement::Bind { name, init } => {
                     self.expr(init);
+                    self.shadow(name);
                     if self.is_function(init) {
                         // The RHS sees the previous scope. Snapshot the function,
                         // not the source name, before installing a shadow.
@@ -243,7 +279,10 @@ impl<'a, 'm> Scan<'a, 'm> {
                 Statement::Evaluate(init) => self.expr(init),
                 Statement::PropagateResult { success, operand, .. } => {
                     self.expr(operand);
-                    if success.returns() { return false; }
+                    match success {
+                        ResultSuccess::ReturnOk => return false,
+                        ResultSuccess::Bind(name) => self.shadow(name),
+                    }
                 }
                 Statement::Assign(store) => {
                     for expr in store.operands() {
@@ -278,7 +317,7 @@ impl<'a, 'm> Scan<'a, 'm> {
                         self.body(body);
                     }
                 }
-                Statement::Range { bounds, body, .. } => {
+                Statement::Range { bounds, binding, body, .. } => {
                     self.expr(&bounds.start);
                     self.expr(&bounds.end);
                     let empty = matches!(
@@ -287,7 +326,10 @@ impl<'a, 'm> Scan<'a, 'm> {
                             if !bounds.less_than(*start, *end)
                     );
                     if !empty {
+                        let outer = self.shadows.len();
+                        self.shadow(binding);
                         self.body(body);
+                        self.shadows.truncate(outer);
                     }
                 }
                 Statement::Return(value) => {
@@ -341,16 +383,70 @@ impl<'a, 'm> Scan<'a, 'm> {
             _ => None,
         };
         if let Some(function) = callee.filter(|f| !f.is_async && f.body.is_some()) {
-            self.facts.calls.push((function, expr.span));
+            let receivers = if matches!(plan.target, CallTarget::Function { .. }) {
+                self.direct_receivers(function, plan.arguments())
+            } else {
+                Vec::new()
+            };
+            self.facts
+                .calls
+                .push((Invocation { function, receivers }, expr.span));
         }
     }
 
-    fn interface_method(&self, receiver: &Expr, interface: &str, method: &str) -> Option<&'a FnDef> {
-        let global = resolved_global(self.project, receiver)?;
-        if !matches!(&global.ty, Type::Struct(key) if key == interface) {
-            return None;
+    fn direct_receivers(&self, function: &'a FnDef, args: &[Expr]) -> Vec<Receiver<'a>> {
+        if self.classes.is_empty()
+            || !function.type_params.is_empty()
+            || function.generic_instance.is_some()
+            || !function.mutable_params.is_empty()
+            || !function.take_params.is_empty()
+            || function.params.len() != args.len()
+        {
+            return Vec::new();
         }
-        let class = self.classes.get(global.key.as_str())?;
+        let mut bindings = Vec::new();
+        for (index, ((name, ty), arg)) in function.params.iter().zip(args).enumerate() {
+            let Type::Struct(interface) = ty else { continue };
+            if !self.project.interfaces.contains_key(interface)
+                || self.project.types.get(arg.id as usize) != Some(ty)
+            {
+                continue;
+            }
+            // Do not propagate parameters, locals or dynamic expressions.
+            let Some(global) = resolved_global(self.project, arg) else { continue };
+            let Some(&class) = self.classes.get(global.key.as_str()) else { continue };
+            if class.implements.contains(interface) {
+                bindings.push(Receiver {
+                    index,
+                    name,
+                    interface,
+                    class: &class.key,
+                });
+            }
+        }
+        bindings
+    }
+
+    fn interface_method(&self, receiver: &Expr, interface: &str, method: &str) -> Option<&'a FnDef> {
+        let class = if let Some(global) = resolved_global(self.project, receiver) {
+            if !matches!(&global.ty, Type::Struct(key) if key == interface) {
+                return None;
+            }
+            *self.classes.get(global.key.as_str())?
+        } else {
+            let ExprKind::Ident(name) = &receiver.kind else { return None };
+            let ty = self.project.types.get(receiver.id as usize)?;
+            if !matches!(self.project.resolutions.get(receiver.id as usize)?, Res::None)
+                || !matches!(ty, Type::Struct(key) if key == interface)
+                || self.shadows.contains(&name.as_str())
+            {
+                return None;
+            }
+            let binding = self.receivers.iter().find(|binding| {
+                binding.name == name.as_str() && binding.interface == interface
+            })?;
+            self.project.structs.get(binding.class)?
+        };
         if !class.implements.iter().any(|key| key == interface) {
             return None;
         }
