@@ -2,7 +2,7 @@
 //! original task, pending ticket and body receipt. No continuation slot, child
 //! task, VM stack, worker thread, or profile stays alive for this wait.
 
-use super::{ordinary_ownership::{Authority, BodyReceipt, FrameHandoffTail},
+use super::{ordinary_ownership::{Authority, BodyReceipt, FrameHandoffTail, JoinAdmission},
     FinishGuard, Scheduler, TaskFinishGuard, Work};
 use crate::builtins::{self, ResumeJoin, TaskCancellation, TaskOutcome, TaskSlot};
 use crate::checker::CheckedProject;
@@ -51,7 +51,18 @@ impl Prepared {
         if name.as_str() != Obj::TASK_KEY || output.as_str() != Obj::CHANNEL_KEY {
             return None;
         }
-        let Some(target) = builtins::pending_ordinary_join_target(*id, scheduler.identity(), cancel)
+        let required_owner = match checked.admission {
+            JoinAdmission::FreshMainOnly => {
+                // No check should mint or consume a receipt before eligibility.
+                if scheduler.parallelism() < 2 { return None; }
+                Some(owner.as_ref()?)
+            }
+            #[cfg(test)]
+            JoinAdmission::ExistingFixture => None,
+        };
+        let Some(target) = builtins::pending_ordinary_join_target(
+            *id, scheduler.identity(), cancel, required_owner,
+        )
         else { return None };
         if scheduler.ordinary_joins.fetch_update(Ordering::SeqCst, Ordering::SeqCst,
             |active| (active < LIMIT).then_some(active + 1)).is_err()

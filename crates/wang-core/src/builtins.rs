@@ -855,7 +855,13 @@ pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn pending_ordinary_join_target(
     id: i64, scheduler: u64, caller: &TaskCancellation,
+    required_owner: Option<&crate::scheduler::ordinary_ownership::Authority>,
 ) -> Option<Arc<TaskSlot>> {
+    // Ownership proof must not hold a task/dormant gate. Terminal races after
+    // the read are handled by the same ordinary registration recheck.
+    if required_owner.is_some_and(|authority| !authority.admits_fresh_join_target(id)) {
+        return None;
+    }
     let slot = task_record(id)?;
     if slot.scheduler != scheduler || caller.is_cancelled() || caller.includes(&slot.cancel)
         || slot.state.lock().expect("task state poisoned").terminal.is_some()
