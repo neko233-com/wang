@@ -470,3 +470,74 @@ fn discarded_fresh_task_releases_only_producer_record_after_terminal() {
         assert_eq!(root.finish(ROOT_ERROR_GRACE).unwrap(), 0);
     }
 }
+
+// The queue probe reads the real Arc's strong count before enqueue: the
+// original lexical binding and exactly one offered owner. The weak witness
+// does not retain the backing allocation while main and the child run.
+#[test]
+fn owned_task_arc_offer_has_one_transport_owner_and_releases_on_return() {
+    const FIXTURE: &str = include_str!("../../../../../tests/fixtures/ordinary-task-arc-handoff.wang");
+    let original = source(FIXTURE);
+    let archive = cold(&original);
+    let allowed = policy(&original);
+    for (program, permissions) in [(&original, Some(&allowed)), (&archive, None)] {
+        let mut entry = armed(program, permissions);
+        let ledger = entry.vm.ordinary_owner.as_ref().unwrap().observe_fresh_join_fixture();
+        entry.vm.task_arc_offer_witness = Some(Vec::new());
+        let mut root = entry.invoke();
+        assert!(matches!(&root.state, Ok(Value::Int(0))));
+        let witnesses = root.vm.task_arc_offer_witness.take().unwrap();
+        let [(strong, weak)] = witnesses.as_slice() else { panic!("exactly one checked Arc offer") };
+        assert_eq!(*strong, 2, "lexical owner plus one send owner before enqueue");
+        assert_eq!(root.finish(ROOT_ERROR_GRACE).unwrap(), 0);
+        assert_eq!(weak.strong_count(), 0, "no producer or worker owns the payload after return");
+        use crate::builtins::TaskOutcome;
+        use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
+        // Worker pending reaches zero before its ordinary body receipt is
+        // dropped; wait independently for that finite ledger tail.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let events = loop {
+            let (reserved, live, events) = ledger.snapshot();
+            if reserved == 0 && live == 0 {
+                break events;
+            }
+            assert!(std::time::Instant::now() < deadline, "finite Arc worker did not retire");
+            std::thread::yield_now();
+        };
+        let received: Vec<_> = events.iter().filter_map(|event| match event {
+            Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(*id),
+            _ => None,
+        }).collect();
+        let [id] = received.as_slice() else { panic!("one actual ordinary worker") };
+        assert!(events.contains(&Event::Running(*id)));
+        assert!(events.contains(&Event::Terminal(*id, TaskOutcome::Completed)));
+        assert!(events.contains(&Event::BodyRetired(*id)));
+        assert!(events.contains(&Event::Retired(*id)));
+    }
+
+    // Typecheck ordinary supported alternatives, without starting any of them.
+    let control = source(r#"
+        fn read(capture: Arc<int64>) { Io.Println(capture.Get()); }
+        fn main() {
+            let stable: Arc<int64> = Arc.New(42);
+            var mutable: Arc<int64> = Arc.New(42);
+            let move_arc = Task.Launch(read, stable);
+            let keep_mutable = Task.Launch(read, mutable);
+            let keep_constructor = Task.Launch(read, Arc.New(42));
+            let keep_scoped = Task.LaunchScoped(read, stable);
+        }
+    "#);
+    let main = control.functions.get(&control.main_key().unwrap()).unwrap();
+    let body = crate::ir::executable_body(&control, main).unwrap().unwrap();
+    use crate::ir::{Call, Statement};
+    let mut acts = Vec::new();
+    for instruction in &body.instructions {
+        let Statement::Bind { name, init } = &instruction.op else { continue };
+        if !matches!(name.as_str(), "move_arc" | "keep_mutable" | "keep_constructor" | "keep_scoped") {
+            continue;
+        }
+        let plan = Call::lower(init, &control.resolutions[init.id as usize]).unwrap();
+        acts.push(control.binds_arc_task_handoff(init.id, plan.arguments(), 0, "read"));
+    }
+    assert_eq!(acts.as_slice(), &[true, false, false, false]);
+}
