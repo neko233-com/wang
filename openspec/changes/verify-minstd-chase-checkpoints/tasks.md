@@ -6,6 +6,8 @@
 
 ## 2. Focused Windows evidence
 
-- [ ] 2.1 Check the frozen CLI and embedded package. Capture source VM, isolated ABI 2 archive and direct self-linked PE once each.
-- [ ] 2.2 Compare all 10,000 rows per route and final-state bytes to the oracle. Locate the private middle-record difference without changing any real capture.
-- [ ] 2.3 Record artifact identities, format, both strict checks and bounded Job cleanup. Keep unproved program-wide properties separate.
+- [x] 2.1 Check the frozen CLI and embedded package. Capture source VM, isolated ABI 2 archive and direct self-linked PE once each.
+- [x] 2.2 Compare all 10,000 rows per route and final-state bytes to the oracle. Locate the private middle-record difference without changing any real capture.
+- [x] 2.3 Record artifact identities, format, both strict checks and bounded Job cleanup. Keep unproved program-wide properties separate.
+
+[Windows evidence](verification.md)
