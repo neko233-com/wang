@@ -6179,6 +6179,54 @@ impl<'a> AotCompiler<'a> {
         Ok(builder.ins().symbol_value(ptr_ty, global))
     }
 
+    // AssertEq/AssertNe accept mixed numeric families, unlike ==/!=.
+    // Match the VM's numeric equality on the already-evaluated checked operands.
+    fn mixed_numeric_assertion_eq(
+        builder: &mut FunctionBuilder,
+        lhs: Value,
+        lhs_ty: &Type,
+        rhs: Value,
+        rhs_ty: &Type,
+    ) -> Result<Option<Value>, String> {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Number { Signed, Unsigned, Float }
+
+        let family = |ty: &Type| match ty {
+            Type::Int(_) | Type::LitInt(_) => Some(Number::Signed),
+            Type::UInt(_) => Some(Number::Unsigned),
+            Type::Float(_) | Type::LitFloat(_) => Some(Number::Float),
+            _ => None,
+        };
+        let (Some(left), Some(right)) = (family(lhs_ty), family(rhs_ty)) else {
+            return Ok(None);
+        };
+        if left == right {
+            return Ok(None);
+        }
+        let carrier = |kind| if kind == Number::Float { types::F64 } else { types::I64 };
+        if builder.func.dfg.value_type(lhs) != carrier(left)
+            || builder.func.dfg.value_type(rhs) != carrier(right)
+        {
+            return Err("AOT invalid checked mixed numeric assertion operand".into());
+        }
+
+        if left == Number::Float || right == Number::Float {
+            let to_f64 = |builder: &mut FunctionBuilder, kind, value| match kind {
+                Number::Signed => builder.ins().fcvt_from_sint(types::F64, value),
+                Number::Unsigned => builder.ins().fcvt_from_uint(types::F64, value),
+                Number::Float => value,
+            };
+            let lhs = to_f64(builder, left, lhs);
+            let rhs = to_f64(builder, right, rhs);
+            return Ok(Some(builder.ins().fcmp(FloatCC::Equal, lhs, rhs)));
+        }
+
+        let signed = if left == Number::Signed { lhs } else { rhs };
+        let nonnegative = builder.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, signed, 0);
+        let same_bits = builder.ins().icmp(IntCC::Equal, lhs, rhs);
+        Ok(Some(builder.ins().band(nonnegative, same_bits)))
+    }
+
     /// Record an assertion/panic diagnostic and unwind the current test case
     /// back to the harness wrapper. Outside a test binary the runtime aborts.
     fn assertion_value(
@@ -6198,7 +6246,10 @@ impl<'a> AotCompiler<'a> {
                     let rhs = self.expr(builder, state, right)?;
                     let lhs_ty = self.expr_type(left.id)?;
                     let rhs_ty = self.expr_type(right.id)?;
-                    self.binary(builder, state, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty, false)?
+                    match Self::mixed_numeric_assertion_eq(builder, lhs, &lhs_ty, rhs, &rhs_ty)? {
+                        Some(equal) => equal,
+                        None => self.binary(builder, state, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty, false)?,
+                    }
                 }
             }
         };
@@ -7403,6 +7454,22 @@ mod tests {
         assert_eq!(body.dfg.insts[jump].opcode(), Opcode::Jump);
         let exit = destinations(jump)[0].block(&body.dfg.value_lists);
         assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return);
+    }
+
+    #[test]
+    fn native_checked_mixed_numeric_assertions_emit_coff() {
+        use cranelift_object::object::{self, Object};
+
+        let build = in_memory_build(include_str!(
+            "../../../tests/fixtures/checked-mixed-numeric-assertions.wang"
+        ));
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(file.format(), object::BinaryFormat::Coff);
+        assert_eq!(file.architecture(), object::Architecture::X86_64);
     }
 
     #[test]

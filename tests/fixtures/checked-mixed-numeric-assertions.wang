@@ -1,0 +1,35 @@
+fn observed_count() -> int32 {
+    Io.Println(11);
+    return 42;
+}
+
+fn observed_projection() -> float64 {
+    Io.Println(22);
+    return 42.0;
+}
+
+fn main() {
+    AssertEq(observed_count(), observed_projection());
+    let count: int32 = 42;
+    let rounded: float32 = 42.0;
+    let available: uint32 = 42;
+    let delta: int16 = -2;
+    AssertEq(rounded, count);
+    AssertEq(available, count);
+    AssertEq(count, available);
+    AssertNe(delta, available);
+    AssertNe(available, delta);
+
+    let large: uint64 = 10000000000000000000;
+    let projection: float64 = 10000000000000000000.0;
+    AssertEq(large, projection);
+    AssertEq(projection, large);
+    AssertNe(large, rounded);
+    AssertNe(rounded, large);
+
+    let units: int64 = 9007199254740993;
+    let binary64: float64 = 9007199254740992.0;
+    AssertEq(units, binary64);
+    AssertEq(binary64, units);
+    Io.Println(33);
+}
