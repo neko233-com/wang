@@ -6,5 +6,5 @@
 
 ## 2. Windows verification
 
-- [ ] 2.1 Test exact admission and integer ranges in a narrow Rust unit group; rejected Wang programs are check-only.
-- [ ] 2.2 Compare one healthy source VM, source-free ABI 2 archive and Win64 self-linked consumer; check both scoped specs and fixture format.
+- [x] 2.1 Test exact admission and integer ranges in a narrow Rust unit group; rejected Wang programs are check-only.
+- [x] 2.2 Compare one healthy source VM, source-free ABI 2 archive and Win64 self-linked consumer; check both scoped specs and fixture format.
