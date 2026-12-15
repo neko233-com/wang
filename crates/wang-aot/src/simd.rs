@@ -56,7 +56,7 @@ fn signed_int32_extreme(
     builder.ins().bitselect(below, yes, no)
 }
 
-fn canonical_float32_lanes(builder: &mut FunctionBuilder, vector: Value) -> Value {
+pub(super) fn canonical_float32_lanes(builder: &mut FunctionBuilder, vector: Value) -> Value {
     let words = builder.ins().bitcast(types::I32X4, MemFlagsData::new(), vector);
     let signless = builder.ins().iconst(types::I32, i64::from(F32_MAGNITUDE_BITS));
     let signless = builder.ins().splat(types::I32X4, signless);
@@ -65,7 +65,7 @@ fn canonical_float32_lanes(builder: &mut FunctionBuilder, vector: Value) -> Valu
     let canonical = builder.ins().iconst(types::I32, i64::from(F32_QUIET_NAN_BITS));
     let canonical = builder.ins().splat(types::I32X4, canonical);
     // After clearing the sign, signed packed comparison is sufficient.
-    // This is a bit test on the arithmetic result, not a second FP operation.
+    // Testing an existing lane word requires no floating-point operation.
     let magnitude = builder.ins().band(words, signless);
     let nan = builder.ins().icmp(IntCC::SignedGreaterThan, magnitude, infinity);
     let result = builder.ins().bitselect(nan, canonical, words);

@@ -1,9 +1,11 @@
 //! A checked packed list has a stable private header. Only the owner enters
 //! the cleanup stack: aliases share its identity, never a cached data pointer.
 use super::*;
-use cranelift_codegen::ir::TrapCode;
-use wang_core::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedPlace,
-    PackedSpanBinding, PackedSpanCall};
+use cranelift_codegen::ir::{Endianness, TrapCode};
+use wang_core::ir::{
+    PackedBinding, PackedCall, PackedF32, PackedFloatPacket, PackedLoan, PackedLoanMode,
+    PackedOp, PackedPlace, PackedSpanBinding, PackedSpanCall, PACKED_F32_PACKET_LANES,
+};
 use wang_core::types::PackedElement;
 
 #[derive(Clone, Copy)]
@@ -386,6 +388,66 @@ impl AotCompiler<'_> {
         Ok(copy_within_words(builder, data, len, view.start, view.count, dst_at, src_at, count))
     }
 
+    fn packed_float_packet(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState,
+        loan: PackedLoan, packet: PackedFloatPacket<'_>,
+    ) -> Result<Value, String> {
+        if state.fallible_task_frame || !targets::is_win64_msvc(self.module.isa().triple()) {
+            return Err("packed SIMD packets require a checked synchronous Win64 frame".into());
+        }
+        let (name, expected, offset_expr, value_expr) = match packet {
+            PackedFloatPacket::Load { offset } => ("Load4", PackedLoanMode::Read, offset, None),
+            PackedFloatPacket::Store { offset, value } => ("Store4", PackedLoanMode::Write, offset, Some(value)),
+        };
+        if loan.owner.element() != PackedElement::F32 || loan.mode != expected {
+            return Err("invalid checked packed SIMD span".into());
+        }
+        self.require_builtin_module(wang_core::ir::SimdOp::MODULE, name)?;
+
+        let offset = self.expr(builder, state, offset_expr)?;
+        let vector = value_expr.map(|value| self.expr(builder, state, value)).transpose()?;
+        if builder.func.dfg.value_type(offset) != types::I64
+            || vector.is_some_and(|v| builder.func.dfg.value_type(v) != types::F32X4)
+        {
+            return Err("invalid packed SIMD operand carrier".into());
+        }
+
+        // Reacquire the active lexical loan; no backing address crosses argument calls.
+        let view = state.packed_loans[loan.owner.slot()].filter(|active| active.identity == loan)
+            .ok_or("expired or invalid checked packed SIMD span")?;
+        let handle = owner_handle(state, loan.owner)?;
+        let (data, len, _) = self.packed_storage(builder, state, handle, loan.owner)?;
+
+        let bounds = loan.mode.index_error();
+        let width = builder.ins().iconst(types::I64, PACKED_F32_PACKET_LANES);
+        // Unsigned comparison also rejects a negative signed offset.
+        let outside = builder.ins().icmp(IntCC::UnsignedGreaterThan, offset, view.count);
+        self.packed_guard(builder, state, outside, bounds)?;
+        let room = builder.ins().isub(view.count, offset);
+        let short = builder.ins().icmp(IntCC::UnsignedLessThan, room, width);
+        self.packed_guard(builder, state, short, bounds)?;
+
+        // The bound loan and the relative check bound the sum by PackedF32::MAX.
+        // Check the current initialized prefix too, not the reserved capacity.
+        let absolute = builder.ins().iadd(view.start, offset);
+        let outside = builder.ins().icmp(IntCC::UnsignedGreaterThan, absolute, len);
+        self.packed_guard(builder, state, outside, bounds)?;
+        let room = builder.ins().isub(len, absolute);
+        let short = builder.ins().icmp(IntCC::UnsignedLessThan, room, width);
+        self.packed_guard(builder, state, short, bounds)?;
+
+        let address = lane_address(builder, data, absolute);
+        let flags = MemFlagsData::new().with_endianness(Endianness::Little);
+        if let Some(value) = vector {
+            // Match scalar PackedSet, without promoting/demoting any lane.
+            let bits = simd::canonical_float32_lanes(builder, value);
+            builder.ins().store(flags, bits, address, 0);
+            Ok(builder.ins().iconst(types::I64, 0))
+        } else {
+            Ok(builder.ins().load(types::F32X4, flags, address, 0))
+        }
+    }
+
     pub(super) fn packed_span_call(
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedSpanCall<'_>,
     ) -> Result<Value, String> {
@@ -394,6 +456,9 @@ impl AotCompiler<'_> {
         }
         if let Some(operands) = plan.copy_within() {
             return self.copy_within_packed_span(builder, state, plan.loan, operands);
+        }
+        if let Some(packet) = plan.float_packet() {
+            return self.packed_float_packet(builder, state, plan.loan, packet);
         }
         let (op, args) = plan.lane().ok_or("invalid checked packed span call")?;
         let args = self.eval_args(builder, state, args)?;
@@ -532,3 +597,6 @@ mod copy_within_tests;
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod integer_lane_tests;
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod float_packet_tests;
