@@ -475,7 +475,7 @@ impl<'a, 'm> Scan<'a, 'm> {
         if !enter_body {
             return;
         }
-        match self.call_effect(plan) {
+        match self.call_effect(expr.id, plan) {
             CallEffect::Finite(calls) => self.facts.calls.extend(
                 calls.into_iter().map(|call| (call, expr.span)),
             ),
@@ -486,7 +486,7 @@ impl<'a, 'm> Scan<'a, 'm> {
         }
     }
 
-    fn call_effect(&self, plan: Call<'_>) -> CallEffect<'a> {
+    fn call_effect(&self, site: ExprId, plan: Call<'_>) -> CallEffect<'a> {
         let callee = match plan.target {
             CallTarget::Function {
                 module,
@@ -511,6 +511,10 @@ impl<'a, 'm> Scan<'a, 'm> {
             } => return self.query_effect(name, receiver, plan.arguments()),
             _ => None,
         };
+        if let Some(calls) = callee.and_then(|function| self.local_argument_calls(site, function, plan))
+        {
+            return CallEffect::from_calls(calls);
+        }
         CallEffect::from_calls(callee.map(|function| {
             let ordinary_extension = matches!(plan.target, CallTarget::Extension { .. })
                 && !function.is_extern
@@ -525,6 +529,52 @@ impl<'a, 'm> Scan<'a, 'm> {
             };
             Invocation::direct(function, receivers)
         }))
+    }
+
+    fn local_argument_calls(
+        &self, site: ExprId, function: &'a FnDef, call: Call<'_>,
+    ) -> Option<Vec<Invocation<'a>>> {
+        if !matches!(call.target, CallTarget::Function { is_extern: false, .. })
+            || function.is_async
+            || function.is_extern
+            || function.body.is_none()
+            || !function.annotations.is_empty()
+            || function.has_payload_signature()
+            || !function.type_params.is_empty()
+            || function.generic_instance.is_some()
+            || !function.mutable_params.is_empty()
+            || !function.take_params.is_empty()
+        {
+            return None;
+        }
+        let [(name, ty)] = function.params.as_slice() else { return None };
+        let [actual] = call.arguments() else { return None };
+        let (Type::Struct(interface), ExprKind::Ident(local)) = (ty, &actual.kind) else {
+            return None;
+        };
+        if !self.project.interfaces.contains_key(interface)
+            || self.project.types.get(actual.id as usize) != Some(ty)
+            || !matches!(self.project.resolutions.get(actual.id as usize), Some(Res::None))
+        {
+            return None;
+        }
+        // The exact checked statement-expression site has already selected the
+        // innermost dominating declaration. Do not inherit an enclosing
+        // expression's state or re-use the caller's formal bindings.
+        let classes = self.local_sites.get(&site)?.closed_declaration(local)?;
+        // One checked argument, one context per possible class. All classes
+        // must fit the formal; never discard a candidate or form a product.
+        classes
+            .iter()
+            .map(|key| {
+                let class = self.project.structs.get(*key)?;
+                if class.is_value || !class.implements.contains(interface) {
+                    return None;
+                }
+                let receiver = Receiver { index: 0, name, interface, class: &class.key };
+                Some(Invocation::direct(function, vec![receiver]))
+            })
+            .collect()
     }
 
     fn direct_receivers(&self, function: &'a FnDef, call: Call<'_>) -> Vec<Receiver<'a>> {
@@ -553,8 +603,9 @@ impl<'a, 'm> Scan<'a, 'm> {
                 continue;
             }
             // A fresh literal construction can authorize this operand even
-            // when the immutable-global catalog is empty. Do not propagate
-            // parameters, locals or dynamic expressions into a second call.
+            // when the immutable-global catalog is empty. Local declaration
+            // facts are handled separately; parameters and dynamic expressions
+            // cannot create a receiver proof here.
             let class = resolved_global(self.project, arg)
                 .and_then(|global| self.classes.get(global.key.as_str()).copied())
                 .or_else(|| {

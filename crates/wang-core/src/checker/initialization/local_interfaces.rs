@@ -35,24 +35,46 @@ impl<'a> Candidates<'a> {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct Binding<'a> {
+    // Checked initializer ID of a lexical Bind, retained across assignments.
+    // Loop indices and synthetic bindings have no such declaration proof.
+    declaration: Option<ExprId>,
+    candidates: Candidates<'a>,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(super) struct Locals<'a>(Vec<HashMap<&'a str, Candidates<'a>>>);
+pub(super) struct Locals<'a>(Vec<HashMap<&'a str, Binding<'a>>>);
 
 impl<'a> Locals<'a> {
-    pub(super) fn get(&self, name: &str) -> Option<&Candidates<'a>> {
+    fn binding(&self, name: &str) -> Option<&Binding<'a>> {
         self.0.iter().rev().find_map(|scope| scope.get(name))
     }
 
-    fn declare(&mut self, name: &'a str, value: Candidates<'a>) {
-        self.0.last_mut().expect("scope for checked binding").insert(name, value);
+    pub(super) fn get(&self, name: &str) -> Option<&Candidates<'a>> {
+        self.binding(name).map(|binding| &binding.candidates)
+    }
+
+    pub(super) fn closed_declaration(&self, name: &str) -> Option<&BTreeSet<&'a str>> {
+        let binding = self.binding(name)?;
+        binding.declaration?;
+        match &binding.candidates {
+            Candidates::Closed(classes) if !classes.is_empty() => Some(classes),
+            _ => None,
+        }
+    }
+
+    fn declare(&mut self, name: &'a str, declaration: Option<ExprId>, candidates: Candidates<'a>) {
+        let scope = self.0.last_mut().expect("scope for checked binding");
+        scope.insert(name, Binding { declaration, candidates });
     }
 
     fn assign(&mut self, name: &str, mut value: Candidates<'a>) {
         if let Some(slot) = self.0.iter_mut().rev().find_map(|scope| scope.get_mut(name)) {
-            if value == Candidates::Untracked && *slot != Candidates::Untracked {
+            if value == Candidates::Untracked && slot.candidates != Candidates::Untracked {
                 value = Candidates::Open;
             }
-            *slot = value;
+            slot.candidates = value;
         }
     }
 
@@ -61,13 +83,17 @@ impl<'a> Locals<'a> {
         for (here, there) in self.0.iter_mut().zip(other.0) {
             debug_assert_eq!(here.len(), there.len());
             for (name, value) in there {
-                here.get_mut(name).expect("same scope at join").merge(value);
+                let binding = here.get_mut(name).expect("same scope at join");
+                if binding.declaration != value.declaration {
+                    binding.declaration = None;
+                }
+                binding.candidates.merge(value.candidates);
             }
         }
     }
 
     fn has_candidate(&self) -> bool {
-        self.0.iter().any(|s| s.values().any(|v| *v != Candidates::Untracked))
+        self.0.iter().any(|s| s.values().any(|v| v.candidates != Candidates::Untracked))
     }
 }
 
@@ -162,7 +188,7 @@ impl<'a> Proof<'a, '_> {
     ) -> Exits<'a> {
         state.0.push(HashMap::new());
         if let Some(index) = index {
-            state.declare(index, Candidates::Untracked);
+            state.declare(index, None, Candidates::Untracked);
         }
         let mut exits = Exits::next(state);
         for instruction in &body.instructions {
@@ -186,13 +212,13 @@ impl<'a> Proof<'a, '_> {
             Statement::Bind { name, init } => {
                 self.root(init, &state, record);
                 let value = self.source(init, &state);
-                state.declare(name, value);
+                state.declare(name, Some(init.id), value);
             }
             Statement::PropagateResult { success, operand, .. } => {
                 self.root(operand, &state, record);
                 match success {
                     ResultSuccess::ReturnOk => return Exits::default(),
-                    ResultSuccess::Bind(name) => state.declare(name, Candidates::Untracked),
+                    ResultSuccess::Bind(name) => state.declare(name, None, Candidates::Untracked),
                 }
             }
             Statement::Assign(store) => {
