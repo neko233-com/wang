@@ -1,0 +1,73 @@
+import fs;
+import os;
+
+fn rejected(result: json) {
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), "InvalidPath");
+    AssertEq(Json.Type(Json.Get(result, "value")), "null");
+}
+
+fn ascii_control(root: string) {
+    let cut = "slot\0tail";
+    rejected(Sys.FsJoin(root, cut));
+    rejected(Sys.FsNormalize(cut));
+    rejected(Sys.FsSetRoot(root + "\0tail"));
+    AssertEq(fs.root(), root);
+    rejected(Sys.FsTempDir(cut));
+    var large = "图";
+    while (large.AsBytes().Len() < 1024) {
+        large = large + large;
+    }
+    rejected(Sys.FsCreateTemp(large));
+    Assert(!fs.exists(".wang-tmp"));
+    fs.write_text_atomic("save.txt", "saved");
+    AssertEq(fs.read_text("save.txt"), "saved");
+    AssertEq(fs.read_text("save.txt.tmp-00"), "kept");
+    Io.Println("ascii ok");
+}
+
+fn main() {
+    let root = fs.root();
+    AssertEq(root, os.cwd());
+    if (root.EndsWith("\\ascii-control")) {
+        ascii_control(root);
+        return;
+    }
+    Assert(root.EndsWith("\\资产🙂"));
+    let folder = fs.join(root, "图集é");
+    let asset = fs.join(folder, "菜单🙂.txt");
+    AssertEq(fs.normalize("图集é/./菜单🙂.txt"), asset);
+    AssertEq(fs.walk(folder).Join(","), "A.bin,菜单🙂.txt");
+    Assert(fs.exists(asset));
+    AssertEq(Json.AsI64(Json.Get(fs.stat(asset, true), "size")), 5);
+    let missing = fs.join(folder, "空🙂.txt");
+    let result = Sys.FsStat(missing, true);
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), "NotFound");
+    AssertEq(Json.AsString(Json.Get(result, "path")), missing);
+    let directory = fs.temp_dir("目录🙂");
+    let file = fs.create_temp("预览é");
+    Assert(Json.AsBool(Json.Get(fs.lstat(directory), "is_dir")));
+    Assert(Json.AsBool(Json.Get(fs.lstat(file), "is_file")));
+    Io.Println(Crypto.HexEncode(root));
+    Io.Println(Crypto.HexEncode(asset));
+    Io.Println(Crypto.HexEncode(directory));
+    Io.Println(Crypto.HexEncode(file));
+    let read = fs.read_text_result(asset);
+    if (Json.AsBool(Json.Get(read, "ok"))) {
+        AssertEq(Json.AsString(Json.Get(read, "value")), "asset");
+        Io.Println("exact");
+    } else {
+        rejected(read);
+        AssertEq(Json.AsString(Json.Get(read, "path")), asset);
+        Io.Println("unrepresentable");
+    }
+    os.set_cwd(folder);
+    AssertEq(os.cwd(), folder);
+    AssertEq(fs.root(), root);
+    AssertEq(fs.normalize("."), root);
+    AssertEq(fs.set_root_for_test(folder), folder);
+    AssertEq(fs.root(), folder);
+    AssertEq(fs.normalize("菜单🙂.txt"), asset);
+    Io.Println("paths ok");
+}

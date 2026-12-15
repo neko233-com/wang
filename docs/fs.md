@@ -18,6 +18,14 @@
 - **大小写**：文件查找遵循实际卷的行为。默认 Windows 测试目录不区分、Linux 区分；macOS 两种卷都支持。用不同大小写路径的读写结果确认是否指向同一文件，不自行折叠路径。
 - **宿主 VFS 注入点**：Rust 侧预留 `HostFs` 钩子（`builtins.rs`）。Web / Unity 等宿主应注入虚拟文件系统；未注入时 native 解释器走本机文件系统（受沙箱约束），Wasm 运行时返回 `Unsupported`。
 
+### Windows x64 自链接程序的路径文本
+
+`fs.root()` 首次从 `GetCurrentDirectoryW` 取得普通盘符绝对目录，按 UTF-8 固定。读取失败返回 `IoError`；根类型不支持或超限返回 `InvalidPath`，不会猜测成空串或盘根。`os.set_cwd` 只改进程目录，不移动已固定的根。`fs.join` 生成词法路径，不代表授权。`fs.normalize`、元数据、目录枚举、临时项和切换目录使用宽字符路径。错误信封不把主机窄字符字节当作 Wang 文本。
+
+普通路径的内部缓冲区为 1,024 字节（含终止符；词法写入普通末段另保留一个字节），宿主可能更早拒绝。不能含 NUL。临时前缀不得含分隔符、控制字符或 Windows 文件名非法字符；拼出完整名字后再独占新建，同名不覆盖。当前不支持 UNC 或设备路径作为自链接程序的初始根。
+
+**看到文件名不等于能按此名字读写内容。** 整文件读写、流、锁、原子存档及部分目录操作仍调用窄文件 API。路径无法在当前文件 API 代码页逐字无损往返，或多字节字符内部含分隔符字节时，结果信封报告 `InvalidPath`，不尝试替代名。递归删除的旧内部遍历不在此次保证内。详见[路径验收范围](../openspec/changes/require-utf8-win64-fs-paths/validation.md)。
+
 ## 能力令牌（capability）
 
 默认授予 `read` + `write` + `traverse`；`delete` 默认撤销。
@@ -151,7 +159,7 @@ Windows x64 自链接程序中，读流、写流、追加流和锁共用 64 个�
 
 **清单顺序。** `fs.walk("assets")` 不列出根本身。每层兄弟名按 UTF-8 字节区分大小写排序，先列目录和它的全部子项，再列下一个兄弟。例如 `a`、`a/child`、`a/next`、`a.txt`、`b`，不是把所有拼接路径一起按字节排。空目录成功返回空表；不存在的目录由 `Sys.FsWalk` 返回 `NotFound`。要自行处理错误请直接检查该信封，`fs.walk` 遇错会抛出运行时错误。
 
-Windows x64 自链接程序沿用当前代码页和根路径检查。对该根下普通、静止的目录，枚举的合法 Unicode 子名按原文输出，不合并组合字符，不进入目录重解析点。能列出某个子名，不表示其它文件操作一定能按该名字打开它。Win64 清单上限为 1,048,576 项、相对名合计 64 MiB（UTF-8，含分隔符，不含终止符）；超出返回 `IoError`。内部路径最多 1,024 个 UTF-16 代码单元（含终止符和查询所需的通配后缀），超出或子名转换失败返回 `InvalidPath`；系统可能更早拒绝。出错不交付部分清单。不是并发快照，不改变删除逻辑。[定向验收范围](../openspec/changes/enumerate-win64-walk-components/validation.md)。
+Windows x64 自链接程序从已检查的 UTF-8 根转换为宽字符路径。对该根下普通、静止的目录，枚举的合法 Unicode 子名按原文输出，不合并组合字符，不进入目录重解析点。能列出某个子名，不表示其它文件操作一定能按该名字打开它。Win64 清单上限为 1,048,576 项、相对名合计 64 MiB（UTF-8，含分隔符，不含终止符）；超出返回 `IoError`。内部路径最多 1,024 个 UTF-16 代码单元（含终止符和查询所需的通配后缀），超出或子名转换失败返回 `InvalidPath`；系统可能更早拒绝。出错不交付部分清单。不是并发快照，不改变删除逻辑。[定向验收范围](../openspec/changes/enumerate-win64-walk-components/validation.md)。
 
 ### 锁
 
@@ -229,7 +237,7 @@ Windows x64 的 [子进程回归](../crates/wang-cli/tests/windows_child_console
 
 - [sandbox_fs.rs](../crates/wang-cli/tests/sandbox_fs.rs) 在临时根目录分别运行源码和归档，核对文件内容、权限错误、路径越界、链接和临时文件清理；另以原生程序检查递归删除沙箱根时不触及子文件。Windows 缺乏创建链接权限时，未执行分支不算通过。
 - [cli_tools.rs](../crates/wang-cli/tests/cli_tools.rs) 的 `build_defaults_and_explicit_native_produce_cranelift_apps` 对照 VM、归档和 Cranelift：同目录原子替换、切换工作目录后仍从固定根读取、撤销读取权限、拒绝越界、标准流及退出码。新增检查待集中验收。
-- 不要由源码和归档通过推断原生沙箱等价。[POSIX 运行时](../crates/wang-aot/src/posix_fs.inc) 读取 `WANG_SANDBOX`；[Windows x64 自链接运行时](../crates/wang-aot/src/runtime_types.c) 使用 `GetCurrentDirectoryA` 固定首次访问时的工作目录。后者不使用这个环境变量，非 ASCII 路径及错误细节要单独验证。
+- 不要由源码和归档通过推断原生沙箱等价。[POSIX 运行时](../crates/wang-aot/src/posix_fs.inc) 读取 `WANG_SANDBOX`；[Windows x64 自链接运行时](../crates/wang-aot/src/runtime_types.c) 使用 `GetCurrentDirectoryW` 固定首次访问时的工作目录。后者不使用这个环境变量，非 ASCII 路径及错误细节要单独验证。
 
 ## 命令行参数
 

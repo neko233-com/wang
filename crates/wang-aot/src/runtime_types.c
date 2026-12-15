@@ -3706,9 +3706,17 @@ extern int CreateDirectoryA(const char *p, void *sec);
 extern int MoveFileExA(const char *from, const char *to, unsigned long flags);
 extern int CopyFileA(const char *from, const char *to, int fail_if_exists);
 extern unsigned long GetFileAttributesA(const char *p);
-extern unsigned long GetCurrentDirectoryA(unsigned long n, char *b);
-extern unsigned long GetTempPathA(unsigned long n, char *b);
-extern int SetCurrentDirectoryA(const char *p);
+typedef unsigned short TWide;
+extern int MultiByteToWideChar(unsigned int cp, unsigned long flags, const char *src,
+                               int bytes, TWide *dst, int chars);
+extern int WideCharToMultiByte(unsigned int cp, unsigned long flags, const TWide *src,
+                               int chars, char *dst, int bytes, const char *fallback, int *used);
+extern unsigned long GetFileAttributesW(const TWide *path);
+extern void *CreateFileW(const TWide *name, unsigned long access, unsigned long share,
+                         void *sec, unsigned long disp, unsigned long flags, void *tmpl);
+extern int AreFileApisANSI(void);
+extern int SetCurrentDirectoryW(const TWide *p);
+extern int CreateDirectoryW(const TWide *p, void *sec);
 
 extern unsigned long long GetTickCount64(void);
 extern void GetSystemTimeAsFileTime(void *ft);
@@ -3789,7 +3797,6 @@ static int64_t t_sys_len(const char *s) {
     return n;
 }
 
-static char *t_sys_newbuf(void) { return (char *)t_alloc((t_u64)T_SYS_PATH); }
 static void t_sys_copy(char *dst, int64_t cap, const char *src) {
     int64_t i = 0;
     if (cap <= 0) {
@@ -3898,18 +3905,69 @@ static int t_sys_norm(const char *in, char *out, int64_t cap) {
     return 0;
 }
 
+/* Only a native drive-absolute cwd is an authority root in this resolver.
+ * In particular, never feed a failed/truncated cwd, UNC or device path to
+ * the lexical normalizer (which would manufacture a drive-root prefix). */
+static int t_sys_drive_path(const char *p) {
+    int drive = t_sys_lower((unsigned char)p[0]);
+    return drive >= 'a' && drive <= 'z' && p[1] == ':' && t_sys_is_sep(p[2]);
+}
+
+static int t_sys_path_text(const TWangStr *s) {
+    return s && s->data && s->len < T_SYS_PATH &&
+           (t_u64)t_sys_len(s->data) == s->len &&
+           bytes_valid_utf8((const unsigned char *)s->data, s->len);
+}
+
+/* Input is always complete, NUL-free Wang UTF-8, never Windows *A bytes. */
+static int t_sys_path_w(const char *path, TWide *out) {
+    int64_t len = t_sys_len(path);
+    if (!len || len >= T_SYS_PATH) return 0;
+    int n = MultiByteToWideChar(65001, 8 /* MB_ERR_INVALID_CHARS */, path, (int)len,
+                                out, T_SYS_PATH - 1);
+    if (n <= 0) return 0;
+    out[n] = 0;
+    return n;
+}
+
+/* Project an authorized UTF-8 path for a remaining *A consumer. Reject
+ * substitution and best-fit changes by comparing every decoded UTF-16 unit.
+ * A byte-oriented prefix loop must never split a multi-byte character. */
+static int t_sys_path_a(const char *path, char *out) {
+    TWide wide[T_SYS_PATH], back[T_SYS_PATH];
+    int n = t_sys_path_w(path, wide);
+    if (!n) return 0;
+    unsigned int cp = AreFileApisANSI() ? 0u /* CP_ACP */ : 1u /* CP_OEMCP */;
+    int bytes = WideCharToMultiByte(cp, 0, wide, n, out, T_SYS_PATH - 1, 0, 0);
+    if (bytes <= 0 || MultiByteToWideChar(cp, 8, out, bytes, back, T_SYS_PATH - 1) != n)
+        return 0;
+    int separators = 0;
+    for (int i = 0; i < bytes; ++i) {
+        if (!out[i]) return 0;
+        if (t_sys_is_sep(out[i])) ++separators;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (back[i] != wide[i]) return 0;
+        if (wide[i] == '/' || wide[i] == '\\') --separators;
+    }
+    if (separators) return 0;
+    out[bytes] = 0;
+    return bytes;
+}
+
 static const char *t_sys_root_ptr(void) {
     if (!t_sys_root_ready) {
-        static char tmp[T_SYS_PATH];
-        unsigned long n = GetCurrentDirectoryA(T_SYS_PATH - 1, tmp);
-        if (n == 0 || n >= T_SYS_PATH) {
-            tmp[0] = 0;
+        TWangStr *cwd = t_win_process_cwd(); /* strict GetCurrentDirectoryW */
+        t_sys_root_ready = -1;
+        if (cwd) {
+            t_sys_root_ready = -2;
+            if (t_sys_path_text(cwd) && t_sys_drive_path(cwd->data) &&
+                t_sys_norm(cwd->data, t_sys_root, T_SYS_PATH) == 0)
+                t_sys_root_ready = 1;
+            t_drop_owned_string(cwd);
         }
-        tmp[n < T_SYS_PATH ? n : T_SYS_PATH - 1] = 0;
-        t_sys_norm(tmp, t_sys_root, T_SYS_PATH);
-        t_sys_root_ready = 1;
     }
-    return t_sys_root;
+    return t_sys_root_ready == 1 ? t_sys_root : 0;
 }
 
 #endif
@@ -3950,19 +4008,30 @@ static slot_t t_sys_io_err(const char *path) {
     return t_sys_err(t_sys_kind_of_error(e), "filesystem operation failed", path);
 }
 
-/* Resolve a user path against the sandbox root. Returns 0 on success. On failure
- * stores an envelope in `*err`. */
-static int t_sys_resolve_entry(const char *input, char *out, slot_t *err, int deleting) {
-    char *tmp = (char *)t_alloc((t_u64)T_SYS_PATH);
-    char *joined = (char *)t_alloc((t_u64)T_SYS_PATH);
-    char *root_norm = (char *)t_alloc((t_u64)T_SYS_PATH);
-    char *probe = (char *)t_alloc((t_u64)T_SYS_PATH);
-    const char *raw = input != 0 ? input : "";
-    int64_t len = t_sys_len(raw);
-    if (len >= T_SYS_PATH) {
-        *err = t_sys_err("InvalidPath", "path too long", "");
+static slot_t t_sys_root_error(void) {
+    if (t_sys_root_ready == -1)
+        return t_sys_err("IoError", "cannot read filesystem root", "");
+    return t_sys_err("InvalidPath", "unsupported or overlong filesystem root", "");
+}
+
+enum TSysPathUse { TS_FOLLOW, TS_LSTAT, TS_DELETE };
+
+/* Normalization, containment, all returned paths and error text are UTF-8.
+ * Never compare a projected byte offset against a Wang string. */
+static int t_sys_resolve_utf8(const TWangStr *arg, char *out, slot_t *err, enum TSysPathUse use) {
+    if (!t_sys_path_text(arg)) {
+        *err = t_sys_err("InvalidPath", "invalid or overlong filesystem path", "");
         return -1;
     }
+    const char *root = t_sys_root_ptr();
+    if (!root) {
+        *err = t_sys_root_error();
+        return -1;
+    }
+    char tmp[T_SYS_PATH], joined[T_SYS_PATH];
+    const char *input = arg->data;
+    const char *raw = input;
+    int64_t len = (int64_t)arg->len;
     while (len > 0 && (raw[0] == ' ' || raw[0] == '\t')) {
         ++raw;
         --len;
@@ -3977,12 +4046,20 @@ static int t_sys_resolve_entry(const char *input, char *out, slot_t *err, int de
     t_sys_copy(tmp, T_SYS_PATH, raw);
     tmp[len] = 0;
     if (tmp[0] == '\\' && tmp[1] == '\\' && tmp[2] == '?' && tmp[3] == '\\') {
+        if (!t_sys_drive_path(tmp + 4)) {
+            *err = t_sys_err("InvalidPath", "unsupported filesystem prefix", input);
+            return -1;
+        }
         t_sys_copy(tmp, T_SYS_PATH, tmp + 4);
+    } else if ((t_sys_is_sep(tmp[0]) && t_sys_is_sep(tmp[1])) ||
+               (tmp[1] == ':' && !t_sys_drive_path(tmp))) {
+        *err = t_sys_err("SandboxViolation", "unsupported filesystem prefix", input);
+        return -1;
     }
     if (t_sys_abs(tmp)) {
         t_sys_copy(joined, T_SYS_PATH, tmp);
     } else {
-        t_sys_copy(joined, T_SYS_PATH, t_sys_root_ptr());
+        t_sys_copy(joined, T_SYS_PATH, root);
         int64_t at = t_sys_len(joined);
         if (at + 1 + t_sys_len(tmp) >= T_SYS_PATH) {
             *err = t_sys_err("InvalidPath", "path too long", "");
@@ -3996,16 +4073,11 @@ static int t_sys_resolve_entry(const char *input, char *out, slot_t *err, int de
         *err = t_sys_err("SandboxViolation", "path escapes the sandbox root", input);
         return -1;
     }
-    t_sys_norm(t_sys_root_ptr(), root_norm, T_SYS_PATH);
-    int64_t rn = t_sys_len(root_norm);
-    if (rn > 3 && root_norm[rn - 1] == '\\') {
-        --rn;
-    }
-    int inside = 0;
-    if (t_sys_len(out) >= rn && t_sys_eq_ci(out, root_norm, rn)) {
-        inside = (out[rn] == 0 || out[rn] == '\\');
-    }
-    if (!inside) {
+    /* A root prefix is already normalized by the only two root writers. */
+    int64_t rn = t_sys_len(root);
+    if (rn > 3 && root[rn - 1] == '\\') --rn;
+    if (t_sys_len(out) < rn || !t_sys_eq_ci(out, root, rn) ||
+        (out[rn] && out[rn] != '\\')) {
         *err = t_sys_err("SandboxViolation", "path escapes the sandbox root", input);
         return -1;
     }
@@ -4013,37 +4085,47 @@ static int t_sys_resolve_entry(const char *input, char *out, slot_t *err, int de
         *err = t_sys_err("PermissionDenied", "traverse capability is revoked", input);
         return -1;
     }
-    /* Reject symlink / reparse redirects anywhere below the root. */
-    t_sys_copy(probe, T_SYS_PATH, out);
-    if (out[rn] == 0) {
-        if (!deleting) return 0;
+    if (!out[rn] && use == TS_DELETE) {
         *err = t_sys_err("SandboxViolation", "cannot remove the sandbox root", input);
         return -1;
     }
-    int64_t start = rn + 1;
-    for (int64_t i = start; probe[i] != 0; ++i) {
-        if (probe[i] != '\\') {
-            continue;
-        }
-        char saved = probe[i];
-        probe[i] = 0;
-        unsigned long attrs = GetFileAttributesA(probe);
-        probe[i] = saved;
-        if (attrs != T_INVALID_ATTRIBUTES && (attrs & T_FILE_ATTRIBUTE_REPARSE) != 0) {
-            *err = t_sys_err("SandboxViolation", "symlink escapes the sandbox root", input);
+
+    /* The prefix offset belongs to the UTF-8 buffer. Convert each full
+     * component before probing; never split by an ACP or UTF-16 offset. */
+    TWide probe[T_SYS_PATH];
+    for (int64_t i = rn + (out[rn] ? 1 : 0); ; ++i) {
+        if (out[i] && out[i] != '\\') continue;
+        if (!out[i] && use != TS_FOLLOW) break;
+        char saved = out[i];
+        out[i] = 0;
+        int n = t_sys_path_w(out, probe);
+        out[i] = saved;
+        if (!n) {
+            *err = t_sys_err("InvalidPath", "invalid filesystem component", input);
             return -1;
         }
+        unsigned long attrs = GetFileAttributesW(probe);
+        if (attrs == T_INVALID_ATTRIBUTES) {
+            unsigned long e = GetLastError();
+            if (e != 2 && e != 3) {
+                *err = t_sys_err(t_sys_kind_of_error(e), "cannot inspect filesystem path", input);
+                return -1;
+            }
+        } else if (attrs & T_FILE_ATTRIBUTE_REPARSE) {
+            *err = t_sys_err("SandboxViolation", saved ? "symlink escapes the sandbox root"
+                                                     : "cannot follow a sandbox redirect", input);
+            return -1;
+        }
+        if (!saved) break;
     }
     return 0;
 }
 
-/* Only lstat and unlink operations may observe a reparse point at the
- * leaf. Checking parents alone would still allow opening its target. */
-static int t_sys_resolve(const char *input, char *out, slot_t *err) {
-    if (t_sys_resolve_entry(input, out, err, 0) != 0) return -1;
-    unsigned long attrs = GetFileAttributesA(out);
-    if (attrs != T_INVALID_ATTRIBUTES && (attrs & T_FILE_ATTRIBUTE_REPARSE)) {
-        *err = t_sys_err("SandboxViolation", "cannot follow a sandbox redirect", input);
+static int t_sys_resolve_a(const TWangStr *arg, char *out, slot_t *err, enum TSysPathUse use) {
+    char checked[T_SYS_PATH];
+    if (t_sys_resolve_utf8(arg, checked, err, use) != 0) return -1;
+    if (!t_sys_path_a(checked, out)) {
+        *err = t_sys_err("InvalidPath", "path not representable by filesystem API", arg->data);
         return -1;
     }
     return 0;
@@ -4122,10 +4204,11 @@ static void t_sys_handle_drop(int64_t id, int unlocking) {
 /* All three whole-file exits must pass the same read and traversal
  * checks. The owned header is also the byte-buffer layout: these bytes
  * have no text interpretation until the caller explicitly validates them. */
-static slot_t t_sys_read_raw(const char *input, TWangStr **out) {
+static slot_t t_sys_read_raw(const TWangStr *arg, TWangStr **out) {
+    const char *input = arg ? arg->data : "";
     char path[T_SYS_PATH];
     slot_t err = t_sys_need(0, input);
-    if (err || t_sys_resolve(input, path, &err) != 0) return err;
+    if (err || t_sys_resolve_a(arg, path, &err, TS_FOLLOW) != 0) return err;
     void *h = CreateFileA(path, 0x80000000ul, 7ul, 0, 3ul, 0x80ul, 0);
     if (h == (void *)(intptr_t)-1 || !h) return t_sys_io_err(input);
 
@@ -4268,10 +4351,10 @@ static int64_t t_sys_now_ms(void) {
     return (int64_t)((ticks - 116444736000000000ull) / 10000ull);
 }
 
-static slot_t t_sys_stat_value(const char *path, int follow) {
-    unsigned long attrs = GetFileAttributesA(path);
+static slot_t t_sys_stat_value(const TWide *path, const char *input, int follow) {
+    unsigned long attrs = GetFileAttributesW(path);
     if (attrs == T_INVALID_ATTRIBUTES) {
-        return t_sys_io_err(path);
+        return t_sys_io_err(input);
     }
     (void)follow;
     slot_t m = (slot_t)(intptr_t)wang_map_new();
@@ -4280,7 +4363,7 @@ static slot_t t_sys_stat_value(const char *path, int follow) {
     int is_dir = (attrs & T_FILE_ATTRIBUTE_DIRECTORY) != 0;
     int is_link = (attrs & T_FILE_ATTRIBUTE_REPARSE) != 0;
     if (!is_dir && !is_link) {
-        void *h = CreateFileA(path, 0x80000000ul, 7ul, 0, 3ul, 0x80ul, 0);
+        void *h = CreateFileW(path, 0x80000000ul, 7ul, 0, 3ul, 0x80ul, 0);
         if (h != (void *)(intptr_t)-1 && h != 0) {
             unsigned long long pair[2];
             pair[0] = 0;
@@ -4852,15 +4935,6 @@ slot_t wang_win_atomic(int64_t op, slot_t id, slot_t a, slot_t b, slot_t raw_ord
  * The child gets CREATE_NO_WINDOW and piped stdout/stderr; both pipes are
  * drained while the process runs so a chatty child cannot deadlock us. */
 
-typedef unsigned short TWide;
-extern int MultiByteToWideChar(unsigned int cp, unsigned long flags, const char *src,
-                               int bytes, TWide *dst, int chars);
-extern int WideCharToMultiByte(unsigned int cp, unsigned long flags, const TWide *src,
-                               int chars, char *dst, int bytes, const char *fallback, int *used);
-extern unsigned long GetFileAttributesW(const TWide *path);
-extern void *CreateFileW(const TWide *name, unsigned long access, unsigned long share,
-                         void *sec, unsigned long disp, unsigned long flags, void *tmpl);
-
 /* Reject embedded NULs rather than silently truncating a path or argument. */
 static TWide *t_sys_wide(const char *s, int64_t n) {
     if (!s || n <= 0 || n > 4 * 32767) return 0;
@@ -5134,7 +5208,6 @@ typedef struct TSysRenameInfo {
     TWide name[T_SYS_PATH];
 } TSysRenameInfo;
 
-extern int AreFileApisANSI(void);
 extern int FlushFileBuffers(void *h);
 extern int SetFileInformationByHandle(void *h, int kind, void *info, unsigned long size);
 
@@ -5179,8 +5252,10 @@ static slot_t t_sys_write_atomic(const char *raw, const char *path, const char *
     TSysRenameInfo target;
     char stage[T_SYS_PATH];
     int64_t n = t_sys_len(path);
-    int64_t root = t_sys_len(t_sys_root_ptr());
-    if (n <= root + 1 || path[root] != '\\' || n + 7 >= T_SYS_PATH ||
+    char root_path[T_SYS_PATH];
+    int root = t_sys_path_a(t_sys_root_ptr(), root_path);
+    if (!root || n <= root + 1 || path[root] != '\\' || !t_sys_eq_ci(path, root_path, root) ||
+        n + 7 >= T_SYS_PATH ||
         !t_sys_rename_target(path, (int)n, &target, stage)) {
         return t_sys_err("InvalidPath", "invalid atomic destination or staging path", raw);
     }
@@ -5375,19 +5450,16 @@ static void t_walk_sift(TWalkRow *rows, int i, int len) {
 }
 
 static slot_t t_sys_walk_read(const char *raw, const char *path) {
-    /* Only reuse the non-mutating checked *A -> UTF-16 conversion. */
-    TSysRenameInfo checked;
-    char roundtrip[T_SYS_PATH];
-    if (!t_sys_rename_target(path, (int)t_sys_len(path), &checked, roundtrip))
-        return t_sys_err("InvalidPath", "invalid walk root", raw);
-    int root = (int)(checked.bytes / sizeof(TWide));
+    TWide checked[T_SYS_PATH];
+    int root = t_sys_path_w(path, checked);
+    if (!root) return t_sys_err("InvalidPath", "invalid walk root", raw);
     TWalkScan scan = {0};
     scan.heap = GetProcessHeap();
     if (!scan.heap) return t_sys_err("IoError", "cannot allocate walk inventory", raw);
-    const char *kind = t_walk_dir(&scan, checked.name, root, 0);
+    const char *kind = t_walk_dir(&scan, checked, root, 0);
     for (int i = 0; !kind && i < scan.len; ++i) {
         if (scan.rows[i].descend)
-            kind = t_walk_dir(&scan, checked.name, root, scan.rows[i].name);
+            kind = t_walk_dir(&scan, checked, root, scan.rows[i].name);
     }
 
     WangSeq *list = 0;
@@ -5431,6 +5503,74 @@ static slot_t t_sys_walk_read(const char *raw, const char *path) {
     return t_sys_ok((intptr_t)list);
 }
 
+/* Prefix and complete output are validated before creating even the parent.
+ * Drop no bytes. CREATE_NEW and CreateDirectoryW never replace a sibling. */
+static slot_t t_sys_temp(const TWangStr *prefix, int directory) {
+    slot_t err = t_sys_need(1, "");
+    if (err) return err;
+    if (!t_sys_path_text(prefix)) return t_sys_err("InvalidPath", "invalid temp prefix", "");
+    for (t_u64 i = 0; i < prefix->len; ++i) {
+        char ch = prefix->data[i];
+        if ((unsigned char)ch < 32 || t_sys_is_sep(ch) || ch == ':' || ch == '<' || ch == '>' ||
+            ch == '"' || ch == '*' || ch == '?' || ch == '|')
+            return t_sys_err("InvalidPath", "invalid temp prefix", prefix->data);
+    }
+    if (t_sys_next_id == 0x7fffffffffffffffLL)
+        return t_sys_err("IoError", "temporary name ids exhausted", "");
+    TWangStr dir = { ".wang-tmp", 9, 9 };
+    char name[T_SYS_PATH];
+    if (t_sys_resolve_utf8(&dir, name, &err, TS_FOLLOW) != 0) return err;
+    int64_t base = t_sys_len(name);
+    int64_t n = base;
+    if (n + 1 + prefix->len >= T_SYS_PATH)
+        return t_sys_err("InvalidPath", "temp path too long", "");
+    name[n++] = '\\';
+    t_copy(name + n, prefix->data, prefix->len);
+    n += (int64_t)prefix->len;
+    for (int i = 0; i < 2; ++i) {
+        t_u64 value = i ? (t_u64)t_sys_next_id : GetTickCount64();
+        char digits[20];
+        int count = 0;
+        do {
+            digits[count++] = (char)('0' + value % 10);
+            value /= 10;
+        } while (value);
+        if (n + 1 + count + 1 >= T_SYS_PATH)
+            return t_sys_err("InvalidPath", "temp path too long", "");
+        name[n++] = '-';
+        while (count) name[n++] = digits[--count];
+    }
+    name[n] = 0;
+    TWide parent[T_SYS_PATH], full[T_SYS_PATH];
+    int units = t_sys_path_w(name, full);
+    if (!units)
+        return t_sys_err("InvalidPath", "invalid temporary path", "");
+    name[base] = 0;
+    int size = t_sys_path_w(name, parent);
+    name[base] = '\\';
+    if (!size || units - size - 1 > 255)
+        return t_sys_err("InvalidPath", "invalid temporary name", "");
+    if (!CreateDirectoryW(parent, 0)) {
+        unsigned long cause = GetLastError();
+        if (cause != 183) return t_sys_err(t_sys_kind_of_error(cause), "cannot create temp directory", "");
+    }
+    unsigned long attrs = GetFileAttributesW(parent);
+    if (attrs == T_INVALID_ATTRIBUTES) return t_sys_io_err("");
+    if (attrs & T_FILE_ATTRIBUTE_REPARSE)
+        return t_sys_err("SandboxViolation", "cannot follow a sandbox redirect", dir.data);
+    if (!(attrs & T_FILE_ATTRIBUTE_DIRECTORY))
+        return t_sys_err("InvalidPath", "temporary parent is not a directory", dir.data);
+    ++t_sys_next_id;
+    if (directory) {
+        if (!CreateDirectoryW(full, 0)) return t_sys_io_err(prefix->data);
+    } else {
+        void *h = CreateFileW(full, 0x40000000ul, 7ul, 0, 1ul /* CREATE_NEW */, 0x80ul, 0);
+        if (!h || h == (void *)(intptr_t)-1) return t_sys_io_err(prefix->data);
+        if (!CloseHandle(h)) return t_sys_err("IoError", "temp file created; close failed", name);
+    }
+    return t_sys_ok(t_sys_str(name, n));
+}
+
 slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
     char path[T_SYS_PATH];
     slot_t err = 0;
@@ -5442,24 +5582,31 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
         return t_fs_exists(sa);
     }
     if (op == T_SYS_OS_SET_CWD) {
-        const char *raw = sa != 0 ? sa->data : "";
-        if (t_sys_resolve(raw, path, &err) != 0) return err;
-        if (!SetCurrentDirectoryA(path)) return t_sys_io_err(raw);
+        TWide wide[T_SYS_PATH];
+        if (t_sys_resolve_utf8(sa, path, &err, TS_FOLLOW) != 0) return err;
+        if (!t_sys_path_w(path, wide)) return t_sys_err("InvalidPath", "invalid cwd", "");
+        if (!SetCurrentDirectoryW(wide)) return t_sys_io_err(sa->data);
         return t_sys_ok(0);
     }
     else if (op == T_SYS_FS_NORMALIZE) {
-        if (t_sys_resolve(sa != 0 ? sa->data : "", path, &err) != 0) return err;
+        if (t_sys_resolve_utf8(sa, path, &err, TS_FOLLOW) != 0) return err;
         return t_sys_ok(t_sys_str(path, t_sys_len(path)));
     }
     else if (op == T_SYS_FS_JOIN) {
         /* Like the interpreter: lexical join, not an access to the filesystem.
          * An absolute component replaces the preceding path. */
-        const char *parts[3] = { t_sys_root_ptr(), sa ? sa->data : "", sb ? sb->data : "" };
+        if (!t_sys_path_text(sa) || !t_sys_path_text(sb))
+            return t_sys_err("InvalidPath", "invalid or overlong join component", "");
+        const char *root = t_sys_root_ptr();
+        if (!root) return t_sys_root_error();
+        const char *parts[3] = { root, sa->data, sb->data };
         char joined[T_SYS_PATH];
         int64_t n = 0;
         for (int k = 0; k < 3; ++k) {
             const char *part = parts[k];
             if (!part[0]) continue;
+            if (t_sys_is_sep(part[0]) && t_sys_is_sep(part[1]))
+                return t_sys_err("InvalidPath", "unsupported join prefix", part);
             if (t_sys_abs(part)) n = 0;
             int sep = n && !t_sys_is_sep(joined[n - 1]);
             int64_t len = t_sys_len(part);
@@ -5473,30 +5620,32 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
         return t_sys_ok(t_sys_str(path, t_sys_len(path)));
     }
     else if (op == T_SYS_FS_IS_ABS) {
-            return t_sys_ok(t_json_bool(t_sys_abs(sa != 0 ? sa->data : "")));
+        if (!t_sys_path_text(sa)) return t_sys_err("InvalidPath", "invalid filesystem path", "");
+        return t_sys_ok(t_json_bool(t_sys_abs(sa->data)));
     }
     else if (op == T_SYS_FS_ROOT) {
-            return t_sys_ok(t_sys_str(t_sys_root_ptr(), t_sys_len(t_sys_root_ptr())));
+        const char *root = t_sys_root_ptr();
+        if (!root) return t_sys_root_error();
+        return t_sys_ok(t_sys_str(root, t_sys_len(root)));
     }
     else if (op == T_SYS_FS_SET_ROOT) {
-        {
-            const char *p = sa != 0 ? sa->data : "";
-            static char norm[T_SYS_PATH];
-            if (t_sys_norm(p, norm, T_SYS_PATH) != 0) {
-                return t_sys_err("InvalidPath", "cannot normalize path", p);
-            }
-            if (GetFileAttributesA(norm) == T_INVALID_ATTRIBUTES) {
-                return t_sys_err("NotFound", "sandbox root does not exist", p);
-            }
-            t_sys_copy(t_sys_root, T_SYS_PATH, norm);
-            t_sys_root_ready = 1;
-            return t_sys_ok(t_sys_str(t_sys_root, t_sys_len(t_sys_root)));
-        }
+        /* This test hook never publishes a partially converted replacement. */
+        TWide wide[T_SYS_PATH];
+        if (!t_sys_path_text(sa) || !t_sys_drive_path(sa->data) ||
+            t_sys_norm(sa->data, path, T_SYS_PATH) != 0 || !t_sys_path_w(path, wide))
+            return t_sys_err("InvalidPath", "invalid sandbox root", "");
+        unsigned long attrs = GetFileAttributesW(wide);
+        if (attrs == T_INVALID_ATTRIBUTES) return t_sys_io_err(sa->data);
+        if (!(attrs & T_FILE_ATTRIBUTE_DIRECTORY) || (attrs & T_FILE_ATTRIBUTE_REPARSE))
+            return t_sys_err("InvalidPath", "sandbox root must be a directory", sa->data);
+        t_sys_copy(t_sys_root, T_SYS_PATH, path);
+        t_sys_root_ready = 1;
+        return t_sys_ok(t_sys_str(t_sys_root, t_sys_len(t_sys_root)));
     }
     else if (op == T_SYS_FS_READ_TEXT || op == T_SYS_FS_READ_BYTES) {
         const char *input = sa ? sa->data : "";
         TWangStr *buf;
-        err = t_sys_read_raw(input, &buf);
+        err = t_sys_read_raw(sa, &buf);
         if (err) return err;
         const unsigned char *data = (const unsigned char *)buf->data;
         if (op == T_SYS_FS_READ_BYTES) {
@@ -5519,7 +5668,7 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             }
             if (op == T_SYS_FS_WRITE_TEXT_ATOMIC && sa && sa->len != (t_u64)t_sys_len(raw))
                 return t_sys_err("InvalidPath", "atomic destination contains NUL", "");
-            if (t_sys_resolve(raw, path, &err) != 0) {
+            if (t_sys_resolve_a(sa, path, &err, TS_FOLLOW) != 0) {
                 return err;
             }
             if (op == T_SYS_FS_WRITE_BYTES) {
@@ -5554,7 +5703,7 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (cap_err != 0) {
                 return cap_err;
             }
-            if (t_sys_resolve(raw, path, &err) != 0) {
+            if (t_sys_resolve_a(sa, path, &err, TS_FOLLOW) != 0) {
                 return err;
             }
             if (op == T_SYS_FS_OPEN_READER) {
@@ -5641,22 +5790,19 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             }
             if (op == T_SYS_FS_WALK && sa && sa->len != (t_u64)t_sys_len(raw))
                 return t_sys_err("InvalidPath", "walk root contains NUL", "");
-            int resolved = op == T_SYS_FS_STAT && !b
-                ? t_sys_resolve_entry(raw, path, &err, 0)
-                : t_sys_resolve(raw, path, &err);
+            int resolved = t_sys_resolve_utf8(sa, path, &err,
+                op == T_SYS_FS_STAT && !b ? TS_LSTAT : TS_FOLLOW);
             if (resolved != 0) {
                 if (op == T_SYS_FS_EXISTS) {
                     return t_sys_ok(t_json_bool(0));
                 }
                 return err;
             }
-            if (op == T_SYS_FS_STAT) {
-                return t_sys_stat_value(path, (int)b != 0);
-            }
-            if (op == T_SYS_FS_EXISTS) {
-                return t_sys_ok(t_json_bool(GetFileAttributesA(path) != T_INVALID_ATTRIBUTES));
-            }
-            return t_sys_walk_read(raw, path);
+            if (op == T_SYS_FS_WALK) return t_sys_walk_read(raw, path);
+            TWide wide[T_SYS_PATH];
+            if (!t_sys_path_w(path, wide)) return t_sys_err("InvalidPath", "invalid metadata path", raw);
+            if (op == T_SYS_FS_STAT) return t_sys_stat_value(wide, path, (int)b != 0);
+            return t_sys_ok(t_json_bool(GetFileAttributesW(wide) != T_INVALID_ATTRIBUTES));
         }
     }
     else if (op == T_SYS_FS_MKDIR || op == T_SYS_FS_MKDIR_ALL || op == T_SYS_FS_REMOVE || op == T_SYS_FS_REMOVE_ALL) {
@@ -5667,8 +5813,7 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (cap_err != 0) {
                 return cap_err;
             }
-            int resolved = is_delete ? t_sys_resolve_entry(raw, path, &err, 1)
-                                     : t_sys_resolve(raw, path, &err);
+            int resolved = t_sys_resolve_a(sa, path, &err, is_delete ? TS_DELETE : TS_FOLLOW);
             if (resolved != 0) {
                 return err;
             }
@@ -5743,16 +5888,15 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
     else if (op == T_SYS_FS_RENAME || op == T_SYS_FS_COPY) {
         {
             const char *from = sa != 0 ? sa->data : "";
-            const char *to = sb != 0 ? sb->data : "";
             slot_t cap_err = t_sys_need(1, from);
             if (cap_err != 0) {
                 return cap_err;
             }
-            static char dst[T_SYS_PATH];
-            if (t_sys_resolve(from, path, &err) != 0) {
+            char dst[T_SYS_PATH];
+            if (t_sys_resolve_a(sa, path, &err, TS_FOLLOW) != 0) {
                 return err;
             }
-            if (t_sys_resolve(to, dst, &err) != 0) {
+            if (t_sys_resolve_a(sb, dst, &err, TS_FOLLOW) != 0) {
                 return err;
             }
             if (op == T_SYS_FS_RENAME) {
@@ -5768,106 +5912,24 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
         }
     }
     else if (op == T_SYS_FS_TEMP_DIR || op == T_SYS_FS_CREATE_TEMP) {
-        {
-            slot_t cap_err = t_sys_need(1, "");
-            if (cap_err != 0) {
-                return cap_err;
-            }
-            // Interpreter parity: `<root>\.wang-tmp\<prefix>-<stamp>-<id>`.
-            // Built with plain loops over a heap buffer so the branch does not
-            // depend on t_sys_copy being emitted as a standalone function.
-            const char *root = t_sys_root_ptr();
-            char *name = t_sys_newbuf();
-            int64_t n = 0;
-            int64_t i = 0;
-            while (root[i] != 0 && n + 1 < T_SYS_PATH) {
-                name[n] = root[i];
-                ++n;
-                ++i;
-            }
-            const char *base_sfx = "\\" ".wang-tmp";
-            i = 0;
-            while (base_sfx[i] != 0 && n + 1 < T_SYS_PATH) {
-                name[n] = base_sfx[i];
-                ++n;
-                ++i;
-            }
-            name[n] = 0;
-            CreateDirectoryA(name, 0);
-            if (n + 1 < T_SYS_PATH) {
-                name[n] = '\\';
-                ++n;
-                name[n] = 0;
-            }
-            const char *prefix = sa != 0 ? sa->data : "tmp";
-            i = 0;
-            while (prefix[i] != 0 && n + 1 < T_SYS_PATH) {
-                name[n] = prefix[i];
-                ++n;
-                ++i;
-                name[n] = 0;
-            }
-            int64_t value = (int64_t)GetTickCount64();
-            int64_t pass = 0;
-            while (pass < 2) {
-                char digits[24];
-                int64_t d = 0;
-                if (n + 1 < T_SYS_PATH) {
-                    name[n] = '-';
-                    ++n;
-                    name[n] = 0;
-                }
-                if (value == 0) {
-                    digits[d] = '0';
-                    ++d;
-                }
-                while (value > 0 && d < 23) {
-                    digits[d] = (char)('0' + (value % 10));
-                    ++d;
-                    value /= 10;
-                }
-                while (d > 0 && n + 1 < T_SYS_PATH) {
-                    --d;
-                    name[n] = digits[d];
-                    ++n;
-                    name[n] = 0;
-                }
-                value = t_sys_next_id++;
-                ++pass;
-            }
-            if (op == T_SYS_FS_TEMP_DIR) {
-                if (!CreateDirectoryA(name, 0)) {
-                    return t_sys_io_err(prefix);
-                }
-            } else {
-                void *h = CreateFileA(name, 0x40000000ul, 7ul, 0, 2ul, 0x80ul, 0);
-                if (h == (void *)(intptr_t)-1 || h == 0) {
-                    return t_sys_io_err(prefix);
-                }
-                CloseHandle(h);
-            }
-            return t_sys_ok(t_sys_str(name, t_sys_len(name)));
-        }
+        return t_sys_temp(sa, op == T_SYS_FS_TEMP_DIR);
     }
     else if (op == T_SYS_FS_SYMLINK) {
         {
-            const char *target = sa != 0 ? sa->data : "";
             const char *link = sb != 0 ? sb->data : "";
             slot_t cap_err = t_sys_need(1, link);
             if (cap_err != 0) {
                 return cap_err;
             }
-            if (t_sys_resolve(link, path, &err) != 0) {
-                return err;
-            }
-            unsigned long flags = 0;
-            static char target_path[T_SYS_PATH];
-            if (t_sys_resolve(target, target_path, &err) == 0) {
-                unsigned long attrs = GetFileAttributesA(target_path);
-                if (attrs != T_INVALID_ATTRIBUTES && (attrs & T_FILE_ATTRIBUTE_DIRECTORY)) {
-                    flags = 1ul; /* SYMBOLIC_LINK_FLAG_DIRECTORY */
-                }
-            }
+            char target_path[T_SYS_PATH], target[T_SYS_PATH];
+            if (t_sys_resolve_a(sb, path, &err, TS_FOLLOW) != 0 ||
+                t_sys_resolve_a(sa, target_path, &err, TS_FOLLOW) != 0) return err;
+            /* Preserve the caller's relative link text, not its absolute lookup. */
+            if (!t_sys_path_a(sa->data, target))
+                return t_sys_err("InvalidPath", "unrepresentable symlink target", sa->data);
+            unsigned long attrs = GetFileAttributesA(target_path);
+            unsigned long flags = attrs != T_INVALID_ATTRIBUTES && (attrs & T_FILE_ATTRIBUTE_DIRECTORY)
+                                  ? 1ul /* SYMBOLIC_LINK_FLAG_DIRECTORY */ : 0ul;
             if (!CreateSymbolicLinkA(path, target, flags)) {
                 return t_sys_io_err(link);
             }
@@ -5881,7 +5943,7 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (cap_err != 0) {
                 return cap_err;
             }
-            if (t_sys_resolve(raw, path, &err) != 0) {
+            if (t_sys_resolve_a(sa, path, &err, TS_FOLLOW) != 0) {
                 return err;
             }
             return t_sys_open_file(raw, path, 0x40000000ul, 4ul, TS_FILE_LOCK);
@@ -5946,7 +6008,7 @@ slot_t wang_win_read_buffer(int64_t op, slot_t a, slot_t b, slot_t c) {
     (void)op; (void)b; (void)c;
     t_sys_wstr *sa = t_sys_arg_str(a);
     TWangStr *buf;
-    if (t_sys_read_raw(sa ? sa->data : "", &buf)) {
+    if (t_sys_read_raw(sa, &buf)) {
         const char *msg = "fs: read_byte_buf failed";
         wang_fail(msg, t_sys_len(msg));
         return 0;
