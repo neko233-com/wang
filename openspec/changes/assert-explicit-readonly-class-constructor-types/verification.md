@@ -1,6 +1,6 @@
-# Verification plan
+# Windows x64 verification
 
-Source-only until a separate Windows gate is approved.
+The focused checks and all five application stages passed on frozen W86. See [W86 Windows verification](../../../docs/windows-w86-validation.md).
 
 - Core integration harness: `explicit_generic_class_constructors`, exactly `explicit_and_inferred_generic_constructors_share_nominal_instances` and `explicit_generic_constructor_types_are_assertions_not_context_or_escape`. These inspect the actual checked AST and constructor plans, exact shared keys and static refusals. Do not execute refused programs.
 - One healthy three-file fixture under `tests/fixtures/explicit-generic-class-constructors`. Use the same pinned Wang CLI for source VM, build an ABI 2 archive, run it with no loose Wang source, build the default Win64 PE with no optional plugins, and execute that exact PE. Require exact raw three sources, no package links, and no extra wire capabilities.

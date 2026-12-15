@@ -15,3 +15,5 @@ change process cwd/env, and bounds both fixture waits and controller observation
 This is evidence for the checked project graph, separately from W85's public
 example and shutdown receipt. It is not a claim that a native library, external
 callback, caller TLS, or any foreign handle has retired.
+
+The exact scoped Windows test passed on the frozen W86 candidate. See [W86 verification](../../../../docs/windows-w86-validation.md) for the result and release scope.

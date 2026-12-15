@@ -5,4 +5,4 @@
 
 ## 2. Verification
 
-- [ ] On Foshan run only the focused installed-lock integration test and this change's strict validation. Preserve actual matched, different, unavailable and old default outcomes and no source/cache/candidate writes.
+- [x] On Foshan run only the focused installed-lock integration test and this change's strict validation. Preserve actual matched, different, unavailable and old default outcomes and no source/cache/candidate writes.
