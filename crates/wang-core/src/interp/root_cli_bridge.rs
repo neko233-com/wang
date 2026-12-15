@@ -111,7 +111,7 @@ impl<'p> FreshCli<'p> {
 
     fn arm(mut self) -> Result<Root<'p, &'p FnDef>, Self> {
         let Some(entry) = self.eligible() else { return Err(self); };
-        let (close, authority) = Ledger::fresh_cli_scope();
+        let (close, authority) = Ledger::fresh_cli_scope(self.project.globals.is_empty());
         self.vm.ordinary_owner = Some(authority);
         Ok(Root { vm: self.vm, project: self.project.as_ref(), state: entry, close })
     }
@@ -135,9 +135,9 @@ impl<'p> Root<'p, &'p FnDef> {
     #[cfg(test)]
     fn with_join_witness(mut self, receipt: &mut Option<Arc<Ledger>>) -> Self {
         // Arm and load through the same gate as the stock CLI before adding
-        // either fixture input. No alternate authority or executable path.
+        // either observational fixture input. Do not enable Join from here.
         let owner = self.vm.ordinary_owner.as_ref().expect("fresh CLI root");
-        *receipt = Some(owner.enable_join_fixture());
+        *receipt = Some(owner.observe_fresh_join_fixture());
         let queue = crate::scheduler::OwnedScheduler::new(2, self.vm.fs_grants.clone());
         self.vm.scheduler = Some(crate::scheduler::SchedulerBinding::Owned(queue));
         self

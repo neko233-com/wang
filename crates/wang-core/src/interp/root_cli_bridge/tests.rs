@@ -164,9 +164,9 @@ const JOIN_WITNESS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ordinary-join-entry-witness.wang",
 ));
 
-fn assert_join_witness(project: Arc<CheckedProject>, allowed: Option<&BTreeSet<String>>) {
-    use crate::builtins::TaskOutcome;
-    use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
+fn join_witness_events(
+    project: Arc<CheckedProject>, allowed: Option<&BTreeSet<String>>,
+) -> Vec<crate::scheduler::ordinary_ownership::Event> {
     use std::time::Instant;
 
     assert!(Eligibility::prove(&project).is_ok());
@@ -175,14 +175,22 @@ fn assert_join_witness(project: Arc<CheckedProject>, allowed: Option<&BTreeSet<S
     let ledger = receipt.expect("the ordinary fresh CLI entry did not arm");
     // Task.Join can return just before its same worker drops BodyReceipt.
     let stop = Instant::now() + Duration::from_secs(4);
-    let events = loop {
+    loop {
         let (reserved, live, events) = ledger.snapshot();
         if (reserved, live) == (0, 0) {
             break events;
         }
         assert!(Instant::now() < stop, "ordinary Join owner did not retire");
         std::thread::yield_now();
-    };
+    }
+}
+
+fn assert_join_witness(
+    project: Arc<CheckedProject>, allowed: Option<&BTreeSet<String>>, peer_outcome: crate::builtins::TaskOutcome,
+) {
+    use crate::builtins::TaskOutcome;
+    use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
+    let events = join_witness_events(project, allowed);
     let ids = events.iter().filter_map(|event| match *event {
         Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(id),
         _ => None,
@@ -204,12 +212,13 @@ fn assert_join_witness(project: Arc<CheckedProject>, allowed: Option<&BTreeSet<S
     assert!(index(Event::Running(peer)) < parked);
     assert!(index(Event::Running(observer)) < parked);
     assert!(parked < unrelated && unrelated < ready && ready < suffix);
-    assert!(unrelated < index(Event::Terminal(peer, TaskOutcome::Completed)));
+    assert!(unrelated < index(Event::Terminal(peer, peer_outcome)));
     assert!(suffix < index(Event::Terminal(observer, TaskOutcome::Completed)));
     for id in ids {
         let bound = index(Event::Bound(id, Origin::Entry, None, Route::Ordinary));
         let running = index(Event::Running(id));
-        let terminal = index(Event::Terminal(id, TaskOutcome::Completed));
+        let expected = if id == peer { peer_outcome } else { TaskOutcome::Completed };
+        let terminal = index(Event::Terminal(id, expected));
         let body = index(Event::BodyRetired(id));
         assert!(bound < running && running < body.min(terminal));
         assert!(body.max(terminal) < index(Event::Retired(id)));
@@ -220,7 +229,7 @@ fn assert_join_witness(project: Arc<CheckedProject>, allowed: Option<&BTreeSet<S
 fn fresh_cli_source_ordinary_join_parks_while_unrelated_worker_runs() {
     let live = source(JOIN_WITNESS);
     let scope = policy(&live);
-    assert_join_witness(live, Some(&scope));
+    assert_join_witness(live, Some(&scope), crate::builtins::TaskOutcome::Completed);
 }
 
 #[test]
@@ -233,5 +242,44 @@ fn fresh_cli_archive_only_abi2_ordinary_join_parks_while_unrelated_worker_runs()
         encode_for(&build, "server").unwrap()
     }; // source generation and Build are gone before open_bytes
     let restored = open_bytes(&bytes).unwrap().program;
-    assert_join_witness(restored, None);
+    assert_join_witness(restored, None, crate::builtins::TaskOutcome::Completed);
+}
+
+#[test]
+fn production_fresh_main_join_failed_peer_delivers_false_and_retires_same_observer() {
+    let fixture = JOIN_WITNESS
+        .replace("Assert(release.Receive());", "Assert(release.Receive()); Panic(\"peer failure\");")
+        .replace("Task.Launch(peer, started, release)", "Task.LaunchFallible(peer, started, release)")
+        .replace("Assert(report.Receive());", "Assert(!report.Receive());")
+        .replace("Assert(target.Join());", "Assert(!target.Join()); Assert(target.IsFailed());")
+        .replace("17 true", "17 false");
+    let project = source(&fixture);
+    let allowed = policy(&project);
+    assert_join_witness(project, Some(&allowed), crate::builtins::TaskOutcome::Failed);
+}
+
+#[test]
+fn production_fresh_main_join_helper_and_already_terminal_target_keep_legacy_delivery() {
+    use crate::scheduler::ordinary_ownership::Event;
+    let via_helper = JOIN_WITNESS
+        .replace("fn main() {", r#"
+fn launch_observer(task: Task, output: Channel<bool>) -> Task {
+    return Task.Launch(join_and_report, task, output);
+}
+fn main() {"#)
+        .replace("Task.Launch(join_and_report, target, report)", "launch_observer(target, report)");
+    let already_done = JOIN_WITNESS
+        .replace("    let observer = Task.Launch(join_and_report, target, report);\n", "")
+        .replace("    AssertEq(marker.Receive(), 17);", r#"    AssertEq(marker.Receive(), 17);
+    Assert(target.Join());
+    let observer = Task.Launch(join_and_report, target, report);"#);
+    for fixture in [via_helper, already_done] {
+        let live = source(&fixture);
+        let allowed = policy(&live);
+        let events = join_witness_events(live, Some(&allowed));
+        assert_eq!(events.iter().filter(|event| matches!(event, Event::Bound(..))).count(), 3);
+        assert_eq!(events.iter().filter(|event| matches!(event, Event::Retired(..))).count(), 3);
+        assert!(!events.iter().any(|event| matches!(event,
+            Event::JoinParked(_) | Event::JoinReady(_) | Event::JoinSuffix(_))), "{events:?}");
+    }
 }
