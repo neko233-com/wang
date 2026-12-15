@@ -5,6 +5,6 @@
 
 ## 2. Focused verification
 
-- [ ] Run `cargo test --locked --offline -j2 -p wang-core --test f2_global_init_order boolean_match_initialization_ -- --test-threads=1` (4 tests).
-- [ ] Compare `wang run tests/f2-global-init-match.test.wang`, the source-absent VM package and the actual Windows PE built with `wang build-bin tests/f2-global-init-match.test.wang --backend native --no-plugins`. Expect lines 7, 11, 22, 31, 1 and exit 0; the last line counts guard evaluations.
-- [ ] Validate only `openspec validate refine-boolean-match-initialization --strict`.
+- [x] Run `cargo test --locked --offline -j2 --message-format=json -p wang-core --test f2_global_init_order boolean_match_initialization_ -- --test-threads=1` (4 tests).
+- [x] Compare `wang run main.wang`, the source-absent VM package and the actual Windows PE built with `wang build main.wang --no-plugins -o native`. Expect lines 7, 11, 22, 31, 1 and exit 0; the last line counts guard evaluations.
+- [x] Validate only `openspec validate refine-boolean-match-initialization --strict`.
