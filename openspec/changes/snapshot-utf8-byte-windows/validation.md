@@ -39,3 +39,14 @@ ff41000000b500bbbf0059fe
 
 This record is source-only; no compiler, runtime, OpenSpec or platform gate
 has been run on the candidate yet.
+
+## Separate fresh-owner continuation
+
+If this follow-on is included in the approved group, check only the exact
+new test in `crates/wang-core/tests/utf8_snapshot_window.rs`, then run the
+ordinary `utf8-snapshot-owner-growth.wang` witness with the same frozen CLI.
+A fresh `Bytes.New` owner can still grow after an immutable snapshot; the prior
+snapshot retains its bytes after owner mutation. Expected stdout is
+`41005a\n8\n42005a\n`. An already exposed alias and an exposure by either
+bound still fail the growth check. These are compiler-only refusals.
+No previously unproved owner or TCP-window eligibility is restored.
