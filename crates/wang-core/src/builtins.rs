@@ -2871,7 +2871,7 @@ pub fn call_builtin<H: Host>(
                 .map_err(|e| err(module, span, e))?;
             Ok(Value::arc(shared))
         }
-        "Arena.Begin" => Ok(Value::arena()),
+        "Arena.Begin" => Ok(vm.begin_arena()),
         "Bytes.New" => {
             let n = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let n = n.max(0) as usize;
@@ -3311,6 +3311,7 @@ pub fn call_method<H: Host>(
         },
         Value::Arena(arena) => match name {
             "Alloc" => {
+                vm.require_candidate_arena(Rc::as_ptr(&arena), "Arena.Alloc", module, span)?;
                 let boxed = arena.borrow();
                 if !boxed.alive.get() {
                     return Err(err(
@@ -3332,6 +3333,7 @@ pub fn call_method<H: Host>(
                 })))
             }
             "End" => {
+                vm.require_candidate_arena(Rc::as_ptr(&arena), "Arena.End", module, span)?;
                 crate::value::ArenaBox::end(&arena);
                 Ok(Value::Void)
             }
@@ -3340,6 +3342,7 @@ pub fn call_method<H: Host>(
         },
         Value::ArenaRef(reference) => match name {
             "Get" => {
+                vm.require_candidate_arena(reference.arena.as_ptr(), "ArenaRef.Get", module, span)?;
                 let Some(strong) = reference.arena.upgrade() else {
                     return Err(err(module, span, "arena reference expired: arena was dropped"));
                 };

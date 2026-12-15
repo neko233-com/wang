@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 mod register;
 mod packed_local;
+mod hot_arenas;
 mod packed_list;
 mod owned_record;
 mod owned_sleep;
@@ -407,6 +408,7 @@ pub struct Vm<H: Host> {
     // A live archive stamp, separate from every watcher's observation.
     installed_archive_image: Option<[u8; 32]>,
     publication_phase: PublicationPhase,
+    candidate_arenas: Option<hot_arenas::CandidateArenas>,
     cancel_flag: Option<Arc<TaskCancellation>>,
     current_task: Option<i64>,
     fallible_task: bool,
@@ -457,6 +459,7 @@ impl<H: Host> Vm<H> {
             reload_slot: Arc::new(Mutex::new(None)),
             installed_archive_image: None,
             publication_phase: PublicationPhase::Idle,
+            candidate_arenas: None,
             cancel_flag: None,
             current_task: None,
             fallible_task: false,
@@ -1170,6 +1173,9 @@ impl<H: Host> Vm<H> {
         } else {
             cold_phase
         };
+        let candidate_arenas = (self.publication_phase == PublicationPhase::HotInitialization)
+            .then(hot_arenas::CandidateArenas::default);
+        let previous_candidate_arenas = std::mem::replace(&mut self.candidate_arenas, candidate_arenas);
 
         for global in project.globals_in_initialization_order() {
             if preserved_keys.contains(&global.key) {
@@ -1197,6 +1203,7 @@ impl<H: Host> Vm<H> {
                         self.allowed_modules = previous;
                     }
                     self.rng_state = old_rng;
+                    self.candidate_arenas = previous_candidate_arenas;
                     self.publication_phase = previous_phase;
                     #[cfg(target_arch = "wasm32")]
                     { self.coroutines = old_coroutines; }
@@ -1204,6 +1211,7 @@ impl<H: Host> Vm<H> {
                 }
             }
         }
+        self.candidate_arenas = previous_candidate_arenas;
         self.publication_phase = previous_phase;
         // Only the successful observed-archive caller can set the new stamp.
         // Preflight or initializer failure must retain the installed stamp.
