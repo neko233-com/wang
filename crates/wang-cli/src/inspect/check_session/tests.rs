@@ -44,7 +44,7 @@ impl Tree {
         self.put("app/wang.toml", &format!("{MANIFEST}{DEP}{PROFILE}"));
         self.put("app/main.wang", "import dep;\nfn main() { Io.Println(dep.value()); }\n");
         self.put("dep/wang.toml", "[package]\nname='dep'\nentry='lib.wang'\n");
-        self.put("dep/lib.wang", "pub struct Point { x: int32; }\npub fn value() -> int { return 3; }\n");
+        self.put("dep/lib.wang", "pub struct Point { x: uint32; }\npub fn value() -> int { return 3; }\n");
     }
 }
 
@@ -164,7 +164,7 @@ fn current_bytes_layout_interface_profile_and_locks_control_reuse() {
     compare(&mut session, &input, false, true);
     assert_eq!(session.checker.check_stats().hits, 1);
     assert_eq!(size(&session), 4);
-    f.put("dep/lib.wang", "pub struct Point { x: int64; }\npub fn value() -> int { return 3; }\n");
+    f.put("dep/lib.wang", "pub struct Point { x: uint64; }\npub fn value() -> int { return 3; }\n");
     compare(&mut session, &input, false, true);
     assert_eq!(size(&session), 8);
     assert_eq!(session.checker.check_stats().checks, 2);
