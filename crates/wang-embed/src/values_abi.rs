@@ -46,6 +46,11 @@ pub struct ValueRegistry {
 impl ValueRegistry {
     /// Register a value and return its host-facing handle.
     pub fn register(&mut self, value: Value) -> Result<WangValueHandle, WangStatus> {
+        // Covers explicit child retention as well as top-level results.
+        // Refuse before issuing a token or changing the caller's slot.
+        if crate::values::runtime_resource(&value) {
+            return Err(WangStatus::UnsupportedValue);
+        }
         let handle = issue(&LAST_TOKEN)?;
         self.entries.insert(handle, value);
         Ok(handle)

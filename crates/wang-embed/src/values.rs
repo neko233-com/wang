@@ -7,6 +7,22 @@ use wang_core::value::Value;
 
 use crate::abi::{WangStatus, WangValue, WangValueKind};
 
+// VM resources may share Value::Obj storage with classes. Their reserved
+// keys never identify ABI objects, including when a container or any erased
+// the original static type. Inspect only the value crossing this boundary.
+pub(crate) fn runtime_resource(value: &Value) -> bool {
+    // A borrowed object whose identity is unavailable cannot be exported.
+    matches!(value, Value::Obj(obj) if obj.try_borrow().map_or(true, |o| o.is_runtime_resource()))
+}
+
+pub(crate) fn resource_type(ty: &Type) -> bool {
+    matches!(ty, Type::Task | Type::Cancellation | Type::Channel(_))
+}
+
+pub(crate) fn resource_signature(f: &wang_core::checker::FnDef) -> bool {
+    resource_type(&f.ret) || f.params.iter().any(|(_, ty)| resource_type(ty))
+}
+
 /// Convert one outbound value. The caller must leave `scratch` untouched
 /// while its returned string is in use; use separate storage for each slot.
 pub fn value_to_abi(value: &Value, scratch: &mut String) -> WangValue {
@@ -23,6 +39,10 @@ pub fn value_to_abi(value: &Value, scratch: &mut String) -> WangValue {
 /// original argument slice must outlive both the call and result conversion.
 pub(crate) fn borrowed_value(value: &Value) -> WangValue {
     let mut out = WangValue::default();
+    if runtime_resource(value) {
+        out.kind = WangValueKind::Unsupported as i32;
+        return out;
+    }
     match value {
         Value::Void => out.kind = WangValueKind::Void as i32,
         Value::Bool(flag) => {

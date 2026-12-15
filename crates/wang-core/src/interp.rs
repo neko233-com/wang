@@ -153,15 +153,12 @@ impl SendValue {
             ),
             Value::Obj(object) => {
                 let object = object.borrow();
-                if matches!(
-                    object.name.as_str(),
-                    "Channel" | "Task" | "CancellationToken"
-                ) {
+                if object.is_runtime_resource() {
                     if let Some((_, Value::Int(id))) =
                         object.fields.iter().find(|(name, _)| name == "id")
                     {
                         return Ok(SendValue::Handle {
-                            name: object.name.clone(),
+                            name: object.key.clone(),
                             id: *id,
                         });
                     }

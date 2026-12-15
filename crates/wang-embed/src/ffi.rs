@@ -845,6 +845,9 @@ pub extern "C" fn wang_embed_value_next(
     let Some((key, item)) = crate::values_abi::value_next(value, current) else {
         return WangStatus::Invalid.as_i32();
     };
+    if crate::values::runtime_resource(&key) || crate::values::runtime_resource(&item) {
+        return WangStatus::UnsupportedValue.as_i32();
+    }
     let (key, item) = engine.iteration_pair(&key, &item);
     // SAFETY: the caller supplies writable slots. Both returned strings
     // are now backed by independent engine storage, not the local pair.
@@ -891,6 +894,9 @@ fn write_value_out(
 ) -> WangStatus {
     if out.is_null() {
         return WangStatus::Null;
+    }
+    if crate::values::runtime_resource(value) {
+        return WangStatus::UnsupportedValue;
     }
     engine.clear_out_str();
     let abi = crate::values::value_to_abi(value, engine.out_str_scratch());

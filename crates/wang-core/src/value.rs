@@ -35,6 +35,17 @@ pub struct Obj {
 }
 
 impl Obj {
+    // Only the runtime constructors mint these exact, unqualified keys.
+    // Checked classes have module-qualified keys; host-built objects have
+    // an empty one. A display name and ordinary field names are not tags.
+    pub(crate) const CHANNEL_KEY: &'static str = "Channel";
+    pub(crate) const TASK_KEY: &'static str = "Task";
+    pub(crate) const TOKEN_KEY: &'static str = "CancellationToken";
+
+    pub fn is_runtime_resource(&self) -> bool {
+        matches!(self.key.as_str(), Self::CHANNEL_KEY | Self::TASK_KEY | Self::TOKEN_KEY)
+    }
+
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.fields.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
