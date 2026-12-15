@@ -5072,6 +5072,22 @@ impl Checker {
             }
             "Bytes.WithReadWindow" => return Some(self.check_window(id, args, span, window::Access::Read)),
             "Bytes.WithWriteWindow" => return Some(self.check_window(id, args, span, window::Access::Write)),
+            "Bytes.IsValidUtf8" => {
+                let [owner] = args else {
+                    self.error_code(module, span, "E_UTF8_STATUS_OPERAND",
+                        "expected Bytes.IsValidUtf8(owner)");
+                    return Some(Type::Error);
+                };
+                let actual = self.check_expr(owner, None);
+                if actual != Type::Bytes {
+                    if !actual.is_error() {
+                        self.error_code(module, owner.span, "E_UTF8_STATUS_OPERAND",
+                            "UTF-8 status requires concrete owned bytes");
+                    }
+                    return Some(Type::Error);
+                }
+                Type::Bool
+            }
             "Bytes.SnapshotUtf8Window" => {
                 let [owner, start, end] = args else {
                     self.error_code(module, span, "E_UTF8_SNAPSHOT_OPERAND",
