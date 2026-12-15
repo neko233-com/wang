@@ -20,7 +20,7 @@ take byte 1 as the first complete scalar, save bytes 2..5 independently, then
 append bytes 5..11 after the budget refusal. Three argument evaluation
 markers accumulate as 123. The final line is the original packet with only
 the explicitly written offsets 2, 3, 4, 6 and 10 updated. All output is ASCII:
-12 LF lines, 97 bytes, SHA-256
+11 LF lines, 97 bytes, SHA-256
 `4B282B3E4D486221E5B27265898C9E0760632C403AC427BE7C6610E66B543FBB`.
 
 ```text
