@@ -127,6 +127,12 @@ impl fmt::Display for LowerError {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FunctionBody(Arc<BodyCache>);
 
+impl FunctionBody {
+    pub(crate) fn same_cache(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Debug, Default)]
 struct BodyCache {
     statements: OnceLock<Result<Body, LowerError>>,
