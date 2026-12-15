@@ -29,6 +29,21 @@ macOS／Linux 归档及 SHA256SUMS，没有 MSI。只使用同一 tag 的[版本
 
 脚本输出 `dist\wang-<version>-<target>.msi`，与 `install.ps1` 的命名一致。
 
+普通出包会在启动 WiX 前检查两个固定文件的 PE32+ 架构、EXE／DLL 角色和
+SHA-256。省略 `-SourceDir` 时，x64 使用 `target\release`，ARM64 使用
+`target\aarch64-pc-windows-msvc\release`。目录选错会明确停止，而不是生成错误标签的 MSI。
+
+只核对候选输入、不出包时，可显式传入本机目录和版本：
+
+```powershell
+.\scripts\build-msi.ps1 -Arch x64 -SourceDir target\release -Version 1.0.0 -PreflightOnly
+```
+
+该模式只读两个输入并将 `wang-msi-inputs/1` JSON 写到标准输出，不调用 Cargo、
+WiX、负载程序或安装器。摘要绑定已读取的输入，不能证明两文件来自同一提交或
+随后生成的 MSI 含这两份字节；实际出包仍应使用不会被并行改写的候选目录。
+这不是数字签名、安装或回滚证据。
+
 ### WiX 解析顺序
 
 `build-msi.ps1` 按以下顺序找 `wix.exe`：
