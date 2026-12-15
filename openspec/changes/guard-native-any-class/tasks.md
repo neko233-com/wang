@@ -6,8 +6,8 @@
 
 ## 2. Focused Windows verification
 
-- [ ] 2.1 Verify the three allowed and nine rejected key classifications without constructing any rejected Wang program.
-- [ ] 2.2 Check the existing healthy reflection selector on VM and strict native; compare the new consumer to its fixed oracle in VM, source-absent ABI 2 and direct AMD64 PE.
-- [ ] 2.3 Check fixture format and both affected specifications.
+- [x] 2.1 Verify the three allowed and nine rejected key classifications without constructing any rejected Wang program.
+- [x] 2.2 Check the existing healthy reflection selector on VM and strict native; compare the new consumer to its fixed oracle in VM, source-absent ABI 2 and direct AMD64 PE.
+- [x] 2.3 Check fixture format and both affected specifications.
 
-See [validation.md](validation.md) for the planned gate and limits.
+See [validation.md](validation.md) for the planned gate and limits, and [verification.md](verification.md) for the measured result.
