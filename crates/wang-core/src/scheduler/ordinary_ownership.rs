@@ -110,6 +110,8 @@ pub(crate) enum Event {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     JoinParked(i64),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    JoinPinReleased(i64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     JoinReady(i64),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     JoinSuffix(i64),
@@ -631,6 +633,15 @@ pub(crate) struct FrameHandoffTail {
 }
 
 impl FrameHandoffTail {
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn note_join_pin_released(&self) {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get(&self.id).expect("releasing an actual parked Join pin");
+        assert_eq!((row.route, row.dispatch), (Route::Ordinary, Dispatch::JoinParked));
+        assert!(row.handoff_tails > 0);
+        state.record(Event::JoinPinReleased(self.id));
+    }
+
     pub(crate) fn publish_dormant(&self, registration: &Arc<crate::builtins::ResumeRegistration>) {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         let row = state.live.get_mut(&self.id).expect("registering frame");

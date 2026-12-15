@@ -367,6 +367,93 @@ fn fresh_main_cancel_linked_join_observer_retires_without_touching_peer() {
 }
 
 #[test]
+fn fresh_main_alias_waiters_release_exact_pins_after_one_cancel_and_one_delivery() {
+    use crate::builtins::{cancel_resume_probe, probe_fresh_join_links, probe_resume, TaskOutcome};
+    use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
+    use std::time::Instant;
+
+    let fixture = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ordinary-join-alias-wait-pins.wang",
+    ));
+    let live = source(fixture);
+    let rebuilt = cold(&live);
+    let allowed = policy(&live);
+    for (project, policy) in [(live, Some(&allowed)), (rebuilt, None)] {
+        assert!(Eligibility::prove(&project).is_ok());
+        let mut receipt = None;
+        let root = armed(&project, policy).with_join_witness(&mut receipt);
+        let ledger = receipt.expect("ordinary fresh root must arm");
+
+        let (result, observation) = std::thread::scope(|threads| {
+            let watched = ledger.clone();
+            let controller = threads.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    let ids: Vec<_> = watched.snapshot().2.into_iter().filter_map(|event| {
+                        match event {
+                            Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(id),
+                            _ => None,
+                        }
+                    }).collect();
+                    if let [peer, first, second] = ids.as_slice() {
+                        // Require actual weak backlinks and their matching
+                        // owning index entries, not merely dispatch.
+                        if let Some(links) = probe_fresh_join_links(*peer, *first, *second) {
+                            return Some((*peer, *first, *second, links, cancel_resume_probe(*first)));
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                None
+            });
+            // Main releases the peer before assertions; the peer and the
+            // controller also have independent finite deadlines.
+            let result = root.invoke().finish(ROOT_ERROR_GRACE);
+            (result, controller.join().expect("owned controller"))
+        });
+        let (peer, first, second, links, accepted) =
+            observation.expect("both live ordinary aliases must park on the exact peer");
+        assert!(accepted);
+        assert_eq!(result.expect("lawful joined outcomes"), 0);
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let events = loop {
+            let (reserved, live, events) = ledger.snapshot();
+            if (reserved, live) == (0, 0) && links.iter().all(|link| link.strong_count() == 0) {
+                break events;
+            }
+            assert!(Instant::now() < deadline, "parked registration or obligations remain");
+            std::thread::yield_now();
+        };
+        assert!(links.iter().all(|link| link.upgrade().is_none()));
+        let once = |wanted| {
+            let hits: Vec<_> = events.iter().enumerate()
+                .filter_map(|(at, event)| (*event == wanted).then_some(at)).collect();
+            let [at] = hits.as_slice() else { panic!("expected one {wanted:?}: {events:?}") };
+            *at
+        };
+        let a = once(Event::Terminal(first, TaskOutcome::Cancelled));
+        let p = once(Event::Terminal(peer, TaskOutcome::Completed));
+        let b = once(Event::Terminal(second, TaskOutcome::Completed));
+        assert!(once(Event::JoinParked(first)) < once(Event::JoinPinReleased(first)));
+        assert!(once(Event::JoinPinReleased(first)) < a && a < p);
+        assert!(once(Event::JoinParked(second)) < once(Event::JoinPinReleased(second)));
+        assert!(once(Event::JoinPinReleased(second)) < once(Event::JoinReady(second)));
+        assert!(once(Event::JoinReady(second)) < once(Event::JoinSuffix(second)));
+        assert!(once(Event::JoinSuffix(second)) < b);
+        assert!(!events.iter().any(|event| matches!(event,
+            Event::JoinReady(id) | Event::JoinSuffix(id) if *id == first
+        )), "a cancelled alias was delivered: {events:?}");
+        for (task, terminal) in [(peer, p), (first, a), (second, b)] {
+            assert!(terminal.max(once(Event::BodyRetired(task))) < once(Event::Retired(task)));
+        }
+        assert_eq!(probe_resume(peer), (0, false, false));
+        assert_eq!(probe_resume(first), (0, true, false));
+        assert_eq!(probe_resume(second), (0, false, false));
+    }
+}
+
+#[test]
 fn quiet_fresh_root_error_joins_its_ordinary_worker_pool() {
     use crate::builtins::{probe_resume, TaskOutcome};
     use crate::scheduler::ordinary_ownership::{Event, Origin, Route};

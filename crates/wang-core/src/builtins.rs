@@ -501,7 +501,7 @@ struct TaskState {
     outcome: TaskOutcome,
     deadline_failure: Option<crate::ir::DeadlineFailure>,
     #[cfg(not(target_arch = "wasm32"))]
-    waiters: HashMap<i64, Arc<ResumeRegistration>>,
+    waiters: HashMap<i64, WaiterLink>,
     #[cfg(not(target_arch = "wasm32"))]
     ordinary_terminal: Option<crate::scheduler::ordinary_ownership::TerminalReceipt>,
 }
@@ -748,7 +748,7 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
         drop(state);
         slot.finished.notify_all();
         #[cfg(not(target_arch = "wasm32"))]
-        for waiter in waiters.into_values() {
+        for waiter in waiters.into_values().filter_map(WaiterLink::into_registration) {
             waiter.resolve(Some(ResumeJoin::Terminal(outcome)));
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -837,32 +837,95 @@ impl ParkedJoin {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+enum WaiterLink {
+    Legacy(Arc<ResumeRegistration>),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    FreshOrdinary(std::sync::Weak<ResumeRegistration>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WaiterLink {
+    fn into_registration(self) -> Option<Arc<ResumeRegistration>> {
+        match self {
+            Self::Legacy(link) => Some(link),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Self::FreshOrdinary(link) => link.upgrade(),
+        }
+    }
+
+    fn names(&self, registration: &ResumeRegistration) -> bool {
+        let ptr = match self {
+            Self::Legacy(link) => Arc::as_ptr(link),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Self::FreshOrdinary(link) => link.as_ptr(),
+        };
+        std::ptr::eq(ptr, registration)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ParkedRegistration {
+    frame: ParkedJoin,
+    // With this pin, the target only has a weak backlink to the registration.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ordinary_pin: Option<OrdinaryJoinTarget>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ParkedRegistration {
+    fn pinned_target(&self) -> Option<&Arc<TaskSlot>> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { self.ordinary_pin.as_ref().map(|pin| &pin.slot) }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { None }
+    }
+
+    fn release_pin(&mut self, _tail: &Option<crate::scheduler::ordinary_ownership::FrameHandoffTail>) {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let Some(pin) = self.ordinary_pin.take() {
+            drop(pin);
+            #[cfg(test)]
+            _tail.as_ref().expect("ordinary Join owns its handoff").note_join_pin_released();
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ResumeRegistration {
     id: i64,
     target: std::sync::Weak<TaskSlot>,
     cancel: Arc<TaskCancellation>,
-    frame: Mutex<Option<ParkedJoin>>,
+    frame: Mutex<Option<ParkedRegistration>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ResumeRegistration {
-    fn claim(&self) -> Option<ParkedJoin> {
+    fn claim(&self) -> Option<ParkedRegistration> {
         let frame = self.frame.lock().expect("resume frame poisoned").take();
         if frame.is_some() {
-            // Remove before ready/cleanup can give the same logical id to a
-            // later epoch. A stale callback with no frame cannot unlink it.
-            dormant_resumes().lock().expect("dormant index poisoned").remove(&self.id);
+            let removed = {
+                let mut index = dormant_resumes().lock().expect("dormant index poisoned");
+                if index.get(&self.id).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
+                    index.remove(&self.id)
+                } else {
+                    None
+                }
+            };
+            drop(removed);
         }
         frame
     }
 
     fn resolve(&self, result: Option<ResumeJoin>) {
-        if let Some(frame) = self.claim() {
-            let tail = frame.handoff_tail();
+        if let Some(mut parked) = self.claim() {
+            let tail = parked.frame.handoff_tail();
+            // Notification already took the links, or the result was ready at
+            // registration. The suffix receives the result, not the target.
+            parked.release_pin(&tail);
             if let Some(result) = result {
-                frame.ready(result);
+                parked.frame.ready(result);
             } else {
-                frame.discard(false);
+                parked.frame.discard(false);
             }
             drop(tail);
         }
@@ -878,12 +941,25 @@ impl ResumeRegistration {
         // Own the cleanup before unlinking. A registrar holding the target
         // gate either sees no frame or inserts a link we will now remove.
         // A stale callback from epoch one cannot touch epoch two's link.
-        if let Some(frame) = self.claim() {
-            let tail = frame.handoff_tail();
-            if let Some(target) = self.target.upgrade() {
-                target.state.lock().expect("task state poisoned").waiters.remove(&self.id);
+        if let Some(mut parked) = self.claim() {
+            let tail = parked.frame.handoff_tail();
+            {
+                let pinned = parked.pinned_target();
+                let legacy = if pinned.is_none() { self.target.upgrade() } else { None };
+                if let Some(target) = pinned.or(legacy.as_ref()) {
+                    let removed = {
+                        let mut state = target.state.lock().expect("task state poisoned");
+                        if state.waiters.get(&self.id).is_some_and(|link| link.names(self)) {
+                            state.waiters.remove(&self.id)
+                        } else {
+                            None
+                        }
+                    };
+                    drop(removed);
+                }
             }
-            frame.discard(false);
+            parked.release_pin(&tail);
+            parked.frame.discard(false);
             drop(tail);
         }
     }
@@ -927,37 +1003,58 @@ pub(crate) fn resume_target(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ResumeJob>) {
-    register_join_wait(target, id, ParkedJoin::Resumable(frame));
+    register_join_wait(
+        target, id, ParkedJoin::Resumable(frame),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        None,
+    );
+}
+
+// Minted only against the exact observed slot, not from an id alone.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) struct OrdinaryJoinTarget {
+    slot: Arc<TaskSlot>,
+    fresh_owned: bool,
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn pending_ordinary_join_target(
     id: i64, scheduler: u64, caller: &TaskCancellation,
     required_owner: Option<&crate::scheduler::ordinary_ownership::Authority>,
-) -> Option<Arc<TaskSlot>> {
+) -> Option<OrdinaryJoinTarget> {
     // Ownership proof must not hold a task/dormant gate. Terminal races after
     // the read are handled by the same ordinary registration recheck.
-    if required_owner.is_some_and(|authority| !authority.admits_fresh_join_target(id)) {
-        return None;
-    }
-    let slot = task_record(id)?;
+    let slot = match required_owner {
+        Some(authority) if authority.admits_fresh_join_target(id) => observed_task_record(id)?,
+        Some(_) => return None,
+        None => task_record(id)?, // Existing private fixture admission.
+    };
     if slot.scheduler != scheduler || caller.is_cancelled() || caller.includes(&slot.cancel)
         || slot.state.lock().expect("task state poisoned").terminal.is_some()
     {
         return None;
     }
-    Some(slot)
+    Some(OrdinaryJoinTarget { slot, fresh_owned: required_owner.is_some() })
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn register_ordinary_join(
-    target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ordinary_join::OrdinaryJoinJob>,
+    target: OrdinaryJoinTarget, id: i64, frame: Box<crate::scheduler::ordinary_join::OrdinaryJoinJob>,
 ) {
-    register_join_wait(target, id, ParkedJoin::Ordinary(frame));
+    let (slot, pin) = if target.fresh_owned {
+        (Arc::clone(&target.slot), Some(target))
+    } else {
+        (target.slot, None)
+    };
+    register_join_wait(slot, id, ParkedJoin::Ordinary(frame), pin);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn register_join_wait(target: Arc<TaskSlot>, id: i64, frame: ParkedJoin) {
+fn register_join_wait(
+    target: Arc<TaskSlot>, id: i64, frame: ParkedJoin,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ordinary_pin: Option<OrdinaryJoinTarget>,
+) {
     let slot = task_record(id).expect("new resumed task state");
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let observation = match &frame {
@@ -965,15 +1062,22 @@ fn register_join_wait(target: Arc<TaskSlot>, id: i64, frame: ParkedJoin) {
         ParkedJoin::Resumable(_) => None,
     };
     let registering = frame.registration_tail();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let weak_backlink = ordinary_pin.is_some();
     let registration = Arc::new(ResumeRegistration {
         id,
         target: Arc::downgrade(&target),
         cancel: slot.cancel.clone(),
-        frame: Mutex::new(Some(frame)),
+        frame: Mutex::new(Some(ParkedRegistration {
+            frame,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            ordinary_pin,
+        })),
     });
     if let Some(registering) = &registering {
         registering.publish_dormant(&registration);
     }
+    let mut replaced = None;
     let ready = {
         let mut state = target.state.lock().expect("task state poisoned");
         let mut dormant = dormant_resumes().lock().expect("dormant index poisoned");
@@ -986,16 +1090,48 @@ fn register_join_wait(target: Arc<TaskSlot>, id: i64, frame: ParkedJoin) {
         } else if let Some(outcome) = state.terminal {
             Some(ResumeJoin::Terminal(outcome))
         } else {
-            state.waiters.insert(id, registration.clone());
-            dormant.insert(id, registration.clone());
+            // The dormant index alone owns a fresh ordinary frame.
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            let link = if weak_backlink {
+                WaiterLink::FreshOrdinary(Arc::downgrade(&registration))
+            } else {
+                WaiterLink::Legacy(Arc::clone(&registration))
+            };
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+            let link = WaiterLink::Legacy(Arc::clone(&registration));
+            replaced = Some((state.waiters.insert(id, link), dormant.insert(id, registration.clone())));
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             if let Some(observation) = &observation {
                 observation.linked();
             }
-            return;
+            None
         }
     };
-    registration.resolve(ready);
+    // Unique epochs normally replace nothing. Drop any displaced contents
+    // only after releasing both registration gates.
+    if let Some(replaced) = replaced {
+        drop(replaced);
+    } else {
+        registration.resolve(ready);
+    }
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn probe_fresh_join_links(
+    target: i64, first: i64, second: i64,
+) -> Option<[std::sync::Weak<ResumeRegistration>; 2]> {
+    let slot = task_record(target)?;
+    let state = slot.state.lock().expect("task state poisoned");
+    if state.waiters.len() != 2 || state.terminal.is_some() {
+        return None;
+    }
+    let index = dormant_resumes().lock().expect("dormant index poisoned");
+    let link = |id| {
+        let WaiterLink::FreshOrdinary(weak) = state.waiters.get(&id)? else { return None };
+        let owner = index.get(&id)?;
+        std::ptr::eq(weak.as_ptr(), Arc::as_ptr(owner)).then(|| weak.clone())
+    };
+    Some([link(first)?, link(second)?])
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
