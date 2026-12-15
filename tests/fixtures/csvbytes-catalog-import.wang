@@ -1,0 +1,85 @@
+import csvbytes;
+
+fn apply(chunk: csvbytes.Chunk, order: List<string>, labels: Map<string, string>) {
+    Assert(chunk.ok);
+    AssertEq(chunk.stage, "");
+    AssertEq(chunk.code, "");
+    AssertEq(chunk.byte_at, -1);
+    var i: int32 = 0;
+    while (i < chunk.batch.rows.Len()) {
+        let row = chunk.batch.rows.Get(i).fields;
+        i += 1;
+        AssertEq(row.Len(), 2);
+        let key = row.Get(0);
+        if (key == "key") {
+            AssertEq(order.Len(), 0);
+            AssertEq(row.Get(1), "zh");
+        } else {
+            Assert(!labels.Has(key));
+            labels.Set(key, row.Get(1));
+            order.Push(key);
+        }
+    }
+}
+
+fn main() {
+    let reader = csvbytes.reader(",", 2, 32, 4);
+    let order: List<string> = List.New();
+    let labels: Map<string, string> = Map.New();
+
+    // Each independent owner has two sentinel bytes on either side.
+    // The valid payload splits BOM, a four-byte scalar, CRLF and a quote pair.
+    let first = Crypto.HexDecodeBytes("a57eef55bb");
+    let second = Crypto.HexDecodeBytes("a57ebbbf6b65792c7a680d0a303030372c22e9be99f09f55bb");
+    let third = Crypto.HexDecodeBytes("a57ea7be220d55bb");
+    let fourth = Crypto.HexDecodeBytes("a57e0a303030382c22e5bc95e58fb7202255bb");
+    let fifth = Crypto.HexDecodeBytes("a57e22412222220d0a30303155bb");
+    let sixth = Crypto.HexDecodeBytes("a57e322ce7bb93e7ae9755bb");
+    let initial = reader.feed_window(first, 2, 1, 21);
+    AssertEq(initial.batch.rows.Len(), 0);
+    apply(initial, order, labels);
+
+    let held = reader.feed_window(second, 2, 21, 20);
+    Assert(!held.ok);
+    AssertEq(held.stage, "input");
+    AssertEq(held.code, "chunk_too_long");
+    AssertEq(held.byte_at, -1);
+    AssertEq(held.batch.rows.Len(), 0);
+    let outside = reader.feed_window(second, second.Len(), 1, 21);
+    Assert(!outside.ok);
+    AssertEq(outside.code, "invalid_window");
+    AssertEq(outside.batch.rows.Len(), 0);
+
+    apply(reader.feed_window(second, 2, 21, 21), order, labels);
+    AssertEq(order.Len(), 0);
+    apply(reader.feed_window(third, 2, 4, 21), order, labels);
+    AssertEq(labels.Get("0007"), "龙🧾");
+    apply(reader.feed_window(fourth, 2, 15, 21), order, labels);
+    AssertEq(order.Len(), 1);
+    apply(reader.feed_window(fifth, 2, 10, 21), order, labels);
+    AssertEq(labels.Get("0008"), "引号 \"A\"");
+    apply(reader.feed_window(sixth, 2, 8, 21), order, labels);
+    AssertEq(order.Len(), 2);
+
+    apply(reader.finish(), order, labels);
+    AssertEq(order.Len(), 3);
+    AssertEq(order.Get(0), "0007");
+    AssertEq(order.Get(1), "0008");
+    AssertEq(order.Get(2), "0012");
+    AssertEq(labels.Get("0012"), "结算");
+    AssertEq(reader.finish().batch.rows.Len(), 0);
+    let after = reader.feed_window(sixth, sixth.Len(), 0, 21);
+    Assert(!after.ok);
+    AssertEq(after.stage, "lifecycle");
+    AssertEq(after.code, "finished");
+    AssertEq(after.batch.rows.Len(), 0);
+    AssertEq(Crypto.HexEncode(first), "a57eef55bb");
+    AssertEq(Crypto.HexEncode(second), "a57ebbbf6b65792c7a680d0a303030372c22e9be99f09f55bb");
+
+    var i: int32 = 0;
+    while (i < order.Len()) {
+        let key = order.Get(i);
+        Io.Println(key + "=" + labels.Get(key));
+        i += 1;
+    }
+}

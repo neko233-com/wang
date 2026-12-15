@@ -1,0 +1,65 @@
+// csvbytes: bounded UTF-8 byte windows into a CSV reader.
+import utf8;
+import csvstream;
+
+pub class Chunk {
+    ok: bool;
+    stage: string;
+    code: string;
+    byte_at: int64;
+    batch: csvstream.Batch;
+}
+
+fn no_rows() -> csvstream.Batch {
+    return new csvstream.Batch { ok: true, code: "", record: 0, column: 0, rows: List.New() };
+}
+
+fn decode_failure(decoded: utf8.Decoded) -> Chunk {
+    var stage = "input";
+    if (decoded.code == "invalid_utf8") { stage = "utf8"; }
+    if (decoded.code == "finished") { stage = "lifecycle"; }
+    return new Chunk { ok: false, stage: stage, code: decoded.code, byte_at: decoded.at, batch: no_rows() };
+}
+
+pub class Reader {
+    decoder: utf8.Decoder;
+    records: csvstream.Reader;
+    csv_failed: bool;
+
+    fn csv_result(batch: csvstream.Batch) -> Chunk {
+        var stage = "";
+        if (!batch.ok) {
+            self.csv_failed = true;
+            stage = "csv";
+        }
+        return new Chunk { ok: batch.ok, stage: stage, code: batch.code, byte_at: -1, batch: batch };
+    }
+
+    pub fn feed_window(data: bytes, offset: int32, length: int32, max_chunk_bytes: int32) -> Chunk {
+        if (self.csv_failed) {
+            // Its sticky failure precedes reading any more bytes. The CSV
+            // reader reports the same location with no replay of old rows.
+            return self.csv_result(self.records.feed(""));
+        }
+        let decoded = self.decoder.feed_window(data, offset, length, max_chunk_bytes);
+        if (!decoded.ok) { return decode_failure(decoded); }
+        // A split scalar may have consumed bytes but produced no text. Do not
+        // touch the CSV state, including its leading BOM and pending CR.
+        if (decoded.text == "") { return self.csv_result(no_rows()); }
+        return self.csv_result(self.records.feed(decoded.text));
+    }
+
+    pub fn finish() -> Chunk {
+        if (self.csv_failed) { return self.csv_result(self.records.finish()); }
+        let decoded = self.decoder.finish();
+        if (!decoded.ok) { return decode_failure(decoded); }
+        return self.csv_result(self.records.finish());
+    }
+}
+
+pub fn reader(delimiter: string, max_columns: int32, max_chars: int32, max_records: int32) -> Reader {
+    return new Reader {
+        decoder: utf8.decoder(), records: csvstream.reader(delimiter, max_columns, max_chars, max_records),
+        csv_failed: false
+    };
+}
