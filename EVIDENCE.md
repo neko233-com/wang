@@ -754,6 +754,13 @@
 - [冷启动循环控制](openspec/changes/prove-cold-range-loop-transfers/validation.md)原始源码 3076d40，7/7，另两项严格规范通过；验证字面量 int32/int64 区间的已证步进、同目标退出、作用域恢复、预算与未证路径。没有执行 Wang 语料或改变 VM/ABI；无需重复上一批的冷启动范围用例。
 - 当轮估算 72.53%，Windows 核心 92.90%，仍 7/25。只按已有权重上调语言 0.12、运行时 0.27、验收文档 0.08 个百分点；未跑整仓、跨平台或生产验收。
 
+### Foshan · 共享 Win64 CLI：独占视图、定宽位移、原生区间
+
+- 同一实测源码 8e601d37，仅构建一次 Win64 CLI，SHA 2ACA4AA815F7C773CCF3DB224D48A1C8EDAC8947533EFDA8C25409C31DD15038，归档了实际 Core/AOT/CLI 依赖及新聚合依赖；本批与上一批已独立验证的宿主、检查器改动通过 Git 树核对合入，未把独立证据描述为在同一测试进程运行。
+- [独占写视图](openspec/changes/add-exclusive-packed-write-spans/verification.md)核心 6/6、共享 CLI 局部 7/7，三路各 108 字节。[定宽位移](openspec/changes/check-fixed-integer-shifts/verification.md)核心 4/4、共享 CLI 五项及专用严格规范通过，三路各 82 字节。[原生有符号区间](openspec/changes/execute-native-scalar-i64-range/verification.md)首轮三项中 VM 通过，两项结构测试在修正测试断言及可达性后单独复验通过，不重跑已绿用例；五项健康消费及专用严格规范通过，三路各 29 字节。
+- 合齐三个变更条款后只运行一次共享 foundation strict：规范 SHA B4F0B56ED1F9189818F0CB22C8CC867D24799C415AC7990E56013548457D5934；真实进程 PID 49548，自然退出码 0、双 EOF、无残留；Job SHA F8EDFA1979C89AF64F2989A3EC2C32126E11AF446A3B6FDAE342F967AF13AF7D。仅局部 Windows 验证，没有跑整仓、跨平台或生产验收。
+- 当轮估算 72.74%，Windows 核心 93.22%，仍 7/25。语言、运行时、库及工具、验收文档分别上调 0.34、0.30、0.19、0.18 个百分点；不把有限的视图、数字或 IR 子集当完整契约。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
