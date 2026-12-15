@@ -932,3 +932,7 @@
 ### W90 · Foshan / Windows x64
 
 [W90 本机证据](docs/windows-w90-validation.md)：Rust 宿主协作式退出并排空已接受任务、普通源代码 VM 空通道关闭唤醒；保存真实通过的两个测试及外层展示门禁未观察到诊断的原始记录。未作正式 Windows 或跨平台签收。
+
+### W91 · Foshan / Windows x64
+
+[W91 本机证据](docs/windows-w91-validation.md)：受检 Float32 点积结果与 `dot_bits` 兼容；三项 Rust、单项严校、三路 76 字节与旧示例 Win64 的 155 字节通过。保留夹具首个源码拒绝，不宣称正式 Windows 签收。
