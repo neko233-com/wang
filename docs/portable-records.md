@@ -97,3 +97,38 @@ cargo test --locked --offline -p wang-embed --test embed_test failed_record_impo
 ```
 
 C 探针进程独立启动、写文件后退出，再由新进程读取。测试固定独立字节预期，覆盖旧→旧、旧→新、新→新、拒绝新→旧、等长退役标记替换在固定类型读者中被拒绝（旧无类型读者仍可读）、拒绝依靠热默认补字段以及失败保持原全局和输出槽；Rust 宿主测试另直接核对失败不登记句柄。
+
+### 在新进程中验证逐版恢复
+
+[独立 C 宿主](../tests/embed-record-persist.c)只使用头文件中的公开接口。用同一份 Windows x64 MSVC 的 `wang_embed.dll` 和导入库，每次启动都用 `wang_embed_init_checked` 协商 ABI，再从内置源码安装各版声明。三个进程依次退出，传递的只有文件：
+
+1. `write` 在新目录创建 v1 原件和已有内容的 v3 目标，分别对照独立小端字节。它们与下一进程的初始全局值不同。
+2. `migrate` 先确认跳版、降级、退役类型不符，以及第二步模板中未采用的非法 UTF-8 都会遭拒。拒绝不写迁移输出和长度槽，原件、既有目标、活引擎的全局和已有结果句柄不变。再分别调用 1→2 和 2→3，v2 只在宿主局部缓冲中；两个结果都逐字节核对后，才把最终 v3 写到同目录新文件并替换目标。
+3. `read` 在新的 v1 和 v3 引擎中分别恢复原件和目标。另用只保留 1、3 号字段并固定其余墓碑的 v4 直接读 v1。导入时不改变全局，显式调用 `apply` 后释放导入句柄，重新导出核对字节和原有句柄。拒绝未来版本、缺少必填、错误 schema、错误退役类型、截断和附加未知 ID，随后正常恢复。
+
+在仓库根的 MSVC 开发者 pwsh 中，以已有且匹配的 `$dll` 绝对路径为输入。为每次命令设置独立进程树期限，非零退出即停。保留每次原始输出、模块和文件摘要，尤其是替换前的目标摘要。
+
+```powershell
+$PSNativeCommandUseErrorActionPreference = $true
+$ErrorActionPreference = 'Stop'
+$work = Join-Path $PWD.Path "target/record-persist/$([guid]::NewGuid().ToString('N'))"
+$null = New-Item -ItemType Directory -Path $work
+Copy-Item -LiteralPath $dll -Destination (Join-Path $work 'wang_embed.dll')
+$exe = Join-Path $work 'record-persist.exe'
+$case = Join-Path $work 'data'
+cl.exe /nologo /std:c11 /utf-8 /W4 /WX /O2 /TC /Iexamples/embed tests/embed-record-persist.c "/Fo$work/persist.obj" "/Fe$exe" /link "$dll.lib"
+foreach ($step in 'write', 'migrate', 'read') {
+    & $exe $step $case
+    Get-FileHash -LiteralPath "$case/original.wngr", "$case/slot.wngr"
+}
+```
+
+以下是独立预期，不是运行结果。宿主还检查 v2 局部结果 53 字节和 v4 重编码结果 40 字节。
+
+| 阶段 / 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| 所有阶段 `original.wngr` | 50 | `32495C5320FC0C920F299F8DF88ADF2F21BF4C1D0269A7B732EEBA256E4A8752` |
+| `write` 后及迁移被拒时 `slot.wngr` | 62 | `3480F5B0FC9B39E297F0AA94D0FFACACB626B72F8D255C9B0F20E57B0D06F1E3` |
+| 迁移成功及读取后 `slot.wngr` | 66 | `49926CCB68B66C276859C36B0F51CC9903AE6CFCA72C6AE342409CD49BDD9BBD` |
+
+这是可信宿主对固定升级线路的显式编排，不是一个新的 C 链式调用。失败可以报告诊断。文件写入和替换策略属于这个宿主，不证明断电持久性、并发替换回滚、外部记录来源认证或热重载。
