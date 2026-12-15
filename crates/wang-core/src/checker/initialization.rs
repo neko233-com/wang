@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::ast::{BinOp, Expr, ExprKind, MatchPattern, StrSeg, UnOp};
+use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, MatchPattern, Stmt, StrSeg, UnOp};
 use crate::ir::{executable_body, Body, Call, CallTarget, ConstructorPlan, Statement};
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
@@ -66,7 +66,10 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                 }
                 let facts = functions.entry(function.key.as_str()).or_insert_with(|| {
                     let mut scan = Scan::new(project, &classes);
-                    if let Ok(Some(body)) = executable_body(project, function) {
+                    if let (Some(source), Ok(Some(body))) =
+                        (&function.body, executable_body(project, function))
+                    {
+                        scan.index_callback_lets(source);
                         scan.body(body);
                     }
                     scan.facts
@@ -160,6 +163,9 @@ fn immutable_classes(project: &CheckedProject) -> HashMap<&str, &StructDef> {
 struct Scan<'a, 'm> {
     project: &'a CheckedProject,
     classes: &'m HashMap<&'a str, &'a StructDef>,
+    callback_lets: HashMap<ExprId, &'a str>,
+    // The innermost binding wins. Even an unknown function masks its outer namesake.
+    callbacks: Vec<(&'a str, Option<&'a FnDef>)>,
     facts: Facts<'a>,
 }
 
@@ -168,15 +174,73 @@ impl<'a, 'm> Scan<'a, 'm> {
         Self {
             project,
             classes,
+            callback_lets: HashMap::new(),
+            callbacks: Vec::new(),
             facts: Facts::default(),
         }
     }
 
+    // Lowering preserves each binding's name and initializer ID, but not
+    // mutability. Index only declarations; the IR still decides reachability.
+    fn index_callback_lets(&mut self, block: &'a Block) {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let {
+                    name,
+                    mutable: false,
+                    init,
+                    ..
+                } if self.is_function(init) => {
+                    self.callback_lets.insert(init.id, name.as_str());
+                }
+                Stmt::If {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    self.index_callback_lets(then_block);
+                    if let Some(block) = else_block {
+                        self.index_callback_lets(block);
+                    }
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Block(body) => {
+                    self.index_callback_lets(body);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn is_function(&self, expr: &Expr) -> bool {
+        matches!(self.project.types.get(expr.id as usize), Some(Type::Fn(..)))
+    }
+
     /// Return whether this lexical body may fall through.
-    fn body(&mut self, body: &Body) -> bool {
+    fn body(&mut self, body: &'a Body) -> bool {
+        let mark = self.callbacks.len();
+        let falls_through = self.scan_body(body);
+        self.callbacks.truncate(mark);
+        falls_through
+    }
+
+    fn scan_body(&mut self, body: &'a Body) -> bool {
         for instruction in &body.instructions {
             match &instruction.op {
-                Statement::Bind { init, .. } | Statement::Evaluate(init) => self.expr(init),
+                Statement::Bind { name, init } => {
+                    self.expr(init);
+                    if self.is_function(init) {
+                        // The RHS sees the previous scope. Snapshot the function,
+                        // not the source name, before installing a shadow.
+                        let immutable = self.callback_lets.get(&init.id).copied() == Some(name.as_str());
+                        let target = if immutable {
+                            self.callback_target(init)
+                        } else {
+                            None
+                        };
+                        self.callbacks.push((name.as_str(), target));
+                    }
+                }
+                Statement::Evaluate(init) => self.expr(init),
                 Statement::PropagateResult { success, operand, .. } => {
                     self.expr(operand);
                     if success.returns() { return false; }
@@ -313,10 +377,24 @@ impl<'a, 'm> Scan<'a, 'm> {
         {
             return None;
         }
-        let Res::FnRef { module, name } = self.project.resolutions.get(callback.id as usize)? else {
-            return None;
-        };
-        self.project.functions.get(&format!("m{module}::{name}"))
+        self.callback_target(callback)
+    }
+
+    fn callback_target(&self, callback: &Expr) -> Option<&'a FnDef> {
+        match self.project.resolutions.get(callback.id as usize)? {
+            Res::FnRef { module, name } => self.project.functions.get(&format!("m{module}::{name}")),
+            Res::None if self.is_function(callback) => {
+                let ExprKind::Ident(name) = &callback.kind else {
+                    return None;
+                };
+                self.callbacks
+                    .iter()
+                    .rev()
+                    .find(|(bound, _)| *bound == name.as_str())
+                    .and_then(|(_, target)| *target)
+            }
+            _ => None,
+        }
     }
 
     fn expr(&mut self, expr: &Expr) {
