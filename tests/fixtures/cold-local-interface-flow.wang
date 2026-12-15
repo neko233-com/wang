@@ -1,0 +1,49 @@
+interface Reader { fn read() -> int32; }
+
+class Early implements Reader {
+    offset: int32;
+    fn read() -> int32 { return self.offset + ready.Len(); }
+}
+
+class Alternate implements Reader {
+    offset: int32;
+    fn read() -> int32 { return self.offset + ready.Len(); }
+}
+
+class Late implements Reader {
+    offset: int32;
+    fn read() -> int32 { return self.offset + later.Len(); }
+}
+
+let ready: memview = b"abc".View();
+let before = choose(ready.Len() > 0, false);
+let later: memview = b"wxyz".View();
+let after = with_late(true);
+
+fn choose(prefer: bool, once: bool) -> int32 {
+    var reader: Reader = new Early { offset: 10 };
+    if (prefer) {
+        reader = new Alternate { offset: 20 };
+    } else {
+        reader = new Early { offset: 30 };
+    }
+    while (once) {
+        reader = new Alternate { offset: 40 };
+        break;
+    }
+    return reader.read();
+}
+
+fn with_late(use_late: bool) -> int32 {
+    var reader: Reader = new Early { offset: 50 };
+    if (use_late) {
+        reader = new Late { offset: 60 };
+    }
+    return reader.read();
+}
+
+fn main() {
+    Io.Println(before);
+    Io.Println(after);
+    Io.Println(choose(false, false));
+}
