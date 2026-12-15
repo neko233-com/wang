@@ -6,6 +6,6 @@
 
 ## 2. Local acceptance
 
-- [ ] 2.1 Check actual VM allocation, storage marks, trap cleanup and capacity reuse.
-- [ ] 2.2 Compare source, source-free archive and actual Win64 PE with both strides and replacement behavior.
-- [ ] 2.3 Validate the change and foundation specification strictly. Record scope and receipts.
+- [x] 2.1 Check actual VM allocation, storage marks, trap cleanup and capacity reuse.
+- [x] 2.2 Compare source, source-free archive and actual Win64 PE with both strides and replacement behavior.
+- [x] 2.3 Validate the change and foundation specification strictly. Record scope and receipts.
