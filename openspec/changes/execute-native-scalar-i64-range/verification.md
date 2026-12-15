@@ -51,11 +51,52 @@ The receipt directory names are relative to the Foshan verification bank.
 | Retest `wang_aot.exe` | `043B1F5EFE0117824CBBD748DF6AB1C3C67ACCBB896C3FC6312B27B08A46E8B5` |
 | Actual test unit `wang_aot.d`, identical bytes on both runs | `DD11F2333045215D7ACF7FF5EAABFE13F576DA451B6A2552CB989A906B7864E4` |
 
-## Pending
+## Combined Windows source, cold archive, and native executable
 
-The combined default CLI still needs its own healthy source, source-free
-ABI 2 archive, and fresh default self-linked Win64 executable gate. The
-fixture's intended 29-byte stdout is
+Measured `8e601d37d704f4800e6c97424692ef7dd8d886e6` (tree
+`e7f803442fefa37fde3a53763d6cbe94431a379a`). The frozen producer's one
+default `wang-cli` build ran as PID 62536, rc0 in 28.138 seconds. It
+drained both streams and naturally reached Active=0. The receipt points
+to fresh compiler-artifact records and actual matching Core, AOT, and
+CLI unit Make depfiles. The real fresh aggregate also matched; the
+gate did not treat a stale aggregate as current. No consumer rebuilt
+the CLI.
+
+The bounded healthy sequence was `wang run probe`,
+`wang build-lib probe -o app.wanglib`, `wang run app.wanglib` from a
+separate directory and fresh HOME with loose entry source and manifest
+absent, a fresh independent `wang build probe --no-plugins -o native`,
+and direct execution of that AMD64 PE32+ image. The archive's one
+embedded source matched the 577-byte fixture. All three application
+stdout files were byte-identical at 29 bytes:
 `-4\n0\n0\n4\n9223372036854775806\n`
 (SHA-256 `08704FBE2C91C81BD2C6C76F4327E0165C750A26B0CE6FEB15BEB3A7F6F75FB3`).
-Scoped strict validation and broader portability are not claimed here.
+Only the application cold path emitted the ordinary install banner on stderr.
+
+The same gate then ran only
+`openspec validate execute-native-scalar-i64-range --strict`; it passed.
+PIDs 80384, 69160, 78416, 38396, 16536, and 76320 were enrolled before
+execution, returned zero, reached both EOFs and naturally drained to
+Active=0 without force. Archive, cold, PE, and strict transiently showed
+Active=1 at root exit. Canonical foundation validation is tracked
+separately on the combined documentation pin and was not rerun here.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| `shared-range-packed-shifts-8e601d37d7/receipt.json` | `AC3E736B2314FC4081D68B124ABA9D1F3338675C7A1B7A9C2FCEB6D89443E8CA` |
+| Producer `artifacts.json` | `D52FA8FC948776CA2F3920F713F72AC17EB9C090F2C09AE7CF216CC749865F8F` |
+| `wang.exe` | `2ACA4AA815F7C773CCF3DB224D48A1C8EDAC8947533EFDA8C25409C31DD15038` |
+| Genuine fresh aggregate `wang.d` | `AF4531BE7938B545DD13CB2274E11BCB742060DE476F8CAB5FA8FE63D95BC4E6` |
+| Core / AOT / CLI unit depfiles | `FD182DA1A65CB7CBD437A9DE446DF73FDC01C9FC59D19996DF1607B66FAC7EFC` / `EA56069B4A4E0141FE34DE7BFD2091B4A0F71C3CC5581149FA74D9410F2EDF87` / `ECDD751832559668AED6CA2158DFC885F947381E5E0481387BDE357CD694B2A2` |
+| `native-i64-range-consumer-8e601d37d7/receipt.json` | `924C0ACA6C36652743FD2C6871A82BDC3B6AC410681B59B5B204690957DDB6CF` |
+| Consumer `artifacts.json` | `A20B1CC3FAC8A003E48CF87C02093DD2A7A42F34D29F71E2D5C3441D8984812E` |
+| `isolated.json` | `B562541EB3B2FB1D1A9E1A52A6048FDB1BC0699DE343CBE9822F6C9F472E6425` |
+| `app.wanglib` | `B5A012496A44DE34922C751608EA4892284D2F834732607FE95BB7F3B1ABA8AD` |
+| `shared-native-scalar-range.exe` | `387A31A3FA0038DE7594A6657A2F1E51BED71254917A878882ED09C866238369` |
+| `wang.pack.json` | `97C08F45C64ED32639742795074566D5047ECA4187CF4A644426331D4CBCFE12` |
+| `cold.err` (89-byte install banner incl. LF) | `91135F60C497CDFA6F1DC34D8062FEBE3D2A5FF0E2A16A4AB50987575A1BF4C1` |
+| `range-strict.job.json` | `7107A816011FBFDC974EEDBFE62A3D2C64C00BFC8ABFE6558D052BCFDF665E04` |
+
+This closes the measured narrow Win64 range slice, not general loops,
+arbitrary calls, runtime cancellation coverage, moving owners between
+control-flow edges, other backends, or the full typed IR contract.
