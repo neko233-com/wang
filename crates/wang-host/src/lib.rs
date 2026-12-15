@@ -28,6 +28,9 @@ use wang_core::interp::{LoadFailure, OwnedWorkerShutdown};
 use wang_core::wanglib::{self, ArchiveWatch, LibPackage};
 use wang_core::Vm;
 
+pub mod verified_requests;
+pub use verified_requests::open_verified_request_service;
+
 pub const ABI_VERSION: u32 = 1;
 
 fn path_from_c(raw: *const c_char) -> Option<PathBuf> {

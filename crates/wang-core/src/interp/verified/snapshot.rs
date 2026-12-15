@@ -77,6 +77,10 @@ impl TrustedSnapshot {
         let allowed = match intake {
             Intake::Trusted => (!policy.is_default()).then(|| policy.effective_allow(None)),
             Intake::PreviewWorker => Some(BTreeSet::new()),
+            Intake::RequestService => Some(
+                [worker::CLOCK_MODULE].into_iter()
+                    .filter(|&module| policy.is_allowed(module, None)).map(str::to_owned).collect(),
+            ),
         };
         let program = driver::check_snapshot(&manifest.package.entry, &files, allowed.as_ref())?;
         let (package, exports) = stable_symbols::snapshot_exports(&program, &manifest)?;
@@ -86,8 +90,10 @@ impl TrustedSnapshot {
         if program.functions.values().any(|f| f.is_extern || f.dll.is_some()) {
             return Err(invalid("external bindings are unsupported in a trusted session"));
         }
-        if matches!(intake, Intake::PreviewWorker) {
-            worker::check(&program, exports.len())?;
+        match intake {
+            Intake::Trusted => {}
+            Intake::PreviewWorker => worker::check(&program, exports.len())?,
+            Intake::RequestService => worker::check_request(&program, exports.len())?,
         }
         let mut services = BTreeMap::new();
         for (id, def) in exports {
