@@ -205,9 +205,10 @@ impl Checker {
             ExprKind::Index { base, .. } => self.packed_binding(base),
             _ => self.packed_binding(expression),
         };
-        if binding.is_some_and(|id| self.packed_lists.views.contains_key(&id)) {
-            self.error_code(self.current_module, expression.span, "E_PACKED_READ_USE",
-                "a packed read span is a lexical place, not an expression value");
+        if let Some(view) = binding.and_then(|id| self.packed_lists.views.get(&id)) {
+            let mode = view.loan.mode;
+            self.packed_span_error(expression.span, mode, "USE",
+                format!("a {} is a lexical place, not an expression value", mode.label()));
             return Type::Error;
         }
         if binding.is_some_and(|id| self.packed_lists.bindings.contains_key(&id)) {

@@ -347,8 +347,8 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Int32x4 => ClTy::I32x4,
         Type::Float32x4 => ClTy::F32x4,
         Type::FixedFieldArray(_) => return Err("inline arrays have no standalone ABI slot".into()),
-        Type::PackedFloat32List | Type::PackedFloat32Read =>
-            return Err("packed lists and read spans have no standalone ABI slot".into()),
+        Type::PackedFloat32List | Type::PackedFloat32Read | Type::PackedFloat32Write =>
+            return Err("packed lists and spans have no standalone ABI slot".into()),
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) | Type::PayloadEnum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
         Type::Str | Type::Ptr => ClTy::I64,
@@ -964,7 +964,7 @@ struct FnState {
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
     packed_local: Option<(u32, cranelift_codegen::ir::StackSlot, wang_core::ir::PackedRecordLayout)>,
-    packed_read: Option<packed_list::Read>,
+    packed_loan: Option<packed_list::Loan>,
     /// Fresh string results (text expressions and non-destructive addition)
     /// created during this statement. A consuming copy or a proven final
     /// scalar read can claim a matching value once.
@@ -996,7 +996,7 @@ impl FnState {
             fallible_task_frame: false,
             ready_await: None,
             packed_local: None,
-            packed_read: None,
+            packed_loan: None,
             temps: HashSet::new(),
             literal_strings: HashSet::new(),
             integer_literals: HashMap::new(),
@@ -1907,7 +1907,7 @@ impl<'a> AotCompiler<'a> {
         block: &Body,
     ) -> Result<(), String> {
         let start = state.drops.len();
-        let prior_read = state.packed_read;
+        let prior_loan = state.packed_loan;
         for instruction in block.executable_prefix() {
             if is_terminated(builder) {
                 break;
@@ -1917,7 +1917,7 @@ impl<'a> AotCompiler<'a> {
         }
         if !is_terminated(builder) { self.cleanup(builder, state, start); }
         state.drops.truncate(start);
-        state.packed_read = prior_read;
+        state.packed_loan = prior_loan;
         Ok(())
     }
 
@@ -2615,8 +2615,8 @@ impl<'a> AotCompiler<'a> {
                     return self.bind_local_strong(builder, state, name, init);
                 }
                 if let Some(module) = state.source_module {
-                    if let Some(plan) = wang_core::ir::packed_read_binding(self.program, module, init)? {
-                        return self.bind_packed_read(builder, state, plan);
+                    if let Some(plan) = wang_core::ir::packed_span_binding(self.program, module, init)? {
+                        return self.bind_packed_span(builder, state, plan);
                     }
                     if let Some(plan) = wang_core::ir::packed_binding(self.program, module, init)? {
                         return self.bind_packed_list(builder, state, plan);
@@ -3535,8 +3535,8 @@ impl<'a> AotCompiler<'a> {
         call_expr: &Expr,
     ) -> Result<Value, String> {
         if let Some(module) = state.source_module {
-            if let Some(plan) = wang_core::ir::packed_read_call(self.program, module, call_expr)? {
-                return self.packed_read_call(builder, state, plan);
+            if let Some(plan) = wang_core::ir::packed_span_call(self.program, module, call_expr)? {
+                return self.packed_span_call(builder, state, plan);
             }
             if let Some(plan) = wang_core::ir::packed_call(self.program, module, call_expr)? {
                 return self.packed_list_call(builder, state, plan);
@@ -3612,6 +3612,27 @@ impl<'a> AotCompiler<'a> {
                     _ => return Err("AOT invalid checked inline-sum constructor".into()),
                 };
                 inline_sum::pack(builder, layout, variant, payload)
+            }
+            CallTarget::IntegerShift(op) => {
+                use wang_core::ir::{IntegerShift, IntegerShiftOp};
+                self.require_builtin_module(IntegerShift::MODULE, op.name())?;
+                let integer = op.integer();
+                let operand = plan.operands().next().ok_or("AOT missing checked shift operand")?;
+                if self.expr_type(operand.id)? != integer.ty() || u32::from(op.count()) >= integer.bits() {
+                    return Err("AOT invalid checked integer shift".into());
+                }
+                let value = self.expr(builder, state, operand)?;
+                if builder.func.dfg.value_type(value) != types::I64 {
+                    return Err("AOT invalid checked shift register".into());
+                }
+                let value = Self::wrap_integer(builder, value, Some(integer));
+                let count = builder.ins().iconst(types::I64, i64::from(op.count()));
+                let shifted = match op.operation() {
+                    IntegerShiftOp::Left => builder.ins().ishl(value, count),
+                    IntegerShiftOp::ArithmeticRight => builder.ins().sshr(value, count),
+                    IntegerShiftOp::LogicalRight => builder.ins().ushr(value, count),
+                };
+                Ok(Self::wrap_integer(builder, shifted, Some(integer)))
             }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
             CallTarget::Builtin("Bytes.TryGrow") => {
@@ -6048,7 +6069,8 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                         }
                     }
                 }
-                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) => {}
+                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::IntegerShift(_)
+                | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) => {}
             }
             // A direct FnRef operand (e.g. Task.Launch or a query predicate)
             // is retained by the recursive visit, not by guessing its name.

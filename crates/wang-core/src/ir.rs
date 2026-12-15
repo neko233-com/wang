@@ -20,15 +20,17 @@ mod matching;
 mod payload_enum;
 pub use payload_enum::{PayloadCase, PayloadLane};
 mod numeric;
+mod integer_shift;
+pub use integer_shift::{IntegerShift, IntegerShiftOp};
 mod owned_record;
 pub use owned_record::{owned_projection, owned_transfer, OwnedInput, OwnedProjection, OwnedTransfer};
 pub(crate) use owned_record::{check_owned_records, OwnedRecords};
 mod packed_record;
 mod packed_list;
 mod packed_read;
-pub use packed_read::{packed_read_binding, packed_read_call, PackedReadBinding, PackedReadCall,
-    PackedReadOp, PackedReadWindow, PACKED_READ_BOUNDS, PACKED_READ_INDEX};
-pub(crate) use packed_read::{PackedReadSite, PackedView, PACKED_READ_NEW};
+pub use packed_read::{packed_span_binding, packed_span_call, PackedLoan, PackedLoanMode,
+    PackedReadWindow, PackedSpanBinding, PackedSpanCall};
+pub(crate) use packed_read::{PackedSpanSite, PackedView};
 pub use packed_list::{packed_binding, packed_call, PackedBinding, PackedCall, PackedF32, PackedOp,
     PACKED_CAP_ERROR, PACKED_ROW_ERROR};
 pub(crate) use packed_list::{PackedLists, PackedOwner, PackedUse, PACKED_NEW};

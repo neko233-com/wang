@@ -2,13 +2,12 @@
 //! the cleanup stack: aliases share its identity, never a cached data pointer.
 use super::*;
 use cranelift_codegen::ir::TrapCode;
-use wang_core::ir::{PackedBinding, PackedCall, PackedF32, PackedOp, PackedReadBinding, PackedReadCall,
-    PackedReadOp, PACKED_CAP_ERROR, PACKED_READ_BOUNDS, PACKED_READ_INDEX, PACKED_ROW_ERROR};
+use wang_core::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedSpanBinding,
+    PackedSpanCall, PACKED_CAP_ERROR, PACKED_ROW_ERROR};
 
 #[derive(Clone, Copy)]
-pub(super) struct Read {
-    owner: u32,
-    view: u32,
+pub(super) struct Loan {
+    identity: PackedLoan,
     start: Value,
     count: Value,
 }
@@ -121,56 +120,66 @@ impl AotCompiler<'_> {
         Ok((data, count, cap))
     }
 
-    pub(super) fn bind_packed_read(
-        &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedReadBinding<'_>,
+    pub(super) fn bind_packed_span(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedSpanBinding<'_>,
     ) -> Result<(), String> {
-        if state.fallible_task_frame || state.packed_read.is_some() {
-            return Err("packed read span requires an available checked synchronous owner".into());
+        if state.fallible_task_frame || state.packed_loan.is_some() {
+            return Err("packed span requires an available checked synchronous owner".into());
         }
         let start = self.expr(builder, state, plan.start)?;
         let count = self.expr(builder, state, plan.count)?;
         if builder.func.dfg.value_type(start) != types::I64 || builder.func.dfg.value_type(count) != types::I64 {
-            return Err("invalid checked packed read operands".into());
+            return Err("invalid checked packed span operands".into());
         }
-        let handle = owner_handle(state, plan.owner)?;
+        let handle = owner_handle(state, plan.loan.owner)?;
         let (_, len, _) = self.packed_storage(builder, state, handle)?;
         // Each unsigned test rejects negative values too. The subtraction is
         // performed only after the first range check; no start + count test.
+        let bounds_error = plan.loan.mode.bounds_error();
         let outside = builder.ins().icmp(IntCC::UnsignedGreaterThan, start, len);
-        self.packed_guard(builder, state, outside, PACKED_READ_BOUNDS)?;
+        self.packed_guard(builder, state, outside, bounds_error)?;
         let remaining = builder.ins().isub(len, start);
         let outside = builder.ins().icmp(IntCC::UnsignedGreaterThan, count, remaining);
-        self.packed_guard(builder, state, outside, PACKED_READ_BOUNDS)?;
-        state.packed_read = Some(Read { owner: plan.owner, view: plan.view, start, count });
+        self.packed_guard(builder, state, outside, bounds_error)?;
+        state.packed_loan = Some(Loan { identity: plan.loan, start, count });
         Ok(())
     }
 
-    pub(super) fn packed_read_call(
-        &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedReadCall<'_>,
+    pub(super) fn packed_span_call(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedSpanCall<'_>,
     ) -> Result<Value, String> {
         let args = self.eval_args(builder, state, plan.args)?;
-        let read = state.packed_read.filter(|read| read.owner == plan.owner && read.view == plan.view)
-            .ok_or("expired checked packed read span")?;
+        let loan = state.packed_loan.filter(|loan| loan.identity == plan.loan
+            && plan.loan.mode.allows_span(plan.op)).ok_or("expired or invalid checked packed span")?;
+        let handle = owner_handle(state, plan.loan.owner)?;
         match (plan.op, args.as_slice()) {
-            (PackedReadOp::Len, []) => Ok(read.count),
-            (PackedReadOp::Get, [index]) => {
-                if builder.func.dfg.value_type(*index) != types::I64 {
-                    return Err("packed read index must have the signed integer carrier".into());
+            (PackedOp::Len, []) => Ok(loan.count),
+            (PackedOp::Get, [index]) | (PackedOp::Set, [index, _]) => {
+                if builder.func.dfg.value_type(*index) != types::I64
+                    || (plan.op == PackedOp::Set && builder.func.dfg.value_type(args[1]) != types::F64)
+                {
+                    return Err("invalid checked packed span operand carrier".into());
                 }
-                let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, *index, read.count);
-                self.packed_guard(builder, state, outside, PACKED_READ_INDEX)?;
-                let absolute = builder.ins().iadd(read.start, *index);
-                // Reload the owner's current backing after evaluating index.
-                // No view stores a raw pointer, not even across another call.
-                let handle = owner_handle(state, plan.owner)?;
+                let index_error = plan.loan.mode.index_error();
+                let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, *index, loan.count);
+                self.packed_guard(builder, state, outside, index_error)?;
+                let absolute = builder.ins().iadd(loan.start, *index);
+                // Resolve the backing only after the scalar operands finish.
+                // The lexical token carries indexes, never a storage address.
                 let (data, len, _) = self.packed_storage(builder, state, handle)?;
                 let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, absolute, len);
-                self.packed_guard(builder, state, outside, PACKED_READ_INDEX)?;
+                self.packed_guard(builder, state, outside, index_error)?;
                 let address = lane_address(builder, data, absolute);
-                let bits = builder.ins().load(types::I32, MemFlagsData::new(), address, 0);
-                Ok(unpack_f32(builder, bits))
+                if plan.op == PackedOp::Set {
+                    let bits = pack_f32(builder, args[1]);
+                    builder.ins().store(MemFlagsData::new(), bits, address, 0);
+                    Ok(builder.ins().iconst(types::I64, 0))
+                } else {
+                    let bits = builder.ins().load(types::I32, MemFlagsData::new(), address, 0);
+                    Ok(unpack_f32(builder, bits))
+                }
             }
-            _ => Err("invalid checked packed read method".into()),
+            _ => Err("invalid checked packed span method".into()),
         }
     }
 
@@ -192,10 +201,8 @@ impl AotCompiler<'_> {
         // Operands may call back into this owner. Load both fields *after*
         // evaluating them. Only op0 and grow can set len = 4 + 4 * capacity,
         // and only a committed TryPush increments the initially zero prefix.
-        if state.packed_read.is_some_and(|read| read.owner == plan.owner)
-            && matches!(plan.op, PackedOp::Set | PackedOp::TryPush)
-        {
-            return Err("packed read span still live".into());
+        if let Some(loan) = state.packed_loan.filter(|loan| loan.identity.conflicts_with_owner(plan.owner, plan.op)) {
+            return Err(format!("{} still live", loan.identity.mode.label()));
         }
         let (data, count, cap) = self.packed_storage(builder, state, handle)?;
         match plan.op {

@@ -1,0 +1,50 @@
+class ShiftTrace {
+    calls: int32;
+}
+
+fn once(trace: ShiftTrace, value: int8) -> int8 {
+    trace.calls += 1;
+    return value;
+}
+
+fn left8(trace: ShiftTrace, value: int8) -> int64 {
+    return Math.ShiftLeft(once(trace, value), 7);
+}
+
+fn left64(value: int8) -> int64 {
+    return Math.ShiftLeft(value as int64, 7);
+}
+
+fn right8(value: int8) -> int8 {
+    return Math.ShiftRight(value, 1);
+}
+
+fn main() {
+    let trace = new ShiftTrace { calls: 0 };
+    let bit: int8 = 1;
+    Io.Println(left8(trace, bit));
+    AssertEq(trace.calls, 1);
+    Io.Println(left64(bit));
+    Io.Println(right8(-3));
+
+    let byte_high: uint8 = 0x80;
+    Io.Println(Math.ShiftRight(byte_high, 7));
+    let word_one: uint16 = 1;
+    Io.Println(Math.ShiftLeft(word_one, 15));
+    let word_min: int16 = -32768;
+    Io.Println(Math.ShiftRight(word_min, 15));
+
+    let dword_one: uint32 = 1;
+    let dword_high = Math.ShiftLeft(dword_one, 31);
+    Io.Println(dword_high);
+    Io.Println(Math.ShiftRight(dword_high, 31));
+
+    let qword_one: uint64 = 1;
+    let qword_high = Math.ShiftLeft(qword_one, 63);
+    Io.Println(qword_high);
+    Io.Println(Math.ShiftRight(qword_high, 63));
+    let signed_min: int64 = -9223372036854775807 - 1;
+    Io.Println(Math.ShiftRight(signed_min, 63));
+    let all_bits: uint64 = 18446744073709551615;
+    Io.Println(Math.ShiftRight(all_bits, 0));
+}

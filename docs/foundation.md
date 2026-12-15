@@ -32,7 +32,7 @@ P0 表示锁定设计并优先实现最小闭环，不表示已经达到生产�
 | P0 · UTF-8 字符串 `strings` | 不可变 UTF-8；字符 API 按 Unicode 标量，不等于字素簇；字节窗口显式标注单位。 | [Windows x64 公开受检路径已验](../openspec/changes/check-string-scalar-contract/verification.md)：标量位置、字节窗口、不可变快照与错误边界；[文件路径](../openspec/changes/require-utf8-win64-fs-paths/verification.md)另验，字素切分与正规化属 E02。 | 非法 UTF-8、组合字符、嵌入 NUL 与边界行为双端对齐。 |
 | P0 · 连续容器 `containers` | 具体值元素采用连续步幅，动态装箱必须显式。固定长度数组与 AoSoA 按需演进。 | [partial] 已有 bytes、按列连续 int32、受限局部紧密记录数组及显式的 [局部 PackedList<float32>](packed-float32-list.md)；后者的 Win64 [扩容与分配已验](../openspec/changes/add-checked-packed-float32-list/verification.md)。通用 List 不保证紧密存储。 | 百万 float32 的 4,000,000 字节是在独立的[固定列](soa-float32-win64-storage.md)上实测，容量、头部和分配另计；不外推到通用可增长容器。 |
 | P0 · SIMD128 `simd` | 向量操作显式；指定越界、溢出、通道次序与对齐；无隐式自动向量化承诺。 | [partial] int32x4 与 float32x4 均有未对齐小端字节读写；float32x4 构造、加乘、取路和原始位模式复制（Win64 已验证）。 | 标量尾部不越列；扩展浮点向量需有 x64/ARM64 同语料证据。 |
-| P0 · 零拷贝视图 `views` | Span/Slice 绑定拥有者、范围、可写权和有效期；重分配后失效。 | [partial] 已有 bytes 和受限视图，Simd.Load 返回快照而非借用。 | 越界、过期、别名写、跨异步逃逸均有拒绝用例。 |
+| P0 · 零拷贝视图 `views` | Span/Slice 绑定拥有者、范围、可写权和有效期；重分配后失效。 | [partial] 已有 bytes 和受限视图；[紧密 float32 局部窗口](packed-float32-list.md)只读子域已有实机证据，受检独占写子域已落源码、待验。Simd.Load 返回快照而非借用。 | 越界、过期、别名写、跨异步逃逸均有拒绝用例。 |
 | P0 · 确定性 `determinism` | 默认模式与确定性模式分开。严格模式固定 RNG 算法与种子、时钟、顺序、数学和调度；拒绝外部副作用。 | [partial] @Deterministic 为保守子集检查，不是全平台确定性模式。 | 同输入 10,000 帧逐帧及最终状态摘要一致，首个分歧可定位。 |
 | P0 · 统一任务 `tasks` | 统一启动、完成、失败、取消和等待；父作用域负责子任务；Executor 可不同。 | [partial] 已有 wang func、Task、取消和进程退出等待；async 未共享完整状态机。 | 嵌套任务、无 Join、等待取消和资源清理；不把进程退出等待当作完整结构化并发。 |
 | P0 · 序列化与迁移 `schema` | SchemaId 与稳定字段编号独立于内存偏移和字段名；删除编号禁复用，迁移需版本链。 | [Windows WNGR1 基础已验](portable-records.md)：显式编号和迁移，真实 C 宿主跨进程读写及失败回滚；通用热换另验。 | 新旧双读写、未知字段、重命名、拒绝降级、失败回滚。 |

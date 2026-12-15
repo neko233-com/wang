@@ -557,6 +557,25 @@ An explicitly typed `PackedRead<float32>` bound by immutable `let` with `owner.R
 - **WHEN** the window is assigned, passed, returned, cast, stored, used as a byte buffer, or crosses an asynchronous boundary
 - **THEN** the compiler refuses it rather than materializing a reference or generic object; read Get returns an ordinary binary32 scalar copy
 
+### Requirement: Exclusive lexical write windows over packed binary32
+
+An immutable `let` of exact type `PackedWrite<float32>` may bind `owner.WriteSpan(start, count)` in a checked nested synchronous block. It SHALL exclusively loan that packed owner until lexical exit, with no escaping value, backing address, or ABI. This does not alter ordinary List or existing PackedRead permissions.
+
+#### Scenario: Acquire and edit checked elements
+- **WHEN** acquiring an exclusive window over N elements
+- **THEN** start and count are int32 element counts evaluated once left to right, with `0 <= start <= N` and `0 <= count <= N - start`; an empty end window is valid
+- **AND** only Len, Get and Set are supported; Get returns a scalar and Set evaluates index then value once before validating the relative index and replacing one binary32 lane
+- **AND** rejected bounds do not change any lane, length or capacity; already evaluated argument effects are not undone
+
+#### Scenario: The canonical owner is reserved
+- **WHEN** the write window is live, including inside nested blocks
+- **THEN** the owner and every alias reject Len, Capacity, Get, Set, TryPush and any additional window; a live read window also prevents acquiring a write window
+- **AND** normal exit, return, error, break or continue end the exited lexical loan; a separately created owner in another function remains independent
+
+#### Scenario: No value or backing escape
+- **WHEN** a write window is rebound, aliased, cast, stored, passed, returned, used as a byte buffer, or carried across async or ABI boundaries
+- **THEN** the checker refuses the use rather than creating a general view value, pointer or runtime reflection carrier
+
 ### Requirement: F1 二进制正规底数整数幂
 VM 与 Cranelift 对已有 `Math.Pow(a, b)` MUST 一次从左到右求值。若 a 是 binary64 正规值 ±2^e（e 为整数），且 b 为 [-2048, 2048] 内的精确整数，则结果按精确指数构造。其余输入保持各后端原有求幂路径。
 
@@ -567,3 +586,15 @@ VM 与 Cranelift 对已有 `Math.Pow(a, b)` MUST 一次从左到右求值。若 
 #### Scenario: 下溢、符号与不适用条件
 - **WHEN** k 低于 -1074，或者结果为零、无穷或有限值且 a 为负
 - **THEN** 在 k=-1075 的中点向偶数零舍入，更小也为零。所有结果仅在底数为负且 n 为奇数时保留负号。零、次正规、绝对值并非二的整数次幂或非有限的底数，以及分数、越界或非有限指数，均不进入该子域。
+
+### Requirement: F1 受检定宽整数移位
+
+`Math.ShiftLeft` 和 `Math.ShiftRight` MUST 接收已定型的有符号或无符号 8、16、32、64 位整数与字面量计数。计数须在 0 至该位宽减一之间，含两端。VM 与 Cranelift 共用已检查的移位证据，仅将首操作数求值一次；保持 Math 模块授权。动态计数、越界计数及非整数首操作数在检查期拒绝。
+
+#### Scenario: 定宽位移与结果扩大
+- **WHEN** 已定型整数进行移位并被更宽的上下文接收
+- **THEN** 左移先截到原位宽，有符号右移补符号位，无符号右移补零；移位零位返回原值，事后才按普通规则扩大结果。
+
+#### Scenario: 计数不取模
+- **WHEN** 传入负数、等于或大于原位宽的计数，或不是直接整数字面量的计数
+- **THEN** 检查拒绝而不是交给目标机器对位数取模。

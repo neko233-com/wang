@@ -1,14 +1,12 @@
 //! Shared checked binding, local access facts and logical range arithmetic for
-//! a source-only packed read span. There is deliberately no general view ABI.
+//! source-only packed spans. There is deliberately no general view ABI.
 use super::{Body, PackedF32, PackedOp, Statement};
 use crate::ast::{Expr, ExprId, ExprKind};
 use crate::checker::{CheckedProject, Res};
 use crate::types::{IntTy, Type};
 use crate::Span;
 
-pub(crate) const PACKED_READ_NEW: &str = "ReadSpan";
-pub const PACKED_READ_BOUNDS: &str = "packed read span outside list length";
-pub const PACKED_READ_INDEX: &str = "packed read span index out of bounds";
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackedReadWindow {
@@ -34,21 +32,63 @@ impl PackedReadWindow {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum PackedReadOp { Len, Get }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackedLoanMode {
+    Read,
+    Write,
+}
 
-impl PackedReadOp {
-    pub(crate) fn resolve(name: &str) -> Option<Self> {
-        match name { "Len" => Some(Self::Len), "Get" => Some(Self::Get), _ => None }
+impl PackedLoanMode {
+    pub fn label(self) -> &'static str {
+        match self { Self::Read => "packed read span", Self::Write => "packed write span" }
     }
 
-    pub(crate) fn operation(self) -> PackedOp {
-        match self { Self::Len => PackedOp::Len, Self::Get => PackedOp::Get }
+    pub fn bounds_error(self) -> &'static str {
+        match self {
+            Self::Read => "packed read span outside list length",
+            Self::Write => "packed write span outside list length",
+        }
+    }
+
+    pub fn index_error(self) -> &'static str {
+        match self {
+            Self::Read => "packed read span index out of bounds",
+            Self::Write => "packed write span index out of bounds",
+        }
+    }
+
+    pub(crate) fn initializer(self) -> &'static str {
+        match self { Self::Read => "ReadSpan", Self::Write => "WriteSpan" }
+    }
+
+    pub(crate) fn ty(self) -> Type {
+        match self { Self::Read => Type::PackedFloat32Read, Self::Write => Type::PackedFloat32Write }
+    }
+
+    pub fn allows_span(self, op: PackedOp) -> bool {
+        matches!((self, op), (_, PackedOp::Len | PackedOp::Get) | (Self::Write, PackedOp::Set))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackedLoan {
+    pub owner: ExprId,
+    pub view: ExprId,
+    pub mode: PackedLoanMode,
+}
+
+impl PackedLoan {
+    // Whitelist operations on the *canonical owner*, independent of the
+    // source alias that named it. A writable span gives that owner no API.
+    pub fn conflicts_with_owner(self, owner: ExprId, op: PackedOp) -> bool {
+        self.owner == owner
+            && !matches!((self.mode, op), (PackedLoanMode::Read, PackedOp::Len | PackedOp::Capacity | PackedOp::Get))
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PackedView {
+    pub loan: PackedLoan,
     pub binding: ExprId,
     pub base: ExprId,
     pub start: ExprId,
@@ -57,24 +97,22 @@ pub(crate) struct PackedView {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PackedReadSite {
-    pub view: ExprId,
+pub(crate) struct PackedSpanSite {
+    pub loan: PackedLoan,
     pub receiver: ExprId,
-    pub op: PackedReadOp,
-    pub index: Option<ExprId>,
+    pub op: PackedOp,
+    pub operands: [Option<ExprId>; 2],
 }
 
-pub struct PackedReadBinding<'a> {
-    pub owner: ExprId,
-    pub view: ExprId,
+pub struct PackedSpanBinding<'a> {
+    pub loan: PackedLoan,
     pub start: &'a Expr,
     pub count: &'a Expr,
 }
 
-pub struct PackedReadCall<'a> {
-    pub owner: ExprId,
-    pub view: ExprId,
-    pub op: PackedReadOp,
+pub struct PackedSpanCall<'a> {
+    pub loan: PackedLoan,
+    pub op: PackedOp,
     pub args: &'a [Expr],
 }
 
@@ -102,55 +140,61 @@ fn has_binding(body: &Body, block: Span, init: &Expr, nested: bool) -> bool {
     })
 }
 
-pub fn packed_read_binding<'a>(project: &CheckedProject, module: usize, init: &'a Expr)
-    -> Result<Option<PackedReadBinding<'a>>, &'static str>
+pub fn packed_span_binding<'a>(project: &CheckedProject, module: usize, init: &'a Expr)
+    -> Result<Option<PackedSpanBinding<'a>>, &'static str>
 {
     let plans = &project.packed_lists;
     let Some(view) = plans.views.get(&init.id) else {
-        return if project.types.get(init.id as usize) == Some(&Type::PackedFloat32Read) {
-            Err("missing checked packed read declaration")
+        return if matches!(project.types.get(init.id as usize),
+            Some(Type::PackedFloat32Read | Type::PackedFloat32Write))
+        {
+            Err("missing checked packed span declaration")
         } else { Ok(None) };
     };
-    let &owner = plans.bindings.get(&view.binding).ok_or("missing packed read owner")?;
-    let body = plans.body(project, module, owner).ok_or("missing checked packed read body")?;
-    let ExprKind::Call { callee, args } = &init.kind else { return Err("invalid packed read initializer") };
+    let loan = view.loan;
+    let body = plans.body(project, module, loan.owner).ok_or("missing checked packed span body")?;
+    let ExprKind::Call { callee, args } = &init.kind else { return Err("invalid packed span initializer") };
     let (ExprKind::Field { base, name }, [start, count]) = (&callee.kind, args.as_slice())
-        else { return Err("invalid packed read operands") };
-    if name != PACKED_READ_NEW || base.id != view.base || start.id != view.start || count.id != view.count
+        else { return Err("invalid packed span operands") };
+    let initializer = loan.mode.initializer();
+    if loan.view != init.id || plans.bindings.get(&view.binding) != Some(&loan.owner)
+        || name != initializer || base.id != view.base || start.id != view.start || count.id != view.count
         || !place(project, base, Type::PackedFloat32List) || !int32(project, start) || !int32(project, count)
-        || !matches!(project.resolutions.get(init.id as usize), Some(Res::Method { name }) if name == PACKED_READ_NEW)
-        || project.types.get(init.id as usize) != Some(&Type::PackedFloat32Read)
+        || !matches!(project.resolutions.get(init.id as usize), Some(Res::Method { name }) if name == initializer)
+        || project.types.get(init.id as usize) != Some(&loan.mode.ty())
         || !has_binding(body, view.block, init, false)
     {
-        return Err("stale packed read declaration");
+        return Err("stale packed span declaration");
     }
-    Ok(Some(PackedReadBinding { owner, view: init.id, start, count }))
+    Ok(Some(PackedSpanBinding { loan, start, count }))
 }
 
-pub fn packed_read_call<'a>(project: &CheckedProject, module: usize, expr: &'a Expr)
-    -> Result<Option<PackedReadCall<'a>>, &'static str>
+pub fn packed_span_call<'a>(project: &CheckedProject, module: usize, expr: &'a Expr)
+    -> Result<Option<PackedSpanCall<'a>>, &'static str>
 {
     let plans = &project.packed_lists;
-    let Some(site) = plans.reads.get(&expr.id) else { return Ok(None) };
-    let view = plans.views.get(&site.view).ok_or("missing checked packed read span")?;
-    let &owner = plans.bindings.get(&view.binding).ok_or("missing packed read owner")?;
-    let ExprKind::Call { callee, args } = &expr.kind else { return Err("invalid packed read call") };
-    let ExprKind::Field { base, name } = &callee.kind else { return Err("invalid packed read method") };
-    let operands = match (site.op, args.as_slice()) {
-        (PackedReadOp::Len, []) => site.index.is_none(),
-        (PackedReadOp::Get, [i]) => site.index == Some(i.id) && int32(project, i),
-        _ => false,
-    };
-    if base.id != site.receiver || !place(project, base, Type::PackedFloat32Read)
+    let Some(site) = plans.span_calls.get(&expr.id) else { return Ok(None) };
+    let loan = site.loan;
+    let view = plans.views.get(&loan.view).ok_or("missing checked packed span")?;
+    let ExprKind::Call { callee, args } = &expr.kind else { return Err("invalid packed span call") };
+    let ExprKind::Field { base, name } = &callee.kind else { return Err("invalid packed span method") };
+    // The result may be contextually widened by the checker, just like a
+    // packed owner method result. Only its argument types are fixed here.
+    let (params, _) = site.op.signature();
+    let operands = [args.first().map(|a| a.id), args.get(1).map(|a| a.id)];
+    if view.loan != loan || plans.bindings.get(&view.binding) != Some(&loan.owner)
+        || base.id != site.receiver || !place(project, base, loan.mode.ty())
         || !matches!(project.resolutions.get(expr.id as usize), Some(Res::Method { name: n }) if n == name)
-        || PackedReadOp::resolve(name).map(PackedReadOp::operation) != Some(site.op.operation())
-        || !operands || plans.body(project, module, owner).is_none()
+        || PackedOp::resolve(name) != Some(site.op) || !loan.mode.allows_span(site.op)
+        || args.len() != params.len() || operands != site.operands
+        || !args.iter().zip(params).all(|(arg, ty)| project.types.get(arg.id as usize) == Some(ty))
+        || plans.body(project, module, loan.owner).is_none()
     {
-        return Err("stale packed read access");
+        return Err("stale packed span access");
     }
-    // Both backends additionally require this exact view to be active in
-    // the current owner activation, not just to have a checker side table.
-    Ok(Some(PackedReadCall { owner, view: site.view, op: site.op, args }))
+    // Both backends additionally require this exact (owner, view, mode)
+    // token to be live in the current activation.
+    Ok(Some(PackedSpanCall { loan, op: site.op, args }))
 }
 
 #[cfg(test)]
@@ -202,17 +246,17 @@ mod tests {
         let Statement::Bind { init: owner, .. } = &body.instructions[0].op else { panic!("owner") };
         let Statement::Scope(block) = &body.instructions[2].op else { panic!("scope") };
         let Statement::Bind { init, .. } = &block.instructions[0].op else { panic!("span") };
-        let binding = packed_read_binding(&project, project.entry, init).unwrap().unwrap();
-        assert_eq!(binding.owner, owner.id);
-        assert_eq!(binding.view, init.id);
+        let binding = packed_span_binding(&project, project.entry, init).unwrap().unwrap();
+        assert_eq!(binding.loan.owner, owner.id);
+        assert_eq!(binding.loan.view, init.id);
         assert_ne!(binding.start.id, binding.count.id);
-        assert!(packed_read_binding(&project, project.entry, &init.clone()).is_err());
-        assert!(packed_read_binding(&other, other.entry, init).is_err());
+        assert!(packed_span_binding(&project, project.entry, &init.clone()).is_err());
+        assert!(packed_span_binding(&other, other.entry, init).is_err());
         let Statement::Return(Some(read)) = &block.instructions[1].op else { panic!("value return") };
-        let call = packed_read_call(&project, project.entry, read).unwrap().unwrap();
-        assert_eq!(call.view, binding.view);
-        assert_eq!(call.owner, owner.id);
-        assert!(matches!(call.op, PackedReadOp::Get));
+        let call = packed_span_call(&project, project.entry, read).unwrap().unwrap();
+        assert_eq!(call.loan.view, binding.loan.view);
+        assert_eq!(call.loan.owner, owner.id);
+        assert!(matches!(call.op, PackedOp::Get));
     }
 
     #[test]
@@ -243,5 +287,92 @@ mod tests {
         reject(format!("fn main() {{ {setup} {{ var span: PackedRead<float32> = xs.ReadSpan(0, 0); }} }}"), "E_PACKED_READ_SCOPE");
         reject(format!("fn main() {{ {setup} {{ let span: PackedRead<int32> = xs.ReadSpan(0, 0); }} }}"), "E_PACKED_READ_TYPE");
         check(POSITIVE).unwrap(); // two allocations in distinct ordinary functions, not one escaped owner
+    }
+
+    const WRITABLE: &str = include_str!("../../../../tests/fixtures/packed-float32-write-span.wang");
+
+    #[test]
+    fn packed_write_loan_matrix_is_owner_and_mode_specific() {
+        use PackedOp::*;
+        let loan = PackedLoan { owner: 8, view: 13, mode: PackedLoanMode::Write };
+        let read = PackedLoan { mode: PackedLoanMode::Read, ..loan };
+        for op in [Len, Capacity, Get, Set, TryPush] {
+            assert!(loan.conflicts_with_owner(8, op), "{op:?}");
+            assert!(!loan.conflicts_with_owner(9, op), "{op:?}");
+            assert_eq!(read.conflicts_with_owner(8, op), matches!(op, Set | TryPush));
+            assert_eq!(loan.mode.allows_span(op), matches!(op, Len | Get | Set));
+            assert_eq!(read.mode.allows_span(op), matches!(op, Len | Get));
+        }
+        assert_ne!(loan, read);
+        assert_ne!(loan, PackedLoan { view: 14, ..loan });
+    }
+
+    #[test]
+    fn packed_write_uses_exact_nested_binding_and_two_operands() {
+        let project = check(WRITABLE).unwrap();
+        let other = check(WRITABLE).unwrap();
+        let key = format!("m{}::independent", project.entry);
+        let f = &project.functions[&key];
+        let body = super::super::executable_body(&project, f).unwrap().unwrap();
+        let Statement::Bind { init: owner, .. } = &body.instructions[0].op else { panic!("owner") };
+        let Statement::Scope(block) = &body.instructions[2].op else { panic!("scope") };
+        let Statement::Bind { init, .. } = &block.instructions[0].op else { panic!("span") };
+        let binding = packed_span_binding(&project, project.entry, init).unwrap().unwrap();
+        assert_eq!(binding.loan, PackedLoan { owner: owner.id, view: init.id, mode: PackedLoanMode::Write });
+        assert_ne!(binding.start.id, binding.count.id);
+        assert!(packed_span_binding(&project, project.entry, &init.clone()).is_err());
+        assert!(packed_span_binding(&other, other.entry, init).is_err());
+        let Statement::Evaluate(set) = &block.instructions[1].op else { panic!("set") };
+        let call = packed_span_call(&project, project.entry, set).unwrap().unwrap();
+        assert_eq!(call.loan, binding.loan);
+        assert_eq!(call.op, PackedOp::Set);
+        assert_eq!(call.args.len(), 2);
+        let mut detached = set.clone();
+        let ExprKind::Call { args, .. } = &mut detached.kind else { panic!("call") };
+        args.swap(0, 1);
+        assert!(packed_span_call(&project, project.entry, &detached).is_err());
+    }
+
+    #[test]
+    fn packed_write_scope_rejects_owner_alias_access_and_view_escape() {
+        let setup = "let xs: PackedList<float32> = List.NewPackedFloat32(8); let alias = xs;";
+        let loan = "let edit: PackedWrite<float32> = alias.WriteSpan(0, 0);";
+        let reject = |src: String, expected: &str| {
+            let diagnostics = check(&src).unwrap_err();
+            assert!(diagnostics.iter().any(|d| d.code.as_deref() == Some(expected)), "{src}: {diagnostics:?}");
+        };
+        for (site, expected) in [
+            ("let n = xs.Len();", "E_PACKED_WRITE_LOAN"),
+            ("let n = alias.Capacity();", "E_PACKED_WRITE_LOAN"),
+            ("let v = alias.Get(0);", "E_PACKED_WRITE_LOAN"),
+            ("if (false) { xs.Set(0, 1.0); }", "E_PACKED_WRITE_LOAN"),
+            ("let ok = alias.TryPush(1.0);", "E_PACKED_WRITE_LOAN"),
+            ("let x: PackedRead<float32> = xs.ReadSpan(0, 0);", "E_PACKED_WRITE_LOAN"),
+            ("{ let x: PackedWrite<float32> = alias.WriteSpan(0, 0); }", "E_PACKED_WRITE_LOAN"),
+            ("edit.Set(xs.Len(), 1.0);", "E_PACKED_WRITE_LOAN"),
+            ("let n = edit.Capacity();", "E_PACKED_WRITE_USE"),
+            ("let ok = edit.TryPush(1.0);", "E_PACKED_WRITE_USE"),
+            ("let copy = edit;", "E_PACKED_WRITE_USE"),
+            ("let erased: any = edit;", "E_PACKED_WRITE_USE"),
+            ("let boxed = [edit];", "E_PACKED_WRITE_USE"),
+            ("let raw = Bytes.TryGetOption(edit, 0);", "E_PACKED_WRITE_USE"),
+            ("consume(edit);", "E_PACKED_WRITE_USE"),
+            ("edit[0] = 1.0;", "E_PACKED_WRITE_USE"),
+        ] {
+            reject(format!("fn consume(x: any) {{}} fn main() {{ {setup} {{ {loan} {site} }} }}"), expected);
+        }
+        reject(format!("fn main() {{ {setup} {loan} }}"), "E_PACKED_WRITE_SCOPE");
+        reject(format!("fn f() -> any {{ {setup} {{ {loan} return edit; }} }} fn main() {{}}"), "E_PACKED_WRITE_USE");
+        reject(format!("fn main() {{ {setup} {{ var edit: PackedWrite<float32> = xs.WriteSpan(0, 0); }} }}"),
+            "E_PACKED_WRITE_SCOPE");
+        reject(format!("fn main() {{ {setup} {{ let edit: PackedWrite<int32> = xs.WriteSpan(0, 0); }} }}"),
+            "E_PACKED_WRITE_TYPE");
+        reject(format!("fn main() {{ {setup} {{ let edit: PackedWrite<float32> = xs.ReadSpan(0, 0); }} }}"),
+            "E_PACKED_WRITE_INIT");
+        reject(format!("fn main() {{ {setup} {{ let read: PackedRead<float32> = xs.ReadSpan(0, 0); {loan} }} }}"),
+            "E_PACKED_READ_LOAN");
+        let out_of_scope = format!("fn main() {{ {setup} {{ {loan} }} let n = edit.Len(); }}");
+        assert!(check(&out_of_scope).is_err());
+        check(WRITABLE).unwrap(); // independently created owners and lexical loop exits remain legal
     }
 }
