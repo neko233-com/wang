@@ -17,3 +17,37 @@ Fixture SHA-256: `E24B4505B45E16054CD3F4F840E58EB6921C0CE7D7B91A66639924A7B15432
 ```
 
 Do not infer generic view safety, transport atomicity, Linux, macOS, mobile or Wasm compliance from this Windows slice.
+
+
+## Measured Windows Core group (partial)
+
+On exact source `28e24fa13a7263e35b5a8a6e406c0aa95390d1ff` (tree
+`9aedab0c325aa7d0aa15eb0ef45dfc3aca1c3bef`), the single
+`cargo test --locked --offline -j2 -p wang-core --lib -- --test-threads=1 tcp_send_window_`
+command returned **3 passed**, 197 filtered out. This covers signed range
+and result-width math, exact cached checked site and private local owner
+identity, mandatory Bytes/Net metadata for the healthy source, and
+checker-only rejection of aliases and reuse of the private receive fact
+for existing growth or callback windows.
+
+Windows enrolled Cargo before execution (PID 90732, 180 s limit).
+The authentic Cargo exit was 0 after 59.117 s. Both captured streams
+reached EOF. There were no active processes at root exit or cleanup and
+no stop was requested. The receipt bank is `net-send-window-core-28e24fa1`.
+
+| Receipt or artifact | SHA-256 |
+| --- | --- |
+| `receipts.txt` (11 indexed files) | `632E162EB680825514E08F25C408B201253E03EA0B558AA60D4131F96B10D4FB` |
+| Scope and artifacts, `artifacts.json` | `ADE33E1F77AB9A2E81EE4E3D0B3F90BB9B817D3E7776B4DBDD5FFE23B2D0F79F` |
+| Authentic Cargo stdout, `test.out` | `FE615B60660299F1096DA8933ED3A941B0DC9DA6CA404B525708D0CCA2E59B15` |
+| Authentic Cargo stderr, `test.err` | `F68DF05EE4918D9474B256AA81EE4E985FC49CFBC48E0966215FF7B7F2D2BF12` |
+| Job result, `test.result` | `597026CC382E40561E614EBE7301881A48D0D012C1BD45E9F614645ADFFD3CE8` |
+| Job exit and cleanup, `test.cleanup` | `767F0F88804787884F69E7A59DB377B55614FFF001C01128E34961FC60885A9C` |
+| Actual AMD64 Rust unit, `wang_core-2f0902cb067af24b.exe` | `C54CF83C8241765CEF64E7AC0CAF8D73A16146E14926CAEC97913F0054550E3C` |
+| Actual matched Cargo unit dep-info, `wang_core-2f0902cb067af24b.d` | `526AE0E920F1FEE08F4A158034DFCBFDCEFD9E9C5FD424192A77A028D03EC4F6` |
+
+No listener, session, credentials, public traffic, or Wang application was
+used. Neither the healthy fixture nor any rejected program ran. The
+source VM, source-free ABI 2, Win64 code generation and standalone PE
+transport behavior, and strict change validation still await the one
+shared CLI. This is not a runtime, AOT, or general view-ownership claim.
