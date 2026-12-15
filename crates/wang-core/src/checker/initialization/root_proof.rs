@@ -9,6 +9,8 @@ use std::collections::HashMap;
 const STEPS_PER_ROOT: usize = 512;
 const MAX_CALL_DEPTH: usize = 12;
 
+mod ranges;
+
 #[derive(Clone, Copy)]
 enum Value<'a> {
     Unit,
@@ -70,6 +72,7 @@ impl<'a, 'r> Prefix<'a, 'r> {
         let mut walker = Walker {
             project: self.project, ranks: self.ranks, rank, committed: &self.committed,
             staged: Stores::new(), stack: Vec::new(), remaining: STEPS_PER_ROOT,
+            range_iterations: ranges::MAX_RANGE_ITERATIONS_PER_ROOT,
             #[cfg(test)]
             visits: &mut self.visits,
         };
@@ -108,6 +111,7 @@ struct Walker<'a, 'r> {
     staged: Stores<'a>,
     stack: Vec<&'a str>,
     remaining: usize,
+    range_iterations: u8,
     #[cfg(test)]
     visits: &'r mut Vec<(String, bool)>,
 }
@@ -307,6 +311,7 @@ impl<'a> Walker<'a, '_> {
                         (false, None) => None,
                     }
                 }
+                Statement::Range { binding, bounds, body, .. } => self.range(binding, bounds, body, frame)?,
                 Statement::Return(value) => return Ok(Some(match value {
                     Some(e) => self.expr(e, frame)?,
                     None => Value::Unit,
