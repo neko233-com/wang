@@ -101,6 +101,18 @@ pub(crate) fn load_watch_snapshot(
     load_mode(project, profile, None, Some(cache), mode, Some(failed))
 }
 
+/// Use the same snapshot loader, with the workspace editor's pre-read fence.
+pub(crate) fn load_workspace_snapshot(
+    project: &Project,
+    profile: Option<&str>,
+    cache: &mut ParseCache,
+    failed: &mut FailedWatchLoad,
+    root: &crate::project::LocalWorkspaceRoot,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_mode_with_workspace(project, profile, None, Some(cache),
+        LoadMode::LocalSnapshot, Some(failed), Some(root))
+}
+
 /// Project-relative target without using the filesystem or escaping the
 /// supplied virtual root. The loaders additionally compare the actual file.
 pub(crate) fn local_file_import(base: &Path, request: &Path) -> Option<PathBuf> {
@@ -137,8 +149,26 @@ fn load_mode(
     mode: LoadMode,
     failed_watch: Option<&mut FailedWatchLoad>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
-    let root = std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
+    load_mode_with_workspace(project, profile, script, cache, mode, failed_watch, None)
+}
+
+fn load_mode_with_workspace(
+    project: &Project,
+    profile: Option<&str>,
+    script: Option<(Arc<SourceFile>, ModuleAst)>,
+    cache: Option<&mut ParseCache>,
+    mode: LoadMode,
+    failed_watch: Option<&mut FailedWatchLoad>,
+    workspace: Option<&crate::project::LocalWorkspaceRoot>,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
+    let root = match workspace {
+        Some(workspace) => workspace.admit_dir(&project.root).map_err(|message| {
+            vec![Diagnostic::error_code(None, Span::default(), "E_CHECK_SESSION_WORKSPACE_PATH", message)]
+        })?,
+        None => std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone()),
+    };
     let mut loader = Loader {
+        workspace,
         project,
         modules: Vec::new(),
         by_path: HashMap::new(),
@@ -210,6 +240,7 @@ fn load_mode(
 }
 
 struct Loader<'a> {
+    workspace: Option<&'a crate::project::LocalWorkspaceRoot>,
     project: &'a Project,
     modules: Vec<ModuleUnit>,
     by_path: HashMap<PathBuf, usize>,
@@ -333,6 +364,24 @@ impl<'a> Loader<'a> {
             Some(site) => Diagnostic::error(Some(Arc::clone(site.source)), site.span, message),
             None => Diagnostic::error_plain(message),
         };
+        let admitted;
+        let file = if let Some(workspace) = self.workspace {
+            admitted = match workspace.admit_file(file) {
+                Ok(admitted) => admitted,
+                Err(message) => {
+                    self.diagnostics.push(match imported_from {
+                        Some(site) => Diagnostic::error_code(Some(Arc::clone(site.source)), site.span,
+                            "E_CHECK_SESSION_WORKSPACE_PATH", message),
+                        None => Diagnostic::error_code(None, Span::default(),
+                            "E_CHECK_SESSION_WORKSPACE_PATH", message),
+                    });
+                    return None;
+                }
+            };
+            admitted.as_path()
+        } else {
+            file
+        };
         let canonical = match std::fs::canonicalize(file) {
             Ok(path) => path,
             Err(e) => {
@@ -358,6 +407,12 @@ impl<'a> Loader<'a> {
                 "check session source is outside its package root; use a local path dependency".into(),
             ));
             return None;
+        }
+        if let Some(workspace) = self.workspace {
+            if let Err(message) = workspace.admit_file(&canonical) {
+                self.diagnostics.push(io_diagnostic(message));
+                return None;
+            }
         }
         if let Some(&id) = self.by_path.get(&canonical) {
             if self.locked.is_some() && self.modules[id].package_root != package_root {
@@ -638,6 +693,9 @@ impl<'a> Loader<'a> {
     }
 
     fn validate_lock(&mut self, root: &Path) -> Result<(), String> {
+        if let Some(workspace) = self.workspace {
+            workspace.admit_file(&root.join("wang.lock"))?;
+        }
         let input = manifest::read_lock(root)?.map(|(lock, text)| {
             (lock, Sha256::digest(text.as_bytes()).into())
         });
@@ -648,6 +706,12 @@ impl<'a> Loader<'a> {
     fn resolve_dependency(
         &mut self, root: &Path, name: &str, dep: &manifest::Dependency,
     ) -> Result<PathBuf, String> {
+        if let Some(workspace) = self.workspace {
+            // The normal local-only guard already rejects Git and mixed edges.
+            // Authorize the resolver's path before it can canonicalize it.
+            let path = dep.path.as_deref().ok_or("workspace dependency is not a local path")?;
+            workspace.admit_dir(&root.join(path))?;
+        }
         let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let app = self.native_locks.get(&self.application_root)
             .ok_or("missing application lock input")?.as_ref().map(|(lock, _)| lock);
@@ -675,7 +739,14 @@ impl<'a> Loader<'a> {
     }
 
     fn manifest_for(&mut self, root: &Path, path_dependency: bool) -> Result<Manifest, String> {
-        let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canonical = match self.workspace {
+            Some(workspace) => {
+                let root = workspace.admit_dir(root)?;
+                workspace.admit_file(&root.join("wang.toml"))?;
+                root
+            }
+            None => std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+        };
         let manifest = if let Some(cached) = self.manifests.get(&canonical) {
             cached.clone()
         } else {
