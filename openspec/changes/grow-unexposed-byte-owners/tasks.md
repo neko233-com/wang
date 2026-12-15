@@ -5,6 +5,6 @@
 - [x] 1.4 Add checker-only boundary cases, a healthy Wang consumer and a native byte-fixture allocation ledger.
 
 ## 2. Focused verification
-- [ ] 2.1 Validate the scoped change and check the byte_growth cases without executing rejected inputs.
+- [x] 2.1 Validate the scoped change and check the byte_growth cases without executing rejected inputs.
 - [ ] 2.2 Check the focused native byte fixture for closed-window behavior and growth allocation and release counts.
-- [ ] 2.3 With a matching new Types marker compare the healthy consumer under Windows VM, isolated source-absent cold archive and self-linked native PE.
+- [x] 2.3 With a matching new Types marker compare the healthy consumer under Windows VM, isolated source-absent cold archive and self-linked native PE.
