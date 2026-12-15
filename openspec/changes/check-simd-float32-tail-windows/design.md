@@ -1,0 +1,11 @@
+## Checked operation
+
+Only the existing authorized Simd namespace grants the two operations. Load takes (bytes, int32 byteOffset, int32 laneCount) and returns float32x4; store adds float32x4 after the count and returns void. Ordinary in-range integer literals adopt int32; other operands must have the exact signature without coercion from erased, dynamic, pointer or view values. A known invalid count is diagnosed during checking. The IR preserves the ordered eager operands and the existing read/write-bytes effects. There is no extension to annotations, scoped failure, asynchronous calls or global initialization.
+
+## Bounds and bits
+
+Validate a count of 0..4 and the whole `4 * laneCount` byte interval against logical length, never backing capacity. The start may equal logical end when the size is zero. A dynamic count or window outside bounds uses the Simd byte-range failure and causes no partial store. A zero-width operation has no payload access. Words are consecutive little-endian, at any byte alignment; loads fill higher lanes with positive zero bits. Stored words keep their raw IEEE bits, including signed zero, subnormal, infinities and arbitrary NaN payloads. Later numeric operations or scalar observation still follow the existing arithmetic policies. Source byte storage and the loaded register value are independent.
+
+The VM checks the entire slice before copying. Win64 AOT proves the typed count, offset and length before taking a payload pointer for a nonempty case. Its bounded cases are 4-byte, 8-byte, 8+4-byte and single packed 16-byte accesses. The first three pack/unpack raw words using the same float32x4 vector, with explicit little-endian bit reinterpretation and zeroing rather than a speculative full-width access. Native memory flags do not promise alignment or non-trapping access. This does not need an AVX masked memory instruction, issue any new heap allocation or use a scalar fallback loop. A test reporter returning from an existing failure is routed around all payload operations.
+
+The original full-vector operations and existing SoA accumulation order/vector/tail code are unchanged. The VM is the reference implementation; native testing here is default self-linked Windows x64 MSVC. Not a new field, external interface, concurrent mutation or general auto-vectorization guarantee.

@@ -1,0 +1,102 @@
+class TailOrder {
+    step: int32;
+}
+
+fn buffer_arg(state: TailOrder, tag: int32, value: bytes) -> bytes {
+    AssertEq(state.step, tag);
+    state.step += 1;
+    return value;
+}
+
+fn scalar_arg(state: TailOrder, tag: int32, value: int32) -> int32 {
+    AssertEq(state.step, tag);
+    state.step += 1;
+    return value;
+}
+
+fn vector_arg(state: TailOrder, tag: int32, value: float32x4) -> float32x4 {
+    AssertEq(state.step, tag);
+    state.step += 1;
+    return value;
+}
+
+fn raw_word(data: bytes, start: int32) -> uint32 {
+    let a = data[start] as uint32;
+    let b = data[start + 1] as uint32;
+    let c = data[start + 2] as uint32;
+    let d = data[start + 3] as uint32;
+    return a + b * 256 + c * 65536 + d * 16777216;
+}
+
+fn exercise_tail(count: int32) {
+    // Raw -0, least positive subnormal, sNaN payload, and -infinity.
+    let words: [int32] = [0, 0, 0, 0x80, 1, 0, 0, 0, 0x45, 0x23, 0x81, 0x7f, 0, 0, 0x80, 0xff];
+    let length: int32 = count * 4;
+    let source = Bytes.New(1 + length);
+    let dest = Bytes.New(21);
+    let exact = Bytes.New(3 + length);
+    let unpack = Bytes.New(17);
+    let state = new TailOrder { step: 0 };
+    source[0] = 204;
+    exact[2] = 119;
+    for i in 0..length {
+        source[1 + i] = words[i];
+    }
+    for i in 0..21 {
+        dest[i] = 165;
+    }
+
+    let v = Simd.LoadFloat32Tail(
+        buffer_arg(state, 0, source), scalar_arg(state, 1, 1), scalar_arg(state, 2, count)
+    );
+    if (length != 0) {
+        source[1] = 199;
+    }
+    Simd.StoreFloat32Tail(
+        buffer_arg(state, 3, dest), scalar_arg(state, 4, 3), scalar_arg(state, 5, count), vector_arg(state, 6, v)
+    );
+    Simd.StoreFloat32Tail(exact, 3, count, v);
+    Simd.StoreFloat32(unpack, 1, v);
+    AssertEq(state.step, 7);
+    AssertEq(source[0], 204);
+    AssertEq(exact[2], 119);
+    for i in 0..21 {
+        if (i < 3 || i >= 3 + length) {
+            AssertEq(dest[i], 165);
+        } else {
+            AssertEq(dest[i], words[i - 3]);
+            AssertEq(exact[i], words[i - 3]);
+        }
+    }
+    for i in 0..16 {
+        if (i < length) {
+            AssertEq(unpack[i + 1], words[i]);
+        } else {
+            AssertEq(unpack[i + 1], 0);
+        }
+    }
+
+    if (count == 2) {
+        let doubled = Simd.AddFloat32(v, v);
+        AssertEq(Math.Float32ToBits(Simd.LaneFloat32(doubled, 0)), 0x8000_0000);
+        AssertEq(Math.Float32ToBits(Simd.LaneFloat32(doubled, 1)), 2);
+    }
+    Io.Println(count);
+    Io.Println(raw_word(unpack, 1));
+    Io.Println(raw_word(unpack, 5));
+    Io.Println(raw_word(unpack, 9));
+    Io.Println(raw_word(unpack, 13));
+}
+
+fn main() {
+    let empty = Bytes.New(0);
+    let zero = Simd.LoadFloat32Tail(empty, 0, 0);
+    Simd.StoreFloat32Tail(empty, 0, 0, zero);
+    AssertEq(empty.Len(), 0);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(zero, 3)), 0);
+    exercise_tail(0);
+    exercise_tail(1);
+    exercise_tail(2);
+    exercise_tail(3);
+    exercise_tail(4);
+}

@@ -115,6 +115,8 @@ pub enum SimdOp {
     Store,
     LoadFloat32,
     StoreFloat32,
+    LoadFloat32Tail,
+    StoreFloat32Tail,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -144,6 +146,7 @@ pub enum SimdEffect {
 
 impl SimdOp {
     pub const MODULE: &'static str = "Simd";
+    pub const FLOAT32_TAIL_MAX: u8 = 4;
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -167,6 +170,8 @@ impl SimdOp {
             Self::Store => "Simd.Store",
             Self::LoadFloat32 => "Simd.LoadFloat32",
             Self::StoreFloat32 => "Simd.StoreFloat32",
+            Self::LoadFloat32Tail => "Simd.LoadFloat32Tail",
+            Self::StoreFloat32Tail => "Simd.StoreFloat32Tail",
         }
     }
 
@@ -192,18 +197,26 @@ impl SimdOp {
             Self::Store => "simd.store",
             Self::LoadFloat32 => "simd.load_f32",
             Self::StoreFloat32 => "simd.store_f32",
+            Self::LoadFloat32Tail => "simd.load_f32_tail",
+            Self::StoreFloat32Tail => "simd.store_f32_tail",
         }
+    }
+
+    /// An explicit prefix window has one additional, dynamic lane count.
+    pub const fn is_float32_tail(self) -> bool {
+        matches!(self, Self::LoadFloat32Tail | Self::StoreFloat32Tail)
     }
 
     pub const fn memory(self) -> Option<SimdMemory> {
         let element = match self {
             Self::Load | Self::Store => SimdElement::Int32,
-            Self::LoadFloat32 | Self::StoreFloat32 => SimdElement::Float32,
+            Self::LoadFloat32 | Self::StoreFloat32
+            | Self::LoadFloat32Tail | Self::StoreFloat32Tail => SimdElement::Float32,
             _ => return None,
         };
         Some(SimdMemory {
             element,
-            writes: matches!(self, Self::Store | Self::StoreFloat32),
+            writes: matches!(self, Self::Store | Self::StoreFloat32 | Self::StoreFloat32Tail),
         })
     }
 
@@ -230,7 +243,8 @@ impl SimdOp {
 
     /// These slices do not extend annotation or scoped task proofs.
     pub(crate) const fn ordinary_value_only(self) -> bool {
-        matches!(self, Self::LessFloat32 | Self::SelectFloat32) || self.integer_mask_pipeline()
+        matches!(self, Self::LessFloat32 | Self::SelectFloat32)
+            || self.integer_mask_pipeline() || self.is_float32_tail()
     }
 
     /// Source signature, including the compile-time lane operand.
@@ -251,6 +265,8 @@ impl SimdOp {
         const LOAD: &[Type] = &[Type::Bytes, I];
         const STORE: &[Type] = &[Type::Bytes, I, V];
         const STORE_FLOAT: &[Type] = &[Type::Bytes, I, VF];
+        const LOAD_TAIL: &[Type] = &[Type::Bytes, I, I];
+        const STORE_TAIL: &[Type] = &[Type::Bytes, I, I, VF];
         match self {
             Self::Int32x4 => (CONSTRUCT, V),
             Self::Float32x4 => (FLOAT_CONSTRUCT, VF),
@@ -267,6 +283,8 @@ impl SimdOp {
             Self::Store => (STORE, Type::Void),
             Self::LoadFloat32 => (LOAD, VF),
             Self::StoreFloat32 => (STORE_FLOAT, Type::Void),
+            Self::LoadFloat32Tail => (LOAD_TAIL, VF),
+            Self::StoreFloat32Tail => (STORE_TAIL, Type::Void),
         }
     }
 
@@ -296,6 +314,8 @@ impl SimdOp {
             Self::Store,
             Self::LoadFloat32,
             Self::StoreFloat32,
+            Self::LoadFloat32Tail,
+            Self::StoreFloat32Tail,
         ]
         .into_iter()
         .find(|op| op.name() == name);
