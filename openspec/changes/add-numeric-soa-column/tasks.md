@@ -5,9 +5,11 @@
 
 ## 2. Focused Windows verification
 
-- [ ] Check registry/catalog consistency and both profile outcomes, including Math denial under a package alias.
-- [ ] Check the scoped Wang suite, exact VM, source-absent ABI2 and self-linked Win64 outputs, and read-only formatting.
-- [ ] Validate only this change and the soa spec; record actual artifact and output hashes before claiming backend support.
+- [x] Check registry/catalog consistency and both profile outcomes, including Math denial under a package alias.
+- [x] Check the scoped Wang suite, exact VM, source-absent ABI2 and self-linked Win64 outputs, and read-only formatting.
+- [x] Validate only this change and the soa spec; record actual artifact and output hashes before claiming backend support.
+
+See [actual Windows evidence and the original wrapper status](verification.md). The commands below are a standalone reproduction, not a second run.
 
 ### Reproduction
 
