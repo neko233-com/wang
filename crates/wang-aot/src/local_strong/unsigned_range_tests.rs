@@ -59,6 +59,51 @@ fn unsigned_owner_range_emits_actual_unsigned_cursor_and_exact_bool_argument() {
 
     let build = in_memory_build(SOURCE);
     let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    // Every reachable input must carry the same original SSA word. A loop
+    // phi may carry itself, but no cycle qualifies without an anchored input.
+    fn only_anchored_origin(func: &Function, cfg: &ControlFlowGraph, dom: &DominatorTree,
+        value: Value, expected: Value) -> bool
+    {
+        let dfg = &func.dfg;
+        let expected = dfg.resolve_aliases(expected);
+        let mut pending = vec![value];
+        let mut seen = HashSet::new();
+        let mut edges = Vec::new();
+        while let Some(value) = pending.pop() {
+            let value = dfg.resolve_aliases(value);
+            if !seen.insert(value) || value == expected { continue; }
+            let ValueDef::Param(block, ordinal) = dfg.value_def(value) else { return false; };
+            if !dom.is_reachable(block) { return false; }
+            let mut has_predecessor = false;
+            for pred in cfg.pred_iter(block).filter(|p| dom.is_reachable(p.block)) {
+                let mut has_edge = false;
+                for target in dfg.insts[pred.inst]
+                    .branch_destination(&dfg.jump_tables, &dfg.exception_tables)
+                {
+                    if target.block(&dfg.value_lists) != block { continue; }
+                    let Some(BlockArg::Value(incoming)) = target.args(&dfg.value_lists).nth(ordinal)
+                        else { return false; };
+                    let incoming = dfg.resolve_aliases(incoming);
+                    edges.push((value, incoming));
+                    pending.push(incoming);
+                    has_edge = true;
+                }
+                if !has_edge { return false; }
+                has_predecessor = true;
+            }
+            if !has_predecessor { return false; }
+        }
+
+        let mut anchored = HashSet::from([expected]);
+        loop {
+            let prior = anchored.len();
+            for &(value, incoming) in &edges {
+                if anchored.contains(&incoming) { anchored.insert(value); }
+            }
+            if anchored.len() == prior { return seen.is_subset(&anchored); }
+        }
+    }
+
     let runtime_id = |compiler: &AotCompiler<'_>, id| match id {
         RuntimeId::Slot(slot) => compiler.runtime.imports[slot].bound.unwrap().as_u32(),
         RuntimeId::Bound(id) => id.as_u32(),
@@ -149,7 +194,11 @@ fn unsigned_owner_range_emits_actual_unsigned_cursor_and_exact_bool_argument() {
         let cmp = def(*boolean);
         assert_eq!(dfg.insts[cmp].cond_code(), Some(cmp_kind));
         let expected = if cursor_first { [cursor, *threshold] } else { [*threshold, cursor] };
-        assert_eq!(dfg.inst_args(cmp).iter().map(|v| dfg.resolve_aliases(*v)).collect::<Vec<_>>(), expected);
+        let [left, right] = dfg.inst_args(cmp) else { panic!("{name}: two comparison operands"); };
+        for (arg, origin) in [*left, *right].into_iter().zip(expected) {
+            assert!(only_anchored_origin(&func, &cfg, &dom, arg, origin),
+                "{name}: comparison input {arg} does not have sole SSA origin {origin}");
+        }
 
         let poll_branch = func.layout.last_inst(block_of(poll)).unwrap();
         let flag = def(dfg.inst_args(poll_branch)[0]);
