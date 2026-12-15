@@ -7,6 +7,13 @@
 #error "checked FS startup requires the exclusive private entry selector"
 #endif
 
+/* Source identity only: a strong, uncalled text symbol, never a grant.
+ * The paired linker also pins the independently measured object bytes. */
+#ifndef WANG_FS_ROOT_INPUT_MARKER
+#error "private FS entry requires the exact source/selector marker"
+#endif
+void WANG_FS_ROOT_INPUT_MARKER(void) {}
+
 extern const FsRootProgramV1 wang_fs_root_image_v1;
 
 /* Process-lifetime, sole root thread. A task failure is NOT an error of

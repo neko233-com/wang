@@ -12,6 +12,8 @@ use std::path::Path;
 
 use crate::AotError;
 
+#[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+mod checked_fs;
 mod reach;
 mod relocations;
 

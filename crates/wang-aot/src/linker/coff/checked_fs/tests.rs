@@ -1,0 +1,69 @@
+use super::*;
+use std::{env, fs, path::PathBuf};
+use wang_core::driver::build_native_source;
+
+#[test]
+fn fs_root_pair_binds_the_selected_manifest() {
+    let marker = assets::entry_marker();
+    assert!(marker.starts_with("wang_fs_root_input_v1_"));
+    assert_eq!(marker.len(), "wang_fs_root_input_v1_".len() + 64);
+    println!("FS-ENTRY-MARKER={marker}");
+
+    // Same bytes do not make slot order interchangeable. A link
+    // receipt is not the digest of an unordered object set.
+    let data = include_bytes!("../../../chkstk.asm");
+    let mut a = Sha256::new();
+    let mut b = Sha256::new();
+    for i in [FS, STACK] { assets::bind(&mut a, ROLES[i], data); }
+    for i in [STACK, FS] { assets::bind(&mut b, ROLES[i], data); }
+    assert_ne!(a.finalize(), b.finalize());
+}
+
+fn pin(key: &str) -> Hash {
+    let hex = env::var(key).expect("private receipt missing");
+    assert!(hex.len() == 64 && hex.bytes().all(|v| v.is_ascii_hexdigit()));
+    std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+}
+
+// Explicitly authorized self-link only. The harness supplies a fresh
+// independent directory and trusted expected build hashes. No asset
+// discovery, process creation, C compiler, image execution or cache I/O.
+#[test]
+#[ignore = "requires the private ENTRY and stack build receipts"]
+fn fs_root_pair_link_checked_source() {
+    let dir = PathBuf::from(env::var_os("WANG_FS_ROOT_TRIAL").expect("missing private input"));
+    assert!(dir.is_absolute() && dir.is_dir());
+    let pins = Pins {
+        entry: pin("WANG_FS_ROOT_TRIAL_FS_SHA"),
+        stack: pin("WANG_FS_ROOT_TRIAL_STACK_SHA"),
+    };
+    let project = dir.join("input");
+    let source = build_native_source(&project, None).expect("checked Wang source");
+    let bytes = ["entry.obj", "stack.obj", "types.obj", "sync.obj", "log.obj"]
+        .map(|file| fs::read(dir.join(file)).expect("missing private object"));
+    let inputs = bytes.each_ref().map(Vec::as_slice);
+    // A mismatch must reject before the linker is reachable, using the
+    // real, otherwise authorized inputs rather than hand-built COFF.
+    let mut mismatched = inputs;
+    mismatched.swap(SYNC - 1, LOG - 1);
+    let err = assets::authenticate(&pins, mismatched, &mut Sha256::new()).unwrap_err();
+    assert_eq!(err, "wrong sync bytes for checked FS");
+    let verified = pair(&source, None, &pins, inputs).expect("checked FS pre-link proof");
+    assert!(verified.cache.is_none());
+    let ev = &verified.closure;
+    assert!(!ev.retained.is_empty());
+    assert!(ev.externals.contains("ExitProcess"));
+    assert!(ev.code_edges.iter().all(|n| ev.entries.contains(n)
+        || matches!(n.as_str(), "__chkstk" | "_chkstk")));
+    println!("FS-ENTRY-MARKER={}", assets::entry_marker());
+    println!("FS-GENERATED={:x}", Sha256::digest(&verified.code));
+    print!("FS-LINK-INPUT=");
+    for b in verified.digest.0 { print!("{b:02x}"); }
+    println!();
+    println!("FS-CLOSURE={ev:?}");
+    let expected = ev.entries.clone();
+    let path = dir.join("checked.exe");
+    let result = verified.link(&path).expect("same-byte self-link");
+    assert_eq!(result.kept_entries, expected);
+    println!("FS-PE={:x}", Sha256::digest(fs::read(path).unwrap()));
+}

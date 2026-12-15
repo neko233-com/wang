@@ -120,6 +120,27 @@ impl<'a> Selected<'a> {
         Ok(Self { compiler, proof })
     }
 
+    // Only the private COFF gate can ask for this domain. Do not take
+    // a caller-built tree alongside a different source fingerprint.
+    #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn from_source(
+        source: &'a wang_core::driver::CheckedNativeSource,
+        cache: Option<&NativeObjectCache>,
+        mut field: impl FnMut(&[u8]),
+    ) -> Result<(Self, Option<[u8; 32]>), String> {
+        let selected = Self::prepare(source.build())?;
+        // The prepared compiler has removed its compat root. Bind the
+        // selected role graph + exact image bytes, not the old compat tag.
+        let compiler_key = cache.map(|cache| {
+            crate::native_cache::key(crate::native_cache::store(cache), source, &selected.compiler)
+        });
+        field(source.fingerprint());
+        field(selected.proof.entry.as_bytes());
+        field(selected.proof.worker.as_bytes());
+        field(&selected.proof.record());
+        Ok((selected, compiler_key))
+    }
+
     #[allow(dead_code)] // Produces an unlinked object only.
     pub(crate) fn emit(self) -> Result<Vec<u8>, String> {
         let Self { mut compiler, proof } = self;
