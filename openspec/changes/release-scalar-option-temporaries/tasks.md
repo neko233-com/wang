@@ -6,6 +6,6 @@
 
 ## 2. Focused checks
 
-- [ ] 2.1 Run only the three new core proof tests.
-- [ ] 2.2 Check the ordinary source, isolated archive and Windows x64 executable against the same output and ownership assertions.
-- [ ] 2.3 Validate this change and the ownership-memory specification in strict mode.
+- [x] 2.1 Run only the three new core proof tests.
+- [x] 2.2 Check the ordinary source, isolated archive and Windows x64 executable against the same output and ownership assertions.
+- [x] 2.3 Validate this change and the ownership-memory specification in strict mode.
