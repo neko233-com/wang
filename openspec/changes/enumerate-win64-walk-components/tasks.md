@@ -7,6 +7,8 @@
 
 ## 2. Focused Windows verification
 
-- [ ] 2.1 Check the input marker and candidate private Types with unchanged companions and one default CLI.
-- [ ] 2.2 Verify VM and strict native tests, then compare the same independent tree via source, an isolated source-absent ABI 2 run and the actual self-linked PE; exercise the source-report script.
-- [ ] 2.3 Record targeted formatting, change and specification checks, child cleanup, measured artifacts and exclusions.
+- [x] 2.1 Check the input marker and candidate private Types with unchanged companions and one default CLI.
+- [x] 2.2 Verify VM and strict native tests, then compare the same independent tree via source, an isolated source-absent ABI 2 run and the actual self-linked PE; exercise the source-report script.
+- [x] 2.3 Record targeted formatting, change and specification checks, child cleanup, measured artifacts and exclusions.
+
+[Results and limitations](verification.md)
