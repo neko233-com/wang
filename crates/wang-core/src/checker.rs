@@ -771,7 +771,7 @@ struct Checker {
     packed_lists: crate::ir::PackedLists,
     packed_function: Option<String>,
     packed_region: Option<Span>,
-    packed_borrow: Option<ExprId>,
+    packed_borrow: Option<crate::ir::PackedLoan>,
     payload_function: bool,
     payload_non_file_modules: HashSet<usize>,
     packed_declared: bool,
@@ -2153,7 +2153,7 @@ impl Checker {
                 init,
                 span,
             } => {
-                if self.check_packed_read_place(name, *mutable, ty.as_ref(), init, *span) {
+                if self.check_packed_span_place(name, *mutable, ty.as_ref(), init, *span) {
                     return;
                 }
                 if self.check_list_place(name, *mutable, ty.as_ref(), init, *span) {
@@ -3644,7 +3644,7 @@ impl Checker {
     // ------------------------------------------------------------------
 
     fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Type>) -> Type {
-        if let Some(result) = self.check_packed_read_call(call, callee, args) {
+        if let Some(result) = self.check_packed_span_call(call, callee, args) {
             return result;
         }
         if let Some(result) = self.check_list_operation(call, callee, args) {

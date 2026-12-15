@@ -103,7 +103,7 @@ impl Checker {
                 "packed lists only support Len, Capacity, Get, Set and TryPush");
             return Some(Type::Error);
         };
-        if self.forbid_packed_loan_write(binding, op, call.span) {
+        if self.forbid_packed_owner_operation(binding, op, call.span) {
             return Some(Type::Error);
         }
         let (params, output) = op.signature();

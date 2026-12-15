@@ -96,7 +96,7 @@ pub(crate) struct PackedLists {
     pub bindings: HashMap<ExprId, ExprId>,
     pub methods: HashMap<ExprId, PackedUse>,
     pub views: HashMap<ExprId, super::PackedView>,
-    pub reads: HashMap<ExprId, super::PackedReadSite>,
+    pub span_calls: HashMap<ExprId, super::PackedSpanSite>,
 }
 
 impl PackedLists {

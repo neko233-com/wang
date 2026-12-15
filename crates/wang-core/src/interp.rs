@@ -1564,7 +1564,7 @@ impl<H: Host> Vm<H> {
         if push_scope {
             scopes.push(HashMap::new());
         }
-        let prior_read = self.packed_read_state();
+        let prior_loan = self.packed_loan_state();
         let result = (|| {
             for instruction in block.executable_prefix() {
                 self.check_cancelled(module, block.span)?;
@@ -1576,7 +1576,7 @@ impl<H: Host> Vm<H> {
             }
             Ok(Flow::Normal)
         })();
-        self.restore_packed_read(prior_read);
+        self.restore_packed_loan(prior_loan);
         if push_scope {
             scopes.pop();
         }
@@ -1642,10 +1642,10 @@ impl<H: Host> Vm<H> {
             Statement::Bind { name, init } => {
                 let project = self.project.as_deref()
                     .ok_or_else(|| RuntimeError::new(module, init.span, "missing checked binding project"))?;
-                if let Some(plan) = crate::ir::packed_read_binding(project, module, init)
+                if let Some(plan) = crate::ir::packed_span_binding(project, module, init)
                     .map_err(|e| RuntimeError::new(module, init.span, e))?
                 {
-                    self.bind_packed_read(module, scopes, plan, init.span)?;
+                    self.bind_packed_span(module, scopes, plan, init.span)?;
                     return Ok(Flow::Normal);
                 }
                 if let Some(plan) = crate::ir::packed_binding(project, module, init)
@@ -2472,10 +2472,10 @@ impl<H: Host> Vm<H> {
         expr: &Expr,
     ) -> Result<Value, RuntimeError> {
         if let Some(project) = self.project.as_deref() {
-            if let Some(plan) = crate::ir::packed_read_call(project, module, expr)
+            if let Some(plan) = crate::ir::packed_span_call(project, module, expr)
                 .map_err(|e| RuntimeError::new(module, expr.span, e))?
             {
-                return self.eval_packed_read(module, scopes, plan, expr.span);
+                return self.eval_packed_span(module, scopes, plan, expr.span);
             }
             if let Some(plan) = crate::ir::packed_call(project, module, expr)
                 .map_err(|e| RuntimeError::new(module, expr.span, e))?
@@ -3004,7 +3004,7 @@ fn checked_any_cast(
         Type::MemView => matches!(value, Value::MemView(_)),
         Type::Ptr => matches!(value, Value::Ptr(_)),
         Type::Array(_) => matches!(value, Value::Array(_)),
-        Type::FixedFieldArray(_) | Type::PackedFloat32List | Type::PackedFloat32Read => false, // no standalone runtime value
+        Type::FixedFieldArray(_) | Type::PackedFloat32List | Type::PackedFloat32Read | Type::PackedFloat32Write => false, // no standalone runtime value
         Type::List(_) | Type::ReadOnlyList(_) => {
             matches!(value, Value::List(_) | Value::Array(_))
         }
@@ -3145,7 +3145,7 @@ fn unpack_record_part(slot: crate::layout::ValueSlot, bits: &[u32; 4]) -> Option
 
 fn default_value(ty: &Type) -> Value {
     match ty {
-        Type::Void | Type::InlineSum(_) | Type::FixedFieldArray(_) | Type::PackedFloat32List | Type::PackedFloat32Read => Value::Void, // no first-class default
+        Type::Void | Type::InlineSum(_) | Type::FixedFieldArray(_) | Type::PackedFloat32List | Type::PackedFloat32Read | Type::PackedFloat32Write => Value::Void, // no first-class default
         Type::Bool => Value::Bool(false),
         Type::Int(t) => Value::Int(t.wrap(0)),
         Type::Int32x4 => Value::Int32x4(Int32x4::default()),

@@ -1,0 +1,74 @@
+fn index_once(trace: List<int32>, stage: int32, value: int32) -> int32 {
+    trace.Push(stage);
+    return value;
+}
+
+fn value_once(trace: List<int32>, stage: int32, value: float32) -> float32 {
+    trace.Push(stage);
+    return value;
+}
+
+fn independent(value: float32) -> float32 {
+    let scratch: PackedList<float32> = List.NewPackedFloat32(0);
+    Assert(scratch.TryPush(1.0));
+    {
+        let edit: PackedWrite<float32> = scratch.WriteSpan(0, 1);
+        edit.Set(0, value);
+        return edit.Get(0);
+    }
+}
+
+fn main() {
+    let samples: PackedList<float32> = List.NewPackedFloat32(5);
+    let alias = samples;
+    Assert(samples.TryPush(2.0));
+    Assert(samples.TryPush(3.0));
+    Assert(samples.TryPush(4.0));
+    Assert(samples.TryPush(5.0));
+    Assert(samples.TryPush(6.0));
+    let trace: List<int32> = List.New();
+    {
+        let edit: PackedWrite<float32> = alias.WriteSpan(index_once(trace, 1, 1), index_once(trace, 2, 3));
+        edit.Set(index_once(trace, 3, 0), value_once(trace, 4, Math.Float32FromBits(2147483648)));
+        edit.Set(index_once(trace, 5, 1), value_once(trace, 6, Math.Float32FromBits(1)));
+        {
+            edit.Set(index_once(trace, 7, 2), value_once(trace, 8, independent(Math.Float32FromBits(4290847557))));
+        }
+        Io.Println(edit.Len());
+        Io.Println(Math.Float32ToBits(edit.Get(0)));
+        Io.Println(Math.Float32ToBits(edit.Get(1)));
+        Io.Println(Math.Float32ToBits(edit.Get(2)));
+    }
+    {
+        let empty: PackedWrite<float32> = samples.WriteSpan(alias.Len(), 0);
+        Io.Println(empty.Len());
+    }
+    Io.Println(Math.Float32ToBits(alias.Get(0)));
+    Io.Println(Math.Float32ToBits(samples.Get(4)));
+    Io.Println(alias.Len());
+    Io.Println(samples.Capacity());
+    Assert(alias.TryPush(-9.0));
+    var step: int32 = 0;
+    while (step < 3) {
+        step += 1;
+        let tail: PackedWrite<float32> = alias.WriteSpan(samples.Len() - 1, 1);
+        Io.Println(Math.Float32ToBits(tail.Get(0)));
+        if (step == 1) {
+            tail.Set(0, 7.0);
+            continue;
+        }
+        tail.Set(0, 8.0);
+        break;
+    }
+    {
+        let read: PackedRead<float32> = samples.ReadSpan(5, 1);
+        Io.Println(Math.Float32ToBits(read.Get(0)));
+        Io.Println(alias.Len());
+    }
+    Io.Println(samples.Capacity());
+    var i: int32 = 0;
+    while (i < trace.Len()) {
+        Io.Println(trace.Get(i));
+        i += 1;
+    }
+}

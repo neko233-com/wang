@@ -419,6 +419,8 @@ pub enum Type {
     PackedFloat32List,
     /// A protected local range of one packed owner; has no value carrier.
     PackedFloat32Read,
+    /// An exclusive local range of one packed owner; has no value carrier.
+    PackedFloat32Write,
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Set(Box<Type>),
@@ -637,6 +639,7 @@ impl Type {
             ),
             PackedFloat32List => "packed-list<float32>".into(),
             PackedFloat32Read => "packed-read<float32>".into(),
+            PackedFloat32Write => "packed-write<float32>".into(),
             List(t) => unary("list", t),
             Set(t) => unary("set", t),
             Queue(t) => unary("queue", t),
@@ -706,6 +709,7 @@ impl fmt::Display for Type {
             Type::FixedFieldArray(shape) => write!(f, "[{}; {}]", shape.element.ty(), shape.count()),
             Type::PackedFloat32List => write!(f, "PackedList<float32>"),
             Type::PackedFloat32Read => write!(f, "PackedRead<float32>"),
+            Type::PackedFloat32Write => write!(f, "PackedWrite<float32>"),
             Type::List(inner) => write!(f, "List<{}>", inner),
             Type::Map(key, value) => write!(f, "Map<{}, {}>", key, value),
             Type::Set(inner) => write!(f, "Set<{}>", inner),
