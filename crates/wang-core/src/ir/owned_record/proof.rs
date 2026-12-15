@@ -231,9 +231,12 @@ impl Scan {
                             return self.projection(p, receiver, true);
                         }
                         CallTarget::Function { module, name, .. } | CallTarget::Extension { module, name, .. }
-                        | CallTarget::ReadWindow { module, reader: name } => Some(format!("m{module}::{name}")),
+                        | CallTarget::ReadWindow { module, reader: name }
+                        | CallTarget::WriteWindow { module, writer: name } => Some(format!("m{module}::{name}")),
                         CallTarget::UserMethod { key, .. } => Some(key.to_string()),
-                        _ => None,
+                        CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. }
+                        | CallTarget::Simd(_) | CallTarget::InlineSum { .. }
+                        | CallTarget::PayloadCase(_) | CallTarget::InterfaceMethod { .. } => None,
                     };
                     if let Some(key) = target {
                         self.calls.entry(self.function.clone()).or_default().push(key);

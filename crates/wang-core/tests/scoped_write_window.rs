@@ -121,12 +121,15 @@ fn write_window_checks_dead_code_aliases_stores_and_every_operand() {
         "let child = w.Sub(0,1);",
         "w.Set(0, helper(w));",
         "w[0] = other;",
+        "w.Set(0, separate[0]);",
+        "separate[0] = w[0];",
         "if (false) { w.Set(other, 0); }",
         "if (false) { helper(w); }",
         "wang func background(w);",
     ] {
         let source = format!(r#"
             var other: int32 = 0;
+            var separate: byte[] = b"z";
             var saved: memview = b"s".View();
             fn helper(x: memview) -> int32 {{ return x.Len(); }}
             fn background(x: memview) {{}}
@@ -135,4 +138,23 @@ fn write_window_checks_dead_code_aliases_stores_and_every_operand() {
         "#);
         reject(&source, "E_WRITE_WINDOW_WRITER", None);
     }
+}
+
+#[test]
+fn write_window_is_a_real_edge_in_the_owning_record_check() {
+    // Only checked source. Neither a worker nor a callback is launched here.
+    let decl = "struct packet { n: uint32; v: Arc<int64>; }";
+    let init = "let p = new packet { n: 1, v: Arc.New(4000000000) };";
+    let caller = r#"let owner=b"x"; Bytes.WithWriteWindow(owner,0,1,edit);"#;
+    checked(&format!("{decl} {EDIT} fn main() {{ {init} {caller} }}")).unwrap();
+
+    // The same local inside a writer is forbidden by its effect proof.
+    // With a worker root the earlier record-placement pass must also see the
+    // edge, although there is no first-class function reference to edit.
+    let writer = format!("fn edit(var w: memview) -> int32 {{ {init} return w[0]; }}");
+    reject(&format!("{decl} {writer} fn main() {{ {caller} }}"),
+        "E_WRITE_WINDOW_WRITER", None);
+    reject(&format!("{decl} {writer} fn worker() {{ {caller} }}
+        fn main() {{ let task = Task.Launch(worker); Assert(task.Join()); }}"),
+        "E_OWNED_RECORD", None);
 }
