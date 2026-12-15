@@ -45,6 +45,25 @@ fn main() {
 
 `start` 和 `count` 是两个 `int32` 元素数，不是字节。按从左到右各求值一次；求完后须同时满足 `0 <= start <= samples.Len()` 和 `0 <= count <= samples.Len() - start`。可在末尾申请零长度；读取只通过相对下标 `Get`，合法范围为 `0 <= index < rows.Len()`。Get 返回普通浮点值，不返回引用。
 
-同一所有者一次只允许一个活跃只读区间；块内通过原名或任一列表别名调用 `Set` 或 `TryPush` 都被拒绝，即使不需要扩容。离开块（含 `break`、`continue` 和返回）后才可改动该列表；没有可保留到后续扩容的指针。这不是可传递值，不能作为参数、返回、装箱、另起任务或转换为 bytes/memview，也不能给区间本身起别名。普通独立函数创建自己的列表不受调用者区间影响。当前只支持这一种不可写的局部区间，不表示通用借用或跨平台验收。
+同一所有者一次只允许一个活跃只读区间；块内通过原名或任一列表别名调用 `Set` 或 `TryPush` 都被拒绝，即使不需要扩容。离开块（含 `break`、`continue` 和返回）后才可改动该列表；没有可保留到后续扩容的指针。这不是可传递值，不能作为参数、返回、装箱、另起任务或转换为 bytes/memview，也不能给区间本身起别名。普通独立函数创建自己的列表不受调用者区间影响。这种只读区间不表示通用借用或跨平台验收。
 
 见[正常样本](../tests/fixtures/packed-float32-read-span.wang)及[验证方案](../openspec/changes/add-checked-packed-read-spans/validation.md)。
+
+## 作用域内独占编辑
+
+已有局部列表时，可在嵌套块中独占一段现有元素，不复制行，也不创建可逃逸的地址：
+
+```wang
+{
+    let edit: PackedWrite<float32> = samples.WriteSpan(1, 2);
+    let before = edit.Get(0);
+    edit.Set(0, before * 2.0);
+}
+Io.Println(samples.Get(1));
+```
+
+`WriteSpan(start, count)` 的单位、顺序和范围与 `ReadSpan` 相同：先各求值一次，再按当前长度检查区间。零长度只允许 `Len()` 等合法的无访问用法；`Get` / `Set` 对它报告越界。独占期间只能通过该窗口使用 `Len()`、`Get(index: int32)` 和 `Set(index: int32, value: float32)`。通过原列表或任一别名读写、读长度/容量、扩容或再借都在检查时被拒绝。只读区间仍允许原列表的 `Len`、`Capacity`、`Get`。
+
+`Set` 先从左到右各求值一次，再验证窗口相对下标，只在成功后以现有 binary32 数字语义写一个槽；不会改长度、容量或范围外的值。已经发生的实参效果不回滚。退出词法块即结束该次独占，先前成功写入保留；也适用于循环跳转与提前返回。窗口本身不支持起别名、传参、存入容器、装箱、异步、反射或取得原始地址；没有通用视图 ABI，也不承诺通用借用或其他平台已验。
+
+见[正常样本](../tests/fixtures/packed-float32-write-span.wang)及[待验方案](../openspec/changes/add-exclusive-packed-write-spans/validation.md)。

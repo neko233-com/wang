@@ -1,19 +1,18 @@
 //! Stable private owner per invocation. A lexical alias resolves to its
 //! declaration ID; it cannot keep a Vec pointer, borrow or storage alive.
 use super::*;
-use crate::ir::{PackedBinding, PackedCall, PackedF32, PackedOp, PackedReadBinding, PackedReadCall,
-    PackedReadOp, PackedReadWindow, PACKED_CAP_ERROR, PACKED_READ_BOUNDS, PACKED_READ_INDEX,
-    PACKED_ROW_ERROR};
+use crate::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedReadWindow,
+    PackedSpanBinding, PackedSpanCall, PACKED_CAP_ERROR, PACKED_ROW_ERROR};
 
 #[derive(Clone, Copy)]
-pub(super) struct Read {
-    view: ExprId,
+pub(super) struct Loan {
+    identity: PackedLoan,
     range: PackedReadWindow,
 }
 
 pub(super) struct Owner {
     declaration: ExprId,
-    read: Option<Read>,
+    loan: Option<Loan>,
     storage: Rc<std::cell::RefCell<Vec<u8>>>,
 }
 
@@ -26,7 +25,7 @@ impl Owner {
         // Use the VM's usual heap accounting without publishing a byte
         // value in the Wang scope or allocating an object for each lane.
         let Value::Bytes(storage) = Value::bytes(data) else { unreachable!() };
-        Some(Self { declaration, read: None, storage })
+        Some(Self { declaration, loan: None, storage })
     }
 }
 
@@ -75,57 +74,76 @@ impl<H: Host> Vm<H> {
         Ok(())
     }
 
-    pub(super) fn packed_read_state(&self) -> Option<Read> {
-        self.packed_list.as_ref().and_then(|owner| owner.read)
+    pub(super) fn packed_loan_state(&self) -> Option<Loan> {
+        self.packed_list.as_ref().and_then(|owner| owner.loan)
     }
 
-    pub(super) fn restore_packed_read(&mut self, previous: Option<Read>) {
+    pub(super) fn restore_packed_loan(&mut self, previous: Option<Loan>) {
         if let Some(owner) = self.packed_list.as_mut() {
-            owner.read = previous;
+            owner.loan = previous.filter(|loan| loan.identity.owner == owner.declaration);
         }
     }
 
-    pub(super) fn bind_packed_read(
+    pub(super) fn bind_packed_span(
         &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>,
-        plan: PackedReadBinding<'_>, span: Span,
+        plan: PackedSpanBinding<'_>, span: Span,
     ) -> Result<(), RuntimeError> {
         let start = self.eval(module, scopes, plan.start)?;
         let count = self.eval(module, scopes, plan.count)?;
-        let invalid = || RuntimeError::new(module, span, "missing checked packed read owner");
+        let invalid = || RuntimeError::new(module, span, "missing checked packed span owner");
         let (Value::Int(start), Value::Int(count)) = (start, count) else {
             return Err(invalid());
         };
-        let owner = self.packed_list.as_mut().filter(|o| o.declaration == plan.owner && o.read.is_none())
-            .ok_or_else(invalid)?;
+        let owner = self.packed_list.as_mut()
+            .filter(|o| o.declaration == plan.loan.owner && o.loan.is_none()).ok_or_else(invalid)?;
         let len = {
             let data = owner.storage.try_borrow().map_err(|_| invalid())?;
             count_and_capacity(&data).ok_or_else(invalid)?.0
         };
         let range = PackedReadWindow::checked(len, start, count)
-            .ok_or_else(|| RuntimeError::new(module, span, PACKED_READ_BOUNDS))?;
-        owner.read = Some(Read { view: plan.view, range });
+            .ok_or_else(|| RuntimeError::new(module, span, plan.loan.mode.bounds_error()))?;
+        owner.loan = Some(Loan { identity: plan.loan, range });
         Ok(())
     }
 
-    pub(super) fn eval_packed_read(
+    pub(super) fn eval_packed_span(
         &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>,
-        plan: PackedReadCall<'_>, span: Span,
+        plan: PackedSpanCall<'_>, span: Span,
     ) -> Result<Value, RuntimeError> {
-        let index = plan.args.first().map(|arg| self.eval(module, scopes, arg)).transpose()?;
-        let invalid = || RuntimeError::new(module, span, "expired packed read span");
-        let owner = self.packed_list.as_ref().filter(|owner| owner.declaration == plan.owner)
+        let mut args = plan.args.iter();
+        let index = args.next().map(|arg| self.eval(module, scopes, arg)).transpose()?;
+        let value = args.next().map(|arg| self.eval(module, scopes, arg)).transpose()?;
+        let invalid = || RuntimeError::new(module, span, "expired or invalid checked packed span");
+        if args.next().is_some() || !plan.loan.mode.allows_span(plan.op) {
+            return Err(invalid());
+        }
+        let owner = self.packed_list.as_ref().filter(|owner| owner.declaration == plan.loan.owner)
             .ok_or_else(invalid)?;
-        let range = owner.read.filter(|window| window.view == plan.view).ok_or_else(invalid)?.range;
-        match (plan.op, index) {
-            (PackedReadOp::Len, None) => Ok(Value::Int(range.len())),
-            (PackedReadOp::Get, Some(Value::Int(index))) => {
-                let absolute = range.index(index)
-                    .ok_or_else(|| RuntimeError::new(module, span, PACKED_READ_INDEX))?;
+        let range = owner.loan.filter(|loan| loan.identity == plan.loan).ok_or_else(invalid)?.range;
+        let index_error = || RuntimeError::new(module, span, plan.loan.mode.index_error());
+        match (plan.op, index, value) {
+            (PackedOp::Len, None, None) => Ok(Value::Int(range.len())),
+            (PackedOp::Get, Some(Value::Int(index)), None) => {
+                let absolute = range.index(index).ok_or_else(index_error)?;
                 let data = owner.storage.try_borrow().map_err(|_| invalid())?;
+                if absolute >= count_and_capacity(&data).ok_or_else(invalid)?.0 {
+                    return Err(index_error());
+                }
                 let at = (PackedF32::HEADER + absolute * PackedF32::WIDTH) as usize;
                 let bytes = data.get(at..at + 4).ok_or_else(invalid)?;
                 let bits = u32::from_le_bytes(bytes.try_into().map_err(|_| invalid())?);
                 Ok(Value::Float(crate::builtins::numeric_f32_value(bits)))
+            }
+            (PackedOp::Set, Some(Value::Int(index)), Some(Value::Float(value))) => {
+                let absolute = range.index(index).ok_or_else(index_error)?;
+                let mut data = owner.storage.try_borrow_mut().map_err(|_| invalid())?;
+                if absolute >= count_and_capacity(&data).ok_or_else(invalid)?.0 {
+                    return Err(index_error());
+                }
+                let at = (PackedF32::HEADER + absolute * PackedF32::WIDTH) as usize;
+                let lane = data.get_mut(at..at + 4).ok_or_else(invalid)?;
+                lane.copy_from_slice(&crate::builtins::numeric_f32_bits(value).to_le_bytes());
+                Ok(Value::Void)
             }
             _ => Err(invalid()),
         }
@@ -144,8 +162,8 @@ impl<H: Host> Vm<H> {
         }
         let owner = self.packed_list.as_ref().filter(|o| o.declaration == plan.owner)
             .ok_or_else(invalid)?;
-        if owner.read.is_some() && matches!(plan.op, PackedOp::Set | PackedOp::TryPush) {
-            return Err(RuntimeError::new(module, span, "packed read span still live"));
+        if let Some(loan) = owner.loan.filter(|loan| loan.identity.conflicts_with_owner(plan.owner, plan.op)) {
+            return Err(RuntimeError::new(module, span, format!("{} still live", loan.identity.mode.label())));
         }
         let mut data = owner.storage.try_borrow_mut().map_err(|_| invalid())?;
         let (count, capacity) = count_and_capacity(&data).ok_or_else(invalid)?;
