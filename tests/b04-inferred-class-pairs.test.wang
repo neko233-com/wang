@@ -1,0 +1,68 @@
+class Entry<K, V> {
+    readonly payload: V;
+    readonly key: K;
+
+    fn GetKey() -> K {
+        return self.key;
+    }
+
+    fn GetPayload() -> V {
+        return self.payload;
+    }
+}
+
+fn record_key(trace: List<int>) -> int32 {
+    trace.Push(1);
+    return 41;
+}
+
+fn record_payload(trace: List<int>) -> bool {
+    trace.Push(2);
+    return false;
+}
+
+@test
+fn readonly_pairs_follow_declarations_and_keep_each_slot() {
+    let trace: List<int> = List.New();
+    let first = new Entry { key: record_key(trace), payload: record_payload(trace) };
+    let copy = first;
+    let again = new Entry { payload: true, key: 42 };
+    let swapped = new Entry { key: false, payload: 43 };
+    let equal_types = new Entry { key: 44, payload: 45 };
+    let signed: int8 = -128;
+    let unsigned: uint8 = 255;
+    let bytes_pair = new Entry { key: signed, payload: unsigned };
+    let named = new Entry { key: "wolf", payload: 1.25 };
+
+    AssertEq(trace.Len(), 2);
+    AssertEq(trace.Get(0), 2);
+    AssertEq(trace.Get(1), 1);
+    AssertEq(copy.GetKey(), 41);
+    AssertEq(first.payload, false);
+    AssertEq(again.key, 42);
+    AssertEq(again.GetPayload(), true);
+    AssertEq(swapped.GetKey(), false);
+    AssertEq(swapped.GetPayload(), 43);
+    AssertEq(equal_types.GetKey(), 44);
+    AssertEq(equal_types.GetPayload(), 45);
+    AssertEq(bytes_pair.GetKey(), signed);
+    AssertEq(bytes_pair.GetPayload(), unsigned);
+    AssertEq(named.GetKey(), "wolf");
+    AssertEq(named.GetPayload(), 1.25);
+
+    Io.Println(trace.Get(0));
+    Io.Println(trace.Get(1));
+    Io.Println(copy.GetKey());
+    Io.Println(copy.GetPayload());
+    Io.Println(swapped.GetPayload());
+    Io.Println(equal_types.GetKey());
+    Io.Println(equal_types.GetPayload());
+    Io.Println(bytes_pair.GetKey());
+    Io.Println(bytes_pair.GetPayload());
+    Io.Println(named.GetKey());
+    Io.Println(named.GetPayload());
+}
+
+fn main() {
+    readonly_pairs_follow_declarations_and_keep_each_slot();
+}

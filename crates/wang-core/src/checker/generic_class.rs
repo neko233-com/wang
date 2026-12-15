@@ -35,37 +35,57 @@ pub(super) struct ClassSpecialization {
 
 #[derive(Clone)]
 struct ClassTemplate {
-    field: String,
+    // Declaration order drives ConstructorPlan. The slot ordinal, not
+    // that order or the call site's spelling, indexes concrete_types.
+    fields: Vec<ClassField>,
+}
+
+#[derive(Clone)]
+struct ClassField {
+    name: String,
+    ordinal: usize,
     getter: Option<FnDecl>,
 }
 
 fn prove_template(decl: &StructDecl) -> Option<ClassTemplate> {
-    let [field] = decl.fields.as_slice() else { return None };
-    if decl.type_params.len() != 1 || !decl.annotations.is_empty()
-        || !decl.implements.is_empty() || !field.readonly || !field.annotations.is_empty()
-        || super::specialization::bare_slot(&decl.type_params, &field.ty) != Some(0)
+    let arity = decl.type_params.len();
+    if !(1..=2).contains(&arity) || decl.fields.len() != arity
+        || decl.methods.len() > arity || !decl.annotations.is_empty() || !decl.implements.is_empty()
     {
         return None;
     }
-    let getter = match decl.methods.as_slice() {
-        [] => None,
-        [method] if proves_getter(decl, &field.name, method) => Some(method.clone()),
-        _ => return None,
-    };
-    Some(ClassTemplate { field: field.name.clone(), getter })
-}
-
-fn proves_getter(decl: &StructDecl, field: &str, method: &FnDecl) -> bool {
-    if method.is_async || !method.type_params.is_empty() || !method.params.is_empty()
-        || !method.annotations.is_empty()
-        || method.ret.as_ref().and_then(|ret| super::specialization::bare_slot(&decl.type_params, ret)) != Some(0)
-    {
-        return false;
+    let mut fields: Vec<ClassField> = Vec::with_capacity(arity);
+    for field in &decl.fields {
+        let ordinal = super::specialization::bare_slot(&decl.type_params, &field.ty)?;
+        if !field.readonly || !field.annotations.is_empty()
+            || fields.iter().any(|prior| prior.name == field.name || prior.ordinal == ordinal)
+        {
+            return None;
+        }
+        fields.push(ClassField { name: field.name.clone(), ordinal, getter: None });
     }
-    let Some(body) = &method.body else { return false };
-    matches!(body.stmts.as_slice(), [Stmt::Return { value: Some(value), .. }]
-        if matches!(&value.kind, ExprKind::Field { base, name }
-            if name == field && matches!(&base.kind, ExprKind::Ident(id) if id == "self")))
+    for method in &decl.methods {
+        if method.is_async || !method.type_params.is_empty() || !method.params.is_empty()
+            || !method.annotations.is_empty()
+            || fields.iter().any(|field| field.getter.as_ref().is_some_and(|g| g.name == method.name))
+        {
+            return None;
+        }
+        // Prove the symbolic return slot before inference. Even if K and V
+        // happen to be int32 at this call, a V getter cannot return a K field.
+        let ordinal = super::specialization::bare_slot(&decl.type_params, method.ret.as_ref()?)?;
+        let field = fields.iter_mut().find(|field| field.ordinal == ordinal)?;
+        let [Stmt::Return { value: Some(value), .. }] = method.body.as_ref()?.stmts.as_slice() else {
+            return None;
+        };
+        if field.getter.is_some() || !matches!(&value.kind, ExprKind::Field { base, name }
+            if name == &field.name && matches!(&base.kind, ExprKind::Ident(id) if id == "self"))
+        {
+            return None;
+        }
+        field.getter = Some(method.clone());
+    }
+    Some(ClassTemplate { fields })
 }
 
 impl Checker {
@@ -78,14 +98,17 @@ impl Checker {
         for method in &decl.methods {
             if let Some(marker) = method.annotations.iter().find(|annotation| annotation.name == "Specialize") {
                 self.error_code(module, marker.span, "E_GENERIC_DECL",
-                    "@Specialize requires a non-generic receiver; inferred generic classes only support a direct getter");
+                    "@Specialize requires a non-generic receiver; inferred generic classes only support direct getters");
             }
         }
         let Some(template) = prove_template(decl) else { return };
         let def = self.structs.get_mut(key).expect("prefilled generic class");
-        def.fields = vec![(template.field.clone(),
-            Type::GenericSlot { declaration: key.to_owned(), ordinal: 0 }, Vec::new())];
-        def.readonly_fields = vec![template.field.clone()];
+        def.fields = template.fields.iter().map(|field| (
+            field.name.clone(),
+            Type::GenericSlot { declaration: key.to_owned(), ordinal: field.ordinal },
+            Vec::new(),
+        )).collect();
+        def.readonly_fields = template.fields.iter().map(|field| field.name.clone()).collect();
         self.class_specialization.templates.insert(key.to_owned(), template);
     }
 
@@ -117,34 +140,51 @@ impl Checker {
         }
         let Some(template) = self.class_specialization.templates.get(key).cloned() else {
             self.error_code(self.current_module, whole.span, "E_GENERIC_CLASS_DECL",
-                "generic class inference requires one readonly type-parameter field and at most one direct getter");
+                "generic class inference requires one or two distinct parameters, one readonly field per parameter and at most one direct getter per field");
             return Type::Error;
         };
-        let [(name, value)] = fields else {
+        if fields.len() != template.fields.len() {
             self.error_code(self.current_module, whole.span, "E_GENERIC_CLASS_INFERENCE",
-                "generic class construction requires exactly one initialized field");
-            return Type::Error;
-        };
-        if name != &template.field {
-            self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_INFERENCE",
-                format!("generic class construction requires the field {}", template.field));
+                "generic class construction requires each declared field exactly once");
             return Type::Error;
         }
-        let actual = self.check_expr(value, None);
-        if actual.is_error() {
-            return Type::Error;
+        let mut inferred = [None, None];
+        for (name, value) in fields {
+            let Some(field) = template.fields.iter().find(|field| &field.name == name) else {
+                self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_INFERENCE",
+                    format!("unknown generic class field `{name}`"));
+                return Type::Error;
+            };
+            if inferred[field.ordinal].is_some() {
+                self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_INFERENCE",
+                    format!("generic class field `{name}` is initialized more than once"));
+                return Type::Error;
+            }
+            let actual = self.check_expr(value, None);
+            if actual.is_error() {
+                return Type::Error;
+            }
+            let concrete = settle_literal(actual.clone());
+            if !matches!(concrete, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str) {
+                self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_INFERENCE",
+                    "generic class field must determine an exact concrete bool, integer, float or string type");
+                return Type::Error;
+            }
+            if actual != concrete && self.coerce(value, actual, &concrete).is_error() {
+                return Type::Error;
+            }
+            inferred[field.ordinal] = Some(concrete);
         }
-        let concrete = settle_literal(actual.clone());
-        if !matches!(concrete, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str) {
-            self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_INFERENCE",
-                "generic class field must determine an exact concrete bool, integer, float or string type");
-            return Type::Error;
-        }
-        if actual != concrete && self.coerce(value, actual, &concrete).is_error() {
-            return Type::Error;
-        }
+        // Distinct fields cover all slots once; keep the original one-slot
+        // key and append a second scalar key only for two-slot declarations.
+        let concrete_types: Vec<_> = inferred.into_iter().take(fields.len())
+            .map(|ty| ty.expect("verified generic class slot has a named initializer")).collect();
         let def = &self.structs[key];
-        let name = format!("{PREFIX}{}${}", def.name, concrete.key());
+        let mut name = format!("{PREFIX}{}", def.name);
+        for ty in &concrete_types {
+            name.push('$');
+            name.push_str(&ty.key());
+        }
         let concrete_key = format!("m{}::{name}", def.module);
         if !self.structs.contains_key(&concrete_key) {
             if self.class_specialization.instances >= CLASS_INSTANCE_LIMIT {
@@ -157,14 +197,17 @@ impl Checker {
             instance.key = concrete_key.clone();
             instance.type_params.clear();
             instance.is_pub = false;
-            instance.fields[0].1 = concrete.clone();
+            for ((_, ty, _), field) in instance.fields.iter_mut().zip(&template.fields) {
+                *ty = concrete_types[field.ordinal].clone();
+            }
             instance.generic_instance = Some(GenericInstance {
                 template: key.to_owned(),
-                concrete_types: vec![concrete.clone()],
+                concrete_types: concrete_types.clone(),
             });
             let module = instance.module;
             self.structs.insert(concrete_key.clone(), instance);
-            if let Some(getter) = template.getter {
+            for field in template.fields {
+                let Some(getter) = field.getter else { continue };
                 let getter_key = format!("{concrete_key}::{}", getter.name);
                 let mut body = getter.body.expect("proven getter");
                 let mut next = self.types.len() as crate::ast::ExprId;
@@ -181,9 +224,9 @@ impl Checker {
                     mutable_params: Default::default(),
                     generic_instance: Some(GenericInstance {
                         template: format!("{key}::{}", getter.name),
-                        concrete_types: vec![concrete.clone()],
+                        concrete_types: concrete_types.clone(),
                     }),
-                    ret: concrete,
+                    ret: concrete_types[field.ordinal].clone(),
                     body: Some(body),
                     statements: Default::default(),
                     annotations: Vec::new(),
