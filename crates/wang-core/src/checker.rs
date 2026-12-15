@@ -599,7 +599,7 @@ pub(crate) fn check_with_watch_bodies(
         packed_lists: Default::default(),
         packed_function: None,
         packed_region: None,
-        packed_borrow: None,
+        packed_borrows: [None; crate::ir::PackedPlace::LIMIT],
         payload_function: false,
         payload_non_file_modules,
         packed_declared: false,
@@ -776,7 +776,7 @@ struct Checker {
     packed_lists: crate::ir::PackedLists,
     packed_function: Option<String>,
     packed_region: Option<Span>,
-    packed_borrow: Option<crate::ir::PackedLoan>,
+    packed_borrows: [Option<crate::ir::PackedLoan>; crate::ir::PackedPlace::LIMIT],
     payload_function: bool,
     payload_non_file_modules: HashSet<usize>,
     packed_declared: bool,
@@ -2119,7 +2119,7 @@ impl Checker {
 
     fn check_block(&mut self, block: &Block, new_scope: bool) {
         let prior_region = self.packed_region.replace(block.span);
-        let prior_borrow = self.packed_borrow;
+        let prior_borrows = self.packed_borrows;
         if new_scope {
             self.scopes.push(HashMap::new());
         }
@@ -2127,7 +2127,7 @@ impl Checker {
             self.check_stmt(stmt);
         }
         self.packed_region = prior_region;
-        self.packed_borrow = prior_borrow;
+        self.packed_borrows = prior_borrows;
         if new_scope {
             self.scopes.pop();
         }

@@ -2,8 +2,8 @@
 //! the cleanup stack: aliases share its identity, never a cached data pointer.
 use super::*;
 use cranelift_codegen::ir::TrapCode;
-use wang_core::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedSpanBinding,
-    PackedSpanCall, PACKED_CAP_ERROR, PACKED_ROW_ERROR};
+use wang_core::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedPlace,
+    PackedSpanBinding, PackedSpanCall, PACKED_CAP_ERROR, PACKED_ROW_ERROR};
 
 #[derive(Clone, Copy)]
 pub(super) struct Loan {
@@ -33,9 +33,9 @@ pub(super) fn unpack_f32(builder: &mut FunctionBuilder, bits: Value) -> Value {
     builder.ins().fpromote(types::F64, single)
 }
 
-fn owner_handle(state: &FnState, id: u32) -> Result<Value, String> {
+fn owner_handle(state: &FnState, place: PackedPlace) -> Result<Value, String> {
     state.drops.iter().find_map(|entry| match *entry {
-        Cleanup::PackedList { declaration, handle } if declaration == id => Some(handle),
+        Cleanup::PackedList { owner, handle } if owner == place => Some(handle),
         _ => None,
     }).ok_or_else(|| "missing checked packed list owner".into())
 }
@@ -78,6 +78,10 @@ impl AotCompiler<'_> {
                 owner_handle(state, owner)?;
             }
             PackedBinding::Allocate { owner, capacity } => {
+                let active = state.drops.iter().filter(|entry| matches!(entry, Cleanup::PackedList { .. })).count();
+                if active != owner.slot() {
+                    return Err("packed owners must be created in checked declaration order".into());
+                }
                 self.require_builtin_module("List", "List.NewPackedFloat32")?;
                 self.require_builtin_module("Bytes", "List.NewPackedFloat32")?;
                 let cap = self.expr(builder, state, capacity)?;
@@ -92,7 +96,7 @@ impl AotCompiler<'_> {
                 self.emit_test_failure_check(builder, state)?;
                 let missing = builder.ins().icmp_imm_s(IntCC::Equal, handle, 0);
                 self.packed_guard(builder, state, missing, PACKED_CAP_ERROR)?;
-                state.drops.push(Cleanup::PackedList { declaration: owner, handle });
+                state.drops.push(Cleanup::PackedList { owner, handle });
             }
         }
         Ok(())
@@ -123,7 +127,7 @@ impl AotCompiler<'_> {
     pub(super) fn bind_packed_span(
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedSpanBinding<'_>,
     ) -> Result<(), String> {
-        if state.fallible_task_frame || state.packed_loan.is_some() {
+        if state.fallible_task_frame || state.packed_loans[plan.loan.owner.slot()].is_some() {
             return Err("packed span requires an available checked synchronous owner".into());
         }
         let start = self.expr(builder, state, plan.start)?;
@@ -141,7 +145,7 @@ impl AotCompiler<'_> {
         let remaining = builder.ins().isub(len, start);
         let outside = builder.ins().icmp(IntCC::UnsignedGreaterThan, count, remaining);
         self.packed_guard(builder, state, outside, bounds_error)?;
-        state.packed_loan = Some(Loan { identity: plan.loan, start, count });
+        state.packed_loans[plan.loan.owner.slot()] = Some(Loan { identity: plan.loan, start, count });
         Ok(())
     }
 
@@ -149,7 +153,7 @@ impl AotCompiler<'_> {
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedSpanCall<'_>,
     ) -> Result<Value, String> {
         let args = self.eval_args(builder, state, plan.args)?;
-        let loan = state.packed_loan.filter(|loan| loan.identity == plan.loan
+        let loan = state.packed_loans[plan.loan.owner.slot()].filter(|loan| loan.identity == plan.loan
             && plan.loan.mode.allows_span(plan.op)).ok_or("expired or invalid checked packed span")?;
         let handle = owner_handle(state, plan.loan.owner)?;
         match (plan.op, args.as_slice()) {
@@ -201,7 +205,9 @@ impl AotCompiler<'_> {
         // Operands may call back into this owner. Load both fields *after*
         // evaluating them. Only op0 and grow can set len = 4 + 4 * capacity,
         // and only a committed TryPush increments the initially zero prefix.
-        if let Some(loan) = state.packed_loan.filter(|loan| loan.identity.conflicts_with_owner(plan.owner, plan.op)) {
+        if let Some(loan) = state.packed_loans[plan.owner.slot()]
+            .filter(|loan| loan.identity.conflicts_with_owner(plan.owner, plan.op))
+        {
             return Err(format!("{} still live", loan.identity.mode.label()));
         }
         let (data, count, cap) = self.packed_storage(builder, state, handle)?;

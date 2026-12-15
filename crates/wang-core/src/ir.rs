@@ -33,7 +33,7 @@ mod packed_read;
 pub use packed_read::{packed_span_binding, packed_span_call, PackedLoan, PackedLoanMode,
     PackedReadWindow, PackedSpanBinding, PackedSpanCall};
 pub(crate) use packed_read::{PackedSpanSite, PackedView};
-pub use packed_list::{packed_binding, packed_call, PackedBinding, PackedCall, PackedF32, PackedOp,
+pub use packed_list::{packed_binding, packed_call, PackedBinding, PackedCall, PackedF32, PackedOp, PackedPlace,
     PACKED_CAP_ERROR, PACKED_ROW_ERROR};
 pub(crate) use packed_list::{PackedLists, PackedOwner, PackedUse, PACKED_NEW};
 mod propagation;

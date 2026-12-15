@@ -965,7 +965,7 @@ struct FnState {
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
     packed_local: Option<(u32, cranelift_codegen::ir::StackSlot, wang_core::ir::PackedRecordLayout)>,
-    packed_loan: Option<packed_list::Loan>,
+    packed_loans: [Option<packed_list::Loan>; wang_core::ir::PackedPlace::LIMIT],
     /// Fresh string results (text expressions and non-destructive addition)
     /// created during this statement. A consuming copy or a proven final
     /// scalar read can claim a matching value once.
@@ -997,7 +997,7 @@ impl FnState {
             fallible_task_frame: false,
             ready_await: None,
             packed_local: None,
-            packed_loan: None,
+            packed_loans: [None; wang_core::ir::PackedPlace::LIMIT],
             temps: HashSet::new(),
             literal_strings: HashSet::new(),
             integer_literals: HashMap::new(),
@@ -1910,7 +1910,7 @@ impl<'a> AotCompiler<'a> {
         block: &Body,
     ) -> Result<(), String> {
         let start = state.drops.len();
-        let prior_loan = state.packed_loan;
+        let prior_loans = state.packed_loans;
         for instruction in block.executable_prefix() {
             if is_terminated(builder) {
                 break;
@@ -1920,7 +1920,7 @@ impl<'a> AotCompiler<'a> {
         }
         if !is_terminated(builder) { self.cleanup(builder, state, start); }
         state.drops.truncate(start);
-        state.packed_loan = prior_loan;
+        state.packed_loans = prior_loans;
         Ok(())
     }
 

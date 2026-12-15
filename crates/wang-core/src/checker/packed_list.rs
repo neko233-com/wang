@@ -1,7 +1,7 @@
 //! Lexical ownership admission for a packed float32 list. Like packed record
 //! arrays these places cannot be read as general expression values.
 use super::*;
-use crate::ir::{PackedOp, PackedOwner, PackedUse, PACKED_NEW};
+use crate::ir::{PackedOp, PackedOwner, PackedPlace, PackedUse, PACKED_NEW};
 
 fn list_args(ty: &TypeRef) -> Option<&[TypeRef]> {
     match &ty.kind {
@@ -51,10 +51,15 @@ impl Checker {
         let owner = if let Some(binding) = alias {
             self.packed_lists.bindings[&binding]
         } else {
-            if self.packed_lists.owners.values().any(|o| o.function == function) {
-                self.error_code(m, span, "E_PACKED_LIST_CONTEXT", "only one packed list owner per function");
-                return true;
+            let mut occupied = [false; PackedPlace::LIMIT];
+            for owner in self.packed_lists.owners.values().filter(|o| o.function == function) {
+                occupied[owner.place.slot()] = true;
             }
+            let Some(place) = occupied.iter().position(|&used| !used)
+                .and_then(|slot| PackedPlace::new(init.id, slot)) else {
+                self.error_code(m, span, "E_PACKED_LIST_CONTEXT", "at most two packed list owners per function");
+                return true;
+            };
             let capacity = match &init.kind {
                 ExprKind::Call { callee, args } if args.len() == 1
                     && matches!(&callee.kind, ExprKind::Field { base, name }
@@ -76,6 +81,7 @@ impl Checker {
             self.check_expr(capacity, Some(&Type::Int(IntTy::I32)));
             self.set_res(init.id, Res::Builtin { name: PACKED_NEW.into() });
             self.packed_lists.owners.insert(init.id, PackedOwner {
+                place,
                 source: Arc::clone(&self.modules[m].source),
                 body: self.functions[&function].statements.clone(),
                 function,

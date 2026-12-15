@@ -2,12 +2,12 @@
 //! two word-pairs. The high pair always owns one strong, the low pair is
 //! [tag, 0] or another independent strong. Only checked local sites may unpack.
 use super::*;
-use wang_core::ir::{OwnedInput, OwnedProjection, OwnedTransfer};
+use wang_core::ir::{OwnedInput, OwnedProjection, OwnedTransfer, PackedPlace};
 
 #[derive(Clone, Copy)]
 pub(super) enum Cleanup {
     Fixed(Value, i64),
-    PackedList { declaration: u32, handle: Value },
+    PackedList { owner: PackedPlace, handle: Value },
     LocalStrong { declaration: u32, variable: Variable },
     // A replacement can occur on just one CFG edge. Read the current value at
     // the exit, never the SSA value that happened to initialize this binding.
