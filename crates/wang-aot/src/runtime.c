@@ -8,6 +8,14 @@
  * this private RS + label + newline only next to a verified result row. */
 #define WANG_TEST_ROW "\036wang-test/1\ntest "
 
+#if defined(WANG_PRIVATE_FS_ROOT_OBJECT_V1)
+#if (WANG_PRIVATE_FS_ROOT_OBJECT_V1 + 0) != 1 || !defined(WANG_FREESTANDING) || \
+    (WANG_FREESTANDING + 0) != 1 || !defined(_WIN64) || !defined(_M_X64) || defined(_M_ARM64EC) || \
+    !defined(_MSC_VER) || defined(__cplusplus)
+#error "private FS root object requires Win64 x64 MSVC freestanding C"
+#endif
+#endif
+
 /* Fixed private layout shared with the generated continuation ABI. Targets
  * are authenticated captures; the immutable selector uses two bits per PC. */
 #define WANG_RESUME_SITES 8
@@ -1949,6 +1957,9 @@ extern fs_u64 GetTickCount64(void);
 static fs_handle fs_deadline_signal;
 static fs_handle fs_deadline_thread;
 
+#if defined(WANG_PRIVATE_FS_ROOT_OBJECT_V1)
+#include "fs_root/object_only.inc"
+#else
 /* Only after the former service has left the heap gate permanently. Holding
  * that gate while joining prevents even transient overlap of generations. */
 static void fs_deadline_join_stopped(void) {
@@ -1992,6 +2003,7 @@ void wang_task_drain(void) {
         Sleep(1);
     }
 }
+#endif
 
 static FsTaskRec *fs_cur_task(void) {
     if (fs_task_tls == 0xFFFFFFFFu) {
@@ -2013,6 +2025,7 @@ static int fs_task_cancel_requested(FsTaskRec *t) {
     return 0;
 }
 
+#if !defined(WANG_PRIVATE_FS_ROOT_OBJECT_V1)
 /* Target terminal publication and the dormancy claim share this heap lock. */
 static void fs_resume_unindex(FsResume *frame) {
     *frame->dormant_link = frame->next_dormant;
@@ -2075,6 +2088,7 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
         t = parent;
     }
 }
+#endif
 
 static int fs_task_can_select_pair(void) {
     FsTaskRec *task = fs_cur_task();
@@ -2093,6 +2107,7 @@ static int fs_task_should_stop(void) {
     return stop;
 }
 
+#if !defined(WANG_PRIVATE_FS_ROOT_OBJECT_V1)
 static fs_dword fs_task_tramp(fs_ptr raw);
 
 fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
@@ -2495,6 +2510,7 @@ fs_i64 wang_task_failed(fs_i64 h) {
     fs_heap_leave();
     return failed;
 }
+#endif
 
 fs_i64 wang_task_failure_pending(void) {
     FsTaskRec *t = fs_cur_task();
@@ -2520,6 +2536,7 @@ fs_i64 wang_task_record_panic(const char *ptr, fs_i64 len) {
     return 1;
 }
 
+#if !defined(WANG_PRIVATE_FS_ROOT_OBJECT_V1)
 static fs_dword fs_task_tramp(fs_ptr raw) {
     FsTaskRec *t = (FsTaskRec *)raw;
     if (fs_task_tls != 0xFFFFFFFFu) {
@@ -2595,6 +2612,7 @@ fs_i64 wang_token_check(fs_i64 h) {
     fs_resume_discard_batch(discard);
     return cancelled;
 }
+#endif
 
 fs_i64 wang_cancel_check(void) {
     FsTaskRec *t = fs_cur_task();
@@ -2744,6 +2762,7 @@ WangStr *wang_hex_encode(const WangStr *s) {
 
 #include "plugin_windows.inc"
 
+#if !defined(WANG_PRIVATE_FS_ROOT_OBJECT_V1)
 /* PE entry stub: call the generated `main` (argc, argv) and exit with its code. */
 extern fs_i32 main(fs_i32, char **);
 void mainCRTStartup(void) {
@@ -2755,6 +2774,7 @@ void mainCRTStartup(void) {
     }
     ExitProcess((fs_u32)code);
 }
+#endif
 
 #else
 static size_t rt_capacity_for(size_t need) {
