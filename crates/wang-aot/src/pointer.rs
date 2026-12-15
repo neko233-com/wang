@@ -33,18 +33,7 @@ impl AotCompiler<'_> {
         {
             return Err(format!("AOT unsupported extern binding for {}", f.name));
         }
-        if f.params.len() > wang_core::ffi::MAX_ARGS
-            || f.params
-                .iter()
-                .filter(|(_, ty)| matches!(ty, Type::Float(_)))
-                .count()
-                > wang_core::ffi::MAX_FLOAT_ARGS
-        {
-            return Err(format!(
-                "AOT extern {} exceeds the supported parameter count",
-                f.name
-            ));
-        }
+        wang_core::ffi::validate_dll_signature(f)?;
         let mut sig = Signature::new(self.call_conv);
         let mut values = Vec::with_capacity(f.params.len());
         for (i, (_, ty)) in f.params.iter().enumerate() {

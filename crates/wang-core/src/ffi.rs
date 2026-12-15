@@ -8,14 +8,11 @@
 //! target: Win64 on Windows x64, System V AMD64 on Linux x86_64, AAPCS64 on
 //! ARM64; the slot model lives in `ffi_abi`.
 //!
-//! Supported boundary surface (kept in lock-step with `docs/ffi.md`):
-//! - integer / `ptr` / `byte[]` / `memview` parameters are passed as `i64`;
-//!   `float64`/`float32` as `f64`.
-//! - returns: `void`, `int`/`int64`/`uint`/`uint64`/`ptr` (`i64`), `float64`.
-//!
-//! Unsupported shapes (by-value struct/enum, variadic, callback pointers, more
-//! than 8 floating-point parameters, more than 14 scalar arguments) raise an
-//! explicit error instead of transmuting a wrong signature.
+//! Library declarations accept signed and unsigned integer, floating-point
+//! and ptr slots. Only a return may be void. Buffer/view arguments can bind
+//! to a ptr parameter. Bare host callbacks have their own value contract.
+//! This admission check does not certify the fixed interpreter thunks for
+//! every floating-point width, mixed-register layout or calling convention.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -28,6 +25,10 @@ use crate::value::Value;
 
 use crate::ffi_loader;
 
+mod signature;
+pub(crate) use signature::declaration_error;
+use signature::Slot;
+
 type R<T> = Result<T, RuntimeError>;
 
 fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
@@ -36,9 +37,8 @@ fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
 
 /// Maximum scalar arguments a single FFI call may carry.
 ///
-/// The fixed thunks below expose INT_SLOTS integer slots and FLOAT_SLOTS
-/// float slots, so every mix up to this total fits; slots past the register
-/// file (Win64: 4 int / 4 float) spill to the stack.
+/// This bounds packing storage, not the calling convention. The independent
+/// floating-point cap below is also enforced; mixed-lane parity is separate.
 pub const MAX_ARGS: usize = 14;
 /// Maximum floating-point arguments; any ABI in this module exposes at most 8.
 pub const MAX_FLOAT_ARGS: usize = 8;
@@ -70,30 +70,10 @@ pub fn resolve_export(dll: &str, fn_name: &str) -> R<usize> {
     Ok(addr)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RegClass {
-    Int,
-    Float,
-}
-
-fn param_class(ty: &Type, f: &FnDef, span: Span) -> R<RegClass> {
-    match ty {
-        Type::Int(_) | Type::UInt(_) | Type::Ptr => Ok(RegClass::Int),
-        Type::Float(_) => Ok(RegClass::Float),
-        Type::Struct(_) | Type::Enum(_) => Err(err(
-            f.module,
-            span,
-            format!(
-                "FFI parameter `{}` is a by-value struct/enum (unsupported); pass a `ptr` to a caller-provided buffer",
-                ty
-            ),
-        )),
-        other => Err(err(
-            f.module,
-            span,
-            format!("FFI parameter type `{}` is not supported", other),
-        )),
-    }
+/// Recheck the imported signature before constructing a target-specific
+/// adapter. This only checks the type contract, not availability of a symbol.
+pub fn validate_dll_signature(f: &FnDef) -> Result<(), String> {
+    signature::binding(f).map(|_| ())
 }
 
 /// Return the raw machine address an argument carries when it binds to a C
@@ -132,54 +112,37 @@ pub fn call_dll(f: &FnDef, args: &[Value], span: Span) -> R<Value> {
     let dll = f.dll.as_deref().ok_or_else(|| {
         err(f.module, span, format!("extern function `{}` has no library binding", f.name))
     })?;
-    let addr = resolve_export(dll, &f.name)?;
-
-    if f.params.len() > MAX_ARGS {
-        return Err(err(
-            f.module,
-            span,
-            format!(
-                "FFI function `{}` has more than {} parameters (unsupported)",
-                f.name, MAX_ARGS
-            ),
-        ));
+    let signature = signature::binding(f).map_err(|message| err(f.module, span, message))?;
+    if args.len() != signature.params.len() {
+        return Err(err(f.module, span, format!(
+            "extern DLL function `{}` expects {} arguments, got {}",
+            f.name, signature.params.len(), args.len()
+        )));
     }
 
-    let mut classes = Vec::with_capacity(f.params.len());
-    for (_, ty) in &f.params {
-        classes.push(param_class(ty, f, span)?);
-    }
-    let float_count = classes.iter().filter(|c| **c == RegClass::Float).count();
-    if float_count > MAX_FLOAT_ARGS {
-        return Err(err(
-            f.module,
-            span,
-            format!(
-                "FFI function `{}` has more than {} floating-point parameters (unsupported)",
-                f.name, MAX_FLOAT_ARGS
-            ),
-        ));
-    }
-
-    let mut ints: Vec<i64> = Vec::with_capacity(classes.len());
-    let mut floats: Vec<f64> = Vec::with_capacity(classes.len());
-    for (i, class) in classes.iter().enumerate() {
-        match class {
-            RegClass::Int => ints.push(marshal_int(&args[i], f.module, span)?),
-            RegClass::Float => floats.push(marshal_float(&args[i], f.module, span)?),
+    // Check both declared slots and actual values before loading a library.
+    // Buffer/view borrowing remains exclusive to an explicit ptr slot.
+    let mut ints = Vec::with_capacity(args.len());
+    let mut floats = Vec::new();
+    for (slot, arg) in signature.params.iter().zip(args) {
+        match slot {
+            Slot::Float => floats.push(marshal_float(arg, f.module, span)?),
+            Slot::Pointer => ints.push(value_ffi_ptr(arg, f.module, span)? as i64),
+            Slot::Signed(_) | Slot::Unsigned(_) => match arg {
+                Value::Int(n) => ints.push(*n),
+                Value::UInt(n) => ints.push(*n as i64),
+                _ => return Err(err(f.module, span, "expected an integer DLL argument")),
+            },
         }
     }
 
-    unsafe { call_foreign(addr, &ints, &floats, &f.ret, f.module, span) }
+    let addr = resolve_export(dll, &f.name)?;
+    Ok(unsafe { call_foreign(addr, &ints, &floats, signature.result) })
 }
 
-/// Fixed-thunk layout: INT_SLOTS integer slots then FLOAT_SLOTS float slots.
-/// Slots beyond the register file (Win64: 4 int / 4 float) are spilled to the
-/// stack by the Rust target ABI; extra zero-padded slots are ignored by a
-/// callee that declares fewer parameters. The integer and float register files
-/// are assigned independently under every supported ABI, so declaring the
-/// signature grouped by class preserves register assignment for source-order
-/// interleaving.
+/// Existing fixed interpreter thunks group slots by register class. This is
+/// not the positional Win64 mixed-argument layout; declaration admission
+/// and actual mixed-argument parity are separate contracts.
 type ThunkI64 = extern "system" fn(
     i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64,
     f64, f64, f64, f64, f64, f64, f64, f64,
@@ -205,33 +168,22 @@ unsafe fn invoke_thunk_f64(addr: usize, i: &[i64; INT_SLOTS], f: &[f64; FLOAT_SL
     )
 }
 
-unsafe fn call_foreign(
-    addr: usize,
-    ints: &[i64],
-    floats: &[f64],
-    ret: &Type,
-    _module: usize,
-    _span: Span,
-) -> R<Value> {
+unsafe fn call_foreign(addr: usize, ints: &[i64], floats: &[f64], ret: Option<Slot>) -> Value {
     let mut i = [0i64; INT_SLOTS];
     let mut f = [0f64; FLOAT_SLOTS];
-    for (k, v) in ints.iter().enumerate() {
-        i[k] = *v;
-    }
-    for (k, v) in floats.iter().enumerate() {
-        f[k] = *v;
-    }
-
-    if matches!(ret, Type::Float(_)) {
-        return Ok(Value::Float(invoke_thunk_f64(addr, &i, &f)));
-    }
-    let raw = invoke_thunk_i64(addr, &i, &f);
+    i[..ints.len()].copy_from_slice(ints);
+    f[..floats.len()].copy_from_slice(floats);
+    // Only a validated result descriptor reaches a call. No catch-all
+    // conversion from an arbitrary Wang type to the integer return lane.
     match ret {
-        Type::Void => Ok(Value::Void),
-        Type::Ptr => Ok(Value::ptr(raw as u64)),
-        Type::UInt(_) => Ok(Value::UInt(raw as u64)),
-        Type::Float(_) => Ok(Value::Float(raw as f64)),
-        _ => Ok(Value::Int(raw)),
+        None => {
+            invoke_thunk_i64(addr, &i, &f);
+            Value::Void
+        }
+        Some(Slot::Float) => Value::Float(invoke_thunk_f64(addr, &i, &f)),
+        Some(Slot::Pointer) => Value::ptr(invoke_thunk_i64(addr, &i, &f) as u64),
+        Some(Slot::Signed(width)) => Value::Int(width.wrap(invoke_thunk_i64(addr, &i, &f))),
+        Some(Slot::Unsigned(width)) => Value::UInt(width.wrap(invoke_thunk_i64(addr, &i, &f) as u64)),
     }
 }
 

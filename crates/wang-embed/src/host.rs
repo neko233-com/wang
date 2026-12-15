@@ -9,8 +9,27 @@ use wang_core::host::Host;
 use wang_core::types::Type;
 use wang_core::value::Value;
 
-use crate::abi::{WangHostFn, WangValue};
+use crate::abi::{WangHostFn, WangValue, WangValueKind};
 use crate::values::{borrowed_value, callback_result};
+
+// A classification for an opaque container is intentional, but Unsupported
+// is an internal conversion failure, never a payload for the callback.
+fn callback_arguments(name: &str, args: &[Value]) -> Result<Vec<WangValue>, String> {
+    args.iter()
+        .enumerate()
+        .map(|(i, arg)| {
+            let abi = borrowed_value(arg);
+            if abi.kind == WangValueKind::Unsupported as i32 {
+                Err(format!(
+                    "host function `{name}` argument {} is unsupported by embedding ABI v1",
+                    i + 1
+                ))
+            } else {
+                Ok(abi)
+            }
+        })
+        .collect()
+}
 
 /// One registered native function bound to an `extern fn` declaration.
 pub struct HostEntry {
@@ -115,7 +134,7 @@ impl Host for EmbedHost {
         // Each string is backed by its own immutable argument, never by a
         // shared growable buffer. An echoed argument is copied below while
         // the original Wang values are still alive.
-        let abi_args: Vec<WangValue> = args.iter().map(borrowed_value).collect();
+        let abi_args = callback_arguments(name, args)?;
 
         let mut out = WangValue::default();
         let status = cb(
@@ -132,5 +151,27 @@ impl Host for EmbedHost {
         }
         callback_result(result, &out)
             .map_err(|reason| format!("host function `{name}` result expects {result}: {reason}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dll_signature_gate_keeps_callback_arguments_separate() {
+        // Conversion only: no registration, pointer, callback or library.
+        let rejected = [Value::Int(1), Value::bytes(vec![1, 2])];
+        let error = callback_arguments("observe", &rejected).err().unwrap();
+        assert_eq!(
+            error,
+            "host function `observe` argument 2 is unsupported by embedding ABI v1"
+        );
+        let args = [Value::str("x\0猫"), Value::list(vec![Value::Int(3)])];
+        let abi = callback_arguments("observe", &args).unwrap();
+        assert_eq!(abi[0].kind, WangValueKind::Str as i32);
+        assert_eq!(abi[0].s_len, "x\0猫".len());
+        assert_eq!(abi[1].kind, WangValueKind::Array as i32);
+        assert!(abi[1].s.is_null() && abi[1].s_len == 0 && abi[1].u == 0);
     }
 }
