@@ -7,8 +7,8 @@
 
 ## 2. Windows evidence
 
-- [ ] 2.1 Check valid, unused invalid and excess declarations and exact source spans without loading a library.
-- [ ] 2.2 Check callback conversion and a healthy borrowed string callback.
+- [x] 2.1 Check valid, unused invalid and excess declarations and exact source spans without loading a library.
+- [x] 2.2 Check callback conversion and a healthy borrowed string callback.
 - [ ] 2.3 Run a healthy integer DLL control on the Windows VM and native backend.
-- [ ] 2.4 Verify unsupported VM shapes stop before an inert provider; run approved exact low-arity Win64 controls.
-- [ ] 2.5 Validate the scoped change and affected canonical specifications.
+- [x] 2.4 Verify unsupported VM shapes stop before an inert provider; run approved exact low-arity Win64 controls.
+- [x] 2.5 Validate the scoped change and affected canonical specifications.
