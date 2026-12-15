@@ -1,0 +1,72 @@
+import soa;
+import soa_float;
+
+fn receiver(column: soa.Float32Column) -> soa.Float32Column {
+    AssertEq(column.get_bits(0), 0 as uint32);
+    column.set_bits(0, 1);
+    return column;
+}
+
+fn index_once(column: soa.Float32Column) -> int32 {
+    AssertEq(column.get_bits(0), 1 as uint32);
+    column.set_bits(0, 2);
+    return 1;
+}
+
+fn value_once(column: soa.Float32Column) -> float32 {
+    AssertEq(column.get_bits(0), 2 as uint32);
+    column.set_bits(0, 3);
+    return -12.5;
+}
+
+@test
+fn store_uses_the_existing_row_and_evaluates_arguments_once() {
+    let column = soa.float32_column(3);
+    let backing = column.data;
+    column.set_bits(2, 305419896);
+    receiver(column).set(index_once(column), value_once(column));
+    AssertEq(backing.Len(), 12);
+    AssertEq(column.get_bits(0), 3 as uint32);
+    AssertEq(backing[4], 0);
+    AssertEq(backing[5], 0);
+    AssertEq(backing[6], 72);
+    AssertEq(backing[7], 193);
+    AssertEq(column.get_bits(2), 305419896 as uint32);
+    let expected: float32 = -12.5;
+    AssertEq(soa_float.read(column, 1), expected);
+}
+
+@test
+fn both_zero_signs_subnormal_and_infinity_survive() {
+    let column = soa.float32_column(4);
+    column.set(0, Math.Float32FromBits(2147483648));
+    soa_float.write(column, 1, 0.0);
+    column.set_bits(2, 1);
+    column.set_bits(3, 2139095040);
+    AssertEq(column.get_bits(0), 2147483648 as uint32);
+    AssertEq(column.get_bits(1), 0 as uint32);
+    AssertEq(Math.Float32ToBits(column.get(0)), 2147483648 as uint32);
+    AssertEq(Math.Float32ToBits(column.get(1)), 0 as uint32);
+    column.set(0, column.get(2));
+    column.set(1, soa_float.read(column, 3));
+    AssertEq(column.get_bits(0), 1 as uint32);
+    AssertEq(column.get_bits(1), 2139095040 as uint32);
+}
+
+@test
+fn only_numeric_writes_canonicalize_nan_in_storage() {
+    let column = soa.float32_column(2);
+    column.set_bits(0, 4290847557);
+    let value: float32 = column.get(0);
+    AssertEq(Math.Float32ToBits(value), 2143289344 as uint32);
+    column.set(1, value);
+    AssertEq(column.get_bits(0), 4290847557 as uint32);
+    AssertEq(column.get_bits(1), 2143289344 as uint32);
+}
+
+fn main() {
+    store_uses_the_existing_row_and_evaluates_arguments_once();
+    both_zero_signs_subnormal_and_infinity_survive();
+    only_numeric_writes_canonicalize_nan_in_storage();
+    Io.Println("soa float32 passed");
+}

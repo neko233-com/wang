@@ -141,6 +141,25 @@ AssertEq(value, 1.5);
 
 数值 NaN 经转换后统一为 `0x7fc00000`；如果需要保留 NaN 位型的每一位，直接用 `get_bits/set_bits`。
 
+## 可选的 float32 数值读写
+
+直接导入 `soa_float` 后，只在该模块内可用 `get(row)` 和 `set(row, value)` 扩展，行号是 `int32`，数值是 `float32`。这两个调用沿用原始列的行号与后备长度检查，不分配第二份列数据。也可显式调用 `soa_float.read(column, row)` 和 `soa_float.write(column, row, value)`。
+
+```wang
+import soa;
+import soa_float;
+
+fn main() {
+    let column = soa.float32_column(2);
+    column.set(0, 1.5);
+    let first: float32 = column.get(0);
+    soa_float.write(column, 1, first);
+    AssertEq(column.get_bits(1), 1069547520 as uint32);
+}
+```
+
+有模块白名单时，在原有 `soa` 及其依赖之外，需允许 `soa_float` 和 `Math`。启用别名不改变授权；若禁止 `Math`，只导入 `soa` 继续使用原始位接口。数值读写保留正零和负零的区别；读取 NaN 不会改写原始行，但把该数值再写到另一行时得到规范 NaN。保存文件中的原始 NaN 负载请复制位型，不要绕经数值。示例和权限见[小列测试](../crates/wang-core/stdlib/tests/soa_float.test.wang)与[隔离策略](../tests/fixtures/soa-float-policy/wang.toml.in)。
+
 ## 可复现的 10,000 帧粒子回放
 
 [particle_replay.wang](../examples/particle_replay.wang) 用种子 233 初始化 8 个粒子的四列 `x/y/vx/vy`，输出 `帧号:加权X:加权Y`（权重 1 到 8）。默认仍以 `1, 2, 3` 循环推进整数时间。可传一个精确的 `0`、`1` 或 `2` 作为从该周期哪个位置开始的偏移；不传就是 `0`。这是样例输入，不是运行时模式或通用时钟接口。
