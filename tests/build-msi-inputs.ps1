@@ -1,5 +1,6 @@
 # This test executes only build-msi.ps1's read-only entry, never a payload,
 # Cargo, WiX or an installer. The real files must already exist and be pinned.
+# The sealed-pair check uses inert byte inputs and a read-only binder callback.
 [CmdletBinding(DefaultParameterSetName = 'Real')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Real')][string]$PayloadDir,
@@ -32,6 +33,8 @@ $processes = @($cmds | Where-Object {
     $_.CommandElements[0].Extent.Text -in @('$cargo', '$wix')
 })
 $writes = @($cmds | Where-Object {$_.GetCommandName() -ceq 'New-Item'})
+$stages = @($cmds | Where-Object {$_.GetCommandName() -ceq 'New-WangMsiStage'})
+$copies = @($cmds | Where-Object {$_.GetCommandName() -ceq 'Copy-WangMsiSealedPayload'})
 $arm = @($ast.FindAll({
     param($node)
     $node -is [Management.Automation.Language.StringConstantExpressionAst] -and
@@ -42,7 +45,8 @@ $branch = @($ast.FindAll({
     $node -is [Management.Automation.Language.IfStatementAst] -and
     $node.Clauses[0].Item1.Extent.Text -ceq '$PreflightOnly'
 }, $true))
-if ($reads.Count -ne 2 -or $processes.Count -ne 3 -or $writes.Count -ne 1 -or
+if ($reads.Count -ne 2 -or $processes.Count -ne 3 -or $writes.Count -ne 2 -or
+    $stages.Count -ne 1 -or $copies.Count -ne 1 -or
     $arm.Count -ne 1 -or $branch.Count -ne 1) {
     throw 'Expected the real shared two-payload, arch-aware preflight before any build side effects.'
 }
@@ -56,7 +60,14 @@ if ($returns.Count -ne 1 -or
     $reads[1].CommandElements[1].Extent.Text -cne '(Join-Path $source "wang_host.dll")' -or
     $reads[0].CommandElements[3].Extent.Text -cne '$false' -or $reads[1].CommandElements[3].Extent.Text -cne '$true' -or
     $reads[1].Extent.EndOffset -ge $branch[0].Extent.StartOffset -or
-    @($processes + $writes | Where-Object {$_.Extent.StartOffset -lt $branch[0].Extent.EndOffset}).Count -ne 0) {
+    $reads[0].CommandElements[4].Extent.Text -cne '$payloadStreams' -or
+    $reads[1].CommandElements[4].Extent.Text -cne '$payloadStreams' -or
+    $copies[0].CommandElements[2].Extent.Text -cne '$payloadStreams[$index]' -or
+    $copies[0].CommandElements[3].Extent.Text -cne '$payloads[$index]' -or
+    @($processes + $stages + $copies | Where-Object {$_.Extent.StartOffset -lt $branch[0].Extent.EndOffset}).Count -ne 0 -or
+    $stages[0].Extent.StartOffset -ge $copies[0].Extent.StartOffset -or
+    $copies[0].Extent.StartOffset -ge $processes[-1].Extent.StartOffset -or
+    $ast.Extent.Text -notmatch '(?m)^\s*"-d", "SourceDir=\$binderSource",\s*$') {
     throw 'The shared guard must precede the preflight-only return, then Cargo/WiX and output writes.'
 }
 'PASS AST shared preflight, two payload roles, ARM64 default and effects ordered after return'
@@ -108,7 +119,15 @@ $def = @($ast.EndBlock.Statements | Where-Object {
     $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Read-WangMsiPayload'
 })
 if ($def.Count -ne 1) { throw 'Expected one physical production payload reader.' }
-. ([scriptblock]::Create($def[0].Extent.Text))
+$sealing = @('Assert-WangMsiPlainDir','New-WangMsiStage','Assert-WangMsiOwnedStage',
+    'Copy-WangMsiSealedPayload','Remove-WangMsiOwnedStage')
+foreach ($name in @('Read-WangMsiPayload') + $sealing) {
+    $fn = @($ast.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name
+    })
+    if ($fn.Count -ne 1) { throw "Expected one tracked production helper: $name" }
+    . ([scriptblock]::Create($fn[0].Extent.Text))
+}
 $dir = Join-Path $root.FullName ('wang-msi-inputs-seam-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($dir)
 $blob = Join-Path $dir 'inert-header.bin'
@@ -158,6 +177,59 @@ try {
 
     Refuses 'reject missing required payload' 'MSI payload missing: absent.bin' {
         Read-WangMsiPayload (Join-Path $dir 'absent.bin') 0x8664 $true
+    }
+
+    # Positive control: one real staging pair from finite inert sources; the
+    # binder-style reader independently measures actual source and stage bytes.
+    # No payload, subprocess, WiX, MSI, source mutation, or fallback is used.
+    $inputDir = Join-Path $dir 'inputs'
+    [void][IO.Directory]::CreateDirectory($inputDir)
+    $inputExe = Join-Path $inputDir 'wang.exe'
+    $inputDll = Join-Path $inputDir 'wang_host.dll'
+    $held = [System.Collections.Generic.List[IO.FileStream]]::new()
+    $sealed = $null
+    try {
+        $bytes[68] = 0x64; $bytes[69] = 0x86; $bytes[84] = 112; $bytes[87] = 0
+        [IO.File]::WriteAllBytes($inputExe, $bytes)
+        $bytes[87] = 0x20
+        [IO.File]::WriteAllBytes($inputDll, $bytes)
+        $checked = @(
+            Read-WangMsiPayload $inputExe 0x8664 $false $held
+            Read-WangMsiPayload $inputDll 0x8664 $true $held
+        )
+        if ($held.Count -ne 2) { throw 'Expected the original two checked handles.' }
+        $sealed = New-WangMsiStage $dir
+        for ($i = 0; $i -lt $checked.Count; $i++) {
+            Copy-WangMsiSealedPayload $sealed $held[$i] $checked[$i]
+        }
+        $binder = {
+            param($sourceDir, $expected, $independent)
+            if ($expected.Count -ne 2 -or $sourceDir -ieq $inputDir) { throw 'Binder must use the distinct actual stage.' }
+            for ($i = 0; $i -lt $expected.Count; $i++) {
+                $hash = (Get-FileHash -LiteralPath (Join-Path $sourceDir $expected[$i].file) -Algorithm SHA256).Hash
+                if ($hash -cne $expected[$i].sha256 -or $hash -cne $independent[$i]) {
+                    throw 'Binder did not read the exact checked bytes.'
+                }
+            }
+        }
+        $sourceDigests = @(
+            (Get-FileHash -LiteralPath $inputExe -Algorithm SHA256).Hash
+            (Get-FileHash -LiteralPath $inputDll -Algorithm SHA256).Hash
+        )
+        & $binder (Assert-WangMsiOwnedStage $sealed).FullName $checked $sourceDigests
+        if ($sealed.Locks.Count -ne 2) { throw 'Binder must read while both files have read-only seals.' }
+        $stagePath = $sealed.Directory
+        Remove-WangMsiOwnedStage $sealed
+        $sealed = $null
+        if ((Test-Path -LiteralPath $stagePath) -or !(Test-Path -LiteralPath $inputExe) -or
+            !(Test-Path -LiteralPath $inputDll)) { throw 'Cleanup must remove only staged files.' }
+        'PASS inert binder reads same-stream sealed CLI and host payloads'
+    } finally {
+        foreach ($stream in $held) { $stream.Dispose() }
+        if ($sealed) { Remove-WangMsiOwnedStage $sealed }
+        [IO.File]::Delete($inputExe)
+        [IO.File]::Delete($inputDll)
+        [IO.Directory]::Delete($inputDir, $false)
     }
 } finally {
     [IO.File]::Delete($blob)
