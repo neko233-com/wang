@@ -1,7 +1,7 @@
 //! Interpreter-side FFI binding.
 //!
 //! The native AOT path resolves exports through the runtime thunk; this module
-//! lets the interpreter call the same dynamic libraries for parity. Library
+//! gives the interpreter a narrower checked call surface. Library
 //! loading goes through the cross-platform loader in `ffi_loader`
 //! (Windows `LoadLibraryW`/`GetProcAddress`/`FreeLibrary`, Unix
 //! `dlopen`/`dlsym`/`dlclose`). The host ABI is selected by the target Rust
@@ -11,8 +11,9 @@
 //! Library declarations accept signed and unsigned integer, floating-point
 //! and ptr slots. Only a return may be void. Buffer/view arguments can bind
 //! to a ptr parameter. Bare host callbacks have their own value contract.
-//! This admission check does not certify the fixed interpreter thunks for
-//! every floating-point width, mixed-register layout or calling convention.
+//! A VM DLL import uses only exact zero/one-argument integer and pointer
+//! signatures with integer, pointer or void result. Native lowering has its
+//! own positional ABI adapter. Neither changes the raw pointer API.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -26,8 +27,8 @@ use crate::value::Value;
 use crate::ffi_loader;
 
 mod signature;
+mod vm_import;
 pub(crate) use signature::declaration_error;
-use signature::Slot;
 
 type R<T> = Result<T, RuntimeError>;
 
@@ -112,37 +113,11 @@ pub fn call_dll(f: &FnDef, args: &[Value], span: Span) -> R<Value> {
     let dll = f.dll.as_deref().ok_or_else(|| {
         err(f.module, span, format!("extern function `{}` has no library binding", f.name))
     })?;
-    let signature = signature::binding(f).map_err(|message| err(f.module, span, message))?;
-    if args.len() != signature.params.len() {
-        return Err(err(f.module, span, format!(
-            "extern DLL function `{}` expects {} arguments, got {}",
-            f.name, signature.params.len(), args.len()
-        )));
-    }
-
-    // Check both declared slots and actual values before loading a library.
-    // Buffer/view borrowing remains exclusive to an explicit ptr slot.
-    let mut ints = Vec::with_capacity(args.len());
-    let mut floats = Vec::new();
-    for (slot, arg) in signature.params.iter().zip(args) {
-        match slot {
-            Slot::Float => floats.push(marshal_float(arg, f.module, span)?),
-            Slot::Pointer => ints.push(value_ffi_ptr(arg, f.module, span)? as i64),
-            Slot::Signed(_) | Slot::Unsigned(_) => match arg {
-                Value::Int(n) => ints.push(*n),
-                Value::UInt(n) => ints.push(*n as i64),
-                _ => return Err(err(f.module, span, "expected an integer DLL argument")),
-            },
-        }
-    }
-
-    let addr = resolve_export(dll, &f.name)?;
-    Ok(unsafe { call_foreign(addr, &ints, &floats, signature.result) })
+    vm_import::call(f, dll, args, span)
 }
 
-/// Existing fixed interpreter thunks group slots by register class. This is
-/// not the positional Win64 mixed-argument layout; declaration admission
-/// and actual mixed-argument parity are separate contracts.
+/// Fixed thunks for the separate raw pointer API only. Typed library imports
+/// must never enter these padded signatures.
 type ThunkI64 = extern "system" fn(
     i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64,
     f64, f64, f64, f64, f64, f64, f64, f64,
@@ -168,25 +143,6 @@ unsafe fn invoke_thunk_f64(addr: usize, i: &[i64; INT_SLOTS], f: &[f64; FLOAT_SL
     )
 }
 
-unsafe fn call_foreign(addr: usize, ints: &[i64], floats: &[f64], ret: Option<Slot>) -> Value {
-    let mut i = [0i64; INT_SLOTS];
-    let mut f = [0f64; FLOAT_SLOTS];
-    i[..ints.len()].copy_from_slice(ints);
-    f[..floats.len()].copy_from_slice(floats);
-    // Only a validated result descriptor reaches a call. No catch-all
-    // conversion from an arbitrary Wang type to the integer return lane.
-    match ret {
-        None => {
-            invoke_thunk_i64(addr, &i, &f);
-            Value::Void
-        }
-        Some(Slot::Float) => Value::Float(invoke_thunk_f64(addr, &i, &f)),
-        Some(Slot::Pointer) => Value::ptr(invoke_thunk_i64(addr, &i, &f) as u64),
-        Some(Slot::Signed(width)) => Value::Int(width.wrap(invoke_thunk_i64(addr, &i, &f))),
-        Some(Slot::Unsigned(width)) => Value::UInt(width.wrap(invoke_thunk_i64(addr, &i, &f) as u64)),
-    }
-}
-
 /// Return convention for a raw function-pointer call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RawRet {
@@ -200,8 +156,7 @@ pub enum RawRet {
 /// Invoke a raw function pointer (`ptr.call_*`) under the host ABI.
 ///
 /// `args` are the C-side arguments (the fn pointer itself is `addr`). A null
-/// `addr` is rejected before any call; the supported scalar set mirrors the
-/// extern thunk.
+/// `addr` is rejected before any call. This is not the VM DLL adapter.
 pub fn call_raw(addr: usize, args: &[Value], ret: RawRet, module: usize, span: Span) -> R<Value> {
     if addr == 0 {
         return Err(err(module, span, "ptr.call: null function pointer"));
