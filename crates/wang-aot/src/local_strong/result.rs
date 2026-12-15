@@ -179,32 +179,84 @@ mod tests {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     fn result_edges_release_new_live_slot_after_one_helper_call() {
-        use cranelift_codegen::ir::{ExternalName, InstructionData, Opcode, ValueDef};
+        use cranelift_codegen::dominator_tree::DominatorTree;
+        use cranelift_codegen::flowgraph::ControlFlowGraph;
+        use cranelift_codegen::ir::{BlockArg, ExternalName, Function, Inst, InstructionData, Opcode, ValueDef};
+
+        // SSA sealing may leave an alias in an existing call operand. For a
+        // real block parameter, each reachable edge must supply the same
+        // original definition. Never substitute a guessed slot or a value
+        // from an unvisited arm.
+        fn origin(
+            body: &Function,
+            cfg: &ControlFlowGraph,
+            dom: &DominatorTree,
+            operand: Value,
+            use_at: Inst,
+            visiting: &mut HashSet<Value>,
+        ) -> Option<Value> {
+            let value = body.dfg.resolve_aliases(operand);
+            if !visiting.insert(value) { return None; }
+            let out = (|| {
+                match body.dfg.value_def(value) {
+                    ValueDef::Result(inst, _) if inst != use_at
+                        && dom.dominates(inst, use_at, &body.layout) => Some(value),
+                    ValueDef::Param(block, slot) if dom.dominates(block, use_at, &body.layout) => {
+                        let mut agreed = None;
+                        for pred in cfg.pred_iter(block).filter(|p| dom.is_reachable(p.block)) {
+                            let mut found = false;
+                            for target in body.dfg.insts[pred.inst]
+                                .branch_destination(&body.dfg.jump_tables, &body.dfg.exception_tables)
+                            {
+                                if target.block(&body.dfg.value_lists) != block { continue; }
+                                found = true;
+                                let BlockArg::Value(incoming) = target.args(&body.dfg.value_lists).nth(slot)?
+                                    else { return None };
+                                let incoming = origin(body, cfg, dom, incoming, pred.inst, visiting)?;
+                                if agreed.is_some_and(|previous| previous != incoming) { return None; }
+                                agreed = Some(incoming);
+                            }
+                            if !found { return None; }
+                        }
+                        agreed
+                    }
+                    _ => None,
+                }
+            })();
+            visiting.remove(&value);
+            out
+        }
 
         let build = in_memory_build(SOURCE);
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         let f = compiler.program.functions["m0::with_replacement"].clone();
         let (id, sig) = compiler.funcs["m0::with_replacement"].clone();
         let helper = compiler.funcs["m0::decide"].0.as_u32();
-        let mut body = cranelift_codegen::ir::Function::with_name_signature(
-            UserFuncName::user(0, id.as_u32()), sig,
-        );
+        let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
         let mut context = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut body, &mut context);
         compiler.compile_function_body(&mut builder, &mut FnState::new(), &f, None).unwrap();
         builder.seal_all_blocks();
         builder.finalize(compiler.module.target_config());
 
+        let cfg = ControlFlowGraph::with_function(&body);
+        let dom = DominatorTree::with_function(&body, &cfg);
+        let root_value = |operand, use_at| {
+            assert_eq!(body.dfg.value_type(operand), types::I64);
+            origin(&body, &cfg, &dom, operand, use_at, &mut HashSet::new())
+                .unwrap_or_else(|| panic!("no unique dominating owner for {operand} at {use_at}"))
+        };
         let own = match compiler.runtime.own_call {
             RuntimeId::Slot(slot) => compiler.runtime.imports[slot].bound.unwrap(),
             RuntimeId::Bound(id) => id,
         }.as_u32();
-        let mut calls = 0;
+        let mut calls = Vec::new();
         let mut fresh = Vec::new();
         let mut clones = Vec::new();
         let mut return_drops = Vec::new();
         let mut transfer_drops = Vec::new();
         for block in body.layout.blocks() {
+            if !dom.is_reachable(block) { continue; }
             let mut dropping = Vec::new();
             let mut returns = false;
             for inst in body.layout.block_insts(block) {
@@ -212,7 +264,7 @@ mod tests {
                 let InstructionData::Call { func_ref, .. } = &body.dfg.insts[inst] else { continue };
                 let ExternalName::User(name) = &body.dfg.ext_funcs[*func_ref].name else { continue };
                 let callee = body.params.user_named_funcs()[*name].index;
-                if callee == helper { calls += 1; }
+                if callee == helper { calls.push(inst); }
                 if callee != own { continue; }
                 let args = body.dfg.inst_args(inst);
                 let ValueDef::Result(def, _) = body.dfg.value_def(args[0]) else { panic!("missing op") };
@@ -220,19 +272,38 @@ mod tests {
                     else { panic!("nonconstant ownership op") };
                 match imm.bits() {
                     220 => fresh.push(body.dfg.inst_results(inst)[0]),
-                    221 => clones.push((args[1], body.dfg.inst_results(inst)[0])),
-                    222 => dropping.push(args[1]),
+                    221 => clones.push((inst, root_value(args[1], inst), body.dfg.inst_results(inst)[0])),
+                    222 => dropping.push((inst, root_value(args[1], inst))),
                     _ => {}
                 }
             }
             if dropping.is_empty() { continue; }
-            if returns { return_drops.push(dropping); } else { transfer_drops.extend(dropping); }
+            if returns { return_drops.push((block, dropping)); } else { transfer_drops.extend(dropping); }
         }
-        assert_eq!(calls, 1);
+        let [call] = calls.as_slice() else { panic!("expected one helper call, got {calls:?}") };
+        let [(retired, previous)] = transfer_drops.as_slice()
+            else { panic!("expected exactly one replaced-owner release, got {transfer_drops:?}") };
         assert_eq!((fresh.len(), clones.len()), (3, 1));
-        assert_eq!(clones[0].0, fresh[0]); // acquire peer
-        assert_eq!(transfer_drops, [fresh[1]]); // retire the previous value once
-        let current = [fresh[2], clones[0].1, fresh[0]];
-        assert_eq!(return_drops, [current.to_vec(), current.to_vec()]);
+        let (retain, from, acquired) = clones[0];
+        assert_eq!(from, fresh[0]);
+        assert_eq!(*previous, fresh[1]);
+        assert!(dom.dominates(retain, *retired, &body.layout));
+        assert!(dom.dominates(*retired, *call, &body.layout));
+
+        let branch = body.layout.last_inst(body.layout.inst_block(*call).unwrap()).unwrap();
+        assert_eq!(body.dfg.insts[branch].opcode(), Opcode::Brif);
+        let [err, ok] = body.dfg.insts[branch]
+            .branch_destination(&body.dfg.jump_tables, &body.dfg.exception_tables)
+            else { panic!("expected two Result arms") };
+        assert_ne!(err.block(&body.dfg.value_lists), ok.block(&body.dfg.value_lists));
+        assert_eq!(return_drops.len(), 2);
+        let current = [fresh[2], acquired, fresh[0]];
+        for target in [err, ok] {
+            let arm = target.block(&body.dfg.value_lists);
+            let mut exits = return_drops.iter().filter(|(b, _)| dom.dominates(arm, *b, &body.layout));
+            let (_, releases) = exits.next().expect("actual Result arm has no cleanup exit");
+            assert!(exits.next().is_none(), "more than one cleanup exit for the arm");
+            assert_eq!(releases.iter().map(|(_, owner)| *owner).collect::<Vec<_>>(), current);
+        }
     }
 }
