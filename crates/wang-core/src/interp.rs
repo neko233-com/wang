@@ -2610,6 +2610,24 @@ impl<H: Host> Vm<H> {
                     .map(Value::InlineSum)
                     .ok_or_else(|| RuntimeError::new(module, span, "invalid checked inline-sum payload"))
             }
+            CallTarget::Fma32 => {
+                use crate::ir::{Fma32, NumericTrap};
+                let invalid = || RuntimeError::new(module, span, NumericTrap::InvalidFma32Carrier.message());
+                let [a, b, c] = plan.arguments() else { return Err(invalid()) };
+                for arg in [a, b, c] {
+                    if self.expr_type(arg.id) != Fma32::ty() {
+                        return Err(invalid());
+                    }
+                }
+                let mut values = [0.0; 3];
+                for (slot, arg) in values.iter_mut().zip([a, b, c]) {
+                    let Value::Float(value) = self.eval(module, scopes, arg)? else {
+                        return Err(invalid());
+                    };
+                    *slot = value;
+                }
+                Fma32::evaluate(values).map(Value::Float).ok_or_else(invalid)
+            }
             CallTarget::IntegerShift(op) => {
                 let input = plan.operands().next()
                     .filter(|input| self.expr_type(input.id) == op.integer().ty())

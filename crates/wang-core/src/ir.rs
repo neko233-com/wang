@@ -21,6 +21,8 @@ mod payload_enum;
 pub use payload_enum::{PayloadCase, PayloadLane};
 mod numeric;
 mod integer_shift;
+mod fma32;
+pub use fma32::{fma32_recipe, Fma32, Fma32Words};
 pub use integer_shift::{IntegerShift, IntegerShiftOp};
 mod owned_record;
 pub use owned_record::{owned_projection, owned_transfer, OwnedInput, OwnedProjection, OwnedTransfer};

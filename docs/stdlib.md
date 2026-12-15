@@ -373,6 +373,7 @@ VM 的 `Yaml.Parse` 通过 serde_yaml 转为 JSON 值；Windows x64 自链接程
 | `Math.Round` | `x: float64` | `float64` | 取最近整数，恰好半整数时远离零 | 保留有符号零；已是整数、无穷及 NaN 的值不变 |
 | `Math.Sqrt` | `x: float64` | `float64` | 平方根 | |
 | `Math.Pow` | `a`, `b: float64` | `float64` | `a` 的 `b` 次幂 | 正规底数 ±2^e、整数指数 [-2048, 2048] 的结果位型在 VM / Cranelift 相同，含次正规数、下溢符号零及溢出；其他输入沿用原求幂路径 |
+| `Math.Fma32` | `a`, `b`, `c`: float32 | `float32` | 左到右各求值一次 | 精确 a×b+c 只做一次 binary32 最近偶数舍入，含次正规数、带符号零与规范 NaN；不融合普通乘加 |
 | `Math.Exp` | `x: float64` | `float64` | 自然指数 e^x | |
 | `Math.Log` | `x: float64` | `float64` | 自然对数 ln(x) | |
 | `Math.Sin` | `x: float64` | `float64` | 正弦 | |

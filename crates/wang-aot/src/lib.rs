@@ -60,6 +60,7 @@ mod packed_local;
 mod packed_list;
 mod local_strong;
 mod numeric_pow;
+mod fma32;
 mod owned_record;
 use owned_record::Cleanup;
 mod pointer;
@@ -1140,6 +1141,7 @@ struct AotCompiler<'a> {
     thunk_count: u32,
     thunk_ids: HashMap<String, FuncId>,
     resume_thunk_ids: HashMap<String, FuncId>,
+    fma32_id: Option<FuncId>,
     test_mode: bool,
     test_entries: Vec<(String, String)>,
 }
@@ -1272,6 +1274,7 @@ impl<'a> AotCompiler<'a> {
             thunk_count: 0,
             thunk_ids: HashMap::new(),
             resume_thunk_ids: HashMap::new(),
+            fma32_id: None,
             test_mode,
             test_entries,
         };
@@ -3613,6 +3616,7 @@ impl<'a> AotCompiler<'a> {
                 };
                 inline_sum::pack(builder, layout, variant, payload)
             }
+            CallTarget::Fma32 => self.emit_fma32(builder, state, args),
             CallTarget::IntegerShift(op) => {
                 use wang_core::ir::{IntegerShift, IntegerShiftOp};
                 self.require_builtin_module(IntegerShift::MODULE, op.name())?;
@@ -6069,7 +6073,7 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                         }
                     }
                 }
-                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::IntegerShift(_)
+                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::IntegerShift(_) | CallTarget::Fma32
                 | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) => {}
             }
             // A direct FnRef operand (e.g. Task.Launch or a query predicate)
