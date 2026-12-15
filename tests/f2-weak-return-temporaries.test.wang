@@ -1,0 +1,70 @@
+fn weak_arc(value: Arc<int64>) -> Weak<int64> {
+    return value.Downgrade();
+}
+
+fn weak_rc(value: Rc<int64>) -> Weak<int64> {
+    return value.Downgrade();
+}
+
+fn select_owner(left: Arc<int64>, right: Rc<int64>, use_left: bool) -> Weak<int64> {
+    if (use_left) {
+        return left.Downgrade();
+    }
+    return right.Downgrade();
+}
+
+fn verify_dead(observer: Weak<int64>) {
+    AssertEq(observer.StrongCount(), 0);
+    let expired = match (observer.Upgrade()) {
+        Option.Some(_) => false,
+        Option.None() => true,
+    };
+    Assert(expired);
+    AssertEq(observer.StrongCount(), 0);
+}
+
+fn verify_live(observer: Weak<int64>, expected: int64) {
+    AssertEq(observer.StrongCount(), 1);
+    let number: int64 = match (observer.Upgrade()) {
+        Option.Some(local) => local.Get(),
+        Option.None() => 0,
+    };
+    AssertEq(number, expected);
+    AssertEq(observer.StrongCount(), 1);
+}
+
+fn observe_downgrades() -> Weak<int64> {
+    let arc_only = weak_arc(Arc.New(4000000000));
+    let rc_only = weak_rc(Rc.New(-4000000000));
+    verify_dead(arc_only);
+    verify_dead(rc_only);
+
+    let left: Arc<int64> = Arc.New(4000000000);
+    let right: Rc<int64> = Rc.New(-4000000000);
+    let a = left.Downgrade();
+    let b = right.Downgrade();
+    let before = a.StrongCount();
+    // The later operand sees the clone, but neither return retains it.
+    let first = select_owner(left.Clone(), right, a.StrongCount() == before + 1);
+    verify_live(first, 4000000000);
+    let second = select_owner(left, right.Clone(), false);
+    verify_live(second, -4000000000);
+    let both = select_owner(left.Clone(), right.Clone(), true);
+    verify_live(both, 4000000000);
+    AssertEq(a.StrongCount(), 1);
+    AssertEq(b.StrongCount(), 1);
+    AssertEq(left.Get(), 4000000000);
+    AssertEq(right.Get(), -4000000000);
+    return second;
+}
+
+@test
+fn a_weak_result_does_not_keep_its_owner_alive() {
+    let expired = observe_downgrades();
+    verify_dead(expired);
+}
+
+fn main() {
+    a_weak_result_does_not_keep_its_owner_alive();
+    Io.Println("direct Weak cleanup passed");
+}

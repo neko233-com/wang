@@ -2,12 +2,28 @@
 use super::{executable_body, Body, Call, CallTarget, Statement};
 use crate::ast::{Expr, ExprKind};
 use crate::checker::{CheckedProject, Res};
-use crate::types::{InlineSum, InlineVariant, SumPayload, Type};
+use crate::types::{InlineSum, InlineVariant, IntTy, SumPayload, Type};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Site {
     ResultTry,
     Direct,
+}
+
+#[derive(Clone, Copy)]
+enum ObserverReturn {
+    ScalarOrResult,
+    ScalarOption(SumPayload),
+    WeakI64,
+}
+
+impl ObserverReturn {
+    fn accepts_owner(self, ty: &Type) -> bool {
+        match self {
+            Self::WeakI64 => i64_owner(ty),
+            Self::ScalarOrResult | Self::ScalarOption(_) => integer_strong(ty),
+        }
+    }
 }
 
 pub struct StrongTemporaryCall<'a> {
@@ -72,19 +88,18 @@ fn prove<'a>(
         .functions
         .get(&format!("m{module}::{name}"))
         .ok_or(first)?;
-    let result = matches!(target.ret.direct_inline_sum(), Some(InlineSum::Result(..)));
-    // Only a free direct call may return the scalar Option carrier. An
-    // Option<rc<int64>> has an owner even though None uses a zero word.
-    let option = match target.ret.direct_inline_sum() {
-        Some(InlineSum::Option(payload))
-            if site == Site::Direct
-                && matches!(call.target, CallTarget::Function { is_extern: false, .. })
-                && target.annotations.is_empty()
-                && project.types.get(operand.id as usize) == Some(&target.ret) =>
-        {
-            Some(payload)
-        }
-        _ => None,
+    // Neither an arbitrary Option (which may own an Rc) nor a weak result
+    // alone proves a borrow. Check the return expressions below as well.
+    let direct = site == Site::Direct
+        && matches!(call.target, CallTarget::Function { is_extern: false, .. })
+        && target.annotations.is_empty()
+        && project.types.get(operand.id as usize) == Some(&target.ret);
+    let returns = match target.ret.direct_inline_sum() {
+        Some(InlineSum::Result(..)) => ObserverReturn::ScalarOrResult,
+        Some(InlineSum::Option(payload)) if direct => ObserverReturn::ScalarOption(payload),
+        _ if site == Site::Direct && scalar(&target.ret) => ObserverReturn::ScalarOrResult,
+        _ if direct && weak_i64(&target.ret) => ObserverReturn::WeakI64,
+        _ => return Err(first),
     };
     let marker = matches!(target.annotations.as_slice(), [a] if a.name == "extension");
     if target.is_async
@@ -93,11 +108,10 @@ fn prove<'a>(
         || target.generic_instance.is_some()
         || !target.take_params.is_empty()
         || !target.mutable_params.is_empty()
-        || !(result || option.is_some() || (site == Site::Direct && scalar(&target.ret)))
         || target
             .params
             .iter()
-            .any(|(_, ty)| !scalar(ty) && !integer_strong(ty))
+            .any(|(_, ty)| !scalar(ty) && !returns.accepts_owner(ty))
     {
         return Err(first);
     }
@@ -136,7 +150,7 @@ fn prove<'a>(
         .ok()
         .flatten()
         .ok_or(first)?;
-    if !observer_body(project, body, &target.params, site, option) {
+    if !observer_body(project, body, &target.params, site, returns) {
         return Err(first);
     }
     Ok(Some(StrongTemporaryCall {
@@ -242,12 +256,45 @@ fn scalar_option_return(
     }
 }
 
+fn weak_i64(ty: &Type) -> bool {
+    matches!(ty, Type::Weak(inner) if **inner == Type::Int(IntTy::I64))
+}
+
+fn i64_owner(ty: &Type) -> bool {
+    matches!(ty, Type::Rc(inner) | Type::Arc(inner) if **inner == Type::Int(IntTy::I64))
+}
+
+// Downgrade acquires its own weak count before the caller releases the
+// temporary strong arguments. Only a direct return can use this rule; it
+// does not make a weak handle an admissible local, scalar or call operand.
+fn weak_return(project: &CheckedProject, value: &Expr, params: &[(String, Type)]) -> bool {
+    let Some(call) = resolved(project, value) else {
+        return false;
+    };
+    let CallTarget::BuiltinMethod {
+        name: "Downgrade",
+        receiver,
+    } = call.target
+    else {
+        return false;
+    };
+    let ExprKind::Ident(name) = &receiver.kind else {
+        return false;
+    };
+    call.arguments().is_empty()
+        && project.types.get(value.id as usize).is_some_and(weak_i64)
+        && local(project, receiver)
+        && params.iter().any(|(param, ty)| {
+            param == name && i64_owner(ty) && project.types.get(receiver.id as usize) == Some(ty)
+        })
+}
+
 fn observer_body(
     project: &CheckedProject,
     body: &Body,
     params: &[(String, Type)],
     site: Site,
-    option: Option<SumPayload>,
+    returns: ObserverReturn,
 ) -> bool {
     let mut safe = true;
     for instruction in body.executable_prefix() {
@@ -256,9 +303,12 @@ fn observer_body(
                 !params.iter().any(|(param, ty)| param == name && strong(ty))
                     && observer_value(project, init, params, site)
             }
-            Statement::Return(Some(value)) => match option {
-                Some(payload) => scalar_option_return(project, value, params, payload),
-                None => observer_value(project, value, params, site),
+            Statement::Return(Some(value)) => match returns {
+                ObserverReturn::ScalarOrResult => observer_value(project, value, params, site),
+                ObserverReturn::ScalarOption(payload) => {
+                    scalar_option_return(project, value, params, payload)
+                }
+                ObserverReturn::WeakI64 => weak_return(project, value, params),
             },
             Statement::Branch {
                 condition,
@@ -266,12 +316,12 @@ fn observer_body(
                 if_false,
             } => {
                 observer_value(project, condition, params, site)
-                    && observer_body(project, if_true, params, site, option)
+                    && observer_body(project, if_true, params, site, returns)
                     && if_false
                         .as_ref()
-                        .is_none_or(|other| observer_body(project, other, params, site, option))
+                        .is_none_or(|other| observer_body(project, other, params, site, returns))
             }
-            Statement::Scope(body) => observer_body(project, body, params, site, option),
+            Statement::Scope(body) => observer_body(project, body, params, site, returns),
             _ => false,
         };
         if !safe {

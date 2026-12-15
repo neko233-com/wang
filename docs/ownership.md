@@ -75,6 +75,12 @@ let value = match (w.Upgrade()) {
 - 父 ↔ 子互相引用时，回指方向用 `weak<T>` 而不是第二个强引用，父释放后子即可被回收；
 - `strong_count()` 返回存活强引用数（不含弱引用本身）。
 
+### 同步返回弱引用
+
+假设 `observe(x: Arc<int64>)` 的函数体只有 `return x.Downgrade();`。调用 `observe(Arc.New(4000000000))` 后，临时强引用已释放：返回的弱引用仍可查询，但 `StrongCount()` 为 0，`Upgrade()` 得到 `None`。如果传入 `owner.Clone()`，调用后只释放这次克隆；原来的 `owner` 仍存活，可以成功升级。
+
+这项[直接调用规则](../tests/f2-weak-return-temporaries.test.wang)只适用于已证明不保留实参的普通同步函数：强引用形参必须为 `Rc<int64>` 或 `Arc<int64>`，每个返回必须直接对其中一个形参调用内建 `.Downgrade()`。后续参数求值时，先前的临时强引用仍然有效。经由局部别名、中间函数、扩展方法或存储转交的引用，不凭返回类型套用这项规则。
+
 ## 5. 帧 `arena` — 按帧管理临时槽位
 
 ```wang
