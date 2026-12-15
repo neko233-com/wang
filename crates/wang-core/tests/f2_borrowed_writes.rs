@@ -67,12 +67,12 @@ fn readonly_joins_multiple_incoming_paths_but_fresh_rebind_clears_it() {
 class Cell { value:int32; }
 fn partial(x:Cell, flag:bool) {
     var alias = x;
-    if flag { alias = new Cell {value:1}; }
+    if (flag) { alias = new Cell {value:1}; }
     alias.value = 3;
 }
 fn covered(x:Cell, flag:bool) {
     var alias = x;
-    if flag {
+    if (flag) {
         alias = new Cell {value:1};
     } else {
         alias = new Cell {value:2};

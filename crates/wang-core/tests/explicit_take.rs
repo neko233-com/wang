@@ -33,11 +33,11 @@ fn mandatory_checks_uses_across_ordered_operands_and_control_edges() {
     );
     rejects(
         "E_MOVE_USE",
-        "fn f(flag:bool) { let x = new C {v:1}; if flag { consume(x); } Io.Println(x.v); }",
+        "fn f(flag:bool) { let x = new C {v:1}; if (flag) { consume(x); } Io.Println(x.v); }",
     );
     rejects(
         "E_MOVE_USE",
-        "fn f(flag:bool) { let x = new C {v:1}; while flag { consume(x); } }",
+        "fn f(flag:bool) { let x = new C {v:1}; while (flag) { consume(x); } }",
     );
     rejects("E_MOVE_USE", "fn f(flag:bool) { let x = new C {v:1}; let z = flag && consume(x) == 1; Io.Println(x.v); }");
     rejects("E_MOVE_USE", "fn f(flag:bool) { let x = new C {v:1}; let z = match (flag) { true => consume(x), false => x.v }; Io.Println(x.v); }");

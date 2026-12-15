@@ -9,7 +9,7 @@ fn checked_prefix_retains_transfer_operands_and_leaves_inspection_full() {
                 { continue; Io.Println(1); }
                 Io.Println(2);
             }
-            if flag { return 4; } else { return 5; }
+            if (flag) { return 4; } else { return 5; }
             { return 6; }
             Io.Println(3);
         }

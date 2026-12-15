@@ -105,7 +105,7 @@ fn a_forward_join_and_an_early_return_both_execute_register_code() {
     let (mut vm, sink) = loaded(
         r#"
         fn choose(flag: bool) -> int {
-            if flag { let temporary = 8; } else { return 9; }
+            if (flag) { let temporary = 8; } else { return 9; }
             return 7;
         }
         fn main() {}
