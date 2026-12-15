@@ -1,4 +1,4 @@
-/* Private, not selected by runtime.c. Single FS translation unit, after
+/* Private object-only FS translation unit, after
  * the existing decoder, arena, Task/Resume records, registry, TLS and
  * service handle slots. Replaces (does not accompany) the old scheduler.
  * No process entry, root grant issuance, public symbol or object selection.
@@ -18,7 +18,9 @@
 #include "turn.inc"
 #include "service.inc"
 static WkRequest wk_request_owned_locked(WkTask *task, WkI64 token, WkBatch *batch);
+static int wk_root_exits_paid_locked(void);
 #include "../fs_root_authority.inc"
+#include "exit.inc"
 #include "terminal.inc"
 #include "invoke.inc"
 #include "receiver.inc"

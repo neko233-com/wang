@@ -7,7 +7,7 @@
  * activation lease and is not usable by another dispatcher. */
 static fs_dword wk_fs_receive_v2(fs_ptr raw) {
     WkTurnV1 live = {0};
-    WkPhysicalV1 receipt = {0};
+    WkTurnReturnV1 receipt = {0};
     fs_heap_enter();
     WkFsCustodyV2 *slot = raw;
     const WkStampV1 issued = slot->stamp;
@@ -22,8 +22,8 @@ static fs_dword wk_fs_receive_v2(fs_ptr raw) {
     slot->work.frame = 0;
     slot->entry = 0;
     int begun = slot->kind == WK_FS_V2_IN_FLIGHT && slot->first.site == WK_SITE_OK &&
-        fs_root_v1.f == FR_FLIGHT && fs_root_v1.turn.incarnation == issued.incarnation &&
-        fs_root_v1.turn.ordinal == issued.ordinal && wk_root_frame_locked(&slot->pending, r.work.frame) &&
+        wk_worker_matches_locked(WK_WORKER_ATTACHED, issued, retained) &&
+        fs_root_v1.f == FR_FLIGHT && wk_root_frame_locked(&slot->pending, r.work.frame) &&
         wk_turn_begin_locked_v1(&r, ref);
     fs_heap_leave();
 
@@ -33,16 +33,19 @@ static fs_dword wk_fs_receive_v2(fs_ptr raw) {
     /* No G or Q across the kernel call. It owns exactly this original
      * pending batch while running and returns it without retaining a
      * pointer. Neither publication nor a zero status alone certifies R. */
-    WkFsPhysicalV2 physical = wk_fs_observe_v2(slot, &live, &receipt);
+    WkFsDetachV2 handoff = wk_fs_observe_v2(slot, &live, &receipt);
     if (live.first.site != WK_SITE_OK) wk_exec_note(live.first);
     if (live.cleanup.site != WK_SITE_OK) wk_exec_note(live.cleanup);
     fs_heap_enter();
     if (begun && live.phase == WK_V1_SPENT && result == WK_V1_SPENT &&
         slot->kind == WK_FS_V2_IN_FLIGHT && wk_fs_outstanding_v2 &&
         issued.incarnation == slot->stamp.incarnation && issued.ordinal == slot->stamp.ordinal &&
-        retained == slot->retained && physical == WK_FS_V2_CLOSED &&
+        retained == slot->retained && handoff == WK_FS_V2_DETACHED &&
         !wk_fs_pending_v1(&slot->pending) && fsra_returned_locked(slot, &live, result, &receipt)) {
-        /* Sole post-accept recycle point, after this exact R AND N. */
+        /* Logical R and N are complete. The root may only NOW take a
+         * physical wait claim, after we leave G for the final time.
+         * Slot storage is not a wait handle and is never consulted again. */
+        wk_worker.phase = WK_WORKER_LEFT;
         --wk_fs_outstanding_v2;
         fs_free_unlocked(slot);
         fs_heap_leave();
@@ -58,9 +61,9 @@ static fs_dword wk_fs_receive_v2(fs_ptr raw) {
     slot->path = live.path;
     slot->first = wk_first_status(slot->first, live.first);
     slot->cleanup = live.cleanup;
-    slot->physical = receipt.status;
+    slot->handoff = receipt.status;
     slot->proof = receipt.proof;
-    slot->observation = physical;
+    slot->observation = handoff;
     slot->pending_cancel = live.pending;
     slot->binding_open = live.lease.open;
     if (live.phase == WK_V1_SPENT || result == WK_V1_SPENT) {
@@ -71,12 +74,12 @@ static fs_dword wk_fs_receive_v2(fs_ptr raw) {
         slot->kind = WK_FS_V2_HELD_BATCH;
     } else {
         /* The kernel guarantees no graph transfer before SPENT. Restore
-         * original ownership, not a new lease. Even a confirmed physical
-         * close does not pay the frame ticket or the parent's debt. */
+         * original ownership, not a new lease. Even a detached borrow
+         * does not pay the frame ticket or the parent's debt. */
         slot->kind = WK_FS_V2_HELD_TURN;
         slot->work = r.work;
         slot->entry = r.entry;
-        if (physical == WK_FS_V2_UNCONFIRMED && !receipt.ref.live &&
+        if (handoff == WK_FS_V2_UNCONFIRMED && !receipt.ref.live &&
             !receipt.ref.stamp.incarnation && !receipt.ref.stamp.ordinal &&
             !receipt.thread && receipt.proof == WK_V1_NO_PROOF &&
             receipt.status.site == WK_SITE_OK && receipt.status.source == WK_NONE &&
@@ -88,6 +91,7 @@ static fs_dword wk_fs_receive_v2(fs_ptr raw) {
         slot->first = wk_first_status(receipt.status, wk_fs_contract());
         wk_exec_note(slot->first);
     }
+    wk_worker_hold_locked(slot->first);
     slot->next = wk_fs_quarantine_v2;
     wk_fs_quarantine_v2 = slot;
     /* Do not decrement outstanding, logical pending or any other charge. */
@@ -103,6 +107,8 @@ static WkSubmission wk_exec_submit_locked_v2(WkWork work, WkPrepared *prepared,
                                                const WkBatch *notice) {
     WkSubmission out = {0, wk_fs_contract()};
     if (!prepared || prepared->kind != WK_RESUME || prepared->node ||
+        !wk_worker_unused_locked() || !fs_root_v1.generation ||
+        (fs_root_v1.phase != FR_OPEN && fs_root_v1.phase != FR_SEALED) ||
         !wk_deadline_counts_locked() || fs_live_resume != 1 ||
         !wk_root_frame_locked(notice, work.frame) || wk_batch_pending(notice) ||
         (fs_root_v1.f != FR_POST && fs_root_v1.f != FR_PARKED) ||
@@ -141,6 +147,13 @@ static WkSubmission wk_exec_submit_locked_v2(WkWork work, WkPrepared *prepared,
         fs_free_unlocked(slot);
         return out;
     }
+    /* G excludes a second reservation through CreateThread and the
+     * publisher barrier. Root owns the original OS result even when
+     * the following dispatch proof fails. No fallible work in between. */
+    wk_worker.handle = handle;
+    wk_worker.generation = fs_root_v1.generation;
+    wk_worker.stamp = slot->stamp;
+    wk_worker.phase = WK_WORKER_ATTACHED;
     slot->retained = handle;
     work.task->thread = handle;
     work.task->worker_id = fs_next_worker_id++;
@@ -152,6 +165,7 @@ static WkSubmission wk_exec_submit_locked_v2(WkWork work, WkPrepared *prepared,
         /* The worker is still behind G. Preserve BOTH owners until the
          * actual receiver can take fault custody, not a new admission. */
         slot->first = out.status;
+        wk_worker_hold_locked(slot->first);
     }
     return out;
 }

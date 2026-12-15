@@ -37,7 +37,7 @@ typedef struct WkReceiverV1 {
     fs_resume_entry entry;
     WkI64 pc, worker_id;
     WkDelivery delivery;
-    fs_handle thread; /* FS retained HANDLE; pool always null */
+    fs_handle thread; /* borrow only, never a right to close */
 } WkReceiverV1;
 
 typedef enum {
@@ -129,10 +129,9 @@ static int wk_turn_begin_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref) {
     return 1;
 }
 
-/* Guarded fault path. TLS uncertainty allows only the genuine receiver's
- * one physical retirement under G, never a graph handoff. A close failure
- * is sticky; no second attempt. The owner must account for unresolved work
- * outside this model before its stack expires. This is an activation gate. */
+/* Guarded fault path. An uncertain TLS binding blocks graph handoff.
+ * The receiver must quarantine the actual work. Neither the turn nor
+ * the task can use a borrowed handle to wait, close or attest OS exit. */
 static WkPhaseV1 wk_turn_fault_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
                                   WkPhaseV1 phase, WkStatus cause, WkStatus cleanup) {
     int returning = phase == WK_V1_RETIRING || phase == WK_V1_RETIRING_TAINTED;
@@ -226,8 +225,7 @@ static WkPhaseV1 wk_turn_left_v1(const WkReceiverV1 *r, WkBorrowV1 ref, int pend
 
 /* G from here through take. Verify the still-attached physical anchor and
  * spend the one return attempt BEFORE any detachment. Adapter responsibility:
- * FS detaches exactly r->thread, closes it once and records the status.
- * Hosted checks the exact still-current sidecar and no residual binding.
+ * FS detaches the task's borrow. The only owned handle stays at root.
  * A missing proof of ownership or settlement blocks reuse and handoff. */
 static WkPhaseV1 wk_turn_retire_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref) {
     int tainted = wk_turn_matches_v1(r, ref, WK_V1_TAINTED);
@@ -243,28 +241,26 @@ static WkPhaseV1 wk_turn_retire_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref)
 
 /* Zeroed storage / WK_SITE_OK is NOT evidence of a successful return.
  * The receiver keeps the original anchor alive through this comparison.
- * Only the future adapter can attest to the matching platform operation. */
+ * This records detachment only, never a signalled OS thread. */
 typedef enum {
-    WK_V1_NO_PROOF, WK_V1_HANDLE_CLOSED, WK_V1_DEQUEUE_REVOKED
+    WK_V1_NO_PROOF, WK_V1_BORROW_RETURNED
 } WkProofV1;
 typedef struct {
     WkBorrowV1 ref; /* same in-scope borrow as retire, not a reusable success bit */
     WkProofV1 proof;
     fs_handle thread;
     WkStatus status;
-} WkPhysicalV1;
+} WkTurnReturnV1;
 
-static WkPhaseV1 wk_turn_retired_locked_v1(const WkReceiverV1 *r, WkPhysicalV1 physical) {
-    WkBorrowV1 ref = physical.ref;
-    int tainted = wk_turn_matches_v1(r, ref, WK_V1_RETIRING_TAINTED);
-    if (!tainted && !wk_turn_matches_v1(r, ref, WK_V1_RETIRING)) return WK_V1_MISMATCH;
+static WkPhaseV1 wk_turn_retired_locked_v1(const WkReceiverV1 *r, WkTurnReturnV1 handoff) {
+    WkBorrowV1 ref = handoff.ref;
+    if (!wk_turn_matches_v1(r, ref, WK_V1_RETIRING)) return WK_V1_MISMATCH;
     WkTurnV1 *t = r->live;
-    int proved = physical.proof == WK_V1_HANDLE_CLOSED && physical.thread == r->thread;
-    if (!proved || physical.status.site != WK_SITE_OK ||
-        (!wk_turn_record_locked_v1(r, t->path == WK_V1_AFTER_CLAIM, 1) &&
-         !(tainted && wk_turn_record_locked_v1(r, 1, 1))))
-        return wk_turn_fault_v1(r, ref, t->phase, physical.status, wk_ok());
-    t->phase = tainted ? WK_V1_UNSETTLED : WK_V1_RETURNED;
+    int proved = handoff.proof == WK_V1_BORROW_RETURNED && handoff.thread == r->thread;
+    if (!proved || handoff.status.site != WK_SITE_OK ||
+        !wk_turn_record_locked_v1(r, t->path == WK_V1_AFTER_CLAIM, 1))
+        return wk_turn_fault_v1(r, ref, t->phase, handoff.status, wk_ok());
+    t->phase = WK_V1_RETURNED;
     return t->phase;
 }
 
@@ -307,7 +303,7 @@ static WkPhaseV1 wk_exec_enter_v1(const WkReceiverV1 *r, WkBorrowV1 ref) {
         WkStatus failed = wk_fs_last(WK_SITE_TLS_SET);
         WkStatus check = wk_exec_current(&current);
         /* No known installation to roll back. Only an actual clean read
-         * permits denial with disposal, still after physical hand-back. */
+         * permits denial with disposal, still after logical hand-back. */
         if (check.site == WK_SITE_OK && current) check = wk_fs_contract();
         return wk_turn_entered_v1(r, ref, check.site == WK_SITE_OK ? WK_V1_EMPTY : WK_V1_UNKNOWN,
                                   current, failed, check);
@@ -352,11 +348,36 @@ static WkPhaseV1 wk_exec_leave_v1(const WkReceiverV1 *r, WkBorrowV1 ref) {
                            0, observed, clear);
 }
 
-/* G held continuously through the subsequent kernel take. Only this
- * receiver's original, zeroed receipt is an output. Never detach a
- * replacement worker's handle, never retry an uncertain close. */
+/* Exactly one possible worker for this one-site graph. The handle returned
+ * by CreateThread is rooted here under G before any fallible handoff.
+ * Worker, task and custody record retain comparison-only borrows.
+ * HELD is permanent: a possibly closed numeric value is NOT a retry key. */
+typedef enum {
+    WK_WORKER_NONE, WK_WORKER_ATTACHED, WK_WORKER_DETACHED,
+    WK_WORKER_LEFT, WK_WORKER_JOINING, WK_WORKER_REAPED, WK_WORKER_HELD
+} WkWorkerPhase;
+typedef struct {
+    WkWorkerPhase phase;
+    WkU64 generation;
+    WkStampV1 stamp;
+    fs_handle handle;
+    WkStatus fault;
+} WkWorkerOwner;
+typedef char WkWorkerOwnerBound[sizeof(WkWorkerOwner) <= 64 ? 1 : -1];
+static WkWorkerOwner wk_worker;
+
+static int wk_worker_unused_locked(void) {
+    return wk_worker.phase == WK_WORKER_NONE && !wk_worker.handle &&
+        !wk_worker.generation && !wk_worker.stamp.incarnation && !wk_worker.stamp.ordinal &&
+        wk_worker.fault.site == WK_SITE_OK;
+}
+
+static int wk_worker_matches_locked(WkWorkerPhase phase, WkStampV1 stamp, fs_handle handle);
+
+/* G held continuously through the subsequent kernel take. Detach only
+ * this exact borrow. The root's original handle remains live. */
 static WkPhaseV1 wk_exec_return_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
-                                          WkPhysicalV1 *receipt) {
+                                          WkTurnReturnV1 *receipt) {
     if (!wk_turn_matches_v1(r, ref, WK_V1_CLOSED) &&
         !wk_turn_matches_v1(r, ref, WK_V1_TAINTED)) return WK_V1_MISMATCH;
     if (!receipt || receipt->ref.live || receipt->ref.stamp.incarnation ||
@@ -367,15 +388,16 @@ static WkPhaseV1 wk_exec_return_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
     if (phase != WK_V1_RETIRING && phase != WK_V1_RETIRING_TAINTED)
         return WK_V1_MISMATCH;
 
-    /* retire verified live address, stamp, activation, task->worker_id
-     * and task->thread == r->thread under this G, and spent the attempt. */
+    /* The attempt is spent. An uncertain binding must not grant a
+     * detachment even when the task and the OS handle still compare. */
+    if (phase != WK_V1_RETIRING ||
+        !wk_worker_matches_locked(WK_WORKER_ATTACHED, ref.stamp, r->thread))
+        return wk_turn_fault_v1(r, ref, phase, wk_fs_contract(), wk_ok());
     receipt->ref = ref;
     receipt->thread = r->thread;
     r->work.task->thread = 0;
-    if (!CloseHandle(receipt->thread))
-        receipt->status = wk_fs_last(WK_SITE_CLOSE);
-    else
-        receipt->proof = WK_V1_HANDLE_CLOSED;
+    wk_worker.phase = WK_WORKER_DETACHED;
+    receipt->proof = WK_V1_BORROW_RETURNED;
     return wk_turn_retired_locked_v1(r, *receipt);
 }
 
@@ -387,7 +409,7 @@ static int wk_fs_pending_v1(const WkBatch *pending) {
 
 /* Provisional private physical budget only. This is NOT a public
  * concurrency promise or a result inferred from the 256 logical frame
- * tickets. Old epilogues can overlap rearm of the SAME frame.
+ * tickets. Only one worker is permitted; N-only posts are separate.
  * One POD is enrolled before each CreateThread. After acceptance the OS
  * start argument is its exclusive transfer; no other access until a
  * permanent fault is published under G. No map or lookup by ID / HANDLE.
@@ -399,8 +421,8 @@ typedef enum {
 } WkFsCustodyKindV2;
 typedef enum {
     WK_FS_V2_UNCONFIRMED, WK_FS_V2_NOT_DETACHED,
-    WK_FS_V2_CLOSE_FAILED, WK_FS_V2_CLOSED
-} WkFsPhysicalV2;
+    WK_FS_V2_DETACHED
+} WkFsDetachV2;
 
 typedef struct WkFsCustodyV2 WkFsCustodyV2;
 struct WkFsCustodyV2 {
@@ -415,8 +437,8 @@ struct WkFsCustodyV2 {
     WkFsCustodyKindV2 kind;
     WkPhaseV1 phase, result;
     WkPathV1 path;
-    WkStatus first, cleanup, physical;
-    WkFsPhysicalV2 observation;
+    WkStatus first, cleanup, handoff;
+    WkFsDetachV2 observation;
     WkProofV1 proof;
     int pending_cancel, binding_open;
 };
@@ -428,7 +450,7 @@ typedef char WkFsCustodyFitsV2[sizeof(WkFsCustodyV2) <= 256 ? 1 : -1];
  * counters are zero. An empty custody set does not attest to OS exit.
  * First held record latches future v2 submissions off under this same G;
  * current owners can still settle. No reset, release or recovery owner
- * exists. Root fault policy and physical-exit proof still block activation. */
+ * exists. Root startup and fault policy still block activation. */
 static unsigned wk_fs_outstanding_v2;
 static WkFsCustodyV2 *wk_fs_quarantine_v2;
 static int wk_fs_custody_busy_locked_v2(void) {
@@ -438,17 +460,15 @@ static int wk_fs_custody_busy_locked_v2(void) {
 /* Same synchronous receiver after the kernel has returned. The caller
  * supplies the actual live turn and receipt. Observe ONLY their scalar
  * fields and the address comparison; never copy receipt.ref or read any
- * old T/F here. An attempted but unsuccessful close stays uncertain. */
-static WkFsPhysicalV2 wk_fs_observe_v2(const WkFsCustodyV2 *slot,
+ * old T/F here. Returning a borrow is not a kernel wait or close. */
+static WkFsDetachV2 wk_fs_observe_v2(const WkFsCustodyV2 *slot,
                                        const WkTurnV1 *live,
-                                       const WkPhysicalV1 *receipt) {
+                                       const WkTurnReturnV1 *receipt) {
     if (receipt->ref.live != live || receipt->ref.stamp.incarnation != slot->stamp.incarnation ||
         receipt->ref.stamp.ordinal != slot->stamp.ordinal || !slot->retained ||
         receipt->thread != slot->retained) return WK_FS_V2_UNCONFIRMED;
-    if (receipt->proof == WK_V1_HANDLE_CLOSED && receipt->status.site == WK_SITE_OK &&
+    if (receipt->proof == WK_V1_BORROW_RETURNED && receipt->status.site == WK_SITE_OK &&
         receipt->status.source == WK_NONE && !receipt->status.code && !receipt->status.has_code)
-        return WK_FS_V2_CLOSED;
-    if (receipt->proof == WK_V1_NO_PROOF && receipt->status.site == WK_SITE_CLOSE)
-        return WK_FS_V2_CLOSE_FAILED;
+        return WK_FS_V2_DETACHED;
     return WK_FS_V2_UNCONFIRMED;
 }

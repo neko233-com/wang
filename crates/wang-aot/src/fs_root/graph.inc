@@ -109,8 +109,8 @@ static WkInput wk_claim_join_locked(const WkActivation *lease, const WkTask *cur
     return input;
 }
 
-/* The old activation has left TLS and returned its physical resource
- * successfully. Only its exclusive, consumed frame may reach this point.
+/* TLS is clear and the turn has detached its logical binding. Its OS
+ * thread is still running. Only its exclusive frame may reach this point.
  * On REARM, ownership is gone immediately, even for an already-done target.
  * STOP/INVALID leave an ALREADY proven owner responsible for unlocked
  * release. Never take a frame or infer authority from a return value. */

@@ -28,7 +28,7 @@ static int wk_timer_publish_locked(WkTask *task, WkTask *parent, FsDeadlineReaso
  * ticket: return its own Failed receipt; do not reclaim an older node.
  * No potentially failing operation remains between push and handoff. */
 static WkStatus wk_timer_prepare_locked(WkTimerNode *node, WkTask *parent, WkI64 delay) {
-    WkStatus status = wk_timer_ensure_locked();
+    WkStatus status = wk_timer_ensure_locked(fs_root_v1.generation);
     if (status.site != WK_SITE_OK) return status;
     if (!wk_timer_queue_locked(wk_timer.epoch)) return wk_timer_hold_locked(wk_fs_contract());
     WkU64 now = wk_clock_ms(), limit = ~(WkU64)0;
@@ -191,7 +191,7 @@ static int wk_timer_retire_locked(WkU64 epoch, WangDeadline **link) {
 
 /* The real adapter calls only after crossing the publication barrier.
  * No reentry or second generation: stop permanently leaves G, and an
- * authenticated new launch must join that thread before advancing epoch. */
+ * owner waits on the actual thread. This image cannot start it again. */
 static void wk_deadline_run(void) {
     wk_exec_lock(wk_graph_key());
     WkU64 epoch = wk_timer.epoch;
@@ -227,7 +227,7 @@ static void wk_deadline_run(void) {
         if (!remaining || remaining > FS_DEADLINE_MAX_DELAY) break;
         fs_handle event = wk_timer.event;
         wk_exec_unlock(wk_graph_key());
-        WkWait wait = wk_service_wait(event, (WkU32)remaining);
+        WkWait wait = wk_wait_handle(event, (WkU32)remaining);
         wk_exec_lock(wk_graph_key());
         if (!wk_timer_current_locked(epoch) || wk_timer.event != event) break;
         if (wait.status.site != WK_SITE_OK ||
