@@ -69,7 +69,8 @@ pub(crate) use packed_record::{PackedDecl, PackedRecords, MAX_PACKED_ROWS};
 pub use crate::layout::ValueFieldKind;
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{
-    boolean_integer_bits, canonical_f64_bits, float_remainder, integer_literal_as_float,
+    boolean_integer_bits, canonical_f32_bits, canonical_f64_bits, float_remainder, integer_literal_as_float,
+    F32_INFINITY_BITS, F32_MAGNITUDE_BITS, F32_QUIET_NAN_BITS,
     Division, DivisionResult, DivisorRepair, DyadicFloat64Pow, Float32Arithmetic, Float32Cast, FloatRelation,
     NumericTrap, F64_INFINITY_BITS, F64_MAGNITUDE_BITS, F64_QUIET_NAN_BITS,
 };
@@ -98,6 +99,8 @@ pub enum SimdOp {
     Float32x4,
     AddFloat32,
     MulFloat32,
+    AddFloat32Canonical,
+    MulFloat32Canonical,
     LessFloat32,
     SelectFloat32,
     LessInt32,
@@ -154,6 +157,8 @@ impl SimdOp {
             Self::Float32x4 => "Simd.Float32x4",
             Self::AddFloat32 => "Simd.AddFloat32",
             Self::MulFloat32 => "Simd.MulFloat32",
+            Self::AddFloat32Canonical => "Simd.AddFloat32Canonical",
+            Self::MulFloat32Canonical => "Simd.MulFloat32Canonical",
             Self::LessFloat32 => "Simd.LessFloat32",
             Self::SelectFloat32 => "Simd.SelectFloat32",
             Self::LessInt32 => "Simd.LessInt32",
@@ -181,6 +186,8 @@ impl SimdOp {
             Self::Float32x4 => "simd.float32x4",
             Self::AddFloat32 => "simd.add_f32",
             Self::MulFloat32 => "simd.mul_f32",
+            Self::AddFloat32Canonical => "simd.add_f32_canonical",
+            Self::MulFloat32Canonical => "simd.mul_f32_canonical",
             Self::LessFloat32 => "simd.less_f32",
             Self::SelectFloat32 => "simd.select_f32",
             Self::LessInt32 => "simd.less_i32",
@@ -241,10 +248,15 @@ impl SimdOp {
         matches!(self, Self::LessInt32 | Self::SelectInt32 | Self::MaskBits)
     }
 
+    pub const fn canonical_float32_arithmetic(self) -> bool {
+        matches!(self, Self::AddFloat32Canonical | Self::MulFloat32Canonical)
+    }
+
     /// These slices do not extend annotation or scoped task proofs.
     pub(crate) const fn ordinary_value_only(self) -> bool {
         matches!(self, Self::LessFloat32 | Self::SelectFloat32)
             || self.integer_mask_pipeline() || self.is_float32_tail()
+            || self.canonical_float32_arithmetic()
     }
 
     /// Source signature, including the compile-time lane operand.
@@ -270,7 +282,8 @@ impl SimdOp {
         match self {
             Self::Int32x4 => (CONSTRUCT, V),
             Self::Float32x4 => (FLOAT_CONSTRUCT, VF),
-            Self::AddFloat32 | Self::MulFloat32 => (FLOAT_BINARY, VF),
+            Self::AddFloat32 | Self::MulFloat32
+            | Self::AddFloat32Canonical | Self::MulFloat32Canonical => (FLOAT_BINARY, VF),
             Self::LessFloat32 => (FLOAT_BINARY, V),
             Self::SelectFloat32 => (FLOAT_SELECT, VF),
             Self::LaneFloat32(_) => (FLOAT_LANE, F),
@@ -298,6 +311,8 @@ impl SimdOp {
             Self::Float32x4,
             Self::AddFloat32,
             Self::MulFloat32,
+            Self::AddFloat32Canonical,
+            Self::MulFloat32Canonical,
             Self::LessFloat32,
             Self::SelectFloat32,
             Self::LessInt32,

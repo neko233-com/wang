@@ -223,6 +223,19 @@ impl FloatRelation {
 }
 
 /// Canonical numeric binary64 encoding shared with native bitcast lowering.
+pub const F32_MAGNITUDE_BITS: u32 = 0x7fff_ffff;
+pub const F32_INFINITY_BITS: u32 = 0x7f80_0000;
+pub const F32_QUIET_NAN_BITS: u32 = 0x7fc0_0000;
+
+/// Canonical binary32 NaN for explicit arithmetic results, not raw copies.
+pub const fn canonical_f32_bits(bits: u32) -> u32 {
+    if (bits & F32_MAGNITUDE_BITS) > F32_INFINITY_BITS {
+        F32_QUIET_NAN_BITS
+    } else {
+        bits
+    }
+}
+
 pub const F64_MAGNITUDE_BITS: u64 = 0x7fff_ffff_ffff_ffff;
 pub const F64_INFINITY_BITS: u64 = 0x7ff0_0000_0000_0000;
 pub const F64_QUIET_NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
