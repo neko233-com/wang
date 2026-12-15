@@ -5,8 +5,10 @@ use super::*;
 use wang_core::ast::{AssignOp, Block as SourceBlock, ExprId, Stmt};
 use wang_core::types::{InlineSum, IntTy};
 
+mod nested_signed;
 mod result;
 mod unsigned_range;
+use self::nested_signed::NestedSigned;
 use self::unsigned_range::UnsignedRange;
 #[cfg(test)]
 mod range_result_tests;
@@ -15,6 +17,8 @@ mod range_result_tests;
 enum RangeContext {
     Outside,
     Single,
+    NestedOuter(LoopId),
+    NestedInner(LoopId),
     Unsigned(LoopId),
     Unsupported,
 }
@@ -85,9 +89,14 @@ impl Plan {
             output?;
             Some(UnsignedRange::checked(p, f, source, body)?)
         };
+        let nested = if unsigned.is_none() && output.is_some() {
+            NestedSigned::checked(p, source, body)
+        } else {
+            None
+        };
         let mut scan = Scan {
             p, module: f.module, output, result_binds: 0, locals: vec![], plan: Plan::default(),
-            unsigned, unsigned_checked: false,
+            unsigned, unsigned_checked: false, nested, nested_checked: false,
         };
         scan.block(source, body, RangeContext::Outside)?;
         // Not a worker reachability certificate. Exclude images with possible
@@ -95,6 +104,7 @@ impl Plan {
         if scan.plan.writes.is_empty()
             || (output.is_some() && scan.result_binds != 1)
             || (unsigned.is_some() && !scan.unsigned_checked)
+            || (nested.is_some() && !scan.nested_checked)
             || p.resolutions.iter().any(|r| matches!(r, Res::FnRef { .. })
                 || matches!(r, Res::Builtin { name } if name.starts_with("Task.Launch")))
             || p.functions.values().any(|other| other.is_async || other.body.as_ref().is_some_and(spawns))
@@ -118,6 +128,8 @@ struct Scan<'a> {
     plan: Plan,
     unsigned: Option<UnsignedRange>,
     unsigned_checked: bool,
+    nested: Option<NestedSigned>,
+    nested_checked: bool,
 }
 
 impl<'a> Scan<'a> {
@@ -228,7 +240,18 @@ impl<'a> Scan<'a> {
                 (Stmt::Let { name, mutable: false, init, .. },
                  Statement::PropagateResult { success, operand, plan }) if range != RangeContext::Unsupported =>
                 {
+                    let nested_site = match range {
+                        RangeContext::NestedOuter(_) => return None,
+                        RangeContext::NestedInner(id) => {
+                            if !self.nested.is_some_and(|proof| proof.propagates(id, init, operand)) {
+                                return None;
+                            }
+                            true
+                        }
+                        _ => false,
+                    };
                     self.live_result_bind(init, name, success, operand, *plan, range)?;
+                    self.nested_checked |= nested_site;
                 }
                 (Stmt::Assign { op: AssignOp::Set, target, value, .. }, Statement::Assign(s))
                     if target.id == s.target.id && value.id == s.rhs.id => self.replace(s)?,
@@ -260,7 +283,8 @@ impl<'a> Scan<'a> {
                     {
                         RangeContext::Unsigned(*id)
                     } else if self.copied(&bounds.start) && self.copied(&bounds.end) {
-                        range.enter(integer)
+                        self.nested.and_then(|proof| proof.enter(range, *id, bounds))
+                            .unwrap_or_else(|| range.enter(integer))
                     } else {
                         return None;
                     };
@@ -269,9 +293,13 @@ impl<'a> Scan<'a> {
                 (Stmt::Block(inner), Statement::Scope(child)) => self.block(inner, child, range)?,
                 (Stmt::Return { value: Some(ast), .. }, Statement::Return(Some(e)))
                     if ast.id == e.id && self.return_value(e) => {}
-                (Stmt::Return { value: None, .. }, Statement::Return(None))
-                | (Stmt::Break(_), Statement::Jump(Jump::Break(_)))
-                | (Stmt::Continue(_), Statement::Jump(Jump::Continue(_))) => {}
+                (Stmt::Return { value: None, .. }, Statement::Return(None)) => {}
+                (Stmt::Break(_), Statement::Jump(jump @ Jump::Break(_)))
+                | (Stmt::Continue(_), Statement::Jump(jump @ Jump::Continue(_))) => {
+                    if let RangeContext::NestedOuter(id) | RangeContext::NestedInner(id) = range {
+                        if jump.loop_id() != id { return None; }
+                    }
+                }
                 _ => return None,
             }
         }
