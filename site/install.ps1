@@ -150,24 +150,45 @@ function Download-File([string]$Url, [string]$OutFile) {
     throw "下载失败。尝试过：`n$($errors -join "`n")"
 }
 
-function Verify-Checksum([string]$File, [string]$FileName, $Release) {
+function Get-ReleaseChecksum([string]$FileName, $Release, [string]$SumFile) {
     $sumAsset = $Release.assets | Where-Object { $_.name -eq "SHA256SUMS" } | Select-Object -First 1
-    if (-not $sumAsset) {
-        Write-Host "[wang] release has no SHA256SUMS; skipping checksum" -ForegroundColor Yellow
-        return
+    if (-not $sumAsset -or [string]::IsNullOrWhiteSpace($sumAsset.browser_download_url)) {
+        throw "所选 Release 缺少可下载的 SHA256SUMS，不能安装或切换。请用 -Use 切换已安装版本。"
     }
-    $sumFile = Join-Path ([System.IO.Path]::GetTempPath()) ("wang-sums-" + [guid]::NewGuid().ToString("N") + ".txt")
     try {
-        Download-File $sumAsset.browser_download_url $sumFile | Out-Null
-        $line = Get-Content -LiteralPath $sumFile | Where-Object { $_ -match "\s$([regex]::Escape($FileName))\s*$" } | Select-Object -First 1
-        if (-not $line) { throw "SHA256SUMS 中没有 $FileName" }
-        $expected = ($line -split "\s+")[0].ToLowerInvariant()
-        $actual = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($expected -ne $actual) { throw "SHA256 校验失败：期望 $expected，实际 $actual" }
-        Write-Host "[wang] sha256 ok" -ForegroundColor Green
+        try {
+            Download-File $sumAsset.browser_download_url $SumFile | Out-Null
+        } catch {
+            throw "无法下载所选 Release 的 SHA256SUMS：$($_.Exception.Message)"
+        }
+        try {
+            $rows = Get-Content -LiteralPath $SumFile -ErrorAction Stop
+        } catch {
+            throw "无法读取所选 Release 的 SHA256SUMS：$($_.Exception.Message)"
+        }
+
+        $escaped = [regex]::Escape($FileName)
+        $selected = @($rows | Where-Object { $_ -match "\s$escaped\s*$" })
+        if ($selected.Count -eq 0) { throw "SHA256SUMS 中没有 $FileName" }
+        $digests = @(
+            foreach ($line in $selected) {
+                $entry = [regex]::Match($line, "^(?<hash>[0-9a-f]{64})\s+$escaped\s*$", "IgnoreCase")
+                if (-not $entry.Success) { throw "SHA256SUMS 中 $FileName 的摘要格式无效" }
+                $entry.Groups["hash"].Value.ToLowerInvariant()
+            }
+        )
+        $unique = @($digests | Sort-Object -Unique)
+        if ($unique.Count -ne 1) { throw "SHA256SUMS 中 $FileName 的摘要冲突" }
+        return $unique[0]
     } finally {
-        Remove-Item -LiteralPath $sumFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $SumFile -Force -ErrorAction SilentlyContinue
     }
+}
+
+function Verify-PackageChecksum([string]$File, [string]$Expected) {
+    $actual = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($Expected -ne $actual) { throw "SHA256 校验失败：期望 $Expected，实际 $actual" }
+    Write-Host "[wang] sha256 ok" -ForegroundColor Green
 }
 
 if ($List) { Show-Versions; return }
@@ -209,6 +230,11 @@ if (-not $asset) {
     throw "Release v$ver 没有 $assetName。现有文件：$available"
 }
 
+# Release-driven activation requires a usable manifest even for an
+# already installed version. The explicit local -Use route stays above.
+$sumFile = Join-Path ([System.IO.Path]::GetTempPath()) ("wang-sums-" + [guid]::NewGuid().ToString("N") + ".txt")
+$expectedChecksum = Get-ReleaseChecksum $assetName $release $sumFile
+
 $targetDir = Join-Path $VersionsDir ("v" + $ver)
 if ((Test-Path -LiteralPath (Join-Path $targetDir "wang.exe")) -and -not $Force) {
     Write-Host "[wang] v$ver 已安装，切换 current。" -ForegroundColor Yellow
@@ -224,7 +250,7 @@ New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
     $package = Join-Path $tmp $assetName
     Download-File $asset.browser_download_url $package | Out-Null
-    Verify-Checksum $package $assetName $release
+    Verify-PackageChecksum $package $expectedChecksum
     if ($assetKind -eq "msi") {
         $extract = Join-Path $tmp "extract"
         New-Item -ItemType Directory -Force -Path $extract | Out-Null
