@@ -736,6 +736,8 @@
 
 - **Windows 共用一次 CLI：受检 Any 整数和 CLI 表格边界。**源码合成 2286c3e5；[Any](openspec/changes/recover-any-integer-family/verification.md)独立定向 8/8，与共享 CLI 上 7 项门禁，源码／无源 ABI 2／真实 Win64 PE 均 31 字节。[表格](openspec/changes/preserve-cli-table-cells/verification.md)10 个门禁，普通与原生库测试各 17/17，实际三路均 639 字节。所有本批应用归零；未执行拒绝样本或整仓回归。估算总 70.97%／Windows 核心 90.27%／完整契约 7/25。
 
+- **Windows 冷初始化、受检热更与原生强引用替换：**N4 5/5、两项严格规范，只跟踪已推断函数槽。内存热更 V1 在首次测试访问错误后仅修改测试，实测 5/5、两项严格规范；独立可信单拥有者入口。原生局部强引用 3 项 IR 检查，合成批次 6c63d4df 同一 CLI 上核对源码／ABI 2 冷包／真实 Win64 PE，验证在替换时先取得新值以及最后释放活槽。未做整仓或跨平台回归。估算 71.18%／Windows 核心 90.68%／完整契约 7/25。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
