@@ -287,6 +287,7 @@ pub enum Res {
     InlineSum { variant: InlineVariant, layout: InlineSum },
     ResultPropagation { plan: crate::ir::ResultPropagation },
     ReadWindow { module: usize, reader: String },
+    WriteWindow { module: usize, writer: String },
     FixedFieldIndex { lane: u8 },
     /// Shared executable operation; no backend repeats source-name resolution.
     Simd {
@@ -562,7 +563,8 @@ impl CheckedProject {
     /// A typed intrinsic does not necessarily have a package import edge.
     pub(crate) fn required_capabilities(&self) -> impl Iterator<Item = &str> {
         let simd = self.resolutions.iter().any(|r| matches!(r, Res::Simd { .. }));
-        let windows = self.resolutions.iter().any(|r| matches!(r, Res::ReadWindow { .. }));
+        let windows = self.resolutions.iter()
+            .any(|r| matches!(r, Res::ReadWindow { .. } | Res::WriteWindow { .. }));
         self.imported_packages().chain(simd.then_some(SimdOp::MODULE)).chain(windows.then_some("Bytes"))
     }
 
@@ -752,7 +754,7 @@ pub(crate) fn check_with_watch_bodies(
         Err(errors) => diagnostics.extend(errors),
     }
     diagnostics.extend(crate::ownership::check_explicit_parameters(&project));
-    diagnostics.extend(window::check_readers(&project));
+    diagnostics.extend(window::check_consumers(&project));
     diagnostics.extend(initialization::check(&project));
     if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
 }
@@ -3833,6 +3835,10 @@ impl Checker {
     }
 
     fn check_call_args(&mut self, f: &FnDef, args: &[Expr], span: Span) {
+        if f.is_window_writer() {
+            self.error_code(self.current_module, span, "E_WRITE_WINDOW_TARGET",
+                "a var memview writer requires Bytes.WithWriteWindow, not an ordinary call");
+        }
         if self.in_global_init && !f.take_params.is_empty() {
             self.error_code(self.current_module, span, "E_TAKE_TARGET",
                 "a function with take parameters cannot be called from a global initializer");
@@ -4488,7 +4494,8 @@ impl Checker {
                 Type::Int(IntTy::I64),
             ),
             "Bytes.New" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Bytes),
-            "Bytes.WithReadWindow" => return Some(self.check_window(id, args, span)),
+            "Bytes.WithReadWindow" => return Some(self.check_window(id, args, span, window::Access::Read)),
+            "Bytes.WithWriteWindow" => return Some(self.check_window(id, args, span, window::Access::Write)),
             "Bytes.FromString" => simple(self, args, &[Type::Str], Type::Bytes),
             "Bytes.TryGetOption" => simple(
                 self,

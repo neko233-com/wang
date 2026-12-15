@@ -3443,12 +3443,19 @@ impl<'a> AotCompiler<'a> {
                 }
                 self.emit_direct_call(builder, state, plan, module, name, &[])
             }
-            CallTarget::ReadWindow { module, reader } => {
+            CallTarget::ReadWindow { module, reader }
+            | CallTarget::WriteWindow { module, writer: reader } => {
                 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
-                self.require_builtin_module("Bytes", "Bytes.WithReadWindow")?;
+                let write = matches!(plan.target, CallTarget::WriteWindow { .. });
+                let key = format!("m{module}::{reader}");
+                if write && !self.program.functions.get(&key).is_some_and(|f| f.is_window_writer()) {
+                    return Err("AOT invalid checked window writer".into());
+                }
+                let builtin = if write { "Bytes.WithWriteWindow" } else { "Bytes.WithReadWindow" };
+                self.require_builtin_module("Bytes", builtin)?;
                 let operands = plan.operands().map(|e| self.expr(builder, state, e)).collect::<Result<Vec<_>, _>>()?;
                 let [owner, start, end] = operands.as_slice() else {
-                    return Err("AOT invalid checked read window operands".into());
+                    return Err("AOT invalid checked byte window operands".into());
                 };
                 // Existing TWangStr ABI: pointer, length, capacity. The C
                 // build asserts the descriptor size; no bytes are copied.
@@ -3459,8 +3466,7 @@ impl<'a> AotCompiler<'a> {
                 let view = self.bytes_call(builder, 12, &[*owner, *start, *end, address])?;
                 self.emit_task_failure_check(builder, state)?;
                 self.emit_test_failure_check(builder, state)?;
-                let key = format!("m{module}::{reader}");
-                let (reader, _) = self.funcs.get(&key).ok_or_else(|| format!("AOT missing checked reader {key}"))?;
+                let (reader, _) = self.funcs.get(&key).ok_or_else(|| format!("AOT missing checked window target {key}"))?;
                 let callee = self.module.declare_func_in_func(*reader, builder.func);
                 let call = builder.ins().call(callee, &[view]);
                 let result = builder.inst_results(call)[0];
@@ -5886,7 +5892,8 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
             match plan.target {
                 CallTarget::Function { module, name, .. }
                 | CallTarget::Extension { module, name, .. }
-                | CallTarget::ReadWindow { module, reader: name } => {
+                | CallTarget::ReadWindow { module, reader: name }
+                | CallTarget::WriteWindow { module, writer: name } => {
                     calls.insert(format!("m{module}::{name}"));
                 }
                 CallTarget::UserMethod { key, .. } => {
