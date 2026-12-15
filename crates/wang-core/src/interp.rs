@@ -227,6 +227,7 @@ enum PublicationPhase {
     Idle,
     RestartableMain,
     ColdInitialization,
+    OwnedArchiveInitialization,
     HotInitialization,
 }
 
@@ -798,6 +799,14 @@ impl<H: Host> Vm<H> {
         module: usize,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        if self.publication_phase == PublicationPhase::OwnedArchiveInitialization
+            && matches!(&effect, PublicationEffect::Worker)
+        {
+            let mut error = RuntimeError::new(module, span,
+                "cannot start Wang work during owned archive initialization; launch it from main");
+            error.diagnostic_code = Some("E_OWNED_ARCHIVE_INIT_WORKER");
+            return Err(error);
+        }
         if self.publication_phase != PublicationPhase::HotInitialization {
             return Ok(());
         }
@@ -854,7 +863,22 @@ impl<H: Host> Vm<H> {
 
     #[doc(hidden)]
     pub fn load_for_embedding(&mut self, project: Arc<CheckedProject>) -> Result<(), LoadFailure> {
-        self.load_staged(project, false, ReloadPolicy::Keep)
+        self.load_staged(project, false, ReloadPolicy::Keep, PublicationPhase::ColdInitialization)
+    }
+
+    /// First install for the explicitly owned Rust archive runner; legacy
+    /// host loading is deliberately not routed through this phase.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn load_for_owned_archive(&mut self, project: Arc<CheckedProject>) -> Result<(), LoadFailure> {
+        if self.project.is_some() || self.scheduler.is_some() || self.in_worker
+            || self.call_depth != 0 || self.publication_phase != PublicationPhase::Idle
+        {
+            return Err(LoadFailure::Preflight(vec![Diagnostic::error_code(
+                None, Span::default(), "E_OWNED_ARCHIVE_INIT_OWNER", "owned archive setup requires a fresh idle VM",
+            )]));
+        }
+        self.load_staged(project, false, ReloadPolicy::Keep, PublicationPhase::OwnedArchiveInitialization)
     }
 
     fn load_with_policy(
@@ -863,9 +887,10 @@ impl<H: Host> Vm<H> {
         preserve_hot: bool,
         policy: ReloadPolicy,
     ) -> Result<(), Vec<Diagnostic>> {
-        self.load_staged(project, preserve_hot, policy).map_err(|failure| match failure {
-            LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
-        })
+        self.load_staged(project, preserve_hot, policy, PublicationPhase::ColdInitialization)
+            .map_err(|failure| match failure {
+                LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
+            })
     }
 
     fn prepare_globals(
@@ -1001,6 +1026,7 @@ impl<H: Host> Vm<H> {
         project: Arc<CheckedProject>,
         preserve_hot: bool,
         policy: ReloadPolicy,
+        cold_phase: PublicationPhase,
     ) -> Result<(), LoadFailure> {
         let PreparedGlobals { globals, preserved_keys, dropped } = self
             .prepare_globals(&project, preserve_hot, &policy)
@@ -1019,7 +1045,7 @@ impl<H: Host> Vm<H> {
         self.publication_phase = if preserve_hot && old_project.is_some() {
             PublicationPhase::HotInitialization
         } else {
-            PublicationPhase::ColdInitialization
+            cold_phase
         };
 
         for global in project.globals_in_initialization_order() {
