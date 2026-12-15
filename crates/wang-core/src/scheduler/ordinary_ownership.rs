@@ -1,8 +1,14 @@
 //! Receipts for ordinary VM tasks, resumed frames, and deadlines. No root
-//! is armed in production. This neither waits nor cancels.
+//! is armed in production. The private closer is not a VM entry point.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+
+#[allow(dead_code)]
+mod closing;
+#[allow(unused_imports)]
+pub(crate) use closing::{CloseScope, DrainStatus};
 
 use crate::builtins::TaskOutcome;
 
@@ -41,12 +47,14 @@ struct Active {
     body_retired: bool,
     terminal: Option<TaskOutcome>,
     handoff_tails: usize,
+    wake: Option<closing::Wake>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     frame_deadline_reserved: bool,
 }
 
 #[derive(Default)]
 struct State {
+    closing: bool,
     reserved: usize,
     live: HashMap<i64, Active>,
     #[cfg(test)]
@@ -56,7 +64,12 @@ struct State {
 }
 
 #[derive(Default)]
-pub(crate) struct Ledger(Mutex<State>);
+pub(crate) struct Ledger(
+    Mutex<State>,
+    Condvar,
+    // Task slots hold only Weak references to this signal, never the ledger.
+    Arc<AtomicBool>,
+);
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +96,10 @@ impl State {
 }
 
 impl State {
+    fn quiet(&self) -> bool {
+        self.reserved == 0 && self.live.is_empty()
+    }
+
     fn retire_if_complete(&mut self, id: i64) {
         if self.live.get(&id).is_some_and(|row| {
             row.body_retired && row.terminal.is_some() && row.handoff_tails == 0
@@ -111,6 +128,18 @@ impl Ledger {
     pub(crate) fn test_entry() -> (Arc<Self>, Authority) {
         let ledger = Arc::new(Self::default());
         (ledger.clone(), Authority { ledger, origin: Origin::Entry })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_scope() -> (Arc<Self>, CloseScope, Authority) {
+        let (ledger, entry) = Self::test_entry();
+        (ledger.clone(), CloseScope::new(ledger), entry)
+    }
+
+    fn signal_if_quiet(&self, state: &State) {
+        if state.closing && state.quiet() {
+            self.1.notify_all();
+        }
     }
 
     #[cfg(test)]
@@ -162,6 +191,9 @@ impl Authority {
 
     pub(crate) fn reserve(&self) -> Option<Reservation> {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        if state.closing {
+            return None;
+        }
         if let Some(id) = self.worker_id() {
             let row = state.live.get(&id)?;
             if row.route != Route::Ordinary || row.dispatch != Dispatch::Running
@@ -186,6 +218,10 @@ pub(crate) struct Reservation {
 }
 
 impl Reservation {
+    pub(crate) fn close_signal(&self) -> Weak<AtomicBool> {
+        Arc::downgrade(&self.ledger.as_ref().expect("live reservation").2)
+    }
+
     pub(crate) fn bind(
         mut self,
         id: i64,
@@ -216,6 +252,7 @@ impl Reservation {
                 body_retired: false,
                 terminal: None,
                 handoff_tails: 0,
+                wake: None,
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 frame_deadline_reserved: false,
             });
@@ -233,7 +270,9 @@ impl Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if let Some(ledger) = self.ledger.take() {
-            ledger.0.lock().expect("ordinary ownership ledger").reserved -= 1;
+            let mut state = ledger.0.lock().expect("ordinary ownership ledger");
+            state.reserved -= 1;
+            ledger.signal_if_quiet(&state);
         }
     }
 }
@@ -247,6 +286,26 @@ pub(super) struct QueueObservation {
 impl QueueObservation {
     pub(super) fn accepted(self) {
         self.ledger.0.lock().expect("ordinary ownership ledger").queued(self.id);
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn deadline_accepted(self, service: &Arc<super::TimerQueue>) {
+        let late = {
+            let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+            state.queued(self.id);
+            if let Some(row) = state.live.get_mut(&self.id) {
+                assert_eq!(row.route, Route::Deadline);
+                row.wake = Some(closing::Wake::Deadline(Arc::downgrade(service)));
+                state.closing
+            } else {
+                false // Already terminal and physically retired.
+            }
+        };
+        // A successful link racing the closing snapshot was not in that
+        // snapshot. Pulse this same already-registered service after the gate.
+        if late {
+            service.cancellation_changed();
+        }
     }
 }
 
@@ -307,7 +366,9 @@ impl BodyReceipt {
 
     // The caller has already moved the real frame out of its registration
     // and released the registration/index locks. A stale loser has no frame.
-    pub(super) fn acquire_frame_handoff(&self) -> FrameHandoffTail {
+    pub(super) fn acquire_frame_handoff(&self, winning_callback: bool) -> FrameHandoffTail {
+        #[cfg(not(test))]
+        let _ = winning_callback;
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         let row = state.live.get_mut(&self.id).expect("frame handoff");
         assert_eq!((row.route, row.dispatch), (Route::Resumed, Dispatch::FrameAdmitted));
@@ -316,7 +377,7 @@ impl BodyReceipt {
             ledger: self.ledger.clone(),
             id: self.id,
             #[cfg(test)]
-            fence: state.handoff_probe.take(),
+            fence: if winning_callback { state.handoff_probe.take() } else { None },
         }
     }
 
@@ -325,6 +386,9 @@ impl BodyReceipt {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(super) fn reserve_frame_deadline(&self) -> Option<Reservation> {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        if state.closing {
+            return None;
+        }
         let reserved = state.reserved.checked_add(1)?;
         let row = state.live.get_mut(&self.id)?;
         if (row.route, row.dispatch) != (Route::Resumed, Dispatch::FrameAdmitted)
@@ -360,6 +424,7 @@ impl Drop for BodyReceipt {
         #[cfg(test)]
         state.record(Event::BodyRetired(self.id));
         state.retire_if_complete(self.id);
+        self.ledger.signal_if_quiet(&state);
     }
 }
 
@@ -372,6 +437,18 @@ pub(crate) struct FrameHandoffTail {
     fence: Option<HandoffFence>,
 }
 
+impl FrameHandoffTail {
+    pub(crate) fn publish_dormant(&self, registration: &Arc<crate::builtins::ResumeRegistration>) {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get_mut(&self.id).expect("registering frame");
+        assert_eq!(row.route, Route::Resumed);
+        // The registrar's own tail keeps this row live even if close wins
+        // before the waiter link is installed. The caller rechecks the shared
+        // signal under the real target/dormant gates before it can park.
+        row.wake = Some(closing::Wake::Frame(Arc::downgrade(registration)));
+    }
+}
+
 impl Drop for FrameHandoffTail {
     fn drop(&mut self) {
         #[cfg(test)]
@@ -382,8 +459,9 @@ impl Drop for FrameHandoffTail {
         }
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         let row = state.live.get_mut(&self.id).expect("frame handoff retirement");
-        row.handoff_tails = row.handoff_tails.checked_sub(1).expect("one winning callback tail");
+        row.handoff_tails = row.handoff_tails.checked_sub(1).expect("one receipt per real frame access");
         state.retire_if_complete(self.id);
+        self.ledger.signal_if_quiet(&state);
     }
 }
 
@@ -402,5 +480,6 @@ impl TerminalReceipt {
         #[cfg(test)]
         state.record(Event::Terminal(self.id, outcome));
         state.retire_if_complete(self.id);
+        self.ledger.signal_if_quiet(&state);
     }
 }

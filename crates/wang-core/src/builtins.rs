@@ -142,7 +142,7 @@ fn channel_version() -> u64 {
 static CHANNEL_PAIR_PARKED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-fn wait_channel_change(observed: u64) {
+fn wait_channel_change(observed: u64, scoped_poll: bool) {
     let (lock, cv) = channel_waker();
     let version = lock.lock().expect("channel waker poisoned");
     if *version != observed {
@@ -150,11 +150,23 @@ fn wait_channel_change(observed: u64) {
     }
     #[cfg(test)]
     CHANNEL_PAIR_PARKED.fetch_add(1, Ordering::SeqCst);
-    let held = cv.wait_while(version, |version| *version == observed)
-        .expect("channel waker poisoned");
+    let held = if scoped_poll {
+        // An owned pair can recheck its private close signal without
+        // advancing the shared channel version or pulsing unrelated pairs.
+        cv.wait_timeout_while(version, std::time::Duration::from_millis(5),
+            |version| *version == observed).expect("channel waker poisoned").0
+    } else {
+        cv.wait_while(version, |version| *version == observed)
+            .expect("channel waker poisoned")
+    };
     #[cfg(test)]
     CHANNEL_PAIR_PARKED.fetch_sub(1, Ordering::SeqCst);
     drop(held);
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn probe_pair_park() -> (usize, u64) {
+    (CHANNEL_PAIR_PARKED.load(Ordering::SeqCst), channel_version())
 }
 
 fn channel_send_value<H: Host>(
@@ -340,10 +352,30 @@ pub(crate) struct TaskCancellation {
     requested: AtomicBool,
     token: Option<Arc<AtomicBool>>,
     parent: Option<Arc<TaskCancellation>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    scope_close: Option<std::sync::Weak<AtomicBool>>,
 }
 
 impl TaskCancellation {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_scope_close(&self) -> bool {
+        self.scope_close.is_some()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn scope_is_closed(&self) -> bool {
+        self.scope_close.as_ref().and_then(std::sync::Weak::upgrade)
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    }
+
     pub(crate) fn is_cancelled(&self) -> bool {
+        // Ownership is direct membership, not the structural parent chain.
+        // Unowned descendants still inherit the old requested/user-token
+        // rules, never the separate scope signal of an ancestor.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.scope_is_closed() {
+            return true;
+        }
         let mut node = Some(self);
         while let Some(task) = node {
             if task.requested.load(Ordering::SeqCst)
@@ -396,6 +428,8 @@ pub(crate) fn create_task_state(
         scheduler,
         #[cfg(not(target_arch = "wasm32"))]
         None,
+        #[cfg(not(target_arch = "wasm32"))]
+        None,
     )
 }
 
@@ -410,6 +444,7 @@ pub(crate) fn create_owned_task_state(
     let id = next_task_id();
     let parent = parent_id.and_then(task_record);
     let linked_parent = parent_id.filter(|_| parent.is_some());
+    let scope_close = reserved.as_ref().map(|reservation| reservation.close_signal());
     let (body, terminal) = match reserved {
         Some(reserved) => {
             let (body, terminal) = reserved.bind(id, linked_parent, route);
@@ -417,7 +452,7 @@ pub(crate) fn create_owned_task_state(
         }
         None => (None, None),
     };
-    let (_, cancel) = create_task_state_at(id, token, parent, scheduler, terminal);
+    let (_, cancel) = create_task_state_at(id, token, parent, scheduler, terminal, scope_close);
     (id, cancel, body)
 }
 
@@ -428,6 +463,7 @@ fn create_task_state_at(
     #[cfg(not(target_arch = "wasm32"))] scheduler: u64,
     #[cfg(not(target_arch = "wasm32"))]
     ordinary_terminal: Option<crate::scheduler::ordinary_ownership::TerminalReceipt>,
+    #[cfg(not(target_arch = "wasm32"))] scope_close: Option<std::sync::Weak<AtomicBool>>,
 ) -> (i64, Arc<TaskCancellation>) {
     if let Some(parent) = &parent {
         parent.state.lock().expect("task state poisoned").children += 1;
@@ -436,6 +472,8 @@ fn create_task_state_at(
         requested: AtomicBool::new(false),
         token,
         parent: parent.as_ref().map(|p| Arc::clone(&p.cancel)),
+        #[cfg(not(target_arch = "wasm32"))]
+        scope_close,
     });
     let slot = Arc::new(TaskSlot {
         state: Mutex::new(TaskState {
@@ -529,7 +567,7 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct ResumeRegistration {
+pub(crate) struct ResumeRegistration {
     id: i64,
     target: std::sync::Weak<TaskSlot>,
     cancel: Arc<TaskCancellation>,
@@ -557,6 +595,12 @@ impl ResumeRegistration {
                 frame.discard(false);
             }
             drop(tail);
+        }
+    }
+
+    pub(crate) fn cancel_for_scope(&self) {
+        if self.cancel.scope_is_closed() {
+            self.cancel();
         }
     }
 
@@ -614,12 +658,16 @@ pub(crate) fn resume_target(
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ResumeJob>) {
     let slot = task_record(id).expect("new resumed task state");
+    let registering = frame.registration_tail();
     let registration = Arc::new(ResumeRegistration {
         id,
         target: Arc::downgrade(&target),
         cancel: slot.cancel.clone(),
         frame: Mutex::new(Some(frame)),
     });
+    if let Some(registering) = &registering {
+        registering.publish_dormant(&registration);
+    }
     let ready = {
         let mut state = target.state.lock().expect("task state poisoned");
         let mut dormant = dormant_resumes().lock().expect("dormant index poisoned");
@@ -1026,7 +1074,7 @@ pub(crate) fn channel_select_pair<H: Host>(
         }
         // Never hold a channel/task lock while sleeping. Publishers advance
         // the shared stamp, so a pulse between this scan and wait is not lost.
-        wait_channel_change(observed);
+        wait_channel_change(observed, vm.poll_owned_channel_pair());
     }
 }
 
