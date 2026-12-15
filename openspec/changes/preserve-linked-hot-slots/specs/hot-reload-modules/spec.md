@@ -2,12 +2,12 @@
 
 ### Requirement: Match checked archive packages across synthetic folder moves
 
-During a preserving VM swap the loader MUST NOT pair package-owned hot declarations merely because both modules occupy the same synthetic archive path. A moved package MAY retain state only with a one-to-one, direct checked entry binding in both generations, identical relative entry and file names, identical checked internal file edges and identical source bytes for every checked file in that package. The binding is the original package import key, not its local alias or module number. This correspondence MUST apply equally to hot globals, marked schema checks and the class and enum owners inspected during value migration. It is not a persistent package identity or proof of repository origin.
+During a preserving VM swap, a synthetic path MUST NOT suffice to match moved package state. Require a unique one-to-one checked entry binding, identical relative entry and file paths, identical internal file edges and identical source bytes in both checked trees. Apply one correspondence to hot globals, marked schemas and migrated class and enum owners. This does not establish repository provenance or a persistent package ID.
 
 #### Scenario: Independent packages trade writer-assigned folders
 
 - **WHEN** two independent entry imports change order or local aliases and their unchanged trees trade archive folders
-- **THEN** each same-named retained global, class and enum follows its own package binding and relative file, without reinitialization or transfer to its former neighbor
+- **THEN** each same-named retained global, class and enum follows its original package import key and relative file, not the local alias, module number or prior occupant of the path
 
 #### Scenario: A genuine local file occupies a former package folder
 
