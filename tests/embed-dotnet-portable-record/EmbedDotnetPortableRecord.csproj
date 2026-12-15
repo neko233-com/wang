@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <WangSmokeFramework Condition="'$(WangSmokeFramework)' == ''">net8.0</WangSmokeFramework>
+    <TargetFramework>$(WangSmokeFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../examples/embed/WangEmbed.cs" Link="WangEmbed.cs" />
+  </ItemGroup>
+</Project>

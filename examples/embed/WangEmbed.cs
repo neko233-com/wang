@@ -190,6 +190,15 @@ namespace WangEmbed
             IntPtr engine, WangErrorCbDelegate? cb, IntPtr user);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_record_export(
+            IntPtr engine, IntPtr module, nuint moduleLen, IntPtr global, nuint globalLen,
+            IntPtr output, nuint capacity, ref nuint needed);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_record_import(
+            IntPtr engine, IntPtr schema, nuint schemaLen, IntPtr input, nuint len, ref ulong handle);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         public static extern int wang_embed_value_new_list(IntPtr engine, out ulong handle);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -363,6 +372,107 @@ namespace WangEmbed
                 GC.KeepAlive(this);
                 Marshal.FreeHGlobal(ptr);
             }
+        }
+
+        // Match the existing WNGR1 C boundary, not an archive or hot-reload lifetime.
+        private const int MaxRecordNameBytes = 4096;
+        private const int MaxRecordBytes = 1_048_576;
+
+        /// Export the current annotated global into a caller-owned portable record.
+        /// Keep the engine live and idle for both the size query and the copy.
+        public WangStatus ExportRecord(string? module, string global, out byte[] record)
+        {
+            record = Array.Empty<byte>();
+            if (!IsValid) return WangStatus.Null;
+            if (string.IsNullOrEmpty(global) ||
+                !TryEncodeRecordName(module ?? string.Empty, out var moduleBytes) ||
+                !TryEncodeRecordName(global, out var globalBytes))
+                return WangStatus.Invalid;
+
+            GCHandle modulePin = default, globalPin = default, outputPin = default;
+            try
+            {
+                var modulePtr = PinRecordBytes(moduleBytes, ref modulePin);
+                var globalPtr = PinRecordBytes(globalBytes, ref globalPin);
+                nuint needed = 0;
+                var status = (WangStatus)Native.wang_embed_record_export(
+                    _handle, modulePtr, (nuint)moduleBytes.Length, globalPtr, (nuint)globalBytes.Length,
+                    IntPtr.Zero, 0, ref needed);
+                if (status != WangStatus.Ok) return status;
+                if (needed == 0 || needed > (nuint)MaxRecordBytes) return WangStatus.Invalid;
+
+                var buffer = new byte[(int)needed];
+                var output = PinRecordBytes(buffer, ref outputPin);
+                nuint written = 0;
+                status = (WangStatus)Native.wang_embed_record_export(
+                    _handle, modulePtr, (nuint)moduleBytes.Length, globalPtr, (nuint)globalBytes.Length,
+                    output, needed, ref written);
+                if (status != WangStatus.Ok) return status;
+                if (written != needed) return WangStatus.Invalid;
+                record = buffer;
+                return WangStatus.Ok;
+            }
+            finally
+            {
+                if (outputPin.IsAllocated) outputPin.Free();
+                if (globalPin.IsAllocated) globalPin.Free();
+                if (modulePin.IsAllocated) modulePin.Free();
+                GC.KeepAlive(this);
+            }
+        }
+
+        /// Import an owned, detached value into this idle engine; release a successful handle.
+        /// The supplied bytes must not change during the call. No live global is replaced.
+        public WangStatus ImportRecord(string schema, byte[] record, out WangValueHandle detached)
+        {
+            detached = default;
+            if (!IsValid) return WangStatus.Null;
+            if (string.IsNullOrEmpty(schema) || record == null || record.Length == 0 ||
+                record.Length > MaxRecordBytes || !TryEncodeRecordName(schema, out var schemaBytes))
+                return WangStatus.Invalid;
+
+            GCHandle schemaPin = default, inputPin = default;
+            try
+            {
+                var schemaPtr = PinRecordBytes(schemaBytes, ref schemaPin);
+                var input = PinRecordBytes(record, ref inputPin);
+                ulong id = 0;
+                var status = (WangStatus)Native.wang_embed_record_import(
+                    _handle, schemaPtr, (nuint)schemaBytes.Length, input, (nuint)record.Length, ref id);
+                if (status != WangStatus.Ok) return status;
+                if (id == 0) return WangStatus.Unknown;
+                detached = new WangValueHandle(id);
+                return WangStatus.Ok;
+            }
+            finally
+            {
+                if (inputPin.IsAllocated) inputPin.Free();
+                if (schemaPin.IsAllocated) schemaPin.Free();
+                GC.KeepAlive(this);
+            }
+        }
+
+        private static bool TryEncodeRecordName(string name, out byte[] bytes)
+        {
+            bytes = Array.Empty<byte>();
+            if (name.Length > MaxRecordNameBytes) return false;
+            try
+            {
+                if (NameEncoding.GetByteCount(name) > MaxRecordNameBytes) return false;
+                bytes = NameEncoding.GetBytes(name);
+                return true;
+            }
+            catch (System.Text.EncoderFallbackException)
+            {
+                return false;
+            }
+        }
+
+        private static IntPtr PinRecordBytes(byte[] bytes, ref GCHandle pin)
+        {
+            if (bytes.Length == 0) return IntPtr.Zero;
+            pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+            return pin.AddrOfPinnedObject();
         }
 
         public WangStatus Call(string? module, string func, WangValue[] args, out WangValue result)
