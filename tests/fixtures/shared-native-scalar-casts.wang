@@ -1,0 +1,24 @@
+fn cast_path(prefer_signed: bool, signed_word: int64, unsigned_word: uint64) -> int64 {
+    if (prefer_signed) {
+        let narrowed: int8 = signed_word as int8;
+        return narrowed as int64;
+    } else {
+        let narrowed: uint8 = unsigned_word as uint8;
+        return narrowed as int64;
+    }
+}
+
+fn signed_word(value: uint64) -> int64 {
+    return value as int64;
+}
+
+fn unsigned_word(value: int64) -> uint64 {
+    return value as uint64;
+}
+
+fn main() {
+    Io.Println(cast_path(true, 130, 386));
+    Io.Println(cast_path(false, 130, 386));
+    Io.Println(signed_word(18446744073709551615));
+    Io.Println(unsigned_word(-1));
+}

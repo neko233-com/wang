@@ -1,6 +1,6 @@
 //! Execute verified register instructions, not checked expression trees.
 use super::*;
-use crate::ir::register::{Op, Program, Reg};
+use crate::ir::register::{Kind, Op, Program, Reg};
 
 impl<H: Host> Vm<H> {
     fn register_mode_allowed(&self) -> bool {
@@ -126,6 +126,13 @@ impl<H: Host> Vm<H> {
                 Op::Copy(dst, src) => {
                     self.register_words[frame + dst.index()] =
                         self.register_words[frame + src.index()]
+                }
+                Op::CastInteger { dst, input } => {
+                    let Kind::Integer(to) = program.kinds[dst.index()] else {
+                        unreachable!("verified integer cast destination")
+                    };
+                    self.register_words[frame + dst.index()] =
+                        to.wrap(self.register_words[frame + input.index()]);
                 }
                 Op::Unary {
                     dst,

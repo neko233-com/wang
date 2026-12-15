@@ -141,8 +141,8 @@ impl<'a> AotCompiler<'a> {
                     *leaders.get_mut(pc + 1)? = true;
                 }
                 Jump(target) => *leaders.get_mut(*target)? = true,
-                Statement(_) | EndStatement | Const(..) | Copy(..) | Unary { .. } | Binary { .. }
-                | Return(_) => {}
+                Statement(_) | EndStatement | Const(..) | Copy(..) | CastInteger { .. }
+                | Unary { .. } | Binary { .. } | Return(_) => {}
                 RangeStart { .. } => {
                     range?;
                 }
@@ -279,6 +279,14 @@ impl<'a> AotCompiler<'a> {
                 Copy(dst, src) => {
                     let value = builder.use_var(vars[src.index()]);
                     builder.def_var(vars[dst.index()], value);
+                }
+                CastInteger { dst, input } => {
+                    let ScalarRegisterKind::Integer(to) = kinds[dst.index()] else {
+                        unreachable!("verified integer cast destination")
+                    };
+                    let value = builder.use_var(vars[input.index()]);
+                    let result = Self::wrap_integer(builder, value, Some(to));
+                    builder.def_var(vars[dst.index()], result);
                 }
                 Unary {
                     dst,
@@ -490,8 +498,48 @@ mod tests {
         assert!(checked_scalar_register_graph(program, &program.functions[loop_key]).is_some());
         assert_eq!(lower(&mut compiler, loop_key).1, 0);
         let cast = "m0::ordinary_cast";
-        assert!(checked_scalar_register_graph(program, &program.functions[cast]).is_none());
-        assert_eq!(lower(&mut compiler, cast).1, 0);
+        let graph = checked_scalar_register_graph(program, &program.functions[cast]).unwrap();
+        assert_eq!(lower(&mut compiler, cast).1, graph.instructions().len());
+    }
+
+    #[test]
+    fn scalar_integer_cast_static_fallback_retains_other_checked_conversion_paths() {
+        let source = r#"
+            fn floating(value: float64) -> int8 { return value as int8; }
+            fn boolean(value: bool) -> int8 { return value as int8; }
+            fn literal() -> int8 { return 257 as int8; }
+            fn contextual(value: int64) -> int64 { return value as int8; }
+            fn echo(value: int64) -> int64 { return value; }
+            fn with_call(value: int64) -> int8 { return echo(value) as int8; }
+            fn with_division(value: int64) -> int8 { return (value / 2) as int8; }
+            fn with_range(start: int64, end: int64) -> int8 {
+                var small: int8 = 0;
+                for index in start..end {
+                    small = index as int8;
+                }
+                return small;
+            }
+            fn main() {
+                Io.Println(floating(12.5));
+                Io.Println(boolean(true));
+                Io.Println(literal());
+                Io.Println(contextual(130));
+                Io.Println(with_call(130));
+                Io.Println(with_division(260));
+                Io.Println(with_range(0, 2));
+            }
+        "#;
+        let build = crate::tests::in_memory_build(source);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        for key in [
+            "floating", "boolean", "literal", "contextual", "with_call", "with_division", "with_range",
+        ] {
+            let key = format!("m0::{key}");
+            assert!(checked_scalar_register_graph(
+                compiler.program, &compiler.program.functions[&key],
+            ).is_none(), "{key} unexpectedly admitted");
+            assert_eq!(lower(&mut compiler, &key).1, 0, "{key} must keep structured lowering");
+        }
     }
 
     fn successors(func: &Function, block: Block) -> Vec<Block> {
@@ -1008,6 +1056,103 @@ mod tests {
         assert_eq!(analysis.snapshot().register_calls, 5);
     }
 
+
+    const INTEGER_CASTS: &str = include_str!("../../../tests/fixtures/shared-native-scalar-casts.wang");
+
+    #[test]
+    fn scalar_integer_cast_native_branches_keep_the_written_narrow_width() {
+        let build = crate::tests::in_memory_build(INTEGER_CASTS);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = "m0::cast_path";
+        let graph = checked_scalar_register_graph(compiler.program, &compiler.program.functions[key])
+            .unwrap();
+        let kinds = graph.register_kinds();
+        let casts = graph.instructions().iter().filter_map(|op| match *op {
+            ScalarRegisterOp::CastInteger { dst, input } =>
+                Some((kinds[input.index()].ty(), kinds[dst.index()].ty())),
+            _ => None,
+        }).collect::<Vec<_>>();
+        use wang_core::types::UIntTy;
+        assert_eq!(casts, [
+            (Type::Int(IntTy::I64), Type::Int(IntTy::I8)),
+            (Type::Int(IntTy::I8), Type::Int(IntTy::I64)),
+            (Type::UInt(UIntTy::U64), Type::UInt(UIntTy::U8)),
+            (Type::UInt(UIntTy::U8), Type::Int(IntTy::I64)),
+        ]);
+
+        let expected_count = graph.instructions().len();
+        let (func, emitted) = lower(&mut compiler, key);
+        assert_eq!(emitted, expected_count);
+        let cfg = cranelift_codegen::flowgraph::ControlFlowGraph::with_function(&func);
+        let entry = func.layout.entry_block().unwrap();
+        let args = func.dfg.block_params(entry);
+        let branch = func.layout.last_inst(entry).unwrap();
+        assert_eq!(func.dfg.insts[branch].opcode(), Opcode::Brif);
+        assert!(only_ssa_origin(&func, &cfg, call_arg(&func, branch, 0), args[0]));
+        let arms = successors(&func, entry);
+        let [signed, unsigned] = arms.as_slice() else {
+            panic!("each checked conversion needs its own selected path");
+        };
+        assert_ne!(signed, unsigned);
+
+        for (block, source, extension) in [
+            (*signed, args[1], Opcode::Sextend),
+            (*unsigned, args[2], Opcode::Uextend),
+        ] {
+            let ret = func.layout.last_inst(block).unwrap();
+            assert_eq!(func.dfg.insts[ret].opcode(), Opcode::Return);
+            assert!(successors(&func, block).is_empty());
+            let result = call_arg(&func, ret, 0);
+            let ValueDef::Result(extend, _) = func.dfg.value_def(result) else {
+                panic!("the selected arm returns its own extended cast");
+            };
+            assert_eq!(func.layout.inst_block(extend), Some(block));
+            assert_eq!(func.dfg.insts[extend].opcode(), extension);
+            assert_eq!(func.dfg.value_type(result), types::I64);
+            let narrow = call_arg(&func, extend, 0);
+            let ValueDef::Result(reduce, _) = func.dfg.value_def(narrow) else {
+                panic!("extension must consume the written narrow width");
+            };
+            assert_eq!(func.layout.inst_block(reduce), Some(block));
+            assert_eq!(func.dfg.insts[reduce].opcode(), Opcode::Ireduce);
+            assert_eq!(func.dfg.value_type(narrow), types::I8);
+            assert!(only_ssa_origin(&func, &cfg, call_arg(&func, reduce, 0), source));
+            for op in [Opcode::Ireduce, Opcode::Sextend, Opcode::Uextend] {
+                assert_eq!(
+                    func.layout.block_insts(block).filter(|&i| func.dfg.insts[i].opcode() == op).count(),
+                    (op == Opcode::Ireduce || op == extension) as usize,
+                );
+            }
+        }
+
+        for key in ["m0::signed_word", "m0::unsigned_word"] {
+            let graph = checked_scalar_register_graph(
+                compiler.program, &compiler.program.functions[key],
+            ).unwrap();
+            let expected = graph.instructions().len();
+            let (func, emitted) = lower(&mut compiler, key);
+            assert_eq!(emitted, expected);
+            let entry = func.layout.entry_block().unwrap();
+            let ret = func.layout.last_inst(entry).unwrap();
+            assert_eq!(func.dfg.insts[ret].opcode(), Opcode::Return);
+            assert_eq!(call_arg(&func, ret, 0), func.dfg.block_params(entry)[0]);
+            assert!(!reaches_opcode(&func, entry, Opcode::Ireduce));
+        }
+    }
+
+    #[test]
+    fn scalar_integer_cast_vm_selected_paths_preserve_signed_and_unsigned_words() {
+        let project = wang_core::driver::build_sources(
+            "main.wang", &[("main.wang".into(), INTEGER_CASTS.into())],
+        ).unwrap();
+        let analysis = wang_core::AnalysisSink::new();
+        let mut vm = wang_core::Vm::new(wang_core::BufferHost::new());
+        vm.attach_analysis(analysis.clone());
+        vm.load(project, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().out, "-126\n130\n-1\n18446744073709551615\n");
+        assert_eq!(analysis.snapshot().register_calls, 4);
+    }
 
     const RANGE_RETURNS: &str =
         include_str!("../../../tests/fixtures/shared-native-scalar-range-returns.wang");
