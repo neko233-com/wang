@@ -1,0 +1,32 @@
+class TileReads {
+    count: int32;
+}
+
+fn read_tiles(reads: TileReads, tiles: int32x4) -> int32x4 {
+    reads.count = reads.count + 1;
+    return tiles;
+}
+
+// Sum four signed terrain deltas without clipping or wrapping the region total.
+fn region_delta(tiles: int32x4) -> int64 {
+    return Simd.SumWideInt32(tiles);
+}
+
+fn main() {
+    let floor = region_delta(Simd.Int32x4(-2147483648, -2147483648, -2147483648, -2147483648));
+    let ceiling = region_delta(Simd.Int32x4(2147483647, 2147483647, 2147483647, 2147483647));
+    let over_word = region_delta(Simd.Int32x4(2147483647, 2147483647, -2147483647, 5));
+    let reads = new TileReads { count: 0 };
+    let mixed: int64 = Simd.SumWideInt32(read_tiles(reads, Simd.Int32x4(-2147483648, -1, 2147483647, 7)));
+
+    AssertEq(floor, -8589934592);
+    AssertEq(ceiling, 8589934588);
+    AssertEq(over_word, 2147483652);
+    AssertEq(mixed, 5);
+    AssertEq(reads.count, 1);
+    Io.Println(floor);
+    Io.Println(ceiling);
+    Io.Println(over_word);
+    Io.Println(mixed);
+    Io.Println(reads.count);
+}

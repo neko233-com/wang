@@ -8,6 +8,8 @@ use wang_core::ir::{
 };
 use wang_core::value::Int32x4;
 
+mod reduction;
+
 pub(super) fn check_type(ty: &Type) -> Result<(), String> {
     if !ty.is_simd128() && ty.contains_simd128() {
         return Err(format!("AOT cannot store a SIMD vector in `{ty}`"));
@@ -191,6 +193,14 @@ impl AotCompiler<'_> {
                 }
             }
         }
+        if op == SimdOp::SumWideInt32 {
+            if !self.self_link_win64 || state.fallible_task_frame {
+                return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
+            }
+            if self.expr_type(args[0].id)? != Type::Int32x4 {
+                return Err(format!("AOT {} requires the exact checked vector operand", op.name()));
+            }
+        }
         let values = self.eval_args(builder, state, op.operands(args))?;
         if op.int32_word_op() && values.iter().any(|&v| builder.func.dfg.value_type(v) != types::I32X4) {
             return Err(format!("AOT {} requires int32x4 registers", op.name()));
@@ -319,6 +329,13 @@ impl AotCompiler<'_> {
             SimdOp::ClampInt32 => {
                 let clamped_low = signed_int32_extreme(builder, values[0], values[1], false);
                 signed_int32_extreme(builder, clamped_low, values[2], true)
+            }
+            SimdOp::SumWideInt32 => {
+                let words = values[0];
+                if builder.func.dfg.value_type(words) != types::I32X4 {
+                    return Err(format!("AOT {} requires an int32x4 register", op.name()));
+                }
+                reduction::sum_wide_int32(builder, words)
             }
             SimdOp::MaskBits => {
                 let mask = nonzero_int32_lanes(builder, values[0]);
