@@ -1,6 +1,6 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 67.45% · Windows 核心估算 85.16% · 完整基础契约 2/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 67.56% · Windows 核心估算 85.36% · 完整基础契约 4/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
@@ -12,21 +12,23 @@
 
 **W58 / W59 / F2 · Foshan / Windows x64 MSVC**：[公开文件路径](openspec/changes/require-utf8-win64-fs-paths/verification.md)从宽字符接口生成合法 UTF-8，并实测[只读遍历](openspec/changes/enumerate-win64-walk-components/verification.md)和旧码页不可表示时的明确拒绝。[值布局](openspec/changes/align-unsigned-value-fields/verification.md)实测混合宽度和固定布局；[void 值槽](openspec/changes/reject-void-value-slots/validation.md)拒绝以无值结果填充有值位置，保留合法的丢弃与脚本行为。语言、运行时与库工具分别增 0.42、0.32、0.30 个百分点。仍不签收完整三项契约。
 
-**Rust 宿主记录迁移 · Foshan / Windows x64**：[WNGR1 显式逐版迁移](openspec/changes/migrate-explicit-record-chain/verification.md)由调用方提供相邻版本及新增字段的种子，检验退役字段类型历史、拒绝坏输入，并且只返回最终版本。10 项定向用例和 2 项严格校验通过。运行时／宿主能力加 0.24 个百分点；C 宿主迁移链和完整持久化契约仍未签收。
+**Rust 宿主记录迁移 · Foshan / Windows x64**：[WNGR1 显式逐版迁移](openspec/changes/migrate-explicit-record-chain/verification.md)由调用方提供相邻版本及新增字段的种子，检验退役字段类型历史、拒绝坏输入，并且只返回最终版本。10 项定向用例和 2 项严格校验通过。运行时／宿主能力加 0.24 个百分点；该批仅覆盖 Rust 主机；独立 C 宿主的结果见后续验收。
 
 **P0 modules · Foshan / Windows x64 核心签收**：[双层锁定与双来源隔离](openspec/changes/reconcile-durable-transitive-pins/verification.md)让普通检查、持久符号与打包核对同一个声明包锁；如果应用存在精确同源的传递锁，还须验证一致。真实同图验证同名跨源、可见性、传递权限和离线还原；复用前序 Windows 的真实包裁切产物。语言、库工具能力分别增加 0.14、0.40 个百分点。
 
-**共享工具链验收 · Foshan / Windows x64**：[8 字节对齐紧密行](openspec/changes/align-eight-byte-packed-locals/verification.md)、[YAML 引号](openspec/changes/validate-native-yaml-quoted-scalars/verification.md)、[HTTP 响应原字节](openspec/changes/fix-native-http-response-lengths/verification.md)和[DLL 签名检查](openspec/changes/check-dll-signatures-before-binding/verification.md)在同一 CLI 上完成局部验证，均实跑了源码、独立无源码包及 Win64 PE。语言、运行时、库工具分别增加 0.24、0.39、0.18 个百分点；三项 P0 布局、字符串、ABI 仍未整项签收。
+**共享工具链验收 · Foshan / Windows x64**：[8 字节对齐紧密行](openspec/changes/align-eight-byte-packed-locals/verification.md)、[YAML 引号](openspec/changes/validate-native-yaml-quoted-scalars/verification.md)、[HTTP 响应原字节](openspec/changes/fix-native-http-response-lengths/verification.md)和[DLL 签名检查](openspec/changes/check-dll-signatures-before-binding/verification.md)在同一 CLI 上完成局部验证，均实跑了源码、独立无源码包及 Win64 PE。语言、运行时、库工具分别增加 0.24、0.39、0.18 个百分点；当时尚待布局、字符串和 ABI 的后续验收，以 §2 最新签收为准。
+
+**Windows 默认嵌入 ABI 与 WNGR1 存档：基础验收完成。** [嵌入资源隔离](openspec/changes/hide-internal-resources-from-embed/verification.md)在输出、回调、迭代和嵌套值上拒绝不可公开的运行时资源，保留正常宿主对象和释放。独立 C 进程用同源 DLL 完成[存档写入、逐版迁移和恢复](docs/portable-records.md)，验证稳定编号、未知字段、墓碑、旧版拒绝及坏输入不会替换已有存档或活状态。运行时能力增加 0.40、库工具增加 0.08 个百分点；不计其他平台、未承诺类型以及通用热换。
 
 | 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
 | Windows 语言语义、检查与可执行 IR | 22% | 84.30% |
-| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 85.98% |
-| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 81.28% |
+| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 86.38% |
+| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 81.36% |
 | Windows 可复现门禁、性能、长稳及交付文档 | 10% | 88.08% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 67.4494%；Windows 核心只取前两域，除以其合计权重 45%，得 85.1587%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）及 P1 `const-eval` 限定子集。其余 20 项 P0 与 3 项 P1 尚未整项签收。
+总进度为五域加权和 67.5614%；Windows 核心只取前两域，除以其合计权重 45%，得 85.3631%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）、P0 abi（Windows 默认 checked C ABI）、P0 schema（Windows WNGR1）及 P1 `const-eval` 限定子集。其余 18 项 P0 与 3 项 P1 尚未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 
@@ -66,7 +68,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 | [ ] | P0 runtime | 逐域统一字符串、容器、内存和任务行为；不允许多套标准库。共享原语、跨端向量、独立宿主接口及裁切有产物证据。 |
 | [ ] | P0 reload | 稳定符号、布局指纹、状态 schema 各自独立；核对版本后原子发布。保留在途会话、拒绝新候选、释放旧代分别验证。 |
 | [ ] | P0 numbers | 拒绝隐式有损收窄；定义回绕/移位/除零/边界、符号零、次正规、NaN、舍入、FMA 和归约，用金向量核对。 |
-| [ ] | P0 abi | 内部调用同代有效；外部 C ABI 用独立版本、长度与拥有/释放约定。测试真正跨语言与不兼容拒绝，不能暴露内部对象。 |
+| [x] | P0 abi | Windows 默认 checked C ABI：内部调用同代有效；独立版本、尺寸、长度和拥有／释放由真正 C 调用与宿主测试验过，不兼容签名和内部资源拒绝暴露。不是任意 FFI 类型或平台全覆盖。 |
 | [x] | P0 modules | [Windows 默认模块基础契约](openspec/changes/reconcile-durable-transitive-pins/verification.md)：身份绑定来源和锁定版本；同图可见性、传递依赖和能力隔离，离线路径/Git 锁恢复与按检查身份保留/裁切已验。不代表非 Windows、并发缓存/回滚或任意传输入口签收。 |
 | [ ] | P0 strings | 不可变 UTF-8，清楚区分字节、Unicode 标量、字素和索引单位；非法编码、NUL、组合字符和边界逐项核对。 |
 | [ ] | P0 containers | 固定数组、具体值的连续容器、内联与显式装箱；百万 float32 有效数据 4,000,000 字节，分配、容量和头部独立测。 |
@@ -74,7 +76,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 | [ ] | P0 views | Span/Slice/Buffer View 带拥有者、范围、读写与生命周期。重分配、别名写、跨 await 或逃逸不可静默通过。 |
 | [ ] | P0 determinism | 默认/确定性两种模式；固定随机种子/算法、注入时钟、稳定遍历、数学/归约、调度与 I/O 隔离；同输入 10,000 帧逐帧定位首次差异。 |
 | [ ] | P0 tasks | wang func/Task/Channel/Cancellation/async 统一生命周期；父子树取消、失败、释放及终态一致，等待不占 worker，不用每次等待一个线程；按 [Task 生命周期迁移](openspec/changes/design-task-observer-retention/tasks.md) 验证观察者／调度引用分离和安全回收。另按 [启动参数所有权交接](openspec/changes/design-owned-task-invocation-handoff/tasks.md) 验证提交成功及拒绝时的清理；目前未实现这些回收；普通任务的双端失败差异按 [先清理后发布 Failed](openspec/changes/plan-checked-task-terminal-failure/verification.md) 收敛，并未完成。 |
-| [ ] | P0 schema | 持久 SchemaId/FieldId 不等于字段名、偏移或对象地址；未知字段、显式迁移、删除墓碑、拒绝降级与损坏后无副作用。 |
+| [x] | P0 schema | Windows WNGR1：独立稳定 SchemaId／FieldId；真实跨进程验证未知字段、显式迁移、删除墓碑、拒绝降级及损坏时保留旧文件、现有句柄和活状态。不覆盖通用热换、认证或断电恢复。 |
 | [ ] | P0 capabilities | 时钟、文件、网络、进程、FFI 等最小授权；编译与运行二次拒绝。反射、导入、插件、裁切不能绕过。 |
 | [x] | P1 const-eval | [已验的必需纯标量子集](docs/const-eval.md)：128 个表达式访问、16 层、每帧最多 8 个标量，禁止宿主及 Wang 对象分配；同一整数规则，陷阱保留实际表达式位置。Windows 双端通过；不代表通用 CTFE 或其他平台。 |
 | [ ] | P1 observability | 分配、采样、任务/符号、栈和调试信息可归因；真实运行计数与静态零分配契约相互核对。 |
@@ -94,7 +96,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 | types、ir、generics、errors | [S01 语句执行计划](docs/executable-statement-flow.md)、[S03 标量特化](docs/specialized-scalar-generics.md)、[S42 寄存器执行](openspec/changes/run-checked-scalar-register-programs/verification.md) | 全路径执行、转换与错误清理，通用泛型与反射；IR 查询不是执行。 |
 | memory、layout、views | W33 Arena [VM](openspec/changes/release-ended-vm-arena-storage/verification.md) 与 [Win64](openspec/changes/return-win64-arena-slots/verification.md) 槽数组归还、[W44 同步调用的临时强引用](openspec/changes/check-direct-strong-temporaries/verification.md) | 跨线程或逃逸、复杂借用、异常清理与长期内存曲线。 |
 | tasks、memory-order | [S06 受限任务续体](docs/resumable-task-join.md)、[普通异步迁移边界](docs/ordinary-async-migration-proposal.md) | 受限续体或私有原型不等于默认普通异步。类型化结果、取消与失败清理、作用域排空和通用异步 I/O 仍未闭合。 |
-| reload、schema、abi | [W35 托管回调](openspec/changes/guard-managed-embed-callbacks/verification.md)、[W39 相邻版本补值](openspec/changes/migrate-adjacent-portable-records/verification.md)、[W41 首错定位](openspec/changes/locate-first-hot-global-conflict/verification.md) | Rust 已验证有界的显式相邻迁移链；C 宿主多步迁移、在途帧、旧代回收、外部副作用与卸载仍待关闭。 |
+| reload、schema、abi | [W35 托管回调](openspec/changes/guard-managed-embed-callbacks/verification.md)、[W39 相邻版本补值](openspec/changes/migrate-adjacent-portable-records/verification.md)、[W41 首错定位](openspec/changes/locate-first-hot-global-conflict/verification.md) | Rust 显式版本链与 C 宿主逐步迁移已验；在途帧、旧代回收、通用热换的外部副作用与卸载仍待关闭。 |
 | strings、runtime、E04 | [W31 文本与字节](openspec/changes/verify-text-byte-ingress/verification.md)、[W38 顺序文件句柄](openspec/changes/retire-win64-file-handles/verification.md)、[W42 标准错误](openspec/changes/lower-win64-text-stderr/verification.md) | W58 已验 Windows 路径，之后补 YAML 畸形引号和 HTTP 原字节。原生 Any 转换及 JSON 槽来源仍待统一硬约束；字素算法另见 E02。文件并发、递归删除及故障注入未核齐。 |
 | numbers、containers、simd、determinism | [W40 标量极值](openspec/changes/align-binary64-extrema/verification.md)、[W43 UUID](openspec/changes/align-win64-uuid/verification.md)、[W45 SoA 查询](openspec/changes/query-ordered-soa-rows/verification.md) | 样本不证明随机唯一性；有序查询要求索引有效。向量归约、全局可重放性、布局和分配分别验证。 |
 | modules、F04 | [W36 显式刷新](openspec/changes/refresh-exact-git-dependency-ref/verification.md)、[W46 传递锁与检出](openspec/changes/honor-transitive-package-pins/verification.md) | Windows 默认模块基础契约已验；Git 归档的离线镜像验证使用显式来源，verify-lib 仍只支持本地路径。并发缓存、发布认证、运行时插件策略与其他平台分开验收。 |
@@ -225,7 +227,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 
 当前只在 Foshan 做 Wang 语言。以下按依赖排序；独立项可并行，退出条件以 §2、§5、§8–10 为准。
 
-**本轮优先交付完整基础契约。** `if`、`else if` 和 `while` 的完整条件括号已在 W62 迁移并验证；裸条件不兼容，保留 `for` 和 `match` 的既有语法。并行把临近关闭的 `strings`、`nullability`、`layout` 和 `abi` 各列出尚缺的最后条件，先做缺失实现再集中验收。`tasks`、`memory-order` 与已检查 IR 的共享执行、生命周期等长依赖继续推进，但私有投影编译或局部结果不算完成。每条车道要交付可执行的通过与拒绝条件、阻塞及实测来源；百分比不替代 §2 的完整关闭数。新库和工具仅在能清除契约阻塞或提供真实消费者时插入。
+**本轮优先交付完整基础契约。** `if`、`else if` 和 `while` 的完整条件括号已在 W62 迁移并验证；裸条件不兼容，保留 `for` 和 `match` 的既有语法。并行把临近关闭的 `strings`、`nullability`和 `layout` 各列出尚缺的最后条件，先做缺失实现再集中验收。`tasks`、`memory-order` 与已检查 IR 的共享执行、生命周期等长依赖继续推进，但私有投影编译或局部结果不算完成。每条车道要交付可执行的通过与拒绝条件、阻塞及实测来源；百分比不替代 §2 的完整关闭数。新库和工具仅在能清除契约阻塞或提供真实消费者时插入。
 
 1. **先收普通任务的失败与资源交接（P0 tasks、C01/C02）。** 对照 §2 所列三份任务设计，先区分观察者与调度持有的引用，证明启动拒绝和失败前后的释放顺序。再验证普通类型化任务的排队、结果交接、挂起不占 worker、失败与取消、父子排空。源码 VM、隔离冷包和真实 Win64 PE 分开留证；不将私有原型默认为正式功能。
 2. **并行收口执行与生命周期（B、C、D）。** 让检查结果进入真实执行路径；优先补泛型与布局、所有权、错误清理、原子序和热换在途状态。保留旧状态、释放旧代和跨 ABI 的责任分别对照。分配、尾延迟与无追踪式 GC 停顿各自证明。
