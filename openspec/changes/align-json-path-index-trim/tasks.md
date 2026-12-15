@@ -10,6 +10,6 @@
 
 ## 3. Windows verification
 
-- [ ] 3.1 Pin a matching regenerated Types object, six-source marker, unchanged companion objects and one default CLI.
-- [ ] 3.2 Run the focused Wang path tests in VM and strict native; verify the room fixture and both refusals in source VM, source-absent ABI 2 and self-linked Windows x64.
-- [ ] 3.3 Check formatting on both Wang files and strict OpenSpec results for only this change and stdlib-serialization. Record measured coverage and exclusions.
+- [x] 3.1 Pin a matching regenerated Types object, six-source marker, unchanged companion objects and one default CLI.
+- [x] 3.2 Run the focused Wang path tests in VM and strict native; verify the room fixture and both refusals in source VM, source-absent ABI 2 and self-linked Windows x64.
+- [x] 3.3 Check formatting on both Wang files and strict OpenSpec results for only this change and stdlib-serialization. Record measured coverage and exclusions.
