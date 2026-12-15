@@ -29,7 +29,7 @@ impl FnState {
 }
 
 fn handle(builder: &mut FunctionBuilder, packed: Value, first: bool) -> Value {
-    let lane = if first { 0 } else { 2 };
+    let lane: u8 = if first { 0 } else { 2 };
     let low = builder.ins().extractlane(packed, lane);
     let high = builder.ins().extractlane(packed, lane + 1);
     let low = builder.ins().uextend(types::I64, low);
@@ -40,7 +40,7 @@ fn handle(builder: &mut FunctionBuilder, packed: Value, first: bool) -> Value {
 }
 
 fn insert_handle(builder: &mut FunctionBuilder, packed: Value, ptr: Value, first: bool) -> Value {
-    let lane = if first { 0 } else { 2 };
+    let lane: u8 = if first { 0 } else { 2 };
     let shift = builder.ins().iconst(types::I64, 32);
     let high = builder.ins().ushr(ptr, shift);
     let low = builder.ins().ireduce(types::I32, ptr);
