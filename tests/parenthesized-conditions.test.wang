@@ -1,0 +1,44 @@
+var visits: int32 = 0;
+
+fn mark(flag: bool) -> bool {
+    visits += 1;
+    return flag;
+}
+
+fn run_case() -> int32 {
+    visits = 0;
+    var n: int32 = 0;
+    var result: int32 = 0;
+    while (n < 3 && mark(true)) {
+        if (n == 0 || mark(false)) {
+            result += 1;
+        } else if ((n == 1) && mark(true)) {
+            result += 10;
+        } else {
+            result += 100;
+        }
+        n += 1;
+    }
+    for i in 0..2 {
+        if ((i == 1)) {
+            result += 1000;
+        }
+    }
+    let guarded: int32 = match (n == 3) {
+        true if (mark(true)) => 1,
+        _ => 0,
+    };
+    AssertEq(result, 1111);
+    AssertEq(visits, 7);
+    return result + guarded;
+}
+
+@test
+fn condition_groups_keep_short_circuit_order() {
+    AssertEq(run_case(), 1112);
+}
+
+fn main() {
+    Io.Println(run_case());
+    Io.Println(visits);
+}
