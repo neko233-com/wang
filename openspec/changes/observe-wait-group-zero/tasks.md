@@ -6,6 +6,6 @@
 
 ## 2. Evidence
 
-- [ ] 2.1 Bind the candidate CLI to the rebuilt Windows Sync object and unchanged sibling objects.
-- [ ] 2.2 Compare source, a fresh isolated archive and the actual linked AMD64 executable.
-- [ ] 2.3 Validate the change and the scoped standard-library specification.
+- [x] 2.1 Bind the candidate CLI to the rebuilt Windows Sync object and the matching sibling objects (copy-guard Types; unchanged FS and Log).
+- [x] 2.2 Compare source, a fresh isolated archive and the actual linked AMD64 executable.
+- [x] 2.3 Validate the change and the scoped standard-library specification.
