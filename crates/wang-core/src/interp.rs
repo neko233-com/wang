@@ -1122,16 +1122,23 @@ impl<H: Host> Vm<H> {
                 let identity = (owner, global.name.as_str());
                 let Some(prior) = sources.get(&identity) else { continue };
                 let Some(value) = self.globals.get(&prior.key) else { continue };
-                let migrated = migration
-                    .migrate_hot_value(&prior.ty, &global.ty, value, &global.name, 0)
-                    .map_err(|message| {
-                        vec![Diagnostic::error_code(
-                            Some(project.modules[global.module].source.clone()),
-                            global.span,
-                            "E_HOT_SCHEMA_INCOMPATIBLE",
-                            message,
-                        )]
-                    })?;
+                let staged = match (&prior.ty, &global.ty, value) {
+                    (Type::Fn(..), Type::Fn(..), Value::Fn(target)) => migration.schemas
+                        .rebind_local_function(previous, project, prior, global, target)
+                        .ok_or_else(|| format!(
+                            "`{}`: cannot rebind hot function to the same checked local declaration; load cold",
+                            global.name,
+                        )),
+                    _ => migration.migrate_hot_value(&prior.ty, &global.ty, value, &global.name, 0),
+                };
+                let migrated = staged.map_err(|message| {
+                    vec![Diagnostic::error_code(
+                        Some(project.modules[global.module].source.clone()),
+                        global.span,
+                        "E_HOT_SCHEMA_INCOMPATIBLE",
+                        message,
+                    )]
+                })?;
                 globals.insert(global.key.clone(), migrated);
                 preserved_keys.insert(global.key.clone());
             }

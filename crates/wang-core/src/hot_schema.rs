@@ -10,6 +10,7 @@ use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
 pub(crate) mod class_handle;
+mod function;
 mod handle;
 mod identity;
 
