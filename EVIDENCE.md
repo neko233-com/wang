@@ -716,6 +716,8 @@
 
 - **有序 JSON 局部验收：**[原始记录](openspec/changes/guard-native-ordered-slots/verification.md)对应 Windows 实测 dc61c9de。编译器 4/4，VM 与原生的有序 JSON 测试分别 4/4，独立消费者三路各 135 字节完全一致；拒绝只在检查阶段验证，未运行。仅支持原生可追溯局部槽，未验动态坏输入或整仓。总进度估算 67.83%，Windows 核心 85.69%，5/25 基础契约。
 
+- **固定 POD 步幅与写窗联合验收：**均实测 86db3871 的同一 Windows CLI。[布局记录](openspec/changes/stride-inline-pod-fields/verification.md)保留首轮仅定位断言错误，后来仅纠正该项并执行首次剩余组，累计核心 24/24。布局 13/13、[写窗](openspec/changes/add-checked-write-window/verification.md) 9/9，独立三路输出分别完全一致；非法别名只检查不执行，未把读窗的越界实测当成本轮写窗结果。未改 C 或内嵌对象，未跑整仓或跨平台。估算总进度 67.99%、Windows 核心 86.01%、基础契约 5/25。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
