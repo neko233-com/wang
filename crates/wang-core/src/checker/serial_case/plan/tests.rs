@@ -1,6 +1,8 @@
 use super::*;
 use std::fs;
 
+mod sidecar;
+
 // Only disposable source/config inputs. Neither check can create an image,
 // a runnable project, a VM invocation or a live task.
 struct Local(PathBuf);
