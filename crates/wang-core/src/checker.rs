@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::ast::*;
-use crate::ir::{AsyncResult, Fma32, Integer, IntegerShift, SimdOp};
+use crate::ir::{AsyncResult, Fma32, Integer, IntegerShift, SimdImmediateError, SimdOp};
 use crate::source::{Diagnostic, SourceFile, Span};
 use crate::types::{FloatTy, InlineFamily, InlineSum, InlineVariant, IntTy, SumPayload, SumWidth, Type, UIntTy};
 
@@ -4666,6 +4666,38 @@ impl Checker {
                     self.set_res(id, Res::Simd { op });
                     return Some(ret);
                 }
+                if op.int32_word_op() {
+                    if args.len() != params.len() {
+                        return Some(simple(self, args, params, Type::Error));
+                    }
+                    let before = self.diagnostics.len();
+                    let mut exact = self.async_depth == 0 && !self.in_global_init;
+                    if !exact {
+                        self.error_code(module, span, "E_SIMD_WORD_SCOPE",
+                            format!("{name} requires an ordinary synchronous function"));
+                    }
+                    for arg in op.operands(args) {
+                        let actual = self.check_expr(arg, None);
+                        if actual != Type::Int32x4 {
+                            exact = false;
+                            if !actual.is_error() {
+                                self.error_code(module, arg.span, "E_SIMD_WORD_TYPE",
+                                    format!("{name} requires a concrete int32x4 operand, found {actual}"));
+                            }
+                        }
+                    }
+                    if let (SimdOp::Int32WordShift(_), [_, count]) = (op, args) {
+                        // The resolver checked 0..=31; keep the ordinary
+                        // source type but do not make an executable operand.
+                        let ty = self.check_expr(count, Some(&Type::Int(IntTy::I32)));
+                        exact &= ty == Type::Int(IntTy::I32);
+                    }
+                    if !exact || self.diagnostics.len() != before {
+                        return Some(Type::Error);
+                    }
+                    self.set_res(id, Res::Simd { op });
+                    return Some(ret);
+                }
                 if op.integer_mask_pipeline() {
                     if args.len() != params.len() {
                         return Some(simple(self, args, params, Type::Error));
@@ -4712,8 +4744,13 @@ impl Checker {
                 self.set_res(id, Res::Simd { op });
                 return Some(ret);
             }
-            Err(index) => {
+            Err(SimdImmediateError::Lane(index)) => {
                 self.error_code(module, index, "E_SIMD_LANE", format!("`{name}` requires an integer literal index in 0..3"));
+                return Some(Type::Error);
+            }
+            Err(SimdImmediateError::ShiftCount(at)) => {
+                self.error_code(module, at, "E_SIMD_SHIFT_COUNT",
+                    format!("`{name}` requires an integer literal count in 0..=31"));
                 return Some(Type::Error);
             }
             Ok(None) => {}

@@ -1614,6 +1614,7 @@ fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, sp
 }
 
 pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -> R<Value> {
+    use crate::ir::{SimdWordBits, SimdWordShiftKind};
     if let Some(memory) = op.memory() {
         return simd_memory(op, memory, args, module, span);
     }
@@ -1673,6 +1674,31 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
         (SimdOp::SelectFloat32, [Value::Int32x4(mask), Value::Float32x4(yes), Value::Float32x4(no)]) => {
             let lanes = std::array::from_fn(|i| if mask.0[i] != 0 { yes.0[i] } else { no.0[i] });
             Ok(Value::Float32x4(Float32x4(lanes)))
+        }
+        (SimdOp::Int32WordBits(SimdWordBits::And), [Value::Int32x4(a), Value::Int32x4(b)]) => {
+            Ok(Value::Int32x4(Int32x4(std::array::from_fn(|i| a.0[i] & b.0[i]))))
+        }
+        (SimdOp::Int32WordBits(SimdWordBits::Or), [Value::Int32x4(a), Value::Int32x4(b)]) => {
+            Ok(Value::Int32x4(Int32x4(std::array::from_fn(|i| a.0[i] | b.0[i]))))
+        }
+        (SimdOp::Int32WordBits(SimdWordBits::Xor), [Value::Int32x4(a), Value::Int32x4(b)]) => {
+            Ok(Value::Int32x4(Int32x4(std::array::from_fn(|i| a.0[i] ^ b.0[i]))))
+        }
+        (SimdOp::Int32WordBits(SimdWordBits::Not), [Value::Int32x4(a)]) => {
+            Ok(Value::Int32x4(Int32x4(a.0.map(|lane| !lane))))
+        }
+        (SimdOp::Int32WordBits(SimdWordBits::Select),
+            [Value::Int32x4(bits), Value::Int32x4(yes), Value::Int32x4(no)]) => {
+            let lanes = std::array::from_fn(|i| (bits.0[i] & yes.0[i]) | (!bits.0[i] & no.0[i]));
+            Ok(Value::Int32x4(Int32x4(lanes)))
+        }
+        (SimdOp::Int32WordShift(shift), [Value::Int32x4(a)]) => {
+            let lanes = a.0.map(|lane| match shift.kind() {
+                SimdWordShiftKind::Left => ((lane as u32) << shift.count()) as i32,
+                SimdWordShiftKind::RightLogical => ((lane as u32) >> shift.count()) as i32,
+                SimdWordShiftKind::RightArithmetic => lane >> shift.count(),
+            });
+            Ok(Value::Int32x4(Int32x4(lanes)))
         }
         (SimdOp::LessInt32, [Value::Int32x4(a), Value::Int32x4(b)]) => {
             let lanes = std::array::from_fn(|i| if a.0[i] < b.0[i] { -1 } else { 0 });

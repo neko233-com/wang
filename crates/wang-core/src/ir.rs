@@ -105,6 +105,8 @@ pub enum SimdOp {
     Float32x4FromRawBits,
     PermuteInt32(SimdLanePermutation),
     PermuteFloat32(SimdLanePermutation),
+    Int32WordBits(SimdWordBits),
+    Int32WordShift(SimdWordShift),
     LessFloat32,
     SelectFloat32,
     LessInt32,
@@ -142,6 +144,49 @@ impl SimdLanePermutation {
         let lanes = self.lanes();
         std::array::from_fn(|i| 4 * lanes[i / 4] + (i % 4) as u8)
     }
+}
+
+/// Logic operates on all 32 bits in each lane, not on lane truth values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SimdWordBits {
+    And,
+    Or,
+    Xor,
+    Not,
+    Select,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SimdWordShiftKind {
+    Left,
+    RightLogical,
+    RightArithmetic,
+}
+
+/// One checked scalar immediate, applied to each lane of a single packed vector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SimdWordShift {
+    kind: SimdWordShiftKind,
+    count: u8,
+}
+
+impl SimdWordShift {
+    const fn pending(kind: SimdWordShiftKind) -> Self {
+        Self { kind, count: 0 }
+    }
+
+    pub const fn kind(self) -> SimdWordShiftKind {
+        self.kind
+    }
+
+    pub const fn count(self) -> u8 {
+        self.count
+    }
+}
+
+pub(crate) enum SimdImmediateError {
+    Lane(Span),
+    ShiftCount(Span),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,6 +230,16 @@ impl SimdOp {
             Self::Float32x4FromRawBits => "Simd.Float32x4FromRawBits",
             Self::PermuteInt32(_) => "Simd.PermuteInt32",
             Self::PermuteFloat32(_) => "Simd.PermuteFloat32",
+            Self::Int32WordBits(SimdWordBits::And) => "Simd.BitAndInt32",
+            Self::Int32WordBits(SimdWordBits::Or) => "Simd.BitOrInt32",
+            Self::Int32WordBits(SimdWordBits::Xor) => "Simd.BitXorInt32",
+            Self::Int32WordBits(SimdWordBits::Not) => "Simd.BitNotInt32",
+            Self::Int32WordBits(SimdWordBits::Select) => "Simd.BitSelectInt32",
+            Self::Int32WordShift(shift) => match shift.kind() {
+                SimdWordShiftKind::Left => "Simd.ShiftLeftInt32",
+                SimdWordShiftKind::RightLogical => "Simd.ShiftRightLogicalInt32",
+                SimdWordShiftKind::RightArithmetic => "Simd.ShiftRightArithmeticInt32",
+            },
             Self::LessFloat32 => "Simd.LessFloat32",
             Self::SelectFloat32 => "Simd.SelectFloat32",
             Self::LessInt32 => "Simd.LessInt32",
@@ -218,6 +273,16 @@ impl SimdOp {
             Self::Float32x4FromRawBits => "simd.f32x4_from_raw_bits",
             Self::PermuteInt32(_) => "simd.permute_i32",
             Self::PermuteFloat32(_) => "simd.permute_f32",
+            Self::Int32WordBits(SimdWordBits::And) => "simd.and_i32",
+            Self::Int32WordBits(SimdWordBits::Or) => "simd.or_i32",
+            Self::Int32WordBits(SimdWordBits::Xor) => "simd.xor_i32",
+            Self::Int32WordBits(SimdWordBits::Not) => "simd.not_i32",
+            Self::Int32WordBits(SimdWordBits::Select) => "simd.bitselect_i32",
+            Self::Int32WordShift(shift) => match shift.kind() {
+                SimdWordShiftKind::Left => "simd.shl_i32",
+                SimdWordShiftKind::RightLogical => "simd.shr_logical_i32",
+                SimdWordShiftKind::RightArithmetic => "simd.shr_arithmetic_i32",
+            },
             Self::LessFloat32 => "simd.less_f32",
             Self::SelectFloat32 => "simd.select_f32",
             Self::LessInt32 => "simd.less_i32",
@@ -293,12 +358,16 @@ impl SimdOp {
         }
     }
 
+    pub const fn int32_word_op(self) -> bool {
+        matches!(self, Self::Int32WordBits(_) | Self::Int32WordShift(_))
+    }
+
     /// These slices do not extend annotation or scoped task proofs.
     pub(crate) const fn ordinary_value_only(self) -> bool {
         matches!(self, Self::LessFloat32 | Self::SelectFloat32)
             || self.integer_mask_pipeline() || self.is_float32_tail()
             || self.canonical_float32_arithmetic() || self.float32x4_raw_transport()
-            || self.lane_permutation().is_some()
+            || self.lane_permutation().is_some() || self.int32_word_op()
     }
 
     /// Source signature, including the compile-time lane operand.
@@ -334,6 +403,10 @@ impl SimdOp {
             Self::Float32x4FromRawBits => (INT_VECTOR, VF),
             Self::PermuteInt32(_) => (PERMUTE_INT, V),
             Self::PermuteFloat32(_) => (PERMUTE_FLOAT, VF),
+            Self::Int32WordBits(SimdWordBits::And | SimdWordBits::Or | SimdWordBits::Xor) => (BINARY, V),
+            Self::Int32WordBits(SimdWordBits::Not) => (INT_VECTOR, V),
+            Self::Int32WordBits(SimdWordBits::Select) => (SELECT, V),
+            Self::Int32WordShift(_) => (LANE, V),
             Self::LessFloat32 => (FLOAT_BINARY, V),
             Self::SelectFloat32 => (FLOAT_SELECT, VF),
             Self::LaneFloat32(_) => (FLOAT_LANE, F),
@@ -352,7 +425,7 @@ impl SimdOp {
     }
 
     /// Only call after resolving local and import shadowing, and module policy.
-    pub(crate) fn resolve(name: &str, args: &[Expr]) -> Result<Option<Self>, Span> {
+    pub(crate) fn resolve(name: &str, args: &[Expr]) -> Result<Option<Self>, SimdImmediateError> {
         if !name.starts_with("Simd.") {
             return Ok(None);
         }
@@ -367,6 +440,14 @@ impl SimdOp {
             Self::Float32x4FromRawBits,
             Self::PermuteInt32(SimdLanePermutation::IDENTITY),
             Self::PermuteFloat32(SimdLanePermutation::IDENTITY),
+            Self::Int32WordBits(SimdWordBits::And),
+            Self::Int32WordBits(SimdWordBits::Or),
+            Self::Int32WordBits(SimdWordBits::Xor),
+            Self::Int32WordBits(SimdWordBits::Not),
+            Self::Int32WordBits(SimdWordBits::Select),
+            Self::Int32WordShift(SimdWordShift::pending(SimdWordShiftKind::Left)),
+            Self::Int32WordShift(SimdWordShift::pending(SimdWordShiftKind::RightLogical)),
+            Self::Int32WordShift(SimdWordShift::pending(SimdWordShiftKind::RightArithmetic)),
             Self::LessFloat32,
             Self::SelectFloat32,
             Self::LessInt32,
@@ -389,13 +470,22 @@ impl SimdOp {
         .into_iter()
         .find(|op| op.name() == name);
         // Arity errors use the common signature diagnostics in the checker.
+        if let (Some(Self::Int32WordShift(shift)), [_, count]) = (op, args) {
+            let ExprKind::Int(value @ 0..=31) = count.kind else {
+                return Err(SimdImmediateError::ShiftCount(count.span));
+            };
+            return Ok(Some(Self::Int32WordShift(SimdWordShift {
+                kind: shift.kind,
+                count: value as u8,
+            })));
+        }
         if let (Some(op @ (Self::PermuteInt32(_) | Self::PermuteFloat32(_))), [_, a, b, c, d]) =
             (op, args)
         {
             let mut selector = 0u8;
             for (dest, expr) in [a, b, c, d].into_iter().enumerate() {
                 let ExprKind::Int(lane @ 0..=3) = expr.kind else {
-                    return Err(expr.span);
+                    return Err(SimdImmediateError::Lane(expr.span));
                 };
                 selector |= (lane as u8) << (2 * dest);
             }
@@ -412,7 +502,7 @@ impl SimdOp {
                     let lane = lane as u8;
                     Ok(Some(if matches!(op, Self::Lane(_)) { Self::Lane(lane) } else { Self::LaneFloat32(lane) }))
                 }
-                _ => Err(index.span),
+                _ => Err(SimdImmediateError::Lane(index.span)),
             };
         }
         Ok(op)
@@ -421,7 +511,7 @@ impl SimdOp {
     /// Runtime operands after the checker extracted any immediate.
     pub fn operands(self, args: &[Expr]) -> &[Expr] {
         match (self, args) {
-            (Self::Lane(_) | Self::LaneFloat32(_), [_, _])
+            (Self::Lane(_) | Self::LaneFloat32(_) | Self::Int32WordShift(_), [_, _])
             | (Self::PermuteInt32(_) | Self::PermuteFloat32(_), [_, _, _, _, _]) => &args[..1],
             _ => args,
         }
