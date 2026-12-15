@@ -952,3 +952,7 @@
 ### W95 · Foshan / Windows x64
 
 [W95 本机证据](docs/windows-w95-validation.md)：全局 `ptr` 显式初始化与四路浮点窗口分别实现源码、冷 ABI2 与独立 Win64 PE 一致；实际保留先前编译遗漏和不合法夹具的失败，只修复并补验受影响路径。未做全量、安装或跨平台签收。
+
+### W96 · Foshan / Windows x64
+
+[W96 本机证据](docs/windows-w96-validation.md)：正常退出回收 worker、Win64 定时服务退役与三代夹具、ABI2 CLI 能力上限，以及二进制 PNG 原子替换三路实测。五项定向 Rust 通过；保留合法侧车的首次门禁停点与 R20 首次规范失败。没有 Windows 全量、长稳、MSI 或跨平台签收。

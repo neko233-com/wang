@@ -1,6 +1,8 @@
-# Bounded validation plan (not yet run)
+# Bounded validation: W96 Windows verified
 
-Use one same-source stock CLI from the combined W96 candidate. No C rebuild or new Types object is necessary; verify the existing exact asset and real compilation lineage. Run only the exact Core/AOT Rust selectors for this slice. The Core negative arguments are checked only; no invalid Wang program executes.
+See the [Foshan result and preserved first failure](../../../docs/windows-w96-validation.md). The following was the scoped validation plan.
+
+Use one same-source stock CLI from the combined W96 candidate. This feature needs no C changes or new Types object. The combined W96 candidate also carries the separately rebuilt FS object for timer retirement; verify that measured object and the real compilation lineage. Run only the exact Core/AOT Rust selectors for this slice. The Core negative arguments are checked only; no invalid Wang program executes.
 
 For each app route, preseed a separate ordinary private directory with longer preview.png and empty.bin, plus a known sibling canary; no junctions, links, sandbox overrides or permission changes outside the process. Use the fixture as the only normal app entry. Run source VM, package ABI 2, reopen ABI 2 from a source-free working directory, link default Win64 without plugins and launch the genuine standalone PE in its own file root. Enroll each Job before execution, enforce deadlines, save raw terminal status and both EOFs, require natural Active0. The fixtures and output files are distinct across routes.
 
