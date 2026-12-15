@@ -51,6 +51,9 @@ mod probe {
         Send,
         Receive,
         SendGrowth,
+        // These two fences pause only an already-ready nonblocking call.
+        TrySend,
+        TryReceive,
     }
 
     pub(crate) struct ChannelWaitProbe {

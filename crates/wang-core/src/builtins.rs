@@ -169,6 +169,28 @@ pub(crate) fn probe_pair_park() -> (usize, u64) {
     (CHANNEL_PAIR_PARKED.load(Ordering::SeqCst), channel_version())
 }
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn pause_ready_try_delivery<'a, H: Host>(
+    vm: &Vm<H>,
+    id: i64,
+    slot: &'a ChannelSlot,
+    mut state: std::sync::MutexGuard<'a, ChannelState>,
+    operation: crate::scheduler::ordinary_ownership::BlockingChannelWait,
+) -> std::sync::MutexGuard<'a, ChannelState> {
+    if let Some((worker, fence)) = vm.take_channel_wait_fence(id, operation) {
+        let ready = (state.queue.len(), state.queue.capacity(), state.capacity, state.closed);
+        drop(state);
+        fence.pause(worker);
+        state = slot.state.lock().expect("channel poisoned");
+        assert_eq!(
+            (state.queue.len(), state.queue.capacity(), state.capacity, state.closed),
+            ready,
+            "fixture changed ready channel state during a root close",
+        );
+    }
+    state
+}
+
 fn channel_send_value<H: Host>(
     vm: &mut Vm<H>,
     module: usize,
@@ -208,7 +230,7 @@ fn channel_send_value<H: Host>(
         return Err(err(module, span, "channel is closed for send"));
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    let commit = if blocking {
+    let commit = {
         let mut prepared_growth = false;
         if state.queue.len() == state.queue.capacity() {
             match vm.owned_channel_growth_closed() {
@@ -224,9 +246,15 @@ fn channel_send_value<H: Host>(
                     state.queue.reserve(1);
                     prepared_growth = true;
                     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-                    if let Some((worker, fence)) = vm.take_channel_wait_fence(
-                        id, crate::scheduler::ordinary_ownership::BlockingChannelWait::SendGrowth,
-                    ) {
+                    let growth_fence = if blocking {
+                        vm.take_channel_wait_fence(
+                            id, crate::scheduler::ordinary_ownership::BlockingChannelWait::SendGrowth,
+                        )
+                    } else {
+                        None
+                    };
+                    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                    if let Some((worker, fence)) = growth_fence {
                         let prepared = (state.queue.len(), state.queue.capacity(), state.capacity);
                         drop(state);
                         fence.pause(worker);
@@ -241,6 +269,14 @@ fn channel_send_value<H: Host>(
                 None => {} // None of the other callers pre-reserves under this rule.
             }
         }
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if !blocking {
+            state = pause_ready_try_delivery(
+                vm, id, &slot, state, crate::scheduler::ordinary_ownership::BlockingChannelWait::TrySend,
+            );
+        }
+        // Even a nonblocking send must win against its own root's close.
+        // Returning the ordinary cancellation error maps to false in TrySend.
         if state.queue.len() < state.queue.capacity() {
             match vm.channel_delivery_guard() {
                 Ok(guard) if guard.is_some() || !prepared_growth => guard,
@@ -255,8 +291,6 @@ fn channel_send_value<H: Host>(
             assert!(!prepared_growth, "missing prepared channel queue slot");
             None
         }
-    } else {
-        None
     };
     state.queue.push_back(payload);
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -267,10 +301,27 @@ fn channel_send_value<H: Host>(
     Ok(true)
 }
 
-fn channel_try_recv_value(id: i64) -> Option<SendValue> {
+fn channel_try_recv_value<H: Host>(_vm: &Vm<H>, id: i64) -> Option<SendValue> {
     let slot = channel_slot(id)?;
     let mut state = slot.state.lock().expect("channel poisoned");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let commit = {
+        if state.queue.is_empty() {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            state = pause_ready_try_delivery(
+                _vm, id, &slot, state, crate::scheduler::ordinary_ownership::BlockingChannelWait::TryReceive,
+            );
+        }
+        // Refusal is absence for the nonblocking receive family. No dequeue
+        // or notification occurs when this root has already closed.
+        _vm.channel_delivery_guard().ok()?
+    };
     let value = state.queue.pop_front();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    drop(commit);
     if value.is_some() {
         drop(state);
         slot.ready.notify_all();
@@ -328,7 +379,7 @@ fn channel_recv_value<H: Host>(
             // coroutines run; if none of them can produce a value, fail
             // instead of freezing the browser tab.
             vm.drain_coroutines();
-            if let Some(value) = channel_try_recv_value(id) {
+            if let Some(value) = channel_try_recv_value(vm, id) {
                 return Ok(value.into_value());
             }
             {
@@ -1078,13 +1129,13 @@ fn call_channel_method<H: Host>(
         }
         "Receive" | "Recv" => channel_recv_value(vm, module, span, id),
         "TryReceive" | "TryRecv" => {
-            Ok(channel_try_recv_value(id)
+            Ok(channel_try_recv_value(vm, id)
                 .map(SendValue::into_value)
                 .unwrap_or(Value::Void))
         }
         "ReceiveOr" => {
             let fallback = arg(&args, 0, module, span)?.clone();
-            Ok(channel_try_recv_value(id)
+            Ok(channel_try_recv_value(vm, id)
                 .map(SendValue::into_value)
                 .unwrap_or(fallback))
         }
