@@ -99,3 +99,136 @@ fn owned_archive_cold_fault_reports_original_failure_before_empty_shutdown() {
     assert!(!result.watcher_joined);
     assert_eq!(result.workers, Some(OwnedWorkerShutdown::default()));
 }
+
+// The paths in these two source templates are trusted, fixed leaves of this
+// test's fresh local directory. Do not change cwd or the test process's env.
+const WEAK_V1: &str = include_str!("../tests/fixtures/owned_archive_weak_v1.wang.txt");
+const WEAK_V2: &str = include_str!("../tests/fixtures/owned_archive_weak_v2.wang.txt");
+const WEAK_MARKERS: [&str; 6] = [
+    "v1-worker-ready", "v2-entered", "allow-v1-return", "v1-returning",
+    "allow-v2-exit", "v2-exiting",
+];
+
+struct RetirementFixture {
+    dir: Fixture,
+    wang_directory: String,
+}
+
+impl RetirementFixture {
+    fn new() -> Self {
+        Self::checked_local_directory(&std::env::temp_dir());
+        let dir = Fixture::new();
+        let wang_directory = Self::checked_local_directory(&dir.0);
+        Self { dir, wang_directory }
+    }
+
+    fn checked_local_directory(dir: &Path) -> String {
+        use std::os::windows::fs::MetadataExt;
+        for ancestor in dir.ancestors() {
+            if !ancestor.has_root() { continue; }
+            let meta = fs::symlink_metadata(ancestor).unwrap();
+            assert!(meta.is_dir() && meta.file_attributes() & 0x400 == 0,
+                "retirement fixture requires ordinary local directories");
+        }
+        let literal = dir.to_str().expect("Unicode retirement fixture path").replace('\\', "/");
+        let bytes = literal.as_bytes();
+        assert!(bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/"
+            && bytes[3..].iter().all(|b| b.is_ascii_alphanumeric() || b" /_.-".contains(b))
+            && literal[3..].split('/').all(|part| !matches!(part, "." | "..")),
+            "retirement fixture requires a drive-rooted path safe as a Wang string literal");
+        literal
+    }
+
+    fn source(&self, template: &str) -> String {
+        assert!(template.contains("@OWNED_DIR@"));
+        template.replace("@OWNED_DIR@", &self.wang_directory)
+    }
+
+    fn marker(&self, leaf: &str, expected: &[u8]) -> bool {
+        match fs::read(self.dir.0.join(leaf)) {
+            Ok(bytes) => bytes.as_slice() == expected,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => panic!("could not read fixed fixture marker {leaf}: {error}"),
+        }
+    }
+
+    fn absent(&self, leaf: &str) -> bool {
+        match fs::symlink_metadata(self.dir.0.join(leaf)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Ok(_) => false,
+            Err(error) => panic!("could not inspect fixed fixture marker {leaf}: {error}"),
+        }
+    }
+
+    fn release(&self, leaf: &str) {
+        use std::io::Write;
+        fs::OpenOptions::new().create_new(true).write(true)
+            .open(self.dir.0.join(leaf)).unwrap().write_all(b"release").unwrap();
+    }
+}
+
+impl Drop for RetirementFixture {
+    fn drop(&mut self) {
+        // Drop never follows a directory or does a recursive removal.
+        for leaf in WEAK_MARKERS { let _ = fs::remove_file(self.dir.0.join(leaf)); }
+    }
+}
+
+fn await_retirement_marker(label: &str, ready: impl Fn() -> bool) {
+    use std::time::{Duration, Instant};
+    let until = Instant::now() + Duration::from_secs(4);
+    while !ready() {
+        assert!(Instant::now() < until, "timed out waiting for {label}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn watched_archive_old_graph_retires_before_live_successor_exits() {
+    let fixture = RetirementFixture::new();
+    let path = fixture.dir.path();
+    let stage = fixture.dir.0.join("staged.wanglib");
+    archive(&path, &fixture.source(WEAK_V1));
+    archive(&stage, &fixture.source(WEAK_V2));
+    let (initial, observer) = open_initial(&path, true).unwrap();
+    assert!(observer.is_some());
+    // Take only a Weak of the actual initial installation, not of a second
+    // decode. Moving the package into the owner adds no proof-side strong Arc.
+    let old = std::sync::Arc::downgrade(&initial.program);
+
+    let completion = std::thread::scope(|scope| {
+        let controller = scope.spawn(|| {
+            await_retirement_marker("v1 ordinary worker ready", || {
+                fixture.marker("v1-worker-ready", b"ready")
+            });
+            fs::rename(&stage, &path).unwrap();
+
+            await_retirement_marker("v2 committed entry on retained state", || {
+                fixture.marker("v2-entered", b"211:11")
+            });
+            assert!(fixture.absent("allow-v1-return") && fixture.absent("v1-returning"));
+            assert!(old.strong_count() != 0, "parked v1 task lost its checked program");
+            fixture.release("allow-v1-return");
+
+            await_retirement_marker("v1 final helper on its old project", || {
+                fixture.marker("v1-returning", b"117")
+            });
+            await_retirement_marker("old installed project loses its last owner", || {
+                old.strong_count() == 0
+            });
+            // The running v2 root must still cross its own release before
+            // it can return success. VM destruction cannot satisfy this wait.
+            assert!(fixture.absent("allow-v2-exit") && fixture.absent("v2-exiting"));
+            fixture.release("allow-v2-exit");
+        });
+        let completion = run_owned_initial(&path, initial, observer);
+        controller.join().unwrap();
+        completion
+    });
+    assert_eq!(completion.exit_code, 36);
+    assert!(fixture.marker("v2-exiting", b"36"));
+    assert!(completion.watcher_joined);
+    let workers = completion.workers.expect("the owner must attest its worker pool");
+    assert!(workers.joined > 0);
+    assert_eq!(workers.panicked, 0);
+}
