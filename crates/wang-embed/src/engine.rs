@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use wang_core::checker::CheckedProject;
-use wang_core::driver::build_sources;
+use wang_core::driver::{build_embed_source, build_sources, EmbedPackageCeiling};
 use wang_core::interp::{LoadFailure, Vm};
 use wang_core::source::Diagnostic;
 use wang_core::value::Value;
@@ -29,6 +29,7 @@ struct LastDiag {
 
 pub struct WangEngine {
     vm: Vm<EmbedHost>,
+    package_ceiling: Option<EmbedPackageCeiling>,
     error_cb: WangErrorCb,
     error_user: *mut c_void,
     last: LastDiag,
@@ -45,8 +46,18 @@ pub struct WangEngine {
 
 impl WangEngine {
     pub fn new(host: EmbedHost, error_cb: WangErrorCb, error_user: *mut c_void) -> Box<Self> {
+        Self::new_configured(host, error_cb, error_user, None)
+    }
+
+    pub(crate) fn new_configured(
+        host: EmbedHost,
+        error_cb: WangErrorCb,
+        error_user: *mut c_void,
+        package_ceiling: Option<EmbedPackageCeiling>,
+    ) -> Box<Self> {
         Box::new(WangEngine {
             vm: Vm::new(host),
+            package_ceiling,
             error_cb,
             error_user,
             last: LastDiag::default(),
@@ -101,16 +112,26 @@ impl WangEngine {
     // ---- compilation / loading -------------------------------------------
 
     fn compile_source(&mut self, src: &str) -> Result<Arc<CheckedProject>, WangStatus> {
-        match build_sources("main.wang", &[("main.wang".to_string(), src.to_string())]) {
-            Ok(program) => Ok(program),
-            Err(diags) => {
-                self.report_diagnostics(WangStatus::Compile, &diags);
-                Err(WangStatus::Compile)
-            }
-        }
+        let checked = match self.package_ceiling.as_ref() {
+            Some(ceiling) => build_embed_source(src, ceiling),
+            None => build_sources("main.wang", &[("main.wang".to_string(), src.to_string())]),
+        };
+        checked.map_err(|diags| {
+            self.report_diagnostics(WangStatus::Compile, &diags);
+            WangStatus::Compile
+        })
+    }
+
+    fn check_host_packages(&mut self, project: &CheckedProject) -> Result<(), WangStatus> {
+        let checked = self.package_ceiling.as_ref().map_or(Ok(()), |ceiling| ceiling.check(project));
+        checked.map_err(|diags| {
+            self.report_diagnostics(WangStatus::Compile, &diags);
+            WangStatus::Compile
+        })
     }
 
     fn load_initial(&mut self, project: Arc<CheckedProject>) -> Result<(), WangStatus> {
+        self.check_host_packages(&project)?;
         self.vm.load_for_embedding(project).map_err(|failure| {
             let (status, diags) = match failure {
                 LoadFailure::Preflight(diags) => (WangStatus::Compile, diags),
@@ -156,14 +177,22 @@ impl WangEngine {
         }
     }
 
+    fn open_archive(&mut self, bytes: &[u8]) -> Result<wanglib::LibPackage, WangStatus> {
+        let opened = match self.package_ceiling.as_ref() {
+            Some(ceiling) => wanglib::open_bytes_for_embed(bytes, ceiling),
+            None => wanglib::open_bytes_for_consumer(bytes, wanglib::ArchiveConsumer::Interpreter),
+        };
+        opened.map_err(|message| {
+            self.report(WangStatus::Compile, "", "", message);
+            WangStatus::Compile
+        })
+    }
+
     /// Load a `.wanglib` byte image as the initial program.
     pub fn load_archive(&mut self, bytes: &[u8]) -> WangStatus {
-        let package = match wanglib::open_bytes_for_consumer(bytes, wanglib::ArchiveConsumer::Interpreter) {
+        let package = match self.open_archive(bytes) {
             Ok(package) => package,
-            Err(message) => {
-                self.report(WangStatus::Compile, "", "", message);
-                return WangStatus::Compile;
-            }
+            Err(status) => return status,
         };
         match self.load_initial(package.program) {
             Ok(()) => WangStatus::Ok,
@@ -174,13 +203,13 @@ impl WangEngine {
     /// Hot-swap a new `.wanglib` image. On any failure the previous program,
     /// globals and functions keep serving; the VM rolls back internally.
     pub fn hot_reload(&mut self, bytes: &[u8]) -> WangStatus {
-        let package = match wanglib::open_bytes_for_consumer(bytes, wanglib::ArchiveConsumer::Interpreter) {
+        let package = match self.open_archive(bytes) {
             Ok(package) => package,
-            Err(message) => {
-                self.report(WangStatus::Compile, "", "", message);
-                return WangStatus::Compile;
-            }
+            Err(status) => return status,
         };
+        if let Err(status) = self.check_host_packages(&package.program) {
+            return status;
+        }
         match self.vm.load(package.program, true) {
             Ok(()) => WangStatus::Ok,
             Err(diags) => {

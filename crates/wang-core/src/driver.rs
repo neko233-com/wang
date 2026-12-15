@@ -180,12 +180,72 @@ pub fn build_sources_with_links(
     sources: &[(String, String)],
     links: &HashMap<(String, String), String>,
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
-    build_memory(entry_name, sources, Memory::Linked(links))
+    build_memory(entry_name, sources, Memory::Linked { links, embed_packages: None })
+}
+
+/// Package-only ceiling for the checked C embedding role. The current role
+/// can identify only the compiler's own embedded package source bytes.
+#[doc(hidden)]
+pub struct EmbedPackageCeiling(BTreeSet<String>);
+
+impl EmbedPackageCeiling {
+    pub fn embedded_only(names: BTreeSet<String>) -> Option<Self> {
+        (!names.is_empty() && names.iter().all(|name| builtin_package(name).is_some()))
+            .then_some(Self(names))
+    }
+
+    fn source(&self, name: &str) -> Option<&'static str> {
+        self.0.contains(name).then(|| builtin_package(name)).flatten().map(|pkg| pkg.source)
+    }
+
+    /// Independent admission against the actual checked package edges.
+    pub fn check(&self, project: &CheckedProject) -> Result<(), Vec<Diagnostic>> {
+        for module in &project.modules {
+            for (name, target) in &module.package_imports {
+                let allowed = self.source(name).is_some_and(|source| {
+                    project.modules.get(*target).is_some_and(|owner| {
+                        !owner.ambiguous_link_target && owner.source.text == source
+                    })
+                });
+                if !allowed {
+                    return Err(vec![Diagnostic::error_code(
+                        None, crate::source::Span::default(), "E_MODULE_DENIED",
+                        format!("checked host package ceiling does not authorize `{name}`"),
+                    )]);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn builtin_package(name: &str) -> Option<&'static crate::builtin_packages::BuiltinPackage> {
+    crate::builtin_packages::lookup(name)
+}
+
+#[doc(hidden)]
+pub fn build_embed_source(
+    src: &str,
+    packages: &EmbedPackageCeiling,
+) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_sources_for_embed("main.wang", &[("main.wang".into(), src.into())], &HashMap::new(), packages)
+}
+
+pub(crate) fn build_sources_for_embed(
+    entry: &str,
+    sources: &[(String, String)],
+    links: &HashMap<(String, String), String>,
+    packages: &EmbedPackageCeiling,
+) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_memory(entry, sources, Memory::Linked { links, embed_packages: Some(packages) })
 }
 
 #[derive(Clone, Copy)]
 enum Memory<'a> {
-    Linked(&'a HashMap<(String, String), String>),
+    Linked {
+        links: &'a HashMap<(String, String), String>,
+        embed_packages: Option<&'a EmbedPackageCeiling>,
+    },
     Snapshot(Option<&'a BTreeSet<String>>),
 }
 
@@ -268,7 +328,8 @@ fn build_memory(
         // Preserve the embedded package's precedence for bare package keys.
         // Archive links have already mapped the import to its actual file.
         let embedded = match input {
-            Memory::Linked(_) => crate::builtin_packages::lookup(name),
+            Memory::Linked { embed_packages: Some(_), .. } if available.contains_key(name) => None,
+            Memory::Linked { .. } => crate::builtin_packages::lookup(name),
             Memory::Snapshot(_) => None,
         };
         let text = match (embedded, available.get(name)) {
@@ -329,6 +390,15 @@ fn build_memory(
                         continue;
                     }
                     let target = normalize_relative(name, &path);
+                    if matches!(input, Memory::Linked { embed_packages: Some(_), .. })
+                        && !available.contains_key(&target)
+                    {
+                        diagnostics.push(Diagnostic::error_code(
+                            Some(source_for_errors.clone()), span, "E_MODULE_DENIED",
+                            "checked host file imports require an actual supplied source",
+                        ));
+                        continue;
+                    }
                     let Some(target_id) = load(
                         &target,
                         depth + 1,
@@ -358,7 +428,7 @@ fn build_memory(
                     (alias, target_id, checked_file)
                 }
                 ImportPath::Package(name) => {
-                    let Memory::Linked(links) = input else {
+                    let Memory::Linked { links, embed_packages } = input else {
                         diagnostics.push(Diagnostic::error(
                             Some(source_for_errors.clone()),
                             span,
@@ -366,8 +436,22 @@ fn build_memory(
                         ));
                         continue;
                     };
-                    let target = if let Some(target) = links.get(&(module_name.clone(), name.clone()))
-                    {
+                    let link = links.get(&(module_name.clone(), name.clone()));
+                    if let Some(ceiling) = embed_packages {
+                        let owner = ceiling.source(&name);
+                        let supplied = match link {
+                            Some(target) => available.get(target).copied(),
+                            None => available.get(&name).copied().or(owner),
+                        };
+                        if owner.is_none() || supplied != owner {
+                            diagnostics.push(Diagnostic::error_code(
+                                Some(source_for_errors.clone()), span, "E_MODULE_DENIED",
+                                format!("checked host package ceiling does not authorize `{name}`"),
+                            ));
+                            continue;
+                        }
+                    }
+                    let target = if let Some(target) = link {
                         target.clone()
                     } else if crate::builtin_packages::lookup(&name).is_some() {
                         name.clone()
@@ -395,6 +479,15 @@ fn build_memory(
                     ) else {
                         continue;
                     };
+                    if embed_packages.is_some() && imports_by_module[target_id].iter()
+                        .any(|(path, _, _)| matches!(path, ImportPath::File(_)))
+                    {
+                        diagnostics.push(Diagnostic::error_code(
+                            Some(source_for_errors.clone()), span, "E_MODULE_DENIED",
+                            format!("checked host cannot attest relative imports of package `{name}`"),
+                        ));
+                        continue;
+                    }
                     (alias.unwrap_or(name), target_id, false)
                 }
             };
@@ -433,6 +526,14 @@ fn build_memory(
             "trusted snapshot has unreachable files or ambiguous import aliases",
         )]);
     }
+    if !ambiguous_aliases.is_empty()
+        && matches!(input, Memory::Linked { embed_packages: Some(_), .. })
+    {
+        return Err(vec![Diagnostic::error_code(
+            None, crate::source::Span::default(), "E_MODULE_DENIED",
+            "checked host package admission requires unambiguous imports",
+        )]);
+    }
     if !ambiguous_aliases.is_empty() {
         // Keep legacy archive resolution for other language features, but
         // a lossy import graph cannot prove named-enum source provenance.
@@ -441,7 +542,7 @@ fn build_memory(
         }
     }
     let allowed = match input {
-        Memory::Linked(_) => None,
+        Memory::Linked { .. } => None,
         Memory::Snapshot(allowed) => allowed,
     };
     let mut project = checker::check(modules, entry, allowed)?;

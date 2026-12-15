@@ -94,6 +94,8 @@ typedef void (*WangErrorCb)(void* user, const WangError* err);
 typedef struct {
     const char* sandbox_root;
     size_t sandbox_root_len;
+    /* Nonempty in checked init: up to 1024 registered embedded package names.
+       Legacy init stores names only. Zero count keeps the ordinary loader. */
     const char* const* allowed_modules;
     size_t allowed_count;
     int32_t single_thread;
