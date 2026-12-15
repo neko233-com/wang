@@ -762,7 +762,7 @@ mod resume_tests {
                 let held = owner.Clone();
                 let b = await last.Join();
                 let extra = true;
-                if a && b && extra { output.TrySend(held.Get()); }
+                if (a && b && extra) { output.TrySend(held.Get()); }
             }
             fn declare(first: Task, last: Task, owner: Arc<int64>, output: Channel<int64>) {
                 Task.LaunchResumable(worker, first, last, owner, output);
@@ -850,7 +850,7 @@ mod resume_tests {
         let source = r#"
             async fn worker(target: Task, expected: bool) {
                 let ready = await target.Join();
-                if ready != expected { Panic("wrong Join projection"); }
+                if (ready != expected) { Panic("wrong Join projection"); }
             }
             fn declare(target: Task, expected: bool) {
                 Task.LaunchResumable(worker, target, expected);
@@ -1020,7 +1020,7 @@ mod resume_tests {
             async fn worker(ms: int32, output: Channel<int64>, owner: Arc<int64>) {
                 let d = Task.AfterMs(ms);
                 let ready = await d.Join();
-                if ready { output.TrySend(owner.Get()); }
+                if (ready) { output.TrySend(owner.Get()); }
             }
             fn declare(ms: int32, output: Channel<int64>, owner: Arc<int64>) {
                 Task.LaunchResumable(worker, ms, output, owner);
@@ -1258,11 +1258,11 @@ mod resume_tests {
     fn check_branch(take_true: bool, point: &str, shape: BranchTest) {
         let scheduler = Scheduler::new(1, Arc::default());
         let source = r#"
-                fn must(value: bool) { if !value { Panic("invalid branch delivery"); } }
+                fn must(value: bool) { if (!value) { Panic("invalid branch delivery"); } }
                 async fn worker(first: Task, left: Task, right: Task, owner: Arc<int>) {
                     let a = await first.Join();
                     let held = owner.Clone();
-                    if a {
+                    if (a) {
                         let left_ready = await left.Join();
                         let local = held.Clone();
                         must(left_ready);
@@ -1288,7 +1288,7 @@ mod resume_tests {
                 r#"
                 let joined = await first.Join();
                 let through = owner.Clone();
-                if !joined {
+                if (!joined) {
                     let chosen = await left.Join();
                     let local = through.Clone();
                     must(chosen && local.Get() == 11);
@@ -1306,7 +1306,7 @@ mod resume_tests {
                 r#"
                     let left_ready = await left.Join();
                     let across_inner = 23;
-                    if left_ready {
+                    if (left_ready) {
                         let inner = await right.Join();
                         let nested_owned = held.Clone();
                         must(inner && across_inner == 23 && nested_owned.Get() == 11);
@@ -1455,7 +1455,7 @@ mod resume_tests {
             let before_dispatch = point != "dormant";
             let guarded = point == "before-guarded-exit";
             let source = r#"
-                fn must(value: bool) { if !value { Panic("invalid counted delivery"); } }
+                fn must(value: bool) { if (!value) { Panic("invalid counted delivery"); } }
                 async fn worker(first: Task, step: Task, exit: Task, owner: Arc<int>) {
                     let a = await first.Join();
                     let held = owner.Clone();
@@ -1477,7 +1477,7 @@ mod resume_tests {
             let source = if guarded {
                 source.replace(
                     "must(ready && i >= 0 && local.Get() == 11 && sum >= 11);",
-                    "must(ready && i >= 0 && local.Get() == 11 && sum >= 11); if i == 0 { break; }",
+                    "must(ready && i >= 0 && local.Get() == 11 && sum >= 11); if (i == 0) { break; }",
                 )
             } else {
                 source.into()
@@ -1591,7 +1591,7 @@ mod resume_tests {
                 r#"
             async fn worker(due: Task) {
                 let ready = await due.Join();
-                if ready { Panic("an inherited-cancelled timer delivered success"); }
+                if (ready) { Panic("an inherited-cancelled timer delivered success"); }
             }
             fn declare(due: Task) { Task.LaunchResumable(worker, due); }
             fn main() {}
@@ -1668,7 +1668,7 @@ mod resume_tests {
         let source = r#"
             async fn worker(target: Task, expected: bool) {
                 let ready = await target.Join();
-                if ready != expected { Panic("unexpected private I/O Task terminal"); }
+                if (ready != expected) { Panic("unexpected private I/O Task terminal"); }
             }
             fn declare(target: Task, expected: bool) {
                 Task.LaunchResumable(worker, target, expected);

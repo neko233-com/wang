@@ -255,12 +255,12 @@ mod tests {
 
     #[test]
     fn formats_indentation_and_preserves_strings() {
-        let source = "fn main() {\nlet x = \"a{b}\";\nif x == \"}\" {\nio.println(x)\n}\n}\n";
+        let source = "fn main() {\nlet x = \"a{b}\";\nif (x == \"}\") {\nio.println(x)\n}\n}\n";
         let result = format_source(source);
         assert!(result.changed);
         assert_eq!(
             result.text,
-            "fn main() {\n    let x = \"a{b}\";\n    if x == \"}\" {\n        io.println(x)\n    }\n}\n"
+            "fn main() {\n    let x = \"a{b}\";\n    if (x == \"}\") {\n        io.println(x)\n    }\n}\n"
         );
         assert_eq!(
             format_source(&result.text),
