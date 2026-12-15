@@ -3956,7 +3956,12 @@ impl<'a> HotMigration<'a> {
             (Type::Bool, Value::Bool(_)) | (Type::Str, Value::Str(_)) => Ok(old.clone()),
             (Type::Int(t), Value::Int(v)) if *v == t.wrap(*v) => Ok(old.clone()),
             (Type::UInt(t), Value::UInt(v)) if *v == t.wrap(*v) => Ok(old.clone()),
-            (Type::Float(FloatTy::F32), Value::Float(v)) if *v == (*v as f32) as f64 => {
+            (Type::Float(FloatTy::F32), Value::Float(v))
+                // Equality excludes NaN. The old checked slot, not the shared
+                // f64 carrier, proves an existing f32 NaN needs no conversion.
+                if *v == (*v as f32) as f64
+                    || (v.is_nan() && matches!(prior, Type::Float(FloatTy::F32))) =>
+            {
                 Ok(old.clone())
             }
             (Type::Float(FloatTy::F64), Value::Float(_)) => Ok(old.clone()),

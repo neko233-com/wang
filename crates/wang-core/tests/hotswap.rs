@@ -364,3 +364,74 @@ fn main() { Io.Println("v3 counter={counter}"); }
     assert!(message.contains("found"), "diagnostic must state found type: {message}");
     assert_eq!(global_int(&vm, "::counter"), 5, "v1 scalar survives rejection");
 }
+
+#[test]
+fn hotswap_preserves_existing_float32_nan_and_negative_zero_bits() {
+    let before = program("main.wang", r#"
+hot var missing: float32 = 1.0;
+hot var signedZero: float32 = 1.0;
+fn main() {
+    missing = Math.Float32FromBits(2143289344);
+    signedZero = Math.Float32FromBits(2147483648);
+}
+"#);
+    let after = program("main.wang", r#"
+hot var missing: float32 = 2.0;
+hot var signedZero: float32 = 2.0;
+fn main() {
+    Io.Println(Math.Float32ToBits(missing));
+    Io.Println(Math.Float32ToBits(signedZero));
+}
+"#);
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(before, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    let prior_bits = |v: &Value| match v {
+        Value::Float(v) => v.to_bits(),
+        other => panic!("expected float, found {other:?}"),
+    };
+    let nan = prior_bits(find_global(&vm, "::missing"));
+    let zero = prior_bits(find_global(&vm, "::signedZero"));
+    assert!(f64::from_bits(nan).is_nan());
+    assert_eq!(zero, (-0.0f64).to_bits());
+    vm.load(after.clone(), true).unwrap();
+    assert!(Arc::ptr_eq(vm.project().unwrap(), &after));
+    assert_eq!(prior_bits(find_global(&vm, "::missing")), nan);
+    assert_eq!(prior_bits(find_global(&vm, "::signedZero")), zero);
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "2143289344\n2147483648\n");
+}
+
+#[test]
+fn hotswap_does_not_narrow_float64_nan_or_an_inexact_finite_value() {
+    let after = program("main.wang", r#"
+hot var reading: float32 = 2.0;
+fn main() { Io.Println(Math.Float32ToBits(reading)); }
+"#);
+    for initial in ["Math.Float64FromBits(9221120237041090560)", "16777217.0"] {
+        let before = program("main.wang", &format!(r#"
+hot var reading: float64 = 1.0;
+fn main() {{ reading = {initial}; }}
+"#));
+        let mut vm = Vm::new(BufferHost::new());
+        vm.load(before.clone(), false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        let Value::Float(prior) = find_global(&vm, "::reading") else { panic!("float64") };
+        let bits = prior.to_bits();
+        if initial.starts_with("Math.") {
+            assert!(prior.is_nan());
+        } else {
+            assert_eq!(*prior, 16777217.0);
+        }
+        let diagnostics = vm.load(after.clone(), true).unwrap_err();
+        assert!(diagnostics.iter().any(|d| d.message.contains("reading")), "{diagnostics:?}");
+        assert!(Arc::ptr_eq(vm.project().unwrap(), &before));
+        let Value::Float(retained) = find_global(&vm, "::reading") else { panic!("float64") };
+        assert_eq!(retained.to_bits(), bits);
+        assert!(vm.host().take_out().is_empty());
+    }
+    let mut cold = Vm::new(BufferHost::new());
+    cold.load(after, false).unwrap();
+    assert_eq!(cold.run().unwrap(), 0);
+    assert_eq!(cold.host().take_out(), "1073741824\n");
+}
