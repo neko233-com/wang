@@ -1,0 +1,49 @@
+fn channel() -> Channel<int64> {
+    let signal: Channel<int64> = Channel.Create(1);
+    return signal;
+}
+
+fn close(signal: Channel<int64>) {
+    signal.Close();
+}
+
+fn put(signal: Channel<int64>, value: int64) -> bool {
+    return signal.TrySend(value);
+}
+
+fn observe(signal: Channel<int64>) -> int64 {
+    let until = Time.NowMs() + 3000;
+    while (Time.NowMs() < until) {
+        if (signal.Len() != 0) {
+            return signal.Receive();
+        }
+        Time.SleepMs(1);
+    }
+    return 0;
+}
+
+fn child(result: Channel<int64>) {
+    Assert(result.TrySend(42));
+}
+
+fn parent(ready: Channel<int64>, gate: Channel<int64>, result: Channel<int64>) {
+    Assert(ready.TrySend(1));
+    AssertEq(observe(gate), 1);
+    let child_task = Task.LaunchScoped(child, result);
+    Assert(child_task.Join());
+}
+
+fn begin(ready: Channel<int64>, gate: Channel<int64>, result: Channel<int64>) {
+    Task.Launch(parent, ready, gate, result);
+}
+
+fn timed(result: Channel<int64>) {
+    let delay: int32 = 20;
+    let timer = Task.AfterMs(delay);
+    Assert(timer.Join());
+    Assert(result.TrySend(83));
+}
+
+fn begin_timed(result: Channel<int64>) {
+    Task.Launch(timed, result);
+}

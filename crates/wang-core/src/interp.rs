@@ -341,6 +341,15 @@ enum AwaitDelivery {
     Closed,
 }
 
+/// Terminal accounting for this VM's own OS worker pool, not authority to
+/// unload a containing library or proof about external host services.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OwnedWorkerShutdown {
+    pub joined: usize,
+    pub panicked: usize,
+}
+
 pub struct Vm<H: Host> {
     project: Option<Arc<CheckedProject>>,
     host: H,
@@ -366,7 +375,7 @@ pub struct Vm<H: Host> {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
     #[cfg(not(target_arch = "wasm32"))]
-    scheduler: Option<Arc<crate::scheduler::Scheduler>>,
+    scheduler: Option<crate::scheduler::SchedulerBinding>,
     #[cfg(not(target_arch = "wasm32"))]
     in_worker: bool,
     #[cfg(target_arch = "wasm32")]
@@ -438,8 +447,10 @@ impl<H: Host> Vm<H> {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn attach_scheduler(&mut self, scheduler: Arc<crate::scheduler::Scheduler>) {
+        use crate::scheduler::SchedulerBinding;
+        assert!(!matches!(&self.scheduler, Some(SchedulerBinding::Owned(_))), "cannot replace an owned VM scheduler");
         self.fs_grants = scheduler.fs_grants.clone();
-        self.scheduler = Some(scheduler);
+        self.scheduler = Some(SchedulerBinding::Attached(scheduler));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -451,7 +462,7 @@ impl<H: Host> Vm<H> {
     pub(crate) fn grow_scheduler(&self) {
         if self.in_worker {
             if let Some(scheduler) = &self.scheduler {
-                scheduler.grow();
+                scheduler.queue().grow();
             }
         }
     }
@@ -661,7 +672,7 @@ impl<H: Host> Vm<H> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(scheduler) = &self.scheduler {
-                return scheduler.parallelism();
+                return scheduler.queue().parallelism();
             }
             return std::thread::available_parallelism()
                 .map(|n| n.get())
@@ -1190,12 +1201,33 @@ impl<H: Host> Vm<H> {
                 return;
             }
             if let Some(scheduler) = &self.scheduler {
-                scheduler.wait();
+                scheduler.queue().wait();
             }
         }
         #[cfg(target_arch = "wasm32")]
         {
             self.drain_coroutines();
+        }
+    }
+
+    /// Consume an idle top-level VM and join its own native scheduler workers.
+    ///
+    /// Previously accepted work, including descendants, must finish normally;
+    /// this method neither cancels it nor imposes a call deadline. `None`
+    /// means this VM did not own a terminal worker boundary. This does not
+    /// attest external service, callback, foreign library or caller TLS exit.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn finish_owned_workers(mut self) -> Option<OwnedWorkerShutdown> {
+        use crate::scheduler::SchedulerBinding;
+        if self.in_worker || self.call_depth != 0 || self.publication_phase != PublicationPhase::Idle {
+            return None;
+        }
+        match self.scheduler.take() {
+            None => Some(OwnedWorkerShutdown::default()),
+            Some(SchedulerBinding::Attached(_)) => None,
+            Some(SchedulerBinding::Owned(owner)) => {
+                owner.finish().map(|(joined, panicked)| OwnedWorkerShutdown { joined, panicked })
+            }
         }
     }
 
@@ -1773,17 +1805,7 @@ impl<H: Host> Vm<H> {
             let Some(program) = self.project.clone() else {
                 return Err(RuntimeError::new(module, span, "no program loaded"));
             };
-            let scheduler = match &self.scheduler {
-                Some(scheduler) => scheduler.clone(),
-                None => {
-                    let parallelism = std::thread::available_parallelism()
-                        .map(|n| n.get())
-                        .unwrap_or(1);
-                    let scheduler = crate::scheduler::Scheduler::new(parallelism, self.fs_grants.clone());
-                    self.scheduler = Some(scheduler.clone());
-                    scheduler
-                }
-            };
+            let scheduler = self.ensure_scheduler();
             scheduler.submit(program, target_module, name, values);
             Ok(())
         }
@@ -1791,10 +1813,11 @@ impl<H: Host> Vm<H> {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn ensure_scheduler(&mut self) -> Arc<crate::scheduler::Scheduler> {
+        use crate::scheduler::{OwnedScheduler, SchedulerBinding};
         self.scheduler.get_or_insert_with(|| {
             let parallelism = std::thread::available_parallelism().map_or(1, |n| n.get());
-            crate::scheduler::Scheduler::new(parallelism, self.fs_grants.clone())
-        }).clone()
+            SchedulerBinding::Owned(OwnedScheduler::new(parallelism, self.fs_grants.clone()))
+        }).queue().clone()
     }
 
     pub(crate) fn launch_deadline(
@@ -1845,7 +1868,8 @@ impl<H: Host> Vm<H> {
             // Captured awaits cannot select another scheduler. A checked start
             // instead owns the producer and may initialize its first scheduler.
             let scheduler = if starts { self.ensure_scheduler() } else {
-                self.scheduler.clone().ok_or_else(|| RuntimeError::new(module, span, "no scheduler for awaited Task"))?
+                self.scheduler.as_ref().map(|binding| binding.queue().clone())
+                    .ok_or_else(|| RuntimeError::new(module, span, "no scheduler for awaited Task"))?
             };
             let mut targets = std::array::from_fn(|_| None);
             let mut slots = std::array::from_fn(|_| None);
@@ -3116,6 +3140,8 @@ fn default_value(ty: &Type) -> Value {
 }
 
 mod hot_snapshot;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod owned_workers;
 
 const MAX_HOT_DEPTH: usize = 32;
 const MAX_HOT_DEFAULTS: usize = 65_536;
