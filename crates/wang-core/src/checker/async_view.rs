@@ -1,0 +1,124 @@
+//! Conservative async boundary for statically visible raw byte views.
+//! This index belongs to one checker pass; no inference from erased values.
+
+use super::{Checker, FnDecl, Span, StructDef, Type};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub(super) struct Boundary {
+    signatures: Vec<Signature>,
+    classes: HashSet<String>,
+}
+
+// Keep declaration order and annotation locations, not duplicate type trees.
+struct Signature {
+    key: String,
+    params: Vec<Span>,
+    result: Option<Span>,
+}
+
+impl Boundary {
+    pub(super) fn note(&mut self, key: &str, decl: &FnDecl) {
+        if decl.is_async {
+            self.signatures.push(Signature {
+                key: key.to_owned(),
+                params: decl.params.iter().map(|p| p.ty.span).collect(),
+                result: decl.ret.as_ref().map(|t| t.span),
+            });
+        }
+    }
+
+    pub(super) fn carries(&self, ty: &Type) -> bool {
+        visible(ty, &mut |key| self.classes.contains(key))
+    }
+}
+
+// Recurse only through the finite structural type, never through a class.
+// A function reference's signature is not a stored argument or result.
+fn visible<'a>(ty: &'a Type, class: &mut impl FnMut(&'a str) -> bool) -> bool {
+    use Type::*;
+    match ty {
+        MemView => true,
+        Struct(key) => class(key),
+        Array(t) | List(t) | Set(t) | Queue(t) | ReadOnlyList(t) | ReadOnlySet(t)
+        | Channel(t) | Rc(t) | Arc(t) | Weak(t) | ArenaRef(t) => visible(t, class),
+        Map(k, v) | ReadOnlyMap(k, v) => visible(k, class) || visible(v, class),
+        Fn(_, _) | Any | TypeParam | GenericSlot { .. } | Ptr | Void | Bool | Int(_)
+        | UInt(_) | Float(_) | Int32x4 | Float32x4 | LitInt(_) | LitFloat(_) | Str
+        | Json | Bytes | InlineSum(_) | FixedFieldArray(_) | Arena | Task | Cancellation
+        | Enum(_) | PayloadEnum(_) | Error => false,
+    }
+}
+
+// A class depends on the concrete field types it stores. Reverse these
+// edges once: every seed and every predecessor joins the worklist at most
+// once. A cycle without a raw seed stays unmarked, regardless of source order.
+fn class_closure(definitions: &HashMap<String, StructDef>) -> HashSet<String> {
+    let mut owners: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut marked = HashSet::new();
+    let mut work = Vec::new();
+    for def in definitions.values() {
+        if def.is_value || !def.type_params.is_empty() {
+            continue;
+        }
+        let owner = def.key.as_str();
+        for (_, ty, _) in &def.fields {
+            if visible(ty, &mut |field| {
+                owners.entry(field).or_default().push(owner);
+                false
+            }) {
+                if marked.insert(owner) {
+                    work.push(owner);
+                }
+                break;
+            }
+        }
+    }
+    while let Some(field) = work.pop() {
+        for owner in owners.remove(field).into_iter().flatten() {
+            if marked.insert(owner) {
+                work.push(owner);
+            }
+        }
+    }
+    marked.into_iter().map(str::to_owned).collect()
+}
+
+impl Checker {
+    // Run after every module's skeleton has been filled, before any body.
+    pub(super) fn check_async_views(&mut self) {
+        if self.async_views.signatures.is_empty() {
+            return;
+        }
+        self.async_views.classes = class_closure(&self.structs);
+        for signature in std::mem::take(&mut self.async_views.signatures) {
+            // Registration records a key only for the definition it inserts.
+            let f = &self.functions[&signature.key];
+            let module = f.module;
+            let mut errors = Vec::new();
+            // Same full owner key as the implicit self in check_function_body.
+            if let Some((owner, _)) = f.key.rsplit_once("::") {
+                if self.async_views.classes.contains(owner) {
+                    errors.push((f.span, "async method receiver can carry a raw memview"));
+                }
+            }
+            // Invalid or duplicate parameters already have diagnostics; do
+            // not associate resolved slots with the wrong source locations.
+            if f.params.len() == signature.params.len() {
+                for ((_, ty), span) in f.params.iter().zip(signature.params) {
+                    if self.async_views.carries(ty) {
+                        errors.push((span, "async functions cannot borrow a memview or its carrier"));
+                    }
+                }
+            }
+            if let Some(span) = signature.result {
+                if self.async_views.carries(&f.ret) {
+                    errors.push((span, "async functions cannot return a memview or its carrier"));
+                }
+            }
+            for (span, message) in errors {
+                self.error_code(module, span, "E_VIEW_ASYNC", message);
+            }
+        }
+    }
+}
