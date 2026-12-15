@@ -1,0 +1,9 @@
+async fn report(event: Task) {
+    let ok = await event.Join();
+    if (ok) { Io.Println(42); } else { Io.Println(43); }
+}
+fn main() {
+    let target = Task.AfterMs(30000);
+    Task.LaunchResumable(report, target);
+    Panic("root interrupted");
+}

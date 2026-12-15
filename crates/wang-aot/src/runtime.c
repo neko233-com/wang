@@ -8,6 +8,15 @@
  * this private RS + label + newline only next to a verified result row. */
 #define WANG_TEST_ROW "\036wang-test/1\ntest "
 
+#if defined(WANG_FS_ROOT_ENTRY_V1)
+#if (WANG_FS_ROOT_ENTRY_V1 + 0) != 1 || \
+    !defined(WANG_FREESTANDING) || (WANG_FREESTANDING + 0) != 1 || \
+    !defined(_WIN64) || !defined(_M_X64) || defined(_M_ARM64EC) || \
+    !defined(_MSC_VER) || defined(__cplusplus)
+#error "checked FS root entry requires exclusive Win64 x64 MSVC freestanding C"
+#endif
+#endif
+
 /* Fixed private layout shared with the generated continuation ABI. Targets
  * are authenticated captures; the immutable selector uses two bits per PC. */
 #define WANG_RESUME_SITES 8
@@ -1949,6 +1958,9 @@ extern fs_u64 GetTickCount64(void);
 static fs_handle fs_deadline_signal;
 static fs_handle fs_deadline_thread;
 
+#if defined(WANG_FS_ROOT_ENTRY_V1)
+#include "fs_root/kernel.inc"
+#else
 /* Only after the former service has left the heap gate permanently. Holding
  * that gate while joining prevents even transient overlap of generations. */
 static void fs_deadline_join_stopped(void) {
@@ -1992,6 +2004,7 @@ void wang_task_drain(void) {
         Sleep(1);
     }
 }
+#endif
 
 static FsTaskRec *fs_cur_task(void) {
     if (fs_task_tls == 0xFFFFFFFFu) {
@@ -2013,6 +2026,7 @@ static int fs_task_cancel_requested(FsTaskRec *t) {
     return 0;
 }
 
+#if !defined(WANG_FS_ROOT_ENTRY_V1)
 /* Target terminal publication and the dormancy claim share this heap lock. */
 static void fs_resume_unindex(FsResume *frame) {
     *frame->dormant_link = frame->next_dormant;
@@ -2075,6 +2089,7 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
         t = parent;
     }
 }
+#endif
 
 static int fs_task_can_select_pair(void) {
     FsTaskRec *task = fs_cur_task();
@@ -2093,6 +2108,7 @@ static int fs_task_should_stop(void) {
     return stop;
 }
 
+#if !defined(WANG_FS_ROOT_ENTRY_V1)
 static fs_dword fs_task_tramp(fs_ptr raw);
 
 fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
@@ -2495,7 +2511,9 @@ fs_i64 wang_task_failed(fs_i64 h) {
     fs_heap_leave();
     return failed;
 }
+#endif
 
+#if !defined(WANG_FS_ROOT_ENTRY_V1)
 fs_i64 wang_task_failure_pending(void) {
     FsTaskRec *t = fs_cur_task();
     if (t == 0) return 0;
@@ -2520,6 +2538,8 @@ fs_i64 wang_task_record_panic(const char *ptr, fs_i64 len) {
     return 1;
 }
 
+#endif
+#if !defined(WANG_FS_ROOT_ENTRY_V1)
 static fs_dword fs_task_tramp(fs_ptr raw) {
     FsTaskRec *t = (FsTaskRec *)raw;
     if (fs_task_tls != 0xFFFFFFFFu) {
@@ -2595,7 +2615,9 @@ fs_i64 wang_token_check(fs_i64 h) {
     fs_resume_discard_batch(discard);
     return cancelled;
 }
+#endif
 
+#if !defined(WANG_FS_ROOT_ENTRY_V1)
 fs_i64 wang_cancel_check(void) {
     FsTaskRec *t = fs_cur_task();
     if (t == 0) {
@@ -2603,6 +2625,7 @@ fs_i64 wang_cancel_check(void) {
     }
     return fs_task_should_stop() ? 1 : 0;
 }
+#endif
 /* Real wall clock and sleep. These used to be no-op stubs, so every AOT
  * program that timed its own work printed `ms=0` and every `time.sleep_ms`
  * returned immediately. GetSystemTimeAsFileTime is a VDSO-fast kernel32 call
@@ -2669,6 +2692,10 @@ static volatile int wang_test_active = 0;
 static volatile int wang_test_failed = 0;
 static char wang_test_msg[1024];
 
+/* A selected image cannot resolve the ordinary fatal fallback, even
+ * indirectly through the old task panic bridge. Its reachable closure
+ * must use the scoped error edges; other functions are dead sections. */
+#if !defined(WANG_FS_ROOT_ENTRY_V1)
 void wang_fail(const char *ptr, fs_size_t len) {
     if (wang_test_active) {
         /* Keep the first cause, even when a C helper reports twice. */
@@ -2689,6 +2716,7 @@ void wang_fail(const char *ptr, fs_size_t len) {
     fs_write_to(FS_STD_ERROR, "\n", 1);
     ExitProcess(1);
 }
+#endif
 
 /* Per-case wrapper called from the test harness main. Returns 0 when the
  * case passed, 1 when it recorded a failure -- the return type is fs_i32 to
@@ -2746,12 +2774,25 @@ WangStr *wang_hex_encode(const WangStr *s) {
 
 /* PE entry stub: call the generated `main` (argc, argv) and exit with its code. */
 extern fs_i32 main(fs_i32, char **);
+#if defined(WANG_FS_ROOT_ENTRY_V1)
+#include "fs_root/startup.inc"
+#endif
 void mainCRTStartup(void) {
+#if defined(WANG_FS_ROOT_ENTRY_V1)
+    fs_i32 code = fs_root_process_v1();
+#else
     fs_i32 code = main(0, (char **)0);
+#endif
     char gate[8];
     if (GetEnvironmentVariableA("WANG_AOT_MEMSTATS", gate, sizeof(gate)) > 0 &&
         gate[0] == '1') {
+#if defined(WANG_FS_ROOT_ENTRY_V1)
+        /* Never read live arena counters or present unresolved custody
+         * as a finished image. Process termination is not a receipt. */
+        if (fs_root_return.closed) fs_report_memstats();
+#else
         fs_report_memstats();
+#endif
     }
     ExitProcess((fs_u32)code);
 }

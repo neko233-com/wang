@@ -6,6 +6,7 @@
 //! go through the toolchain in the caller, not through this module.
 
 mod coff;
+pub use coff::build_checked_task_root;
 #[path = "../../build_support/runtime_selection.rs"]
 mod runtime_selection;
 

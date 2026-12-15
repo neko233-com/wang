@@ -9,6 +9,9 @@ mod asset_manifest;
 #[path = "build_support/windows_pair.rs"]
 mod windows_pair;
 
+#[path = "build_support/checked_root_assets.rs"]
+mod checked_root_assets;
+
 use std::{env, fs, path::PathBuf};
 
 fn main() {
@@ -35,6 +38,13 @@ fn main() {
         }
     }
 
-    let target = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("wang_aot_assets.rs");
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let checked = checked_root_assets::render(
+        assets.parent().expect("manifest directory"),
+        env::var("TARGET").is_ok_and(|target| target == "x86_64-pc-windows-msvc"),
+    );
+    fs::write(output.join("checked_root_assets.rs"), checked)
+        .expect("cannot write checked root asset manifest");
+    let target = output.join("wang_aot_assets.rs");
     fs::write(target, asset_manifest::render(&names)).expect("cannot write AOT asset manifest");
 }
