@@ -210,3 +210,19 @@ Windows x64 发布构建 MUST 在当前源码预编译运行时对象后构建�
 #### Scenario: 缺少自链资产
 - **WHEN** Windows x64 发布产物缺少当前运行时或只产出 VM 包、没有实际省略运行时节
 - **THEN** 发布任务失败，不进入打包上传，不使用 Windows ARM64 的交叉编译结果替代。
+
+### Requirement: Transactional MSI major upgrade removal
+
+Windows MSI authoring MUST schedule existing-product removal after transaction initialization.
+
+#### Scenario: Preserve the replacement policy
+
+- **WHEN** the Windows MSI source declares replacement of an existing Wang product
+- **THEN** it sets the WiX major-upgrade schedule to `afterInstallInitialize`
+- **AND** the existing downgrade policy, installation scope, identifiers, payloads, embedded cabinet and PATH behavior remain unchanged
+
+#### Scenario: Verify a recoverable guest rollback
+
+- **WHEN** real rollback is verified for Windows release acceptance
+- **THEN** an isolated Windows guest test confirms that a recoverable replacement failure after existing-product removal restores the old product registration, payload and machine PATH entry
+- **AND** a source-only or package-table check does not count as observed installation or rollback
