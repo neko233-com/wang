@@ -70,7 +70,7 @@ fn fs_root_image_binds_roles_and_consumes_pc1_without_an_ordinary_entry() {
 }
 
 #[test]
-fn fs_root_image_explicit_abort_only_after_two_real_receipts() {
+fn fs_root_image_explicit_abort_binds_one_diagnostic_after_observe() {
     let source = PROGRAM.replace("let interval: int32 = 23;", "")
         .replace("AfterMs(interval)", "AfterMs(30000)")
         .replace("let applied = target.Cancel();", "Panic(\"root interrupted\");");

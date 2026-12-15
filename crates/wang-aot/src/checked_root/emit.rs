@@ -18,7 +18,7 @@ pub(crate) const BODY: &str = "wang_fs_root_body_v1";
 const IMAGE: &str = "wang_fs_root_image_v1";
 const IMAGE_SIZE: usize = 80;
 const SITES: usize = 16;
-const UNPROVED: &str = "AOT image is not a checked Win64 FS task root";
+const UNPROVED: &str = "unsupported checked Win64 task root: expected one AfterMs and one same-module captured Join, optionally followed by target.Cancel() or a final root Panic";
 
 // The optional cancellation pair is present by count, not by id value.
 // Serialize the C record explicitly. Bytes [0,16) receive two function

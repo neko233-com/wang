@@ -195,7 +195,7 @@ impl RootPlan {
 // arbitrary callbacks, or another user function from an error path.
 impl RootPlan {
     fn admit_entry(&self, c: &AotCompiler<'_>) -> Result<(), String> {
-        const UNSUPPORTED: &str = "checked task root requires one literal deadline, one discarded resumable start and one captured Join with scalar terminal arms";
+        const UNSUPPORTED: &str = "checked task root requires one literal deadline, one discarded resumable start and one captured Join with scalar terminal arms; an aborting root requires integer output on both arms";
         let p = c.program;
         let root = p.functions.get(&self.entry).ok_or(CONTRADICTION)?;
         let body = executable_body(p, root).map_err(|e| e.to_string())?.ok_or(CONTRADICTION)?;

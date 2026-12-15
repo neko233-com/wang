@@ -58,7 +58,7 @@ pub(super) fn bind(h: &mut Sha256, name: &str, data: &[u8]) {
 }
 
 pub(super) fn authenticate(
-    pins: &[Hash; 5], runtime: [&[u8]; 5], h: &mut Sha256,
+    pins: &[Hash; 6], runtime: [&[u8]; 5], h: &mut Sha256,
 ) -> Result<(), String> {
     let [entry, stack, types, sync, log] = runtime;
     if pins[0] == pins[1] || pins.contains(&[0; 32]) {
@@ -75,7 +75,12 @@ pub(super) fn authenticate(
     let ty = types_marker()?;
     field(h, fs.as_bytes());
     field(h, ty.as_bytes());
-    bind(h, "chkstk.asm", include_bytes!("../../../chkstk.asm"));
+    let asm = include_bytes!("../../../chkstk.asm");
+    let asm_hash: Hash = Sha256::digest(asm).into();
+    if asm_hash != pins[5] {
+        return Err("checked FS assembler source and release receipt differ".into());
+    }
+    bind(h, "chkstk.asm", asm);
     // Sync and Log have NO source-marker convention; require pinned
     // byte identity and actual symbol ownership, not invented markers.
     let mut required = super::closure::HOOKS.to_vec();
@@ -102,6 +107,9 @@ fn validate<'a>(bytes: &[u8], expected: &[&'a str], marker: Option<&'a str>) -> 
     need.extend(marker);
     for s in file.symbols() {
         let raw = s.name_bytes().map_err(|e| e.to_string())?;
+        if raw.starts_with(b"fsrl") || raw.starts_with(b"wang_fs_root_trial_") {
+            return Err("unexpected validation instrumentation in checked FS".into());
+        }
         let mark = raw.starts_with(ENTRY_PREFIX.as_bytes()) || raw.starts_with(TYPES_PREFIX.as_bytes());
         if !mark && !expected.iter().any(|n| raw == n.as_bytes()) {
             continue;

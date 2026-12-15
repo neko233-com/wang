@@ -13,8 +13,21 @@ const ROLES: [(&str, &str); 6] = [
     ("chkstk.asm", "src/chkstk.asm"),
 ];
 
-// The release recipe supplies a separate trusted input; these values
-// are not generated here. Last line also binds the assembler source.
+// Parse the reviewed hash, not the object's digest. The compiler binary
+// carries the approved six pins even if a file changes after build.rs.
+fn approved(line: Option<&str>, role: &str) -> Result<[u8; 32], String> {
+    let invalid = "invalid checked-task-root release receipt";
+    let hash = line.and_then(|s| s.split_once(' '))
+        .filter(|(name, hash)| *name == role && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|(_, hash)| hash).ok_or(invalid)?;
+    let mut pin = [0u8; 32];
+    for (i, byte) in pin.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).map_err(|_| invalid)?;
+    }
+    if pin == [0; 32] { return Err(invalid.into()); }
+    Ok(pin)
+}
 fn bundle(root: &Path) -> Result<String, String> {
     let receipt = fs::read_to_string(root.join("build_support/checked_root_v1.sha256"))
         .map_err(|_| "no approved checked-task-root runtime for this compiler")?;
@@ -22,17 +35,14 @@ fn bundle(root: &Path) -> Result<String, String> {
     let mut pins = Vec::<[u8; 32]>::new();
     let mut objects = Vec::new();
     for (name, path) in ROLES {
-        let expected = lines.next().and_then(|line| line.split_once(' '))
-            .filter(|(role, hash)| *role == name && hash.len() == 64
-                && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-            .map(|(_, hash)| hash).ok_or("invalid checked-task-root release receipt")?;
+        let expected = approved(lines.next(), name)?;
         let bytes = fs::read(root.join(path)).map_err(|_| format!("missing checked-task-root {name}"))?;
-        let digest = Sha256::digest(&bytes);
-        if bytes.is_empty() || !format!("{digest:x}").eq_ignore_ascii_case(expected) {
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        if bytes.is_empty() || digest != expected || pins.contains(&expected) {
             return Err(format!("checked-task-root {name} does not match release receipt"));
         }
+        pins.push(expected);
         if name != "chkstk.asm" {
-            pins.push(digest.into());
             objects.push(format!(
                 "include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{path}\")) as &[u8]"
             ));
@@ -55,5 +65,5 @@ pub fn render(root: &Path, msvc: bool) -> String {
         Err("checked task root requires a Windows x64 MSVC build".into())
     };
     let body = result.unwrap_or_else(|e| format!("Err({e:?}.into())"));
-    format!("fn embedded() -> Result<([Hash; 5], [&'static [u8]; 5]), String> {{ {body} }}\n")
+    format!("fn embedded() -> Result<([Hash; 6], [&'static [u8]; 5]), String> {{ {body} }}\n")
 }
