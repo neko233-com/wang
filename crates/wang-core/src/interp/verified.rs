@@ -11,6 +11,7 @@ use crate::checker::CheckedProject;
 use crate::source::{Diagnostic, Span};
 use crate::Type;
 
+mod request;
 mod scalar;
 mod snapshot;
 mod worker;
@@ -19,8 +20,10 @@ mod worker;
 enum Intake {
     Trusted,
     PreviewWorker,
+    RequestService,
 }
 
+pub use request::{PreparedRequestSource, RequestRetirement, VerifiedRequest, VerifiedRequestService};
 pub use scalar::Scalar;
 pub use snapshot::TrustedSnapshot;
 
