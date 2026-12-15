@@ -1,6 +1,7 @@
 //! Bounded, explicit host record wire format. Never uses the VM's object
 //! image, checked type keys, host handles, hot defaults, or package ABI.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::checker::{CheckedProject, StructDef};
@@ -447,17 +448,37 @@ pub fn migrate_adjacent(
     }
     let (_, old) = select(writer, id).map_err(|e| format!("writer: {e}"))?;
     let (_, new) = select(reader, id).map_err(|e| format!("reader: {e}"))?;
+    check_adjacent(&old, &new)?;
+    reencode_step(&old, &new, input, Some(seed))
+}
+
+fn check_adjacent(old: &Schema<'_>, new: &Schema<'_>) -> Result<(), String> {
     if old.version.checked_add(1) != Some(new.version) {
         return Err("record migration requires adjacent increasing schema versions".into());
     }
-    verify_schema_evolution(&old, &new)?;
-    if new.fields.keys().all(|key| old.fields.contains_key(key)) {
-        return Err("no new required field; use strict record import".into());
+    verify_schema_evolution(old, new)
+}
+
+// Decode *all* old and seed fields, even those that will not reach the output.
+fn reencode_step(
+    old: &Schema<'_>,
+    new: &Schema<'_>,
+    input: &[u8],
+    seed: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    let adds_fields = new.fields.keys().any(|key| !old.fields.contains_key(key));
+    match (adds_fields, seed) {
+        (false, Some(_)) => return Err("no new required field; use strict record import".into()),
+        (true, None) => return Err("new required fields need an explicit fill seed".into()),
+        _ => {}
     }
 
-    let saved = decode_fields(&old, input, true).map_err(|e| format!("input: {e}"))?;
-    let supplied = decode_fields(&new, seed, true).map_err(|e| format!("seed: {e}"))?;
-    let mut out = record_header(&new);
+    let saved = decode_fields(old, input, true).map_err(|e| format!("input: {e}"))?;
+    let supplied = match seed {
+        Some(bytes) => decode_fields(new, bytes, true).map_err(|e| format!("seed: {e}"))?,
+        None => BTreeMap::new(),
+    };
+    let mut out = record_header(new);
     for (key, next) in &new.fields {
         // Select by numeric identity before looking up either field name.
         // There is no fallback to the seed for a retained ID.
@@ -469,4 +490,96 @@ pub fn migrate_adjacent(
         encode_field(&mut out, *key, next.ty, value)?;
     }
     Ok(out)
+}
+
+/// Maximum adjacent transitions in a single explicit WNGR1 route.
+pub const MAX_MIGRATION_STEPS: usize = 32;
+
+/// The caller authorizes every destination. No release discovery or live defaults.
+#[derive(Clone, Copy)]
+pub enum MigrationStep<'a> {
+    /// Re-encode retained IDs, allowing renames and explicit retirements only.
+    Reencode(&'a CheckedProject),
+    /// Supply a complete destination record, used only for newly required IDs.
+    Fill {
+        reader: &'a CheckedProject,
+        seed: &'a [u8],
+    },
+}
+
+/// Execute 1..=MAX_MIGRATION_STEPS strictly adjacent transitions, returning
+/// only the final bytes. A newly pinned retired ID requires an active declaration
+/// in this route. Pins already present at the start are binding as usual.
+///
+/// This checks the supplied declarations, not the authenticity of their
+/// provenance. No initializer, registry, live object or file is involved.
+pub fn migrate_chain<'a>(
+    writer: &'a CheckedProject,
+    id: &str,
+    input: &[u8],
+    steps: &[MigrationStep<'a>],
+) -> Result<Vec<u8>, String> {
+    if !(1..=MAX_MIGRATION_STEPS).contains(&steps.len()) {
+        return Err(format!(
+            "expected 1..={MAX_MIGRATION_STEPS} record migration steps"
+        ));
+    }
+    if input.len() > MAX_RECORD_BYTES {
+        return Err("record exceeds the byte limit".into());
+    }
+    let (_, mut old) = select(writer, id).map_err(|e| format!("writer: {e}"))?;
+    let mut active_wires = BTreeMap::new();
+    let mut bytes = Cow::Borrowed(input);
+    for (index, &step) in steps.iter().enumerate() {
+        let (new, next) = advance(&old, &bytes, step, &mut active_wires)
+            .map_err(|e| format!("record migration step {}: {e}", index + 1))?;
+        old = new;
+        bytes = Cow::Owned(next);
+    }
+    Ok(bytes.into_owned())
+}
+
+fn advance<'a>(
+    old: &Schema<'_>,
+    input: &[u8],
+    step: MigrationStep<'a>,
+    active_wires: &mut BTreeMap<u32, RecordWire>,
+) -> Result<(Schema<'a>, Vec<u8>), String> {
+    let (reader, seed) = match step {
+        MigrationStep::Reencode(reader) => (reader, None),
+        MigrationStep::Fill { reader, seed } => (reader, Some(seed)),
+    };
+    if seed.is_some_and(|bytes| bytes.len() > MAX_RECORD_BYTES) {
+        return Err("record exceeds the byte limit".into());
+    }
+    let (_, new) = select(reader, old.id).map_err(|e| format!("reader: {e}"))?;
+    check_adjacent(old, &new)?;
+
+    // Pairwise evolution forbids reuse but an untyped tombstone does not
+    // preserve its original type. Remember types at retirement, not names.
+    for (&id, field) in &old.fields {
+        if new.fields.contains_key(&id) {
+            continue;
+        }
+        let wire = RecordWire::from_type(field.ty)
+            .ok_or_else(|| format!("record field id {id} has no wire type"))?;
+        active_wires.insert(id, wire);
+    }
+    for (&id, wire) in &new.pinned_retired {
+        if old.pinned_retired.contains_key(&id) {
+            continue; // Already checked by verify_schema_evolution.
+        }
+        let prior = active_wires.get(&id).ok_or_else(|| {
+            format!("record field id {id} has no active declaration for a new wire pin")
+        })?;
+        if wire != prior {
+            return Err(format!(
+                "record field id {id} retired wire type {} does not match earlier {}",
+                wire.name(),
+                prior.name()
+            ));
+        }
+    }
+    let next = reencode_step(old, &new, input, seed)?;
+    Ok((new, next))
 }
