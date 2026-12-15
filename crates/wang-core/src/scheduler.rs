@@ -205,7 +205,7 @@ impl ResumeJob {
             captures, program, module: _, name, pc: _, repeat_budget: _, targets, spills,
             #[cfg(test)]
             after_step,
-            id, cancel, mut ticket, ownership,
+            id, cancel, mut ticket, ownership, profiler,
         } = *self;
         drop(captures);
         drop(spills);
@@ -215,6 +215,7 @@ impl ResumeJob {
             crate::builtins::task_mark_failed(id);
         }
         crate::builtins::task_finish(id);
+        drop(profiler);
         drop(ticket);
         drop(program);
         drop(name);
