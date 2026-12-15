@@ -17,6 +17,7 @@ None.
 ### Modified Capabilities
 
 - `ownership-memory`: scalar plus strong-member lifetime for local records only.
+- `foundation`: distinguish checked private owner values from equal-width POD storage.
 
 ## Impact
 
