@@ -1,6 +1,7 @@
 runtime_types.c
 bytes_runtime.inc
 compress_runtime.inc
+dense_list_runtime.inc
 json_parse.inc
 ownership_runtime.inc
 server_runtime.inc
