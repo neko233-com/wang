@@ -94,14 +94,15 @@ impl Plan {
         } else {
             None
         };
-        let result_pair = if output.is_some() && unsigned.is_none() && nested.is_none() {
-            result::linear_pair(body)
-        } else {
-            None
-        };
+        let pair_eligible = output.is_some() && unsigned.is_none() && nested.is_none();
+        let linear_pair = if pair_eligible { result::linear_pair(body) } else { None };
+        let fork = if pair_eligible && linear_pair.is_none() { result::fork_pair(body) } else { None };
+        let result_pair = linear_pair.or_else(|| fork.map(result::ForkPair::operands));
         let required_result_binds = if result_pair.is_some() { 2 } else { 1 };
         let mut scan = Scan {
-            p, module: f.module, output, result_binds: 0, result_pair, locals: vec![], plan: Plan::default(),
+            p, module: f.module, output, result_binds: 0, result_pair,
+            fork_condition: fork.map(|plan| plan.condition),
+            locals: vec![], plan: Plan::default(),
             unsigned, unsigned_checked: false, nested, nested_checked: false,
         };
         scan.block(source, body, RangeContext::Outside)?;
@@ -109,6 +110,7 @@ impl Plan {
         // task/callback dispatch rather than inferring provenance from a name.
         if scan.plan.writes.is_empty()
             || (output.is_some() && scan.result_binds != required_result_binds)
+            || fork.is_some_and(|plan| !plan.owns_selected_slots(&scan.plan))
             || (unsigned.is_some() && !scan.unsigned_checked)
             || (nested.is_some() && !scan.nested_checked)
             || p.resolutions.iter().any(|r| matches!(r, Res::FnRef { .. })
@@ -131,6 +133,7 @@ struct Scan<'a> {
     output: Option<InlineSum>,
     result_binds: usize,
     result_pair: Option<[ExprId; 2]>,
+    fork_condition: Option<ExprId>,
     locals: Vec<(&'a str, ExprId, bool)>,
     plan: Plan,
     unsigned: Option<UnsignedRange>,
@@ -266,8 +269,9 @@ impl<'a> Scan<'a> {
                     let assertion = self.call(e)?.assertion().ok()??;
                     if !assertion.operands().all(|arg| self.copied(arg)) { return None; }
                 }
-                (Stmt::If { then_block, else_block, .. }, Statement::Branch { condition, if_true, if_false })
-                    if self.copied(condition) && else_block.is_some() == if_false.is_some() =>
+                (Stmt::If { cond, then_block, else_block, .. }, Statement::Branch { condition, if_true, if_false })
+                    if self.copied(condition) && else_block.is_some() == if_false.is_some()
+                        && self.fork_condition.is_none_or(|site| site == condition.id && site == cond.id) =>
                 {
                     self.block(then_block, if_true, range)?;
                     if let Some(other) = if_false { self.block(else_block.as_ref()?, other, range)?; }
