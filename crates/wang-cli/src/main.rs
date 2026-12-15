@@ -624,6 +624,17 @@ fn cmd_run(
     });
     let first_build = compile_with_cache(path, module_profile, session.as_mut())
         .map_err(|_| "build failed".to_string())?;
+    if !watch {
+        return run_fresh_vm_once(
+            first_build.program,
+            first_build.allowed_modules.as_ref(),
+            args,
+            |diags| {
+                emit_diagnostics(&diags, error_format);
+                "runtime error".to_string()
+            },
+        );
+    }
     if watch && first_build.program.uses_channel_pair_select() {
         return Err("Channel.Select does not support hot reload (--watch)".into());
     }
@@ -735,11 +746,15 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
         first.program.modules.len(),
         first.entry
     );
+    let archive = match initial {
+        Initial::Once(package) => {
+            return run_fresh_vm_once(package.program, None, args, |diags| render_diagnostics(&diags));
+        }
+        Initial::Watched(archive) => archive,
+    };
     let mut vm = Vm::new(StdHost::with_args(args));
-    match initial {
-        Initial::Watched(archive) => vm.load_observed_archive(archive),
-        Initial::Once(package) => vm.load(package.program, false),
-    }.map_err(|diags| render_diagnostics(&diags))?;
+    vm.load_observed_archive(archive)
+        .map_err(|diags| render_diagnostics(&diags))?;
     if let Some(mut observer) = observer {
         let slot = vm.reload_slot();
         let lib_path = path.to_path_buf();
@@ -782,8 +797,31 @@ fn run_embedded(payload: &[u8], args: Vec<String>) -> Result<(), String> {
     run_vm_once(&mut vm, true)
 }
 
+fn run_fresh_vm_once(
+    program: Arc<wang_core::CheckedProject>,
+    allowed_modules: Option<&BTreeSet<String>>,
+    args: Vec<String>,
+    on_load_error: impl FnOnce(Vec<wang_core::Diagnostic>) -> String,
+) -> Result<(), String> {
+    use wang_core::interp::FreshCliFailure;
+
+    let result = match Vm::<StdHost>::run_fresh_cli(program, allowed_modules, args) {
+        Ok(code) => Ok(code),
+        Err(FreshCliFailure::Run(diags)) => Err(diags),
+        Err(FreshCliFailure::Load(diags)) => return Err(on_load_error(diags)),
+    };
+    finish_vm_result(result, true)
+}
+
 fn run_vm_once(vm: &mut Vm<StdHost>, exit_on_error: bool) -> Result<(), String> {
-    match vm.run() {
+    finish_vm_result(vm.run(), exit_on_error)
+}
+
+fn finish_vm_result(
+    result: Result<i32, Vec<wang_core::Diagnostic>>,
+    exit_on_error: bool,
+) -> Result<(), String> {
+    match result {
         Ok(code) if code != 0 && exit_on_error => {
             exit(code);
         }

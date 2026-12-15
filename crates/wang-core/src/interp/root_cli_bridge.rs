@@ -1,5 +1,5 @@
-//! One fresh non-watching interpreter invocation. No existing CLI route
-//! calls this bridge. Never arm a loaded or caller-supplied VM.
+//! One explicit non-watching CLI interpreter invocation. Never arm an
+//! already loaded or caller-supplied VM.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

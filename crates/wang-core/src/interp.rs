@@ -3319,7 +3319,7 @@ fn default_value(ty: &Type) -> Value {
 }
 
 mod hot_snapshot;
-// The opt-in core bridge consumes this check; existing CLI callers do not use it yet.
+// Entry eligibility for fresh non-watch source or rechecked archive runs.
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod root_eligibility;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
