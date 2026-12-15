@@ -11,6 +11,18 @@ Wang 已删除 wang2cpp、`build-cpp` 和 `--emit-cpp`。没有兼容别名，�
 
 原生验收须确认 `wang.pack.json` 的 `target` 为 `bin-aot`，运行该目录下的新产物，与 `wang run` 对照输出、退出码及必要的副作用。`build-bin` 默认严格原生；任何原生错误都不会退回 VM。旧 `--backend auto` 调用须改为默认原生、显式 `--backend native` 或显式 `--backend vm`。详见 [Cranelift 支持范围与插件边界](aot-cranelift.md)。
 
+## 显式受证任务入口（Windows x64 MSVC，候选）
+
+仅包含受审运行时包的编译器支持这条构建路径。它不替代默认 `build` 或普通 `build-bin`，也不从项目或运行目录加载原生支持对象。示例：
+
+```powershell
+wang build-bin crates/wang-aot/tests/fixtures/checked_task_root/ready --no-plugins --checked-task-root -o build/checked-ready
+```
+
+仅限本机原生 Console（`--mode server`），不接受目标覆盖、VM、插件、增量对象、快速编译、模块裁剪/选择或自定义工具链。编译器要证明一个计时器、同一局部目标和一个只观察一次 Join 的任务。成功后 `wang.pack.json` 的 `retention.checked_task_root` 给出入口 ABI 和链接输入摘要。它不是运行收据。缺少受审包、图形超出范围或对象不匹配都会明确失败；不要运行旧输出。请使用独立输出目录。
+
+**错误行为不同。** 受证主函数在登记观察者后显式 Panic，会保留根错误和非零退出码，并尝试撤销自有计时器、等观察者收尾。与普通立即终止不同，观察者仍可能打印一行。此时两个分支都只能输出整数，不能再触发独立的用户 Panic。取消和到期可竞速，Join 为假也可能是任务失败；不能从布尔值或耗时反推取消是否成功。详见[范围与限制](../openspec/changes/admit-checked-task-root/design.md)。
+
 ## Windows x64 桌面可执行文件
 
 在本机 Windows x64 MSVC 上，`wang build-bin src/main.wang --backend native --no-plugins --mode app`
