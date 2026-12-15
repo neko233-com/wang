@@ -1,0 +1,24 @@
+fn typed(text: string) -> string {
+    return text;
+}
+
+fn main() {
+    let source = "猫\0A";
+    let boxed: any = source;
+    let alias: any = boxed;
+    let restored = alias as string;
+    Io.Println(Crypto.HexEncode(restored));
+
+    let empty: any = "";
+    let decoded = empty as string;
+    Io.Println(decoded.Len());
+
+    var changed: any = "first";
+    changed = "next";
+    let current = changed as string;
+    Io.Println(current);
+
+    Io.Println(typed("static"));
+    let order = Json.Order.Parse(r#"{"key":"ok"}"#);
+    Io.Println(Json.Order.AsString(Json.Order.Get(order, "key")));
+}
