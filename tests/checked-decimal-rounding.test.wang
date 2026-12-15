@@ -1,0 +1,45 @@
+import decimal;
+
+fn checked_amount(raw: string, places: int32, mode: string, expected: string) {
+    let amount = decimal.try_round(raw, places, mode);
+    Assert(amount.ok);
+    AssertEq(amount.code, "");
+    AssertEq(amount.value, expected);
+    AssertEq(decimal.round(raw, places, mode), expected);
+    // General division remains an independent operation on valid inputs.
+    AssertEq(decimal.divide(raw, "1", places, mode), expected);
+    Io.Println(amount.value);
+}
+
+fn rejected_amount(raw: string, places: int32, mode: string, expected: string) -> string {
+    let amount = decimal.try_round(raw, places, mode);
+    Assert(!amount.ok);
+    AssertEq(amount.value, "");
+    AssertEq(amount.code, expected);
+    return amount.code;
+}
+
+fn main() {
+    checked_amount("1.225", 2, "half_even", "1.22");
+    checked_amount("-1.235", 2, "half_even", "-1.24");
+    checked_amount("9.995", 2, "half_up", "10.00");
+    checked_amount("-9.995", 2, "half_down", "-9.99");
+    checked_amount("-0.0001", 2, "floor", "-0.01");
+    checked_amount("0.0001", 2, "ceiling", "0.01");
+    checked_amount("-0.005", 2, "half_even", "0.00");
+    checked_amount("1.225000000000000000001", 2, "half_even", "1.23");
+    checked_amount("+003.000", 2, "exact", "3.00");
+    checked_amount("-3.9", 0, "toward_zero", "-3");
+    checked_amount("-3.1", 0, "away_zero", "-4");
+    checked_amount("2", 6, "exact", "2.000000");
+    checked_amount("9999999999999999999.995", 2, "half_up", "10000000000000000000.00");
+    checked_amount("-0.00", 4, "exact", "0.0000");
+
+    // Bad price input is a normal result, not a call to the legacy Panic path.
+    let places = rejected_amount("1x", -1, "unknown", "invalid_places");
+    AssertEq(rejected_amount("1", 1000001, "half_even", "invalid_places"), places);
+    let mode = rejected_amount("1x", 2, "unknown", "invalid_mode");
+    let token = rejected_amount("1x", 2, "half_even", "invalid_number");
+    let inexact = rejected_amount("12.0001", 3, "exact", "rounding_required");
+    Io.Println(places + "|" + mode + "|" + token + "|" + inexact);
+}
