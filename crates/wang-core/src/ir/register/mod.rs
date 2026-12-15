@@ -13,7 +13,8 @@ const MAX_OPS: usize = 512;
 const MAX_ARGS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Kind {
+#[doc(hidden)]
+pub enum Kind {
     /// Source width and signedness, independent of the VM word's storage width.
     Integer(Integer),
     Bool,
@@ -32,7 +33,7 @@ impl Kind {
         }
     }
 
-    pub(crate) fn ty(self) -> Type {
+    pub fn ty(self) -> Type {
         match self {
             Self::Integer(width) => width.ty(),
             Self::Bool => Type::Bool,
@@ -73,16 +74,18 @@ impl Kind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Reg(u8);
+#[doc(hidden)]
+pub struct Reg(u8);
 
 impl Reg {
-    pub(crate) fn index(self) -> usize {
+    pub fn index(self) -> usize {
         usize::from(self.0)
     }
 }
 
 #[derive(Debug)]
-pub(crate) enum Op {
+#[doc(hidden)]
+pub enum Op {
     Statement(Span),
     EndStatement,
     Const(Reg, i64),
@@ -149,6 +152,32 @@ pub(crate) struct Program {
     pub(crate) direct_leaf: bool,
 }
 
+/// Borrow of the verified cache, with no constructor for downstream code.
+#[doc(hidden)]
+pub struct ScalarRegisterGraph<'a>(&'a Program);
+
+impl<'a> ScalarRegisterGraph<'a> {
+    pub(super) fn new(program: &'a Program) -> Self {
+        Self(program)
+    }
+
+    pub fn parameter_count(&self) -> usize {
+        self.0.params
+    }
+
+    pub fn register_kinds(&self) -> &[Kind] {
+        &self.0.kinds
+    }
+
+    pub fn instructions(&self) -> &[Op] {
+        &self.0.ops
+    }
+
+    pub fn result(&self) -> Kind {
+        self.0.result
+    }
+}
+
 fn signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
     if f.is_extern
         || f.is_async
@@ -188,6 +217,21 @@ pub(crate) fn compile(project: &CheckedProject, f: &FnDef, body: &Body) -> Optio
 mod tests {
     use super::*;
     use crate::driver::build_sources;
+
+    #[test]
+    fn native_scalar_cfg_view_requires_this_checked_body_instance() {
+        let source = "fn scalar(a: int) -> int { return a; } fn main() {}";
+        let inputs = [("main.wang".into(), source.into())];
+        let first = build_sources("main.wang", &inputs).unwrap();
+        let next = build_sources("main.wang", &inputs).unwrap();
+        let f = &first.functions["m0::scalar"];
+        let current = crate::ir::checked_scalar_register_graph(&first, &f.clone()).unwrap();
+        let cached = crate::ir::register_program(&first, f).unwrap();
+        assert!(std::ptr::eq(current.instructions(), cached.ops.as_ref()));
+        assert!(crate::ir::checked_scalar_register_graph(&next, f).is_none());
+        assert!(crate::ir::checked_scalar_register_graph(&first, &next.functions["m0::scalar"]).is_none());
+        assert!(crate::ir::checked_scalar_register_graph(&next, &next.functions["m0::scalar"]).is_some());
+    }
 
     #[test]
     fn verifier_rejects_bad_registers_branches_and_incomplete_returns() {

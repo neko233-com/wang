@@ -69,6 +69,13 @@ pub(crate) use sequence::IndexOutOfBounds;
 pub use store::{Place, Store, StoreValue, Update};
 pub(crate) use statement::FunctionBody;
 pub(crate) use statement::register_program;
+#[doc(hidden)]
+pub use register::{
+    Kind as ScalarRegisterKind, Op as ScalarRegisterOp, Reg as ScalarRegister,
+    ScalarRegisterGraph,
+};
+#[doc(hidden)]
+pub use statement::checked_scalar_register_graph;
 pub use statement::{
     executable_body, Body, Instruction, Jump, LoopId, LowerError, RangeBounds, ResultSuccess, Statement,
 };
