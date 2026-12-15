@@ -541,3 +541,93 @@ fn owned_task_arc_offer_has_one_transport_owner_and_releases_on_return() {
     }
     assert_eq!(acts.as_slice(), &[true, false, false, false]);
 }
+
+#[test]
+fn checked_task_two_distinct_arcs_keep_one_offer_each_and_aliases_fall_back() {
+    const FIXTURE: &str = include_str!("../../../../../tests/fixtures/ordinary-task-paired-arc-handoff.wang");
+    let original = source(FIXTURE);
+    let archive = cold(&original);
+    let allowed = policy(&original);
+
+    use crate::builtins::TaskOutcome;
+    use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
+    let completed = |ledger: &Ledger| {
+        // Pending reaches zero before the last ordinary body receipt drops.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let events = loop {
+            let (reserved, live, events) = ledger.snapshot();
+            if reserved == 0 && live == 0 {
+                break events;
+            }
+            assert!(std::time::Instant::now() < deadline, "finite Arc pair worker did not retire");
+            std::thread::yield_now();
+        };
+        let workers: Vec<_> = events.iter().filter_map(|event| match event {
+            Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(*id),
+            _ => None,
+        }).collect();
+        let [id] = workers.as_slice() else { panic!("expected exactly one ordinary worker") };
+        for event in [
+            Event::Running(*id), Event::Terminal(*id, TaskOutcome::Completed),
+            Event::BodyRetired(*id), Event::Retired(*id),
+        ] {
+            assert_eq!(events.iter().filter(|actual| **actual == event).count(), 1);
+        }
+    };
+
+    for (program, permissions) in [(&original, Some(&allowed)), (&archive, None)] {
+        let mut entry = armed(program, permissions);
+        let ledger = entry.vm.ordinary_owner.as_ref().unwrap().observe_fresh_join_fixture();
+        entry.vm.task_arc_offer_witness = Some(Vec::new());
+        let mut root = entry.invoke();
+        assert!(matches!(&root.state, Ok(Value::Int(0))));
+        let witnesses = root.vm.task_arc_offer_witness.take().unwrap();
+        let [(left, left_weak), (right, right_weak)] = witnesses.as_slice()
+            else { panic!("expected two checked Arc offers in capture order") };
+        assert_eq!([*left, *right], [2, 2], "one caller and one real queue offer per owner");
+        assert!(!left_weak.ptr_eq(right_weak), "distinct backing allocations");
+        assert_eq!(root.finish(ROOT_ERROR_GRACE).unwrap(), 0);
+        completed(&ledger);
+        assert_eq!([left_weak.strong_count(), right_weak.strong_count()], [0, 0]);
+    }
+
+    // Different checked local names can hold the same legitimate Arc. The
+    // source seal must admit the operand shape; only the runtime identity
+    // check declines the specialized transport while the worker still runs.
+    let alias = source(r#"
+        fn read_pair(first: Arc<int64>, second: Arc<int64>) {
+            AssertEq(first.Get(), 42);
+            AssertEq(second.Get(), 42);
+        }
+        fn main() -> int32 {
+            let left: Arc<int64> = Arc.New(42);
+            let right = left;
+            let task = Task.Launch(read_pair, left, right);
+            Assert(task.Join());
+            Assert(task.IsCompleted());
+            AssertEq(left.Get(), 42);
+            AssertEq(right.Get(), 42);
+            return 0;
+        }
+    "#);
+    let main = alias.functions.get(&alias.main_key().unwrap()).unwrap();
+    let body = crate::ir::executable_body(&alias, main).unwrap().unwrap();
+    let call = body.instructions.iter().find_map(|instruction| match &instruction.op {
+        crate::ir::Statement::Bind { name, init } if name == "task" => Some(init),
+        _ => None,
+    }).unwrap();
+    let plan = crate::ir::Call::lower(call, &alias.resolutions[call.id as usize]).unwrap();
+    assert!(alias.binds_arc_task_handoff(call.id, plan.arguments(), 0, "read_pair"));
+    let [target, left, right] = plan.arguments() else { panic!("checked paired call") };
+    assert!(!alias.binds_arc_task_handoff(call.id, &[(*target).clone(), (*right).clone(), (*left).clone()], 0, "read_pair"));
+
+    let allowed_alias = policy(&alias);
+    let mut entry = armed(&alias, Some(&allowed_alias));
+    let ledger = entry.vm.ordinary_owner.as_ref().unwrap().observe_fresh_join_fixture();
+    entry.vm.task_arc_offer_witness = Some(Vec::new());
+    let root = entry.invoke();
+    assert!(matches!(&root.state, Ok(Value::Int(0))));
+    assert!(root.vm.task_arc_offer_witness.as_ref().unwrap().is_empty(), "real aliases must keep the ordinary transport");
+    assert_eq!(root.finish(ROOT_ERROR_GRACE).unwrap(), 0);
+    completed(&ledger);
+}

@@ -1,0 +1,16 @@
+fn read_pair(left: Arc<int64>, right: Arc<int64>) {
+    Io.Println(left.Get());
+    Io.Println(right.Get());
+}
+
+fn main() -> int32 {
+    let first: Arc<int64> = Arc.New(42);
+    let second: Arc<int64> = Arc.New(9001);
+    let task = Task.Launch(read_pair, first, second);
+    Assert(task.Join());
+    Assert(task.IsCompleted());
+    AssertEq(first.Get(), 42);
+    AssertEq(second.Get(), 9001);
+    Io.Println("caller kept both Arcs");
+    return 0;
+}

@@ -449,6 +449,12 @@ struct ArcTaskHandoffSite {
     worker: String,
     target: ExprId,
     owner: ExprId,
+    second_owner: Option<ExprId>,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl ArcTaskHandoffSite {
+    fn arity(&self) -> usize { 1 + usize::from(self.second_owner.is_some()) }
 }
 
 #[derive(Clone, Debug)]
@@ -581,16 +587,23 @@ impl CheckedProject {
         &self, site: ExprId, args: &[Expr], actual_module: usize, actual_name: &str,
     ) -> bool {
         let Some(proof) = self.arc_task_handoffs.get(&site) else { return false };
-        let [target, owner] = args else { return false };
+        let Some((target, owners)) = args.split_first() else { return false };
+        let positions = match (proof.second_owner, owners) {
+            (None, [owner]) => owner.id == proof.owner,
+            (Some(second), [left, right]) => left.id == proof.owner && right.id == second,
+            _ => false,
+        };
         let Some(Res::FnRef { module, name }) = self.resolutions.get(target.id as usize) else { return false };
         matches!(self.resolutions.get(site as usize), Some(Res::Builtin { name }) if name == "Task.Launch")
-            && target.id == proof.target && owner.id == proof.owner
+            && target.id == proof.target && positions
             && actual_module == *module && actual_name == name.as_str()
-            && matches!(self.resolutions.get(owner.id as usize), Some(Res::None))
-            && self.types.get(owner.id as usize).is_some_and(crate::arc_task_handoff::i64_arc)
+            && owners.iter().all(|owner| {
+                matches!(self.resolutions.get(owner.id as usize), Some(Res::None))
+                    && self.types.get(owner.id as usize).is_some_and(crate::arc_task_handoff::i64_arc)
+            })
             && self.functions.get(&proof.worker).is_some_and(|worker| {
                 worker.key == proof.worker && worker.module == *module && worker.name == *name
-                    && crate::arc_task_handoff::signature(worker)
+                    && crate::arc_task_handoff::signature(worker, proof.arity())
             })
     }
 
@@ -743,7 +756,7 @@ pub(crate) fn check_with_watch_bodies(
     {
         project.arc_task_handoffs = arc_task_handoffs.into_iter().filter(|(_, site)| {
             project.functions.get(&site.worker)
-                .is_some_and(|worker| crate::arc_task_handoff::leaf(&project, worker))
+                .is_some_and(|worker| crate::arc_task_handoff::leaf(&project, worker, site.arity()))
         }).collect();
     }
     let mut resume_errors = Vec::new();
@@ -4622,19 +4635,29 @@ impl Checker {
         if self.in_global_init || self.async_depth != 0 {
             return;
         }
-        let [target, owner] = args else { return };
-        let (ExprKind::Ident(_), ExprKind::Ident(local)) = (&target.kind, &owner.kind) else { return };
-        if !matches!(self.resolutions.get(owner.id as usize), Some(Res::None))
-            || !self.types.get(owner.id as usize).is_some_and(crate::arc_task_handoff::i64_arc)
-            || !self.lookup_local(local).is_some_and(|binding| {
-                !binding.mutable && crate::arc_task_handoff::i64_arc(&binding.ty)
-            })
-        {
+        let (target, first, second) = match args {
+            [target, owner] => (target, owner, None),
+            [target, left, right] => (target, left, Some(right)),
+            _ => return,
+        };
+        if !matches!(&target.kind, ExprKind::Ident(_)) {
+            return;
+        }
+        let immutable_arc = |owner: &Expr| {
+            let ExprKind::Ident(local) = &owner.kind else { return false };
+            matches!(self.resolutions.get(owner.id as usize), Some(Res::None))
+                && self.types.get(owner.id as usize).is_some_and(crate::arc_task_handoff::i64_arc)
+                && self.lookup_local(local).is_some_and(|binding| {
+                    !binding.mutable && crate::arc_task_handoff::i64_arc(&binding.ty)
+                })
+        };
+        if !immutable_arc(first) || second.is_some_and(|owner| !immutable_arc(owner)) {
             return;
         }
         let Some(Res::FnRef { module, name }) = self.resolutions.get(target.id as usize) else { return };
         self.arc_task_handoffs.insert(id, ArcTaskHandoffSite {
-            worker: format!("m{module}::{name}"), target: target.id, owner: owner.id,
+            worker: format!("m{module}::{name}"), target: target.id,
+            owner: first.id, second_owner: second.map(|owner| owner.id),
         });
     }
 
