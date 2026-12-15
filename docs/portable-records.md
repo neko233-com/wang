@@ -46,6 +46,25 @@ Rust 使用 `wang_core::record::migrate_adjacent(writer, reader, id, input, seed
 3. 先用空输出、容量 0 查询，再以相同输入写入独立缓冲。查询成功返回完整长度；缓冲过短返回 `WANG_ERR_INVALID` 并只更新 `needed`。其他失败不写输出或长度。宿主须提供有效的显式长度字节区间和对齐的长度槽；输出和长度槽不得互相覆盖，也不得覆盖输入或引擎。不能传任意地址、已销毁指针或并发修改中的对象。
 4. 结果仍是普通 WNGR1 字节，需显式 `wang_embed_record_import` 后另行决定是否应用。迁移不运行 Wang 代码，不登记句柄、不切换状态、不写文件；语义错误可更新读者诊断。它不推断历史、不认证数据，也不自动跨版本或改变字段类型。
 
+### Rust 宿主：一次提交完整的版本链
+
+当 v2 只改名或退役，v3 才新增必填字段时，直接读入 v1 不会生成精确的 v2 字节，单步补值也不能用来改写 v1→v2。此时用 `wang_core::record::migrate_chain` 明列每一步。假设 `v1`、`v2`、`v3` 是已检查的三个工程，`save` 是 v1 原记录，`seed3` 是完整 v3 模板：
+
+```rust
+use wang_core::record::{migrate_chain, MigrationStep};
+
+let steps = [
+    MigrationStep::Reencode(&v2),
+    MigrationStep::Fill { reader: &v3, seed: &seed3 },
+];
+let result = migrate_chain(&v1, "game.room", &save, &steps)?;
+```
+
+- 每次指定同一记录 ID 的 1–32 个相邻升版步骤。没有新增必填 ID 时用 `Reencode`；有新增时只能用 `Fill`。保留字段始终按编号取上版的值，不按名字或模板覆盖。每一步都校验全部字段，包括将被删除的旧值和模板中不会采用的值。
+- 链上见过的字段类型可穿过无类型墓碑：例如 v1 的 2 号是 bool，v2 只保留编号，v3 可以固定为 bool，不能改成同宽的 int8。如果从 v2 才开始，无法证明 2 号原类型，链拒绝新增该类型约束。起始声明已固定的类型必须一直保留。此额外检查不改变既有的两版预检或单步补值接口。
+- 每份输入、模板、中间和最终记录均不得超过 1 MiB 或 1024 个活动字段。若中间一版超限，即使下一版会删字段也不能跳过。只有全链成功才返回最终 WNGR1 字节；步骤错误按 1 起算，失败不交出中间结果、不运行代码、不发布对象。宿主另行决定是否读入或保存。
+- 本入口不改变 C ABI，也不提供 CLI 命令、自动版本发现、任意类型转换或存档认证。调用者仍须保存并核实历史声明。独立预期与拒绝用例见 [Rust 测试](../crates/wang-core/tests/f4_portable_records.rs)。
+
 ## Wire V1
 
 多字节整数全用 little-endian；无 padding。总长至多 1 MiB，字段数至多 1024。schema ID 为 1–128 字节 ASCII 字母、数字、点、下划线或连字符。
