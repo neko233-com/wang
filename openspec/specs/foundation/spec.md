@@ -597,7 +597,7 @@ A checked ordinary synchronous free function MAY create up to two separately own
 
 ### Requirement: Bounded lexical reborrow of a packed write window
 
-A checked direct `PackedWrite<float32>` MAY lend one smaller or equal window to another immutable `PackedWrite<float32>` in a strictly nested block. Only the child is active. It names the very same checked owner without an address, extra backing or new type. The parent is restored on child block exit. No deeper chain or cross-call transfer is admitted.
+A checked direct `PackedWrite<float32>` MAY lend one smaller or equal window to another immutable `PackedWrite<float32>` in a strictly nested block. Only the child SHALL be active. It names the very same checked owner without an address, extra backing or new type. The parent is restored on child block exit. No deeper chain or cross-call transfer is admitted.
 
 #### Scenario: Bounds relative to the parent
 - **WHEN** a direct active write window lends a child with `WriteSpan(start, count)`
