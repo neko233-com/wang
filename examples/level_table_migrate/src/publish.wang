@@ -45,6 +45,17 @@ fn main() -> int32 {
     }
     if (args.Len() == 1 && args.Get(0) == "--probe-budget") {
         let result = publish(43);
+        if (result == "LimitExceeded") {
+            // The publication lock is already released. Read alone must
+            // not allow bounded access after traverse has been revoked.
+            fs.revoke("traverse");
+            let denied = fs.read_byte_buf_limited("source.lvl", 44);
+            fs.grant("traverse");
+            if (denied.ok || denied.kind != "PermissionDenied" || denied.data.Len() != 0) {
+                Io.Println("traverse_probe_failed");
+                return 1;
+            }
+        }
         Io.Println(result);
         if (result == "LimitExceeded") { return 0; }
         return 1;
