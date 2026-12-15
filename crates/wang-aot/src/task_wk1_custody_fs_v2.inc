@@ -70,6 +70,12 @@ typedef char WkFsCustodyFitsV2[sizeof(WkFsCustodyV2) <= 256 ? 1 : -1];
  * worker ID rule (including old raw writers) still block activation. */
 static unsigned wk_fs_outstanding_v2;
 static WkFsCustodyV2 *wk_fs_quarantine_v2;
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+/* G-only value receipts: publish the association before worker admission
+ * and retire by stamp only. Never recover ownership via a spent turn. */
+static void wk_root_bound_locked_v2(WkTask *, WkStampV1, WkDelivery);
+static void wk_root_returned_locked_v2(WkStampV1);
+#endif
 
 static int wk_fs_custody_busy_locked_v2(void) {
     return wk_fs_outstanding_v2 != 0 || wk_fs_quarantine_v2 != 0;
@@ -133,6 +139,9 @@ static fs_dword wk_fs_receive_v2(fs_ptr raw) {
         !wk_fs_pending_v1(&slot->pending)) {
         /* Sole post-accept recycle point, after this exact R AND N. */
         --wk_fs_outstanding_v2;
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+        wk_root_returned_locked_v2(issued);
+#endif
         fs_free_unlocked(slot);
         fs_heap_leave();
         return 0;
@@ -228,6 +237,9 @@ static WkSubmission wk_exec_submit_locked_v2(WkWork work, WkPrepared *prepared) 
     slot->retained = handle;
     work.task->thread = handle;
     work.task->worker_id = fs_next_worker_id++;
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+    wk_root_bound_locked_v2(work.task, slot->stamp, slot->delivery);
+#endif
     prepared->kind = WK_NO_WORK;
     out.accepted = 1;
     out.status = wk_ok();

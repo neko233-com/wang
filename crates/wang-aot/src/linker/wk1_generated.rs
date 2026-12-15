@@ -7,7 +7,7 @@ use crate::{
 };
 use cranelift_object::object::{self, Object, ObjectSymbol};
 use std::collections::BTreeSet;
-use wang_core::ast::{Expr, ExprId, ExprKind, Stmt};
+use wang_core::ast::{Expr, ExprId, ExprKind, Stmt, StrSeg};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
 use wang_core::ir::{
@@ -18,8 +18,21 @@ use wang_core::types::{IntTy, Type};
 
 const SOURCE: &str = include_str!("../../tests/fixtures/windows_wk1_generated.wang.txt");
 
+const PARKED: &str = include_str!("../../tests/fixtures/windows_wk1_owned.wang.txt");
+
+#[derive(Debug, PartialEq, Eq)]
+struct Owned {
+    independent: ExprId,
+    delay: i64,
+    cancel: ExprId,
+    // Preserve the proof of the other duration, cancellation receiver and
+    // the worker's real failure edge. These indices never become handles.
+    operands: [ExprId; 4],
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
+    owned: Option<Owned>,
     root: String,
     worker: String,
     timer: ExprId,
@@ -63,11 +76,17 @@ fn project(p: &CheckedProject) -> Option<Entry> {
         || root != format!("m{}::main", p.entry) || p.continuation(&root).is_some()
     { return None; }
     let body = executable_body(p, main).ok()??;
-    let [a, b] = body.instructions.as_ref() else { return None };
+    let (a, b, extra) = match (body.instructions.as_ref(), main.body.as_ref()?.stmts.as_slice()) {
+        ([a, b], [s, t]) => ((a, s), (b, t), None),
+        ([a, other, b, request], [s, u, t, v]) => {
+            ((a, s), (b, t), Some((other, u, request, v)))
+        }
+        _ => return None,
+    };
+    let ((a, timer_stmt), (b, join_stmt)) = (a, b);
     let Statement::Bind { name: timer_name, init: timer } = &a.op else { return None };
     let Statement::Bind { name: waiter_name, init: launch } = &b.op else { return None };
-    let [a, b] = main.body.as_ref()?.stmts.as_slice() else { return None };
-    if !immutable(a, timer_name, timer) || !immutable(b, waiter_name, launch)
+    if !immutable(timer_stmt, timer_name, timer) || !immutable(join_stmt, waiter_name, launch)
         || timer_name == waiter_name || p.types.get(timer.id as usize)? != &Type::Task
         || p.types.get(launch.id as usize)? != &Type::Task
     { return None; }
@@ -75,7 +94,7 @@ fn project(p: &CheckedProject) -> Option<Entry> {
     let (CallTarget::Builtin("Task.AfterMs"), [duration]) = (after.target, after.arguments())
         else { return None };
     let ExprKind::Int(delay) = &duration.kind else { return None };
-    if !(0..=1000).contains(delay)
+    if !(0..=60000).contains(delay) || (extra.is_none() && *delay > 1000)
         || p.types.get(duration.id as usize)? != &Type::Int(IntTy::I32)
     { return None; }
     let spawn = call(p, launch)?;
@@ -121,7 +140,7 @@ fn project(p: &CheckedProject) -> Option<Entry> {
         (CallTarget::BuiltinMethod { name: "Join", receiver }, []) if receiver.id == join.task.id)
         || !local(p, join.task, target, &Type::Task)
     { return None; }
-    let Statement::Branch { condition, if_true, if_false: None } = &tail.op else { return None };
+    let Statement::Branch { condition, if_true, if_false } = &tail.op else { return None };
     if !local(p, condition, flag, &Type::Bool) { return None; }
     let [output] = if_true.instructions.as_ref() else { return None };
     let Statement::Evaluate(print) = &output.op else { return None };
@@ -131,13 +150,57 @@ fn project(p: &CheckedProject) -> Option<Entry> {
     if !matches!(&word.kind, ExprKind::Int(_))
         || !matches!(p.types.get(word.id as usize)?, Type::Int(_) | Type::LitInt(_))
     { return None; }
+    let owned = match (extra, if_false.as_ref()) {
+        (None, None) => None,
+        (Some((other, u, request, v)), Some(taken)) => {
+            let Statement::Bind { name: other_name, init: independent } = &other.op else { return None };
+            let Statement::Bind { name: result_name, init: cancel } = &request.op else { return None };
+            let names = BTreeSet::from([timer_name, waiter_name, other_name, result_name]);
+            if names.len() != 4 || !immutable(u, other_name, independent)
+                || !immutable(v, result_name, cancel)
+                || p.types.get(independent.id as usize)? != &Type::Task
+                || p.types.get(cancel.id as usize)? != &Type::Bool
+            { return None; }
+            let second = call(p, independent)?;
+            let (CallTarget::Builtin("Task.AfterMs"), [arg]) = (second.target, second.arguments())
+                else { return None };
+            let ExprKind::Int(ms) = &arg.kind else { return None };
+            if p.types.get(arg.id as usize)? != &Type::Int(IntTy::I32)
+                || !(1..=1000).contains(ms) || ms >= delay
+            { return None; }
+            let request = call(p, cancel)?;
+            let (CallTarget::BuiltinMethod { name: "Cancel", receiver }, []) =
+                (request.target, request.arguments()) else { return None };
+            if !local(p, receiver, timer_name, &Type::Task) { return None; }
+            let [failure] = taken.instructions.as_ref() else { return None };
+            let Statement::Evaluate(panic) = &failure.op else { return None };
+            let fault = call(p, panic)?;
+            let (CallTarget::Builtin("Panic"), [text]) = (fault.target, fault.arguments())
+                else { return None };
+            if !matches!(&text.kind, ExprKind::Str(parts)
+                if parts.iter().all(|part| matches!(part, StrSeg::Text(_))))
+            { return None; }
+            Some(Owned {
+                independent: independent.id,
+                delay: *ms,
+                cancel: cancel.id,
+                operands: [arg.id, receiver.id, panic.id, text.id],
+            })
+        }
+        _ => return None,
+    };
     let operands = [duration.id, function.id, capture.id, ready.id, inner.id,
         join.task.id, condition.id, print.id, word.id];
     let mut seen = BTreeSet::new();
     for id in [timer.id, launch.id].into_iter().chain(operands) {
         if !seen.insert(id) { return None; }
     }
-    Some(Entry { root, worker: key, timer: timer.id, launch: launch.id, delay: *delay, operands })
+    if let Some(scope) = &owned {
+        for id in [scope.independent, scope.cancel].into_iter().chain(scope.operands) {
+            if !seen.insert(id) { return None; }
+        }
+    }
+    Some(Entry { root, worker: key, timer: timer.id, launch: launch.id, delay: *delay, operands, owned })
 }
 
 enum Body<'a> {
@@ -187,11 +250,49 @@ fn define(
             b.switch_to_block(denied);
             b.ins().return_(&[timer]); // no second statement on a protocol refusal
             b.switch_to_block(issue);
+            let peer = if let Some(scope) = &proof.owned {
+                let site = b.ins().iconst(types::I64, i64::from(scope.independent));
+                let delay = b.ins().iconst(types::I64, scope.delay);
+                let independent = compiler.call_runtime(&mut b, after, &[issuer, site, delay])
+                    .ok_or("WK1 missing independent timer receipt")?;
+                let missing = b.ins().icmp_imm_s(IntCC::Equal, independent, 0);
+                let next = b.create_block();
+                let stop = b.create_block();
+                b.ins().brif(missing, stop, &[], next, &[]);
+                b.switch_to_block(stop);
+                b.ins().return_(&[independent]);
+                b.switch_to_block(next);
+                Some(independent)
+            } else {
+                None
+            };
             let post = b.ins().iconst(types::I64, i64::from(proof.launch));
             let f = compiler.module.declare_func_in_func(thunk, b.func);
             let address = b.ins().func_addr(types::I64, f);
             let waiter = compiler.call_runtime(&mut b, launch, &[issuer, post, timer, address])
                 .ok_or("WK1 missing Join receipt")?;
+            if let Some(scope) = &proof.owned {
+                let missing = b.ins().icmp_imm_s(IntCC::Equal, waiter, 0);
+                let next = b.create_block();
+                let stop = b.create_block();
+                b.ins().brif(missing, stop, &[], next, &[]);
+                b.switch_to_block(stop);
+                b.ins().return_(&[waiter]);
+                b.switch_to_block(next);
+                // The bool local is unused. Its side effect is not. The actual
+                // requested Task is the same checked value from the first call.
+                let cancel = compiler.hosted_import("wang_wk1_cancel_v2", &[types::I64; 3], &[types::I64])?;
+                let site = b.ins().iconst(types::I64, i64::from(scope.cancel));
+                // Test-image observation only. Exercise the same real FS gateway against
+                // the other genuine task, never construct a synthetic graph or token.
+                let proof_edge = compiler.hosted_import(
+                    "wang_wk1_verify_owner_v2", &[types::I64; 4], &[],
+                )?;
+                let peer = peer.ok_or("WK1 missing peer admission")?;
+                compiler.call_runtime(&mut b, proof_edge, &[issuer, site, timer, peer]);
+                let _requested = compiler.call_runtime(&mut b, cancel, &[issuer, site, timer])
+                    .ok_or("WK1 missing cancellation receipt")?;
+            }
             // Only the private startup sees this extra receipt. Neither it nor the
             // issuer is a Wang result, input, global, spill or worker argument.
             b.ins().return_(&[waiter]);
@@ -222,6 +323,11 @@ fn generate(build: &Build, proof: &Entry) -> Result<Vec<u8>, String> {
     compiler.runtime.task_failure_pending = compiler.hosted_import(
         "wang_wk1_failure_check_v2", &[], &[types::I64],
     )?;
+    if proof.owned.is_some() {
+        compiler.runtime.task_panic_str = compiler.hosted_import(
+            "wang_wk1_panic_v2", &[types::I64], &[],
+        )?;
+    }
     let thunk = compiler.resume_thunk(&proof.worker)?;
     // new() predeclared the ordinary synchronous signatures. Neither grants
     // access to this image; only the specialized entry below takes the borrow.
@@ -230,7 +336,12 @@ fn generate(build: &Build, proof: &Entry) -> Result<Vec<u8>, String> {
         define(&mut compiler, id, sig, Body::Forbidden)?;
     }
     let ids = (u64::from(proof.launch) << 32 | u64::from(proof.timer)) as i64;
+    let (side, duration) = proof.owned.as_ref().map_or((0, 0), |scope| {
+        ((u64::from(scope.cancel) << 32 | u64::from(scope.independent)) as i64, scope.delay)
+    });
     for (name, body) in [
+        ("wang_wk1_side_sites_v2", Body::Constant(side)),
+        ("wang_wk1_side_delay_v2", Body::Constant(duration)),
         ("wang_wk1_expected_join_v2", Body::Address(thunk)),
         ("wang_wk1_sites_v2", Body::Constant(ids)),
         ("wang_wk1_duration_v2", Body::Constant(proof.delay)),
@@ -244,16 +355,23 @@ fn generate(build: &Build, proof: &Entry) -> Result<Vec<u8>, String> {
         define(&mut compiler, id, sig, body)?;
     }
     if !compiler.thunks.is_empty() || compiler.resume_thunk_ids.len() != 1 ||
-        compiler.runtime.imports.iter().any(|i| i.bound.is_some() && i.name != "wang_println_int")
+        compiler.runtime.imports.iter().any(|i| i.bound.is_some() && i.name != "wang_println_int"
+            && !(proof.owned.is_some() && (i.name == "wang_str_new" || i.name == "wang_rt_free_str")))
     { return Err("WK1 image would import extra runtime operations".into()); }
     let bytes = compiler.module.finish().emit().map_err(|e| e.to_string())?;
     let code = object::File::parse(bytes.as_slice()).map_err(|e| e.to_string())?;
     let mut required = BTreeSet::from([
         "wang_wk1_after_v2", "wang_wk1_launch_v2", "wang_wk1_cancel_check_v2", "wang_println_int",
     ]);
+    if proof.owned.is_some() {
+        required.extend(["wang_wk1_cancel_v2", "wang_wk1_panic_v2", "wang_wk1_verify_owner_v2",
+            "wang_wk1_failure_check_v2", "wang_str_new"]);
+    }
     for symbol in code.symbols().filter(|s| s.is_undefined()) {
         let name = symbol.name().map_err(|e| e.to_string())?;
-        if !required.remove(name) && name != "wang_wk1_failure_check_v2" {
+        if !required.remove(name) && name != "wang_wk1_failure_check_v2"
+            && !(proof.owned.is_some() && name == "wang_rt_free_str")
+        {
             return Err(format!("WK1 unexpected import: {name}"));
         }
     }
@@ -273,6 +391,23 @@ fn wk1_root_v2_requires_checked_site_identity() {
     assert!(project(&plain.program).is_some());
 }
 
+#[test]
+fn wk1_owned_root_requires_the_correct_capabilities() {
+    let build = in_memory_build(PARKED);
+    let mut proof = project(&build.program).unwrap();
+    let other = proof.owned.as_mut().unwrap();
+    std::mem::swap(&mut other.cancel, &mut other.independent);
+    assert!(generate(&build, &proof).is_err());
+    for changed in [
+        PARKED.replace("timer.Cancel()", "independent.Cancel()"),
+        PARKED.replace("timer.Cancel()", "waiter.Cancel()"),
+        PARKED.replace("observe, timer", "observe, independent"),
+        PARKED.replace("30000", "1000"),
+    ] {
+        assert!(project(&in_memory_build(&changed).program).is_none());
+    }
+}
+
 fn scratch() -> std::path::PathBuf {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../build/private-wk1-generated-v2").canonicalize().unwrap();
@@ -285,8 +420,18 @@ fn scratch() -> std::path::PathBuf {
 #[test]
 #[ignore = "fresh isolated directory and authorized private Win64 gate only"]
 fn emit_wk1_generated_v2() {
+    emit(SOURCE);
+}
+
+#[test]
+#[ignore = "one fresh isolated directory and authorized private Win64 lifecycle gate only"]
+fn emit_wk1_owned_v2() {
+    emit(PARKED);
+}
+
+fn emit(source: &str) {
     use std::io::Write;
-    let build = in_memory_build(SOURCE);
+    let build = in_memory_build(source);
     let proof = project(&build.program).expect("unproved WK1 image");
     let code = generate(&build, &proof).unwrap();
     let dir = scratch();
@@ -322,7 +467,9 @@ fn self_link_wk1_generated_v2() {
     let defines: BTreeSet<_> = object.symbols().filter(|s| s.is_definition())
         .filter_map(|s| s.name().ok()).collect();
     for name in ["mainCRTStartup", "wang_wk1_after_v2", "wang_wk1_launch_v2",
-                 "wang_wk1_cancel_check_v2", "wang_println_int"] {
+                 "wang_wk1_cancel_check_v2", "wang_wk1_failure_check_v2",
+                 "wang_wk1_cancel_v2", "wang_wk1_panic_v2", "wang_wk1_verify_owner_v2",
+                 "wang_str_new", "wang_task_record_panic", "wang_println_int"] {
         assert!(defines.contains(name), "{name}");
     }
     for name in ["wang_task_after_ms", "wang_task_spawn_resumable", "wang_task_join",
@@ -367,13 +514,14 @@ mod projection {
                 out.push('\n');
             };
         }
-        // Existing ordinary decoder, FS width/arena/locks, only the real integer
-        // output path, and one Task/frame registry plus service storage. No old
-        // graph, terminal helper, task stack access, drain or loader is present.
+        // Existing ordinary decoder, FS width/arena/locks, integer output and the
+        // real fallible panic recorder + current-task read. One Task/frame registry
+        // and service storage. No old graph, terminal helper, drain or loader.
         part(include_str!("../runtime.c"),
             "3fe0f37f996f641ed91f8743c23c4394d6af2a55de2a4a8dcc70cac1e9f9fe5c",
             &[(23, 122), (129, 430), (472, 476), (608, 608), (1417, 1445),
-              (1506, 1532), (1582, 1603), (1661, 1667), (1896, 2008)], &mut out);
+              (1506, 1532), (1582, 1603), (1661, 1667), (1896, 2008),
+              (2054, 2059), (2663, 2676)], &mut out);
         whole!("deadline_queue.inc");
         part(include_str!("../deadline_runtime_fs.inc"),
             "a4bc68655fd65cca79d949619d84a7dc819ee96b6fb5a60eb660d0e50921a5d8", &[(4, 23)], &mut out);
@@ -404,6 +552,7 @@ mod projection {
         whole!("task_wk1_custody_fs_v2.inc");
         whole!("task_wk1_fs_entry_v2.inc");
         whole!("task_wk1_deadline.inc");
+        whole!("task_wk1_fs_root_v2.inc");
         out.push_str(&include_str!("../../tests/fixtures/windows_wk1_root_v2.inc").replace("\r\n", "\n"));
         out
     }

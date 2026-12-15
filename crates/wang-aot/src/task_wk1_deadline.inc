@@ -68,6 +68,7 @@ static WkTimerService wk_timer;
 static int wk_root_timer_locked_v2(const WkFsJoinSourceV2 *, WkI64);
 static void wk_root_record_timer_locked_v2(WkTask *, WkU64);
 static int wk_root_target_locked_v2(const WkTask *, WkU64);
+static void wk_root_timer_retired_locked_v2(WkTask *, WkU64);
 #endif
 
 /* A root has no parent debt. Require the exact registered, process-
@@ -408,6 +409,9 @@ static int wk_timer_retire_locked(WkU64 epoch, WangDeadline **link) {
      * not a permission to retire it, or evidence of physical service exit. */
     --fs_deadline_active;
     --fs_pending_workers;
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+    if (!parent) wk_root_timer_retired_locked_v2(task, epoch);
+#endif
     post->task = 0;
     post->parent = 0;
     post->epoch = 0;

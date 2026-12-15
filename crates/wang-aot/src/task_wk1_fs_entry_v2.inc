@@ -23,13 +23,18 @@ typedef struct {
     const WkReceiverV1 *receiver;
     WkBorrowV1 borrow;
     const WkFsCustodyV2 *incumbent;
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+    WkI64 root_site; /* direct checked Bind, not an address */
+#endif
 } WkFsJoinSourceV2;
 
 #if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
-/* Defined only by the isolated, fixed entry in tests/fixtures. Real
- * tasks survive the caller, but no entry borrow ever goes into T or F. */
+/* Only the isolated entry issues a grant. No root borrow in T or F. */
 static int wk_root_join_locked_v2(const WkFsJoinSourceV2 *, const WkFrame *);
-static void wk_root_record_join_locked_v2(WkTask *);
+static void wk_root_record_join_locked_v2(WkTask *, WkAdmission);
+static int wk_root_cancel_locked_v2(const WkFsJoinSourceV2 *, WkTask *);
+static void wk_root_applied_locked_v2(WkTask *);
+static void wk_root_record_denial_locked_v2(const WkFsJoinSourceV2 *, WkTask *);
 #endif
 
 typedef struct {
@@ -50,6 +55,9 @@ static int wk_fs_join_source_locked_v2(const WkFsJoinSourceV2 *source, WkTask *c
     if (!source || source->root || !current || !source->incumbent ||
         !wk_turn_matches_v1(source->receiver, source->borrow, WK_V1_CLAIMED))
         return 0;
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+    if (source->root_site) return 0;
+#endif
     const WkReceiverV1 *r = source->receiver;
     const WkFsCustodyV2 *owner = source->incumbent;
     return current == r->work.task &&
@@ -136,7 +144,7 @@ static WkFsPostV2 wk_fs_first_locked_v2(const WkFsJoinSourceV2 *source, WkTask *
     }
     out->task = task;
 #if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
-    if (source->root) wk_root_record_join_locked_v2(task);
+    if (source->root) wk_root_record_join_locked_v2(task, out->admission);
 #endif
     if (out->admission == WK_TAKEN_REJECTED) {
         ++wk_fs_outstanding_v2; /* no frame ticket, real release/publish debt */
@@ -235,7 +243,15 @@ static WkFsJoinV2 wk_fs_register_join_v2(const WkFsJoinSourceV2 *source,
 static WkCancellation wk_fs_cancel_v2(const WkFsJoinSourceV2 *source,
                                       WkTask *task, WkI64 token) {
     WkCancellation out = {WK_REQUEST_REFUSED, wk_fs_contract(), 0};
-    if (!source || source->root || !source->incumbent ||
+    if (!source) return out;
+    if (source->root) {
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+        if (!task || token || source->incumbent || source->receiver || source->borrow.live ||
+            source->borrow.stamp.incarnation || source->borrow.stamp.ordinal) return out;
+#else
+        return out;
+#endif
+    } else if (!source->incumbent ||
         !wk_turn_matches_v1(source->receiver, source->borrow, WK_V1_CLAIMED))
         return out;
     void *scratch = 0;
@@ -247,7 +263,14 @@ static WkCancellation wk_fs_cancel_v2(const WkFsJoinSourceV2 *source,
     out.status = wk_exec_current(&current);
     if (out.status.site == WK_SITE_OK) {
         wk_exec_lock(wk_graph_key());
-        if (!wk_fs_join_source_locked_v2(source, current))
+        int authorized = wk_fs_join_source_locked_v2(source, current);
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+        if (source->root && !current) {
+            authorized = wk_root_cancel_locked_v2(source, task);
+            if (!authorized) wk_root_record_denial_locked_v2(source, task);
+        }
+#endif
+        if (!authorized)
             out.status = wk_fs_contract();
         else if (wk_fs_quarantine_v2 || wk_fs_outstanding_v2 >= WK_FS_CUSTODY_LIMIT_V2)
             out.status = wk_fault(WK_SITE_QUEUE, WK_INTERNAL, 0, 0);
@@ -255,6 +278,10 @@ static WkCancellation wk_fs_cancel_v2(const WkFsJoinSourceV2 *source,
             ++wk_fs_outstanding_v2;
             enrolled = 1;
             out.request = wk_request_owned_locked(task, token, &post->pending);
+#if defined(WANG_PRIVATE_WK1_GENERATED_ROOT_V2)
+            if (source->root && out.request == WK_REQUEST_APPLIED)
+                wk_root_applied_locked_v2(task);
+#endif
             if (out.request == WK_REQUEST_REFUSED || out.request == WK_REQUEST_HELD)
                 out.status = wk_fs_contract();
         }

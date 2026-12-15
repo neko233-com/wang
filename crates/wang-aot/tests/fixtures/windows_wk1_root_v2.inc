@@ -2,7 +2,7 @@
  * scheduler, or a new user-language launcher. Only this PE's mainCRTStartup
  * issues the immutable, synchronous entry borrow. The checked program has
  * no pointer/host/indirect call, plugins, initializer or worker launch path
- * other than the two projections emitted by linker/wk1_generated.rs.
+ * other than the projections emitted by linker/wk1_generated.rs.
  *
  * This TU is a closed, one-shot process image. Identity here is provenance
  * of that direct call edge, not a security boundary against native code.
@@ -16,188 +16,131 @@
 #error "isolated generated root only"
 #endif
 
-/* Four fixed relocations to the SAME freshly generated object. No callback
- * table, runtime name lookup, user argument or function-pointer cast. */
+/* All six definitions in the same newly generated object. No callback
+ * resolver, command-line switch, bivalent runtime or old launcher. */
 extern fs_resume_entry wang_wk1_expected_join_v2(void);
 extern WkU64 wang_wk1_sites_v2(void);
 extern WkI64 wang_wk1_duration_v2(void);
 extern WkI64 wang_wk1_main_v2(const WkFsRootAttestationV2 *);
 
-struct WkFsRootAttestationV2 {
-    const WkFsRootAttestationV2 *self;
-    fs_resume_entry entry;
-    WkU64 sites; /* low 32: timer call, high 32: launch call; zero is a valid ID */
-    WkI64 delay;
-};
+extern WkU64 wang_wk1_side_sites_v2(void);
+extern WkI64 wang_wk1_side_delay_v2(void);
 
-typedef enum {
-    WK_PE_FRESH, WK_PE_OPEN, WK_PE_TIMER, WK_PE_JOIN, WK_PE_DRAIN, WK_PE_CLOSED
-} WkImagePhase;
-
-/* G. The stack borrow is unconditionally revoked before any wait; only
- * the two process-lifetime records and service generation survive it. */
+/* Test-only witness values, NOT the state machine and never admission
+ * authority. Receipts copy values from completed transitions under G;
+ * real tasks stay in the same registry through teardown. */
 static struct {
-    const WkFsRootAttestationV2 *issuer;
-    WkImagePhase phase;
-    WkTask *target, *waiter;
+    int parked, denied, released, natural;
+    int cancelled, failed, panicked, receiver_rn;
+    WkI64 pending_at_release, pending_final;
     WkU64 generation;
-} wk_image;
+    WkStampV1 turn;
+    unsigned local_debt, external_debt;
+} wk_trace;
 
-static int wk_image_pristine_locked(void) {
-    return !fs_task_registry && !fs_dormant_resumes && !fs_live_resume &&
-        !fs_pending_workers && fs_next_worker_id == 2 &&
-        !wk_fs_custody_busy_locked_v2() && !fs_deadlines && !fs_deadline_active &&
-        !fs_deadline_thread && !fs_deadline_signal && wk_timer.state == WK_TIMER_IDLE &&
-        !wk_timer.epoch && !wk_timer.rejected && wk_timer.claim.phase == WK_TIMER_EMPTY &&
-        !wk_image.target && !wk_image.waiter && !wk_image.generation;
+static int wk_probe_parked_locked(const WkFsRootAttestationV2 *issuer,
+                                  WkTask *target, WkTask *peer) {
+    WangDeadline *head = fs_deadlines;
+    return wk_root_parked_locked(issuer) && target == wk_image.target.task &&
+        wk_root_identity_locked(&wk_image.peer, &wk_image.process, peer, wk_image.target.epoch) &&
+        wk_image.peer.site == (WkU32)issuer->side_sites &&
+        wk_image.peer.balance == WK_ROOT_ACTIVE && wk_image.process.outstanding == 1 &&
+        !wk_image.process.fault && target != peer && !peer->requested &&
+        !peer->waiters && !peer->body_finished && fs_live_resume == 1 &&
+        fs_pending_workers == 3 && fs_deadline_active == 2 && !wk_fs_custody_busy_locked_v2() &&
+        wk_timer.claim.phase == WK_TIMER_EMPTY && wk_timer.first.site == WK_SITE_OK &&
+        head && head->next && !head->next->next && ((FsDeadline *)head)->task == peer &&
+        ((FsDeadline *)head->next)->task == target &&
+        head->due_ms < head->next->due_ms && wk_clock_ms() < head->due_ms;
 }
 
-static int wk_image_issuer_locked(const WkFsRootAttestationV2 *issuer, WkImagePhase phase) {
-    return issuer && issuer == wk_image.issuer && wk_image.phase == phase &&
-        issuer->self == issuer && issuer->entry && issuer->delay >= 0 &&
-        issuer->delay <= 1000 && (WkU32)issuer->sites != (WkU32)(issuer->sites >> 32);
-}
-
-static int wk_image_source_locked(const WkFsJoinSourceV2 *source, WkImagePhase phase) {
-    return source && !source->receiver && !source->incumbent && !source->borrow.live &&
-        !source->borrow.stamp.incarnation && !source->borrow.stamp.ordinal &&
-        wk_image_issuer_locked(source->root, phase);
-}
-
-static int wk_root_timer_locked_v2(const WkFsJoinSourceV2 *source, WkI64 delay) {
-    return wk_image_source_locked(source, WK_PE_OPEN) &&
-        delay == source->root->delay && wk_image_pristine_locked();
-}
-
-static void wk_root_record_timer_locked_v2(WkTask *task, WkU64 generation) {
-    wk_image.target = task;
-    wk_image.generation = generation; /* zero only for an uncharged rejection */
-    wk_image.phase = WK_PE_TIMER;
-}
-
-/* Never consult a root stack or a worker's TLS from the service. */
-static int wk_root_target_locked_v2(const WkTask *task, WkU64 epoch) {
-    return wk_image.phase >= WK_PE_TIMER && wk_image.phase <= WK_PE_DRAIN &&
-        task && task == wk_image.target && epoch == wk_image.generation &&
-        !task->parent && wk_find_task_locked((WkI64)(WkU64)task) == task;
-}
-
-static int wk_root_join_locked_v2(const WkFsJoinSourceV2 *source, const WkFrame *frame) {
-    return wk_image_source_locked(source, WK_PE_TIMER) &&
-        wk_root_target_locked_v2(wk_image.target, wk_image.generation) &&
-        (wk_image.generation ? wk_image.generation == wk_timer.epoch :
-            (wk_image.target->done && wk_image.target->terminal_failed &&
-             wk_image.target->deadline_reason != FS_DEADLINE_NONE)) &&
-        fs_task_registry == wk_image.target && !wk_image.target->registry_next &&
-        !wk_image.waiter && !fs_live_resume && !fs_dormant_resumes &&
-        fs_pending_workers == (WkI64)fs_deadline_active && fs_deadline_active <= 1 &&
-        wk_timer.state != WK_TIMER_HELD && !wk_fs_custody_busy_locked_v2() &&
-        frame && frame->entry == source->root->entry && frame->sites == 1 &&
-        frame->targets == (1ull << WANG_RESUME_SELECTOR_BITS) && !frame->edges &&
-        frame->slots[0] == (WkI64)(WkU64)wk_image.target && !frame->slots[1] &&
-        !frame->slots[2] && !frame->slots[3];
-}
-
-static void wk_root_record_join_locked_v2(WkTask *waiter) {
-    wk_image.waiter = waiter;
-    wk_image.phase = WK_PE_JOIN; /* before dispatch and before dropping G */
-}
-
-/* First generated Bind. Check the real TLS read and issuer separately;
- * before take, no other generated edge has the grant. Recheck all state
- * in the same G as take. Never return a synthetic task on refusal. */
-WkI64 wang_wk1_after_v2(const WkFsRootAttestationV2 *issuer, WkI64 site, WkI64 delay) {
-    WkTask *current = 0;
-    if (wk_exec_current(&current).site != WK_SITE_OK || current) return 0;
+/* The wrong handle is another live AfterMs result in the VERY SAME
+ * generation, not a null/recycled pointer or a fake token. Both attempts
+ * have the same valid checked Cancel site and actual borrowed issuer.
+ * This deliberately calls the lower gateway, not the raw-word guard. */
+void wang_wk1_verify_owner_v2(const WkFsRootAttestationV2 *issuer, WkI64 site,
+                               WkI64 target_word, WkI64 peer_word) {
     WkFsJoinSourceV2 source = {0};
     source.root = issuer;
+    source.root_site = site;
     wk_exec_lock(wk_graph_key());
-    int allowed = wk_root_timer_locked_v2(&source, delay) && site == (WkU32)issuer->sites;
-    wk_exec_unlock(wk_graph_key());
-    if (!allowed) return 0;
-
-    void *record = 0, *node = 0;
-    WkStatus status = wk_exec_alloc_zero(sizeof(WkTask), &record);
-    if (status.site != WK_SITE_OK) { wk_exec_note(status); return 0; }
-    WkStatus allocation = wk_exec_alloc_zero(sizeof(WkTimerNode), &node);
-    WkFsTimerV2 out = { WK_CALLER_OWNS, 0, wk_fs_contract(), 0, 0 };
-    status = wk_exec_current(&current);
-    if (status.site == WK_SITE_OK && !current) {
-        wk_exec_lock(wk_graph_key());
-        out = wk_timer_take_locked(&source, current, record, node, delay, allocation);
-        wk_exec_unlock(wk_graph_key());
+    WkTask *target = wk_image.target.task, *peer = wk_image.peer.task;
+    int parked = !wk_trace.parked && !wk_trace.denied && !wk_image.denied_peer &&
+        target_word == (WkI64)(WkU64)target && peer_word == (WkI64)(WkU64)peer &&
+        wk_probe_parked_locked(issuer, target, peer) &&
+        wk_root_cancel_locked_v2(&source, target) && !wk_root_cancel_locked_v2(&source, peer);
+    if (parked) {
+        wk_trace.parked = 1;
+        wk_trace.generation = wk_image.target.epoch;
     }
-    if (out.admission == WK_CALLER_OWNS) wk_exec_free(record);
-    if (out.admission != WK_TICKET_ADMITTED && node) wk_exec_free(node);
-    wk_graph_note(wk_first_status(status, out.status));
-    return out.held ? 0 : (WkI64)(WkU64)out.task;
-}
-
-/* Second Bind. No lookup by a caller-selected address: compare the
- * generated local's word with the unique receipt before registration. */
-WkI64 wang_wk1_launch_v2(const WkFsRootAttestationV2 *issuer, WkI64 site,
-                         WkI64 target, fs_resume_entry entry) {
-    WkTask *current = 0;
-    if (wk_exec_current(&current).site != WK_SITE_OK || current) return 0;
-    wk_exec_lock(wk_graph_key());
-    int allowed = wk_image_issuer_locked(issuer, WK_PE_TIMER) &&
-        site == (WkU32)(issuer->sites >> 32) && issuer->entry == entry &&
-        wk_image.target && target == (WkI64)(WkU64)wk_image.target;
     wk_exec_unlock(wk_graph_key());
-    if (!allowed) return 0;
-    WkFsJoinSourceV2 source = {0};
-    source.root = issuer;
-    const WkI64 slots[WANG_RESUME_CAPTURES] = {target, 0, 0, 0};
-    WkFsJoinV2 out = wk_fs_register_join_v2(&source, entry, 1,
-        (1ull << WANG_RESUME_SELECTOR_BITS), 0, slots);
-    wk_graph_note(out.status);
-    return out.held ? 0 : (WkI64)(WkU64)out.task;
-}
-
-/* Read-only stop checks for the actual generated worker, never a launch
- * capability. The v2 receiver alone installed and proved its TLS before
- * entering this thunk. No notes are converted into successful completion. */
-static WkI64 wk_image_worker_check(int failure) {
-    WkTask *current = 0;
-    WkStatus status = wk_exec_current(&current);
+    if (!parked) return;
+    WkCancellation wrong = wk_fs_cancel_v2(&source, peer, 0);
     wk_exec_lock(wk_graph_key());
-    int bound = status.site == WK_SITE_OK && current && current == wk_image.waiter &&
-        (wk_image.phase == WK_PE_JOIN || wk_image.phase == WK_PE_DRAIN) &&
-        current->thread && current->worker_id >= 2 && !current->done &&
-        !current->body_finished && current->fallible && wk_fs_outstanding_v2 &&
-        wk_find_task_locked((WkI64)(WkU64)current) == current;
-    int stop = !bound || (failure ? current->body_failed : wk_cancel_requested_locked(current));
+    wk_trace.denied = wrong.request == WK_REQUEST_REFUSED && !wrong.held &&
+        wrong.status.site == WK_SITE_CONTRACT && wk_image.denied_peer == &wk_image.peer &&
+        wk_image.denied_epoch == wk_trace.generation && wk_image.denied_site == site &&
+        wk_trace.generation == wk_image.target.epoch &&
+        wk_probe_parked_locked(issuer, target, peer) && wk_root_cancel_locked_v2(&source, target);
     wk_exec_unlock(wk_graph_key());
-    if (!bound) wk_exec_note(wk_first_status(status, wk_fs_contract()));
-    return stop;
 }
 
-WkI64 wang_wk1_cancel_check_v2(void) { return wk_image_worker_check(0); }
-WkI64 wang_wk1_failure_check_v2(void) { return wk_image_worker_check(1); }
-
-static int wk_image_completed_locked(const WkTask *task) {
-    return task && task->done && task->body_finished && !task->terminal_failed &&
-        !task->terminal_cancelled && !task->thread && !task->waiters && !task->children &&
-        !task->parent && !task->deadline_reason && !task->detached;
+static int wk_probe_local_locked(void) {
+    if (!wk_root_scope_quiet_locked()) return 0;
+    WkTask *target = wk_image.target.task, *waiter = wk_image.waiter.task;
+    if (!wk_image.peer.task)
+        return !target->requested && !target->terminal_failed && !target->terminal_cancelled &&
+            !waiter->terminal_failed && !waiter->terminal_cancelled && !wk_image.panicked &&
+            wk_image.delivery == FS_RESUME_COMPLETED;
+    /* A real terminal Cancelled delivered false to a healthy waiter. That
+     * waiter then failed through its own generated panic edge. No receipt
+     * substitutes one status for the other. Observe another owner live. */
+    WkTask *peer = wk_image.peer.task;
+    return wk_trace.parked && wk_trace.denied && wk_image.applied && wk_image.posted &&
+        wk_trace.generation == wk_image.target.epoch && wk_image.panicked &&
+        target->requested && target->terminal_cancelled && !target->terminal_failed &&
+        !target->body_failed && wk_image.delivery == FS_RESUME_CANCELLED &&
+        !waiter->requested && !waiter->terminal_cancelled && waiter->terminal_failed &&
+        waiter->body_failed && !wk_fs_custody_busy_locked_v2() &&
+        !fs_live_resume && !fs_dormant_resumes && fs_pending_workers == 1 &&
+        wk_root_identity_locked(&wk_image.peer, &wk_image.process, peer, wk_trace.generation) &&
+        wk_image.process.outstanding == 1 && !wk_image.process.fault &&
+        wk_image.peer.balance == WK_ROOT_ACTIVE && !peer->requested && !peer->done &&
+        fs_deadline_active == 1 && wk_timer_queue_locked(wk_trace.generation) &&
+        wk_timer.claim.phase == WK_TIMER_EMPTY && fs_deadlines && !fs_deadlines->next &&
+        ((FsDeadline *)fs_deadlines)->task == peer && wk_clock_ms() < fs_deadlines->due_ms;
 }
 
-/* One bounded, non-reusable test image. Logical completion alone is not
- * enough: a real timer service exit AND empty v2 physical/N custody are
- * required. An unresolved obligation or timeout fails this image; neither
- * grants disposal, retry, reclamation or an assertion of process quiet.
- * Worker return means the enrolled CloseHandle + N, not a thread join. */
-static int wk_image_drain_locked(WkI64 result) {
-    int issued = wk_image.phase == WK_PE_JOIN && wk_image.waiter &&
-        result == (WkI64)(WkU64)wk_image.waiter;
-    wk_image.issuer = 0;
+/* Logical local quiet is checked BEFORE the image-level drain. Never
+ * let a lack of progress, a service thread exit or global zero substitute
+ * for the local terminal ledger. No recovery authority on any error.
+ * The physical receiver's R certifies CloseHandle + N, not a thread join. */
+static int wk_image_drain_locked(WkI64 result, int scoped) {
+    int issued = wk_image.phase == (scoped ? WK_PE_REQUEST : WK_PE_JOIN) &&
+        wk_image.waiter.task && result == (WkI64)(WkU64)wk_image.waiter.task;
+    wk_image.issuer = 0; /* retire borrow even on a failed admission */
     wk_image.phase = WK_PE_DRAIN;
     WkU64 start = wk_clock_ms();
     for (;;) {
         if (wk_timer.state == WK_TIMER_HELD || wk_fs_quarantine_v2 ||
             wk_clock_ms() - start >= 4000) return 0;
+        if (!wk_trace.released && wk_root_scope_quiet_locked()) {
+            if (!issued || !wk_probe_local_locked()) return 0;
+            wk_trace.pending_at_release = fs_pending_workers;
+            /* Only independently verified registry records, under G.
+             * Never inspect the old worker's transferred T/F aliases. */
+            wk_trace.cancelled = wk_image.target.task->terminal_cancelled;
+            wk_trace.failed = wk_image.waiter.task->terminal_failed;
+            wk_trace.panicked = wk_image.panicked;
+            wk_trace.receiver_rn = wk_image.returned;
+            wk_trace.turn = wk_image.turn;
+            wk_trace.local_debt = wk_image.local.outstanding;
+            wk_trace.external_debt = wk_image.process.outstanding;
+            wk_trace.released = 1;
+        }
         if (wk_timer.state == WK_TIMER_LEFT) {
             if (!wk_timer.left_graph || !wk_timer.thread ||
-                wk_timer.thread != fs_deadline_thread || wk_timer.epoch != wk_image.generation)
+                wk_timer.thread != fs_deadline_thread || wk_timer.epoch != wk_image.target.epoch)
                 return 0;
             /* Nonblocking observation of the original retained handle.
              * Only after it is signalled may the existing sole reaper
@@ -217,21 +160,56 @@ static int wk_image_drain_locked(WkI64 result) {
             break;
         if (wk_exec_wait_locked(wk_graph_key(), 1).status.site != WK_SITE_OK) return 0;
     }
-    int complete = issued && wk_image.generation && wk_image.generation == wk_timer.epoch &&
-        wk_image.waiter == fs_task_registry && wk_image.waiter->registry_next == wk_image.target &&
-        wk_image_completed_locked(wk_image.waiter) && wk_image_completed_locked(wk_image.target) &&
-        !wk_image.target->registry_next && wk_image.waiter->worker_id == 2 &&
-        fs_next_worker_id == 3 && wk_timer.first.site == WK_SITE_OK &&
-        !wk_timer.rejected && wk_timer.claim.phase == WK_TIMER_EMPTY &&
-        !wk_batch_pending(&wk_timer.claim.pending) && !wk_batch_pending(&wk_timer.rejection) &&
-        !_InterlockedCompareExchange64(&wk_fs_notes[0].state, 0, 0);
+    WkTask *target = wk_image.target.task, *peer = wk_image.peer.task, *waiter = wk_image.waiter.task;
+    if (!issued || !wk_trace.released || !wk_root_scope_quiet_locked() ||
+        wk_image.target.epoch != wk_timer.epoch || waiter != fs_task_registry ||
+        waiter->registry_next != (scoped ? peer : target) || target->registry_next ||
+        waiter->worker_id != 2 || fs_next_worker_id != 3 || wk_timer.first.site != WK_SITE_OK ||
+        wk_timer.rejected || wk_timer.claim.phase != WK_TIMER_EMPTY ||
+        wk_batch_pending(&wk_timer.claim.pending) || wk_batch_pending(&wk_timer.rejection) ||
+        _InterlockedCompareExchange64(&wk_fs_notes[0].state, 0, 0) ||
+        wk_image.process.outstanding || wk_image.process.fault) return 0;
+    if (scoped) {
+        wk_trace.natural = wk_root_paid_locked(&wk_image.peer, &wk_image.process, wk_trace.generation) &&
+            peer->registry_next == target && !peer->requested && !peer->terminal_failed &&
+            !peer->terminal_cancelled && !peer->body_failed && !peer->worker_id;
+        if (!wk_trace.natural) return 0;
+    }
+    wk_trace.pending_final = fs_pending_workers;
     wk_image.phase = WK_PE_CLOSED;
-    return complete;
+    return 1;
 }
+
+/* Output after G release. Every value is from an observed predicate or
+ * a completed authoritative receipt, never a predicted status string. */
+#define WK_PRINT_OBSERVATION(label, value) do { \
+    fs_write(label "=", sizeof(label)); wang_println_int((fs_i64)(value)); \
+} while (0)
+static void wk_print_observation(void) {
+    WK_PRINT_OBSERVATION("service", wk_trace.generation);
+    WK_PRINT_OBSERVATION("parked", wk_trace.parked);
+    WK_PRINT_OBSERVATION("other_refused", wk_trace.denied);
+    WK_PRINT_OBSERVATION("applied", wk_image.applied);
+    WK_PRINT_OBSERVATION("cancel_post", wk_image.posted);
+    WK_PRINT_OBSERVATION("cancelled", wk_trace.cancelled);
+    WK_PRINT_OBSERVATION("panic", wk_trace.panicked);
+    WK_PRINT_OBSERVATION("failed", wk_trace.failed);
+    WK_PRINT_OBSERVATION("receiver", wk_trace.turn.incarnation);
+    WK_PRINT_OBSERVATION("turn", wk_trace.turn.ordinal);
+    WK_PRINT_OBSERVATION("receiver_rn", wk_trace.receiver_rn);
+    WK_PRINT_OBSERVATION("scope_debt", wk_trace.local_debt);
+    WK_PRINT_OBSERVATION("peer_debt", wk_trace.external_debt);
+    WK_PRINT_OBSERVATION("pending_at_release", wk_trace.pending_at_release);
+    WK_PRINT_OBSERVATION("peer_natural", wk_trace.natural);
+    WK_PRINT_OBSERVATION("peer_final_debt", wk_image.process.outstanding);
+    WK_PRINT_OBSERVATION("pending_final", wk_trace.pending_final);
+}
+#undef WK_PRINT_OBSERVATION
 
 void mainCRTStartup(void) {
     const WkFsRootAttestationV2 issuer = {
-        &issuer, wang_wk1_expected_join_v2(), wang_wk1_sites_v2(), wang_wk1_duration_v2()
+        &issuer, wang_wk1_expected_join_v2(), wang_wk1_sites_v2(), wang_wk1_duration_v2(),
+        wang_wk1_side_sites_v2(), wang_wk1_side_delay_v2()
     };
     WkTask *current = 0;
     if (wk_exec_init().site != WK_SITE_OK ||
@@ -241,8 +219,7 @@ void mainCRTStartup(void) {
     }
     wk_exec_lock(wk_graph_key());
     int open = wk_image.phase == WK_PE_FRESH && !wk_image.issuer &&
-        wk_image_pristine_locked() && issuer.delay >= 0 && issuer.delay <= 1000 &&
-        issuer.entry && (WkU32)issuer.sites != (WkU32)(issuer.sites >> 32);
+        wk_image_pristine_locked() && wk_image_schema(&issuer);
     if (open) {
         wk_image.issuer = &issuer;
         wk_image.phase = WK_PE_OPEN;
@@ -259,7 +236,8 @@ void mainCRTStartup(void) {
     wk_exec_unlock(wk_graph_key());
     WkI64 result = refused && unchanged ? wang_wk1_main_v2(&issuer) : 0;
     wk_exec_lock(wk_graph_key());
-    int complete = wk_image_drain_locked(result);
+    int complete = wk_image_drain_locked(result, issuer.side_delay != 0);
     wk_exec_unlock(wk_graph_key());
+    if (complete && issuer.side_delay) wk_print_observation();
     ExitProcess(complete ? 0u : 3u);
 }

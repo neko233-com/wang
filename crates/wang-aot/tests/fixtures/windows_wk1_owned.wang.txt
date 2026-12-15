@@ -1,0 +1,15 @@
+async fn observe(target: Task) {
+    let ready = await target.Join();
+    if (ready) {
+        Io.Println(42);
+    } else {
+        Panic("wk1 parked observer");
+    }
+}
+
+fn main() {
+    let timer = Task.AfterMs(30000);
+    let independent = Task.AfterMs(1000);
+    let waiter = Task.LaunchResumable(observe, timer);
+    let requested = timer.Cancel();
+}
