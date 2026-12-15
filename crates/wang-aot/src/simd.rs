@@ -151,6 +151,14 @@ impl AotCompiler<'_> {
                 }
             }
         }
+        if op.float32x4_raw_transport() {
+            if !self.self_link_win64 || state.fallible_task_frame {
+                return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
+            }
+            if self.expr_type(args[0].id)? != op.signature().0[0] {
+                return Err(format!("AOT {} requires the exact checked vector operand", op.name()));
+            }
+        }
         let values = self.eval_args(builder, state, op.operands(args))?;
         if op.canonical_float32_arithmetic()
             && values.iter().any(|&v| builder.func.dfg.value_type(v) != types::F32X4)
@@ -196,6 +204,20 @@ impl AotCompiler<'_> {
             SimdOp::MulFloat32Canonical => {
                 let result = builder.ins().fmul(values[0], values[1]);
                 canonical_float32_lanes(builder, result)
+            }
+            SimdOp::Float32x4ToRawBits | SimdOp::Float32x4FromRawBits => {
+                let (from, to) = if op == SimdOp::Float32x4ToRawBits {
+                    (types::F32X4, types::I32X4)
+                } else {
+                    (types::I32X4, types::F32X4)
+                };
+                let value = values[0];
+                if builder.func.dfg.value_type(value) != from {
+                    return Err(format!("AOT {} requires the exact vector register", op.name()));
+                }
+                // Identical lane width and count: this changes only the view
+                // of the packed register, never the bits or their lane order.
+                builder.ins().bitcast(to, MemFlagsData::new(), value)
             }
             SimdOp::LessFloat32 => {
                 let (lhs, rhs) = (values[0], values[1]);
@@ -491,6 +513,93 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn float32_raw_bits_use_one_packed_bitcast_with_no_memory_or_float_operation() {
+        use cranelift_codegen::dominator_tree::DominatorTree;
+        use cranelift_codegen::flowgraph::ControlFlowGraph;
+        use cranelift_codegen::ir::{Function, InstructionData, Opcode};
+        use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
+
+        let build = crate::tests::in_memory_build(r#"
+            fn to_raw(v: float32x4) -> int32x4 { return Simd.Float32x4ToRawBits(v); }
+            fn from_raw(v: int32x4) -> float32x4 { return Simd.Float32x4FromRawBits(v); }
+            fn main() {
+                let f = Simd.Float32x4(1.0, 2.0, 3.0, 4.0);
+                let i = Simd.Int32x4(0, 1, -1, 2147483647);
+                Io.Println(Simd.Lane(to_raw(f), 0));
+                Io.Println(Simd.LaneFloat32(from_raw(i), 0));
+            }
+        "#);
+        let cases = [
+            ("to_raw", types::F32X4, types::I32X4),
+            ("from_raw", types::I32X4, types::F32X4),
+        ];
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        for (name, input, output) in cases {
+            let key = format!("m{}::{name}", build.program.entry);
+            let f = compiler.program.functions[&key].clone();
+            let (id, sig) = compiler.funcs[&key].clone();
+            let [param] = sig.params.as_slice() else { panic!("one native input") };
+            let [result] = sig.returns.as_slice() else { panic!("one native output") };
+            assert_eq!(param.value_type, input);
+            assert_eq!(result.value_type, output);
+            let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
+            let mut context = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut body, &mut context);
+            let mut state = FnState::new();
+            compiler.compile_function_body(&mut builder, &mut state, &f, None).unwrap();
+            let abort = state.cancel_block.expect("known compiler default-return stub");
+            builder.seal_all_blocks();
+            builder.finalize(compiler.module.target_config());
+
+            let cfg = ControlFlowGraph::with_function(&body);
+            let dom = DominatorTree::with_function(&body, &cfg);
+            let entry = body.layout.entry_block().unwrap();
+            assert!(dom.is_reachable(entry));
+            assert_ne!(abort, entry);
+            assert!(!dom.is_reachable(abort) && cfg.pred_iter(abort).next().is_none());
+            assert_eq!(body.layout.blocks().collect::<Vec<_>>(), [entry, abort]);
+            // Only this identified dead compiler stub may have any other instructions.
+            let stub: Vec<_> = body.layout.block_insts(abort).collect();
+            let [zero, splat, stop] = stub.as_slice() else { panic!("unexpected stub shape") };
+            match (output, &body.dfg.insts[*zero]) {
+                (types::I32X4, InstructionData::UnaryImm { opcode: Opcode::Iconst, imm }) => {
+                    assert_eq!(imm.bits(), 0);
+                }
+                (types::F32X4, InstructionData::UnaryIeee32 { opcode: Opcode::F32const, imm }) => {
+                    assert_eq!(imm.bits(), 0);
+                }
+                _ => panic!("unexpected default result constant"),
+            }
+            assert_eq!(body.dfg.insts[*splat].opcode(), Opcode::Splat);
+            assert_eq!(body.dfg.value_type(body.dfg.inst_results(*splat)[0]), output);
+            assert_eq!(body.dfg.inst_args(*splat), body.dfg.inst_results(*zero));
+            assert_eq!(body.dfg.insts[*stop].opcode(), Opcode::Return);
+            assert_eq!(body.dfg.inst_args(*stop), body.dfg.inst_results(*splat));
+
+            let normal: Vec<_> = body.layout.block_insts(entry).collect();
+            let [reinterpret, finish] = normal.as_slice() else {
+                panic!("expected exactly real register bitcast and return");
+            };
+            assert_eq!(body.dfg.insts[*reinterpret].opcode(), Opcode::Bitcast);
+            assert_eq!(body.dfg.inst_args(*reinterpret), body.dfg.block_params(entry));
+            let [packed] = body.dfg.inst_results(*reinterpret) else { panic!("one packed result") };
+            assert_eq!(body.dfg.value_type(*packed), output);
+            assert_eq!(body.dfg.insts[*finish].opcode(), Opcode::Return);
+            assert_eq!(body.dfg.inst_args(*finish), [*packed]);
+        }
+
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(object.architecture(), Architecture::X86_64);
+        for (name, _, _) in cases {
+            let label = symbol_for(&format!("m{}::{name}", build.program.entry));
+            assert!(object.symbols().any(|s| s.is_definition() && s.name().ok() == Some(label.as_str())));
+        }
+    }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]

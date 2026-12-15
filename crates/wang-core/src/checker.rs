@@ -4585,6 +4585,28 @@ impl Checker {
                     self.set_res(id, Res::Simd { op });
                     return Some(ret);
                 }
+                if op.float32x4_raw_transport() {
+                    let [arg] = args else {
+                        return Some(simple(self, args, params, Type::Error));
+                    };
+                    let before = self.diagnostics.len();
+                    let ordinary = self.async_depth == 0 && !self.in_global_init;
+                    if !ordinary {
+                        self.error_code(module, span, "E_SIMD_RAW_BITS_SCOPE",
+                            format!("{name} requires an ordinary synchronous function"));
+                    }
+                    let actual = self.check_expr(arg, None);
+                    let expected = &params[0];
+                    if &actual != expected && !actual.is_error() {
+                        self.error_code(module, arg.span, "E_SIMD_RAW_BITS_TYPE",
+                            format!("{name} requires a concrete {expected} operand, found {actual}"));
+                    }
+                    if &actual != expected || !ordinary || self.diagnostics.len() != before {
+                        return Some(Type::Error);
+                    }
+                    self.set_res(id, Res::Simd { op });
+                    return Some(ret);
+                }
                 if op.integer_mask_pipeline() {
                     if args.len() != params.len() {
                         return Some(simple(self, args, params, Type::Error));

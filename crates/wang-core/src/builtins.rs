@@ -1595,6 +1595,12 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
             });
             Ok(Value::Float32x4(Float32x4(lanes)))
         }
+        (SimdOp::Float32x4ToRawBits, [Value::Float32x4(v)]) => {
+            Ok(Value::Int32x4(Int32x4(v.0.map(|lane| lane.to_bits() as i32))))
+        }
+        (SimdOp::Float32x4FromRawBits, [Value::Int32x4(v)]) => {
+            Ok(Value::Float32x4(Float32x4(v.0.map(|word| f32::from_bits(word as u32)))))
+        }
         (SimdOp::LessFloat32, [Value::Float32x4(a), Value::Float32x4(b)]) => {
             let relation = op.ordered_relation().expect("checked ordered float predicate");
             let mut lanes = [0i32; 4];

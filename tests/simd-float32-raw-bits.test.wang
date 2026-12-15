@@ -1,0 +1,74 @@
+var trace: int32 = 0;
+
+fn mark_bits(v: int32x4) -> int32x4 {
+    trace = trace * 10 + 1;
+    return v;
+}
+
+fn mark_value(v: float32x4) -> float32x4 {
+    trace = trace * 10 + 2;
+    return v;
+}
+
+fn write_word(data: bytes, start: int32, word: uint32) {
+    data[start] = (word % 256) as int32;
+    data[start + 1] = (word / 256 % 256) as int32;
+    data[start + 2] = (word / 65536 % 256) as int32;
+    data[start + 3] = (word / 16777216) as int32;
+}
+
+fn read_word(data: bytes, start: int32) -> uint32 {
+    let a = data[start] as uint32;
+    let b = data[start + 1] as uint32;
+    let c = data[start + 2] as uint32;
+    let d = data[start + 3] as uint32;
+    return a + b * 256 + c * 65536 + d * 16777216;
+}
+
+fn show_word(data: bytes, position: int32, expected: uint32) {
+    let word = read_word(data, position);
+    AssertEq(word, expected);
+    Io.Println(word);
+}
+
+fn show_lane(value: int32, expected: int32) {
+    AssertEq(value, expected);
+    Io.Println(value);
+}
+
+fn main() {
+    // Integer input, observed with the pre-existing float vector raw store.
+    let initial = Simd.Int32x4(-2147483648, 1, -8314043, 2139095040);
+    let floated = Simd.Float32x4FromRawBits(mark_bits(initial));
+    let destination = Bytes.New(19);
+    destination[0] = 101;
+    destination[17] = 103;
+    destination[18] = 107;
+    Simd.StoreFloat32(destination, 1, floated);
+    AssertEq(destination[0], 101);
+    AssertEq(destination[17], 103);
+    AssertEq(destination[18], 107);
+    show_word(destination, 1, 0x80000000);
+    show_word(destination, 5, 1);
+    show_word(destination, 9, 0xff812345);
+    show_word(destination, 13, 0x7f800000);
+    Assert(initial == Simd.Int32x4(-2147483648, 1, -8314043, 2139095040));
+
+    // Independent float input, seeded by bytes, observed as checked ints.
+    let source = Bytes.New(19);
+    write_word(source, 3, 0x7fc43210);
+    write_word(source, 7, 0xff800000);
+    write_word(source, 11, 0x3f800001);
+    write_word(source, 15, 0x80000001);
+    let value = Simd.LoadFloat32(source, 3);
+    let bits = Simd.Float32x4ToRawBits(mark_value(value));
+    show_lane(Simd.Lane(bits, 0), 2143564304);
+    show_lane(Simd.Lane(bits, 1), -8388608);
+    show_lane(Simd.Lane(bits, 2), 1065353217);
+    show_lane(Simd.Lane(bits, 3), -2147483647);
+    let sign = Simd.MaskBits(Simd.LessInt32(bits, Simd.Int32x4(0, 0, 0, 0)));
+    AssertEq(sign, 10);
+    Io.Println(sign);
+    AssertEq(trace, 12);
+    Io.Println(trace);
+}
