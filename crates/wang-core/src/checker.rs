@@ -4829,6 +4829,35 @@ impl Checker {
             }
             "Bytes.WithReadWindow" => return Some(self.check_window(id, args, span, window::Access::Read)),
             "Bytes.WithWriteWindow" => return Some(self.check_window(id, args, span, window::Access::Write)),
+            "Bytes.SnapshotUtf8Window" => {
+                let [owner, start, end] = args else {
+                    self.error_code(module, span, "E_UTF8_SNAPSHOT_OPERAND",
+                        "expected Bytes.SnapshotUtf8Window(owner, start, end)");
+                    return Some(Type::Error);
+                };
+                // Check without a contextual hint: a view or erased slot is
+                // not proof of the concrete owner accepted by this operation.
+                let actual = self.check_expr(owner, None);
+                let mut valid = actual == Type::Bytes;
+                if !valid && !actual.is_error() {
+                    self.error_code(module, owner.span, "E_UTF8_SNAPSHOT_OPERAND",
+                        "a UTF-8 snapshot window requires a concrete byte[] owner");
+                }
+                let signed = Type::Int(IntTy::I64);
+                for bound in [start, end] {
+                    let actual = self.check_expr(bound, None);
+                    if matches!(actual, Type::Int(_) | Type::LitInt(_)) {
+                        valid &= !self.coerce(bound, actual, &signed).is_error();
+                    } else {
+                        valid = false;
+                        if !actual.is_error() {
+                            self.error_code(module, bound.span, "E_UTF8_SNAPSHOT_OPERAND",
+                                "a UTF-8 snapshot window requires signed integer bounds");
+                        }
+                    }
+                }
+                if valid { Type::Str } else { Type::Error }
+            }
             "Bytes.FromString" => simple(self, args, &[Type::Str], Type::Bytes),
             "Bytes.TryGetOption" => simple(
                 self,
