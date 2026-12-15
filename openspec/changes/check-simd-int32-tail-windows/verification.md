@@ -1,3 +1,7 @@
+# Windows x64 W76 verified scope
+
+The [W76 local result](../../../docs/windows-w76-validation.md) records the four targeted tests, five bounded application jobs, exact output and focused strict validation. This closes only the checked signed prefix slice.
+
 ## Source checkpoint, not measured
 
 1. Core integration simd_int32_tail_windows: three check-only tests for concrete and ordered operands, distinct IR and memory access kind, static refusal and Simd/effect scope. Do not run rejected source.

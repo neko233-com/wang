@@ -6,6 +6,6 @@
 
 ## 2. Evidence
 
-- [ ] Run the three scoped Core checks and one new Win64 AOT structural unit.
-- [ ] Check the same positive packet in source VM, a source-free ABI 2 archive and a real no-plugins linked PE.
-- [ ] Validate the dedicated change and record what actually ran.
+- [x] Run the three scoped Core checks and one new Win64 AOT structural unit.
+- [x] Check the same positive packet in source VM, a source-free ABI 2 archive and a real no-plugins linked PE.
+- [x] Validate the dedicated change and record what actually ran.

@@ -20,7 +20,9 @@ For an ordinary concrete class, a writable literal still updates the
 declared slot and returns true. A missing literal still returns false and
 evaluates the receiver and value once in their original order.
 
-## Focused verification (pending)
+## Focused verification
+
+The [W76 local result](windows-w76-validation.md) records one scoped compile-only refusal and exact 27-byte output for source VM, source-absent ABI 2 and a fresh Win64 PE.
 
 - Compile-only: `reflection::field_target_tests::field_set_win64_requires_a_literal_name`
   requires shared checking to accept a normal computed field name and

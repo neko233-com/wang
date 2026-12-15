@@ -1,4 +1,8 @@
-# Verification status: pending execution
+# Windows x64 W76 verified scope
+
+See [the W76 local result](../../../docs/windows-w76-validation.md) for the three targeted proof cases, first-run SSA assertion and repaired exact rerun, and healthy source / ABI 2 / Win64 PE parity.
+
+## Original source inspection (before execution)
 
 Source inspected: `3973d4f0fa2efde5980f0988783eba7ae0907fae`, tree `118f91123dbcf99c10604f238b79e41599499bd1`, based on the exact adopted unsigned slice `14bab0981d2a0fb31eb46f4fc2e0af97a06d1433`. The earlier unsigned source, evidence and assertions are unchanged. No Cargo, Wang, OpenSpec, or release action was performed for this change.
 

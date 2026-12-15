@@ -6,5 +6,6 @@
 
 ## Verification
 
-- [ ] Run only the scoped `wang-embed` integration target under an approved bounded Windows Job.
-- [ ] Validate the dedicated change and canonical spec on the approved snapshot.
+- [x] Run only the scoped `wang-embed` integration target under an approved bounded Windows Job.
+- [x] Validate the dedicated change and canonical spec on the approved snapshot.
+- [x] Run the independent MSVC C caller against the verified x64 Embed DLL and its actual import library; retain the original compile cleanup record separately.
