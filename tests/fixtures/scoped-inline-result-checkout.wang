@@ -15,11 +15,11 @@ fn quote(sku: int64) -> Result<int64, int32> {
 fn checkout_batch() {
     let stocked = quote(21);
     let unavailable = quote(0);
-    let charge = match stocked {
+    let charge = match (stocked) {
         Result.Ok(n) => n,
         Result.Err(_) => -1,
     };
-    let missing = match unavailable {
+    let missing = match (unavailable) {
         Result.Ok(_) => 0,
         Result.Err(code) => code,
     };
