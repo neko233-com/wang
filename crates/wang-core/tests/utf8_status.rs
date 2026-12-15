@@ -36,8 +36,9 @@ fn utf8_status_respects_existing_bytes_capability() {
     let mut manifest = Manifest::synthetic("utf8-status-policy", "main.wang");
     manifest.modules.allow = vec!["Bytes".into()];
     let mut project = Project { entry: root.join("main.wang"), root, manifest, single_file: true };
-    let source = r#"fn main() { Assert(Bytes.IsValidUtf8(b"x")); }"#;
-    assert!(build_script(&project, None, source.into(), ScriptInput::None).is_ok());
+    let source = r#"fn read(data: bytes) -> bool { return Bytes.IsValidUtf8(data); } fn main() {}"#;
+    build_script(&project, None, source.into(), ScriptInput::None)
+        .unwrap_or_else(|errors| panic!("Bytes-only positive fixture: {errors:?}"));
     project.manifest.modules.deny = vec!["Bytes".into()];
     let errors = build_script(&project, None, source.into(), ScriptInput::None)
         .err().expect("UTF-8 status must use the existing Bytes policy");
