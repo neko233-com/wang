@@ -5,7 +5,7 @@
 use super::{ordinary_join_observation::JoinAttempt,
     ordinary_ownership::{Authority, BodyReceipt, FrameHandoffTail, JoinAdmission},
     FinishGuard, Scheduler, TaskFinishGuard, Work};
-use crate::builtins::{self, ResumeJoin, TaskCancellation, TaskOutcome, TaskSlot};
+use crate::builtins::{self, OrdinaryJoinTarget, ResumeJoin, TaskCancellation, TaskOutcome};
 use crate::checker::CheckedProject;
 use crate::host::StdHost;
 use crate::interp::{ordinary_join::OrdinaryJoinPlan, SendValue, Vm};
@@ -26,7 +26,7 @@ impl Drop for JoinPermit {
 }
 
 pub(super) struct Prepared {
-    target: Arc<TaskSlot>,
+    target: OrdinaryJoinTarget,
     plan: OrdinaryJoinPlan,
     output: SendValue,
     authority: Authority,
@@ -76,7 +76,7 @@ impl Prepared {
         let permit = JoinPermit(scheduler.clone());
         let observation = required_owner.and_then(Authority::fresh_join_observation);
         let output = args.pop().expect("checked channel parameter");
-        args.clear(); // only the nominal Task observer, no owning value
+        args.clear(); // the validated target pin, not the nominal capture, survives parking
         let authority = owner.take().expect("owned ordinary Join");
         Some(Self { target, plan: plan.take().expect("checked split"), output, authority, permit,
             observation })
