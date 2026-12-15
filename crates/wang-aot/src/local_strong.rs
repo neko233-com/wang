@@ -6,6 +6,25 @@ use wang_core::ast::{AssignOp, Block as SourceBlock, ExprId, Stmt};
 use wang_core::types::{InlineSum, IntTy};
 
 mod result;
+#[cfg(test)]
+mod range_result_tests;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeContext {
+    Outside,
+    SignedI64,
+    Unsupported,
+}
+
+impl RangeContext {
+    fn enter(self, integer: Integer) -> Self {
+        if self == Self::Outside && integer == Integer::Signed(IntTy::I64) {
+            Self::SignedI64
+        } else {
+            Self::Unsupported
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Plan {
@@ -56,7 +75,7 @@ impl Plan {
             return None;
         }
         let mut scan = Scan { p, module: f.module, output, result_binds: 0, locals: vec![], plan: Plan::default() };
-        scan.block(f.body.as_ref()?, body, false)?;
+        scan.block(f.body.as_ref()?, body, RangeContext::Outside)?;
         // Not a worker reachability certificate. Exclude images with possible
         // task/callback dispatch rather than inferring provenance from a name.
         if scan.plan.writes.is_empty()
@@ -174,7 +193,7 @@ impl<'a> Scan<'a> {
 
     // The source retains mutability. Pair it with the executable lexical
     // region, including the checked suffix after any early transfer.
-    fn block(&mut self, source: &SourceBlock, body: &'a Body, in_range: bool) -> Option<()> {
+    fn block(&mut self, source: &SourceBlock, body: &'a Body, range: RangeContext) -> Option<()> {
         if source.stmts.len() != body.instructions.len() { return None; }
         let mark = self.locals.len();
         for (stmt, inst) in source.stmts.iter().zip(body.instructions.iter()) {
@@ -190,7 +209,7 @@ impl<'a> Scan<'a> {
                     }
                 }
                 (Stmt::Let { name, mutable: false, init, .. },
-                 Statement::PropagateResult { success, operand, plan }) if !in_range =>
+                 Statement::PropagateResult { success, operand, plan }) if range != RangeContext::Unsupported =>
                 {
                     self.live_result_bind(init, name, success, operand, *plan)?;
                 }
@@ -203,13 +222,16 @@ impl<'a> Scan<'a> {
                 (Stmt::If { then_block, else_block, .. }, Statement::Branch { condition, if_true, if_false })
                     if self.copied(condition) && else_block.is_some() == if_false.is_some() =>
                 {
-                    self.block(then_block, if_true, in_range)?;
-                    if let Some(other) = if_false { self.block(else_block.as_ref()?, other, in_range)?; }
+                    self.block(then_block, if_true, range)?;
+                    if let Some(other) = if_false { self.block(else_block.as_ref()?, other, range)?; }
                 }
                 (Stmt::For { var, body: inner, .. }, Statement::Range { binding, bounds, body, .. })
                     if var == binding && !self.locals.iter().any(|(s, _, _)| *s == binding.as_str())
-                        && self.copied(&bounds.start) && self.copied(&bounds.end) => self.block(inner, body, true)?,
-                (Stmt::Block(inner), Statement::Scope(child)) => self.block(inner, child, in_range)?,
+                        && self.copied(&bounds.start) && self.copied(&bounds.end) =>
+                {
+                    self.block(inner, body, range.enter(bounds.integer))?;
+                }
+                (Stmt::Block(inner), Statement::Scope(child)) => self.block(inner, child, range)?,
                 (Stmt::Return { value: Some(ast), .. }, Statement::Return(Some(e)))
                     if ast.id == e.id && self.return_value(e) => {}
                 (Stmt::Return { value: None, .. }, Statement::Return(None))

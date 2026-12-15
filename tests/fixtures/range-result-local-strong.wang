@@ -1,0 +1,29 @@
+fn decide_batch(allowed: bool, n: int64) -> Result<int64, int32> {
+    if (allowed) {
+        return Result.Ok(n);
+    }
+    return Result.Err(-23);
+}
+
+fn collect_batches(lo: int64, end: int64, fail_at: int64) -> Result<int64, int32> {
+    var running: Arc<int64> = Arc.New(5000000000);
+    for i in lo..end {
+        let batch: Rc<int64> = Rc.New(7000000000);
+        let prior = running.Downgrade();
+        running = Arc.New(running.Get() + 2000000000);
+        AssertEq(prior.StrongCount(), 0);
+        let accepted = Result.Try(decide_batch(i != fail_at, running.Get() + batch.Get()));
+        AssertEq(accepted, running.Get() + batch.Get());
+    }
+    return Result.Ok(running.Get());
+}
+
+fn main() {
+    let complete: Result<int64, int32> = Result.Ok(11000000000);
+    let rejected_batch: Result<int64, int32> = Result.Err(-23);
+    let empty: Result<int64, int32> = Result.Ok(5000000000);
+    Assert(collect_batches(0, 3, 9) == complete);
+    Assert(collect_batches(0, 3, 1) == rejected_batch);
+    Assert(collect_batches(4, 4, 4) == empty);
+    Io.Println("range result owner cleanup passed");
+}
