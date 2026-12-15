@@ -1,0 +1,45 @@
+# Windows held evidence and one-Job receipts
+
+The Windows harnesses already own process launch, pipes, and their specific Job
+handles. This support module does not launch or discover processes, impose an
+OS policy, replace a runner, or execute JSON. Use it only with a trusted
+producer and an existing task-owned directory. This change enables no new gate.
+
+## Held files and typed receipt
+
+- In a verified local task-owned directory, call Open-WangHeldFile with an
+  absolute path and approved SHA-256. It rejects reparse ancestors and
+  noncanonical local paths, holds a read-sharing-only handle, and hashes that
+  handle rather than authorizing a pathname reopen. Dispose its Stream in a
+  caller's finally block. Read-only attributes are not an integrity check.
+  Untrusted parent namespace races and signer authentication are outside scope.
+- ReadBytes is only for small JSON. Pass those held bytes to
+  Read-WangJobEvidence with the approved stage, image SHA and exit. This is one
+  typed record, not a launch recipe. On PowerShell 7.4, .NET JSON already
+  preserves dates as strings; the seven-fraction UTC identity is validated and
+  kept exactly. Reject BOM, malformed UTF-8, missing/duplicate/unknown or
+  differently-cased keys, non-ASCII stages, and incorrectly typed numbers and
+  booleans. Other receipt shapes are not automatically converted.
+- The schema is wang-windows-job-evidence/1. Its keys and types appear in the
+  validator and metadata tests. Compare returned stdout/stderr digests to
+  independently held raw stream files; presence or length does not prove EOF.
+
+## Outcome and eventual soak use
+
+A natural result requires authentic before-execution enrollment, expected root
+exit, root reap, both actual EOF records, zero members before cleanup and at
+final readback, and no forced cleanup. Active count at root exit may be
+nonzero if it naturally settles before cleanup. HeldKnownHelper means one
+remaining member in the original Job whose PID, exact UTC start and image SHA
+match separate approved pins, without any cleanup. It is neither a natural
+result nor permission to terminate anything. Keep any later authorized
+cleanup proof separately; never relabel the original record.
+
+For the 72-hour controller, first integrate this next to a single already
+authorized child of scripts/verify-windows-resumable-tasks.ps1. Gather the
+existing Job's actual enrollment, image identity, original exit, raw pipes
+and final population from the same handle. Reject PostStart and anything
+unproved. Preserve original receipts and map only authenticated facts into
+the typed record. Don't add process scans or broaden cleanup. Only after that
+one-level custody proof should the controller adopt this format on its longer
+Job. Neither consumer is edited here, and this is not soak evidence.
