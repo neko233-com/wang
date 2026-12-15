@@ -14,6 +14,7 @@
 | R2-container-types | 容器泛型与结构体类型 | [implemented] |
 | R3-literal-types | LitInt / LitFloat 仅检查期存在 | [implemented] |
 | R4-integer-wrap | 整数收窄与回绕语义 | [implemented] |
+| R4a-compound-operands | 数值复合赋值操作数 | [partial] |
 | R5-let-inference | `let` 类型推断 | [implemented] |
 | R6-struct-literal | 结构体字面量字段完整性校验 | [implemented] |
 | R7-method-param-ty | 方法参数类型参与运算 | [implemented]（截至 2026-12-06 21:25，缺回归测试） |
@@ -146,6 +147,25 @@ A value struct MAY contain immutable [int32; N] or [float32; N] fields for N fro
 #### Scenario: R4-integer-wrap 场景
 - **Given** `var x: i8 = 256;`，**When** 检查并运行，**Then** 存储值经二补码回绕为 `0`（`256 as i8`）。
 - **Given** `var y: u8 = 255; y += 1;`，**When** 运行，**Then** 回绕为 `0`，不触发溢出 panic。
+
+### Requirement: R4a-compound-operands — 数值复合赋值操作数 [partial]
+
+数值 `+= -= *= /= %=` MUST 区分右侧字面量和已定型值。裸字面量按左侧数值类型检查和具化，整数目标拒绝超出其范围的字面量；浮点目标可以接受整数字面量。已定型操作数 MUST 遵守普通算术的整数/浮点、符号分界；同族不在运算前把较宽右值收窄到左侧。仅在写回时按原目标位宽回绕或舍入，不改变普通赋值、求值次数和顺序。
+
+- 依据：`crates/wang-core/src/checker.rs`、`crates/wang-core/src/ir/store.rs`、`docs/numeric-failure-edges.md`。
+- 范围：标量更新。沿用现有显式转换、字符串追加与非数字诊断；不定义移位运算、向量或跨平台浮点一致性。
+
+#### Scenario: 字面量的目标类型和边界
+- **WHEN** 用源码、冷归档或默认 Windows 原生程序执行 `var f: float32 = 1.5; f += 2;` 和 `var x: uint64 = 1; x += 18446744073709551615;`
+- **THEN** 结果分别为 3.5 和 0。对 `uint8` 目标，`+= -1` 和 `+= 256` 均在检查时拒绝，不把越界的输入混同于算术回绕。
+
+#### Scenario: 先运算再写回
+- **WHEN** `uint8` 的 255 除以已定型的 `uint16` 值 256 并写回，或 `float32` 的 -16777216 加已定型的 `float64` 值 16777217 并写回
+- **THEN** 前者得到 0 而非除零，后者得到 1；换成裸的 `16777217` 则先按 `float32` 具化，结果为正零。
+
+#### Scenario: 检查期拒绝混族
+- **WHEN** 用任一数字复合运算符混合已定型的整数与浮点，或有符号与无符号整数
+- **THEN** `wang check --json` 以非零退出，在右侧操作数报告与普通算术同类的错误，提示显式转换。直接用 `=` 把较宽整数赋给较窄目标仍不合法。
 
 ### Requirement: R5-let-inference — `let` 类型推断 [implemented]
 
