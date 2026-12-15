@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 mod call_effects;
+mod fresh_arguments;
 mod local_interfaces;
 mod root_proof;
 use call_effects::{immutable_callbacks, CallEffect, Callback, ImmutableCallbacks, Invocation};
@@ -527,7 +528,12 @@ impl<'a, 'm> Scan<'a, 'm> {
     }
 
     fn direct_receivers(&self, function: &'a FnDef, call: Call<'_>) -> Vec<Receiver<'a>> {
-        if self.classes.is_empty()
+        let fresh = matches!(call.target, CallTarget::Function { is_extern: false, .. })
+            && !function.is_async
+            && !function.is_extern
+            && function.annotations.is_empty()
+            && !function.has_payload_signature();
+        if (!fresh && self.classes.is_empty())
             || !function.type_params.is_empty()
             || function.generic_instance.is_some()
             || !function.mutable_params.is_empty()
@@ -546,9 +552,19 @@ impl<'a, 'm> Scan<'a, 'm> {
             {
                 continue;
             }
-            // Do not propagate parameters, locals or dynamic expressions.
-            let Some(global) = resolved_global(self.project, arg) else { continue };
-            let Some(&class) = self.classes.get(global.key.as_str()) else { continue };
+            // A fresh literal construction can authorize this operand even
+            // when the immutable-global catalog is empty. Do not propagate
+            // parameters, locals or dynamic expressions into a second call.
+            let class = resolved_global(self.project, arg)
+                .and_then(|global| self.classes.get(global.key.as_str()).copied())
+                .or_else(|| {
+                    if fresh {
+                        fresh_arguments::class_for(self.project, arg, interface)
+                    } else {
+                        None
+                    }
+                });
+            let Some(class) = class else { continue };
             if class.implements.contains(interface) {
                 bindings.push(Receiver {
                     index,

@@ -1,0 +1,28 @@
+interface Reader {
+    fn sample(offset: int32) -> int32;
+}
+
+class Eager implements Reader {
+    bias: int32;
+    fn sample(offset: int32) -> int32 { return self.bias + offset; }
+}
+
+class Deferred implements Reader {
+    bias: int32;
+    fn sample(offset: int32) -> int32 { return self.bias + offset + later.Len(); }
+}
+
+fn inspect(reader: Reader, offset: int32) -> int32 {
+    return reader.sample(offset);
+}
+
+// This string root is legal but ends the separate constructive prefix proof.
+let audit_label = "ready";
+let before: int32 = inspect(new Eager { bias: 10 }, 2);
+let later: memview = b"ab".View();
+let after: int32 = inspect(new Deferred { bias: 20 }, 1);
+
+fn main() {
+    Io.Println(before);
+    Io.Println(after);
+}
