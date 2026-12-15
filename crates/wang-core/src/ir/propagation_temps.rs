@@ -2,7 +2,7 @@
 use super::{executable_body, Body, Call, CallTarget, Statement};
 use crate::ast::{Expr, ExprKind};
 use crate::checker::{CheckedProject, Res};
-use crate::types::{InlineSum, Type};
+use crate::types::{InlineSum, InlineVariant, SumPayload, Type};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Site {
@@ -73,6 +73,19 @@ fn prove<'a>(
         .get(&format!("m{module}::{name}"))
         .ok_or(first)?;
     let result = matches!(target.ret.direct_inline_sum(), Some(InlineSum::Result(..)));
+    // Only a free direct call may return the scalar Option carrier. An
+    // Option<rc<int64>> has an owner even though None uses a zero word.
+    let option = match target.ret.direct_inline_sum() {
+        Some(InlineSum::Option(payload))
+            if site == Site::Direct
+                && matches!(call.target, CallTarget::Function { is_extern: false, .. })
+                && target.annotations.is_empty()
+                && project.types.get(operand.id as usize) == Some(&target.ret) =>
+        {
+            Some(payload)
+        }
+        _ => None,
+    };
     let marker = matches!(target.annotations.as_slice(), [a] if a.name == "extension");
     if target.is_async
         || !(target.annotations.is_empty() || (site == Site::Direct && marker))
@@ -80,7 +93,7 @@ fn prove<'a>(
         || target.generic_instance.is_some()
         || !target.take_params.is_empty()
         || !target.mutable_params.is_empty()
-        || !(result || (site == Site::Direct && scalar(&target.ret)))
+        || !(result || option.is_some() || (site == Site::Direct && scalar(&target.ret)))
         || target
             .params
             .iter()
@@ -123,7 +136,7 @@ fn prove<'a>(
         .ok()
         .flatten()
         .ok_or(first)?;
-    if !observer_body(project, body, &target.params, site) {
+    if !observer_body(project, body, &target.params, site, option) {
         return Err(first);
     }
     Ok(Some(StrongTemporaryCall {
@@ -200,11 +213,41 @@ fn fresh_strong(project: &CheckedProject, expr: &Expr, ty: &Type) -> bool {
     }
 }
 
+// Admit only a resolved constructor at each executable return. Never
+// authorize a drop just because an opaque expression has an Option type.
+fn scalar_option_return(
+    project: &CheckedProject,
+    value: &Expr,
+    params: &[(String, Type)],
+    payload: SumPayload,
+) -> bool {
+    let Some(call) = resolved(project, value) else {
+        return false;
+    };
+    let CallTarget::InlineSum { variant, layout } = call.target else {
+        return false;
+    };
+    if layout != InlineSum::Option(payload)
+        || project.types.get(value.id as usize) != Some(&layout.ty())
+    {
+        return false;
+    }
+    match (variant, call.arguments()) {
+        (InlineVariant::None, []) => true,
+        (InlineVariant::Some, [arg]) => {
+            project.types.get(arg.id as usize) == Some(&payload.ty())
+                && observer_value(project, arg, params, Site::Direct)
+        }
+        _ => false,
+    }
+}
+
 fn observer_body(
     project: &CheckedProject,
     body: &Body,
     params: &[(String, Type)],
     site: Site,
+    option: Option<SumPayload>,
 ) -> bool {
     let mut safe = true;
     for instruction in body.executable_prefix() {
@@ -213,19 +256,22 @@ fn observer_body(
                 !params.iter().any(|(param, ty)| param == name && strong(ty))
                     && observer_value(project, init, params, site)
             }
-            Statement::Return(Some(value)) => observer_value(project, value, params, site),
+            Statement::Return(Some(value)) => match option {
+                Some(payload) => scalar_option_return(project, value, params, payload),
+                None => observer_value(project, value, params, site),
+            },
             Statement::Branch {
                 condition,
                 if_true,
                 if_false,
             } => {
                 observer_value(project, condition, params, site)
-                    && observer_body(project, if_true, params, site)
+                    && observer_body(project, if_true, params, site, option)
                     && if_false
                         .as_ref()
-                        .is_none_or(|other| observer_body(project, other, params, site))
+                        .is_none_or(|other| observer_body(project, other, params, site, option))
             }
-            Statement::Scope(body) => observer_body(project, body, params, site),
+            Statement::Scope(body) => observer_body(project, body, params, site, option),
             _ => false,
         };
         if !safe {

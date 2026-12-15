@@ -54,6 +54,12 @@ let t: Task = Task.Launch(worker, a, 1000, ch);
 - 内层负载只允许**可拷贝标量、字符串、数组**；可变容器与对象句柄不能放入 `arc`；
 - 方法与 `rc` 相同：`clone` / `get` / `strong_count` / `downgrade`。
 
+### 返回标量 Option 的只读函数
+
+普通同步函数只读取整数 `Rc` / `Arc`，且所有返回都是已核验的标量 `Option.Some(value)` 或 `Option.None()` 时，调用方可按实参位置管理临时强引用。直接传入的构造值或局部变量的 `.Clone()` 在后续参数求值和调用期间仍存活，正常返回后各释放一次。直接传入已有局部变量则不转移其所有权。[示例](../tests/f2-option-strong-temporaries.test.wang)用弱引用检查这两个时点，并区分 `Some(0)` 与 `None()`。
+
+该规则不覆盖携带所有权的 `Option<rc<int64>>`，也不单凭返回类型为存储、转交、间接调用或 `Result.Try` 授予清理权限。
+
 ## 4. `weak<T>` — 弱引用（唯一内置断环手段）
 
 ```wang
