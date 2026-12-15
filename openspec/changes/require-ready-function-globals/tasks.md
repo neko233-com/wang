@@ -5,5 +5,5 @@
 
 ## 2. Verification
 
-- [ ] Run `cargo test --locked --offline -j2 -p wang-core --test global_function_readiness -- --test-threads=1`; load only the initialized query.
-- [ ] Validate `openspec validate require-ready-function-globals --strict` and `openspec validate language-core --type spec --strict`.
+- [x] Run `cargo test --locked --offline -j2 -p wang-core --test global_function_readiness -- --test-threads=1`; load only the initialized query.
+- [x] Validate `openspec validate require-ready-function-globals --strict` and `openspec validate language-core --type spec --strict`.
