@@ -2,7 +2,9 @@
 //! reduce only at the lane boundary and sign-extend on extraction.
 use super::*;
 use cranelift_codegen::ir::Endianness;
-use wang_core::ir::{SimdElement, SimdMemory, SimdOp};
+use wang_core::ir::{
+    SimdElement, SimdMemory, SimdOp, F32_INFINITY_BITS, F32_MAGNITUDE_BITS, F32_QUIET_NAN_BITS,
+};
 use wang_core::value::Int32x4;
 
 pub(super) fn check_type(ty: &Type) -> Result<(), String> {
@@ -36,6 +38,22 @@ fn nonzero_int32_lanes(builder: &mut FunctionBuilder, vector: Value) -> Value {
     let zero = builder.ins().iconst(types::I32, 0);
     let zero = builder.ins().splat(types::I32X4, zero);
     builder.ins().icmp(IntCC::NotEqual, vector, zero)
+}
+
+fn canonical_float32_lanes(builder: &mut FunctionBuilder, vector: Value) -> Value {
+    let words = builder.ins().bitcast(types::I32X4, MemFlagsData::new(), vector);
+    let signless = builder.ins().iconst(types::I32, i64::from(F32_MAGNITUDE_BITS));
+    let signless = builder.ins().splat(types::I32X4, signless);
+    let infinity = builder.ins().iconst(types::I32, i64::from(F32_INFINITY_BITS));
+    let infinity = builder.ins().splat(types::I32X4, infinity);
+    let canonical = builder.ins().iconst(types::I32, i64::from(F32_QUIET_NAN_BITS));
+    let canonical = builder.ins().splat(types::I32X4, canonical);
+    // After clearing the sign, signed packed comparison is sufficient.
+    // This is a bit test on the arithmetic result, not a second FP operation.
+    let magnitude = builder.ins().band(words, signless);
+    let nan = builder.ins().icmp(IntCC::SignedGreaterThan, magnitude, infinity);
+    let result = builder.ins().bitselect(nan, canonical, words);
+    builder.ins().bitcast(types::F32X4, MemFlagsData::new(), result)
 }
 
 impl AotCompiler<'_> {
@@ -123,7 +141,22 @@ impl AotCompiler<'_> {
                 }
             }
         }
+        if op.canonical_float32_arithmetic() {
+            if !self.self_link_win64 || state.fallible_task_frame {
+                return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
+            }
+            for (arg, expected) in args.iter().zip(op.signature().0) {
+                if self.expr_type(arg.id)? != *expected {
+                    return Err(format!("AOT {} requires concrete float32x4 operands", op.name()));
+                }
+            }
+        }
         let values = self.eval_args(builder, state, op.operands(args))?;
+        if op.canonical_float32_arithmetic()
+            && values.iter().any(|&v| builder.func.dfg.value_type(v) != types::F32X4)
+        {
+            return Err(format!("AOT {} requires float32x4 registers", op.name()));
+        }
         if op.is_float32_tail() {
             return self.float32_tail_memory(builder, op, &values);
         }
@@ -156,6 +189,14 @@ impl AotCompiler<'_> {
             }
             SimdOp::AddFloat32 => builder.ins().fadd(values[0], values[1]),
             SimdOp::MulFloat32 => builder.ins().fmul(values[0], values[1]),
+            SimdOp::AddFloat32Canonical => {
+                let result = builder.ins().fadd(values[0], values[1]);
+                canonical_float32_lanes(builder, result)
+            }
+            SimdOp::MulFloat32Canonical => {
+                let result = builder.ins().fmul(values[0], values[1]);
+                canonical_float32_lanes(builder, result)
+            }
             SimdOp::LessFloat32 => {
                 let (lhs, rhs) = (values[0], values[1]);
                 let unordered = builder.ins().fcmp(FloatCC::Unordered, lhs, rhs);
@@ -450,6 +491,167 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn canonical_float_math_lowers_to_packed_word_selection_without_changing_plain_math() {
+        use cranelift_codegen::dominator_tree::DominatorTree;
+        use cranelift_codegen::flowgraph::ControlFlowGraph;
+        use cranelift_codegen::ir::{Function, Inst, InstructionData, Opcode, ValueDef};
+        use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
+
+        fn def(body: &Function, value: Value, result_ty: ClType, opcode: Opcode) -> Inst {
+            assert_eq!(body.dfg.value_type(value), result_ty);
+            let ValueDef::Result(inst, _) = body.dfg.value_def(value) else {
+                panic!("missing defining packed operation {opcode}");
+            };
+            assert_eq!(body.dfg.insts[inst].opcode(), opcode);
+            inst
+        }
+
+        fn constant(body: &Function, value: Value, expected: u32) {
+            let splat = def(body, value, types::I32X4, Opcode::Splat);
+            let iconst = def(body, body.dfg.inst_args(splat)[0], types::I32, Opcode::Iconst);
+            let InstructionData::UnaryImm { imm, .. } = body.dfg.insts[iconst] else {
+                panic!("missing real SIMD constant");
+            };
+            assert_eq!(imm.bits(), i64::from(expected));
+        }
+
+        fn numeric_source(body: &Function, value: Value, opcode: Opcode) -> Inst {
+            let to_float = def(body, value, types::F32X4, Opcode::Bitcast);
+            let mask = def(body, body.dfg.inst_args(to_float)[0], types::I32X4, Opcode::Bitselect);
+            let [predicate, positive_nan, original] = body.dfg.inst_args(mask) else {
+                panic!("not a three-operand packed bitselect");
+            };
+            constant(body, *positive_nan, 0x7fc0_0000);
+            let cmp = def(body, *predicate, types::I32X4, Opcode::Icmp);
+            let InstructionData::IntCompare { cond, .. } = body.dfg.insts[cmp] else {
+                panic!("expected unambiguous integer NaN test");
+            };
+            assert_eq!(cond, IntCC::SignedGreaterThan);
+            let args = body.dfg.inst_args(cmp);
+            constant(body, args[1], 0x7f80_0000);
+            let masked = def(body, args[0], types::I32X4, Opcode::Band);
+            let args = body.dfg.inst_args(masked);
+            assert_eq!(args[0], *original, "predicate and else must use the same packed words");
+            constant(body, args[1], 0x7fff_ffff);
+            let to_words = def(body, *original, types::I32X4, Opcode::Bitcast);
+            def(body, body.dfg.inst_args(to_words)[0], types::F32X4, opcode)
+        }
+
+        let build = crate::tests::in_memory_build(r#"
+            fn add_plain(a: float32x4, b: float32x4) -> float32x4 {
+                return Simd.AddFloat32(a, b);
+            }
+            fn mul_plain(a: float32x4, b: float32x4) -> float32x4 {
+                return Simd.MulFloat32(a, b);
+            }
+            fn add_canonical(a: float32x4, b: float32x4) -> float32x4 {
+                return Simd.AddFloat32Canonical(a, b);
+            }
+            fn mul_canonical(a: float32x4, b: float32x4) -> float32x4 {
+                return Simd.MulFloat32Canonical(a, b);
+            }
+            fn separate(a: float32x4, b: float32x4, c: float32x4) -> float32x4 {
+                return Simd.AddFloat32Canonical(Simd.MulFloat32Canonical(a, b), c);
+            }
+            fn main() {
+                let v = Simd.Float32x4(1.0, 2.0, 3.0, 4.0);
+                Io.Println(Simd.LaneFloat32(add_plain(v, v), 0));
+                Io.Println(Simd.LaneFloat32(mul_plain(v, v), 0));
+                Io.Println(Simd.LaneFloat32(add_canonical(v, v), 0));
+                Io.Println(Simd.LaneFloat32(mul_canonical(v, v), 0));
+                Io.Println(Simd.LaneFloat32(separate(v, v, v), 0));
+            }
+        "#);
+        let cases = [
+            ("add_plain", Opcode::Fadd, 0),
+            ("mul_plain", Opcode::Fmul, 0),
+            ("add_canonical", Opcode::Fadd, 1),
+            ("mul_canonical", Opcode::Fmul, 1),
+            ("separate", Opcode::Fadd, 2),
+        ];
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        for (name, expected, masks) in cases {
+            let key = format!("m{}::{name}", build.program.entry);
+            let f = compiler.program.functions[&key].clone();
+            let (id, sig) = compiler.funcs[&key].clone();
+            assert_eq!(sig.params.len(), if masks == 2 { 3 } else { 2 });
+            assert!(sig.params.iter().all(|p| p.value_type == types::F32X4));
+            assert_eq!(sig.returns[0].value_type, types::F32X4);
+            let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
+            let mut context = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut body, &mut context);
+            let mut state = FnState::new();
+            compiler.compile_function_body(&mut builder, &mut state, &f, None).unwrap();
+            let abort = state.cancel_block.expect("ordinary backend abort stub");
+            builder.seal_all_blocks();
+            builder.finalize(compiler.module.target_config());
+
+            // The ordinary compiler emits a default-return stub even when this
+            // pure vector helper has no path to it. Prove the exact exception.
+            let cfg = ControlFlowGraph::with_function(&body);
+            let dom = DominatorTree::with_function(&body, &cfg);
+            let entry = body.layout.entry_block().unwrap();
+            assert_ne!(entry, abort);
+            assert!(!dom.is_reachable(abort));
+            assert!(cfg.pred_iter(abort).next().is_none());
+            let abort_ops: Vec<_> = body.layout.block_insts(abort).collect();
+            let [zero, splat, ret] = abort_ops.as_slice() else {
+                panic!("unexpected code in unreachable default-return stub");
+            };
+            let InstructionData::UnaryIeee32 { opcode: Opcode::F32const, imm } = body.dfg.insts[*zero]
+            else {
+                panic!("default return does not construct an f32 zero");
+            };
+            assert_eq!(imm.bits(), 0, "default return must use positive zero");
+            assert_eq!(body.dfg.insts[*splat].opcode(), Opcode::Splat);
+            assert_eq!(body.dfg.value_type(body.dfg.inst_results(*splat)[0]), types::F32X4);
+            assert_eq!(body.dfg.inst_args(*splat), body.dfg.inst_results(*zero));
+            assert_eq!(body.dfg.insts[*ret].opcode(), Opcode::Return);
+            assert_eq!(body.dfg.inst_args(*ret), body.dfg.inst_results(*splat));
+
+            let mut returns = Vec::new();
+            let mut selected = 0;
+            let mut arithmetic = 0;
+            for block in body.layout.blocks() {
+                if block == abort {
+                    continue;
+                }
+                assert!(dom.is_reachable(block), "unexpected second unreachable block");
+                for inst in body.layout.block_insts(block) {
+                    match body.dfg.insts[inst].opcode() {
+                        Opcode::Extractlane | Opcode::Insertlane => panic!("FP kernel was scalarized"),
+                        Opcode::Call | Opcode::CallIndirect => panic!("FP kernel called a helper"),
+                        Opcode::Bitselect => selected += 1,
+                        Opcode::Fadd | Opcode::Fmul => arithmetic += 1,
+                        Opcode::Return => returns.push(body.dfg.inst_args(inst)[0]),
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(selected, masks, "packed canonicalization is opt-in");
+            assert_eq!(arithmetic, if masks == 2 { 2 } else { 1 });
+            let [result] = returns.as_slice() else { panic!("expected a single real returned value") };
+            if masks == 0 {
+                def(&body, *result, types::F32X4, expected);
+            } else {
+                let operation = numeric_source(&body, *result, expected);
+                if masks == 2 {
+                    numeric_source(&body, body.dfg.inst_args(operation)[0], Opcode::Fmul);
+                }
+            }
+        }
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(object.architecture(), Architecture::X86_64);
+        for (name, _, _) in cases {
+            let label = symbol_for(&format!("m{}::{name}", build.program.entry));
+            assert!(object.symbols().any(|s| s.is_definition() && s.name().ok() == Some(label.as_str())));
+        }
+    }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]

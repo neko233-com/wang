@@ -4559,6 +4559,32 @@ impl Checker {
                     self.set_res(id, Res::Simd { op });
                     return Some(ret);
                 }
+                if op.canonical_float32_arithmetic() {
+                    if args.len() != params.len() {
+                        return Some(simple(self, args, params, Type::Error));
+                    }
+                    let before = self.diagnostics.len();
+                    let mut exact = self.async_depth == 0 && !self.in_global_init;
+                    if !exact {
+                        self.error_code(module, span, "E_SIMD_CANONICAL_SCOPE",
+                            format!("{name} requires an ordinary synchronous function"));
+                    }
+                    for (arg, expected) in args.iter().zip(params) {
+                        let actual = self.check_expr(arg, None);
+                        if &actual != expected {
+                            exact = false;
+                            if !actual.is_error() {
+                                self.error_code(module, arg.span, "E_SIMD_CANONICAL_TYPE",
+                                    format!("{name} requires a concrete {expected} operand, found {actual}"));
+                            }
+                        }
+                    }
+                    if !exact || self.diagnostics.len() != before {
+                        return Some(Type::Error);
+                    }
+                    self.set_res(id, Res::Simd { op });
+                    return Some(ret);
+                }
                 if op.integer_mask_pipeline() {
                     if args.len() != params.len() {
                         return Some(simple(self, args, params, Type::Error));

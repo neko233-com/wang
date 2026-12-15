@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::host::Host;
 use crate::interp::{RuntimeError, SendValue, Vm};
-use crate::ir::{AssertionFailure, SignedDecimal, SimdElement, SimdMemory, SimdOp};
+use crate::ir::{canonical_f32_bits, AssertionFailure, SignedDecimal, SimdElement, SimdMemory, SimdOp};
 use crate::logging::{self, Appender, Format, Level};
 use crate::source::Span;
 use crate::value::{values_equal, ArenaRefInner, Float32x4, FnValue, Int32x4, LocalRcOption, MemView, Obj, Value};
@@ -1580,6 +1580,18 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
                 SimdOp::AddFloat32 => a.0[i] + b.0[i],
                 SimdOp::MulFloat32 => a.0[i] * b.0[i],
                 _ => unreachable!(),
+            });
+            Ok(Value::Float32x4(Float32x4(lanes)))
+        }
+        (SimdOp::AddFloat32Canonical, [Value::Float32x4(a), Value::Float32x4(b)]) => {
+            let lanes = std::array::from_fn(|i| {
+                f32::from_bits(canonical_f32_bits((a.0[i] + b.0[i]).to_bits()))
+            });
+            Ok(Value::Float32x4(Float32x4(lanes)))
+        }
+        (SimdOp::MulFloat32Canonical, [Value::Float32x4(a), Value::Float32x4(b)]) => {
+            let lanes = std::array::from_fn(|i| {
+                f32::from_bits(canonical_f32_bits((a.0[i] * b.0[i]).to_bits()))
             });
             Ok(Value::Float32x4(Float32x4(lanes)))
         }
