@@ -98,11 +98,11 @@ fn main() {
     let zero_error = err_score(0);
     let same_error = err_score(-3);
     let other_error = err_score(-2);
-    AssertEq(plus_zero, minus_zero);
-    AssertNe(nan_score, nan_score);
-    AssertEq(same_error, err_score(-3));
-    AssertNe(same_error, other_error);
-    AssertNe(plus_zero, zero_error);
+    Assert(plus_zero == minus_zero);
+    Assert(nan_score != nan_score);
+    Assert(same_error == err_score(-3));
+    Assert(same_error != other_error);
+    Assert(plus_zero != zero_error);
     Io.Println(score_bits(plus_zero));
     Io.Println(score_bits(minus_zero));
     show(plus_zero == minus_zero);
