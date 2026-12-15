@@ -5,6 +5,7 @@ use crate::scheduler::ordinary_ownership::{Event, Ledger, Origin, Route};
 use crate::scheduler::{OwnedScheduler, SchedulerBinding};
 use crate::{Span, Value};
 
+mod closing;
 mod resume;
 
 const ROUTES: &str = r#"

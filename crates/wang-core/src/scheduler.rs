@@ -189,7 +189,11 @@ impl ResumeJob {
     }
 
     pub(crate) fn handoff_tail(&self) -> Option<ordinary_ownership::FrameHandoffTail> {
-        self.ownership.as_ref().map(|body| body.acquire_frame_handoff())
+        self.ownership.as_ref().map(|body| body.acquire_frame_handoff(true))
+    }
+
+    pub(crate) fn registration_tail(&self) -> Option<ordinary_ownership::FrameHandoffTail> {
+        self.ownership.as_ref().map(|body| body.acquire_frame_handoff(false))
     }
 
     pub(crate) fn discard(self: Box<Self>, failed: bool) {
@@ -268,7 +272,8 @@ impl ResumeJob {
                     let scheduler = self.ticket.0.clone();
                     let reserved = if let Some(frame) = &self.ownership {
                         let Some(reserved) = frame.reserve_frame_deadline() else {
-                            self.discard(true);
+                            let cancelled = self.cancel.is_cancelled();
+                            self.discard(!cancelled);
                             return;
                         };
                         Some(reserved)
@@ -525,7 +530,7 @@ impl Scheduler {
         match service.register(at, ticket) {
             Ok(()) => {
                 if let Some(observation) = observation {
-                    observation.accepted();
+                    observation.deadline_accepted(service);
                 }
             }
             Err((ticket, reason)) => ticket.reject(reason),

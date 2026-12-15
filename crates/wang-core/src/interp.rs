@@ -656,6 +656,13 @@ impl<H: Host> Vm<H> {
         !self.in_worker || (self.fallible_task && self.current_task.is_some())
     }
 
+    pub(crate) fn poll_owned_channel_pair(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.cancel_flag.as_ref().is_some_and(|flag| flag.has_scope_close()) }
+        #[cfg(target_arch = "wasm32")]
+        { false }
+    }
+
     pub(crate) fn set_fallible_task(&mut self, enabled: bool) {
         self.fallible_task = enabled;
     }
