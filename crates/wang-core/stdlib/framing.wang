@@ -143,7 +143,7 @@ pub class Decoder {
             var length: int64 = 0;
             if (self.format == "varint") {
                 if (c >= 128 && self.used < 10) { continue; }
-                let n = binary.read_uvarint(self.header, 0);
+                let n = binary.read_uvarint_window(self.header, 0, self.used);
                 if (!n.ok) { return self.fail(pos, n.code); }
                 // A negative bit pattern represents a length >= 2^63.
                 length = n.value as int64;

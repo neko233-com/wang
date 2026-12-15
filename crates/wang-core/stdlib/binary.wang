@@ -313,10 +313,10 @@ fn invalid_number(code: string) -> Varint {
     return new Varint { ok: false, code: code, size: 0, value: 0 };
 }
 
-fn read_number(data: bytes, offset: int32, zigzag: bool) -> Varint {
-    if (offset < 0 || offset > data.Len()) { return invalid_number("invalid_offset"); }
+// All callers prove 0 <= offset <= stop <= data.Len() before entering.
+fn read_number(data: bytes, offset: int32, stop: int32, zigzag: bool) -> Varint {
     var end = offset;
-    while (end < data.Len()) {
+    while (end < stop) {
         let c = data[end] as int32;
         if (end - offset == 9 && c > 1) { return invalid_number("overflow"); }
         if (c < 128) {
@@ -347,11 +347,38 @@ fn read_number(data: bytes, offset: int32, zigzag: bool) -> Varint {
     return invalid_number("truncated");
 }
 
+fn read_remainder(data: bytes, offset: int32, zigzag: bool) -> Varint {
+    let stop = data.Len();
+    if (offset < 0 || offset > stop) { return invalid_number("invalid_offset"); }
+    return read_number(data, offset, stop, zigzag);
+}
+
+fn read_window(data: bytes, offset: int32, count: int32, zigzag: bool) -> Varint {
+    let size = data.Len();
+    if (offset < 0 || count < 0 || offset > size || count > size - offset) {
+        return invalid_number("invalid_window");
+    }
+    return read_number(data, offset, offset + count, zigzag);
+}
+
+fn as_unsigned(item: Varint) -> UVarint {
+    return new UVarint { ok: item.ok, code: item.code, size: item.size, value: item.value as uint64 };
+}
+
 pub fn read_varint(data: bytes, offset: int32) -> Varint {
-    return read_number(data, offset, true);
+    return read_remainder(data, offset, true);
 }
 
 pub fn read_uvarint(data: bytes, offset: int32) -> UVarint {
-    let item = read_number(data, offset, false);
-    return new UVarint { ok: item.ok, code: item.code, size: item.size, value: item.value as uint64 };
+    return as_unsigned(read_remainder(data, offset, false));
+}
+
+// Read only the specified half-open window. The result size is relative to
+// offset, and bytes in later records cannot finish the current field.
+pub fn read_varint_window(data: bytes, offset: int32, count: int32) -> Varint {
+    return read_window(data, offset, count, true);
+}
+
+pub fn read_uvarint_window(data: bytes, offset: int32, count: int32) -> UVarint {
+    return as_unsigned(read_window(data, offset, count, false));
 }

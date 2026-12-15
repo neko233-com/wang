@@ -1,0 +1,76 @@
+import binary;
+import framing;
+
+fn emit_unsigned(item: binary.UVarint) {
+    AssertEq(item.ok, item.code == "");
+    if (!item.ok) {
+        AssertEq(item.size, 0);
+        AssertEq(item.value, 0 as uint64);
+    }
+    Io.Println("u:" + item.code + ":" + ToString(item.size) + ":" + ToString(item.value as int64));
+}
+
+fn emit_signed(item: binary.Varint) {
+    AssertEq(item.ok, item.code == "");
+    if (!item.ok) {
+        AssertEq(item.size, 0);
+        AssertEq(item.value, 0);
+    }
+    Io.Println("s:" + item.code + ":" + ToString(item.size) + ":" + ToString(item.value));
+}
+
+fn split_frame() {
+    let chunk = Bytes.New(134);
+    chunk.Set(0, 119);
+    chunk.Set(1, 130);
+    chunk.Set(2, 1);
+    chunk.Set(3, 255);
+    chunk.Set(132, 128);
+    chunk.Set(133, 136);
+    let decoder = framing.decoder("varint", 130);
+    let first = decoder.next_window(chunk, 1, 1);
+    Assert(first.ok && !first.ready);
+    let second = decoder.next_window(chunk, first.next, 131);
+    Assert(second.ok && second.ready);
+    AssertEq(decoder.finish(), "");
+    chunk.Set(3, 7);
+    chunk.Set(132, 9);
+    AssertEq(chunk.Get(0), 119);
+    AssertEq(chunk.Get(133), 136);
+    Io.Println("frame:" + ToString(first.next) + ":" + ToString(second.next) + ":" + ToString(second.payload.Len()) + ":" + ToString(second.payload.Get(0)) + ":" + ToString(second.payload.Get(129)));
+}
+
+fn main() {
+    let small = Crypto.HexDecodeBytes("deac02ab028000ee");
+    emit_unsigned(binary.read_uvarint_window(small, 1, 1));
+    emit_unsigned(binary.read_uvarint_window(small, 1, 2));
+    emit_signed(binary.read_varint_window(small, 3, 1));
+    emit_signed(binary.read_varint_window(small, 3, 2));
+    emit_unsigned(binary.read_uvarint_window(small, 5, 1));
+    emit_unsigned(binary.read_uvarint_window(small, 5, 2));
+    emit_unsigned(binary.read_uvarint_window(small, small.Len(), 0));
+    emit_signed(binary.read_varint_window(small, 1, -1));
+    emit_unsigned(binary.read_uvarint_window(small, 2147483647, 2147483647));
+    emit_signed(binary.read_varint_window(small, -1, 0));
+    emit_unsigned(binary.read_uvarint_window(small, 7, 2));
+    emit_unsigned(binary.read_uvarint(small, -1));
+    emit_unsigned(binary.read_uvarint(small, small.Len()));
+
+    let max = Crypto.HexDecodeBytes("7affffffffffffffffff015b");
+    let positive = Crypto.HexDecodeBytes("6bfeffffffffffffffff015c");
+    let too_wide = Crypto.HexDecodeBytes("a5808080808080808080025a");
+    emit_unsigned(binary.read_uvarint_window(max, 1, 9));
+    let full = binary.read_uvarint_window(max, 1, 10);
+    AssertEq(full.value, (-1) as uint64);
+    emit_unsigned(full);
+    emit_signed(binary.read_varint_window(max, 1, 10));
+    emit_signed(binary.read_varint_window(positive, 1, 10));
+    emit_unsigned(binary.read_uvarint_window(too_wide, 1, 9));
+    emit_unsigned(binary.read_uvarint_window(too_wide, 1, 10));
+
+    Io.Println("bytes:" + Crypto.HexEncode(small));
+    Io.Println("bytes:" + Crypto.HexEncode(max));
+    Io.Println("bytes:" + Crypto.HexEncode(positive));
+    Io.Println("bytes:" + Crypto.HexEncode(too_wide));
+    split_frame();
+}

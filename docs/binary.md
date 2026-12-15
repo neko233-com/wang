@@ -92,7 +92,8 @@ fn main() {
 |---|---|---|
 | 编为独立 bytes | `uvarint(value)` | `varint(value)` |
 | 写入已有缓冲 | `put_uvarint(data, offset, value)` | `put_varint(data, offset, value)` |
-| 读一个字段 | `read_uvarint(data, offset)` | `read_varint(data, offset)` |
+| 读一个字段（到缓冲末尾） | `read_uvarint(data, offset)` | `read_varint(data, offset)` |
+| 只读指定字节窗口 | `read_uvarint_window(data, offset, count)` | `read_varint_window(data, offset, count)` |
 
 ```wang
 import binary;
@@ -101,10 +102,14 @@ fn main() {
     let packet = Bytes.New(20);
     let n = binary.put_uvarint(packet, 0, 300);
     let m = binary.put_varint(packet, n, -150);
-    AssertEq(Crypto.HexEncode(packet.Slice(0, n + m)), "ac02ab02");
-    let id = binary.read_uvarint(packet, 0);
+    let used = n + m;
+    // 后面的空间可保留其他记录，不能补完本次逻辑窗口内的字段。
+    packet.Set(used, 119);
+    AssertEq(Crypto.HexEncode(packet.Slice(0, used)), "ac02ab02");
+    AssertEq(binary.read_uvarint_window(packet, 0, 1).code, "truncated");
+    let id = binary.read_uvarint_window(packet, 0, used);
     if (!id.ok) { Panic(id.code); }
-    let adjustment = binary.read_varint(packet, id.size);
+    let adjustment = binary.read_varint_window(packet, id.size, used - id.size);
     Assert(adjustment.ok);
     AssertEq(adjustment.value, -150);
 }
@@ -112,11 +117,14 @@ fn main() {
 
 写入返回字节数，空间不足或偏移非法时返回 0 且目标不变。读取结果为 UVarint 或 Varint，检查 ok 后再取 value、size。size 是相对当前 offset 消耗的字节数，成功时至少 1，不吞掉后续字段。失败时 size 和 value 为 0，code 为：
 
-- `invalid_offset`：负偏移或超过缓冲末尾。
-- `truncated`：当前没有完整字段，包括从末尾开始读；可以补充更多字节再试。
+- `invalid_offset`：旧入口的负偏移或超过缓冲末尾。
+- `invalid_window`：窗口入口的负偏移、负长度或窗口超出缓冲。
+- `truncated`：有效窗口内没有完整字段，包括合法空窗口；补齐后可以重试。
 - `overflow`：第十个字节大于 1（含继续标志），超出 64 位。
 - `non_canonical`：本可缩短的编码，例如 80 00。
 
-实现只用 Wang 和 Bytes、Panic 等原语，不依赖套接字或 framing。变长操作最多处理十字节，复制线性扫描且不分配临时缓冲。分块与限额策略见 [framing](framing.md)，实用示例见[库存变动](../examples/stock_delta.wang)。解释器、归档、native 和目标平台仍待集中验收。
+窗口参数为 `int32`，按字节使用半开区间 `[offset, offset + count)`。先验证整个窗口再读；不切片、不复制载荷、不修改缓冲。第十字节的溢出规则只在该字节属于窗口时生效。返回的 `size` 仍相对当前偏移；旧入口仍读取到缓冲末尾。
+
+实现只用 Wang 和 Bytes、Panic 等原语，不依赖套接字或 framing。分块与限额策略见 [framing](framing.md)，实用示例见[库存变动](../examples/stock_delta.wang)。窗口入口的解释器、冷包和 Win64 证据待单次定向验收。
 
 测试入口：`crates/wang-core/stdlib/tests/binary.test.wang`，负例见 `crates/wang-core/tests/language.rs`。
