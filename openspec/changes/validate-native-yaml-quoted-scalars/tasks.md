@@ -7,6 +7,6 @@
 
 ## 2. Focused Windows gate
 
-- [ ] 2.1 Pin the clean sources, six raw Types inputs, matching AMD64 COFF companions and one default offline CLI.
-- [ ] 2.2 Run the shared fixture via source VM, source-absent ABI 2 and an actual self-linked PE; verify ordinary failure diagnostics on the selected inputs.
-- [ ] 2.3 Record exact outputs, retained artifacts, formatting, scoped strict checks, owned child cleanup and exclusions. No whole-contract sign-off.
+- [x] 2.1 Pin the clean sources, six raw Types inputs, matching AMD64 COFF companions and one default offline CLI.
+- [x] 2.2 Run the shared fixture via source VM, source-absent ABI 2 and an actual self-linked PE; verify ordinary failure diagnostics on the selected inputs.
+- [x] 2.3 Record exact outputs, retained artifacts, formatting, scoped strict checks, owned child cleanup and exclusions. No whole-contract sign-off.

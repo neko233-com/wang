@@ -5,5 +5,5 @@
 
 ## 2. Windows gate
 
-- [ ] 2.1 Pin the regenerated Types marker and shared default CLI; compare all six responses in source VM, source-absent ABI 2 and self-linked Win64 PE with the independent byte oracle.
-- [ ] 2.2 Check the fixture format and both scoped strict specifications; retain bounded process receipts.
+- [x] 2.1 Pin the regenerated Types marker and shared default CLI; compare all six responses in source VM, source-absent ABI 2 and self-linked Win64 PE with the independent byte oracle.
+- [x] 2.2 Check the fixture format and both scoped strict specifications; retain bounded process receipts.
