@@ -4,7 +4,8 @@
 param(
     [ValidateRange(2, 64)][int]$Jobs = 8,
     [switch]$Stable,
-    [switch]$Deep
+    [switch]$Deep,
+    [ValidateRange(1, 8)][int]$CargoJobs = 2
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -19,6 +20,20 @@ function Step([string]$Name, [scriptblock]$Run) {
     & $Run
     if ($LASTEXITCODE -ne 0) { throw "$Name failed ($LASTEXITCODE)" }
     Write-Host ('OK  {0} ({1:N1}s)' -f $Name, $timer.Elapsed.TotalSeconds)
+}
+
+# Hash the physical linker input, not just Git status. A release gate may
+# reproduce the committed object; it may not bless new bytes.
+function Assert-StableRuntimeObject([string]$ExpectedBlob, [string]$Phase) {
+    $path = 'crates/wang-aot/assets/runtime-fs-x64-windows.obj'
+    $entry = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if ($entry -isnot [IO.FileInfo] -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw ('{0}: expected the candidate''s ordinary tracked Windows FS object.' -f $Phase)
+    }
+    $actualBlob = git hash-object --no-filters -- $path
+    if ($LASTEXITCODE -ne 0 -or $actualBlob -cne $ExpectedBlob) {
+        throw ('{0}: Windows FS runtime bytes differ from the committed candidate. Regenerate and verify in an isolated checkout, commit the measured object as a new candidate, then run the gate again.' -f $Phase)
+    }
 }
 
 # Respect an existing developer shell. An SDK cached as NuGet packages
@@ -183,6 +198,7 @@ function Suite([switch]$Native, [switch]$Serial) {
     }
 }
 
+$callerCargoJobs = $env:CARGO_BUILD_JOBS
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     $candidate = $null
@@ -191,10 +207,19 @@ try {
         if ($candidate -cnotmatch '^[a-f0-9]{40}$' -or (git status --porcelain)) {
             throw 'Stable Windows verification requires a clean, committed Git checkout.'
         }
+        $runtimePath = 'crates/wang-aot/assets/runtime-fs-x64-windows.obj'
+        $candidateRuntimeBlob = git rev-parse --verify ('{0}:{1}' -f $candidate, $runtimePath)
+        if ($LASTEXITCODE -ne 0 -or $candidateRuntimeBlob -cnotmatch '^[a-f0-9]{40}$') {
+            throw 'Stable Windows verification requires a committed Windows FS runtime object.'
+        }
+        Assert-StableRuntimeObject $candidateRuntimeBlob 'Before regeneration'
         $env:WANG_AOT_CC = $null
         Write-Host "Windows stable candidate: $candidate"
     }
     $env:CARGO_NET_OFFLINE = 'true'
+    # Direct steps also pass -j. The default reaches child scripts that call
+    # Cargo themselves, such as the Deep input-robustness compile.
+    $env:CARGO_BUILD_JOBS = [string]$CargoJobs
     $env:OPENSPEC_TELEMETRY = '0'
     $env:RUSTUP_TOOLCHAIN ??= 'stable-x86_64-pc-windows-msvc'
     $env:CARGO_PROFILE_DEV_DEBUG ??= '0'
@@ -203,13 +228,19 @@ try {
     $target = $env:CARGO_TARGET_DIR ?? 'target'
     Step 'OpenSpec' { openspec validate --all --strict --no-interactive }
     Step 'Windows runtime' { pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force }
-    Step 'Workspace check' { cargo check --workspace --all-targets --locked --offline }
-    Step 'Build CLI' { cargo build --workspace --locked --offline }
+    if ($Stable) {
+        Assert-StableRuntimeObject $candidateRuntimeBlob 'After regeneration, before Cargo'
+        if ((git rev-parse --verify HEAD) -cne $candidate -or (git -c core.fsmonitor=false status --porcelain=v1 --untracked-files=no)) {
+            throw 'Windows runtime regeneration changed the tracked candidate before Cargo. Inspect the isolated checkout; do not continue or reuse this run as Stable evidence.'
+        }
+    }
+    Step 'Workspace check' { cargo check --workspace --all-targets --locked --offline -j $CargoJobs }
+    Step 'Build CLI' { cargo build --workspace --locked --offline -j $CargoJobs }
     $cli = (Get-Item -LiteralPath (Join-Path $target 'debug/wang.exe')).FullName
     Step 'Capability docs' { pwsh -NoProfile -File scripts/check-capability-docs.ps1 -Wang $cli }
     Step 'Wang format' { & $cli format . --check }
-    Step 'Rust tests' { cargo test --workspace --all-targets --locked --offline }
-    Step 'Rust doctests' { cargo test --workspace --doc --locked --offline }
+    Step 'Rust tests' { cargo test --workspace --all-targets --locked --offline -j $CargoJobs }
+    Step 'Rust doctests' { cargo test --workspace --doc --locked --offline -j $CargoJobs }
     if ($Stable) {
         Step 'Embedded COFF metadata' { python -B scripts/test_merge_chkstk.py }
         Step 'Windows self-linked player' { pwsh -NoProfile -File scripts/verify-windows-player.ps1 -Wang $cli }
@@ -270,9 +301,10 @@ try {
         if ((git rev-parse --verify HEAD) -cne $candidate -or (git status --porcelain)) {
             throw 'The checkout changed during Windows stable verification.'
         }
+        Assert-StableRuntimeObject $candidateRuntimeBlob 'At end of Stable'
         $result = [ordered]@{
             format='wang-local-ci/1'; commit=$candidate; platform='windows-amd64-msvc'
-            scope='Stable'; jobs=$Jobs; deep=[bool]$Deep; cli_sha256=(Get-FileHash -LiteralPath $cli).Hash
+            scope='Stable'; cargo_jobs=$CargoJobs; jobs=$Jobs; deep=[bool]$Deep; cli_sha256=(Get-FileHash -LiteralPath $cli).Hash
             cases=[ordered]@{ passed_per_backend=$counts.vm; vm_expected_skipped=$counts.skipped; matched=$true; vm_serial_tested=[bool]$Deep }
             resumable_race_rounds=$rounds
             case_manifest_sha256=(Get-FileHash -LiteralPath "$($caseRun.dir)/vm.txt").Hash
@@ -283,5 +315,6 @@ try {
     }
     Write-Host 'Local Windows x64 checks passed. No remote actions.'
 } finally {
+    $env:CARGO_BUILD_JOBS = $callerCargoJobs
     Pop-Location
 }
