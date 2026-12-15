@@ -23,7 +23,7 @@ pub(crate) struct ReceiveLease {
 }
 
 impl BodyReceipt {
-    pub(super) fn receive_lease(&self) -> ReceiveLease {
+    pub(in crate::scheduler) fn receive_lease(&self) -> ReceiveLease {
         ReceiveLease { ledger: self.ledger.clone(), id: self.id }
     }
 }
