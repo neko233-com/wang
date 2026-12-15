@@ -1,0 +1,10 @@
+fn same<T>(a:T,b:T)->bool { return a == b; }
+fn pick<T,U>(other:U, a:T, b:T)->T { return b; }
+fn main() {
+    let score:float32 = 16777216.0;
+    Io.Println(same(score, 16777217.0));
+    Io.Println(same(16777217.0, score));
+    Io.Println(same(16777216.0, 16777217.0));
+    Io.Println(pick(score, 0.0, 16777217.0) == 16777216.0);
+    Io.Println(pick(true, score, -16777217.0) == -16777216.0);
+}
