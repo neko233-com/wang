@@ -1,0 +1,315 @@
+//! An eligibility proof, not a root owner or an effect policy. Never persisted.
+//! A future caller must independently establish a fresh non-watch CLI run
+//! with the real StdHost, no mocks/reentry, and the currently loaded project.
+
+use std::collections::HashSet;
+
+use crate::ast::{Expr, ExprId, ExprKind, StrSeg};
+use crate::checker::{CheckedProject, FnDef, Res};
+use crate::ir::{executable_body, Body, Call, CallTarget, ConstructorPlan, FieldPlan, Inputs, Statement};
+use crate::Type;
+
+const MAX_DEPTH: usize = 96;
+const MAX_NODES: usize = 32_768;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Mode {
+    // Both actual cold initialization and synchronous helpers of a frame
+    // have no propagated ordinary authority. Neither may create Task work.
+    NoProducer,
+    Owned,
+    Frame(Option<ExprId>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Declined {
+    Identity,
+    Budget,
+    Detached,
+    Reentry,
+    Opaque,
+    UnownedProducer,
+}
+
+type Proof = Result<(), Declined>;
+
+pub(super) struct Eligibility<'p> {
+    project: &'p CheckedProject,
+    entry: &'p FnDef,
+}
+
+impl<'p> Eligibility<'p> {
+    pub(super) fn prove(project: &'p CheckedProject) -> Result<Self, Declined> {
+        let key = project.main_key().ok_or(Declined::Identity)?;
+        let entry = project.functions.get(&key).ok_or(Declined::Identity)?;
+        if entry.module != project.entry || entry.name != "main" {
+            return Err(Declined::Identity);
+        }
+        match entry.params.as_slice() {
+            [] => {}
+            [(_, Type::Array(element))] if **element == Type::Str => {}
+            _ => return Err(Declined::Identity),
+        }
+        let mut pass = Pass { project, remaining: MAX_NODES, seen: HashSet::new() };
+        // These are the actual cold initializer expressions, also used by
+        // fresh ordinary worker VMs before they receive their authority.
+        for global in project.globals_in_initialization_order() {
+            if let Some(init) = &global.init {
+                pass.expr(init, Mode::NoProducer, 0)?;
+            }
+        }
+        pass.function(entry, Mode::Owned, 0)?;
+        Ok(Self { project, entry })
+    }
+
+    pub(super) fn matches(&self, project: &CheckedProject, entry: &FnDef) -> bool {
+        std::ptr::eq(self.project, project) && std::ptr::eq(self.entry, entry)
+    }
+}
+
+struct Pass<'p> {
+    project: &'p CheckedProject,
+    remaining: usize,
+    seen: HashSet<(&'p str, Mode)>,
+}
+
+impl<'p> Pass<'p> {
+    fn step(&mut self, depth: usize) -> Proof {
+        if depth >= MAX_DEPTH {
+            return Err(Declined::Budget);
+        }
+        self.remaining = self.remaining.checked_sub(1).ok_or(Declined::Budget)?;
+        Ok(())
+    }
+
+    fn named(&self, module: usize, name: &str, argc: usize) -> Result<&'p FnDef, Declined> {
+        let key = format!("m{module}::{name}");
+        self.project.functions.get(&key).filter(|f| {
+            f.key == key && f.module == module && f.name == name && f.params.len() == argc
+        }).ok_or(Declined::Identity)
+    }
+
+    fn function(&mut self, f: &'p FnDef, mode: Mode, depth: usize) -> Proof {
+        self.step(depth)?;
+        if f.is_extern {
+            return Err(Declined::Opaque);
+        }
+        if f.is_async != matches!(mode, Mode::Frame(_)) || f.is_specialization_template()
+            || !f.type_params.is_empty() || f.generic_instance.is_some()
+        {
+            return Err(Declined::Opaque);
+        }
+        if self.seen.insert((&f.key, mode)) {
+            let body = executable_body(self.project, f).ok().flatten().ok_or(Declined::Identity)?;
+            self.body(body, mode, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn body(&mut self, body: &Body, mode: Mode, depth: usize) -> Proof {
+        for instruction in body.executable_prefix() {
+            self.step(depth)?;
+            let next = depth + 1;
+            match &instruction.op {
+                Statement::Bind { init, .. } | Statement::Evaluate(init)
+                | Statement::PropagateResult { operand: init, .. } => self.expr(init, mode, next)?,
+                Statement::Assign(store) => {
+                    for operand in store.operands() {
+                        self.expr(operand, mode, next)?;
+                    }
+                }
+                Statement::Spawn(_) => return Err(Declined::Detached),
+                Statement::Scope(body) => self.body(body, mode, next)?,
+                Statement::Branch { condition, if_true, if_false } => {
+                    self.expr(condition, mode, next)?;
+                    self.body(if_true, mode, next)?;
+                    if let Some(body) = if_false {
+                        self.body(body, mode, next)?;
+                    }
+                }
+                Statement::While { condition, body, .. } => {
+                    self.expr(condition, mode, next)?;
+                    self.body(body, mode, next)?;
+                }
+                Statement::Range { bounds, body, .. } => {
+                    self.expr(&bounds.start, mode, next)?;
+                    self.expr(&bounds.end, mode, next)?;
+                    self.body(body, mode, next)?;
+                }
+                Statement::Return(Some(value)) => self.expr(value, mode, next)?,
+                Statement::Jump(_) | Statement::Return(None) => {}
+            }
+        }
+        Ok(())
+    }
+
+    // Walk potentially evaluated operands. Do not interpret values or predict
+    // branch outcomes. Unknown effects decline only this eligibility proof.
+    fn expr(&mut self, expression: &Expr, mode: Mode, depth: usize) -> Proof {
+        self.step(depth)?;
+        let next = depth + 1;
+        let resolution = self.project.resolutions.get(expression.id as usize).ok_or(Declined::Identity)?;
+        match &expression.kind {
+            ExprKind::Call { .. } => self.call(expression, mode, next),
+            ExprKind::Int(_) | ExprKind::WideInt(_) | ExprKind::Float(_) | ExprKind::Bool(_)
+            | ExprKind::BytesLit(_) | ExprKind::Ident(_) | ExprKind::EnumVariant { .. } => Ok(()),
+            ExprKind::Str(parts) => {
+                for part in parts {
+                    if let StrSeg::Expr(expr) = part {
+                        self.expr(expr, mode, next)?;
+                    }
+                }
+                Ok(())
+            }
+            ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => self.expr(expr, mode, next),
+            ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right }
+            | ExprKind::Index { base: left, index: right } => {
+                self.expr(left, mode, next)?;
+                self.expr(right, mode, next)
+            }
+            ExprKind::Await(_) => match resolution {
+                Res::Compute { op } => match op.bind(expression) {
+                    Ok(Inputs::AwaitTaskJoin(operand)) => self.expr(operand.task, mode, next),
+                    _ => Err(Declined::Opaque),
+                },
+                _ => Err(Declined::Identity),
+            },
+            ExprKind::Field { .. } => match FieldPlan::lower(self.project, expression) {
+                Ok(FieldPlan::Instance(member)) => self.expr(member.receiver, mode, next),
+                Ok(FieldPlan::EnumConstant { .. } | FieldPlan::Global { .. }) => Ok(()),
+                Err(_) => Err(Declined::Identity),
+            },
+            ExprKind::Array(items) => {
+                for item in items {
+                    self.expr(item, mode, next)?;
+                }
+                Ok(())
+            }
+            ExprKind::StructLit { .. } => {
+                let plan = ConstructorPlan::lower(self.project, expression).map_err(|_| Declined::Identity)?;
+                for field in plan.initializers() {
+                    self.expr(field.map_err(|_| Declined::Identity)?.expression, mode, next)?;
+                }
+                Ok(())
+            }
+            ExprKind::Match { subject, arms } => {
+                self.expr(subject, mode, next)?;
+                for arm in arms {
+                    let mut patterns = Ok(());
+                    arm.pattern.visit(&mut |expr| {
+                        patterns = patterns.and_then(|()| self.expr(expr, mode, next));
+                    });
+                    patterns?;
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard, mode, next)?;
+                    }
+                    self.expr(&arm.result, mode, next)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn call(&mut self, source: &Expr, mode: Mode, depth: usize) -> Proof {
+        let call = self.project.resolutions.get(source.id as usize)
+            .and_then(|res| Call::lower(source, res))
+            .ok_or(Declined::Opaque)?;
+        for operand in call.operands() {
+            self.expr(operand, mode, depth)?;
+        }
+        let inline = if mode == Mode::Owned { Mode::Owned } else { Mode::NoProducer };
+        match call.target {
+            CallTarget::Function { module, name, is_extern: false }
+            | CallTarget::Extension { module, name, .. } => {
+                self.function(self.named(module, name, call.operands().count())?, inline, depth)
+            }
+            CallTarget::Builtin(name) => self.builtin(name, source, call.arguments(), mode, depth),
+            CallTarget::BuiltinMethod { name, receiver } => {
+                let ty = self.project.types.get(receiver.id as usize).ok_or(Declined::Identity)?;
+                if known_leaf_method(ty, name) { Ok(()) } else { Err(Declined::Opaque) }
+            }
+            CallTarget::IntegerShift(_) | CallTarget::Simd(_)
+            | CallTarget::PayloadCase(_) | CallTarget::InlineSum { .. } => Ok(()),
+            // Reuse no assumed dynamic targets or host-backed call summaries.
+            CallTarget::Function { is_extern: true, .. } | CallTarget::UserMethod { .. }
+            | CallTarget::InterfaceMethod { .. } | CallTarget::ReadWindow { .. }
+            | CallTarget::WriteWindow { .. } => Err(Declined::Opaque),
+        }
+    }
+
+    fn builtin(&mut self, name: &str, source: &Expr, args: &[Expr], mode: Mode, depth: usize) -> Proof {
+        match name {
+            "Http.Serve" => Err(Declined::Reentry),
+            "Task.AfterMs" => match (mode, args) {
+                (Mode::Owned, [_]) => Ok(()),
+                (Mode::Frame(Some(site)), [_]) if site == source.id => Ok(()),
+                _ => Err(Declined::UnownedProducer),
+            },
+            "Task.Launch" | "Task.LaunchScoped" | "Task.LaunchWith"
+            | "Task.LaunchFallible" | "Task.LaunchResumable" => {
+                if mode != Mode::Owned {
+                    return Err(Declined::UnownedProducer);
+                }
+                let target_index = usize::from(name == "Task.LaunchWith");
+                let [target, captured @ ..] = args.get(target_index..).ok_or(Declined::Identity)? else {
+                    return Err(Declined::Identity);
+                };
+                let Some(Res::FnRef { module, name: worker }) =
+                    self.project.resolutions.get(target.id as usize)
+                else { return Err(Declined::Opaque) };
+                if !matches!(&target.kind, ExprKind::Ident(_)) {
+                    return Err(Declined::Opaque);
+                }
+                let f = self.named(*module, worker, captured.len())?;
+                if let Some((key, linkage)) = self.project.checked_task_leaf(source.id) {
+                    if f.key != key || name != linkage.builtin() || !captured.is_empty() {
+                        return Err(Declined::Identity);
+                    }
+                }
+                if name == "Task.LaunchResumable" {
+                    let plan = self.project.continuation(&f.key).filter(|plan| {
+                        plan.slots.len() == captured.len() && !plan.sites.is_empty()
+                    }).ok_or(Declined::Identity)?;
+                    let producer = if let Some(start) = &plan.deadline_start {
+                        let body = executable_body(self.project, f).ok().flatten().ok_or(Declined::Identity)?;
+                        start.delay(body).ok_or(Declined::Identity)?;
+                        if !matches!(self.project.resolutions.get(start.producer as usize),
+                            Some(Res::Builtin { name }) if name == "Task.AfterMs")
+                        {
+                            return Err(Declined::Identity);
+                        }
+                        Some(start.producer)
+                    } else {
+                        None
+                    };
+                    self.function(f, Mode::Frame(producer), depth)
+                } else {
+                    self.function(f, Mode::Owned, depth)
+                }
+            }
+            // Canonical VM operations known not to enter another Wang body or
+            // admit work. This is neither a checker rule nor a no-block proof.
+            "Assert" | "AssertEq" | "AssertNe" | "Panic" | "Io.Print" | "Io.Println"
+            | "Time.NowMs" | "Cancel.Token" | "Arc.New" | "Channel.Create"
+            | "Channel.Buffered" | "Channel.Rendezvous" | "Channel.Unlimited" | "Channel.Select"
+            | "Task.Join" | "Task.IsDone" | "Task.IsCancelled" | "Task.DeadlineFailureCode" => Ok(()),
+            _ => Err(Declined::Opaque),
+        }
+    }
+}
+
+fn known_leaf_method(receiver: &Type, name: &str) -> bool {
+    match receiver {
+        Type::Task => matches!(name, "Join" | "Await" | "IsDone" | "IsCompleted" | "IsFailed" | "IsCancelled"),
+        Type::Channel(_) => matches!(name,
+            "Send" | "SendBlocking" | "TrySend" | "Receive" | "Recv" | "TryReceive" | "TryRecv"
+            | "ReceiveOr" | "Len" | "Size" | "Capacity" | "IsClosed" | "IsClosedForSend"
+            | "IsClosedForReceive" | "Close"),
+        Type::Arc(_) => matches!(name, "Get" | "Clone" | "StrongCount"),
+        Type::Cancellation => matches!(name, "IsCancelled" | "ThrowIfCancelled"),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -3308,6 +3308,10 @@ fn default_value(ty: &Type) -> Value {
 }
 
 mod hot_snapshot;
+// Source/cold CLI eligibility only; no caller can arm a root from this proof yet.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[allow(dead_code)]
+mod root_eligibility;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod owned_workers;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
