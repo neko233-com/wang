@@ -23,6 +23,7 @@ use std::thread;
 use std::time::Duration;
 
 use wang_core::host::StdHost;
+pub use wang_core::interp::{OwnedArchiveRunOutcome, OwnedArchiveStop};
 #[cfg(not(target_arch = "wasm32"))]
 use wang_core::interp::{LoadFailure, OwnedWorkerShutdown};
 use wang_core::wanglib::{self, ArchiveWatch, LibPackage};
@@ -86,26 +87,29 @@ fn load_and_run(path: &Path, watch: bool) -> i32 {
         report(format!("load rejected: {:?}", diagnostics));
         return 3;
     }
-    run_after_initial(path, &mut vm, observer, false).0
+    run_after_initial(path, &mut vm, observer, false, None, run).0
 }
 
 // Both entry roles use the same real watcher. The legacy C role retains its
 // existing precedence; the owned role never masks a prior nonzero outcome.
 fn run_after_initial(
     path: &Path, vm: &mut Vm<StdHost>, observer: Option<ArchiveWatch>, owned: bool,
+    owner_stop: Option<&OwnedArchiveStop>, run_vm: impl FnOnce(&mut Vm<StdHost>) -> i32,
 ) -> (i32, bool) {
     let Some(mut observer) = observer else {
-        return (run(vm), false);
+        return (run_vm(vm), false);
     };
     let slot = vm.reload_slot();
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     thread::scope(|scope| {
         let watcher = thread::Builder::new().name("wang-archive".into()).spawn_scoped(scope, move || {
             report(format!("watching {}; replace it to hot-swap", path.display()));
-            let stopping = || !matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
-            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                stopped.recv_timeout(Duration::from_millis(200))
+            let stopping = || owner_stop.is_some_and(OwnedArchiveStop::is_requested)
+                || !matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+            while !stopping() && matches!(stopped.recv_timeout(Duration::from_millis(200)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout))
             {
+                if stopping() { break; }
                 if owned {
                     let next = observer.poll_owned_native_until_stopped(path, stopping);
                     if stopping() { break; }
@@ -141,7 +145,7 @@ fn run_after_initial(
                 return (5, false);
             }
         };
-        let code = run(vm);
+        let code = run_vm(vm);
         drop(stop);
         if watcher.join().is_err() {
             report("archive watcher failed");
@@ -223,16 +227,71 @@ pub fn run_owned_archive(path: &Path, watch: bool) -> OwnedArchiveCompletion {
     }
 }
 
+/// Outcome and joined ownership boundary for an opt-in controlled Rust archive.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct ControlledArchiveCompletion {
+    pub outcome: OwnedArchiveRunOutcome,
+    pub workers: Option<OwnedWorkerShutdown>,
+    pub watcher_joined: bool,
+}
+
+/// Run on the owning thread until ordinary exit or a caller stop is observed at
+/// the current root's restartable boundary. Use a fresh signal per invocation.
+/// Already accepted finite work drains unmodified, including nested callbacks
+/// that finish of their own accord. This operation grants no deadline or
+/// preemption of nested/host/foreign code and is not a native unload receipt.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_owned_archive_until(
+    path: &Path, watch: bool, stop: &OwnedArchiveStop,
+) -> ControlledArchiveCompletion {
+    match open_owned_initial(path, watch) {
+        Ok((first, observer)) => run_owned_initial_controlled(path, first, observer, Some(stop)),
+        Err(error) => {
+            report(error);
+            ControlledArchiveCompletion {
+                outcome: OwnedArchiveRunOutcome::Exited(2), workers: None, watcher_joined: false,
+            }
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn run_owned_initial(path: &Path, first: OwnedArchiveInput, observer: Option<ArchiveWatch>) -> OwnedArchiveCompletion {
+    let result = run_owned_initial_controlled(path, first, observer, None);
+    let exit_code = match result.outcome {
+        OwnedArchiveRunOutcome::Exited(code) => code,
+        OwnedArchiveRunOutcome::StoppedByOwner => 5,
+    };
+    OwnedArchiveCompletion { exit_code, workers: result.workers, watcher_joined: result.watcher_joined }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_owned_initial_controlled(
+    path: &Path, first: OwnedArchiveInput, observer: Option<ArchiveWatch>, stop: Option<&OwnedArchiveStop>,
+) -> ControlledArchiveCompletion {
     let greeting = installation_message(first.package());
     let mut vm = Vm::new(StdHost::with_args(Vec::new()));
+    let mut stopped_by_owner = false;
     let (mut exit_code, watcher_joined) = match first.install(&mut vm) {
         Ok(()) => {
             report(greeting);
             // This returns after Vm::run's accepted graph drain (or before
             // admission on watcher/entry failure) and after watcher join.
-            run_after_initial(path, &mut vm, observer, true)
+            run_after_initial(path, &mut vm, observer, true, stop, |vm| {
+                let Some(stop) = stop else { return run(vm); };
+                match vm.run_owned_archive_until(stop) {
+                    Ok(OwnedArchiveRunOutcome::Exited(code)) => code,
+                    Ok(OwnedArchiveRunOutcome::StoppedByOwner) => {
+                        stopped_by_owner = true;
+                        0
+                    }
+                    Err(diagnostics) => {
+                        report(format!("runtime error: {:?}", diagnostics));
+                        4
+                    }
+                }
+            })
         }
         Err(failure) => {
             let diagnostics = match failure {
@@ -249,7 +308,12 @@ fn run_owned_initial(path: &Path, first: OwnedArchiveInput, observer: Option<Arc
         report("owned worker shutdown did not finish normally");
         if exit_code == 0 { exit_code = 5; }
     }
-    OwnedArchiveCompletion { exit_code, workers, watcher_joined }
+    let outcome = if stopped_by_owner && exit_code == 0 {
+        OwnedArchiveRunOutcome::StoppedByOwner
+    } else {
+        OwnedArchiveRunOutcome::Exited(exit_code)
+    };
+    ControlledArchiveCompletion { outcome, workers, watcher_joined }
 }
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

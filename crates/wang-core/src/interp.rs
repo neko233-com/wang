@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 #[cfg(target_arch = "wasm32")]
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod register;
@@ -51,6 +52,7 @@ pub struct RuntimeError {
     pub span: Span,
     pub trace: Vec<TraceFrame>,
     pub reload: bool,
+    stopped_by_archive_owner: bool,
     pub(crate) captured_task_panic: bool,
     diagnostic_code: Option<&'static str>,
 }
@@ -63,6 +65,7 @@ impl RuntimeError {
             span,
             trace: Vec::new(),
             reload: false,
+            stopped_by_archive_owner: false,
             captured_task_panic: false,
             diagnostic_code: None,
         }
@@ -80,9 +83,17 @@ impl RuntimeError {
             span: Span::default(),
             trace: Vec::new(),
             reload: true,
+            stopped_by_archive_owner: false,
             captured_task_panic: false,
             diagnostic_code: None,
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn archive_owner_stop() -> Self {
+        let mut signal = Self::new(0, Span::default(), "owned archive root stopped");
+        signal.stopped_by_archive_owner = true;
+        signal
     }
 
     pub fn diagnostic(&self, project: &CheckedProject) -> Diagnostic {
@@ -341,6 +352,27 @@ impl PendingReload {
 
 pub type ReloadSlot = Arc<Mutex<Option<PendingReload>>>;
 
+/// Monotonic cooperative stop request for one explicitly controlled Rust archive owner.
+/// This value cannot interrupt host code, a nested frame, or an accepted worker.
+#[derive(Clone, Debug, Default)]
+pub struct OwnedArchiveStop(Arc<AtomicBool>);
+
+impl OwnedArchiveStop {
+    pub fn new() -> Self { Self::default() }
+
+    /// True only for the first request on this signal.
+    pub fn request_stop(&self) -> bool { !self.0.swap(true, Ordering::AcqRel) }
+
+    pub fn is_requested(&self) -> bool { self.0.load(Ordering::Acquire) }
+}
+
+/// An ordinary exit code is not an acknowledgment of an owner stop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedArchiveRunOutcome {
+    Exited(i32),
+    StoppedByOwner,
+}
+
 /// Rust-only distinction for cold embedding. Ordinary VM clients receive the
 /// same diagnostics as before, without interpreting their rendered text.
 #[doc(hidden)]
@@ -424,6 +456,10 @@ pub struct Vm<H: Host> {
     reload_slot: ReloadSlot,
     // A live archive stamp, separate from every watcher's observation.
     installed_archive_image: Option<[u8; 32]>,
+    #[cfg(not(target_arch = "wasm32"))]
+    owned_archive_cold_installed: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    owned_archive_stop: Option<OwnedArchiveStop>,
     publication_phase: PublicationPhase,
     candidate_arenas: Option<hot_arenas::CandidateArenas>,
     cancel_flag: Option<Arc<TaskCancellation>>,
@@ -481,6 +517,10 @@ impl<H: Host> Vm<H> {
             reload_count: 0,
             reload_slot: Arc::new(Mutex::new(None)),
             installed_archive_image: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            owned_archive_cold_installed: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            owned_archive_stop: None,
             publication_phase: PublicationPhase::Idle,
             candidate_arenas: None,
             cancel_flag: None,
@@ -1056,7 +1096,9 @@ impl<H: Host> Vm<H> {
                 None, Span::default(), "E_OWNED_ARCHIVE_INIT_OWNER", "owned archive setup requires a fresh idle VM",
             )]));
         }
-        self.load_staged(project, false, ReloadPolicy::Keep, PublicationPhase::OwnedArchiveInitialization)
+        self.load_staged(project, false, ReloadPolicy::Keep, PublicationPhase::OwnedArchiveInitialization)?;
+        self.owned_archive_cold_installed = true;
+        Ok(())
     }
 
     fn load_with_policy(
@@ -1275,6 +1317,10 @@ impl<H: Host> Vm<H> {
         // Only the successful observed-archive caller can set the new stamp.
         // Preflight or initializer failure must retain the installed stamp.
         self.installed_archive_image = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        if !preserve_hot {
+            self.owned_archive_cold_installed = false;
+        }
         self.reload_count += u64::from(old_project.is_some());
         for name in dropped {
             eprintln!("[wang] hot-swap: dropped field {}", name);
@@ -1283,10 +1329,17 @@ impl<H: Host> Vm<H> {
     }
 
     pub fn run(&mut self) -> Result<i32, Vec<Diagnostic>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.owned_archive_cold_installed = false; }
         if let Some(sink) = &self.analysis {
             sink.set_heap(crate::value::heap_live_count());
         }
-        let result = self.run_inner();
+        let result = self.run_inner().and_then(|outcome| match outcome {
+            OwnedArchiveRunOutcome::Exited(code) => Ok(code),
+            OwnedArchiveRunOutcome::StoppedByOwner => Err(vec![Diagnostic::error_plain(
+                "owner stop was observed outside the controlled archive entry",
+            )]),
+        });
         if let Some(sink) = &self.analysis {
             let elapsed_ms = self
                 .profiler
@@ -1318,6 +1371,27 @@ impl<H: Host> Vm<H> {
                 ),
             }
         }
+        result
+    }
+
+    /// Run the explicitly installed owned root, observing stop only at its restart boundary.
+    /// A stopped root still drains its accepted finite work before returning.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn run_owned_archive_until(
+        &mut self, stop: &OwnedArchiveStop,
+    ) -> Result<OwnedArchiveRunOutcome, Vec<Diagnostic>> {
+        if !self.owned_archive_cold_installed || self.in_worker || self.call_depth != 0
+            || self.publication_phase != PublicationPhase::Idle || self.scheduler.is_some()
+            || self.owned_archive_stop.is_some()
+        {
+            return Err(vec![Diagnostic::error_code(None, Span::default(),
+                "E_OWNED_ARCHIVE_RUN_OWNER", "controlled archive run requires the fresh owned installation")]);
+        }
+        self.owned_archive_cold_installed = false;
+        self.owned_archive_stop = Some(stop.clone());
+        let result = self.run_inner();
+        self.owned_archive_stop = None;
         result
     }
 
@@ -1366,14 +1440,18 @@ impl<H: Host> Vm<H> {
         }
     }
 
-    fn run_inner(&mut self) -> Result<i32, Vec<Diagnostic>> {
+    fn run_inner(&mut self) -> Result<OwnedArchiveRunOutcome, Vec<Diagnostic>> {
         loop {
             let Some(project) = self.project.clone() else {
                 return Err(vec![Diagnostic::error_plain("no program loaded")]);
             };
             let entry = Self::run_entry(&project).map_err(|error| vec![error])?;
             match self.invoke_main(entry, PublicationPhase::RestartableMain) {
-                Ok(value) => return Ok(self.finish_main_success(value)),
+                Ok(value) => return Ok(OwnedArchiveRunOutcome::Exited(self.finish_main_success(value))),
+                Err(err) if err.stopped_by_archive_owner => {
+                    self.join_coroutines();
+                    return Ok(OwnedArchiveRunOutcome::StoppedByOwner);
+                }
                 Err(err) if err.reload => {
                     // A watcher published a new program at a safe point.
                     // `main` restarts below against the swapped-in project.
@@ -1393,6 +1471,8 @@ impl<H: Host> Vm<H> {
         name: &str,
         args: Vec<Value>,
     ) -> Result<Value, Vec<Diagnostic>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.owned_archive_cold_installed = false; }
         let Some(project) = self.project.clone() else {
             return Err(vec![Diagnostic::error_plain("no program loaded")]);
         };
@@ -1769,6 +1849,12 @@ impl<H: Host> Vm<H> {
     }
 
     fn poll_reload_boundary(&mut self) -> Result<(), RuntimeError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.publication_phase == PublicationPhase::RestartableMain && self.call_depth == 1
+            && self.owned_archive_stop.as_ref().is_some_and(OwnedArchiveStop::is_requested)
+        {
+            return Err(RuntimeError::archive_owner_stop());
+        }
         if let Some(candidate) = self.take_pending_reload() {
             if candidate.archive_image.is_some() && candidate.archive_image == self.installed_archive_image {
                 // The publisher already superseded the pending slot. Only

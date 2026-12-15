@@ -170,7 +170,7 @@ impl RetirementFixture {
 impl Drop for RetirementFixture {
     fn drop(&mut self) {
         // Drop never follows a directory or does a recursive removal.
-        for leaf in WEAK_MARKERS { let _ = fs::remove_file(self.dir.0.join(leaf)); }
+        for leaf in WEAK_MARKERS.into_iter().chain(STOP_MARKERS) { let _ = fs::remove_file(self.dir.0.join(leaf)); }
     }
 }
 
@@ -278,4 +278,54 @@ fn main() -> int64 { return points + 25; }
     assert!(wang_core::Vm::<wang_core::host::StdHost>::publish_owned_observed_archive(&slot, recovery));
     assert_eq!(vm.run().unwrap(), 38);
     assert_eq!(vm.reload_count, 1, "a distinct checked image still commits normally");
+}
+
+
+const STOP_FIXTURE: &str = include_str!("../tests/fixtures/owned_archive_cooperative_stop.wang.txt");
+const STOP_MARKERS: [&str; 7] = [
+    "stop-worker-ready", "stop-root-nested-ready", "allow-stop-nested-return",
+    "stop-nested-return", "stop-root-tail", "allow-stop-worker-return", "stop-worker-finished",
+];
+
+#[test]
+fn caller_stop_retires_owned_root_at_boundary_without_cancelling_worker() {
+    use super::{run_owned_archive_until, OwnedArchiveRunOutcome, OwnedArchiveStop};
+    let fixture = RetirementFixture::new();
+    let path = fixture.dir.path();
+    archive(&path, &fixture.source(STOP_FIXTURE));
+    let stop = OwnedArchiveStop::new();
+    let completion = std::thread::scope(|scope| {
+        let controller = scope.spawn(|| {
+            await_retirement_marker("finite accepted worker entered", || {
+                fixture.marker("stop-worker-ready", b"worker")
+            });
+            await_retirement_marker("old root inside its nested helper", || {
+                fixture.marker("stop-root-nested-ready", b"nested")
+            });
+            assert!(fixture.absent("stop-nested-return") && fixture.absent("stop-worker-finished"));
+            assert!(stop.request_stop());
+            assert!(!stop.request_stop(), "stop requests are monotonic and idempotent");
+            fixture.release("allow-stop-nested-return");
+
+            await_retirement_marker("nested helper finishes after stop request", || {
+                fixture.marker("stop-nested-return", b"107")
+            });
+            assert!(fixture.absent("stop-worker-finished") && fixture.absent("stop-root-tail"));
+            fixture.release("allow-stop-worker-return");
+        });
+
+        let result = run_owned_archive_until(&path, true, &stop);
+        assert!(fixture.marker("stop-worker-finished", b"117"),
+            "the controlled owner must not return before its accepted worker finished");
+        controller.join().unwrap();
+        result
+    });
+
+    assert_eq!(completion.outcome, OwnedArchiveRunOutcome::StoppedByOwner);
+    assert!(fixture.marker("stop-nested-return", b"107"));
+    assert!(fixture.absent("stop-root-tail"), "no next root statement after owner stop");
+    assert!(completion.watcher_joined);
+    let workers = completion.workers.expect("controlled Rust owner owns its worker pool");
+    assert!(workers.joined > 0);
+    assert_eq!(workers.panicked, 0);
 }
