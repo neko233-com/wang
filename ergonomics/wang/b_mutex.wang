@@ -6,7 +6,7 @@ import sync;
 
 fn worker(mutex_h: int64, counter_h: int64, ch: Channel<int>) {
     var i: int64 = 0;
-    while i < 1000 {
+    while (i < 1000) {
         Sys.SyncMutexLock(mutex_h, 1000);
         Sys.SyncAtomI64Add(counter_h, 1, "seq_cst");
         Sys.SyncMutexUnlock(mutex_h);
@@ -20,12 +20,12 @@ fn main() {
     let counter = sync.atomic_i64(0);
     let ch: Channel<int> = Channel.Create(4);
     var k: int64 = 0;
-    while k < 4 {
+    while (k < 4) {
         Task.Launch(worker, mtx.handle, counter.handle, ch);
         k += 1;
     }
     k = 0;
-    while k < 4 {
+    while (k < 4) {
         ch.Receive();
         k += 1;
     }

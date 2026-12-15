@@ -12,7 +12,7 @@ fn main() {
     let a = os.args();
     Io.Println("argc={a.Len()}");
     var i: int64 = 0;
-    while i < a.Len() {
+    while (i < a.Len()) {
         Io.Println("argv[{i}]={a.Get(i as int32)}");
         i += 1;
     }

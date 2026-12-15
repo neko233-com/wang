@@ -51,7 +51,7 @@ fn exercise(emit: bool) {
     AssertEq(correction(delta), -2147483648);
     AssertEq(one_boolean(boolean_only), 0);
     AssertEq(physics.Trace(), 123123);
-    if emit {
+    if (emit) {
         Io.Println(ground_code(pending));
         Io.Println(ground_code(off));
         Io.Println(ground_code(on));

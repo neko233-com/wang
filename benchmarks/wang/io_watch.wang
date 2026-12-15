@@ -13,7 +13,7 @@ fn main() {
     var rounds: int64 = 10000;
     var i: int64 = 0;
     let t0 = Time.NowMs();
-    while i < rounds {
+    while (i < rounds) {
         let result = iof.watch_poll(path, prev);
         prev = Json.Get(result, "current");
         i += 1;

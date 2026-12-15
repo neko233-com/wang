@@ -10,10 +10,10 @@ fn handle(req: string) -> string {
 }
 
 fn main() {
-    if listener == 0 {
+    if (listener == 0) {
         listener = Net.TcpListen("127.0.0.1:18101");
     }
-    while true {
+    while (true) {
         let conn = Net.TcpAccept(listener);
         let req = Net.TcpRecv(conn, 4096);
         let resp = handle(req);

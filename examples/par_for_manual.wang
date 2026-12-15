@@ -8,7 +8,7 @@ import os;
 fn chunk_worker(lo: int64, hi: int64, ch: Channel<int>) {
     var acc: int64 = 0;
     var i: int64 = lo;
-    while i < hi {
+    while (i < hi) {
         acc += i;
         i += 1;
     }
@@ -24,7 +24,7 @@ fn main() {
     var s0: int64 = os.now_ms();
     var serial: int64 = 0;
     var i: int64 = 0;
-    while i < n {
+    while (i < n) {
         serial += i;
         i += 1;
     }
@@ -34,13 +34,13 @@ fn main() {
     let ch: Channel<int> = Channel.Create(8);
     var p0: int64 = os.now_ms();
     var k: int64 = 0;
-    while k < w {
+    while (k < w) {
         let t: Task = Task.Launch(chunk_worker, k * chunk, (k + 1) * chunk, ch);
         k += 1;
     }
     var total: int64 = 0;
     k = 0;
-    while k < w {
+    while (k < w) {
         total += ch.Receive();
         k += 1;
     }

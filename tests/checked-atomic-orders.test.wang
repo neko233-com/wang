@@ -27,11 +27,11 @@ fn all_five_orders_apply_only_to_legal_operations() {
     let b = int_value(Sys.SyncAtomBoolNew(false));
     let orders: [string] = ["relaxed", "acquire", "release", "acq_rel", "seq_cst"];
     var i: int = 0;
-    while i < 5 {
+    while (i < 5) {
         let order = orders[i];
         let load_a = Sys.SyncAtomI64Load(a, order);
         let load_b = Sys.SyncAtomBoolLoad(b, order);
-        if order == "release" || order == "acq_rel" {
+        if (order == "release" || order == "acq_rel") {
             reject(load_a, "load");
             reject(load_b, "load");
         } else {
@@ -41,7 +41,7 @@ fn all_five_orders_apply_only_to_legal_operations() {
 
         let store_a = Sys.SyncAtomI64Store(a, 9, order);
         let store_b = Sys.SyncAtomBoolStore(b, true, order);
-        if order == "acquire" || order == "acq_rel" {
+        if (order == "acquire" || order == "acq_rel") {
             reject(store_a, "store");
             reject(store_b, "store");
             AssertEq(int_value(Sys.SyncAtomI64Load(a, "seq_cst")), 7);
@@ -112,8 +112,8 @@ fn unknown_order_is_not_a_silent_seq_cst_fallback() {
 
 fn wait_for_signal(handle: int64, value: bool) -> bool {
     var tries: int = 0;
-    while tries < 1000 {
-        if bool_value(Sys.SyncAtomBoolLoad(handle, "acquire")) == value {
+    while (tries < 1000) {
+        if (bool_value(Sys.SyncAtomBoolLoad(handle, "acquire")) == value) {
             return true;
         }
         Time.SleepMs(1);
@@ -124,12 +124,12 @@ fn wait_for_signal(handle: int64, value: bool) -> bool {
 
 fn publish(data: int64, ready: int64) {
     var i: int64 = 1;
-    while i <= 16 {
-        if !wait_for_signal(ready, false) {
+    while (i <= 16) {
+        if (!wait_for_signal(ready, false)) {
             return;
         }
         Assert(ok(Sys.SyncAtomI64Store(data, i * 37, "relaxed")));
-        if i % 2 == 0 {
+        if (i % 2 == 0) {
             AssertEq(bool_value(Sys.SyncAtomBoolCas(ready, false, true, "acq_rel")), true);
         } else {
             Assert(ok(Sys.SyncAtomBoolStore(ready, true, "release")));
@@ -144,7 +144,7 @@ fn acquire_observes_concurrent_release_before_join() {
     let ready = int_value(Sys.SyncAtomBoolNew(false));
     let sender = Task.Launch(publish, data, ready);
     var i: int64 = 1;
-    while i <= 16 {
+    while (i <= 16) {
         Assert(wait_for_signal(ready, true));
         AssertEq(int_value(Sys.SyncAtomI64Load(data, "relaxed")), i * 37);
         Assert(ok(Sys.SyncAtomBoolStore(ready, false, "release")));

@@ -24,7 +24,7 @@ emit: bool
     let above = Simd.LessFloat32(high, raised);
     Assert(below == Simd.Int32x4(-1, 0, 0, 0));
     Assert(above == Simd.Int32x4(0, 0, 0, -1));
-    if emit {
+    if (emit) {
         Io.Println(below);
         Io.Println(above);
     }
@@ -63,7 +63,7 @@ fn exercise(emit: bool) {
     Simd.Float32x4(0.0, neg_inf, -6.0, -9.0)
     );
     assert_bits(selected, 0x80000000, 0xff800000, 0x40c00000, 0x41100000);
-    if emit {
+    if (emit) {
         Io.Println(Math.Float32ToBits(Simd.LaneFloat32(clipped, 0)));
         Io.Println(Math.Float32ToBits(Simd.LaneFloat32(clipped, 1)));
         Io.Println(Math.Float32ToBits(Simd.LaneFloat32(clipped, 2)));

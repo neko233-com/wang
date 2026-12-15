@@ -35,7 +35,7 @@ fn compound_worker(out: Channel<int>, divisor: uint64) {
 
 fn float_worker(out: Channel<int>, zero: float64) {
     let lhs = marker_float(out, 1, zero / zero);
-    if lhs >= marker_float(out, 2, 3.0) {
+    if (lhs >= marker_float(out, 2, 3.0)) {
         out.Send(3);
     }
     out.Send(4);

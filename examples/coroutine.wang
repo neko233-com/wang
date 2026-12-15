@@ -1,6 +1,6 @@
 fn worker(id: int, rounds: int) {
     var i = 0;
-    while i < rounds {
+    while (i < rounds) {
         Io.Println("worker {id} tick {i}");
         Time.SleepMs(20);
         i += 1;

@@ -10,7 +10,7 @@ fn main() {
 
     var seg: string = "";
     var k: int64 = 0;
-    while k < 1024 {
+    while (k < 1024) {
         seg += "x";
         k += 1;
     }
@@ -26,7 +26,7 @@ fn main() {
     let w1 = iof.open(path, "w");
     var t0 = Time.NowMs();
     var i: int64 = 0;
-    while i < rounds {
+    while (i < rounds) {
         iof.writev(w1, buffers);
         i += 1;
     }
@@ -37,7 +37,7 @@ fn main() {
     let w2 = iof.open(path, "w");
     t0 = Time.NowMs();
     i = 0;
-    while i < rounds {
+    while (i < rounds) {
         iof.write(w2, seg);
         iof.write(w2, seg);
         iof.write(w2, seg);

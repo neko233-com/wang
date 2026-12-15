@@ -16,7 +16,7 @@ fn row(codec: baseenc.Codec, tag: string, data: bytes, expected: string) {
     framed[1] = 45;
     framed[n + 2] = 255;
     var i: int32 = 0;
-    while i < n {
+    while (i < n) {
         framed[i + 2] = data[i] as int32;
         i += 1;
     }
@@ -35,7 +35,7 @@ fn row(codec: baseenc.Codec, tag: string, data: bytes, expected: string) {
     AssertEq(decoded.code, "");
     AssertEq(decoded.at, -1);
     AssertEq(decoded.data.Len(), n);
-    if n == 256 {
+    if (n == 256) {
         failure(codec.decode_window(source, 2, expected.Len(), 255), "limit_exceeded", -1);
         failure(codec.decode_window(source, 2, expected.Len(), -1), "invalid_limit", -1);
         failure(codec.decode_window(source, 2, source.Len() - 1, n), "invalid_window", -1);
@@ -45,12 +45,12 @@ fn row(codec: baseenc.Codec, tag: string, data: bytes, expected: string) {
         AssertEq(past.text, "");
     }
     i = 0;
-    while i < n {
+    while (i < n) {
         AssertEq(decoded.data[i], data[i]);
         AssertEq(framed[i + 2], data[i]);
         i += 1;
     }
-    if n > 0 {
+    if (n > 0) {
         decoded.data[0] = 125;
     }
     AssertEq(framed[0], 87);
@@ -84,7 +84,7 @@ fn spellings() {
     sample[3] = 128;
     sample[4] = 127;
     var i: int32 = 5;
-    while i < 15 {
+    while (i < 15) {
         sample[i] = 65 + i - 5;
         i += 1;
     }
@@ -106,7 +106,7 @@ fn spellings() {
 
     let octets = Bytes.New(256);
     i = 0;
-    while i < 256 {
+    while (i < 256) {
         octets[i] = i;
         i += 1;
     }
