@@ -7,5 +7,5 @@
 
 ## 2. Focused validation
 
-- [ ] 2.1 Run only `cargo test --locked --offline -j 2 -p wang-core --lib interp::verified::tests:: -- --test-threads=1` on Windows and record the exact source and artifact.
-- [ ] 2.2 Validate `verify-memory-hot-sessions` and `hot-reload-modules --type spec` with local OpenSpec strict.
+- [x] 2.1 Run only `cargo test --locked --offline -j 2 -p wang-core --lib interp::verified::tests:: -- --test-threads=1` on Windows and record the exact source and artifact.
+- [x] 2.2 Validate `verify-memory-hot-sessions` and `hot-reload-modules --type spec` with local OpenSpec strict.
