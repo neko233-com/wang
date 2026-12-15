@@ -46,6 +46,7 @@ impl FieldDefault {
 #[derive(Debug)]
 pub enum ConstructorError {
     UnknownClass(String),
+    AmbiguousClass(String),
     ValueStruct,
     GenericClass(String),
     RequiredField {
@@ -59,6 +60,9 @@ impl fmt::Display for ConstructorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownClass(name) => write!(f, "unknown type `{name}`"),
+            Self::AmbiguousClass(name) => write!(
+                f, "ambiguous class name `{name}` in Reflect.New; construct the class explicitly using its import alias"
+            ),
             Self::ValueStruct => write!(f, "Reflect.New cannot construct a value struct"),
             Self::GenericClass(name) => {
                 write!(f, "Reflect.New requires a concrete class; use explicit construction for `{name}`")
@@ -79,22 +83,24 @@ impl<'a> DefaultConstructor<'a> {
         target: &str,
         definitions: impl Iterator<Item = &'a StructDef> + Clone,
     ) -> Result<Self, ConstructorError> {
-        // The reflection class table was sorted by the checked declaration key.
-        // Preserve that choice rather than depending on HashMap iteration order.
-        let definition = definitions
+        // Match the class table's declarations, not its incidental sort order.
+        // An instantiated template is not a second source declaration.
+        let mut classes = definitions
             .clone()
-            .filter(|def| !def.is_value && def.generic_instance.is_none() && def.name == target)
-            .min_by(|a, b| a.key.cmp(&b.key))
-            .ok_or_else(|| {
-                if definitions
-                    .into_iter()
-                    .any(|def| def.is_value && def.name == target)
-                {
-                    ConstructorError::ValueStruct
-                } else {
-                    ConstructorError::UnknownClass(target.into())
-                }
-            })?;
+            .filter(|def| !def.is_value && def.generic_instance.is_none() && def.name == target);
+        let definition = classes.next().ok_or_else(|| {
+            if definitions
+                .into_iter()
+                .any(|def| def.is_value && def.name == target)
+            {
+                ConstructorError::ValueStruct
+            } else {
+                ConstructorError::UnknownClass(target.into())
+            }
+        })?;
+        if classes.any(|other| other.key != definition.key) {
+            return Err(ConstructorError::AmbiguousClass(target.into()));
+        }
         if !definition.type_params.is_empty() {
             return Err(ConstructorError::GenericClass(target.into()));
         }
