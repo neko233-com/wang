@@ -1,0 +1,25 @@
+import soa;
+import soa_float;
+
+fn make(rows: int32) -> soa.Float32Column {
+    return soa.float32_column(rows);
+}
+
+fn write_samples(column: soa.Float32Column) {
+    column.set(0, 1.5);
+    column.set(column.rows / 2, -12.5);
+    column.set(column.rows - 1, Math.Float32FromBits(2147483648));
+}
+
+fn read_samples(column: soa.Float32Column) {
+    AssertEq(Math.Float32ToBits(column.get(0)), 1069547520 as uint32);
+    AssertEq(Math.Float32ToBits(column.get(column.rows / 2)), 3242721280 as uint32);
+    AssertEq(Math.Float32ToBits(column.get(column.rows - 1)), 2147483648 as uint32);
+}
+
+fn main() {
+    let column = make(1000000);
+    AssertEq(column.data.Len(), 4000000);
+    write_samples(column);
+    read_samples(column);
+}
