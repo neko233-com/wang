@@ -10,12 +10,12 @@ use std::sync::Arc;
 use crate::driver::Build;
 
 use crate::ast::{AnnoArg, AnnoValue, Annotation};
-use crate::checker::{self, CheckedModule, CheckedProject};
+use crate::checker::{self, CheckedModule, CheckedProject, FnDef};
 use crate::hot_schema::valid_id;
 use crate::loader::{self, IdentityInputs};
 use crate::manifest::{
     identity_lock::{self, LockedGit},
-    Project,
+    Manifest, Project,
 };
 use crate::source::{Diagnostic, Span};
 
@@ -92,6 +92,25 @@ fn package(
     if package != root && git.is_none() {
         return Err("path dependency has no immutable Git lock identity".into());
     }
+    package_identity(manifest, git.map(|pin| LockedSource {
+        pin,
+        root: package,
+        relative,
+        bytes: module.source.text.as_bytes(),
+    }))
+}
+
+struct LockedSource<'a> {
+    pin: &'a LockedGit,
+    root: &'a Path,
+    relative: &'a str,
+    bytes: &'a [u8],
+}
+
+fn package_identity(
+    manifest: &Manifest,
+    source: Option<LockedSource<'_>>,
+) -> Result<PackageIdentity, String> {
     let namespace = manifest
         .package
         .stable_id
@@ -107,9 +126,12 @@ fn package(
     {
         return Err("package version is not a portable version token".into());
     }
-    if let Some(pin) = git {
-        identity_lock::verify_file(package, pin, relative, module.source.text.as_bytes())?;
-    }
+    let git = if let Some(source) = source {
+        identity_lock::verify_file(source.root, source.pin, source.relative, source.bytes)?;
+        Some(source.pin)
+    } else {
+        None
+    };
     let (origin, commit) = git.map_or(("", ""), |g| (g.origin.as_str(), g.commit.as_str()));
     let package_id = identity(
         b"WANG-PACKAGE\x01",
@@ -126,6 +148,7 @@ fn package(
 }
 
 struct Decl<'a> {
+    function: Option<&'a FnDef>,
     kind: &'static str,
     name: &'a str,
     module: usize,
@@ -137,6 +160,7 @@ fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
     let mut result = Vec::new();
     for def in project.structs.values().filter(|def| def.generic_instance.is_none()) {
         result.push(Decl {
+            function: None,
             kind: if def.is_value { "struct" } else { "class" },
             name: &def.name,
             module: def.module,
@@ -145,6 +169,7 @@ fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
         });
         for (name, _, annotations) in &def.fields {
             result.push(Decl {
+                function: None,
                 kind: "field",
                 name,
                 module: def.module,
@@ -156,6 +181,7 @@ fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
     for def in project.functions.values().filter(|def| def.generic_instance.is_none()) {
         let top_level = def.key == format!("m{}::{}", def.module, def.name);
         result.push(Decl {
+            function: Some(def),
             kind: "fn",
             name: &def.name,
             module: def.module,
@@ -165,6 +191,7 @@ fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
     }
     for def in project.interfaces.values() {
         result.push(Decl {
+            function: None,
             kind: "interface",
             name: &def.name,
             module: def.module,
@@ -173,6 +200,7 @@ fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
         });
         for method in &def.methods {
             result.push(Decl {
+                function: None,
                 kind: "method",
                 name: &method.name,
                 module: method.module,
@@ -183,6 +211,7 @@ fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
     }
     for def in project.enums.values() {
         result.push(Decl {
+            function: None,
             kind: "enum",
             name: &def.name,
             module: def.module,
@@ -192,6 +221,7 @@ fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
     }
     for def in project.globals.values() {
         result.push(Decl {
+            function: None,
             kind: "global",
             name: &def.name,
             module: def.module,
@@ -300,7 +330,33 @@ pub(crate) fn check_source(
 }
 
 pub(crate) fn collect(source: &IdentitySource) -> Result<Vec<StableSymbol>, Vec<Diagnostic>> {
-    let checked = &source.build.program;
+    collect_checked(&source.build.program, |module| source.location(module), |_, _| {})
+}
+
+// This internal index is local to a caller-trusted closed snapshot. It is
+// neither an IdentitySource nor evidence for a disk or archive query.
+pub(crate) fn snapshot_exports<'a>(
+    checked: &'a CheckedProject,
+    manifest: &Manifest,
+) -> Result<(String, BTreeMap<String, &'a FnDef>), Vec<Diagnostic>> {
+    let pkg = package_identity(manifest, None)
+        .map_err(|reason| vec![Diagnostic::error_code(None, Span::default(), INVALID, reason)])?;
+    let mut functions = BTreeMap::new();
+    collect_checked(
+        checked,
+        |module| Ok((pkg.clone(), module.path.clone())),
+        |id, def| {
+            functions.insert(id.to_owned(), def);
+        },
+    )?;
+    Ok((pkg.package_id, functions))
+}
+
+fn collect_checked<'a>(
+    checked: &'a CheckedProject,
+    location: impl Fn(&CheckedModule) -> Result<(PackageIdentity, String), String>,
+    mut bind: impl FnMut(&str, &'a FnDef),
+) -> Result<Vec<StableSymbol>, Vec<Diagnostic>> {
     let mut decls = declarations(checked);
     decls.sort_by_key(|d| {
         (
@@ -331,7 +387,7 @@ pub(crate) fn collect(source: &IdentitySource) -> Result<Vec<StableSymbol>, Vec<
         };
         let resolved = locations
             .entry(decl.module)
-            .or_insert_with(|| source.location(module));
+            .or_insert_with(|| location(module));
         let (pkg, relative) = match resolved {
             Ok(value) => value,
             Err(reason) => {
@@ -360,6 +416,9 @@ pub(crate) fn collect(source: &IdentitySource) -> Result<Vec<StableSymbol>, Vec<
         if identifiers.contains_key(&iid) {
             errors.push(diag(span, "stable symbol identity collision".to_string()));
             continue;
+        }
+        if let Some(def) = decl.function {
+            bind(&iid, def);
         }
         identifiers.insert(
             iid.clone(),

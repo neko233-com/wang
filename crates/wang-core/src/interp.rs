@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 mod register;
 mod packed_local;
 mod owned_record;
+pub mod verified;
 
 use crate::analysis::AnalysisSink;
 use crate::builtins::TaskCancellation;
