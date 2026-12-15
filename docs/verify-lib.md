@@ -1,0 +1,45 @@
+# 普通 .wanglib 归档：从当前源码复现字节
+
+`wang verify-lib` 回答一个问题：**如果用这份编译器和现在的本地源码，普通归档的字节还会完全相同吗？** 它不会修改旧包，不启动 Wang 程序，也不需要为项目先补 `stable_id`。可以在替换或回滚前保存一份报告。
+
+## 用法
+
+从仓库根目录执行（PowerShell 7）。下面只有第一步生成新文件；若已有归档，直接从第二步开始。
+
+```pwsh
+$dir = Join-Path ([IO.Path]::GetTempPath()) ("wang-repro-" + [guid]::NewGuid())
+$lib = Join-Path $dir reader.wanglib
+wang build-lib tools/test-plan -o $lib
+if ($LASTEXITCODE) { throw 'package failed' }
+
+wang verify-lib $lib --source tools/test-plan
+$raw = wang verify-lib $lib --source tools/test-plan --json
+$status = $LASTEXITCODE
+$report = $raw | ConvertFrom-Json
+if ($report.format -ne 'wang-verify-lib/1') { throw 'missing verification report' }
+switch ($status) {
+    0 { $report.evidence.candidate.sha256 }
+    1 { $report.evidence.inputs; throw "different at byte $($report.evidence.first_difference)" }
+    2 { throw $report.error }
+    default { throw "verification failed: $status" }
+}
+```
+
+- `--source` 必须明确指定可信的项目目录或 `.wang` 入口。请使用与打包时相同的入口；裸文件按正式工程发现规则继承最近的清单。
+- `--target` 是**期望**的 `build-lib` 目标，默认 `server`，也接受 `android`、`ios`。只比较产物，不是设备验收。若产物来自 `wang build --mode lib --profile <名字>`，核对时传同一 `--profile`，仅限 server。
+- 支持相对文件、内嵌库和本地 path 依赖。沿实际导入逐级检查清单及现有锁；遇到非纯 path 的外部包即报 `E_VERIFY_NONLOCAL`，即使已经缓存也不尝试 Git。这表示**未核验**，不是判定旧包损坏。声明但未导入的包不加入结果。
+- 不运行 `before`、`after`、`on_fail`；若有代码生成，先准备好可信的生成结果再核对。不会联网取包、修复缓存、写锁、更新源码归档或生成配套清单。请使用本地、稳定的文件树；不会隔离远程文件系统挂载，也不会锁定所有输入并发写入。
+
+## 读报告
+
+命令行参数成功解析后，`--json` 输出一个 `wang-verify-lib/1` 文档。检查格式、`ok` 和进程退出码；参数语法错误由 CLI 自身处理，不保证产生报告。
+
+| 退出码 | status | 含义 |
+|---|---|---|
+| 0 | `match` | `ok=true`，本次观察到的完整字节相等 |
+| 1 | `different` | `ok=false`，已比较，首个差异从 0 计；一份是另一份前缀时指向短者末尾 |
+| 2 | `unverified` | `ok=false`，参考源码、锁、选项、依赖或文件有问题；`error` 说明原因，`evidence=null` |
+
+前两种结果的 `evidence` 包含 `expected` 和 `candidate` 的字节数及小写 SHA-256、`first_difference`（相同为 null）、**本次参考源码**的包名、版本、编译器版本、目标、ABI、入口，以及按归档相对名排序的 `inputs[].name/sha256`。这些名字不是可打开的路径或永久身份。两个时点的参考清单可定位哪份源码改变；清单相同但字节不同时，继续检查编译器版本、目标、包元数据和有效模块策略。
+
+候选只按普通文件读取，不解析其内容。字节不同不表明它无法加载，字节相等也不代表签名、发布许可、热迁移、配套 `.pack.json` 或启动检查通过。只比较普通编码实际包含的内容，不对所有配置、钩子或锁文件的原文作身份承诺。带 `--provenance` 的归档应改用[来源核验](archive-provenance.md)，不能把这一命令当作身份认证。

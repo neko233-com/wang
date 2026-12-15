@@ -25,6 +25,7 @@ mod inspect;
 mod native_test;
 mod run_diagnostics;
 mod test_list;
+mod verify_lib;
 mod retention;
 mod script;
 mod workspace_output;
@@ -180,6 +181,8 @@ enum Command {
         #[arg(long)]
         provenance: bool,
     },
+    /// Compare ordinary .wanglib bytes against a fresh local-only check; no hooks or execution.
+    VerifyLib(verify_lib::Options),
     /// Build with Cranelift or generate an experimental WebAssembly bundle.
     Build {
         #[arg(default_value = ".")]
@@ -459,6 +462,7 @@ fn main() {
             &prune,
             profile.as_deref(),
         ),
+        Command::VerifyLib(options) => exit(verify_lib::run(options)),
         Command::BuildLib { path, out, target, provenance } => {
             cmd_build_lib(&path, out.as_deref(), &target, provenance)
         }
