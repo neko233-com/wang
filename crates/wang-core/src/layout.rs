@@ -23,6 +23,12 @@ pub enum ValueFieldKind {
     FixedArray(FixedFieldArray),
     UInt32,
     UInt64,
+    /// Logical member only. Never copy this lane as plain bits.
+    OwnedArcI64,
+}
+
+pub(crate) fn arc_i64(ty: &Type) -> bool {
+    matches!(ty, Type::Arc(payload) if **payload == Type::Int(IntTy::I64))
 }
 
 /// A proved interval within the private four-word carrier. Its range is not a
@@ -52,6 +58,7 @@ impl ValueSlot {
             (ValueFieldKind::UInt64, Type::UInt(UIntTy::U64)) => {
                 self.start % 2 == 0 && self.words().len() == 2
             }
+            (ValueFieldKind::OwnedArcI64, _) => self.words() == (2..4) && arc_i64(ty),
             (ValueFieldKind::Record, Type::Struct(_)) => true,
             _ => false,
         }
@@ -192,6 +199,14 @@ fn resolve<'a>(
             Type::Int(IntTy::I32) => (ValueFieldKind::Int32, WORD_BYTES, WORD_BYTES, None),
             Type::UInt(UIntTy::U32) => (ValueFieldKind::UInt32, WORD_BYTES, WORD_BYTES, None),
             Type::UInt(UIntTy::U64) => (ValueFieldKind::UInt64, 8, 8, None),
+            ty if arc_i64(ty)
+                && !def.is_pub
+                && def.type_params.is_empty()
+                && def.generic_instance.is_none()
+                && matches!(def.fields.as_slice(), [(_, Type::UInt(UIntTy::U32), _), _]) =>
+            {
+                (ValueFieldKind::OwnedArcI64, 8, 8, None)
+            }
             Type::Float(FloatTy::F32) => (ValueFieldKind::Float32, WORD_BYTES, WORD_BYTES, None),
             Type::FixedFieldArray(shape) => (
                 ValueFieldKind::FixedArray(*shape),
@@ -202,6 +217,9 @@ fn resolve<'a>(
             Type::Struct(key) if project.structs.get(key).is_some_and(|d| d.is_value) => {
                 let child = resolve(project, &project.structs[key], path)?;
                 nested_pod = Some(child.is_pod());
+                if nested_pod != Some(true) {
+                    return Err(format!("field {name} cannot embed an owning record"));
+                }
                 (
                     ValueFieldKind::Record,
                     child.size,

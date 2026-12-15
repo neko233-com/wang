@@ -499,6 +499,7 @@ pub struct CheckedProject {
     pub structs: HashMap<String, StructDef>,
     pub(crate) value_layouts: HashMap<String, crate::layout::ValueLayout>,
     pub(crate) packed_records: crate::ir::PackedRecords,
+    pub(crate) owned_records: crate::ir::OwnedRecords,
     pub interfaces: HashMap<String, InterfaceDef>,
     pub enums: HashMap<String, EnumDef>,
     pub globals: HashMap<String, GlobalDef>,
@@ -743,6 +744,7 @@ pub(crate) fn check_with_watch_bodies(
             ));
         }
     }
+    project.owned_records = crate::ir::check_owned_records(&project)?;
     diagnostics.extend(crate::hot_schema::check(&project));
     diagnostics.extend(crate::effects::check(&project));
     match crate::ir::check_required_const_eval(&project) {
@@ -1180,6 +1182,7 @@ impl Checker {
                 && !matches!(&ty, Type::Int(IntTy::I32) | Type::UInt(UIntTy::U32 | UIntTy::U64)
                     | Type::Float(FloatTy::F32) | Type::FixedFieldArray(_))
                 && !self.is_record(&ty)
+                && !crate::layout::arc_i64(&ty)
             {
                 self.error_code(module, field.span, "E_VALUE_LAYOUT",
                     "value struct fields must be `int32`, `uint32`, `float32`, an inline array of those, `uint64` or a value struct");
@@ -1791,6 +1794,7 @@ impl Checker {
             structs: self.structs.clone(),
             value_layouts: HashMap::new(),
             packed_records: self.packed_records.clone(),
+            owned_records: Default::default(),
             interfaces: self.interfaces.clone(),
             enums: self.enums.clone(),
             globals: self.globals.clone(),
