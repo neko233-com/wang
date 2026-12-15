@@ -1,0 +1,34 @@
+fn peer(started: Channel<bool>, release: Channel<bool>) {
+    started.Send(true);
+    Assert(release.Receive());
+}
+
+fn join_and_report(task: Task, output: Channel<bool>) {
+    let joined = task.Join();
+    output.Send(joined);
+}
+
+fn unrelated(marker: Channel<int64>, release: Channel<bool>) {
+    marker.Send(17);
+    release.Send(true);
+}
+
+fn main() {
+    let started: Channel<bool> = Channel.Create(1);
+    let release: Channel<bool> = Channel.Create(1);
+    let report: Channel<bool> = Channel.Create(1);
+    let marker: Channel<int64> = Channel.Create(1);
+
+    let target = Task.Launch(peer, started, release);
+    Assert(started.Receive());
+    let observer = Task.Launch(join_and_report, target, report);
+    let independent = Task.Launch(unrelated, marker, release);
+
+    AssertEq(marker.Receive(), 17);
+    Assert(report.Receive());
+    Assert(target.Join());
+    Assert(observer.Join());
+    Assert(independent.Join());
+    AssertEq(report.Len(), 0);
+    Io.Println("join-witness: 17 true");
+}

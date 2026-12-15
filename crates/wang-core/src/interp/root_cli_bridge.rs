@@ -31,11 +31,32 @@ impl Vm<StdHost> {
         allowed_modules: Option<&BTreeSet<String>>,
         args: Vec<String>,
     ) -> Result<i32, FreshCliFailure> {
+        Self::run_fresh_cli_inner(
+            project, allowed_modules, args,
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            None,
+        )
+    }
+
+    fn run_fresh_cli_inner(
+        project: Arc<CheckedProject>,
+        allowed_modules: Option<&BTreeSet<String>>,
+        args: Vec<String>,
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        join_witness: Option<&mut Option<Arc<Ledger>>>,
+    ) -> Result<i32, FreshCliFailure> {
         let mut vm = load_fresh(&project, allowed_modules, args)?;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             vm = match (FreshCli { vm, project: &project }).arm() {
-                Ok(root) => return root.invoke().finish(ROOT_ERROR_GRACE),
+                Ok(root) => {
+                    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                    let root = match join_witness {
+                        Some(receipt) => root.with_join_witness(receipt),
+                        None => root,
+                    };
+                    return root.invoke().finish(ROOT_ERROR_GRACE);
+                }
                 Err(fresh) => fresh.vm,
             };
         }
@@ -111,6 +132,17 @@ struct Root<'p, State> {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 impl<'p> Root<'p, &'p FnDef> {
+    #[cfg(test)]
+    fn with_join_witness(mut self, receipt: &mut Option<Arc<Ledger>>) -> Self {
+        // Arm and load through the same gate as the stock CLI before adding
+        // either fixture input. No alternate authority or executable path.
+        let owner = self.vm.ordinary_owner.as_ref().expect("fresh CLI root");
+        *receipt = Some(owner.enable_join_fixture());
+        let queue = crate::scheduler::OwnedScheduler::new(2, self.vm.fs_grants.clone());
+        self.vm.scheduler = Some(crate::scheduler::SchedulerBinding::Owned(queue));
+        self
+    }
+
     fn invoke(mut self) -> Root<'p, Result<Value, RuntimeError>> {
         let outcome = self.vm.invoke_main(self.state, PublicationPhase::OneShotMain);
         self.vm.ordinary_owner = None;
