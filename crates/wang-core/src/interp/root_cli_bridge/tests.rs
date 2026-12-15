@@ -507,6 +507,7 @@ fn quiet_fresh_root_error_joins_its_ordinary_worker_pool() {
 fn fresh_ordinary_receive_rearms_without_a_worker_and_cancels_without_dequeue() {
     use crate::builtins::{cancel_resume_probe, ordinary_receive, TaskOutcome};
     use crate::scheduler::ordinary_ownership::{receive::Claim, Event, Origin, Route};
+    use crate::Span;
     use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
     use std::time::Instant;
 
