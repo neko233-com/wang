@@ -6,8 +6,12 @@ class Fixed {
     places: int32;
 }
 
+fn places_valid(places: int32) -> bool {
+    return places >= 0 && places <= 1000000;
+}
+
 fn check_places(places: int32) {
-    if (places < 0 || places > 1000000) { Panic("decimal: places outside 0..1000000"); }
+    if (!places_valid(places)) { Panic("decimal: places outside 0..1000000"); }
 }
 
 // A negative return denotes malformed input. Byte offsets and character
@@ -37,7 +41,7 @@ fn scan(s: string) -> int32 {
 
 pub fn is_valid(s: string) -> bool {
     let places = scan(s);
-    return places >= 0 && places <= 1000000;
+    return places_valid(places);
 }
 
 fn parse(s: string) -> Fixed {
@@ -168,11 +172,14 @@ pub fn pow(s: string, exponent: int32) -> string {
     return render(bigint.pow(n.coefficient, exponent as int64), n.places * exponent, false);
 }
 
+fn mode_valid(mode: string) -> bool {
+    return mode == "exact" || mode == "toward_zero" || mode == "away_zero"
+        || mode == "floor" || mode == "ceiling"
+        || mode == "half_up" || mode == "half_down" || mode == "half_even";
+}
+
 fn check_mode(mode: string) {
-    if (mode == "exact" || mode == "toward_zero" || mode == "away_zero") { return; }
-    if (mode == "floor" || mode == "ceiling") { return; }
-    if (mode == "half_up" || mode == "half_down" || mode == "half_even") { return; }
-    Panic("decimal: unknown rounding mode");
+    if (!mode_valid(mode)) { Panic("decimal: unknown rounding mode"); }
 }
 
 // q, r and divisor are magnitudes. The sign must come from the inputs,
@@ -211,6 +218,82 @@ pub fn divide(a: string, b: string, places: int32, mode: string) -> string {
     return render(q, places, true);
 }
 
+// Classify a nonzero discarded suffix against half of one output unit.
+fn cut_increments(q: string, midpoint: int32, negative: bool, mode: string) -> bool {
+    if (mode == "toward_zero") { return false; }
+    if (mode == "away_zero") { return true; }
+    if (mode == "floor") { return negative; }
+    if (mode == "ceiling") { return !negative; }
+    if (midpoint != 0) { return midpoint > 0; }
+    if (mode == "half_up") { return true; }
+    if (mode == "half_down") { return false; }
+    return "13579".Contains(q.Substr(q.Len() - 1, 1));
+}
+
+// The caller checked both scales and mode and supplied a normalized signed
+// ASCII coefficient. A valid fixed-scale rendering is never empty.
+fn round_coefficient(coefficient: string, original_places: int32, places: int32, mode: string) -> string {
+    if (coefficient == "0") { return render("0", places, true); }
+    if (original_places <= places) {
+        return render(extend(coefficient, places - original_places), places, true);
+    }
+
+    let negative = coefficient.StartsWith("-");
+    var magnitude = coefficient;
+    if (negative) { magnitude = coefficient.Substr(1, coefficient.Len() - 1); }
+    let keep = magnitude.Len() - (original_places - places);
+    var q = "0";
+    var discarded = true;
+    var midpoint: int32 = -1;
+    if (keep >= 0) {
+        if (keep > 0) { q = magnitude.Substr(0, keep); }
+        let bytes = Bytes.FromString(magnitude);
+        // At least one place is removed, so keep is strictly below Len().
+        let lead = bytes[keep] as int32;
+        var i = keep + 1;
+        while (i < bytes.Len() && bytes[i] == 48) { i += 1; }
+        let sticky = i < bytes.Len();
+        discarded = lead != 48 || sticky;
+        if (lead == 53 && !sticky) { midpoint = 0; }
+        if (lead > 53 || (lead == 53 && sticky)) { midpoint = 1; }
+    }
+    // With keep < 0 the first discarded digit is implicit zero and the
+    // known nonzero coefficient is below the midpoint.
+    if (discarded) {
+        if (mode == "exact") { return ""; }
+        if (cut_increments(q, midpoint, negative, mode)) { q = bigint.add(q, "1"); }
+    }
+    if (negative && q != "0") { q = "-" + q; }
+    return render(q, places, true);
+}
+
 pub fn round(s: string, places: int32, mode: string) -> string {
-    return divide(s, "1", places, mode);
+    check_places(places);
+    check_mode(mode);
+    let n = parse(s);
+    let rounded = round_coefficient(n.coefficient, n.places, places, mode);
+    if (rounded == "") { Panic("decimal: rounding required"); }
+    return rounded;
+}
+
+pub class Rounded {
+    ok: bool;
+    code: string;
+    value: string;
+}
+
+fn round_error(code: string) -> Rounded {
+    return new Rounded { ok: false, code: code, value: "" };
+}
+
+pub fn try_round(s: string, places: int32, mode: string) -> Rounded {
+    if (!places_valid(places)) { return round_error("invalid_places"); }
+    if (!mode_valid(mode)) { return round_error("invalid_mode"); }
+    let original_places = scan(s);
+    if (original_places < 0) { return round_error("invalid_number"); }
+    if (!places_valid(original_places)) { return round_error("source_places_out_of_range"); }
+    let coefficient = bigint.normalize(s.Replace(".", ""));
+    let rounded = round_coefficient(coefficient, original_places, places, mode);
+    if (rounded == "") { return round_error("rounding_required"); }
+    return new Rounded { ok: true, code: "", value: rounded };
 }

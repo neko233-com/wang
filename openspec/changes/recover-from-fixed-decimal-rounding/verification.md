@@ -1,0 +1,5 @@
+# Verification plan
+
+No program, compiler, or spec validator has run for this change yet. Use the one healthy fixture tests/checked-decimal-rounding.test.wang on source, an isolated source-free ABI 2 archive and a real default Win64 PE. All eight modes check independent expected strings and compare the two round entries against legacy general divide(s, "1", places, mode) only for valid, exact or otherwise admissible cases. Failure cases call only the new recovered-return API. No invalid legacy operation runs.
+
+The 156-byte LF-only oracle has 15 lines and SHA256 83F96A4D7F1E57ED5C1233064C0780E12190ED3C58D0538A2EBC8FC922F9FECA. It covers full carry beyond signed 64-bit, a true even tie and a sticky digit beyond it, both signs of discarded digits, padded and normalized zero, exact removal of zeros, and lexical error precedence. The short fixture does not allocate a million-character input, measure speed or test general numeric traps. The source scale limit and legacy diagnostics are retained in the implementation.
