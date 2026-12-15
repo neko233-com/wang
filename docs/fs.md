@@ -173,7 +173,9 @@ Windows x64 自链接程序从已检查的 UTF-8 根转换为宽字符路径。�
 | `lock_exclusive` | `(path: string) -> int64` | 独占锁句柄 |
 | `unlock` | `(handle: int64) -> void` | 释放锁 |
 
-> **[partial]** 跨进程文件锁：当前实现是进程内咨询锁（句柄槽持有文件打开句柄），尚未接 `flock` / `LockFileEx`。VM 对相同输入路径重复加锁返回 `AlreadyExists`；Windows x64 自链接程序区分锁与流的句柄，但不检测同路径重复加锁。
+**Windows local lock files.** Use a dedicated companion file for a settings or asset update. `lock_exclusive` opens or creates a plain local file without changing any existing bytes, and returns without waiting. An incompatible open returns `AlreadyExists` (the original input path remains in the `Sys.FsLockExclusive` error envelope). A lease excludes other writers, rename and deletion of that lock file while the token is held; share-compatible readers are allowed. `unlock` closes the token only and leaves the file on disk so another writer can acquire the same name. Do not try to remove a lock file as part of release. The lock does not protect an unrelated asset unless all writers use the same companion.
+
+The existing write grant, sandbox checks and native path projection still apply. This contract covers an ordinary local file in a stable sandbox directory, not device, stream, UNC or redirected paths, directory-rename races, or byte-range locking. Other platforms retain the legacy process-local hold; this is not a portable lock protocol.
 
 ## 能力矩阵（解释器，其他后端另列）
 

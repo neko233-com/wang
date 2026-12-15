@@ -1,0 +1,47 @@
+import fs;
+
+fn lock_error(result: json, kind: string, path: string) {
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), kind);
+    AssertEq(Json.AsString(Json.Get(result, "path")), path);
+}
+
+fn main() {
+    let path = "locks/settings.lock";
+    let alias = "locks/./settings.lock";
+    let before = "00a6ff5a2b";
+    AssertEq(fs.read_bytes(path), before);
+
+    let mode = fs.read_text("mode.txt");
+    if (mode == "contended") {
+        lock_error(Sys.FsLockExclusive(alias), "AlreadyExists", alias);
+        AssertEq(fs.read_bytes(path), before);
+        Io.Println("busy");
+        return;
+    }
+    AssertEq(mode, "available");
+    let token = fs.lock_exclusive(path);
+    lock_error(Sys.FsLockExclusive(alias), "AlreadyExists", alias);
+    Assert(Json.AsBool(Json.Get(Sys.FsClose(token), "ok")));
+    lock_error(Sys.FsLockExclusive(alias), "AlreadyExists", alias);
+    AssertEq(fs.read_bytes(path), before);
+    fs.unlock(token);
+
+    let second = fs.lock_exclusive(alias);
+    fs.unlock(token);
+    lock_error(Sys.FsLockExclusive(path), "AlreadyExists", path);
+    fs.unlock(second);
+    AssertEq(fs.read_bytes(path), before);
+
+    let fresh = "locks/fresh.lock";
+    let created = fs.lock_exclusive(fresh);
+    fs.unlock(created);
+    Assert(fs.exists(fresh));
+    AssertEq(fs.read_bytes(fresh), "");
+
+    let denied = "locks/denied.lock";
+    fs.revoke("write");
+    lock_error(Sys.FsLockExclusive(denied), "PermissionDenied", denied);
+    Assert(!fs.exists(denied));
+    Io.Println("reacquired");
+}

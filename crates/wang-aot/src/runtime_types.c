@@ -3836,6 +3836,8 @@ extern int CreateDirectoryA(const char *p, void *sec);
 extern int MoveFileExA(const char *from, const char *to, unsigned long flags);
 extern int CopyFileA(const char *from, const char *to, int fail_if_exists);
 extern unsigned long GetFileAttributesA(const char *p);
+extern unsigned long GetFileType(void *h);
+extern int GetFileInformationByHandleEx(void *h, int kind, void *info, unsigned long size);
 typedef unsigned short TWide;
 extern int MultiByteToWideChar(unsigned int cp, unsigned long flags, const char *src,
                                int bytes, TWide *dst, int chars);
@@ -4288,6 +4290,55 @@ static int t_sys_copy_guard(const char *from, const char *to, slot_t *err) {
     return 1;
 }
 
+/* Check the normalized UTF-8 path before projecting it to ANSI. Only lock
+ * files have this narrower namespace; the shared resolver is unchanged. */
+static int t_sys_lock_component(const char *start, const char *end) {
+    if (start == end || end[-1] == ' ' || end[-1] == '.') return 0;
+    const char *stem = end;
+    for (const char *p = start; p < end; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 32 || c == ':' || c == '*' || c == '?' || c == '"' ||
+            c == '<' || c == '>' || c == '|') return 0;
+        if (c == '.' && stem == end) stem = p;
+    }
+    while (stem > start && stem[-1] == ' ') --stem;
+    int64_t n = stem - start;
+    if (n < 3 || n > 7) return 1;
+    unsigned char lower[7];
+    for (int64_t i = 0; i < n; ++i) lower[i] = (unsigned char)t_sys_lower((unsigned char)start[i]);
+    if (n == 3 &&
+        ((lower[0] == 'c' && lower[1] == 'o' && lower[2] == 'n') ||
+         (lower[0] == 'p' && lower[1] == 'r' && lower[2] == 'n') ||
+         (lower[0] == 'a' && lower[1] == 'u' && lower[2] == 'x') ||
+         (lower[0] == 'n' && lower[1] == 'u' && lower[2] == 'l'))) return 0;
+    if (lower[0] == 'c' && lower[1] == 'o' && lower[2] == 'n' &&
+        ((n == 6 && lower[3] == 'i' && lower[4] == 'n' && lower[5] == '$') ||
+         (n == 7 && lower[3] == 'o' && lower[4] == 'u' && lower[5] == 't' && lower[6] == '$')))
+        return 0;
+    if (!((lower[0] == 'c' && lower[1] == 'o' && lower[2] == 'm') ||
+          (lower[0] == 'l' && lower[1] == 'p' && lower[2] == 't'))) return 1;
+    if (n == 4 && lower[3] >= '1' && lower[3] <= '9') return 0;
+    return !(n == 5 && lower[3] == 194 &&
+        (lower[4] == 185 || lower[4] == 178 || lower[4] == 179));
+}
+
+static int t_sys_plain_lock_path(const char *path) {
+    if (!t_sys_drive_path(path) || path[3] == 0) return 0;
+    const char *start = path + 3;
+    for (const char *p = start; ; ++p) {
+        if (*p != '\\' && *p != 0) continue;
+        if (!t_sys_lock_component(start, p)) return 0;
+        if (*p == 0) return 1;
+        start = p + 1;
+    }
+}
+
+typedef struct {
+    unsigned long attributes;
+    unsigned long tag;
+} TSysLockAttributeTagInfo;
+_Static_assert(sizeof(TSysLockAttributeTagInfo) == 8, "Win32 FILE_ATTRIBUTE_TAG_INFO ABI");
+
 /* Call only after the existing capability and path checks. Claim capacity
  * before CreateFileA: closing an excess handle cannot undo truncation. */
 static slot_t t_sys_open_file(const char *raw, const char *path, unsigned long access,
@@ -4299,10 +4350,36 @@ static slot_t t_sys_open_file(const char *raw, const char *path, unsigned long a
         TSysFileSlot *slot = &t_sys_handles[i];
         if (slot->id != 0) continue;
         slot->id = ++t_sys_last_handle;
-        void *h = CreateFileA(path, access, 7ul, 0, creation, 0x80ul, 0);
+        int locking = kind == TS_FILE_LOCK;
+        void *h = CreateFileA(path, access, locking ? 1ul /* FILE_SHARE_READ */ : 7ul, 0,
+            creation, locking ? 0x00200080ul /* OPEN_REPARSE_POINT | NORMAL */ : 0x80ul, 0);
         if (h == (void *)(intptr_t)-1 || h == 0) {
+            unsigned long code = GetLastError();
             slot->id = 0;
-            return t_sys_io_err(raw);
+            if (locking && code == 32ul /* ERROR_SHARING_VIOLATION */)
+                return t_sys_err("AlreadyExists", "filesystem lock is already held", raw);
+            return t_sys_err(t_sys_kind_of_error(code), "filesystem operation failed", raw);
+        }
+        if (locking) {
+            TSysLockAttributeTagInfo info;
+            const char *kind_error = 0;
+            const char *message = "filesystem lock needs a plain local file";
+            if (GetFileType(h) != 1ul /* FILE_TYPE_DISK */) {
+                kind_error = "InvalidPath";
+            } else if (!GetFileInformationByHandleEx(h, 9 /* FileAttributeTagInfo */, &info, sizeof(info))) {
+                kind_error = t_sys_kind_of_error(GetLastError());
+                message = "cannot inspect filesystem lock handle";
+            } else if (info.attributes & T_FILE_ATTRIBUTE_REPARSE) {
+                kind_error = "SandboxViolation";
+                message = "cannot follow a sandbox redirect";
+            } else if (info.attributes & T_FILE_ATTRIBUTE_DIRECTORY) {
+                kind_error = "InvalidPath";
+            }
+            if (kind_error) {
+                CloseHandle(h);
+                slot->id = 0;
+                return t_sys_err(kind_error, message, raw);
+            }
         }
         slot->kind = kind;
         slot->handle = h;
@@ -6086,17 +6163,16 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
         }
     }
     else if (op == T_SYS_FS_LOCK) {
-        {
-            const char *raw = sa != 0 ? sa->data : "";
-            slot_t cap_err = t_sys_need(1, raw);
-            if (cap_err != 0) {
-                return cap_err;
-            }
-            if (t_sys_resolve_a(sa, path, &err, TS_FOLLOW) != 0) {
-                return err;
-            }
-            return t_sys_open_file(raw, path, 0x40000000ul, 4ul, TS_FILE_LOCK);
-        }
+        const char *raw = sa != 0 ? sa->data : "";
+        if (!t_sys_cap_write) return t_sys_need(1, raw);
+        char checked[T_SYS_PATH];
+        if (t_sys_resolve_utf8(sa, checked, &err, TS_FOLLOW) != 0) return err;
+        if (!t_sys_plain_lock_path(checked))
+            return t_sys_err("InvalidPath", "filesystem lock needs a plain local file", raw);
+        if (!t_sys_path_a(checked, path))
+            return t_sys_err("InvalidPath", "path not representable by filesystem API", raw);
+        return t_sys_open_file(raw, path, 0x40000080ul /* GENERIC_WRITE | FILE_READ_ATTRIBUTES */,
+                               4ul /* OPEN_ALWAYS */, TS_FILE_LOCK);
     }
     else if (op == T_SYS_FS_UNLOCK) {
         t_sys_handle_drop((int64_t)a, 1);
