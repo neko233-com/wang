@@ -105,6 +105,7 @@ impl<'a> Check<'a> {
                         let append = store.ty == Type::Str
                             && matches!(store.value_plan(), StoreValue::Compound { operator: BinOp::Add, .. })
                             && matches!(&store.rhs.kind, ExprKind::Ident(n) if n == name)
+                            && self.checked_local(&store.rhs)
                             && self.ty(&store.rhs) == Some(&Type::Str);
                         if !append {
                             self.unstable.insert(name.to_owned());
@@ -127,6 +128,13 @@ impl<'a> Check<'a> {
 
     fn ty(&self, expr: &Expr) -> Option<&Type> {
         self.program.types.get(expr.id as usize)
+    }
+
+    // Identifiers checked as lexical reads retain Res::None; imported/global
+    // names and function references are resolved explicitly. Neither an empty
+    // resolution alone nor a lexical name alone establishes slot provenance.
+    fn checked_local(&self, expr: &Expr) -> bool {
+        matches!(self.program.resolutions.get(expr.id as usize), Some(Res::None))
     }
 
     fn bind(&mut self, name: &str, mut origin: Origin) {
@@ -201,7 +209,15 @@ impl<'a> Check<'a> {
         use Origin::*;
         let program = self.program;
         match &expr.kind {
-            ExprKind::Ident(name) => return Ok(self.local(name)),
+            ExprKind::Ident(name) => {
+                let origin = self.local(name);
+                if origin != Ordinary && !self.checked_local(expr) {
+                    // Codegen consults locals before globals. Never substitute
+                    // either representation on a disagreement with the checker.
+                    return Err(SOURCE.into());
+                }
+                return Ok(origin);
+            }
             ExprKind::Int(_) | ExprKind::Float(_) => return Ok(Number),
             ExprKind::Bool(_) => return Ok(Bool),
             ExprKind::WideInt(_) | ExprKind::BytesLit(_) | ExprKind::EnumVariant { .. } => {}
@@ -400,16 +416,59 @@ mod tests {
         for source in [
             "fn main() { let m: Map<string, any> = Map.New(); Json.Order.Keys(m); }",
             "fn bad(x: any) { Json.Order.AsString(x); } fn main() { bad(42); }",
-            "fn read(text: string) { let doc = Json.Order.Parse(text); } fn main() { read(\"{}\"); }",
+            "fn read(text: string) { let doc = Json.Order.Parse(text); } fn main() { read(\"[]\"); }",
             r#"fn main() { let o = Json.Order.New(); let a: any = 1; Json.Order.Set(o, "k", a); }"#,
             r#"fn main() { let o = Json.Order.New(); Json.Order.Set(o, "k", o); }"#,
             r#"fn main() { let o = Json.Order.New(); if (true) { let o: Map<string, any> = Map.New(); Json.Order.Keys(o); } }"#,
-            r#"fn main() { var s = "{}"; while (false) { let o = Json.Order.Parse(s); s = "{}"; } }"#,
+            r#"fn main() { var s = "[]"; while (false) { let o = Json.Order.Parse(s); s = "[]"; } }"#,
+            r#"let text = "[]"; fn main() {
+                if (true) { let text = "[]"; let ok = Json.Order.Parse(text); }
+                let bad = Json.Order.Parse(text);
+            }"#,
+            r#"class Doc { text: string; fn read() {
+                let text = "[]"; let d = Json.Order.Parse(self.text);
+            } }
+            fn main() { let item = new Doc { text: "[]" }; item.read(); }"#,
+            r#"class Cell { text: string; }
+            fn change(var c: Cell) { c.text = "[1]"; }
+            fn main() {
+                let text = "[]"; let cell = new Cell { text: text };
+                change(cell);
+                let d = Json.Order.Parse(cell.text);
+            }"#,
         ] {
             refuse(source, SOURCE);
         }
         refuse(r#"fn main() { let o = Json.Order.New(); let s = Json.Order.Get(o, "k") as string; }"#,
             ANY_STRING_ERROR);
+    }
+
+    #[test]
+    fn checked_origins_do_not_grant_a_scalar_var_or_a_same_named_global() {
+        // The write prepass relies on class-only direct var loans. Make a
+        // future expansion of the language revisit that assumption explicitly.
+        for ty in ["string", "int32", "float64", "bool", "any", "Map<string, any>"] {
+            let source = format!("fn edit(var item: {ty}) {{}} fn main() {{}}");
+            let errors = wang_core::driver::build_sources("main.wang", &[("main.wang".into(), source)])
+                .expect_err("scalar or map var suddenly became legal");
+            assert!(errors.iter().any(|e| e.code.as_deref() == Some("E_VAR_SIGNATURE")), "{ty}: {errors:?}");
+        }
+
+        // Feed a real checked global ID into a deliberately conflicting
+        // lexical proof environment; don't forge a type or a Res entry.
+        let build = in_memory_build(r#"let text = "[]"; fn main() { let x = text; }"#);
+        let project = build.program.as_ref();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let body = executable_body(project, main).unwrap().unwrap();
+        let Statement::Bind { init, .. } = &body.executable_prefix()[0].op else { panic!("expected read") };
+        assert!(matches!(project.resolutions.get(init.id as usize), Some(Res::Global { .. })));
+        let mut check = Check::new(project, true);
+        check.scopes.push(HashMap::new());
+        assert_eq!(check.inspect(init).unwrap(), Origin::Ordinary);
+        for origin in [Origin::Text, Origin::Number, Origin::Bool, Origin::Ordered] {
+            check.bind("text", origin);
+            assert_eq!(check.inspect(init).unwrap_err(), SOURCE);
+        }
     }
 
     #[test]
