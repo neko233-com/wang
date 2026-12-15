@@ -1403,6 +1403,7 @@ impl Checker {
             );
             return;
         }
+        let before_signature = self.diagnostics.len();
         let slot_scope = specialization::plain_template_slots(&decl)
             .map(|params| (key.as_str(), params));
         self.generic_params = decl.type_params.iter().cloned().collect();
@@ -1466,6 +1467,13 @@ impl Checker {
             && (ret.contains_simd128() || params.iter().any(|(_, ty)| ty.contains_simd128()))
         {
             self.error(module, decl.span, "SIMD vectors (`int32x4` or `float32x4`) are not supported in extern or entry signatures");
+        }
+        // Keep any more specific type, ownership, record or sum diagnostic.
+        // A DLL declaration must be admissible even if no caller reaches it.
+        if self.diagnostics.len() == before_signature {
+            if let Some((span, reason)) = crate::ffi::declaration_error(&decl, &params, &ret) {
+                self.error_code(module, span, "E_FFI_SIGNATURE", reason);
+            }
         }
         if let Some(body) = &decl.body {
             if let Some(last) = decl.params.last() {
