@@ -717,16 +717,58 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+enum ParkedJoin {
+    Resumable(Box<crate::scheduler::ResumeJob>),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    Ordinary(Box<crate::scheduler::ordinary_join::OrdinaryJoinJob>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ParkedJoin {
+    fn registration_tail(&self) -> Option<crate::scheduler::ordinary_ownership::FrameHandoffTail> {
+        match self {
+            Self::Resumable(frame) => frame.registration_tail(),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Self::Ordinary(frame) => Some(frame.registration_tail()),
+        }
+    }
+
+    fn handoff_tail(&self) -> Option<crate::scheduler::ordinary_ownership::FrameHandoffTail> {
+        match self {
+            Self::Resumable(frame) => frame.handoff_tail(),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Self::Ordinary(frame) => Some(frame.handoff_tail()),
+        }
+    }
+
+    fn ready(self, result: ResumeJoin) {
+        match self {
+            Self::Resumable(frame) => frame.ready(result),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Self::Ordinary(frame) => frame.ready(result),
+        }
+    }
+
+    fn discard(self, failed: bool) {
+        match self {
+            Self::Resumable(frame) => frame.discard(failed),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Self::Ordinary(frame) => frame.discard(failed),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ResumeRegistration {
     id: i64,
     target: std::sync::Weak<TaskSlot>,
     cancel: Arc<TaskCancellation>,
-    frame: Mutex<Option<Box<crate::scheduler::ResumeJob>>>,
+    frame: Mutex<Option<ParkedJoin>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ResumeRegistration {
-    fn claim(&self) -> Option<Box<crate::scheduler::ResumeJob>> {
+    fn claim(&self) -> Option<ParkedJoin> {
         let frame = self.frame.lock().expect("resume frame poisoned").take();
         if frame.is_some() {
             // Remove before ready/cleanup can give the same logical id to a
@@ -807,6 +849,31 @@ pub(crate) fn resume_target(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ResumeJob>) {
+    register_join_wait(target, id, ParkedJoin::Resumable(frame));
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn pending_ordinary_join_target(
+    id: i64, scheduler: u64, caller: &TaskCancellation,
+) -> Option<Arc<TaskSlot>> {
+    let slot = task_record(id)?;
+    if slot.scheduler != scheduler || caller.is_cancelled() || caller.includes(&slot.cancel)
+        || slot.state.lock().expect("task state poisoned").terminal.is_some()
+    {
+        return None;
+    }
+    Some(slot)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn register_ordinary_join(
+    target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ordinary_join::OrdinaryJoinJob>,
+) {
+    register_join_wait(target, id, ParkedJoin::Ordinary(frame));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn register_join_wait(target: Arc<TaskSlot>, id: i64, frame: ParkedJoin) {
     let slot = task_record(id).expect("new resumed task state");
     let registering = frame.registration_tail();
     let registration = Arc::new(ResumeRegistration {

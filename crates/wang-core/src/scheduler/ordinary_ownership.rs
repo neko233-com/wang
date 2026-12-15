@@ -43,6 +43,10 @@ enum Dispatch {
     Running,
     FrameAdmitted,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    JoinParked,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    JoinReady,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     DeadlineClaimed,
     Rejected,
 }
@@ -67,6 +71,8 @@ struct State {
     events: Vec<Event>,
     #[cfg(test)]
     handoff_probe: Option<HandoffFence>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ordinary_join_opt_in: bool,
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     channel_wait_probe: Option<ChannelWaitFence>,
 }
@@ -92,6 +98,12 @@ pub(crate) enum Event {
     Rejected(i64),
     FrameAdmitted(i64),
     FrameTurn(i64, Option<usize>),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    JoinParked(i64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    JoinReady(i64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    JoinSuffix(i64),
     BodyRetired(i64),
     Terminal(i64, TaskOutcome),
     Retired(i64),
@@ -155,6 +167,13 @@ impl Ledger {
     pub(crate) fn test_scope() -> (Arc<Self>, CloseScope, Authority) {
         let (ledger, entry) = Self::test_entry();
         (ledger.clone(), CloseScope::new(ledger), entry)
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn test_join_scope() -> (Arc<Self>, CloseScope, Authority) {
+        let (ledger, scope, authority) = Self::test_scope();
+        ledger.0.lock().expect("ordinary ownership ledger").ordinary_join_opt_in = true;
+        (ledger, scope, authority)
     }
 
     fn signal_if_quiet(&self, state: &State) {
@@ -225,6 +244,16 @@ impl Authority {
             row.route == Route::Ordinary && row.dispatch == Dispatch::Running && !row.body_retired
         }));
         state.record(Event::SleepWait(id));
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn permits_join_offer(&self) -> bool {
+        // Initial producer proof is entry-only. A worker with genuine
+        // ancestry, or a host sharing its scheduler, cannot opt in sideways.
+        if self.origin != Origin::Entry {
+            return false;
+        }
+        self.ledger.0.lock().expect("ordinary ownership ledger").ordinary_join_opt_in
     }
 
     pub(crate) fn reserve(&self) -> Option<Reservation> {
@@ -419,6 +448,56 @@ impl BodyReceipt {
         }
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn park_join(&self) -> FrameHandoffTail {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get_mut(&self.id).expect("ordinary Join body");
+        assert_eq!((row.route, row.dispatch), (Route::Ordinary, Dispatch::Running));
+        row.dispatch = Dispatch::JoinParked;
+        row.handoff_tails = row.handoff_tails.checked_add(1).expect("handoff tail bound");
+        #[cfg(test)]
+        state.record(Event::JoinParked(self.id));
+        FrameHandoffTail {
+            ledger: self.ledger.clone(), id: self.id,
+            #[cfg(test)]
+            fence: None,
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn acquire_join_handoff(&self) -> FrameHandoffTail {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get_mut(&self.id).expect("ordinary Join handoff");
+        assert_eq!((row.route, row.dispatch), (Route::Ordinary, Dispatch::JoinParked));
+        row.handoff_tails = row.handoff_tails.checked_add(1).expect("handoff tail bound");
+        FrameHandoffTail {
+            ledger: self.ledger.clone(), id: self.id,
+            #[cfg(test)]
+            fence: state.handoff_probe.take(),
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn ready_join(&self) {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get_mut(&self.id).expect("ordinary Join delivery");
+        assert_eq!((row.route, row.dispatch), (Route::Ordinary, Dispatch::JoinParked));
+        row.dispatch = Dispatch::JoinReady;
+        row.wake = None;
+        #[cfg(test)]
+        state.record(Event::JoinReady(self.id));
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn run_join_suffix(&self) {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get_mut(&self.id).expect("ordinary Join suffix");
+        assert_eq!((row.route, row.dispatch), (Route::Ordinary, Dispatch::JoinReady));
+        row.dispatch = Dispatch::Running;
+        #[cfg(test)]
+        state.record(Event::JoinSuffix(self.id));
+    }
+
     // Only the genuine executed deadline-start arm asks for this child
     // reservation. The frame grants no generic VM or reactor authority.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -479,7 +558,12 @@ impl FrameHandoffTail {
     pub(crate) fn publish_dormant(&self, registration: &Arc<crate::builtins::ResumeRegistration>) {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         let row = state.live.get_mut(&self.id).expect("registering frame");
-        assert_eq!(row.route, Route::Resumed);
+        match (row.route, row.dispatch) {
+            (Route::Resumed, Dispatch::FrameAdmitted) => {}
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            (Route::Ordinary, Dispatch::JoinParked) => {}
+            _ => unreachable!("only actual parked frames publish locators"),
+        }
         // The registrar's own tail keeps this row live even if close wins
         // before the waiter link is installed. The caller rechecks the shared
         // signal under the real target/dormant gates before it can park.
