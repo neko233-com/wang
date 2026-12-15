@@ -247,7 +247,7 @@ enum PublicationEffect<'a> {
 fn requires_io_commit(name: &str) -> bool {
     match name {
         "Fs.ReadToString" | "Fs.Exists" | "Fs.ListDir" | "Fs.Cwd" | "Fs.Canonicalize" => false,
-        "Sys.Exec" | "Io.ReadBytes" | "Io.WriteBytes" => true,
+        "Sys.Exec" | "Io.ReadBytes" | "Io.WriteBytes" | "Net.TcpSendWindow" => true,
         _ => name.starts_with("Fs.") || name.starts_with("Sys.Fs") || name.starts_with("Sys.Os"),
     }
 }
@@ -2654,6 +2654,28 @@ impl<H: Host> Vm<H> {
                 }
                 let scoped = link == crate::checker::CheckedTaskLeafLink::Linked;
                 self.launch_task(module, function, Vec::new(), None, scoped, true, span)
+            }
+            CallTarget::Builtin("Net.TcpSendWindow") => {
+                if !self.project.as_ref().is_some_and(|p| p.is_checked_tcp_send_window(module, expr)) {
+                    return Err(RuntimeError::new(module, span, "missing checked TCP send window site"));
+                }
+                if self.allowed_modules.as_ref().is_some_and(|allowed|
+                    !allowed.contains("Net") || !allowed.contains("Bytes"))
+                {
+                    return Err(RuntimeError::new(module, span, "TCP send windows require Net and Bytes capabilities"));
+                }
+                let [socket, owner, start, end] = plan.arguments() else {
+                    return Err(RuntimeError::new(module, span, "invalid checked TCP send window operands"));
+                };
+                // The dedicated operation never creates a Wang MemView or
+                // allocates a Vec for its operands.
+                let values = [
+                    self.eval(module, scopes, socket)?,
+                    self.eval(module, scopes, owner)?,
+                    self.eval(module, scopes, start)?,
+                    self.eval(module, scopes, end)?,
+                ];
+                crate::builtins::send_checked_tcp_window(self, &values, module, span)
             }
             CallTarget::Builtin("Bytes.TryGrow") => {
                 if !self.project.as_ref().is_some_and(|p| p.is_checked_byte_grow(module, expr)) {

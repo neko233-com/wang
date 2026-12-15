@@ -1,0 +1,9 @@
+## Design
+
+The real consumer is the documented `examples/net_echo_bytes.wang`; it sends precisely the initialized receive region. The RPC library already sends owning bytes. The legacy compatibility API and all raw benchmark paths stay unchanged.
+
+Use the existing resolved builtin representation, plus a private proof attached to the exact synchronous function's cached checked body, the root `let` result, its four operand IDs, and the immutable local `Bytes.New` initializer. A second state fact carries that precise initializer identity through a direct synchronized `Net.TcpRecvInto` on a receiver already checked as concrete Bytes before the older Any coercion. Ordinary exposure clears both facts; direct receive still clears the old Bytes freshness. Unknown callees and other receive paths do not retain the new proof. Join only identical facts at scope edges. There is no new CallTarget or scheduler/root eligibility admission.
+
+VM uses the existing socket registry with a borrowed validated slice; it deliberately does not publish a MemView or install a generic value adapter. Windows x64 uses the existing byte op 12 to validate the two signed bounds and fill a 24-byte aligned stack descriptor, then calls existing Win64 Net op 49. It cannot send on a zero failure descriptor. The temporary descriptor is never carried past the call, exposed as a Wang value, or boxed. No C objects or host ABI changes. The whole-window API and generic framework behavior are not changed.
+
+The ordinary transport error behavior remains unchanged, including errors after part of a send. It is not a transactional wire operation. No new socket rights, networking targets, endpoints or top-level policy are introduced. Unsupported native targets fail explicitly; no platform path has been verified by the source-only candidate.

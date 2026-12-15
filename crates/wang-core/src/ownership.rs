@@ -18,7 +18,7 @@ mod arena;
 mod borrowed;
 mod read_only;
 mod take;
-pub(crate) use take::{check_explicit_parameters, ByteGrowth};
+pub(crate) use take::{check_explicit_parameters, ByteGrowth, TcpSendWindow};
 
 /// Stable diagnostic code for a value that may have been moved before use.
 pub const E_MOVE_USE: &str = "E_MOVE_USE";
@@ -37,6 +37,9 @@ struct Binding {
     moved: bool,
     take_eligible: bool,
     fresh_bytes: bool,
+    // Exact Bytes.New initializer ExprId, not a name or erased type.
+    // A synchronous Net.TcpRecvInto may keep only this private proof.
+    fresh_for_tcp_window: Option<ExprId>,
     arena: arena::Origin,
     mutable_formal: bool,
     borrowed: bool,
@@ -85,6 +88,9 @@ impl State {
                 to.moved |= from.moved;
                 to.take_eligible &= from.take_eligible;
                 to.fresh_bytes &= from.fresh_bytes;
+                if to.fresh_for_tcp_window != from.fresh_for_tcp_window {
+                    to.fresh_for_tcp_window = None;
+                }
                 to.arena.merge(from.arena);
                 to.mutable_formal |= from.mutable_formal;
                 to.owning |= from.owning;

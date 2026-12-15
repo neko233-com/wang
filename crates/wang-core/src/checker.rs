@@ -440,6 +440,8 @@ pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, (String, CheckedTaskLeafLink)>,
     byte_growth: HashMap<ExprId, crate::ownership::ByteGrowth>,
+    tcp_send_windows: HashMap<ExprId, crate::ownership::TcpSendWindow>,
+    direct_tcp_receives: HashSet<ExprId>,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
@@ -501,6 +503,15 @@ impl CheckedProject {
         self.byte_growth.get(&call.id).is_some_and(|proof| proof.matches(self, module, call))
     }
 
+    /// Only the exact checked cached body and owner site can produce a TCP window.
+    pub fn is_checked_tcp_send_window(&self, module: usize, call: &Expr) -> bool {
+        self.tcp_send_windows.get(&call.id).is_some_and(|proof| proof.matches(self, module, call))
+    }
+
+    pub(crate) fn is_direct_tcp_receive(&self, call: ExprId) -> bool {
+        self.direct_tcp_receives.contains(&call)
+    }
+
     /// Exact resolved launch site, with its checked worker and linkage.
     pub fn checked_task_leaf(&self, site: ExprId) -> Option<(&str, CheckedTaskLeafLink)> {
         self.checked_task_leaf_sites.get(&site).map(|(worker, link)| (worker.as_str(), *link))
@@ -523,8 +534,11 @@ impl CheckedProject {
         let windows = self.resolutions.iter()
             .any(|r| matches!(r, Res::ReadWindow { .. } | Res::WriteWindow { .. }));
         let packed = !self.packed_lists.owners.is_empty();
+        let tcp_window = self.resolutions.iter().any(|r|
+            matches!(r, Res::Builtin { name } if name == "Net.TcpSendWindow"));
         self.imported_packages().chain(simd.then_some(SimdOp::MODULE))
-            .chain((windows || packed).then_some("Bytes")).chain(packed.then_some("List"))
+            .chain((windows || packed || tcp_window).then_some("Bytes"))
+            .chain(packed.then_some("List")).chain(tcp_window.then_some("Net"))
     }
 
     /// Admission checks also cover resolved builtins, not just wire metadata.
@@ -612,6 +626,8 @@ pub(crate) fn check_with_watch_bodies(
         deferred_async_deadlines: Vec::new(),
         checked_task_leaf_candidates: Vec::new(),
         byte_growth_requests: Vec::new(),
+        tcp_send_window_requests: Vec::new(),
+        direct_tcp_receives: HashSet::new(),
         async_depth: 0,
         async_views: Default::default(),
         generic_params: std::collections::HashSet::new(),
@@ -635,6 +651,7 @@ pub(crate) fn check_with_watch_bodies(
     let deferred_async_deadlines = std::mem::take(&mut checker.deferred_async_deadlines);
     let checked_task_leaf_candidates = std::mem::take(&mut checker.checked_task_leaf_candidates);
     let byte_growth_requests = std::mem::take(&mut checker.byte_growth_requests);
+    let tcp_send_window_requests = std::mem::take(&mut checker.tcp_send_window_requests);
     let mut project = checker.finish();
     let mut diagnostics = crate::layout::check(&mut project);
     if diagnostics.is_empty() {
@@ -731,7 +748,9 @@ pub(crate) fn check_with_watch_bodies(
         Err(errors) => diagnostics.extend(errors),
     }
     let mut byte_growth = HashMap::new();
-    diagnostics.extend(crate::ownership::check_explicit_parameters(&project, &mut byte_growth));
+    let mut tcp_send_windows = HashMap::new();
+    diagnostics.extend(crate::ownership::check_explicit_parameters(
+        &project, &mut byte_growth, &mut tcp_send_windows));
     // Neither dead code nor an unvisited initializer earns permission by default.
     if diagnostics.is_empty() {
         for (id, module, span) in byte_growth_requests {
@@ -742,6 +761,15 @@ pub(crate) fn check_with_watch_bodies(
         }
     }
     project.byte_growth = byte_growth;
+    if diagnostics.is_empty() {
+        for (id, module, span) in tcp_send_window_requests {
+            if !tcp_send_windows.contains_key(&id) {
+                diagnostics.push(Diagnostic::error_code(Some(project.modules[module].source.clone()),
+                    span, "E_TCP_SEND_WINDOW_SITE", "bind a reachable synchronous TCP send window with let"));
+            }
+        }
+    }
+    project.tcp_send_windows = tcp_send_windows;
     diagnostics.extend(window::check_consumers(&project));
     diagnostics.extend(initialization::check(&project));
     if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
@@ -789,6 +817,8 @@ struct Checker {
     deferred_async_deadlines: Vec<(ExprId, usize, Span)>,
     checked_task_leaf_candidates: Vec<(ExprId, String, CheckedTaskLeafLink)>,
     byte_growth_requests: Vec<(ExprId, usize, Span)>,
+    tcp_send_window_requests: Vec<(ExprId, usize, Span)>,
+    direct_tcp_receives: HashSet<ExprId>,
     async_depth: usize,
     async_views: async_view::Boundary,
     generic_params: std::collections::HashSet<String>,
@@ -1795,6 +1825,8 @@ impl Checker {
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
             byte_growth: HashMap::new(),
+            tcp_send_windows: HashMap::new(),
+            direct_tcp_receives: self.direct_tcp_receives.clone(),
             resumable_tasks: HashMap::new(),
             const_eval_returns: HashMap::new(),
             modules,
@@ -5219,12 +5251,61 @@ impl Checker {
                 &[Type::Int(IntTy::I64), Type::Any],
                 Type::Int(IntTy::I32),
             ),
-            "Net.TcpRecvInto" => simple(
-                self,
-                args,
-                &[Type::Int(IntTy::I64), Type::Any, Type::Int(IntTy::I64), Type::Int(IntTy::I64)],
-                Type::Int(IntTy::I32),
-            ),
+            "Net.TcpSendWindow" => {
+                let [socket, owner, start, end] = args else {
+                    self.error_code(module, span, "E_TCP_SEND_WINDOW_SITE",
+                        "expected Net.TcpSendWindow(socket, owner, start, end)");
+                    return Some(Type::Error);
+                };
+                if self.in_global_init || self.async_depth != 0 {
+                    self.error_code(module, span, "E_TCP_SEND_WINDOW_SITE",
+                        "a TCP send window requires a synchronous local binding");
+                    return Some(Type::Error);
+                }
+                if !self.check_builtin_module("Net", span) || !self.check_builtin_module("Bytes", span) {
+                    return Some(Type::Error);
+                }
+                let signed = Type::Int(IntTy::I64);
+                let socket_type = self.check_expr(socket, None);
+                if !matches!(socket_type, Type::Int(_) | Type::LitInt(_)) {
+                    self.error_code(module, socket.span, "E_TCP_SEND_WINDOW_SITE", "use a signed TCP handle");
+                    return Some(Type::Error);
+                }
+                self.coerce(socket, socket_type, &signed);
+                if self.check_expr(owner, None) != Type::Bytes
+                    || !matches!(&owner.kind, ExprKind::Ident(local)
+                        if self.lookup_local(local).is_some_and(|v| !v.mutable && v.ty == Type::Bytes))
+                {
+                    self.error_code(module, owner.span, "E_TCP_SEND_WINDOW_OWNER",
+                        "use the immutable local byte[] binding directly");
+                    return Some(Type::Error);
+                }
+                for bound in [start, end] {
+                    let ty = self.check_expr(bound, None);
+                    if !matches!(ty, Type::Int(_) | Type::LitInt(_)) {
+                        self.error_code(module, bound.span, "E_TCP_SEND_WINDOW_SITE",
+                            "use signed integer bounds for a TCP send window");
+                        return Some(Type::Error);
+                    }
+                    self.coerce(bound, ty, &signed);
+                }
+                self.tcp_send_window_requests.push((id, module, span));
+                Type::Int(IntTy::I32)
+            }
+            "Net.TcpRecvInto" => {
+                // Remember whether the direct receiver was concrete before the
+                // legacy Any signature erases the expression's checked type.
+                if let [_, owner, _, _] = args {
+                    if matches!(&owner.kind, ExprKind::Ident(local)
+                        if self.lookup_local(local).is_some_and(|v| !v.mutable && v.ty == Type::Bytes))
+                    {
+                        self.direct_tcp_receives.insert(id);
+                    }
+                }
+                simple(self, args,
+                    &[Type::Int(IntTy::I64), Type::Any, Type::Int(IntTy::I64), Type::Int(IntTy::I64)],
+                    Type::Int(IntTy::I32))
+            }
             "Net.UdpSendBytes" => simple(
                 self,
                 args,

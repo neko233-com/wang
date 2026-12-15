@@ -1,0 +1,55 @@
+fn mark(trace: bytes, tag: int32, value: int64) -> int64 {
+    let n = trace.Get(0);
+    trace.Set(n + 1, tag);
+    trace.Set(0, n + 1);
+    return value;
+}
+
+fn main() {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    let client = Net.TcpConnect(Net.LocalAddr(listener));
+    let server = Net.TcpAccept(listener);
+    Net.SetTimeout(client, 1000);
+    Net.SetTimeout(server, 1000);
+
+    let incoming = Crypto.HexDecodeBytes("00ff8041");
+    AssertEq(Net.TcpSendBytes(client, incoming), 4);
+    let data = Bytes.New(8);
+    data.Set(0, 17);
+    data.Set(1, 34);
+    data.Set(6, 51);
+    data.Set(7, 68);
+    var count: int32 = 0;
+    while (count < 4) {
+        let got = Net.TcpRecvInto(server, data, 2 + count, 4 - count);
+        Assert(got > 0);
+        count += got;
+    }
+
+    let trace = Bytes.New(4);
+    let sent = Net.TcpSendWindow(mark(trace, 11, server), data, mark(trace, 12, 2), mark(trace, 13, 6));
+    let empty = Net.TcpSendWindow(server, data, data.Len(), data.Len());
+    AssertEq(sent, 4);
+    AssertEq(empty, 0);
+    AssertEq(Net.TcpSendBytes(server, b"Z"), 1);
+
+    let reply = Bytes.New(5);
+    var used: int32 = 0;
+    while (used < 5) {
+        let got = Net.TcpRecvInto(client, reply, used, 5 - used);
+        Assert(got > 0);
+        used += got;
+    }
+    Net.Close(server);
+    Net.Close(client);
+    Net.Close(listener);
+
+    AssertEq(Crypto.HexEncode(reply), "00ff80415a");
+    AssertEq(Crypto.HexEncode(data), "112200ff80413344");
+    AssertEq(Crypto.HexEncode(trace), "030b0c0d");
+    Io.Println(Crypto.HexEncode(reply));
+    Io.Println(Crypto.HexEncode(data));
+    Io.Println(Crypto.HexEncode(trace));
+    Io.Println(sent);
+    Io.Println(empty);
+}
