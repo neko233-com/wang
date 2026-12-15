@@ -246,8 +246,22 @@ pub fn parse(text: string, pattern: string) -> DateTime {
     return parse_at(text, pattern, 0);
 }
 
+// A quoted or unquoted edge space is data. Quotes delimit text but never
+// contribute a scalar to the rendered pattern.
+fn pattern_input(text: string, pattern: string) -> string {
+    let trimmed = text.Trim();
+    if trimmed.Len() == text.Len() {
+        return text;
+    }
+    let edges = pattern.Replace("'", "");
+    if edges.Trim() != edges {
+        return text;
+    }
+    return trimmed;
+}
+
 pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTime {
-    let clean: string = text.Trim();
+    let clean: string = pattern_input(text, pattern);
     var year: int64 = 1970;
     var month: int64 = 1;
     var day: int64 = 1;
@@ -271,14 +285,16 @@ pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTim
             year = 2000 + parse_fixed(clean, ti, 2);
             pi += 2;
             ti += 2;
-        } else if starts_at(pattern, pi, "MMMM") {
-            month = month_from_name(slice_or_empty(clean, ti, 4), true);
-            pi += 4;
-            ti += 4;
         } else if starts_at(pattern, pi, "MMM") {
-            month = month_from_name(slice_or_empty(clean, ti, 3), false);
+            let long_month = starts_at(pattern, pi, "MMMM");
+            let months = month_names(long_month);
+            let month_index = matched_name(clean, ti, months);
+            month = month_index + 1;
+            ti += months[month_index].Len();
             pi += 3;
-            ti += 3;
+            if long_month {
+                pi += 1;
+            }
         } else if starts_at(pattern, pi, "MM") {
             month = parse_fixed(clean, ti, 2);
             pi += 2;
@@ -334,12 +350,24 @@ pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTim
                 ti += 5;
             }
             pi += 1;
-        } else if starts_at(pattern, pi, "EEEE") {
-            pi += 4;
-            ti += 4;
         } else if starts_at(pattern, pi, "EEE") {
+            // A weekday is a label, not another source of calendar fields.
+            let long_day = starts_at(pattern, pi, "EEEE");
+            let weekdays = day_names(long_day);
+            let day_index = matched_name(clean, ti, weekdays);
+            ti += weekdays[day_index].Len();
             pi += 3;
-            ti += 3;
+            if long_day {
+                pi += 1;
+            }
+        } else if starts_at(pattern, pi, "E") {
+            let digit = slice_or_empty(clean, ti, 1);
+            let valid_days = "1234567";
+            if digit == "" || !valid_days.Contains(digit) {
+                Panic("invalid datetime weekday");
+            }
+            pi += 1;
+            ti += 1;
         } else if starts_at(pattern, pi, "M") {
             month = parse_variable(clean, ti, 2);
             pi += 1;
@@ -370,15 +398,23 @@ pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTim
             ti += digit_count(clean, ti, 3);
         } else if starts_at(pattern, pi, "'") {
             let literal: [string] = quoted_literal(pattern, pi);
-            pi = ParseI64(literal[1]) + 1;
+            let closing = ParseI64(literal[1]);
+            if closing >= pn || !starts_at(clean, ti, literal[0]) {
+                Panic("invalid datetime literal");
+            }
+            pi = closing + 1;
             ti += literal[0].Len();
         } else {
             let literal: string = slice_or_empty(pattern, pi, 1);
-            if slice_or_empty(clean, ti, 1) == literal {
-                ti += 1;
+            if !starts_at(clean, ti, literal) {
+                Panic("invalid datetime literal");
             }
+            ti += 1;
             pi += 1;
         }
+    }
+    if ti != tn {
+        Panic("invalid datetime input length");
     }
     if ampm == 1 && hour == 12 {
         hour = 0;
@@ -807,47 +843,46 @@ fn quoted_literal(pattern: string, start: int64) -> [string] {
     return [value, ToString(pattern.Len())];
 }
 
-fn month_name(month: int64, full: bool) -> string {
-    let full_names: [string] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let short_names: [string] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    if month < 1 || month > 12 {
-        return "";
-    }
+fn month_names(full: bool) -> [string] {
     if full {
-        return full_names[month - 1];
+        return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     }
-    return short_names[month - 1];
+    return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 }
 
-fn month_from_name(text: string, full: bool) -> int64 {
-    let full_names: [string] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let short_names: [string] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+fn day_names(full: bool) -> [string] {
+    if full {
+        return ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    }
+    return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+}
+
+fn matched_name(text: string, start: int64, names: [string]) -> int64 {
     var i: int64 = 0;
-    while i < 12 {
-        if full {
-            if text == full_names[i] {
-                return i + 1;
-            }
-        } else {
-            if text == short_names[i] {
-                return i + 1;
-            }
+    while i < names.Len() {
+        if starts_at(text, start, names[i]) {
+            return i;
         }
         i += 1;
     }
-    return 1;
+    Panic("invalid datetime name");
+    return 0;
+}
+
+fn month_name(month: int64, full: bool) -> string {
+    if month < 1 || month > 12 {
+        return "";
+    }
+    let names = month_names(full);
+    return names[month - 1];
 }
 
 fn day_name(day: int64, full: bool) -> string {
-    let full_names: [string] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    let short_names: [string] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     if day < 1 || day > 7 {
         return "";
     }
-    if full {
-        return full_names[day - 1];
-    }
-    return short_names[day - 1];
+    let names = day_names(full);
+    return names[day - 1];
 }
 
 fn twelve_hour(hour: int64) -> int64 {

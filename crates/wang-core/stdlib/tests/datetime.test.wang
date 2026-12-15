@@ -98,3 +98,51 @@ fn iso_explicit_offset_widths_and_signed_midnight() {
     AssertEq(datetime.parse_iso("1970-01-01T00:00:00+23:59").to_epoch_ms(), -86340000);
     AssertEq(datetime.parse_iso("1970-01-01T00:00:00-2359").to_epoch_ms(), 86340000);
 }
+
+@test
+fn pattern_long_and_short_names() {
+    let value = datetime.of(2024, 9, 1, 0, 0, 0);
+    let pattern = "yyyy'年'MMMM dd EEEE";
+    AssertEq(value.format(pattern), "2024年September 01 Sunday");
+    AssertEq(datetime.parse(value.format(pattern), pattern).to_epoch_ms(), 1725148800000);
+    AssertEq(datetime.parse("Sun, 01 Sep 2024", "EEE, dd MMM yyyy").to_epoch_ms(), 1725148800000);
+    AssertEq(datetime.parse("2024年September", "yyyy'年'MMMM").month(), 9);
+}
+
+@test
+fn pattern_weekdays_are_labels() {
+    let date = "2024-09-01";
+    AssertEq(datetime.parse("Monday " + date, "EEEE yyyy-MM-dd").to_date_string(), date);
+    AssertEq(datetime.parse("1 " + date, "E yyyy-MM-dd").day_of_week(), 7);
+    AssertEq(datetime.parse("7 " + date, "E yyyy-MM-dd").format("E EEE EEEE"), "7 Sun Sunday");
+}
+
+@test
+fn pattern_literal_scalars_preserve_following_fields() {
+    let pattern = "yyyy年MMMM'🙂e\u{301}\u{0}Z'dd";
+    let text = "2024年September🙂e\u{301}\u{0}Z01";
+    let value = datetime.parse_at(text, pattern, 330);
+    AssertEq(value.to_epoch_ms(), 1725129000000);
+    AssertEq(value.offset(), 330);
+    AssertEq(value.format(pattern), text);
+    AssertEq(datetime.parse("2024\u{0}", "yyyy'\u{0}'").year(), 2024);
+}
+
+@test
+fn pattern_explicit_space_or_outer_trim() {
+    AssertEq(datetime.parse("\t\u{3000}2024 September\u{a0}", "yyyy MMMM").month(), 9);
+    AssertEq(datetime.parse("\t2024 September\u{3000}", "\tyyyy MMMM'\u{3000}'").month(), 9);
+    AssertEq(datetime.parse("2024 ", "yyyy' '").year(), 2024);
+    AssertEq(datetime.parse("2024", "yyyy''").year(), 2024);
+}
+
+@test
+fn pattern_name_before_clock_and_offset() {
+    let text = "Thursday, February 29 2024 12:34:56 +08:00";
+    let pattern = "EEEE, MMMM dd yyyy HH:mm:ss ZZ";
+    let value = datetime.parse_at(text, pattern, -240);
+    AssertEq(value.offset(), 480);
+    AssertEq(value.to_epoch_ms(), 1709181296000);
+    AssertEq(value.format(pattern), text);
+    AssertEq(datetime.parse("Feb29Thu2024", "MMMddEEEyyyy").to_epoch_ms(), 1709164800000);
+}

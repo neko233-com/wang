@@ -1,0 +1,95 @@
+import datetime;
+import os;
+
+// No args: 24 month forms, then 21 weekday forms. The host independently
+// checks each epoch:offset row. A single selector runs one refusal in isolation.
+fn emit(text: string, pattern: string, minutes: int32) {
+    let t = datetime.parse_at(text, pattern, minutes);
+    AssertEq(t.format(pattern), text);
+    Io.Println(ToString(t.to_epoch_ms()) + ":" + ToString(t.offset()));
+}
+
+fn samples() {
+    let months: [string] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let short_months: [string] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    var i: int32 = 0;
+    while i < months.Len() {
+        let text = "2024年" + months[i] + "🙂e\u{301}\u{0}日01";
+        emit(text, "yyyy年MMMM'🙂e\u{301}\u{0}日'dd", 330);
+        emit("01 " + short_months[i] + " 2024 -0400", "dd MMM yyyy Z", 0);
+        i += 1;
+    }
+    let days: [string] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let short_days: [string] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    i = 0;
+    while i < days.Len() {
+        let label = ToString(i + 1);
+        let date = "2024-01-0" + label;
+        emit(days[i] + "/" + date, "EEEE/yyyy-MM-dd", 0);
+        emit(short_days[i] + "/" + date, "EEE/yyyy-MM-dd", 0);
+        emit(label + "/" + date, "E/yyyy-MM-dd", 0);
+        i += 1;
+    }
+}
+
+fn main() {
+    let args = os.args();
+    if args.Len() == 0 {
+        samples();
+        return;
+    }
+    AssertEq(args.Len(), 1);
+    let key = args.Get(0);
+    var pattern = "yyyy";
+    var text = "2024";
+    if key == "month" {
+        pattern = "MMMM";
+        text = "Sept";
+    } else if key == "month-case" {
+        pattern = "MMM";
+        text = "sep";
+    } else if key == "day" {
+        pattern = "EEEE";
+        text = "Sund";
+    } else if key == "day-short" {
+        pattern = "EEE";
+        text = "Xxx";
+    } else if key == "zero" {
+        pattern = "E";
+        text = "0";
+    } else if key == "eight" {
+        pattern = "E";
+        text = "8";
+    } else if key == "wide" {
+        pattern = "E";
+        text = "７";
+    } else if key == "two" {
+        pattern = "E";
+        text = "12";
+    } else if key == "wrong" {
+        pattern = "yyyy'年'";
+        text = "2024月";
+    } else if key == "short" {
+        pattern = "yyyy'年🙂'";
+        text = "2024年";
+    } else if key == "unclosed" {
+        pattern = "yyyy'年";
+        text = "2024年";
+    } else if key == "separator" {
+        pattern = "yyyy年MM";
+        text = "202409";
+    } else if key == "accent" {
+        pattern = "yyyy'e\u{301}'";
+        text = "2024é";
+    } else if key == "space" {
+        pattern = "yyyy' '";
+    } else if key == "nul" {
+        text = "2024\u{0}";
+    } else if key == "suffix" {
+        pattern = "MMMM";
+        text = "SeptemberX";
+    } else {
+        Panic("unknown pattern fixture selector");
+    }
+    Io.Println(datetime.parse(text, pattern).to_epoch_ms());
+}

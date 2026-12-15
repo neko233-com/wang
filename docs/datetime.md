@@ -80,6 +80,44 @@ constructors and arithmetic have not changed.
 Parsing accepts the same tokens, ISO-8601 (`Z`, `+08:00`, fractional seconds),
 fixed-offset zones, and 12-hour AM/PM.
 
+### Month and weekday names in patterns
+
+Use the exact English spelling emitted by `format`. A token identifies the
+form, not the number of characters to read. For example, both `May` and
+`September` match `MMMM`. The next field starts after the whole name.
+
+```wang
+import datetime;
+
+fn main() {
+    let pattern = "yyyy'年'MMMM dd EEEE";
+    let t = datetime.parse("2024年September 01 Sunday", pattern);
+    Io.Println(t.to_date_string()); // 2024-09-01
+    Io.Println(t.format("EEE, dd MMM yyyy")); // Sun, 01 Sep 2024
+}
+```
+
+- `MMM` and `MMMM` read abbreviated and full months. `EEE` and `EEEE` read
+  abbreviated and full weekdays. `E` reads one ASCII digit, Monday (1) to
+  Sunday (7). Weekdays are labels: a valid label never changes the date,
+  even if the date falls on a different weekday.
+- Quote literal text containing pattern letters, as in `yyyy-MM-dd'T'HH:mm`.
+  Quoted text and ordinary separators must match exactly by Unicode scalar.
+  Embedded NUL counts as data. A decomposed accent does not match its
+  precomposed form.
+- Input normally uses the same outer whitespace trimming as `string.Trim()`.
+  If either edge of the pattern specifies literal whitespace, quoted or
+  not, neither edge of the input is trimmed. For instance `yyyy' '` needs
+  the space after the year.
+
+**Migration:** unknown names, invalid weekday labels, missing or mismatched
+literals, unclosed quotes and extra text now panic. Older versions could
+substitute January or ignore a suffix. Correct the input rather than
+relying on a partial match. Numeric date arithmetic and `parse_iso` are
+unchanged; these token checks do not add ISO field validation to patterns.
+
+[Focused fixture and Windows acceptance criteria](../openspec/changes/match-datetime-pattern-tokens/validation.md)
+
 ## `DateTime` methods
 
 Field getters, `day_of_week` (1=Monday .. 7=Sunday), `day_of_year`,
@@ -95,7 +133,8 @@ Field getters, `day_of_week` (1=Monday .. 7=Sunday), `day_of_year`,
 
 ## Test
 
-```powershell
-wang run examples\stdlib_datetime_cron.wang
-wang test examples\tests.wang -j 8
+```pwsh
+wang run examples/stdlib_datetime_cron.wang
+wang test crates/wang-core/stdlib/tests/datetime.test.wang --strict -j 1
+wang test crates/wang-core/stdlib/tests/datetime.test.wang --native --strict -j 1
 ```
