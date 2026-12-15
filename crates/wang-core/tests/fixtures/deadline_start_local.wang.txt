@@ -1,0 +1,29 @@
+async fn wait_local(base: int32, output: Channel<int64>, owner: Arc<int64>) {
+    let delay: int32 = base + 1;
+    let due = Task.AfterMs(delay);
+    let ready = await due.Join();
+    if (ready) {
+        output.TrySend(owner.Get());
+    }
+}
+
+fn launch_local(base: int32, output: Channel<int64>, owner: Arc<int64>) -> Task {
+    return Task.LaunchResumable(wait_local, base, output, owner);
+}
+
+fn main() {
+    let output: Channel<int64> = Channel.Create(1);
+    let payload: int64 = 37;
+    let owner = Arc.New(payload);
+    let base: int32 = 0;
+    let worker = launch_local(base, output, owner);
+    Assert(worker.Join());
+    Io.Println(output.Receive());
+
+    let last_valid_base: int32 = 60000;
+    let failed = launch_local(last_valid_base, output, owner);
+    Assert(!failed.Join());
+    Assert(failed.IsFailed());
+    AssertEq(output.Len(), 0);
+    Io.Println("deadline range preserved");
+}

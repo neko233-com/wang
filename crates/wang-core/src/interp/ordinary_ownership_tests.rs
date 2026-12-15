@@ -8,6 +8,7 @@ use crate::{Span, Value};
 mod channel;
 mod channel_growth;
 mod closing;
+mod deadline_local;
 mod resume;
 mod sleep;
 

@@ -7,7 +7,7 @@ use std::{
 use crate::{
     ast::{BinOp, Expr, ExprId, ExprKind, Stmt, StrSeg, UnOp},
     checker::{settle_literal, CheckedProject, FnDef, Res},
-    types::Type,
+    types::{IntTy, Type},
 };
 
 use super::{
@@ -255,11 +255,34 @@ pub struct DeadlineStart {
     pub binding: String,
     ordinal: usize,
     operand: ExprId,
+    local: Option<DeadlineLocal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DeadlineLocal {
+    binding: String,
+    ordinal: usize,
+    init: ExprId,
 }
 
 impl DeadlineStart {
     pub fn prefix<'a>(&self, body: &'a Body) -> Option<&'a [Instruction]> {
-        body.instructions.get(..self.ordinal)
+        let prefix = body.instructions.get(..self.ordinal)?;
+        if let Some(local) = &self.local {
+            let Statement::Bind { name, init } = &prefix.get(local.ordinal)?.op else {
+                return None;
+            };
+            if name != &local.binding || init.id != local.init {
+                return None;
+            }
+        }
+        Some(prefix)
+    }
+
+    pub(crate) fn start_local_escapes(&self, expression: &Expr) -> bool {
+        expression.id != self.operand && self.local.as_ref().is_some_and(|local| {
+            matches!(&expression.kind, ExprKind::Ident(name) if name == &local.binding)
+        })
     }
 
     pub fn delay<'a>(&self, body: &'a Body) -> Option<&'a Expr> {
@@ -268,6 +291,11 @@ impl DeadlineStart {
         };
         let ExprKind::Call { args, .. } = &init.kind else { return None };
         let [delay] = args.as_slice() else { return None };
+        if let Some(local) = &self.local {
+            if !matches!(&delay.kind, ExprKind::Ident(name) if name == &local.binding) {
+                return None;
+            }
+        }
         (name == &self.binding && init.id == self.producer && delay.id == self.operand).then_some(delay)
     }
 }
@@ -551,12 +579,25 @@ impl ContinuationPlan {
         }
         let ExprKind::Call { args, .. } = &init.kind else { return Err("missing checked deadline producer".into()); };
         let [delay] = args.as_slice() else { return Err("missing checked deadline duration".into()); };
-        if project.types[delay.id as usize] != Type::Int(crate::types::IntTy::I32)
-            || !Self::deadline_operand(project, delay)
-        {
+        if project.types[delay.id as usize] != Type::Int(IntTy::I32) {
             return Err("locally produced deadline requires a checked int32 scalar duration".into());
         }
-        for stmt in &src[..ordinal] {
+        let mut local = None;
+        for (position, stmt) in src[..ordinal].iter().enumerate() {
+            if let Stmt::Let { name: binding, mutable, init: value, .. } = stmt {
+                if local.is_some()
+                    || *mutable
+                    || binding == name
+                    || worker.params.iter().any(|(param, _)| param == binding)
+                    || !Self::deadline_operand(project, value, Some(&worker.params))
+                {
+                    return Err("deadline start local must be one fresh immutable checked int32 expression over captures".into());
+                }
+                // At this ordinal, only parameters can be inputs: the preceding
+                // prefix contains literal output and no earlier declaration.
+                local = Some(DeadlineLocal { binding: binding.clone(), ordinal: position, init: value.id });
+                continue;
+            }
             let Stmt::Expr(expr) = stmt else {
                 return Err("deadline start only allows straight-line literal print effects before its local Task".into());
             };
@@ -569,6 +610,15 @@ impl ContinuationPlan {
             {
                 return Err("deadline start only allows straight-line literal print effects before its local Task".into());
             }
+        }
+        if let Some(local) = &local {
+            if !matches!(&delay.kind, ExprKind::Ident(binding) if binding == &local.binding)
+                || !matches!(project.resolutions[delay.id as usize], Res::None)
+            {
+                return Err("deadline start local must be the direct duration operand".into());
+            }
+        } else if !Self::deadline_operand(project, delay, None) {
+            return Err("locally produced deadline requires a checked int32 scalar duration".into());
         }
         let start = ordinal + 1;
         let wait = src.get(start).and_then(Self::await_binding)
@@ -586,17 +636,38 @@ impl ContinuationPlan {
             slots: slots.to_vec(),
             spills: Vec::new(),
             counted_loop: None,
-            deadline_start: Some(DeadlineStart { producer: init.id, binding: name.clone(), ordinal, operand: delay.id }),
+            deadline_start: Some(DeadlineStart {
+                producer: init.id, binding: name.clone(), ordinal, operand: delay.id, local,
+            }),
         }))
     }
 
-    fn deadline_operand(project: &CheckedProject, expr: &Expr) -> bool {
+    fn deadline_operand(
+        project: &CheckedProject,
+        expr: &Expr,
+        local_captures: Option<&[(String, Type)]>,
+    ) -> bool {
+        // The legacy inline duration keeps its existing checked arithmetic. A
+        // newly admitted start local has the smaller, entirely int32 grammar.
+        if local_captures.is_some() && !project.types.get(expr.id as usize)
+            .is_some_and(|ty| settle_literal(ty.clone()) == Type::Int(IntTy::I32))
+        {
+            return false;
+        }
         match &expr.kind {
             ExprKind::Int(_) | ExprKind::WideInt(_) => true,
-            ExprKind::Ident(_) => matches!(project.resolutions[expr.id as usize], Res::None),
-            ExprKind::Unary { op: UnOp::Neg, expr } => Self::deadline_operand(project, expr),
-            ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, left, right } =>
-                Self::deadline_operand(project, left) && Self::deadline_operand(project, right),
+            ExprKind::Ident(name) => {
+                matches!(project.resolutions[expr.id as usize], Res::None)
+                    && local_captures.is_none_or(|params| params.iter()
+                        .any(|(param, ty)| param == name && *ty == Type::Int(IntTy::I32)))
+            }
+            ExprKind::Unary { op: UnOp::Neg, expr } => {
+                Self::deadline_operand(project, expr, local_captures)
+            }
+            ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, left, right } => {
+                Self::deadline_operand(project, left, local_captures)
+                    && Self::deadline_operand(project, right, local_captures)
+            }
             _ => false,
         }
     }
