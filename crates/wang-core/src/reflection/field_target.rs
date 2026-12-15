@@ -7,7 +7,7 @@ use crate::checker::{MetaField, MetaType, Reflection, StructDef};
 pub const AMBIGUOUS_FIELD_TARGET: &str =
     "E_REFLECT_AMBIGUOUS_TYPE: ambiguous class name in field metadata query";
 
-fn select<'a, T>(
+pub(super) fn select<'a, T>(
     target: &str,
     entries: impl Iterator<Item = (&'a str, &'a str, T)>,
 ) -> Result<Option<T>, &'static str> {

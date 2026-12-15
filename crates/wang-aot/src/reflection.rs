@@ -5,6 +5,8 @@ use wang_core::reflection::{Answer, Projection};
 mod nominal;
 #[cfg(test)]
 mod field_target_tests;
+#[cfg(test)]
+mod class_target_tests;
 
 // Binary format shared with wang_meta_find in runtime_types.c:
 // width, normalize-key, then rows of width length-prefixed strings and
@@ -88,9 +90,13 @@ impl AotCompiler<'_> {
 
         self.metadata.dynamic_calls += 1;
         if !plan.ambiguous_targets.is_empty() {
-            // Guard the first selector alone, after evaluating every operand
-            // once. A missing field or annotation cannot disambiguate a class.
-            let message = wang_core::reflection::AMBIGUOUS_FIELD_TARGET;
+            // The first selector alone determines class ambiguity, after
+            // evaluating every dynamic operand once, in source order.
+            let message = if op.starts_with("Reflect.Field") {
+                wang_core::reflection::AMBIGUOUS_FIELD_TARGET
+            } else {
+                wang_core::reflection::AMBIGUOUS_CLASS_TARGET
+            };
             if plan.dynamic.first() != Some(&0) {
                 return Err(message.into());
             }

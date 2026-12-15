@@ -31,6 +31,13 @@ fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
     RuntimeError::new(module, span, message)
 }
 
+fn declaration<'a, H: Host>(
+    vm: &'a Vm<H>, target: &str, module: usize, span: Span,
+) -> R<crate::reflection::class_target::Declaration<'a>> {
+    let Some(p) = vm.project() else { return Ok(Default::default()) };
+    p.reflection.declaration(target).map_err(|message| err(module, span, message))
+}
+
 fn field_target<'a, H: Host>(
     vm: &'a Vm<H>, target: &str, module: usize, span: Span,
 ) -> R<crate::reflection::field_target::Fields<'a>> {
@@ -1821,10 +1828,7 @@ pub fn call_builtin<H: Host>(
         }
         "Reflect.Kind" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
-            let kind = vm
-                .project()
-                .map(|p| p.reflection.kind_of(&target).to_string())
-                .unwrap_or_default();
+            let kind = declaration(vm, &target, module, span)?.kind;
             Ok(Value::str(kind))
         }
         "Reflect.Fields" => {
@@ -1834,29 +1838,20 @@ pub fn call_builtin<H: Host>(
         }
         "Reflect.Annotations" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
-            let annos = vm
-                .project()
-                .map(|p| p.reflection.annotation_names(&target))
-                .unwrap_or_default();
+            let annos = declaration(vm, &target, module, span)?.names();
             Ok(Value::array(annos.into_iter().map(Value::str).collect()))
         }
         "Reflect.Has" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let anno = as_str(&arg(&args, 1, module, span)?, module, span)?;
-            let has = vm
-                .project()
-                .map(|p| p.reflection.has(&target, &anno))
-                .unwrap_or(false);
+            let has = declaration(vm, &target, module, span)?.has(&anno);
             Ok(Value::Bool(has))
         }
         "Reflect.Get" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let anno = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let key = as_str(&arg(&args, 2, module, span)?, module, span)?;
-            let value = vm
-                .project()
-                .map(|p| p.reflection.get(&target, &anno, &key))
-                .unwrap_or_default();
+            let value = declaration(vm, &target, module, span)?.get(&anno, &key);
             Ok(Value::str(value))
         }
         "Reflect.FieldType" => {
