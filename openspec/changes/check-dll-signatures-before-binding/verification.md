@@ -26,8 +26,8 @@ cargo test --locked --offline -j 2 -p wang-core -p wang-embed --lib --test dll_s
 | `callback_string_arguments_and_echo_are_live_through_conversion` | Registered host callback with multiple text arguments; copied echo is valid through conversion. |
 
 No invalid declaration was executed, linked or loaded. The real export test
-uses the VM adapter directly, not a Wang program or native compiler. Task
-2.3 is reserved for a separate shared CLI gate. This receipt does not prove
+uses the VM adapter directly, not a Wang program or native compiler. The separate shared
+CLI gate for task 2.3 is below. This receipt does not prove
 all integer widths on hardware, arbitrary DLL/export agreement, float or
 mixed VM calls, raw function-pointer calls, library unloading, lifetime of
 external memory or other platforms.
@@ -79,3 +79,67 @@ zero both at exit and at collection. No forced cleanup.
 | Cargo harness records | `7F8046970508AAC2CCB3FC604C246163401679C5713CA84B0D3939F24FCB498B` |
 | Test artifact manifest | `54FD288C833C709F1AB1AE56AD2DE2E46A1D25D58BAD0B9EC037DCB86E7519AF` |
 | Combined receipt | `964921F8A0BEA39FE1CE0405B82BCD7D45A3B71197E231140DAD4DD8F0F6C85C` |
+
+## Shared CLI control (task 2.3)
+
+Foshan Windows x64, measured separately at `212e00665d1ca9cb1f3512bf0ead4e78c26b49da`, tree
+`6320d9a985dd23cf111a3dcb97b83c94dc929490`. The same frozen CLI built and ran the following single-source
+package (`abi-low`, version `0.1.0`, entry `src/main.wang`). No Cargo,
+strict-check or earlier test group was repeated.
+
+```wang
+extern "kernel32.dll" {
+    fn GetCurrentProcessId() -> uint32;
+    fn Sleep(milliseconds: uint32);
+}
+fn main() {
+    let current = GetCurrentProcessId();
+    Assert(current > 0);
+    Sleep(0);
+    Io.Println(current);
+}
+```
+
+Each run had a fresh home. The archive was checked for WANGLIB/1 ABI 2
+and exactly the original source bytes. The native package selected
+`bin-aot`, x86_64-pc-windows-msvc, plugins off, one AMD64 PE32+ image
+with zero appended bytes. After both builds, the loose source and manifest
+were renamed out of discovery. The cold and image working directories
+each started with only the corresponding artifact.
+
+| Command | PID | Observation | Active at exit |
+| --- | ---: | --- | ---: |
+| `wang run probe` | 101488 | stdout `101488\n` | 0 |
+| `wang build-lib probe -o app.wanglib` | 27932 | One module | 0 |
+| `wang build probe --no-plugins -o native` | 124532 | `native\abi-low.exe` | 0 |
+| `wang run app.wanglib` | 101468 | stdout `101468\n` | 1 |
+| `abi-low.exe` | 68872 | stdout `68872\n` | 1 |
+
+All five Jobs were enrolled before execution with a 15 s hard limit each.
+All exited 0, both streams reached EOF and each process was reaped.
+The last two counts fell to zero before cleanup; no Job needed forced
+termination. The three outputs matched their own independently recorded
+process IDs, each followed by one LF. Only the cold run wrote stderr,
+exactly this line followed by LF:
+
+```text
+[wanglib] installed abi-low v0.1.0 (1 module(s), entry src/main.wang)
+```
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Shared CLI | `03030E3DB6B3F903021F8A747AD4E875BC612AE96B39B86FEB78DA951A555FEF` |
+| CLI dependency file | `F167E9A98B18781E0357784ECCD74A0DBEDAB56D04C3078AAFDB6F537E8D846A` |
+| Types object (also matched embedded bytes) | `F2488D95F3526503684B7DA0116109139B76C72FF1E49DBE2316B2293CE95B56` |
+| Gate | `FDA69578F89F42DB8C10277E27135B906365463751A8546347ABCC88825ED7D6` |
+| Input manifest | `E9E20BCAE2DE0A76D5228AC8B9E616B4DCC8A2460ED14903D3B1F2F160C5B378` |
+| Wang source | `6629F317D8A7F3C77735D6CAED699285F095DA5A50D2274BFDEAC4F228480DF3` |
+| Package manifest | `D7A816AD152E423A76D380940E9468E9BA44E596B274A16B6E14EC97FFC2F9E6` |
+| ABI 2 archive | `662F44B5B386E0296B0F48A318E105B239B531FAC63A771884FA1927AAF87772` |
+| Win64 image | `8260B4E9479DBB8C5138549F30A36C993BF82AAC95A74B54F55094E1048243D0` |
+| Native pack metadata | `8BAA2C50B34D175138398B72EDF4FBA01503EE808516FE8A956AD3A9DCE389E0` |
+| Five-Job receipt | `E40E7058E2488785F48F19CC26919B9A08F5B2B88867C1799210922B08D7E39F` |
+
+Types marker: `wang_types_input_v1_98a4f1389098bc3d3ab84f0f8208add14ac07cb204690ff2f97cca201bfa4e98`. This control covers one zero-argument unsigned
+result and one single-argument void import, not all representable native
+signatures or general cross-platform compatibility.
