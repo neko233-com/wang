@@ -29,9 +29,16 @@ struct State {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+struct WorkerPool {
+    // The sole sender. A queue clone never grants authority to close it.
+    sender: Option<mpsc::Sender<Work>>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Scheduler {
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
-    tx: mpsc::Sender<Work>,
+    pool: Mutex<WorkerPool>,
     rx: Arc<Mutex<mpsc::Receiver<Work>>>,
     state: Arc<State>,
     parallelism: usize,
@@ -42,6 +49,70 @@ pub(crate) struct Scheduler {
     timers: std::sync::OnceLock<Arc<TimerQueue>>,
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     local_io: std::sync::OnceLock<Arc<LocalIoService>>,
+}
+
+// Only a VM that created this pool can consume this terminal authority.
+// Jobs and attached VMs receive the queue Arc, never the owner token.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct OwnedScheduler(Arc<Scheduler>);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum SchedulerBinding {
+    Owned(OwnedScheduler),
+    Attached(Arc<Scheduler>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SchedulerBinding {
+    pub(crate) fn queue(&self) -> &Arc<Scheduler> {
+        match self {
+            Self::Owned(owner) => &owner.0,
+            Self::Attached(queue) => queue,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OwnedScheduler {
+    pub(crate) fn new(parallelism: usize, fs_grants: Arc<crate::builtins::FsGrants>) -> Self {
+        Self(Scheduler::new(parallelism, fs_grants))
+    }
+
+    pub(crate) fn finish(self) -> Option<(usize, usize)> {
+        let scheduler = self.0;
+        let current = std::thread::current().id();
+        if scheduler.pool.lock().expect("worker pool poisoned").threads.iter()
+            .any(|worker| worker.thread().id() == current)
+        {
+            // Never wait for work or join its own OS thread from a worker.
+            return None;
+        }
+        // The consumed VM cannot submit another root request. Real jobs can
+        // still launch/grow descendants and deliver terminal notifications;
+        // their pending tickets and the services' idle waits cover the graph.
+        let (sender, threads) = loop {
+            scheduler.wait();
+            let mut pool = scheduler.pool.lock().expect("worker pool poisoned");
+            if scheduler.state.pending.load(Ordering::SeqCst) != 0 {
+                continue;
+            }
+            // Submit/grow use this same gate and only the owner removes the
+            // sole sender. No lock is held while waking or joining workers.
+            let sender = pool.sender.take().expect("VM owns one open worker pool");
+            let threads = std::mem::take(&mut pool.threads);
+            scheduler.workers.store(0, Ordering::SeqCst);
+            break (sender, threads);
+        };
+        drop(sender);
+        let count = threads.len();
+        let mut panicked = 0;
+        for thread in threads {
+            if thread.join().is_err() {
+                panicked += 1;
+            }
+        }
+        Some((count, panicked))
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -337,16 +408,17 @@ impl Scheduler {
             done: Condvar::new(),
         });
         let rx = Arc::new(Mutex::new(rx));
-        let mut workers = 0;
+        let mut threads = Vec::new();
         for _ in 0..parallelism {
-            if spawn_worker(rx.clone(), state.clone(), workers) {
-                workers += 1;
+            if let Ok(worker) = spawn_worker(rx.clone(), state.clone(), threads.len()) {
+                threads.push(worker);
             }
         }
+        let workers = threads.len();
         static NEXT_SCHEDULER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Arc::new(Self {
             fs_grants,
-            tx,
+            pool: Mutex::new(WorkerPool { sender: Some(tx), threads }),
             rx,
             state,
             parallelism,
@@ -496,13 +568,14 @@ impl Scheduler {
     /// pool can deadlock when every worker is a parent waiting for a child
     /// that is still queued; Go grows its M set for the same reason.
     pub(crate) fn grow(&self) {
-        let index = self.workers.fetch_add(1, Ordering::SeqCst);
-        if index >= 1024 {
-            self.workers.fetch_sub(1, Ordering::SeqCst);
+        let mut pool = self.pool.lock().expect("worker pool poisoned");
+        let index = pool.threads.len();
+        if pool.sender.is_none() || index >= 1024 {
             return;
         }
-        if !spawn_worker(self.rx.clone(), self.state.clone(), index) {
-            self.workers.fetch_sub(1, Ordering::SeqCst);
+        if let Ok(worker) = spawn_worker(self.rx.clone(), self.state.clone(), index) {
+            pool.threads.push(worker);
+            self.workers.store(pool.threads.len(), Ordering::SeqCst);
         }
     }
 
@@ -564,11 +637,15 @@ impl Scheduler {
     }
 
     fn enqueue(&self, job: Work) {
-        let rejected = if self.workers.load(Ordering::SeqCst) == 0 {
-            Some(job)
-        } else {
-            self.tx.send(job).err().map(|failure| failure.0)
+        let rejected = {
+            let pool = self.pool.lock().expect("worker pool poisoned");
+            match (pool.sender.as_ref(), pool.threads.is_empty()) {
+                (Some(sender), false) => sender.send(job).err().map(|failure| failure.0),
+                _ => Some(job),
+            }
         };
+        // Rejection can publish task outcomes and enqueue their waiters;
+        // never hold the pool gate across that path.
         let Some(rejected) = rejected else {
             return;
         };
@@ -660,14 +737,15 @@ impl Drop for TaskFinishGuard {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn_worker(rx: Arc<Mutex<mpsc::Receiver<Work>>>, state: Arc<State>, index: usize) -> bool {
+fn spawn_worker(
+    rx: Arc<Mutex<mpsc::Receiver<Work>>>, state: Arc<State>, index: usize,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name(format!("wang-worker-{index}"))
         .spawn(move || {
             crate::builtins::set_worker_thread_id(index as i64 + 2);
             worker_loop(rx, state, index)
         })
-        .is_ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
