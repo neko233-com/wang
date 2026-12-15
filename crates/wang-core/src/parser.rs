@@ -1039,9 +1039,30 @@ impl Parser {
         }
     }
 
+    fn parse_condition(&mut self, keyword: &str) -> Expr {
+        // Parse normally, including grouping, so expression spans, IDs, depth
+        // limits and error recovery are unchanged. A bare but otherwise valid
+        // expression is fully consumed before reporting the missing envelope.
+        let start = self.pos;
+        let before = self.diagnostics.len();
+        let cond = self.parse_expression();
+        if self.diagnostics.len() == before
+            && !self.depth_error()
+            && !fully_parenthesized(&self.tokens[start..self.pos])
+        {
+            self.diagnostics.push(Diagnostic::error_code(
+                Some(self.file.clone()),
+                self.tokens[start].span.join(self.prev_span()),
+                "E_CONDITION_PARENS",
+                format!("wrap the entire `{keyword}` condition in parentheses: `{keyword} (condition) {{ ... }}`"),
+            ));
+        }
+        cond
+    }
+
     fn parse_if(&mut self) -> Stmt {
         let start = self.advance().span;
-        let cond = self.parse_expression();
+        let cond = self.parse_condition("if");
         let then_block = self.parse_block();
         let else_block = if self.eat(&TokenKind::Else).is_some() {
             if self.at(&TokenKind::If) {
@@ -1070,7 +1091,7 @@ impl Parser {
 
     fn parse_while(&mut self) -> Stmt {
         let start = self.advance().span;
-        let cond = self.parse_expression();
+        let cond = self.parse_condition("while");
         let body = self.parse_block();
         Stmt::While {
             cond,
@@ -1646,6 +1667,27 @@ impl Parser {
             span,
         }
     }
+}
+
+/// The first '(' must pair with the last ')', not merely enclose the left
+/// operand of e.g. (a) && (b). Comments and strings are not delimiters.
+fn fully_parenthesized(tokens: &[Token]) -> bool {
+    let [open, inner @ .., close] = tokens else {
+        return false;
+    };
+    if open.kind != TokenKind::LParen || close.kind != TokenKind::RParen {
+        return false;
+    }
+    let mut depth = 0;
+    for token in inner {
+        match token.kind {
+            TokenKind::LParen => depth += 1,
+            TokenKind::RParen if depth == 0 => return false,
+            TokenKind::RParen => depth -= 1,
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 fn token_span_stmt(stmt: &Stmt) -> Span {

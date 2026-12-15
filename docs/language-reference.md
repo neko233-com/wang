@@ -644,22 +644,24 @@ y %= 2;
 ### 6.3 条件 `if` / `else`
 
 ```wang
-if x > 0 {
+if (x > 0) {
     Io.Println("positive");
-} else if x == 0 {
+} else if (x == 0) {
     Io.Println("zero");
 } else {
     Io.Println("negative");
 }
 ```
 
-条件表达式必须是 `bool`；非布尔条件在检查期报错。
+`if`、`else if` 和 `while` 都必须用一对圆括号包住**整个条件**。条件必须是 `bool`；非布尔条件在检查期报错。括号不改变运算符优先级、短路或求值次数。
+
+**迁移旧代码**：将 `if ready { ... }` 改成 `if (ready) { ... }`。只给部分表达式加括号也不行，例如 `while (a) && (b) { ... }` 应改成 `while ((a) && (b)) { ... }`。解析器用 `E_CONDITION_PARENS` 标出需要包裹的表达式。`wang format` 不会自动修复无效语法。`for` 区间和 `match` 守卫的原有写法不变。
 
 ### 6.4 `while` 循环
 
 ```wang
 var i: int = 0;
-while i < 10 {
+while (i < 10) {
     i += 1;
 }
 ```
@@ -684,8 +686,8 @@ for i in 0..5 {
 
 ```wang
 for i in 0..10 {
-    if i == 3 { continue; }
-    if i == 8 { break; }
+    if (i == 3) { continue; }
+    if (i == 8) { break; }
     sum += i;
 }
 
@@ -879,8 +881,8 @@ fn double_digit(input: Result<int8, uint16>) -> Result<uint32, uint16> {
 区间 `..` 在 `||` 之上单独一层解析，目前只用于 `for` 区间。
 
 ```wang
-// 等价于 ((a + b) * c) > 0 && !flag
-if a + b * c > 0 && !flag {
+// 等价于 ((a + (b * c)) > 0) && !flag
+if (a + b * c > 0 && !flag) {
 }
 ```
 
