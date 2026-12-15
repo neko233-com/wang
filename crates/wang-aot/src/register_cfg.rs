@@ -157,7 +157,7 @@ impl<'a> AotCompiler<'a> {
             || self.runtime.plugin.is_some()
             || resuming
             || self.program.may_unwind_fallible_task(&f.key)
-            || self.checked_leaf_workers.contains(f.key.as_str())
+            || self.checked_leaf_frames.contains(f.key.as_str())
             || self.program.continuation(&f.key).is_some()
         {
             return None;
