@@ -66,18 +66,58 @@ fn send(output: &mut impl Write, value: Value) -> io::Result<()> {
     output.flush()
 }
 
-fn refuse(output: &mut impl Write, code: &str) -> io::Result<i32> {
-    send(output, json!({"format":FORMAT, "ok":false, "code":code}))?;
+#[derive(Clone, Copy)]
+struct Protocol {
+    format: &'static str,
+    operation: &'static str,
+    limit: usize,
+    frame_error: &'static str,
+    version_error: &'static str,
+    limit_error: &'static str,
+}
+
+const CHECK_PROTOCOL: Protocol = Protocol {
+    format: FORMAT, operation: "check", limit: MAX_CHECKS,
+    frame_error: "E_CHECK_SESSION_FRAME", version_error: "E_CHECK_SESSION_VERSION",
+    limit_error: "E_CHECK_SESSION_LIMIT",
+};
+
+const BUILD_PROTOCOL: Protocol = Protocol {
+    format: "wang-build-session/1", operation: "build", limit: 8,
+    frame_error: "E_NATIVE_BUILD_SESSION_FRAME", version_error: "E_NATIVE_BUILD_SESSION_VERSION",
+    limit_error: "E_NATIVE_BUILD_SESSION_LIMIT",
+};
+
+fn refuse(output: &mut impl Write, format: &str, code: &str) -> io::Result<i32> {
+    send(output, json!({"format":format, "ok":false, "code":code}))?;
     Ok(2)
 }
 
-struct Frame {
-    ok: bool,
-    doc: Value,
-    log: Option<String>,
+pub(crate) struct Frame {
+    pub(crate) ok: bool,
+    pub(crate) doc: Value,
+    pub(crate) log: Option<String>,
 }
 
 fn serve_frames(
+    reader: impl BufRead,
+    output: impl Write,
+    stats: Option<&mut dyn Write>,
+    check: impl FnMut(usize, bool) -> Frame,
+) -> io::Result<i32> {
+    serve_protocol(CHECK_PROTOCOL, reader, output, stats, check)
+}
+
+pub(crate) fn serve_build_frames(
+    reader: impl BufRead,
+    output: impl Write,
+    build: impl FnMut(usize, bool) -> Frame,
+) -> io::Result<i32> {
+    serve_protocol(BUILD_PROTOCOL, reader, output, None, build)
+}
+
+fn serve_protocol(
+    protocol: Protocol,
     mut reader: impl BufRead,
     mut output: impl Write,
     mut stats: Option<&mut dyn Write>,
@@ -97,19 +137,19 @@ fn serve_frames(
         if n > MAX_LINE || line.last() != Some(&b'\n')
             || line.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
         {
-            return refuse(&mut output, "E_CHECK_SESSION_FRAME");
+            return refuse(&mut output, protocol.format, protocol.frame_error);
         }
         let Ok(request) = serde_json::from_slice::<Request>(&line) else {
-            return refuse(&mut output, "E_CHECK_SESSION_FRAME");
+            return refuse(&mut output, protocol.format, protocol.frame_error);
         };
-        if request.format != FORMAT {
-            return refuse(&mut output, "E_CHECK_SESSION_VERSION");
+        if request.format != protocol.format {
+            return refuse(&mut output, protocol.format, protocol.version_error);
         }
         match request.op.as_str() {
             "quit" => return Ok(status),
-            "check" if count < MAX_CHECKS => count += 1,
-            "check" => return refuse(&mut output, "E_CHECK_SESSION_LIMIT"),
-            _ => return refuse(&mut output, "E_CHECK_SESSION_FRAME"),
+            op if op == protocol.operation && count < protocol.limit => count += 1,
+            op if op == protocol.operation => return refuse(&mut output, protocol.format, protocol.limit_error),
+            _ => return refuse(&mut output, protocol.format, protocol.frame_error),
         }
 
         let frame = check(count, stats.is_some());

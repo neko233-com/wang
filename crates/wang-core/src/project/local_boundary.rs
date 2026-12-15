@@ -57,6 +57,27 @@ impl LocalWorkspaceRoot {
         &self.0
     }
 
+    /// Open one explicitly selected package inside the admitted local root.
+    /// This does not scan or search the surrounding workspace.
+    pub fn discover_explicit_package(&self) -> Result<crate::manifest::Project, String> {
+        let manifest = self.admit_file(&self.0.join("wang.toml"))?;
+        if !ordinary_metadata(&manifest)?.is_some_and(|entry| entry.is_file()) {
+            return Err(OUTSIDE.into());
+        }
+        crate::manifest::Project::discover(&self.0)
+    }
+
+    /// Admit one literal child of this root without creating it or following
+    /// redirects. The caller still owns the decision to create it exclusively.
+    pub fn admit_direct_child(&self, leaf: &Path) -> Result<PathBuf, String> {
+        match leaf.components().next() {
+            Some(Component::Normal(name)) if leaf.as_os_str() == name => {
+                self.admit(&self.0.join(name))
+            }
+            _ => Err(OUTSIDE.into()),
+        }
+    }
+
     /// Check each prefix before accessing the next one. Allows absence (for
     /// optional lock files and missing-source diagnostics), never redirection.
     pub(crate) fn admit(&self, path: &Path) -> Result<PathBuf, String> {

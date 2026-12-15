@@ -24,6 +24,7 @@ mod bundle;
 mod build_plan;
 mod hot_session;
 mod inspect;
+mod native_build_session;
 mod native_test;
 mod package_graph;
 mod run_diagnostics;
@@ -175,6 +176,9 @@ enum Command {
         /// Reuse a verified local object (Win64 MSVC native self-link only, with --no-plugins).
         #[arg(long)]
         incremental: bool,
+        /// Read bounded build frames for one local Win64 package, with --no-plugins and a new --out.
+        #[arg(long)]
+        session: bool,
         /// Exclude native module stems or builtin namespaces, or pkg:KEY for the exact
         /// direct dependency's own files. Other packages remain. Never falls back to VM.
         #[arg(long, value_delimiter = ',')]
@@ -482,22 +486,33 @@ fn main() {
             backend,
             fast_compile,
             incremental,
+            session,
             prune,
             profile,
-        } => cmd_build_bin(
-            &path,
-            out.as_deref(),
-            &mode,
-            runtime.as_deref(),
-            vm,
-            !no_plugins,
-            target.as_deref(),
-            backend.as_deref(),
-            fast_compile,
-            incremental,
-            &prune,
-            profile.as_deref(),
-        ),
+        } => {
+            if session {
+                if !no_plugins || vm || runtime.is_some() || target.is_some() || backend.is_some()
+                    || !mode.eq_ignore_ascii_case("server") || fast_compile || incremental || !prune.is_empty()
+                {
+                    exit(native_build_session::unsupported());
+                }
+                exit(native_build_session::run(&path, out.as_deref(), profile.as_deref()));
+            }
+            cmd_build_bin(
+                &path,
+                out.as_deref(),
+                &mode,
+                runtime.as_deref(),
+                vm,
+                !no_plugins,
+                target.as_deref(),
+                backend.as_deref(),
+                fast_compile,
+                incremental,
+                &prune,
+                profile.as_deref(),
+            )
+        }
         Command::VerifyLib(options) => exit(verify_lib::run(options)),
         Command::BuildLib { path, out, target, provenance } => {
             cmd_build_lib(&path, out.as_deref(), &target, provenance)
