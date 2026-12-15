@@ -8,6 +8,8 @@ mod register;
 mod packed_local;
 mod packed_list;
 mod owned_record;
+mod root_cli_bridge;
+pub use root_cli_bridge::FreshCliFailure;
 pub mod verified;
 
 use crate::analysis::AnalysisSink;
@@ -226,6 +228,8 @@ fn referenced_modules(project: &CheckedProject) -> Vec<String> {
 enum PublicationPhase {
     Idle,
     RestartableMain,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    OneShotMain,
     ColdInitialization,
     OwnedArchiveInitialization,
     HotInitialization,
@@ -1204,38 +1208,38 @@ impl<H: Host> Vm<H> {
         }
     }
 
+    fn invoke_main(&mut self, entry: &FnDef, phase: PublicationPhase) -> Result<Value, RuntimeError> {
+        let args = if entry.params.is_empty() {
+            Vec::new()
+        } else {
+            vec![Value::array(
+                self.host.args().into_iter().map(Value::str).collect::<Vec<_>>(),
+            )]
+        };
+        let previous_phase = std::mem::replace(&mut self.publication_phase, phase);
+        let outcome = self.call_function(entry.module, &entry.name, args, Span::default());
+        self.publication_phase = previous_phase;
+        outcome
+    }
+
+    fn finish_main_success(&mut self, value: Value) -> i32 {
+        // Keep the legacy successful wait and exit-code conversion.
+        self.join_coroutines();
+        match value {
+            Value::Int(code) => code as i32,
+            Value::UInt(code) => code as i32,
+            _ => 0,
+        }
+    }
+
     fn run_inner(&mut self) -> Result<i32, Vec<Diagnostic>> {
         loop {
             let Some(project) = self.project.clone() else {
                 return Err(vec![Diagnostic::error_plain("no program loaded")]);
             };
-            let f = Self::run_entry(&project).map_err(|error| vec![error])?;
-            let args = if f.params.is_empty() {
-                Vec::new()
-            } else {
-                let args = self.host.args();
-                vec![Value::array(
-                    args.into_iter().map(Value::str).collect::<Vec<_>>(),
-                )]
-            };
-            let (module, name) = (f.module, f.name.clone());
-            let previous_phase = self.publication_phase;
-            self.publication_phase = PublicationPhase::RestartableMain;
-            let outcome = self.call_function(module, &name, args, Span::default());
-            self.publication_phase = previous_phase;
-            match outcome {
-                Ok(Value::Int(code)) => {
-                    self.join_coroutines();
-                    return Ok(code as i32);
-                }
-                Ok(Value::UInt(code)) => {
-                    self.join_coroutines();
-                    return Ok(code as i32);
-                }
-                Ok(_) => {
-                    self.join_coroutines();
-                    return Ok(0);
-                }
+            let entry = Self::run_entry(&project).map_err(|error| vec![error])?;
+            match self.invoke_main(entry, PublicationPhase::RestartableMain) {
+                Ok(value) => return Ok(self.finish_main_success(value)),
                 Err(err) if err.reload => {
                     // A watcher published a new program at a safe point.
                     // `main` restarts below against the swapped-in project.
@@ -3315,9 +3319,8 @@ fn default_value(ty: &Type) -> Value {
 }
 
 mod hot_snapshot;
-// Source/cold CLI eligibility only; no caller can arm a root from this proof yet.
+// The opt-in core bridge consumes this check; existing CLI callers do not use it yet.
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-#[allow(dead_code)]
 mod root_eligibility;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod owned_workers;

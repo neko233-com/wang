@@ -1,0 +1,138 @@
+//! One fresh non-watching interpreter invocation. No existing CLI route
+//! calls this bridge. Never arm a loaded or caller-supplied VM.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use super::{CheckedProject, Diagnostic, Vm};
+use crate::host::StdHost;
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use super::{root_eligibility::Eligibility, FnDef, PublicationPhase, RuntimeError, Value};
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use crate::scheduler::ordinary_ownership::{CloseScope, Ledger};
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use std::time::Duration;
+
+/// Cold load and execution have different existing CLI diagnostic paths.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum FreshCliFailure {
+    Load(Vec<Diagnostic>),
+    Run(Vec<Diagnostic>),
+}
+
+impl Vm<StdHost> {
+    /// Core adapter for a new, non-watch CLI source or normally reopened ABI2
+    /// project. Does not take custody of a caller's VM, host, or scheduler.
+    #[doc(hidden)]
+    pub fn run_fresh_cli(
+        project: Arc<CheckedProject>,
+        allowed_modules: Option<&BTreeSet<String>>,
+        args: Vec<String>,
+    ) -> Result<i32, FreshCliFailure> {
+        let mut vm = load_fresh(&project, allowed_modules, args)?;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            vm = match (FreshCli { vm, project: &project }).arm() {
+                Ok(root) => return root.invoke().finish(ROOT_ERROR_GRACE),
+                Err(fresh) => fresh.vm,
+            };
+        }
+        // Ineligible remains an ordinary run on the very same loaded VM.
+        vm.run().map_err(FreshCliFailure::Run)
+    }
+}
+
+fn load_fresh(
+    project: &Arc<CheckedProject>,
+    allowed_modules: Option<&BTreeSet<String>>,
+    args: Vec<String>,
+) -> Result<Vm<StdHost>, FreshCliFailure> {
+    let mut vm = Vm::new(StdHost::with_args(args));
+    vm.set_allowed_modules(allowed_modules);
+    // Do not substitute the owned archive host policy or rerun a loader on
+    // fallback. Its first diagnostic and all original load effects win.
+    vm.load(project.clone(), false).map_err(FreshCliFailure::Load)?;
+    Ok(vm)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+struct FreshCli<'p> {
+    vm: Vm<StdHost>,
+    project: &'p Arc<CheckedProject>,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl<'p> FreshCli<'p> {
+    fn eligible(&self) -> Option<&'p FnDef> {
+        if !Arc::ptr_eq(self.vm.project()?, self.project)
+            || self.vm.scheduler.is_some()
+            || self.vm.ordinary_owner.is_some()
+            || self.vm.in_worker
+            || self.vm.current_task.is_some()
+            || self.vm.cancel_flag.is_some()
+            || self.vm.call_depth != 0
+            || self.vm.publication_phase != PublicationPhase::Idle
+            || self.vm.reload_count != 0
+            || Arc::strong_count(&self.vm.reload_slot) != 1
+            || !self.vm.reload_slot.lock().is_ok_and(|pending| pending.is_none())
+        {
+            return None;
+        }
+        let project: &'p CheckedProject = self.project.as_ref();
+        let entry = Vm::<StdHost>::run_entry(project).ok()?;
+        // This includes all actual cold initializers: ordinary workers
+        // replay them before receiving the ledger's worker authority.
+        let proof = Eligibility::prove(project).ok()?;
+        proof.matches(project, entry).then_some(entry)
+    }
+
+    fn arm(mut self) -> Result<Root<'p, &'p FnDef>, Self> {
+        let Some(entry) = self.eligible() else { return Err(self); };
+        let (close, authority) = Ledger::fresh_cli_scope();
+        self.vm.ordinary_owner = Some(authority);
+        Ok(Root { vm: self.vm, project: self.project.as_ref(), state: entry, close })
+    }
+}
+
+// Budget for the one private cooperative error drain, not a runtime
+// deadline for main/host I/O or a proof of worker thread exit.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+const ROOT_ERROR_GRACE: Duration = Duration::from_secs(2);
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+struct Root<'p, State> {
+    vm: Vm<StdHost>,
+    project: &'p CheckedProject,
+    state: State,
+    close: CloseScope,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl<'p> Root<'p, &'p FnDef> {
+    fn invoke(mut self) -> Root<'p, Result<Value, RuntimeError>> {
+        let outcome = self.vm.invoke_main(self.state, PublicationPhase::OneShotMain);
+        self.vm.ordinary_owner = None;
+        Root { vm: self.vm, project: self.project, state: outcome, close: self.close }
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl Root<'_, Result<Value, RuntimeError>> {
+    fn finish(mut self, grace: Duration) -> Result<i32, FreshCliFailure> {
+        match self.state {
+            Ok(value) => Ok(self.vm.finish_main_success(value)),
+            Err(error) => {
+                let original = error.diagnostic(self.project);
+                let drained = self.close.on_error(original, grace);
+                // No run(), whole-pool join, restart, or public reuse
+                // capability on this path, including when it timed out.
+                Err(FreshCliFailure::Run(drained.diagnostics))
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod tests;
