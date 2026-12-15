@@ -1,9 +1,9 @@
-use super::{error, scalar, Candidate, Index, Service};
+use super::{error, scalar, worker, Candidate, Index, Intake, Service};
 use crate::ast::{ExprKind, StrSeg};
 use crate::manifest::Manifest;
 use crate::{driver, stable_symbols, Diagnostic, Type};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILES: usize = 1024;
@@ -71,10 +71,13 @@ impl TrustedSnapshot {
         Ok(Self { manifest, files, revision: hash.finalize().into() })
     }
 
-    pub(super) fn check(self) -> Result<Candidate, Vec<Diagnostic>> {
+    pub(super) fn check(self, intake: Intake) -> Result<Candidate, Vec<Diagnostic>> {
         let Self { manifest, files, revision } = self;
         let policy = &manifest.modules;
-        let allowed = (!policy.is_default()).then(|| policy.effective_allow(None));
+        let allowed = match intake {
+            Intake::Trusted => (!policy.is_default()).then(|| policy.effective_allow(None)),
+            Intake::PreviewWorker => Some(BTreeSet::new()),
+        };
         let program = driver::check_snapshot(&manifest.package.entry, &files, allowed.as_ref())?;
         let (package, exports) = stable_symbols::snapshot_exports(&program, &manifest)?;
         if exports.is_empty() {
@@ -82,6 +85,9 @@ impl TrustedSnapshot {
         }
         if program.functions.values().any(|f| f.is_extern || f.dll.is_some()) {
             return Err(invalid("external bindings are unsupported in a trusted session"));
+        }
+        if matches!(intake, Intake::PreviewWorker) {
+            worker::check(&program, exports.len())?;
         }
         let mut services = BTreeMap::new();
         for (id, def) in exports {

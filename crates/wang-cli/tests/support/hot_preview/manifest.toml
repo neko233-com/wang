@@ -1,0 +1,5 @@
+[package]
+name = "preview"
+stable_id = "test.app"
+version = "1.0.0"
+entry = "src/main.wang"
