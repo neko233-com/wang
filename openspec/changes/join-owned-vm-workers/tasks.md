@@ -6,8 +6,8 @@
 
 ## 2. Windows verification
 
-- [ ] Run the one focused VM group and record actual thread and task results.
-- [ ] Validate only this change and its canonical specification with strict checks.
+- [x] Run the one focused VM group and record actual thread and task results.
+- [x] Validate only this change and its canonical specification with strict checks.
 
 ## 3. Separate scope
 
