@@ -17,7 +17,7 @@ mod sidecar;
 mod target;
 mod watch;
 pub use target::{ArchiveConsumer, ArchiveTarget};
-pub use watch::ArchiveWatch;
+pub use watch::{ArchiveWatch, ObservedArchive};
 
 const MAGIC: &[u8] = b"WANGLIB\x01";
 pub const ABI_VERSION: u32 = 2;

@@ -10,6 +10,23 @@ use super::{open_bytes_for_consumer, ArchiveConsumer, LibPackage};
 
 type Fingerprint = [u8; 32];
 
+/// One checked archive and the fingerprint of exactly the image decoded.
+#[doc(hidden)]
+pub struct ObservedArchive {
+    package: LibPackage,
+    fingerprint: Fingerprint,
+}
+
+impl ObservedArchive {
+    pub fn package(&self) -> &LibPackage {
+        &self.package
+    }
+
+    pub(crate) fn into_program(self) -> (std::sync::Arc<crate::checker::CheckedProject>, Fingerprint) {
+        (self.package.program, self.fingerprint)
+    }
+}
+
 /// An archive observer; the last observed image is not a VM commit receipt.
 pub struct ArchiveWatch {
     consumer: ArchiveConsumer,
@@ -28,9 +45,25 @@ impl ArchiveWatch {
         path: &Path,
         consumer: ArchiveConsumer,
     ) -> Result<(LibPackage, Self), String> {
+        let (first, watcher) = Self::open_observed_for_consumer(path, consumer)?;
+        Ok((first.package, watcher))
+    }
+
+    /// Open the first interpreter archive together with its sealed observation.
+    #[doc(hidden)]
+    pub fn open_observed(path: &Path) -> Result<(ObservedArchive, Self), String> {
+        Self::open_observed_for_consumer(path, ArchiveConsumer::Interpreter)
+    }
+
+    fn open_observed_for_consumer(
+        path: &Path,
+        consumer: ArchiveConsumer,
+    ) -> Result<(ObservedArchive, Self), String> {
         let bytes = fs::read(path).map_err(|error| read_diagnostic(path, consumer, error))?;
         let package = decode(path, consumer, &bytes)?;
-        Ok((package, Self { consumer, observed: Sha256::digest(&bytes).into(), read_error: None }))
+        let fingerprint = Sha256::digest(&bytes).into();
+        Ok((ObservedArchive { package, fingerprint },
+            Self { consumer, observed: fingerprint, read_error: None }))
     }
 
     /// Observe one poll, without rechecking or publishing identical images.
@@ -42,8 +75,23 @@ impl ArchiveWatch {
     pub fn poll_until_stopped(
         &mut self,
         path: &Path,
-        mut stopped: impl FnMut() -> bool,
+        stopped: impl FnMut() -> bool,
     ) -> Result<Option<LibPackage>, String> {
+        self.poll_observed_until_stopped(path, stopped)
+            .map(|result| result.map(|archive| archive.package))
+    }
+
+    /// Observe changed bytes with the exact decoded image's identity.
+    #[doc(hidden)]
+    pub fn poll_observed(&mut self, path: &Path) -> Result<Option<ObservedArchive>, String> {
+        self.poll_observed_until_stopped(path, || false)
+    }
+
+    fn poll_observed_until_stopped(
+        &mut self,
+        path: &Path,
+        mut stopped: impl FnMut() -> bool,
+    ) -> Result<Option<ObservedArchive>, String> {
         let image = match self.read_changed(path, &mut stopped) {
             Ok(image) => {
                 self.read_error = None;
@@ -67,7 +115,8 @@ impl ArchiveWatch {
         // A checked or rejected image is still the image observed. An
         // unavailable file never replaces this observation.
         self.observed = fingerprint;
-        decode(path, self.consumer, &bytes).map(Some)
+        decode(path, self.consumer, &bytes)
+            .map(|package| Some(ObservedArchive { package, fingerprint }))
     }
 
     fn read_changed(
