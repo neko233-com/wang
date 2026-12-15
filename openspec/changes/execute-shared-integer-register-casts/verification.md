@@ -68,3 +68,63 @@ plugin-free Win64 PE and the scoped strict checks have not run here.
 Contextual widening that would hide a written smaller cast, non-integer
 operands, backedges, calls and numeric-failure edges retain existing
 lowering. This is not a claim to the full shared IR contract.
+
+## Actual W68 external Windows consumers
+
+The pending checks above subsequently passed in the first external gate
+on physical Foshan, using the frozen default CLI from `af424038e6ff1bead72aae86dd0700e74402ddf2`
+(tree `7563371d51518d7f4d367aee1400989f4609eb24`). The five Cast product files,
+fixture and change specification matched the measured source. The shared
+producer bank `shared-packed-pair-host-af424038e6` retained its CLI and
+actual CLI/AOT/Core unit depfiles, a fresh aggregate depfile and the four
+embedded AMD64 Windows runtime objects. Producer PID 93120 exited 0 and
+naturally drained. The host artifact was not opened or used by this gate.
+
+| Producer evidence | SHA-256 |
+| --- | --- |
+| `wang.exe` | `DBCB35E250B98DAEE30E38927F4DF13A1B22038A10CB9C387F4C0416832A8C82` |
+| `receipt.json` | `DB33B84937C59545454F554A1B49DACD0B956926B14B28FB9C279FC156E1C9C7` |
+| `artifacts.json` | `B8B553191D22E73C293D62DF23F7794AB220C90F84267E97CE64BA1D78B745DD` |
+| Fresh aggregate `wang.d` | `1D870B59301131BEAB8C222EC5A68A1E9D91A659D301E291DE75DE4516B8EEFA` |
+
+Source execution, cold ABI 2 execution and direct Win64 PE execution all
+printed exactly `-126\n130\n-1\n18446744073709551615\n`, 33 bytes (SHA-256
+`0FC9CBDE32464D255F36D6076B6BB76DD3FF0F70B348BEAD6776991A0052A585`).
+The ordinary archive had exactly one byte-identical `src/main.wang`, and
+both `links` and `required` were empty JSON arrays. This fixture has no
+imported package or qualifying typed intrinsic; its `Io.Println` is a
+resolved builtin checked for admission, not a package link or a serialized
+requirement. The original loose source and manifest were absent before the
+archive ran from a new directory with its own home and cache. Only that run
+emitted the 89-byte standard install banner (SHA-256
+`B2DF93765C50879554226A76518D462D80FFDE925E0F3CB2BAEF2C0C9A4E6172`).
+An independent source copy linked with `--no-plugins` to an AMD64 PE32+
+self-linked image with no appended archive. The image was run directly from
+a directory containing only the executable.
+
+| Job | PID | At root exit / after drain |
+| --- | ---: | --- |
+| Run source | 57972 | 0 / 0 |
+| Build ABI 2 archive | 106544 | 1 / 0 |
+| Run cold archive | 96372 | 1 / 0 |
+| Link Win64 image | 52448 | 0 / 0 |
+| Run Win64 image | 20008 | 1 / 0 |
+| `openspec validate execute-shared-integer-register-casts --strict` | 75632 | 0 / 0 |
+
+All five healthy jobs and the single change-specific strict check were
+enrolled before execution, exited 0, reached EOF on both streams and
+naturally reached Active=0, with no forced cleanup. The canonical
+foundation strict check, Cargo and unsupported fallbacks were not run by
+this consumer gate.
+
+| Evidence in `native-scalar-cast-consumer-af424038e6` | SHA-256 |
+| --- | --- |
+| `gate.ps1` | `152C4B1403E9B306F8A504F498B97EABADA0EE79E5DC594CA8D8BB44AE60A367` |
+| `inputs.json` | `859B2F36F7830D2563AB83EE14AF725F6E2FF72C7337DE64D0242626AC3F2A80` |
+| `receipt.json` | `4B2A5A6CAC3B65F4AE212F36FDA88BE5B8F909BC6E0F8D6B986CF363A66F214C` |
+| `artifacts.json` | `8457E9EB02F2AD4F609889CBFF9BA47BA13EE068A18E3F0C0D164A35D585BE56` |
+| `integer-cast-strict.job.json` | `C173E48D6EB1C2938175549FF47FF0E116E64AE037EB584982ADA27D1F527380` |
+| `isolated.json` | `58DAC80EE08E5425D5A7CCB8AE60C9BA4F59464217CFD77F4D9881987CE8387D` |
+| `app.wanglib` | `257070C12C89B45D544C2E887561527361D728C464525849696C4332273D6B83` |
+| `shared-native-scalar-casts.exe` | `D18A7039372477EE4CF0A8B98D470F7A4C3AF93D4C627775C42D863A7782F6D0` |
+| `wang.pack.json` | `4F011C864583FD13B18514CC4E7F874264AA1121C29BE453FF704F9CF75E1C38` |
