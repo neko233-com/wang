@@ -63,8 +63,6 @@ fn unsigned_owner_range_emits_actual_unsigned_cursor_and_exact_bool_argument() {
         RuntimeId::Slot(slot) => compiler.runtime.imports[slot].bound.unwrap().as_u32(),
         RuntimeId::Bound(id) => id.as_u32(),
     };
-    let cancel = runtime_id(&compiler, compiler.runtime.cancel_check);
-    let own = runtime_id(&compiler, compiler.runtime.own_call);
     for ((name, _), helper, cmp_kind, cursor_first) in [
         (CASES[0], "m0::allow_batch", IntCC::NotEqual, true),
         (CASES[1], "m0::stop_batch", IntCC::Equal, false),
@@ -80,6 +78,8 @@ fn unsigned_owner_range_emits_actual_unsigned_cursor_and_exact_bool_argument() {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         builder.seal_all_blocks();
         builder.finalize(compiler.module.target_config());
+        let cancel = runtime_id(&compiler, compiler.runtime.cancel_check);
+        let own = runtime_id(&compiler, compiler.runtime.own_call);
 
         let cfg = ControlFlowGraph::with_function(&func);
         let dom = DominatorTree::with_function(&func, &cfg);
