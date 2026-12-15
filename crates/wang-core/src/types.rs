@@ -271,9 +271,25 @@ impl InlineSum {
         }
     }
 
-    /// Result retains its bool/integer classifier; float admission is Option only.
+    /// Binary32 scoring uses the existing packed scalar carrier. Other float
+    /// Result layouts stay outside the checked ordinary sum contract.
     pub fn from_result_types(ok: &Type, err: &Type) -> Option<Self> {
+        if matches!((ok, err), (Type::Float(FloatTy::F32), Type::Int(IntTy::I32))) {
+            return Some(Self::Result(SumPayload::Float(FloatTy::F32), SumPayload::Signed(SumWidth::W32)));
+        }
         Some(Self::Result(SumPayload::from_type(ok)?, SumPayload::from_type(err)?))
+    }
+
+    pub const fn is_float32_result(self) -> bool {
+        matches!(self, Self::Result(SumPayload::Float(FloatTy::F32), SumPayload::Signed(SumWidth::W32)))
+    }
+
+    /// Old ownership proofs admit only the original bool/integer lanes.
+    pub const fn is_bool_int_result(self) -> bool {
+        matches!(self, Self::Result(
+            SumPayload::Bool | SumPayload::Signed(_) | SumPayload::Unsigned(_),
+            SumPayload::Bool | SumPayload::Signed(_) | SumPayload::Unsigned(_),
+        ))
     }
 
     pub const fn ty(self) -> Type { Type::InlineSum(self) }

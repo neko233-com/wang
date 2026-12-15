@@ -118,7 +118,7 @@ pub(super) fn fork_pair(body: &Body) -> Option<ForkPair> {
 }
 
 pub(super) fn layout(ty: &Type) -> Option<InlineSum> {
-    ty.direct_inline_sum().filter(|sum| matches!(sum, InlineSum::Result(..)))
+    ty.direct_inline_sum().filter(|sum| sum.is_bool_int_result())
 }
 
 fn constructor<'a>(p: &'a CheckedProject, value: &'a Expr, output: InlineSum) -> Option<&'a Expr> {

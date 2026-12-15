@@ -102,7 +102,7 @@ fn floating_options_keep_checked_payload_bits_and_ordinary_float_equality() {
     // Type checking only: the Option lane must not promote Result, storage,
     // erasure, or foreign ABI to an executable contract.
     for (source, code) in [
-        ("fn f(x:Result<float32,int32>) {}", "E_RESULT_PAYLOAD"),
+        ("fn f(x:Result<float64,int32>) {}", "E_RESULT_PAYLOAD"),
         ("var slot:Option<float32> = Option.None();", "E_OPTION_CONTEXT"),
         ("fn f(x:Option<float64>)->any { return x; }", "E_OPTION_CONTEXT"),
         ("extern fn f(x:Option<float32>);", "E_OPTION_CONTEXT"),

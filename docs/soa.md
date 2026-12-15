@@ -164,6 +164,8 @@ fn main() {
 
 ### 计算两段行的点积
 
+直接算分时使用 `soa_float.dot(left, left_start, right, right_start, count)`，其返回 `Result<float32, int32>`。成功后可直接继续做 binary32 运算，例如在同错误类型的函数中使用 `let score = Result.Try(soa_float.dot(features, 8, weights, 0, 5));`。原有 `dot_bits` 仍返回 `Result<uint32, int32>`，对同一成功数值调用现有的 `Math.Float32ToBits`；两者共用左折叠、行窗口检查和 1/2/3 错误优先级，均不修改输入。
+
 `soa_float.dot_bits(left, left_start, right, right_start, count)` 适合用一段权重给一段特征打分。两列都是 `soa.Float32Column`，起点和长度为 `int32`，单位是行而非字节。两段可以在同一列重叠。计算只读，不要在调用中途改动列数据。
 
 ```wang

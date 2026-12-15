@@ -5740,6 +5740,14 @@ impl<'a> AotCompiler<'a> {
             }
             return inline_sum::compare_float_option(builder, layout, lhs, rhs, op == BinOp::Eq);
         }
+        if let Some(layout) = lhs_ty.direct_inline_sum().filter(|layout| layout.is_float32_result())
+            .or_else(|| rhs_ty.direct_inline_sum().filter(|layout| layout.is_float32_result()))
+        {
+            if lhs_ty != rhs_ty || !matches!(op, BinOp::Eq | BinOp::Ne) {
+                return Err("AOT binary32 Result only supports same-layout equality".into());
+            }
+            return inline_sum::compare_float32_result(builder, layout, lhs, rhs, op == BinOp::Eq);
+        }
         if inline_sum::uses_split_carrier(lhs_ty) || inline_sum::uses_split_carrier(rhs_ty) {
             if lhs_ty != rhs_ty || !matches!(op, BinOp::Eq | BinOp::Ne) {
                 return Err("AOT split inline sums only support same-shape equality".into());
