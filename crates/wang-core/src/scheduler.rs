@@ -20,6 +20,8 @@ use crate::checker::CheckedProject;
 use crate::host::StdHost;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::interp::{SendValue, Vm};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::profiler::SharedProfiler;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod ordinary_ownership;
@@ -137,6 +139,7 @@ struct Job {
     task_id: Option<i64>,
     fallible: bool,
     ordinary: Option<ordinary_ownership::BodyReceipt>,
+    profiler: Option<SharedProfiler>,
 
     ticket: FinishGuard,
 }
@@ -171,6 +174,7 @@ pub(crate) struct ResumeJob {
     cancel: Arc<crate::builtins::TaskCancellation>,
     ticket: FinishGuard,
     ownership: Option<ordinary_ownership::BodyReceipt>,
+    profiler: Option<SharedProfiler>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -201,7 +205,7 @@ impl ResumeJob {
             captures, program, module: _, name, pc: _, repeat_budget: _, targets, spills,
             #[cfg(test)]
             after_step,
-            id, cancel, mut ticket, ownership,
+            id, cancel, mut ticket, ownership, profiler,
         } = *self;
         drop(captures);
         drop(spills);
@@ -211,6 +215,7 @@ impl ResumeJob {
             crate::builtins::task_mark_failed(id);
         }
         crate::builtins::task_finish(id);
+        drop(profiler);
         drop(ticket);
         drop(program);
         drop(name);
@@ -240,7 +245,8 @@ impl ResumeJob {
             let mut vm = Vm::<StdHost>::new(StdHost::new());
             vm.attach_scheduler(self.ticket.0.clone());
             vm.mark_worker();
-            vm.set_profiler_tag(format!("worker-{index}"));
+            // A later turn may run on a different OS worker, but in the same profile.
+            vm.attach_worker_profile(index, self.profiler.clone());
             vm.enter_task(Some(self.id), self.cancel.clone());
             vm.set_fallible_task(true);
             vm.load_resume_project(self.program.clone());
@@ -554,7 +560,7 @@ impl Scheduler {
         id: i64,
         cancel: Arc<crate::builtins::TaskCancellation>,
     ) -> Option<Box<ResumeJob>> {
-        self.prepare_owned_resume(program, module, name, captures, targets, id, cancel, &mut None)
+        self.prepare_owned_resume(program, module, name, captures, targets, id, cancel, &mut None, None)
     }
 
     pub(crate) fn prepare_owned_resume(
@@ -567,6 +573,7 @@ impl Scheduler {
         id: i64,
         cancel: Arc<crate::builtins::TaskCancellation>,
         ownership: &mut Option<ordinary_ownership::BodyReceipt>,
+        profiler: Option<SharedProfiler>,
     ) -> Option<Box<ResumeJob>> {
         self.resumable
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
@@ -595,6 +602,7 @@ impl Scheduler {
             cancel,
             ticket: FinishGuard(self.clone(), true),
             ownership,
+            profiler,
             #[cfg(test)]
             after_step: None,
         }))
@@ -701,9 +709,10 @@ impl Scheduler {
         module: usize,
         name: String,
         args: Vec<SendValue>,
+        profiler: Option<SharedProfiler>,
     ) {
-        // An explicitly detached job never inherits ordinary root provenance.
-        self.submit_job(program, module, name, args, None, None, false, None);
+        // Detached work inherits profile attribution, not ordinary root provenance.
+        self.submit_job(program, module, name, args, None, None, false, None, profiler);
     }
 
     pub(crate) fn submit_task(
@@ -716,6 +725,7 @@ impl Scheduler {
         cancel: Arc<crate::builtins::TaskCancellation>,
         fallible: bool,
         ordinary: Option<ordinary_ownership::BodyReceipt>,
+        profiler: Option<SharedProfiler>,
     ) {
         self.submit_job(
             program,
@@ -726,6 +736,7 @@ impl Scheduler {
             Some(task_id),
             fallible,
             ordinary,
+            profiler,
         );
     }
 
@@ -739,6 +750,7 @@ impl Scheduler {
         task_id: Option<i64>,
         fallible: bool,
         ordinary: Option<ordinary_ownership::BodyReceipt>,
+        profiler: Option<SharedProfiler>,
     ) {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
@@ -751,6 +763,7 @@ impl Scheduler {
             task_id,
             fallible,
             ordinary,
+            profiler,
 
             ticket: FinishGuard(self.clone(), false),
         };
@@ -912,7 +925,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             let mut vm = Vm::<StdHost>::new(StdHost::new());
             vm.attach_scheduler(job.scheduler.clone());
             vm.mark_worker();
-            vm.set_profiler_tag(format!("worker-{index}"));
+            vm.attach_worker_profile(index, job.profiler);
             let cancel = job.cancel.clone();
             if let Some(flag) = &cancel {
                 vm.enter_task(job.task_id, flag.clone());

@@ -60,17 +60,20 @@ profiler MUST 是 opt-in 的解释器能力；普通 `wang run` MUST NOT 启用�
 
 ### Requirement: R4-worker-aggregation — 跨 worker 共享 sink 聚合 [implemented]
 
-profiler MUST 使用进程级共享 sink：入口 VM 启用 profiler 时安装共享状态，调度器 worker VM 将样本写入同一聚合状态，并按 `main` / `worker-<index>` 打标。报告中的调用计数与 inclusive 时间 MUST 合并所有 tag。
+解释器 MUST 将函数样本写入派发该工作的 VM profile，并保持每个已接纳任务的 profile 归属。
 
 #### Scenario: R4-worker-aggregation 场景
-- **Given** 4 个 `wang func worker(...)` 任务各调一次 `compute`，**When** `wang pprof --json`，**Then** `m0::worker` 与 `m0::compute` 的 `calls` 均为 4，`m0::main` 为 1，`samples = 9`。
 
-**R4-worker-aggregation 约束与验证依据**
+- **WHEN** 4 个 `wang func worker(...)` 任务各调一次 `compute`，在全采样模式下执行 `wang pprof --json`
+- **THEN** `m0::worker` 与 `m0::compute` 的 `calls` 均为 4、`m0::main` 为 1、`samples = 9`
+- **AND** `wang-pprof/1` 既有字段不变，按 `main` / `worker-<index>` 标签提供计数
 
-- 依据：`profiler.rs::activate_global/global/Profiler::attach/record_shared`；`interp.rs` invoke 挂钩的 global 回退分支；`scheduler.rs::worker_loop` 的 `set_profiler_tag`
-- 约束：非 worker VM 在未启用 profiler 时 MUST NOT 回退写入全局 sink（避免测试/嵌入场景跨 VM 串数据）。
-- 约束：JSON 必须保持 `wang-pprof/1` 既有字段；core 侧 `workers()` / `worker_samples()` 暴露分 tag 计数，CLI JSON 顶层 `workers` 字段由 CLI 车道补齐。
-- 约束：每个 `enable_profiler()` 安装新的共享 inner；旧 VM 持有的 `Arc` 保活，保证同进程多次运行隔离。
+#### Scenario: 同一进程的 VM profile 隔离
+
+- **WHEN** 两个 VM 启用了独立 profile，或另一个未启用 profile 的 VM 也提交任务
+- **THEN** 普通任务、分离任务和延续任务的既有函数样本只写入接纳时的 profile，后代沿用此归属，且每次函数调用从入口到返回使用同一个记录目标
+- **AND** 未启用 profile 的任务不记录样本，重新启用一个 profile 不改变先前已接纳工作的归属
+- **AND** 这项规则不新增延续体的直接计时，不改变低层手动全局记录接口。
 
 ### Requirement: R5-otel-bridge — OTel 事件接口与 OTLP/JSON 序列化 [partial]
 

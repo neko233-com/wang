@@ -14,11 +14,7 @@ pub struct ProfileEntry {
     pub total: Duration,
 }
 
-/// Aggregated samples shared by the main VM and every scheduler worker VM.
-///
-/// The sink is process-level: the main VM activates it when profiling is
-/// enabled, and worker VMs record into the same inner state so coroutine
-/// frames are not lost to per-VM isolation.
+/// Aggregated samples shared by a profiled VM and its admitted worker jobs.
 #[derive(Debug)]
 struct SharedInner {
     started: Instant,
@@ -98,11 +94,9 @@ pub type SharedProfiler = Arc<SharedProfilerState>;
 
 static GLOBAL: Mutex<Option<SharedProfiler>> = Mutex::new(None);
 
-/// Install a fresh process-level shared sink and return it.
+/// Install a fresh process-level sink for explicit low-level consumers.
 ///
-/// Each activation replaces the previous global sink; an earlier VM still
-/// holds its own `Arc` to the old inner state, so per-run isolation is kept
-/// even when several VMs run in the same process (tests, embeddings).
+/// VM profiling uses a separate run-owned sink instead of consulting this global.
 pub fn activate_global() -> SharedProfiler {
     let shared = Arc::new(SharedProfilerState::new());
     let mut guard = GLOBAL.lock().expect("profiler global poisoned");
@@ -129,13 +123,12 @@ pub fn global_active() -> bool {
 ///
 /// It records inclusive time at every `Vm::invoke`, so recursive calls are
 /// counted per invocation. It is deliberately allocation-light on the hot
-/// path: one hash lookup per call and one `Duration` sample. When attached to
-/// the shared process sink, samples from scheduler workers are merged into the
-/// same report.
+/// path. When a scheduler worker attaches to a run's shared state, its samples
+/// are merged into that run's report.
 #[derive(Debug)]
 pub struct Profiler {
     inner: SharedProfiler,
-    tag: String,
+    tag: Arc<str>,
 }
 
 impl Default for Profiler {
@@ -145,20 +138,29 @@ impl Default for Profiler {
 }
 
 impl Profiler {
-    /// Own, isolated profiler state (tests and non-shared embeddings).
+    /// Start a new isolated profile tagged `main`.
     pub fn new() -> Self {
-        Self {
-            inner: Arc::new(SharedProfilerState::new()),
-            tag: "main".to_string(),
-        }
+        Self::with_tag("main")
     }
 
-    /// Attach to a process-level shared sink, tagged by VM role.
+    pub(crate) fn with_tag(tag: impl Into<String>) -> Self {
+        Self::attach(Arc::new(SharedProfilerState::new()), tag)
+    }
+
+    /// Attach to a supplied shared sink, tagged by VM role.
     pub fn attach(inner: SharedProfiler, tag: impl Into<String>) -> Self {
         Self {
             inner,
-            tag: tag.into(),
+            tag: Arc::from(tag.into()),
         }
+    }
+
+    pub(crate) fn shared(&self) -> SharedProfiler {
+        self.inner.clone()
+    }
+
+    pub(crate) fn begin_invocation(&self) -> (SharedProfiler, Arc<str>, Instant) {
+        (self.shared(), self.tag.clone(), Instant::now())
     }
 
     pub fn record(&mut self, name: &str, elapsed: Duration) {

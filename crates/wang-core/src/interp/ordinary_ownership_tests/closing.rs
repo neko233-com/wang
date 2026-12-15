@@ -139,7 +139,7 @@ fn accepted_reservation_binds_late_and_preserves_foreign_task_and_token() {
     assert!(!foreign_cancel.is_cancelled());
     assert!(!token.load(Ordering::SeqCst));
     task_finish(foreign);
-    queue.submit_task(vm.project().unwrap().clone(), 0, "idle".into(), vec![], owned, cancel, false, body);
+    queue.submit_task(vm.project().unwrap().clone(), 0, "idle".into(), vec![], owned, cancel, false, body, None);
     finish(vm);
     assert_eq!(probe_resume(foreign), (0, false, false));
     assert_eq!(probe_resume(owned), (0, true, false));
