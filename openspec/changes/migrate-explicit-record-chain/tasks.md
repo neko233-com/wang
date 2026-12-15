@@ -10,5 +10,5 @@
 
 ## 3. Validation
 
-- [ ] 3.1 Run the single Windows Rust group and both scoped strict checks.
-- [ ] 3.2 Record the measured gate, ownership and remaining non-goals.
+- [x] 3.1 Run the single Windows Rust group and both scoped strict checks.
+- [x] 3.2 Record [the measured gate](verification.md), ownership and remaining non-goals.
