@@ -210,6 +210,11 @@ fn wide(s: &OsStr) -> io::Result<Vec<u16>> {
     Ok(w)
 }
 
+// Test harness only: after Job admission + resume, publish the root PID and
+// each pipe's ordered byte prefix. A stop request may affect only this Job.
+#[cfg(test)]
+pub(super) type WatchPoll<'a> = dyn FnMut(u32, bool, &[u8], &[u8]) -> io::Result<bool> + 'a;
+
 pub(super) struct Image<'a> {
     pub exe: &'a Path,
     // The CLI always runs the image directly with inherited cwd/environment.
@@ -221,6 +226,8 @@ pub(super) struct Image<'a> {
     // test images must still outlive all of their descendants.
     #[cfg(test)]
     pub nested_git: bool,
+    #[cfg(test)]
+    pub watch: Option<&'a mut WatchPoll<'a>>,
 }
 
 impl<'a> Image<'a> {
@@ -232,6 +239,8 @@ impl<'a> Image<'a> {
             environment: None,
             #[cfg(test)]
             nested_git: false,
+            #[cfg(test)]
+            watch: None,
         }
     }
 
@@ -371,13 +380,25 @@ impl<'a> Image<'a> {
             nested_git: self.nested_git,
         };
         let mut issues = Vec::new();
-        if let Err(e) = child.drive(thread, root_id, budget) {
+        #[cfg(test)]
+        let watching = self.watch.is_some();
+        #[cfg(test)]
+        let driven = child.drive(thread, root_id, budget, self.watch);
+        #[cfg(not(test))]
+        let driven = child.drive(thread, root_id, budget);
+        if let Err(e) = driven {
             issues.push(e.to_string());
             if let Err(e) = child.job.terminate() {
                 issues.push(format!("cannot terminate owned Job: {e}"));
             }
         }
         let status = child.reap(&mut issues);
+        #[cfg(test)]
+        if watching {
+            eprintln!("watch-fixture pid={root_id} exit={:?} stdout_eof={} stderr_eof={} active={:?} issues={issues:?}",
+                status.as_ref().and_then(ExitStatus::code), child.stdout.done, child.stderr.done,
+                child.job.active());
+        }
         #[cfg(test)]
         if self.nested_git {
             eprintln!("git-fixture pid={root_id} exit={:?} stdout_eof={} stderr_eof={} active={:?} issues={issues:?}",
@@ -424,6 +445,7 @@ impl Running {
         thread: OwnedHandle,
         root_id: u32,
         budget: Option<Duration>,
+        #[cfg(test)] mut watch: Option<&mut WatchPoll<'_>>,
     ) -> io::Result<()> {
         let mut member = 0;
         let start;
@@ -455,11 +477,22 @@ impl Running {
                     ));
                 }
             }
+            #[cfg(test)]
+            if let Some(poll) = &mut watch {
+                if poll(root_id, false, &self.stdout.bytes, &self.stderr.bytes)? {
+                    return self.job.terminate(); // still followed by reap()
+                }
+            }
             if !self.pump()? {
                 std::thread::sleep(
                     budget.map_or(POLL, |d| POLL.min(d.saturating_sub(start.elapsed()))),
                 );
             }
+        }
+        #[cfg(test)]
+        if let Some(poll) = &mut watch {
+            // Include even a fast natural exit in the startup handshake.
+            poll(root_id, true, &self.stdout.bytes, &self.stderr.bytes)?;
         }
         #[cfg(test)]
         if self.nested_git {
