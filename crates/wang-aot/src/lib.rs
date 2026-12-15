@@ -5075,7 +5075,7 @@ impl<'a> AotCompiler<'a> {
                     return Err("AOT bounded file reads require Win64 MSVC".into());
                 }
                 if self.expr_type(args[0].id)? != Type::Str
-                    || self.expr_type(args[1].id)? != Type::Int(IntTy::I64)
+                    || self.expr_type(args[1].id)? != Type::Int(wang_core::types::IntTy::I64)
                 {
                     return Err("AOT bounded file reads require a string path and signed int64 limit".into());
                 }
