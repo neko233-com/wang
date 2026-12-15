@@ -1,0 +1,118 @@
+// Local level-tile format; unrelated to the Wang ABI/archive formats.
+import binary;
+import checksum;
+import soa;
+
+pub class Decoded {
+    ok: bool;
+    code: string;
+    version: int32;
+    tiles: soa.Int32Table;
+}
+
+pub class Encoded {
+    ok: bool;
+    code: string;
+    data: bytes;
+}
+
+fn bad_input(code: string) -> Decoded {
+    return new Decoded { ok: false, code: code, version: 0, tiles: soa.int32_table(0, 3) };
+}
+
+fn bad_output(code: string) -> Encoded {
+    return new Encoded { ok: false, code: code, data: Bytes.New(0) };
+}
+
+// Called only with a nonempty proved window of exactly four bytes on
+// the newly allocated, not-yet-shared destination.
+fn stamp_header(var window: memview) -> int32 {
+    if (window.Len() != 4) { return 0; }
+    window[0] = 76;
+    window[1] = 86;
+    window[2] = 76;
+    window[3] = 84;
+    return 4;
+}
+
+fn fields_fit(data: bytes, start: int32, rows: int32, material: bool) -> bool {
+    // Both callers have checked that these columns exactly fit the buffer.
+    let stride = rows * 4;
+    var last: int64 = 0;
+    var i: int32 = 0;
+    while (i < rows) {
+        let at = start + i * 4;
+        let id = binary.read_signed_le(data, at, 4);
+        let cost = binary.read_signed_le(data, at + stride, 4);
+        if (id <= last || cost < 1 || cost > 10000) { return false; }
+        if (material) {
+            let mat = binary.read_signed_le(data, at + stride * 2, 4);
+            if (mat < 0 || mat > 255) { return false; }
+        }
+        last = id;
+        i += 1;
+    }
+    return true;
+}
+
+pub fn decode(data: bytes, offset: int32, length: int32, max_rows: int32, max_bytes: int32) -> Decoded {
+    if (max_rows < 0 || max_bytes < 0) { return bad_input("invalid_limit"); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return bad_input("invalid_window"); }
+    if (length > max_bytes) { return bad_input("byte_limit"); }
+    if (length < 20 || binary.read_be(data, offset, 4) != 0x4c564c54) { return bad_input("invalid_header"); }
+    let version = binary.read_le(data, offset + 4, 4);
+    if (version != 1 && version != 2) { return bad_input("unsupported_version"); }
+    let rows_on_wire = binary.read_le(data, offset + 8, 4);
+    let body = length - 20;
+    var width: int32 = 8;
+    if (version == 2) { width = 12; }
+    // Derive the whole payload from the already checked physical window.
+    // Even V1 must be representable as V2 including its header and CRC.
+    if (rows_on_wire > (2147483647 - 20) / 12 ||
+        binary.read_le(data, offset + 12, 4) != (body as int64) ||
+        body % width != 0 || rows_on_wire != ((body / width) as int64)) {
+        return bad_input("invalid_layout");
+    }
+    if (rows_on_wire > (max_rows as int64)) { return bad_input("row_limit"); }
+    let rows = rows_on_wire as int32;
+    if (!fields_fit(data, offset + 16, rows, version == 2)) { return bad_input("invalid_tile"); }
+    let crc = checksum.new_crc32c();
+    if (!crc.write_window(data, offset, length - 4) ||
+        crc.sum() != binary.read_le(data, offset + length - 4, 4)) {
+        return bad_input("checksum_mismatch");
+    }
+
+    let layout = soa.int32_layout(rows, 3);
+    let owner = Bytes.New(layout.size);
+    // These are detached bytes, not a shifted view into the original save.
+    // Bytes.New zeroes the new material column when the source is V1.
+    if (!binary.copy(owner, 0, data, offset + 16, body)) { return bad_input("copy_failed"); }
+    return new Decoded {
+        ok: true, code: "", version: version as int32, tiles: soa.wrap_int32(layout, owner)
+    };
+}
+
+pub fn encode_v2(tiles: soa.Int32Table, max_rows: int32, max_bytes: int32) -> Encoded {
+    if (max_rows < 0 || max_bytes < 0) { return bad_output("invalid_limit"); }
+    let rows = tiles.rows;
+    if (rows < 0 || rows > (2147483647 - 20) / 12 || tiles.columns != 3) { return bad_output("invalid_layout"); }
+    let body = rows * 12;
+    if (tiles.data.Len() != body) { return bad_output("invalid_layout"); }
+    if (rows > max_rows) { return bad_output("row_limit"); }
+    let length = body + 20;
+    if (length > max_bytes) { return bad_output("byte_limit"); }
+    if (!fields_fit(tiles.data, 0, rows, true)) { return bad_output("invalid_tile"); }
+
+    let out = Bytes.New(length);
+    let stamped = Bytes.WithWriteWindow(out, 0, 4, stamp_header);
+    if (stamped != 4) { return bad_output("invalid_header"); }
+    // The exclusive checked window ended before the first shared call.
+    binary.write_le(out, 4, 4, 2);
+    binary.write_le(out, 8, 4, rows as int64);
+    binary.write_le(out, 12, 4, body as int64);
+    if (!binary.copy(out, 16, tiles.data, 0, body)) { return bad_output("copy_failed"); }
+    let crc = checksum.new_crc32c();
+    if (!crc.write_window(out, 0, length - 4)) { return bad_output("checksum_failed"); }
+    binary.write_le(out, length - 4, 4, crc.sum());
+    return new Encoded { ok: true, code: "", data: out };
+}

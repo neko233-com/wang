@@ -1,0 +1,5 @@
+[package]
+name = "level-table-migrate"
+version = "0.1.0"
+entry = "src/main.wang"
+description = "Migrate a bounded local game tile table to a canonical version"

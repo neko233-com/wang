@@ -1,0 +1,71 @@
+import "codec.wang" as codec;
+
+fn main() {
+    // An independently generated V1 fixture inside a caller-owned pack.
+    let previous_hex = "a57e4c564c54010000000300000018000000070000000c0000001e000000090000000b000000050000007063851155bb";
+    let legacy = Crypto.HexDecodeBytes(previous_hex);
+    let short = codec.decode(legacy, 2, 44, 3, 43);
+    Assert(!short.ok);
+    AssertEq(short.code, "byte_limit");
+    AssertEq(short.tiles.rows, 0);
+    let capped = codec.decode(legacy, 2, 44, 2, 44);
+    Assert(!capped.ok);
+    AssertEq(capped.code, "row_limit");
+    AssertEq(capped.tiles.rows, 0);
+
+    let migrated = codec.decode(legacy, 2, 44, 3, 44);
+    Assert(migrated.ok);
+    AssertEq(migrated.code, "");
+    AssertEq(migrated.version, 1);
+    let level = migrated.tiles;
+    AssertEq(level.rows, 3);
+    AssertEq(level.columns, 3);
+    AssertEq(level.get(0, 0), 7);
+    AssertEq(level.get(0, 1), 12);
+    AssertEq(level.get(0, 2), 30);
+    AssertEq(level.get(1, 0), 9);
+    AssertEq(level.get(1, 1), 11);
+    AssertEq(level.get(1, 2), 5);
+    AssertEq(level.get(2, 0), 0);
+    AssertEq(level.get(2, 1), 0);
+    AssertEq(level.get(2, 2), 0);
+
+    // Apply an editor change by stable tile ID, not by its source address.
+    var tile: int32 = 0;
+    while (tile < level.rows && level.get(0, tile) != 12) { tile += 1; }
+    AssertEq(tile, 1);
+    level.set(1, tile, 22);
+    AssertEq(Crypto.HexEncode(legacy), previous_hex);
+    level.set(1, tile, 11);
+    level.set(2, tile, 3);
+
+    let too_small = codec.encode_v2(level, 3, 55);
+    Assert(!too_small.ok);
+    AssertEq(too_small.code, "byte_limit");
+    AssertEq(too_small.data.Len(), 0);
+    let saved = codec.encode_v2(level, 3, 56);
+    Assert(saved.ok);
+    AssertEq(saved.data.Len(), 56);
+    let canonical = "4c564c54020000000300000024000000070000000c0000001e000000090000000b00000005000000000000000300000000000000c2549251";
+    AssertEq(Crypto.HexEncode(saved.data), canonical);
+    level.set(2, tile, 6);
+    AssertEq(Crypto.HexEncode(saved.data), canonical);
+
+    let restored = codec.decode(saved.data, 0, saved.data.Len(), 3, 56);
+    Assert(restored.ok);
+    AssertEq(restored.version, 2);
+    AssertEq(restored.tiles.rows, 3);
+    AssertEq(restored.tiles.get(0, tile), 12);
+    AssertEq(restored.tiles.get(1, tile), 11);
+    let material = restored.tiles.get(2, tile);
+    AssertEq(material, 3);
+    let encoded_again = codec.encode_v2(restored.tiles, 3, 56);
+    Assert(encoded_again.ok);
+    AssertEq(Crypto.HexEncode(encoded_again.data), canonical);
+    restored.tiles.set(2, tile, 8);
+    AssertEq(Crypto.HexEncode(saved.data), canonical);
+    AssertEq(Crypto.HexEncode(legacy), previous_hex);
+
+    Io.Println("tiles " + ToString(restored.tiles.rows) + "; material 12=" + ToString(material));
+    Io.Println(Crypto.HexEncode(encoded_again.data));
+}
