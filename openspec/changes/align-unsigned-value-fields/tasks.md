@@ -6,6 +6,6 @@
 
 ## 2. Windows acceptance
 
-- [ ] 2.1 Run the unsigned, fixed-array, nested and established value-struct Rust groups, checking padding, hashes, bounds and refusal spans.
-- [ ] 2.2 Check logical layouts and exact output on source VM, isolated cold ABI2 and a self-linked Win64 executable; run the fixture's strict test.
-- [ ] 2.3 Confirm refusal of negative/narrowing operands, over-capacity layouts and eight-byte packed rows. Check fixture formatting and scoped specifications.
+- [x] 2.1 Run the unsigned, fixed-array, nested and established value-struct Rust groups, checking padding, hashes, bounds and refusal spans.
+- [x] 2.2 Check logical layouts and exact output on source VM, isolated cold ABI2 and a self-linked Win64 executable; run the fixture's strict test.
+- [x] 2.3 Confirm refusal of negative/narrowing operands, over-capacity layouts and eight-byte packed rows. Check fixture formatting and scoped specifications.

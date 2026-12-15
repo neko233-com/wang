@@ -6,5 +6,5 @@
 
 ## 2. Windows evidence
 
-- [ ] 2.1 Check the targeted Rust group and the real supported Wang routes for the same source.
-- [ ] 2.2 Record precise script, formatting, strict specification and process-cleanup evidence.
+- [x] 2.1 Check the targeted Rust group and the real supported Wang routes for the same source.
+- [x] 2.2 Record precise script, formatting, strict specification and process-cleanup evidence.
