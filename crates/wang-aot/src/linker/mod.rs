@@ -8,6 +8,8 @@
 mod coff;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod ordinary_retirement_test;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod resume_retirement_test;
 #[path = "../../build_support/runtime_selection.rs"]
 mod runtime_selection;
 
