@@ -6,6 +6,6 @@
 
 ## 2. Windows x64 targeted verification
 
-- [ ] 2.1 用 `cargo test --locked --offline -j 2 -p wang-cli --test scalar_float_order -- --nocapture --test-threads=1` 或等价合并组核对检查期拒绝、源 VM、冷 ABI 2、默认自链接 PE。
-- [ ] 2.2 运行 `openspec validate check-scalar-float-order --strict` 和 `openspec validate type-system-generics --type spec --strict`。
-- [ ] 2.3 记录实测版本、结果、进程回收与范围外项目。
+- [x] 2.1 用 `cargo test --locked --offline -j 2 -p wang-cli --test scalar_float_order -- --nocapture --test-threads=1` 或等价合并组核对检查期拒绝、源 VM、冷 ABI 2、默认自链接 PE。
+- [x] 2.2 运行 `openspec validate check-scalar-float-order --strict` 和 `openspec validate type-system-generics --type spec --strict`。
+- [x] 2.3 记录实测版本、结果、进程回收与范围外项目。

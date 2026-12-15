@@ -6,6 +6,6 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Check zero recoverable payloads, skipped effects and nested owner restoration on ordinary returns.
-- [ ] 2.2 Check JSONL open, initialization and nested failure outcomes, status passthrough and the default banner against a fresh archive.
-- [ ] 2.3 Verify source and one new PE control, bounded process ownership, artifacts and strict change/spec validation.
+- [x] 2.1 Check zero recoverable payloads, skipped effects and nested owner restoration on ordinary returns.
+- [x] 2.2 Check JSONL open, initialization and nested failure outcomes, status passthrough and the default banner against a fresh archive.
+- [x] 2.3 Verify source and one new PE control, bounded process ownership, artifacts and strict change/spec validation.
