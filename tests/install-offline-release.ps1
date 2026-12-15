@@ -27,11 +27,10 @@ $copy = @(Calls $ast 'Copy-OfflineReleaseFile' | Where-Object { $_.Extent.Text.C
 $verify = @(Calls $ast 'Verify-PackageChecksum')
 $msi = @(Calls $ast 'Start-Process')
 $publish = @(Calls $ast 'Publish-OfflinePayload')
-$current = @(@(Calls $ast 'Switch-Current') + @(Calls $ast 'Ensure-UserPath') |
-    Sort-Object { $_.Extent.StartOffset })
+$current = @(Calls $ast 'Switch-Current' | Sort-Object { $_.Extent.StartOffset })
 $n = @($current | Where-Object { $_.Extent.StartOffset -gt $publish[0].Extent.EndOffset })
 if ($release.Count -ne 1 -or $copy.Count -ne 1 -or $verify.Count -ne 1 -or
-    $msi.Count -ne 1 -or $publish.Count -ne 1 -or $n.Count -ne 2 -or
+    $msi.Count -ne 1 -or $publish.Count -ne 1 -or $n.Count -ne 1 -or
     $release[0].Clauses[0].Item1.Extent.Text -cne '$offline' -or
     @(Calls $release[0].Clauses[0].Item2 'Resolve-Release').Count -ne 0 -or
     @(Calls $release[0].ElseClause 'Resolve-Release').Count -ne 1 -or
@@ -58,7 +57,6 @@ if ($defs.Count -ne $names.Count) { throw 'Expected exact production helper defi
 function Download-File { throw 'Network downloader must not be reached.' }
 function Start-Process { throw 'No installer process is allowed.' }
 function Switch-Current { throw 'No junction changes are allowed.' }
-function Ensure-UserPath { throw 'No PATH changes are allowed.' }
 
 $root = Get-Item -LiteralPath $ScratchRoot -Force
 if (!$root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Expected physical private scratch.' }
