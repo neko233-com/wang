@@ -6,6 +6,8 @@ use crate::checker::{CheckedProject, Res};
 use crate::types::{IntTy, PackedElement, Type};
 use crate::Span;
 
+pub const PACKED_F32_PACKET_LANES: i64 = 4;
+
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +40,12 @@ impl PackedReadWindow {
         let first = PackedF32::bytes(part.start)?;
         let end = PackedF32::bytes(part.start + part.count)?;
         Some(usize::try_from(first).ok()?..usize::try_from(end).ok()?)
+    }
+
+    /// Return exactly one complete packet, bounded by both the lexical loan
+    /// and the current initialized owner prefix. No byte end is formed first.
+    pub fn packet_byte_range(self, logical_len: i64, relative: i64) -> Option<std::ops::Range<usize>> {
+        self.copy_bytes(logical_len, relative, PACKED_F32_PACKET_LANES)
     }
 
     pub fn len(self) -> i64 { self.count }
@@ -118,6 +126,7 @@ enum CheckedSpanAction {
     Lane { op: PackedOp, operands: [Option<ExprId>; 2] },
     Copy { source: PackedLoan, source_use: ExprId, operands: [ExprId; 3] },
     CopyWithin { operands: [ExprId; 3] },
+    FloatPacket { offset: ExprId, value: Option<ExprId> },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -130,6 +139,18 @@ pub(crate) struct PackedSpanSite {
 impl PackedSpanSite {
     pub(crate) const COPY_METHOD: &str = "CopyFrom";
     pub(crate) const COPY_WITHIN_METHOD: &str = "CopyWithin";
+    pub(crate) const LOAD4_METHOD: &str = "Load4";
+    pub(crate) const STORE4_METHOD: &str = "Store4";
+
+    pub(crate) fn uses_simd(&self) -> bool {
+        matches!(self.action, CheckedSpanAction::FloatPacket { .. })
+    }
+
+    pub(crate) fn float_packet(
+        loan: PackedLoan, receiver: ExprId, offset: ExprId, value: Option<ExprId>,
+    ) -> Self {
+        Self { loan, receiver, action: CheckedSpanAction::FloatPacket { offset, value } }
+    }
 
     pub(crate) fn lane(loan: PackedLoan, receiver: ExprId, op: PackedOp, args: &[Expr]) -> Self {
         let operands = [args.first().map(|a| a.id), args.get(1).map(|a| a.id)];
@@ -159,6 +180,15 @@ enum PackedSpanAction<'a> {
     Lane(PackedOp, &'a [Expr]),
     Copy(PackedLoan, [&'a Expr; 3]),
     CopyWithin([&'a Expr; 3]),
+    FloatPacket(PackedFloatPacket<'a>),
+}
+
+/// An ordinary SIMD128 value may cross the call boundary; the window remains
+/// a checked lexical place, accessible only through the exact active loan.
+#[derive(Clone, Copy, Debug)]
+pub enum PackedFloatPacket<'a> {
+    Load { offset: &'a Expr },
+    Store { offset: &'a Expr, value: &'a Expr },
 }
 
 pub struct PackedSpanCall<'a> {
@@ -169,6 +199,10 @@ pub struct PackedSpanCall<'a> {
 impl<'a> PackedSpanCall<'a> {
     pub fn lane(&self) -> Option<(PackedOp, &'a [Expr])> {
         match self.action { PackedSpanAction::Lane(op, args) => Some((op, args)), _ => None }
+    }
+
+    pub fn float_packet(&self) -> Option<PackedFloatPacket<'a>> {
+        match self.action { PackedSpanAction::FloatPacket(packet) => Some(packet), _ => None }
     }
 
     /// The source is a proved active loan, not an expression/argument value.
@@ -342,6 +376,22 @@ pub fn packed_span_call<'a>(project: &CheckedProject, module: usize, expr: &'a E
                 return Err("stale checked packed within-copy");
             }
             PackedSpanAction::CopyWithin([dst_at, src_at, count])
+        }
+        CheckedSpanAction::FloatPacket { offset, value } => {
+            if element != PackedElement::F32 {
+                return Err("invalid packed SIMD element");
+            }
+            let packet = match (loan.mode, name.as_str(), args.as_slice(), value) {
+                (PackedLoanMode::Read, PackedSpanSite::LOAD4_METHOD, [at], None)
+                    if at.id == offset && int32(project, at) =>
+                    PackedFloatPacket::Load { offset: at },
+                (PackedLoanMode::Write, PackedSpanSite::STORE4_METHOD, [at, vector], Some(id))
+                    if at.id == offset && int32(project, at) && vector.id == id
+                        && project.types.get(vector.id as usize) == Some(&Type::Float32x4) =>
+                    PackedFloatPacket::Store { offset: at, value: vector },
+                _ => return Err("stale checked packed SIMD access"),
+            };
+            PackedSpanAction::FloatPacket(packet)
         }
     };
     // Both backends additionally require the exact token(s) to be active.
