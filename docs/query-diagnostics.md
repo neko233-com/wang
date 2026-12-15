@@ -11,3 +11,37 @@
 ## 单次源码运行
 
 `wang run <源码或包目录> --error-format json` 将项目发现、配置、类型检查、全局初始化和运行错误写为 stderr 上的既有 JSONL 诊断记录，不再附加纯文本的 `build failed` 或 `runtime error`。程序 stdout 与显式退出码不变；没有新增诊断格式。此约定不重新编码程序自己的 stderr，不适用于 `--watch` 或 `.wanglib`。
+
+## 单工程增量检查
+
+编辑器需要连续检查而不启动程序时，保持一个进程并通过标准输入逐行发送 JSON：
+
+~~~text
+wang check path/to/project --json --session
+~~~
+
+~~~jsonl
+{"format":"wang-check-session/1","op":"check"}
+{"format":"wang-check-session/1","op":"check"}
+{"format":"wang-check-session/1","op":"quit"}
+~~~
+
+每个 `check` 都在 stdout 写入并刷新一条普通 `wang-check/1` 紧凑 JSON。
+按 `ok` 和 `diagnostics` 处理本次结果。失败后可以修复文件再检查；不会拿旧成功结果顶替。
+`quit` 或完整帧之后的 EOF 不产生额外行。只要出现过项目检查失败，正常结束时退出 1，否则退出 0。
+
+- 启动时选择一个本地包目录或 `.wang` 文件，可固定 `--profile` 和 `--ownership`，不能指定 `--all`。
+  首次发现后不得更换规范包根或文件／目录方式。每次检查重新读取声明、源码和锁，
+  解析依赖并按有效权限检查。目录遵守当前合法入口；显式文件不随清单切换。
+- 只支持受信本地树、内置模块和声明的本地路径依赖。源码必须位于所属包根内。
+  对实际导入的 Git、混合 Git/路径或缺少路径的依赖（含传递依赖），解析前报告
+  `E_CHECK_SESSION_NONLOCAL`。不执行应用、初始化、钩子或插件；不启动 Git、不发布产物或写包缓存。
+  这不是文件系统沙箱：本地路径、链接及挂载由调用者管理。
+- 每帧为 UTF-8 JSON 对象，必须且仅有上例两个字段，以 LF 或 CRLF 结束，总长不超过 256 字节。
+  每个会话最多接受 128 次检查。非法帧、版本不符或超限会写一条
+  `{"format":"wang-check-session/1","ok":false,"code":"…"}` 后立即退出 2，
+  分别使用 `E_CHECK_SESSION_FRAME`、`E_CHECK_SESSION_VERSION` 和 `E_CHECK_SESSION_LIMIT`。
+  流本身出错也退出 2，此时不能保证再写一帧。不要等待空闲会话主动退出；关闭 stdin 或发送 quit。
+- 会话只强持有一份成功检查的工程，复用规则见[源码监听](incremental-syntax.md)。
+  显式设置 `WANG_WATCH_STATS=1` 才在 stderr 输出逐次语法和语义命中／检查次数，不含路径或源码。
+  通常的 `wang check --json` 不开启此协议。

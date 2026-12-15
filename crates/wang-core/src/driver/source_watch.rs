@@ -59,6 +59,7 @@ pub enum SourceWatchError {
 /// checked/VM generations alive or offer a persistent artifact identity.
 #[derive(Default)]
 pub struct SourceWatchSession {
+    local_only: bool,
     parse: ParseCache,
     last: Option<LastCheck>,
     checks: WatchCheckStats,
@@ -91,6 +92,12 @@ impl FailedSourceWatch {
 }
 
 impl SourceWatchSession {
+    /// Check trusted local trees only. This mode is fixed for the session's
+    /// lifetime: a prior approval must never come from an acquiring loader.
+    pub fn local_only() -> Self {
+        Self { local_only: true, ..Self::default() }
+    }
+
     /// Enable closed body replay, or (false) only count ordinary body checks.
     pub fn with_body_replay(reuse: bool) -> Self {
         Self { body_mode: Some(reuse), ..Self::default() }
@@ -173,7 +180,9 @@ impl SourceWatchSession {
         // authorizes them before the session may consider a checked hit.
         self.failed_watch = None;
         let mut failed_load = loader::FailedWatchLoad::default();
-        let mut loaded = match loader::load_watch_snapshot(project, profile, &mut self.parse, &mut failed_load) {
+        let mut loaded = match loader::load_watch_snapshot(
+            project, profile, &mut self.parse, &mut failed_load, self.local_only,
+        ) {
             Ok(loaded) => loaded,
             Err(diagnostics) => {
                 let paths = failed_load.local_sources.iter().map(|source| source.path.clone()).collect();
