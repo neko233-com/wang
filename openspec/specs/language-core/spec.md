@@ -14,7 +14,7 @@
 | R2-lex-comments | 注释 | [implemented] |
 | R3-lex-keywords | 29 个保留拼写；`go` 不是关键字 | [implemented] |
 | R4-lex-strings | 字符串、插值、raw string | [implemented] |
-| R4a-string-units | 不可变 UTF-8 与标量位置 | [implemented] |
+| R4a-string-units | 不可变 UTF-8 与标量位置 | [partial] 核心语料已验；Win64 文件系统仍可能把非 UTF-8 的系统窄字符路径作为字符串返回。 |
 | R5-lex-numbers | 数字字面量 | [implemented] |
 | R6-decl-items | 顶层项 | [implemented] |
 | R6a-type-names | 数值内建类型全称，不兼容短名 | [implemented] |
