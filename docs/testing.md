@@ -14,6 +14,8 @@ wang test examples/tests.test.wang --list
 - `tests[]` 按文件发现顺序、函数名和模块号排序。`file` 是相对 PATH 的入口文件路径（单文件为文件名），`group` 是叶组，`function` 是函数名，`module` 只在当前文件的检查图内有效。不同测试文件中的同名函数不会合并。`platform` 为要求的宿主或 null；`skip_reason` 取 null、`platform`、`skip` 或 `ignore`，平台不匹配优先。普通有参、无函数体用例按运行器行为单列到 `excluded[]`（含 `reason`），不计入总数。
 - 不能与 `--list-groups`、`--all`、`--native`、`--strict`、`-j`、`-q`、`-v` 共用。单独 `wang test --json` 或其他参数冲突由 CLI 解析器拒绝，不输出查询文档。回归：`cargo test -p wang-cli --test test_list`。
 
+用 [Wang 测试清单对比工具](../tools/test-plan/README.md) 检查同一选区的两次发现结果：`wang run tools/test-plan -- --baseline before.json after.json`。即使总数未变，也会列出消失、跳过、平台不符或签名被排除的原有可运行项。仅比较清单，不执行用例。
+
 ## 执行与分组
 
 系统专用的 `@test` 函数可附一个 `@platform("windows")`、`@platform("linux")` 或 `@platform("macos")`。匹配的是执行测试的宿主，不是编译目标。文件仍要通过检查；不匹配时 VM 报告 skipped，native 不生成测试入口。拼写错误、重复标注和 `--strict` 下零执行均返回非零。示例见 `crates/wang-core/stdlib/tests/ptr_call.test.wang`：只有调用 kernel32 的用例限于 Windows。

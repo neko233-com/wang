@@ -1,0 +1,18 @@
+@test
+fn kept() {}
+
+@test
+fn removed() {}
+
+@test
+fn disabled() {}
+
+@test
+fn changed() {}
+
+@skip
+@test
+fn restored() {}
+
+@test
+fn fixed(arg: int) {}

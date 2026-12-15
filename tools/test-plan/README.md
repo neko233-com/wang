@@ -1,0 +1,32 @@
+# Wang 测试清单对比
+
+用正式前端生成本机清单，再让 Wang 找出**原来可运行、现在不再可运行**的测试。即使总数不变，也会指出具体文件、函数和原因。不读测试源码、不启动测试、不据清单里的路径访问文件。
+
+## 本地用法
+
+在仓库根目录用 PowerShell 7。选择同一台主机、同一个测试根、相同的 profile、组和过滤串；先检查生产命令的退出码。以下两份样例故意用同名入口模拟修改前后，不会被普通目录扫描为测试文件。
+
+```pwsh
+$dir = Join-Path ([IO.Path]::GetTempPath()) ("wang-plan-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $dir | Out-Null
+$prior = Join-Path $dir before.json
+$now = Join-Path $dir after.json
+wang test tools/test-plan/examples/before/suite.wang --list --json > $prior
+if ($LASTEXITCODE) { throw "before discovery failed" }
+wang test tools/test-plan/examples/after/suite.wang --list --json > $now
+if ($LASTEXITCODE) { throw "after discovery failed" }
+wang run tools/test-plan -- $now
+wang run tools/test-plan -- --baseline $prior $now
+$LASTEXITCODE  # 3: 有已发现的用例丢失
+```
+
+两边均为 1 文件、4 条可运行、1 条跳过、1 条排除。对比结果 `lost.by_file["suite.wang"]` 中 `changed` 变为有参而被排除，`disabled` 变为 skip，`removed` 消失；`gained` 列出 `added`、`fixed` 和 `restored`。要复核真实修改，可在原选择范围内运行 `wang test tools/test-plan/examples/after/suite.wang restored --strict -j 1`；这是另一次操作，函数过滤是子串而非精确匹配。未列出者先检查注解、签名、选区和改名，不能拿新增用例抵消损失。
+
+## 接口与边界
+
+- `wang run tools/test-plan -- [--baseline PRIOR.json] [--allow-empty] CURRENT.json`。也可导入 [inventory.wang](src/inventory.wang) 调用 `plan(current, baseline, compare, allow_empty)`，返回 `ok`（输入有效）、`allowed`（清单策略允许）、`error`、`value`。不用基线时传 `Json.Null(), false`。
+- 退出 **0**：帮助，或策略允许。**3**：已产生报告，但发现损失、零行或没有可运行项。`--allow-empty` 仅放行当前 `tests`、`excluded` 均为空且无损失；不能放行全跳过、全排除或丢失。**2**：参数、读取、格式字段、计数或主机错误，不输出报告。JSON 语法错误沿用运行时诊断，非零且无有效报告。消费端同时检查退出码和格式。
+- `wang-test-plan/1` 返回 `host`、`current` 计数、`allowed` 和 `status`（依次判定 `loss`、`empty`、`no-runnable`、`discovered`）。仅比较时给出 `baseline` 计数、`lost` 及 `gained`。两方向均为 `count` 与按文件、函数排序的 `by_file`；值是另一侧的 `missing`、`skip`、`ignore`、`platform:目标` 或 `excluded:原因`。动态键按字面量保存，文件名中的点和括号不是 JSON 路径。
+- 身份是相对文件标签和函数名，区分大小写。`module` 是单次检查图内编号，不作跨次身份。单份清单中同键重复（含不同模块或跨 tests/excluded）直接拒绝。移动或改名按消失和新增处理；同名同文件的实现变化不在范围内。
+- 仅接收正式 `wang-tests/1` 成功清单，主机字段限 `windows/linux/macos` 且双方一致，文件标签限规范相对形式。平台标签不匹配时必须标为平台跳过。`files` 可含过滤后没有行的入口，不虚构这些文件。输入须来自可信本地生产步骤；该版本没有完整选择参数和源摘要，工具不推测或认证它们。
+- 只衡量发现清单，不代表已通过、可原生编译、已完成生命周期验证或任何私有运行时准入。工具在内存中读取选择集；建议按受影响组生成清单。本工具不自动选择要跳过的回归项。

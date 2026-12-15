@@ -1,0 +1,5 @@
+[package]
+name = "wang-test-plan"
+version = "0.1.0"
+entry = "src/main.wang"
+description = "Compare checked Wang test inventories before choosing local runs"
