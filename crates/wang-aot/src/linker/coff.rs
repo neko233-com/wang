@@ -13,6 +13,9 @@ use std::path::Path;
 use crate::AotError;
 
 mod reach;
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod ordinary_root_reap_test;
 mod relocations;
 
 fn put16(buf: &mut [u8], at: usize, v: u16) {
