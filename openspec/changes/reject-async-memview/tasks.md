@@ -6,6 +6,6 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Verify rejection spans and healthy controls, including the existing imported async reader refusal.
-- [ ] 2.2 Compare the healthy consumer via source, source-absent cold archive and self-linked Win64 PE.
-- [ ] 2.3 Validate the scoped specification and record remaining limits.
+- [x] 2.1 Verify rejection spans and healthy controls, including the existing imported async reader refusal.
+- [x] 2.2 Compare the healthy consumer via source, source-absent cold archive and self-linked Win64 PE.
+- [x] 2.3 Validate the scoped specification and record remaining limits.
