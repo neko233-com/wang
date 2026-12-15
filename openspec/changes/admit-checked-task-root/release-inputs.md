@@ -10,7 +10,15 @@ Use a disposable checkout and a separate output root. Do not commit, upload
 or distribute the raw objects, approval file or a compiler embedding them.
 Compiler-generated metadata may contain absolute local paths. Git ignore
 rules are a local convenience, not a packaging or privacy check. There is no
-supported portable producer or distributed checked-entry pack in this change.
+supported reproducible distribution producer or distributed checked-entry pack in this change.
+
+### Explicit local producer
+
+The [checked ENTRY local producer](local-producer.md) can stage and build
+the two raw objects from independently pinned inputs with existing Windows
+tools. Its outputs are unapproved and not reproducible release assets.
+The separate procedure below remains mandatory; the producer never
+provisions an SDK or authors the approval.
 
 ### Independent local review
 
