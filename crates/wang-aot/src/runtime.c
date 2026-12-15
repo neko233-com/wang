@@ -2576,6 +2576,9 @@ typedef struct FsOrdinaryOwnedStart {
     fs_ptr ctx;
     FsOrdinaryOwnedProbe probe;
     FsOrdinaryOwnedUnsettled unsettled;
+#if defined(WANG_PRIVATE_ORDINARY_OWNED_ROOT_REAP)
+    fs_u64 root_ticket;
+#endif
     struct FsOrdinaryOwnedStart *next;
 } FsOrdinaryOwnedStart;
 
@@ -2639,18 +2642,33 @@ static void fs_ordinary_owned_hold(FsOrdinaryOwnedStart *start, FsOrdinaryOwnedU
     fs_ordinary_owned_unsettled = start;
 }
 
+#if defined(WANG_PRIVATE_ORDINARY_OWNED_ROOT_REAP)
+#include "ordinary_owned_root_reap.inc"
+#endif
 static fs_dword fs_ordinary_owned_tramp(fs_ptr raw) {
     FsOrdinaryOwnedStart *start = (FsOrdinaryOwnedStart *)raw;
+#if defined(WANG_PRIVATE_ORDINARY_OWNED_ROOT_REAP)
+    fs_dword pid = GetCurrentProcessId(), tid = GetCurrentThreadId();
+#endif
     /* Creation occurs under G. Crossing G is the publication barrier:
      * the real handle, registry slot and pending ticket are committed. */
     fs_heap_enter();
     FsTaskRec *task = start->task;
     fs_dword tls = fs_task_tls;
     int cancelled = fs_task_cancel_requested(task);
+#if defined(WANG_PRIVATE_ORDINARY_OWNED_ROOT_REAP)
+    int release_only = cancelled || start->probe == FS_OWNED_REFUSE_BEFORE_TLS ||
+        !fs_owned_reap_worker_locked(start, pid, tid) ||
+        fs_owned_reap.first_hold != FS_OR_HOLD_NONE;
+    fs_heap_leave();
+
+    FsOrdinaryOwnedTlsPhase phase = fs_ordinary_owned_enter_tls(tls, task, release_only);
+#else
     fs_heap_leave();
 
     FsOrdinaryOwnedTlsPhase phase = fs_ordinary_owned_enter_tls(
         tls, task, cancelled || start->probe == FS_OWNED_REFUSE_BEFORE_TLS);
+#endif
     /* Only verified bind permits body entry. Mode 1 uses no task TLS or
      * business code. Clear the one-shot duty before entering either mode. */
     fs_ordinary_owned_entry entry = start->entry;
@@ -2662,6 +2680,9 @@ static fs_dword fs_ordinary_owned_tramp(fs_ptr raw) {
     int clean = fs_ordinary_owned_clear_tls(tls, task, phase);
     int entry_failed = !bound && !cancelled;
 
+#if defined(WANG_PRIVATE_ORDINARY_OWNED_ROOT_REAP)
+    return fs_owned_reap_finish_worker(start, pid, tid, clean, entry_failed);
+#else
     fs_heap_enter();
     if (!clean) {
         fs_ordinary_owned_hold(start, FS_OWNED_TLS_UNSETTLED);
@@ -2685,6 +2706,7 @@ static fs_dword fs_ordinary_owned_tramp(fs_ptr raw) {
     fs_heap_leave();
     fs_dispatch_resumes(ready);
     return 0;
+#endif
 }
 
 /* The last operand is a private C-fixture seam, never a Wang argument.
@@ -2692,6 +2714,14 @@ static fs_dword fs_ordinary_owned_tramp(fs_ptr raw) {
 static fs_i64 fs_ordinary_owned_start(fs_ordinary_owned_entry entry, fs_ptr ctx,
                                       FsOrdinaryOwnedProbe probe) {
     if (ctx == 0 || entry == 0) return 0; /* no valid transfer */
+#if defined(WANG_PRIVATE_ORDINARY_OWNED_ROOT_REAP)
+    fs_u64 root_ticket = fs_owned_reap_reserve();
+    if (!root_ticket || probe == FS_OWNED_REFUSE_BEFORE_THREAD) {
+        fs_ordinary_owned_consume(entry, ctx, 1);
+        if (root_ticket) fs_owned_reap_no_thread(root_ticket, 1);
+        return 0;
+    }
+#endif
     FsTaskRec *task = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     FsOrdinaryOwnedStart *start = 0;
     if (task != 0) start = (FsOrdinaryOwnedStart *)wang_rt_alloc(sizeof(FsOrdinaryOwnedStart));
@@ -2703,14 +2733,32 @@ static fs_i64 fs_ordinary_owned_start(fs_ordinary_owned_entry entry, fs_ptr ctx,
         start->ctx = ctx;
         start->probe = probe;
         start->next = 0;
+#if defined(WANG_PRIVATE_ORDINARY_OWNED_ROOT_REAP)
+        start->root_ticket = root_ticket;
+#endif
 
         fs_heap_enter();
+#if defined(WANG_PRIVATE_ORDINARY_OWNED_ROOT_REAP)
+        int may_create = fs_owned_reap_can_create_locked(root_ticket);
+        if (may_create && fs_task_tls == 0xFFFFFFFFu) fs_task_tls = TlsAlloc();
+        if (may_create && fs_task_tls != 0xFFFFFFFFu && fs_pending_workers == 0 &&
+            !fs_task_registry && fs_next_worker_id < 0x7fffffffffffffffll) {
+#else
         if (fs_task_tls == 0xFFFFFFFFu) fs_task_tls = TlsAlloc();
         if (fs_task_tls != 0xFFFFFFFFu && fs_next_worker_id < 0x7fffffffffffffffll
             && fs_pending_workers < 0x7fffffffffffffffll) {
+#endif
             task->worker_id = fs_next_worker_id;
+#if defined(WANG_PRIVATE_ORDINARY_OWNED_ROOT_REAP)
+            fs_dword tid = 0;
+            fs_handle owned = CreateThread(0, 0, (fs_ptr)fs_ordinary_owned_tramp,
+                                           (fs_ptr)start, 0, &tid);
+            if (owned != 0) {
+                fs_owned_reap_adopt_locked(root_ticket, task, owned, tid);
+#else
             task->thread = CreateThread(0, 0, (fs_ptr)fs_ordinary_owned_tramp, (fs_ptr)start, 0, 0);
             if (task->thread != 0) {
+#endif
                 ++fs_next_worker_id;
                 ++fs_pending_workers;
                 task->registry_next = fs_task_registry;
@@ -2724,6 +2772,9 @@ static fs_i64 fs_ordinary_owned_start(fs_ordinary_owned_entry entry, fs_ptr ctx,
     if (start != 0) wang_rt_free(start);
     if (task != 0) wang_rt_free(task);
     fs_ordinary_owned_consume(entry, ctx, 1);
+#if defined(WANG_PRIVATE_ORDINARY_OWNED_ROOT_REAP)
+    fs_owned_reap_no_thread(root_ticket, 0);
+#endif
     return 0;
 }
 
