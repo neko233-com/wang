@@ -358,6 +358,7 @@ typedef enum {
 } WkWorkerPhase;
 typedef struct {
     WkWorkerPhase phase;
+    fs_dword native_id; /* extra comparison until LEFT; never a wait/close authority */
     WkU64 generation;
     WkStampV1 stamp;
     fs_handle handle;
@@ -367,7 +368,7 @@ typedef char WkWorkerOwnerBound[sizeof(WkWorkerOwner) <= 64 ? 1 : -1];
 static WkWorkerOwner wk_worker;
 
 static int wk_worker_unused_locked(void) {
-    return wk_worker.phase == WK_WORKER_NONE && !wk_worker.handle &&
+    return wk_worker.phase == WK_WORKER_NONE && !wk_worker.handle && !wk_worker.native_id &&
         !wk_worker.generation && !wk_worker.stamp.incarnation && !wk_worker.stamp.ordinal &&
         wk_worker.fault.site == WK_SITE_OK;
 }

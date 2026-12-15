@@ -1,4 +1,4 @@
-/* Checked, single-use Win64 FS authority. Private object-only TU.
+/* Checked, single-use Win64 FS authority. Private FS translation unit.
  * One translation unit with the actual captured-Join graph, FS custody v2
  * and deadline service. The caller owns G throughout each *_locked call.
  * No callbacks, handle operations, graph-counter writes or queue replicas.
@@ -101,8 +101,10 @@ static int fsra_arm_locked(const FsRootProgramV1 *image) {
  * necessary but insufficient. Do not treat a failed TLS read as root. */
 static int fsra_thread_locked(void) {
     WkTask *current = 0;
-    return fs_root_v1.thread == GetCurrentThreadId() &&
-        wk_exec_current(&current).site == WK_SITE_OK && !current;
+    if (fs_root_v1.thread != GetCurrentThreadId()) return 0;
+    WkStatus status = wk_exec_current(&current);
+    if (status.site != WK_SITE_OK || current) return fsra_hold_locked(status);
+    return 1;
 }
 
 static int fsra_issue_locked(FsRootBodyV1 body, fs_resume_entry resume,

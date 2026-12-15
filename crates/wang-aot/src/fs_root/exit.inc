@@ -14,6 +14,7 @@ static int wk_worker_matches_locked(WkWorkerPhase phase, WkStampV1 stamp, fs_han
     const FsRootAuthorityV1 *a = &fs_root_v1;
     return (a->phase == FR_OPEN || a->phase == FR_SEALED) &&
         wk_worker.phase == phase && wk_worker.fault.site == WK_SITE_OK &&
+        wk_worker.native_id && wk_worker.native_id != a->thread &&
         a->generation && wk_worker.generation == a->generation &&
         handle && handle == wk_worker.handle && handle != fs_deadline_thread &&
         stamp.incarnation >= 2 && stamp.ordinal == 1 &&

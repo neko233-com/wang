@@ -1,4 +1,4 @@
-/* Private object-only FS translation unit, after
+/* Private FS translation unit, after
  * the existing decoder, arena, Task/Resume records, registry, TLS and
  * service handle slots. Replaces (does not accompany) the old scheduler.
  * No process entry, root grant issuance, public symbol or object selection.
