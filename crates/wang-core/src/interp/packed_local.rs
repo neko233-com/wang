@@ -1,11 +1,19 @@
 //! Raw words for checked locals only; no Value slots or borrowed row handles.
 use crate::{ast::ExprId, ir::PackedRecordLayout};
 
+#[derive(Clone, Copy, Debug)]
+struct PackedBinding {
+    declaration: ExprId,
+    layout: PackedRecordLayout,
+    // Units are u32 words for alignment 4, aligned pairs for alignment 8.
+    start: usize,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct PackedFrame {
     start4: usize,
     start8: usize,
-    binding: Option<(ExprId, PackedRecordLayout)>,
+    bindings: [Option<PackedBinding>; PackedRecordLayout::PLACES_PER_FRAME],
 }
 
 // The type gives every pair an actual 8-byte alignment independent of the
@@ -32,7 +40,7 @@ impl PackedLocalWords {
             PackedFrame {
                 start4: self.words.len(),
                 start8: self.aligned.len(),
-                binding: None,
+                bindings: [None; PackedRecordLayout::PLACES_PER_FRAME],
             },
         )
     }
@@ -48,40 +56,47 @@ impl PackedLocalWords {
         declaration: ExprId,
         layout: PackedRecordLayout,
     ) -> Option<()> {
-        if self.frame.binding.is_some()
-            || self.words.len() != self.frame.start4
-            || self.aligned.len() != self.frame.start8
+        if self.frame.bindings.iter().flatten().any(|place| place.declaration == declaration)
+            || self.words.len() < self.frame.start4
+            || self.aligned.len() < self.frame.start8
         {
             return None;
         }
+        let entry = self.frame.bindings.iter().position(Option::is_none)?;
         let count = layout.rows() * layout.row_words();
-        match layout.align() {
+        // Append in exactly one slab and remember its offset. A later
+        // initializer or nested invocation may move the slab, not this place.
+        let start = match layout.align() {
             4 => {
-                let end = self.frame.start4 + count;
+                let start = self.words.len();
+                let end = start.checked_add(count)?;
                 #[cfg(test)]
                 {
                     self.growths += usize::from(end > self.words.capacity());
                 }
                 self.words.resize(end, 0);
+                start
             }
             8 => {
                 if count % 2 != 0 || layout.row_words() % 2 != 0 {
                     return None;
                 }
-                let end = self.frame.start8 + count / 2;
+                let start = self.aligned.len();
+                let end = start.checked_add(count / 2)?;
                 #[cfg(test)]
                 {
                     self.growths += usize::from(end > self.aligned.capacity());
                 }
                 self.aligned.resize(end, AlignedPair([0; 2]));
+                start
             }
             _ => return None,
-        }
+        };
         #[cfg(test)]
         {
             self.peak_words = self.peak_words.max(self.words.len() + self.aligned.len() * 2);
         }
-        self.frame.binding = Some((declaration, layout));
+        self.frame.bindings[entry] = Some(PackedBinding { declaration, layout, start });
         Some(())
     }
 
@@ -90,9 +105,10 @@ impl PackedLocalWords {
         declaration: ExprId,
         layout: PackedRecordLayout,
         index: i64,
-    ) -> Option<std::ops::Range<usize>> {
-        (self.frame.binding == Some((declaration, layout))).then_some(())?;
-        layout.word_range(index)
+    ) -> Option<(usize, std::ops::Range<usize>)> {
+        let binding = self.frame.bindings.iter().flatten()
+            .find(|binding| binding.declaration == declaration && binding.layout == layout)?;
+        Some((binding.start, layout.word_range(index)?))
     }
 
     pub(super) fn write(
@@ -102,15 +118,13 @@ impl PackedLocalWords {
         index: i64,
         value: [u32; 4],
     ) -> Option<()> {
-        let range = self.row(declaration, layout, index)?;
+        let (start, range) = self.row(declaration, layout, index)?;
         match layout.align() {
             4 => {
-                let start = self.frame.start4;
                 self.words.get_mut(start + range.start..start + range.end)?
                     .copy_from_slice(&value[..layout.row_words()]);
             }
             8 => {
-                let start = self.frame.start8;
                 let pair_range = start + range.start / 2..start + range.end / 2;
                 for (pair, words) in self.aligned.get_mut(pair_range)?.iter_mut().zip(value.chunks_exact(2)) {
                     pair.0.copy_from_slice(words);
@@ -127,15 +141,13 @@ impl PackedLocalWords {
         layout: PackedRecordLayout,
         index: i64,
     ) -> Option<[u32; 4]> {
-        let range = self.row(declaration, layout, index)?;
+        let (start, range) = self.row(declaration, layout, index)?;
         let mut value = [0; 4];
         match layout.align() {
             4 => {
-                let start = self.frame.start4;
                 value[..layout.row_words()].copy_from_slice(self.words.get(start + range.start..start + range.end)?);
             }
             8 => {
-                let start = self.frame.start8;
                 let pair_range = start + range.start / 2..start + range.end / 2;
                 for (pair, words) in self.aligned.get(pair_range)?.iter().zip(value.chunks_exact_mut(2)) {
                     words.copy_from_slice(&pair.0);
@@ -270,5 +282,22 @@ mod tests {
         let state = &vm.packed_local_words;
         assert!(state.words.is_empty() && state.aligned.is_empty());
         assert_eq!((state.words.capacity(), state.aligned.capacity(), state.growths), watermarks);
+    }
+
+    #[test]
+    fn paired_game_tables_stay_disjoint_and_reuse_both_slabs_after_nested_calls() {
+        let fixture = include_str!("../../../../tests/checked-paired-packed-local-records.test.wang");
+        let project = build_sources("main.wang", &[("main.wang".into(), fixture.into())]).unwrap();
+        let mut vm = Vm::new(BufferHost::new());
+        vm.load(project, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().out, "51\n12884902600\n123456\n99\n4294967999\n");
+        let arena = &vm.packed_local_words;
+        // Parent: 3 u32 words + 2 aligned pairs. The nested position pass
+        // adds 12 u32 words; the timestamp pass adds 4 aligned pairs.
+        assert_eq!(arena.peak_words, 19);
+        assert!(arena.words.is_empty() && arena.aligned.is_empty());
+        assert_eq!(arena.aligned.as_ptr() as usize % 8, 0);
+        assert!(arena.frame.bindings.iter().all(Option::is_none));
     }
 }

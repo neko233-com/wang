@@ -69,7 +69,8 @@ fn packed_places_do_not_escape_or_fall_through_to_general_arrays() {
         ("fn main() { let rows: [Point; 1] = [new Point { x: 1 }]; rows = rows; }", "E_PACKED_LOCAL_USE"),
         ("fn main() { let rows: [Point; 1] = [new Point { x: 1 }]; let idx: uint64 = 0; let p = rows[idx]; }", "E_PACKED_LOCAL_INDEX"),
         ("fn main() { if (true) { let rows: [Point; 1] = [new Point { x: 1 }]; } }", "E_PACKED_LOCAL_CONTEXT"),
-        ("fn main() { let a: [Point; 1] = [new Point { x: 1 }]; let b: [Point; 1] = [new Point { x: 2 }]; }", "E_PACKED_LOCAL_CONTEXT"),
+        ("fn main() { let a: [Point; 1] = [new Point { x: 1 }]; let b: [Point; 1] = [new Point { x: 2 }]; let c: [Point; 1] = [new Point { x: 3 }]; }", "E_PACKED_LOCAL_CONTEXT"),
+        ("fn main() { let a: [Point; 1] = [new Point { x: 1 }]; let b: [Point; 1] = [new Point { x: 2 }]; let escaped: any = b; }", "E_PACKED_LOCAL_USE"),
         ("fn main() { let a: [Point; 9] = []; }", "E_PACKED_LOCAL_LENGTH"),
         ("fn main() { let a: [Point; 0] = []; }", "E_PACKED_LOCAL_LENGTH"),
         ("fn main() { let a: [Point; 2] = [new Point { x: 1 }]; }", "E_PACKED_LOCAL_INIT"),
@@ -115,4 +116,52 @@ fn packed_records_cannot_enter_an_opt_in_failure_scope() {
                     .is_some_and(|code| code.starts_with("E_TASK_"))),
         "{diagnostics:?}"
     );
+}
+
+#[test]
+fn paired_game_tables_keep_exact_declaration_layout_and_store_identity() {
+    use wang_core::ir::Place;
+
+    let source = include_str!("../../../tests/checked-paired-packed-local-records.test.wang");
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    for (name, sizes, aligns, strides, writes) in [
+        ("positions", [24, 24], [4, 4], [12, 12], true),
+        ("timestamps", [16, 16], [8, 8], [8, 8], true),
+        ("mixed_frame", [12, 16], [4, 8], [12, 8], false),
+    ] {
+        let fun = &project.functions[&format!("m{}::{name}", project.entry)];
+        let body = executable_body(&project, fun).unwrap().unwrap();
+        let mut declarations = Vec::new();
+        let mut reads = Vec::new();
+        let mut stores = Vec::new();
+        for inst in body.instructions.iter() {
+            match &inst.op {
+                Statement::Bind { init, .. } => {
+                    if let Some(init_plan) = packed_record_init(&project, init).unwrap() {
+                        declarations.push((init.id, init_plan.layout));
+                    }
+                    if let Some(read) = packed_record_read(&project, init).unwrap() {
+                        reads.push((read.declaration, read.layout));
+                    }
+                }
+                Statement::Assign(store) => {
+                    if let Place::PackedRecord { declaration, layout, .. } = store.destination() {
+                        stores.push((declaration, layout));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let [first, second] = declarations.as_slice() else { panic!("two checked places: {name}"); };
+        assert_ne!(first.0, second.0);
+        for (i, (_, layout)) in declarations.iter().enumerate() {
+            assert_eq!((layout.bytes(), layout.align(), layout.stride()), (sizes[i], aligns[i], strides[i]));
+        }
+        assert!(reads.contains(first) && reads.contains(second));
+        if writes {
+            assert_eq!(stores, [*second], "only mutate the current table");
+        } else {
+            assert!(stores.is_empty());
+        }
+    }
 }

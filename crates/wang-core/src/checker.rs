@@ -620,7 +620,7 @@ pub(crate) fn check_with_watch_bodies(
         packed_borrows: [None; crate::ir::PackedPlace::LIMIT],
         payload_function: false,
         payload_non_file_modules,
-        packed_declared: false,
+        packed_declarations: 0,
         current_ret: Type::Void,
         loop_depth: 0,
         in_global_init: false,
@@ -813,7 +813,7 @@ struct Checker {
     packed_borrows: [Option<crate::ir::PackedLoan>; crate::ir::PackedPlace::LIMIT],
     payload_function: bool,
     payload_non_file_modules: HashSet<usize>,
-    packed_declared: bool,
+    packed_declarations: usize,
     current_ret: Type,
     loop_depth: usize,
     in_global_init: bool,
@@ -1715,7 +1715,7 @@ impl Checker {
             && f.key == format!("m{}::{}", f.module, f.name);
         self.packed_function = plain_free.then(|| f.key.clone());
         self.payload_function = plain_free;
-        self.packed_declared = false;
+        self.packed_declarations = 0;
         self.scopes.clear();
         self.scopes.push(HashMap::new());
         if let Some((owner, _)) = f.key.rsplit_once("::") {
