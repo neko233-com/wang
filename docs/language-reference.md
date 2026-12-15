@@ -564,6 +564,7 @@ pub var shared: int = 0;     // 跨模块可见
 ```
 
 - `hot` 只能搭配 `var`；写成 `hot let` 报错：`` `hot` globals must be declared with `var` so their state can be restored ``。
+- **迁移：全局 `any` 不能再省略初值。** 例如，只有业务初值确实是零时才把 `var score: any;` 改为 `var score: any = 0;`。没有初值时报 `E_GLOBAL_INIT_REQUIRED`，之后在 `main` 中赋值不能代替初始化。冷启动的 `hot var` 也适用。初始化完成前，直接或通过同步函数读取自身或稍后的 `any` 全局会报 `E_GLOBAL_INIT_ORDER`；应先初始化依赖或把读取延后。空的 `List<any>` 和 `Map<string, any>` 仍有集合默认值，JSON null 和已有动态查询的缺失结果不变。参见[全局初始化顺序示例](../tests/initialized-any-globals.test.wang)。
 - hot 全局在热重载时保留旧值，机制与边界见 [`./hot-reload.md`](./hot-reload.md)。
 - 显式标量或集合类型的全局可以使用已有的类型默认值。`memview`、`Channel<T>`、`Task`、`Cancellation` 和显式所有权/arena 句柄没有合法默认实例，必须写初始化表达式，否则普通检查报 `E_GLOBAL_INIT_REQUIRED`。枚举和引用类的全局仍须按原规则初始化。局部 `let/val/var` 一直要求初始化表达式；普通 `new` 构造必须给出每个字段。这些类型声明规则不改变反射构造。
 

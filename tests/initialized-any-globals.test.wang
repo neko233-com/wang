@@ -1,0 +1,29 @@
+var trace: int64 = 0;
+let zero: any = 0;
+let snapshot: any = remember(zero, 1);
+let local_copy: any = read_local();
+var later: any = remember(3, 3);
+let last: any = remember(later, 4);
+
+fn remember(value: any, step: int64) -> any {
+    trace = trace * 10 + step;
+    return value;
+}
+
+fn read_local() -> any {
+    if (false) {
+        return later;
+    }
+    let later: any = 7;
+    return remember(later, 2);
+}
+
+@test
+fn initialized_slots_keep_the_original_order() {
+    AssertEq(trace, 1234);
+}
+
+fn main() {
+    initialized_slots_keep_the_original_order();
+    Io.Println(trace);
+}
