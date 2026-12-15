@@ -159,6 +159,14 @@ impl AotCompiler<'_> {
                 return Err(format!("AOT {} requires the exact checked vector operand", op.name()));
             }
         }
+        if op.lane_permutation().is_some() {
+            if !self.self_link_win64 || state.fallible_task_frame {
+                return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
+            }
+            if self.expr_type(args[0].id)? != op.signature().0[0] {
+                return Err(format!("AOT {} requires the exact checked vector operand", op.name()));
+            }
+        }
         let values = self.eval_args(builder, state, op.operands(args))?;
         if op.canonical_float32_arithmetic()
             && values.iter().any(|&v| builder.func.dfg.value_type(v) != types::F32X4)
@@ -218,6 +226,20 @@ impl AotCompiler<'_> {
                 // Identical lane width and count: this changes only the view
                 // of the packed register, never the bits or their lane order.
                 builder.ins().bitcast(to, MemFlagsData::new(), value)
+            }
+            SimdOp::PermuteInt32(perm) | SimdOp::PermuteFloat32(perm) => {
+                let width = if matches!(op, SimdOp::PermuteInt32(_)) { types::I32X4 } else { types::F32X4 };
+                let value = values[0];
+                if builder.func.dfg.value_type(value) != width {
+                    return Err(format!("AOT {} requires the exact vector register", op.name()));
+                }
+                let flags = MemFlagsData::new().with_endianness(Endianness::Little);
+                let bytes = builder.ins().bitcast(types::I8X16, flags, value);
+                let mask = builder.func.dfg.immediates.push(perm.little_endian_shuffle().to_vec().into());
+                // The immediate uses only complete low-input 32-bit lanes.
+                // The x64 rule selects PSHUFD even without SSSE3/AVX.
+                let shuffled = builder.ins().shuffle(bytes, bytes, mask);
+                builder.ins().bitcast(width, flags, shuffled)
             }
             SimdOp::LessFloat32 => {
                 let (lhs, rhs) = (values[0], values[1]);
@@ -513,6 +535,144 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn static_lane_permutation_uses_baseline_packed_shuffle_and_exact_immediates() {
+        use cranelift_codegen::control::ControlPlane;
+        use cranelift_codegen::dominator_tree::DominatorTree;
+        use cranelift_codegen::flowgraph::ControlFlowGraph;
+        use cranelift_codegen::ir::{Function, InstructionData, Opcode, SourceLoc};
+        use cranelift_codegen::{isa, Context};
+        use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
+
+        let build = crate::tests::in_memory_build(r#"
+            fn perm_i(v: int32x4) -> int32x4 { return Simd.PermuteInt32(v, 2, 0, 3, 1); }
+            fn perm_f(v: float32x4) -> float32x4 { return Simd.PermuteFloat32(v, 1, 3, 0, 1); }
+            fn main() {
+                let f = Simd.Float32x4(1.0, 2.0, 3.0, 4.0);
+                let i = Simd.Int32x4(5, 6, 7, 8);
+                Io.Println(Simd.Lane(perm_i(i), 0));
+                Io.Println(Simd.LaneFloat32(perm_f(f), 0));
+            }
+        "#);
+        let cases = [
+            ("perm_i", types::I32X4, [8,9,10,11, 0,1,2,3, 12,13,14,15, 4,5,6,7], 0x72),
+            ("perm_f", types::F32X4, [4,5,6,7, 12,13,14,15, 0,1,2,3, 4,5,6,7], 0x4d),
+        ];
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        // An ISA lookup, not native feature discovery. The ordinary builder
+        // creates the real product body; recompile that body for baseline x64.
+        let baseline = isa::lookup(compiler.module.isa().triple().clone()).unwrap()
+            .finish(settings::Flags::new(settings::builder())).unwrap();
+
+        for (name, vector, expected_bytes, expected_imm) in cases {
+            let key = format!("m{}::{name}", build.program.entry);
+            let f = compiler.program.functions[&key].clone();
+            let (id, sig) = compiler.funcs[&key].clone();
+            let [param] = sig.params.as_slice() else { panic!("expected one native vector") };
+            let [result] = sig.returns.as_slice() else { panic!("expected one returned vector") };
+            assert_eq!(param.value_type, vector);
+            assert_eq!(result.value_type, vector);
+            let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
+            let mut context = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut body, &mut context);
+            let mut state = FnState::new();
+            compiler.compile_function_body(&mut builder, &mut state, &f, None).unwrap();
+            let abort = state.cancel_block.expect("compiler default-return stub");
+            builder.seal_all_blocks();
+            builder.finalize(compiler.module.target_config());
+
+            let cfg = ControlFlowGraph::with_function(&body);
+            let dom = DominatorTree::with_function(&body, &cfg);
+            let entry = body.layout.entry_block().unwrap();
+            assert_eq!(body.layout.blocks().collect::<Vec<_>>(), [entry, abort]);
+            assert!(dom.is_reachable(entry));
+            assert!(!dom.is_reachable(abort) && cfg.pred_iter(abort).next().is_none());
+            let stub: Vec<_> = body.layout.block_insts(abort).collect();
+            let [zero, splat, stop] = stub.as_slice() else { panic!("wrong dead stub shape") };
+            match (vector, &body.dfg.insts[*zero]) {
+                (types::I32X4, InstructionData::UnaryImm { opcode: Opcode::Iconst, imm }) => {
+                    assert_eq!(imm.bits(), 0);
+                }
+                (types::F32X4, InstructionData::UnaryIeee32 { opcode: Opcode::F32const, imm }) => {
+                    assert_eq!(imm.bits(), 0);
+                }
+                _ => panic!("unexpected default return constant"),
+            }
+            assert_eq!(body.dfg.insts[*splat].opcode(), Opcode::Splat);
+            assert_eq!(body.dfg.value_type(body.dfg.inst_results(*splat)[0]), vector);
+            assert_eq!(body.dfg.inst_args(*splat), body.dfg.inst_results(*zero));
+            assert_eq!(body.dfg.insts[*stop].opcode(), Opcode::Return);
+            assert_eq!(body.dfg.inst_args(*stop), body.dfg.inst_results(*splat));
+
+            let normal: Vec<_> = body.layout.block_insts(entry).collect();
+            let [to_bytes, shuffle, from_bytes, finish] = normal.as_slice() else {
+                panic!("expected only the register byte view, packed shuffle and return");
+            };
+            for bitcast in [*to_bytes, *from_bytes] {
+                let InstructionData::LoadNoOffset { opcode: Opcode::Bitcast, flags, .. } = body.dfg.insts[bitcast] else {
+                    panic!("missing actual packed bitcast");
+                };
+                assert_eq!(body.dfg.mem_flags[flags].explicit_endianness(), Some(Endianness::Little));
+            }
+            assert_eq!(body.dfg.inst_args(*to_bytes), body.dfg.block_params(entry));
+            let byte_vector = body.dfg.inst_results(*to_bytes)[0];
+            assert_eq!(body.dfg.value_type(byte_vector), types::I8X16);
+            let InstructionData::Shuffle { imm, args, .. } = body.dfg.insts[*shuffle] else {
+                panic!("missing real immediate shuffle");
+            };
+            assert_eq!(args, [byte_vector, byte_vector], "both internal inputs are the exact sole source");
+            assert_eq!(body.dfg.immediates[imm].as_slice(), expected_bytes);
+            assert_eq!(body.dfg.inst_args(*from_bytes), body.dfg.inst_results(*shuffle));
+            let packed = body.dfg.inst_results(*from_bytes)[0];
+            assert_eq!(body.dfg.value_type(packed), vector);
+            assert_eq!(body.dfg.insts[*finish].opcode(), Opcode::Return);
+            assert_eq!(body.dfg.inst_args(*finish), [packed]);
+
+            // Tag the already checked live CLIF shuffle, not a replacement
+            // machine leaf. The baseline emitter supplies the exact range of
+            // instructions attributed to this mark, excluding other operations.
+            let mark = SourceLoc::new(0x5349_4d44);
+            assert!(body.layout.blocks().flat_map(|b| body.layout.block_insts(b))
+                .all(|inst| body.srcloc(inst) != mark));
+            body.set_srcloc(*shuffle, mark);
+
+            let mut context = Context::for_function(body);
+            let mut control = ControlPlane::default();
+            let code = context.compile(baseline.as_ref(), &mut control).unwrap();
+            assert!(code.buffer.relocs().is_empty(), "unexpected relocation in leaf");
+            let tagged: Vec<_> = code.buffer.get_srclocs_sorted().iter()
+                .filter(|r| r.loc.is_abs() && r.loc.as_abs() == mark)
+                .collect();
+            let [range] = tagged.as_slice() else {
+                panic!("expected one baseline emission range tied to the actual shuffle");
+            };
+            let bytes = code.code_buffer()
+                .get(range.start as usize .. range.end as usize)
+                .expect("shuffle emission range belongs to the leaf");
+            // Decode the entire single tagged instruction. SSE2 PSHUFD has
+            // legacy 66 first, then optional REX.R/B (no W or X), 0F 70,
+            // register-register ModRM and the complete lane selector.
+            let (modrm, imm) = match bytes {
+                [0x66, 0x0f, 0x70, modrm, imm] => (*modrm, *imm),
+                [0x66, rex, 0x0f, 0x70, modrm, imm]
+                    if matches!(*rex, 0x41 | 0x44 | 0x45) => (*modrm, *imm),
+                _ => panic!("expected exactly one baseline register PSHUFD in its range: {bytes:02x?}"),
+            };
+            assert_eq!(modrm & 0xc0, 0xc0, "expected two registers, not memory");
+            assert_eq!(imm, expected_imm, "wrong packed lane order");
+        }
+
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(object.architecture(), Architecture::X86_64);
+        for (name, _, _, _) in cases {
+            let label = symbol_for(&format!("m{}::{name}", build.program.entry));
+            assert!(object.symbols().any(|s| s.is_definition() && s.name().ok() == Some(label.as_str())));
+        }
+    }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]

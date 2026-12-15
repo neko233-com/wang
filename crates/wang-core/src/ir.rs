@@ -103,6 +103,8 @@ pub enum SimdOp {
     MulFloat32Canonical,
     Float32x4ToRawBits,
     Float32x4FromRawBits,
+    PermuteInt32(SimdLanePermutation),
+    PermuteFloat32(SimdLanePermutation),
     LessFloat32,
     SelectFloat32,
     LessInt32,
@@ -122,6 +124,24 @@ pub enum SimdOp {
     StoreFloat32,
     LoadFloat32Tail,
     StoreFloat32Tail,
+}
+
+/// Four checked, same-vector selectors, two bits per destination lane.
+/// Duplicates are legal; all bound words have complete 32-bit source lanes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SimdLanePermutation(u8);
+
+impl SimdLanePermutation {
+    const IDENTITY: Self = Self(0xe4);
+
+    pub const fn lanes(self) -> [u8; 4] {
+        [self.0 & 3, (self.0 >> 2) & 3, (self.0 >> 4) & 3, self.0 >> 6]
+    }
+
+    pub fn little_endian_shuffle(self) -> [u8; 16] {
+        let lanes = self.lanes();
+        std::array::from_fn(|i| 4 * lanes[i / 4] + (i % 4) as u8)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -163,6 +183,8 @@ impl SimdOp {
             Self::MulFloat32Canonical => "Simd.MulFloat32Canonical",
             Self::Float32x4ToRawBits => "Simd.Float32x4ToRawBits",
             Self::Float32x4FromRawBits => "Simd.Float32x4FromRawBits",
+            Self::PermuteInt32(_) => "Simd.PermuteInt32",
+            Self::PermuteFloat32(_) => "Simd.PermuteFloat32",
             Self::LessFloat32 => "Simd.LessFloat32",
             Self::SelectFloat32 => "Simd.SelectFloat32",
             Self::LessInt32 => "Simd.LessInt32",
@@ -194,6 +216,8 @@ impl SimdOp {
             Self::MulFloat32Canonical => "simd.mul_f32_canonical",
             Self::Float32x4ToRawBits => "simd.f32x4_to_raw_bits",
             Self::Float32x4FromRawBits => "simd.f32x4_from_raw_bits",
+            Self::PermuteInt32(_) => "simd.permute_i32",
+            Self::PermuteFloat32(_) => "simd.permute_f32",
             Self::LessFloat32 => "simd.less_f32",
             Self::SelectFloat32 => "simd.select_f32",
             Self::LessInt32 => "simd.less_i32",
@@ -262,11 +286,19 @@ impl SimdOp {
         matches!(self, Self::Float32x4ToRawBits | Self::Float32x4FromRawBits)
     }
 
+    pub const fn lane_permutation(self) -> Option<SimdLanePermutation> {
+        match self {
+            Self::PermuteInt32(p) | Self::PermuteFloat32(p) => Some(p),
+            _ => None,
+        }
+    }
+
     /// These slices do not extend annotation or scoped task proofs.
     pub(crate) const fn ordinary_value_only(self) -> bool {
         matches!(self, Self::LessFloat32 | Self::SelectFloat32)
             || self.integer_mask_pipeline() || self.is_float32_tail()
             || self.canonical_float32_arithmetic() || self.float32x4_raw_transport()
+            || self.lane_permutation().is_some()
     }
 
     /// Source signature, including the compile-time lane operand.
@@ -279,6 +311,8 @@ impl SimdOp {
         const FLOAT_BINARY: &[Type] = &[VF, VF];
         const FLOAT_VECTOR: &[Type] = &[VF];
         const INT_VECTOR: &[Type] = &[V];
+        const PERMUTE_INT: &[Type] = &[V, I, I, I, I];
+        const PERMUTE_FLOAT: &[Type] = &[VF, I, I, I, I];
         const FLOAT_SELECT: &[Type] = &[V, VF, VF];
         const FLOAT_LANE: &[Type] = &[VF, I];
         const CONSTRUCT: &[Type] = &[I, I, I, I];
@@ -298,6 +332,8 @@ impl SimdOp {
             | Self::AddFloat32Canonical | Self::MulFloat32Canonical => (FLOAT_BINARY, VF),
             Self::Float32x4ToRawBits => (FLOAT_VECTOR, V),
             Self::Float32x4FromRawBits => (INT_VECTOR, VF),
+            Self::PermuteInt32(_) => (PERMUTE_INT, V),
+            Self::PermuteFloat32(_) => (PERMUTE_FLOAT, VF),
             Self::LessFloat32 => (FLOAT_BINARY, V),
             Self::SelectFloat32 => (FLOAT_SELECT, VF),
             Self::LaneFloat32(_) => (FLOAT_LANE, F),
@@ -329,6 +365,8 @@ impl SimdOp {
             Self::MulFloat32Canonical,
             Self::Float32x4ToRawBits,
             Self::Float32x4FromRawBits,
+            Self::PermuteInt32(SimdLanePermutation::IDENTITY),
+            Self::PermuteFloat32(SimdLanePermutation::IDENTITY),
             Self::LessFloat32,
             Self::SelectFloat32,
             Self::LessInt32,
@@ -351,6 +389,23 @@ impl SimdOp {
         .into_iter()
         .find(|op| op.name() == name);
         // Arity errors use the common signature diagnostics in the checker.
+        if let (Some(op @ (Self::PermuteInt32(_) | Self::PermuteFloat32(_))), [_, a, b, c, d]) =
+            (op, args)
+        {
+            let mut selector = 0u8;
+            for (dest, expr) in [a, b, c, d].into_iter().enumerate() {
+                let ExprKind::Int(lane @ 0..=3) = expr.kind else {
+                    return Err(expr.span);
+                };
+                selector |= (lane as u8) << (2 * dest);
+            }
+            let perm = SimdLanePermutation(selector);
+            return Ok(Some(if matches!(op, Self::PermuteInt32(_)) {
+                Self::PermuteInt32(perm)
+            } else {
+                Self::PermuteFloat32(perm)
+            }));
+        }
         if let (Some(op @ (Self::Lane(_) | Self::LaneFloat32(_))), Some(index)) = (op, args.get(1)) {
             return match index.kind {
                 ExprKind::Int(lane @ 0..=3) => {
@@ -366,7 +421,8 @@ impl SimdOp {
     /// Runtime operands after the checker extracted any immediate.
     pub fn operands(self, args: &[Expr]) -> &[Expr] {
         match (self, args) {
-            (Self::Lane(_) | Self::LaneFloat32(_), [_, _]) => &args[..1],
+            (Self::Lane(_) | Self::LaneFloat32(_), [_, _])
+            | (Self::PermuteInt32(_) | Self::PermuteFloat32(_), [_, _, _, _, _]) => &args[..1],
             _ => args,
         }
     }
