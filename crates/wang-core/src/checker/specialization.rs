@@ -1,6 +1,7 @@
 //! Checked scalar monomorphization for closed qualified or explicitly marked functions.
 use super::{settle_literal, Checker, FnDef, Res, StructDef};
 use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, FnDecl, Item, Stmt, TypeRef, TypeRefKind};
+use crate::types::UIntTy;
 use crate::{Span, Type};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -512,6 +513,12 @@ impl Checker {
                 self.check_expr(arg, Some(ty));
                 continue;
             };
+            // WideInt has no provisional signed carrier. Only this inert
+            // leaf may wait for an anchor to its right; never recheck a call.
+            if matches!(arg.kind, ExprKind::WideInt(_)) {
+                operands.push((arg, slot, None));
+                continue;
+            }
             let actual = self.check_expr(arg, None);
             if actual.is_error() {
                 return Type::Error;
@@ -519,12 +526,27 @@ impl Checker {
             if matches!(actual, Type::Int(_) | Type::UInt(_)) && integer_context[slot].is_none() {
                 integer_context[slot] = Some(actual.clone());
             }
-            operands.push((arg, slot, actual));
+            operands.push((arg, slot, Some(actual)));
         }
         // Only a concrete operand can anchor its slot's literal width, no
         // matter where it occurs. Slots with just literals keep their defaults.
         let mut inferred: [Option<Type>; 2] = [None, None];
         for (arg, slot, actual) in operands {
+            let actual = match actual {
+                Some(ty) => ty,
+                None => {
+                    // No inference from the result, a sibling slot, a previous
+                    // instance, or another literal. With no uint64 anchor the
+                    // ordinary checker diagnoses this exact magnitude.
+                    let anchor = integer_context[slot].as_ref()
+                        .filter(|ty| **ty == Type::UInt(UIntTy::U64));
+                    let checked = self.check_expr(arg, anchor);
+                    if checked.is_error() {
+                        return Type::Error;
+                    }
+                    checked
+                }
+            };
             let concrete = match (&actual, &integer_context[slot]) {
                 (Type::LitInt(_), Some(context)) => context.clone(),
                 _ => settle_literal(actual.clone()),

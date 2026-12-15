@@ -1,0 +1,59 @@
+import "fixtures/b04-generics/left.wang" as left;
+import "fixtures/b04-generics/right.wang" as right;
+
+fn with_other<T, U>(other: U, value: T, spare: U, fallback: T) -> T {
+    return value;
+}
+
+fn add<T>(a: T, b: T) -> T {
+    return a + b;
+}
+
+fn same<T>(a: T, b: T) -> bool {
+    return a == b;
+}
+
+var trace: int = 0;
+
+fn first(tag: int) -> bool {
+    trace = trace * 10 + tag;
+    return true;
+}
+
+fn once(tag: int, value: uint64) -> uint64 {
+    trace = trace * 10 + tag;
+    return value;
+}
+
+@test
+fn checked_wide_literals_keep_their_own_slot() {
+    trace = 0;
+    let one: uint64 = 1;
+    let high: uint64 = 9223372036854775808;
+    let maximum: uint64 = 18446744073709551615;
+    let a = left.Pick(first(1), 0xffff_ffff_ffff_ffff, once(2, one));
+    let b = right.Pick(first(3), 0xffff_ffff_ffff_ffff, once(4, one));
+    let c = left.Pick(true, one, 18446744073709551615);
+    AssertEq(a, maximum);
+    AssertEq(b, one);
+    AssertEq(c, one);
+    AssertEq(trace, 1234);
+    let x = with_other(true, 0x8000_0000_0000_0000, false, one);
+    let y = with_other(false, one, true, 18446744073709551615);
+    let z = with_other(0xffff_ffff_ffff_ffff, true, one, false);
+    AssertEq(x, high);
+    AssertEq(y, one);
+    Assert(z);
+    Assert(same(maximum, 18446744073709551615));
+    Assert(same(9223372036854775808, high));
+    AssertEq(add(one, 18446744073709551615), 0 as uint64);
+    AssertEq(add(0xffff_ffff_ffff_ffff, one), 0 as uint64);
+}
+
+fn main() {
+    checked_wide_literals_keep_their_own_slot();
+    let one: uint64 = 1;
+    Io.Println(trace);
+    Io.Println(add(one, 18446744073709551615));
+    Io.Println(add(9223372036854775808, one));
+}
