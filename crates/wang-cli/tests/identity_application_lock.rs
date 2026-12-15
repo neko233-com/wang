@@ -26,6 +26,7 @@ struct Case {
     root: PathBuf,
     git: PathBuf,
     environment: Vec<u16>,
+    nested_git: bool,
 }
 
 impl Drop for Case {
@@ -77,7 +78,7 @@ impl Case {
             environment.push(0);
         }
         environment.push(0);
-        Self { root, git, environment }
+        Self { root, git, environment, nested_git: false }
     }
 
     fn launch(&self, exe: &Path, cwd: &Path, args: &str, exit: i32) -> Capture {
@@ -85,7 +86,11 @@ impl Case {
         image.cwd = Some(cwd);
         image.tail = args;
         image.environment = Some(&self.environment);
+        image.nested_git = self.nested_git;
         let output = image.capture(Some(Duration::from_secs(25))).unwrap();
+        eprintln!("{args} exit={:?} stdout={:X} stderr={:X}",
+            output.status.as_ref().and_then(|s| s.code()),
+            Sha256::digest(&output.stdout), Sha256::digest(&output.stderr));
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(output.issues.is_empty(), "{args}: {:?} {error}", output.issues);
         assert_eq!(output.status.unwrap().code(), Some(exit), "{args}: {error} {}",
@@ -94,10 +99,16 @@ impl Case {
     }
 
     fn cli(&self, args: &str, exit: i32) -> Capture {
-        let out = self.launch(Path::new(env!("CARGO_BIN_EXE_wang")), &self.root, args, exit);
-        eprintln!("{args} exit={exit} stdout={:X} stderr={:X}",
-            Sha256::digest(&out.stdout), Sha256::digest(&out.stderr));
-        out
+        self.launch(Path::new(env!("CARGO_BIN_EXE_wang")), &self.root, args, exit)
+    }
+
+    fn check(&self, args: &str, exit: i32) -> Value {
+        let out = self.cli(args, exit);
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["format"], "wang-check/1");
+        assert_eq!(doc["ok"], exit == 0, "{doc}");
+        doc
     }
 
     fn symbols(&self, args: &str, exit: i32) -> Value {
@@ -163,29 +174,34 @@ fn row(key: &str, repo: &str, commit: &str) -> String {
 
 #[test]
 fn two_origins_one_key_agree_across_source_and_provenance() {
-    let f = Case::new();
-    let leaf = |n: i32| format!(
-        "@WangSymbol(id=\"amount\")\npub fn amount() -> int {{ return {n}; }}\n"
-    );
-    let west = f.install("west", "", &leaf(17), "");
-    let east = f.install("east", "", &leaf(25), "");
+    let mut f = Case::new();
+    f.nested_git = true;
+    let west_src = "@WangSymbol(id=\"amount\")\npub fn amount() -> int { return Math.Iabs(-17); }\n";
+    let west = f.install("west", "", west_src, "");
+    let east = f.install("east", "",
+        "@WangSymbol(id=\"amount\")\npub fn amount() -> int { return 25; }\n\
+         pub fn local_only() -> int { return amount(); }\n", "");
     let edge = row("shared", "west", &west);
     let declaring = format!("version=1\n{edge}");
     let bridge = f.install("bridge",
         "[dependencies]\nshared={git='https://pins.invalid/team/west.git'}\n",
         "import shared as inner;\nfn local_only() -> int { return inner.amount(); }\n\
          pub fn read() -> int { return local_only(); }\n", &declaring);
-    f.app("via={git='https://pins.invalid/team/bridge.git'}\nshared={git='https://pins.invalid/team/east.git'}\n",
-        "import via as outer; import shared as direct;\nfn main() { Io.Println(outer.read() + direct.amount()); }\n");
+    let app_src = "import via as outer; import shared as direct;\n\
+                   fn main() { Io.Println(outer.read() + direct.local_only()); }\n";
+    f.app("via={git='https://pins.invalid/team/bridge.git'}\nshared={git='https://pins.invalid/team/east.git'}\n\
+           [modules]\nallow=['Io','Math','via','shared']\n\
+           [modules.profiles.no_math]\nallow=['Io','Math','via','shared']\ndeny=['Math']\n",
+        app_src);
     let lock = f.root.join("app/wang.lock");
     let dormant = row("shared", "west", &east).replace("west.git", "west");
     let direct = format!("version=1\n{}{}{}{dormant}", row("via", "bridge", &bridge),
         row("shared", "east", &east), row("unrelated", "west", &east));
     let matching = format!("{direct}{edge}");
     fs::write(&lock, &matching).unwrap();
-    let run = f.cli("run app", 0);
-    assert_eq!(run.stdout, b"42\n");
-    assert!(run.stderr.is_empty());
+    let healthy = f.check("check app --json", 0);
+    assert_eq!(healthy["modules"], 4, "{healthy}");
+    eprintln!("full check: {healthy}");
     let symbols = f.symbols(SOURCE, 0)["symbols"].clone();
     let items = symbols.as_array().unwrap();
     assert_eq!(items.len(), 2);
@@ -223,12 +239,35 @@ fn two_origins_one_key_agree_across_source_and_provenance() {
     assert_eq!(fs::read_to_string(f.repo("bridge").join("wang.lock")).unwrap(), declaring);
 
     fs::write(&lock, &matching).unwrap();
-    fs::write(f.root.join("app/main.wang"),
-        "import via as outer;\nfn main() { Io.Println(outer.local_only()); }\n").unwrap();
+    // The policy is application-wide, not per package. With both same-name
+    // leaves installed, only the actual builtin call in west is disabled.
+    let restricted = "check app --profile no_math --json";
+    let denied = f.check(restricted, 1);
+    let rejects: Vec<_> = denied["diagnostics"].as_array().unwrap().iter()
+        .filter(|d| d["code"] == "E_MODULE_DENIED").collect();
+    assert_eq!(rejects.len(), 1, "{denied}");
+    let d = rejects[0];
+    assert!(d["message"].as_str().unwrap().contains("`Math`"), "{denied}");
+    let file = Path::new(d["file"].as_str().unwrap()).canonicalize().unwrap();
+    assert_eq!(file, f.repo("west").join("lib.wang").canonicalize().unwrap());
+    let start = west_src.find("Math.Iabs").unwrap();
+    assert_eq!(d["span"]["start"], start);
+    assert_eq!(d["span"]["end"], start + "Math.Iabs".len());
+    eprintln!("west/lib.wang: {} span={}", d["code"], d["span"]);
+
+    let entry = f.root.join("app/main.wang");
+    fs::write(&entry, "import shared as direct;\nfn main() { Io.Println(direct.local_only()); }\n").unwrap();
+    let isolated = f.check(restricted, 0);
+    assert_eq!(isolated["modules"], 2, "{isolated}");
+    eprintln!("direct-only check under same profile: {isolated}");
+    // Change only the receiver. Both imports remain present; the public
+    // declaration on direct must not make the private one on outer visible.
+    fs::write(&entry, app_src.replace("direct.local_only()", "outer.local_only()")).unwrap();
     let error = f.symbols(SOURCE, 1);
     assert!(error["diagnostics"].as_array().unwrap().iter().any(|d| {
-        d["message"].as_str().unwrap_or("").contains("is private")
+        d["message"] == "function `outer.local_only` is private"
     }), "{error}");
+    eprintln!("outer.local_only private; direct.local_only public");
     for (repo, pin) in [("west", west), ("east", east), ("bridge", bridge)] {
         assert_eq!(f.git(&f.repo(repo), "rev-parse HEAD"), pin);
         assert!(f.git(&f.repo(repo), "status --porcelain --untracked-files=all").is_empty());
