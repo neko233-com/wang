@@ -6,6 +6,6 @@
 
 ## 2. Targeted Windows verification
 
-- [ ] 2.1 Verify admitted call slots, native test continuation, and the unchanged fallback in actual CLIF.
-- [ ] 2.2 Compare the same healthy source, isolated source-free ABI 2, fresh self-linked native PE, and selected native case.
-- [ ] 2.3 Validate the scoped change and foundation specification in strict mode.
+- [x] 2.1 Verify admitted call slots, native test continuation, and the unchanged fallback in actual CLIF.
+- [x] 2.2 Compare the same healthy source, isolated source-free ABI 2, fresh self-linked native PE, and selected native case.
+- [x] 2.3 Validate the scoped change and foundation specification in strict mode.

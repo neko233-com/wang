@@ -482,7 +482,7 @@ For two independently typed scalar integers of the same signedness, a wider dest
 
 ### Requirement: Shared acyclic scalar execution graph in default Win64 native code
 
-Default self-linked Win64 builds with plugins off SHALL use the VM's verified graph for eligible ordinary synchronous functions with exact bool or integer slots, forward-only edges and no calls. Lowering SHALL preserve checked branch order, local definitions, numeric width and existing failure rules. Other bodies or modes SHALL use existing lowering before emission. The graph SHALL NOT become a public bytecode, archive or ABI format.
+Default self-linked Win64 builds with plugins off SHALL use the VM's verified graph for eligible ordinary synchronous functions with exact bool or integer slots, forward-only edges and no calls. Lowering SHALL preserve checked branch order, local definitions, numeric width and existing failure rules. Bodies or modes outside this and other verified graph rules SHALL use existing lowering before emission. The graph SHALL NOT become a public bytecode, archive or ABI format.
 
 #### Scenario: A short-circuit branch reaches an eligible integer operation
 
@@ -490,10 +490,31 @@ Default self-linked Win64 builds with plugins off SHALL use the VM's verified gr
 - **WHEN** it is compiled to a fresh default plugin-free Win64 image
 - **THEN** the native function uses the verified graph edges, skips the unselected operand and preserves the checked width and selected return.
 
-#### Scenario: A checked graph contains a call or a backedge
+#### Scenario: A checked graph contains an unproved call or a backedge
 
-- **WHEN** the verified graph contains a call or loop edge, or the function has no admitted scalar proof
+- **WHEN** the graph has a call not admitted by another verified native graph rule, a loop edge, or no admitted scalar proof
 - **THEN** the native compiler selects the existing structured path before emitting any graph instructions.
+
+### Requirement: Same-module scalar calls in the shared native graph
+
+Default self-linked Win64 code with plugins off SHALL consume checked same-module direct scalar calls from an eligible forward graph. Argument and return slots SHALL retain their original bool or exact integer types and native ABI. Synchronous native test helpers SHALL check the existing failure status before using a result. Unproved targets, bodies or modes SHALL keep structured lowering before emission.
+
+#### Scenario: The graph invokes an ordinary checked scalar target
+
+- **WHEN** the checked graph reaches a same-module call with a uniquely declared native target and matching scalar ABI
+- **THEN** it passes each already evaluated argument once in checked order and receives the ordinary result
+- **AND** a target whose body requires structured lowering keeps its existing body.
+
+#### Scenario: The native case status signals failure after a scalar call
+
+- **WHEN** an eligible native-test helper reaches a call with an existing failure indication
+- **THEN** the helper takes the existing checked test exit without using the placeholder result or evaluating the next operand
+- **AND** the annotated case entry keeps its existing failure protocol.
+
+#### Scenario: A scalar call graph is outside the native slice
+
+- **WHEN** a graph reaches an imported call, needs a loop or conversion or belongs to an unsupported execution mode
+- **THEN** native lowering uses its ordinary fallback before emitting graph instructions.
 
 ### Requirement: Checked local packed binary32 lists
 
