@@ -63,19 +63,24 @@ fn prefix_operands_remain_typed_eager_and_distinct_from_full_windows() {
 
 #[test]
 fn malformed_tail_sources_are_rejected_without_execution() {
-    for (source, message) in [
-        ("fn f(b: bytes) { Simd.LoadFloat32Tail(b, 0); }", "expects 3 argument"),
-        ("fn f(b: bytes) { Simd.LoadFloat32Tail(b, 0, 5); }", "requires a lane count in 0..=4"),
-        ("fn f(b: bytes) { Simd.LoadFloat32Tail(b, 0, -1); }", "requires a lane count in 0..=4"),
-        ("fn f(b: bytes, i: int64, n: int32) { Simd.LoadFloat32Tail(b, i, n); }", "requires a concrete int32"),
-        ("fn f(b: bytes, n: uint32) { Simd.LoadFloat32Tail(b, 0, n); }", "requires a concrete int32"),
-        ("fn f(b: any) { Simd.LoadFloat32Tail(b, 0, 4); }", "requires a concrete bytes"),
-        ("fn f<T>(b: T) { Simd.LoadFloat32Tail(b, 0, 4); }", "requires a concrete bytes"),
-        ("fn f(b: bytes, v: int32x4) { Simd.StoreFloat32Tail(b, 0, 4, v); }", "requires a concrete float32x4"),
-        ("async fn f(b: bytes) { Simd.LoadFloat32Tail(b, 0, 0); }", "ordinary synchronous"),
+    for (source, code, message) in [
+        ("fn f(b: bytes) { Simd.LoadFloat32Tail(b, 0); }", None, "expects 3 argument"),
+        ("fn f(b: bytes) { Simd.LoadFloat32Tail(b, 0, 5); }", Some("E_SIMD_TAIL_COUNT"), "requires a lane count in 0..=4"),
+        ("fn f(b: bytes) { Simd.LoadFloat32Tail(b, 0, -1); }", Some("E_SIMD_TAIL_COUNT"), "requires a lane count in 0..=4"),
+        ("fn f(b: bytes, i: int64, n: int32) { Simd.LoadFloat32Tail(b, i, n); }", Some("E_SIMD_TAIL_TYPE"), "int32 operand, found int64"),
+        ("fn f(b: bytes, n: uint32) { Simd.LoadFloat32Tail(b, 0, n); }", Some("E_SIMD_TAIL_TYPE"), "int32 operand, found uint32"),
+        ("fn f(b: any) { Simd.LoadFloat32Tail(b, 0, 4); }", Some("E_SIMD_TAIL_TYPE"), "byte[] operand, found any"),
+        ("fn f<T>(b: T) { Simd.LoadFloat32Tail(b, 0, 4); }", Some("E_SIMD_TAIL_TYPE"), "requires a concrete byte[] operand"),
+        ("fn f(b: bytes, v: int32x4) { Simd.StoreFloat32Tail(b, 0, 4, v); }", Some("E_SIMD_TAIL_TYPE"), "float32x4 operand, found int32x4"),
+        ("async fn f(b: bytes) { Simd.LoadFloat32Tail(b, 0, 0); }", Some("E_SIMD_TAIL_SCOPE"), "ordinary synchronous"),
     ] {
         let errors = check(source).expect_err("malformed source must remain a check-only failure");
-        assert!(errors.iter().any(|d| d.message.contains(message)), "{source}\n{errors:?}");
+        assert!(
+            errors.iter().any(|d| {
+                code.is_none_or(|code| d.code.as_deref() == Some(code)) && d.message.contains(message)
+            }),
+            "{source}\n{errors:?}"
+        );
     }
 }
 
@@ -93,9 +98,19 @@ fn prefix_calls_keep_simd_policy_and_reject_effect_expansion() {
         .err().expect("checked namespace remains denied");
     assert!(refused.iter().any(|d| d.code.as_deref() == Some("E_MODULE_DENIED")), "{refused:?}");
 
+    // NoAlloc rejects the byte[] formal before analyzing the operation body.
     let unproved = check(r#"
         @NoAlloc fn get(b: bytes) -> float32x4 { return Simd.LoadFloat32Tail(b, 0, 0); }
         fn main() {}
-    "#).expect_err("the intrinsic does not expand effect proofs");
-    assert!(unproved.iter().any(|d| d.message.contains("unverified builtin")), "{unproved:?}");
+    "#).expect_err("byte[] does not expand the existing NoAlloc type catalogue");
+    assert!(
+        unproved.iter().any(|d| {
+            d.code.as_deref() == Some("E_EFFECT_UNPROVEN")
+                && d.message.contains("@NoAlloc:")
+                && d.message.contains("type ")
+                && d.message.contains("byte[]")
+                && d.message.contains("is outside the verified subset")
+        }),
+        "{unproved:?}"
+    );
 }
