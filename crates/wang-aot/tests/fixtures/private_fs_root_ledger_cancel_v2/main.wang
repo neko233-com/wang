@@ -1,0 +1,10 @@
+async fn report(event: Task) {
+    let ok = await event.Join();
+    if (ok) { Panic("unexpected ready"); } else { Io.Println(43); }
+}
+fn main() {
+    let interval: int32 = 30000;
+    let target = Task.AfterMs(interval);
+    Task.LaunchResumable(report, target);
+    let applied = target.Cancel();
+}

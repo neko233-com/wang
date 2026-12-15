@@ -14,6 +14,9 @@ typedef enum {
     FRL_R_DISPATCH, FRL_R_TAKE, FRL_N_BEGIN, FRL_N_END,
     FRL_PARK, FRL_JOIN_TRUE, FRL_WORKER_SIGNAL, FRL_WORKER_CLOSE,
     FRL_SERVICE_SIGNAL, FRL_SERVICE_CLOSE,
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2)
+    FRL_APPLIED, FRL_NOTIFIED, FRL_CANCELLED,
+#endif
     FRL_LEFT_T, FRL_LEFT_F, FRL_LEFT_RECEIVER, FRL_LEFT_NOTICE, FRL_LEFT_PENDING,
     FRL_COUNT
 } FsRootFactV1;
@@ -63,7 +66,11 @@ static void fsrl_snapshot_locked(void) {
  * No retries, additional handle ownership, user contents or exit policy.
  * The external reader rejects missing/short/duplicate/unexpected output. */
 static void fsrl_emit(void) {
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2)
+    char line[] = "FSL2:T=..,F=..,R=..,N=..,P=.,J=.,W=..,S=..,A=.,B=.,C=.,D=.....\n";
+#else
     char line[] = "FSL1:T=..,F=..,R=..,N=..,P=.,J=.,W=..,S=..,D=.....\n";
+#endif
     unsigned digit = 0;
     for (unsigned i = 0; i < sizeof(line) - 1; ++i)
         if (line[i] == '.' && digit < FRL_COUNT) {

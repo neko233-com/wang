@@ -32,6 +32,7 @@ fn field(hash: &mut Sha256, bytes: &[u8]) {
 enum EntryKind {
     Ordinary,
     Ledger,
+    LedgerCancel,
 }
 
 struct Pins {
@@ -75,7 +76,7 @@ fn pair<'a>(
     runtime: [&'a [u8]; 5],
 ) -> Result<Verified<'a>, String> {
     target()?;
-    if pins.kind == EntryKind::Ledger && cache.is_some() {
+    if pins.kind != EntryKind::Ordinary && cache.is_some() {
         return Err("private ledger is uncached".into());
     }
     let mut h = Sha256::new();

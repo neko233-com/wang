@@ -65,6 +65,12 @@ static FsRootAuthorityV1 fs_root_v1;
  * fails with its own timer still live. Never a source-level Cancel site,
  * receiver, allocator object, or substitute for another owner's post. */
 static WkFsCustodyV2 fs_root_abort_post;
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2)
+#if (WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2 + 0) != 1 || \
+    !defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) || !defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+#error "cancel evidence requires private observed ENTRY_V1"
+#endif
+#endif
 #if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
 #include "fs_root/ledger.inc"
 #endif
@@ -410,6 +416,13 @@ static int fsra_timed_locked(void) {
         a->f = FR_FRAME_PAID;
     }
     a->t = FR_TIMER_PAID;
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2)
+    /* The live service claim has just proved original object, epoch,
+     * terminal publication and drain. Not a Join(false) inference. */
+    if (p->task->requested && p->task->terminal_cancelled &&
+        !p->task->terminal_failed && p->reason == FS_DEADLINE_NONE)
+        fsrl_timer_locked(FRL_CANCELLED, p->epoch);
+#endif
     return 1;
 }
 
@@ -455,6 +468,12 @@ static WkRequest fsra_cancel_locked(const FsRootGrantV1 *grant, WkI64 site,
     a->request = &post->pending;
     a->c = FR_NOTIFY;
     if (decision != WK_REQUEST_APPLIED) fsra_hold_locked(wk_fs_contract());
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2)
+    /* Only the checked source site reaches this transition. Neither
+     * late/unchanged nor the abort reservation is a source request. */
+    if (decision == WK_REQUEST_APPLIED && a->timer->requested)
+        fsrl_timer_locked(FRL_APPLIED, a->service);
+#endif
     return decision;
 }
 
@@ -479,6 +498,11 @@ static int fsra_posted_locked(const WkFsCustodyV2 *post) {
         wk_timer.first.site == WK_SITE_OK) {
         a->request = 0;
         a->c = FR_NOTIFIED;
+#if defined(WANG_PRIVATE_FS_ROOT_LEDGER_CANCEL_V2)
+        /* Authenticated original request, empty lists, FR_NOTIFIED.
+         * This is not the later debit, free or an OS thread exit. */
+        fsrl_timer_locked(FRL_NOTIFIED, a->service);
+#endif
         return 1;
     }
     if (a->notice == &post->pending && a->f == FR_RELEASED && !a->turn.incarnation) {
