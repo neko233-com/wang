@@ -5,5 +5,5 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Check live cancellation, continued service and natural archive completion under an independent Windows Job.
-- [ ] 2.2 Validate the change and the testing-runner spec strictly.
+- [x] 2.1 Check live cancellation, continued service and natural archive completion under an independent Windows Job.
+- [x] 2.2 Validate the change and the testing-runner spec strictly.
