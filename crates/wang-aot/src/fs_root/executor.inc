@@ -197,29 +197,15 @@ static WkStatus wk_fs_service_fault_locked(WkStatus fault) {
     return wk_fs_service_fault;
 }
 
-/* Only for the current generation's private event or a successfully
- * joined service handle. Never used for a Task thread. Detach first:
- * even if CloseHandle fails, another close on a reused HANDLE is unsafe. */
+/* Only the generation's private event. Detach before close; failure is
+ * sticky and cannot authorize another attempt. Thread handles belong
+ * to the root, not to this event path. */
 static WkStatus wk_fs_service_close_locked(fs_handle *owner) {
     fs_handle handle = *owner;
     *owner = 0;
     if (!CloseHandle(handle))
         return wk_fs_service_fault_locked(wk_fs_last(WK_SITE_CLOSE));
     return wk_fs_service_fault;
-}
-
-static WkStatus wk_service_join_stopped_locked(void) {
-    if (fs_deadline_signal) return wk_fs_contract();
-    if (!fs_deadline_thread || wk_fs_service_join_uncertain)
-        return wk_fs_service_fault;
-    /* The only allowed blocking join under G. The departed service can
-     * no longer need G. Failure does not prove exit or authorize close. */
-    fs_dword result = WaitForSingleObject(fs_deadline_thread, 0xffffffffu);
-    if (result == 0) return wk_fs_service_close_locked(&fs_deadline_thread);
-    WkStatus status = result == 0xffffffffu ? wk_fs_last(WK_SITE_WAIT)
-        : wk_fault(WK_SITE_WAIT, WK_INTERNAL, (WkU32)result, 1);
-    wk_fs_service_join_uncertain = 1;
-    return wk_fs_service_fault_locked(status);
 }
 
 static fs_dword wk_fs_deadline_thread(fs_ptr unused) {
@@ -231,14 +217,14 @@ static fs_dword wk_fs_deadline_thread(fs_ptr unused) {
 }
 
 static WkStatus wk_service_start_locked(void) {
-    if (fs_deadline_signal) return wk_fs_contract();
-    WkStatus status = wk_service_join_stopped_locked();
-    if (status.site != WK_SITE_OK) return status;
+    /* Only one generation. Starting a timer may never join an old thread. */
+    if (fs_deadline_signal || fs_deadline_thread || wk_fs_service_join_uncertain ||
+        wk_fs_service_fault.site != WK_SITE_OK) return wk_fs_contract();
     fs_handle event = CreateEventA(0, 0, 0, 0); /* private, auto reset */
     if (!event) return wk_fs_last(WK_SITE_SERVICE);
     fs_handle thread = CreateThread(0, 0, (fs_ptr)wk_fs_deadline_thread, 0, 0, 0);
     if (!thread) {
-        status = wk_fs_last(WK_SITE_THREAD);
+        WkStatus status = wk_fs_last(WK_SITE_THREAD);
         wk_exec_note(status);
         (void)wk_fs_service_close_locked(&event);
         return status; /* original error even if event cleanup also failed */
@@ -254,13 +240,12 @@ static WkStatus wk_service_pulse_locked(void) {
     return wk_ok();
 }
 
-static WkWait wk_service_wait(fs_handle event, WkU32 ms) {
-    /* The service borrows its OWN still-live auto-reset event under G,
-     * releases G before this call, and rechecks the queue after every
-     * signal or timeout. No other thread may close it during the wait. */
+/* No G. The caller has either the service's sole event borrow or the
+ * root's exclusive claim on a real thread. No closer during the wait. */
+static WkWait wk_wait_handle(fs_handle handle, WkU32 ms) {
     WkWait wait = {WK_WAIT_FAULT, wk_fs_contract()};
-    if (!event) return wait;
-    fs_dword result = WaitForSingleObject(event, ms);
+    if (!handle) return wait;
+    fs_dword result = WaitForSingleObject(handle, ms);
     if (result == 0 || result == 258u) { /* WAIT_OBJECT_0 / WAIT_TIMEOUT */
         wait.tag = result == 0 ? WK_WOKEN : WK_TIMEOUT;
         wait.status = wk_ok();

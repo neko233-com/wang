@@ -172,16 +172,17 @@ static int wk_drain_cancelled(WkBatch *batch, WkRequest request) {
 }
 
 /* G held, same physical receiver that began this one turn. R requires the
- * canonical adapter's real proof as well as its committed turn transition.
+ * canonical adapter's real borrow return and committed turn transition.
  * Never take an acknowledgement from return status, pointer equality alone
  * or a previous invocation. The entry/leave first cause remains intact. */
 static int wk_join_returned_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
-                                     const WkPhysicalV1 *receipt, WkPathV1 path) {
+                                     const WkTurnReturnV1 *receipt, WkPathV1 path) {
     if (!wk_turn_matches_v1(r, ref, WK_V1_RETURNED) ||
         receipt->status.site != WK_SITE_OK || receipt->ref.live != ref.live ||
         receipt->ref.stamp.incarnation != ref.stamp.incarnation ||
         receipt->ref.stamp.ordinal != ref.stamp.ordinal) return 0;
-    if (receipt->proof != WK_V1_HANDLE_CLOSED || receipt->thread != r->thread) return 0;
+    if (receipt->proof != WK_V1_BORROW_RETURNED || receipt->thread != r->thread ||
+        !wk_worker_matches_locked(WK_WORKER_DETACHED, ref.stamp, r->thread)) return 0;
     const WkTurnV1 *turn = r->live;
     if (turn->path != path || turn->cleanup.site != WK_SITE_OK ||
         !wk_turn_record_locked_v1(r, path == WK_V1_AFTER_CLAIM, 1)) return 0;
@@ -203,15 +204,15 @@ static int wk_join_returned_locked_v1(const WkReceiverV1 *r, WkBorrowV1 ref,
  * Only the actual in-scope receiver may supply this live anchor and borrow.
  *
  * Non-SPENT: no graph transfer. Receiver MUST retain fault ownership,
- * including the real physical receipt; no retry, synthetic release or reuse.
+ * including the actual handoff receipt; no retry, synthetic release or reuse.
  * SPENT: NEVER inspect T/F through the old turn again. Independently inspect
  * pending: if a list or debt remains, the real receiver must hand that whole
  * original batch to a trusted owner before its stack expires. No completion
  * claim, replay, old-path flush, or worker reuse on an unresolved obligation.
- * A physical return or SPENT alone does not certify an empty batch.
+ * A detached borrow or SPENT alone certifies neither empty N nor exit.
  */
 static WkPhaseV1 wk_run_join_bound(const WkReceiverV1 *r, WkBorrowV1 ref,
-                                   WkPhysicalV1 *receipt, WkBatch *pending,
+                                   WkTurnReturnV1 *receipt, WkBatch *pending,
                                    WkSubmitJoinLocked *submit_locked) {
     if (!wk_turn_matches_v1(r, ref, WK_V1_ENTERING) || !receipt ||
         receipt->ref.live || receipt->ref.stamp.incarnation || receipt->ref.stamp.ordinal ||
@@ -271,7 +272,7 @@ static WkPhaseV1 wk_run_join_bound(const WkReceiverV1 *r, WkBorrowV1 ref,
  * an old submitter, even with an identical signature, cannot release or
  * requeue work on behalf of this receiver. No alternate graph or R/N. */
 static WkPhaseV1 wk_run_with_submit_v2(const WkReceiverV1 *r, WkBorrowV1 ref,
-                                       WkPhysicalV1 *receipt, WkBatch *pending,
+                                       WkTurnReturnV1 *receipt, WkBatch *pending,
                                        WkSubmitJoinLocked *submit_locked) {
     if (submit_locked != wk_exec_submit_locked_v2) return WK_V1_MISMATCH;
     return wk_run_join_bound(r, ref, receipt, pending, submit_locked);

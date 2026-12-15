@@ -100,7 +100,7 @@ static int wk_terminal_position_locked(WkFrame *f, WkTask *target) {
  * also belong to the other list; two singly linked lists that intersect
  * have the same tail. No known parked or transferred frame can be claimed
  * as an already released body. There may be OTHER tickets, e.g. queued
- * workers. Only the true caller can attest to its own physical return. */
+ * workers. This logical inventory never proves OS thread exit. */
 static int wk_terminal_inventory_locked(const WkFrame *ready, const WkFrame *discard,
                                          const WkTask *spent, unsigned own) {
     if (!wk_deadline_counts_locked()) return 0;

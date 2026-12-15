@@ -34,11 +34,12 @@ typedef struct {
  * The separate, G-only, immediate rejection slot has no physical charge.
  * No allocation to remember a fault; none of this is a second scheduler. */
 typedef enum {
-    WK_TIMER_IDLE, WK_TIMER_RUNNING, WK_TIMER_LEFT, WK_TIMER_HELD
+    WK_TIMER_IDLE, WK_TIMER_RUNNING, WK_TIMER_LEFT, WK_TIMER_JOINING,
+    WK_TIMER_REAPED, WK_TIMER_HELD
 } WkTimerState;
 typedef struct {
     WkTimerState state;
-    WkU64 epoch;
+    WkU64 epoch, owner_generation;
     fs_handle event, thread;
     WkStatus first;
     int wait_failed, left_graph; /* only the real service publishes left_graph */
@@ -107,44 +108,17 @@ static void wk_deadline_cancel_pulse_locked(void) {
     if (pulse.site != WK_SITE_OK) (void)wk_timer_note_locked(pulse);
 }
 
-/* Reap ONLY this stopped generation, after the service has permanently
- * left G. The adapter alone waits and closes. A failed wait/close cannot
- * clear the owner proof, authorize a second close or permit restart.
- * This timer-only predicate is not an invocation or process drain. */
-static WkStatus wk_timer_reap_locked(void) {
-    if (wk_timer.state == WK_TIMER_HELD) return wk_timer.first;
-    if (wk_timer.state == WK_TIMER_RUNNING) return wk_fs_contract();
-    if (wk_timer.event || wk_service_event_locked() || fs_deadline_active || fs_deadlines ||
+/* One authorized AfterMs. The root never starts a second generation;
+ * a running or departed service cannot be borrowed by a new admission. */
+static WkStatus wk_timer_ensure_locked(WkU64 owner_generation) {
+    if (!owner_generation || wk_timer.state != WK_TIMER_IDLE || wk_timer.epoch ||
+        wk_timer.owner_generation || wk_timer.event || wk_timer.thread ||
+        wk_timer.first.site != WK_SITE_OK || wk_timer.left_graph || wk_timer.wait_failed ||
+        wk_service_event_locked() || fs_deadline_thread || fs_deadline_active || fs_deadlines ||
         wk_timer.claim.phase != WK_TIMER_EMPTY || wk_batch_pending(&wk_timer.claim.pending) ||
         wk_timer.rejected || wk_batch_pending(&wk_timer.rejection) ||
-        wk_timer.thread != fs_deadline_thread)
+        wk_fs_service_fault.site != WK_SITE_OK || wk_fs_service_join_uncertain)
         return wk_timer_hold_locked(wk_fs_contract());
-    if (wk_fs_service_fault.site != WK_SITE_OK || wk_fs_service_join_uncertain)
-        return wk_timer_hold_locked(wk_fs_service_fault);
-    if (wk_timer.state == WK_TIMER_IDLE && !wk_timer.thread) return wk_ok();
-    if (wk_timer.state != WK_TIMER_LEFT || !wk_timer.left_graph || !wk_timer.epoch || !wk_timer.thread)
-        return wk_timer_hold_locked(wk_fs_contract());
-    WkStatus joined = wk_service_join_stopped_locked();
-    if (joined.site != WK_SITE_OK || fs_deadline_thread)
-        return wk_timer_hold_locked(joined);
-    wk_timer.thread = 0;
-    if (wk_timer.first.site != WK_SITE_OK) {
-        wk_timer.state = WK_TIMER_HELD; /* known physical exit, unresolved fault policy */
-        return wk_timer.first;
-    }
-    wk_timer.state = WK_TIMER_IDLE;
-    return wk_ok();
-}
-
-static WkStatus wk_timer_ensure_locked(void) {
-    if (wk_timer.state == WK_TIMER_RUNNING) {
-        if (!wk_timer_current_locked(wk_timer.epoch))
-            return wk_timer_hold_locked(wk_fs_contract());
-        return wk_timer.first;
-    }
-    WkStatus prior = wk_timer_reap_locked();
-    if (prior.site != WK_SITE_OK) return prior;
-    if (wk_timer.epoch == ~(WkU64)0) return wk_timer_hold_locked(wk_fs_contract());
     WkStatus started = wk_service_start_locked();
     if (started.site != WK_SITE_OK) {
         if (wk_service_event_locked() || fs_deadline_thread ||
@@ -155,6 +129,7 @@ static WkStatus wk_timer_ensure_locked(void) {
     /* Real thread waits for the same G. Never publish half a generation. */
     wk_timer.event = wk_service_event_locked();
     wk_timer.thread = fs_deadline_thread;
+    wk_timer.owner_generation = owner_generation;
     wk_timer.left_graph = 0;
     ++wk_timer.epoch;
     wk_timer.state = WK_TIMER_RUNNING;

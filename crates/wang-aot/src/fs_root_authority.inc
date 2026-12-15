@@ -1,4 +1,4 @@
-/* Checked, single-use Win64 FS authority. NOT included by runtime.c yet.
+/* Checked, single-use Win64 FS authority. Private object-only TU.
  * One translation unit with the actual captured-Join graph, FS custody v2
  * and deadline service. The caller owns G throughout each *_locked call.
  * No callbacks, handle operations, graph-counter writes or queue replicas.
@@ -35,7 +35,8 @@ typedef enum { FR_NO_CANCEL, FR_LATE, FR_NOTIFY, FR_NOTIFIED } FsRootCancelV1;
 /* Addresses below are only identity checks. No task gets the stack grant.
  * Logical handles are registry-owned for process lifetime. The posting
  * pointers must be cleared before the respective owner can recycle.
- * The receiver's live turn, OS handle and frame pointers never escape. */
+ * The receiver's turn and frame pointers never escape. wk_worker
+ * retains the only owned worker handle, not a receiver-stack address. */
 typedef struct {
     const FsRootProgramV1 *image;
     const FsRootGrantV1 *borrow;
@@ -102,6 +103,7 @@ static int fsra_issue_locked(FsRootBodyV1 body, fs_resume_entry resume,
         fs_live_resume || fs_pending_workers || fs_dormant_resumes ||
         wk_fs_custody_busy_locked_v2() || fs_deadlines || fs_deadline_active ||
         wk_timer.state != WK_TIMER_IDLE || wk_timer.epoch || wk_timer.rejected ||
+        wk_timer.owner_generation || !wk_worker_unused_locked() ||
         wk_timer.claim.phase != WK_TIMER_EMPTY || wk_timer.first.site != WK_SITE_OK ||
         wk_fs_service_join_uncertain || wk_fs_service_fault.site != WK_SITE_OK ||
         wk_batch_pending(&wk_timer.rejection) ||
@@ -301,15 +303,16 @@ static int fsra_released_locked(const WkBatch *pending) {
  * Only live value evidence and the original posting record survive SPENT.
  * No access through any old work, lease, handle, task or frame. */
 static int fsra_returned_locked(const WkFsCustodyV2 *slot, const WkTurnV1 *live,
-                                 WkPhaseV1 result, const WkPhysicalV1 *physical) {
+                                 WkPhaseV1 result, const WkTurnReturnV1 *handoff) {
     FsRootAuthorityV1 *a = &fs_root_v1;
-    if (!slot || !live || !physical || a->f != FR_RELEASED ||
+    if (!slot || !live || !handoff || a->f != FR_RELEASED ||
         slot->kind != WK_FS_V2_IN_FLIGHT || !wk_fs_outstanding_v2 ||
         a->notice != &slot->pending || wk_batch_pending(&slot->pending) ||
         !a->turn.incarnation || a->turn.incarnation != slot->stamp.incarnation ||
         a->turn.ordinal != slot->stamp.ordinal ||
         live->phase != WK_V1_SPENT || result != WK_V1_SPENT || live->cleanup.site != WK_SITE_OK ||
-        wk_fs_observe_v2(slot, live, physical) != WK_FS_V2_CLOSED)
+        !wk_worker_matches_locked(WK_WORKER_DETACHED, slot->stamp, slot->retained) ||
+        wk_fs_observe_v2(slot, live, handoff) != WK_FS_V2_DETACHED)
         return fsra_hold_locked(wk_fs_contract());
     a->notice = 0;
     a->f = FR_FRAME_PAID;
@@ -405,18 +408,21 @@ static int fsra_posted_locked(const WkFsCustodyV2 *post) {
     return fsra_hold_locked(wk_fs_contract());
 }
 
-/* Accounting barrier only. This neither waits nor claims that an OS
- * worker has exited. The owner must separately reap its stopped timer
- * generation before finalization; no polling deadline becomes semantics. */
+/* Sole settlement. Never wait under G. Exact physical receipts for both
+ * roles are required IN ADDITION to logical accounting below. A graph
+ * count, an empty post or a closed handle can never establish either. */
 typedef enum { FR_HOLD, FR_WAIT, FR_SETTLED } FsRootBalanceV1;
 static FsRootBalanceV1 fsra_balance_locked(void) {
     FsRootAuthorityV1 *a = &fs_root_v1;
     if (a->phase != FR_SEALED || a->borrow || a->first.site != WK_SITE_OK ||
         !fsra_thread_locked() || wk_fs_quarantine_v2 || wk_timer.state == WK_TIMER_HELD ||
-        wk_fs_service_join_uncertain || wk_fs_service_fault.site != WK_SITE_OK)
+        wk_fs_service_join_uncertain || wk_fs_service_fault.site != WK_SITE_OK ||
+        wk_worker.phase == WK_WORKER_HELD || wk_worker.fault.site != WK_SITE_OK)
         return FR_HOLD;
     if (wk_fs_outstanding_v2 || fs_deadline_active || wk_timer.state == WK_TIMER_RUNNING ||
-        wk_timer.state == WK_TIMER_LEFT) return FR_WAIT;
+        wk_timer.state == WK_TIMER_LEFT || wk_timer.state == WK_TIMER_JOINING ||
+        wk_worker.phase == WK_WORKER_LEFT || wk_worker.phase == WK_WORKER_JOINING)
+        return FR_WAIT;
     if (a->t != FR_TIMER_PAID || a->f != FR_FRAME_PAID || a->notice || a->request ||
         (a->image->sites.has_cancel ? a->c != FR_LATE && a->c != FR_NOTIFIED : a->c != FR_NO_CANCEL) ||
         !fsra_member_locked(a->timer) || !fsra_member_locked(a->waiter) ||
@@ -424,7 +430,7 @@ static FsRootBalanceV1 fsra_balance_locked(void) {
         a->timer->registry_next || !a->timer->done || !a->waiter->done ||
         a->timer->waiters || a->waiter->waiters ||
         fs_live_resume || fs_dormant_resumes || fs_pending_workers || fs_deadlines ||
-        fs_deadline_thread || fs_deadline_signal || wk_timer.state != WK_TIMER_IDLE ||
+        fs_deadline_thread || fs_deadline_signal || !wk_root_exits_paid_locked() ||
         wk_timer.first.site != WK_SITE_OK || wk_timer.claim.phase != WK_TIMER_EMPTY ||
         wk_timer.rejected || wk_batch_pending(&wk_timer.rejection) ||
         wk_batch_pending(&wk_timer.claim.pending)) return FR_HOLD;
