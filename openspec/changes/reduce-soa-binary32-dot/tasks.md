@@ -6,6 +6,8 @@
 
 ## 2. Focused Windows validation
 
-- [ ] 2.1 Check the four targeted numeric-column tests in VM and strict native mode using the same current CLI.
-- [ ] 2.2 Compare the fixture's source VM, isolated source-free ABI 2 archive and direct Windows x64 executable against the independent [oracle](validation.md).
-- [ ] 2.3 Check the three Wang files' formatting, the change and the soa specification. Record the exact artifacts, bounded process exits and remaining limits.
+- [x] 2.1 Check the four targeted numeric-column tests in VM and strict native mode using the same current CLI.
+- [x] 2.2 Compare the fixture's source VM, isolated source-free ABI 2 archive and direct Windows x64 executable against the independent [oracle](validation.md).
+- [x] 2.3 Check the three Wang files' formatting, the change and the soa specification. Record the exact artifacts, bounded process exits and remaining limits.
+
+[Windows evidence](verification.md)
