@@ -202,3 +202,62 @@ alternate S3.1 argument, CaseV2 transfer, native test recorder, additional
 graph, cancellation/failure witness, warm-cache route, general task cleanup,
 full Windows suite or other platform was exercised here. The Git source
 contains other work; its presence is not an acceptance result.
+
+## Subsequent S3.1 run: lazy argument of the second child
+
+This is a separate positive measurement, **not** part of the preceding
+run. It reused the private e800c014 CLI above, without rebuilding the CLI,
+C runtime or stack probe. The source checkout was at its documentation-only
+child `2fdbae558a721c33323af63b9d7e2c2cca7b1396`. The transport interruption
+before this group occurred during read-only preflight, before any case ran.
+After reattachment, hashes of the CLI, .d, generated asset table and all
+four full embedded COFF inputs matched. The six-source Types marker and
+strong symbol owners were checked again before the first application.
+
+The [argument fixture](../crates/wang-core/tests/support/typed_async_serial_argument.wang.txt)
+is blob `b7afc664b4f3b6591fa5debb92d45ae86ca30437`. The second input
+changes only the digit at zero-based LF byte offset 1122, from
+`measure(4, out)` to `measure(7, out)`. Both keep the original
+`match (x > 20)`, both producers, Join and channel assertions.
+
+| Seed | Selected argument | Unselected arm | Source VM / cold ABI 3 / Win64 PE stdout |
+| --- | --- | --- | --- |
+| 4 | true: 63 / 3 = 21 | 84 / 0 | `28\n46\n` in each |
+| 7 | false: 84 / 3 = 28 | 63 / 0 | `14\n32\n` in each |
+
+Each input used separate, initially empty source, package, cold and binary
+directories. The measured CLI ran the source, wrote one ABI 3 archive with
+identical source and built a fresh `--backend native --no-plugins` executable
+without incremental caching. The original source was moved away before
+running the archive alone. All six runs exited 0; only cold installation
+printed its one expected stderr line. The zero divisor is always confined
+to the **unselected** arm. Successful Join, exact output and the absence of
+a panic are evidence for lazy selection here, not a test of the failure arm.
+
+Both new program objects carry the same executable-section references:
+serial start ×1, enter ×5, consume ×2, Join and drain ×1 each. Resolved
+Win64 text RVAs respectively: 24512, 23072, 22816, 23872 and 23568. No
+case, packet, Hosted or legacy spawn import. Static references are not
+invocation counts. The pack hashes are equal because the reports match;
+the input, archive, object and executable hashes distinguish the two cases.
+Pack SHA-256 for both: `384B83B60A5A88B9675300BF4EE29EC8471A1B941CF237F70BE168C48C785E09`.
+
+| SHA-256 | Seed 4 | Seed 7 |
+| --- | --- | --- |
+| Input | `73F7F52C442A319032D43534F3F6494D0612339EAB42E4A737A95CD8396D3BBF` | `51F752B4F76C72B1BAE26928CE467878E66814CDE5D789D6CDC2DC9EEE987B9D` |
+| Archive | `0E5FDE0196758CA2D5E4469D792563670A7056B88DDE51BDDA4BA9C7DBD655F0` | `FDD46C916E0BCA43580ABFF7182897DBF8ABA9F95ED295404704A64C7D4CE28E` |
+| Program OBJ | `1FE75EE23CC8275D967A3E22AB2152E09451B700F1512A70C8E20D77096E5A50` | `DC0830B1ED06986AA488E114EFE961DDA82DA06434CD93A71CDC4A580CA2C15A` |
+| PE | `96197AEFCBF12092F45E872A5F4E79EF6080CF7CB246874FED72DB72C62904B2` | `AECE97B97D13C3BEDD856AC4F762364325C6B69D5A6E330A93A973AA808C2C59` |
+| Each stdout | `A68B921357DDB1BDAC2761738AAF17F73A554BDDE9CDA4DA7057990AD779DCC4` | `01A09CE5289AAD66E8C2E7337EA7C853425E5F5FB4AC17A3D4CCB9290BDCDF82` |
+| Link audit | `7BBD4B98329FF9A2736F142543D96D165CA9D966B795800DBA0AE9C1F22482CE` | `7FCB27E2832BECA9772CE6C72B1662C163CB79729ACC7531154642108057B5FE` |
+| Case receipt | `3875E3F6764F19A11FE05D92B1548C81AA652C7EA8CE95605D80F450A295DC2F` | `7A74456E1939E5B6EEFDDFAB6ABA8C4427A58627E80CE73E2B655311AA3BA72F` |
+
+Job PIDs in order (source, package, build, object inspection, cold, PE):
+seed 4: 54140, 97652, 24304, 41464, 120600, 10028;
+seed 7: 109888, 80504, 8168, 82092, 18736, 98160. Including CLI inspection
+77692, all 13 Jobs were enrolled before execution, returned 0, reached EOF
+on both streams and Active=0 without forced cleanup or a watchdog firing.
+Source, cold and PE took 57/54/187 ms for seed 4 and 58/61/216 ms for
+seed 7. These are gate observations, not benchmarks. Combined receipt SHA-256:
+`18A411764BD1C8B7C05D96E7C478FB8941DBB1FE2885D922DA599E918925B7EE`.
+No default, cross-ABI, Hosted, CaseV2 or broader graph run was added here.
