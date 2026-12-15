@@ -4,7 +4,7 @@ fn blocked(gate: Channel<int>) {
 
 async fn dropped_handle(target: Task, owner: Arc<int>, marker: int) {
     let ok = await target.Join();
-    if ok {
+    if (ok) {
         Io.Println(owner.Get() + marker);
     }
 }

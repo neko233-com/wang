@@ -693,24 +693,24 @@ fn checked_guarded_break_converges_without_repeating_or_leaking() {
 fn checked_guarded_break_rejects_other_iteration_transfers() {
     let dir = Scratch::new();
     for (body, reason) in [
-        ("if ready { continue; }", "straight-line immutable"),
+        ("if (ready) { continue; }", "straight-line immutable"),
         (
-            "if ready { break; } else { Io.Println(1); }",
+            "if (ready) { break; } else { Io.Println(1); }",
             "straight-line immutable",
         ),
         (
-            "if ready { Io.Println(1); break; }",
+            "if (ready) { Io.Println(1); break; }",
             "straight-line immutable",
         ),
         (
-            "if ready { if i == 0 { break; } }",
+            "if (ready) { if (i == 0) { break; } }",
             "straight-line immutable",
         ),
         (
-            "if ready { break; } if i == 2 { break; }",
+            "if (ready) { break; } if (i == 2) { break; }",
             "at most one guarded break",
         ),
-        ("if await t.Join() { break; }", "await is outside"),
+        ("if (await t.Join()) { break; }", "await is outside"),
     ] {
         fs::write(
             dir.0.join("entry.wang"),
@@ -762,8 +762,8 @@ fn checked_counted_resume_rejects_unbounded_or_lexically_unproved_loops() {
         ("for i in 0..2 { let b = await t.Join(); let i = 7; } let c = await t.Join();", "without induction shadowing"),
         ("for i in 0..2 { let b = await t.Join(); }", "immediately following top-level await"),
         ("for i in 0..2 { let b = await t.Join(); } let c = await t.Join(); for i in 0..2 { let b = await t.Join(); } let d = await t.Join();", "only one checked top-level resumable range"),
-        ("if a { let b = await t.Join(); for i in 0..2 { let q = await t.Join(); } let r = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join();", "only one checked top-level resumable range"),
-        ("while a { let b = await t.Join(); }", "await is outside"),
+        ("if (a) { let b = await t.Join(); for i in 0..2 { let q = await t.Join(); } let r = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join();", "only one checked top-level resumable range"),
+        ("while (a) { let b = await t.Join(); }", "await is outside"),
     ] {
         fs::write(
             dir.0.join("entry.wang"),
@@ -797,19 +797,19 @@ fn checked_nested_graph_fails_closed_for_owned_spill_and_missing_lexical_join() 
     let dir = Scratch::new();
     for (body, reason) in [
         (
-            "if a { let b = await t.Join(); let retained = owner.Clone(); if b { let c = await t.Join(); } else { let c = await t.Join(); } let d = await t.Join(); Io.Println(retained.Get()); } else { let b = await t.Join(); } let e = await t.Join();",
+            "if (a) { let b = await t.Join(); let retained = owner.Clone(); if (b) { let c = await t.Join(); } else { let c = await t.Join(); } let d = await t.Join(); Io.Println(retained.Get()); } else { let b = await t.Join(); } let e = await t.Join();",
             "only scalars may cross a suspension from a lexical arm",
         ),
         (
-            "if a { let b = await t.Join(); if b { let c = await t.Join(); } else { let c = await t.Join(); } } else { let b = await t.Join(); } let e = await t.Join();",
+            "if (a) { let b = await t.Join(); if (b) { let c = await t.Join(); } else { let c = await t.Join(); } } else { let b = await t.Join(); } let e = await t.Join();",
             "immediately following await in its lexical arm",
         ),
         (
-            "if a { let b = await t.Join(); if b { let c = await t.Join(); if c { let g = await t.Join(); } else { let g = await t.Join(); } let h = await t.Join(); } else { let c = await t.Join(); } let d = await t.Join(); } else { let b = await t.Join(); } let e = await t.Join();",
+            "if (a) { let b = await t.Join(); if (b) { let c = await t.Join(); if (c) { let g = await t.Join(); } else { let g = await t.Join(); } let h = await t.Join(); } else { let c = await t.Join(); } let d = await t.Join(); } else { let b = await t.Join(); } let e = await t.Join();",
             "at most two nested lexical suspension levels",
         ),
         (
-            "if a { let b = await t.Join(); if b && await t.Join() { let c = await t.Join(); } else { let c = await t.Join(); } let d = await t.Join(); } else { let b = await t.Join(); } let e = await t.Join();",
+            "if (a) { let b = await t.Join(); if (b && await t.Join()) { let c = await t.Join(); } else { let c = await t.Join(); } let d = await t.Join(); } else { let b = await t.Join(); } let e = await t.Join();",
             "await is outside",
         ),
     ] {
@@ -836,35 +836,35 @@ fn unsafe_conditional_continuation_shapes_fail_during_check() {
     let dir = Scratch::new();
     for (body, reason) in [
         (
-            "if a { let b = await t.Join(); } else { let b = await t.Join(); }",
+            "if (a) { let b = await t.Join(); } else { let b = await t.Join(); }",
             "immediately following top-level await",
         ),
         (
-            "if a { Io.Println(a); let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join();",
+            "if (a) { Io.Println(a); let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join();",
             "must start with a checked Task join await",
         ),
         (
-            "if a { let b = await t.Join(); let d = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join();",
+            "if (a) { let b = await t.Join(); let d = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join();",
             "after the arm await only straight-line",
         ),
         (
-            "if a { let b = await t.Join(); return; } else { let b = await t.Join(); } let c = await t.Join();",
+            "if (a) { let b = await t.Join(); return; } else { let b = await t.Join(); } let c = await t.Join();",
             "after the arm await only straight-line",
         ),
         (
-            "if a { let b = await t.Join(); if b { let c = await t.Join(); } } else { let b = await t.Join(); } let d = await t.Join();",
+            "if (a) { let b = await t.Join(); if (b) { let c = await t.Join(); } } else { let b = await t.Join(); } let d = await t.Join();",
             "requires an explicit else arm",
         ),
         (
-            "if a { let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join(); if c { let b = await t.Join(); } else { let b = await t.Join(); } let d = await t.Join(); let e = await t.Join(); let f = await t.Join();",
+            "if (a) { let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join(); if (c) { let b = await t.Join(); } else { let b = await t.Join(); } let d = await t.Join(); let e = await t.Join(); let f = await t.Join();",
             "at most eight checked Task awaits",
         ),
         (
-            "while a { let b = await t.Join(); }",
+            "while (a) { let b = await t.Join(); }",
             "await is outside",
         ),
         (
-            "if a { let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join(); Io.Println(b);",
+            "if (a) { let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join(); Io.Println(b);",
             "unknown",
         ),
     ] {
@@ -902,7 +902,7 @@ fn unproven_continuations_fail_in_ordinary_check() {
         ("fn worker(t: Task) {}", "t", "named non-generic async Wang worker"),
         ("async fn worker(t: Task) { let x = true; let y = await t.Join(); }", "t", "first binding"),
         ("class C { fn Join() -> bool { return true; } } async fn worker(t: Task) { let x = await new C {}.Join(); }", "t", "first binding"),
-        ("async fn worker(t: Task) { let a = await t.Join(); if a { let b = await t.Join(); } }", "t", "await is outside"),
+        ("async fn worker(t: Task) { let a = await t.Join(); if (a) { let b = await t.Join(); } }", "t", "await is outside"),
         ("async fn worker(t: Task) { let a = await t.Join(); } fn indirect(t: Task) -> Task { return t; }", "indirect(t)", "unsupported resumable capture"),
 
         ("async fn worker(t: Task, items: [int]) { let a = await t.Join(); }", "t, [1]", "unsupported resumable capture"),
@@ -945,11 +945,11 @@ fn second_pc_rejects_unproven_spill_and_control_flow_at_check_time() {
     let dir = Scratch::new();
     let cases = [
         (
-            "let a = await first.Join(); if a { let b = await second.Join(); }",
+            "let a = await first.Join(); if (a) { let b = await second.Join(); }",
             "await is outside",
         ),
         (
-            "let a = await first.Join(); let b = await second.Join(); if b { let c = await first.Join(); }",
+            "let a = await first.Join(); let b = await second.Join(); if (b) { let c = await first.Join(); }",
             "await is outside",
         ),
 

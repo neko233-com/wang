@@ -101,7 +101,7 @@ fn potentially_live_branch_return_operand_and_initializer_edges_still_refuse_pru
     let source = scratch.0.join("main.wang");
     std::fs::write(scratch.0.join("unused.wang"), "pub fn Trace() -> int { return 8; }").unwrap();
     for code in [
-        "fn f(flag: bool) { if flag { return; } unused.Trace(); } fn main() { f(true); }",
+        "fn f(flag: bool) { if (flag) { return; } unused.Trace(); } fn main() { f(true); }",
         "fn f() -> int { return unused.Trace(); } fn main() { Io.Println(f()); }",
         "let VALUE: int = unused.Trace(); fn main() { Io.Println(VALUE); }",
     ] {

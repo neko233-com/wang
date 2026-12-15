@@ -13,7 +13,7 @@ fn division(denominator: int) -> int {
 
 async fn waiter(target: Task, out: Channel<int>, shared: Arc<int>, marker: int) {
     let completed = await target.Join();
-    if completed {
+    if (completed) {
         out.TrySend(shared.Get() + marker);
     } else {
         out.TrySend(3);
@@ -22,7 +22,7 @@ async fn waiter(target: Task, out: Channel<int>, shared: Arc<int>, marker: int) 
 
 async fn static_waiter(target: Task, out: Channel<int>) {
     let completed = await Task.Join(target);
-    if completed {
+    if (completed) {
         out.TrySend(5);
     } else {
         out.TrySend(7);
@@ -32,7 +32,7 @@ async fn static_waiter(target: Task, out: Channel<int>) {
 async fn alias_waiter(target: Task, out: Channel<int>, shared: Arc<int>, divisor: int) {
     let completed = await target.Await();
     let keep = shared.Clone();
-    if completed {
+    if (completed) {
         let value = division(divisor);
         out.TrySend(keep.Get() + value);
     }
@@ -40,7 +40,7 @@ async fn alias_waiter(target: Task, out: Channel<int>, shared: Arc<int>, divisor
 
 async fn scalar_waiter(target: Task, out: Channel<int>, value: float32, enabled: bool) {
     let completed = await target.Join();
-    if completed && enabled {
+    if (completed && enabled) {
         out.TrySend(value as int);
     }
 }

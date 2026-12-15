@@ -170,7 +170,7 @@ fn divide() -> int32 { return 8 / zero(); }
 fn later() -> int32 { Io.Println("forbidden-argument"); Panic("late panic"); return 4; }
 fn combine(a: int32, b: int32) -> int32 { Io.Println("forbidden-call"); return a + b; }
 fn nested(value: int32) -> int32 {
-    if value > 0 { return nested(value - 1); }
+    if (value > 0) { return nested(value - 1); }
     Assert(false);
     Io.Println("forbidden-helper");
     return 99;
@@ -203,7 +203,7 @@ fn nested(value: int32) -> int32 {
 }
 fn combine_ok(x: int32) -> int32 { return x + x; }
 fn cb(x: int) -> bool {
-    if x == 1 { Io.Println("cb-one"); Panic("predicate panic"); }
+    if (x == 1) { Io.Println("cb-one"); Panic("predicate panic"); }
     Io.Println("forbidden-callback");
     return true;
 }

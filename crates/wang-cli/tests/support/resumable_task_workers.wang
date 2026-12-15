@@ -17,7 +17,7 @@ fn main() {
     let target = Task.Launch(gate_worker, ready, gate);
     AssertEq(ready.Receive(), 1);
     Io.Println("baseline");
-    while !Fs.Exists("resume-stage-one") {
+    while (!Fs.Exists("resume-stage-one")) {
         Time.SleepMs(2);
     }
     for i in 0..128 {
@@ -27,7 +27,7 @@ fn main() {
     }
     AssertEq(shared.StrongCount(), baseline + 128);
     Io.Println("dormant");
-    while !Fs.Exists("resume-stage-two") {
+    while (!Fs.Exists("resume-stage-two")) {
         Time.SleepMs(2);
     }
     for i in 0..128 {

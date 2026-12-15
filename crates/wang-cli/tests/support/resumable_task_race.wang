@@ -10,7 +10,7 @@ fn release(gate: Channel<int>, fire: Channel<int>) {
 
 async fn waiter(target: Task, out: Channel<int>, shared: Arc<int>) {
     let completed = await target.Join();
-    if completed {
+    if (completed) {
         out.TrySend(shared.Get());
     }
 }
@@ -36,15 +36,15 @@ fn main() {
         Assert(suspended.IsDone());
         Assert(joined == suspended.IsCompleted());
         Assert(joined != suspended.IsCancelled());
-        if !accepted {
+        if (!accepted) {
             Assert(joined);
         }
         let count = out.Len();
         Assert(count <= 1);
-        if joined {
+        if (joined) {
             AssertEq(count, 1);
         }
-        if count == 1 {
+        if (count == 1) {
             AssertEq(out.Receive(), 37);
         }
         AssertEq(shared.StrongCount(), base);

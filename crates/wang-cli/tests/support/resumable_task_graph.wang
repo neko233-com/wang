@@ -5,19 +5,19 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 
 fn predicate(value: bool, marker: int, cargo: int) -> bool {
     Io.Println(marker);
-    if marker == 20 && cargo == -7 { Panic("second predicate fault"); }
+    if (marker == 20 && cargo == -7) { Panic("second predicate fault"); }
     return value;
 }
 
 fn must(value: bool) {
-    if !value { Panic("invalid continuation value"); }
+    if (!value) { Panic("invalid continuation value"); }
 }
 
 async fn chain(first: Task, left: Task, right: Task, owner: Arc<int>) {
     let a = await first.Join();
     let held = owner.Clone();
     let value = held.Get();
-    if predicate(a, 10, value) {
+    if (predicate(a, 10, value)) {
         let selected = await left.Join();
         let local = held.Clone();
         must(selected && local.Get() == value);
@@ -31,7 +31,7 @@ async fn chain(first: Task, left: Task, right: Task, owner: Arc<int>) {
     let b = await first.Await();
     let another = owner.Clone();
     let subtotal = held.Get() + another.Get();
-    if predicate(!b, 20, value) {
+    if (predicate(!b, 20, value)) {
         let selected = await left.Join();
         let local = another.Clone();
         must(selected && local.Get() == value);
@@ -63,7 +63,7 @@ fn drive(take_left: bool, value: int) {
     ready.Receive();
     ready.Receive();
     let worker = Task.LaunchResumable(chain, a, l, r, owner);
-    if take_left {
+    if (take_left) {
         ga.Send(1);
         Assert(a.Join());
     } else {
@@ -72,7 +72,7 @@ fn drive(take_left: bool, value: int) {
     }
     gl.Send(1);
     gr.Send(1);
-    if value > 0 {
+    if (value > 0) {
         Assert(worker.Join());
     } else {
         Assert(!worker.Join());

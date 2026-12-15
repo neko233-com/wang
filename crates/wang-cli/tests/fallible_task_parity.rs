@@ -162,7 +162,7 @@ fn fallible_compilation_does_not_change_ordinary_call_fatality() {
         fn fail() { Panic("legacy-panic"); }
         fn worker() { fail(); }
         fn main() {
-            if Time.NowMs() < 0 {
+            if (Time.NowMs() < 0) {
                 Task.LaunchFallible(worker);
             }
             let task = Task.Launch(worker);

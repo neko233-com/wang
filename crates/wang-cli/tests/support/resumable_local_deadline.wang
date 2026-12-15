@@ -2,7 +2,7 @@ async fn activate(delay: int32, signals: Channel<int64>, payload: Arc<int64>) {
     Io.Println("wave prologue");
     let deadline = Task.AfterMs(delay + 0);
     let ready = await deadline.Join();
-    if ready {
+    if (ready) {
         signals.TrySend(payload.Get());
     } else {
         signals.TrySend(-1);

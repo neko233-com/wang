@@ -4,7 +4,7 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 }
 
 fn sign(ok: bool, value: int) -> int {
-    if ok { return value; }
+    if (ok) { return value; }
     return -value;
 }
 
@@ -33,18 +33,18 @@ fn drive(cancel_pc: int) {
     AssertEq(ready.Receive(), 1);
     let worker = Task.LaunchResumable(chain, a, b, c, out);
     Assert(!worker.IsDone());
-    if cancel_pc > 1 {
+    if (cancel_pc > 1) {
         ga.Send(1);
         AssertEq(out.Receive(), 1);
         Assert(!worker.IsDone());
     }
-    if cancel_pc > 2 {
+    if (cancel_pc > 2) {
         Assert(b.Cancel());
         Assert(!b.Join());
         AssertEq(out.Receive(), -2);
         Assert(!worker.IsDone());
     }
-    if cancel_pc == 4 {
+    if (cancel_pc == 4) {
         gc.Send(1);
         AssertEq(out.Receive(), 3);
         Assert(worker.Join());
@@ -56,13 +56,13 @@ fn drive(cancel_pc: int) {
         Assert(!worker.Join());
         Assert(worker.IsCancelled());
         Assert(!worker.IsFailed());
-        if cancel_pc == 1 { ga.Send(1); }
-        if cancel_pc <= 2 { gb.Send(1); }
+        if (cancel_pc == 1) { ga.Send(1); }
+        if (cancel_pc <= 2) { gb.Send(1); }
         gc.Send(1);
     }
     Assert(a.Join());
     Assert(c.Join());
-    if cancel_pc <= 2 { Assert(b.Join()); }
+    if (cancel_pc <= 2) { Assert(b.Join()); }
     AssertEq(out.Len(), 0);
 }
 
@@ -92,7 +92,7 @@ async fn spill_failure(first: Task, next: Task, owner: Arc<int>, before_third: b
 }
 
 fn asNumber(value: bool) -> int {
-    if value { return 1; }
+    if (value) { return 1; }
     return 0;
 }
 

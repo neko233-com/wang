@@ -4,7 +4,7 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 }
 
 fn must(value: bool) {
-    if !value { Panic("invalid counted delivery"); }
+    if (!value) { Panic("invalid counted delivery"); }
 }
 
 async fn counted(first: Task, step: Task, last: Task) {
@@ -17,7 +17,7 @@ async fn counted(first: Task, step: Task, last: Task) {
         must(ready);
         sum += i + 1;
         Io.Println(i);
-        if i == 1 {
+        if (i == 1) {
             break;
         }
         Io.Println(10 + i);
@@ -40,11 +40,11 @@ fn main() {
     ready.Receive();
     let worker = Task.LaunchResumable(counted, a, b, c);
     Io.Println("loop baseline");
-    while !Fs.Exists("loop-release-first") { Time.SleepMs(2); }
+    while (!Fs.Exists("loop-release-first")) { Time.SleepMs(2); }
     ga.Send(1);
-    while !Fs.Exists("loop-release-step") { Time.SleepMs(2); }
+    while (!Fs.Exists("loop-release-step")) { Time.SleepMs(2); }
     gb.Send(1);
-    while !Fs.Exists("loop-release-final") { Time.SleepMs(2); }
+    while (!Fs.Exists("loop-release-final")) { Time.SleepMs(2); }
     gc.Send(1);
     Assert(worker.Join());
     Assert(a.Join());

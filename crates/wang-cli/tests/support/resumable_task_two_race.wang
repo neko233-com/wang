@@ -15,7 +15,7 @@ async fn waiter(first: Task, second: Task, out: Channel<int>, shared: Arc<int>) 
     let held = shared.Clone();
     out.TrySend(1);
     let b = await second.Join();
-    if a && b {
+    if (a && b) {
         out.TrySend(held.Get());
     }
 }
@@ -44,15 +44,15 @@ fn main() {
         Assert(suspended.IsDone());
         Assert(joined == suspended.IsCompleted());
         Assert(joined != suspended.IsCancelled());
-        if !accepted {
+        if (!accepted) {
             Assert(joined);
         }
         let count = out.Len();
         Assert(count <= 1);
-        if joined {
+        if (joined) {
             AssertEq(count, 1);
         }
-        if count == 1 {
+        if (count == 1) {
             AssertEq(out.Receive(), 37);
         }
         AssertEq(shared.StrongCount(), base);

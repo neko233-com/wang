@@ -93,7 +93,7 @@ fn nonfirst_nan_lanes_abort_before_later_effects_on_all_ordinary_paths() {
         let program = format!(r#"
 fn operand(digit: int32, unordered: bool) -> float32x4 {{
     Io.Println(digit);
-    if unordered {{
+    if (unordered) {{
         let qnan = Math.Float32FromBits(0x7fc00000);
         return Simd.Float32x4(1.0, qnan, 3.0, qnan);
     }}

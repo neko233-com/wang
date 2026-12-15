@@ -8,11 +8,11 @@ fn choose(selected: bool) -> bool {
     return selected;
 }
 
-fn must(value: bool) { if !value { Panic("invalid delivery"); } }
+fn must(value: bool) { if (!value) { Panic("invalid delivery"); } }
 
 async fn branch(first: Task, left: Task, right: Task, last: Task) {
     let initial = await first.Join();
-    if choose(initial) {
+    if (choose(initial)) {
         let ready = await left.Join();
         must(ready);
         Io.Println("true arm completed");
@@ -42,25 +42,25 @@ fn main() {
     ready.Receive();
     let worker = Task.LaunchResumable(branch, a, l, r, z);
     Io.Println("branch baseline");
-    while !Fs.Exists("branch-release-first") { Time.SleepMs(2); }
+    while (!Fs.Exists("branch-release-first")) { Time.SleepMs(2); }
     let take_false = Fs.Exists("branch-take-false");
-    if take_false {
+    if (take_false) {
         Assert(a.Cancel());
         Assert(!a.Join());
     } else {
         ga.Send(1);
         Assert(a.Join());
     }
-    while !Fs.Exists("branch-release-selected") { Time.SleepMs(2); }
-    if take_false {
+    while (!Fs.Exists("branch-release-selected")) { Time.SleepMs(2); }
+    if (take_false) {
         gr.Send(1);
     } else {
         gl.Send(1);
     }
-    while !Fs.Exists("branch-release-final") { Time.SleepMs(2); }
+    while (!Fs.Exists("branch-release-final")) { Time.SleepMs(2); }
     gz.Send(1);
     Assert(worker.Join());
-    if take_false {
+    if (take_false) {
         Assert(!l.IsDone());
         gl.Send(1);
     } else {

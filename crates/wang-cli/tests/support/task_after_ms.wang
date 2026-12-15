@@ -4,7 +4,7 @@ fn owner(armed: Channel<int>) {
 }
 
 fn must(result: bool) {
-    if !result { Panic("invalid deadline delivery"); }
+    if (!result) { Panic("invalid deadline delivery"); }
 }
 
 async fn deadline_success(upstream: Task) {

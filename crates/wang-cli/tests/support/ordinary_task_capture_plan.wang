@@ -12,7 +12,7 @@ fn work(left: int64, owner: Arc<int64>, right: int64) {
     // A worker can run before the caller drops its argument temporaries.
     // Check the payload here, and the caller's owner count only after Join.
     let payload = owner.Get();
-    if left == 1 {
+    if (left == 1) {
         Assert(right == 3 && payload == 70);
     } else {
         Assert(left == 4 && right == 6 && payload == 84);

@@ -9,26 +9,26 @@ fn main() {
     let b: Channel<int32> = Channel.Create(1);
     let selected: Channel<int32> = Channel.Create(1);
     Io.Println("baseline");
-    while !Fs.Exists("begin") { Time.SleepMs(1); }
+    while (!Fs.Exists("begin")) { Time.SleepMs(1); }
     let first = Task.LaunchFallible(worker, armed, a, b, selected);
     armed.Receive();
     Io.Println("first parked");
-    while !Fs.Exists("release") { Time.SleepMs(1); }
+    while (!Fs.Exists("release")) { Time.SleepMs(1); }
     b.Send(9);
     Assert(first.Join());
     Io.Println(selected.Receive());
     Io.Println(b.Receive());
     Io.Println("first idle");
-    while !Fs.Exists("second") { Time.SleepMs(1); }
+    while (!Fs.Exists("second")) { Time.SleepMs(1); }
     let next = Task.LaunchFallible(worker, armed, a, b, selected);
     armed.Receive();
     Io.Println("second parked");
-    while !Fs.Exists("cancel") { Time.SleepMs(1); }
+    while (!Fs.Exists("cancel")) { Time.SleepMs(1); }
     Assert(next.Cancel());
     Assert(!next.Join());
     Assert(next.IsCancelled() && !next.IsFailed());
     Assert(selected.Len() == 0 && a.Len() == 0 && b.Len() == 0);
     Io.Println("second idle");
-    while !Fs.Exists("exit") { Time.SleepMs(1); }
+    while (!Fs.Exists("exit")) { Time.SleepMs(1); }
     Io.Println("pair drained");
 }

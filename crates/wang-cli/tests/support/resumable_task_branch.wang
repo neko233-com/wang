@@ -5,21 +5,21 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 
 fn choose(ok: bool, value: int) -> bool {
     Io.Println("choice evaluated once");
-    if value == 0 { Panic("condition fault"); }
+    if (value == 0) { Panic("condition fault"); }
     return ok;
 }
 
 fn check_arm(value: int) {
-    if value < 0 { Panic("arm fault"); }
+    if (value < 0) { Panic("arm fault"); }
 }
 
-fn must(value: bool) { if !value { Panic("invalid arm value"); } }
+fn must(value: bool) { if (!value) { Panic("invalid arm value"); } }
 
 async fn run(first: Task, left: Task, right: Task, owner: Arc<int>) {
     let initial = await first.Join();
     let held = owner.Clone();
     let outer = held.Get();
-    if choose(initial, outer) {
+    if (choose(initial, outer)) {
         let selected = await left.Await();
         let lexical = held.Clone();
         check_arm(lexical.Get());
@@ -53,7 +53,7 @@ fn drive(take_left: bool, value: int) {
     AssertEq(ready.Receive(), 1);
     AssertEq(ready.Receive(), 1);
     let continuation = Task.LaunchResumable(run, a, left, right, owner);
-    if take_left {
+    if (take_left) {
         ga.Send(1);
         gl.Send(1);
     } else {
@@ -61,7 +61,7 @@ fn drive(take_left: bool, value: int) {
         Assert(!a.Join());
         gr.Send(1);
     }
-    if value > 0 {
+    if (value > 0) {
         Assert(continuation.Join());
         Assert(continuation.IsCompleted());
     } else {
@@ -70,7 +70,7 @@ fn drive(take_left: bool, value: int) {
         Assert(!continuation.IsCancelled());
     }
     AssertEq(owner.StrongCount(), baseline);
-    if take_left {
+    if (take_left) {
         Assert(!right.IsDone());
         gr.Send(1);
     } else {
