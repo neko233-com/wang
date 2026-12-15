@@ -550,11 +550,13 @@ impl ResumeRegistration {
 
     fn resolve(&self, result: Option<ResumeJoin>) {
         if let Some(frame) = self.claim() {
+            let tail = frame.handoff_tail();
             if let Some(result) = result {
                 frame.ready(result);
             } else {
                 frame.discard(false);
             }
+            drop(tail);
         }
     }
 
@@ -563,10 +565,12 @@ impl ResumeRegistration {
         // gate either sees no frame or inserts a link we will now remove.
         // A stale callback from epoch one cannot touch epoch two's link.
         if let Some(frame) = self.claim() {
+            let tail = frame.handoff_tail();
             if let Some(target) = self.target.upgrade() {
                 target.state.lock().expect("task state poisoned").waiters.remove(&self.id);
             }
             frame.discard(false);
+            drop(tail);
         }
     }
 }

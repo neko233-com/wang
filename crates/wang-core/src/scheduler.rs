@@ -170,6 +170,7 @@ pub(crate) struct ResumeJob {
     id: i64,
     cancel: Arc<crate::builtins::TaskCancellation>,
     ticket: FinishGuard,
+    ownership: Option<ordinary_ownership::BodyReceipt>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -187,17 +188,32 @@ impl ResumeJob {
         scheduler.enqueue(Work::Resumed(self, delivery));
     }
 
+    pub(crate) fn handoff_tail(&self) -> Option<ordinary_ownership::FrameHandoffTail> {
+        self.ownership.as_ref().map(|body| body.acquire_frame_handoff())
+    }
+
     pub(crate) fn discard(self: Box<Self>, failed: bool) {
-        drop(self.captures);
-        drop(self.spills);
-        drop(self.targets);
-        let mut ticket = self.ticket;
+        let Self {
+            captures, program, module: _, name, pc: _, repeat_budget: _, targets, spills,
+            #[cfg(test)]
+            after_step,
+            id, cancel, mut ticket, ownership,
+        } = *self;
+        drop(captures);
+        drop(spills);
+        drop(targets);
         ticket.release_slot();
         if failed {
-            crate::builtins::task_mark_failed(self.id);
+            crate::builtins::task_mark_failed(id);
         }
-        crate::builtins::task_finish(self.id);
+        crate::builtins::task_finish(id);
         drop(ticket);
+        drop(program);
+        drop(name);
+        drop(cancel);
+        #[cfg(test)]
+        drop(after_step);
+        drop(ownership);
     }
 
     fn execute(mut self: Box<Self>, delivery: ResumeDelivery, index: usize) {
@@ -206,9 +222,15 @@ impl ResumeJob {
             return;
         }
         #[cfg(test)]
-        let step = match &delivery {
-            ResumeDelivery::Start => 0,
-            ResumeDelivery::Ready(_) => self.pc.number(),
+        let step = {
+            let delivered = match &delivery {
+                ResumeDelivery::Start => None,
+                ResumeDelivery::Ready(_) => Some(self.pc.number()),
+            };
+            if let Some(ownership) = &self.ownership {
+                ownership.observe_frame_turn(delivered);
+            }
+            delivered.unwrap_or(0)
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut vm = Vm::<StdHost>::new(StdHost::new());
@@ -244,8 +266,16 @@ impl ResumeJob {
                 {
                     if self.cancel.is_cancelled() { self.discard(false); return; }
                     let scheduler = self.ticket.0.clone();
-                    // The resumed frame is not enrolled in the root ledger.
-                    let produced = scheduler.produce_deadline(Some(self.id), delay, None);
+                    let reserved = if let Some(frame) = &self.ownership {
+                        let Some(reserved) = frame.reserve_frame_deadline() else {
+                            self.discard(true);
+                            return;
+                        };
+                        Some(reserved)
+                    } else {
+                        None
+                    };
+                    let produced = scheduler.produce_deadline(Some(self.id), delay, reserved);
                     let value = crate::builtins::task_object(produced);
                     match crate::builtins::resume_target(&value, scheduler.identity(), self.module, crate::Span::default()) {
                         Ok(target) => crate::builtins::register_resume(target, self.id, self),
@@ -508,7 +538,8 @@ impl Scheduler {
         self.timers.get().expect("existing deadline service").probe_retirement()
     }
 
-    pub(crate) fn prepare_resume(
+    #[cfg(test)]
+    fn prepare_resume(
         self: &Arc<Self>,
         program: Arc<CheckedProject>,
         module: usize,
@@ -517,6 +548,20 @@ impl Scheduler {
         targets: [Option<Arc<crate::builtins::TaskSlot>>; crate::ir::RESUME_SLOTS],
         id: i64,
         cancel: Arc<crate::builtins::TaskCancellation>,
+    ) -> Option<Box<ResumeJob>> {
+        self.prepare_owned_resume(program, module, name, captures, targets, id, cancel, &mut None)
+    }
+
+    pub(crate) fn prepare_owned_resume(
+        self: &Arc<Self>,
+        program: Arc<CheckedProject>,
+        module: usize,
+        name: String,
+        captures: [Option<SendValue>; crate::ir::RESUME_SLOTS],
+        targets: [Option<Arc<crate::builtins::TaskSlot>>; crate::ir::RESUME_SLOTS],
+        id: i64,
+        cancel: Arc<crate::builtins::TaskCancellation>,
+        ownership: &mut Option<ordinary_ownership::BodyReceipt>,
     ) -> Option<Box<ResumeJob>> {
         self.resumable
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
@@ -528,6 +573,10 @@ impl Scheduler {
             .and_then(|plan| plan.counted_loop.as_ref())
             .map_or(0, |loop_| loop_.trips - 1);
         self.state.pending.fetch_add(1, Ordering::SeqCst);
+        let ownership = ownership.take();
+        if let Some(body) = &ownership {
+            body.admit_frame();
+        }
         Some(Box::new(ResumeJob {
             captures,
             program,
@@ -540,6 +589,7 @@ impl Scheduler {
             id,
             cancel,
             ticket: FinishGuard(self.clone(), true),
+            ownership,
             #[cfg(test)]
             after_step: None,
         }))

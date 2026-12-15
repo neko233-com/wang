@@ -5,6 +5,8 @@ use crate::scheduler::ordinary_ownership::{Event, Ledger, Origin, Route};
 use crate::scheduler::{OwnedScheduler, SchedulerBinding};
 use crate::{Span, Value};
 
+mod resume;
+
 const ROUTES: &str = r#"
 fn signal() -> Channel<int64> {
     let out: Channel<int64> = Channel.Create(8);

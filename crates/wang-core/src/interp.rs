@@ -1957,16 +1957,31 @@ impl<H: Host> Vm<H> {
             let awaited = if starts { None } else {
                 Some(targets[plan.sites[0].task_slot].clone().ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?)
             };
-            let (id, cancel) = crate::builtins::create_task_state(None, self.current_task, scheduler.identity());
-            if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, targets, id, cancel) {
+            let reserved = match &self.ordinary_owner {
+                Some(owner) => Some(owner.reserve().ok_or_else(|| {
+                    RuntimeError::new(module, span, "ordinary task ownership is no longer active")
+                })?),
+                None => None,
+            };
+            let (id, cancel, mut ownership) = crate::builtins::create_owned_task_state(
+                None, self.current_task, scheduler.identity(), reserved,
+                crate::scheduler::ordinary_ownership::Route::Resumed,
+            );
+            if let Some(frame) = scheduler.prepare_owned_resume(
+                program, target.module, target.name.clone(), slots, targets, id, cancel, &mut ownership,
+            ) {
                 if let Some(awaited) = awaited {
                     crate::builtins::register_resume(awaited, id, frame);
                 } else {
                     frame.begin();
                 }
             } else {
+                if let Some(body) = &ownership {
+                    body.reject_offer();
+                }
                 crate::builtins::task_mark_failed(id);
                 crate::builtins::task_finish(id);
+                drop(ownership);
             }
             Ok(crate::builtins::task_object(id))
         }

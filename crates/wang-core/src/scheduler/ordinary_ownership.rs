@@ -1,5 +1,5 @@
-//! Receipts for ordinary VM tasks and direct deadlines. No root is armed
-//! in production; this neither waits/cancels nor covers every producer.
+//! Receipts for ordinary VM tasks, resumed frames, and deadlines. No root
+//! is armed in production. This neither waits nor cancels.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -12,11 +12,14 @@ pub(crate) enum Origin {
     #[cfg(test)]
     Entry,
     Worker(i64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ResumeProducer(i64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
     Ordinary,
+    Resumed,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     Deadline,
 }
@@ -26,6 +29,7 @@ enum Dispatch {
     Offered,
     Queued,
     Running,
+    FrameAdmitted,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     DeadlineClaimed,
     Rejected,
@@ -36,6 +40,9 @@ struct Active {
     dispatch: Dispatch,
     body_retired: bool,
     terminal: Option<TaskOutcome>,
+    handoff_tails: usize,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    frame_deadline_reserved: bool,
 }
 
 #[derive(Default)]
@@ -44,6 +51,8 @@ struct State {
     live: HashMap<i64, Active>,
     #[cfg(test)]
     events: Vec<Event>,
+    #[cfg(test)]
+    handoff_probe: Option<HandoffFence>,
 }
 
 #[derive(Default)]
@@ -58,6 +67,8 @@ pub(crate) enum Event {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     DeadlineClaimed(i64),
     Rejected(i64),
+    FrameAdmitted(i64),
+    FrameTurn(i64, Option<usize>),
     BodyRetired(i64),
     Terminal(i64, TaskOutcome),
     Retired(i64),
@@ -73,7 +84,9 @@ impl State {
 
 impl State {
     fn retire_if_complete(&mut self, id: i64) {
-        if self.live.get(&id).is_some_and(|row| row.body_retired && row.terminal.is_some()) {
+        if self.live.get(&id).is_some_and(|row| {
+            row.body_retired && row.terminal.is_some() && row.handoff_tails == 0
+        }) {
             self.live.remove(&id);
             #[cfg(test)]
             self.record(Event::Retired(id));
@@ -105,6 +118,28 @@ impl Ledger {
         let state = self.0.lock().expect("ordinary ownership ledger");
         (state.reserved, state.live.len(), state.events.clone())
     }
+
+    #[cfg(test)]
+    pub(crate) fn probe_next_handoff(&self) -> HandoffProbe {
+        let mut state = self.0.lock().expect("ordinary ownership ledger");
+        assert!(state.handoff_probe.is_none());
+        let (arrived, waiting) = std::sync::mpsc::channel();
+        let (release, proceed) = std::sync::mpsc::channel();
+        state.handoff_probe = Some(HandoffFence { arrived, proceed });
+        HandoffProbe { waiting, release }
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct HandoffProbe {
+    pub(crate) waiting: std::sync::mpsc::Receiver<i64>,
+    pub(crate) release: std::sync::mpsc::Sender<()>,
+}
+
+#[cfg(test)]
+struct HandoffFence {
+    arrived: std::sync::mpsc::Sender<i64>,
+    proceed: std::sync::mpsc::Receiver<()>,
 }
 
 /// Authority travels from a real ordinary Job, not from a scheduler clone,
@@ -120,6 +155,8 @@ impl Authority {
             #[cfg(test)]
             Origin::Entry => None,
             Origin::Worker(id) => Some(id),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Origin::ResumeProducer(_) => unreachable!("a frame is not ordinary worker authority"),
         }
     }
 
@@ -155,8 +192,19 @@ impl Reservation {
         linked_parent: Option<i64>,
         route: Route,
     ) -> (BodyReceipt, TerminalReceipt) {
-        if let Some(parent) = linked_parent {
-            assert_eq!(self.origin, Origin::Worker(parent), "ordinary ownership cannot forge a parent");
+        match self.origin {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Origin::ResumeProducer(parent) => {
+                assert_eq!(route, Route::Deadline);
+                assert_eq!(linked_parent, Some(parent), "a frame deadline must keep its actual parent");
+            }
+            Origin::Worker(parent) => {
+                if route != Route::Ordinary || linked_parent.is_some() {
+                    assert_eq!(linked_parent, Some(parent), "ownership must keep the actual worker link");
+                }
+            }
+            #[cfg(test)]
+            Origin::Entry => assert!(linked_parent.is_none(), "test entry is not a linked worker"),
         }
         let ledger = self.ledger.take().expect("unbound ordinary reservation");
         {
@@ -167,6 +215,9 @@ impl Reservation {
                 dispatch: Dispatch::Offered,
                 body_retired: false,
                 terminal: None,
+                handoff_tails: 0,
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                frame_deadline_reserved: false,
             });
             assert!(previous.is_none(), "ordinary Task identity may bind only once");
             #[cfg(test)]
@@ -237,7 +288,59 @@ impl BodyReceipt {
         state.record(Event::DeadlineClaimed(self.id));
     }
 
-    pub(super) fn reject_offer(&self) {
+    pub(super) fn admit_frame(&self) {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get_mut(&self.id).expect("frame admission");
+        assert_eq!((row.route, row.dispatch), (Route::Resumed, Dispatch::Offered));
+        row.dispatch = Dispatch::FrameAdmitted;
+        #[cfg(test)]
+        state.record(Event::FrameAdmitted(self.id));
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe_frame_turn(&self, step: Option<usize>) {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get(&self.id).expect("executing frame");
+        assert_eq!(row.dispatch, Dispatch::FrameAdmitted);
+        state.record(Event::FrameTurn(self.id, step));
+    }
+
+    // The caller has already moved the real frame out of its registration
+    // and released the registration/index locks. A stale loser has no frame.
+    pub(super) fn acquire_frame_handoff(&self) -> FrameHandoffTail {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get_mut(&self.id).expect("frame handoff");
+        assert_eq!((row.route, row.dispatch), (Route::Resumed, Dispatch::FrameAdmitted));
+        row.handoff_tails = row.handoff_tails.checked_add(1).expect("handoff tail bound");
+        FrameHandoffTail {
+            ledger: self.ledger.clone(),
+            id: self.id,
+            #[cfg(test)]
+            fence: state.handoff_probe.take(),
+        }
+    }
+
+    // Only the genuine executed deadline-start arm asks for this child
+    // reservation. The frame grants no generic VM or reactor authority.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn reserve_frame_deadline(&self) -> Option<Reservation> {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let reserved = state.reserved.checked_add(1)?;
+        let row = state.live.get_mut(&self.id)?;
+        if (row.route, row.dispatch) != (Route::Resumed, Dispatch::FrameAdmitted)
+            || row.body_retired || row.terminal.is_some() || row.frame_deadline_reserved
+        {
+            return None;
+        }
+        row.frame_deadline_reserved = true;
+        state.reserved = reserved;
+        Some(Reservation {
+            ledger: Some(self.ledger.clone()),
+            origin: Origin::ResumeProducer(self.id),
+        })
+    }
+
+    pub(crate) fn reject_offer(&self) {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         let row = state.live.get_mut(&self.id).expect("rejected ownership offer");
         assert_eq!(row.dispatch, Dispatch::Offered);
@@ -248,14 +351,38 @@ impl BodyReceipt {
 }
 
 impl Drop for BodyReceipt {
-    // Held past ordinary capture cleanup and FinishGuard, or the deadline
-    // service's per-item active decrement (if it actually registered).
+    // Held past ordinary/frame capture cleanup and FinishGuard, or the
+    // deadline service's per-item active decrement when it did register.
     fn drop(&mut self) {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         let row = state.live.get_mut(&self.id).expect("ordinary body retirement");
         row.body_retired = true;
         #[cfg(test)]
         state.record(Event::BodyRetired(self.id));
+        state.retire_if_complete(self.id);
+    }
+}
+
+/// Counts only a winning registration callback after moving the frame
+/// out. It carries no frame, scheduler, cancellation, or target authority.
+pub(crate) struct FrameHandoffTail {
+    ledger: Arc<Ledger>,
+    id: i64,
+    #[cfg(test)]
+    fence: Option<HandoffFence>,
+}
+
+impl Drop for FrameHandoffTail {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        if let Some(fence) = self.fence.take() {
+            if fence.arrived.send(self.id).is_ok() {
+                let _ = fence.proceed.recv_timeout(std::time::Duration::from_secs(10));
+            }
+        }
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get_mut(&self.id).expect("frame handoff retirement");
+        row.handoff_tails = row.handoff_tails.checked_sub(1).expect("one winning callback tail");
         state.retire_if_complete(self.id);
     }
 }
