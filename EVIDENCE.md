@@ -956,3 +956,7 @@
 ### W96 · Foshan / Windows x64
 
 [W96 本机证据](docs/windows-w96-validation.md)：正常退出回收 worker、Win64 定时服务退役与三代夹具、ABI2 CLI 能力上限，以及二进制 PNG 原子替换三路实测。五项定向 Rust 通过；保留合法侧车的首次门禁停点与 R20 首次规范失败。没有 Windows 全量、长稳、MSI 或跨平台签收。
+
+### W97 · Foshan / Windows x64
+
+[W97 本机证据](docs/windows-w97-validation.md)：受检普通任务的直接辅助函数失败回传，核对关联／非关联终态、后续实参与已初始化所有者清理。三项 Rust 及三路应用通过，保留两处外层门禁失败，没有重新执行同一阶段。未新增整项契约或正式 Windows 签收。
