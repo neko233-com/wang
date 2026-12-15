@@ -12,6 +12,9 @@
 //!   archives are rejected at load time; the VM rolls back and the old module
 //!   keeps serving in the same process.
 //! - `wang_host_abi_version()` — ABI version, `1`.
+//!
+//! The separately opted-in Rust archive runner reports scoped Wang worker
+//! and watcher shutdown. The C entry points do not use that role.
 
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -20,7 +23,9 @@ use std::thread;
 use std::time::Duration;
 
 use wang_core::host::StdHost;
-use wang_core::wanglib;
+#[cfg(not(target_arch = "wasm32"))]
+use wang_core::interp::{LoadFailure, OwnedWorkerShutdown};
+use wang_core::wanglib::{self, ArchiveWatch, LibPackage};
 use wang_core::Vm;
 
 pub const ABI_VERSION: u32 = 1;
@@ -46,34 +51,46 @@ fn open_host(path: &Path) -> Result<wanglib::LibPackage, String> {
     wanglib::open_bytes_for_consumer(&bytes, wanglib::ArchiveConsumer::NativePlugin)
 }
 
-fn load_and_run(path: &Path, watch: bool) -> i32 {
-    let initial = if watch {
-        wanglib::ArchiveWatch::open_for_consumer(path, wanglib::ArchiveConsumer::NativePlugin)
+fn open_initial(path: &Path, watch: bool) -> Result<(LibPackage, Option<ArchiveWatch>), String> {
+    if watch {
+        ArchiveWatch::open_for_consumer(path, wanglib::ArchiveConsumer::NativePlugin)
             .map(|(package, observer)| (package, Some(observer)))
     } else {
         open_host(path).map(|package| (package, None))
-    };
-    let (first, observer) = match initial {
+    }
+}
+
+fn installation_message(first: &LibPackage) -> String {
+    format!(
+        "installed {} v{} ({} module(s), entry {})",
+        first.name, first.display_version(), first.program.modules.len(), first.entry
+    )
+}
+
+fn load_and_run(path: &Path, watch: bool) -> i32 {
+    let (first, observer) = match open_initial(path, watch) {
         Ok(initial) => initial,
         Err(error) => {
             report(error);
             return 2;
         }
     };
-    report(format!(
-        "installed {} v{} ({} module(s), entry {})",
-        first.name,
-        first.display_version(),
-        first.program.modules.len(),
-        first.entry
-    ));
+    report(installation_message(&first));
     let mut vm = Vm::new(StdHost::with_args(Vec::new()));
     if let Err(diagnostics) = vm.load(first.program, false) {
         report(format!("load rejected: {:?}", diagnostics));
         return 3;
     }
+    run_after_initial(path, &mut vm, observer, false).0
+}
+
+// Both entry roles use the same real watcher. The legacy C role retains its
+// existing precedence; the owned role never masks a prior nonzero outcome.
+fn run_after_initial(
+    path: &Path, vm: &mut Vm<StdHost>, observer: Option<ArchiveWatch>, preserve_primary: bool,
+) -> (i32, bool) {
     let Some(mut observer) = observer else {
-        return run(&mut vm);
+        return (run(vm), false);
     };
     let slot = vm.reload_slot();
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
@@ -100,16 +117,16 @@ fn load_and_run(path: &Path, watch: bool) -> i32 {
             Ok(handle) => handle,
             Err(error) => {
                 report(format!("cannot start archive watcher: {error}"));
-                return 5;
+                return (5, false);
             }
         };
-        let code = run(&mut vm);
+        let code = run(vm);
         drop(stop);
         if watcher.join().is_err() {
             report("archive watcher failed");
-            return 5;
+            return (if preserve_primary && code != 0 { code } else { 5 }, false);
         }
-        code
+        (code, true)
     })
 }
 
@@ -122,6 +139,66 @@ fn run(vm: &mut Vm<StdHost>) -> i32 {
         }
     }
 }
+
+/// Result for the explicit Rust owner role, not a native module unload token.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct OwnedArchiveCompletion {
+    pub exit_code: i32,
+    /// Scoped logical-and-OS worker boundary, or no receipt if no VM opened
+    /// or an owned boundary could not be established.
+    pub workers: Option<OwnedWorkerShutdown>,
+    /// True only for a watcher that successfully joined before returning.
+    pub watcher_joined: bool,
+}
+
+/// Run a caller-trusted local native-plugin archive on this owning thread.
+/// Cold initializers cannot launch Wang workers in this role; put such
+/// launches in main. On normal completion, owned workers are joined. This
+/// can wait for accepted finite work and does not certify TCP, FFI, host
+/// callback or caller TLS shutdown, or authorize unloading a DLL.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_owned_archive(path: &Path, watch: bool) -> OwnedArchiveCompletion {
+    match open_initial(path, watch) {
+        Ok((first, observer)) => run_owned_initial(path, first, observer),
+        Err(error) => {
+            report(error);
+            OwnedArchiveCompletion { exit_code: 2, workers: None, watcher_joined: false }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_owned_initial(path: &Path, first: LibPackage, observer: Option<ArchiveWatch>) -> OwnedArchiveCompletion {
+    let greeting = installation_message(&first);
+    let mut vm = Vm::new(StdHost::with_args(Vec::new()));
+    let (mut exit_code, watcher_joined) = match vm.load_for_owned_archive(first.program) {
+        Ok(()) => {
+            report(greeting);
+            // This returns after Vm::run's accepted graph drain (or before
+            // admission on watcher/entry failure) and after watcher join.
+            run_after_initial(path, &mut vm, observer, true)
+        }
+        Err(failure) => {
+            let diagnostics = match failure {
+                LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
+            };
+            report(format!("load rejected: {}", wang_core::render_diagnostics(&diagnostics)));
+            // The owned cold phase refused all worker starts, including an
+            // indirect start, before a job/timer admission. No watcher was started.
+            (3, false)
+        }
+    };
+    let workers = vm.finish_owned_workers();
+    if !workers.is_some_and(|receipt| receipt.panicked == 0) {
+        report("owned worker shutdown did not finish normally");
+        if exit_code == 0 { exit_code = 5; }
+    }
+    OwnedArchiveCompletion { exit_code, workers, watcher_joined }
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod owned_tests;
 
 /// Install and run a `.wanglib` once.
 #[no_mangle]
@@ -136,8 +213,8 @@ pub extern "C" fn wang_host_run(path: *const c_char) -> i32 {
 }
 
 /// Install and run a `.wanglib`, watching the archive for whole-module
-/// replacement. The old module is unloaded and the new program is installed
-/// in the same VM.
+/// replacement. The new checked program is installed in the same VM;
+/// this does not replace the containing native host library.
 #[no_mangle]
 pub extern "C" fn wang_host_run_watch(path: *const c_char) -> i32 {
     match path_from_c(path) {
