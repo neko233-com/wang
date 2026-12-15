@@ -68,7 +68,7 @@ fn load_and_run(path: &Path, watch: bool) -> i32 {
         first.entry
     ));
     let mut vm = Vm::new(StdHost::with_args(Vec::new()));
-    if let Err(diagnostics) = vm.load(first.program.clone(), false) {
+    if let Err(diagnostics) = vm.load(first.program, false) {
         report(format!("load rejected: {:?}", diagnostics));
         return 3;
     }
