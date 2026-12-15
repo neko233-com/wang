@@ -1,0 +1,7 @@
+[package]
+name = "csv-plain-without-bytes"
+version = "0.1.0"
+entry = "main.wang"
+
+[modules]
+deny = ["Bytes"]
