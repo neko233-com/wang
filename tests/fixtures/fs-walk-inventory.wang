@@ -1,0 +1,16 @@
+import fs;
+
+// The host supplies a fresh tree. Never create, rename or remove a path here.
+fn main() {
+    let files = fs.walk("inventory");
+    AssertEq(files.Len(), 47);
+    AssertEq(fs.walk("inventory/empty").Len(), 0);
+    AssertEq(fs.walk("inventory/a/child").Join(","), "one.bin,two.bin");
+    let missing = fs.join("inventory", "absent");
+    let result = Sys.FsWalk(missing);
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), "NotFound");
+    AssertEq(Json.AsString(Json.Get(result, "path")), missing);
+    AssertEq(Json.Type(Json.Get(result, "value")), "null");
+    Io.Println(files.Join("\n"));
+}

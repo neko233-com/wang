@@ -5237,6 +5237,200 @@ static slot_t t_sys_write_atomic(const char *raw, const char *path, const char *
     return t_sys_ok(0);
 }
 
+/* Read-only inventory. This is not the path source for recursive removal. */
+typedef struct TWalkFindData {
+    unsigned long attrs, times_and_sizes[10]; /* WIN32_FIND_DATAW: name at byte 44 */
+    TWide name[260], alternate[14];
+} TWalkFindData;
+
+extern void *FindFirstFileW(const TWide *spec, TWalkFindData *data);
+extern int FindNextFileW(void *h, TWalkFindData *data);
+extern void *GetProcessHeap(void);
+extern void *HeapAlloc(void *heap, unsigned long flags, uint64_t bytes);
+extern void *HeapReAlloc(void *heap, unsigned long flags, void *p, uint64_t bytes);
+extern int HeapFree(void *heap, unsigned long flags, void *p);
+
+enum { T_WALK_ROWS = 1048576, T_WALK_BYTES = 64 * 1024 * 1024 };
+
+typedef struct TWalkRow {
+    TWangStr *name;
+    int descend;
+} TWalkRow;
+
+typedef struct TWalkScan {
+    void *heap;
+    TWalkRow *rows;
+    int len, cap, bytes;
+} TWalkScan;
+
+/* Return an error kind or null. The parent is a separately owned string,
+ * never a pointer into the vector that HeapReAlloc may move. */
+static const char *t_walk_add(TWalkScan *scan, const TWangStr *parent,
+                              const TWalkFindData *entry, int base) {
+    const TWide *name = entry->name;
+    int n = 0;
+    while (n < 260 && name[n]) ++n;
+    if (!n || n == 260) return "InvalidPath";
+    if (name[0] == '.' && (n == 1 || (n == 2 && name[1] == '.'))) return 0;
+    if (base + 1 + n >= T_SYS_PATH) return "InvalidPath";
+    if (scan->len >= T_WALK_ROWS) return "IoError";
+    int descend = (entry->attrs & T_FILE_ATTRIBUTE_DIRECTORY) &&
+                  !(entry->attrs & T_FILE_ATTRIBUTE_REPARSE);
+    /* Do not re-open an ambiguously normalized directory name. */
+    if (descend && (name[n - 1] == '.' || name[n - 1] == ' ')) return "InvalidPath";
+    for (int i = 0; i < n; ++i) {
+        if (name[i] == '\\' || name[i] == '/' || name[i] == ':') return "InvalidPath";
+    }
+    char utf8[3 * 260]; /* each valid UTF-16 unit contributes at most three bytes */
+    int bytes = WideCharToMultiByte(65001, 0x80 /* WC_ERR_INVALID_CHARS */, name, n,
+                                    utf8, sizeof(utf8), 0, 0);
+    if (bytes <= 0) return "InvalidPath";
+    int prefix = parent ? (int)parent->len + 1 : 0;
+    if (prefix > T_WALK_BYTES - scan->bytes ||
+        bytes > T_WALK_BYTES - scan->bytes - prefix) return "IoError";
+
+    if (scan->len == scan->cap) {
+        int cap = scan->cap ? 2 * scan->cap : 16; /* bounded power of two */
+        uint64_t size = (uint64_t)cap * sizeof(TWalkRow);
+        void *next = scan->rows ? HeapReAlloc(scan->heap, 0, scan->rows, size)
+                                : HeapAlloc(scan->heap, 0, size);
+        if (!next) return "IoError";
+        scan->rows = (TWalkRow *)next;
+        scan->cap = cap;
+    }
+    TWangStr *rel = t_wstr_new(0, prefix + bytes);
+    if (!rel) return "IoError";
+    if (parent) {
+        t_copy(rel->data, parent->data, parent->len);
+        rel->data[prefix - 1] = '/';
+    }
+    t_copy(rel->data + prefix, utf8, bytes);
+    scan->rows[scan->len].name = rel;
+    scan->rows[scan->len].descend = descend;
+    ++scan->len;
+    scan->bytes += prefix + bytes;
+    return 0;
+}
+
+/* Rebuild each directory from the same root, not from the previous sibling.
+ * At most one live search; a failed first/next/close is not an empty list. */
+static const char *t_walk_dir(TWalkScan *scan, TWide *path, int root, const TWangStr *parent) {
+    int n = root;
+    if (parent) {
+        if (n + 4 >= T_SYS_PATH) return "InvalidPath";
+        path[n++] = '\\';
+        int written = MultiByteToWideChar(65001, 8, parent->data, (int)parent->len,
+                                          path + n, T_SYS_PATH - n - 3);
+        if (written <= 0) return "InvalidPath";
+        for (int i = 0; i < written; ++i) {
+            if (path[n + i] == '/') path[n + i] = '\\';
+        }
+        n += written;
+    }
+    if (n + 3 > T_SYS_PATH) return "InvalidPath";
+    path[n] = 0;
+    unsigned long attrs = GetFileAttributesW(path);
+    if (attrs == T_INVALID_ATTRIBUTES) return t_sys_kind_of_error(GetLastError());
+    if (attrs & T_FILE_ATTRIBUTE_REPARSE) return "SandboxViolation";
+    if (!(attrs & T_FILE_ATTRIBUTE_DIRECTORY)) return "IoError";
+    path[n] = '\\';
+    path[n + 1] = '*';
+    path[n + 2] = 0;
+    TWalkFindData entry;
+    void *h = FindFirstFileW(path, &entry);
+    if (!h || h == (void *)(intptr_t)-1) return t_sys_kind_of_error(GetLastError());
+    const char *kind = 0;
+    for (;;) {
+        kind = t_walk_add(scan, parent, &entry, n);
+        if (kind) break;
+        if (!FindNextFileW(h, &entry)) {
+            unsigned long cause = GetLastError();
+            if (cause != 18 /* ERROR_NO_MORE_FILES */) kind = t_sys_kind_of_error(cause);
+            break;
+        }
+    }
+    if (!FindClose(h) && !kind) kind = t_sys_kind_of_error(GetLastError());
+    return kind;
+}
+
+/* End of path < separator < other bytes. Thus a, a/child, a.txt, b,
+ * exactly as if every directory's children were sorted before descent. */
+static int t_walk_less(const TWalkRow *x, const TWalkRow *y) {
+    const unsigned char *a = (const unsigned char *)x->name->data;
+    const unsigned char *b = (const unsigned char *)y->name->data;
+    while (*a && *a == *b) { ++a; ++b; }
+    if (!*a || !*b) return *a < *b;
+    if (*a == '/' || *b == '/') return *a == '/';
+    return *a < *b;
+}
+
+static void t_walk_sift(TWalkRow *rows, int i, int len) {
+    while (i < len / 2) {
+        int j = 2 * i + 1;
+        if (j + 1 < len && t_walk_less(&rows[j], &rows[j + 1])) ++j;
+        if (!t_walk_less(&rows[i], &rows[j])) break;
+        TWalkRow tmp = rows[i]; rows[i] = rows[j]; rows[j] = tmp;
+        i = j;
+    }
+}
+
+static slot_t t_sys_walk_read(const char *raw, const char *path) {
+    /* Only reuse the non-mutating checked *A -> UTF-16 conversion. */
+    TSysRenameInfo checked;
+    char roundtrip[T_SYS_PATH];
+    if (!t_sys_rename_target(path, (int)t_sys_len(path), &checked, roundtrip))
+        return t_sys_err("InvalidPath", "invalid walk root", raw);
+    int root = (int)(checked.bytes / sizeof(TWide));
+    TWalkScan scan = {0};
+    scan.heap = GetProcessHeap();
+    if (!scan.heap) return t_sys_err("IoError", "cannot allocate walk inventory", raw);
+    const char *kind = t_walk_dir(&scan, checked.name, root, 0);
+    for (int i = 0; !kind && i < scan.len; ++i) {
+        if (scan.rows[i].descend)
+            kind = t_walk_dir(&scan, checked.name, root, scan.rows[i].name);
+    }
+
+    WangSeq *list = 0;
+    if (!kind) {
+        /* Reserve the possibly large result block explicitly. No collection
+         * growth or partially published array on a failed reservation. */
+        list = t_seq_alloc(4);
+        if (!list) kind = "IoError";
+        else if (scan.len > list->cap) {
+            slot_t *items = (slot_t *)t_alloc((uint64_t)scan.len * sizeof(slot_t));
+            t_free(list->items);
+            if (!items) {
+                t_free(list);
+                kind = "IoError";
+            } else {
+                list->items = items;
+                list->cap = scan.len;
+            }
+        }
+    }
+    if (kind) {
+        for (int i = 0; i < scan.len; ++i) t_drop_owned_string(scan.rows[i].name);
+        if (scan.rows) HeapFree(scan.heap, 0, scan.rows);
+        return t_sys_err(kind, "cannot enumerate complete directory tree", raw);
+    }
+    TWalkRow *rows = scan.rows;
+    for (int i = scan.len / 2; i > 0; --i) t_walk_sift(rows, i - 1, scan.len);
+    for (int i = scan.len - 1; i > 0; --i) {
+        TWalkRow tmp = rows[0]; rows[0] = rows[i]; rows[i] = tmp;
+        t_walk_sift(rows, 0, i);
+    }
+    for (int i = 0; i < scan.len; ++i)
+        wang_list_push((intptr_t)list, (intptr_t)rows[i].name);
+    if (rows && !HeapFree(scan.heap, 0, rows)) {
+        for (int i = 0; i < scan.len; ++i)
+            t_drop_owned_string((TWangStr *)(intptr_t)list->items[i]);
+        t_free(list->items);
+        t_free(list);
+        return t_sys_err("IoError", "cannot release walk inventory", raw);
+    }
+    return t_sys_ok((intptr_t)list);
+}
+
 slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
     char path[T_SYS_PATH];
     slot_t err = 0;
@@ -5445,6 +5639,8 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (cap_err != 0) {
                 return cap_err;
             }
+            if (op == T_SYS_FS_WALK && sa && sa->len != (t_u64)t_sys_len(raw))
+                return t_sys_err("InvalidPath", "walk root contains NUL", "");
             int resolved = op == T_SYS_FS_STAT && !b
                 ? t_sys_resolve_entry(raw, path, &err, 0)
                 : t_sys_resolve(raw, path, &err);
@@ -5460,20 +5656,7 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (op == T_SYS_FS_EXISTS) {
                 return t_sys_ok(t_json_bool(GetFileAttributesA(path) != T_INVALID_ATTRIBUTES));
             }
-            t_sys_list list;
-            list.items = 0;
-            list.len = 0;
-            list.cap = 0;
-            if (t_sys_walk_into(path, "", &list, 0) != 0) {
-                return t_sys_io_err(raw);
-            }
-            t_sys_list_sort(&list);
-            slot_t arr = (slot_t)(intptr_t)wang_list_new();
-            for (int64_t i = 0; i < list.len; ++i) {
-                wang_list_push(arr, (slot_t)(intptr_t)t_wstr_new(list.items[i],
-                                                                 t_sys_len(list.items[i])));
-            }
-            return t_sys_ok(arr);
+            return t_sys_walk_read(raw, path);
         }
     }
     else if (op == T_SYS_FS_MKDIR || op == T_SYS_FS_MKDIR_ALL || op == T_SYS_FS_REMOVE || op == T_SYS_FS_REMOVE_ALL) {

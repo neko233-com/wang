@@ -1,0 +1,52 @@
+import fs;
+
+@test
+fn walk_orders_siblings_before_joining_components() {
+    let root = fs.temp_dir("inventory-order");
+    fs.mkdir(fs.join(root, "b"));
+    fs.write_text(fs.join(root, "b/two"), "b2");
+    fs.write_text(fs.join(root, "b/one"), "b1");
+    fs.write_text(fs.join(root, "a.txt"), "sibling");
+    fs.write_text(fs.join(root, "a-copy"), "neighbor");
+    fs.mkdir(fs.join(root, "a"));
+    fs.mkdir(fs.join(root, "a/child"));
+    fs.write_text(fs.join(root, "a/next"), "next");
+    fs.write_text(fs.join(root, "a/child/2"), "second");
+    fs.write_text(fs.join(root, "a/child/1"), "first");
+    let prior = fs.walk(root);
+    AssertEq(prior.Join(","), "a,a/child,a/child/1,a/child/2,a/next,a-copy,a.txt,b,b/one,b/two");
+    AssertEq(fs.walk(fs.join(root, "b")).Join(","), "one,two");
+    AssertEq(prior.Get(4), "a/next");
+}
+
+@test
+fn walk_retains_a_leaf_below_twenty_six_directories() {
+    let root = fs.temp_dir("inventory-depth");
+    var current = root;
+    var child = "";
+    for i in 0..26 {
+        current = fs.join(current, "d");
+        fs.mkdir(current);
+        child += "d/";
+    }
+    AssertEq(fs.walk(current).Len(), 0);
+    fs.write_text(fs.join(current, "last.bin"), "final");
+    let names = fs.walk(root);
+    AssertEq(names.Len(), 27);
+    AssertEq(names.Get(0), "d");
+    AssertEq(names.Get(26), child + "last.bin");
+}
+
+@test
+fn walk_empty_is_distinct_from_missing() {
+    let root = fs.temp_dir("inventory-empty");
+    AssertEq(fs.walk(root).Len(), 0);
+    let missing = fs.join(root, "missing");
+    let result = Sys.FsWalk(missing);
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), "NotFound");
+    AssertEq(Json.AsString(Json.Get(result, "path")), missing);
+    Assert(Json.AsString(Json.Get(result, "message")) != "");
+    AssertEq(Json.Type(Json.Get(result, "value")), "null");
+    AssertEq(fs.walk(root).Len(), 0);
+}
