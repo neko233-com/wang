@@ -1,12 +1,12 @@
 # Wang 语言开发与验收计划
 
-**总进度估算 67.26% · Windows 核心估算 84.84% · 完整基础契约 2/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
+**总进度估算 67.45% · Windows 核心估算 85.16% · 完整基础契约 2/25。** Windows 尚未签收；Linux、macOS、iOS、Android 本轮正式验收各为 **0%**。
 
 这是唯一现行清单。先看 [25 项关闭条件](#2-基础契约)、[下一步](#12-下一步)和[本机门禁](#7-本机门禁)。设计以 [基础契约](docs/foundation.md) 和 [OpenSpec](openspec/project.md) 为准；[历史账本](EVIDENCE.md)保留原始复验、失败和限制，不是另一份待执行计划。
 
 ## 0. 总进度与验收口径
 
-**W64–W65 · Foshan / Windows x64 MSVC**：[字符串核心](openspec/changes/check-string-scalar-contract/verification.md)按同一语料验证 Unicode 标量、字节窗口、原始比较、字符串快照及明确拒绝；当时仍缺公开文件路径的旧码页隔离，见后续 W58。[嵌入式 C ABI](openspec/changes/check-embed-abi-before-init/verification.md)新增显式版本和三种结构尺寸协商，在真实独立 C 程序和 DLL 上验证；Wang 直接 DLL 导入仍需在绑定前拒绝未经证明的签名。运行时、标准库能力估分分别增加 0.33、0.10 个百分点；均未整项关闭。
+**W64–W65 · Foshan / Windows x64 MSVC**：[字符串核心](openspec/changes/check-string-scalar-contract/verification.md)按同一语料验证 Unicode 标量、字节窗口、原始比较、字符串快照及明确拒绝；当时仍缺公开文件路径的旧码页隔离，见后续 W58。[嵌入式 C ABI](openspec/changes/check-embed-abi-before-init/verification.md)新增显式版本和三种结构尺寸协商，在真实独立 C 程序和 DLL 上验证；Wang 直接 DLL 导入后来已补绑定前签名检查，见共享工具链验收。运行时、标准库能力估分分别增加 0.33、0.10 个百分点；均未整项关闭。
 
 **W60 / W63 · Foshan / Windows x64 MSVC**：[离线归档复算](openspec/changes/verify-local-archive-bytes/validation.md)对真实 ABI 2 包区分逐字节一致、内容不同与不可验证，不触发钩子或联网；[按检查包身份裁切](openspec/changes/prune-by-checked-package/validation.md)用源码、无源码归档和真实 Win64 PE 核对同名包分离、传递保留、拒绝场景与缓存键。库工具和本机交付能力分别增 0.42、0.10 个百分点。该批次只验其两个切片，整项签收补证见后续记录。
 
@@ -16,15 +16,17 @@
 
 **P0 modules · Foshan / Windows x64 核心签收**：[双层锁定与双来源隔离](openspec/changes/reconcile-durable-transitive-pins/verification.md)让普通检查、持久符号与打包核对同一个声明包锁；如果应用存在精确同源的传递锁，还须验证一致。真实同图验证同名跨源、可见性、传递权限和离线还原；复用前序 Windows 的真实包裁切产物。语言、库工具能力分别增加 0.14、0.40 个百分点。
 
+**共享工具链验收 · Foshan / Windows x64**：[8 字节对齐紧密行](openspec/changes/align-eight-byte-packed-locals/verification.md)、[YAML 引号](openspec/changes/validate-native-yaml-quoted-scalars/verification.md)、[HTTP 响应原字节](openspec/changes/fix-native-http-response-lengths/verification.md)和[DLL 签名检查](openspec/changes/check-dll-signatures-before-binding/verification.md)在同一 CLI 上完成局部验证，均实跑了源码、独立无源码包及 Win64 PE。语言、运行时、库工具分别增加 0.24、0.39、0.18 个百分点；三项 P0 布局、字符串、ABI 仍未整项签收。
+
 | 交付域 | 权重 | 能力估分 |
 |---|---:|---:|
-| Windows 语言语义、检查与可执行 IR | 22% | 84.06% |
-| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 85.59% |
-| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 81.10% |
+| Windows 语言语义、检查与可执行 IR | 22% | 84.30% |
+| Windows 运行时、内存、任务、热换与原生／宿主 | 23% | 85.98% |
+| Wang 写的标准库、官方二方库、工具及消费样例 | 25% | 81.28% |
 | Windows 可复现门禁、性能、长稳及交付文档 | 10% | 88.08% |
 | Windows 完成后，macOS、Linux、iOS、Android 的真实验收 | 20% | 0% |
 
-总进度为五域加权和 67.2619%；Windows 核心只取前两域，除以其合计权重 45%，得 84.8420%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）及 P1 `const-eval` 限定子集。其余 20 项 P0 与 3 项 P1 尚未整项签收。
+总进度为五域加权和 67.4494%；Windows 核心只取前两域，除以其合计权重 45%，得 85.1587%。展示时最后一步才四舍五入到两位；[现有进度工具](tools/progress/README.md)接受整数估分，不用它替代本表的小数计算。已关闭 §2 的 P0 modules（Windows 默认检查、锁定的公开包路径）及 P1 `const-eval` 限定子集。其余 20 项 P0 与 3 项 P1 尚未整项签收。
 
 自 2026-12-14 起，每次稳定推送报告**当前交付范围的总进度估算**、Windows 核心和其他四平台本轮验收状态。百分比按上表能力域加权：估算可按新证据修正，不是测试通过率、代码体积或小项数量。只把已完成并有对应证据的交付计入进度，不把子集测试当作完整契约关闭；编译器自举、游戏主机实现和不在范围内的产品发行不计入分母。
 
@@ -93,7 +95,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 | memory、layout、views | W33 Arena [VM](openspec/changes/release-ended-vm-arena-storage/verification.md) 与 [Win64](openspec/changes/return-win64-arena-slots/verification.md) 槽数组归还、[W44 同步调用的临时强引用](openspec/changes/check-direct-strong-temporaries/verification.md) | 跨线程或逃逸、复杂借用、异常清理与长期内存曲线。 |
 | tasks、memory-order | [S06 受限任务续体](docs/resumable-task-join.md)、[普通异步迁移边界](docs/ordinary-async-migration-proposal.md) | 受限续体或私有原型不等于默认普通异步。类型化结果、取消与失败清理、作用域排空和通用异步 I/O 仍未闭合。 |
 | reload、schema、abi | [W35 托管回调](openspec/changes/guard-managed-embed-callbacks/verification.md)、[W39 相邻版本补值](openspec/changes/migrate-adjacent-portable-records/verification.md)、[W41 首错定位](openspec/changes/locate-first-hot-global-conflict/verification.md) | Rust 已验证有界的显式相邻迁移链；C 宿主多步迁移、在途帧、旧代回收、外部副作用与卸载仍待关闭。 |
-| strings、runtime、E04 | [W31 文本与字节](openspec/changes/verify-text-byte-ingress/verification.md)、[W38 顺序文件句柄](openspec/changes/retire-win64-file-handles/verification.md)、[W42 标准错误](openspec/changes/lower-win64-text-stderr/verification.md) | W58 已验 Windows 公开路径。原生 YAML 畸形引号可能发布非法 UTF-8；字素算法另见 E02。文件并发、递归删除及故障注入未核齐。 |
+| strings、runtime、E04 | [W31 文本与字节](openspec/changes/verify-text-byte-ingress/verification.md)、[W38 顺序文件句柄](openspec/changes/retire-win64-file-handles/verification.md)、[W42 标准错误](openspec/changes/lower-win64-text-stderr/verification.md) | W58 已验 Windows 路径，之后补 YAML 畸形引号和 HTTP 原字节。原生 Any 转换及 JSON 槽来源仍待统一硬约束；字素算法另见 E02。文件并发、递归删除及故障注入未核齐。 |
 | numbers、containers、simd、determinism | [W40 标量极值](openspec/changes/align-binary64-extrema/verification.md)、[W43 UUID](openspec/changes/align-win64-uuid/verification.md)、[W45 SoA 查询](openspec/changes/query-ordered-soa-rows/verification.md) | 样本不证明随机唯一性；有序查询要求索引有效。向量归约、全局可重放性、布局和分配分别验证。 |
 | modules、F04 | [W36 显式刷新](openspec/changes/refresh-exact-git-dependency-ref/verification.md)、[W46 传递锁与检出](openspec/changes/honor-transitive-package-pins/verification.md) | Windows 默认模块基础契约已验；Git 归档的离线镜像验证使用显式来源，verify-lib 仍只支持本地路径。并发缓存、发布认证、运行时插件策略与其他平台分开验收。 |
 

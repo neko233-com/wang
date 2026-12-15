@@ -707,6 +707,7 @@
 - **W58 / W59 / F2 已验：**基于同一真实候选 483666f5。Win64 宽路径与遍历、混合布局、静态 void 槽和脚本行为分组验证；同一编译器复用，文件／值的真实源码、无源 ABI 2、PE 见对应验收。旧码页不可表示的 ANSI 叶明确拒绝。OpenSpec 首轮长度告警保留，仅补验规范；没有重跑产品测试。P0 strings、layout、nullability 都未签收。
 - **显式逐版记录迁移已验：**[WNGR1](openspec/changes/migrate-explicit-record-chain/verification.md)，Foshan 上实测 517a8461 的 Rust 宿主 10/10，修订规范纯文档后 2/2；首次长度告警留档。合并前未重复 Cargo。未扩展 C ABI 或自动迁移，不代表其他平台或持久化热换已验。
 - **Windows 基础模块契约已验：**[声明包／应用传递双锁](openspec/changes/reconcile-durable-transitive-pins/verification.md)。Foshan 首候选只验过拒绝组；健康组因测试进程守卫过早判定而保留失败。更正后健康/拒绝两条图验证在 32 个私有子 Job 中实际通过，两份规范校验通过。与 W46 的离线真实检出和 W60/W63 归档／裁切证据共同覆盖默认模块语义；不归因发行、动态插件绕过或全平台。
+- **8 字节紧密行、YAML/HTTP、DLL 已验局部：**同一实测 212e0066 的 Windows 编译器；[紧密行 3 路](openspec/changes/align-eight-byte-packed-locals/verification.md)、[引号](openspec/changes/validate-native-yaml-quoted-scalars/verification.md)及[HTTP](openspec/changes/fix-native-http-response-lengths/verification.md)输出按原字节核对；[DLL](openspec/changes/check-dll-signatures-before-binding/verification.md)的实际 PID 和 void 表明三路确实调用本机约定。单组 CLI/DLL 产物复用，不归因新存档实现、ABI 运行时资源隔离、完整布局、字符串或其他系统。
 - 未跑整仓、跨平台或 GitHub Actions；此前单分支临时 PowerShell 路径假设未重跑已通过的 Cargo。所有前置 Windows Job 最终清零。
 
 ## 旧版远景
