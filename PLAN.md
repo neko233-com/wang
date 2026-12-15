@@ -6,6 +6,8 @@
 
 ## 0. 总进度与验收口径
 
+**Foshan / Windows x64 本轮局部验收**：[条件括号](openspec/changes/align-subset-condition-parens/verification.md)让仓库内可选 Wang 研究解析器与正式语法一致，3 项局部回归及两项严格规范检查通过；不代表自举或外部编辑器验证。[启动程序所有权](openspec/changes/release-watch-startup-programs/verification.md)已用有限 VM 回归证明旧程序可释放，且 Windows 的 host 库编译检查通过；仍不代表实时 watcher、DLL 或热更新完整契约签收。两项均不新增完整契约勾选。
+
 **W64–W65 · Foshan / Windows x64 MSVC**：[字符串核心](openspec/changes/check-string-scalar-contract/verification.md)按同一语料验证 Unicode 标量、字节窗口、原始比较、字符串快照及明确拒绝；当时仍缺公开文件路径的旧码页隔离，见后续 W58。[嵌入式 C ABI](openspec/changes/check-embed-abi-before-init/verification.md)新增显式版本和三种结构尺寸协商，在真实独立 C 程序和 DLL 上验证；Wang 直接 DLL 导入后来已补绑定前签名检查，见共享工具链验收。运行时、标准库能力估分分别增加 0.33、0.10 个百分点；均未整项关闭。
 
 **W60 / W63 · Foshan / Windows x64 MSVC**：[离线归档复算](openspec/changes/verify-local-archive-bytes/validation.md)对真实 ABI 2 包区分逐字节一致、内容不同与不可验证，不触发钩子或联网；[按检查包身份裁切](openspec/changes/prune-by-checked-package/validation.md)用源码、无源码归档和真实 Win64 PE 核对同名包分离、传递保留、拒绝场景与缓存键。库工具和本机交付能力分别增 0.42、0.10 个百分点。该批次只验其两个切片，整项签收补证见后续记录。
