@@ -42,3 +42,26 @@ Foshan Windows Cargo PID 109144 exited 0 after 7,843 ms, enrolled before executi
 | Receipt | `38D63BE519430BA65725109005F043A346BD17D5395B2433CD011F7D74E6A5CF` |
 
 No Wang program was run for this follow-up. The healthy source, source-free cold ABI2, real Win64 executable and change-specification validation remain pending.
+
+## W73 integrated verification
+
+The frozen default Windows x64 CLI from `73302f07f9cad83373cb2992393fb5e0e5166cae`
+(tree `a762f00df36daea95988bef8e3c6b92f0c5b6863`) passed five healthy steps
+and one dedicated strict check. Source VM, a genuine source-free ABI 2
+directory and the actual self-linked, plugin-free AMD64 PE printed the
+same 40 bytes, SHA-256
+`9231FA801904CB81184877EB21AE4CEC00169194795A9471D92242693DD75718`.
+The ABI 2 archive contains one exact signed fixture, no required caps,
+no linked archives and the default empty policy; the cold route wrote
+only its normal install notice. Both explicit signed widths exercise
+success, an ordinary second-iteration Err and empty ranges. Unsigned
+ownership admission did not ship. Both original compiler receipts, the
+first 3/5 and affected signed-only 3/3, are kept separately above.
+
+All six owned Jobs were started under the guard, returned 0, reached
+both EOFs and ended naturally at Active 0 without forced cleanup.
+Actual ABI 2 SHA-256
+`1B8B9FC254FBCB7A72B35AB97A7CF39CC6FE46A3ABE01022DA2D6518439BF850`;
+actual PE `166A6B7BAAF82DAC8D1EE14DB09C5C23439CF79B6C645071364E3E49E28BA6EF`.
+Consumer receipt `21638C31B6427DA545770F0687A5CC599F210AF8B12FBE326AB4994EE73ADD63`.
+The canonical ownership-memory spec passed independently at the W73 docs tree.

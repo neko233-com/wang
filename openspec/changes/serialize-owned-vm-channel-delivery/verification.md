@@ -57,3 +57,14 @@ elapsed time is not evidence for cancellation or resource-release latency.
 This is not a proof of growing sends, all waits, application termination,
 shutdown timing, embedding or broader ownership readiness. Unexpected
 timeouts would be failures, not evidence of quietness.
+
+## W73 integrated verification
+
+The dedicated strict check on `25e7aacb` passed, SHA-256 of the genuine
+Node Job receipt `BE1DBF26A1B703F088A1E081BA48BF18ACBF7D0B3BEA0176A7DD2AEABB15D6EA`.
+The affected canonical `coroutines` spec passed independently on
+`82a14d9757153ce82757c3cdfd4cf6acbabdedab` (tree
+`291862edbcbcbc0565ab58b38258c57e0c7bd127`), genuine Job receipt
+`F186F04A78AB62A9A5EF4FF964680A7624E81B70EBD07B5347D2B43E35C9670F`.
+Only the three previously recorded local VM unit probes are runtime
+evidence here. No new standalone CLI race or growing enqueue proof is claimed.

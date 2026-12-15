@@ -32,3 +32,43 @@ frame:2:133:130:255:128
 ```
 
 These are normal result branches on caller-owned inert memory only. This does not change or certify general MemView borrow rules, network, OS file behavior, large-buffer allocation accounting, or other targets.
+
+## W73 integrated verification
+
+One frozen Windows x64 CLI from `73302f07f9cad83373cb2992393fb5e0e5166cae`
+ran the source fixture, made a real ABI 2, ran that same no-source
+archive and built and ran a real plugin-free Win64 PE. All three
+stdout streams are exactly 24 LF lines/473 bytes with independent
+SHA-256 `0E889F7D71D892D10A71B1E5707CB18D0DF7756E921778D57D771A235F8CA172`.
+The original stock_delta source control still prints its established
+two lines/39 bytes. The healthy fixture checks that data beyond the
+logical header cannot finish a field, existing terminal-byte errors
+are still distinguished, and an independently owned frame survives
+reuse of source buffers.
+
+Source/pack initially ran once and passed. The verification stopped
+because the ABI 2 oracle omitted Simd from the expected required list.
+The exact embedded binary library already defines copy paths with
+Simd.Load and Simd.Store; the checker collects capabilities from the
+whole checked package rather than only code reached by this fixture.
+The original ABI 2 archive SHA-256
+`3999DB912F29DA2A46F3EDFA42CA6A104EA14EA9C8434A005E3266C222F9AE76`
+has exactly three original modules, three checked package edges,
+required `binary, framing, Simd`, and the default empty policy.
+Independent byte and edge checks verified that exact archive. The
+four previously unstarted verifications then used the same frozen
+CLI and unchanged archive, with no re-pack or source rerun; no claim
+that the healthy input executed a SIMD copy.
+
+Actual AMD64 PE SHA-256
+`99621F65B2D8B1F79C34F0EF1273828D7BB7E3F8161181E4C680083C6532A41A`;
+continuation functional receipt
+`87CC6B8AFCCF698CF9ED779C69611CC1C0C5D63D7899264E31684FB0953C0954`
+and sealed receipt listing
+`CF89ACF06843EAF05F646588973B47F78973AD3E066353328D8E079D24079ABE`.
+The dedicated strict check passed in that continuation and canonical
+stdlib-bytes passed independently on the docs tree.
+
+All underlying jobs reached both EOFs and zero owned processes
+naturally. This does not certify external files or networking,
+general borrowing, or other platforms.

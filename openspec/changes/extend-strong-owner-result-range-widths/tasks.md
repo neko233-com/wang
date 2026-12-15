@@ -5,6 +5,6 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Run the affected checked admission and Win64 CLIF tests.
-- [ ] 2.2 Compare exact source, source-free cold ABI2 and actual self-linked Win64 output.
-- [ ] 2.3 Validate the changed OpenSpec contract.
+- [x] 2.1 Run the affected checked admission and Win64 CLIF tests.
+- [x] 2.2 Compare exact source, source-free cold ABI2 and actual self-linked Win64 output.
+- [x] 2.3 Validate the changed OpenSpec contract.

@@ -6,6 +6,6 @@
 
 ## 2. Evidence
 
-- [ ] Run the three scoped Core checks and one AMD64 compiler-level structural unit.
-- [ ] Check the healthy word kernel in source VM, source-free ABI 2 and a new default Win64 PE.
-- [ ] Run the dedicated strict check and record the results without broader claims.
+- [x] Run the three scoped Core checks and one AMD64 compiler-level structural unit.
+- [x] Check the healthy word kernel in source VM, source-free ABI 2 and a new default Win64 PE.
+- [x] Run the dedicated strict check and record the results without broader claims.

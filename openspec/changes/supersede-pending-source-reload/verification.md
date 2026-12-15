@@ -24,3 +24,15 @@ Two tests passed (13 filtered out). No other tests or spec validators ran.
 | Artifact receipt | `3598B1DC4D0FAA504FFF91CE1B313175DCFF632D76D62E78CB8A4B4DA2D87C29` |
 
 Only the positively observed source-watch mailbox case was verified. It does not revoke any installation already taken by the VM, promise knowledge of unseen writes, or establish ABI2/native/host/cross-platform reload parity.
+
+## W73 integrated verification
+
+The dedicated change passed strict validation on `605cda5d`:
+genuine Job SHA-256
+`41CB74CA317C6855933F6F65AF7285245A55EED57D36224F6DF32F613439A27C`.
+The same affected canonical spec passed at the integration docs tree
+`82a14d9757153ce82757c3cdfd4cf6acbabdedab` (tree
+`291862edbcbcbc0565ab58b38258c57e0c7bd127`), genuine Job
+`F37C1B7D190A3F974270A7BA6ADB929324B48AE7D44F9387444A51711685497D`.
+The existing exact two-test record remains the actual live watcher
+proof; the final unified CLI was not used to repeat that scenario.

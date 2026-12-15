@@ -56,3 +56,26 @@ Measured source 2a4a54b98cb8f9822c854f04c3ad9ab6149f37a8, tree 5f0c7454fb86fc709
 The baseline compile used no host CPU feature discovery. The compiler's allocated MachInst output proved packed logic, including PAND, PANDN and POR for independent arbitrary-bit selection. Each actual shift was marked in the verified CLIF and its dedicated emitted byte range proved a full 66 0F 72 register instruction, ModRM /6, /2 or /4 and immediate 31. This is not byte-pattern scanning, a claim about exact encoding of all logic, spill behavior or performance.
 
 No rejected Wang, healthy application, linker execution, old test replay or OpenSpec validator ran in this phase. The five healthy shared CLI steps and dedicated strict check are pending. No broad P0, dynamic shift, Hosted, other architecture or annotation support is implied.
+
+## W73 integrated verification
+
+On the frozen default Windows CLI built from `73302f07f9cad83373cb2992393fb5e0e5166cae`
+(tree `a762f00df36daea95988bef8e3c6b92f0c5b6863`), five scoped positive
+steps and the dedicated strict check passed. The original source,
+its real ABI 2 archive in a clean source-free directory, and an
+actual new Win64 AMD64 PE agreed at 30 LF lines/179 bytes
+(SHA-256 `F5026E2A354F2ED40DAA2509F87696FA6387F509113D5C2643633A551354DB43`).
+The archive needs exactly Simd and no linked archives, with one
+original module. Its cold run emitted only the normal install notice.
+The self-linked 9,216-byte PE does not rely on plugins or an
+external linker and has only a kernel32 import, no delay imports.
+
+- Archive: `22D6499540F45125AC2FE9747CC69498FD7DB01737069480D5068A7F68F04EB1`.
+- Genuine AMD64 COFF: `0DD0CE9764E4FD96D96EE9A10D19761C4CAA70DEA2DCA0DFB9FB5120B6B84028`.
+- Actual PE: `262B71B1E017A4B3FA287ABBC3DE82EB99AE3948F6B2225B143141B74844AF5D`.
+- Scoped consumer receipt: `6DD873A85FB1E8B16A88681ECF38F16CD4A1C0E871E57132D7D33EA38668A53A`.
+- Dedicated validation index: `AD91998CBE7A5BF89F226C8C045179FE421DFFC4A404D70559872B7CE3DC8D21`.
+
+All six jobs had authentic exit 0, dual EOF and natural zero
+remaining members. No claim of other architectures, whole-lane
+Select changes or general dynamic shifts.
