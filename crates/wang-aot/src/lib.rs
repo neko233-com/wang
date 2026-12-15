@@ -3664,6 +3664,13 @@ impl<'a> AotCompiler<'a> {
                         let value = self.expr(builder, state, arg)?;
                         let wide = match (ty == Type::Bool, builder.func.dfg.value_type(value)) {
                             (true, types::I8) => builder.ins().uextend(types::I64, value),
+                            (true, types::I64) => {
+                                // An already checked Bool may be returned by the runtime in a word.
+                                // Normalize before applying the case mask; do not use its low bit
+                                // as a predicate or extend the set of admitted payload types.
+                                let flag = builder.ins().icmp_imm_s(IntCC::NotEqual, value, 0);
+                                builder.ins().uextend(types::I64, flag)
+                            }
                             (false, types::I64) => value,
                             _ => return Err("invalid checked named enum payload register".into()),
                         };
@@ -7454,6 +7461,25 @@ mod tests {
         assert_eq!(body.dfg.insts[jump].opcode(), Opcode::Jump);
         let exit = destinations(jump)[0].block(&body.dfg.value_lists);
         assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return);
+    }
+
+    #[test]
+    fn native_named_enum_runtime_bool_emits_coff() {
+        use cranelift_object::object::{self, Object, ObjectSymbol};
+
+        let build = in_memory_build(include_str!(
+            "../../../tests/fixtures/named-enum-runtime-bool.wang"
+        ));
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(file.format(), object::BinaryFormat::Coff);
+        assert_eq!(file.architecture(), object::Architecture::X86_64);
+        assert!(file.symbols().any(|symbol| {
+            symbol.is_undefined() && symbol.name().ok() == Some("wang_str_starts")
+        }));
     }
 
     #[test]
