@@ -1214,13 +1214,13 @@ impl Checker {
             };
             if decl.is_value
                 && !ty.is_error()
-                && !matches!(&ty, Type::Int(IntTy::I32) | Type::UInt(UIntTy::U32 | UIntTy::U64)
+                && !matches!(&ty, Type::Int(IntTy::I32 | IntTy::I64) | Type::UInt(UIntTy::U32 | UIntTy::U64)
                     | Type::Float(FloatTy::F32) | Type::FixedFieldArray(_))
                 && !self.is_record(&ty)
                 && !crate::layout::arc_i64(&ty)
             {
                 self.error_code(module, field.span, "E_VALUE_LAYOUT",
-                    "value struct fields require int32, uint32, float32, uint64, a POD struct or an inline array of those, except for a checked local Arc member");
+                    "value struct fields require int32, int64, uint32, float32, uint64, a POD struct or an inline array of those, except for a checked local Arc member");
             } else if !decl.is_value && self.is_record(&ty) {
                 self.error(module, field.span, "class fields cannot contain a value struct");
             }
