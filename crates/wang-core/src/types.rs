@@ -417,6 +417,8 @@ pub enum Type {
     FixedFieldArray(FixedFieldArray),
     /// Identity for one private, scoped packed place, not a generic List.
     PackedFloat32List,
+    /// A protected local range of one packed owner; has no value carrier.
+    PackedFloat32Read,
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Set(Box<Type>),
@@ -634,6 +636,7 @@ impl Type {
                 "fixed-array<{},{}>", shape.element.ty().key(), shape.count()
             ),
             PackedFloat32List => "packed-list<float32>".into(),
+            PackedFloat32Read => "packed-read<float32>".into(),
             List(t) => unary("list", t),
             Set(t) => unary("set", t),
             Queue(t) => unary("queue", t),
@@ -702,6 +705,7 @@ impl fmt::Display for Type {
             Type::Array(inner) => write!(f, "[{}]", inner),
             Type::FixedFieldArray(shape) => write!(f, "[{}; {}]", shape.element.ty(), shape.count()),
             Type::PackedFloat32List => write!(f, "PackedList<float32>"),
+            Type::PackedFloat32Read => write!(f, "PackedRead<float32>"),
             Type::List(inner) => write!(f, "List<{}>", inner),
             Type::Map(key, value) => write!(f, "Map<{}, {}>", key, value),
             Type::Set(inner) => write!(f, "Set<{}>", inner),

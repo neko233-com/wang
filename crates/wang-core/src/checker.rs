@@ -6,6 +6,7 @@ mod initialization_order;
 mod inline_array;
 mod packed_local;
 mod packed_list;
+mod packed_read;
 mod payload_enum;
 mod patterns;
 mod generic_class;
@@ -592,6 +593,8 @@ pub(crate) fn check_with_watch_bodies(
         packed_records: Default::default(),
         packed_lists: Default::default(),
         packed_function: None,
+        packed_region: None,
+        packed_borrow: None,
         payload_function: false,
         payload_non_file_modules,
         packed_declared: false,
@@ -767,6 +770,8 @@ struct Checker {
     packed_records: crate::ir::PackedRecords,
     packed_lists: crate::ir::PackedLists,
     packed_function: Option<String>,
+    packed_region: Option<Span>,
+    packed_borrow: Option<ExprId>,
     payload_function: bool,
     payload_non_file_modules: HashSet<usize>,
     packed_declared: bool,
@@ -2108,12 +2113,16 @@ impl Checker {
     // ------------------------------------------------------------------
 
     fn check_block(&mut self, block: &Block, new_scope: bool) {
+        let prior_region = self.packed_region.replace(block.span);
+        let prior_borrow = self.packed_borrow;
         if new_scope {
             self.scopes.push(HashMap::new());
         }
         for stmt in &block.stmts {
             self.check_stmt(stmt);
         }
+        self.packed_region = prior_region;
+        self.packed_borrow = prior_borrow;
         if new_scope {
             self.scopes.pop();
         }
@@ -2144,6 +2153,9 @@ impl Checker {
                 init,
                 span,
             } => {
+                if self.check_packed_read_place(name, *mutable, ty.as_ref(), init, *span) {
+                    return;
+                }
                 if self.check_list_place(name, *mutable, ty.as_ref(), init, *span) {
                     return;
                 }
@@ -3632,6 +3644,9 @@ impl Checker {
     // ------------------------------------------------------------------
 
     fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Type>) -> Type {
+        if let Some(result) = self.check_packed_read_call(call, callee, args) {
+            return result;
+        }
         if let Some(result) = self.check_list_operation(call, callee, args) {
             return result;
         }

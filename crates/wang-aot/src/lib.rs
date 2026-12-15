@@ -346,7 +346,8 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Int32x4 => ClTy::I32x4,
         Type::Float32x4 => ClTy::F32x4,
         Type::FixedFieldArray(_) => return Err("inline arrays have no standalone ABI slot".into()),
-        Type::PackedFloat32List => return Err("packed lists have no standalone ABI slot".into()),
+        Type::PackedFloat32List | Type::PackedFloat32Read =>
+            return Err("packed lists and read spans have no standalone ABI slot".into()),
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) | Type::PayloadEnum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
         Type::Str | Type::Ptr => ClTy::I64,
@@ -962,6 +963,7 @@ struct FnState {
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
     packed_local: Option<(u32, cranelift_codegen::ir::StackSlot, wang_core::ir::PackedRecordLayout)>,
+    packed_read: Option<packed_list::Read>,
     /// Fresh string results (text expressions and non-destructive addition)
     /// created during this statement. A consuming copy or a proven final
     /// scalar read can claim a matching value once.
@@ -993,6 +995,7 @@ impl FnState {
             fallible_task_frame: false,
             ready_await: None,
             packed_local: None,
+            packed_read: None,
             temps: HashSet::new(),
             literal_strings: HashSet::new(),
             integer_literals: HashMap::new(),
@@ -1903,6 +1906,7 @@ impl<'a> AotCompiler<'a> {
         block: &Body,
     ) -> Result<(), String> {
         let start = state.drops.len();
+        let prior_read = state.packed_read;
         for instruction in block.executable_prefix() {
             if is_terminated(builder) {
                 break;
@@ -1912,6 +1916,7 @@ impl<'a> AotCompiler<'a> {
         }
         if !is_terminated(builder) { self.cleanup(builder, state, start); }
         state.drops.truncate(start);
+        state.packed_read = prior_read;
         Ok(())
     }
 
@@ -2609,6 +2614,9 @@ impl<'a> AotCompiler<'a> {
                     return self.bind_local_strong(builder, state, name, init);
                 }
                 if let Some(module) = state.source_module {
+                    if let Some(plan) = wang_core::ir::packed_read_binding(self.program, module, init)? {
+                        return self.bind_packed_read(builder, state, plan);
+                    }
                     if let Some(plan) = wang_core::ir::packed_binding(self.program, module, init)? {
                         return self.bind_packed_list(builder, state, plan);
                     }
@@ -3526,6 +3534,9 @@ impl<'a> AotCompiler<'a> {
         call_expr: &Expr,
     ) -> Result<Value, String> {
         if let Some(module) = state.source_module {
+            if let Some(plan) = wang_core::ir::packed_read_call(self.program, module, call_expr)? {
+                return self.packed_read_call(builder, state, plan);
+            }
             if let Some(plan) = wang_core::ir::packed_call(self.program, module, call_expr)? {
                 return self.packed_list_call(builder, state, plan);
             }

@@ -12,7 +12,7 @@ fn list_args(ty: &TypeRef) -> Option<&[TypeRef]> {
 }
 
 impl Checker {
-    fn list_place(&self, e: &Expr) -> Option<ExprId> {
+    pub(super) fn list_place(&self, e: &Expr) -> Option<ExprId> {
         self.packed_binding(e).filter(|id| self.packed_lists.bindings.contains_key(id))
     }
 
@@ -103,6 +103,9 @@ impl Checker {
                 "packed lists only support Len, Capacity, Get, Set and TryPush");
             return Some(Type::Error);
         };
+        if self.forbid_packed_loan_write(binding, op, call.span) {
+            return Some(Type::Error);
+        }
         let (params, output) = op.signature();
         if args.len() != params.len() {
             self.error_code(m, call.span, "E_PACKED_LIST_ARGUMENTS",

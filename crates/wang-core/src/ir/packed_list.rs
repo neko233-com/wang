@@ -95,10 +95,12 @@ pub(crate) struct PackedLists {
     pub owners: BTreeMap<ExprId, PackedOwner>,
     pub bindings: HashMap<ExprId, ExprId>,
     pub methods: HashMap<ExprId, PackedUse>,
+    pub views: HashMap<ExprId, super::PackedView>,
+    pub reads: HashMap<ExprId, super::PackedReadSite>,
 }
 
 impl PackedLists {
-    fn body<'p>(&self, project: &'p CheckedProject, module: usize, key: ExprId)
+    pub(super) fn body<'p>(&self, project: &'p CheckedProject, module: usize, key: ExprId)
         -> Option<&'p super::Body>
     {
         let owner = self.owners.get(&key)?;

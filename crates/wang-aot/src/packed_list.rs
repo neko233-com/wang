@@ -2,7 +2,16 @@
 //! the cleanup stack: aliases share its identity, never a cached data pointer.
 use super::*;
 use cranelift_codegen::ir::TrapCode;
-use wang_core::ir::{PackedBinding, PackedCall, PackedF32, PackedOp, PACKED_CAP_ERROR, PACKED_ROW_ERROR};
+use wang_core::ir::{PackedBinding, PackedCall, PackedF32, PackedOp, PackedReadBinding, PackedReadCall,
+    PackedReadOp, PACKED_CAP_ERROR, PACKED_READ_BOUNDS, PACKED_READ_INDEX, PACKED_ROW_ERROR};
+
+#[derive(Clone, Copy)]
+pub(super) struct Read {
+    owner: u32,
+    view: u32,
+    start: Value,
+    count: Value,
+}
 
 // Share the existing Math.Float32{To,From}Bits numeric contract, not the raw
 // Bytes convention. In particular, both zero signs pass through unchanged.
@@ -90,6 +99,81 @@ impl AotCompiler<'_> {
         Ok(())
     }
 
+    fn packed_storage(
+        &mut self, builder: &mut FunctionBuilder, state: &FnState, handle: Value,
+    ) -> Result<(Value, Value, Value), String> {
+        let data = builder.ins().load(types::I64, MemFlagsData::new(), handle, 0);
+        let len = builder.ins().load(types::I64, MemFlagsData::new(), handle, 8);
+        let bytes = builder.ins().iadd_imm_s(len, -PackedF32::HEADER);
+        let shift = builder.ins().iconst(types::I64, PackedF32::WIDTH.trailing_zeros() as i64);
+        let cap = builder.ins().ushr(bytes, shift);
+        let outside = builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, cap, PackedF32::MAX);
+        let remainder = builder.ins().band_imm_s(bytes, PackedF32::WIDTH - 1);
+        let partial = builder.ins().icmp_imm_s(IntCC::NotEqual, remainder, 0);
+        let missing = builder.ins().icmp_imm_s(IntCC::Equal, data, 0);
+        let invalid = builder.ins().bor(outside, partial);
+        let invalid = builder.ins().bor(invalid, missing);
+        self.packed_guard(builder, state, invalid, PACKED_CAP_ERROR)?;
+        let word = builder.ins().load(types::I32, MemFlagsData::new(), data, 0);
+        let count = builder.ins().uextend(types::I64, word);
+        let too_many = builder.ins().icmp(IntCC::UnsignedGreaterThan, count, cap);
+        self.packed_guard(builder, state, too_many, PACKED_CAP_ERROR)?;
+        Ok((data, count, cap))
+    }
+
+    pub(super) fn bind_packed_read(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedReadBinding<'_>,
+    ) -> Result<(), String> {
+        if state.fallible_task_frame || state.packed_read.is_some() {
+            return Err("packed read span requires an available checked synchronous owner".into());
+        }
+        let start = self.expr(builder, state, plan.start)?;
+        let count = self.expr(builder, state, plan.count)?;
+        if builder.func.dfg.value_type(start) != types::I64 || builder.func.dfg.value_type(count) != types::I64 {
+            return Err("invalid checked packed read operands".into());
+        }
+        let handle = owner_handle(state, plan.owner)?;
+        let (_, len, _) = self.packed_storage(builder, state, handle)?;
+        // Each unsigned test rejects negative values too. The subtraction is
+        // performed only after the first range check; no start + count test.
+        let outside = builder.ins().icmp(IntCC::UnsignedGreaterThan, start, len);
+        self.packed_guard(builder, state, outside, PACKED_READ_BOUNDS)?;
+        let remaining = builder.ins().isub(len, start);
+        let outside = builder.ins().icmp(IntCC::UnsignedGreaterThan, count, remaining);
+        self.packed_guard(builder, state, outside, PACKED_READ_BOUNDS)?;
+        state.packed_read = Some(Read { owner: plan.owner, view: plan.view, start, count });
+        Ok(())
+    }
+
+    pub(super) fn packed_read_call(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedReadCall<'_>,
+    ) -> Result<Value, String> {
+        let args = self.eval_args(builder, state, plan.args)?;
+        let read = state.packed_read.filter(|read| read.owner == plan.owner && read.view == plan.view)
+            .ok_or("expired checked packed read span")?;
+        match (plan.op, args.as_slice()) {
+            (PackedReadOp::Len, []) => Ok(read.count),
+            (PackedReadOp::Get, [index]) => {
+                if builder.func.dfg.value_type(*index) != types::I64 {
+                    return Err("packed read index must have the signed integer carrier".into());
+                }
+                let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, *index, read.count);
+                self.packed_guard(builder, state, outside, PACKED_READ_INDEX)?;
+                let absolute = builder.ins().iadd(read.start, *index);
+                // Reload the owner's current backing after evaluating index.
+                // No view stores a raw pointer, not even across another call.
+                let handle = owner_handle(state, plan.owner)?;
+                let (data, len, _) = self.packed_storage(builder, state, handle)?;
+                let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, absolute, len);
+                self.packed_guard(builder, state, outside, PACKED_READ_INDEX)?;
+                let address = lane_address(builder, data, absolute);
+                let bits = builder.ins().load(types::I32, MemFlagsData::new(), address, 0);
+                Ok(unpack_f32(builder, bits))
+            }
+            _ => Err("invalid checked packed read method".into()),
+        }
+    }
+
     pub(super) fn packed_list_call(
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedCall<'_>,
     ) -> Result<Value, String> {
@@ -108,22 +192,12 @@ impl AotCompiler<'_> {
         // Operands may call back into this owner. Load both fields *after*
         // evaluating them. Only op0 and grow can set len = 4 + 4 * capacity,
         // and only a committed TryPush increments the initially zero prefix.
-        let data = builder.ins().load(types::I64, MemFlagsData::new(), handle, 0);
-        let len = builder.ins().load(types::I64, MemFlagsData::new(), handle, 8);
-        let bytes = builder.ins().iadd_imm_s(len, -PackedF32::HEADER);
-        let shift = builder.ins().iconst(types::I64, PackedF32::WIDTH.trailing_zeros() as i64);
-        let cap = builder.ins().ushr(bytes, shift);
-        let outside = builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, cap, PackedF32::MAX);
-        let remainder = builder.ins().band_imm_s(bytes, PackedF32::WIDTH - 1);
-        let partial = builder.ins().icmp_imm_s(IntCC::NotEqual, remainder, 0);
-        let missing = builder.ins().icmp_imm_s(IntCC::Equal, data, 0);
-        let invalid = builder.ins().bor(outside, partial);
-        let invalid = builder.ins().bor(invalid, missing);
-        self.packed_guard(builder, state, invalid, PACKED_CAP_ERROR)?;
-        let word = builder.ins().load(types::I32, MemFlagsData::new(), data, 0);
-        let count = builder.ins().uextend(types::I64, word);
-        let too_many = builder.ins().icmp(IntCC::UnsignedGreaterThan, count, cap);
-        self.packed_guard(builder, state, too_many, PACKED_CAP_ERROR)?;
+        if state.packed_read.is_some_and(|read| read.owner == plan.owner)
+            && matches!(plan.op, PackedOp::Set | PackedOp::TryPush)
+        {
+            return Err("packed read span still live".into());
+        }
+        let (data, count, cap) = self.packed_storage(builder, state, handle)?;
         match plan.op {
             PackedOp::Len => Ok(count),
             PackedOp::Capacity => Ok(cap),

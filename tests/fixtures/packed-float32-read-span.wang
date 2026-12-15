@@ -1,0 +1,68 @@
+fn bound_once(trace: List<int32>, stage: int32, value: int32) -> int32 {
+    trace.Push(stage);
+    return value;
+}
+
+fn independent(value: float32) -> float32 {
+    let scratch: PackedList<float32> = List.NewPackedFloat32(0);
+    Assert(scratch.TryPush(value));
+    {
+        let span: PackedRead<float32> = scratch.ReadSpan(0, 1);
+        return span.Get(0);
+    }
+}
+
+fn main() {
+    let samples: PackedList<float32> = List.NewPackedFloat32(8);
+    let alias = samples;
+    Assert(samples.TryPush(2.0));
+    Assert(samples.TryPush(Math.Float32FromBits(2147483648)));
+    Assert(samples.TryPush(Math.Float32FromBits(1)));
+    Assert(samples.TryPush(Math.Float32FromBits(4290847557)));
+    Assert(samples.TryPush(4.0));
+    Assert(samples.TryPush(5.0));
+    Assert(samples.TryPush(6.0));
+    Assert(samples.TryPush(7.0));
+    let trace: List<int32> = List.New();
+    var saved: float32 = 0.0;
+    {
+        let span: PackedRead<float32> = alias.ReadSpan(bound_once(trace, 1, 1), bound_once(trace, 2, 3));
+        Io.Println(span.Len());
+        var i: int32 = 0;
+        while (i < span.Len()) {
+            Io.Println(Math.Float32ToBits(span.Get(i)));
+            i += 1;
+        }
+        saved = independent(span.Get(0));
+        Io.Println(samples.Len());
+        Io.Println(samples.Capacity());
+    }
+    {
+        let empty: PackedRead<float32> = samples.ReadSpan(samples.Len(), 0);
+        Io.Println(empty.Len());
+    }
+    alias.Set(1, -3.5);
+    Assert(alias.TryPush(saved));
+    Io.Println(samples.Len());
+    Io.Println(samples.Capacity());
+    Io.Println(Math.Float32ToBits(samples.Get(1)));
+    var step: int32 = 0;
+    while (step < 3) {
+        step += 1;
+        let last: PackedRead<float32> = alias.ReadSpan(8, 1);
+        if (step == 1) {
+            continue;
+        }
+        Io.Println(Math.Float32ToBits(last.Get(0)));
+        break;
+    }
+    Assert(alias.TryPush(9.5));
+    {
+        let grown: PackedRead<float32> = samples.ReadSpan(8, 2);
+        Io.Println(grown.Len());
+        Io.Println(Math.Float32ToBits(grown.Get(0)));
+        Io.Println(Math.Float32ToBits(grown.Get(1)));
+    }
+    Io.Println(trace.Get(0));
+    Io.Println(trace.Get(1));
+}
