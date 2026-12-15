@@ -27,7 +27,8 @@ pub(super) fn run_archive(path: &Path, args: Vec<String>) {
         // The opener returns one string, not structured source locations.
         let package = wang_core::wanglib::open(path)
             .map_err(|message| vec![Diagnostic::error_plain(message)])?;
-        Vm::<StdHost>::run_fresh_cli(package.program, None, args).map_err(fresh_diagnostics)
+        let allowed = package.runtime_capability_ceiling();
+        Vm::<StdHost>::run_fresh_cli(package.program, allowed.as_ref(), args).map_err(fresh_diagnostics)
     };
     finish(result(), "archive run failed");
 }
