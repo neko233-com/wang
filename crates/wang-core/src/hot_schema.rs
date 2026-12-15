@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{AnnoArg, AnnoValue, Annotation};
 use crate::checker::{CheckedProject, StructDef};
-use crate::interp::hot_module;
 use crate::record::RecordWire;
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
+
+mod identity;
 
 const SCHEMA: &str = "WangSchema";
 const RECORD: &str = "WangRecord";
@@ -387,6 +388,7 @@ pub(crate) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
 
 #[derive(Default)]
 pub(crate) struct Reload<'a> {
+    pub(crate) modules: identity::Identity<'a>,
     /// Presence means this is not a legacy name-matched class.
     pub(crate) by_class: BTreeMap<&'a str, FieldMapping<'a>>,
 }
@@ -450,20 +452,20 @@ pub(crate) fn preflight<'a>(
     previous: &'a CheckedProject,
     next: &'a CheckedProject,
 ) -> Result<Reload<'a>, Diagnostic> {
-    let key = |project: &'a CheckedProject, def: &'a StructDef| {
-        (hot_module(project, def.module), def.name.as_str())
+    let mut reload = Reload {
+        modules: identity::Identity::pair(previous, next),
+        ..Reload::default()
     };
     let entries: BTreeMap<_, _> = next
         .structs
         .values()
-        .map(|def| (key(next, def), def))
+        .map(|def| ((reload.modules.new[def.module], def.name.as_str()), def))
         .collect();
     let old_entries: BTreeMap<_, _> = previous
         .structs
         .values()
-        .map(|def| (key(previous, def), def))
+        .map(|def| ((reload.modules.old[def.module], def.name.as_str()), def))
         .collect();
-    let mut reload = Reload::default();
     for (identity, from) in old_entries {
         let from_schema = read(from)
             .map_err(|(span, message)| diag(previous, from.module, span, INCOMPATIBLE, message))?;
@@ -515,5 +517,6 @@ pub(crate) fn preflight<'a>(
         };
         reload.by_class.insert(to.key.as_str(), mapping);
     }
+    reload.modules.check_retained(previous)?;
     Ok(reload)
 }

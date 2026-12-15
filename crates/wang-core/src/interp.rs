@@ -901,12 +901,14 @@ impl<H: Host> Vm<H> {
             let mut migration = HotMigration::new(previous, &project, schemas);
             let mut sources = HashMap::new();
             for global in previous.globals_in_initialization_order().filter(|g| g.hot) {
-                sources.insert((hot_module(previous, global.module), global.name.as_str()), global);
+                let owner = migration.schemas.modules.old[global.module];
+                sources.insert((owner, global.name.as_str()), global);
             }
             // Migration stops at the first conflict. Use the same candidate
             // order as cold initialization, not the globals lookup table.
             for global in project.globals_in_initialization_order().filter(|g| g.hot) {
-                let identity = (hot_module(&project, global.module), global.name.as_str());
+                let owner = migration.schemas.modules.new[global.module];
+                let identity = (owner, global.name.as_str());
                 let Some(prior) = sources.get(&identity) else { continue };
                 let Some(value) = self.globals.get(&prior.key) else { continue };
                 let migrated = migration
@@ -2936,12 +2938,6 @@ fn default_value(ty: &Type) -> Value {
     }
 }
 
-// The entry module is a role: a v2 archive can rename its main file. Other
-// modules keep the checked source path, never a transient mN index.
-pub(crate) fn hot_module(project: &CheckedProject, module: usize) -> Option<&str> {
-    (module != project.entry).then(|| project.modules[module].path.as_str())
-}
-
 const MAX_HOT_DEPTH: usize = 32;
 const MAX_HOT_DEFAULTS: usize = 65_536;
 
@@ -2990,8 +2986,7 @@ impl<'a> HotMigration<'a> {
                 if let (Some(from), Some(to)) = (self.previous.enums.get(a), self.next.enums.get(b))
                 {
                     if from.name == to.name
-                        && hot_module(self.previous, from.module)
-                            == hot_module(self.next, to.module)
+                        && self.schemas.modules.old[from.module] == self.schemas.modules.new[to.module]
                         && from
                             .variants
                             .iter()
@@ -3194,7 +3189,7 @@ impl<'a> HotMigration<'a> {
         let def = self.next.structs.get(key).ok_or_else(incompatible)?;
         if def.is_value
             || from.name != def.name
-            || hot_module(self.previous, from.module) != hot_module(self.next, def.module)
+            || self.schemas.modules.old[from.module] != self.schemas.modules.new[def.module]
         {
             return Err(incompatible());
         }

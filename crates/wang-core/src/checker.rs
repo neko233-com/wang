@@ -125,6 +125,9 @@ pub struct CheckedModule {
     pub source: Arc<SourceFile>,
     pub aliases: HashMap<String, usize>,
     pub(crate) source_file_aliases: HashSet<String>,
+    /// A virtual link collided with another import on the same local alias.
+    /// Preserve the lossy resolution for ordinary loads, not as a hot owner proof.
+    pub(crate) ambiguous_link_target: bool,
     /// Declared package name and resolved module ID, in source order.
     /// File imports are not package capabilities, even if the stems coincide.
     pub package_imports: Vec<(String, usize)>,
@@ -1763,6 +1766,7 @@ impl Checker {
                 source: m.source.clone(),
                 aliases: m.aliases.clone(),
                 source_file_aliases: m.source_file_aliases.clone(),
+                ambiguous_link_target: false,
                 package_imports: m.ast.items.iter().filter_map(|item| {
                     let Item::Import(import) = item else { return None };
                     let ImportPath::Package(name) = &import.path else { return None };
