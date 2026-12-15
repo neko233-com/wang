@@ -5,4 +5,6 @@
 
 ## 2. Windows proof
 
-- [ ] Verify exactly one same-stock native Windows CLI query against the two-member fixture, independent route/hash oracle, and unchanged owned files and directories.
+- [x] Verify exactly one same-stock native Windows CLI query against the two-member fixture, independent route/hash oracle, and unchanged owned files and directories.
+
+See the [W82 local evidence](../../../docs/windows-w82-validation.md) for exact measured scope and receipts.

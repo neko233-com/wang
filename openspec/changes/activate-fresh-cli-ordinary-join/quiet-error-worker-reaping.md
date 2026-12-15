@@ -1,4 +1,4 @@
-## Pending fresh CLI quiet-error worker reaping proof
+## Verified fresh CLI quiet-error worker reaping
 
 After the checked Windows fresh root exits with an error, its existing close
 scope must first reach Quiet. That means its own reservations, bodies,
@@ -11,7 +11,7 @@ original diagnostic remains exactly the returned diagnostic. No new wait
 for tasks or services is added. Timeout, service, attached, and no-proof
 paths keep the previous behavior. Success uses the prior path unchanged.
 
-Pending targeted Windows x64 MSVC wang-core test:
+Verified targeted Windows x64 MSVC wang-core test:
 interp::root_cli_bridge::tests::quiet_fresh_root_error_joins_its_ordinary_worker_pool.
 The checked program launches one normal cooperative worker with a finite
 worker-only sleep and signals readiness before the deliberate root assertion.
@@ -21,3 +21,5 @@ actual worker-handle joins, a single Cancelled worker terminal and body/final
 retirement, and no owed work. Wall-clock proof is not inferred from the sleep;
 timeouts, timer-service retirement, host/DLL unload, other platforms and
 general P0 task closure are outside this slice.
+
+The selected Windows x64 test on a71ee091 ran once and passed naturally, preserving the original diagnostic and confirming actual worker joins. Job SHA-256 `221A4D030E013281B4277F8EEBFC132475B0C97932D91B0AFE9B008B9178A221`. See the [W82 local record](../../../docs/windows-w82-validation.md) for measurement scope.

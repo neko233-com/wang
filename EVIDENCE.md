@@ -822,6 +822,10 @@
 
 [W81 本机证据](docs/windows-w81-validation.md)按实际工件分别记录：原候选 `75de9cdb` 的 CSV 和枚举三路、只读包图、普通 Join 观察者取消、AOT COFF 和实际 SDK/C 调用；以及 `d036026d` 最小修正后受影响的有符号 int64 定向用例和三路实测。保留原 `E_VALUE_LAYOUT` 失败、独立 SDK C 进程自然退出及首次 MSVC 组非自然清理。仅一个局部 strict。总进度估算 76.15%，Windows 核心 98.00%，完整基础契约仍为 7/25；未做整仓、安装、正式 Windows 或跨平台验收。
 
+### W82 · Foshan / Windows x64
+
+[W82 本机验收](docs/windows-w82-validation.md)记录实际自有 worker 收尾、两项 Rust 局部测试、两份 Wang 三路样例、离线只读计划、托管 checked 初始化及一项局部规范。总进度估算 76.36%，Windows 核心 98.24%，基础契约仍为 7/25。
+
 ## 旧版远景
 
 > 以下完整保存原 2.0 远景文档（Git blob `d139ba6ace38379e403bdaaeb8766d2d3c9c5042`）。其中的目标、编号和勾选是历史资料，不是第二份计划、对外承诺或当前验收指令。
