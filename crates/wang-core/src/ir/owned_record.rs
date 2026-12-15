@@ -17,6 +17,12 @@ pub(crate) struct OwnedRecords {
     reads: HashMap<ExprId, Read>,
 }
 
+impl OwnedRecords {
+    pub(crate) fn has_transfer(&self, id: ExprId) -> bool {
+        self.writes.contains_key(&id)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Write {
     destination: ExprId,

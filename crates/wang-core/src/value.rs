@@ -214,6 +214,15 @@ pub enum LocalRcOption {
 
 const _: () = assert!(std::mem::size_of::<LocalRcOption>() <= std::mem::size_of::<InlineSumValue>());
 
+/// Local-only strong-member carrier. Outside code cannot assemble it.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct OwnedRecord {
+    pub(crate) binding: crate::ast::ExprId,
+    pub(crate) tag: u32,
+    pub(crate) owner: Arc<Mutex<Shared>>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Void,
@@ -229,6 +238,8 @@ pub enum Value {
     /// Inline field bits in declaration order. The checked expression carries
     /// the nominal type; these values never escape to erased or object slots.
     Record([u32; 4]),
+    #[doc(hidden)]
+    OwnedRecord(OwnedRecord),
     UInt(u64),
     Float(f64),
     Str(Rc<str>),
@@ -386,7 +397,7 @@ impl Value {
             Value::Int(_) => "int".to_string(),
             Value::Int32x4(_) => "int32x4".to_string(),
             Value::Float32x4(_) => "float32x4".to_string(),
-            Value::Record(_) => "value struct".to_string(),
+            Value::Record(_) | Value::OwnedRecord(_) => "value struct".to_string(),
             Value::UInt(_) => "uint".to_string(),
             Value::Float(_) => "float64".to_string(),
             Value::Str(_) => "string".to_string(),
@@ -426,7 +437,7 @@ impl Value {
             Value::Int(v) => v.to_string(),
             Value::Int32x4(Int32x4([a, b, c, d])) => format!("int32x4({a}, {b}, {c}, {d})"),
             Value::Float32x4(Float32x4(lanes)) => format!("float32x4({lanes:?})"),
-            Value::Record(_) => "<value struct>".to_string(),
+            Value::Record(_) | Value::OwnedRecord(_) => "<value struct>".to_string(),
             Value::UInt(v) => v.to_string(),
             Value::Float(v) => format_float(*v),
             Value::Str(s) => s.to_string(),
