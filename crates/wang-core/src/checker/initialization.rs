@@ -17,7 +17,10 @@ use super::{CheckedProject, FnDef, GlobalDef, Res, StructDef};
 pub(super) fn requires_initializer(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Enum(_)
+        // An erased slot has no initial value of its own. This is not recursive:
+        // an empty collection of dynamic elements is already a valid value.
+        Type::Any
+            | Type::Enum(_)
             | Type::Struct(_)
             | Type::MemView
             | Type::Channel(_)
