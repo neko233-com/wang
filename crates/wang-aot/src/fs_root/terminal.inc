@@ -296,6 +296,9 @@ static WkTerminalResult wk_terminal_released_join_locked(WkBatch *batch) {
     if (admission == WK_TICKET_ADMITTED) {
         --fs_live_resume;
         --fs_pending_workers;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+        fsrl_hit_locked(FRL_F_PAID);
+#endif
     }
     WkJoinDebt empty = {0};
     *debt = empty;

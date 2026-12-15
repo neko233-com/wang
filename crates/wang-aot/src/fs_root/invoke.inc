@@ -57,6 +57,10 @@ static WkInvocationV1 wk_invoke_join_v1(const WkReceiverV1 *r, WkBorrowV1 ref) {
      * into NO_BODY or transfer the graph. Only the receiver reports the
      * turn's stored first cause and cleanup failures. */
     turn->first = wk_first_status(turn->first, status);
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    if (call.path == WK_V1_AFTER_CLAIM && input == WK_JOIN_TRUE)
+        fsrl_worker_locked(FRL_JOIN_TRUE, ref.stamp);
+#endif
     wk_exec_unlock(wk_graph_key());
 
     /* The checked thunk owns PC/mask validation, cancellation at the
@@ -253,6 +257,9 @@ static WkPhaseV1 wk_run_join_bound(const WkReceiverV1 *r, WkBorrowV1 ref,
     }
     WkStepKind step = path == WK_V1_AFTER_CLAIM
         ? wk_rearm_join_locked(frame, call.action, pending) : WK_STOP;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    fsrl_worker_locked(FRL_R_TAKE, ref.stamp); /* value only; no old T/F */
+#endif
     wk_exec_unlock(wk_graph_key());
 
     /* INVALID always fails, even if concurrent cancellation also won.

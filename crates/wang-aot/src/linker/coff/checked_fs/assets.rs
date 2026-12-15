@@ -1,4 +1,4 @@
-use super::{field, Hash, Pins, Digest, Sha256, ROLES};
+use super::{field, EntryKind, Hash, Pins, Digest, Sha256, ROLES};
 use object::{
     Architecture, BinaryFormat, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind,
     SymbolKind,
@@ -7,6 +7,7 @@ use object::{
 const ENTRY_PREFIX: &str = "wang_fs_root_input_v1_";
 const TYPES_PREFIX: &str = "wang_types_input_v1_";
 const FLAGS: &str = "/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c /DWANG_PRIVATE_FS_ROOT_ENTRY_V1=1 /DWANG_FS_ROOT_INPUT_MARKER=";
+const LEDGER_FLAGS: &str = "/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c /DWANG_PRIVATE_FS_ROOT_ENTRY_V1=1 /DWANG_PRIVATE_FS_ROOT_LEDGER_V1=1 /DWANG_FS_ROOT_LEDGER_INPUT_MARKER=";
 const PREBUILT: [&str; 3] = [
     "BC3581C61A49BEB5E027EC2A8F64155B7A9C465377DEB40617A86959C1AC972E",
     "EE2E15FAC0C93ACA4CDB11E7641E038D3EB4D9EAAB0679E8A1F15B52DC9E6942",
@@ -29,6 +30,7 @@ const ENTRY_INPUTS: &[(&str, &[u8])] = sources![
     "fs_root/receiver.inc", "fs_root/entry.inc", "fs_root/deadline.inc",
     "clock_us.h", "plugin_windows.inc", "fs_root/startup.inc",
 ];
+const LEDGER_ONLY: &[(&str, &[u8])] = sources!["fs_root/ledger.inc"];
 const TYPES_INPUTS: &[(&str, &[u8])] = sources![
     "runtime_types.c", "bytes_runtime.inc", "compress_runtime.inc",
     "json_parse.inc", "ownership_runtime.inc", "server_runtime.inc",
@@ -47,6 +49,20 @@ pub(super) fn entry_marker() -> String {
     field(&mut h, ENTRY_PREFIX.as_bytes());
     field(&mut h, FLAGS.as_bytes());
     marker(h, ENTRY_PREFIX, ENTRY_INPUTS)
+}
+
+// No environment switch. The caller is one of two distinct ignored
+// link-only tests. Keep ordinary ENTRY's 18-file recipe untouched.
+pub(super) fn selected_marker(kind: EntryKind) -> String {
+    if kind == EntryKind::Ordinary { return entry_marker(); }
+    let mut h = Sha256::new();
+    field(&mut h, ENTRY_PREFIX.as_bytes());
+    field(&mut h, LEDGER_FLAGS.as_bytes());
+    for &(name, bytes) in ENTRY_INPUTS {
+        field(&mut h, name.as_bytes());
+        field(&mut h, bytes);
+    }
+    marker(h, ENTRY_PREFIX, LEDGER_ONLY)
 }
 
 fn types_marker() -> Result<String, String> {
@@ -82,7 +98,7 @@ pub(super) fn authenticate(
         }
         bind(h, ROLES[i + 1], bytes);
     }
-    let fs = entry_marker();
+    let fs = selected_marker(pins.kind);
     let ty = types_marker()?;
     field(h, fs.as_bytes());
     field(h, ty.as_bytes());

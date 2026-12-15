@@ -79,12 +79,18 @@ static void wk_root_wait_worker_locked(const FsRootProgramV1 *image, WkU64 gener
         wk_worker_hold_locked(wk_fs_contract());
         return;
     }
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    fsrl_worker_locked(FRL_WORKER_SIGNAL, stamp);
+#endif
     if (!CloseHandle(handle)) {
         wk_worker_hold_locked(wk_fs_last(WK_SITE_CLOSE));
         return;
     }
     wk_worker.handle = 0;
     wk_worker.phase = WK_WORKER_REAPED;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    fsrl_worker_locked(FRL_WORKER_CLOSE, stamp);
+#endif
 }
 
 /* A stopped service retains its own original handle. An event wake,
@@ -139,6 +145,9 @@ static void wk_root_wait_service_locked(const FsRootProgramV1 *image, WkU64 gene
         wk_root_hold_service_locked(wk_fs_contract());
         return;
     }
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    fsrl_timer_locked(FRL_SERVICE_SIGNAL, epoch);
+#endif
     if (!CloseHandle(handle)) {
         wk_root_hold_service_locked(wk_fs_last(WK_SITE_CLOSE));
         return;
@@ -146,6 +155,9 @@ static void wk_root_wait_service_locked(const FsRootProgramV1 *image, WkU64 gene
     fs_deadline_thread = 0;
     wk_timer.thread = 0;
     wk_timer.state = WK_TIMER_REAPED; /* first service fault, if any, is still sticky */
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    fsrl_timer_locked(FRL_SERVICE_CLOSE, epoch);
+#endif
 }
 
 /* Called only by the authority's unique final transition after checking

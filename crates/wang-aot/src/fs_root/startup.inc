@@ -9,10 +9,17 @@
 
 /* Source identity only: a strong, uncalled text symbol, never a grant.
  * The paired linker also pins the independently measured object bytes. */
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+#if !defined(WANG_FS_ROOT_LEDGER_INPUT_MARKER) || defined(WANG_FS_ROOT_INPUT_MARKER)
+#error "observed FS entry requires its own marker and no ordinary marker"
+#endif
+void WANG_FS_ROOT_LEDGER_INPUT_MARKER(void) {}
+#else
 #ifndef WANG_FS_ROOT_INPUT_MARKER
 #error "private FS entry requires the exact source/selector marker"
 #endif
 void WANG_FS_ROOT_INPUT_MARKER(void) {}
+#endif
 
 extern const FsRootProgramV1 wang_fs_root_image_v1;
 
@@ -209,5 +216,8 @@ static fs_i32 fs_root_process_v1(void) {
     fs_i32 code = main(0, (char **)0);
     if (!fs_root_return.closed || code != fs_root_return.code)
         return fs_root_message(fault, sizeof(fault) - 1);
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    if (!code) fsrl_emit();
+#endif
     return code;
 }

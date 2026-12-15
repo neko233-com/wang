@@ -65,6 +65,9 @@ static FsRootAuthorityV1 fs_root_v1;
  * fails with its own timer still live. Never a source-level Cancel site,
  * receiver, allocator object, or substitute for another owner's post. */
 static WkFsCustodyV2 fs_root_abort_post;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+#include "fs_root/ledger.inc"
+#endif
 
 static int fsra_hold_locked(WkStatus cause) {
     if (cause.site == WK_SITE_OK) cause = wk_fs_contract();
@@ -126,6 +129,9 @@ static int fsra_issue_locked(FsRootBodyV1 body, fs_resume_entry resume,
     local->generation = a->generation;
     a->borrow = local;
     a->phase = FR_OPEN;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    fsrl.generation = a->generation;
+#endif
     return 1;
 }
 
@@ -303,6 +309,13 @@ static int fsra_record_join_locked(const FsRootGrantV1 *grant, WkI64 site,
     a->admission = admission;
     a->notice = pending;
     a->f = parked ? FR_PARKED : FR_POST;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    if (admission == WK_TICKET_ADMITTED) {
+        fsrl_hit_locked(FRL_F_ADMIT);
+        fsrl_hit_locked(FRL_N_BEGIN); /* original notice, not a second ticket */
+        if (parked) fsrl_timer_locked(FRL_PARK, a->service);
+    }
+#endif
     return 1;
 }
 
@@ -329,6 +342,9 @@ static int fsra_dispatched_locked(const WkFsCustodyV2 *slot) {
     a->turn = slot->stamp;
     a->notice = &slot->pending;
     a->f = FR_FLIGHT;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    fsrl_worker_locked(FRL_R_DISPATCH, a->turn);
+#endif
     return 1;
 }
 
@@ -502,5 +518,8 @@ static FsRootBalanceV1 fsra_balance_locked(void) {
         wk_timer.rejected || wk_batch_pending(&wk_timer.rejection) ||
         wk_batch_pending(&wk_timer.claim.pending)) return FR_HOLD;
     a->phase = FR_SETTLED_ONCE;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    if (a->returned == FR_BODY_OK) fsrl_snapshot_locked();
+#endif
     return a->returned == FR_BODY_OK ? FR_SETTLED : FR_ABORT_DRAINED;
 }

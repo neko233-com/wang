@@ -31,9 +31,20 @@ fn pin(key: &str) -> Hash {
 #[test]
 #[ignore = "requires the private ENTRY and stack build receipts"]
 fn fs_root_pair_link_checked_source() {
+    link_checked(EntryKind::Ordinary);
+}
+
+#[test]
+#[ignore = "requires observed ENTRY, its own marker, and the stack receipt"]
+fn fs_root_pair_link_observed_source() {
+    link_checked(EntryKind::Ledger);
+}
+
+fn link_checked(kind: EntryKind) {
     let dir = PathBuf::from(env::var_os("WANG_FS_ROOT_TRIAL").expect("missing private input"));
     assert!(dir.is_absolute() && dir.is_dir());
     let pins = Pins {
+        kind,
         entry: pin("WANG_FS_ROOT_TRIAL_FS_SHA"),
         stack: pin("WANG_FS_ROOT_TRIAL_STACK_SHA"),
     };
@@ -48,6 +59,12 @@ fn fs_root_pair_link_checked_source() {
     mismatched.swap(SYNC - 1, LOG - 1);
     let err = assets::authenticate(&pins, mismatched, &mut Sha256::new()).unwrap_err();
     assert_eq!(err, "wrong sync bytes for checked FS");
+    if kind == EntryKind::Ledger {
+        // Even the very same measured object is NOT an ordinary input.
+        let plain = Pins { kind: EntryKind::Ordinary, ..pins };
+        let err = assets::authenticate(&plain, inputs, &mut Sha256::new()).unwrap_err();
+        assert_eq!(err, "unexpected or duplicate checked FS marker/owner");
+    }
     let verified = pair(&source, None, &pins, inputs).expect("checked FS pre-link proof");
     assert!(verified.cache.is_none());
     let ev = &verified.closure;
@@ -55,7 +72,7 @@ fn fs_root_pair_link_checked_source() {
     assert!(ev.externals.contains("ExitProcess"));
     assert!(ev.code_edges.iter().all(|n| ev.entries.contains(n)
         || matches!(n.as_str(), "__chkstk" | "_chkstk")));
-    println!("FS-ENTRY-MARKER={}", assets::entry_marker());
+    println!("FS-ENTRY-MARKER={}", assets::selected_marker(kind));
     println!("FS-GENERATED={:x}", Sha256::digest(&verified.code));
     print!("FS-LINK-INPUT=");
     for b in verified.digest.0 { print!("{b:02x}"); }

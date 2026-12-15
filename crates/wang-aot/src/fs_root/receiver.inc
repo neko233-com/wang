@@ -48,6 +48,9 @@ static fs_dword wk_fs_receive_v2(fs_ptr raw) {
          * Slot storage is not a wait handle and is never consulted again. */
         wk_worker.phase = WK_WORKER_LEFT;
         --wk_fs_outstanding_v2;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+        fsrl_worker_locked(FRL_N_END, issued);
+#endif
         fs_free_unlocked(slot);
         fs_heap_leave();
         return 0;

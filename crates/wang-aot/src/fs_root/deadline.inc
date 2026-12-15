@@ -104,6 +104,9 @@ static WkFsTimerV2 wk_timer_take_locked(const FsRootGrantV1 *grant, WkI64 site,
     (void)wang_deadline_push(&fs_deadlines, &node->native.link);
     out.epoch = wk_timer.epoch;
     out.admission = WK_TICKET_ADMITTED;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    fsrl_timer_locked(FRL_T_ADMIT, out.epoch);
+#endif
     return out;
 }
 
@@ -180,6 +183,9 @@ static int wk_timer_retire_locked(WkU64 epoch, WangDeadline **link) {
      * not a permission to retire it, or evidence of physical service exit. */
     --fs_deadline_active;
     --fs_pending_workers;
+#if defined(WANG_PRIVATE_FS_ROOT_ENTRY_V1) && defined(WANG_PRIVATE_FS_ROOT_LEDGER_V1)
+    fsrl_timer_locked(FRL_T_PAID, epoch);
+#endif
     post->task = 0;
     post->parent = 0;
     post->epoch = 0;
