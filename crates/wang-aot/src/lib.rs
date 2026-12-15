@@ -55,6 +55,8 @@ mod native_case_tests;
 mod fallible_inline_result_tests;
 mod logging;
 mod ordinary_task;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod ordinary_owned_probe;
 mod ordered;
 mod checked_root;
 mod native_cache;
@@ -1165,6 +1167,8 @@ struct AotCompiler<'a> {
     retained_by: BTreeMap<String, RetainedBy>,
     program: &'a CheckedProject,
     checked_leaf_workers: HashSet<&'a str>,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ordinary_owned_probe: Option<ordinary_owned_probe::Probe>,
     root_plan: Option<checked_root::RootPlan>,
     hosted_win64_leaf: bool,
     self_link_win64: bool,
@@ -1321,6 +1325,8 @@ impl<'a> AotCompiler<'a> {
             thunk_ids: HashMap::new(),
             resume_thunk_ids: HashMap::new(),
             fma32_id: None,
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            ordinary_owned_probe: None,
             test_mode,
             test_entries,
         };
@@ -1514,6 +1520,8 @@ impl<'a> AotCompiler<'a> {
                 builder.seal_all_blocks();
                 builder.finalize(self.module.target_config());
             }
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            self.verify_ordinary_owned_worker(&f.key, &ctx.func)?;
             self.module
                 .define_function(func_id, &mut ctx)
                 .map_err(|e| format!("cannot define AOT function `{}`: {:?}", f.key, e))?;
@@ -1523,6 +1531,8 @@ impl<'a> AotCompiler<'a> {
         } else {
             self.emit_main()?;
         }
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        self.verify_ordinary_owned_emitted()?;
         let thunks = std::mem::take(&mut self.thunks);
         let product = self.module.finish();
         let bytes = product
@@ -2370,6 +2380,11 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn drain_workers(&mut self, builder: &mut FunctionBuilder) {
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self.ordinary_owned_probe.is_some() {
+            self.call_runtime(builder, self.runtime.task_drain, &[]);
+            return;
+        }
         // A dropped handle does not detach its task from the process lifetime.
         // Deadlines own scheduler tickets even when no Wang worker was spawned.
         if [
@@ -5451,6 +5466,10 @@ impl<'a> AotCompiler<'a> {
                 "Task.Launch" => TaskLaunch::Ordinary(Some(fn_arg)),
                 _ => TaskLaunch::Ordinary(None),
             };
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if name == "Task.Launch" && self.ordinary_owned_site(call_id) {
+                return self.emit_ordinary_owned_fixture_launch(builder, state, call_id, &key);
+            }
             return self.emit_task_spawn(builder, state, &key, &args[fn_pos + 1..], token, launch);
         }
         if name.starts_with("Compress.") {

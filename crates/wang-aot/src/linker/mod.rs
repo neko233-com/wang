@@ -319,6 +319,71 @@ mod selflink_test {
         );
     }
 
+    /// Independent private ordinary Task image. Linking does not execute it.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires separately pinned private ordinary Task companion and stack COFF"]
+    fn self_link_private_ordinary_owned_probe() {
+        use std::fs;
+        use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection, ObjectSymbol, RelocationTarget};
+        use sha2::{Digest, Sha256};
+        use crate::ordinary_owned_probe::{emit_fixture, SPAWN, THUNK};
+
+        fn image(raw: &[u8]) -> object::File<'_> {
+            let f = object::File::parse(raw).unwrap();
+            assert_eq!(f.format(), BinaryFormat::Coff);
+            assert_eq!(f.architecture(), Architecture::X86_64);
+            assert_eq!(f.kind(), ObjectKind::Relocatable);
+            f
+        }
+        fn hash(raw: &[u8]) -> String { format!("{:x}", Sha256::digest(raw)).to_ascii_uppercase() }
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let permitted = manifest.join("../../build/ordinary-owned").canonicalize().unwrap();
+        let requested = PathBuf::from(std::env::var_os("WANG_TEST_ORDINARY_OWNED_DIR").unwrap());
+        let root = requested.canonicalize().unwrap();
+        assert_eq!(root.parent(), Some(permitted.as_path()));
+        assert!(!fs::symlink_metadata(&requested).unwrap().is_symlink());
+        let bundle = |name: &str| {
+            let path = root.join(name);
+            assert!(fs::symlink_metadata(&path).unwrap().file_type().is_file());
+            assert_eq!(path.canonicalize().unwrap().parent(), Some(root.as_path()));
+            fs::read(path).unwrap()
+        };
+        let probe = bundle("ordinary-owned-runtime.obj");
+        let stack = bundle("ordinary-owned-chkstk.obj");
+        let types = embedded_asset(RUNTIME_TYPES_PREFIX).expect("exact Types stock required");
+        let sync = embedded_asset(RUNTIME_SYNC_PREFIX).expect("exact Sync stock required");
+        let log = embedded_asset(RUNTIME_LOG_PREFIX).expect("exact Log stock required");
+        let native = [&probe[..], &stack[..], types, sync, log];
+        let pin = std::env::var("WANG_TEST_ORDINARY_OWNED_PINS").unwrap();
+        assert_eq!(native.map(hash).join(":"), pin);
+        let code = emit_fixture().unwrap();
+        let objects = [&code[..], &probe[..], &stack[..], types, sync, log];
+        let inputs = objects.map(image);
+
+        for (symbol, owner) in [("main", 0), (THUNK, 0), ("mainCRTStartup", 1),
+            (SPAWN, 1), ("wang_rt_alloc", 1), ("__chkstk", 2), ("wang_ownership", 3)] {
+            let actual: Vec<_> = inputs.iter().enumerate().flat_map(|(index, o)| {
+                o.symbols().filter(move |s| s.is_definition() && s.name().ok() == Some(symbol)).map(move |_| index)
+            }).collect();
+            assert_eq!(actual, [owner], "wrong owner for {symbol}");
+        }
+        for required in [THUNK, SPAWN] {
+            assert!(inputs[0].sections().any(|sec| sec.relocations().any(|(_, rel)| {
+                let RelocationTarget::Symbol(id) = rel.target() else { return false; };
+                inputs[0].symbol_by_index(id).ok().is_some_and(|sym| sym.name().ok() == Some(required))
+            })), "missing generated bridge relocation to {required}");
+        }
+        assert!(!inputs[0].symbols().any(|s| s.is_undefined() && s.name().ok() == Some("wang_task_spawn")));
+        let out = root.join("products");
+        fs::create_dir(&out).unwrap();
+        let code_path = out.join("ordinary-owned.obj");
+        let pe = out.join("ordinary-owned.exe");
+        fs::write(&code_path, &code).unwrap();
+        coff::link_pe32plus(&objects, &pe, WindowsSubsystem::Console).unwrap();
+        println!("ordinary-owned-link/1 inputs={pin} generated={} pe={}", hash(&code), hash(&fs::read(pe).unwrap()));
+    }
+
     fn hello_obj() -> Option<PathBuf> {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let obj = PathBuf::from(manifest).join("../../build/inspect/hello.obj");

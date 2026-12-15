@@ -1,0 +1,12 @@
+fn witness(n: int64, owner: Arc<int64>) {
+    Io.Println(n < 0);
+}
+
+fn main() {
+    let negative: int64 = -5000000003;
+    let owner: Arc<int64> = Arc.New(0 as int64);
+    let task = Task.Launch(witness, negative, owner);
+    Io.Println(task.Join());
+    Io.Println(owner.StrongCount() == 1);
+    Io.Println(owner.Get() == 0);
+}
