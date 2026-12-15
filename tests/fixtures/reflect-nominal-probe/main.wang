@@ -1,0 +1,33 @@
+import "bids.wang" as bids;
+import "asks.wang" as asks;
+
+class Quote {
+    units: int32;
+}
+
+fn probe(value: any, target: string) -> bool {
+    return Reflect.IsType(value, target);
+}
+
+fn main() {
+    let buy: any = new bids.Order { units: 17 };
+    let sell: any = new asks.Order { units: 25 };
+    AssertEq(Reflect.TypeOf(buy), "Order");
+    AssertEq(Reflect.TypeOf(sell), "Order");
+    Assert(Reflect.IsType(buy, "Bid"));
+    Assert(!Reflect.IsType(sell, "Bid"));
+    Assert(probe(sell, "Ask"));
+    Assert(!probe(buy, "Ask"));
+
+    let quote: any = new Quote { units: 42 };
+    Assert(probe(quote, "Quote"));
+    Assert(!probe(sell, "Quote"));
+    Assert(!probe(quote, "Missing"));
+    Assert(probe(buy, "Any"));
+    Assert(probe("order", "string"));
+    let pipe: Channel<int> = Channel.Create(1);
+    Assert(probe(pipe, "Channel"));
+    pipe.Close();
+    let typed = quote as Quote;
+    Io.Println(typed.units);
+}
