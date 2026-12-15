@@ -29,3 +29,4 @@ _headers text eol=lf
 *.ico binary
 *.zip binary
 *.gz binary
+crates/wang-aot/src/dense_list_runtime.inc text eol=lf
