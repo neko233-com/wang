@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use wang_core::{
-    ast::Expr,
+    ast::{Expr, ExprKind},
     driver::build_sources,
-    ir::{executable_body, ConstructorPlan, FixedFieldIndex, Statement, ValueFieldKind},
+    ir::{executable_body, ConstructorPlan, DynamicFixedFieldIndex, FixedFieldIndex, Statement, ValueFieldKind},
     BufferHost, CheckedProject, Diagnostic, Span, Type, Value, Vm,
 };
 
@@ -169,11 +169,46 @@ fn owner_cycles_overflow_and_equal_width_nominal_mismatch_are_not_pod() {
 }
 
 #[test]
-fn only_exact_literals_and_in_range_immediate_indices_are_supported() {
+fn runtime_inline_index_uses_exact_field_and_checked_int32_operand() {
+    let source = "struct Dual { tag: int32; left: [int32; 1]; right: [int32; 1]; }
+        fn read(d: Dual, lane: int32) -> int32 { return d.left[lane]; } fn main() {}";
+    let mut project = check(source).unwrap();
+    let expr = returned(&project, "m0::read");
+    let proof = DynamicFixedFieldIndex::lower(&project, &expr).unwrap().unwrap();
+    assert_eq!(proof.legal_slots().len(), 1);
+    assert_eq!(proof.checked_slot(0).unwrap().words(), 1..2);
+    for index in [i64::MIN, -1, 1, i64::from(i32::MAX), i64::MAX] {
+        assert!(proof.checked_slot(index).is_none());
+    }
+    let mut same_shape_other_field = expr.clone();
+    let ExprKind::Index { base, .. } = &mut same_shape_other_field.kind else {
+        panic!("runtime index");
+    };
+    let ExprKind::Field { name, .. } = &mut base.kind else { panic!("checked field") };
+    *name = "right".into();
+    assert!(DynamicFixedFieldIndex::lower(&project, &same_shape_other_field).is_err());
+    let mut other_operand = expr.clone();
+    let ExprKind::Index { index, .. } = &mut other_operand.kind else { panic!("runtime index") };
+    index.id = expr.id;
+    assert!(DynamicFixedFieldIndex::lower(&project, &other_operand).is_err());
+    let p = Arc::get_mut(&mut project).unwrap();
+    let wang_core::checker::Res::DynamicFixedFieldIndex { owner, .. } = &mut p.resolutions[expr.id as usize]
+        else { panic!("dynamic field proof") };
+    *owner = "m0::Other".into();
+    assert!(DynamicFixedFieldIndex::lower(p, &expr).is_err());
+
+    check("struct R { items: [int32; 2]; } fn read(r: R) -> int32 { return r.items[0 + 1]; } fn main() {}").unwrap();
+    // The normal consumer covers all three widths and evaluates both operands
+    // in order; this unit checks it without executing any fixture.
+    check(include_str!("../../../tests/fixtures/dynamic-inline-pod-index.wang")).unwrap();
+}
+
+#[test]
+fn literal_range_and_runtime_index_type_are_checked_without_array_fallback() {
     let pre = "struct P { x: uint32; y: uint32; } struct Edge { points: [P; 2]; }";
-    for index in ["lane", "-1", "2", "0 + 1"] {
+    for index in ["lane", "-1", "2", "0.0 + 1.0"] {
         reject(&format!(
-            "{pre} fn read(e: Edge, lane: int) -> P {{ return e.points[{index}]; }} fn main() {{}}"
+            "{pre} fn read(e: Edge, lane: int64) -> P {{ return e.points[{index}]; }} fn main() {{}}"
         ), "E_FIXED_ARRAY_INDEX", Some(index));
     }
     reject(&format!("{pre} fn bad(e: Edge) {{ let all = e.points; }} fn main() {{}}"),

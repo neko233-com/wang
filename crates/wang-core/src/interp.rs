@@ -19,7 +19,7 @@ use crate::ir::{
     executable_body, Body, Call, CallTarget, ConstructorPlan, FieldPlan, FloatRelation, IndexKind,
     IndexOutOfBounds, IndexPlan, Instruction, IntegerArithmeticError, Jump, MatchPlan, NumericTrap,
     PatternPlan, Place, SequenceEqualityPlan, SequenceKind, SequenceLiteralPlan, Statement, StoreValue, TextOperand,
-    FixedFieldIndex, TextPlan, ValueFieldKind,
+    DynamicFixedFieldIndex, FixedFieldIndex, TextPlan, ValueFieldKind,
 };
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
@@ -2334,6 +2334,24 @@ impl<H: Host> Vm<H> {
                     return self.packed_local_words.read(plan.declaration, plan.layout, index)
                         .map(Value::Record)
                         .ok_or_else(|| RuntimeError::new(module, expr.span, crate::ir::PACKED_INDEX_ERROR));
+                }
+                if let Some(fixed) = DynamicFixedFieldIndex::lower(project, expr)
+                    .map_err(|e| RuntimeError::new(module, expr.span, e))?
+                {
+                    let Value::Record(bits) = self.eval(module, scopes, fixed.receiver)? else {
+                        return Err(RuntimeError::new(module, expr.span, "inline array requires a value record"));
+                    };
+                    let Value::Int(index) = self.eval(module, scopes, fixed.index)? else {
+                        return Err(RuntimeError::new(module, expr.span, "inline array requires an int32 index"));
+                    };
+                    let Some(slot) = fixed.checked_slot(index) else {
+                        let message = crate::ir::PACKED_INDEX_ERROR;
+                        let mut error = RuntimeError::new(module, expr.span, message);
+                        error.captured_task_panic = self.capture_task_panic(message);
+                        return Err(error);
+                    };
+                    return unpack_record_part(slot, &bits)
+                        .ok_or_else(|| RuntimeError::new(module, expr.span, "invalid checked inline element"));
                 }
                 if let Some(fixed) = FixedFieldIndex::lower(project, expr)
                     .map_err(|e| RuntimeError::new(module, expr.span, e))?

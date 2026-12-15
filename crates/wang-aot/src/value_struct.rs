@@ -4,6 +4,7 @@
 //! Unused lanes stay zero. Natural alignment holes and tail padding inside
 //! layout.size are zero too; no address into this carrier is exposed.
 use super::*;
+use cranelift_codegen::ir::TrapCode;
 use wang_core::layout::ValueSlot;
 
 impl AotCompiler<'_> {
@@ -123,6 +124,61 @@ impl AotCompiler<'_> {
             )
         })?;
         self.value_part(builder, packed, slot)
+    }
+
+    pub(super) fn read_dynamic_fixed_field(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        plan: DynamicFixedFieldIndex<'_>,
+    ) -> Result<Value, String> {
+        // Retain the by-value receiver, not a pointer to its storage, while
+        // evaluating the index. A call in either operand executes once.
+        let packed = self.expr(builder, state, plan.receiver)?;
+        let index = self.expr(builder, state, plan.index)?;
+        if builder.func.dfg.value_type(index) != types::I64 {
+            return Err("invalid checked inline field index carrier".into());
+        }
+        let slots = plan.legal_slots();
+        let Some((&first, rest)) = slots.split_first() else {
+            return Err("missing checked inline element layout".into());
+        };
+        let outside = builder.ins().icmp_imm_u(
+            IntCC::UnsignedGreaterThanOrEqual, index, slots.len() as i64,
+        );
+        let fail = builder.create_block();
+        let valid = builder.create_block();
+        builder.ins().brif(outside, fail, &[], valid, &[]);
+        builder.switch_to_block(fail);
+        let message = wang_core::ir::PACKED_INDEX_ERROR;
+        self.emit_checked_task_failure(builder, state, message)?;
+        self.emit_fail(builder, message)?;
+        self.emit_test_failure_check(builder, state)?;
+        builder.ins().trap(TrapCode::user(1).expect("valid trap code"));
+        builder.switch_to_block(valid);
+
+        // Only static, layout-checked slots reach value_part. Merge a scalar
+        // or a full nested record value, never a raw address or heap array.
+        let mut lane = self.value_part(builder, packed, first)?;
+        if rest.is_empty() {
+            return Ok(lane);
+        }
+        let output = builder.func.dfg.value_type(lane);
+        let done = builder.create_block();
+        builder.append_block_param(done, output);
+        for (i, &slot) in rest.iter().enumerate() {
+            let next = builder.create_block();
+            let selected = builder.ins().icmp_imm_s(IntCC::Equal, index, i as i64);
+            builder.ins().brif(selected, done, &[BlockArg::Value(lane)], next, &[]);
+            builder.switch_to_block(next);
+            lane = self.value_part(builder, packed, slot)?;
+            if builder.func.dfg.value_type(lane) != output {
+                return Err("inconsistent checked inline element carrier".into());
+            }
+        }
+        builder.ins().jump(done, &[BlockArg::Value(lane)]);
+        builder.switch_to_block(done);
+        Ok(builder.block_params(done)[0])
     }
 
     pub(super) fn value_part(
