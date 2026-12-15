@@ -209,11 +209,11 @@ pub fn owned_projection(
         return Err(bad);
     }
     match (proof.shape, proof.index, member.record_slot().ok_or(bad)?.kind) {
-        (OwnerShape::Tagged, 0, ValueFieldKind::UInt32) => Ok(OwnedProjection::Tag(proof.declaration)),
-        (OwnerShape::Tagged, 1, ValueFieldKind::OwnedArcI64) => Ok(OwnedProjection::BorrowArc(proof.declaration)),
-        (OwnerShape::Pair, 0 | 1, ValueFieldKind::OwnedArcI64) => Ok(OwnedProjection::PairArc {
+        (OwnerShape::Tagged, 0, ValueFieldKind::UInt32) => Ok(Some(OwnedProjection::Tag(proof.declaration))),
+        (OwnerShape::Tagged, 1, ValueFieldKind::OwnedArcI64) => Ok(Some(OwnedProjection::BorrowArc(proof.declaration))),
+        (OwnerShape::Pair, 0 | 1, ValueFieldKind::OwnedArcI64) => Ok(Some(OwnedProjection::PairArc {
             declaration: proof.declaration, first: proof.index == 0,
-        }),
+        })),
         _ => Err(bad),
     }
 }
