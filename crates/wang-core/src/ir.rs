@@ -5,6 +5,8 @@ use crate::checker::Res;
 use crate::types::{FloatTy, IntTy, Type, UIntTy};
 use crate::Span;
 
+#[cfg(test)]
+mod sync_source_graph;
 mod assertion;
 pub use assertion::{Assertion, AssertionFailure, AssertionInput};
 mod typed_scope;
