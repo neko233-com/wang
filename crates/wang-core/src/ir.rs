@@ -20,6 +20,8 @@ mod matching;
 mod payload_enum;
 pub use payload_enum::{PayloadCase, PayloadLane};
 mod numeric;
+mod integer_shift;
+pub use integer_shift::{IntegerShift, IntegerShiftOp};
 mod owned_record;
 pub use owned_record::{owned_projection, owned_transfer, OwnedInput, OwnedProjection, OwnedTransfer};
 pub(crate) use owned_record::{check_owned_records, OwnedRecords};

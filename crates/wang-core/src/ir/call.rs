@@ -3,7 +3,7 @@
 use crate::ast::{Expr, ExprId, ExprKind};
 use crate::checker::{is_scalar_instance_name, Res};
 
-use super::{Assertion, PayloadCase, SimdOp};
+use super::{Assertion, IntegerShift, PayloadCase, SimdOp};
 
 use crate::types::{InlineSum, InlineVariant, Type};
 
@@ -20,6 +20,7 @@ pub enum CallTarget<'a> {
         receiver: &'a Expr,
     },
     Builtin(&'a str),
+    IntegerShift(IntegerShift),
     Simd(SimdOp),
     InlineSum { variant: InlineVariant, layout: InlineSum },
     PayloadCase(&'a PayloadCase),
@@ -90,6 +91,7 @@ impl<'a> Call<'a> {
                 receiver: receiver()?,
             },
             Res::Builtin { name } => CallTarget::Builtin(name),
+            Res::IntegerShift { op } if op.binds(source, args) => CallTarget::IntegerShift(*op),
             Res::Simd { op } => CallTarget::Simd(*op),
             Res::InlineSum { variant, layout } => CallTarget::InlineSum { variant: *variant, layout: *layout },
             Res::PayloadConstructor(case) => CallTarget::PayloadCase(case),
@@ -140,9 +142,12 @@ impl<'a> Call<'a> {
             | CallTarget::BuiltinMethod { receiver, .. }
             | CallTarget::UserMethod { receiver, .. }
             | CallTarget::InterfaceMethod { receiver, .. } => Some(receiver),
-            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) | CallTarget::ReadWindow { .. } | CallTarget::WriteWindow { .. } => None,
+            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::IntegerShift(_)
+            | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_)
+            | CallTarget::ReadWindow { .. } | CallTarget::WriteWindow { .. } => None,
         };
         let args = match self.target {
+            CallTarget::IntegerShift(_) => &self.args[..1],
             CallTarget::Simd(op) => op.operands(self.args),
             CallTarget::ReadWindow { .. } | CallTarget::WriteWindow { .. } => &self.args[..3],
             _ => self.args,
