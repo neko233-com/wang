@@ -1,0 +1,21 @@
+import cli;
+
+fn main() {
+    let table = cli.table(["K", "S"], true);
+    var cells: [string] = ["A\u{001f}B", "95"];
+    table.add_row(cells);
+    cells[0] = "A";
+    cells[1] = "B\u{001f}95";
+    table.add_row(cells);
+    Io.Println(Crypto.HexEncode(table.render().AsBytes()));
+
+    table.clear();
+    table.add_row([cli.cyan("茶\u{001e}0\u{001e}1🙂"), "\u{001f}\u{001e}\u{0}z"]);
+    table.add_row(["\u{001e}\u{001f}", "\u{001f}\u{001f}"]);
+    Io.Println(Crypto.HexEncode(table.render().AsBytes()));
+
+    table.clear();
+    table.add_row(["x"]);
+    table.add_row(["", "π", "ignored"]);
+    Io.Println(Crypto.HexEncode(table.render().AsBytes()));
+}

@@ -37,6 +37,14 @@ AssertEq(cli.strip_ansi(cli.center(label, 5)), " 图🙂  ");
 - `pad_left`、`pad_right`、`center` 保留原样式，只计算一次要补的空格数。居中余下的一个空格加在右侧。宽度非正或已足够时返回原文；若预计结果（含样式）的 UTF-8 字节数超过 2147483647，构造空格前触发 `Panic`。这是可表示范围，不是可用内存保证，调用方仍要限制实际输出大小。
 - 含 ESC 的输入使用 UTF-8 副本扫描；不增加模块依赖或终端操作。使用新版编译器重新构建程序和归档以获得修复。见 [Windows 局部验证](../openspec/changes/measure-cli-control-labels/verification.md)。
 
+## 表格与单元格
+
+用 `cli.table(headers, border)` 创建表格，再调用 `add_row(cells)`。每次添加都保存当时的单元格文本；可复用并修改输入数组。表头决定列数，少的补空，多的忽略。宽度按各列的可见标量数计算，不根据内部存储长度推断。重复 `render()` 不消费行，`clear()` 清空行并保留表头与边框设置。
+
+复合资源键里的 U+001F 以往会被当成列界，导致后面的分数等字段被挤走。新实现保留该字符、U+001E、NUL 和相邻数字；不会去除或净化控制字符。检查这类输出时可在内存中用 `Crypto.HexEncode(table.render().AsBytes())`，避免把控制字节直接写入终端。
+
+`rows` 的类型仍为 `List<string>`，内容是内部快照编码，不是存档或互换格式。不要手拼、持久化或跨版本恢复这些行；请使用原单元格重新 `add_row`。旧编码已经丢失的列界无法仅凭拼接串恢复。
+
 ## 进度计数
 
 `cli.progress(total, width, label)` 从零开始。正总量下，`advance(amount)` 支持正负 int64：超过总量停在终点，撤回过多停在零点。触及任一端后仍可向相反方向移动。总量非正时保持零进度。

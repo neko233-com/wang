@@ -233,7 +233,7 @@ pub class Table {
             let cells: [string] = self.rows.Get(r as int32).Split(separator());
             var c: int64 = 0;
             while (c < columns && c < cells.Len()) {
-                let width: int64 = visible_len(cells[c]);
+                let width: int64 = visible_len(decode_cell(cells[c]));
                 if (width > widths.Get(c as int32)) {
                     widths.Set(c as int32, width);
                 }
@@ -263,7 +263,7 @@ pub class Table {
             while (i < columns) {
                 var cell: string = "";
                 if (i < cells.Len()) {
-                    cell = cells[i];
+                    cell = decode_cell(cells[i]);
                 }
                 out += " " + pad_right(cell, widths.Get(i as int32)) + " |";
                 i += 1;
@@ -389,6 +389,26 @@ fn border_line(widths: List<int64>, left: string, middle: string, right: string)
     return out + right;
 }
 
+// Keep the raw Unit Separator between columns only. Quote Record Separator
+// first so a literal RS followed by 0 or 1 stays distinct from either code.
+fn encode_cell(value: string) -> string {
+    var text = value;
+    if (text.Contains("\u{001e}")) {
+        text = text.Replace("\u{001e}", "\u{001e}0");
+    }
+    if (text.Contains(separator())) {
+        text = text.Replace(separator(), "\u{001e}1");
+    }
+    return text;
+}
+
+// Restore US before RS. The last, nonrecursive replacement may reveal a
+// literal RS1 (encoded as RS01), which must not be interpreted again.
+fn decode_cell(text: string) -> string {
+    if (!text.Contains("\u{001e}")) { return text; }
+    return text.Replace("\u{001e}1", separator()).Replace("\u{001e}0", "\u{001e}");
+}
+
 fn join_cells(cells: [string]) -> string {
     var out: string = "";
     var i: int64 = 0;
@@ -396,7 +416,7 @@ fn join_cells(cells: [string]) -> string {
         if (i > 0) {
             out += separator();
         }
-        out += cells[i];
+        out += encode_cell(cells[i]);
         i += 1;
     }
     return out;
