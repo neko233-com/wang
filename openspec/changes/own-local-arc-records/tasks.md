@@ -1,8 +1,8 @@
 ## 1. Local ownership
 
-- [ ] 1.1 Prove exact declaration, non-POD layout and all lexical bind, replacement and projection sites. Reject all unsupported forms before execution.
+- [x] 1.1 Prove exact declaration, non-POD layout and all lexical bind, replacement and projection sites. Reject all unsupported forms before execution.
 - [ ] 1.2 Implement VM ownership with real handles and Win64 cleanup of current bindings, including replacement and branch exits.
-- [ ] 1.3 Document the exact local contract and checked diagnostics; keep any broader ownership or physical storage gate open.
+- [x] 1.3 Document the exact local contract and checked diagnostics; keep any broader ownership or physical storage gate open.
 
 ## 2. Windows evidence
 
