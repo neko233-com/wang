@@ -124,6 +124,9 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
         t_free(previous);
         return 1;
     }
+    case 15:
+        /* Unlike AsString, malformed input is data, not a runtime failure. */
+        return bytes_valid_utf8((const unsigned char *)buf->data, buf->len);
     default: BYTES_ERROR("unknown bytes operation");
     }
 }
