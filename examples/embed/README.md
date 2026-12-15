@@ -39,6 +39,19 @@ C# 侧无需第三方依赖；`.NET 6+` / Unity 2021+ 均可编译。
 `tests/embed-dotnet-checked-init/` 只验证 Windows x64 上用绝对路径加载匹配
 DLL 后的创建、UTF-8 返回值和释放，不代表 Unity/IL2CPP 或其他平台已验收。
 
+## 托管容器子值的持有与释放
+
+`GetIndex`、`GetKey` 和迭代只读取，不发放子句柄。需要在释放父句柄后继续
+使用列表、映射或类实例等嵌套容器时，请调用 `RetainIndex` 或 `RetainKey`。
+每次成功都返回一个新的自有句柄，指向原来的子值，不复制数据，也不绑定到
+父容器的槽位。不同保留句柄可观察同一子值的变动；请在发放它们的同一引擎
+上分别调用 `Release`，然后释放引擎。按名称保留使用完整 UTF-8 字节长度，
+空键支持；保留不改变 `ResultHandle`。
+
+这两个方法直接使用发布库已有的可选 C ABI 导出，不提供旧库模拟路径。
+`tests/embed-dotnet-nested-retain/` 只针对 Windows x64 的同一引擎顺序调用，
+检查父句柄释放后子值仍可读写，以及每个保留句柄均可单独释放。
+
 ## Windows x64 .NET 冒烟
 
 仓库根目录使用 MSVC Rust 和已安装的 .NET SDK 8+：

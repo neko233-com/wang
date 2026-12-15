@@ -214,6 +214,14 @@ namespace WangEmbed
             IntPtr engine, ulong handle, IntPtr key, nuint keyLen, ref WangValue outValue);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_retain_index(
+            IntPtr engine, ulong parent, nuint index, ref ulong child);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_retain_key(
+            IntPtr engine, ulong parent, IntPtr key, nuint keyLen, ref ulong child);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         public static extern int wang_embed_value_set_index(
             IntPtr engine, ulong handle, nuint index, ref WangValue item);
 
@@ -529,6 +537,68 @@ namespace WangEmbed
                     _handle, handle.Id, ptr, (nuint)bytes.Length, ref value);
             }
             finally { Marshal.FreeHGlobal(ptr); }
+        }
+
+        /// Retain the indexed child as a new owned token. Release it on this engine.
+        public WangStatus RetainIndex(WangValueHandle parent, long index, out WangValueHandle child)
+        {
+            child = default;
+            if (!IsValid) return WangStatus.Null;
+            if (index < 0 || (UIntPtr.Size == 4 && index > uint.MaxValue)) return WangStatus.Invalid;
+
+            ulong id = 0;
+            try
+            {
+                var status = (WangStatus)Native.wang_embed_value_retain_index(
+                    _handle, parent.Id, (nuint)index, ref id);
+                return CompleteRetain(status, id, out child);
+            }
+            finally
+            {
+                GC.KeepAlive(this);
+            }
+        }
+
+        /// Retain the keyed child as a new owned token. Release it on this engine.
+        public WangStatus RetainKey(WangValueHandle parent, string key, out WangValueHandle child)
+        {
+            child = default;
+            if (!IsValid) return WangStatus.Null;
+            if (key == null) return WangStatus.Invalid;
+
+            byte[] bytes;
+            try { bytes = NameEncoding.GetBytes(key); }
+            catch (System.Text.EncoderFallbackException) { return WangStatus.Invalid; }
+
+            ulong id = 0;
+            IntPtr ptr = IntPtr.Zero;
+            try
+            {
+                // NULL + 0 denotes the empty key. A nonempty span uses its full
+                // UTF-8 byte count, including any embedded zero bytes.
+                if (bytes.Length != 0)
+                {
+                    ptr = Marshal.AllocHGlobal(bytes.Length);
+                    Marshal.Copy(bytes, 0, ptr, bytes.Length);
+                }
+                var status = (WangStatus)Native.wang_embed_value_retain_key(
+                    _handle, parent.Id, ptr, (nuint)bytes.Length, ref id);
+                return CompleteRetain(status, id, out child);
+            }
+            finally
+            {
+                GC.KeepAlive(this);
+                if (ptr != IntPtr.Zero) Marshal.FreeHGlobal(ptr);
+            }
+        }
+
+        private static WangStatus CompleteRetain(WangStatus status, ulong id, out WangValueHandle child)
+        {
+            child = default;
+            if (status != WangStatus.Ok) return status;
+            if (id == 0) return WangStatus.Unknown;
+            child = new WangValueHandle(id);
+            return WangStatus.Ok;
         }
 
         public WangStatus SetIndex(WangValueHandle handle, long index, WangValue item) =>
