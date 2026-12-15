@@ -83,6 +83,9 @@ pub(super) fn self_link(
 #[path = "../../build_support/windows_types.rs"]
 mod column_types;
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod custody_control_test;
+
 #[cfg(test)]
 mod selflink_test {
     use super::*;
