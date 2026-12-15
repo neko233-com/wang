@@ -12,6 +12,10 @@ use serde::Deserialize;
 
 use crate::manifest::Project;
 
+mod local_boundary;
+use local_boundary::ordinary_metadata;
+pub use local_boundary::LocalWorkspaceRoot;
+
 /// File name that marks a workspace root.
 pub const PROJECT_FILE: &str = "wang.project.toml";
 
@@ -53,7 +57,7 @@ pub fn discover(start: &Path) -> Result<Option<Workspace>, String> {
     loop {
         let candidate = current.join(PROJECT_FILE);
         if candidate.exists() {
-            return Ok(Some(load_file(&current, &candidate)?));
+            return Ok(Some(load_file(&current, &candidate, None)?));
         }
         if !current.pop() {
             return Ok(None);
@@ -61,7 +65,25 @@ pub fn discover(start: &Path) -> Result<Option<Workspace>, String> {
     }
 }
 
-fn load_file(root: &Path, file: &Path) -> Result<Workspace, String> {
+/// Discover only the explicitly selected workspace, under the editor's
+/// pre-read local admission. Unlike ordinary discovery, do not search parents.
+pub fn discover_local_workspace(root: &LocalWorkspaceRoot) -> Result<Workspace, String> {
+    let file = root.admit_file(&root.path().join(PROJECT_FILE))?;
+    load_file(root.path(), &file, Some(root))
+}
+
+const EDITOR_MAX_MEMBERS: usize = 16;
+const EDITOR_MAX_DIRS: usize = 4096;
+const EDITOR_MAX_DEPTH: usize = 64;
+
+struct LocalScan<'a> {
+    root: &'a LocalWorkspaceRoot,
+    visited: BTreeSet<PathBuf>,
+}
+
+fn load_file(
+    root: &Path, file: &Path, boundary: Option<&LocalWorkspaceRoot>,
+) -> Result<Workspace, String> {
     let text = std::fs::read_to_string(file)
         .map_err(|e| format!("cannot read {}: {}", file.display(), e))?;
     let parsed: WorkspaceFile =
@@ -69,12 +91,13 @@ fn load_file(root: &Path, file: &Path) -> Result<Workspace, String> {
 
     let mut bases: BTreeSet<PathBuf> = BTreeSet::new();
     for pattern in &parsed.workspace.members {
-        resolve_pattern(root, pattern, &mut bases)?;
+        resolve_pattern(root, pattern, &mut bases, boundary)?;
     }
 
     let mut members: Vec<Project> = Vec::new();
+    let mut scan = boundary.map(|root| LocalScan { root, visited: BTreeSet::new() });
     for base in bases {
-        collect_projects(&base, &mut members)?;
+        collect_projects(&base, &mut members, scan.as_mut())?;
     }
     members.sort_by(|a, b| a.root.cmp(&b.root));
     members.dedup_by(|a, b| a.root == b.root);
@@ -87,10 +110,16 @@ fn load_file(root: &Path, file: &Path) -> Result<Workspace, String> {
 /// Resolve one `members` entry into concrete base directories. Entries without
 /// a glob are treated as an explicit relative directory; entries containing
 /// `*` match one path segment against immediate children.
-fn resolve_pattern(root: &Path, pattern: &str, out: &mut BTreeSet<PathBuf>) -> Result<(), String> {
+fn resolve_pattern(
+    root: &Path, pattern: &str, out: &mut BTreeSet<PathBuf>, boundary: Option<&LocalWorkspaceRoot>,
+) -> Result<(), String> {
+    let admit = |path: PathBuf| match boundary {
+        Some(boundary) => boundary.admit(&path),
+        None => Ok(path),
+    };
     let normalized = pattern.replace('\\', "/");
     if !normalized.contains('*') {
-        let dir = root.join(&normalized);
+        let dir = admit(root.join(&normalized))?;
         if !dir.exists() {
             return Err(format!(
                 "workspace member `{}` does not exist: {}",
@@ -109,6 +138,7 @@ fn resolve_pattern(root: &Path, pattern: &str, out: &mut BTreeSet<PathBuf>) -> R
         ),
         None => (root.to_path_buf(), normalized.clone()),
     };
+    let parent = admit(parent)?;
     if !parent.exists() {
         return Err(format!(
             "workspace glob parent `{}` does not exist: {}",
@@ -121,8 +151,11 @@ fn resolve_pattern(root: &Path, pattern: &str, out: &mut BTreeSet<PathBuf>) -> R
     {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if entry.path().is_dir() && glob_match(&glob, &name) {
-            out.insert(entry.path());
+        if glob_match(&glob, &name) {
+            let matched = admit(entry.path())?;
+            if matched.is_dir() {
+                out.insert(matched);
+            }
         }
     }
     Ok(())
@@ -149,31 +182,64 @@ fn glob_match(pattern: &str, name: &str) -> bool {
     rest.ends_with(segments[segments.len() - 1])
 }
 
-fn collect_projects(dir: &Path, out: &mut Vec<Project>) -> Result<(), String> {
+fn collect_projects(
+    dir: &Path, out: &mut Vec<Project>, mut local: Option<&mut LocalScan<'_>>,
+) -> Result<(), String> {
+    let admitted;
+    let dir = if let Some(scan) = local.as_deref_mut() {
+        let local_dir = scan.root.admit_dir(dir)?;
+        let canonical = local_dir.canonicalize().map_err(|_| "cannot identify a local workspace directory")?;
+        admitted = scan.root.admit_dir(&canonical)?;
+        let depth = admitted.strip_prefix(scan.root.path()).expect("admitted root").components().count();
+        if !scan.visited.insert(admitted.clone()) {
+            return Ok(());
+        }
+        if scan.visited.len() > EDITOR_MAX_DIRS || depth > EDITOR_MAX_DEPTH {
+            return Err("workspace editor directory limit exceeded".into());
+        }
+        admitted.as_path()
+    } else {
+        dir
+    };
     let manifest = dir.join("wang.toml");
+    if let Some(scan) = local.as_deref() {
+        scan.root.admit_file(&manifest)?;
+    }
     if manifest.exists() {
+        if local.is_some() && out.len() == EDITOR_MAX_MEMBERS {
+            return Err("workspace editor member limit exceeded".into());
+        }
         let project = Project::discover(dir)?;
         out.push(project);
         // Keep descending: nested packages may live below a member package.
     }
     let read_dir = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
+        Err(_) if local.is_some() => return Err("cannot read a local workspace directory".into()),
         Err(_) => return Ok(()),
     };
     for entry in read_dir {
         let entry = entry.map_err(|e| e.to_string())?;
         let child = entry.path();
-        let Ok(metadata) = std::fs::metadata(&child) else {
-            continue;
-        };
-        if !metadata.is_dir() {
-            continue;
-        }
         let name = entry.file_name().to_string_lossy().to_string();
-        if matches!(name.as_str(), "build" | "dist" | "target" | ".git" | ".deploy") {
-            continue;
+        if local.is_some() {
+            if matches!(name.as_str(), "build" | "dist" | "target" | ".git" | ".deploy") {
+                continue;
+            }
+            if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                continue;
+            }
+            if ordinary_metadata(&child)?.is_some_and(|metadata| metadata.is_dir()) {
+                collect_projects(&child, out, local.as_deref_mut())?;
+            }
+        } else {
+            let Ok(metadata) = std::fs::metadata(&child) else { continue };
+            if metadata.is_dir()
+                && !matches!(name.as_str(), "build" | "dist" | "target" | ".git" | ".deploy")
+            {
+                collect_projects(&child, out, None)?;
+            }
         }
-        collect_projects(&child, out)?;
     }
     Ok(())
 }

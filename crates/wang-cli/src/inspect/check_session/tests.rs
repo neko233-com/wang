@@ -97,12 +97,12 @@ fn frames(input: &Input, data: &[u8], expected: i32) -> (Vec<Value>, String) {
 fn exact_frames_are_flushed_one_per_request_and_quit_or_eof_stop() {
     for args in [
         vec!["wang", "check", "--session"],
-        vec!["wang", "check", "--session", "--json", "--all"],
         vec!["wang", "check", "--session", "--json", "--error-format", "json"],
     ] {
         assert!(crate::Cli::try_parse_from(args).is_err());
     }
     crate::Cli::try_parse_from(["wang", "check", "--session", "--json", "--ownership"]).unwrap();
+    crate::Cli::try_parse_from(["wang", "check", "--session", "--json", "--all"]).unwrap();
     let f = Tree::new();
     let input = f.input("app");
     let expected = document(CHECK_FORMAT, inspect(&input, View::Check(false)));

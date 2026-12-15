@@ -92,10 +92,10 @@ enum Command {
         #[arg(long)]
         ownership: bool,
         /// Produce a single versioned document per check, including diagnostics.
-        #[arg(long, conflicts_with_all = ["all", "error_format"])]
+        #[arg(long, conflicts_with = "error_format")]
         json: bool,
-        /// Read bounded wang-check-session/1 JSON lines for one local project (no Git).
-        #[arg(long, requires = "json", conflicts_with = "all")]
+        /// Read bounded wang-check-session/1 JSON lines for a local project/workspace (no Git).
+        #[arg(long, requires = "json")]
         session: bool,
     },
     /// Inspect logical value layouts, not VM object or C ABI sizes.
@@ -434,7 +434,19 @@ fn main() {
         }
         Command::Check { path, all, profile, error_format, ownership, json, session } => {
             if session {
-                exit(inspect::check_session::run(inspect::Input { path, profile, json }, ownership));
+                let input = inspect::Input { path, profile, json };
+                if all {
+                    exit(inspect::check_session::run_workspace(input, ownership));
+                }
+                exit(inspect::check_session::run(input, ownership));
+            }
+            if all && json {
+                // Only an explicit editor session opts into the workspace
+                // envelope. Keep Clap's usual --all/--json refusal otherwise.
+                let _ = <Cli as clap::CommandFactory>::command()
+                    .mut_subcommand("check", |cmd| cmd.mut_arg("json", |arg| arg.conflicts_with("all")))
+                    .get_matches();
+                unreachable!("Clap rejects a non-session --all --json invocation");
             }
             if json {
                 inspect::query(inspect::Input { path, profile, json }, inspect::View::Check(ownership));

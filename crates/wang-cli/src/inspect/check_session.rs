@@ -11,6 +11,8 @@ use wang_core::Diagnostic;
 
 use super::{check_result, document, Input, CHECK_FORMAT};
 
+mod workspace;
+
 const FORMAT: &str = "wang-check-session/1";
 const MAX_LINE: usize = 256; // includes LF or CRLF
 const MAX_CHECKS: usize = 128;
@@ -69,14 +71,18 @@ fn refuse(output: &mut impl Write, code: &str) -> io::Result<i32> {
     Ok(2)
 }
 
-fn serve(
-    input: &Input,
-    ownership: bool,
+struct Frame {
+    ok: bool,
+    doc: Value,
+    log: Option<String>,
+}
+
+fn serve_frames(
     mut reader: impl BufRead,
     mut output: impl Write,
     mut stats: Option<&mut dyn Write>,
+    mut check: impl FnMut(usize, bool) -> Frame,
 ) -> io::Result<i32> {
-    let mut session = Session::new();
     let mut status = 0;
     let mut count = 0;
     let mut line = Vec::with_capacity(MAX_LINE + 1);
@@ -106,28 +112,60 @@ fn serve(
             _ => return refuse(&mut output, "E_CHECK_SESSION_FRAME"),
         }
 
-        let syntax = session.checker.parse_stats();
-        let semantic = session.checker.check_stats();
-        let result = session.check(input, ownership);
-        if result.is_err() {
+        let frame = check(count, stats.is_some());
+        if !frame.ok {
             status = 1;
         }
-        send(&mut output, document(CHECK_FORMAT, result))?;
-        if let Some(log) = stats.as_deref_mut() {
-            let parsed = session.checker.parse_stats();
-            let checked = session.checker.check_stats();
-            writeln!(log, "[wang] check-session n={count} syntax_hits={} syntax_misses={} semantic_hits={} checks={}",
-                parsed.hits - syntax.hits, parsed.misses - syntax.misses,
-                checked.hits - semantic.hits, checked.checks - semantic.checks)?;
+        send(&mut output, frame.doc)?;
+        if let (Some(out), Some(line)) = (stats.as_deref_mut(), frame.log) {
+            writeln!(out, "{line}")?;
         }
     }
 }
 
+fn serve(
+    input: &Input,
+    ownership: bool,
+    reader: impl BufRead,
+    output: impl Write,
+    stats: Option<&mut dyn Write>,
+) -> io::Result<i32> {
+    let mut session = Session::new();
+    serve_frames(reader, output, stats, |count, trace| {
+        let syntax = session.checker.parse_stats();
+        let semantic = session.checker.check_stats();
+        let result = session.check(input, ownership);
+        let log = trace.then(|| {
+            let parsed = session.checker.parse_stats();
+            let checked = session.checker.check_stats();
+            format!("[wang] check-session n={count} syntax_hits={} syntax_misses={} semantic_hits={} checks={}",
+                parsed.hits - syntax.hits, parsed.misses - syntax.misses,
+                checked.hits - semantic.hits, checked.checks - semantic.checks)
+        });
+        Frame { ok: result.is_ok(), doc: document(CHECK_FORMAT, result), log }
+    })
+}
+
 pub(crate) fn run(input: Input, ownership: bool) -> i32 {
+    run_mode(input, ownership, false)
+}
+
+pub(crate) fn run_workspace(input: Input, ownership: bool) -> i32 {
+    run_mode(input, ownership, true)
+}
+
+fn run_mode(input: Input, ownership: bool, all: bool) -> i32 {
     let trace = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
     let mut stderr = io::stderr();
     let stats = trace.then_some(&mut stderr as &mut dyn Write);
-    match serve(&input, ownership, io::stdin().lock(), io::stdout().lock(), stats) {
+    let stdin = io::stdin().lock();
+    let stdout = io::stdout().lock();
+    let result = if all {
+        workspace::serve(&input, ownership, stdin, stdout, stats)
+    } else {
+        serve(&input, ownership, stdin, stdout, stats)
+    };
+    match result {
         Ok(status) => status,
         Err(error) => {
             let _ = writeln!(stderr, "check session I/O failed: {error}");
