@@ -56,3 +56,35 @@ pwsh -NoProfile -File ./tests/embed-dotnet-hot-reload.ps1
 - **进程级共享注册表**：channel / task / logger 表是 core 层 OnceLock 进程级表；引擎实例自身的全局、函数表、宿主注册表、输出缓冲互不共享。
 
 完整 ABI 表、错误码与语义说明见 [`../../docs/embedding.md`](../../docs/embedding.md)。
+
+
+## Windows x64 独立 C SDK（离线）
+
+使用 `scripts/package-windows-embed-sdk.ps1` 将已核验、同一版本的
+`wang_embed.dll`、微软动态导入库 `wang_embed.dll.lib`、公开 `wang_embed.h`
+及该源码版本的 `LICENSE` 放入独立 ZIP。它不是 CLI/MSI 安装包，
+也不接受 `wang_host.dll` 或静态 `wang_embed.lib`。
+
+先在单独的只读核验步骤确认构建产物、真实编译单元及头文件和许可对应
+同一源码提交，再准备批准用的 UTF-8 JSON。不要从待打包目录临时重新算出
+一份“批准”来代替来源核验。JSON 仅含以下字段（此处描述结构，不提供示例哈希）：
+
+- `format`: `wang-embed-sdk-inputs/1`；`source`: 已核验的小写 40 位 Git 提交。
+- `version`: 数字 `major.minor.patch`；`target`: `x86_64-pc-windows-msvc`；`abi_version`: `1`。
+- `sha256`: 以 `LICENSE`、`wang_embed.dll`、`wang_embed.dll.lib`、`wang_embed.h`
+  为键的四个确切大写 SHA-256，来自上述独立核验。
+
+在 PowerShell 7.4+ 运行（下列变量分别是同一台 Windows 机器上的明示绝对路径、
+以及提前核验过的批准 JSON 的 SHA-256）：
+
+```powershell
+./scripts/package-windows-embed-sdk.ps1 -InputDir $sdkInputs -ApprovedInputs $approvedJson -ApprovedInputsSha256 $approvedJsonSha256 -OutputDir $outputDir
+```
+
+输入目录只放上述四个普通文件，输出目录须预先存在且与输入目录不同。命令不
+编译、加载 DLL、联网、安装或覆写已有包。ZIP 用固定顺序和时间存放原字节，
+另含无绝对路径的 `manifest.json`；相同已批准的字节在同一打包环境生成相同产物。
+这是完整性核对，不是发布签名、第三方依赖许可清单或其他平台的 SDK 验收。
+
+使用解包后的 `wang_embed.h` 编译 C 调用方，链接解包后的 `wang_embed.dll.lib`，
+将同包 `wang_embed.dll` 和调用方程序放在一起。不要使用静态库代替导入库。
