@@ -1,0 +1,9 @@
+import "logic.wang" as logic;
+
+pub fn frame() -> int64 {
+    return logic.advance();
+}
+
+fn main() -> int64 {
+    return frame();
+}
