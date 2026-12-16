@@ -4621,7 +4621,7 @@ impl<'a> HotMigration<'a> {
         // the very same candidate snapshot, independently of slot order.
         if depth == 0 {
             if let (Type::Struct(from), Type::Struct(to)) = (prior, ty) {
-                if self.previous.interfaces.contains_key(from) || self.next.interfaces.contains_key(to) {
+                if self.next.interfaces.contains_key(to) {
                     let (from, to) = self.schemas.concrete_interface_state(
                         self.previous, self.next, from, to, old, path,
                     )?;

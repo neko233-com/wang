@@ -51,15 +51,29 @@ fn local_hot_interface_keeps_concrete_alias_and_refuses_changed_contract_or_live
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "15\n18\n");
 
-    // Candidate's cold initializer and alternative default must not run for
-    // preserved slots. Both aliases must share the *new* migrated object.
-    let next = OLD.replace("bias: 11", "bias: 100")
-        .replace("current: Reader = held", "current: Reader = new Safe {}")
-        .replace("self.bias + offset", "self.bias * 2 + offset");
+    // The nominal implements checker accepts an Any return. Hot migration
+    // must prove the actual would-be dispatch even though its cold default
+    // is the independent Safe class.
+    let wildcard = OLD.replace(
+        "fn sample(offset: int32) -> int32 { return self.bias + offset; }",
+        "fn sample(offset: int32) -> any { return offset; }",
+    ).replace("current: Reader = held", "current: Reader = new Safe {}");
+    reject(&mut vm, &wildcard, &old, "exact local method signature and body");
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "17\n20\n");
+
+    // Resolve the interface first during migration, then the concrete
+    // alias. Candidate's independent cold defaults must not replace them.
+    let declarations = "hot var held: Aggro = new Aggro { bias: 11 };\nhot var current: Reader = held;";
+    assert!(OLD.contains(declarations));
+    let next = OLD.replace(
+        declarations,
+        "hot var current: Reader = new Safe {};\nhot var held: Aggro = new Aggro { bias: 100 };",
+    ).replace("self.bias + offset", "self.bias * 2 + offset");
     let next = checked(&next);
     vm.load(next.clone(), true).unwrap();
     assert_eq!(vm.reload_count, 1);
     assert!(Arc::ptr_eq(vm.project().unwrap(), &next));
     vm.run().unwrap();
-    assert_eq!(vm.host().take_out(), "17\n39\n");
+    assert_eq!(vm.host().take_out(), "19\n43\n");
 }

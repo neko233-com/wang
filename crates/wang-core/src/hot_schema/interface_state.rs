@@ -1,6 +1,6 @@
 //! Normalize exact local hot interface globals to their live concrete layouts.
 use super::{function::local_owner, identity::Module, Reload};
-use crate::{checker::{CheckedProject, FnDef}, types::Type, value::Value};
+use crate::{checker::{CheckedProject, FnDef, InterfaceDef, StructDef}, types::Type, value::Value};
 
 const MAX_METHODS: usize = 32;
 const MAX_PARAMS: usize = 16;
@@ -18,6 +18,28 @@ fn simple(method: &FnDef) -> bool {
         && method.params.len() <= MAX_PARAMS
         && method.params.iter().all(|(_, ty)| scalar(ty))
         && (method.ret == Type::Void || scalar(&method.ret))
+}
+
+fn exact_dispatch(project: &CheckedProject, class: &StructDef, interface: &InterfaceDef) -> bool {
+    interface.methods.iter().all(|required| {
+        // Interface calls build this same key from the live object's
+        // concrete layout. Nominal implements permits erased signatures;
+        // require the exact checked callable that the VM would select.
+        let key = format!("{}::{}", class.key, required.name);
+        project.functions.get(&key).is_some_and(|actual| {
+            actual.key == key
+                && actual.module == class.module
+                && actual.name == format!("{}.{}", class.name, required.name)
+                && !actual.is_extern
+                && actual.dll.is_none()
+                && actual.body.is_some()
+                && !actual.is_specialization_template()
+                && simple(actual)
+                && actual.ret == required.ret
+                && actual.params.iter().map(|(_, ty)| ty)
+                    .eq(required.params.iter().map(|(_, ty)| ty))
+        })
+    })
 }
 
 impl Reload<'_> {
@@ -66,6 +88,12 @@ impl Reload<'_> {
             || !current.implements.iter().any(|key| key == to)
         {
             return Err(bad_impl());
+        }
+        if !exact_dispatch(previous, prior, old) || !exact_dispatch(next, current, new) {
+            return Err(format!(
+                "`{path}`: live class does not provide the exact local method signature and body for interface `{}`; load cold",
+                new.name,
+            ));
         }
         Ok((Type::Struct(class_key), Type::Struct(next_key)))
     }
