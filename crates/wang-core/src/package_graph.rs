@@ -1,5 +1,5 @@
 //! Checked local import graph. No manifests or lock files are re-read for reporting.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use serde::Serialize;
@@ -29,7 +29,18 @@ struct Package {
     version: Option<String>,
     /// Hash of the parsed lock bytes from this load, not a verification of Git.
     lock_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    declarations: Option<Vec<Declaration>>,
 }
+
+#[derive(Serialize)]
+struct Declaration {
+    name: Option<String>,
+    source: &'static str,
+    selected: bool,
+}
+
+type Selected<'a> = BTreeSet<(&'a Path, &'a str)>;
 
 #[derive(Serialize)]
 struct Module {
@@ -151,6 +162,7 @@ fn package<'a>(
     indexes: &mut BTreeMap<&'a Path, usize>,
     configs: &BTreeMap<&'a Path, &'a ConsumedConfig>,
     rows: &mut Vec<Package>,
+    selected: Option<&Selected<'_>>,
 ) -> Result<String, Issue> {
     let config = *configs.get(root).ok_or_else(Issue::metadata)?;
     // Keep the key from the consumed snapshot, not a second path read.
@@ -167,23 +179,51 @@ fn package<'a>(
         name: label(&config.manifest.package.name),
         version: label(&config.manifest.package.version),
         lock_sha256: config.lock_digest.as_ref().map(hex::encode),
+        declarations: selected.map(|selected| {
+            config.manifest.dependencies.iter().map(|(name, dep)| Declaration {
+                name: label(name),
+                source: if dep.path.is_some() { "path" }
+                    else if dep.git.is_some() { "git" }
+                    else { "unspecified" },
+                selected: selected.contains(&(key, name.as_str())),
+            }).collect()
+        }),
     });
     Ok(id)
 }
 
-fn graph(build: &driver::Build, configs: &[ConsumedConfig]) -> Result<Graph, Issue> {
+fn selected_declarations(build: &driver::Build) -> Selected<'_> {
+    let modules = &build.program.modules;
+    let mut selected = Selected::new();
+    for module in modules {
+        // An embedded module shares the requesting package's context but
+        // cannot provide evidence of a declaration selected by that package.
+        if relative(&module.package_root, &module.source.path).is_none() { continue; }
+        for (name, target) in &module.package_imports {
+            if modules.get(*target).is_some_and(|target| {
+                relative(&target.package_root, &target.source.path).is_some()
+            }) {
+                selected.insert((module.package_root.as_path(), name.as_str()));
+            }
+        }
+    }
+    selected
+}
+
+fn graph(build: &driver::Build, configs: &[ConsumedConfig], declarations: bool) -> Result<Graph, Issue> {
+    let selected = declarations.then(|| selected_declarations(build));
     let app = &build.root;
     let configs: BTreeMap<_, _> = configs.iter().map(|input| (input.root.as_path(), input)).collect();
     let mut indexes = BTreeMap::new();
     let mut packages = Vec::new();
-    let _ = package(app, app, &mut indexes, &configs, &mut packages)?;
+    let _ = package(app, app, &mut indexes, &configs, &mut packages, selected.as_ref())?;
     let mut modules = Vec::new();
     let mut package_edges = Vec::new();
     // Checked modules are stored in monotonically assigned id order.
     for module in &build.program.modules {
         let id = format!("m{}", module.id);
         let (package, kind, file) = if let Some(file) = relative(&module.package_root, &module.source.path) {
-            (Some(package(app, &module.package_root, &mut indexes, &configs, &mut packages)?),
+            (Some(package(app, &module.package_root, &mut indexes, &configs, &mut packages, selected.as_ref())?),
              "local", file)
         } else {
             let file = relative(Path::new("<wang-stdlib>"), &module.source.path)
@@ -208,6 +248,16 @@ fn graph(build: &driver::Build, configs: &[ConsumedConfig]) -> Result<Graph, Iss
 
 /// Load the existing local snapshot once, then check precisely that graph.
 pub fn query(project: &Project, profile: Option<&str>) -> Result<Graph, Vec<Issue>> {
+    query_inner(project, profile, false)
+}
+
+/// Include declarations from manifests consumed by the same checked load.
+/// Never load another package just to report a declaration.
+pub fn query_with_declarations(project: &Project, profile: Option<&str>) -> Result<Graph, Vec<Issue>> {
+    query_inner(project, profile, true)
+}
+
+fn query_inner(project: &Project, profile: Option<&str>, declarations: bool) -> Result<Graph, Vec<Issue>> {
     project.validate_profile(profile).map_err(|_| {
         vec![Issue::plain("E_PACKAGE_GRAPH_PROFILE", "unknown local module profile")]
     })?;
@@ -217,5 +267,5 @@ pub fn query(project: &Project, profile: Option<&str>) -> Result<Graph, Vec<Issu
     let configs = loaded.consumed_configs.take().ok_or_else(|| vec![Issue::metadata()])?;
     let root = loaded.root.clone();
     let build = driver::check_loaded(project, profile, loaded).map_err(|errors| issues(&root, errors, true))?;
-    graph(&build, &configs).map_err(|issue| vec![issue])
+    graph(&build, &configs, declarations).map_err(|issue| vec![issue])
 }
