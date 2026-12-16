@@ -160,6 +160,20 @@ fn typed_native_rejects_wider_root_capture_and_return_shapes() {
 }
 
 #[test]
+fn typed_native_signed_assertion_publishes_only_the_successful_result() {
+    let pass = execute_native("Assert(n >= 0);", "n + 1", i32::MAX);
+    assert_eq!(pass.status.code(), Some(0), "{pass:?}");
+    assert_eq!(pass.stdout, b"-2147483648\n", "{pass:?}");
+    assert!(pass.stderr.is_empty(), "{pass:?}");
+
+    let fail = execute_native("Assert(n >= 0);", "n + 1", i32::MIN);
+    assert_eq!(fail.status.code(), Some(1), "{fail:?}");
+    assert!(fail.stdout.is_empty(), "{fail:?}");
+    let stderr = std::str::from_utf8(&fail.stderr).unwrap();
+    assert_eq!(stderr.lines().filter(|line| *line == "E_TYPED_TASK_FAILED").count(), 1, "{stderr:?}");
+}
+
+#[test]
 fn exact_int32_typed_native_worker_failure_stops_before_continuation() {
     let output = execute_native("Assert(false);", "n", i32::MIN);
     assert_eq!(output.status.code(), Some(1), "{output:?}");

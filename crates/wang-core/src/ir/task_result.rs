@@ -313,6 +313,45 @@ fn checked_int32_leaf(
     }
 }
 
+fn checked_int32_assertion(project: &CheckedProject, condition: &Expr, parameter: &str) -> bool {
+    if project.types.get(condition.id as usize) != Some(&Type::Bool) {
+        return false;
+    }
+    let res = project.resolutions.get(condition.id as usize);
+    if matches!((&condition.kind, res), (ExprKind::Bool(false), Some(Res::None))) {
+        return true;
+    }
+    let (ExprKind::Binary { op, left, right }, Some(Res::Compute { op: checked })) =
+        (&condition.kind, res)
+    else {
+        return false;
+    };
+    if !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+        || checked.code != Code::Binary(*op)
+        || checked.integer.is_some()
+        || left.id == right.id || left.id == condition.id || right.id == condition.id
+    {
+        return false;
+    }
+
+    let operand = |value: &Expr| {
+        // Only the immutable parameter and a signed literal can reach the
+        // existing VM/native comparison. In particular a folded calculation
+        // is not a literal, and a cast cannot turn a wider value into one.
+        match &value.kind {
+            ExprKind::Ident(_) | ExprKind::Int(_) => {}
+            ExprKind::Unary { op: UnOp::Neg, expr } if matches!(&expr.kind, ExprKind::Int(_)) => {}
+            _ => return None,
+        }
+        let mut nodes = 2;
+        checked_int32_leaf(project, value, parameter, 2, &mut nodes)
+    };
+    use Int32LeafValue::{Constant, ParameterDependent};
+    matches!((operand(left), operand(right)),
+        (Some(ParameterDependent), Some(Constant(_)))
+        | (Some(Constant(_)), Some(ParameterDependent)))
+}
+
 pub fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bool {
     if !signature(worker, kind) { return false; }
     let Ok(Some(body)) = executable_body(project, worker) else { return false };
@@ -328,7 +367,7 @@ pub fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bo
             let Some(call) = project.resolutions.get(expr.id as usize)
                 .and_then(|res| Call::lower(expr, res)) else { return false };
             matches!((call.target, call.arguments()), (CallTarget::Builtin("Assert"), [arg])
-                if matches!(&arg.kind, ExprKind::Bool(false)))
+                if checked_int32_assertion(project, arg, parameter))
                 && matches!(&ret.op, Statement::Return(Some(expr)) if returns_checked_i32(expr))
         }
         _ => false,
