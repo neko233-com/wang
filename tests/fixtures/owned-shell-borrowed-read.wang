@@ -1,0 +1,13 @@
+fn sum_after_remove(input: memview) -> int32 {
+    let shell: [memview] = [input, input.Sub(1, 1)];
+    let head = shell.Remove(0);
+    let tail = shell.Pop();
+    return head.Get(0) + tail.Get(0) + shell.Len();
+}
+
+fn main() {
+    let source = b"AZ";
+    Io.Println(sum_after_remove(source.View()));
+    Io.Println(source.Get(0));
+    Io.Println(source.Get(1));
+}
