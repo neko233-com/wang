@@ -38,18 +38,14 @@ fn origin(url: &str) -> Option<String> {
     Some(format!("https://{host}/{path}"))
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    git_read(root, args, false)
-}
-
-fn git_read(root: &Path, args: &[&str], installed_archive: bool) -> Result<Vec<u8>, String> {
+fn offline_git_command(root: &Path, args: &[&str]) -> Command {
     let mut git = Command::new("git");
-    if installed_archive {
-        // This path never uses a remote, even for an incomplete local object store.
-        git.arg("--literal-pathspecs").env("GIT_ALLOW_PROTOCOL", "")
-            .env("GIT_NO_REPLACE_OBJECTS", "1");
-    }
-    let output = git.args([
+    // Identity queries must name the original locked object, not a local
+    // replacement ref, and must never acquire missing objects from a remote.
+    git.arg("--literal-pathspecs")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .args([
             "--no-optional-locks",
             "-c",
             "core.fsmonitor=false",
@@ -60,8 +56,12 @@ fn git_read(root: &Path, args: &[&str], installed_archive: bool) -> Result<Vec<u
         .arg(root)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .output()
+        .env("GIT_NO_LAZY_FETCH", "1");
+    git
+}
+
+fn git_read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = offline_git_command(root, args).output()
         .map_err(|_| "cannot run Git for checked identity".to_string())?;
     if !output.status.success() {
         return Err(format!(
@@ -103,7 +103,6 @@ fn resolve_with_mode(
     if dependency.path.is_some() {
         return resolve_dependency(parent, dependency).map(|root| (root, None));
     }
-    let read_git = |root: &Path, args: &[&str]| git_read(root, args, installed_archive);
     let declared = dependency
         .git
         .as_deref()
@@ -148,7 +147,7 @@ fn resolve_with_mode(
             "locked dependency {name} is not an installed Git worktree"
         ));
     }
-    let actual_url = read_git(&cache, &["config", "--local", "--get", "remote.origin.url"])?;
+    let actual_url = git_read(&cache, &["config", "--local", "--get", "remote.origin.url"])?;
     if std::str::from_utf8(&actual_url)
         .ok()
         .and_then(|s| origin(s.trim()))
@@ -159,13 +158,13 @@ fn resolve_with_mode(
             "installed Git origin disagrees with the locked dependency {name}"
         ));
     }
-    let head = read_git(&cache, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let head = git_read(&cache, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     if std::str::from_utf8(&head).map(str::trim).ok() != Some(commit.as_str()) {
         return Err(format!(
             "installed Git HEAD is not the locked commit for dependency {name}"
         ));
     }
-    if !read_git(
+    if !git_read(
         &cache,
         &[
             "status",
@@ -206,7 +205,7 @@ pub(crate) fn verify_file(
     source: &[u8],
 ) -> Result<(), String> {
     let spec = format!("{}:{module}", pin.commit);
-    if git(root, &["cat-file", "blob", &spec])? != source {
+    if git_read(root, &["cat-file", "blob", &spec])? != source {
         return Err(format!(
             "checked {module} bytes do not match the locked Git blob"
         ));
@@ -259,11 +258,11 @@ pub(crate) fn verify_installed_input(
 
 fn pinned_regular_blob(root: &Path, commit: &str, relative: &str) -> Result<Option<Vec<u8>>, String> {
     pinned_regular_oid(root, commit, relative)?
-        .map(|oid| git_read(root, &["cat-file", "blob", &oid], true)).transpose()
+        .map(|oid| git_read(root, &["cat-file", "blob", &oid])).transpose()
 }
 
 fn pinned_regular_oid(root: &Path, commit: &str, relative: &str) -> Result<Option<String>, String> {
-    let entry = git_read(root, &["ls-tree", "--full-tree", "-z", commit, "--", relative], true)?;
+    let entry = git_read(root, &["ls-tree", "--full-tree", "-z", commit, "--", relative])?;
     if entry.is_empty() {
         return Ok(None);
     }
@@ -339,7 +338,7 @@ impl PinnedCheckout {
         }
         let mut args = vec!["ls-tree", "--full-tree", "-z", &self.commit, "--"];
         args.extend(paths.iter().map(String::as_str));
-        let Ok(output) = git_read(root, &args, true) else { return };
+        let Ok(output) = git_read(root, &args) else { return };
         if let Some(entries) = exact_tree_rows(&paths, &output) {
             self.entries.extend(entries);
         }
@@ -366,7 +365,7 @@ impl PinnedCheckout {
         if let Some(blob) = self.blobs.get(&oid) {
             return Ok(Some(blob.clone()));
         }
-        let blob = std::sync::Arc::new(git_read(root, &["cat-file", "blob", &oid], true)?);
+        let blob = std::sync::Arc::new(git_read(root, &["cat-file", "blob", &oid])?);
         if self.blobs.len() < MAX_BLOBS_PER_LOAD && blob.len() <= MAX_BLOB_MEMO_BYTES - self.memo_bytes {
             self.memo_bytes += blob.len();
             self.blobs.insert(oid, blob.clone());
@@ -452,4 +451,23 @@ fn windows_checkout_rendering(blob: &[u8], worktree: &[u8]) -> bool {
         }
     }
     observed.next().is_none()
+}
+
+#[cfg(test)]
+mod offline_command_tests {
+    use super::offline_git_command;
+    use std::{ffi::OsStr, path::Path};
+
+    #[test]
+    fn locked_identity_git_reads_disable_remote_and_replacement_objects() {
+        let command = offline_git_command(Path::new("cache"), &["cat-file", "blob", "pin:main.wang"]);
+        let settings = command.get_envs().collect::<std::collections::BTreeMap<_, _>>();
+        for (key, value) in [
+            ("GIT_ALLOW_PROTOCOL", ""), ("GIT_NO_REPLACE_OBJECTS", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"), ("GIT_NO_LAZY_FETCH", "1"),
+        ] {
+            assert_eq!(settings.get(OsStr::new(key)).copied(), Some(Some(OsStr::new(value))));
+        }
+        assert_eq!(command.get_args().next(), Some(OsStr::new("--literal-pathspecs")));
+    }
 }
