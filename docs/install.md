@@ -60,10 +60,10 @@ WiX、负载程序或安装器。摘要绑定已读取的输入，不能证明�
 
 1. `-WixPath` 参数；
 2. `WANG_WIX` 环境变量；
-3. PATH 上的 `wix.exe`；
-4. `%USERPROFILE%\.dotnet\tools\wix.exe`（dotnet 全局工具）；
-5. `C:\Program Files\WiX Toolset v7.0\bin`、v3.14；
-6. 仓库内便携目录 `<repo>\tools\wix*\tools\net*\any\wix.exe`。
+3. 仓库内便携目录 `<repo>\tools\wix*\tools\net*\any\wix.exe`；
+4. PATH 上的 `wix.exe`；
+5. `%USERPROFILE%\.dotnet\tools\wix.exe`（dotnet 全局工具）；
+6. `C:\Program Files\WiX Toolset v7.0\bin`、v3.14。
 
 找不到时脚本直接报出上述可执行方案，不会静默回退。
 
@@ -95,6 +95,29 @@ $env:WANG_WIX = "<wix5>\tools\net6.0\any\wix.exe"
 $env:DOTNET_ROOT = "<dotnet8 运行时目录>"   # 便携运行时不在仓库内时需要
 .\scripts\build-msi.ps1 -Arch x64 -SourceDir target\release
 ```
+
+### 在 Windows 全量测试前核对便携打包工具输入
+
+使用已独立批准的便携 WiX 5.0.2 工具目录和 x64 .NET 运行时目录，不使用 PATH
+猜测输入。可先执行本地只读核对；不运行 WiX、.NET、Cargo 或 Windows Installer，
+不读注册表，不创建 MSI，也不做安装或工具启动认证：
+
+```powershell
+.\scripts\verify-windows-msi-toolchain.ps1 -WixRoot C:\WangTools\wix5\tools\net6.0\any `
+  -DotNetRoot C:\WangTools\dotnet8 -DotNetVersion 8.0.34 `
+  -WixTreeSha256 $ApprovedWixTree -DotNetTreeSha256 $ApprovedDotNetTree
+```
+
+批准摘要应来自可信的已核对解包目录，同机器临时读取的任意目录不能替代授权。
+树摘要按相对路径（斜杠分隔，区分大小写的序数排序）排列，每个普通文件一行：
+大写 SHA-256、两个空格、相对路径、LF；再对整段无 BOM 的 UTF-8 求 SHA-256。
+禁止链接和非本机固定盘目录，输入路径必须独立，文件清单和总字节有上限。只在自己控制、
+核对期间不修改的目录使用。回执确认文件集合与已批准字节、角色名和版本元数据相符，
+不证明 CLR 实际选择、WiX 可启动或出包成功，因此始终标记 ready_to_build 为 false。
+首次真实工具启动和出包另验；真正安装只在独立客机验证。
+
+该核对与 build-msi.ps1 的 -PreflightOnly 分开，后者只检查产品 EXE/DLL。
+出包时若显式给出 -WixPath 或 WANG_WIX 而该路径无效，直接停止，不改用 PATH 工具。
 
 ### 出包状态（2026-12-08 本机实测）
 
