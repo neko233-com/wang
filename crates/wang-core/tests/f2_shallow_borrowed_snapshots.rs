@@ -44,13 +44,20 @@ fn check(input: ReadOnlyMap<int32,memview>) {
     snapshots.Set(0, owned.View());
     alias.Set(0, 1);
 }
-fn main() {}
+fn main() {
+    let owned = b"a";
+    let input: Map<int32,memview> = Map.New();
+    input.Set(1, owned.View());
+    let read_only: ReadOnlyMap<int32,memview> = input;
+    check(read_only);
+}
 "#;
     assert_eq!(issues(source), [(E_BORROW_WRITE.to_owned(), "alias".to_owned())]);
 }
 
 #[test]
 fn scalar_snapshots_and_user_methods_do_not_acquire_a_borrow() {
+    // No execution entry: in library mode the analyzer covers all own code.
     let source = r#"
 class Owner {
     fn Values() -> [memview] {
@@ -59,18 +66,26 @@ class Owner {
     }
 }
 fn scalar_values(input: ReadOnlyMap<int32,int32>) -> [int32] {
-    return input.Values();
+    let snapshot = input.Values();
+    snapshot.Set(0, 7);
+    return snapshot;
 }
 fn scalar_keys(input: Map<int32,memview>) -> [int32] {
-    return input.Keys();
+    let snapshot = input.Keys();
+    snapshot.Set(0, 7);
+    return snapshot;
 }
 fn scalar_set(input: ReadOnlySet<int32>) -> [int32] {
-    return input.Values();
+    let snapshot = input.Values();
+    snapshot.Set(0, 7);
+    return snapshot;
 }
 fn named_values(input: Owner) -> [memview] {
-    return input.Values();
+    let snapshot = input.Values();
+    let view = snapshot.Get(0);
+    view.Set(0, 7);
+    return snapshot;
 }
-fn main() {}
 "#;
     assert!(issues(source).is_empty());
 }
