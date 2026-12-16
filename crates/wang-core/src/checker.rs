@@ -465,6 +465,7 @@ pub struct CheckedProject {
     hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     typed_task_prior: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
+    typed_task_join: Option<(ExprId, crate::ir::CheckedTypedAwait)>,
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, CheckedTaskLeafSite>,
     checked_task_leaf_frames: std::collections::BTreeSet<String>,
@@ -530,10 +531,22 @@ impl CheckedProject {
             .map(|(launch, _)| launch).find(|launch| launch.binds(self, expr))
     }
 
+    pub(crate) fn typed_task_join(&self) -> Option<&(ExprId, crate::ir::CheckedTypedAwait)> {
+        self.typed_task_join.as_ref()
+    }
+
     pub fn typed_task_await(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedAwait> {
+        let bind = |launch: &crate::ir::CheckedTypedLaunch, wait: &crate::ir::CheckedTypedAwait| {
+            wait.launch == launch.site && wait.result == launch.result
+                && wait.owner_entry == launch.owner_entry && wait.binds(self, expr)
+        };
         self.typed_task_prior.iter().chain(&self.typed_task_sources)
-            .find_map(|(launch, wait)| (wait.launch == launch.site && wait.result == launch.result
-                && wait.owner_entry == launch.owner_entry && wait.binds(self, expr)).then_some(wait))
+            .find_map(|(launch, wait)| bind(launch, wait).then_some(wait))
+            .or_else(|| {
+                let (launch, _) = self.typed_task_sources.as_ref()?;
+                let (_, wait) = self.typed_task_join()?;
+                bind(launch, wait).then_some(wait)
+            })
     }
     /// Required compile-time result for the identified checked return expression.
     pub fn const_eval_return(&self, id: ExprId) -> Option<crate::ir::ConstantScalar> {
@@ -2116,6 +2129,7 @@ impl Checker {
             hosted_source_only: self.profile == ExecutorProfile::HostedHotPod,
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
             typed_task_prior: self.typed_tasks.prior.clone(),
+            typed_task_join: self.typed_tasks.join.clone(),
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
             checked_task_leaf_frames: std::collections::BTreeSet::new(),
@@ -2614,6 +2628,9 @@ impl Checker {
                 ..
             } => {
                 self.check_bool(cond, "if condition");
+                if self.check_typed_join_branch(cond, then_block, else_block.as_ref()) {
+                    return;
+                }
                 self.check_block(then_block, true);
                 if let Some(else_block) = else_block {
                     self.check_block(else_block, true);

@@ -59,12 +59,13 @@ pub(super) fn with_scoped_offer_witness<T>(run: impl FnOnce() -> T) -> (T, usize
 struct Sites {
     launch: CheckedTypedLaunch,
     wait: CheckedTypedAwait,
+    alternative: Option<CheckedTypedAwait>,
     root: RootThread,
 }
 
 impl Sites {
     fn new(proved: &CheckedTypedHandoff<'_>, root: RootThread) -> Self {
-        Self { launch: proved.launch().clone(), wait: proved.wait().clone(), root }
+        Self { launch: proved.launch().clone(), wait: proved.wait().clone(), alternative: None, root }
     }
 }
 
@@ -96,6 +97,7 @@ impl Grant {
 
     pub(super) fn allows_detached_shape(&self) -> bool {
         !self.serial && self.helper.is_none() && !self.has_stock_text()
+            && !self.sites.as_ref().is_some_and(|sites| sites.alternative.is_some())
     }
 
     pub(super) fn requires_stock_terminal(&self) -> bool {
@@ -116,6 +118,11 @@ impl Grant {
                 (Sites::new(&first, owner), Some(Sites::new(&next, owner)), true, None),
             CheckedRootTasks::Helper(call) =>
                 (Sites::new(&call.handoff, owner), None, false, Some(HelperPhase::Ready)),
+            CheckedRootTasks::Join([yes, no]) => {
+                let mut sites = Sites::new(&yes, owner);
+                sites.alternative = Some(no.wait().clone());
+                (sites, None, false, None)
+            }
         };
         Some(Self {
             program: program.clone(), sites: Some(first), next, serial, second_scheduler: None, helper,
@@ -268,9 +275,12 @@ impl<H: Host> Vm<H> {
     ) -> Result<bool, RuntimeError> {
         let Some(grant) = &self.typed_task else { return Ok(false); };
         let Some(sites) = &grant.sites else { return Ok(false); };
-        let (launch, observe, root_thread) = (sites.launch.site, sites.wait.site, sites.root);
+        let (launch, root_thread) = (sites.launch.site, sites.root);
+        let expected_wait = std::iter::once(&sites.wait).chain(&sites.alternative)
+            .find(|wait| wait.site == init.id);
+        let joined = sites.alternative.is_some();
         let second_scheduler = grant.second_scheduler;
-        if init.id != launch && init.id != observe { return Ok(false); }
+        if init.id != launch && expected_wait.is_none() { return Ok(false); }
         let fail = |code: &'static str| RuntimeError::new(module, init.span,
             format!("typed task binding failed: {code}")).with_code(code);
         let state = || fail("E_TYPED_TASK_STATE");
@@ -355,13 +365,14 @@ impl<H: Host> Vm<H> {
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             grant.phase = Phase::Pending(observer);
             #[cfg(test)]
-            if grant.serial || grant.has_stock_text() {
+            if grant.serial || grant.has_stock_text() || joined {
                 SCOPED_OFFERS.with(|witness| {
                     if let Some(n) = witness.get() { witness.set(Some(n + 1)); }
                 });
             }
         } else {
-            let wide = program.typed_task_await(init).filter(|plan| *plan == &sites.wait)
+            let expected_wait = expected_wait.ok_or_else(state)?;
+            let wide = program.typed_task_await(init).filter(|plan| *plan == expected_wait)
                 .ok_or_else(state)?.result.has_wide_result();
             let Some(SchedulerBinding::Owned(_)) = &self.scheduler else { return Err(state()); };
             let scheduler = self.scheduler.as_ref().ok_or_else(state)?.queue().identity();
