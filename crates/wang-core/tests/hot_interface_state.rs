@@ -119,3 +119,61 @@ fn direct_hot_interface_array_preserves_repeated_concrete_alias_and_rejects_bad_
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "15\n35\n36\n");
 }
+
+
+#[test]
+fn direct_array_copy_cannot_authorize_nested_or_readonly_interface_alias() {
+    use std::rc::Rc;
+    use wang_core::Value;
+
+    let ingredients = OLD.replace("hot var current: Reader = held;",
+        "hot var actors: [Reader] = [held];\n__ALIAS__")
+        .replace("Io.Println(current.sample(1));", "let actor: Reader = __READ__;\n    Io.Println(actor.sample(1));");
+    for (alias, read, slot, path) in [
+        ("class Group { actors: [Reader]; }\nhot var backup: Group = new Group { actors: actors };",
+            "backup.actors[0]", "backup", "backup.actors[0]"),
+        ("hot var view: ReadOnlyList<Reader> = actors;",
+            "view[0]", "view", "view[0]"),
+    ] {
+        let source = ingredients.replace("__ALIAS__", alias).replace("__READ__", read);
+        let prior = checked(&source);
+        let module = prior.entry;
+        let mut vm = Vm::new(BufferHost::new());
+        vm.load(prior.clone(), false).unwrap();
+        let Value::Array(owner) = vm.globals()[&format!("m{module}::actors")].clone() else {
+            panic!("expected original array");
+        };
+        let alias = vm.globals()[&format!("m{module}::{slot}")].clone();
+        let alias = match alias {
+            Value::Obj(group) => group.borrow().get("actors").unwrap().clone(),
+            other => other,
+        };
+        let Value::Array(alias) = alias else { panic!("expected original array alias") };
+        assert!(Rc::ptr_eq(&owner, &alias));
+        vm.run().unwrap();
+        assert_eq!(vm.host().take_out(), "11\n14\n");
+
+        let candidate = checked(&source.replace("self.bias + offset", "self.bias * 2 + offset"));
+        let errors = vm.load(candidate, true).unwrap_err();
+        let [error] = errors.as_slice() else { panic!("{errors:?}") };
+        assert_eq!(error.code.as_deref(), Some("E_HOT_SCHEMA_INCOMPATIBLE"));
+        assert!(error.message.contains(path) && error.message.contains("requires a directly declared hot array"), "{errors:?}");
+        assert!(Arc::ptr_eq(vm.project().unwrap(), &prior));
+        assert_eq!(vm.reload_count, 0);
+        vm.run().unwrap();
+        assert_eq!(vm.host().take_out(), "13\n16\n");
+    }
+
+    // Empty values have no live implementation to prove; the legacy
+    // Array/ReadOnlyList storage alias remains valid for unrelated reloads.
+    let empty = OLD.replace(
+        "hot var current: Reader = held;",
+        "hot var actors: [Reader] = [];\nhot var view: ReadOnlyList<Reader> = actors;",
+    ).replace("Io.Println(current.sample(1));", "Io.Println(view.Len());");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(checked(&empty), false).unwrap();
+    vm.load(checked(&empty.replace("self.bias + offset", "self.bias * 2 + offset")), true).unwrap();
+    assert_eq!(vm.reload_count, 1);
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "11\n0\n");
+}

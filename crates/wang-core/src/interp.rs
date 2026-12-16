@@ -4629,6 +4629,36 @@ impl<'a> HotMigration<'a> {
                 }
             }
         }
+        // The declared storage and its depth authorize this proof, not a
+        // normalized read-only view and not a previously copied alias.
+        // An unsupported nonempty array must refuse before the copy cache.
+        let interface_array = match (ty, old) {
+            (Type::Array(elem) | Type::List(elem) | Type::ReadOnlyList(elem), Value::Array(items)) => {
+                match elem.as_ref() {
+                    Type::Struct(to) if self.next.interfaces.contains_key(to)
+                        && !hot_snapshot::read(items, path)?.is_empty() =>
+                    {
+                        let first_path = format!("{path}[0]");
+                        let Type::Array(from) = prior else {
+                            return Err(hot_interface_array_scope(&first_path));
+                        };
+                        let Type::Struct(from) = from.as_ref() else {
+                            return Err(hot_interface_array_scope(&first_path));
+                        };
+                        if depth != 0 || !matches!(ty, Type::Array(_))
+                            || !self.previous.interfaces.contains_key(from)
+                        {
+                            return Err(hot_interface_array_scope(&first_path));
+                        }
+                        Some(self.schemas.interface_state(
+                            self.previous, self.next, from, to, &first_path,
+                        )?)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         let address = match old {
             Value::Obj(v) => Rc::as_ptr(v) as usize,
             Value::Array(v) | Value::List(v) | Value::Set(v) => Rc::as_ptr(v) as usize,
@@ -4636,7 +4666,7 @@ impl<'a> HotMigration<'a> {
             Value::Queue(v) => Rc::as_ptr(v) as usize,
             Value::Json(v) => Rc::as_ptr(v) as usize,
             Value::Bytes(v) => Rc::as_ptr(v) as usize,
-            _ => return self.convert(prior, ty, old, path, depth),
+            _ => return self.convert(prior, ty, old, path, depth, None),
         };
         // Runtime bytes and JSON tags define self-contained snapshot layouts.
         // A typed slot and an erased alias must resolve to the same candidate
@@ -4666,7 +4696,7 @@ impl<'a> HotMigration<'a> {
         // depth bound without leaking a provisional Rc cycle on rejection.
         // Convert the same layout we cache. A view encountered first
         // must not turn an array into a list for its mutable owner.
-        let value = self.convert(&id.1, &id.2, old, path, depth)?;
+        let value = self.convert(&id.1, &id.2, old, path, depth, interface_array)?;
         self.copies.insert(id, value.clone());
         Ok(value)
     }
@@ -4678,6 +4708,7 @@ impl<'a> HotMigration<'a> {
         old: &Value,
         path: &str,
         depth: usize,
+        mut interface_array: Option<crate::hot_schema::InterfaceState<'_>>,
     ) -> Result<Value, String> {
         let mismatch = || format!("`{path}`: expected {}, found {}", ty, hot_snapshot::name(old));
         match (ty, old) {
@@ -4723,27 +4754,14 @@ impl<'a> HotMigration<'a> {
                     _ => return Err(mismatch()),
                 };
                 let borrowed = hot_snapshot::read(items, path)?;
-                // Only a direct, nonempty hot array whose two declared
-                // element types are interfaces opts into this element proof.
-                let mut interface = match (prior, ty, old, from.as_ref(), elem.as_ref()) {
-                    (Type::Array(_), Type::Array(_), Value::Array(_), Type::Struct(a), Type::Struct(b))
-                        if depth == 0 && !borrowed.is_empty()
-                            && self.previous.interfaces.contains_key(a)
-                            && self.next.interfaces.contains_key(b) =>
-                    {
-                        Some(self.schemas.interface_state(
-                            self.previous, self.next, a, b, &format!("{path}[0]"),
-                        )?)
-                    }
-                    _ => None,
-                };
+
                 let mut collapse = matches!(old, Value::Set(_)).then(||
                     hot_key_collisions::Collapse::for_removal(self.previous, self.next, from, elem)
                 ).flatten();
                 let mut out = Vec::with_capacity(borrowed.len());
                 for (index, item) in borrowed.iter().enumerate() {
                     let item_path = format!("{path}[{index}]");
-                    let migrated = if let Some(interface) = &mut interface {
+                    let migrated = if let Some(interface) = &mut interface_array {
                         let (old_layout, new_layout) = interface.concrete(item, &item_path)?;
                         self.migrate_hot_value(&old_layout, &new_layout, item, &item_path, depth + 1)?
                     } else {
@@ -4972,6 +4990,10 @@ impl<'a> HotMigration<'a> {
             },
         }
     }
+}
+
+fn hot_interface_array_scope(path: &str) -> String {
+    format!("`{path}`: nonempty hot interface array requires a directly declared hot array of a paired local interface; load cold")
 }
 
 fn value_from_annotation(ty: &Type, literal: &AnnoValue, path: &str) -> Result<Value, String> {
