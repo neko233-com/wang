@@ -197,6 +197,7 @@ fn emit() -> int {{
     return i;
 }}
 var attempted: int = emit();
+fn current() -> int {{ return visits; }}
 "#
         ))
     };
