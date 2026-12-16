@@ -826,6 +826,32 @@ int64_t wang_queue_len(int64_t h) {
     return wang_list_len(h);
 }
 
+/* Called only for exact checked Queue<T>. Tag 0 is a canonical scalar
+ * slot, tag 1 compares the bytes of a string, bytes or memview.
+ * Each ring has its own head and capacity. Do not materialize a snapshot,
+ * invoke a user operation, or read physical list order. */
+int64_t wang_queue_equal(int64_t a, int64_t b, int64_t tag) {
+    if (tag != 0 && tag != 1) return 0;
+    if (a == b) return 1;
+    const WangSeq *left = (const WangSeq *)(intptr_t)a;
+    const WangSeq *right = (const WangSeq *)(intptr_t)b;
+    if (left == 0 || right == 0 || left->len != right->len || left->len < 0) return 0;
+    if (left->len == 0) return 1;
+    if (left->len > left->cap || right->len > right->cap ||
+        left->head < 0 || left->head >= left->cap ||
+        right->head < 0 || right->head >= right->cap ||
+        left->items == 0 || right->items == 0) return 0;
+
+    int64_t l = left->head;
+    int64_t r = right->head;
+    for (int64_t remaining = left->len; remaining > 0; --remaining) {
+        if (!t_slot_eq(left->items[l], right->items[r], tag)) return 0;
+        if (++l == left->cap) l = 0;
+        if (++r == right->cap) r = 0;
+    }
+    return 1;
+}
+
 /* ------------------------------------------------------------------ */
 /* mock registry (test builtin only)                                   */
 /* ------------------------------------------------------------------ */

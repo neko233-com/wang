@@ -1,0 +1,101 @@
+fn traced_left(q: Queue<int32>) -> Queue<int32> {
+    Io.Println("queue left");
+    return q;
+}
+
+fn traced_right(q: Queue<int32>) -> Queue<int32> {
+    Io.Println("queue right");
+    return q;
+}
+
+fn order_matches(a: Queue<int32>, b: Queue<int32>) -> bool {
+    return traced_left(a) == traced_right(b);
+}
+
+fn main() {
+    let wrapped: Queue<int32> = Queue.New();
+    let plain: Queue<int32> = Queue.New();
+    Assert(wrapped == plain);
+    Assert(wrapped == wrapped);
+
+    wrapped.Push(91);
+    wrapped.Push(92);
+    wrapped.Push(3);
+    wrapped.Push(4);
+    Assert(wrapped.Pop() == 91);
+    Assert(wrapped.Pop() == 92);
+    wrapped.Push(5);
+    wrapped.Push(3);
+    plain.Push(3);
+    plain.Push(4);
+    plain.Push(5);
+    plain.Push(3);
+    Assert(order_matches(wrapped, plain));
+
+    wrapped.Push(0);
+    Assert(wrapped != plain);
+    plain.Push(0);
+    Assert(wrapped == plain);
+    Assert(wrapped.Len() == 5);
+    Assert(plain.Len() == 5);
+    Assert(wrapped.Peek() == 3);
+    Assert(plain.Peek() == 3);
+
+    let wrong_order: Queue<int32> = Queue.New();
+    wrong_order.Push(3);
+    wrong_order.Push(5);
+    wrong_order.Push(4);
+    wrong_order.Push(3);
+    wrong_order.Push(0);
+    Assert(wrapped != wrong_order);
+    Assert(wrapped.Pop() == 3 && plain.Pop() == 3);
+    Assert(wrapped.Pop() == 4 && plain.Pop() == 4);
+    Assert(wrapped.Pop() == 5 && plain.Pop() == 5);
+    Assert(wrapped.Pop() == 3 && plain.Pop() == 3);
+    Assert(wrapped.Pop() == 0 && plain.Pop() == 0);
+    Assert(wrapped == plain);
+
+    let words_a: Queue<uint64> = Queue.New();
+    let words_b: Queue<uint64> = Queue.New();
+    words_a.Push(18446744073709551615);
+    words_b.Push(18446744073709551615);
+    Assert(words_a == words_b);
+    let flags_a: Queue<bool> = Queue.New();
+    let flags_b: Queue<bool> = Queue.New();
+    flags_a.Push(false);
+    flags_b.Push(false);
+    Assert(flags_a == flags_b);
+    flags_a.Push(true);
+    flags_b.Push(false);
+    Assert(flags_a != flags_b);
+
+    let text_a: Queue<string> = Queue.New();
+    let text_b: Queue<string> = Queue.New();
+    text_a.Push("\u{e9}\0!");
+    text_b.Push("\u{e9}" + "\0!");
+    Assert(text_a == text_b);
+    let decomposed: Queue<string> = Queue.New();
+    decomposed.Push("e\u{301}\0!");
+    Assert(text_a != decomposed);
+
+    let raw = Bytes.New(3);
+    raw.Set(0, 91);
+    raw.Set(1, 0);
+    raw.Set(2, 255);
+    let copy = raw.Slice(1, 3);
+    let left_bytes: Queue<bytes> = Queue.New();
+    let right_bytes: Queue<bytes> = Queue.New();
+    left_bytes.Push(raw.Slice(1, 3));
+    right_bytes.Push(copy);
+    Assert(left_bytes == right_bytes);
+
+    let left_views: Queue<memview> = Queue.New();
+    let right_views: Queue<memview> = Queue.New();
+    left_views.Push(raw.Sub(1, 3));
+    right_views.Push(copy.View());
+    Assert(left_views == right_views);
+    copy.Set(1, 254);
+    Assert(left_views != right_views);
+    Assert(left_bytes != right_bytes);
+    Io.Println("queue equality: logical FIFO and exact bytes");
+}

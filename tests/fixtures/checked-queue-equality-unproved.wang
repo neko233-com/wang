@@ -1,0 +1,7 @@
+fn main() {
+    let left: Queue<float64> = Queue.New();
+    let right: Queue<float64> = Queue.New();
+    left.Push(1.5);
+    right.Push(1.5);
+    Assert(left == right);
+}

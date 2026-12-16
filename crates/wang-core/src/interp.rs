@@ -3094,6 +3094,14 @@ impl<H: Host> Vm<H> {
                             }) {
                                 return Ok(Value::Bool(plan.evaluate(&lhs, &rhs)));
                             }
+                            if let Some(plan) = self.project.as_deref().and_then(|project| {
+                                crate::ir::QueueEqualityPlan::lower(
+                                    bin, project.types.get(left.id as usize)?,
+                                    project.types.get(right.id as usize)?,
+                                ).ok().flatten()
+                            }) {
+                                return Ok(Value::Bool(plan.evaluate(&lhs, &rhs)));
+                            }
                             let plan = self.project.as_deref().and_then(|project| {
                                 // Other shapes still use VM dynamic equality; only native
                                 // lowering must reject an unsupported concrete shape.
