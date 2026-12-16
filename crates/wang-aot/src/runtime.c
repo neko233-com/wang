@@ -2941,10 +2941,218 @@ WangStr *wang_hex_encode(const WangStr *s) {
 
 #include "plugin_windows.inc"
 
+
+// One-shot native Task<int32> lane. These are compiler-private COFF
+// symbols, not a Task handle, plugin ABI, or alternate Boolean Join.
+enum {
+    FS_I32_COMPLETED = 1, FS_I32_CANCELLED, FS_I32_FAILED, FS_I32_TIMEOUT,
+    FS_I32_STATE, FS_I32_OWNER, FS_I32_ADMISSION
+};
+enum { FS_I32_OFF, FS_I32_ARMED, FS_I32_RUNNING, FS_I32_PUBLISHED, FS_I32_RETIRED, FS_I32_REFUSED };
+#define FS_I32_TICKET 1u /* one generation per process; never interpreted as an address */
+#define FS_I32_WAIT_MS 2000u
+#define FS_I32_DRAIN_MS 2000u
+
+typedef fs_i64 (*fs_i32_leaf)(fs_i64 capture);
+static struct {
+    FsTaskRec task; /* supplies the existing fallible/checkpoint TLS, not a public record */
+    fs_dword startup_tid;
+    fs_dword worker_tid;
+    fs_handle worker; /* exact original handle; only the startup thread may claim it */
+    fs_i32_leaf entry;
+    fs_i32 capture;
+    fs_u64 terminal;
+    unsigned phase;
+} fs_typed_i32;
+
+static fs_u64 fs_i32_packet(unsigned status, fs_i32 value) {
+    return ((fs_u64)status << 32) | (status == FS_I32_COMPLETED ? (fs_u32)value : 0u);
+}
+
+static int fs_i32_root(void) {
+    return fs_typed_i32.startup_tid && GetCurrentThreadId() == fs_typed_i32.startup_tid
+        && fs_cur_task() == 0;
+}
+
+static void fs_i32_fatal(fs_u64 tag) {
+    const char *code;
+    switch (tag) {
+        case FS_I32_CANCELLED: code = "E_TYPED_TASK_CANCELLED"; break;
+        case FS_I32_FAILED: code = "E_TYPED_TASK_FAILED"; break;
+        case FS_I32_TIMEOUT: code = "E_TYPED_TASK_TIMEOUT"; break;
+        case FS_I32_OWNER: code = "E_TYPED_TASK_OWNER"; break;
+        case FS_I32_ADMISSION: code = "E_TYPED_TASK_ADMISSION"; break;
+        default: code = "E_TYPED_TASK_STATE"; break;
+    }
+    fs_write_to(FS_STD_ERROR, code, wang_strlen(code));
+    fs_write_to(FS_STD_ERROR, "\n", 1);
+    // No live lease is freed on an integrity failure or exhausted grace.
+    // It remains owed until the process exits; no fabricated completion.
+    ExitProcess(1);
+}
+
+fs_u64 wang_task_i32_root_enter(void) {
+    if (!fs_i32_root()) return 0;
+    fs_heap_enter();
+    int admissible = fs_typed_i32.phase == FS_I32_OFF && !fs_pending_workers
+        && !fs_ordinary_debt && !fs_resume_worker_debt && !fs_task_registry;
+    if (admissible) fs_typed_i32.phase = FS_I32_ARMED;
+    fs_heap_leave();
+    return admissible ? 1u : 0u;
+}
+
+static fs_dword fs_i32_worker(fs_ptr witness) {
+    fs_dword tid = GetCurrentThreadId();
+    fs_heap_enter();
+    int admitted = witness == (fs_ptr)&fs_typed_i32 && tid && tid == fs_typed_i32.worker_tid
+        && fs_typed_i32.phase == FS_I32_RUNNING && fs_typed_i32.worker && fs_typed_i32.entry;
+    int cancelled = fs_typed_i32.task.requested;
+    fs_heap_leave();
+    if (!admitted) return 0; /* physical signal without terminal is an integrity fault */
+
+    int entered = !cancelled && TlsSetValue(fs_task_tls, &fs_typed_i32.task);
+    fs_i64 value = entered ? fs_typed_i32.entry((fs_i64)fs_typed_i32.capture) : 0;
+    int cleared = !entered || TlsSetValue(fs_task_tls, 0);
+
+    fs_heap_enter();
+    FsTaskRec *task = &fs_typed_i32.task;
+    unsigned status;
+    if (!cleared || task->children || task->waiters || task->parent) {
+        status = FS_I32_STATE;
+    } else if (task->body_failed || task->child_failed) {
+        status = FS_I32_FAILED;
+    } else if (task->requested || task->child_cancelled) {
+        status = FS_I32_CANCELLED;
+    } else if (!entered || value < (-2147483647LL - 1) || value > 2147483647LL) {
+        status = FS_I32_STATE;
+    } else {
+        status = FS_I32_COMPLETED;
+    }
+    fs_typed_i32.terminal = fs_i32_packet(status, status == FS_I32_COMPLETED ? (fs_i32)value : 0);
+    fs_typed_i32.phase = FS_I32_PUBLISHED;
+    fs_heap_leave();
+    return 0;
+}
+
+fs_u64 wang_task_i32_submit(fs_u64 entry, fs_i32 capture) {
+    if (!fs_i32_root() || !entry) return 0;
+    fs_heap_enter();
+    if (fs_typed_i32.phase != FS_I32_ARMED || fs_pending_workers || fs_ordinary_debt
+        || fs_resume_worker_debt || fs_task_registry) {
+        fs_heap_leave();
+        return 0;
+    }
+    if (fs_task_tls == 0xffffffffu) fs_task_tls = TlsAlloc();
+    if (fs_task_tls == 0xffffffffu || fs_next_worker_id == 0x7fffffffffffffffLL) {
+        fs_heap_leave();
+        return 0;
+    }
+    fs_typed_i32.entry = (fs_i32_leaf)(fs_size_t)entry;
+    fs_typed_i32.capture = capture;
+    fs_typed_i32.task.worker_id = fs_next_worker_id++;
+    fs_typed_i32.task.fallible = 1;
+    fs_typed_i32.worker = CreateThread(0, 0, (fs_ptr)fs_i32_worker,
+        &fs_typed_i32, 0, &fs_typed_i32.worker_tid);
+    if (!fs_typed_i32.worker) {
+        fs_typed_i32.phase = FS_I32_REFUSED; /* failed admission cannot be retried */
+        fs_heap_leave();
+        return 0;
+    }
+    // Even a contradictory zero tid still owes the original returned handle.
+    fs_typed_i32.phase = FS_I32_RUNNING;
+    fs_heap_leave();
+    return FS_I32_TICKET;
+}
+
+// Only the startup thread can call this, after a one-shot root grant.
+// Claim/retire only from the actual returned handle, never from a task
+// counter, stale id, notification, or transient logical terminal.
+static fs_u64 fs_i32_drain(fs_handle worker, unsigned reason, fs_dword grace) {
+    if (!worker || WaitForSingleObject(worker, grace) != 0) {
+        fs_i32_fatal(reason == FS_I32_TIMEOUT ? FS_I32_TIMEOUT : FS_I32_STATE);
+        return fs_i32_packet(FS_I32_STATE, 0);
+    }
+    fs_heap_enter();
+    int matches = fs_typed_i32.worker == worker;
+    fs_u64 terminal = fs_typed_i32.phase == FS_I32_PUBLISHED
+        ? fs_typed_i32.terminal : fs_i32_packet(FS_I32_STATE, 0);
+    fs_heap_leave();
+    if (!matches || !CloseHandle(worker)) {
+        fs_i32_fatal(FS_I32_STATE);
+        return fs_i32_packet(FS_I32_STATE, 0);
+    }
+    fs_heap_enter();
+    fs_typed_i32.worker = 0;
+    fs_typed_i32.worker_tid = 0;
+    fs_typed_i32.entry = 0;
+    fs_typed_i32.capture = 0;
+    fs_typed_i32.phase = FS_I32_RETIRED;
+    fs_heap_leave();
+    return reason ? fs_i32_packet(reason, 0) : terminal;
+}
+
+static fs_u64 fs_i32_observe(fs_u64 ticket, fs_dword budget, fs_dword grace) {
+    if (!fs_i32_root()) return fs_i32_packet(FS_I32_OWNER, 0);
+    fs_u64 start = GetTickCount64();
+    for (;;) {
+        fs_heap_enter();
+        unsigned phase = fs_typed_i32.phase;
+        fs_handle worker = fs_typed_i32.worker;
+        if (ticket != FS_I32_TICKET || (phase != FS_I32_RUNNING && phase != FS_I32_PUBLISHED)) {
+            fs_heap_leave();
+            return fs_i32_packet(FS_I32_STATE, 0);
+        }
+        if (phase == FS_I32_PUBLISHED) { /* committed terminal wins over timeout */
+            fs_heap_leave();
+            return fs_i32_drain(worker, 0, grace);
+        }
+        if (!fs_typed_i32.worker_tid) {
+            fs_heap_leave();
+            return fs_i32_drain(worker, FS_I32_STATE, grace);
+        }
+        if (GetTickCount64() - start >= budget) {
+            fs_typed_i32.task.requested = 1;
+            fs_heap_leave();
+            return fs_i32_drain(worker, FS_I32_TIMEOUT, grace);
+        }
+        fs_heap_leave();
+        // Notice a physically exited worker with no publication as STATE,
+        // rather than letting a missing terminal masquerade as a deadline.
+        fs_dword waited = WaitForSingleObject(worker, 1);
+        if (waited == 0) return fs_i32_drain(worker, 0, grace);
+        if (waited != 258u) { /* WAIT_TIMEOUT is the only retryable result */
+            fs_i32_fatal(FS_I32_STATE);
+            return fs_i32_packet(FS_I32_STATE, 0);
+        }
+    }
+}
+
+fs_u64 wang_task_i32_observe(fs_u64 ticket) {
+    return fs_i32_observe(ticket, FS_I32_WAIT_MS, FS_I32_DRAIN_MS);
+}
+
+void wang_task_i32_fail(fs_u64 status_tag) {
+    if (!fs_i32_root()) return;
+    fs_heap_enter();
+    fs_handle worker = fs_typed_i32.worker;
+    if (worker) fs_typed_i32.task.requested = 1;
+    fs_heap_leave();
+    if (worker) fs_i32_drain(worker, status_tag == FS_I32_TIMEOUT ? FS_I32_TIMEOUT : FS_I32_STATE,
+        FS_I32_DRAIN_MS);
+    fs_i32_fatal(status_tag);
+}
+
 /* PE entry stub: call the generated `main` (argc, argv) and exit with its code. */
 extern fs_i32 main(fs_i32, char **);
 void mainCRTStartup(void) {
+    fs_typed_i32.startup_tid = GetCurrentThreadId();
     fs_i32 code = main(0, (char **)0);
+    fs_heap_enter();
+    unsigned typed_phase = fs_typed_i32.phase;
+    fs_heap_leave();
+    if (typed_phase != FS_I32_OFF && typed_phase != FS_I32_RETIRED) {
+        wang_task_i32_fail(typed_phase == FS_I32_REFUSED ? FS_I32_ADMISSION : FS_I32_STATE);
+    }
     char gate[8];
     if (GetEnvironmentVariableA("WANG_AOT_MEMSTATS", gate, sizeof(gate)) > 0 &&
         gate[0] == '1') {
