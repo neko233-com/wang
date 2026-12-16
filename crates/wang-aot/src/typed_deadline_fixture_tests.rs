@@ -8,7 +8,7 @@ use wang_core::driver::{self, build_freestanding_win64_deadline_fixture};
 use wang_core::manifest::Project;
 use wang_core::source::Diagnostic;
 
-const SOURCE: &str = r#"async fn echo(n: int32) -> int32 {
+pub(super) const SOURCE: &str = r#"async fn echo(n: int32) -> int32 {
     let deadline: Task = Task.AfterMs(n);
     let ready: bool = await deadline.Join();
     Assert(ready);
@@ -21,13 +21,13 @@ fn main() {
 }
 "#;
 
-struct Fixture {
-    root: PathBuf,
-    source: PathBuf,
+pub(super) struct Fixture {
+    pub(super) root: PathBuf,
+    pub(super) source: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let root = std::env::temp_dir().join(format!(
             "wang-native-deadline-source-{}-{}", std::process::id(),
@@ -264,60 +264,7 @@ fn authored_production_deadline_validates_measured_runtime_and_stack_without_lin
 fn assert_linked_authored_deadline_image(
     bytes: &[u8], evidence: &crate::linker::DeadlineLinkedEvidence,
 ) -> u64 {
-    use object::{Architecture, LittleEndian, Object, ObjectKind, ObjectSection, SectionKind};
-    use object::read::pe::PeFile64;
-
-    let image = PeFile64::parse(bytes).unwrap();
-    assert_eq!(image.kind(), ObjectKind::Executable);
-    assert_eq!(image.architecture(), Architecture::X86_64);
-    assert_eq!(image.nt_headers().optional_header.subsystem.get(LittleEndian),
-        object::pe::IMAGE_SUBSYSTEM_WINDOWS_CUI);
-    let text = image.section_by_name(".text").unwrap();
-    let entry = image.entry();
-    assert_eq!(text.kind(), SectionKind::Text);
-    assert!(entry.checked_sub(text.address()).is_some_and(|off| off < text.size()),
-        "PE entry must land in its actual text range");
-    let image_base = image.relative_address_base();
-    let entry_rva = entry.checked_sub(image_base).expect("entry relative to image base");
-    assert_eq!(entry_rva, u64::from(evidence.entry), "header did not select the proved startup");
-    let text_rva = text.address().checked_sub(image_base).expect("text relative to image base");
-    let text_data = text.data().expect("physical merged .text");
-    let text_slice = |rva: u32, len: usize| {
-        let off = u64::from(rva).checked_sub(text_rva).expect("RVA inside .text");
-        let off = usize::try_from(off).unwrap();
-        text_data.get(off..off.checked_add(len).expect("text range"))
-            .expect("physical code range inside .text")
-    };
-    for (addr, original) in &evidence.turns {
-        assert_eq!(text_slice(*addr, original.len()), original.as_slice(), "mapped authored turn bytes");
-    }
-    assert_eq!(evidence.calls[1].1, evidence.turns[0].0);
-    assert_eq!(evidence.calls[2].1, evidence.turns[1].0);
-    for (field, target) in evidence.calls {
-        let instruction = text_slice(field.checked_sub(1).unwrap(), 5);
-        assert_eq!(instruction[0], 0xE8, "actual live near call encoding");
-        let displacement = i32::from_le_bytes(instruction[1..].try_into().unwrap());
-        assert_eq!(i64::from(field) + 4 + i64::from(displacement), i64::from(target),
-            "final PE call did not land on its exact authored code address");
-    }
-    let physical_end = image.sections().filter_map(|s| s.file_range())
-        .map(|(start, size)| start.checked_add(size).expect("bounded PE section"))
-        .max().expect("at least one stored PE section");
-    assert_eq!(physical_end, bytes.len() as u64, "unexpected PE overlay or invalid file range");
-
-    let mut imported = std::collections::BTreeSet::new();
-    for import in image.imports().unwrap() {
-        if let Some(name) = import.unwrap().name().into_name() {
-            imported.insert(name);
-        }
-    }
-    for need in [
-        &b"CreateThread"[..], b"GetThreadId", b"WaitForSingleObject", b"CloseHandle", b"CreateEventA",
-        b"SetEvent", b"TlsGetValue", b"TlsSetValue", b"WriteFile", b"ExitProcess",
-    ] {
-        assert!(imported.contains(need), "missing live Win64 import {}", String::from_utf8_lossy(need));
-    }
-    entry_rva
+    crate::linker::verify_deadline_linked_image(bytes, evidence).expect("exact physical deadline PE proof")
 }
 
 #[test]
