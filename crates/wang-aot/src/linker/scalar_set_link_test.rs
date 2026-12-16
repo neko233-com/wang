@@ -84,7 +84,7 @@ fn checked_scalar_set_equality_links_an_ordinary_win64_image() {
     let physical_end = image.sections().filter_map(|s| s.file_range())
         .map(|(start, len)| start.checked_add(len).unwrap()).max();
     assert_eq!(physical_end, Some(pe.len() as u64), "unexpected PE overlay");
-    assert!(image.exports().unwrap().is_empty());
+    assert!(image.exports().unwrap().next().is_none());
     let mut write_file = false;
     for import in image.imports().unwrap() {
         let import = import.unwrap();
