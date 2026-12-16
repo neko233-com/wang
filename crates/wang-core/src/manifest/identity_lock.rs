@@ -2,6 +2,7 @@
 //! Ordinary acquisition still belongs to the package resolver.
 
 use super::{graph, is_commit_id, package_cache_dir, resolve_dependency, Dependency, LockFile};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -257,6 +258,11 @@ pub(crate) fn verify_installed_input(
 }
 
 fn pinned_regular_blob(root: &Path, commit: &str, relative: &str) -> Result<Option<Vec<u8>>, String> {
+    pinned_regular_oid(root, commit, relative)?
+        .map(|oid| git_read(root, &["cat-file", "blob", &oid], true)).transpose()
+}
+
+fn pinned_regular_oid(root: &Path, commit: &str, relative: &str) -> Result<Option<String>, String> {
     let entry = git_read(root, &["ls-tree", "--full-tree", "-z", commit, "--", relative], true)?;
     if entry.is_empty() {
         return Ok(None);
@@ -265,22 +271,153 @@ fn pinned_regular_blob(root: &Path, commit: &str, relative: &str) -> Result<Opti
     let suffix = format!("\t{relative}\0");
     let head = std::str::from_utf8(&entry).ok().and_then(|entry| entry.strip_suffix(&suffix))
         .ok_or_else(&invalid)?;
-    let oid = head.strip_prefix("100644 blob ").or_else(|| head.strip_prefix("100755 blob "))
-        .filter(|oid| is_commit_id(oid)).ok_or_else(&invalid)?;
-    git_read(root, &["cat-file", "blob", oid], true).map(Some)
+    regular_oid(head).map(|oid| Some(oid.to_owned())).ok_or_else(&invalid)
 }
 
-/// Read one admitted cache input once and feed its canonical Git text to
-/// the compiler. Keep the observed disk digest separately for polls.
-pub(crate) fn read_pinned_checkout_text(
+fn regular_oid(metadata: &str) -> Option<&str> {
+    metadata.strip_prefix("100644 blob ").or_else(|| metadata.strip_prefix("100755 blob "))
+        .filter(|oid| is_commit_id(oid))
+}
+
+const MAX_EXACT_PATHS: usize = 16;
+const MAX_EXACT_PATH_BYTES: usize = 240;
+const MAX_TREE_ROWS_PER_LOAD: usize = 256;
+const MAX_BLOBS_PER_LOAD: usize = 64;
+const MAX_BLOB_MEMO_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone)]
+enum TreeEntry {
+    Absent,
+    Blob(String),
+    NonRegular,
+}
+
+/// A selected ordinary checkout can share immutable proof only for this
+/// load. The owning Loader keys the state by the canonical checkout root.
+pub(crate) struct PinnedCheckout {
+    commit: String,
+    entries: HashMap<String, TreeEntry>,
+    blobs: HashMap<String, std::sync::Arc<Vec<u8>>>,
+    memo_bytes: usize,
+}
+
+impl PinnedCheckout {
+    pub(crate) fn new(commit: String) -> Self {
+        Self {
+            commit,
+            entries: HashMap::new(),
+            blobs: HashMap::new(),
+            memo_bytes: 0,
+        }
+    }
+
+    pub(crate) fn commit(&self) -> &str {
+        &self.commit
+    }
+
+    /// Memoize only a closed set of exact, already named paths. With no
+    /// recursion or patterns the maximum output is the requested row count
+    /// times one bounded path plus Git's fixed mode/type/OID fields. Invalid
+    /// or unrecognized output leaves the exact single-path route untouched.
+    pub(crate) fn prefetch(&mut self, root: &Path, files: impl IntoIterator<Item = PathBuf>) {
+        let limit = (MAX_TREE_ROWS_PER_LOAD - self.entries.len()).min(MAX_EXACT_PATHS);
+        if limit < 2 {
+            return;
+        }
+        let mut paths = BTreeSet::new();
+        for file in files {
+            let Ok(relative) = installed_relative(root, &file) else { continue };
+            if relative.len() <= MAX_EXACT_PATH_BYTES && !self.entries.contains_key(&relative) {
+                paths.insert(relative);
+            }
+            if paths.len() == limit {
+                break;
+            }
+        }
+        if paths.len() < 2 {
+            return;
+        }
+        let mut args = vec!["ls-tree", "--full-tree", "-z", &self.commit, "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let Ok(output) = git_read(root, &args, true) else { return };
+        if let Some(entries) = exact_tree_rows(&paths, &output) {
+            self.entries.extend(entries);
+        }
+    }
+
+    fn resolved_blob(
+        &mut self,
+        root: &Path,
+        relative: &str,
+    ) -> Result<Option<std::sync::Arc<Vec<u8>>>, String> {
+        let oid = match self.entries.get(relative) {
+            Some(TreeEntry::Absent) => return Ok(None),
+            Some(TreeEntry::NonRegular) => {
+                return Err(format!("installed input {relative} does not match its locked Git entry"));
+            }
+            Some(TreeEntry::Blob(oid)) => oid.clone(),
+            None => {
+                let Some(oid) = pinned_regular_oid(root, &self.commit, relative)? else {
+                    return Ok(None);
+                };
+                oid
+            }
+        };
+        if let Some(blob) = self.blobs.get(&oid) {
+            return Ok(Some(blob.clone()));
+        }
+        let blob = std::sync::Arc::new(git_read(root, &["cat-file", "blob", &oid], true)?);
+        if self.blobs.len() < MAX_BLOBS_PER_LOAD && blob.len() <= MAX_BLOB_MEMO_BYTES - self.memo_bytes {
+            self.memo_bytes += blob.len();
+            self.blobs.insert(oid, blob.clone());
+        }
+        Ok(Some(blob))
+    }
+
+    /// Every admitted path still reads and compares its own live bytes. Only
+    /// the original Git blob is memoized; the watcher hashes the same read.
+    pub(crate) fn read_text(
+        &mut self,
+        root: &Path,
+        file: &Path,
+    ) -> Result<Option<(String, [u8; 32])>, String> {
+        let relative = installed_relative(root, file)?;
+        let expected = self.resolved_blob(root, &relative)?;
+        verified_checkout_text(root, file, &relative, expected)
+    }
+}
+
+fn exact_tree_rows(paths: &BTreeSet<String>, output: &[u8]) -> Option<HashMap<String, TreeEntry>> {
+    // Reject missing terminal framing, unexpected paths and duplicates even
+    // for identical modes. Only a complete successful exact query proves
+    // absent optional members.
+    let mut resolved = HashMap::new();
+    if !output.is_empty() {
+        let rows = output.strip_suffix(&[0])?;
+        for row in rows.split(|&byte| byte == 0) {
+            let (metadata, path) = std::str::from_utf8(row).ok()?.split_once('\t')?;
+            if !paths.contains(path) || resolved.contains_key(path) {
+                return None;
+            }
+            let entry = regular_oid(metadata)
+                .map_or(TreeEntry::NonRegular, |oid| TreeEntry::Blob(oid.to_owned()));
+            resolved.insert(path.to_owned(), entry);
+        }
+    }
+    for path in paths {
+        resolved.entry(path.clone()).or_insert(TreeEntry::Absent);
+    }
+    Some(resolved)
+}
+
+fn verified_checkout_text(
     root: &Path,
-    commit: &str,
     file: &Path,
+    relative: &str,
+    expected: Option<std::sync::Arc<Vec<u8>>>,
 ) -> Result<Option<(String, [u8; 32])>, String> {
     use sha2::{Digest, Sha256};
 
-    let relative = installed_relative(root, file)?;
-    let expected = pinned_regular_blob(root, commit, &relative)?;
     let present = installed_input_present(root, file)?;
     let mismatch = || format!("pinned dependency input `{relative}` does not match its locked Git blob");
     let Some(expected) = expected else {
@@ -291,11 +428,12 @@ pub(crate) fn read_pinned_checkout_text(
     }
     let observed = std::fs::read(file)
         .map_err(|err| format!("cannot read pinned dependency input `{relative}`: {err}"))?;
-    if expected != observed && !windows_checkout_rendering(&expected, &observed) {
+    if expected.as_slice() != observed.as_slice() && !windows_checkout_rendering(&expected, &observed) {
         return Err(mismatch());
     }
     let digest = Sha256::digest(&observed).into();
-    let text = String::from_utf8(expected)
+    let canonical = std::sync::Arc::try_unwrap(expected).unwrap_or_else(|blob| blob.as_ref().clone());
+    let text = String::from_utf8(canonical)
         .map_err(|_| format!("pinned dependency input `{relative}` is not valid UTF-8"))?;
     Ok(Some((text, digest)))
 }

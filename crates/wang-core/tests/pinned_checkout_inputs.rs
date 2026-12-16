@@ -264,4 +264,92 @@ fn ordinary_build_and_pack_require_the_actual_pinned_git_inputs() {
     refused(&entry, &archive, &verified, "only-local.wang");
     assert_eq!(git(&cache, &["rev-parse", "HEAD"]), missing_member);
     assert!(cache.join("only-local.wang").exists());
+    sibling_batch_witness(&cache, &app, &entry, &archive);
+}
+
+fn measured_input_commands(trace: &Path, entry: &Path) -> (wang_core::Build, (usize, usize)) {
+    struct TraceEnv(Option<OsString>);
+    impl Drop for TraceEnv {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(previous) => std::env::set_var("GIT_TRACE2_EVENT", previous),
+                None => std::env::remove_var("GIT_TRACE2_EVENT"),
+            }
+        }
+    }
+    let saved = TraceEnv(std::env::var_os("GIT_TRACE2_EVENT"));
+    assert!(!trace.exists());
+    std::env::set_var("GIT_TRACE2_EVENT", trace);
+    let built = build(entry);
+    drop(saved);
+    let (mut trees, mut blobs) = (0, 0);
+    for line in fs::read_to_string(trace).unwrap().lines() {
+        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        if event["event"] != "start" {
+            continue;
+        }
+        let Some(args) = event["argv"].as_array() else {
+            continue;
+        };
+        if args.iter().any(|arg| arg == "ls-tree") {
+            trees += 1;
+        }
+        if args
+            .windows(2)
+            .any(|pair| pair[0] == "cat-file" && pair[1] == "blob")
+        {
+            blobs += 1;
+        }
+    }
+    (built.unwrap(), (trees, blobs))
+}
+
+fn sibling_batch_witness(cache: &Path, app: &Path, entry: &Path, archive: &Path) {
+    let mut library = String::new();
+    for index in 0..16 {
+        let name = format!("part{index}.wang");
+        fs::write(cache.join(&name), ANSWER).unwrap();
+        git(cache, &["add", &name]);
+        library.push_str(&format!("import \"./{name}\" as p{index};\n"));
+    }
+    library
+        .push_str("pub fn answer() -> int { Assert(p15.answer() == 42); return p0.answer(); }\n");
+    fs::write(cache.join("lib.wang"), library).unwrap();
+    git(cache, &["add", "lib.wang"]);
+    let pin = commit(cache);
+    app_pin(app, &pin);
+
+    let trace = app.join("pin-input-git-trace.jsonl");
+    let (checked, commands) = measured_input_commands(&trace, entry);
+    // Exact config pair, entry, and 16 sibling names get three tree queries;
+    // the manifest, lock, entry and one identical leaf blob get four reads.
+    // The same graph previously required 19 queries and 19 blob reads.
+    assert_eq!(commands, (3, 4));
+    wanglib::pack(&checked, Some(archive)).unwrap();
+    run(checked.program);
+    let previous = fs::read(archive).unwrap();
+    run(wanglib::open_bytes(&previous).unwrap().program);
+
+    // A later identical-OID sibling still uses its own working bytes, and
+    // a later load cannot reuse an earlier accepted disk observation.
+    let last = cache.join("part15.wang");
+    fs::write(&last, ANSWER.replace("42", "99")).unwrap();
+    refused(entry, archive, &previous, "part15.wang");
+    fs::write(&last, ANSWER).unwrap();
+
+    // Even a normal-looking file with byte-identical contents cannot
+    // satisfy a nonregular Git tree entry. No OS symlink is needed.
+    let oid = git(cache, &["rev-parse", "HEAD:part15.wang"]);
+    let object = format!("120000,{oid},part15.wang");
+    git(cache, &["update-index", "--add", "--cacheinfo", &object]);
+    let mode_pin = commit(cache);
+    app_pin(app, &mode_pin);
+    let diagnostics = publish(entry, archive).expect_err("nonregular tree mode accepted");
+    assert!(
+        diagnostics.iter().any(|error| {
+            error.message.contains("part15.wang") && error.message.contains("locked Git entry")
+        }),
+        "{diagnostics:?}"
+    );
+    assert_eq!(fs::read(archive).unwrap(), previous);
 }
