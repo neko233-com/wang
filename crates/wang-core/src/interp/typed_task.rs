@@ -32,6 +32,27 @@ pub(super) struct DeadlineRunState {
 
 enum Phase { Leaf, Ready, Pending(Observer), Consumed }
 
+#[cfg(test)]
+thread_local! {
+    static SERIAL_OFFERS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_serial_offer_witness<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) { SERIAL_OFFERS.with(|witness| witness.set(None)); }
+    }
+    SERIAL_OFFERS.with(|witness| {
+        assert!(witness.get().is_none());
+        witness.set(Some(0));
+    });
+    let _clear = Clear;
+    let result = run();
+    let offers = SERIAL_OFFERS.with(|witness| witness.get().expect("armed serial witness"));
+    (result, offers)
+}
+
 struct Sites {
     launch: CheckedTypedLaunch,
     wait: CheckedTypedAwait,
@@ -47,6 +68,9 @@ impl Sites {
 pub(super) struct Grant {
     program: Arc<CheckedProject>,
     sites: Option<Sites>,
+    next: Option<Sites>,
+    serial: bool,
+    second_scheduler: Option<u64>,
     phase: Phase,
     deadline: Option<DeadlineRunState>,
 }
@@ -62,16 +86,47 @@ impl Grant {
         self.sites.as_ref().is_some_and(|sites| sites.wait.result.has_wide_result())
     }
 
+    pub(super) fn is_serial(&self) -> bool { self.serial }
+
+    fn root_serial(program: &Arc<CheckedProject>) -> Option<Self> {
+        if !program.globals.is_empty() || !program.uses_serial_typed_pair() { return None; }
+        let entry = program.functions.get(&program.main_key()?)?;
+        if !root_eligibility::Eligibility::prove(program).ok()?.matches(program, entry) { return None; }
+        let role = RootThread::capture()?;
+        let mut pending = None;
+        let mut pairs = Vec::new();
+        for instruction in executable_body(program, entry).ok()??.executable_prefix() {
+            let Statement::Bind { init, .. } = &instruction.op else { continue; };
+            if program.typed_task_launch(init).is_some() {
+                if pairs.len() == 2 || pending.replace(init).is_some() { return None; }
+            } else if program.typed_task_await(init).is_some() {
+                let handoff = CheckedTypedHandoff::checked(program, entry, pending.take()?, init)?;
+                if !handoff.matches_generation(program)
+                    || !crate::ir::typed_task_leaf(program, handoff.worker(), handoff.launch().result)
+                { return None; }
+                pairs.push(Sites::new(&handoff, role));
+            }
+        }
+        if pending.is_some() || pairs.len() != 2 { return None; }
+        let next = pairs.pop();
+        Some(Self {
+            program: program.clone(), sites: pairs.pop(), next, serial: true, second_scheduler: None,
+            phase: Phase::Ready, deadline: None,
+        })
+    }
+
     pub(super) fn eligible_root(program: &Arc<CheckedProject>) -> bool {
         has_root_role() && Self::prove_root_sites(program).is_some()
     }
 
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
+        if program.uses_serial_typed_pair() { return Self::root_serial(program); }
         let proved = Self::prove_root_sites(program)?;
         let owner = RootThread::capture()?;
         Some(Self {
             program: program.clone(),
             sites: Some(Sites::new(&proved, owner)),
+            next: None, serial: false, second_scheduler: None,
             phase: Phase::Ready,
             deadline: None,
         })
@@ -92,7 +147,9 @@ impl Grant {
         Self::deadline_main(program, proved.launch().site, proved.wait().site)?;
         let root = RootThread::capture()?;
         Some(Self {
-            program: program.clone(), sites: Some(Sites::new(&proved, root)), phase: Phase::Ready,
+            program: program.clone(), sites: Some(Sites::new(&proved, root)),
+            next: None, serial: false, second_scheduler: None,
+            phase: Phase::Ready,
             deadline: Some(DeadlineRunState {
                 root, observe_budget, close: None,
                 #[cfg(test)] config,
@@ -164,7 +221,7 @@ impl Grant {
     fn prove_sites(
         program: &Arc<CheckedProject>, deadline: bool,
     ) -> Option<CheckedTypedHandoff<'_>> {
-        if !program.globals.is_empty() { return None; }
+        if !program.globals.is_empty() || program.uses_serial_typed_pair() { return None; }
         let entry = program.functions.get(&program.main_key()?)?;
         let eligibility = if deadline {
             root_eligibility::Eligibility::prove_deadline(program)
@@ -204,7 +261,7 @@ impl Vm<crate::host::StdHost> {
             || self.ordinary_owner.is_none() || !program.globals.is_empty()
             || !program.uses_typed_tasks() { return Err(()); }
         self.typed_task = Some(Grant {
-            program: program.clone(), sites: None, phase: Phase::Leaf,
+            program: program.clone(), sites: None, next: None, serial: false, second_scheduler: None, phase: Phase::Leaf,
             deadline: None,
         });
         self.load(program, false).map_err(|_| ())
@@ -219,6 +276,7 @@ impl<H: Host> Vm<H> {
         let Some(grant) = &self.typed_task else { return Ok(false); };
         let Some(sites) = &grant.sites else { return Ok(false); };
         let (launch, observe, root_thread) = (sites.launch.site, sites.wait.site, sites.root);
+        let second_scheduler = grant.second_scheduler;
         if init.id != launch && init.id != observe { return Ok(false); }
         let fail = |code: &'static str| RuntimeError::new(module, init.span,
             format!("typed task binding failed: {code}")).with_code(code);
@@ -231,9 +289,12 @@ impl<H: Host> Vm<H> {
             || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
         { return Err(fail("E_TYPED_TASK_OWNER")); }
         if init.id == launch {
-            if !matches!(grant.phase, Phase::Ready) || self.scheduler.is_some() {
-                return Err(state());
-            }
+            let valid_owner = match (second_scheduler, &self.scheduler) {
+                (None, None) => true,
+                (Some(id), Some(binding @ SchedulerBinding::Owned(_))) => binding.queue().identity() == id,
+                _ => false,
+            };
+            if !matches!(grant.phase, Phase::Ready) || !valid_owner { return Err(state()); }
             let plan = program.typed_task_launch(init).filter(|plan| *plan == &sites.launch)
                 .ok_or_else(state)?;
             if grant.deadline.is_some() && plan.deadline_proof(&program).is_none() {
@@ -247,9 +308,12 @@ impl<H: Host> Vm<H> {
             let Value::Int(n) = self.eval(module, scopes, capture)? else { return Err(state()); };
             let capture = crate::ir::TypedTaskCapture::checked(plan.result, n).ok_or_else(state)?;
             let reservation = self.ordinary_owner.as_ref().and_then(|o| o.reserve()).ok_or_else(admission)?;
-            // One finite leaf, no helper/parking jobs or CPU-count fanout.
-            let pool = OwnedScheduler::new(1, self.fs_grants.clone());
-            self.scheduler = Some(SchedulerBinding::Owned(pool));
+            // One finite leaf at a time. A reached second launch uses the
+            // exact original owned pool, after its first body/packet retired.
+            if second_scheduler.is_none() {
+                let pool = OwnedScheduler::new(1, self.fs_grants.clone());
+                self.scheduler = Some(SchedulerBinding::Owned(pool));
+            }
             let queue = self.scheduler.as_ref().ok_or_else(state)?.queue();
             if let Some(fixture) = self.typed_task.as_mut().ok_or_else(state)?.deadline.as_mut() {
                 // This exact authored plan supplies the same immutable scalar
@@ -276,7 +340,14 @@ impl<H: Host> Vm<H> {
             let observer = queue.submit_typed_width(
                 program.clone(), worker.module, worker.name.clone(), capture, root_thread, width, reservation,
             ).ok_or_else(admission)?;
-            self.typed_task.as_mut().ok_or_else(state)?.phase = Phase::Pending(observer);
+            let grant = self.typed_task.as_mut().ok_or_else(state)?;
+            grant.phase = Phase::Pending(observer);
+            #[cfg(test)]
+            if grant.serial {
+                SERIAL_OFFERS.with(|witness| {
+                    if let Some(n) = witness.get() { witness.set(Some(n + 1)); }
+                });
+            }
         } else {
             let wide = program.typed_task_await(init).filter(|plan| *plan == &sites.wait)
                 .ok_or_else(state)?.result.has_wide_result();
@@ -333,6 +404,13 @@ impl<H: Host> Vm<H> {
                 i64::from(observer.wait_retired(scheduler, budget).map_err(fail)?)
             };
             scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), Value::Int(bits));
+            // Only a successful exact retired packet permits the next
+            // pair. Timeout/cancel/failure return with Consumed and no offer.
+            if let Some(next) = grant.next.take() {
+                grant.sites = Some(next);
+                grant.second_scheduler = Some(scheduler);
+                grant.phase = Phase::Ready;
+            }
         }
         Ok(true)
     }
