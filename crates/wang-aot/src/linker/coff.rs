@@ -616,7 +616,7 @@ mod deadline_fixture {
                 return Err(format!("deadline runtime did not call authored {name}"));
             }
         }
-        if role == ObjectRole::Production {
+        if role != ObjectRole::Fixture {
             // The full FS also contains ordinary entry stubs. Their references
             // cannot substitute for the chosen production startup's own call.
             let startup = unique_definition(runtime, role.symbols().start)?;
@@ -674,7 +674,34 @@ mod deadline_fixture {
                 return Err("production deadline role contains private probe/foreign stack symbols".into());
             }
         }
+        if role == ObjectRole::ExpiryFixture {
+            unique_definition(&stack, "_chkstk")?;
+            for other in [ObjectRole::Fixture, ObjectRole::Production] {
+                let foreign = other.symbols();
+                for name in [foreign.pc0, foreign.pc1, foreign.start, foreign.enter,
+                    foreign.submit, foreign.observe, foreign.fail]
+                {
+                    if [&user, &runtime, &stack].iter().any(|obj| {
+                        obj.symbols.iter().flatten().any(|sym| sym.name == name)
+                    }) {
+                        return Err("expiry fixture contains a non-expiry authored role".into());
+                    }
+                }
+            }
+            if defined_here(&user, "_chkstk") || defined_here(&runtime, "_chkstk") {
+                return Err("expiry fixture stack companion is not the sole stack owner".into());
+            }
+        }
         Ok(())
+    }
+
+    pub(in crate::linker) fn link_expiry(
+        authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
+        stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
+    ) -> Result<crate::PeRuntimeSections, AotError> {
+        let role = ObjectRole::ExpiryFixture;
+        validate_roles(authored, fs, fs_sha, stack, stack_sha, role).map_err(AotError::linker_internal)?;
+        link_image(&[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console, role.symbols().start)
     }
 
     pub(in crate::linker) fn link(
@@ -690,6 +717,7 @@ mod deadline_fixture {
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) use deadline_fixture::{
     link as link_authored_deadline, validate as validate_authored_deadline,
+    link_expiry as link_authored_deadline_expiry,
     validate_roles as validate_authored_deadline_roles,
 };
 
