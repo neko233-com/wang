@@ -239,13 +239,10 @@ impl Vm<StdHost> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
-            let serial = grant.is_serial();
-            let helper = grant.is_helper();
-            let text = grant.has_stock_text();
-            let requires_stock_terminal = serial || helper || text || grant.has_wide_result();
+            let requires_stock_terminal = grant.requires_stock_terminal();
             let (frame, terminal) = match _origin {
                 TypedRootOrigin::StockSource(terminal) => {
-                    (if serial || helper || text { None } else { typed_scalar_frame::Plan::prove(&project) }, terminal)
+                    (if grant.allows_detached_shape() { typed_scalar_frame::Plan::prove(&project) } else { None }, terminal)
                 }
                 TypedRootOrigin::Existing => (None, None),
             };
