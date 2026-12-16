@@ -1671,4 +1671,30 @@ mod tests {
         assert_eq!(vm.host().out, "10\n0\n2\n2\n0\n");
         assert_eq!(analysis.snapshot().register_calls, 5);
     }
+
+    #[test]
+    fn native_scalar_literal_match_loop_uses_the_full_selected_register_graph() {
+        let build = crate::tests::in_memory_build(include_str!(
+            "../../../tests/fixtures/literal-bool-match-register.wang"
+        ));
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = "m0::picked";
+        let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key]).unwrap();
+        let region = single_loop(&graph);
+        assert!(region.cursor.is_some() && region.latch.is_some());
+        let (func, emitted) = lower(&mut compiler, key);
+        assert!(emitted > 0);
+        assert_eq!(emitted, graph.instructions().len(), "must not use structured fallback");
+        assert!(!reaches_opcode(&func, func.layout.entry_block().unwrap(), Opcode::Sdiv));
+        let cancel_id = compiler.runtime.imports.iter().find(|entry| entry.name == "wang_cancel_check")
+            .and_then(|entry| entry.bound).unwrap().as_u32();
+        let calls = func.layout.blocks().flat_map(|block| direct_calls(&func, block))
+            .map(|(_, target)| target).collect::<Vec<_>>();
+        assert_eq!(calls, [cancel_id], "only the original loop-entry poll may call");
+
+        let key = "m0::dynamic";
+        assert!(compiler.scalar_register_plan(
+            &compiler.program.functions[key], &compiler.funcs[key].1, false,
+        ).is_none(), "unknown guards do not acquire an erased or static path");
+    }
 }

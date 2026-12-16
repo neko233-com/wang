@@ -373,12 +373,16 @@ impl Lower<'_> {
                 return Some(dst);
             }
         }
-        let dst = self.reg(kind)?;
         if matches!(resolution, Res::None) {
             if let Some(plan) = MatchPlan::lower(expr) {
+                if let Some(selected) = plan.literal_bool_arm(&project.types, &project.resolutions, ty) {
+                    return self.expr(selected);
+                }
+                let dst = self.reg(kind)?;
                 return self.match_value(plan.exact_scalar(&project.types, ty)?, dst);
             }
         }
+        let dst = self.reg(kind)?;
         let op = match resolution {
             Res::None => match (&expr.kind, kind) {
                 (ExprKind::Int(n), Kind::Integer(Integer::Signed(_))) => Op::Const(dst, *n),

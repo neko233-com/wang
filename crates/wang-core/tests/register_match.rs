@@ -147,3 +147,36 @@ fn scalar_match_keeps_unadmitted_forms_on_the_existing_structured_path() {
     assert_eq!(vm.host().out, "4\n5\n42\n");
     assert_eq!(sink.snapshot().register_calls, 0);
 }
+
+
+const LITERAL_BOOL: &str = include_str!("../../../tests/fixtures/literal-bool-match-register.wang");
+
+#[test]
+fn literal_bool_selection_uses_shared_loop_and_keeps_possible_guard_effects() {
+    let project = build_sources("main.wang", &[("main.wang".into(), LITERAL_BOOL.into())]).unwrap();
+    let graph = checked_scalar_register_graph(&project, &project.functions["m0::picked"])
+        .expect("literal selection must admit the real register loop");
+    let ops = graph.instructions();
+    assert!(ops.iter().any(|op| matches!(op, ScalarRegisterOp::RangeCheck { .. })));
+    assert!(!ops.iter().any(|op| matches!(
+        op,
+        ScalarRegisterOp::Call { .. } | ScalarRegisterOp::If { .. }
+        | ScalarRegisterOp::Binary { operator: BinOp::Div, .. }
+    )));
+    assert!(checked_scalar_register_graph(&project, &project.functions["m0::dynamic"]).is_none(),
+        "an eligible unknown guard must keep the global-reading arm and existing fallback");
+
+    let mut vm = Vm::new(BufferHost::new());
+    let stats = AnalysisSink::new();
+    vm.attach_analysis(stats.clone());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "12\n0\n5\n0\n31\n1\n");
+    assert_eq!(stats.snapshot().register_calls, 1);
+
+    // Proving an arm will not execute must not hide ordinary type checking.
+    let malformed = LITERAL_BOOL.replacen("tick(100)", "no_such_arm_function(100)", 1);
+    let errors = build_sources("main.wang", &[("main.wang".into(), malformed)]).unwrap_err();
+    assert!(errors.iter().any(|e| e.message.contains("unknown function `no_such_arm_function`")),
+        "{errors:?}");
+}
