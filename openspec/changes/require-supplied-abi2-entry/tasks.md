@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run exact Windows `archive_required_entry`.
-- [ ] Validate with `openspec validate require-supplied-abi2-entry --strict`.
+- [x] Run exact Windows `archive_required_entry`.
+- [x] Validate with `openspec validate require-supplied-abi2-entry --strict`.
