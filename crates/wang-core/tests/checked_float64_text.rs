@@ -23,11 +23,11 @@ fn ordinary_float64_text_refuses_invalid_tokens_without_continuing() {
     let cases = [
         (
             include_str!("../../../tests/fixtures/checked-float64-text-reject-suffix.wang"),
-            "cannot parse `2.5junk` as f64",
+            "runtime error: cannot parse `2.5junk` as f64",
         ),
         (
             include_str!("../../../tests/fixtures/checked-float64-text-reject-exponent.wang"),
-            "cannot parse `1e+` as f64",
+            "runtime error: cannot parse `1e+` as f64",
         ),
     ];
     for (source, message) in cases {
@@ -35,7 +35,8 @@ fn ordinary_float64_text_refuses_invalid_tokens_without_continuing() {
         let mut vm = Vm::new(BufferHost::new());
         vm.load(checked, false).unwrap();
         let failure = vm.run().expect_err("an invalid Float64 token must stop the program");
-        assert!(failure.iter().any(|diagnostic| diagnostic.message == message));
+        let actual: Vec<_> = failure.iter().map(|diagnostic| diagnostic.message.as_str()).collect();
+        assert_eq!(actual.as_slice(), &[message], "unexpected parse diagnostic for {source}");
         assert_eq!(vm.host().take_out(), "before\n");
     }
 }
