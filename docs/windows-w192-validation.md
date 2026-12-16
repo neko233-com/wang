@@ -1,0 +1,7 @@
+# W192: Cap the declared bytes of each resource shard
+
+The Windows x64 packer now accepts an explicit positive `--max-shard-bytes` limit. It checks each declared group after parsing the bounded plan, before accessing the store, writer, prior pack or asset payloads. The total across groups can exceed the cap. Omitting the flag preserves the previous producer path, grouping and format. Oversized groups are rejected, not automatically split.
+
+Foshan ran two focused Core tests in parallel, covering the per-group boundary and a virtual 2 TiB over-budget case. Three independent normal CLI processes then verified: a cap of 6 bytes accepted 5- and 6-byte shards; a cap of 5 rejected the 6-byte shard while the store and assets were absent; and the malformed flag value `06` was rejected during parsing. Both refusals emitted no stdout. The accepted store matched the expected 828-byte ledger, and the whole fixture was 1,777 bytes. All processes ended and were reaped, and exact test directories and files were removed.
+
+Measured combined source tree: 3f6a1f6313f17723e7d5a96b1b8b0b8e5fc1d9d7. The nine producer paths were checked against that tree before the documentation record. No real or sparse large dataset was generated; this does not qualify automatic partitioning, real TB performance, other platforms, or the full D08 contract. No full regression or GitHub Actions. Overall estimate remains 79.30%; complete foundation contracts remain 7/25.
