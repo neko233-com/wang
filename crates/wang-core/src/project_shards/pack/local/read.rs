@@ -69,9 +69,15 @@ pub(super) fn read_held_partition_range(
     if length > MAX_LOCAL_RESOURCE_RANGE_BYTES || offset.checked_add(length as u64).is_none() {
         return Err(invalid("invalid bounded resource output range"));
     }
+    open_held_partition_child(root, catalog, index, asset)?
+        .read_asset_range(asset, offset, length, max_verify_bytes)
+}
+
+fn open_held_partition_child(
+    root: HeldDir, catalog: HeldDir, index: &ResourcePartitionIndex, asset: AssetId,
+) -> io::Result<LocalResourceReader> {
     index.with_selected(asset, |row| {
-        let child = LocalResourceReader::open_under(root, catalog, index.namespace(), row.receipt_sha256, Some((index, row)))?;
-        child.read_asset_range(asset, offset, length, max_verify_bytes)
+        LocalResourceReader::open_under(root, catalog, index.namespace(), row.receipt_sha256, Some((index, row)))
     })
 }
 

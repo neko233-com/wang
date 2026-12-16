@@ -526,6 +526,7 @@ fn publish_one_pinned_partition_revision_without_replacing_parent_or_incumbent()
 fn partition_selection_rejects_stale_and_invalid_without_replacing_incumbent() {
     use crate::project_shards::pack::{encode_resource_partition_index, ResourcePartition};
     use crate::project_shards::pack::local::{LocalPartitionSelection, LocalPartitionSelectionVersion};
+    use std::io::Read;
 
     let fixture = Fixture::open_with("WANG_TEST_RESOURCE_PARTITION_SELECTION_DIR");
     let (old, next, bad, sibling_key, new_payload) = {
@@ -569,6 +570,8 @@ fn partition_selection_rejects_stale_and_invalid_without_replacing_incumbent() {
         read(reader, b"first");
     };
     check_old(&reader);
+    let mut old_stream = reader.open_asset_stream(initial, A, 1, 4, 5).unwrap();
+    assert_eq!(old_stream.verified_shard_bytes(), 5);
     assert!(reader.select_revision(LocalPartitionSelectionVersion { generation: 1, ..initial },
         LEFT, next).is_err());
     assert!(reader.select_revision(LocalPartitionSelectionVersion { index_sha256: next, ..initial },
@@ -582,8 +585,25 @@ fn partition_selection_rejects_stale_and_invalid_without_replacing_incumbent() {
     let writer_guard = LocalPackStore::open(&fixture.root).unwrap();
     let selected = reader.select_revision(initial, LEFT, next).unwrap();
     assert_eq!(selected, LocalPartitionSelectionVersion { generation: 1, index_sha256: next });
-    drop(writer_guard);
+    let stale = reader.open_asset_stream(initial, A, 0, 6, 6).err().unwrap();
+    assert_eq!(stale.to_string(), "stale local partition selection generation or pin");
+    let budget = reader.open_asset_stream(selected, A, 0, 6, 5).err().unwrap();
+    assert_eq!(budget.to_string(), "selected resource shard exceeds verification budget");
     drop(payload_guard);
+    let mut next_stream = reader.open_asset_stream(selected, A, 0, 6, 6).unwrap();
+    assert_eq!(next_stream.verified_shard_bytes(), 6);
+    let mut old_bytes = [0; 4];
+    old_stream.read_exact(&mut old_bytes).unwrap();
+    assert_eq!(&old_bytes, b"irst");
+    assert_eq!(old_stream.remaining(), 0);
+    let mut next_bytes = [0; 6];
+    next_stream.read_exact(&mut next_bytes[..2]).unwrap();
+    next_stream.read_exact(&mut next_bytes[2..]).unwrap();
+    assert_eq!(&next_bytes, b"first!");
+    assert_eq!(reader.version(), selected);
+    drop(next_stream);
+    drop(old_stream);
+    drop(writer_guard);
     drop(sibling_guard);
     read(&reader, b"first!");
     assert!(reader.select_revision(initial, LEFT, old).is_err());

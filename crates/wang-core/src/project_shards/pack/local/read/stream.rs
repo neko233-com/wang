@@ -1,7 +1,8 @@
 //! Sequential verified ranges for an explicitly opened Win64 local receipt.
 
-use super::{invalid, open_exact, read_catalog, shard_name, verify_content, AssetId, LocalResourceReader,
-    ShardObject, MAX_CATALOG_PAGE_BYTES, MAX_CATALOG_ROOT_BYTES};
+use super::{invalid, open_exact, open_held_partition_child, read_catalog, shard_name, verify_content,
+    AssetId, HeldDir, LocalResourceReader, ResourcePartitionIndex, ShardObject,
+    MAX_CATALOG_PAGE_BYTES, MAX_CATALOG_ROOT_BYTES};
 use crate::project_shards::pack::PACK_BUFFER_BYTES;
 use std::{fs::File, io::{self, Read, Seek, SeekFrom}};
 
@@ -21,6 +22,14 @@ impl LocalResourceAssetStream {
 
 impl Read for LocalResourceAssetStream {
     fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> { self.range.read(dst) }
+}
+
+pub(in crate::project_shards::pack::local) fn open_held_partition_stream(
+    root: HeldDir, catalog: HeldDir, index: &ResourcePartitionIndex, asset: AssetId,
+    offset: u64, length: u64, max_verify_bytes: u64,
+) -> io::Result<LocalResourceAssetStream> {
+    open_held_partition_child(root, catalog, index, asset)?
+        .open_asset_stream(asset, offset, length, max_verify_bytes)
 }
 
 impl LocalResourceReader {

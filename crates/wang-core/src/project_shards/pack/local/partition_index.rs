@@ -414,6 +414,29 @@ impl LocalPartitionSelection {
         Ok(self.version())
     }
 
+    /// Open a sequential range against exactly this in-process selection.
+    /// A stale version or overflowing range is refused before any metadata
+    /// open. Once returned, the stream owns its verified shard handle: a
+    /// later selection changes new opens, not any stream already handed out.
+    pub fn open_asset_stream(
+        &self, expected: LocalPartitionSelectionVersion, asset: AssetId, offset: u64,
+        length: u64, max_verify_bytes: u64,
+    ) -> io::Result<super::LocalResourceAssetStream> {
+        if self.version() != expected {
+            return Err(invalid("stale local partition selection generation or pin"));
+        }
+        if offset.checked_add(length).is_none() {
+            return Err(invalid("resource stream range end overflows u64"));
+        }
+        self.check_custody()?;
+        let stream = super::read::stream::open_held_partition_stream(
+            self.root.try_clone()?, self.catalog.try_clone()?, self.active.index.index(),
+            asset, offset, length, max_verify_bytes,
+        )?;
+        self.check_custody()?;
+        Ok(stream)
+    }
+
     /// Read using this selection only. The ordinary bounded read still
     /// verifies the requested child/page/shard and has no other fallback.
     pub fn read_asset_range(
