@@ -13,8 +13,8 @@ pub(super) fn validate_authored_deadline_object(
     coff::validate_authored_deadline(authored)
 }
 
-// Closed production object qualification only. There is deliberately no
-// path argument, embedding, link, default or public source authority here.
+// Closed production object qualification only. This verifier writes no
+// output and conveys no default or public source authority.
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) fn validate_production_deadline_objects(
     authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
@@ -23,6 +23,16 @@ pub(super) fn validate_production_deadline_objects(
     coff::validate_authored_deadline_roles(
         authored, fs, fs_sha, stack, stack_sha, crate::typed_deadline_fixture_emit::ObjectRole::Production,
     )
+}
+
+// Separate closed qualification: an actual PE may be written to owned
+// scratch, but no application is started and no normal entry calls here.
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn link_production_deadline_object(
+    authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
+    fs: &[u8], fs_sha: &[u8; 32], stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
+) -> Result<crate::PeRuntimeSections, AotError> {
+    coff::link_production_authored_deadline(authored, fs, fs_sha, stack, stack_sha, exe)
 }
 
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

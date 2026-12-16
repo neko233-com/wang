@@ -198,28 +198,35 @@ fn pinned_input(path_var: &str, sha_var: &str) -> (Vec<u8>, [u8; 32]) {
     (std::fs::read(path).unwrap(), expected)
 }
 
+const REPARSE_POINT: u32 = 0x400;
+
+fn production_directory(path: &std::path::Path) -> PathBuf {
+    use std::os::windows::fs::MetadataExt;
+
+    assert!(path.is_absolute() && !path.components().any(|part| {
+        matches!(part, std::path::Component::ParentDir | std::path::Component::CurDir)
+    }), "supply an exact absolute private directory");
+    for ancestor in path.ancestors() {
+        let meta = std::fs::symlink_metadata(ancestor).unwrap();
+        assert!(meta.is_dir() && meta.file_attributes() & REPARSE_POINT == 0,
+            "qualification directory must stay inside its physical path");
+    }
+    std::fs::canonicalize(path).unwrap()
+}
+
 fn production_input(
     scratch: &std::path::Path, name: &str, sha_var: &str, max: u64,
 ) -> (Vec<u8>, [u8; 32]) {
     use std::io::Read;
     use std::os::windows::fs::MetadataExt;
 
-    const REPARSE_POINT: u32 = 0x400;
+    let scratch = production_directory(scratch);
     let path = scratch.join(name);
-    assert!(scratch.is_absolute() && !scratch.components().any(|part| {
-        matches!(part, std::path::Component::ParentDir | std::path::Component::CurDir)
-    }), "supply the exact absolute private object directory");
-    for ancestor in scratch.ancestors() {
-        let meta = std::fs::symlink_metadata(ancestor).unwrap();
-        assert!(meta.is_dir() && meta.file_attributes() & REPARSE_POINT == 0,
-            "object directory must stay inside its physical path");
-    }
     let meta = std::fs::symlink_metadata(&path).unwrap();
     assert!(meta.is_file() && meta.file_attributes() & REPARSE_POINT == 0,
         "expected the exact regular object role: {name}");
     let physical = std::fs::canonicalize(&path).unwrap();
-    let expected = std::fs::canonicalize(scratch).unwrap().join(name);
-    assert_eq!(physical, expected, "object role escaped its approved scratch directory");
+    assert_eq!(physical, scratch.join(name), "object role escaped its approved scratch directory");
     let file = std::fs::File::open(&physical).unwrap();
     let len = file.metadata().unwrap().len();
     assert!((1..=max).contains(&len), "object role size is outside its bound: {name}");
@@ -252,6 +259,127 @@ fn authored_production_deadline_validates_measured_runtime_and_stack_without_lin
         .expect("three authenticated, disjoint authored deadline object roles");
     println!("validated production deadline runtime {:x}; stack {:x}; authored {:x}; no link",
         Sha256::digest(&runtime), Sha256::digest(&stack), Sha256::digest(authored.bytes()));
+}
+
+fn assert_linked_production_deadline_image(bytes: &[u8]) -> u64 {
+    use object::{Architecture, LittleEndian, Object, ObjectKind, ObjectSection, SectionKind};
+    use object::read::pe::PeFile64;
+
+    let image = PeFile64::parse(bytes).unwrap();
+    assert_eq!(image.kind(), ObjectKind::Executable);
+    assert_eq!(image.architecture(), Architecture::X86_64);
+    assert_eq!(image.nt_headers().optional_header.subsystem.get(LittleEndian),
+        object::pe::IMAGE_SUBSYSTEM_WINDOWS_CUI);
+    let text = image.section_by_name(".text").unwrap();
+    let entry = image.entry();
+    assert_eq!(text.kind(), SectionKind::Text);
+    assert!(entry.checked_sub(text.address()).is_some_and(|off| off < text.size()),
+        "PE entry must land in its actual text range");
+    let physical_end = image.sections().filter_map(|s| s.file_range())
+        .map(|(start, size)| start.checked_add(size).expect("bounded PE section"))
+        .max().expect("at least one stored PE section");
+    assert_eq!(physical_end, bytes.len() as u64, "unexpected PE overlay or invalid file range");
+
+    let mut imported = std::collections::BTreeSet::new();
+    for import in image.imports().unwrap() {
+        if let Some(name) = import.unwrap().name().into_name() {
+            imported.insert(name);
+        }
+    }
+    for need in [
+        &b"CreateThread"[..], b"GetThreadId", b"WaitForSingleObject", b"CloseHandle", b"CreateEventA",
+        b"SetEvent", b"TlsGetValue", b"TlsSetValue", b"WriteFile", b"ExitProcess",
+    ] {
+        assert!(imported.contains(need), "missing live Win64 import {}", String::from_utf8_lossy(need));
+    }
+    entry.checked_sub(image.relative_address_base()).expect("entry relative to image base")
+}
+
+#[test]
+#[ignore = "requires measured production FS and stack roles and a fresh owned output parent; link only"]
+fn authored_production_deadline_links_measured_roles_without_running() {
+    use crate::typed_deadline_fixture_emit::{emit_for_role, ObjectRole, PRINT};
+    use sha2::{Digest, Sha256};
+
+    let scratch = PathBuf::from(std::env::var_os("WANG_WIN64_DEADLINE_PRODUCTION_INPUT_DIR")
+        .expect("owner-approved exact private object directory"));
+    let parent = PathBuf::from(std::env::var_os("WANG_WIN64_DEADLINE_PRODUCTION_LINK_PARENT")
+        .expect("owner-approved private parent for fresh outputs"));
+    let input = production_directory(&scratch);
+    let parent = production_directory(&parent);
+    assert!(!parent.starts_with(&input) && !input.starts_with(&parent),
+        "input and output directory trees must be physically disjoint");
+    let output = parent.join("linked-production-authored-deadline");
+    assert!(!output.exists(), "never reuse an actual link attempt's output");
+
+    let (runtime, runtime_sha) = production_input(
+        &input, "runtime-deadline-fs-x64-windows.obj", "WANG_WIN64_DEADLINE_PRODUCTION_FS_SHA256",
+        8 * 1024 * 1024,
+    );
+    let (stack, stack_sha) = production_input(
+        &input, "runtime-deadline-chkstk-x64-windows.obj", "WANG_WIN64_DEADLINE_PRODUCTION_STACK_SHA256",
+        64 * 1024,
+    );
+    let role = ObjectRole::Production;
+    let mut cases = Vec::new();
+    for (label, n) in [("n7", 7), ("n0", 0), ("nminus1", -1)] {
+        let fixture = Fixture::new();
+        let source = SOURCE.replace("Task.Launch(echo, 7)", &format!("Task.Launch(echo, {n})"));
+        std::fs::write(&fixture.source, &source).unwrap();
+        let sealed = build_freestanding_win64_deadline_fixture(&fixture.source).unwrap();
+        let authored = emit_for_role(&sealed, role).unwrap();
+        crate::linker::validate_production_deadline_objects(
+            &authored, &runtime, &runtime_sha, &stack, &stack_sha,
+        ).unwrap();
+        cases.push((label, source, authored));
+    }
+    for (i, (_, _, left)) in cases.iter().enumerate() {
+        for (_, _, right) in &cases[i + 1..] {
+            assert_ne!(left.bytes(), right.bytes(), "different capture must change actual emitted COFF");
+        }
+    }
+
+    // All authored shapes and measured input roles were proven before there
+    // were any corpus outputs. The existing linker writes only in this newly
+    // reserved tree; no existing output or stock artifact can be replaced.
+    std::fs::create_dir(&output).unwrap();
+    assert_eq!(production_directory(&output), output);
+    let production = role.symbols();
+    let legacy = ObjectRole::Fixture.symbols();
+    for (label, source, authored) in cases {
+        let case = output.join(label);
+        std::fs::create_dir(&case).unwrap();
+        assert_eq!(production_directory(&case), case);
+        let pe = case.join("authored.exe");
+        let live = crate::linker::link_production_deadline_object(
+            &authored, &runtime, &runtime_sha, &stack, &stack_sha, &pe,
+        ).unwrap();
+        for name in [production.start, production.enter, production.submit, production.observe,
+            production.fail, production.pc0, production.pc1, PRINT] {
+            assert!(live.kept_entries.contains(name), "missing live production role {name}");
+        }
+        for name in [legacy.start, legacy.enter, legacy.submit, legacy.observe, legacy.fail,
+            legacy.pc0, legacy.pc1, "wang_typed_mainCRTStartup", "wang_task_join",
+            "wang_task_spawn_resumable"] {
+            assert!(!live.kept_entries.contains(name), "legacy/fixture role reachable: {name}");
+        }
+        {
+            use std::io::Read;
+            const PE_MAX: u64 = 2 * 1024 * 1024;
+            let image = std::fs::File::open(&pe).unwrap();
+            let len = image.metadata().unwrap().len();
+            assert!((1..=PE_MAX).contains(&len));
+            let mut bytes = Vec::with_capacity(len as usize);
+            image.take(PE_MAX + 1).read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes.len() as u64, len);
+            let entry_rva = assert_linked_production_deadline_image(&bytes);
+            std::fs::File::create_new(case.join("authored.obj")).unwrap()
+                .write_all(authored.bytes()).unwrap();
+            println!("production-deadline-link-only/1 case={label} source={:x} runtime={:x} stack={:x} authored={:x} pe={:x} entry_rva={entry_rva:x}",
+                Sha256::digest(source.as_bytes()), Sha256::digest(&runtime), Sha256::digest(&stack),
+                Sha256::digest(authored.bytes()), Sha256::digest(&bytes));
+        }
+    }
 }
 
 // Actual linking is explicitly gated and gets its measured C/assembler

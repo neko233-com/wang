@@ -681,7 +681,18 @@ mod deadline_fixture {
         authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
         stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
     ) -> Result<crate::PeRuntimeSections, AotError> {
-        let role = ObjectRole::Fixture; // The production role has no PE-output entry.
+        let role = ObjectRole::Fixture;
+        validate_roles(authored, fs, fs_sha, stack, stack_sha, role).map_err(AotError::linker_internal)?;
+        link_image(&[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console, role.symbols().start)
+    }
+
+    // Only the ignored link-only qualification calls this test-gated route.
+    // It neither selects embedded assets nor falls back to either old startup.
+    pub(in crate::linker) fn link_production(
+        authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
+        stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
+    ) -> Result<crate::PeRuntimeSections, AotError> {
+        let role = ObjectRole::Production;
         validate_roles(authored, fs, fs_sha, stack, stack_sha, role).map_err(AotError::linker_internal)?;
         link_image(&[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console, role.symbols().start)
     }
@@ -689,8 +700,8 @@ mod deadline_fixture {
 
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) use deadline_fixture::{
-    link as link_authored_deadline, validate as validate_authored_deadline,
-    validate_roles as validate_authored_deadline_roles,
+    link as link_authored_deadline, link_production as link_production_authored_deadline,
+    validate as validate_authored_deadline, validate_roles as validate_authored_deadline_roles,
 };
 
 const TYPED_START: &str = "wang_typed_mainCRTStartup";
