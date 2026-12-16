@@ -654,3 +654,63 @@ fn string_queries_release_only_the_owned_receiver_on_checked_rhs_failure() {
         assert_eq!(frees.len(), 4, "{body}");
     }
 }
+
+#[test]
+fn optional_reference_identity_casts_keep_exact_native_ownership() {
+    let (body, imports) = lower(r#"
+        @test fn release_option_casts() {
+            let owner: Rc<int64> = Rc.New(17);
+            let weak = owner.Downgrade();
+            let original = weak.Upgrade();
+            original as Option<rc<int64>>;
+            (weak.Upgrade() as Option<rc<int64>>) as Option<rc<int64>>;
+            let alias = original as Option<rc<int64>>;
+            let adopted = weak.Upgrade() as Option<rc<int64>>;
+        }
+    "#);
+    let operations = body.layout.blocks().flat_map(|block| body.layout.block_insts(block))
+        .filter_map(|inst| ownership_op(&body, imports["wang_ownership"], inst).map(|op| (op, inst)))
+        .collect::<Vec<_>>();
+    let sites = |op| operations.iter().filter(|&&(value, _)| value == op)
+        .map(|&(_, inst)| inst).collect::<Vec<_>>();
+    let result = |inst| body.dfg.resolve_aliases(body.dfg.inst_results(inst)[0]);
+    let input = |inst| body.dfg.resolve_aliases(body.dfg.inst_args(inst)[1]);
+    let block = |inst| body.layout.inst_block(inst).unwrap();
+
+    let upgrades = sites(225);
+    let [original, discarded, adopted] = upgrades.as_slice() else { panic!("{body}"); };
+    let borrowed_slot = result(*original);
+    let retained = sites(221);
+    let [retained] = retained.as_slice() else { panic!("{body}"); };
+    assert_eq!(input(*retained), borrowed_slot, "{body}");
+    let releases = sites(222);
+    let drops_of = |value| releases.iter().copied().filter(|&i| input(i) == value).collect::<Vec<_>>();
+
+    // Reading and discarding a borrowed cast before the next Upgrade
+    // must neither retain nor destroy the existing owner.
+    let before_discarded = body.layout.block_insts(block(*discarded))
+        .take_while(|&i| i != *discarded).collect::<Vec<_>>();
+    assert!(!before_discarded.iter().any(|&i|
+        matches!(ownership_op(&body, imports["wang_ownership"], i), Some(221 | 222))
+            && input(i) == borrowed_slot), "{body}");
+
+    // A fresh nested result gets one discharge before the later retain.
+    let discarded_drops = drops_of(result(*discarded));
+    let [discarded_drop] = discarded_drops.as_slice() else { panic!("{body}"); };
+    assert_eq!(block(*discarded_drop), block(*retained), "{body}");
+    assert!(body.layout.block_insts(block(*retained)).take_while(|&i| i != *retained)
+        .any(|i| i == *discarded_drop), "{body}");
+
+    // The adopted fresh result is not retained, and the final success
+    // block retires that result, then the alias, then the original.
+    let adopted_drops = drops_of(result(*adopted));
+    let [adopted_drop] = adopted_drops.as_slice() else { panic!("{body}"); };
+    let final_block = block(*adopted_drop);
+    let releases_on_success = body.layout.block_insts(final_block)
+        .filter(|&i| ownership_op(&body, imports["wang_ownership"], i) == Some(222))
+        .map(input).collect::<Vec<_>>();
+    let [adopted_slot, alias_slot, original_slot, _owner_slot] = releases_on_success.as_slice()
+        else { panic!("{body}"); };
+    assert_eq!([*adopted_slot, *alias_slot, *original_slot],
+        [result(*adopted), result(*retained), borrowed_slot], "{body}");
+}

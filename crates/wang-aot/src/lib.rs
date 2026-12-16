@@ -2038,8 +2038,31 @@ impl<'a> AotCompiler<'a> {
             .expect("wang_ownership returns a slot")
     }
 
+    /// Detect only checked identity casts of the private, pointer-niche
+    /// optional-reference carrier. Everything else keeps its prior path.
+    fn option_reference_cast_origin(
+        &self, expression: &Expr, ty: &Type,
+    ) -> Result<Option<wang_core::ir::OptionReferenceOrigin>, String> {
+        if matches!(expression.kind, ExprKind::Cast { .. })
+            && ty.direct_inline_sum().is_some_and(|layout| layout.owns_rc())
+        {
+            return wang_core::ir::checked_option_reference_cast_origin(self.program, expression)
+                .map(Some).ok_or_else(|| "AOT unproved optional reference identity cast".into());
+        }
+        Ok(None)
+    }
+
     // Calls produce owned results; reading an existing local borrows it.
     fn own_result(&mut self, builder: &mut FunctionBuilder, expr: &Expr, value: Value, op: i64) -> Result<Value, String> {
+        use wang_core::ir::OptionReferenceOrigin;
+        if op == 222 && matches!(expr.kind, ExprKind::Cast { .. }) {
+            if let Some(origin) = self.option_reference_cast_origin(expr, &self.expr_type(expr.id)?)? {
+                return Ok(match origin {
+                    OptionReferenceOrigin::Owned => value,
+                    OptionReferenceOrigin::Borrowed => self.own(builder, 221, value, None),
+                });
+            }
+        }
         match (&expr.kind, op) {
             (ExprKind::Call { .. } | ExprKind::Match { .. }, _) => Ok(value),
             (ExprKind::Ident(_), 222) => Ok(self.own(builder, 221, value, None)),
@@ -2874,8 +2897,15 @@ impl<'a> AotCompiler<'a> {
             Statement::Evaluate(expr) => {
                 let value = self.expr(builder, state, expr)?;
                 self.release_scalar_text_input(builder, state, expr, value)?;
-                if let Some(op) = drop_op(&self.expr_type(expr.id)?) {
-                    if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Match { .. }) { self.own(builder, op, value, None); }
+                let ty = self.expr_type(expr.id)?;
+                if let Some(op) = drop_op(&ty) {
+                    let fresh = match self.option_reference_cast_origin(expr, &ty)? {
+                        Some(origin) => origin == wang_core::ir::OptionReferenceOrigin::Owned,
+                        None => matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Match { .. }),
+                    };
+                    if fresh {
+                        self.own(builder, op, value, None);
+                    }
                 }
             }
             Statement::Branch { condition, if_true, if_false } => {
