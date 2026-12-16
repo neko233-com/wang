@@ -42,7 +42,7 @@ impl Boundary {
         }
         if is_async {
             if matches!(expr.kind, ExprKind::Call { .. }) &&
-                (erased::erases(actual) ||
+                (erased::erases(actual) || erased::erased_array(actual) ||
                     matches!(actual, Type::Struct(key) if self.opaque_constructor_classes.contains(key)))
             {
                 self.async_erased_calls.push((module, expr.span, expr.id));

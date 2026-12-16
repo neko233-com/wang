@@ -56,3 +56,45 @@ fn main() {
     assert_eq!(problems[0].code.as_deref(), Some("E_MOVE_USE"));
     assert_eq!(problems[0].span.unwrap().start as usize, source.rfind("before.n").unwrap());
 }
+
+#[test]
+fn complementary_bool_sequence_heads_cover_only_the_nonempty_lengths() {
+    use wang_core::{BufferHost, Vm};
+
+    let source = r#"
+fn classify(xs: [bool]) -> int {
+    return match (xs) {
+        [] => 0,
+        [true, ..] => 1,
+        [false, ..] => 2,
+    };
+}
+fn main() {
+    let empty: [bool] = [];
+    Io.Println(classify(empty));
+    Io.Println(classify([true, false]));
+    Io.Println(classify([false]));
+}
+"#;
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "0\n1\n2\n");
+
+    for (ty, patterns) in [
+        ("[bool]", "[true, ..] => 1, [false, ..] => 2"),
+        ("[bool]", "[] => 0, [true, ..] if (true) => 1, [false, ..] => 2"),
+        ("[bool]", "[] => 0, [.., true] => 1, [false, ..] => 2"),
+        ("[bool]", "[] => 0, [true, _, ..] => 1, [false, _, ..] => 2"),
+        ("[int]", "[] => 0, [1, ..] => 1, [0, ..] => 2"),
+    ] {
+        let source = format!("fn f(xs: {ty}) -> int {{ return match (xs) {{ {patterns} }}; }}");
+        reject(&source, "E_MATCH_MISSING", "non-exhaustive");
+    }
+    reject(
+        "fn f(xs: [bool]) -> int { return match (xs) { [] => 0, [true, ..] => 1, [false, ..] => 2, _ => 3 }; }",
+        "E_MATCH_UNREACHABLE",
+        "unreachable match arm",
+    );
+}

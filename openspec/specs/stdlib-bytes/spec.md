@@ -87,6 +87,12 @@ memview MUST 共享原缓冲区并限制可访问范围。
 - 越界：相对视图窗口越界 MUST 报错；`sub(start, end)` 的 `start < 0`、`end > view.len()`、`start > end` MUST 报错。
 - 视图不暴露能改变底层 buffer 长度的操作（无 push / 扩容）；扩容只能在原 `byte[]` 上进行，现有视图窗口随之失效为越界（不自动收缩）。
 
+#### Scenario: A direct erased array literal carries a proven raw view
+
+- **WHEN** a checked call inside an async function targets an exact synchronous same-module non-specialized helper whose single return is a fresh `[any]` literal, and the pre-erasure proof identifies an element as a raw memview
+- **THEN** the checker MUST report `E_VIEW_ASYNC` at the producer call before execution. An independently copied byte buffer or completed scalar in the same literal shape MUST NOT be rejected as a view by this rule.
+- This rule does not track arbitrary aggregates, aliases, later stores or reads; it does not change runtime behavior.
+
 ### Requirement: B5-conv — 转换边界 [implemented]
 
 字节与字符串转换 MUST 遵守下表的拷贝和编码错误约定。
