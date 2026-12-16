@@ -191,6 +191,16 @@ static fs_dword fs_deadline_run(fs_ptr raw) {
     (void)raw;
     for (;;) {
         fs_heap_enter();
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_CUSTODY_PROBE)
+        if (!failed && fs_typed_probe_holds_timer_locked()) {
+            /* Gate only the real reactor, never a resume worker. An expired
+             * gate is a probe failure, not a fabricated timer delivery. */
+            fs_handle event = fs_deadline_signal;
+            fs_heap_leave();
+            failed = WaitForSingleObject(event, 5000u) != 0;
+            continue;
+        }
+#endif
         WangDeadline **link = &fs_deadlines;
         if (!failed) {
             while (*link != 0 && !fs_task_cancel_requested(((FsDeadline *)*link)->task)) {
@@ -299,8 +309,13 @@ static fs_i64 fs_deadline_schedule(fs_i64 delay) {
         task->parent = parent;
         ++parent->children;
     }
-    task->registry_next = fs_task_registry;
-    fs_task_registry = task;
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_CUSTODY_PROBE)
+    if (!fs_typed_probe_attach_locked(parent, task))
+#endif
+    {
+        task->registry_next = fs_task_registry;
+        fs_task_registry = task;
+    }
     if (reason != FS_DEADLINE_NONE) {
         /* A proper failed Task, with no queued deadline or started worker.
          * Its own reason is stable; the scope only aggregates failure. */

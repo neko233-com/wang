@@ -2319,10 +2319,20 @@ static void fs_dispatch_resumes(FsResume *ready);
 
 /* No user or generated release callback executes under the heap lock. A 2
  * delivery enters only the generated capture release block, never the body. */
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_CUSTODY_PROBE)
+static int fs_typed_probe_release(FsResume *frame, int failed);
+static int fs_typed_probe_invoke(FsResume *frame, FsResumeDelivery delivery, fs_i64 *action);
+static int fs_typed_probe_attach_locked(FsTaskRec *parent, FsTaskRec *child);
+static int fs_typed_probe_holds_timer_locked(void);
+#endif
+
 static void fs_resume_discard(FsResume *frame, int failed, FsResume **ready) {
     FsTaskRec *task = frame->task;
     int admitted = frame->admitted;
-    frame->entry(frame->slots, frame->pc, 2);
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_CUSTODY_PROBE)
+    if (!fs_typed_probe_release(frame, failed))
+#endif
+        frame->entry(frame->slots, frame->pc, 2);
     wang_rt_free(frame);
     fs_heap_enter();
     task->body_failed |= failed;
@@ -2383,6 +2393,10 @@ static fs_i64 fs_deadline_schedule(fs_i64 delay);
 static fs_i64 fs_resume_invoke(FsResume *frame) {
     FsResumeDelivery delivery = frame->delivery;
     frame->delivery = FS_RESUME_WAITING; /* the worker owns this one-shot ticket */
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_CUSTODY_PROBE)
+    fs_i64 private_action;
+    if (fs_typed_probe_invoke(frame, delivery, &private_action)) return private_action;
+#endif
     switch (delivery) {
     case FS_RESUME_START:
         if (frame->pc != 0 || frame->targets != WANG_RESUME_PRODUCED_DEADLINE) return -1;
@@ -2518,6 +2532,9 @@ static void fs_dispatch_resumes(FsResume *ready) {
 }
 
 #include "deadline_runtime_fs.inc"
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_CUSTODY_PROBE)
+#include "typed_deadline_custody_probe.inc"
+#endif
 #if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
 #include "local_io_fs.inc"
 #endif
