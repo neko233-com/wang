@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run the focused Windows archive stamp witness and existing affected archive policy control.
-- [ ] Validate this change with `openspec validate commit-archive-image-with-vm-state --strict` before acceptance.
+- [x] Run the focused Windows archive stamp witness and existing affected archive policy control.
+- [x] Validate this change with `openspec validate commit-archive-image-with-vm-state --strict` before acceptance.
