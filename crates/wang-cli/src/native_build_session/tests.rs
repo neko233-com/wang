@@ -139,3 +139,81 @@ fn native_rebuild_reuses_checked_graph_and_links_without_running_images() {
     let entries = fs::read_dir(&tree.0).unwrap().map(|entry| entry.unwrap().file_name()).collect::<BTreeSet<_>>();
     assert_eq!(entries, BTreeSet::from(["main.wang", "product", "wang.toml"].map(OsString::from)));
 }
+
+// A hostile process is not needed: ordinary read sharing can hold either
+// incumbent path while withholding write and delete sharing on Windows.
+fn deny_replacement(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    fs::File::options().read(true).share_mode(FILE_SHARE_READ).open(path).unwrap()
+}
+
+fn replacement_source(root: &Path) {
+    fs::write(root.join("main.wang"), "fn main() { Io.Println(22 as int32); }\n").unwrap();
+    fs::write(root.join("wang.toml"), MANIFEST.replace("0.1.0", "0.2.0")).unwrap();
+}
+
+fn incumbent_session(root: &Path) -> Session {
+    fs::write(root.join("main.wang"), "fn main() { Io.Println(11 as int32); }\n").unwrap();
+    let mut session = Session::start(root, Some(Path::new("product")), None)
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    session.rebuild().unwrap_or_else(|error| panic!("{}", error.message));
+    session
+}
+
+fn assert_naturally_runs(path: &Path, exact: &[u8]) {
+    let (exit, stdout, stderr) = crate::native_test::capture_native_fixture(path)
+        .unwrap_or_else(|error| panic!("native publication fixture did not naturally retire: {error}"));
+    assert_eq!(exit, 0);
+    assert_eq!(stdout, exact);
+    assert!(stderr.is_empty());
+}
+
+#[test]
+fn native_rebuild_preserves_incumbent_pair_at_windows_publication_fences() {
+    for named_blocker in [PACK, IMAGE] {
+        let tree = Tree::new();
+        let mut session = incumbent_session(&tree.0);
+        let out = tree.0.join("product");
+        let image = out.join(IMAGE);
+        let pack = out.join(PACK);
+        let before = Observed::read(&tree.0);
+        before.assert_pe_and_pack();
+        let original_report_handle_identity = observe_image(&pack).unwrap().unwrap().identity;
+        let original_pe_handle_identity = observe_image(&image).unwrap().unwrap().identity;
+
+        replacement_source(&tree.0);
+        let blocker = deny_replacement(&out.join(named_blocker));
+        let failure = session.rebuild().err().expect("held incumbent unexpectedly replaced");
+        assert_eq!(failure.code, PUBLISH.code);
+        assert_eq!(session.stage_attempts, 2, "the genuine replacement must reach publication");
+        drop(blocker);
+
+        let after = Observed::read(&tree.0); // also checks no stage remains
+        assert_eq!(after.image, before.image, "rejected PE changed while {named_blocker} was held");
+        assert_eq!(after.pack, before.pack, "report bytes were not restored for {named_blocker}");
+        assert_eq!(observe_image(&pack).unwrap().unwrap().identity, original_report_handle_identity);
+        assert_eq!(observe_image(&image).unwrap().unwrap().identity, original_pe_handle_identity);
+        assert_eq!(session.rebuild().err().unwrap().code, PUBLISH.code);
+        assert_eq!(session.stage_attempts, 2, "blocked session must not start another link");
+        assert_naturally_runs(&image, b"11\n");
+    }
+
+    let tree = Tree::new();
+    let mut session = incumbent_session(&tree.0);
+    let before = Observed::read(&tree.0);
+    fs::write(tree.0.join("main.wang"), BAD).unwrap();
+    assert_eq!(session.rebuild().err().unwrap().code, CHECK.code);
+    assert_eq!(session.stage_attempts, 1);
+    assert_eq!(Observed::read(&tree.0), before);
+
+    replacement_source(&tree.0);
+    let committed = session.rebuild().unwrap_or_else(|error| panic!("{}", error.message));
+    let after = Observed::read(&tree.0);
+    assert_ne!(after.image, before.image);
+    let report: serde_json::Value = serde_json::from_slice(&after.pack).unwrap();
+    assert_eq!(report["package_version"], "0.2.0");
+    assert_eq!(committed.published.manifest, format!("{:x}", Sha256::digest(&after.pack)));
+    assert_eq!(committed.published.image, format!("{:x}", Sha256::digest(&after.image)));
+    assert_naturally_runs(&tree.0.join("product").join(IMAGE), b"22\n");
+}

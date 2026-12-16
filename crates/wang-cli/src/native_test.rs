@@ -370,3 +370,15 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn capture_native_fixture(path: &Path) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    let capture = windows_job::Image::new(path)
+        .capture(Some(Duration::from_secs(5))).map_err(|error| error.to_string())?;
+    if !capture.issues.is_empty() {
+        return Err(capture.issues.join("; "));
+    }
+    let exit = capture.status.and_then(|status| status.code())
+        .ok_or("missing genuine native exit")?;
+    Ok((exit, capture.stdout, capture.stderr))
+}

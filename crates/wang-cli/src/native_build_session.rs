@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use wang_aot::{NativeInput, WindowsSubsystem};
 use wang_core::driver::{Build, SourceWatchSession};
 use wang_core::project::LocalWorkspaceRoot;
+use wang_core::wanglib::{publish_native_session_report, NativeSessionPeCommit, NativeSessionReportError};
 
 use crate::inspect::check_session::{serve_build_frames, Frame};
 
@@ -109,7 +110,10 @@ fn digest_file(path: &Path) -> io::Result<String> {
     if !plain_metadata(path)?.is_some_and(|entry| entry.is_file()) {
         return Err(io::Error::other("not an ordinary staged file"));
     }
-    let mut file = fs::File::open(path)?;
+    digest_reader(&mut fs::File::open(path)?)
+}
+
+fn digest_reader(file: &mut fs::File) -> io::Result<String> {
     let mut hash = Sha256::new();
     let mut bytes = [0; 16 * 1024];
     loop {
@@ -117,6 +121,54 @@ fn digest_file(path: &Path) -> io::Result<String> {
         if n == 0 { return Ok(format!("{:x}", hash.finalize())); }
         hash.update(&bytes[..n]);
     }
+}
+
+#[derive(PartialEq, Eq)]
+struct ImageWitness {
+    digest: String,
+    #[cfg(windows)]
+    identity: (u32, u32, u32),
+}
+
+fn observe_image(path: &Path) -> io::Result<Option<ImageWitness>> {
+    let Some(metadata) = plain_metadata(path)? else { return Ok(None) };
+    if !metadata.is_file() {
+        return Err(io::Error::other("non-file native publication slot"));
+    }
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        };
+        options.share_mode(FILE_SHARE_DELETE | FILE_SHARE_READ).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = options.open(path)?;
+    #[cfg(windows)]
+    let identity = {
+        use std::os::windows::fs::MetadataExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        let actual = file.metadata()?;
+        if !actual.is_file() || actual.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other("redirected native publication slot"));
+        }
+        let mut id = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: this live observed file and output structure have matching Win32 types.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut id) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        (id.dwVolumeSerialNumber, id.nFileIndexHigh, id.nFileIndexLow)
+    };
+    Ok(Some(ImageWitness {
+        digest: digest_reader(&mut file)?,
+        #[cfg(windows)]
+        identity,
+    }))
 }
 
 impl Pair {
@@ -225,7 +277,7 @@ impl Session {
     }
 
     fn staged_link(
-        &mut self, build: &Build, stage: &Stage, output: &Path, image: &str,
+        &mut self, build: &Build, stage: &mut Stage, output: &Path, image: &str,
     ) -> Result<Pair, Failure> {
         if !default_self_link() { return Err(OPTIONS); }
         let product = wang_aot::build_bin_selected(
@@ -237,22 +289,62 @@ impl Session {
         }
         let retention = super::retention::describe(build, &product, false).map_err(|_| LINK)?;
         let manifest = super::pack_manifest(build, "server", "bin-aot", Some(retention)).map_err(|_| LINK)?;
-        fs::write(&stage.manifest, manifest).map_err(|_| LINK)?;
+        fs::write(&stage.manifest, &manifest).map_err(|_| LINK)?;
         let expected = Pair::capture(&stage.path, image).map_err(|_| LINK)?;
+        if expected.manifest != format!("{:x}", Sha256::digest(&manifest)) { return Err(LINK); }
 
-        // If either committed rename fails, report that boundary. Do not
-        // attempt to overwrite/roll back a possibly mixed pair afterward.
         if self.output_path()?.as_path() != output { return Err(OUTPUT); }
         self.verify_output(output, image, Some(stage))?;
-        let publish = || -> io::Result<()> {
-            fs::rename(&stage.image, output.join(image))?;
-            fs::rename(&stage.manifest, output.join(PACK))?;
-            let actual = Pair::capture(output, image)?;
-            if actual != expected { return Err(io::Error::other("published bytes changed")); }
-            Ok(())
+        let image_slot = output.join(image);
+        let prior_image = observe_image(&image_slot).map_err(|_| OUTPUT)?;
+        let staged_image = observe_image(&stage.image).map_err(|_| OUTPUT)?;
+        if prior_image.as_ref().map(|prior| prior.digest.as_str())
+            != self.published.as_ref().map(|prior| prior.image.as_str())
+            || staged_image.as_ref().map(|staged| staged.digest.as_str()) != Some(expected.image.as_str())
+        {
+            return Err(OUTPUT);
+        }
+
+        let still_owns_pe_pair = || {
+            self.output_path().is_ok_and(|path| path.as_path() == output)
+                && observe_image(&image_slot).is_ok_and(|observed| observed == prior_image)
+                && observe_image(&stage.image).is_ok_and(|observed| observed == staged_image)
         };
-        if publish().is_err() {
+        let result = publish_native_session_report(
+            &output.join(PACK),
+            &manifest,
+            self.published.as_ref().map(|prior| prior.manifest.as_str()),
+            || if still_owns_pe_pair() { Ok(()) } else { Err("native PE inputs changed".into()) },
+            || {
+                if !still_owns_pe_pair() {
+                    return NativeSessionPeCommit::Unknown("native PE inputs changed after report reservation".into());
+                }
+                // Same-volume private sibling; this PE rename is the only
+                // commit. Even an error does not authorize a rollback without
+                // seeing the same two PE identities and bytes afterwards.
+                match fs::rename(&stage.image, &image_slot) {
+                    Ok(()) => NativeSessionPeCommit::Committed,
+                    Err(error) if still_owns_pe_pair() => NativeSessionPeCommit::NotCommitted(error.to_string()),
+                    Err(error) => NativeSessionPeCommit::Unknown(error.to_string()),
+                }
+            },
+        );
+        match result {
+            Err(NativeSessionReportError::Refused(_)) => {
+                self.blocked = true;
+                return Err(PUBLISH);
+            }
+            Err(NativeSessionReportError::Indeterminate(_)) => {
+                self.blocked = true;
+                // Do not assume paths are still owned after identity loss.
+                stage.cleanup_attempted = true;
+                return Err(PUBLISH);
+            }
+            Ok(()) => {}
+        }
+        if !Pair::capture(output, image).is_ok_and(|actual| actual == expected) {
             self.blocked = true;
+            stage.cleanup_attempted = true;
             return Err(PUBLISH);
         }
         Ok(expected)
@@ -292,8 +384,8 @@ impl Session {
         }
         self.stage_attempts = self.stage_attempts.checked_add(1).ok_or(OUTPUT)?;
         let mut stage = Stage::create(&output, stem, self.stage_attempts).map_err(|_| OUTPUT)?;
-        let result = self.staged_link(&build, &stage, &output, &image);
-        if stage.cleanup().is_err() {
+        let result = self.staged_link(&build, &mut stage, &output, &image);
+        if !stage.cleanup_attempted && stage.cleanup().is_err() {
             self.blocked = true;
             return match result {
                 Err(error) if error.code == PUBLISH.code => Err(error),

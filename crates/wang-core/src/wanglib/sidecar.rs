@@ -24,7 +24,7 @@ pub(super) fn commit(
     check_report_size(report.len() as u64, "new")
         .map_err(|err| format!("cannot prepare {}: {err}", path.display()))?;
     let (mut file, previous) =
-        reserve(path).map_err(|err| format!("cannot prepare {}: {err}", path.display()))?;
+        reserve(path, None).map_err(|err| format!("cannot prepare {}: {err}", path.display()))?;
     if previous.as_deref() == Some(report) {
         // Keep the reservation through publication even if the report did
         // not change (a source-only update is common).
@@ -35,18 +35,72 @@ pub(super) fn commit(
         .and_then(|()| publish());
     let Err(primary) = result else { return Ok(()) };
 
-    let rollback = match previous {
-        Some(bytes) => overwrite(&mut file, &bytes),
-        None => platform::discard(path, &file),
-    };
-    // A new Windows file marked for disposition disappears on this close.
-    drop(file);
-    match rollback {
+    match restore(path, file, previous.as_deref()) {
         Ok(()) => Err(primary),
         Err(err) => Err(format!(
             "{primary}; additionally cannot restore {}: {err}",
             path.display()
         )),
+    }
+}
+
+fn restore(path: &Path, mut file: File, previous: Option<&[u8]>) -> io::Result<()> {
+    let result = match previous {
+        Some(bytes) => overwrite(&mut file, bytes),
+        None => platform::discard(path, &file),
+    };
+    // A new Windows file marked for disposition disappears on this close.
+    drop(file);
+    result
+}
+
+#[cfg(windows)]
+pub(super) fn commit_native_session(
+    path: &Path,
+    report: &[u8],
+    prior_digest: Option<&str>,
+    confirm: impl FnOnce() -> Result<(), String>,
+    publish: impl FnOnce() -> super::NativeSessionPeCommit,
+) -> Result<(), super::NativeSessionReportError> {
+    use super::{NativeSessionPeCommit, NativeSessionReportError};
+    use sha2::{Digest, Sha256};
+
+    let prepare = |err: io::Error| NativeSessionReportError::Refused(
+        format!("cannot prepare {}: {err}", path.display())
+    );
+    check_report_size(report.len() as u64, "new").map_err(prepare)?;
+    let (mut file, previous) = reserve(path, Some(prior_digest.is_none())).map_err(prepare)?;
+    let actual = previous.as_ref().map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+    if actual.as_deref() != prior_digest {
+        return Err(NativeSessionReportError::Indeterminate(
+            "incumbent native report changed before reservation".into()
+        ));
+    }
+    // If identity can no longer be confirmed, stop with no overwrite or
+    // deletion. The no-share File still pins the exact report identity.
+    confirm().map_err(NativeSessionReportError::Indeterminate)?;
+    let changed = previous.as_deref() != Some(report);
+    let rollback = |primary: String, file| {
+        if !changed {
+            return NativeSessionReportError::Refused(primary);
+        }
+        match restore(path, file, previous.as_deref()) {
+            Ok(()) => NativeSessionReportError::Refused(primary),
+            Err(err) => NativeSessionReportError::Indeterminate(
+                format!("{primary}; additionally cannot restore {}: {err}", path.display())
+            ),
+        }
+    };
+    if changed {
+        if let Err(err) = overwrite(&mut file, report) {
+            // No PE publication was attempted on this path.
+            return Err(rollback(format!("cannot write {}: {err}", path.display()), file));
+        }
+    }
+    match publish() {
+        NativeSessionPeCommit::Committed => Ok(()),
+        NativeSessionPeCommit::NotCommitted(message) => Err(rollback(message, file)),
+        NativeSessionPeCommit::Unknown(message) => Err(NativeSessionReportError::Indeterminate(message)),
     }
 }
 
@@ -58,7 +112,7 @@ fn overwrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-fn reserve(path: &Path) -> io::Result<(File, Option<Vec<u8>>)> {
+fn reserve(path: &Path, expected_new: Option<bool>) -> io::Result<(File, Option<Vec<u8>>)> {
     let new = match fs::symlink_metadata(path) {
         Ok(m) if !m.is_file() || m.file_type().is_symlink() => {
             return Err(io::Error::other("pack report is not a plain file"))
@@ -67,6 +121,9 @@ fn reserve(path: &Path) -> io::Result<(File, Option<Vec<u8>>)> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => true,
         Err(err) => return Err(err),
     };
+    if expected_new.is_some_and(|expected| expected != new) {
+        return Err(io::Error::other("incumbent report presence changed"));
+    }
     let mut options = File::options();
     // No CREATE_ALWAYS or truncation: a raced creation must not be treated
     // as our new file and a raced removal must not silently recreate it.
