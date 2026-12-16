@@ -1,0 +1,105 @@
+// Socket workload for an independently supervised local soak; not a launcher.
+// One eight-byte request and no more than one eight-byte reply per connection.
+
+fn read_sequence(packet: byte[]) -> int64 {
+    let low = packet.Get(1) as int64;
+    let second = packet.Get(2) as int64;
+    let third = packet.Get(3) as int64;
+    let high = packet.Get(4) as int64;
+    return low + second * 256 + third * 65536 + high * 16777216;
+}
+
+// A status of zero means no reply and no state change.
+pub fn request_kind(packet: byte[], expected: int64) -> int32 {
+    if (packet.Len() != 8) { return 0; }
+    if (packet.Get(6) != 87 || packet.Get(7) != 49) { return 0; }
+    if (read_sequence(packet) != expected) { return 0; }
+    let op = packet.Get(0);
+    if (op == 1) { return 1; }
+    if (op == 2 && packet.Get(5) == 0) { return 2; }
+    return 0;
+}
+
+pub fn next_digest(prior: int64, sequence: int64, payload: int32) -> int64 {
+    return (prior * 257 + sequence % 65521 + (payload as int64)) % 65521;
+}
+
+pub fn reply_octet(offset: int32, op: int32, sequence: int64, digest: int64) -> int32 {
+    if (offset == 0) { return 128 + op; }
+    if (offset == 1) { return (sequence % 256) as int32; }
+    if (offset == 2) { return (sequence / 256 % 256) as int32; }
+    if (offset == 3) { return (sequence / 65536 % 256) as int32; }
+    if (offset == 4) { return (sequence / 16777216 % 256) as int32; }
+    if (offset == 5) { return (digest % 256) as int32; }
+    if (offset == 6) { return (digest / 256) as int32; }
+    if (offset == 7) { return 49; }
+    return 0;
+}
+
+fn through_frame(value: int64) -> int64 {
+    let frame = Arena.Begin();
+    let slot: arenaref<int64> = frame.Alloc(value);
+    let result = slot.Get();
+    frame.End();
+    return result;
+}
+
+fn receive_one(socket: int64, packet: byte[]) -> bool {
+    var used: int32 = 0;
+    while (used < 8) {
+        let got = Net.TcpRecvInto(socket, packet, used, 8 - used);
+        if (got <= 0 || got > 8 - used) { return false; }
+        used += got;
+    }
+    return true;
+}
+
+fn send_one(socket: int64, op: int32, sequence: int64, digest: int64) -> bool {
+    let reply = Bytes.New(8);
+    var offset: int32 = 0;
+    while (offset < 8) {
+        reply.Set(offset, reply_octet(offset, op, sequence, digest));
+        offset += 1;
+    }
+    let sent = Net.TcpSendWindow(socket, reply, 0, 8);
+    return sent == 8;
+}
+
+fn main() -> int32 {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    Io.Println("READY " + Net.LocalAddr(listener));
+
+    let packet = Bytes.New(8);
+    var sequence: int64 = 0;
+    var digest: int64 = 1;
+    var accepted: int64 = 0;
+    while (accepted < 1000000000) {
+        let socket = Net.TcpAccept(listener);
+        accepted += 1;
+        Net.SetTimeout(socket, 1000);
+        var op: int32 = 0;
+        var sent = true;
+        if (receive_one(socket, packet)) {
+            op = request_kind(packet, sequence);
+            if (op == 1) {
+                digest = through_frame(next_digest(digest, sequence, packet.Get(5)));
+            }
+            if (op != 0) {
+                sent = send_one(socket, op, sequence, digest);
+            }
+        }
+        Net.Close(socket);
+        if (!sent) {
+            Net.Close(listener);
+            return 2;
+        }
+        if (op == 2) {
+            Net.Close(listener);
+            Io.Println("STOP " + ToString(sequence) + " " + ToString(digest));
+            return 0;
+        }
+        if (op == 1) { sequence += 1; }
+    }
+    Net.Close(listener);
+    return 3;
+}
