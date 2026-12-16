@@ -14,6 +14,11 @@ use std::sync::Weak;
 const I32: Type = Type::Int(IntTy::I32);
 const ARITHMETIC: Integer = Integer::Signed(IntTy::I32);
 
+#[cfg(test)]
+thread_local! {
+    static DETACHED_ROUTE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Shape {
     launch_pc: usize,
@@ -170,6 +175,12 @@ pub(super) fn run(
     // The checked pure prefix has no host calls or other values. Ownership
     // of the original close scope and the new worker pool is outside Vm.
     drop(vm);
+    #[cfg(test)]
+    DETACHED_ROUTE.with(|witness| {
+        if let Some(count) = witness.get() {
+            witness.set(Some(count.checked_add(1).expect("test route count")));
+        }
+    });
 
     let mut pool = SchedulerBinding::Owned(OwnedScheduler::new(1, fs_grants));
     let queue = pool.queue();
@@ -240,6 +251,28 @@ mod tests {
     use std::{fs::{self, OpenOptions}, io::Write, os::windows::fs::{MetadataExt, OpenOptionsExt},
         path::{Component, PathBuf, Prefix}};
 
+    struct RouteWitness;
+
+    impl RouteWitness {
+        fn arm() -> Self {
+            DETACHED_ROUTE.with(|witness| {
+                assert!(witness.get().is_none(), "one stock route witness per thread");
+                witness.set(Some(0));
+            });
+            Self
+        }
+
+        fn count(&self) -> usize {
+            DETACHED_ROUTE.with(|witness| witness.get().expect("armed route witness"))
+        }
+    }
+
+    impl Drop for RouteWitness {
+        fn drop(&mut self) {
+            DETACHED_ROUTE.with(|witness| witness.set(None));
+        }
+    }
+
     #[test]
     #[ignore = "requires empty local runner-owned WANG_TEST_TYPED_SCALAR_ROOT"]
     fn stock_typed_nonadjacent_scalar_frame_rebinds_and_resumes_without_a_vm() {
@@ -254,6 +287,10 @@ mod tests {
         for ancestor in root.ancestors() {
             let metadata = fs::symlink_metadata(ancestor).unwrap();
             assert!(metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
+            let manifest = ancestor.join("wang.toml");
+            assert!(matches!(fs::symlink_metadata(&manifest), Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound),
+                "runner fixture must not inherit a Wang manifest: {}", manifest.display());
         }
         assert!(fs::read_dir(&root).unwrap().next().is_none());
         for (name, binding, check, wants_frame, expected) in [
@@ -290,9 +327,11 @@ mod tests {
                 let other = cloned.functions.get(&cloned.main_key().unwrap()).unwrap();
                 assert!(plan.rebind(&cloned, other).is_none(), "a shared checked cache is not original Arc custody");
             }
-                        let actual = Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
+            let witness = RouteWitness::arm();
+            let actual = Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
                 panic!("scalar worker should retire: {errors:?}")
             });
+            assert_eq!(witness.count(), usize::from(wants_frame), "{name}: exact post-drop route");
             match (actual, expected) {
                 (Ok(actual), Ok(wanted)) => assert_eq!(actual, wanted),
                 (Err(FreshCliFailure::Run(errors)), Err(code)) => {
