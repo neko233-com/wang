@@ -73,6 +73,51 @@ fn admit(namespace: &str, independent_receipt_sha256: [u8; 32], bytes: &[u8])
 }
 
 impl LocalPartitionSelection {
+    /// Append the exact checkpoint to this selection's held store, under a
+    /// digest-named catalog leaf. Does not replace a pointer or the current
+    /// selection. The returned digest still needs independent caller custody.
+    pub fn persist_checkpoint(
+        &self, expected: LocalPartitionSelectionVersion,
+    ) -> io::Result<[u8; 32]> {
+        if self.version() != expected {
+            return Err(invalid("stale local partition selection generation or pin"));
+        }
+        let receipt = self.export_receipt()?;
+        let mut writer = super::LocalPackStore::open(&self.root.path)?;
+        if writer.root.id != self.root.id || writer.files.catalog.id != self.catalog.id {
+            return Err(invalid("resource checkpoint store identity changed"));
+        }
+        self.check_custody()?;
+        writer.check_receipt_custody()?;
+        let pin = receipt.sha256();
+        writer.files.metadata(receipt.bytes(), pin, "selection")?;
+        if read_checkpoint(&self.catalog, pin)? != receipt.bytes() {
+            return Err(invalid("published resource checkpoint readback differs"));
+        }
+        self.check_custody()?;
+        writer.check_receipt_custody()?;
+        Ok(pin)
+    }
+
+    /// Reopen one explicitly supplied independent persisted checkpoint pin.
+    /// Open the exact index under the same held catalog; no discovery of a
+    /// current version, rollback policy, or publication of a new selection.
+    pub fn reopen_persisted_checkpoint(
+        store: &Path, namespace: &str, independent_receipt_sha256: [u8; 32],
+    ) -> io::Result<Self> {
+        if !valid_namespace(namespace) {
+            return Err(invalid("invalid resource selection receipt namespace"));
+        }
+        let (root, catalog) = super::open_partition_catalog(store)?;
+        let bytes = read_checkpoint(&catalog, independent_receipt_sha256)?;
+        let expected = admit(namespace, independent_receipt_sha256, &bytes)?;
+        let (file, id, index) = super::hold_pinned_from(&catalog, namespace, expected.index_sha256)?;
+        let selection = Self { root, catalog, active: super::SelectedIndex {
+            generation: expected.generation, file, id, index,
+        }};
+        selection.check_custody()?;
+        Ok(selection)
+    }
     /// Export just the exact checked held index and local generation. Disk
     /// persistence, independent pin custody, and freshness belong to the caller.
     pub fn export_receipt(&self) -> io::Result<LocalPartitionSelectionReceipt> {
@@ -92,6 +137,27 @@ impl LocalPartitionSelection {
         selection.active.generation = expected.generation;
         Ok(selection)
     }
+}
+
+fn read_checkpoint(catalog: &super::HeldDir, pin: [u8; 32]) -> io::Result<Vec<u8>> {
+    use std::os::windows::fs::MetadataExt;
+
+    catalog.check()?;
+    let path = catalog.path.join(format!("{}.selection", hex::encode(pin)));
+    let file = super::file_options(super::FILE_SHARE_READ).read(true).open(&path)?;
+    let id = super::identify(&file, false)?;
+    let metadata = file.metadata()?;
+    if id.volume != catalog.id.volume || metadata.file_attributes() & super::SPARSE_FILE != 0
+        || path.canonicalize()? != path
+    {
+        return Err(invalid("resource checkpoint requires an exact plain file on the catalog volume"));
+    }
+    let bytes = super::read_exact_bytes(&file, metadata.len(), MAX_RESOURCE_SELECTION_RECEIPT_BYTES)?;
+    if super::identify(&file, false)? != id {
+        return Err(invalid("resource checkpoint identity changed"));
+    }
+    catalog.check()?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
