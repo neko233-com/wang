@@ -492,7 +492,10 @@ fn channel_capacity(id: i64) -> Option<usize> {
 pub(crate) struct TaskSlot {
     state: Mutex<TaskState>,
     finished: Condvar,
-    cancel: Arc<TaskCancellation>,
+    // Typed source observation still authenticates this weak root signal
+    // after terminal publication; it does not own cancellation ancestry.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    scope_close: Option<std::sync::Weak<AtomicBool>>,
     #[cfg(not(target_arch = "wasm32"))]
     scheduler: u64,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -500,6 +503,10 @@ pub(crate) struct TaskSlot {
 }
 
 impl TaskSlot {
+    fn active_cancellation(&self) -> Option<Arc<TaskCancellation>> {
+        self.state.lock().expect("task state poisoned").active_cancel.clone()
+    }
+
     fn can_observe(&self) -> bool {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         { !self.producer_only }
@@ -537,6 +544,9 @@ enum TaskValue {
 struct TaskState {
     // None is running; a terminal result is immutable.
     terminal: Option<TaskOutcome>,
+    // The historical slot owns the cancellation graph only when live.
+    // Workers, children and in-flight observers keep their own explicit pins.
+    active_cancel: Option<Arc<TaskCancellation>>,
     // Set only by the first body completion. Private observers cannot see it
     // before terminal publication, and failed/cancelled outcomes discard it.
     return_value: Option<TaskValue>,
@@ -611,6 +621,18 @@ impl TaskCancellation {
     }
 }
 
+impl Drop for TaskCancellation {
+    fn drop(&mut self) {
+        // A final worker/observer pin can keep an already retired chain
+        // alive. Tear down a uniquely held suffix without recursive Drop.
+        let mut parent = self.parent.take();
+        while let Some(next) = parent {
+            let Some(mut owned) = Arc::into_inner(next) else { break; };
+            parent = owned.parent.take();
+        }
+    }
+}
+
 fn task_table() -> &'static Mutex<HashMap<i64, Arc<TaskSlot>>> {
     static TABLE: OnceLock<Mutex<HashMap<i64, Arc<TaskSlot>>>> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -626,6 +648,32 @@ fn token_table() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+// Acquire the parent ticket and inherit cancellation under the same gate
+// that publishes terminal outcomes. A completed parent cannot be relinked.
+struct LinkedTaskParent {
+    #[cfg(not(target_arch = "wasm32"))]
+    id: i64,
+    slot: Arc<TaskSlot>,
+    cancel: Arc<TaskCancellation>,
+}
+
+fn link_task_parent(candidate: Option<i64>) -> Option<LinkedTaskParent> {
+    let id = candidate?;
+    let slot = task_record(id)?;
+    let cancel = {
+        let mut state = slot.state.lock().expect("task state poisoned");
+        let cancel = Arc::clone(state.active_cancel.as_ref()?);
+        state.children += 1;
+        cancel
+    };
+    Some(LinkedTaskParent {
+        #[cfg(not(target_arch = "wasm32"))]
+        id,
+        slot,
+        cancel,
+    })
+}
+
 pub(crate) fn create_task_state(
     token: Option<Arc<AtomicBool>>,
     parent_id: Option<i64>,
@@ -634,7 +682,7 @@ pub(crate) fn create_task_state(
     create_task_state_at(
         next_task_id(),
         token,
-        parent_id.and_then(task_record),
+        link_task_parent(parent_id),
         #[cfg(not(target_arch = "wasm32"))]
         scheduler,
         #[cfg(not(target_arch = "wasm32"))]
@@ -682,8 +730,8 @@ fn create_owned_task_state_inner(
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))] producer_only: bool,
 ) -> (i64, Arc<TaskCancellation>, Option<crate::scheduler::ordinary_ownership::BodyReceipt>) {
     let id = next_task_id();
-    let parent = parent_id.and_then(task_record);
-    let linked_parent = parent_id.filter(|_| parent.is_some());
+    let parent = link_task_parent(parent_id);
+    let linked_parent = parent.as_ref().map(|parent| parent.id);
     let scope_close = reserved.as_ref().map(|reservation| reservation.close_signal());
     let (body, terminal) = match reserved {
         Some(reserved) => {
@@ -703,32 +751,35 @@ fn create_owned_task_state_inner(
 fn create_task_state_at(
     id: i64,
     token: Option<Arc<AtomicBool>>,
-    parent: Option<Arc<TaskSlot>>,
+    parent: Option<LinkedTaskParent>,
     #[cfg(not(target_arch = "wasm32"))] scheduler: u64,
     #[cfg(not(target_arch = "wasm32"))]
     ordinary_terminal: Option<crate::scheduler::ordinary_ownership::TerminalReceipt>,
     #[cfg(not(target_arch = "wasm32"))] scope_close: Option<std::sync::Weak<AtomicBool>>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))] producer_only: bool,
 ) -> (i64, Arc<TaskCancellation>) {
-    if let Some(parent) = &parent {
-        parent.state.lock().expect("task state poisoned").children += 1;
-    }
+    let (parent, parent_cancel) = match parent {
+        Some(parent) => (Some(parent.slot), Some(parent.cancel)),
+        None => (None, None),
+    };
     let cancel = Arc::new(TaskCancellation {
         requested: AtomicBool::new(false),
         token,
-        parent: parent.as_ref().map(|p| Arc::clone(&p.cancel)),
+        parent: parent_cancel,
         #[cfg(not(target_arch = "wasm32"))]
         scope_close,
     });
     let slot = Arc::new(TaskSlot {
         state: Mutex::new(TaskState {
             parent,
+            active_cancel: Some(Arc::clone(&cancel)),
             #[cfg(not(target_arch = "wasm32"))]
             ordinary_terminal,
             ..TaskState::default()
         }),
         finished: Condvar::new(),
-        cancel: Arc::clone(&cancel),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        scope_close: producer_only.then(|| cancel.scope_close.clone()).flatten(),
         #[cfg(not(target_arch = "wasm32"))]
         scheduler,
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -765,6 +816,9 @@ fn observed_task_value(id: i64) -> Option<TaskValue> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod task_value_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod task_custody_tests;
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadCompletion) -> Option<u8> {
@@ -804,7 +858,8 @@ fn task_finish_with(
         if !state.body_finished || state.children != 0 || state.terminal.is_some() {
             break;
         }
-        let cancelled = slot.cancel.is_cancelled();
+        let cancellation = state.active_cancel.take().expect("live task cancellation");
+        let cancelled = cancellation.is_cancelled();
         if cancelled {
             state.outcome = state.outcome.max(TaskOutcome::Cancelled);
         }
@@ -826,6 +881,9 @@ fn task_finish_with(
         let retire_producer = slot.producer_only && child.is_none() && parent.is_none()
             && waiters.is_empty() && ordinary_ack.is_some();
         drop(state);
+        // Drop the active claim and its optional token/ancestor references
+        // outside the state gate. A genuine execution pin can outlive it.
+        drop(cancellation);
         slot.finished.notify_all();
         #[cfg(not(target_arch = "wasm32"))]
         for waiter in waiters.into_values().filter_map(WaiterLink::into_registration) {
@@ -1109,9 +1167,11 @@ pub(crate) fn pending_ordinary_join_target(
         Some(_) => return None,
         None => task_record(id)?, // Existing private fixture admission.
     };
-    if slot.scheduler != scheduler || caller.is_cancelled() || caller.includes(&slot.cancel)
-        || slot.state.lock().expect("task state poisoned").terminal.is_some()
-    {
+    if slot.scheduler != scheduler || caller.is_cancelled() {
+        return None;
+    }
+    let target_cancel = slot.active_cancellation()?;
+    if caller.includes(&target_cancel) {
         return None;
     }
     Some(OrdinaryJoinTarget { slot, fresh_owned: required_owner.is_some() })
@@ -1136,6 +1196,9 @@ fn register_join_wait(
     ordinary_pin: Option<OrdinaryJoinTarget>,
 ) {
     let slot = task_record(id).expect("new resumed task state");
+    // This frame is the unique resume producer, so the task is still live.
+    // Pin before taking the target gate: the target may be this same slot.
+    let cancel = slot.active_cancellation().expect("new resumed task cancellation");
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let observation = match &frame {
         ParkedJoin::Ordinary(frame) => frame.observation().cloned(),
@@ -1147,7 +1210,7 @@ fn register_join_wait(
     let registration = Arc::new(ResumeRegistration {
         id,
         target: Arc::downgrade(&target),
-        cancel: slot.cancel.clone(),
+        cancel,
         frame: Mutex::new(Some(ParkedRegistration {
             frame,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -1163,9 +1226,11 @@ fn register_join_wait(
         let mut dormant = dormant_resumes().lock().expect("dormant index poisoned");
         // A cancellation publishes its flag before sweeping this gate. Thus
         // it either finds the new linked frame or this recheck stops parking.
-        if slot.cancel.is_cancelled() {
+        if registration.cancel.is_cancelled() {
             None
-        } else if slot.cancel.includes(&target.cancel) {
+        } else if state.active_cancel.as_ref().is_some_and(|target|
+            registration.cancel.includes(target))
+        {
             Some(ResumeJoin::Cycle) // no registration or mutation of the ancestor
         } else if let Some(outcome) = state.terminal {
             Some(ResumeJoin::Terminal(outcome))
@@ -1277,29 +1342,19 @@ pub(crate) fn probe_task_registry(scheduler: u64) -> (usize, usize, usize, usize
 }
 
 fn task_is_done(id: i64) -> bool {
-    task_table()
-        .lock()
-        .expect("task table poisoned")
-        .get(&id)
-        .filter(|slot| slot.can_observe())
+    observed_task_record(id)
         .map(|slot| slot.state.lock().expect("task state poisoned").terminal.is_some())
         .unwrap_or(true)
 }
 
 fn task_is_cancelled(id: i64) -> bool {
-    task_table()
-        .lock()
-        .expect("task table poisoned")
-        .get(&id)
-        .filter(|slot| slot.can_observe())
-        .map(|slot| {
-            slot.state
-                .lock()
-                .expect("task state poisoned")
-                .terminal
-                .map_or_else(|| slot.cancel.is_cancelled(), |outcome| outcome == TaskOutcome::Cancelled)
-        })
-        .unwrap_or(true)
+    observed_task_record(id).map_or(true, |slot| {
+        let state = slot.state.lock().expect("task state poisoned");
+        match state.terminal {
+            Some(outcome) => outcome == TaskOutcome::Cancelled,
+            None => state.active_cancel.as_ref().expect("live task cancellation").is_cancelled(),
+        }
+    })
 }
 
 pub(crate) fn task_mark_failed(id: i64) {
@@ -1340,9 +1395,9 @@ fn task_is_failed(id: i64) -> bool {
 fn task_cancel(id: i64) -> bool {
     let Some(slot) = observed_task_record(id) else { return false };
     let state = slot.state.lock().expect("task state poisoned");
-    let accepted = state.terminal.is_none()
-        && !slot.cancel.is_cancelled()
-        && !slot.cancel.requested.swap(true, Ordering::SeqCst);
+    let accepted = state.active_cancel.as_ref().is_some_and(|cancel| {
+        !cancel.is_cancelled() && !cancel.requested.swap(true, Ordering::SeqCst)
+    });
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let receive = if accepted { state.receive_waiter.clone() } else { None };
     drop(state);
@@ -1356,7 +1411,7 @@ fn task_cancel(id: i64) -> bool {
 fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<bool> {
     let slot = task_slot(id, module, span)?;
     vm.check_cancelled(module, span)?;
-    if vm.join_would_cycle(&slot.cancel) {
+    if slot.active_cancellation().is_some_and(|cancel| vm.join_would_cycle(&cancel)) {
         return Ok(false);
     }
     #[cfg(target_arch = "wasm32")]

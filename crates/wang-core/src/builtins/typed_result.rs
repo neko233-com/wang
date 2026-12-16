@@ -25,7 +25,7 @@ impl Observer {
         let start = Instant::now();
         let mut state = slot.state.lock().map_err(|_| "E_TYPED_TASK_STATE")?;
         loop {
-            if !slot.cancel.scope_close.as_ref().and_then(std::sync::Weak::upgrade)
+            if !slot.scope_close.as_ref().and_then(std::sync::Weak::upgrade)
                 .is_some_and(|closed| !closed.load(Ordering::SeqCst))
             {
                 return Err("E_TYPED_TASK_OWNER");
@@ -40,7 +40,8 @@ impl Observer {
             }
             let left = budget.saturating_sub(start.elapsed());
             if left.is_zero() {
-                slot.cancel.requested.store(true, Ordering::SeqCst);
+                state.active_cancel.as_ref().ok_or("E_TYPED_TASK_STATE")?
+                    .requested.store(true, Ordering::SeqCst);
                 return Err("E_TYPED_TASK_TIMEOUT");
             }
             state = slot.finished.wait_timeout(state, left).map_err(|_| "E_TYPED_TASK_STATE")?.0;
