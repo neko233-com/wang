@@ -27,6 +27,7 @@ pub struct LoadedProject {
     pub watch_paths: Vec<PathBuf>,
     pub(crate) identity: Option<IdentityInputs>,
     pub(crate) consumed_configs: Option<Vec<ConsumedConfig>>,
+    pub(crate) pinned_watch_sources: HashMap<PathBuf, [u8; 32]>,
 }
 
 pub(crate) struct IdentityInputs {
@@ -38,7 +39,7 @@ pub(crate) struct ConsumedConfig {
     pub root: PathBuf,
     pub manifest: Manifest,
     pub lock_digest: Option<[u8; 32]>,
-    /// Source watch only: exact TOML parsed for a resolved path dependency.
+    /// Source watch only: observed TOML for a validated dependency input.
     pub path_manifest_digest: Option<[u8; 32]>,
 }
 
@@ -190,6 +191,8 @@ fn load_mode_with_workspace(
         application_root: root.clone(),
         local_only: matches!(mode, LoadMode::LocalOnly | LoadMode::LocalSnapshot),
         selections: manifest::Selections::default(),
+        ordinary_pins: HashMap::new(),
+        pinned_watch_sources: HashMap::new(),
         native_locks: BTreeMap::new(),
         diagnostics: Vec::new(),
         files: Vec::new(),
@@ -252,6 +255,7 @@ fn load_mode_with_workspace(
         watch_paths: loader.watch_paths,
         identity,
         consumed_configs,
+        pinned_watch_sources: loader.pinned_watch_sources,
     })
 }
 
@@ -265,6 +269,8 @@ struct Loader<'a> {
     application_root: PathBuf,
     local_only: bool,
     selections: manifest::Selections,
+    ordinary_pins: HashMap<PathBuf, String>,
+    pinned_watch_sources: HashMap<PathBuf, [u8; 32]>,
     // Keep the validated input, including absence, for both ordinary and
     // read-only identity resolution. Only config snapshots export digests.
     native_locks: NativeLocks,
@@ -453,6 +459,25 @@ impl<'a> Loader<'a> {
                 return None;
             }
         }
+        // An alias cannot reuse a pinned package's source as unverified
+        // application/path-dependency input (or vice versa).
+        if self.ordinary_pins.keys().any(|root| {
+            root.as_path() != package_root && canonical.starts_with(root)
+        }) {
+            self.diagnostics.push(io_diagnostic("pinned source is owned by a different package".into()));
+            return None;
+        }
+        let pinned_file = if self.ordinary_pins.contains_key(package_root) {
+            match pinned_source_path(package_root, file, &canonical) {
+                Ok(member) => Some(member),
+                Err(message) => {
+                    self.diagnostics.push(io_diagnostic(message));
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
         if let Some(&id) = self.by_path.get(&canonical) {
             if self.locked.is_some() && self.modules[id].package_root != package_root {
                 self.diagnostics.push(Diagnostic::error_code(
@@ -466,15 +491,35 @@ impl<'a> Loader<'a> {
         if !self.accept_depth(&canonical, depth) {
             return None;
         }
-        let text = match self.read_module_text(package_root, file, &canonical, imported_from) {
-            Ok(text) => text,
-            Err(e) => {
-                self.diagnostics.push(io_diagnostic(format!(
-                    "cannot read {}: {}",
-                    canonical.display(),
-                    e
-                )));
-                return None;
+        let text = if let Some(member) = pinned_file {
+            let commit = &self.ordinary_pins[package_root];
+            match manifest::identity_lock::read_pinned_checkout_text(package_root, commit, &member) {
+                Ok(Some((text, observed))) => {
+                    if self.source_watch.is_some() {
+                        self.pinned_watch_sources.insert(canonical.clone(), observed);
+                    }
+                    text
+                }
+                Ok(None) => {
+                    self.diagnostics.push(io_diagnostic("pinned dependency source is not in its locked Git tree".into()));
+                    return None;
+                }
+                Err(error) => {
+                    self.diagnostics.push(io_diagnostic(error));
+                    return None;
+                }
+            }
+        } else {
+            match self.read_module_text(package_root, file, &canonical, imported_from) {
+                Ok(text) => text,
+                Err(e) => {
+                    self.diagnostics.push(io_diagnostic(format!(
+                        "cannot read {}: {}",
+                        canonical.display(),
+                        e
+                    )));
+                    return None;
+                }
             }
         };
         if let Some(pin) = self.installed_pin(package_root) {
@@ -750,6 +795,19 @@ impl<'a> Loader<'a> {
             workspace.admit_file(&root.join("wang.lock"))?;
         }
         let path = root.join("wang.lock");
+        if let Some(commit) = self.ordinary_pins.get(root) {
+            let input = manifest::identity_lock::read_pinned_checkout_text(root, commit, &path)?
+                .map(|(text, observed)| {
+                    let digest = if self.source_watch.is_some() {
+                        observed
+                    } else {
+                        Sha256::digest(text.as_bytes()).into()
+                    };
+                    manifest::parse_lock(&path, &text).map(|lock| (lock, digest))
+                }).transpose()?;
+            self.native_locks.insert(root.to_owned(), input);
+            return Ok(());
+        }
         let pin = self.installed_pin(root);
         let present = pin.map(|_| manifest::identity_lock::installed_input_present(root, &path)).transpose()?;
         let read = manifest::read_lock(root)?;
@@ -813,7 +871,28 @@ impl<'a> Loader<'a> {
             }
             Ok(root)
         } else {
-            self.selections.load(root, name, dep, app, parent)
+            let (path, selected) = self.selections.load(root, name, dep, app, parent)?;
+            if let Some((canonical, commit)) = selected {
+                if !self.ordinary_pins.contains_key(&canonical)
+                    && (self.manifests.contains_key(&canonical)
+                        || self.modules.iter().any(|module| module.source.path.starts_with(&canonical)))
+                {
+                    return Err("a cached package was already consumed without its selected pin".into());
+                }
+                self.ordinary_pins.insert(canonical.clone(), commit);
+                return Ok(canonical);
+            }
+            if !self.ordinary_pins.is_empty() {
+                if let Ok(canonical) = path.canonicalize() {
+                    if self.ordinary_pins.contains_key(&canonical) {
+                        if dep.path.is_some() {
+                            return Err("one source root cannot be both a local path and a pinned Git package".into());
+                        }
+                        return Ok(canonical);
+                    }
+                }
+            }
+            Ok(path)
         }
     }
 
@@ -829,7 +908,16 @@ impl<'a> Loader<'a> {
         let manifest = if let Some(cached) = self.manifests.get(&canonical) {
             cached.clone()
         } else {
-            let manifest = if let Some(pin) = self.installed_pin(&canonical) {
+            let manifest = if let Some(commit) = self.ordinary_pins.get(&canonical) {
+                let path = canonical.join("wang.toml");
+                let (text, observed) = manifest::identity_lock::read_pinned_checkout_text(&canonical, commit, &path)?
+                    .ok_or("pinned dependency manifest is missing from its locked Git tree")?;
+                let manifest = Manifest::parse(&path, &text)?;
+                if let Some(watch) = &mut self.source_watch {
+                    watch.path_manifests.insert(canonical.clone(), observed);
+                }
+                manifest
+            } else if let Some(pin) = self.installed_pin(&canonical) {
                 let path = canonical.join("wang.toml");
                 if !manifest::identity_lock::installed_input_present(&canonical, &path)? {
                     return Err("installed dependency manifest is missing".into());
@@ -856,6 +944,28 @@ impl<'a> Loader<'a> {
         self.watch_package_inputs(if self.source_watch.is_some() { &canonical } else { root });
         Ok(manifest)
     }
+}
+
+/// Preserve in-package relative imports while refusing lexical escape and
+/// paths that only resolve to a different tracked input through a reparse.
+fn pinned_source_path(root: &Path, file: &Path, canonical: &Path) -> Result<PathBuf, String> {
+    use std::path::Component::*;
+    let invalid = || "pinned dependency source is not an exact in-package file".to_owned();
+    let relative = file.strip_prefix(root).map_err(|_| invalid())?;
+    let mut member = PathBuf::new();
+    for component in relative.components() {
+        match component {
+            Normal(name) => member.push(name),
+            CurDir => {}
+            ParentDir if member.pop() => {}
+            _ => return Err(invalid()),
+        }
+    }
+    let member = root.join(member);
+    if member != canonical {
+        return Err(invalid());
+    }
+    Ok(member)
 }
 
 fn is_valid_identifier(name: &str) -> bool {
