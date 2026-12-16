@@ -65,7 +65,14 @@ impl<'a> NativeScalarFrame<'a> {
         let project = build.program.as_ref();
         let main = project.functions.get(&project.main_key()?)?;
         let proof = CheckedScalarContinuation::checked(project, main)?;
-        if !proof.handoff().matches_generation(project) { return None; }
+        let i32_layout = wang_core::ir::TypedTaskValueLayout { bytes: 4, alignment: 4 };
+        if !proof.handoff().matches_generation(project)
+            || proof.handoff().capture_layout() != i32_layout
+            || proof.handoff().result_layout() != i32_layout
+            || proof.capture().int32_bits().is_none()
+        {
+            return None;
+        }
         let layout = Layout::checked(proof.shape())?;
         Some(Self { proof, layout })
     }
@@ -198,6 +205,7 @@ impl NativeScalarFrame<'_> {
         }
         linker::verify_qualified_typed_frame_runtime()?;
 
+        let capture = self.proof.capture().int32_bits().ok_or(INVALID)?;
         let worker_key = &self.proof.handoff().launch().worker;
         let (worker, signature) = compiler.funcs.get(worker_key).ok_or(INVALID)?;
         if signature.call_conv != compiler.call_conv
@@ -239,7 +247,7 @@ impl NativeScalarFrame<'_> {
                 let worker = b.ins().func_addr(types::I64, worker);
                 let prefix = b.ins().func_addr(types::I64, prefix);
                 let suffix = b.ins().func_addr(types::I64, suffix);
-                let bits = b.ins().iconst(types::I32, i64::from(self.proof.capture_bits()));
+                let bits = b.ins().iconst(types::I32, i64::from(capture));
                 let words = b.ins().iconst(types::I64, self.layout.words as i64);
                 let call = b.ins().call(owner, &[worker, bits, prefix, suffix, words]);
                 let code = b.inst_results(call)[0];
