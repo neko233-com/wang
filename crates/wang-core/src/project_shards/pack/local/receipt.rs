@@ -45,7 +45,7 @@ impl LocalPackStore {
         read_pinned_from(&self.files.catalog, namespace, independently_pinned_sha256)
     }
 
-    fn check_receipt_custody(&self) -> io::Result<()> {
+    pub(super) fn check_receipt_custody(&self) -> io::Result<()> {
         self.root.check()?;
         self.files.catalog.check()?;
         if identify(&self.writer, false)? != self.writer_id {

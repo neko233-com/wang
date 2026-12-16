@@ -777,7 +777,13 @@ impl Parser {
             let member_annotations = self.parse_annotations();
             let member_pub = self.eat(&TokenKind::Pub).is_some();
             if self.at(&TokenKind::Async) {
-                self.advance();
+                let span = self.advance().span;
+                self.diagnostics.push(Diagnostic::error_code(
+                    Some(self.file.clone()),
+                    span,
+                    "E_INTERFACE_ASYNC_UNSUPPORTED",
+                    "interface methods must be declared synchronously",
+                ));
             }
             let method = self.parse_fn(false, member_pub, member_annotations);
             if method.body.is_some() {

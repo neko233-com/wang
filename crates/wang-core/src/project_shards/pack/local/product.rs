@@ -152,7 +152,7 @@ fn reserved(component: &str) -> bool {
             && stem.as_bytes()[3].is_ascii_digit())
 }
 
-fn source_key(key: &str, direct: bool) -> io::Result<()> {
+pub(super) fn source_key(key: &str, direct: bool) -> io::Result<()> {
     if key.is_empty() || key.len() > MAX_SOURCE_KEY_BYTES
         || (direct && key.contains('/')) || key.split('/').count() > MAX_SOURCE_DEPTH
         || key.split('/').any(|part| part.is_empty() || part.ends_with('.') || reserved(part)
@@ -183,7 +183,7 @@ pub(super) fn canonical_root_argument(path: &Path) -> io::Result<PathBuf> {
     Ok(PathBuf::from(format!(r"\\?\{value}")))
 }
 
-fn contains_physical(root: &HeldDir, child: &HeldDir) -> io::Result<bool> {
+pub(super) fn contains_physical(root: &HeldDir, child: &HeldDir) -> io::Result<bool> {
     if root.id.volume != child.id.volume { return Ok(false); }
     if root.id == child.id { return Ok(true); }
     // Exact canonical spellings are already required. Compare held IDs as
@@ -196,7 +196,7 @@ fn contains_physical(root: &HeldDir, child: &HeldDir) -> io::Result<bool> {
     Ok(false)
 }
 
-struct HeldSource {
+pub(super) struct HeldSource {
     file: File,
     _parents: Vec<HeldDir>,
 }
@@ -205,7 +205,7 @@ impl Read for HeldSource {
     fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> { self.file.read(dst) }
 }
 
-fn open_source(root: &HeldDir, key: &str) -> io::Result<(HeldSource, u64)> {
+pub(super) fn open_source(root: &HeldDir, key: &str) -> io::Result<(HeldSource, u64)> {
     source_key(key, false)?;
     root.check()?;
     let mut parent_path = root.path.clone();
@@ -387,7 +387,7 @@ fn check_partition_plan(
     Ok(())
 }
 
-fn verify_persisted_child_root(store: &LocalPackStore, child: &PackDescriptor) -> io::Result<()> {
+pub(super) fn verify_persisted_child_root(store: &LocalPackStore, child: &PackDescriptor) -> io::Result<()> {
     store.files.catalog.check()?;
     let root = child.root();
     let path = store.files.catalog.path.join(format!("{}.root", hex::encode(root.digest())));

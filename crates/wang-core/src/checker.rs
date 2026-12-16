@@ -1233,6 +1233,13 @@ impl Checker {
                 continue;
             }
             self.reject_explicit_params(module, &method.params, "interface signatures");
+            if !method.type_params.is_empty() {
+                self.error_code(
+                    module, method.span, "E_INTERFACE_GENERIC_UNSUPPORTED",
+                    "interface methods cannot declare type parameters",
+                );
+                continue;
+            }
             let params: Vec<_> = method
                 .params
                 .iter()
@@ -1472,11 +1479,13 @@ impl Checker {
         }
         self.generic_params.clear();
         for interface_name in &decl.implements {
-            self.verify_implements(module, &decl.name, interface_name, decl.span);
+            self.verify_implements(module, &decl, interface_name);
         }
     }
 
-    fn verify_implements(&mut self, module: usize, class: &str, interface_name: &str, span: Span) {
+    fn verify_implements(&mut self, module: usize, decl: &StructDecl, interface_name: &str) {
+        let class = &decl.name;
+        let span = decl.span;
         let target = if let Some((alias, name)) = Self::split_qualified(interface_name) {
             match self.modules[module].aliases.get(alias) {
                 Some(target) => format!("m{}::{}", target, name),
@@ -1518,21 +1527,34 @@ impl Checker {
                     continue;
                 }
             };
-            let params_match = actual.params.len() == required.params.len()
-                && actual
-                    .params
-                    .iter()
-                    .zip(&required.params)
-                    .all(|((_, a), (_, b))| !self.is_record(a) && types_compatible(a, b));
-            if !params_match || self.is_record(&actual.ret) || !types_compatible(&actual.ret, &required.ret) {
-                self.error(
-                    module,
-                    span,
-                    format!(
-                        "method `{}` signature does not match interface `{}`",
-                        required.name, interface.name
-                    ),
-                );
+            // Interface calls select the concrete key directly. There is
+            // no thunk for async, foreign, missing, or generic method bodies.
+            // Inspect method-local syntactic parameters, not the combined
+            // FnDef list that can also include enclosing class parameters.
+            let method_has_type_params = decl.methods.iter().any(|method| {
+                method.name == required.name && !method.type_params.is_empty()
+            });
+            if actual.is_async || actual.is_extern || actual.dll.is_some() || actual.body.is_none()
+                || actual.is_specialization_template() || method_has_type_params
+            {
+                self.error_code(module, actual.span, "E_INTERFACE_IMPL_CALLABLE", format!(
+                    "method `{}` implementing interface `{}` needs a concrete synchronous Wang body",
+                    required.name, interface.name,
+                ));
+                continue;
+            }
+            let params_match = actual.params.iter().map(|(_, ty)| ty)
+                .eq(required.params.iter().map(|(_, ty)| ty));
+            // General call-site compatibility includes erased types and FFI
+            // adapters. Neither is a representation conversion at dispatch.
+            if !params_match || actual.ret != required.ret
+                || actual.take_params != required.take_params
+                || actual.mutable_params != required.mutable_params
+            {
+                self.error_code(module, actual.span, "E_INTERFACE_IMPL_SIGNATURE", format!(
+                    "method `{}` signature does not match interface `{}`: expected exact parameter types, modes and result",
+                    required.name, interface.name,
+                ));
             }
         }
     }
