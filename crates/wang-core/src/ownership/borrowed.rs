@@ -29,7 +29,7 @@ fn expression_type<'a>(project: &'a CheckedProject, expr: &Expr) -> Option<&'a T
     project.types.get(expr.id as usize)
 }
 
-// These resolved methods allocate a fresh array but copy element handles.
+// These resolved methods allocate a fresh container but copy element handles.
 // Do not derive the element from the expression result: it may be erased
 // to any, and even [int32] has a reference-typed array shell.
 pub(super) fn shallow_snapshot_retains_elements(
@@ -39,9 +39,24 @@ pub(super) fn shallow_snapshot_retains_elements(
         (Type::Map(key, _) | Type::ReadOnlyMap(key, _), "Keys") => key,
         (Type::Map(_, value) | Type::ReadOnlyMap(_, value), "Values") => value,
         (Type::Set(value) | Type::ReadOnlySet(value), "Values") => value,
+        (Type::Array(value) | Type::List(value) | Type::ReadOnlyList(value), "Where") => value,
         _ => return false,
     };
-    is_reference_type(project, element) || matches!(element.as_ref(), Type::Any | Type::TypeParam)
+    element_may_alias(project, element)
+}
+
+fn element_may_alias(project: &CheckedProject, element: &Type) -> bool {
+    is_reference_type(project, element) || matches!(element, Type::Any | Type::TypeParam)
+}
+
+/// A checked First chooses an existing element, with or without a predicate.
+/// Check the receiver's declared element type even when the result is erased.
+pub(super) fn first_retains_element(project: &CheckedProject, receiver: &Type, name: &str) -> bool {
+    name == "First" && matches!(
+        receiver,
+        Type::Array(element) | Type::List(element) | Type::ReadOnlyList(element)
+            if element_may_alias(project, element)
+    )
 }
 
 pub(super) fn retains_input(project: &CheckedProject, state: &State, expr: &Expr) -> bool {
@@ -69,7 +84,10 @@ pub(super) fn retains_input(project: &CheckedProject, state: &State, expr: &Expr
                 return false;
             };
             match (expression_type(project, base), name.as_str()) {
-                (Some(receiver), name) if shallow_snapshot_retains_elements(project, receiver, name) => {
+                (Some(receiver), name)
+                    if shallow_snapshot_retains_elements(project, receiver, name)
+                        || first_retains_element(project, receiver, name) =>
+                {
                     carries(base)
                 }
                 (Some(Type::Bytes), "View")
