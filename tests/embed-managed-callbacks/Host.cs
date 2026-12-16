@@ -134,6 +134,9 @@ fn run() -> int { return frame_probe(7); }
 fn still_live() -> int { return 31; }
 ";
         Check(engine.Eval(program, out _) == WangStatus.Ok, "load managed frame fixture");
+        Check(engine.NewList(out var prior) == WangStatus.Ok && prior.Id != 0,
+              "own a token before entering the frame");
+        Check(engine.Push(prior, WangValue.FromInt(43)) == WangStatus.Ok, "seed prior token");
         var guarded = false;
         var calls = 0;
         int Probe(IntPtr user, IntPtr args, nuint argc, IntPtr output)
@@ -159,6 +162,9 @@ fn still_live() -> int { return 31; }
               && value.AsInt == 17 && calls == 1 && guarded, "frame completes before retirement");
         Check(engine.Call(null, "still_live", Array.Empty<WangValue>(), out var unchanged)
               == WangStatus.Ok && unchanged.AsInt == 31, "old managed frame owner still serves");
+        Check(engine.GetIndex(prior, 0, out var retained) == WangStatus.Ok && retained.AsInt == 43,
+              "explicitly owned token survives refused generation change and retirement");
+        Check(engine.Release(prior) == WangStatus.Ok, "retire prior token explicitly");
         Check(engine.TryDispose() && engine.TryDispose() && !engine.IsValid,
               "idle managed owner can retire exactly once");
     }
