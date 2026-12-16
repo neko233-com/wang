@@ -1004,3 +1004,7 @@
 ### W108 · Foshan / Windows x64
 
 [W108 本机证据](docs/windows-w108-validation.md)：Win64 普通回收故障防护私有探针及真实 CLI／原生 PE 对拍，冷初始化回调、Arena 弱槽、编辑器代理对和 PCM 转码的定向检查。未签收整个平台。
+
+### W109 · Foshan / Windows x64
+
+[W109 本机证据](docs/windows-w109-validation.md)：有界 zlib 与显式压缩 PNG、旧模块权限、原生字符串临时值和 ArenaRef 热重载的局部验证。保留原始失败及引入的仅夹具修订；未签收平台。
