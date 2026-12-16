@@ -1718,7 +1718,9 @@ impl Checker {
         // Keep any more specific type, ownership, record or sum diagnostic.
         // A DLL declaration must be admissible even if no caller reaches it.
         if self.diagnostics.len() == before_signature {
-            if let Some((span, reason)) = crate::ffi::declaration_error(&decl, &params, &ret) {
+            if let Some(reason) = decl.dll.as_deref().and_then(crate::ffi::library_name_error) {
+                self.error_code(module, decl.span, crate::ffi::LIBRARY_NAME_CODE, reason);
+            } else if let Some((span, reason)) = crate::ffi::declaration_error(&decl, &params, &ret) {
                 self.error_code(module, span, "E_FFI_SIGNATURE", reason);
             }
         }

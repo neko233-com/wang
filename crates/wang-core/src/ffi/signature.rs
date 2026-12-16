@@ -31,6 +31,20 @@ enum Location {
     Result,
 }
 
+pub(crate) const LIBRARY_NAME_CODE: &str = "E_FFI_LIBRARY";
+
+/// Validate the exact decoded library name before it becomes an OS C string.
+/// This intentionally applies only to typed, library-bound extern declarations.
+pub(crate) fn library_name_error(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("extern DLL library name must not be empty")
+    } else if name.contains('\0') {
+        Some("extern DLL library name must not contain NUL")
+    } else {
+        None
+    }
+}
+
 pub(super) struct Signature {
     pub(super) params: Vec<Slot>,
     pub(super) result: Option<Slot>,

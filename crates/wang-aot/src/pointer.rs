@@ -26,11 +26,7 @@ impl AotCompiler<'_> {
             .dll
             .as_ref()
             .ok_or_else(|| format!("extern function `{}` is not bound by the host", f.name))?;
-        if !self.supports_pointer_abi()
-            || dll.is_empty()
-            || dll.contains('\0')
-            || is_method_key(&f.key)
-        {
+        if !self.supports_pointer_abi() || is_method_key(&f.key) {
             return Err(format!("AOT unsupported extern binding for {}", f.name));
         }
         wang_core::ffi::validate_dll_signature(f)?;
