@@ -91,13 +91,18 @@ fn prove<'a>(
             name,
             is_extern: false,
         } => (module, name),
-        CallTarget::Extension { module, name, .. } if site == Site::Direct => (module, name),
+        CallTarget::Extension { module, name, .. } => (module, name),
         _ => return Err(first),
     };
     let target = project
         .functions
         .get(&format!("m{module}::{name}"))
         .ok_or(first)?;
+    let result_extension = site == Site::ResultTry
+        && matches!(call.target, CallTarget::Extension { .. });
+    if result_extension && !implicit_result_extension(project, operand, call, target, module, name) {
+        return Err(first);
+    }
     // Neither an arbitrary Option (which may own an Rc) nor a weak result
     // alone proves a borrow. Check the return expressions below as well.
     let direct = site == Site::Direct
@@ -136,7 +141,7 @@ fn prove<'a>(
             return Err(arg);
         }
     }
-    if site == Site::Direct {
+    if site == Site::Direct || result_extension {
         // Extension metadata has no mode bits of its own. Verify the actual
         // declaration as well as the resolved call before using operand slots.
         if target.is_extern
@@ -163,7 +168,7 @@ fn prove<'a>(
         .flatten()
         .ok_or(first)?;
     let read_site = Cell::new(None);
-    let reader = (site == Site::ResultTry && private_ordinary(target, module, name)
+    let reader = (site == Site::ResultTry && !result_extension && private_ordinary(target, module, name)
         && project.types.get(operand.id as usize) == Some(&target.ret)
         && target.params.len() == call.arguments().len()
         && !call.transfers()
@@ -181,6 +186,22 @@ fn prove<'a>(
         name,
         owned: owning.into_iter().map(|(i, _)| i).collect(),
     }))
+}
+
+// A propagation-only extension proof must bind the written member and
+// every checked operand, including the implicit receiver in formal slot 0.
+fn implicit_result_extension(
+    project: &CheckedProject, operand: &Expr, call: Call<'_>, target: &FnDef,
+    module: usize, name: &str,
+) -> bool {
+    let ExprKind::Call { callee, .. } = &operand.kind else { return false; };
+    let ExprKind::Field { name: member, .. } = &callee.kind else { return false; };
+    member == name && private_ordinary(target, module, name)
+        && call.operands().count() == target.params.len()
+        && project.types.get(operand.id as usize) == Some(&target.ret)
+        && call.operands().zip(&target.params).all(|(arg, (_, expected))| {
+            project.types.get(arg.id as usize) == Some(expected)
+        })
 }
 
 fn resolved<'a>(project: &'a CheckedProject, expr: &'a Expr) -> Option<Call<'a>> {
