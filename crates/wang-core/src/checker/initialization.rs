@@ -9,12 +9,14 @@ use std::rc::Rc;
 mod call_effects;
 mod fresh_arguments;
 mod local_interfaces;
+mod match_paths;
 mod root_proof;
 use call_effects::{immutable_callbacks, CallEffect, Callback, ImmutableCallbacks, Invocation};
 use local_interfaces::{Candidates, Locals, Sites};
+use match_paths::{ArmPath, MatchPaths};
 use root_proof::RootProof;
 
-use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, MatchPattern, Stmt, StrSeg, UnOp};
+use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, Stmt, StrSeg, UnOp};
 use crate::ir::{
     executable_body, Body, Call, CallTarget, ConstructorPlan, Place, ResultSuccess, Statement,
     StoreValue,
@@ -955,19 +957,16 @@ impl<'a, 'm> Scan<'a, 'm> {
                 self.expr(subject);
                 // This is runtime reachability, not exhaustiveness: check_match
                 // has already checked every pattern, guard and result.
-                let ty = self.project.types.get(subject.id as usize);
-                let mut remaining = (ty == Some(&Type::Bool)).then(|| {
-                    let truth = known_bool(subject);
-                    [truth != Some(true), truth != Some(false)]
-                });
+                let mut remaining = MatchPaths::new(self.project, subject);
                 for arm in arms {
-                    if remaining == Some([false, false]) {
+                    if remaining.exhausted() {
                         break;
                     }
-                    let paths = boolean_paths(&mut remaining, &arm.pattern);
-                    if paths.as_deref().is_some_and(|p| !p.contains(&true)) {
-                        continue;
-                    }
+                    let paths = match remaining.arm(self.project, &arm.pattern) {
+                        ArmPath::Skipped => continue,
+                        ArmPath::Unproved => None,
+                        ArmPath::Possible(paths) => Some(paths),
+                    };
                     arm.pattern.visit(&mut |expr| self.expr(expr));
                     let guard = if let Some(guard) = &arm.guard {
                         self.expr(guard);
@@ -996,23 +995,6 @@ impl<'a, 'm> Scan<'a, 'm> {
                 }
             }
         }
-    }
-}
-
-/// Select the still-possible subject values (false, true) tested by
-/// this arm. None means no proof: scan normally and consume nothing.
-fn boolean_paths<'a>(
-    remaining: &'a mut Option<[bool; 2]>,
-    pattern: &MatchPattern,
-) -> Option<&'a mut [bool]> {
-    let values = remaining.as_mut()?;
-    match pattern {
-        MatchPattern::Any => Some(&mut values[..]),
-        MatchPattern::Constant(Expr {
-            kind: ExprKind::Bool(value),
-            ..
-        }) => Some(std::slice::from_mut(&mut values[*value as usize])),
-        _ => None,
     }
 }
 
