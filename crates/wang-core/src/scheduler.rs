@@ -207,6 +207,7 @@ struct Job {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     typed_capture: Option<i32>,
 
+    task_guard: TaskFinishGuard,
     ticket: FinishGuard,
 }
 
@@ -843,6 +844,7 @@ impl Scheduler {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         park: Option<crate::interp::OrdinaryParkPlan>,
     ) {
+        let task_guard = TaskFinishGuard::new(task_id, self.identity(), cancel.as_ref());
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
             scheduler: self.clone(),
@@ -860,6 +862,7 @@ impl Scheduler {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             typed_capture: None,
 
+            task_guard,
             ticket: FinishGuard(self.clone(), false),
         };
         self.enqueue(Work::Ordinary(job));
@@ -878,6 +881,7 @@ impl Scheduler {
             scheduler: self.clone(), program, module, name, args: Vec::new(),
             cancel: Some(cancel), task_id: Some(id), fallible: false,
             ordinary: Some(body), profiler: None, park: None, typed_capture: Some(capture),
+            task_guard: TaskFinishGuard::default(),
             ticket: FinishGuard(self.clone(), false),
         })).then_some(observer)
     }
@@ -927,7 +931,7 @@ impl Scheduler {
                 park,
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 typed_capture: _,
-                mut ticket,
+                task_guard, mut ticket,
             }) => {
                 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 let private_observer = task_id.and_then(crate::builtins::ordinary_observer::producer_slot);
@@ -942,11 +946,14 @@ impl Scheduler {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 drop(park);
                 ticket.release_slot();
-                if let Some(id) = task_id {
-                    crate::builtins::task_mark_failed(id);
-                    crate::builtins::task_finish(id);
-                } else {
-                    eprintln!("[wang] could not admit a coroutine");
+                if !task_guard.refuse() {
+                    if let Some(id) = task_id {
+                        // Typed work still has its existing distinct producer.
+                        crate::builtins::task_mark_failed(id);
+                        crate::builtins::task_finish(id);
+                    } else {
+                        eprintln!("[wang] could not admit a coroutine");
+                    }
                 }
                 drop(ticket);
                 drop(ordinary);
@@ -1012,13 +1019,35 @@ impl Drop for FinishGuard {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct TaskFinishGuard(Option<i64>);
+#[derive(Default)]
+struct TaskFinishGuard {
+    producer: Option<crate::builtins::ordinary_task_producer::Producer>,
+    failed: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl TaskFinishGuard {
+    fn new(id: Option<i64>, scheduler: u64, cancel: Option<&Arc<crate::builtins::TaskCancellation>>) -> Self {
+        let producer = id.map(|id| crate::builtins::ordinary_task_producer::Producer::pin(
+            id, scheduler, cancel.expect("ordinary offer has cancellation"),
+        ));
+        Self { producer, failed: false }
+    }
+
+    fn mark_failed(&mut self) { self.failed = true; }
+
+    fn refuse(mut self) -> bool {
+        let Some(producer) = self.producer.take() else { return false };
+        producer.refuse();
+        true
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for TaskFinishGuard {
     fn drop(&mut self) {
-        if let Some(id) = self.0 {
-            crate::builtins::task_finish(id);
+        if let Some(producer) = self.producer.take() {
+            if self.failed { producer.fail(); } else { producer.complete(); }
         }
     }
 }
@@ -1090,7 +1119,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             }
         };
         let Job { scheduler, program, module, name, mut args, cancel, task_id,
-            fallible, ordinary, profiler, ticket: guard,
+            fallible, ordinary, profiler, mut task_guard, ticket: guard,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             park,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -1128,10 +1157,11 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         }
         #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         let private_observer = task_id.and_then(crate::builtins::ordinary_observer::producer_slot);
-        let task_guard = TaskFinishGuard(task_id);
+
         let body = ordinary.as_ref();
         enum Next {
             Finished,
+            Failed,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             ParkJoin(ordinary_join::Prepared),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -1139,6 +1169,12 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut owner = body.map(|body| body.start());
+            // Preserve the real accepted/running receipt, but never build the
+            // worker VM or offer a parked frame for a pre-cancelled task.
+            let cancelled = || cancel.as_ref().is_some_and(|flag| flag.is_cancelled());
+            if cancelled() {
+                return Next::Finished;
+            }
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             if park.is_some() && !fallible && profiler.is_none()
                 && task_id.zip(cancel.as_ref()).is_some_and(|(id, flag)| {
@@ -1175,14 +1211,13 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             if let Some(flag) = &cancel {
                 vm.enter_task(task_id, flag.clone());
             }
-            let cancelled = || cancel.as_ref().is_some_and(|flag| flag.is_cancelled());
             if let Err(diagnostics) = vm.load(program.clone(), false) {
                 if !cancelled() {
                     for diagnostic in diagnostics {
                         eprintln!("[wang] coroutine load error: {}", diagnostic.message);
                     }
                 }
-                return Next::Finished;
+                return Next::Failed;
             }
             // Worker globals and their legacy load paths are not covered by
             // this ledger. Only the delivered ordinary body inherits it.
@@ -1204,11 +1239,15 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                         );
                     }
                 }
+                if fallible {
+                    return Next::Failed;
+                }
             }
             Next::Finished
         }));
         match result {
             Ok(Next::Finished) => {}
+            Ok(Next::Failed) => task_guard.mark_failed(),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Ok(Next::ParkJoin(park)) => {
                 // The checked prefix does not instantiate a VM before publishing
@@ -1226,8 +1265,15 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                     task_guard, guard, ordinary.expect("checked owned body"));
                 continue;
             }
-            Err(_) => eprintln!("[wang] a coroutine panicked"),
+            Err(_) => {
+                eprintln!("[wang] a coroutine panicked");
+                task_guard.mark_failed();
+            }
         }
+        // The worker VM and evaluated arguments have left the caught scope.
+        // Retire the producer-side metadata before waking observers; retain
+        // the exact producer pin, pending ticket and body receipt through it.
+        drop((program, name, cancel, scheduler));
         drop(task_guard);
         drop(guard);
         drop(ordinary);

@@ -828,6 +828,18 @@ fn task_slot_parts(
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod typed_result;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod ordinary_task_producer;
+
+#[derive(Clone, Copy)]
+enum TaskBodyExit {
+    Completed,
+    #[cfg(not(target_arch = "wasm32"))]
+    WorkerFailed,
+    #[cfg(not(target_arch = "wasm32"))]
+    Refused,
+}
+
 pub(crate) fn task_finish(id: i64) {
     task_finish_with(id, None, |_, _| {});
 }
@@ -881,8 +893,18 @@ fn task_finish_with(
 
 fn task_finish_slot(
     indexed: Option<i64>,
+    task: Option<Arc<TaskSlot>>,
+    value: Option<TaskValue>,
+    before_publish: impl FnMut(bool, &mut TaskState),
+) {
+    task_finish_slot_with_body(indexed, task, value, TaskBodyExit::Completed, before_publish);
+}
+
+fn task_finish_slot_with_body(
+    indexed: Option<i64>,
     mut task: Option<Arc<TaskSlot>>,
     value: Option<TaskValue>,
+    body_exit: TaskBodyExit,
     mut before_publish: impl FnMut(bool, &mut TaskState),
 ) {
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -902,6 +924,17 @@ fn task_finish_slot(
             // publishes this same candidate without another body callback.
             state.return_value = value;
             state.body_finished = true;
+            match body_exit {
+                TaskBodyExit::Completed => {}
+                #[cfg(not(target_arch = "wasm32"))]
+                TaskBodyExit::WorkerFailed => {
+                    if !state.active_cancel.as_ref().expect("live task cancellation").is_cancelled() {
+                        state.outcome = TaskOutcome::Failed;
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                TaskBodyExit::Refused => state.outcome = TaskOutcome::Failed,
+            }
         }
         if !state.body_finished || state.children != 0 || state.terminal.is_some() {
             break;
