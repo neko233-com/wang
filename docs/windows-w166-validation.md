@@ -1,0 +1,7 @@
+# W166: isolated Win64 activation-file fixture
+
+One explicitly selected, ignored-by-default Windows Core test exercised real small files under a fresh, runner-owned directory on Foshan. There was no ambient temporary-directory fallback. The case checked that a competing writer could not obtain the lock, a missing record did not become a first install, and a record read back after replacement agreed with the observed state. It checked stale offers and the before-/after-replacement error cases using small authenticated archives. The same test released and reacquired its lease; it did not restart or kill a process.
+
+The file fixture has a 4 KiB per-object limit; the runner observed four files totaling 364 bytes in its largest sample. The test process exited naturally, both streams closed, and there were zero active processes. The owned root and scratch directory were independently verified empty and removed. No large physical data, broad regression or hosted CI was used.
+
+This is a test-owned Win64 file adapter. It does not wire the protected App VM to a durable independent trust store, or prove process interruption/restart, power-loss durability or protection from whole-disk rollback.
