@@ -98,6 +98,8 @@
 
 **W201：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w201-validation.md)。持久分区的选定范围读取通过一项 Core 和两项真实 CLI 小样本；只读选中分片，错误摘要不输出数据。另验证聚焦矩阵私有临时目录清理规则；D08 与 Windows 正式签收仍未完成。
 
+**W202：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w202-validation.md)。两个独立定向测试并行通过：布尔序列无守卫分支覆盖，以及可证明的擦除数组字面量借用在异步调用处拒绝。原始视图拒绝案例未执行；自有字节 VM 对照通过。未做全量回归或平台签收，完整契约仍为 7/25。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
