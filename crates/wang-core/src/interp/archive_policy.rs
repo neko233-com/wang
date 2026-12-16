@@ -22,11 +22,12 @@ impl<H: Host> Vm<H> {
     ) -> Result<(), Vec<Diagnostic>> {
         let policy = ReloadPolicy::Archive(archive.package().runtime_capability_ceiling());
         let (program, image) = archive.into_program();
-        self.load_with_policy(program, false, policy)?;
-        self.installed_archive_image = Some(image);
-        Ok(())
+        self.load_with_image(program, false, policy, Some(image))
     }
 }
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests;
+
+#[cfg(all(test, target_os = "windows", panic = "unwind"))]
+mod stamp_tests;
