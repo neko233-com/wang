@@ -34,6 +34,25 @@ pub struct CatalogRoot {
     entries: Vec<Entry>,
 }
 
+/// Caller-owned, single-page metadata cache. It holds neither shard bytes
+/// nor authority for any root. Each read must still use the currently pinned
+/// root and that snapshot's shard source.
+///
+/// On a miss, a replacement page is first checked and used independently;
+/// only a successful read replaces the incumbent. At most one decoded page
+/// remains between operations.
+#[derive(Debug, Default)]
+pub struct CatalogPageCache {
+    page: Option<CachedPage>,
+}
+
+#[derive(Debug)]
+struct CachedPage {
+    namespace: String,
+    digest: [u8; 32],
+    page: CatalogPage,
+}
+
 impl CatalogRoot {
     /// Use the manifest's explicit stable ID, independent of project location.
     pub fn open_for_project(
@@ -120,14 +139,59 @@ impl CatalogRoot {
         S: ShardSource + ?Sized,
         F: FnOnce(&[u8; 32], &mut [u8]) -> io::Result<usize>,
     {
+        let entry = self.entry_for(id)?;
+        let page = self.fetch_entry(entry, page_scratch, fetch_page)?;
+        page.read_asset_at(id, relative, dst, source)
+    }
+
+    /// Like the uncached read, but reuses one decoded metadata page across
+    /// visits and across roots pinning that exact page for the same namespace
+    /// and ID interval. The fetcher and scratch are untouched on a hit.
+    /// Payload always comes from the supplied source, including on a hit.
+    /// A rejected root, page or requested range won't invoke the source;
+    /// if a source read itself fails, it may already have filled part of dst.
+    pub fn read_asset_at_cached<S, F>(
+        &self,
+        id: AssetId,
+        relative: u64,
+        dst: &mut [u8],
+        cache: &mut CatalogPageCache,
+        page_scratch: &mut [u8],
+        fetch_page: F,
+        source: &mut S,
+    ) -> io::Result<()>
+    where
+        S: ShardSource + ?Sized,
+        F: FnOnce(&[u8; 32], &mut [u8]) -> io::Result<usize>,
+    {
+        // Never let the cache decide which authority applies to this read.
+        let entry = self.entry_for(id)?;
+        if let Some(hit) = cache.page.as_ref().filter(|page| {
+            page.namespace.as_str() == self.namespace.as_str() && page.digest == entry.digest
+        }) {
+            // The current root can pin the same digest under a different
+            // range; revalidate that relation even when no decode is needed.
+            Self::check_range(entry, &hit.page)?;
+            return hit.page.read_asset_at(id, relative, dst, source);
+        }
+        let page = self.fetch_entry(entry, page_scratch, fetch_page)?;
+        page.read_asset_at(id, relative, dst, source)?;
+        cache.page = Some(CachedPage { namespace: self.namespace.clone(), digest: entry.digest, page });
+        Ok(())
+    }
+
+    fn entry_for(&self, id: AssetId) -> io::Result<&Entry> {
         let index = self.entries.partition_point(|entry| entry.last < id);
-        let entry = self
-            .entries
+        self.entries
             .get(index)
             .filter(|entry| entry.first <= id)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "unknown resource asset range")
-            })?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown resource asset range"))
+    }
+
+    fn fetch_entry<F>(&self, entry: &Entry, page_scratch: &mut [u8], fetch_page: F) -> io::Result<CatalogPage>
+    where
+        F: FnOnce(&[u8; 32], &mut [u8]) -> io::Result<usize>,
+    {
         let limit = page_scratch.len().min(MAX_CATALOG_PAGE_BYTES + 1);
         let scratch = &mut page_scratch[..limit];
         let count = fetch_page(&entry.digest, scratch)?;
@@ -135,14 +199,18 @@ impl CatalogRoot {
             .get(..count)
             .ok_or_else(|| bad_page("resource page fetch count exceeds its buffer"))?;
         let page = CatalogPage::open(&self.namespace, entry.digest, bytes)?;
-        // The authenticated directory maps this exact page's ID interval, not
-        // merely the requested ID. CatalogPage already validates ID ordering.
+        Self::check_range(entry, &page)?;
+        Ok(page)
+    }
+
+    fn check_range(entry: &Entry, page: &CatalogPage) -> io::Result<()> {
+        // The authenticated directory maps this exact ID interval.
         if page.assets.first().map(|asset| asset.id) != Some(entry.first)
             || page.assets.last().map(|asset| asset.id) != Some(entry.last)
         {
             return Err(bad_page("resource page IDs do not match the pinned range"));
         }
-        page.read_asset_at(id, relative, dst, source)
+        Ok(())
     }
 }
 
@@ -164,9 +232,13 @@ mod tests {
     }
 
     fn root_bytes(rows: &[(AssetId, AssetId, [u8; 32])]) -> Vec<u8> {
+        root_bytes_for(NS, rows)
+    }
+
+    fn root_bytes_for(ns: &str, rows: &[(AssetId, AssetId, [u8; 32])]) -> Vec<u8> {
         let mut bytes = MAGIC.to_vec();
-        bytes.push(NS.len() as u8);
-        bytes.extend_from_slice(NS.as_bytes());
+        bytes.push(ns.len() as u8);
+        bytes.extend_from_slice(ns.as_bytes());
         bytes.extend_from_slice(&(rows.len() as u16).to_le_bytes());
         for (lo, hi, pin) in rows {
             bytes.extend_from_slice(lo);
@@ -215,6 +287,104 @@ mod tests {
             dst.copy_from_slice(part);
             Ok(())
         }
+    }
+
+
+    #[test]
+    fn cached_root_reuses_only_current_metadata_and_reads_current_shards() {
+        struct NewShards(Vec<(usize, u64, usize)>);
+        impl ShardSource for NewShards {
+            fn read_exact_at(&mut self, shard: usize, offset: u64, dst: &mut [u8]) -> io::Result<()> {
+                self.0.push((shard, offset, dst.len()));
+                dst.fill(if shard == 42 { b'N' } else { b'!' });
+                Ok(())
+            }
+        }
+
+        let page = page_bytes(NS, HI, 42, &[B, C]);
+        let pin = digest(&page);
+        let wire = root_bytes(&[(B, C, pin)]);
+        let root = CatalogRoot::open(NS, digest(&wire), &wire).unwrap();
+        let mut cache = CatalogPageCache::default();
+        let mut scratch = [0; 256];
+        let mut out = [0; 4];
+        let mut original = VirtualShards::default();
+        let mut fetches = 0;
+        root.read_asset_at_cached(B, 0, &mut out, &mut cache, &mut scratch, |selected, buf| {
+            fetches += 1;
+            assert_eq!(*selected, pin);
+            from_bytes(&page, buf)
+        }, &mut original).unwrap();
+        assert_eq!(out, *b"TBok");
+
+        let next_wire = root_bytes(&[(A, A, [9; 32]), (B, C, pin)]);
+        let next = CatalogRoot::open(NS, digest(&next_wire), &next_wire).unwrap();
+        let mut swapped = NewShards(Vec::new());
+        let mut unused_scratch = [0xFF; 1];
+        next.read_asset_at_cached(C, 0, &mut out, &mut cache, &mut unused_scratch,
+            |_, _| panic!("unchanged pinned metadata must not refetch"), &mut swapped).unwrap();
+        assert_eq!(unused_scratch, [0xFF]);
+        assert_eq!(out, *b"NN!!");
+        assert_eq!(original.0, [(42, 32, 2), (43, 0, 2)]);
+        assert_eq!(swapped.0, [(42, 32, 2), (43, 0, 2)]);
+
+        let changed = page_bytes(NS, HI + 123, 42, &[B, C]);
+        let changed_pin = digest(&changed);
+        let changed_wire = root_bytes(&[(B, C, changed_pin)]);
+        let changed_root = CatalogRoot::open(NS, digest(&changed_wire), &changed_wire).unwrap();
+        changed_root.read_asset_at_cached(B, 0, &mut out, &mut cache, &mut scratch,
+            |selected, buf| {
+                fetches += 1;
+                assert_eq!(*selected, changed_pin);
+                from_bytes(&changed, buf)
+            }, &mut swapped).unwrap();
+        assert_eq!(fetches, 2);
+        changed_root.read_asset_at_cached(B, 0, &mut out, &mut cache, &mut unused_scratch,
+            |_, _| panic!("replacement page must be cached"), &mut swapped).unwrap();
+        assert_eq!(out, *b"NN!!");
+    }
+
+    #[test]
+    fn cached_root_refuses_bad_bindings_before_shards_and_keeps_incumbent() {
+        let page = page_bytes(NS, HI, 42, &[B, C]);
+        let pin = digest(&page);
+        let wire = root_bytes(&[(B, C, pin)]);
+        let root = CatalogRoot::open(NS, digest(&wire), &wire).unwrap();
+        let mut cache = CatalogPageCache::default();
+        let mut scratch = [0; 256];
+        let mut out = [0; 4];
+        let mut shards = VirtualShards::default();
+        root.read_asset_at_cached(B, 0, &mut out, &mut cache, &mut scratch,
+            |_, buf| from_bytes(&page, buf), &mut shards).unwrap();
+        shards.0.clear();
+        out.fill(0x5A);
+
+        let wrong_range = root_bytes(&[(B, B, pin)]);
+        let wrong_range = CatalogRoot::open(NS, digest(&wrong_range), &wrong_range).unwrap();
+        assert!(wrong_range.read_asset_at_cached(B, 0, &mut out, &mut cache, &mut scratch,
+            |_, _| panic!("mismatched current range with cached digest"), &mut shards).is_err());
+
+        let other = root_bytes_for("other.game", &[(B, C, pin)]);
+        let other = CatalogRoot::open("other.game", digest(&other), &other).unwrap();
+        assert!(other.read_asset_at_cached(B, 0, &mut out, &mut cache, &mut scratch,
+            |_, buf| from_bytes(&page, buf), &mut shards).is_err());
+
+        let different = page_bytes(NS, HI + 93, 42, &[B, C]);
+        let replacement = root_bytes(&[(B, C, digest(&different))]);
+        let replacement = CatalogRoot::open(NS, digest(&replacement), &replacement).unwrap();
+        assert!(replacement.read_asset_at_cached(B, 0, &mut out, &mut cache, &mut scratch,
+            |_, buf| from_bytes(&page, buf), &mut shards).is_err());
+        assert!(replacement.read_asset_at_cached(B, u64::MAX, &mut out, &mut cache, &mut scratch,
+            |_, buf| from_bytes(&different, buf), &mut shards).is_err());
+
+        assert_eq!(root.read_asset_at_cached(A, 0, &mut out, &mut cache, &mut scratch,
+            |_, _| panic!("current root lacks this asset range"), &mut shards).unwrap_err().kind(),
+            io::ErrorKind::NotFound);
+        assert!(shards.0.is_empty());
+        assert_eq!(out, [0x5A; 4]);
+        root.read_asset_at_cached(B, 0, &mut out, &mut cache, &mut scratch,
+            |_, _| panic!("bad candidates must preserve the incumbent"), &mut shards).unwrap();
+        assert_eq!(out, *b"TBok");
     }
 
     #[test]
