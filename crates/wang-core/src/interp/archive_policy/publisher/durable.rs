@@ -488,4 +488,63 @@ mod tests {
         assert!(!state.borrow().leased);
         assert_eq!(state.borrow().writes, 1);
     }
+
+    #[test]
+    fn encrypted_finite_first_package_runs_only_the_exact_pinned_wire_once() {
+        use crate::wanglib::publisher::encrypted::{seal_publisher_snapshot, EncryptedPublisherError};
+
+        const ROOT: [u8; 32] = [80; 32];
+        const OTHER_ROOT: [u8; 32] = [81; 32];
+        const RECIPIENT: [u8; 16] = [82; 16];
+        const EPOCH: u32 = 6;
+        let key = Ed25519KeyPair::from_seed_unchecked(&[79; 32]).unwrap();
+        let publisher = PublisherPolicy::new(key.public_key().as_ref().try_into().unwrap(),
+            "game", "stable", ArchiveTarget::App).unwrap();
+        let encryption = || EncryptedPublisherPolicy::new(&publisher, &ROOT, RECIPIENT, EPOCH).unwrap();
+        let protection = || Protection {
+            transport: SnapshotTransport::Encrypted(encryption()),
+            host_capabilities: BTreeSet::new(),
+        };
+        let image = package(r#"
+            // Recovery after a hit; this is a finite health check, not gameplay.
+            fn main() -> int32 { let health: int32 = 100; return health - (20 + 15) + 12; }
+        "#);
+        let plain = signed(&key, 41, &image);
+        let wire = seal_publisher_snapshot(&plain, &encryption()).unwrap();
+        let resealed = seal_publisher_snapshot(&plain, &encryption()).unwrap();
+        let incorrect = EncryptedPublisherPolicy::new(&publisher, &OTHER_ROOT, RECIPIENT, EPOCH).unwrap();
+        let wrong_key = seal_publisher_snapshot(&plain, &incorrect).unwrap();
+        let mut tampered = wire.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        let pinned: [u8; 32] = Sha256::digest(&wire).into();
+        let state = Rc::new(RefCell::new(State {
+            slot: Slot::Fresh, wires: BTreeMap::new(), leased: false, writes: 0,
+            change: Change::CommitLostAck, unreadable: false,
+        }));
+        let prepare = |bytes: &[u8]| prototype::Prototype::prepare_fresh(
+            protection(), TestFence(Rc::clone(&state)), bytes, pinned,
+        );
+        for refused in [&tampered, &wrong_key] {
+            assert!(matches!(prepare(refused), Err(Failure::Offer(ProtectedArchiveError::Encrypted(
+                EncryptedPublisherError::Authentication)))));
+        }
+        assert_ne!(wire, resealed);
+        assert!(matches!(prepare(&resealed), Err(Failure::Identity)));
+        assert!(state.borrow().slot == Slot::Fresh);
+        assert_eq!(state.borrow().writes, 0);
+        assert!(state.borrow().wires.is_empty());
+
+        let first = prepare(&wire).ok().expect("pinned authenticated finite App");
+        assert!(first.has_runtime_arithmetic());
+        assert!(!state.borrow().leased);
+        assert_eq!(first.run_once().unwrap(), 77);
+        let after = state.borrow();
+        assert_eq!(after.writes, 1);
+        assert_eq!(after.wires.len(), 1);
+        assert_eq!(after.wires[&pinned], wire);
+        let Slot::Enrolled(record) = &after.slot else { panic!("finite App not enrolled") };
+        let inner: [u8; 32] = Sha256::digest(&image).into();
+        assert_eq!(&record[48..80], &inner[..]);
+        assert_eq!(&record[80..], &pinned[..]);
+    }
 }
