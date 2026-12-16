@@ -2,7 +2,7 @@
 
 ### Requirement: Checked VM hot initializer console output is published only after commit
 
-A preserving VM load of an installed program SHALL stage `Io.Print`, `Io.Println`, and `Io.Eprintln` without invoking the host console, in one order across stdout and stderr. A staging buffer SHALL allow at most 1,024 writes and 1 MiB of UTF-8 text, including the added newlines; empty writes SHALL count toward the write limit. Successful commit SHALL publish the staged calls once in order after the VM retires its replaced project and globals. This requirement SHALL NOT revoke independent in-flight ownership. Cold and ordinary calls SHALL retain immediate console behavior.
+A preserving VM load SHALL stage `Io.Print`, `Io.Println`, and `Io.Eprintln` in order across both sinks without calling the host. Staging SHALL admit at most 1,024 writes and 1 MiB of UTF-8, counting empty writes and added newlines. Commit SHALL publish each staged write once in order after retiring replaced VM project and globals, without revoking independent in-flight ownership. Cold and ordinary calls SHALL retain immediate console behavior.
 
 #### Scenario: Rejected candidate writes to both outputs
 
@@ -18,6 +18,16 @@ A preserving VM load of an installed program SHALL stage `Io.Print`, `Io.Println
 
 - **WHEN** a provisional initializer attempts a write beyond either queue bound
 - **THEN** the VM SHALL reject the candidate with `E_HOT_RELOAD_OUTPUT_LIMIT` and SHALL NOT publish any candidate output
+
+#### Scenario: Exact staging bounds and byte accounting
+
+- **WHEN** a provisional initializer reaches 1,024 calls or 1 MiB of UTF-8 text without exceeding either limit
+- **THEN** it SHALL still be eligible to commit; an empty write SHALL count as a call and the added newline of a line write SHALL count toward the byte limit
+
+#### Scenario: Ordinary output and independent owners
+
+- **WHEN** a cold initializer or an ordinary call writes to the console, or a preserving replacement commits while another owner retains the old generation
+- **THEN** the cold or ordinary write SHALL reach its host sink immediately, and the preserving commit SHALL NOT revoke the independently retained generation
 
 ### Requirement: Checked VM hot initializer cannot consume console input
 
