@@ -30,6 +30,8 @@ type Unretired<'a> = &'a mut dyn FnMut(&[Diagnostic]) -> std::convert::Infallibl
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[path = "typed_scalar_frame.rs"]
 mod typed_scalar_frame;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod shutdown_diagnostic;
 
 /// Cold load and execution have different existing CLI diagnostic paths.
 #[doc(hidden)]
@@ -327,7 +329,13 @@ impl Vm<StdHost> {
                         Some(receipt) => root.with_join_witness(receipt),
                         None => root,
                     };
-                    return root.invoke().finish_with_terminal(ROOT_ERROR_GRACE, terminal).0;
+                    let finished = root.invoke();
+                    let owner_scope = match finished.vm.scheduler.as_ref() {
+                        Some(binding @ SchedulerBinding::Owned(_)) => Some(binding.queue().identity()),
+                        _ => None,
+                    };
+                    let (result, retirement) = finished.finish_with_terminal(ROOT_ERROR_GRACE, terminal);
+                    return shutdown_diagnostic::ordinary_result(result, owner_scope, retirement);
                 }
                 Err(fresh) => fresh.vm,
             };
