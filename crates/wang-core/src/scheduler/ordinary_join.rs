@@ -91,7 +91,7 @@ impl Prepared {
         let id = task_id.expect("owned worker id");
         let cancel = cancel.expect("owned worker cancellation");
         let after_dispatch = observation.clone();
-        builtins::register_ordinary_join(target, id, Box::new(OrdinaryJoinJob {
+        builtins::register_ordinary_join(target, Box::new(OrdinaryJoinJob {
             plan, output, permit, program, module, name, id, cancel, authority, observation,
             guards: Guards { task_guard: task_guard, ticket, body },
         }));
@@ -122,6 +122,10 @@ pub(crate) struct OrdinaryJoinJob {
 }
 
 impl OrdinaryJoinJob {
+    pub(crate) fn registration_identity(&self) -> (i64, Arc<TaskCancellation>) {
+        (self.id, Arc::clone(&self.cancel))
+    }
+
     pub(crate) fn observation(&self) -> Option<&Arc<JoinAttempt>> {
         self.observation.as_ref()
     }

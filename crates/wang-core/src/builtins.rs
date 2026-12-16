@@ -1235,8 +1235,10 @@ pub(crate) fn resume_target(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ResumeJob>) {
+    let slot = task_record(id).expect("new resumed task state");
+    let cancel = slot.active_cancellation().expect("new resumed task cancellation");
     register_join_wait(
-        target, id, ParkedJoin::Resumable(frame),
+        target, id, cancel, ParkedJoin::Resumable(frame),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         None,
     );
@@ -1276,26 +1278,25 @@ pub(crate) fn pending_ordinary_join_target(
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn register_ordinary_join(
-    target: OrdinaryJoinTarget, id: i64, frame: Box<crate::scheduler::ordinary_join::OrdinaryJoinJob>,
+    target: OrdinaryJoinTarget, frame: Box<crate::scheduler::ordinary_join::OrdinaryJoinJob>,
 ) {
+    // Pin the existing worker's cancellation, not an id-resolved substitute,
+    // before taking the target gate. The ordinary producer moves with frame.
+    let (id, cancel) = frame.registration_identity();
     let (slot, pin) = if target.fresh_owned {
         (Arc::clone(&target.slot), Some(target))
     } else {
         (target.slot, None)
     };
-    register_join_wait(slot, id, ParkedJoin::Ordinary(frame), pin);
+    register_join_wait(slot, id, cancel, ParkedJoin::Ordinary(frame), pin);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn register_join_wait(
-    target: Arc<TaskSlot>, id: i64, frame: ParkedJoin,
+    target: Arc<TaskSlot>, id: i64, cancel: Arc<TaskCancellation>, frame: ParkedJoin,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ordinary_pin: Option<OrdinaryJoinTarget>,
 ) {
-    let slot = task_record(id).expect("new resumed task state");
-    // This frame is the unique resume producer, so the task is still live.
-    // Pin before taking the target gate: the target may be this same slot.
-    let cancel = slot.active_cancellation().expect("new resumed task cancellation");
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let observation = match &frame {
         ParkedJoin::Ordinary(frame) => frame.observation().cloned(),
