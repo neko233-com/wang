@@ -2197,6 +2197,61 @@ impl<H: Host> Vm<H> {
         Ok(Self::retag_checked_list(concrete_list, value))
     }
 
+    fn eval_control_condition(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        condition: &Expr,
+        instruction: &Instruction,
+        caller: Option<CallerAwaitRoots<'_>>,
+    ) -> Result<bool, RuntimeError> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let Some(checked) = instruction.ordinary_await_condition.as_ref()
+            .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
+        {
+            return self.eval_checked_await_condition(module, scopes, condition, Some(checked), caller);
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        let _ = (instruction, caller);
+        let value = self.eval(module, scopes, condition)?;
+        cond_truthy(&value, module, condition.span)
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn eval_checked_await_condition(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        condition: &Expr,
+        checked: Option<&crate::ir::OrdinaryAwaitCondition>,
+        caller: Option<CallerAwaitRoots<'_>>,
+    ) -> Result<bool, RuntimeError> {
+        use crate::ir::BoundAwaitCondition;
+
+        let Some(checked) = checked else {
+            let value = self.eval(module, scopes, condition)?;
+            return cond_truthy(&value, module, condition.span);
+        };
+        let bound = checked.bind(condition).ok_or_else(|| {
+            RuntimeError::new(module, condition.span, "invalid checked ordinary await condition")
+                .with_code("E_VIEW_ASYNC_UNPROVEN")
+        })?;
+        match bound {
+            BoundAwaitCondition::Join(frame) => {
+                let value = self.wait_checked_frame(module, scopes, condition, frame, &[], caller)?;
+                cond_truthy(&value, module, condition.span)
+            }
+            BoundAwaitCondition::StopOn { stop, left, right, left_wait, right_wait } => {
+                if self.eval_checked_await_condition(module, scopes, left, left_wait, caller)? == stop {
+                    return Ok(stop);
+                }
+                // The earlier operand is only a Bool decision now. A skipped
+                // branch never evaluates its Task or checks an unrelated graph.
+                self.eval_checked_await_condition(module, scopes, right, right_wait, caller)
+            }
+        }
+    }
+
     fn exec_stmt(
         &mut self,
         module: usize,
@@ -2213,8 +2268,6 @@ impl<H: Host> Vm<H> {
         instruction: &Instruction,
         caller: Option<CallerAwaitRoots<'_>>,
     ) -> Result<Flow, RuntimeError> {
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-        let _ = caller;
         self.poll_reload_boundary()?;
         let span = instruction.span;
         match &instruction.op {
@@ -2359,8 +2412,7 @@ impl<H: Host> Vm<H> {
                 Ok(Flow::Normal)
             }
             Statement::Branch { condition, if_true, if_false } => {
-                let value = self.eval(module, scopes, condition)?;
-                if cond_truthy(&value, module, condition.span)? {
+                if self.eval_control_condition(module, scopes, condition, instruction, caller)? {
                     self.exec_block(module, scopes, if_true, true)
                 } else if let Some(if_false) = if_false {
                     self.exec_block(module, scopes, if_false, true)
@@ -2377,8 +2429,7 @@ impl<H: Host> Vm<H> {
                     if empty_backedge {
                         self.poll_reload_boundary()?;
                     }
-                    let value = self.eval(module, scopes, condition)?;
-                    if !cond_truthy(&value, module, condition.span)? {
+                    if !self.eval_control_condition(module, scopes, condition, instruction, caller)? {
                         break;
                     }
                     match self.exec_block(module, scopes, body, true)? {
