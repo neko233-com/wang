@@ -1,6 +1,6 @@
 # Order report
 
-A Wang CLI example using the built-in flags, os, fs, yamlconfig, csvstream, decimal and bigint packages. No database, network or external package is required.
+A Wang CLI example using the built-in flags, os, fs, yamlconfig, csvstream, csvbytes, decimal and bigint packages. No database, network or external package is required.
 
 From the repository root in PowerShell 7:
 
@@ -19,7 +19,26 @@ By default, use one [yamlconfig](../../docs/yamlconfig.md) document like [orders
 
 For CSV, pass `--csv` or `-c` explicitly. See [orders.csv](orders.csv). The first logical record must contain exactly `currency,id,status,price,quantity` in that order. Include at least one data row. All rows must have five fields and the same currency. The [csvstream](../../docs/csvstream.md) decoder keeps all fields as strings, including unquoted prices and leading zeroes. A quoted field can contain commas or line breaks. Errors count logical records starting at 1, including the header.
 
-This example reads the whole file before parsing. CSV input is limited to 1,048,576 Unicode scalars, 4,096 per record and 10,000 data records. Use the incremental reader directly for chunked sources. CSV changes only the input: status filtering, duplicate checks, exact totals and JSON output are shared with YAML.
+The normal `--csv` path reads the whole text file before parsing. Its input is limited to 1,048,576 Unicode scalars, 4,096 per record and 10,000 data records. Both CSV modes share status filtering, duplicate checks, exact totals and JSON output with YAML.
+
+The explicit `--bounded-csv` (or `-b`) path uses the Win64 bounded byte reader:
+the held input is capped at **1,048,576 bytes**, before the CSV parser runs.
+The application feeds at most 4 KiB at a time through [csvbytes](../../docs/csvstream.md),
+which validates UTF-8 and resumes quoted records across windows. Input is still
+held once as a bounded byte buffer and the final JSON ledger is materialized.
+It does not construct one whole decoded string or retain every parsed CSV row.
+UTF-8 errors report a zero-based raw byte offset; CSV errors use logical record
+and column. A bad final chunk produces no report and never writes the requested
+output. The per-record and record-count limits are unchanged.
+
+```powershell
+wang run examples/order_report -- --bounded-csv -p examples/order_report/orders.csv
+```
+
+This opt-in option and `--csv` are mutually exclusive. Normal CSV/YAML reads
+and other platforms are unchanged. The bounded entry uses the existing Windows
+filesystem capability and has not yet been run on the integrated candidate;
+the older CLI checks below are not evidence for it.
 
 With no filters, the expected totals are **CNY 60.17 paid, 4.20 refunded, 55.97 net**. Repeat `-s STATUS` to include either status without counting an order twice. Filtering never hides invalid rows. The JSON preserves input row order and represents amounts and quantities as strings. Use `-p` for indentation.
 

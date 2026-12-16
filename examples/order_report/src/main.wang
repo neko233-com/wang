@@ -19,6 +19,7 @@ fn main() {
     p.flag("help", "h", "Show this help");
     p.flag("pretty", "p", "Indent JSON");
     p.flag("csv", "c", "Read a CSV ledger instead of YAML");
+    p.flag("bounded-csv", "b", "Use the Win64 bounded UTF-8 CSV path");
     p.many("status", "s", "STATUS", "Include paid or refunded orders; default: both");
     p.option("output", "o", "PATH", "Write a new file instead of stdout");
     let args = p.parse(os.args());
@@ -32,6 +33,10 @@ fn main() {
     }
     if (args.positionals.Len() != 1) {
         abort("expected one input file\n" + p.usage(), 2);
+        return;
+    }
+    if (args.enabled("csv") && args.enabled("bounded-csv")) {
+        abort("--csv and --bounded-csv are mutually exclusive", 2);
         return;
     }
     let statuses = args.all("status");
@@ -48,12 +53,23 @@ fn main() {
         abort("empty output path", 2);
         return;
     }
-    let source = fs.read_text_result(args.positionals.Get(0));
-    if (!Json.AsBool(Json.Get(source, "ok"))) {
-        abort("cannot read input: " + Json.AsString(Json.Get(source, "kind")), 1);
-        return;
+    let path = args.positionals.Get(0);
+    var summary = new report.Report { ok: false, error: "", data: Json.Null() };
+    if (args.enabled("bounded-csv")) {
+        let source = fs.read_byte_buf_limited(path, 1048576);
+        if (!source.ok) {
+            abort("cannot read bounded CSV input: " + source.kind, 1);
+            return;
+        }
+        summary = report.summarize_csv_bytes(source.data, statuses, 4096);
+    } else {
+        let source = fs.read_text_result(path);
+        if (!Json.AsBool(Json.Get(source, "ok"))) {
+            abort("cannot read input: " + Json.AsString(Json.Get(source, "kind")), 1);
+            return;
+        }
+        summary = read_report(Json.AsString(Json.Get(source, "value")), args.enabled("csv"), statuses);
     }
-    let summary = read_report(Json.AsString(Json.Get(source, "value")), args.enabled("csv"), statuses);
     if (!summary.ok) {
         abort(summary.error, 1);
         return;
