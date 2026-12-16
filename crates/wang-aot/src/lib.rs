@@ -7238,6 +7238,9 @@ fn build_bin_impl_symbols(
     if build.program.is_hosted_source_only() {
         return Err(AotError::unsupported("hosted VM source programs cannot be built natively"));
     }
+    if build.program.has_direct_value_struct_globals() {
+        return Err(AotError::unsupported("AOT cannot store value structs in globals"));
+    }
     if symbols.enabled() && (cache.is_some() || origin.is_some()) {
         return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
     }
@@ -7423,6 +7426,9 @@ fn build_selected_tests_impl(
 ) -> Result<PathBuf, AotError> {
     if build.program.is_hosted_source_only() {
         return Err(AotError::unsupported("hosted VM source programs cannot be built natively"));
+    }
+    if build.program.has_direct_value_struct_globals() {
+        return Err(AotError::unsupported("AOT cannot store value structs in globals"));
     }
     if build.program.uses_typed_tasks() { return Err(AotError::unsupported(typed_root::EXECUTOR)); }
     let entries = select_tests(&build.program, filter).map_err(AotError::config)?;

@@ -254,6 +254,9 @@ fn build_header(build: &Build, target: ArchiveTarget, names: &[String]) -> Resul
     if build.program.is_hosted_source_only() {
         return Err("hosted VM source programs cannot be packed as archives".to_string());
     }
+    if build.program.has_direct_value_struct_globals() {
+        return Err("global value structs cannot be packed as archives".to_string());
+    }
     if target.requires_mobile_checks() {
         validate_mobile_program(&build.program)?;
     }

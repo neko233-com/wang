@@ -44,6 +44,16 @@ pub(crate) fn declared_hosted_global(
 /// runnable hosted project until the exact checked record lanes close.
 pub(crate) fn check_hosted_globals(project: &CheckedProject) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
+    let mut async_functions: Vec<_> = project.functions.values().filter(|f| f.is_async).collect();
+    async_functions.sort_by_key(|f| (f.module, f.span.start, f.span.end));
+    for f in async_functions {
+        errors.push(Diagnostic::error_code(
+            Some(project.modules[f.module].source.clone()),
+            f.span,
+            "E_HOSTED_SOURCE_TASK",
+            "hosted POD source does not admit async functions",
+        ));
+    }
     for global in project.globals_in_initialization_order() {
         let Type::Struct(key) = &global.ty else {
             continue;

@@ -501,6 +501,17 @@ impl CheckedProject {
         self.hosted_source_only
     }
 
+    /// A compatibility guard for public checked DTOs, not an authority or
+    /// a claim that arbitrary modifications to a checked project are valid.
+    #[doc(hidden)]
+    pub fn has_direct_value_struct_globals(&self) -> bool {
+        self.globals.values().any(|global| {
+            matches!(&global.ty, Type::Struct(key)
+                if self.value_layout(key).is_some()
+                    || self.structs.get(key).is_some_and(|def| def.is_value))
+        })
+    }
+
     pub fn uses_typed_tasks(&self) -> bool {
         self.typed_task_sources.is_some()
     }
@@ -2663,6 +2674,11 @@ impl Checker {
                 }
             }
             Stmt::Spawn { call, span } => {
+                if self.profile == ExecutorProfile::HostedHotPod {
+                    self.error_code(self.current_module, *span, "E_HOSTED_SOURCE_TASK",
+                        "hosted POD source does not admit detached workers");
+                    return;
+                }
                 if !matches!(call.kind, ExprKind::Call { .. }) {
                     self.error(
                         self.current_module,
@@ -4929,6 +4945,11 @@ impl Checker {
     }
 
     fn check_builtin(&mut self, id: ExprId, name: &str, args: &[Expr], span: Span) -> Option<Type> {
+        if self.profile == ExecutorProfile::HostedHotPod && name.starts_with("Task.") {
+            self.error_code(self.current_module, span, "E_HOSTED_SOURCE_TASK",
+                "hosted POD source does not admit Task operations");
+            return Some(Type::Error);
+        }
         let module = self.current_module;
         let simple = |checker: &mut Checker, args: &[Expr], params: &[Type], ret: Type| -> Type {
             if params.len() != args.len() {

@@ -37,6 +37,45 @@ fn direct_flat_pod_hot_state_keeps_exact_bits_and_rejects_a_reordered_layout() {
             "{errors:?}"
         );
     }
+    for extra in [
+        "fn worker() {} fn attempt() { wang func worker(); }",
+        "fn worker() {} fn attempt() { let token = Task.Launch(worker); }",
+        "async fn attempt() {}",
+    ] {
+        let source = format!("{first}\n{extra}");
+        let errors =
+            build_hosted_sources("main.wang", &[("main.wang".into(), source)]).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E_HOSTED_SOURCE_TASK")),
+            "{errors:?}"
+        );
+    }
+
+    let original = build_sources(
+        "main.wang",
+        &[(
+            "main.wang".into(),
+            "struct Position { x: int32; } var state: int32 = 7; fn main() {}".into(),
+        )],
+    )
+    .unwrap();
+    let mut altered = (*original).clone();
+    altered.globals.get_mut("m0::state").unwrap().ty =
+        wang_core::Type::Struct("m0::Position".into());
+    let altered = Arc::new(altered);
+    assert!(!altered.is_hosted_source_only());
+    let mut untouched = Vm::new(BufferHost::new());
+    let denied = untouched.load(altered.clone(), false).unwrap_err();
+    assert_eq!(denied[0].code.as_deref(), Some("E_HOSTED_SOURCE_ADMISSION"));
+    assert!(untouched.project().is_none() && untouched.globals().is_empty());
+    let impostor = Build::from_checked(altered, ".".into(), "unmarked-state", "1.0.0");
+    assert_eq!(
+        wanglib::encode_for(&impostor, "server").unwrap_err(),
+        "global value structs cannot be packed as archives"
+    );
+
     let next = first
         .replace("x: 7, y: 31", "x: 87, y: 99")
         .replace("first", "next");

@@ -1408,6 +1408,12 @@ impl<H: Host> Vm<H> {
         policy: &ReloadPolicy,
         protected: bool,
     ) -> Result<PreparedGlobals, Vec<Diagnostic>> {
+        if !project.is_hosted_source_only() && project.has_direct_value_struct_globals() {
+            return Err(vec![Diagnostic::error_code(
+                None, Span::default(), "E_HOSTED_SOURCE_ADMISSION",
+                "global value structs require checked hosted-source authority",
+            )]);
+        }
         #[cfg(target_arch = "wasm32")]
         if project.uses_resumable_tasks() {
             return Err(vec![Diagnostic::error_code(
@@ -1542,7 +1548,11 @@ impl<H: Host> Vm<H> {
                             global.name,
                         )),
                     (Type::Struct(from), Type::Struct(to), Value::Record(bits)) => {
-                        if migration.schemas.keeps_direct_pod(previous, project, from, to, bits) {
+                        if matches!(policy, ReloadPolicy::HostedSource)
+                            && previous.is_hosted_source_only()
+                            && project.is_hosted_source_only()
+                            && migration.schemas.keeps_direct_pod(previous, project, from, to, bits)
+                        {
                             Ok(Value::Record(*bits))
                         } else {
                             Err(format!(
