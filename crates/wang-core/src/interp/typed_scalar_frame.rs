@@ -401,6 +401,8 @@ mod tests {
             ("join_true", "let", "", "", 0, Ok(19), old),
             ("join_false", "let", "", "", 0, Ok(29), old),
             ("join_worker_failed", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("record_ok", "let", "", "", 0, Ok(16), old),
+            ("record_failed", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("helper_ok", "let", "", "", 0, Ok(7), old),
             ("helper_failed", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("text_same", "let", "", "", 0, Ok(7), ("string", "森林", "int32", "")),
@@ -440,6 +442,21 @@ mod tests {
                         }}
                         {poison}
                         return score + 1;
+                    }}
+                "#)
+            } else if name.starts_with("record_") {
+                let poison = if name == "record_failed" { "Assert(false);" } else { "" };
+                format!(r#"
+                    struct Score {{ left: int32; right: int32; }}
+                    async fn worker(n: int32) -> Score {{
+                        {check}
+                        return new Score {{ right: n + 2, left: n }};
+                    }}
+                    fn main() -> int32 {{
+                        let request: Task<Score> = Task.Launch(worker, 7);
+                        let result: Score = await request;
+                        {poison}
+                        return result.left + result.right;
                     }}
                 "#)
             } else if name.starts_with("text_") {
@@ -484,7 +501,7 @@ mod tests {
             let project = Project::discover(&path).unwrap();
             let lower = build_fresh_cli_source(&project, None);
             let original = if name.starts_with("serial_") || name.starts_with("helper_")
-                || name.starts_with("text_") || name.starts_with("join_")
+                || name.starts_with("text_") || name.starts_with("join_") || name.starts_with("record_")
             {
                 assert!(lower.is_err(), "nonstock source cannot admit this checked typed owner");
                 None
@@ -511,7 +528,7 @@ mod tests {
             assert_eq!(offers, match name {
                 "serial_ok" => 2,
                 "serial_failed_first" | "text_same" | "text_distinct"
-                | "join_true" | "join_false" | "join_worker_failed" => 1,
+                | "join_true" | "join_false" | "join_worker_failed" | "record_ok" | "record_failed" => 1,
                 _ => 0,
             });
             assert_eq!(witness.count(), if live_count > 0 { 1 } else { 0 }, "{name}: exact post-drop route");

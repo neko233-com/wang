@@ -30,17 +30,30 @@ pub(crate) struct Observer {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ResultWidth { I32, I64 }
+pub(crate) enum ResultWidth { I32, I64, Record }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StockRecordTag {
+    pub(crate) key: Arc<str>,
+    pub(crate) fields: u8,
+}
+
+impl StockRecordTag {
+    fn canonical(&self, bits: &[u32; 4]) -> bool {
+        (1..=4).contains(&self.fields) && bits[self.fields as usize..].iter().all(|word| *word == 0)
+    }
+}
 
 impl ResultWidth {
-    fn accept(self, value: TaskValue) -> bool {
+    fn accept(self, value: &TaskValue) -> bool {
         matches!((self, value),
-            (Self::I32, TaskValue::I32(_)) | (Self::I64, TaskValue::I64(_)))
+            (Self::I32, TaskValue::I32(_)) | (Self::I64, TaskValue::I64(_)) | (Self::Record, TaskValue::Record(_, _)))
     }
     pub(crate) fn result(self, n: i64) -> Option<TaskValue> {
         match self {
             Self::I32 => Some(TaskValue::I32(i32::try_from(n).ok()?)),
             Self::I64 => Some(TaskValue::I64(n)),
+            Self::Record => None,
         }
     }
 }
@@ -50,7 +63,7 @@ type TypedPacket = Result<TaskValue, &'static str>;
 fn narrow(packet: TypedPacket) -> Result<i32, &'static str> {
     match packet? {
         TaskValue::I32(value) => Ok(value),
-        TaskValue::I64(_) => Err("E_TYPED_TASK_STATE"),
+        _ => Err("E_TYPED_TASK_STATE"),
     }
 }
 
@@ -82,16 +95,28 @@ pub(crate) struct RetirementProducer {
 impl RetirementProducer {
     // Called after the actual accepted worker counters and body retire.
     pub(crate) fn complete(&self, id: i64, n: i64) -> bool {
+
         let Some(value) = self.width.result(n) else { return false; };
-        if !task_record(id).is_some_and(|slot| Arc::ptr_eq(&slot, &self.slot)) { return false; }
+        self.complete_packet(id, value)
+    }
+
+    pub(crate) fn complete_record(&self, id: i64, tag: StockRecordTag, bits: [u32; 4]) -> bool {
+        if !tag.canonical(&bits) { return false; }
+        self.complete_packet(id, TaskValue::Record(tag, bits))
+    }
+
+    fn complete_packet(&self, id: i64, value: TaskValue) -> bool {
+        if !self.width.accept(&value)
+            || !task_record(id).is_some_and(|slot| Arc::ptr_eq(&slot, &self.slot))
+        { return false; }
         task_finish_value(id, value);
         true
     }
 
     pub(crate) fn after_worker_retired(self) {
         let packet = self.slot.state.lock().map_err(|_| "E_TYPED_TASK_STATE")
-            .and_then(|state| match (state.terminal, state.return_value) {
-                (Some(TaskOutcome::Completed), Some(value)) if self.width.accept(value) => Ok(value),
+            .and_then(|state| match (state.terminal, state.return_value.as_ref()) {
+                (Some(TaskOutcome::Completed), Some(value)) if self.width.accept(value) => Ok(value.clone()),
                 (Some(TaskOutcome::Failed), None) => Err("E_TYPED_TASK_FAILED"),
                 (Some(TaskOutcome::Cancelled), None) => Err("E_TYPED_TASK_CANCELLED"),
                 _ => Err("E_TYPED_TASK_STATE"),
@@ -125,7 +150,7 @@ impl CompletionSubscription {
     pub(crate) fn wait_on_root_int64(self, budget: Duration) -> Result<i64, &'static str> {
         match self.wait_scalar(budget)? {
             TaskValue::I64(value) => Ok(value),
-            TaskValue::I32(_) => Err("E_TYPED_TASK_STATE"),
+            _ => Err("E_TYPED_TASK_STATE"),
         }
     }
 
@@ -260,6 +285,16 @@ impl Observer {
         self.subscribe_width(scheduler, ResultWidth::I64)?.wait_on_root_int64(budget)
     }
 
+
+    pub(crate) fn wait_retired_record(
+        self, scheduler: u64, budget: Duration, key: &str, fields: u8,
+    ) -> Result<[u32; 4], &'static str> {
+        match self.subscribe_width(scheduler, ResultWidth::Record)?.wait_scalar(budget)? {
+            TaskValue::Record(tag, bits) if tag.key.as_ref() == key && tag.fields == fields && tag.canonical(&bits) => Ok(bits),
+            _ => Err("E_TYPED_TASK_STATE"),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn wait(self, scheduler: u64, budget: Duration) -> Result<i32, &'static str> {
         self.wait_inner(scheduler, budget, true)
@@ -286,8 +321,8 @@ impl Observer {
                         if Instant::now() >= until {
                             return Err("E_TYPED_TASK_TIMEOUT");
                         }
-                        return match (status, state.return_value) {
-                            (TaskOutcome::Completed, Some(TaskValue::I32(n))) => Ok(n),
+                        return match (status, state.return_value.as_ref()) {
+                            (TaskOutcome::Completed, Some(TaskValue::I32(n))) => Ok(*n),
                             (TaskOutcome::Failed, None) => Err("E_TYPED_TASK_FAILED"),
                             (TaskOutcome::Cancelled, None) => Err("E_TYPED_TASK_CANCELLED"),
                             _ => Err("E_TYPED_TASK_STATE"),
@@ -322,8 +357,8 @@ impl Observer {
                 return Err("E_TYPED_TASK_OWNER");
             }
             if let Some(outcome) = state.terminal {
-                return match (outcome, state.return_value) {
-                    (TaskOutcome::Completed, Some(TaskValue::I32(n))) => Ok(n),
+                return match (outcome, state.return_value.as_ref()) {
+                    (TaskOutcome::Completed, Some(TaskValue::I32(n))) => Ok(*n),
                     (TaskOutcome::Failed, None) => Err("E_TYPED_TASK_FAILED"),
                     (TaskOutcome::Cancelled, None) => Err("E_TYPED_TASK_CANCELLED"),
                     _ => Err("E_TYPED_TASK_STATE"),

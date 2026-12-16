@@ -91,12 +91,13 @@ impl Grant {
         self.sites.as_ref().is_some_and(|sites| sites.wait.result.has_wide_result())
     }
 
-    fn has_stock_text(&self) -> bool {
-        self.sites.as_ref().is_some_and(|sites| sites.launch.result == TypedTaskKind::TextCapture)
+    fn has_stock_payload(&self) -> bool {
+        self.sites.as_ref().is_some_and(|sites|
+            matches!(sites.launch.result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
     }
 
     pub(super) fn allows_detached_shape(&self) -> bool {
-        !self.serial && self.helper.is_none() && !self.has_stock_text()
+        !self.serial && self.helper.is_none() && !self.has_stock_payload()
             && !self.sites.as_ref().is_some_and(|sites| sites.alternative.is_some())
     }
 
@@ -106,7 +107,7 @@ impl Grant {
 
     pub(super) fn eligible_root(program: &Arc<CheckedProject>) -> bool {
         has_root_role() && matches!(Self::prove_ordinary_root(program), Some(CheckedRootTasks::Single(site))
-            if site.launch().result != TypedTaskKind::TextCapture)
+            if !matches!(site.launch().result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
     }
 
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
@@ -357,6 +358,8 @@ impl<H: Host> Vm<H> {
             use crate::builtins::typed_result::ResultWidth;
             let width = if plan.result.has_wide_result() { ResultWidth::I64 } else { ResultWidth::I32 };
             let observer = match capture {
+                Offer::Integer(crate::ir::TypedTaskCapture::Int32(n)) if plan.result == TypedTaskKind::Record =>
+                    queue.submit_typed_record(program.clone(), plan, n, root_thread, reservation),
                 Offer::Integer(capture) => queue.submit_typed_width(
                     program.clone(), worker.module, worker.name.clone(), capture, root_thread, width, reservation),
                 Offer::Text(capture) => queue.submit_typed_text(
@@ -365,15 +368,20 @@ impl<H: Host> Vm<H> {
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             grant.phase = Phase::Pending(observer);
             #[cfg(test)]
-            if grant.serial || grant.has_stock_text() || joined {
+            if grant.serial || grant.has_stock_payload() || joined {
                 SCOPED_OFFERS.with(|witness| {
                     if let Some(n) = witness.get() { witness.set(Some(n + 1)); }
                 });
             }
         } else {
             let expected_wait = expected_wait.ok_or_else(state)?;
-            let wide = program.typed_task_await(init).filter(|plan| *plan == expected_wait)
-                .ok_or_else(state)?.result.has_wide_result();
+            let wait = program.typed_task_await(init).filter(|plan| *plan == expected_wait)
+                .ok_or_else(state)?;
+            let wide = wait.result.has_wide_result();
+            let record = if wait.result == TypedTaskKind::Record {
+                let key = wait.record_key.as_ref().ok_or_else(state)?;
+                Some((key, crate::ir::stock_record_fields(&program, key).ok_or_else(state)?))
+            } else { None };
             let Some(SchedulerBinding::Owned(_)) = &self.scheduler else { return Err(state()); };
             let scheduler = self.scheduler.as_ref().ok_or_else(state)?.queue().identity();
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
@@ -421,12 +429,17 @@ impl<H: Host> Vm<H> {
                 return Ok(true);
             }
             let budget = Duration::from_secs(2);
-            let bits = if wide {
-                observer.wait_retired_int64(scheduler, budget).map_err(fail)?
+            let value = if let Some((key, fields)) = record {
+                let bits = observer.wait_retired_record(scheduler, budget, key, fields).map_err(fail)?;
+                // The original checked await has the exact nominal local
+                // type. Only its private fixed-word representation enters it.
+                Value::Record(bits)
+            } else if wide {
+                Value::Int(observer.wait_retired_int64(scheduler, budget).map_err(fail)?)
             } else {
-                i64::from(observer.wait_retired(scheduler, budget).map_err(fail)?)
+                Value::Int(i64::from(observer.wait_retired(scheduler, budget).map_err(fail)?))
             };
-            scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), Value::Int(bits));
+            scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), value);
             // Only a successful exact retired packet permits the next
             // pair. Timeout/cancel/failure return with Consumed and no offer.
             if let Some(next) = grant.next.take() {

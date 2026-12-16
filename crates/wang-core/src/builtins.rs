@@ -545,10 +545,11 @@ pub(crate) enum ResumeJoin {
 // Private and fixed-width: no VM-local value or observer handle crosses a thread.
 // Only the sealed Win64 source worker produces typed values.
 #[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TaskValue {
     I32(i32),
     I64(i64),
+    Record(typed_result::StockRecordTag, [u32; 4]),
 }
 
 #[derive(Default)]
@@ -856,7 +857,7 @@ fn observed_task_value(id: i64) -> Option<TaskValue> {
     let slot = observed_task_record(id)?;
     let state = slot.state.lock().expect("task state poisoned");
     match state.terminal {
-        Some(TaskOutcome::Completed) => state.return_value,
+        Some(TaskOutcome::Completed) => state.return_value.clone(),
         _ => None,
     }
 }

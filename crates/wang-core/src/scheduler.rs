@@ -215,6 +215,7 @@ fn typed_owned_text_charges_utf8_bytes_before_copy() {
 enum TypedInput {
     Integer(crate::ir::TypedTaskCapture),
     Text(OwnedTypedText),
+    Record(i32, crate::builtins::typed_result::StockRecordTag),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -926,6 +927,27 @@ impl Scheduler {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn submit_typed_record(
+        self: &Arc<Self>, program: Arc<CheckedProject>, launch: &crate::ir::CheckedTypedLaunch,
+        capture: i32, owner: crate::builtins::typed_result::RootThread,
+        reservation: ordinary_ownership::Reservation,
+    ) -> Option<crate::builtins::typed_result::Observer> {
+        let main = program.functions.get(&program.main_key()?)?;
+        let crate::ir::CheckedRootTasks::Single(site) = crate::ir::CheckedRootTasks::ordinary(&program, main)?
+            else { return None; };
+        if !std::ptr::eq(launch, site.launch()) || launch.result != crate::ir::TypedTaskKind::Record {
+            return None;
+        }
+        let module = site.worker().module;
+        let name = site.worker().name.clone();
+        let key = launch.record_key.as_ref()?;
+        let fields = crate::ir::stock_record_fields(&program, key)?;
+        let tag = crate::builtins::typed_result::StockRecordTag { key: Arc::from(key.as_str()), fields };
+        self.submit_typed_input(program, module, name, TypedInput::Record(capture, tag), owner,
+            crate::builtins::typed_result::ResultWidth::Record, reservation)
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     fn submit_typed_input(
         self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
         capture: TypedInput, owner: crate::builtins::typed_result::RootThread,
@@ -1209,6 +1231,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         if let Some((capture, retirement)) = typed_capture {
             let id = task_id.expect("typed producer");
             let flag = cancel.expect("typed cancellation");
+            enum Completed { Integer(i64), Record(crate::builtins::typed_result::StockRecordTag, [u32; 4]) }
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let owner = ordinary.as_ref()?.start();
                 if !owner.owns_worker_scope_signal(id, &flag) || flag.is_cancelled() {
@@ -1220,15 +1243,25 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 vm.enter_task(Some(id), flag.clone());
                 vm.enter_ordinary_worker(owner);
                 vm.load_typed_leaf(program).ok()?;
-                let capture = match capture {
-                    TypedInput::Integer(n) => crate::Value::Int(n.into_bits()),
-                    TypedInput::Text(OwnedTypedText(text)) => crate::Value::str(text),
+                let (capture, record) = match capture {
+                    TypedInput::Integer(n) => (crate::Value::Int(n.into_bits()), None),
+                    TypedInput::Text(OwnedTypedText(text)) => (crate::Value::str(text), None),
+                    TypedInput::Record(n, tag) => (crate::Value::Int(i64::from(n)), Some(tag)),
                 };
                 let value = vm.run_function(module, &name, vec![capture]).ok()?;
-                let crate::Value::Int(value) = value else { return None; };
-                Some(value)
+                drop(vm);
+                match (record, value) {
+                    (Some(tag), crate::Value::Record(bits)) => Some(Completed::Record(tag, bits)),
+                    (None, crate::Value::Int(n)) => Some(Completed::Integer(n)),
+                    _ => None,
+                }
             }));
-            if !matches!(outcome, Ok(Some(n)) if retirement.complete(id, n)) {
+            let completed = match outcome {
+                Ok(Some(Completed::Integer(n))) => retirement.complete(id, n),
+                Ok(Some(Completed::Record(tag, bits))) => retirement.complete_record(id, tag, bits),
+                _ => false,
+            };
+            if !completed {
                 if !flag.is_cancelled() { crate::builtins::task_mark_failed(id); }
                 crate::builtins::task_finish(id);
             }
