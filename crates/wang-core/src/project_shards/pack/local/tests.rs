@@ -17,6 +17,7 @@ struct Fixture {
     // fixture files are admitted. Never infer ownership from a filename.
     files: std::cell::RefCell<std::collections::BTreeMap<PathBuf, Identity>>,
     dirs: Vec<(PathBuf, Identity)>,
+    handed_off: bool,
 }
 
 impl Fixture {
@@ -29,7 +30,7 @@ impl Fixture {
         let root = parent.join(FIXTURE);
         fs::create_dir(&root).unwrap();
         let root_id = HeldDir::open(root.clone()).unwrap().id;
-        let mut fixture = Self { root: root.clone(), files: Default::default(), dirs: vec![(root, root_id)] };
+        let mut fixture = Self { root: root.clone(), files: Default::default(), dirs: vec![(root, root_id)], handed_off: false };
         let writer_path = fixture.root.join(WRITER);
         let writer = file_options(0).read(true).write(true).create_new(true).open(&writer_path).unwrap();
         fixture.remember(writer_path, identify(&writer, false).unwrap());
@@ -78,6 +79,8 @@ impl Fixture {
         self.remember_verified(self.root.join(&receipt.key), receipt.sha256, receipt.len);
     }
 
+    fn hand_off(mut self) { self.handed_off = true; }
+
     fn inventory(&self) -> (Vec<PathBuf>, u64) {
         let known = self.files.borrow();
         let mut paths = Vec::new();
@@ -100,6 +103,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        if self.handed_off { return; }
         // Runner promises a fresh private directory, with no external writers.
         // Never enumerate for cleanup and never remove unknown or unidentified
         // files. Nonempty or identity-changed directories are left for inspection.
@@ -355,3 +359,5 @@ fn real_local_v2_receipt_reopens_and_reuses_exact_peer_without_source() {
     drop(fixture);
     assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned fixture must leave no residue");
 }
+
+mod restart;
