@@ -1,13 +1,8 @@
-import flags;
 import fs;
 import os;
 import yamlconfig;
+import "cli.wang" as cli;
 import "report.wang" as report;
-
-fn abort(message: string, code: int64) {
-    os.stdio_write("stderr", "order-report: " + message + "\n");
-    os.exit(code);
-}
 
 fn read_report(text: string, csv: bool, statuses: ReadOnlyList<string>) -> report.Report {
     if (csv) { return report.summarize_csv(text, statuses); }
@@ -15,78 +10,12 @@ fn read_report(text: string, csv: bool, statuses: ReadOnlyList<string>) -> repor
 }
 
 fn main() {
-    let p = flags.parser("order-report [options] FILE");
-    p.flag("help", "h", "Show this help");
-    p.flag("pretty", "p", "Indent JSON");
-    p.flag("csv", "c", "Read a CSV ledger instead of YAML");
-    p.flag("bounded-csv", "b", "Use the Win64 bounded UTF-8 CSV path");
-    p.many("status", "s", "STATUS", "Include paid or refunded orders; default: both");
-    p.option("output", "o", "PATH", "Write a new file instead of stdout");
-    let args = p.parse(os.args());
-    if (!args.ok) {
-        abort(args.error + "\n" + p.usage(), 2);
+    let selection = cli.options(os.args(), true);
+    if (!selection.ready) { return; }
+    let source = fs.read_text_result(selection.path);
+    if (!Json.AsBool(Json.Get(source, "ok"))) {
+        cli.abort("cannot read input: " + Json.AsString(Json.Get(source, "kind")), 1);
         return;
     }
-    if (args.enabled("help")) {
-        Io.Println(p.usage());
-        return;
-    }
-    if (args.positionals.Len() != 1) {
-        abort("expected one input file\n" + p.usage(), 2);
-        return;
-    }
-    if (args.enabled("csv") && args.enabled("bounded-csv")) {
-        abort("--csv and --bounded-csv are mutually exclusive", 2);
-        return;
-    }
-    let statuses = args.all("status");
-    var i: int32 = 0;
-    while (i < statuses.Len()) {
-        if (!report.valid_status(statuses.Get(i))) {
-            abort("--status expects paid or refunded", 2);
-            return;
-        }
-        i += 1;
-    }
-    let output = args.get_or("output", "");
-    if (args.has("output") && output.Trim() == "") {
-        abort("empty output path", 2);
-        return;
-    }
-    let path = args.positionals.Get(0);
-    var summary = new report.Report { ok: false, error: "", data: Json.Null() };
-    if (args.enabled("bounded-csv")) {
-        let source = fs.read_byte_buf_limited(path, 1048576);
-        if (!source.ok) {
-            abort("cannot read bounded CSV input: " + source.kind, 1);
-            return;
-        }
-        summary = report.summarize_csv_bytes(source.data, statuses, 4096);
-    } else {
-        let source = fs.read_text_result(path);
-        if (!Json.AsBool(Json.Get(source, "ok"))) {
-            abort("cannot read input: " + Json.AsString(Json.Get(source, "kind")), 1);
-            return;
-        }
-        summary = read_report(Json.AsString(Json.Get(source, "value")), args.enabled("csv"), statuses);
-    }
-    if (!summary.ok) {
-        abort(summary.error, 1);
-        return;
-    }
-    var content = "";
-    if (args.enabled("pretty")) {
-        content = Json.Pretty(summary.data);
-    } else {
-        content = Json.Stringify(summary.data);
-    }
-    if (output == "") {
-        Io.Println(content);
-    } else {
-        if (fs.exists(output)) {
-            abort("output already exists", 1);
-            return;
-        }
-        fs.write_text_atomic(output, content + "\n");
-    }
+    cli.render(read_report(Json.AsString(Json.Get(source, "value")), selection.csv, selection.statuses), selection);
 }

@@ -21,24 +21,29 @@ For CSV, pass `--csv` or `-c` explicitly. See [orders.csv](orders.csv). The firs
 
 The normal `--csv` path reads the whole text file before parsing. Its input is limited to 1,048,576 Unicode scalars, 4,096 per record and 10,000 data records. Both CSV modes share status filtering, duplicate checks, exact totals and JSON output with YAML.
 
-The explicit `--bounded-csv` (or `-b`) path uses the Win64 bounded byte reader:
-the held input is capped at **1,048,576 bytes**, before the CSV parser runs.
-The application feeds at most 4 KiB at a time through [csvbytes](../../docs/csvstream.md),
-which validates UTF-8 and resumes quoted records across windows. Input is still
-held once as a bounded byte buffer and the final JSON ledger is materialized.
-It does not construct one whole decoded string or retain every parsed CSV row.
-UTF-8 errors report a zero-based raw byte offset; CSV errors use logical record
-and column. A bad final chunk produces no report and never writes the requested
-output. The per-record and record-count limits are unchanged.
+The separate source entry `src/windows.wang` is the explicit Win64 bounded
+CSV path. It shares `-p`, `-s`, `-o`, help, and the same report renderer
+with the normal entry; its sole input format is CSV.
 
 ```powershell
-wang run examples/order_report -- --bounded-csv -p examples/order_report/orders.csv
+wang run examples/order_report/src/windows.wang -- -p examples/order_report/orders.csv
 ```
 
-This opt-in option and `--csv` are mutually exclusive. Normal CSV/YAML reads
-and other platforms are unchanged. The bounded entry uses the existing Windows
-filesystem capability and has not yet been run on the integrated candidate;
-the older CLI checks below are not evidence for it.
+The Win64 file primitive admits up to **1,048,576 bytes** before CSV parsing.
+The app holds that bounded byte buffer and feeds at most 4 KiB at a time
+through [csvbytes](../../docs/csvstream.md), which validates UTF-8 and resumes
+quoted records across windows. The host currently uses a temporary hex/JSON
+envelope before the Wang byte buffer is formed. This is not one-copy I/O or
+direct file streaming. The app does not construct a whole decoded CSV string
+or retain every parsed row in addition to the final JSON ledger.
+
+UTF-8 errors give a zero-based raw byte offset; CSV errors give the logical
+record and column. A bad final chunk returns no report and writes no output.
+The normal package entry has no dependency on either the Win64 entry or this
+bounded parser, and its YAML and `--csv` routes are unchanged. The bounded
+file path is not supported on non-Windows targets; native lowering of its
+filesystem capability requires Win64 MSVC. The bounded path is pending
+consolidated Windows validation; the older CLI checks below do not qualify it.
 
 With no filters, the expected totals are **CNY 60.17 paid, 4.20 refunded, 55.97 net**. Repeat `-s STATUS` to include either status without counting an order twice. Filtering never hides invalid rows. The JSON preserves input row order and represents amounts and quantities as strings. Use `-p` for indentation.
 

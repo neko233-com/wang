@@ -2,19 +2,27 @@
 
 ### Requirement: Bounded byte-window order report consumer
 
-The existing Wang order report example SHALL offer an explicit
-`--bounded-csv` input mode on the Win64 bounded-file capability. It MUST cap
-untrusted input at 1,048,576 bytes before parsing and pass at most 4,096
-bytes per window through the incremental UTF-8/CSV input path. It MUST NOT
-reassemble an entire decoded string or retain all parsed CSV rows. The same
-currency, duplicate-ID, status-filter and exact decimal ledger rules MUST
-apply, and no output may be returned or published before finish succeeds.
-The option MUST NOT change existing text CSV or YAML input modes.
+The Wang order report SHALL offer a separate explicit Win64 entry which caps
+input at 1,048,576 bytes on the existing bounded file capability. It MUST
+feed at most 4,096 bytes per window through incremental UTF-8/CSV parsing,
+and MUST NOT reassemble a whole decoded string or retain all parsed rows.
+It MUST share the currency, duplicate-ID, status-filter and exact decimal
+ledger rules, and MUST NOT publish a report before successful finish.
 
-#### Scenario: Split input produces the existing exact ledger
+The portable package entry MUST NOT depend on the Win64 entry, the bounded
+CSV parser or a call to the Win64-only filesystem capability. Existing
+`--csv` and YAML behavior MUST stay unchanged. Both entries MUST use the
+same report rendering and the same help, output, status and formatting
+rules where applicable.
+
+#### Scenario: Split input produces the same ledger
 - **WHEN** windows split a UTF-8 scalar, quoted field, CRLF and large decimal quantity
-- **THEN** the report is the same as the existing textual CSV input under the same currency and filter
+- **THEN** the bounded entry produces the same report as ordinary CSV under the same currency and filter
 
 #### Scenario: Later bad input invalidates the whole report
-- **WHEN** a complete row is followed by invalid UTF-8 or an unterminated quoted field
-- **THEN** report the byte or logical CSV position and refuse without publishing a partial report
+- **WHEN** a complete record is followed by invalid UTF-8 or an unclosed quote
+- **THEN** report the byte or CSV position without publishing a partial report
+
+#### Scenario: Ordinary project compiles independently
+- **WHEN** the ordinary package entry is checked or built without importing the Win64 entry
+- **THEN** no native call to the bounded-file capability is present in the ordinary closure

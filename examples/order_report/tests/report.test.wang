@@ -1,4 +1,5 @@
 import "../src/report.wang" as report;
+import "../src/bounded_csv.wang" as bounded;
 import yamlconfig;
 
 fn sample() -> json {
@@ -104,8 +105,8 @@ fn bounded_csv_splits_utf8_crlf_quotes_and_amounts_without_changing_the_ledger()
         "USD,\"图,1\",paid,0.01,18446744073709551616\r\nUSD,0002,refunded,0.01,1";
     let statuses: List<string> = List.New();
     let expected = report.summarize_csv(text, statuses);
-    let one = report.summarize_csv_bytes(Bytes.FromString(text), statuses, 1);
-    let seven = report.summarize_csv_bytes(Bytes.FromString(text), statuses, 7);
+    let one = bounded.summarize(Bytes.FromString(text), statuses, 1);
+    let seven = bounded.summarize(Bytes.FromString(text), statuses, 7);
     Assert(expected.ok && one.ok && seven.ok);
     AssertEq(Json.Stringify(one.data), Json.Stringify(expected.data));
     AssertEq(Json.Stringify(seven.data), Json.Stringify(expected.data));
@@ -120,17 +121,17 @@ fn bounded_csv_keeps_late_utf8_and_grammar_failures_out_of_the_report() {
     let bad = Bytes.FromString(good + "?");
     let at = bad.Len() - 1;
     bad[at] = 255;
-    let utf8 = report.summarize_csv_bytes(bad, ["paid"], 2);
+    let utf8 = bounded.summarize(bad, ["paid"], 2);
     Assert(!utf8.ok);
     AssertEq(Json.Type(utf8.data), "null");
     AssertEq(utf8.error, "CSV utf8 at byte " + ToString(at) + ": invalid_utf8");
-    let syntax = report.summarize_csv_bytes(Bytes.FromString(good + "USD,x,paid,1.00,1\nUSD,\"bad"), ["paid"], 3);
+    let syntax = bounded.summarize(Bytes.FromString(good + "USD,x,paid,1.00,1\nUSD,\"bad"), ["paid"], 3);
     Assert(!syntax.ok);
     AssertEq(syntax.error, "CSV record 4 column 2: unterminated_quote");
     AssertEq(Json.Type(syntax.data), "null");
-    let duplicate = report.summarize_csv_bytes(Bytes.FromString(good + "USD,x,refunded,1.00,1"), ["paid"], 4);
+    let duplicate = bounded.summarize(Bytes.FromString(good + "USD,x,refunded,1.00,1"), ["paid"], 4);
     Assert(!duplicate.ok);
     AssertEq(duplicate.error, "CSV record 3: duplicate id");
     AssertEq(Json.Type(duplicate.data), "null");
-    AssertEq(report.summarize_csv_bytes(bad, ["paid"], 0).error, "invalid CSV byte window size");
+    AssertEq(bounded.summarize(bad, ["paid"], 0).error, "invalid CSV byte window size");
 }

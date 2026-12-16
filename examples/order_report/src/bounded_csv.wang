@@ -1,0 +1,32 @@
+// Pure byte-window parsing. Filesystem capability belongs to the caller.
+import csvbytes;
+import "report.wang" as report;
+
+fn chunk_issue(chunk: csvbytes.Chunk) -> string {
+    if (chunk.stage == "csv") { return report.csv_error(chunk.batch); }
+    return "CSV " + chunk.stage + " at byte " + ToString(chunk.byte_at) + ": " + chunk.code;
+}
+
+pub fn summarize(data: bytes, statuses: ReadOnlyList<string>, window_bytes: int32) -> report.Report {
+    if (!report.valid_filters(statuses)) { return report.invalid("unknown status filter"); }
+    if (window_bytes < 1 || window_bytes > 4096) { return report.invalid("invalid CSV byte window size"); }
+    if (data.Len() > 1048576) { return report.invalid("CSV input too large"); }
+    let reader = csvbytes.reader(",", 5, 4096, 10001);
+    let book = report.csv_ledger();
+    let length = data.Len();
+    var offset: int32 = 0;
+    // Validate grammar through EOF even after a semantic error, as normal
+    // CSV does. The ledger does not retain the decoded rows as a separate list.
+    while (offset < length) {
+        var count = length - offset;
+        if (count > window_bytes) { count = window_bytes; }
+        let chunk = reader.feed_window(data, offset, count, window_bytes);
+        if (!chunk.ok) { return report.invalid(chunk_issue(chunk)); }
+        book.consume(chunk.batch.rows, statuses);
+        offset += count;
+    }
+    let tail = reader.finish();
+    if (!tail.ok) { return report.invalid(chunk_issue(tail)); }
+    book.consume(tail.batch.rows, statuses);
+    return book.finish();
+}

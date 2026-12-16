@@ -1,9 +1,10 @@
 ## 1. Source implementation
 
-- [x] Wire the Windows opt-in bounded input path into the existing decimal ledger.
-- [x] Author small split-window and no-partial report fixtures and explain scope.
+- [x] Use a separate bounded Win64 entry and share ordinary CLI and ledger code.
+- [x] Author small split-window and no-partial fixtures and document host staging.
 
 ## 2. Consolidated Windows verification
 
-- [ ] Run the exact authored report fixtures and the actual bounded CLI path against the checked-in sample; verify normal CSV/YAML still give the same report.
-- [ ] Record actual qualified runner/VM, file caps and read refusal; do not infer AOT/archive or other OS support.
+- [ ] Run the authored byte-window fixtures and explicit Win64 entry with the checked-in CSV, and compare normal CSV/YAML reports and exits.
+- [ ] Check the exact ordinary module closure / native paths exclude the Win64-only syscall. Defer actual non-Windows targets until Windows sign-off.
+- [ ] Record the qualified VM/native/profile and file-size refusal independently; do not infer AOT, archive or non-Windows support for the bounded entry.

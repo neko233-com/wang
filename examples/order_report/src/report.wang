@@ -1,7 +1,6 @@
 // This sample assumes one two-decimal currency and settled or refunded
 // orders. Keep money and unbounded counts as strings in the output.
 import bigint;
-import csvbytes;
 import csvstream;
 import decimal;
 
@@ -11,7 +10,7 @@ pub class Report {
     data: json;
 }
 
-fn invalid(message: string) -> Report {
+pub fn invalid(message: string) -> Report {
     return new Report { ok: false, error: message, data: Json.Null() };
 }
 
@@ -93,7 +92,7 @@ fn ledger() -> Ledger {
     return new Ledger { seen: Set.New(), rows: Json.Array(), paid: "0", refunded: "0" };
 }
 
-fn valid_filters(statuses: ReadOnlyList<string>) -> bool {
+pub fn valid_filters(statuses: ReadOnlyList<string>) -> bool {
     var i: int32 = 0;
     while (i < statuses.Len()) {
         if (!valid_status(statuses.Get(i))) { return false; }
@@ -123,17 +122,17 @@ pub fn summarize(input: json, statuses: ReadOnlyList<string>) -> Report {
     return book.result(currency);
 }
 
-fn csv_error(batch: csvstream.Batch) -> string {
+pub fn csv_error(batch: csvstream.Batch) -> string {
     return "CSV record " + ToString(batch.record) + " column " + ToString(batch.column) + ": " + batch.code;
 }
 
-class CsvLedger {
+pub class CsvLedger {
     book: Ledger;
     currency: string;
     record: int32;
     issue: string;
 
-    fn consume(rows: List<csvstream.Row>, statuses: ReadOnlyList<string>) {
+    pub fn consume(rows: List<csvstream.Row>, statuses: ReadOnlyList<string>) {
         var i: int32 = 0;
         while (i < rows.Len()) {
             let fields = rows.Get(i).fields;
@@ -162,14 +161,14 @@ class CsvLedger {
         }
     }
 
-    fn finish() -> Report {
+    pub fn finish() -> Report {
         if (self.record < 2) { return invalid("expected CSV header and at least one order"); }
         if (self.issue != "") { return invalid(self.issue); }
         return self.book.result(self.currency);
     }
 }
 
-fn csv_ledger() -> CsvLedger {
+pub fn csv_ledger() -> CsvLedger {
     return new CsvLedger { book: ledger(), currency: "", record: 0, issue: "" };
 }
 
@@ -180,35 +179,5 @@ pub fn summarize_csv(text: string, statuses: ReadOnlyList<string>) -> Report {
     if (!batch.ok) { return invalid(csv_error(batch)); }
     let book = csv_ledger();
     book.consume(batch.rows, statuses);
-    return book.finish();
-}
-
-fn chunk_issue(chunk: csvbytes.Chunk) -> string {
-    if (chunk.stage == "csv") { return csv_error(chunk.batch); }
-    return "CSV " + chunk.stage + " at byte " + ToString(chunk.byte_at) + ": " + chunk.code;
-}
-
-// Input and the final ledger are bounded separately from the decode windows.
-// Validate CSV syntax through EOF even after a semantic error, as the text
-// route did; parsed rows are processed per window and not accumulated.
-pub fn summarize_csv_bytes(data: bytes, statuses: ReadOnlyList<string>, window_bytes: int32) -> Report {
-    if (!valid_filters(statuses)) { return invalid("unknown status filter"); }
-    if (window_bytes < 1 || window_bytes > 4096) { return invalid("invalid CSV byte window size"); }
-    if (data.Len() > 1048576) { return invalid("CSV input too large"); }
-    let reader = csvbytes.reader(",", 5, 4096, 10001);
-    let book = csv_ledger();
-    let length = data.Len();
-    var offset: int32 = 0;
-    while (offset < length) {
-        var count = length - offset;
-        if (count > window_bytes) { count = window_bytes; }
-        let chunk = reader.feed_window(data, offset, count, window_bytes);
-        if (!chunk.ok) { return invalid(chunk_issue(chunk)); }
-        book.consume(chunk.batch.rows, statuses);
-        offset += count;
-    }
-    let tail = reader.finish();
-    if (!tail.ok) { return invalid(chunk_issue(tail)); }
-    book.consume(tail.batch.rows, statuses);
     return book.finish();
 }
