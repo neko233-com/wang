@@ -35,8 +35,8 @@ impl CloseScope {
         Self(ledger)
     }
 
-    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn try_close_deadline_fixture(&self) -> Result<bool, ()> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn try_close_checked_deadline(&self) -> Result<bool, ()> {
         let mut state = match self.0.0.try_lock() {
             Ok(state) => state,
             Err(std::sync::TryLockError::WouldBlock) => return Ok(false),

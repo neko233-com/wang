@@ -4,11 +4,8 @@ use super::*;
 use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
 use crate::ir::TypedTaskKind;
 use crate::scheduler::{OwnedScheduler, SchedulerBinding};
-use std::time::Duration;
-#[cfg(test)]
-use std::time::Instant;
-#[cfg(test)]
-use super::root_cli_bridge::deadline_fixture::CloseOwner;
+use std::time::{Duration, Instant};
+use super::root_cli_bridge::checked_deadline::CloseOwner;
 
 
 #[cfg(test)]
@@ -19,14 +16,18 @@ pub(super) struct DeadlineFixtureConfig {
     pub(super) pin_retirement: bool,
 }
 
-#[cfg(test)]
-pub(super) struct DeadlineFixture {
+pub(super) struct DeadlineRunState {
     pub(super) close: Option<CloseOwner>,
-    pub(super) probe: Option<crate::timer_queue::RetirementProbe>,
     pub(super) root: RootThread,
+    observe_budget: Duration,
+    #[cfg(test)]
+    pub(super) probe: Option<crate::timer_queue::RetirementProbe>,
+    #[cfg(test)]
     pub(super) pre_bind_active: Option<usize>,
+    #[cfg(test)]
     pub(super) bound_int32: Option<i32>,
-    config: DeadlineFixtureConfig,
+    #[cfg(test)]
+    config: Option<DeadlineFixtureConfig>,
 }
 
 enum Phase { Leaf, Ready, Pending(Observer), Consumed }
@@ -35,8 +36,7 @@ pub(super) struct Grant {
     program: Arc<CheckedProject>,
     sites: Option<(ExprId, ExprId, RootThread)>,
     phase: Phase,
-    #[cfg(test)]
-    deadline_fixture: Option<DeadlineFixture>,
+    deadline: Option<DeadlineRunState>,
 }
 
 impl Grant {
@@ -57,8 +57,7 @@ impl Grant {
             program: program.clone(),
             sites: Some((launch, await_site, owner)),
             phase: Phase::Ready,
-            #[cfg(test)]
-            deadline_fixture: None,
+            deadline: None,
         })
     }
 
@@ -66,21 +65,32 @@ impl Grant {
     pub(super) fn root_deadline_fixture(
         program: &Arc<CheckedProject>, config: DeadlineFixtureConfig,
     ) -> Option<Self> {
+        Self::root_deadline(program, config.observe_budget, Some(config))
+    }
+
+    pub(super) fn root_deadline(
+        program: &Arc<CheckedProject>, observe_budget: Duration,
+        #[cfg(test)] config: Option<DeadlineFixtureConfig>,
+    ) -> Option<Self> {
         let (launch, wait) = Self::prove_sites(program, true)?;
-        Self::fixture_main(program, launch, wait)?;
+        Self::deadline_main(program, launch, wait)?;
         let root = RootThread::capture()?;
         Some(Self {
             program: program.clone(), sites: Some((launch, wait, root)), phase: Phase::Ready,
-            deadline_fixture: Some(DeadlineFixture {
-                root, config, close: None, probe: None, pre_bind_active: None, bound_int32: None,
+            deadline: Some(DeadlineRunState {
+                root, observe_budget, close: None,
+                #[cfg(test)] config,
+                #[cfg(test)] probe: None,
+                #[cfg(test)] pre_bind_active: None,
+                #[cfg(test)] bound_int32: None,
             }),
         })
     }
 
-    #[cfg(test)]
-    fn fixture_main(program: &CheckedProject, launch: ExprId, wait: ExprId) -> Option<()> {
+    fn deadline_main(program: &CheckedProject, launch: ExprId, wait: ExprId) -> Option<()> {
         let main = program.functions.get(&program.main_key()?)?;
-        if !main.params.is_empty() || !main.annotations.is_empty() {
+        if main.is_async || main.is_extern || main.dll.is_some() || main.generic_instance.is_some()
+            || !main.type_params.is_empty() || !main.params.is_empty() || !main.annotations.is_empty() {
             return None;
         }
         let [start, observed, suffix] = executable_body(program, main).ok()??.instructions.as_ref()
@@ -113,36 +123,30 @@ impl Grant {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn deadline_fixture_mut(&mut self) -> Option<&mut DeadlineFixture> {
-        self.deadline_fixture.as_mut()
+    pub(super) fn deadline_mut(&mut self) -> Option<&mut DeadlineRunState> {
+        self.deadline.as_mut()
     }
 
-    #[cfg(test)]
-    pub(super) fn is_deadline_fixture(&self) -> bool { self.deadline_fixture.is_some() }
+    pub(super) fn is_deadline(&self) -> bool { self.deadline.is_some() }
 
-    #[cfg(test)]
-    pub(super) fn take_deadline_fixture(&mut self) -> Option<DeadlineFixture> {
-        self.deadline_fixture.take()
+    pub(super) fn take_deadline(&mut self) -> Option<DeadlineRunState> {
+        self.deadline.take()
     }
 
     fn prove_root_sites(program: &Arc<CheckedProject>) -> Option<(ExprId, ExprId)> {
-        Self::prove_sites(program, #[cfg(test)] false)
+        Self::prove_sites(program, false)
     }
 
     fn prove_sites(
-        program: &Arc<CheckedProject>, #[cfg(test)] deadline_fixture: bool,
+        program: &Arc<CheckedProject>, deadline: bool,
     ) -> Option<(ExprId, ExprId)> {
         if !program.globals.is_empty() { return None; }
         let entry = program.functions.get(&program.main_key()?)?;
-        #[cfg(test)]
-        let eligibility = if deadline_fixture {
-            root_eligibility::Eligibility::prove_deadline_fixture(program)
+        let eligibility = if deadline {
+            root_eligibility::Eligibility::prove_deadline(program)
         } else {
             root_eligibility::Eligibility::prove(program)
         };
-        #[cfg(not(test))]
-        let eligibility = root_eligibility::Eligibility::prove(program);
         if !eligibility.ok()?.matches(program, entry) {
             return None;
         }
@@ -156,9 +160,11 @@ impl Grant {
                 if launch.is_some() || plan.owner_entry != entry.key || plan.site != init.id
                     || !matches!(plan.result, TypedTaskKind::Int32) { return None; }
                 let worker = program.functions.get(&plan.worker)?;
-                let valid_worker = crate::ir::typed_task_leaf(program, worker, plan.result);
-                #[cfg(test)]
-                let valid_worker = if deadline_fixture { plan.deadline_proof(program).is_some() } else { valid_worker };
+                let valid_worker = if deadline {
+                    plan.deadline_proof(program).is_some()
+                } else {
+                    crate::ir::typed_task_leaf(program, worker, plan.result)
+                };
                 if worker.key != plan.worker || !valid_worker {
                     return None;
                 }
@@ -185,8 +191,7 @@ impl Vm<crate::host::StdHost> {
             || !program.uses_typed_tasks() { return Err(()); }
         self.typed_task = Some(Grant {
             program: program.clone(), sites: None, phase: Phase::Leaf,
-            #[cfg(test)]
-            deadline_fixture: None,
+            deadline: None,
         });
         self.load(program, false).map_err(|_| ())
     }
@@ -227,8 +232,7 @@ impl<H: Host> Vm<H> {
             let pool = OwnedScheduler::new(1, self.fs_grants.clone());
             self.scheduler = Some(SchedulerBinding::Owned(pool));
             let queue = self.scheduler.as_ref().ok_or_else(state)?.queue();
-            #[cfg(test)]
-            if let Some(fixture) = self.typed_task.as_mut().ok_or_else(state)?.deadline_fixture.as_mut() {
+            if let Some(fixture) = self.typed_task.as_mut().ok_or_else(state)?.deadline.as_mut() {
                 // This exact authored plan supplies the same immutable scalar
                 // to AfterMs and the result; no arbitrary callbacks/delay input.
                 if plan.deadline_proof(&program).is_none() {
@@ -236,11 +240,15 @@ impl<H: Host> Vm<H> {
                 }
                 let owner = crate::scheduler::typed_deadline::Owner::new(root_thread, queue)
                     .ok_or_else(admission)?;
-                fixture.probe = fixture.config.pin_retirement.then(|| owner.probe_fixture_retirement());
+                #[cfg(test)]
+                {
+                    fixture.probe = fixture.config.as_ref().is_some_and(|test| test.pin_retirement)
+                        .then(|| owner.probe_fixture_retirement());
+                }
                 let close = fixture.close.as_mut().ok_or_else(state)?;
                 close.timer = Some(owner); // Keep even on a rejected enqueue.
                 let (observer, accepted) = close.timer.as_ref().ok_or_else(admission)?
-                    .submit_checked_fixture(queue, n, reservation).ok_or_else(admission)?;
+                    .submit_checked(queue, n, reservation).ok_or_else(admission)?;
                 if !accepted { return Err(admission()); }
                 self.typed_task.as_mut().ok_or_else(state)?.phase = Phase::Pending(observer);
                 return Ok(true);
@@ -257,18 +265,19 @@ impl<H: Host> Vm<H> {
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             let Phase::Pending(observer) = std::mem::replace(&mut grant.phase, Phase::Consumed)
                 else { return Err(state()); };
-            #[cfg(test)]
-            if let Some(fixture) = &mut grant.deadline_fixture {
+            if let Some(fixture) = &mut grant.deadline {
                 let close = fixture.close.as_mut().ok_or_else(state)?;
                 let owner = close.timer.as_ref().ok_or_else(state)?;
-                if fixture.config.prove_armed {
+                #[cfg(test)]
+                if fixture.config.as_ref().is_some_and(|test| test.prove_armed) {
                     let queue = self.scheduler.as_ref().ok_or_else(state)?.queue();
                     if !owner.probe_after_arm(queue, Duration::from_secs(5)) {
                         return Err(state());
                     }
                 }
-                let until = Instant::now().checked_add(fixture.config.observe_budget).ok_or_else(state)?;
-                let n = observer.wait_deadline_fixture_until(scheduler, until).map_err(fail)?;
+                let until = Instant::now().checked_add(fixture.observe_budget).ok_or_else(state)?;
+                let n = observer.wait_checked_deadline_until(scheduler, until).map_err(fail)?;
+                #[cfg(test)]
                 if let Some(probe) = &fixture.probe {
                     // This is the existing reactor fence, after the real
                     // ready enqueue and before its active decrement.
@@ -277,7 +286,8 @@ impl<H: Host> Vm<H> {
                     fixture.pre_bind_active = Some(active);
                 }
                 close.capture_pool(&mut self.scheduler).map_err(|debt| fail(debt.code()))?;
-                let until = match fixture.config.pre_bind_budget {
+                #[cfg(test)]
+                let until = match fixture.config.as_ref().and_then(|test| test.pre_bind_budget) {
                     Some(test_budget) => until.min(Instant::now().checked_add(test_budget).ok_or_else(state)?),
                     None => until,
                 };
@@ -287,10 +297,13 @@ impl<H: Host> Vm<H> {
                 self.ordinary_owner = None;
                 let locals = scopes.last_mut().ok_or_else(state)?;
                 locals.insert(name.to_owned(), Value::Int(i64::from(n)));
-                fixture.bound_int32 = match locals.get(name) {
-                    Some(Value::Int(bound)) => i32::try_from(*bound).ok(),
-                    _ => None,
-                };
+                #[cfg(test)]
+                {
+                    fixture.bound_int32 = match locals.get(name) {
+                        Some(Value::Int(bound)) => i32::try_from(*bound).ok(),
+                        _ => None,
+                    };
+                }
                 return Ok(true);
             }
             let n = observer.wait(scheduler, Duration::from_secs(2)).map_err(fail)?;

@@ -105,6 +105,54 @@ impl FreshCliSource {
 pub fn build_fresh_cli_source(
     project: &Project, profile: Option<&str>,
 ) -> Result<FreshCliSource, Vec<Diagnostic>> {
+    check_fresh_cli_source(project, profile, false).map(|(source, _)| source)
+}
+
+/// Only the stock, non-watch source command uses this separate packet.
+/// Other public build/open consumers cannot create its execution origin.
+#[doc(hidden)]
+pub struct FreshCliRunSource {
+    source: FreshCliSource,
+    deadline: bool,
+}
+
+impl FreshCliRunSource {
+    pub(crate) fn into_parts(self) -> (FreshCliSource, bool) {
+        (self.source, self.deadline)
+    }
+}
+
+#[doc(hidden)]
+pub enum FreshCliRunBuildError {
+    Setup(String),
+    Checked(Vec<Diagnostic>),
+}
+
+impl FreshCliRunBuildError {
+    pub fn into_diagnostics(self) -> Vec<Diagnostic> {
+        match self {
+            Self::Setup(message) => vec![Diagnostic::error_plain(message)],
+            Self::Checked(diagnostics) => diagnostics,
+        }
+    }
+}
+
+#[doc(hidden)]
+pub fn build_fresh_cli_run_source(
+    path: &Path, profile: Option<&str>,
+) -> Result<FreshCliRunSource, FreshCliRunBuildError> {
+    // Bind to the actual source path and its nearest manifest. A caller's
+    // manually constructed Project cannot acquire this execution origin.
+    let project = Project::discover(path).map_err(FreshCliRunBuildError::Setup)?;
+    project.validate_profile(profile).map_err(FreshCliRunBuildError::Setup)?;
+    let (source, deadline) = check_fresh_cli_source(&project, profile, true)
+        .map_err(FreshCliRunBuildError::Checked)?;
+    Ok(FreshCliRunSource { source, deadline })
+}
+
+fn check_fresh_cli_source(
+    project: &Project, profile: Option<&str>, stock_run: bool,
+) -> Result<(FreshCliSource, bool), Vec<Diagnostic>> {
     project.validate_profile(profile).map_err(|message| vec![Diagnostic::error_plain(message)])?;
     // The fresh source CLI and separate Win64 scheduler/VM lane have been
     // integrated in this candidate. Other callers remain on ordinary checking.
@@ -117,8 +165,46 @@ pub fn build_fresh_cli_source(
         checker::ExecutorProfile::Ordinary
     };
     let loaded = loader::load(project, profile)?;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let executor = if stock_run && executor == checker::ExecutorProfile::FreshSourceTyped
+        && project.single_file && project.entry.extension().and_then(|extension| extension.to_str()) == Some("wang")
+        && profile.is_none() && loaded.modules.len() == 1
+        && !loaded.modules[0].ast.items.iter().any(|item| matches!(item, Item::Import(_)))
+    {
+        checker::ExecutorProfile::FreshSourceTypedDeadline
+    } else {
+        executor
+    };
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    let _ = stock_run;
     let build = check_loaded_with_executor(project, profile, loaded, executor)?;
-    Ok(FreshCliSource { program: build.program, allowed_modules: build.allowed_modules })
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let deadline = executor == checker::ExecutorProfile::FreshSourceTypedDeadline
+        && checked_deadline_entry(&build.program);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if deadline {
+        // Uses the identical ancestor manifest/effective default set applied
+        // by check_loaded_with_executor, including a denied Task/Io. There
+        // is no synthetic permissive project and no policy after fallback.
+        if let Some(allowed) = &build.allowed_modules {
+            if !allowed.contains("Task") || build.program.referenced_capabilities().any(|name| !allowed.contains(name)) {
+                return Err(cold_typed_error("E_MODULE_DENIED", "checked source deadline exceeds the active module ceiling"));
+            }
+        }
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    let deadline = false;
+    Ok((FreshCliSource { program: build.program, allowed_modules: build.allowed_modules }, deadline))
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn checked_deadline_entry(program: &CheckedProject) -> bool {
+    let Some(main) = program.main_key().and_then(|key| program.functions.get(&key)) else { return false };
+    let Ok(Some(body)) = crate::ir::executable_body(program, main) else { return false };
+    body.instructions.iter().any(|instruction| {
+        let crate::ir::Statement::Bind { init, .. } = &instruction.op else { return false };
+        program.typed_task_launch(init).and_then(|launch| launch.deadline_proof(program)).is_some()
+    })
 }
 
 
