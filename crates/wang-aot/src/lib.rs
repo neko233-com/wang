@@ -78,6 +78,7 @@ pub use native_cache::NativeObjectCache;
 mod patterns;
 mod set_equality;
 mod queue_read;
+mod map_access;
 mod package_pruning;
 mod packed_local;
 mod packed_list;
@@ -4196,6 +4197,23 @@ impl<'a> AotCompiler<'a> {
                     let receiver = self.expr(builder, state, read.receiver)?;
                     return self.checked_queue_read(builder, state, receiver, read.op, &element);
                 }
+                if let Some(access) = wang_core::ir::CheckedMapAccess::checked(
+                    plan, &self.program.types, self.program.types.get(call_expr.id as usize),
+                )? {
+                    if !access.native_key_is_proven() {
+                        return Err(wang_core::ir::NATIVE_MAP_ACCESS_ERROR.into());
+                    }
+                    let (key_ty, value_ty) = match recv_ty {
+                        Type::Map(key, value) | Type::ReadOnlyMap(key, value) => (key, value),
+                        _ => return Err("invalid checked Map access receiver".into()),
+                    };
+                    let receiver = self.expr(builder, state, access.receiver)?;
+                    let key = self.expr(builder, state, access.key)?;
+                    let key_temporary = self.take_materialized_text(state, access.key, key);
+                    return self.checked_map_access(
+                        builder, state, receiver, key, &key_ty, &value_ty, access.op, key_temporary,
+                    );
+                }
                 let receiver = self.expr(builder, state, base)?;
                 match recv_ty {
                     ref ty if drop_op(ty).is_some() => {
@@ -4816,14 +4834,10 @@ impl<'a> AotCompiler<'a> {
                 self.call_runtime(builder, self.runtime.map_set, &[receiver, key, slot, tag]);
                 Ok(zero)
             }
-            "Get" | "Remove" | "GetOr" => {
-                let slot = if name == "GetOr" {
-                    let fallback = self.slot_from_value(builder, vals[1], value_ty);
-                    self.call_runtime(builder, self.runtime.map_get_or, &[receiver, key, tag, fallback])
-                } else {
-                    let op = if name == "Get" { self.runtime.map_get } else { self.runtime.map_remove };
-                    self.call_runtime(builder, op, &[receiver, key, tag])
-                }.ok_or_else(|| format!("AOT Map.{name} returned no value"))?;
+            "GetOr" => {
+                let fallback = self.slot_from_value(builder, vals[1], value_ty);
+                let slot = self.call_runtime(builder, self.runtime.map_get_or, &[receiver, key, tag, fallback])
+                    .ok_or("AOT Map.GetOr returned no value")?;
                 Ok(self.value_from_slot(builder, slot, value_ty))
             }
             "Has" => self

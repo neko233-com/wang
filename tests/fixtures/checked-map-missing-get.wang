@@ -1,0 +1,23 @@
+fn missing_prefix() -> string {
+    Io.Println("before missing get");
+    return "\u{e9}";
+}
+
+fn read_value(m: ReadOnlyMap<string, int32>) -> int32 {
+    return m.Get(missing_prefix() + "\0tail");
+}
+
+fn after_read() -> int32 {
+    Io.Println("unreachable later operand");
+    return 7;
+}
+
+fn pair(a: int32, b: int32) -> int32 {
+    return a + b;
+}
+
+fn main() {
+    let m: Map<string, int32> = Map.New();
+    m.Set("present", 0);
+    Io.Println(pair(read_value(m), after_read()));
+}

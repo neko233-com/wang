@@ -3715,6 +3715,13 @@ impl<H: Host> Vm<H> {
                         let queue = self.eval(module, scopes, read.receiver)?;
                         return crate::builtins::call_checked_queue_read(read.op, queue, module, span);
                     }
+                    if let Some(access) = crate::ir::CheckedMapAccess::checked(
+                        plan, &project.types, project.types.get(expr.id as usize),
+                    ).map_err(|why| RuntimeError::new(module, span, why))? {
+                        let map = self.eval(module, scopes, access.receiver)?;
+                        let key = self.eval(module, scopes, access.key)?;
+                        return crate::builtins::call_checked_map_access(access.op, map, key, module, span);
+                    }
                     let transfer = crate::ir::ChannelTransferCall::checked(
                         plan, &project.types, project.types.get(expr.id as usize),
                     ).map_err(|why| RuntimeError::new(module, span, why))?;
