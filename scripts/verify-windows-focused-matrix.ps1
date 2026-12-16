@@ -159,6 +159,17 @@ public sealed class WangFocusedScratch : IDisposable {
         catch { handle.Dispose(); throw; }
     }
 
+    // A separately held owner for a caller that will hand off this handle.
+    // Never construct this from an unverified or replaced pathname.
+    public WangFocusedScratch HoldSame() {
+        var handle=Open(Path,false);
+        try {
+            if(ReadIdentity(anchor,Path)!=Identity || ReadIdentity(handle,Path)!=Identity)
+                throw new IOException("Private scratch identity changed before handle handoff.");
+            return new WangFocusedScratch(Path,handle);
+        } catch { handle.Dispose(); throw; }
+    }
+
     private static IOException Error(string message) =>
         new IOException(message,new Win32Exception(Marshal.GetLastWin32Error()));
 
@@ -204,7 +215,9 @@ public sealed class WangFocusedScratch : IDisposable {
 }
 
 function Get-FocusedScratchDecision([bool]$LaunchAttempted, $Active, [bool]$HasProcess, [bool]$Reaped) {
-    return (!$LaunchAttempted -or ($null -ne $Active -and $Active -eq 0 -and (!$HasProcess -or $Reaped)))
+    # Start can throw after creating a suspended root but before returning
+    # it or enrolling it in this Job. Empty alone would not prove retirement.
+    return (!$LaunchAttempted -or ($HasProcess -and $Reaped -and $null -ne $Active -and $Active -eq 0))
 }
 
 function Complete-FocusedScratch($Case, [bool]$Settled, [bool]$StockWitness) {

@@ -68,7 +68,7 @@ The controller registers the scope before creating it and tracks the normal
 local directory's exact NTFS identity. On success, failure, timeout or an
 interrupted preparation, it retires that literal directory if empty after
 proving the case never attempted launch, or the Job is observed empty and
-any started root is reaped. Directory replacement, reparse points, unknown
+the returned root is reaped. A failed start that returns no process is not proof of zero births, even if its Job reports zero. Directory replacement, reparse points, unknown
 leaves and unsettled processes are not swept. Unexpected residue is a
 case failure, stops additional waves, and remains available for review. The opt-in stock case also
 retains its one separately verified raw child witness at its existing path.
@@ -80,6 +80,10 @@ disk high-water mark. Ordinary cases must leave no writable fixtures here.
 The runner is not a disk quota or filesystem sandbox: physical sample writers
 need their own explicit pre-write limits and owned-file cleanup. The matrix
 never removes compile banks, shared caches, or raw stdout/stderr/receipts.
+Creation and initial handle acquisition assume a cooperating private output
+root; this is not atomic authorization against a hostile host racing between
+those operations. The final nonrecursive removal uses the same verified
+filesystem object handle and does not follow a replaced pathname.
 
 ## Opt-in stock-bound case (plan schema 2)
 

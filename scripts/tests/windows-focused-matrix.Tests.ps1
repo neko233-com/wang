@@ -56,7 +56,7 @@ Reject { AssertLibtest $zero $empty @('beta::one') } 'Wrong exact libtest result
 # classification; forced timeouts still need both retirement observations.
 if (!(Get-FocusedScratchDecision $false $null $false $false) -or                  # never launched
     !(Get-FocusedScratchDecision $true 0 $true $true) -or                       # pass / nonzero / reaped timeout
-    !(Get-FocusedScratchDecision $true 0 $false $false) -or                     # Start refused, Job observed empty
+    (Get-FocusedScratchDecision $true 0 $false $false) -or                      # no Process returned, Job Active0 not enough
     (Get-FocusedScratchDecision $true $null $false $false) -or                  # uncertain Start
     (Get-FocusedScratchDecision $true 1 $true $true) -or                        # surviving descendant
     (Get-FocusedScratchDecision $true 0 $true $false)) {                        # unreaped root
@@ -67,23 +67,29 @@ if ($IsWindows) {
     Initialize-FocusedScratch
     $root=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ('wang-scratch-proof-'+[guid]::NewGuid().ToString('N'))))
     PlainDirectory ([IO.Path]::GetDirectoryName($root))
-    [void][IO.Directory]::CreateDirectory($root)
+    $outer=[WangFocusedScratch]::Create($root)
     $owned=@()
     $leaf=$null
+    $sentinel=$null
+    $cleanup=[Collections.Generic.List[string]]::new()
     try {
         foreach ($label in @('not-started','success','failed','timed-out','unsettled','dirty')) {
             $local=Join-Path $root $label
-            $case=[pscustomobject]@{Local=$local;Scratch=[WangFocusedScratch]::Create($local)}
+            $case=[pscustomobject]@{Local=$local;Scratch=[WangFocusedScratch]::Create($local);Keeper=$null}
             $owned+=@($case)
-            if ($label -ceq 'dirty') {
-                $leaf=Join-Path $local 'unknown.bin'
-                $new=[IO.File]::Open($leaf,'CreateNew','Write','None')
-                try { $new.WriteByte(17) } finally { $new.Dispose() }
+            if ($label -cin @('unsettled','dirty')) {
+                $case.Keeper=$case.Scratch.HoldSame()
             }
             if ($label -ceq 'dirty') {
+                $leaf=Join-Path $local 'unknown.bin'
+                # Never remove this pathname. Retire only the object created
+                # by this still-owned exclusive CreateNew/delete-on-close.
+                $sentinel=[IO.FileStream]::new($leaf,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,
+                    [IO.FileShare]::Read,4096,[IO.FileOptions]::DeleteOnClose)
+                $sentinel.WriteByte(17); $sentinel.Flush()
                 $unowned=[pscustomobject]@{Local=$local;Scratch=$null}
                 $unownedStatus=Complete-FocusedScratch $unowned $true $false
-                if ($unownedStatus.status -cne 'retained_unowned' -or !(Test-Path -LiteralPath $leaf)) {
+                if ($unownedStatus.status -cne 'retained_unowned') {
                     throw 'Unidentified partial-preparation path incorrectly retired'
                 }
             }
@@ -93,8 +99,9 @@ if ($IsWindows) {
                     if ($status.status -cne 'retained_unsettled' -or !(Test-Path -LiteralPath $local)) { throw 'Unsettled scratch incorrectly retired' }
                 }
                 'dirty' {
-                    if ($status.status -cne 'retained_unexpected' -or $status.logical_bytes_after -ne $null -or
-                        !(Test-Path -LiteralPath $leaf) -or [IO.File]::ReadAllBytes($leaf)[0] -ne 17) { throw 'Unknown scratch leaf incorrectly removed or counted' }
+                    $sentinel.Position=0
+                    if ($status.status -cne 'retained_unexpected' -or $null -ne $status.logical_bytes_after -or
+                        $sentinel.ReadByte() -ne 17) { throw 'Unknown scratch leaf incorrectly removed or counted' }
                 }
                 default {
                     if ($status.status -cne 'removed_empty' -or $status.logical_bytes_before -ne 0 -or
@@ -104,11 +111,21 @@ if ($IsWindows) {
             }
         }
     } finally {
-        if ($leaf -and (Test-Path -LiteralPath $leaf)) { [IO.File]::Delete($leaf) } # test-authored literal only
+        if ($sentinel) { $sentinel.Dispose() }
+        # No children are actually started by this test. The simulated
+        # unsettled/dirty cases are retired only by the saved owner handles.
         foreach ($case in $owned) {
-            if ($case.Scratch) { $case.Scratch.Dispose() }
-            if (Test-Path -LiteralPath $case.Local) { [IO.Directory]::Delete($case.Local,$false) }
+            if ($case.Scratch -and $case.Keeper) { $case.Scratch.Dispose() }
+            $anchor=if($case.Keeper){$case.Keeper}else{$case.Scratch}
+            if (!$anchor) { continue }
+            try {
+                if (!$anchor.TryRemoveEmpty()) { $cleanup.Add("Test fixture preserved unexpected entries: $($case.Local)") }
+            } catch { $cleanup.Add($_.Exception.Message) }
+            finally { $anchor.Dispose() }
         }
-        [IO.Directory]::Delete($root,$false)
+        try { if (!$outer.TryRemoveEmpty()) { $cleanup.Add("Test fixture preserved unexpected entries: $root") } }
+        catch { $cleanup.Add($_.Exception.Message) }
+        finally { $outer.Dispose() }
     }
+    if ($cleanup.Count -or (Test-Path -LiteralPath $root)) { throw ('Private scratch fixture cleanup incomplete: '+($cleanup -join '; ')) }
 }
