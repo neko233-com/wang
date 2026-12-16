@@ -205,7 +205,7 @@ struct Job {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     park: Option<crate::interp::OrdinaryParkPlan>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    typed_capture: Option<i32>,
+    typed_capture: Option<(i32, crate::builtins::typed_result::RetirementProducer)>,
 
     task_guard: TaskFinishGuard,
     ticket: FinishGuard,
@@ -874,13 +874,14 @@ impl Scheduler {
         capture: i32, owner: crate::builtins::typed_result::RootThread,
         reservation: ordinary_ownership::Reservation,
     ) -> Option<crate::builtins::typed_result::Observer> {
-        let (id, cancel, body, observer) =
+        let (id, cancel, body, mut observer) =
             crate::builtins::typed_result::reserve(owner, self.identity(), reservation)?;
+        let retirement = observer.prepare_retirement();
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         self.try_enqueue(Work::Ordinary(Job {
             scheduler: self.clone(), program, module, name, args: Vec::new(),
             cancel: Some(cancel), task_id: Some(id), fallible: false,
-            ordinary: Some(body), profiler: None, park: None, typed_capture: Some(capture),
+            ordinary: Some(body), profiler: None, park: None, typed_capture: Some((capture, retirement)),
             task_guard: TaskFinishGuard::default(),
             ticket: FinishGuard(self.clone(), false),
         })).then_some(observer)
@@ -1128,7 +1129,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             typed_capture,
         } = job;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        if let Some(capture) = typed_capture {
+        if let Some((capture, retirement)) = typed_capture {
             let id = task_id.expect("typed producer");
             let flag = cancel.expect("typed cancellation");
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1153,8 +1154,10 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                     crate::builtins::task_finish(id);
                 }
             }
+            drop((flag, args, task_guard));
             drop(guard);
             drop(ordinary);
+            retirement.after_worker_retired();
             continue;
         }
         #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

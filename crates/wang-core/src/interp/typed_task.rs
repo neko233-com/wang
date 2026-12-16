@@ -319,7 +319,7 @@ impl<H: Host> Vm<H> {
                 }
                 return Ok(true);
             }
-            let n = observer.wait(scheduler, Duration::from_secs(2)).map_err(fail)?;
+            let n = observer.wait_retired(scheduler, Duration::from_secs(2)).map_err(fail)?;
             scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), Value::Int(i64::from(n)));
         }
         Ok(true)
