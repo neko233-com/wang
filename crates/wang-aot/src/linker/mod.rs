@@ -144,6 +144,8 @@ mod resume_retirement_test;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod scalar_set_link_test;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod private_symbols_link_test;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod queue_read_link_test;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod queue_equality_link_test;
