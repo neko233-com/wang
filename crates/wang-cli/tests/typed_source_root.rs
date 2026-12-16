@@ -234,3 +234,45 @@ fn typed_source_respects_explicit_task_denial_before_effects() {
     assert!(stderr.contains("[E_MODULE_DENIED] builtin module \x60Task\x60 is disabled by the project module policy"), "{stderr}");
     assert!(!stderr.contains("E_TYPED_TASK_EXECUTOR"), "wrong executor lane: {stderr}");
 }
+
+#[test]
+fn typed_cold_open_failures_preserve_the_public_json_diagnostics() {
+    let scratch = Scratch::empty("typed-cold-open-json");
+    let path = scratch.0.join("malformed.wanglib");
+    let arg = path.to_str().unwrap();
+    let options = ["run", arg, "--error-format", "json"];
+
+    let row = |out: Output| {
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let stderr = std::str::from_utf8(&out.stderr).unwrap();
+        assert!(stderr.ends_with('\n'), "{stderr:?}");
+        let lines: Vec<_> = stderr.lines().collect();
+        assert_eq!(lines.len(), 1, "{stderr:?}");
+        let json: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 9, "{json:?}");
+        assert_eq!(json["severity"], "error");
+        assert!(json["file"].is_null() && json["line"].is_null() && json["column"].is_null(), "{json:?}");
+        json
+    };
+
+    fs::write(&path, b"WANGLIB\x02{").unwrap();
+    let typed = row(wang(&scratch.0, &options));
+    assert_eq!(typed["code"], "E_ARCHIVE_TYPED_FORMAT");
+    assert!(!typed["message"].as_str().unwrap().contains(arg), "{typed:?}");
+    assert!(!typed["message"].as_str().unwrap().contains("malformed.wanglib"), "{typed:?}");
+
+    let deny_profile = row(wang(&scratch.0, &[
+        "run", arg, "--error-format", "json", "--profile", "other",
+    ]));
+    assert_eq!(deny_profile["code"], "E_MODULE_DENIED");
+    assert_eq!(deny_profile["message"], "typed cold archives do not accept a profile override");
+    assert!(!deny_profile["message"].as_str().unwrap().contains(arg), "{deny_profile:?}");
+
+    fs::write(&path, b"WANGLIB\x01{").unwrap();
+    let ordinary = row(wang(&scratch.0, &options));
+    assert!(ordinary["code"].is_null(), "{ordinary:?}");
+    let message = ordinary["message"].as_str().unwrap();
+    assert!(message.starts_with(arg), "{ordinary:?}");
+    assert!(message.contains(": invalid .wanglib header: "), "{ordinary:?}");
+}
