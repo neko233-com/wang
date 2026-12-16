@@ -76,6 +76,8 @@
 
 **W190：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w190-validation.md)。资源读取会话复用同一个已验分片的只读句柄，不重复打开或哈希数据；两项虚拟和一项小型真实测试通过。默认 CLI 不变。
 
+**W191：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w191-validation.md)。普通热重载拒绝因删除字段而合并原本不同 Map/Set 键的更新，保留旧 VM；不冲突的更新通过。两项内存用例通过，不代表完整热重载契约。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
