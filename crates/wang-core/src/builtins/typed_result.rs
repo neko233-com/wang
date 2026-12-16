@@ -27,6 +27,7 @@ pub(crate) struct Observer {
     owner: RootThread,
     retirement: Option<Arc<Retirement>>,
     width: ResultWidth,
+    record: Option<StockRecordTag>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,7 @@ pub(crate) struct RetirementProducer {
     slot: Arc<TaskSlot>,
     retirement: Arc<Retirement>,
     width: ResultWidth,
+    record: Option<StockRecordTag>,
 }
 
 impl RetirementProducer {
@@ -100,9 +102,10 @@ impl RetirementProducer {
         self.complete_packet(id, value)
     }
 
-    pub(crate) fn complete_record(&self, id: i64, tag: StockRecordTag, bits: [u32; 4]) -> bool {
+    pub(crate) fn complete_record(&self, id: i64, bits: [u32; 4]) -> bool {
+        let Some(tag) = &self.record else { return false; };
         if !tag.canonical(&bits) { return false; }
-        self.complete_packet(id, TaskValue::Record(tag, bits))
+        self.complete_packet(id, TaskValue::Record(tag.clone(), bits))
     }
 
     fn complete_packet(&self, id: i64, value: TaskValue) -> bool {
@@ -116,7 +119,9 @@ impl RetirementProducer {
     pub(crate) fn after_worker_retired(self) {
         let packet = self.slot.state.lock().map_err(|_| "E_TYPED_TASK_STATE")
             .and_then(|state| match (state.terminal, state.return_value.as_ref()) {
-                (Some(TaskOutcome::Completed), Some(value)) if self.width.accept(value) => Ok(value.clone()),
+                (Some(TaskOutcome::Completed), Some(value)) if self.width.accept(value)
+                    && match value { TaskValue::Record(tag, bits) => self.record.as_ref() == Some(tag) && tag.canonical(bits), _ => true }
+                    => Ok(value.clone()),
                 (Some(TaskOutcome::Failed), None) => Err("E_TYPED_TASK_FAILED"),
                 (Some(TaskOutcome::Cancelled), None) => Err("E_TYPED_TASK_CANCELLED"),
                 _ => Err("E_TYPED_TASK_STATE"),
@@ -228,14 +233,30 @@ pub(crate) fn reserve_width(
     owner: RootThread, scheduler: u64, width: ResultWidth,
     reservation: crate::scheduler::ordinary_ownership::Reservation,
 ) -> Option<(i64, Arc<TaskCancellation>, crate::scheduler::ordinary_ownership::BodyReceipt, Observer)> {
-    if !owner.is_current() {
+    reserve_tagged(owner, scheduler, width, None, reservation)
+}
+
+pub(crate) fn reserve_record(
+    owner: RootThread, scheduler: u64, tag: StockRecordTag,
+    reservation: crate::scheduler::ordinary_ownership::Reservation,
+) -> Option<(i64, Arc<TaskCancellation>, crate::scheduler::ordinary_ownership::BodyReceipt, Observer)> {
+    reserve_tagged(owner, scheduler, ResultWidth::Record, Some(tag), reservation)
+}
+
+fn reserve_tagged(
+    owner: RootThread, scheduler: u64, width: ResultWidth, record: Option<StockRecordTag>,
+    reservation: crate::scheduler::ordinary_ownership::Reservation,
+) -> Option<(i64, Arc<TaskCancellation>, crate::scheduler::ordinary_ownership::BodyReceipt, Observer)> {
+    if !owner.is_current() || (width == ResultWidth::Record) != record.is_some()
+        || record.as_ref().is_some_and(|tag| tag.key.is_empty() || !(1..=4).contains(&tag.fields))
+    {
         return None; // the unbound reservation rolls back; no task or queue ticket
     }
     let (id, cancel, body) = create_producer_only_task_state(scheduler, reservation);
     // Only the local producer has the id. Pin before enqueue; ordinary numeric
     // observation is forbidden and terminal publication retires the index.
     let slot = task_record(id).expect("unsubmitted producer");
-    Some((id, cancel, body.expect("bound producer"), Observer { slot, owner, retirement: None, width }))
+    Some((id, cancel, body.expect("bound producer"), Observer { slot, owner, retirement: None, width, record }))
 }
 
 #[cfg(test)]
@@ -261,7 +282,8 @@ impl Observer {
         assert!(self.retirement.is_none(), "typed dispatch is unique");
         let retirement = Arc::new(Retirement::default());
         self.retirement = Some(retirement.clone());
-        RetirementProducer { slot: self.slot.clone(), retirement, width: self.width }
+
+        RetirementProducer { slot: self.slot.clone(), retirement, width: self.width, record: self.record.clone() }
     }
 
     pub(crate) fn subscribe(self, scheduler: u64) -> Result<CompletionSubscription, &'static str> {
@@ -289,6 +311,9 @@ impl Observer {
     pub(crate) fn wait_retired_record(
         self, scheduler: u64, budget: Duration, key: &str, fields: u8,
     ) -> Result<[u32; 4], &'static str> {
+        if !self.record.as_ref().is_some_and(|tag| tag.key.as_ref() == key && tag.fields == fields) {
+            return Err("E_TYPED_TASK_STATE");
+        }
         match self.subscribe_width(scheduler, ResultWidth::Record)?.wait_scalar(budget)? {
             TaskValue::Record(tag, bits) if tag.key.as_ref() == key && tag.fields == fields && tag.canonical(&bits) => Ok(bits),
             _ => Err("E_TYPED_TASK_STATE"),

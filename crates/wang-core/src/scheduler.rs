@@ -973,8 +973,12 @@ impl Scheduler {
                 return None;
             }
         }
-        let (id, cancel, body, mut observer) =
-            crate::builtins::typed_result::reserve_width(owner, self.identity(), width, reservation)?;
+        let (id, cancel, body, mut observer) = match &capture {
+            TypedInput::Record(_, tag) if width == crate::builtins::typed_result::ResultWidth::Record =>
+                crate::builtins::typed_result::reserve_record(owner, self.identity(), tag.clone(), reservation),
+            TypedInput::Record(_, _) => None,
+            _ => crate::builtins::typed_result::reserve_width(owner, self.identity(), width, reservation),
+        }?;
         let retirement = observer.prepare_retirement();
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         self.try_enqueue(Work::Ordinary(Job {
@@ -1231,7 +1235,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         if let Some((capture, retirement)) = typed_capture {
             let id = task_id.expect("typed producer");
             let flag = cancel.expect("typed cancellation");
-            enum Completed { Integer(i64), Record(crate::builtins::typed_result::StockRecordTag, [u32; 4]) }
+            enum Completed { Integer(i64), Record([u32; 4]) }
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let owner = ordinary.as_ref()?.start();
                 if !owner.owns_worker_scope_signal(id, &flag) || flag.is_cancelled() {
@@ -1244,21 +1248,21 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 vm.enter_ordinary_worker(owner);
                 vm.load_typed_leaf(program).ok()?;
                 let (capture, record) = match capture {
-                    TypedInput::Integer(n) => (crate::Value::Int(n.into_bits()), None),
-                    TypedInput::Text(OwnedTypedText(text)) => (crate::Value::str(text), None),
-                    TypedInput::Record(n, tag) => (crate::Value::Int(i64::from(n)), Some(tag)),
+                    TypedInput::Integer(n) => (crate::Value::Int(n.into_bits()), false),
+                    TypedInput::Text(OwnedTypedText(text)) => (crate::Value::str(text), false),
+                    TypedInput::Record(n, _) => (crate::Value::Int(i64::from(n)), true),
                 };
                 let value = vm.run_function(module, &name, vec![capture]).ok()?;
                 drop(vm);
                 match (record, value) {
-                    (Some(tag), crate::Value::Record(bits)) => Some(Completed::Record(tag, bits)),
-                    (None, crate::Value::Int(n)) => Some(Completed::Integer(n)),
+                    (true, crate::Value::Record(bits)) => Some(Completed::Record(bits)),
+                    (false, crate::Value::Int(n)) => Some(Completed::Integer(n)),
                     _ => None,
                 }
             }));
             let completed = match outcome {
                 Ok(Some(Completed::Integer(n))) => retirement.complete(id, n),
-                Ok(Some(Completed::Record(tag, bits))) => retirement.complete_record(id, tag, bits),
+                Ok(Some(Completed::Record(bits))) => retirement.complete_record(id, bits),
                 _ => false,
             };
             if !completed {

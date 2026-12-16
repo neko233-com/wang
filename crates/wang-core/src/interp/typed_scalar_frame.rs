@@ -201,6 +201,7 @@ impl Frame {
                 let Some(Proof::Int64(proof)) = plan.rebind(active, entry) else { return Err(state()); };
                 run_region(proof.shape.select(observed), &mut live).ok_or_else(state)
             }
+            ResultWidth::Record => Err(state()),
         }
     }
 }

@@ -549,6 +549,7 @@ pub(crate) enum ResumeJoin {
 pub(crate) enum TaskValue {
     I32(i32),
     I64(i64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     Record(typed_result::StockRecordTag, [u32; 4]),
 }
 
@@ -906,7 +907,7 @@ fn task_finish_slot(
 fn task_finish_slot_with_body(
     indexed: Option<i64>,
     mut task: Option<Arc<TaskSlot>>,
-    value: Option<TaskValue>,
+    mut value: Option<TaskValue>,
     body_exit: TaskBodyExit,
     mut before_publish: impl FnMut(bool, &mut TaskState),
 ) {
@@ -925,7 +926,7 @@ fn task_finish_slot_with_body(
         } else if !state.body_finished {
             // Stage before the descendant check. A later child cascade
             // publishes this same candidate without another body callback.
-            state.return_value = value;
+            state.return_value = value.take();
             state.body_finished = true;
             match body_exit {
                 TaskBodyExit::Completed => {}

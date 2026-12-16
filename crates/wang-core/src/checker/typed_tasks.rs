@@ -260,7 +260,7 @@ impl Checker {
         if text_worker || prior_text {
             if !allow_serial || serial || self.typed_tasks.helper.is_some() {
                 self.error_code(module, span, "E_TYPED_TASK_EXECUTOR",
-                    "an owned string capture requires the single stock Windows source main pair");
+                    "an owned text capture or nominal result requires the single stock Windows source main pair");
                 return;
             }
         }
@@ -288,7 +288,7 @@ impl Checker {
             || !self.functions.get(&key).is_some_and(|f| site.matches_worker(f))
         {
             self.error_code(module, target.span, "E_TYPED_TASK_LAUNCH",
-                "expected an unshadowed direct async worker with the exact admitted parameter and integer result");
+                "expected an unshadowed direct async worker with the exact admitted parameter and result");
             return;
         }
         if kind == TypedTaskKind::TextCapture && !matches!(&capture.kind,
