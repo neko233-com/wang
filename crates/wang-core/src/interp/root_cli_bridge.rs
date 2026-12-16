@@ -58,7 +58,7 @@ impl Vm<StdHost> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             let (project, allowed) = source.into_parts();
-            Self::dispatch_checked_source_deadline(project, allowed, args, on_unretired)
+            Self::dispatch_checked_deadline(project, allowed, args, on_unretired)
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         {
@@ -84,14 +84,52 @@ impl Vm<StdHost> {
     pub fn run_opened_cli_archive(
         packet: crate::wanglib::FreshCliArchive, args: Vec<String>,
     ) -> Result<i32, FreshCliFailure> {
-        use crate::wanglib::Opened;
+        Self::run_opened_cli_ordinary(packet.into_opened(), args)
+    }
+
+    /// A separate stock-only from-file packet and terminal boundary. This
+    /// never installs an archive into an existing VM, and cannot fall back
+    /// to the older typed-leaf runner if a deadline loses its proof.
+    #[doc(hidden)]
+    pub fn run_opened_cli_run_archive(
+        packet: crate::wanglib::FreshCliRunArchive, args: Vec<String>,
+        on_unretired: impl FnOnce(&[Diagnostic]) -> std::convert::Infallible,
+    ) -> Result<i32, FreshCliFailure> {
         match packet.into_opened() {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            crate::wanglib::Opened::ColdDeadline(root) => {
+                let (program, allowed) = root.into_parts();
+                Self::dispatch_checked_deadline(program, Some(allowed), args, on_unretired)
+            }
+            ordinary => {
+                let _ = on_unretired;
+                Self::run_opened_cli_ordinary(ordinary, args)
+            }
+        }
+    }
+
+    fn run_opened_cli_ordinary(
+        opened: crate::wanglib::Opened, args: Vec<String>,
+    ) -> Result<i32, FreshCliFailure> {
+        use crate::wanglib::Opened;
+        match opened {
             Opened::Legacy(package) => Self::run_fresh_cli_archive(package, args),
             Opened::Cold(root) => {
                 let (program, allowed) = root.into_parts();
                 Self::run_typed_root(program, Some(allowed), args)
             }
+            Opened::ColdDeadline(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
+                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+                "cold deadline execution requires the stock Windows x64 MSVC one-shot route",
+            )])),
         }
+    }
+
+    pub(crate) fn eligible_cold_deadline_root(program: &Arc<CheckedProject>) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { super::typed_task::Grant::prove_deadline_root_sites(program).is_some() }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = program; false }
     }
 
     pub(crate) fn eligible_cold_root(program: &Arc<CheckedProject>) -> bool {
@@ -354,12 +392,12 @@ pub(super) mod checked_deadline {
     fn denied() -> FreshCliFailure {
         FreshCliFailure::Load(vec![Diagnostic::error_code(
             None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
-            "typed deadline source requires the exact eligible fresh main",
+            "typed deadline execution requires the exact eligible fresh main",
         )])
     }
 
     impl Vm<StdHost> {
-        pub(super) fn dispatch_checked_source_deadline(
+        pub(super) fn dispatch_checked_deadline(
             project: Arc<CheckedProject>, allowed: Option<BTreeSet<String>>, args: Vec<String>,
             on_unretired: impl FnOnce(&[Diagnostic]) -> std::convert::Infallible,
         ) -> Result<i32, FreshCliFailure> {

@@ -822,12 +822,15 @@ fn cmd_run(
 fn cmd_run_lib(
     path: &Path, watch: bool, args: Vec<String>, module_profile: Option<&str>,
 ) -> Result<(), String> {
-    use wang_core::wanglib::{ArchiveWatch, open_fresh_cli_archive};
+    use wang_core::wanglib::{ArchiveWatch, open_fresh_cli_run_archive};
     if !watch {
-        let packet = open_fresh_cli_archive(path, module_profile)?;
+        let packet = open_fresh_cli_run_archive(path, module_profile)?;
         eprintln!("{}", packet.banner());
         return finish_fresh_vm_once(
-            Vm::<StdHost>::run_opened_cli_archive(packet, args),
+            Vm::<StdHost>::run_opened_cli_run_archive(packet, args, |diagnostics| {
+                print_diagnostics(diagnostics);
+                exit(1)
+            }),
             |diags| render_diagnostics(&diags),
         );
     }

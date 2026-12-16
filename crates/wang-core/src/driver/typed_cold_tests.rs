@@ -20,13 +20,13 @@ fn code(errors: Vec<Diagnostic>, expected: &str) {
 
 #[test]
 fn only_dedicated_cold_source_check_builds_typed_plan() {
-    let checked = check_typed_cold_snapshot("main.wang", TYPED, &policy(&["Task", "Io"])).unwrap();
+    let checked = check_typed_cold_snapshot("main.wang", TYPED, &policy(&["Task", "Io"]), false).unwrap();
     assert!(checked.uses_typed_tasks());
     code(build_sources("main.wang", &[("main.wang".into(), TYPED.into())]).unwrap_err(),
         "E_TYPED_TASK_EXECUTOR");
-    code(check_typed_cold_snapshot("main.wang", TYPED, &policy(&["Io"])).unwrap_err(),
+    code(check_typed_cold_snapshot("main.wang", TYPED, &policy(&["Io"]), false).unwrap_err(),
         "E_MODULE_DENIED");
-    code(check_typed_cold_snapshot("main.wang", TYPED, &policy(&["Task"])).unwrap_err(),
+    code(check_typed_cold_snapshot("main.wang", TYPED, &policy(&["Task"]), false).unwrap_err(),
         "E_MODULE_DENIED");
 }
 
@@ -34,11 +34,11 @@ fn only_dedicated_cold_source_check_builds_typed_plan() {
 fn one_supplied_import_free_canonical_entry_and_actual_typed_sites_are_required() {
     let allowed = policy(&["Task", "Io"]);
     let imported = format!("import \"main.wang\" as same;\n{TYPED}");
-    code(check_typed_cold_snapshot("main.wang", &imported, &allowed).unwrap_err(),
+    code(check_typed_cold_snapshot("main.wang", &imported, &allowed, false).unwrap_err(),
         "E_ARCHIVE_TYPED_SOURCE");
     for path in ["./main.wang", "../main.wang", "dir\\main.wang", "main.txt"] {
-        assert!(check_typed_cold_snapshot(path, TYPED, &allowed).is_err(), "{path}");
+        assert!(check_typed_cold_snapshot(path, TYPED, &allowed, false).is_err(), "{path}");
     }
-    code(check_typed_cold_snapshot("main.wang", "fn main() {}", &allowed).unwrap_err(),
+    code(check_typed_cold_snapshot("main.wang", "fn main() {}", &allowed, false).unwrap_err(),
         "E_ARCHIVE_TYPED_SOURCE");
 }

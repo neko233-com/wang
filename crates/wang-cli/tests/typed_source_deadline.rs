@@ -16,6 +16,8 @@ use std::{
 mod windows_job;
 #[allow(dead_code)]
 mod support;
+#[path = "support/cold_deadline.rs"]
+mod cold_deadline;
 
 struct Scratch(PathBuf);
 
@@ -24,7 +26,7 @@ impl Scratch {
         Self(support::exclusive_temp_dir("typed-source-deadline"))
     }
 
-    fn call(&self, capture: i32, args: &[&str]) -> Output {
+    fn write_source(&self, capture: i32) {
         let source = format!(r#"
 async fn echo(n: int32) -> int32 {{
     let deadline: Task = Task.AfterMs(n);
@@ -39,6 +41,14 @@ fn main() {{
 }}
 "#);
         fs::write(self.0.join("main.wang"), source).unwrap();
+    }
+
+    fn call(&self, capture: i32, args: &[&str]) -> Output {
+        self.write_source(capture);
+        self.invoke(args)
+    }
+
+    fn invoke(&self, args: &[&str]) -> Output {
         let system = PathBuf::from(env::var_os("SystemRoot").unwrap());
         let mut vars = BTreeMap::<&str, OsString>::new();
         for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "WANG_HOME"] {
