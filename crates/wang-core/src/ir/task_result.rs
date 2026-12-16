@@ -73,32 +73,38 @@ pub(crate) fn signature(worker: &FnDef, kind: TypedTaskKind) -> bool {
         && worker.annotations.is_empty() && worker.key == format!("m{}::{}", worker.module, worker.name)
 }
 
-// VM canonicalizes after each operation, while the existing native scalar
-// path carries i64 arithmetic and checks the int32 result at the FS ABI.
-// Prove *every* intermediate fits on all int32 inputs, so neither path needs
-// a width correction. Interval overapproximation can conservatively refuse.
-type Bounds = (i64, i64);
-const I32_BOUNDS: Bounds = (i32::MIN as i64, i32::MAX as i64);
+// This proof is shared by the checked VM and the sealed FS codegen. A
+// valid expression can either be known or depend on the one immutable
+// parameter. VM canonicalizes per operation; the typed-only native path
+// does the same. No other native function uses this width policy.
+#[derive(Clone, Copy)]
+enum Int32LeafValue {
+    ParameterDependent,
+    Constant(i32),
+}
+
 const LEAF_EXPR_DEPTH: u8 = 8;
 const LEAF_EXPR_NODES: u8 = 31;
 
-fn bounded_int32(
+fn checked_int32_leaf(
     project: &CheckedProject, expr: &Expr, parameter: &str, depth: u8, nodes: &mut u8,
-) -> Option<Bounds> {
+) -> Option<Int32LeafValue> {
+    use Int32LeafValue::{Constant, ParameterDependent};
+
     if depth == 0 || *nodes == 0 { return None; }
     *nodes -= 1;
     let nominal = Type::Int(IntTy::I32);
     if project.types.get(expr.id as usize) != Some(&nominal) { return None; }
     let res = project.resolutions.get(expr.id as usize)?;
-    let bounds = match (&expr.kind, res) {
-        (ExprKind::Ident(name), Res::None) if name == parameter => I32_BOUNDS,
-        (ExprKind::Int(n), Res::None) => (*n, *n),
+    match (&expr.kind, res) {
+        (ExprKind::Ident(name), Res::None) if name == parameter => Some(ParameterDependent),
+        (ExprKind::Int(n), Res::None) => Some(Constant(i32::try_from(*n).ok()?)),
         (ExprKind::Unary { op: UnOp::Neg, expr: inner }, Res::Compute { op }) => {
             if op.code != Code::Unary(UnOp::Neg) { return None; }
             if let (ExprKind::Int(magnitude), None) = (&inner.kind, op.integer) {
                 // The checker models a negative token pair as one signed
-                // literal. Its synthetic positive magnitude is never an
-                // admitted wider expression, but is required for MIN.
+                // literal, including MIN. Only this synthetic literal may
+                // carry its positive magnitude through the wider type.
                 if depth <= 1 || *nodes == 0
                     || project.types.get(inner.id as usize) != Some(&Type::Int(IntTy::I64))
                     || !matches!(project.resolutions.get(inner.id as usize), Some(Res::None))
@@ -107,12 +113,14 @@ fn bounded_int32(
                     return None;
                 }
                 *nodes -= 1;
-                let signed = magnitude.checked_neg()?;
-                (signed, signed)
+                let signed = i32::try_from(magnitude.checked_neg()?).ok()?;
+                Some(Constant(signed))
             } else {
                 if op.integer != Some(Integer::Signed(IntTy::I32)) { return None; }
-                let (min, max) = bounded_int32(project, inner, parameter, depth - 1, nodes)?;
-                (-max, -min)
+                Some(match checked_int32_leaf(project, inner, parameter, depth - 1, nodes)? {
+                    Constant(n) => Constant(n.wrapping_neg()),
+                    ParameterDependent => ParameterDependent,
+                })
             }
         }
         (ExprKind::Binary { op: binary, left, right }, Res::Compute { op }) => {
@@ -121,48 +129,50 @@ fn bounded_int32(
             {
                 return None;
             }
-            let (a, b) = bounded_int32(project, left, parameter, depth - 1, nodes)?;
-            let (c, d) = bounded_int32(project, right, parameter, depth - 1, nodes)?;
-            // Bounds already fit i32 so all endpoint products fit i64.
-            let span = match binary {
-                BinOp::Add => (a + c, b + d),
-                BinOp::Sub => (a - d, b - c),
-                BinOp::Mul => {
-                    let products = [a * c, a * d, b * c, b * d];
-                    (*products.iter().min()?, *products.iter().max()?)
-                }
-                _ => return None,
+            let a = checked_int32_leaf(project, left, parameter, depth - 1, nodes)?;
+            let b = checked_int32_leaf(project, right, parameter, depth - 1, nodes)?;
+            let value = match (a, b) {
+                (Constant(a), Constant(b)) => Constant(match binary {
+                    BinOp::Add => a.wrapping_add(b),
+                    BinOp::Sub => a.wrapping_sub(b),
+                    BinOp::Mul => a.wrapping_mul(b),
+                    _ => return None,
+                }),
+                _ => ParameterDependent,
             };
             match op.code {
-                Code::Binary(checked) if checked == *binary => span,
-                // Constant-folding is allowed only after recursively proving
-                // the source operators and verifying the exact folded bits.
-                Code::Constant(bits) if span == (bits, bits) => span,
-                _ => return None,
+                Code::Binary(checked) if checked == *binary => Some(value),
+                // Even a folded op must have allowed source operands and
+                // the exact canonical signed bits.
+                Code::Constant(bits)
+                    if matches!(value, Constant(expected) if i64::from(expected) == bits) =>
+                {
+                    Some(value)
+                }
+                _ => None,
             }
         }
-        _ => return None,
-    };
-    (bounds.0 >= I32_BOUNDS.0 && bounds.1 <= I32_BOUNDS.1).then_some(bounds)
+        _ => None,
+    }
 }
 
 pub fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bool {
     if !signature(worker, kind) { return false; }
     let Ok(Some(body)) = executable_body(project, worker) else { return false };
     let parameter = &worker.params[0].0;
-    let returns_bounded_i32 = |expr: &Expr| {
+    let returns_checked_i32 = |expr: &Expr| {
         let mut nodes = LEAF_EXPR_NODES;
-        bounded_int32(project, expr, parameter, LEAF_EXPR_DEPTH, &mut nodes).is_some()
+        checked_int32_leaf(project, expr, parameter, LEAF_EXPR_DEPTH, &mut nodes).is_some()
     };
     match body.instructions.as_ref() {
-        [ret] => matches!(&ret.op, Statement::Return(Some(expr)) if returns_bounded_i32(expr)),
+        [ret] => matches!(&ret.op, Statement::Return(Some(expr)) if returns_checked_i32(expr)),
         [fail, ret] => {
             let Statement::Evaluate(expr) = &fail.op else { return false };
             let Some(call) = project.resolutions.get(expr.id as usize)
                 .and_then(|res| Call::lower(expr, res)) else { return false };
             matches!((call.target, call.arguments()), (CallTarget::Builtin("Assert"), [arg])
                 if matches!(&arg.kind, ExprKind::Bool(false)))
-                && matches!(&ret.op, Statement::Return(Some(expr)) if returns_bounded_i32(expr))
+                && matches!(&ret.op, Statement::Return(Some(expr)) if returns_checked_i32(expr))
         }
         _ => false,
     }

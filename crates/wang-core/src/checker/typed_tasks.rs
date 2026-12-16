@@ -116,7 +116,7 @@ impl Checker {
         } else if !project.functions.get(&launch.worker)
             .is_some_and(|worker| crate::ir::typed_task_leaf(project, worker, launch.result))
         {
-            ("E_TYPED_TASK_LEAF", "typed worker must return a bounded pure int32 expression over its parameter without overflow, optionally after Assert(false)")
+            ("E_TYPED_TASK_LEAF", "typed worker must return a bounded pure int32 expression over its parameter, optionally after Assert(false)")
         } else {
             return Vec::new();
         };
@@ -178,14 +178,15 @@ mod tests {
             ("-1 - n".into(), true),
             ("(n * 0) + -(2 + 3)".into(), true),
             ("-2147483648".into(), true),
-            ("n + 1".into(), false),
-            ("-n".into(), false),
-            ("n * 2".into(), false),
-            ("(n + 1) * 0".into(), false),
-            ("2147483647 + 1".into(), false),
+            ("n + 1".into(), true),
+            ("-n".into(), true),
+            ("n * 2".into(), true),
+            ("((n + 1) * 3) - 4".into(), true),
+            ("2147483647 + 1".into(), true),
             ("12 / 3".into(), false), // even folded division is outside the contract
             ("n / n".into(), false),
             ("n as int32".into(), false),
+            ("((n as int64) + 1) as int32".into(), false),
             ("other(n)".into(), false),
             ("-(".repeat(8) + "1" + &")".repeat(8), false),
             (balanced_sum(4), true), // 31 AST nodes
