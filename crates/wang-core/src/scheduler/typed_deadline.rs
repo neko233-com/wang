@@ -280,10 +280,16 @@ impl DeadlineWorker {
                 if scheduler.state.pending.load(super::Ordering::SeqCst) != 0 {
                     return Err(ReactorRetireError::Active);
                 }
-                if scheduler.timers.get().is_some() || scheduler.local_io.get().is_some()
+                if scheduler.timers.get().is_some()
                     || pool.sender.is_none() || pool.threads.len() > 1
                     || pool.threads.first().is_some_and(|handle| handle.thread().id() == thread::current().id())
                 {
+                    return Err(ReactorRetireError::State);
+                }
+                // The separate local-IO service and its admission exist only
+                // in tests; never retire this focused owner around that service.
+                #[cfg(test)]
+                if scheduler.local_io.get().is_some() {
                     return Err(ReactorRetireError::State);
                 }
                 let sender = pool.sender.take();
