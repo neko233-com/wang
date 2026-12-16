@@ -407,3 +407,116 @@ root_sha256 = "{right_root}"
     drop(fixture);
     assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
 }
+
+#[test]
+#[ignore = "requires a separately provisioned empty local Win64 runner directory"]
+fn publish_one_pinned_partition_revision_without_replacing_parent_or_incumbent() {
+    use crate::project_shards::pack::{encode_resource_partition_index, ResourcePartition};
+    use crate::project_shards::pack::local::{
+        open_local_resource_partition_index, publish_local_resource_partition_revision,
+        read_local_resource_partition_range,
+    };
+    use std::io::{Seek, SeekFrom, Write};
+
+    let fixture = Fixture::open_with("WANG_TEST_RESOURCE_PARTITION_REVISION_DIR");
+    let (old, new, sibling, parent, sibling_receipt_key) = {
+        let mut writer = LocalPackStore::open(&fixture.root).unwrap();
+        let mut child = |group, asset, bytes: &[u8]| {
+            let fingerprint = [fp(asset, bytes)];
+            let pack = writer.prepare(NS, &[PackGroup { id: group, assets: &fingerprint }],
+                None, |_, _| Ok(Cursor::new(bytes))).unwrap();
+            fixture.remember_snapshot(&pack);
+            let receipt = writer.write_reuse_receipt(&pack.descriptor).unwrap();
+            fixture.remember_receipt(&receipt);
+            let object = pack.descriptor.objects().next().unwrap();
+            (ResourcePartition { id: group, first: asset, last: asset,
+                receipt_sha256: receipt.sha256, root_sha256: pack.descriptor.root().digest() },
+                object, receipt.key)
+        };
+        let (old, _, _) = child(LEFT, A, b"first");
+        let (new, new_payload, _) = child(LEFT, A, b"first!");
+        let (sibling, _, sibling_receipt_key) = child(RIGHT, B, b"peer");
+        let parent = encode_resource_partition_index(NS, &[old, sibling]).unwrap();
+        let leaf = writer.files.metadata(parent.bytes(), parent.sha256(), "parts").unwrap();
+        fixture.remember_verified(fixture.root.join(CATALOG).join(leaf), parent.sha256(),
+            parent.bytes().len() as u64);
+        (old, (new, new_payload), sibling, parent, sibling_receipt_key)
+    };
+    let (new, new_payload) = new;
+    let candidate = encode_resource_partition_index(NS, &[new, sibling]).unwrap();
+    let altered_sibling = encode_resource_partition_index(NS, &[new, ResourcePartition {
+        receipt_sha256: [0x75; 32], ..sibling
+    }]).unwrap();
+    let altered_interval = encode_resource_partition_index(NS, &[ResourcePartition {
+        last: [0x0c; 16], ..new
+    }, sibling]).unwrap();
+    let leaf = |pin| fixture.root.join(CATALOG).join(format!("{}.parts", hex::encode(pin)));
+    let publish = |parent, candidate, bytes: &[u8]| {
+        publish_local_resource_partition_revision(&fixture.root, NS, parent, LEFT, candidate, bytes)
+    };
+    let before = fixture.inventory();
+    assert!(publish([0x72; 32], candidate.sha256(), candidate.bytes()).is_err());
+    assert!(publish(parent.sha256(), [0x73; 32], candidate.bytes()).is_err());
+    let invalid_child = encode_resource_partition_index(NS, &[ResourcePartition {
+        root_sha256: old.root_sha256, ..new
+    }, sibling]).unwrap();
+    for invalid in [&altered_sibling, &altered_interval, &invalid_child] {
+        assert!(publish(parent.sha256(), invalid.sha256(), invalid.bytes()).is_err());
+        assert!(!leaf(invalid.sha256()).exists());
+    }
+    assert_eq!(fixture.inventory(), before);
+    assert!(!leaf(candidate.sha256()).exists());
+
+    // Prove neither the sibling receipt nor even the selected new payload
+    // can be read during publication. No unrelated bytes need to be copied.
+    let sibling_guard = file_options(0).read(true).open(fixture.root.join(&sibling_receipt_key)).unwrap();
+    let payload_guard = file_options(0).read(true).open(fixture.root.join(new_payload.key())).unwrap();
+    let published = publish(parent.sha256(), candidate.sha256(), candidate.bytes()).unwrap();
+    drop(payload_guard);
+    drop(sibling_guard);
+    let size = candidate.bytes().len() as u64;
+    assert_eq!(published.key, format!("catalog/{}.parts", hex::encode(candidate.sha256())));
+    assert_eq!(published.newly_published_index_bytes, size);
+    fixture.remember_verified(leaf(candidate.sha256()), candidate.sha256(), size);
+    assert_eq!(published.index.index().rows(), &[new, sibling]);
+    assert_eq!(fixture.inventory().1, before.1 + size);
+    assert!(fixture.inventory().1 <= 4096);
+    assert_eq!(publish(parent.sha256(), candidate.sha256(), candidate.bytes()).unwrap()
+        .newly_published_index_bytes, 0);
+    assert_eq!(open_local_resource_partition_index(&fixture.root, NS, candidate.sha256()).unwrap()
+        .bytes(), candidate.bytes());
+
+    let load = |pin, expected: &[u8]| {
+        let read = read_local_resource_partition_range(&fixture.root, NS, &hex::encode(pin),
+            &hex::encode(A), "0", &expected.len().to_string(), "6").unwrap();
+        assert_eq!(read.bytes.as_slice(), expected);
+    };
+    load(parent.sha256(), b"first");
+    load(candidate.sha256(), b"first!");
+
+    // Corrupt one byte in this fixture-owned incumbent: the original
+    // identity and wrong bytes must survive the explicit retry unchanged.
+    let candidate_path = leaf(candidate.sha256());
+    let candidate_id = fixture.files.borrow()[&candidate_path];
+    let mut conflicting = candidate.bytes().to_vec();
+    *conflicting.last_mut().unwrap() ^= 1;
+    {
+        let mut file = file_options(0).read(true).write(true).open(&candidate_path).unwrap();
+        assert_eq!(identify(&file, false).unwrap(), candidate_id);
+        file.seek(SeekFrom::Start(size - 1)).unwrap();
+        file.write_all(&conflicting[conflicting.len() - 1..]).unwrap();
+    }
+    let unchanged = fixture.inventory();
+    assert!(publish(parent.sha256(), candidate.sha256(), candidate.bytes()).is_err());
+    assert_eq!(verify(&candidate_path, candidate_id.volume,
+        ShardObject { digest: Sha256::digest(&conflicting).into(), len: size }).unwrap(), candidate_id);
+    assert_eq!(fixture.inventory(), unchanged);
+    let parent_path = leaf(parent.sha256());
+    let parent_id = fixture.files.borrow()[&parent_path];
+    assert_eq!(verify(&parent_path, parent_id.volume, ShardObject {
+        digest: parent.sha256(), len: parent.bytes().len() as u64
+    }).unwrap(), parent_id);
+    let installed = open_local_resource_partition_index(&fixture.root, NS, parent.sha256()).unwrap();
+    assert_eq!(installed.bytes(), parent.bytes());
+    assert_eq!(installed.index().rows(), &[old, sibling]);
+}

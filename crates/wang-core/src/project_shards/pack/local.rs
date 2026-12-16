@@ -362,8 +362,9 @@ impl LocalPackStore {
 
 mod partition_index;
 pub use partition_index::{
-    enroll_local_resource_partition_index, open_local_resource_partition_index, LocalPartitionIndex,
-    ResourcePartitionEnrollment, MAX_RESOURCE_PARTITION_PLAN_BYTES,
+    enroll_local_resource_partition_index, open_local_resource_partition_index,
+    publish_local_resource_partition_revision, LocalPartitionIndex, ResourcePartitionEnrollment,
+    MAX_RESOURCE_PARTITION_PLAN_BYTES,
 };
 
 mod product;

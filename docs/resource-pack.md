@@ -138,6 +138,26 @@ no new top index but may leave newly sealed unreachable child files.
 There is no active pointer, GC, first-enrollment API, rebalancing, CLI or
 crash-atomic publication.
 
+## Publish one pinned partition revision (Rust, Windows x64 MSVC)
+
+After preparing a candidate, call `publish_local_resource_partition_revision`
+with the separately retained digests of the installed parent and the exact
+canonical candidate bytes, the namespace and one explicit partition ID.
+Publication holds the pinned parent open under the local writer lease. The
+candidate must have the same ordered rows, stable IDs and reserved intervals;
+only the selected child's receipt and root digests may differ. The selected
+prior and candidate pins are checked against their receipt/root metadata and
+asset bounds. Sibling rows are unchanged and their files are not opened. No
+shard payload is scanned by publication.
+
+A successful call adds only `catalog/<candidate-sha256>.parts` by content
+digest, reads it back, and returns its key and logical bytes newly added.
+Reusing an exact existing candidate adds zero bytes. A conflicting file at
+the candidate key is never replaced. The parent remains independently readable
+by its own digest. This is not activation, a current-pointer update, rollback
+or crash/power-loss recovery, and it has no CLI. A final readback failure can
+leave an unreachable newly added candidate rather than removing it.
+
 ## Enroll a local partition index (Windows x64 MSVC)
 
     wang resource-partition-index --source-root C:\Game\Inputs --store C:\Game\ResourceStore --plan partitions.toml --plan-sha256 <independent-plan-SHA256> --namespace studio.game
