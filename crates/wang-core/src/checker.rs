@@ -1,5 +1,8 @@
 mod async_view;
 mod typed_tasks;
+
+// A stock serial proof owns a bounded list of sites, never a pool per site.
+pub(crate) const MAX_STOCK_TYPED_PAIRS: usize = 8;
 mod task_capture_literals;
 mod definite_return;
 mod extensions;
@@ -464,7 +467,7 @@ pub struct CheckedProject {
     // The profile travels with every Arc or cloned checked snapshot.
     hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
-    typed_task_prior: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
+    typed_task_prior: Vec<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     typed_task_join: Option<(ExprId, crate::ir::CheckedTypedAwait)>,
     typed_record_worker: Option<String>,
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
@@ -519,7 +522,13 @@ impl CheckedProject {
         self.typed_task_sources.is_some()
     }
 
-    pub(crate) fn uses_serial_typed_pair(&self) -> bool { self.typed_task_prior.is_some() }
+    pub(crate) fn uses_serial_typed_pair(&self) -> bool { !self.typed_task_prior.is_empty() }
+
+    pub(crate) fn typed_task_pairs(&self)
+        -> impl Iterator<Item = &(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>
+    {
+        self.typed_task_prior.iter().chain(&self.typed_task_sources)
+    }
 
     pub(crate) fn typed_helper_key(&self) -> Option<&str> {
         let (launch, _) = self.typed_task_sources.as_ref()?;
@@ -528,7 +537,7 @@ impl CheckedProject {
     }
 
     pub fn typed_task_launch(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedLaunch> {
-        self.typed_task_prior.iter().chain(&self.typed_task_sources)
+        self.typed_task_pairs()
             .map(|(launch, _)| launch).find(|launch| launch.binds(self, expr))
     }
 
@@ -543,7 +552,7 @@ impl CheckedProject {
             wait.launch == launch.site && wait.result == launch.result && wait.record_key == launch.record_key
                 && wait.owner_entry == launch.owner_entry && wait.binds(self, expr)
         };
-        self.typed_task_prior.iter().chain(&self.typed_task_sources)
+        self.typed_task_pairs()
             .find_map(|(launch, wait)| bind(launch, wait).then_some(wait))
             .or_else(|| {
                 let (launch, _) = self.typed_task_sources.as_ref()?;

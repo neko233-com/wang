@@ -1,4 +1,4 @@
-//! A single direct lexical launch/await pair. Neither a Wang Value nor a
+//! One direct lexical launch/await pair at a time. Neither a Wang Value nor a
 //! process-wide handle carries the observer. Worker VMs only get load access.
 use super::*;
 use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
@@ -72,9 +72,9 @@ impl Sites {
 pub(super) struct Grant {
     program: Arc<CheckedProject>,
     sites: Option<Sites>,
-    next: Option<Sites>,
+    remaining: std::collections::VecDeque<Sites>,
     serial: bool,
-    second_scheduler: Option<u64>,
+    serial_scheduler: Option<u64>,
     helper: Option<HelperPhase>,
     phase: Phase,
     deadline: Option<DeadlineRunState>,
@@ -113,20 +113,24 @@ impl Grant {
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
         let shape = Self::prove_ordinary_root(program)?;
         let owner = RootThread::capture()?;
-        let (first, next, serial, helper) = match shape {
-            CheckedRootTasks::Single(site) => (Sites::new(&site, owner), None, false, None),
-            CheckedRootTasks::Serial([first, next]) =>
-                (Sites::new(&first, owner), Some(Sites::new(&next, owner)), true, None),
+        let mut remaining = std::collections::VecDeque::new();
+        let (first, serial, helper) = match shape {
+            CheckedRootTasks::Single(site) => (Sites::new(&site, owner), false, None),
+            CheckedRootTasks::Serial(sequence) => {
+                let (first, tail) = sequence.split_first()?;
+                remaining.extend(tail.iter().map(|site| Sites::new(site, owner)));
+                (Sites::new(first, owner), true, None)
+            }
             CheckedRootTasks::Helper(call) =>
-                (Sites::new(&call.handoff, owner), None, false, Some(HelperPhase::Ready)),
+                (Sites::new(&call.handoff, owner), false, Some(HelperPhase::Ready)),
             CheckedRootTasks::Join([yes, no]) => {
                 let mut sites = Sites::new(&yes, owner);
                 sites.alternative = Some(no.wait().clone());
-                (sites, None, false, None)
+                (sites, false, None)
             }
         };
         Some(Self {
-            program: program.clone(), sites: Some(first), next, serial, second_scheduler: None, helper,
+            program: program.clone(), sites: Some(first), remaining, serial, serial_scheduler: None, helper,
             phase: Phase::Ready, deadline: None,
         })
     }
@@ -147,7 +151,7 @@ impl Grant {
         let root = RootThread::capture()?;
         Some(Self {
             program: program.clone(), sites: Some(Sites::new(&proved, root)),
-            next: None, serial: false, second_scheduler: None, helper: None,
+            remaining: Default::default(), serial: false, serial_scheduler: None, helper: None,
             phase: Phase::Ready,
             deadline: Some(DeadlineRunState {
                 root, observe_budget, close: None,
@@ -236,7 +240,7 @@ impl Vm<crate::host::StdHost> {
             || self.ordinary_owner.is_none() || !program.globals.is_empty()
             || !program.uses_typed_tasks() { return Err(()); }
         self.typed_task = Some(Grant {
-            program: program.clone(), sites: None, next: None, serial: false, second_scheduler: None, helper: None, phase: Phase::Leaf,
+            program: program.clone(), sites: None, remaining: Default::default(), serial: false, serial_scheduler: None, helper: None, phase: Phase::Leaf,
             deadline: None,
         });
         self.load(program, false).map_err(|_| ())
@@ -280,7 +284,7 @@ impl<H: Host> Vm<H> {
         let expected_wait = std::iter::once(&sites.wait).chain(&sites.alternative)
             .find(|wait| wait.site == init.id);
         let joined = sites.alternative.is_some();
-        let second_scheduler = grant.second_scheduler;
+        let serial_scheduler = grant.serial_scheduler;
         if init.id != launch && expected_wait.is_none() { return Ok(false); }
         let fail = |code: &'static str| RuntimeError::new(module, init.span,
             format!("typed task binding failed: {code}")).with_code(code);
@@ -298,7 +302,7 @@ impl<H: Host> Vm<H> {
             || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
         { return Err(fail("E_TYPED_TASK_OWNER")); }
         if init.id == launch {
-            let valid_owner = match (second_scheduler, &self.scheduler) {
+            let valid_owner = match (serial_scheduler, &self.scheduler) {
                 (None, None) => true,
                 (Some(id), Some(binding @ SchedulerBinding::Owned(_))) => binding.queue().identity() == id,
                 _ => false,
@@ -328,9 +332,9 @@ impl<H: Host> Vm<H> {
                 _ => return Err(state()),
             };
             let reservation = self.ordinary_owner.as_ref().and_then(|o| o.reserve()).ok_or_else(admission)?;
-            // One finite leaf at a time. A reached second launch uses the
-            // exact original owned pool, after its first body/packet retired.
-            if second_scheduler.is_none() {
+            // Every subsequent launch reuses the original owned pool
+            // after its predecessor's body and packet retired.
+            if serial_scheduler.is_none() {
                 let pool = OwnedScheduler::new(1, self.fs_grants.clone());
                 self.scheduler = Some(SchedulerBinding::Owned(pool));
             }
@@ -442,9 +446,9 @@ impl<H: Host> Vm<H> {
             scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), value);
             // Only a successful exact retired packet permits the next
             // pair. Timeout/cancel/failure return with Consumed and no offer.
-            if let Some(next) = grant.next.take() {
+            if let Some(next) = grant.remaining.pop_front() {
                 grant.sites = Some(next);
-                grant.second_scheduler = Some(scheduler);
+                let _ = grant.serial_scheduler.get_or_insert(scheduler);
                 grant.phase = Phase::Ready;
             }
         }

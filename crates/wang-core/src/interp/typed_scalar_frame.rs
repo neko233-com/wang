@@ -370,6 +370,9 @@ mod tests {
             if (observed >= bias) { let merged: int32 = observed + carried; return merged - bias; }\n\
             else { return bias + carried; }";
         let serial = "let first: int32 = await ticket; let second: Task<int32> = Task.Launch(worker, first); let next: int32 = await second; Assert(next == 2147483647); return carried;";
+        let chain = "let a: int32 = await ticket; let t2: Task<int32> = Task.Launch(worker, a); \
+            let b: int32 = await t2; let t3: Task<int32> = Task.Launch(worker, b); let c: int32 = await t3; return c;";
+        let increment = ("int32", "1", "int32", "n + 1");
         let old = ("int32", "2147483647", "int32", "n");
         let wide = ("int64", "9007199254740993", "int32", "41");
         let adjacent_wide = ("int64", "9007199254740992", "int32", "41");
@@ -398,6 +401,8 @@ mod tests {
             ("split_min", "let", "", split_min, 1, Ok(81), result_min),
             ("split_wide_failed", "let", "Assert(false);", split_wide, 1, Err("E_TYPED_TASK_FAILED"), result_above_f64),
             ("serial_ok", "let", "", serial, 0, Ok(1), old),
+            ("serial_chain", "let", "", chain, 0, Ok(4), increment),
+            ("serial_failed_middle", "let", "Assert(n == 1);", chain, 0, Err("E_TYPED_TASK_FAILED"), increment),
             ("serial_failed_first", "let", "Assert(false);", serial, 0, Err("E_TYPED_TASK_FAILED"), old),
             ("join_true", "let", "", "", 0, Ok(19), old),
             ("join_false", "let", "", "", 0, Ok(29), old),
@@ -527,7 +532,8 @@ mod tests {
                 })
             });
             assert_eq!(offers, match name {
-                "serial_ok" => 2,
+                "serial_chain" => 3,
+                "serial_ok" | "serial_failed_middle" => 2,
                 "serial_failed_first" | "text_same" | "text_distinct"
                 | "join_true" | "join_false" | "join_worker_failed" | "record_ok" | "record_failed" => 1,
                 _ => 0,

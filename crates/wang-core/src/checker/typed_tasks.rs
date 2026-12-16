@@ -6,7 +6,7 @@ use crate::ir::{CheckedTypedAwait, CheckedTypedLaunch, TypedTaskKind};
 pub(super) struct Sites {
     pub(super) launch: Option<CheckedTypedLaunch>,
     pub(super) wait: Option<CheckedTypedAwait>,
-    pub(super) prior: Option<(CheckedTypedLaunch, CheckedTypedAwait)>,
+    pub(super) prior: Vec<(CheckedTypedLaunch, CheckedTypedAwait)>,
     pub(super) join: Option<(ExprId, CheckedTypedAwait)>,
     checking_arm: Option<ExprId>,
     pub(super) helper: Option<String>,
@@ -127,7 +127,7 @@ impl Checker {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             if self.profile != ExecutorProfile::FreshSourceTypedDeadline || !self.typed_tasks.in_entry
-                || self.scopes.len() != 2 || self.typed_tasks.helper.is_some() || self.typed_tasks.prior.is_some()
+                || self.scopes.len() != 2 || self.typed_tasks.helper.is_some() || !self.typed_tasks.prior.is_empty()
                 || self.typed_tasks.wait.is_some() || self.typed_tasks.join.is_some()
                 || !self.typed_tasks.launch.as_ref().is_some_and(|launch| launch.result == TypedTaskKind::Int32)
             { return false; }
@@ -216,8 +216,13 @@ impl Checker {
         let allow_serial = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let allow_serial = false;
+        if serial && allow_serial && self.typed_tasks.prior.len() + 1 >= MAX_STOCK_TYPED_PAIRS {
+            self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
+                format!("stock main admits at most {MAX_STOCK_TYPED_PAIRS} serial typed pairs"));
+            return;
+        }
         if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable
-            || (serial && (!allow_serial || self.typed_tasks.helper.is_some() || self.typed_tasks.prior.is_some()
+            || (serial && (!allow_serial || self.typed_tasks.helper.is_some()
                 || self.typed_tasks.wait.is_none() || self.typed_tasks.join.is_some()
                 || self.typed_tasks.ticket.as_deref() == Some(name)))
         {
@@ -319,7 +324,9 @@ impl Checker {
 
         self.typed_tasks.span = target.span;
         if serial {
-            self.typed_tasks.prior = self.typed_tasks.launch.take().zip(self.typed_tasks.wait.take());
+            let finished = self.typed_tasks.launch.take().zip(self.typed_tasks.wait.take())
+                .expect("serial admission requires a complete previous pair");
+            self.typed_tasks.prior.push(finished);
         }
         self.typed_tasks.ticket = Some(name.to_owned());
         self.typed_tasks.launch = Some(site);
@@ -328,7 +335,7 @@ impl Checker {
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(super) fn checked_deadline_producer(&self, project: &CheckedProject) -> Option<ExprId> {
-        if !self.profile.admits_checked_deadline() || self.typed_tasks.prior.is_some()
+        if !self.profile.admits_checked_deadline() || !self.typed_tasks.prior.is_empty()
             || project.typed_helper_key().is_some() || self.typed_tasks.join.is_some() {
             return None;
         }
@@ -353,7 +360,7 @@ impl Checker {
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "both checked branch arms must consume the same original typed task")];
         }
-        if let Some((prior, _)) = &self.typed_tasks.prior {
+        for (prior, _) in &self.typed_tasks.prior {
             if !project.functions.get(&prior.worker)
                 .is_some_and(|worker| crate::ir::typed_task_leaf(project, worker, prior.result))
             {
@@ -601,10 +608,25 @@ mod tests {
         let project = checked(base.into(), stock).unwrap();
         let main = &project.functions[&project.main_key().unwrap()];
         assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
-            Some(crate::ir::CheckedRootTasks::Serial([first, second]))
-                if first.wait().launch == first.launch().site
-                    && second.wait().launch == second.launch().site
-                    && first.wait().site < second.launch().site));
+            Some(crate::ir::CheckedRootTasks::Serial(sites))
+                if sites.len() == 2 && sites.iter().all(|s| s.wait().launch == s.launch().site)
+                    && sites[0].wait().site < sites[1].launch().site));
+        let mut chain = String::new();
+        for i in 0..=MAX_STOCK_TYPED_PAIRS {
+            chain.push_str(&format!("let t{i}: Task<int32> = Task.Launch(work, {i}); let a{i}: int32 = await t{i};"));
+            if i + 1 < MAX_STOCK_TYPED_PAIRS { continue; }
+            let source = format!("async fn work(n: int32) -> int32 {{ return n; }} fn main() -> int32 {{ {chain} return a{i}; }}");
+            assert!(source.len() < 1024);
+            if i == MAX_STOCK_TYPED_PAIRS {
+                assert!(checked(source, stock).unwrap_err().iter()
+                    .any(|d| d.code.as_deref() == Some("E_TYPED_TASK_CONTEXT")));
+            } else {
+                let full = checked(source, stock).unwrap();
+                let entry = &full.functions[&full.main_key().unwrap()];
+                assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&full, entry),
+                    Some(crate::ir::CheckedRootTasks::Serial(sites)) if sites.len() == MAX_STOCK_TYPED_PAIRS));
+            }
+        }
         for lower in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
         {
