@@ -12,6 +12,8 @@
 
 **W155（Foshan / Windows x64）：** [局部验收记录](docs/windows-w155-validation.md)。414 字节源文件覆盖普通客户端首包与状态保留热更；发布者验签独立测试通过，未接入加载器；分片偏移使用内存模拟至 2 TiB；8 MiB 夹具限额和退出清理已实测。D07、D08 未整体勾选。
 
+**W156（Foshan / Windows x64）：** [局部验收记录](docs/windows-w156-validation.md)。Rust App 所有者的签名首包、拒绝错误候选和保留热更状态，以及可选原生私有 COFF 符号改名，均通过局部验证；未签收加密客户端分发、CLI、已链接 PE 或其他平台。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
