@@ -7,6 +7,9 @@
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod local;
 
+mod receipt;
+pub use receipt::{encode_reuse_receipt, open_reuse_receipt, ReuseReceipt, MAX_PACK_RECEIPT_BYTES};
+
 use super::catalog::{encode_pack_catalog, AssetId};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io::{self, Read, Write}};
