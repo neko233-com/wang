@@ -88,6 +88,7 @@ static int resolve(HMODULE dll, Api* api) {
 
 static int admitted_path(const wchar_t* path) {
     wchar_t canonical[MAX_PATH];
+    const DWORD capacity = (DWORD)(sizeof(canonical) / sizeof(canonical[0]));
     const wchar_t* leaf;
     DWORD len, attr;
     if (wcslen(path) < 4 || !((path[0] >= L'A' && path[0] <= L'Z') ||
@@ -95,8 +96,8 @@ static int admitted_path(const wchar_t* path) {
         path[1] != L':' || path[2] != L'\\' || wcschr(path + 2, L':'))
         return 0;
     wchar_t root[] = {path[0], L':', L'\\', L'\0'};
-    len = GetFullPathNameW(path, (DWORD)_countof(canonical), canonical, NULL);
-    if (!len || len >= _countof(canonical) || _wcsicmp(path, canonical) != 0 ||
+    len = GetFullPathNameW(path, capacity, canonical, NULL);
+    if (!len || len >= capacity || _wcsicmp(path, canonical) != 0 ||
         GetDriveTypeW(root) != DRIVE_FIXED)
         return 0;
     leaf = wcsrchr(canonical, L'\\');
@@ -108,6 +109,7 @@ static int admitted_path(const wchar_t* path) {
 static int cycle(const wchar_t* path, Probe* probe, unsigned round) {
     HMODULE dll = NULL;
     wchar_t actual[MAX_PATH];
+    const DWORD capacity = (DWORD)(sizeof(actual) / sizeof(actual[0]));
     DWORD actual_len;
     Api api = {0};
     WangConfig cfg = {0};
@@ -125,8 +127,8 @@ static int cycle(const wchar_t* path, Probe* probe, unsigned round) {
     CHECK(GetModuleHandleW(path) == NULL);
     dll = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     CHECK(dll != NULL);
-    actual_len = GetModuleFileNameW(dll, actual, (DWORD)_countof(actual));
-    CHECK(actual_len && actual_len < _countof(actual) && _wcsicmp(actual, path) == 0);
+    actual_len = GetModuleFileNameW(dll, actual, capacity);
+    CHECK(actual_len && actual_len < capacity && _wcsicmp(actual, path) == 0);
     CHECK(GetModuleHandleW(path) == dll && resolve(dll, &api));
 
     cfg.single_thread = 1;
