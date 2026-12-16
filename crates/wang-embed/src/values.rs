@@ -5,7 +5,7 @@ use std::ffi::c_char;
 use wang_core::types::{FloatTy, Type};
 use wang_core::value::Value;
 
-use crate::abi::{WangStatus, WangValue, WangValueKind};
+use crate::abi::{sized_input_fits, WangStatus, WangValue, WangValueKind};
 
 // VM resources may share Value::Obj storage with classes. Their reserved
 // keys never identify ABI objects, including when a container or any erased
@@ -168,8 +168,11 @@ pub fn abi_to_value(value: &WangValue) -> Result<Value, WangStatus> {
         k if k == WangValueKind::UInt as i32 => Ok(Value::UInt(value.u)),
         k if k == WangValueKind::Float as i32 => Ok(Value::Float(value.f)),
         k if k == WangValueKind::Str as i32 => {
-            if value.s.is_null() {
+            if value.s.is_null() || value.s_len == 0 {
                 return Ok(Value::str(""));
+            }
+            if !sized_input_fits::<u8>(value.s as usize, value.s_len) {
+                return Err(WangStatus::Invalid);
             }
             let bytes =
                 unsafe { std::slice::from_raw_parts(value.s as *const u8, value.s_len) };

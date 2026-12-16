@@ -6,6 +6,16 @@
 //! text is borrowed until the next call on the same engine handle.
 
 use std::ffi::c_void;
+use std::mem::{align_of, size_of};
+
+/// Check the representable layout only. Callers still own the contract that
+/// a non-null input points into one readable allocation for the entire view.
+pub(crate) fn sized_input_fits<T>(address: usize, count: usize) -> bool {
+    address % align_of::<T>() == 0
+        && count.checked_mul(size_of::<T>()).is_some_and(|bytes| {
+            bytes <= isize::MAX as usize && address.checked_add(bytes).is_some()
+        })
+}
 
 /// Bumped on any incompatible ABI change. 1 = first stable embedding ABI.
 pub const WANG_EMBED_ABI_VERSION: u32 = 1;
