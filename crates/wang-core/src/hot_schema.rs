@@ -14,6 +14,7 @@ mod function;
 mod handle;
 mod identity;
 mod interface_state;
+mod pod_state;
 pub(crate) use interface_state::InterfaceState;
 
 const SCHEMA: &str = "WangSchema";
