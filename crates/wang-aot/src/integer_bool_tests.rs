@@ -1,6 +1,6 @@
 //! Win64 CLIF evidence from checked source; does not launch a program.
 use super::*;
-use cranelift_codegen::ir::{Function, InstructionData, Opcode};
+use cranelift_codegen::ir::{Function, InstructionData, Opcode, ValueDef};
 
 fn lower(source: &str, name: &str) -> Result<Function, String> {
     let build = crate::tests::in_memory_build(source);
@@ -34,14 +34,26 @@ fn integer_bool_lowering_uses_checked_nonzero_not_raw_slot_narrowing() {
     for name in ["from_signed", "from_unsigned"] {
         let function = lower(source, name).unwrap();
         assert_eq!(function.signature.returns[0].value_type, types::I8);
-        let comparisons = function.layout.blocks()
-            .flat_map(|b| function.layout.block_insts(b))
-            .filter(|&i| matches!(&function.dfg.insts[i], InstructionData::IntCompareImm { opcode, cond, imm, .. }
-                if *opcode == Opcode::IcmpImm && *cond == IntCC::NotEqual && imm.bits() == 0))
-            .collect::<Vec<_>>();
-        assert_eq!(comparisons.len(), 1, "{function}");
-        let input = function.dfg.inst_args(comparisons[0])[0];
-        assert_eq!(function.dfg.value_type(input), types::I64, "{function}");
+        // Follow the returned value, not any incidental cancellation-gate
+        // compare. This Cranelift uses icmp with a separate zero iconst.
+        let returned = function.layout.blocks()
+            .flat_map(|block| function.layout.block_insts(block))
+            .filter(|&inst| function.dfg.insts[inst].opcode() == Opcode::Return)
+            .filter_map(|inst| {
+                let &[value] = function.dfg.inst_args(inst) else { return None; };
+                let value = function.dfg.resolve_aliases(value);
+                let ValueDef::Result(compare, _) = function.dfg.value_def(value) else { return None; };
+                let InstructionData::IntCompare { opcode: Opcode::Icmp, cond: IntCC::NotEqual, args } =
+                    &function.dfg.insts[compare] else { return None; };
+                Some((value, args[0], args[1]))
+            }).collect::<Vec<_>>();
+        let [(result, input, zero)] = returned.as_slice() else { panic!("{function}"); };
+        assert_eq!(function.dfg.value_type(*result), types::I8, "{function}");
+        assert_eq!(function.dfg.value_type(*input), types::I64, "{function}");
+        let ValueDef::Result(zero, _) = function.dfg.value_def(function.dfg.resolve_aliases(*zero))
+            else { panic!("{function}"); };
+        assert!(matches!(&function.dfg.insts[zero],
+            InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } if imm.bits() == 0), "{function}");
     }
 }
 
