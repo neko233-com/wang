@@ -152,10 +152,14 @@ impl Owner {
                 std::sync::TryLockError::Poisoned(_) => ReactorRetireError::Poisoned,
                 std::sync::TryLockError::WouldBlock => ReactorRetireError::Active,
             })?;
-            if !matches!(state.phase, Phase::Terminal(_)) || state.timer == TimerDebt::Offered {
-                return Err(ReactorRetireError::Active);
-            }
-            state.timer
+            (matches!(state.phase, Phase::Terminal(_)) && state.timer != TimerDebt::Offered)
+                .then_some(state.timer)
+        };
+        let Some(debt) = debt else {
+            // Failed timer delivery can make terminal/receipt unreachable.
+            // Do not mistake the still-outstanding ledger for a live OS
+            // worker, or use abnormal inspection to retire a healthy one.
+            return self.timer.observe_failed_exit();
         };
         let physical = self.timer.retire_idle_until(until)?;
         match (debt, physical) {

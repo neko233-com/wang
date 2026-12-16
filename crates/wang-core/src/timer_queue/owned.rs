@@ -32,7 +32,21 @@ pub(crate) enum ReactorRetireError {
     Poisoned,
     WaitFailed(u32),
     Unsupported,
-    Panicked(ThreadId),
+    Panicked { reactor: ThreadId, debt: ReactorDebt },
+    AbnormalExit { reactor: ThreadId, debt: ReactorDebt },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ReactorDebt {
+    pub(crate) active: usize,
+    pub(crate) queued: usize,
+    pub(crate) logical_running: bool,
+}
+
+impl ReactorDebt {
+    fn is_quiet(self) -> bool {
+        self.active == 0 && self.queued == 0 && !self.logical_running
+    }
 }
 
 impl<T> Clone for TimerAdmission<T> {
@@ -93,37 +107,73 @@ impl<T: DeadlineTicket> OwnedTimer<T> {
         &mut self,
         until: Instant,
     ) -> Result<ReactorRetirement, ReactorRetireError> {
+        self.retire(until, true)
+    }
+
+    /// A live task/receipt is normally a refusal, but its reactor can
+    /// already have died before releasing that debt. Only report and settle
+    /// a physically proven abnormal exit here; never retire a healthy idle
+    /// service before the root has separately proved its logical custody.
+    pub(crate) fn observe_failed_exit(
+        &mut self,
+    ) -> Result<ReactorRetirement, ReactorRetireError> {
+        self.retire(Instant::now(), false)
+    }
+
+    fn retire(
+        &mut self,
+        until: Instant,
+        allow_natural: bool,
+    ) -> Result<ReactorRetirement, ReactorRetireError> {
         if let Some(settled) = self.settled {
-            return settled;
+            return if !allow_natural && settled.is_ok() {
+                Err(ReactorRetireError::Active)
+            } else {
+                settled
+            };
         }
-        // Do not take an unbounded mutex or Condvar reacquisition. The
-        // logical-idle notification also precedes actual OS thread exit.
-        let original = loop {
+        // No unbounded mutex or Condvar reacquisition. Logical idle can
+        // precede OS exit; a panic can precede the logical-idle transition.
+        let (original, debt) = loop {
             match self.queue.state.try_lock() {
                 Ok(mut state) => {
                     if state.admission == Admission::Ordinary {
                         return Err(ReactorRetireError::State);
                     }
-                    if state.active != 0 || state.deadlines.next().is_some() {
+                    let debt = ReactorDebt {
+                        active: state.active,
+                        queued: state.deadlines.queue.len(),
+                        logical_running: state.running,
+                    };
+                    if !allow_natural && debt.is_quiet() {
                         return Err(ReactorRetireError::Active);
                     }
-                    state.admission = Admission::OwnedSealed;
                     match state.thread.as_ref() {
-                        None if state.running => return Err(ReactorRetireError::State),
+                        None if !debt.is_quiet() => return Err(ReactorRetireError::State),
                         None => {
+                            state.admission = Admission::OwnedSealed;
                             self.settled = Some(Ok(ReactorRetirement::NeverStarted));
                             return Ok(ReactorRetirement::NeverStarted);
                         }
                         Some(handle) if physically_exited(handle)? => {
-                            if state.running {
-                                return Err(ReactorRetireError::State);
-                            }
-                            break state.thread.take().ok_or(ReactorRetireError::State)?;
+                            state.admission = Admission::OwnedSealed;
+                            let original = state.thread.take().ok_or(ReactorRetireError::State)?;
+                            break (original, debt);
                         }
-                        Some(_) => {}
+                        Some(_) if debt.active != 0 || debt.queued != 0 || !allow_natural => {
+                            return Err(ReactorRetireError::Active);
+                        }
+                        Some(_) => {
+                            // Proven service-idle tail, not active work. Keep
+                            // this exact handle sealed across a timed-out wait.
+                            state.admission = Admission::OwnedSealed;
+                        }
                     }
                 }
                 Err(TryLockError::Poisoned(_)) => return Err(ReactorRetireError::Poisoned),
+                Err(TryLockError::WouldBlock) if !allow_natural => {
+                    return Err(ReactorRetireError::Active);
+                }
                 Err(TryLockError::WouldBlock) => {}
             }
             let left = until.saturating_duration_since(Instant::now());
@@ -132,12 +182,14 @@ impl<T: DeadlineTicket> OwnedTimer<T> {
             }
             thread::sleep(left.min(Duration::from_millis(1)));
         };
-        // Only the service owner can take this handle, and the OS already
-        // signalled the underlying thread. Join outside the service mutex.
-        let id = original.thread().id();
+        // The original handle was physically signalled, and only this owner
+        // could take it. Preserve the debt even after the one OS join; root
+        // retirement must not reinterpret a failed reactor as natural.
+        let reactor = original.thread().id();
         let settled = match original.join() {
-            Ok(()) => Ok(ReactorRetirement::Joined(id)),
-            Err(_) => Err(ReactorRetireError::Panicked(id)),
+            Ok(()) if debt.is_quiet() => Ok(ReactorRetirement::Joined(reactor)),
+            Ok(()) => Err(ReactorRetireError::AbnormalExit { reactor, debt }),
+            Err(_) => Err(ReactorRetireError::Panicked { reactor, debt }),
         };
         self.settled = Some(settled);
         settled
@@ -276,5 +328,77 @@ mod tests {
         let (mut unused, admission) = OwnedTimer::new();
         assert_eq!(unused.retire_idle_until(Instant::now()), Ok(ReactorRetirement::NeverStarted));
         assert_refused(&admission, 4);
+    }
+
+    #[derive(Debug)]
+    #[cfg(panic = "unwind")]
+    struct PanicTicket {
+        entered: Sender<ThreadId>,
+        panic_now: Receiver<()>,
+    }
+
+    #[cfg(panic = "unwind")]
+    impl DeadlineTicket for PanicTicket {
+        type Retirement = ();
+
+        fn cancelled(&self) -> bool {
+            false
+        }
+
+        fn finish(self) -> Option<Self::Retirement> {
+            self.entered.send(thread::current().id()).unwrap();
+            self.panic_now.recv_timeout(BOUND).unwrap();
+            panic!("fixture: panic before service active decrement");
+        }
+    }
+
+    #[test]
+    #[cfg(panic = "unwind")]
+    fn owned_timer_joins_panicked_original_with_unretired_service_debt() {
+        let (mut owner, admission) = OwnedTimer::new();
+        let (entered, seen) = mpsc::channel();
+        let (panic_tx, panic_now) = mpsc::channel();
+        admission.register(Instant::now(), PanicTicket { entered, panic_now }).unwrap();
+        let original = seen.recv_timeout(BOUND).unwrap();
+        assert_ne!(original, thread::current().id());
+        assert_eq!(owner.retire_idle_until(Instant::now()), Err(ReactorRetireError::Active));
+        assert_eq!(owner.observe_failed_exit(), Err(ReactorRetireError::Active));
+        {
+            let state = owner.queue.state.lock().unwrap();
+            assert_eq!(state.admission, Admission::OwnedUsed);
+            assert_eq!(state.thread.as_ref().unwrap().thread().id(), original);
+        }
+        panic_tx.send(()).unwrap();
+        let expected = Err(ReactorRetireError::Panicked {
+            reactor: original,
+            debt: ReactorDebt { active: 1, queued: 0, logical_running: true },
+        });
+        let until = Instant::now() + BOUND;
+        loop {
+            let outcome = owner.observe_failed_exit();
+            if outcome != Err(ReactorRetireError::Active) {
+                assert_eq!(outcome, expected);
+                break;
+            }
+            assert!(Instant::now() < until, "physical panic retirement never arrived");
+            thread::sleep(Duration::from_millis(1));
+        }
+        {
+            // Physical custody has been settled; abnormal service debt has
+            // not silently been converted to idle or advertised as clean.
+            let state = owner.queue.state.lock().unwrap();
+            assert_eq!(state.active, 1);
+            assert!(state.running);
+            assert_eq!(state.admission, Admission::OwnedSealed);
+            assert!(state.thread.is_none());
+        }
+        assert_eq!(owner.retire_idle_until(Instant::now()), expected);
+        let (unexpected, _) = mpsc::channel();
+        let (_, never) = mpsc::channel();
+        let refusal = admission.register(
+            Instant::now(),
+            PanicTicket { entered: unexpected, panic_now: never },
+        );
+        assert!(matches!(refusal, Err((_, DeadlineFailure::ServiceUnavailable))));
     }
 }
