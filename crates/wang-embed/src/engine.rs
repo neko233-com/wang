@@ -156,11 +156,13 @@ impl WangEngine {
                 "runtime resource signatures are not part of the embedding ABI");
             return WangStatus::UnsupportedValue;
         }
-        // A requested byte buffer has no ABI v1 value carrier. Refuse before
-        // installing the candidate or performing its initializer/main effects.
-        // A null output still explicitly discards the value, as before.
+        // A requested buffer or view has no ABI v1 value carrier. Refuse
+        // before installing the candidate or running initializer/main effects.
+        // A null output still explicitly discards the value.
         if !out.is_null()
-            && main.is_some_and(|function| matches!(&function.ret, wang_core::types::Type::Bytes))
+            && main.is_some_and(|function| matches!(
+                &function.ret, wang_core::types::Type::Bytes | wang_core::types::Type::MemView
+            ))
         {
             return WangStatus::UnsupportedValue;
         }
@@ -403,6 +405,11 @@ impl WangEngine {
         // run an effectful body or native callback before that admission.
         if out.is_null() {
             return WangStatus::Null;
+        }
+        // An exact view result cannot be exported. Keep the call's existing
+        // lookup, argument and null-output errors ahead of this refusal.
+        if matches!(&function.ret, wang_core::types::Type::MemView) {
+            return WangStatus::UnsupportedValue;
         }
         match self.vm.run_function(module_id, func, values) {
             Ok(value) => self.write_out(out, &value),
