@@ -1,4 +1,5 @@
 mod async_view;
+mod typed_tasks;
 mod definite_return;
 mod extensions;
 mod initialization;
@@ -459,6 +460,7 @@ impl ArcTaskHandoffSite {
 
 #[derive(Clone, Debug)]
 pub struct CheckedProject {
+    typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, CheckedTaskLeafSite>,
     checked_task_leaf_frames: std::collections::BTreeSet<String>,
@@ -491,6 +493,20 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    pub fn uses_typed_tasks(&self) -> bool {
+        self.typed_task_sources.is_some()
+    }
+
+    pub fn typed_task_launch(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedLaunch> {
+        let (launch, _) = self.typed_task_sources.as_ref()?;
+        launch.binds(self, expr).then_some(launch)
+    }
+
+    pub fn typed_task_await(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedAwait> {
+        let (launch, wait) = self.typed_task_sources.as_ref()?;
+        (wait.launch == launch.site && wait.result == launch.result
+            && wait.owner_entry == launch.owner_entry && wait.binds(self, expr)).then_some(wait)
+    }
     /// Required compile-time result for the identified checked return expression.
     pub fn const_eval_return(&self, id: ExprId) -> Option<crate::ir::ConstantScalar> {
         self.const_eval_returns.get(&id).copied()
@@ -634,6 +650,7 @@ impl CheckedProject {
         self.imported_packages().chain(simd.then_some(SimdOp::MODULE))
             .chain((windows || packed || tcp_window).then_some("Bytes"))
             .chain(packed.then_some("List")).chain(tcp_window.then_some("Net"))
+            .chain(self.uses_typed_tasks().then_some("Task"))
     }
 
     /// Admission checks also cover resolved builtins, not just wire metadata.
@@ -675,12 +692,29 @@ pub fn check(
     check_with_watch_bodies(modules, entry, allowed, None)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExecutorProfile {
+    Ordinary,
+    FreshSourceTyped,
+}
+
 pub(crate) fn check_with_watch_bodies(
+    modules: Vec<ModuleUnit>,
+    entry: usize,
+    allowed: Option<&std::collections::BTreeSet<String>>,
+    watch: Option<&mut WatchBodyCheck<'_>>,
+) -> Result<CheckedProject, Vec<Diagnostic>> {
+    check_with_executor_profile(modules, entry, allowed, watch, ExecutorProfile::Ordinary)
+}
+
+pub(crate) fn check_with_executor_profile(
     mut modules: Vec<ModuleUnit>,
     entry: usize,
     allowed: Option<&std::collections::BTreeSet<String>>,
     mut watch: Option<&mut WatchBodyCheck<'_>>,
+    profile: ExecutorProfile,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
+    debug_assert!(watch.is_none() || profile == ExecutorProfile::Ordinary);
     let mut next_id: ExprId = 0;
     for m in &mut modules {
         if let Some(session) = watch.as_deref_mut() {
@@ -692,6 +726,8 @@ pub(crate) fn check_with_watch_bodies(
     let total = next_id as usize;
     let payload_non_file_modules = payload_enum::non_file_modules(&modules);
     let mut checker = Checker {
+        profile,
+        typed_tasks: Default::default(),
         modules,
         entry,
         types: vec![Type::Void; total],
@@ -756,7 +792,10 @@ pub(crate) fn check_with_watch_bodies(
     let byte_growth_requests = std::mem::take(&mut checker.byte_growth_requests);
     let tcp_send_window_requests = std::mem::take(&mut checker.tcp_send_window_requests);
     let mut project = checker.finish();
-    let mut diagnostics = crate::layout::check(&mut project);
+    let mut diagnostics = checker.prove_typed_task_sites(&project);
+    if diagnostics.is_empty() {
+        diagnostics = crate::layout::check(&mut project);
+    }
     if diagnostics.is_empty() {
         diagnostics.extend(project.packed_records.finish(&project.value_layouts, &project.modules));
     }
@@ -905,6 +944,8 @@ enum ExprContext {
 }
 
 struct Checker {
+    profile: ExecutorProfile,
+    typed_tasks: typed_tasks::Sites,
     modules: Vec<ModuleUnit>,
     entry: usize,
     types: Vec<Type>,
@@ -1829,6 +1870,8 @@ impl Checker {
         let plain_free = !f.is_async && !f.is_extern && f.type_params.is_empty()
             && f.generic_instance.is_none() && f.annotations.is_empty()
             && f.key == format!("m{}::{}", f.module, f.name);
+        self.typed_tasks.in_entry = plain_free && f.module == self.entry && f.name == "main"
+            && self.globals.is_empty();
         self.packed_function = plain_free.then(|| f.key.clone());
         self.payload_function = plain_free;
         self.readonly_generic_locals = plain_free;
@@ -1947,6 +1990,7 @@ impl Checker {
             })
             .collect();
         CheckedProject {
+            typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
             checked_task_leaf_frames: std::collections::BTreeSet::new(),
@@ -2043,6 +2087,11 @@ impl Checker {
             } => {
                 if qualifier.is_none() && self.generic_params.contains(name) {
                     return Type::TypeParam;
+                }
+                if qualifier.is_none() && name == "Task" && !args.is_empty() {
+                    self.error_code(module, tr.span, "E_TYPED_TASK_CONTEXT",
+                        "typed task types are restricted to an explicitly annotated direct main launch");
+                    return Type::Error;
                 }
                 if let Some(problem) = self.generic_class_type_reference(module, qualifier.as_deref(), name, tr.span) {
                     return problem;
@@ -2321,6 +2370,9 @@ impl Checker {
                 init,
                 span,
             } => {
+                if self.check_typed_task_binding(name, *mutable, ty.as_ref(), init, *span) {
+                    return;
+                }
                 if self.check_packed_span_place(name, *mutable, ty.as_ref(), init, *span) {
                     return;
                 }
@@ -2916,6 +2968,11 @@ impl Checker {
                 if let Some(local) = self.lookup_local(name) {
                     if local.packed.is_some() {
                         return self.reject_packed_use(e);
+                    }
+                    if matches!(&local.ty, Type::TaskResult(_)) {
+                        self.error_code(module, e.span, "E_TYPED_TASK_CONTEXT",
+                            "typed task handles may be used only by their checked direct await binding");
+                        return Type::Error;
                     }
                     let ty = local.ty.clone();
                     if let Some(origin) = local.class_constructor {
