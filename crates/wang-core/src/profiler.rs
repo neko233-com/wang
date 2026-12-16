@@ -233,8 +233,11 @@ impl Profiler {
 
     /// Entries sorted by inclusive time, longest first, then by call count.
     pub fn report(&self) -> Vec<ProfileEntry> {
-        let mut entries: Vec<_> = self
-            .inner
+        Self::report_shared(&self.inner)
+    }
+
+    pub(crate) fn report_shared(source: &SharedProfiler) -> Vec<ProfileEntry> {
+        let mut entries: Vec<_> = source
             .inner
             .lock()
             .expect("profiler poisoned")
