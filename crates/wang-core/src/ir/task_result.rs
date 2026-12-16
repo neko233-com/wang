@@ -11,6 +11,7 @@ pub enum TypedTaskKind { Int32, Int64Capture, Int64, TextCapture, Record }
 
 /// UTF-8 bytes per owned stock typed text capture, not Unicode scalar count.
 pub(crate) const STOCK_TYPED_TEXT_BYTES: usize = 4096;
+pub(crate) const STOCK_TYPED_RECORD_KEY_BYTES: usize = 256;
 
 impl TypedTaskKind {
     pub fn value_type(self) -> Type {
@@ -768,6 +769,7 @@ fn stock_text_dispatch_leaf(project: &CheckedProject, body: &super::Body, parame
 
 pub(crate) fn stock_record_fields(project: &CheckedProject, key: &str) -> Option<u8> {
     use crate::layout::ValueFieldKind;
+    if key.is_empty() || key.len() > STOCK_TYPED_RECORD_KEY_BYTES { return None; }
     let def = project.structs.get(key)?;
     let layout = project.value_layout(key)?;
     let len = def.fields.len();

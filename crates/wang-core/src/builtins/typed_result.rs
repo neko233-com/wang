@@ -248,7 +248,8 @@ fn reserve_tagged(
     reservation: crate::scheduler::ordinary_ownership::Reservation,
 ) -> Option<(i64, Arc<TaskCancellation>, crate::scheduler::ordinary_ownership::BodyReceipt, Observer)> {
     if !owner.is_current() || (width == ResultWidth::Record) != record.is_some()
-        || record.as_ref().is_some_and(|tag| tag.key.is_empty() || !(1..=4).contains(&tag.fields))
+        || record.as_ref().is_some_and(|tag| tag.key.is_empty()
+            || tag.key.len() > crate::ir::STOCK_TYPED_RECORD_KEY_BYTES || !(1..=4).contains(&tag.fields))
     {
         return None; // the unbound reservation rolls back; no task or queue ticket
     }
@@ -399,6 +400,28 @@ impl Observer {
             }
             state = slot.finished.wait_timeout(state, left).map_err(|_| "E_TYPED_TASK_STATE")?.0;
         }
+    }
+}
+
+#[test]
+fn retired_record_requires_original_nominal_key_and_zero_unused_words() {
+    let root = RootThread::capture().unwrap();
+    let (ledger, entry) = crate::scheduler::ordinary_ownership::Ledger::test_entry();
+    let tag = StockRecordTag { key: Arc::from("m0::Score"), fields: 2 };
+    for (requested, expected) in [
+        ("m0::Mirror", Err("E_TYPED_TASK_STATE")),
+        ("m1::Score", Err("E_TYPED_TASK_STATE")), // Same short name is not identity.
+        ("m0::Score", Ok([7, 9, 0, 0])),
+    ] {
+        let (id, flag, body, mut observer) = reserve_record(root, 41, tag.clone(), entry.reserve().unwrap()).unwrap();
+        let producer = observer.prepare_retirement();
+        body.reject_offer(); // Pure slot protocol control, not a real worker.
+        assert!(!producer.complete_record(id, [7, 9, 42, 0]));
+        assert!(producer.complete_record(id, [7, 9, 0, 0]));
+        drop((flag, body));
+        producer.after_worker_retired();
+        assert_eq!(observer.wait_retired_record(41, Duration::ZERO, requested, 2), expected);
+        assert_eq!(ledger.snapshot().1, 0);
     }
 }
 
