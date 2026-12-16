@@ -409,6 +409,54 @@ impl Lower<'_> {
                     }
                     Op::CastInteger { dst, input }
                 }
+                Inputs::BooleanToInteger(input) => {
+                    let to = kind.integer()?;
+                    if op.integer != Some(to)
+                        || Integer::of(ty) != Some(to)
+                        || project.types.get(input.id as usize) != Some(&crate::Type::Bool)
+                    {
+                        return None;
+                    }
+                    let input = self.expr(input)?;
+                    if self.kinds[input.index()] != Kind::Bool {
+                        return None;
+                    }
+                    // Evaluate the checked operand once. Both outgoing paths
+                    // define the same exact-width result, one as 0 and one as 1.
+                    self.emit(Op::Const(dst, 0))?;
+                    let when_false = self.emit(Op::If {
+                        input,
+                        equals: false,
+                        target: usize::MAX,
+                    })?;
+                    self.emit(Op::Const(dst, 1))?;
+                    self.patch(when_false);
+                    return Some(dst);
+                }
+                Inputs::IntegerToBoolean(from, input) => {
+                    if kind != Kind::Bool
+                        || Integer::of(project.types.get(input.id as usize)?) != Some(from)
+                    {
+                        return None;
+                    }
+                    let input = self.expr(input)?;
+                    let source = Kind::Integer(from);
+                    if self.kinds[input.index()] != source {
+                        return None;
+                    }
+                    // Existing integer lanes already carry canonical source bits.
+                    // An exact typed zero compare neither narrows the lane nor erases it.
+                    let zero = self.reg(source)?;
+                    self.emit(Op::Const(zero, 0))?;
+                    Op::Binary {
+                        dst,
+                        operator: BinOp::Ne,
+                        left: input,
+                        right: zero,
+                        width: None,
+                        span: expr.span,
+                    }
+                }
                 Inputs::Unary(operator, input) => Op::Unary {
                     dst,
                     operator,

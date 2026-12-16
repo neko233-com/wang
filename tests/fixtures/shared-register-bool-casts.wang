@@ -1,0 +1,53 @@
+var visits: int32 = 0;
+
+fn counted_word(word: uint64) -> uint64 {
+    visits += 1;
+    return word;
+}
+
+fn counted_flag(flag: bool) -> bool {
+    visits += 1;
+    return flag;
+}
+
+fn signed_nonzero(n: int32) -> bool {
+    return (n as int8) as bool;
+}
+
+fn word_nonzero(word: uint64) -> bool {
+    return counted_word(word) as bool;
+}
+
+fn bool_lane(flag: bool) -> int8 {
+    return counted_flag(flag) as int8;
+}
+
+fn bool_unsigned(flag: bool) -> uint16 {
+    return flag as uint16;
+}
+
+fn erased(word: uint64) -> any {
+    return word as bool;
+}
+
+fn global_nonzero() -> bool {
+    return visits as bool;
+}
+
+fn main() {
+    let high32: uint64 = 4294967296;
+    let high63: uint64 = 9223372036854775808;
+    let max: uint64 = 18446744073709551615;
+    Assert(!signed_nonzero(256));
+    Assert(signed_nonzero(-129));
+    Assert(!word_nonzero(0));
+    Assert(word_nonzero(high32));
+    Assert(word_nonzero(high63));
+    Assert(word_nonzero(max));
+    AssertEq(bool_lane(false), 0);
+    AssertEq(bool_lane(true), 1);
+    AssertEq(bool_unsigned(false), 0);
+    AssertEq(bool_unsigned(true), 1);
+    AssertEq(visits, 6);
+    Io.Println("shared bool/int: exact width, once");
+}

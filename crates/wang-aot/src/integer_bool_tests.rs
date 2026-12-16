@@ -71,3 +71,39 @@ fn integer_bool_lowering_refuses_untagged_native_erasure() {
         assert_eq!(issue, ANY_BOOL_ERROR, "{body}");
     }
 }
+
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn shared_bool_integer_casts_reach_the_native_register_emitter() {
+    use wang_core::ir::checked_scalar_register_graph;
+
+    let build = crate::tests::in_memory_build(include_str!(
+        "../../../tests/fixtures/shared-register-bool-casts.wang"
+    ));
+    let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    for (name, result, expected_calls) in [
+        ("signed_nonzero", types::I8, 0),
+        ("word_nonzero", types::I8, 1),
+        ("bool_lane", types::I64, 1),
+        ("bool_unsigned", types::I64, 0),
+    ] {
+        let key = format!("m0::{name}");
+        let f = compiler.program.functions[&key].clone();
+        let (id, sig) = compiler.funcs[&key].clone();
+        let graph = checked_scalar_register_graph(compiler.program, &f).unwrap();
+        let expected = graph.instructions().len();
+        let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
+        let mut context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut body, &mut context);
+        let mut state = FnState::new();
+        compiler.compile_function_body(&mut builder, &mut state, &f, None).unwrap();
+        builder.seal_all_blocks();
+        builder.finalize(compiler.module.target_config());
+        assert_eq!(state.scalar_register_op_count, expected, "structured fallback for {name}");
+        assert_eq!(body.signature.returns[0].value_type, result);
+        let calls = body.layout.blocks().flat_map(|b| body.layout.block_insts(b))
+            .filter(|&inst| body.dfg.insts[inst].opcode() == Opcode::Call).count();
+        assert_eq!(calls, expected_calls, "{name}: {body}");
+    }
+}
