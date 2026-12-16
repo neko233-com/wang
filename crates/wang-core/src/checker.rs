@@ -696,6 +696,7 @@ pub fn check(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExecutorProfile {
     Ordinary,
+    HostedHotPod,
     FreshSourceTyped,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     FreshSourceTypedDeadline,
@@ -836,6 +837,9 @@ pub(crate) fn check_with_executor_profile(
     }
     if diagnostics.is_empty() {
         diagnostics = crate::layout::check(&mut project);
+    }
+    if diagnostics.is_empty() && profile == ExecutorProfile::HostedHotPod {
+        diagnostics = crate::hot_schema::pod_state::check_hosted_globals(&project);
     }
     if diagnostics.is_empty() {
         diagnostics.extend(project.packed_records.finish(&project.value_layouts, &project.modules));
@@ -1856,7 +1860,12 @@ impl Checker {
             if ty == Type::Void {
                 self.error(g.module, g.span, "global initializer cannot produce `void`");
             }
-            if self.is_record(&ty) || self.is_record(&g.ty) {
+            if (self.is_record(&ty) || self.is_record(&g.ty))
+                && !(self.profile == ExecutorProfile::HostedHotPod
+                    && crate::hot_schema::pod_state::declared_hosted_global(
+                        &self.structs, self.entry, &g, &ty,
+                    ))
+            {
                 self.error(g.module, g.span, "globals cannot contain a value struct");
             }
             if let Some(family) = ty.inline_sum().or_else(|| g.ty.inline_sum()) {

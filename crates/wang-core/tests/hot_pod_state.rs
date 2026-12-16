@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
-use wang_core::{driver::build_sources, BufferHost, CheckedProject, Value, Vm};
+use wang_core::{
+    driver::{build_hosted_sources, build_sources},
+    BufferHost, CheckedProject, Value, Vm,
+};
 
 fn checked(source: &str) -> Arc<CheckedProject> {
-    build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()
+    build_hosted_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()
 }
 
 #[test]
@@ -13,6 +16,24 @@ fn direct_flat_pod_hot_state_keeps_exact_bits_and_rejects_a_reordered_layout() {
         hot var state: Position = new Position { x: 7, y: 31 };
         fn main() { Io.Println("first"); Io.Println(state.x); Io.Println(state.y); }
     "#;
+    let ordinary = build_sources("main.wang", &[("main.wang".into(), first.into())]).unwrap_err();
+    assert!(ordinary
+        .iter()
+        .any(|d| d.message == "globals cannot contain a value struct"));
+    for refused in [
+        first.replace("hot var", "var"),
+        first.replace("hot var", "pub hot var"),
+        first.replace("state: Position =", "state ="),
+    ] {
+        let errors =
+            build_hosted_sources("main.wang", &[("main.wang".into(), refused)]).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.message == "globals cannot contain a value struct"),
+            "{errors:?}"
+        );
+    }
     let next = first
         .replace("x: 7, y: 31", "x: 87, y: 99")
         .replace("first", "next");

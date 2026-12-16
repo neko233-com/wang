@@ -1,7 +1,71 @@
 //! Exact nominal and flat-lane custody for direct POD hot globals.
 use super::{function::local_owner, identity::Module, Reload};
-use crate::checker::{CheckedProject, StructDef};
+use std::collections::HashMap;
+
+use crate::checker::{CheckedProject, GlobalDef, StructDef};
 use crate::layout::{ValueFieldKind, ValueLayout};
+use crate::types::{FloatTy, IntTy, Type, UIntTy};
+use crate::Diagnostic;
+
+pub(crate) fn declared_hosted_global(
+    structs: &HashMap<String, StructDef>,
+    entry: usize,
+    global: &GlobalDef,
+    actual: &Type,
+) -> bool {
+    let Type::Struct(key) = &global.ty else {
+        return false;
+    };
+    global.module == entry
+        && global.hot
+        && global.mutable
+        && !global.is_pub
+        && global.init.is_some()
+        && actual == &global.ty
+        && structs.get(key).is_some_and(|def| {
+            def.key == *key
+                && def.module == entry
+                && def.is_value
+                && def.type_params.is_empty()
+                && def.generic_instance.is_none()
+                && (1..=4).contains(&def.fields.len())
+                && def.fields.iter().all(|(_, ty, _)| {
+                    matches!(
+                        ty,
+                        Type::Int(IntTy::I32 | IntTy::I64)
+                            | Type::UInt(UIntTy::U32 | UIntTy::U64)
+                            | Type::Float(FloatTy::F32)
+                    )
+                })
+        })
+}
+
+/// The declaration pass cannot inspect the computed layout. Do not issue a
+/// runnable hosted project until the exact checked record lanes close.
+pub(crate) fn check_hosted_globals(project: &CheckedProject) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    for global in project.globals_in_initialization_order() {
+        let Type::Struct(key) = &global.ty else {
+            continue;
+        };
+        let Some(def) = project.structs.get(key).filter(|def| def.is_value) else {
+            continue;
+        };
+        let layout = project.value_layout(key).and_then(|l| flat_lanes(def, l));
+        if !declared_hosted_global(&project.structs, project.entry, global, &global.ty)
+            || !local_owner(project, def.module)
+            || layout.is_none()
+        {
+            errors.push(Diagnostic::error_code(
+                Some(project.modules[global.module].source.clone()),
+                global.span,
+                "E_HOSTED_HOT_POD_LAYOUT",
+                "hosted hot value globals require a checked flat local POD layout",
+            ));
+        }
+    }
+    errors
+}
 
 fn flat_lanes(def: &StructDef, layout: &ValueLayout) -> Option<[bool; 4]> {
     if !def.is_value
