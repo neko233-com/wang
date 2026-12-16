@@ -5,6 +5,9 @@
 //! Never infer Fresh from absence, read errors, or a restored directory.
 #![allow(dead_code)] // Not wired to a durable host transaction yet.
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod store;
+
 use super::{
     encrypted::{with_open_publisher_snapshot, EncryptedPublisherPolicy},
     verify_publisher_snapshot, PublisherPolicy, VerifiedPublisherSnapshot,
