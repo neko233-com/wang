@@ -6,6 +6,8 @@ use super::*;
 use crate::interp::protected_activation::{Applied, Outcome as VmOutcome, Release};
 
 pub mod api;
+#[cfg(test)]
+mod encrypted_process;
 mod prototype;
 use crate::wanglib::publisher::activation_record::{
     store::{self, Binding, Lease, Outcome, PrepareError, Unavailable},
@@ -264,14 +266,14 @@ mod tests {
         fn now_ms(&mut self) -> i64 { 0 }
     }
 
-    fn package(text: &str) -> Vec<u8> {
+    pub(super) fn package(text: &str) -> Vec<u8> {
         let program = build_sources("main.wang", &[("main.wang".into(), text.into())]).unwrap();
         let mut build = Build::from_checked(program, ".".into(), "game", "1");
         build.allowed_modules = Some(BTreeSet::from(["Io".to_owned()]));
         encode_for(&build, "app").unwrap()
     }
 
-    fn signed(key: &Ed25519KeyPair, seq: u64, payload: &[u8]) -> Vec<u8> {
+    pub(super) fn signed(key: &Ed25519KeyPair, seq: u64, payload: &[u8]) -> Vec<u8> {
         let mut wire = b"WANG.publisher.snapshot\0".to_vec();
         wire.extend_from_slice(&[1, 4, 6, 3]);
         wire.extend_from_slice(&seq.to_le_bytes());
