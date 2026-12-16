@@ -3462,6 +3462,13 @@ impl Checker {
                 if source.restores_erased_channel(&target) {
                     return self.reject_channel_erasure(expr.span, &source, &target);
                 }
+                if source.restores_erased_checked_identity(&target)
+                    // check_expr_context reports the dedicated async-view
+                    // boundary on the whole cast before any conversion.
+                    && !(self.async_depth > 0 && self.async_views.carries(&target))
+                {
+                    return self.reject_checked_identity_erasure(expr.span, &source, &target);
+                }
                 if self.is_record(&source) || self.is_record(&target) {
                     self.error(module, e.span, "value struct casts are not supported");
                     return Type::Error;
@@ -3543,6 +3550,16 @@ impl Checker {
         Type::Error
     }
 
+    fn reject_checked_identity_erasure(&mut self, span: Span, source: &Type, target: &Type) -> Type {
+        self.error_code(
+            self.current_module,
+            span,
+            "E_ERASED_TYPE_IDENTITY",
+            format!("cannot recover checked identity from erased {source} as {target}; keep the original concrete type"),
+        );
+        Type::Error
+    }
+
     fn coerce(&mut self, e: &Expr, actual: Type, expected: &Type) -> Type {
         let module = self.current_module;
         if actual.is_error() || expected.is_error() {
@@ -3570,6 +3587,10 @@ impl Checker {
         if actual.restores_erased_channel(expected) {
             self.set_type(e.id, Type::Error);
             return self.reject_channel_erasure(e.span, &actual, expected);
+        }
+        if actual.restores_erased_checked_identity(expected) {
+            self.set_type(e.id, Type::Error);
+            return self.reject_checked_identity_erasure(e.span, &actual, expected);
         }
         if actual != *expected {
             // Contextual matching, arrays and nested call arguments may
@@ -6305,7 +6326,7 @@ fn assignable(from: &Type, to: &Type) -> bool {
         (a, b) if a == b => true,
         (a, b) if a.contains_payload_enum() || b.contains_payload_enum() => false,
         (GenericSlot { .. }, _) | (_, GenericSlot { .. }) => false,
-        (a, b) if a.restores_erased_channel(b) => false,
+        (a, b) if a.restores_erased_channel(b) || a.restores_erased_checked_identity(b) => false,
         (Int32x4 | Float32x4 | InlineSum(_), _) | (_, Int32x4 | Float32x4 | InlineSum(_)) => false,
         // `any` is a top type: values flow into it implicitly, but a downcast
         // needs an explicit checked `as`. Generic erasure is bidirectional

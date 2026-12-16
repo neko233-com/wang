@@ -691,6 +691,65 @@ impl Type {
         }
     }
 
+    // Scalar-only compatibility is separate. These values require a
+    // qualified declaration, function signature, or custody-bearing type
+    // that a surrounding aggregate's runtime tag does not authenticate.
+    fn carries_checked_identity(&self) -> bool {
+        use Type::*;
+        match self {
+            Struct(_) | Enum(_) | PayloadEnum(_) | Fn(_, _) | Rc(_) | Arc(_)
+            | Weak(_) | ArenaRef(_) | Channel(_) | TaskResult(_) | Arena | Task
+            | Cancellation | Ptr | MemView => true,
+            Array(t) | List(t) | ReadOnlyList(t) | Set(t) | ReadOnlySet(t) | Queue(t) => {
+                t.carries_checked_identity()
+            }
+            Map(k, v) | ReadOnlyMap(k, v) => k.carries_checked_identity() || v.carries_checked_identity(),
+            _ => false,
+        }
+    }
+
+    /// A direct Any-to-class cast checks the concrete declaration (or
+    /// implemented interface) in the runtime. An outer collection/owner
+    /// tag cannot prove a contained identity, or a function's signature.
+    /// Legacy erased generic slots do not perform the direct Any check.
+    pub(crate) fn restores_erased_checked_identity(&self, target: &Self) -> bool {
+        self.restores_erased_checked_identity_in(target, false)
+    }
+
+    fn restores_erased_checked_identity_in(&self, target: &Self, inside_carrier: bool) -> bool {
+        use Type::*;
+        match (self, target) {
+            (Any | TypeParam, wanted) => {
+                if inside_carrier || matches!(self, TypeParam) {
+                    return wanted.carries_checked_identity();
+                }
+                match wanted {
+                    Fn(_, _) => true,
+                    Array(t) | List(t) | ReadOnlyList(t) | Set(t) | ReadOnlySet(t) | Queue(t)
+                    | Rc(t) | Arc(t) | Weak(t) | ArenaRef(t) | Channel(t) | TaskResult(t) => {
+                        t.carries_checked_identity()
+                    }
+                    Map(k, v) | ReadOnlyMap(k, v) => {
+                        k.carries_checked_identity() || v.carries_checked_identity()
+                    }
+                    _ => false,
+                }
+            }
+            (Array(a), Array(b)) | (List(a), List(b)) | (Set(a), Set(b)) | (Queue(a), Queue(b))
+            | (Array(a) | List(a) | ReadOnlyList(a), ReadOnlyList(b))
+            | (Set(a) | ReadOnlySet(a), ReadOnlySet(b))
+            | (Rc(a), Rc(b)) | (Arc(a), Arc(b)) | (Weak(a), Weak(b)) | (ArenaRef(a), ArenaRef(b)) => {
+                a.restores_erased_checked_identity_in(b, true)
+            }
+            (Map(ak, av), Map(bk, bv))
+            | (Map(ak, av) | ReadOnlyMap(ak, av), ReadOnlyMap(bk, bv)) => {
+                ak.restores_erased_checked_identity_in(bk, true)
+                    || av.restores_erased_checked_identity_in(bv, true)
+            }
+            _ => false,
+        }
+    }
+
     pub fn direct_inline_sum(&self) -> Option<InlineSum> {
         match self {
             Type::InlineSum(layout) => Some(*layout),
@@ -884,6 +943,24 @@ mod tests {
         let nested = |ty| Type::Fn(vec![Type::List(Box::new(ty))], Box::new(Type::Void));
         assert_ne!(nested(a).key(), nested(b).key());
         assert_ne!(Type::LitInt(1).key(), Type::LitFloat(1.0f64.to_bits()).key());
+    }
+
+    #[test]
+    fn checked_identity_is_distinct_from_an_outer_erased_tag() {
+        let nominal = Type::Struct("m2::Packet".into());
+        let signature = Type::Fn(vec![nominal.clone()], Box::new(Type::Void));
+        let arc = |inner| Type::Arc(Box::new(inner));
+        let map = |k, v| Type::Map(Box::new(k), Box::new(v));
+        let scalar = Type::Int(IntTy::I32);
+        assert!(!Type::Any.restores_erased_checked_identity(&nominal));
+        assert!(Type::TypeParam.restores_erased_checked_identity(&nominal));
+        assert!(Type::Any.restores_erased_checked_identity(&signature));
+        assert!(Type::Any.restores_erased_checked_identity(&map(nominal.clone(), scalar.clone())));
+        assert!(Type::Any.restores_erased_checked_identity(&map(scalar.clone(), nominal.clone())));
+        assert!(arc(Type::Any).restores_erased_checked_identity(&arc(nominal.clone())));
+        assert!(!arc(nominal.clone()).restores_erased_checked_identity(&arc(nominal)));
+        assert!(!Type::Any.restores_erased_checked_identity(&Type::Bytes));
+        assert!(!Type::Any.restores_erased_checked_identity(&arc(scalar)));
     }
 
     #[test]
