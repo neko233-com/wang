@@ -125,9 +125,54 @@ public static class ManagedCallbackProbe
         Check(ReferenceEquals(roots.Prepare("name").Current, a), "failed replacement");
     }
 
+    private static void CheckOwnedNativeFrame()
+    {
+        using var engine = WangEngineInstance.Create(singleThread: true);
+        const string program = @"
+extern fn frame_probe(n: int) -> int;
+fn run() -> int { return frame_probe(7); }
+fn still_live() -> int { return 31; }
+";
+        Check(engine.Eval(program, out _) == WangStatus.Ok, "load managed frame fixture");
+        Check(engine.NewList(out var prior) == WangStatus.Ok && prior.Id != 0,
+              "own a token before entering the frame");
+        Check(engine.Push(prior, WangValue.FromInt(43)) == WangStatus.Ok, "seed prior token");
+        var guarded = false;
+        var calls = 0;
+        int Probe(IntPtr user, IntPtr args, nuint argc, IntPtr output)
+        {
+            calls++;
+            if (args == IntPtr.Zero || output == IntPtr.Zero || argc != 1)
+                return (int)WangStatus.Invalid;
+            var argument = Marshal.PtrToStructure<WangValue>(args);
+            var hot = engine.HotReload(Array.Empty<byte>());
+            var cold = engine.LoadBytecode(Array.Empty<byte>());
+            var source = engine.Eval("fn main() {}", out _);
+            var disposeBusy = !engine.TryDispose();
+            var disposeThrows = false;
+            try { engine.Dispose(); }
+            catch (InvalidOperationException) { disposeThrows = true; }
+            guarded = hot == WangStatus.Blocking && cold == WangStatus.Blocking &&
+                      source == WangStatus.Blocking && disposeBusy && disposeThrows && engine.IsValid;
+            Marshal.StructureToPtr(WangValue.FromInt(argument.AsInt + 10), output, false);
+            return (int)WangStatus.Ok;
+        }
+        Check(engine.RegisterHostFn("frame_probe", Probe) == WangStatus.Ok, "bind frame fixture");
+        Check(engine.Call(null, "run", Array.Empty<WangValue>(), out var value) == WangStatus.Ok
+              && value.AsInt == 17 && calls == 1 && guarded, "frame completes before retirement");
+        Check(engine.Call(null, "still_live", Array.Empty<WangValue>(), out var unchanged)
+              == WangStatus.Ok && unchanged.AsInt == 31, "old managed frame owner still serves");
+        Check(engine.GetIndex(prior, 0, out var retained) == WangStatus.Ok && retained.AsInt == 43,
+              "explicitly owned token survives refused generation change and retirement");
+        Check(engine.Release(prior) == WangStatus.Ok, "retire prior token explicitly");
+        Check(engine.TryDispose() && engine.TryDispose() && !engine.IsValid,
+              "idle managed owner can retire exactly once");
+    }
+
     private static void CheckReal()
     {
         CheckRejectedRegistrationState();
+        CheckOwnedNativeFrame();
         const string source = @"
 extern fn host_mark(n: int) -> int;
 extern fn Host_Mark(n: int) -> int;

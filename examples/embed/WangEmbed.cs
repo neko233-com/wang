@@ -292,6 +292,22 @@ namespace WangEmbed
     {
         private IntPtr _handle;
         private bool _disposed;
+        private bool _nativeFrameActive;
+
+        // This guard belongs to the synchronous managed owner, not the raw
+        // C pointer. It does not grant cross-thread access to this engine.
+        private readonly struct NativeFrame : IDisposable
+        {
+            private readonly WangEngineInstance _owner;
+
+            internal NativeFrame(WangEngineInstance owner)
+            {
+                _owner = owner;
+                owner._nativeFrameActive = true;
+            }
+
+            public void Dispose() => _owner._nativeFrameActive = false;
+        }
 
         private const uint ExpectedAbi = 1;
         private static readonly System.Text.UTF8Encoding NameEncoding = new(false, true);
@@ -340,6 +356,8 @@ namespace WangEmbed
         {
             result = WangValue.Void;
             if (!IsValid) return WangStatus.Null;
+            if (_nativeFrameActive) return WangStatus.Blocking;
+            using var frame = new NativeFrame(this);
             var bytes = System.Text.Encoding.UTF8.GetBytes(source);
             var ptr = Marshal.AllocHGlobal(bytes.Length);
             try
@@ -359,6 +377,8 @@ namespace WangEmbed
         private WangStatus LoadArchive(byte[] archive, bool preserveHot)
         {
             if (!IsValid) return WangStatus.Null;
+            if (_nativeFrameActive) return WangStatus.Blocking;
+            using var frame = new NativeFrame(this);
             var ptr = Marshal.AllocHGlobal(archive.Length);
             try
             {
@@ -384,6 +404,8 @@ namespace WangEmbed
         {
             record = Array.Empty<byte>();
             if (!IsValid) return WangStatus.Null;
+            if (_nativeFrameActive) return WangStatus.Blocking;
+            using var frame = new NativeFrame(this);
             if (string.IsNullOrEmpty(global) ||
                 !TryEncodeRecordName(module ?? string.Empty, out var moduleBytes) ||
                 !TryEncodeRecordName(global, out var globalBytes))
@@ -427,6 +449,8 @@ namespace WangEmbed
         {
             detached = default;
             if (!IsValid) return WangStatus.Null;
+            if (_nativeFrameActive) return WangStatus.Blocking;
+            using var frame = new NativeFrame(this);
             if (string.IsNullOrEmpty(schema) || record == null || record.Length == 0 ||
                 record.Length > MaxRecordBytes || !TryEncodeRecordName(schema, out var schemaBytes))
                 return WangStatus.Invalid;
@@ -479,6 +503,8 @@ namespace WangEmbed
         {
             result = WangValue.Void;
             if (!IsValid) return WangStatus.Null;
+            if (_nativeFrameActive) return WangStatus.Blocking;
+            using var frame = new NativeFrame(this);
 
             IntPtr argsPtr = IntPtr.Zero;
             if (args.Length > 0)
@@ -748,9 +774,12 @@ namespace WangEmbed
         /// Handle of the most recent container / object result; 0 when none.
         public ulong ResultHandle => Native.wang_embed_result_handle(_handle);
 
-        public void Dispose()
+        /// Retire the owned engine only after its active native frame returns.
+        /// Returns false without changing state when called from such a frame.
+        public bool TryDispose()
         {
-            if (_disposed) return;
+            if (_disposed) return true;
+            if (_nativeFrameActive) return false;
             if (_handle != IntPtr.Zero)
             {
                 try { Native.wang_embed_shutdown(_handle); }
@@ -761,6 +790,13 @@ namespace WangEmbed
             _callbacks.Clear();
             _diagnostic = null;
             _disposed = true;
+            return true;
+        }
+
+        public void Dispose()
+        {
+            if (!TryDispose())
+                throw new InvalidOperationException("Cannot dispose a Wang engine during its active native frame.");
         }
     }
 }
