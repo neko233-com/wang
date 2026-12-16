@@ -38,7 +38,7 @@ scanning shard payloads.
 - GIVEN that the installed parent and selected metadata match their exact pins
 - WHEN a caller publishes an admissible candidate for one selected partition
 - THEN the API adds and reads back only the immutable digest-addressed candidate index and does not replace the parent
-- AND reopening either version depends on the caller's exact pin; the API adds no activation, current pointer, CLI or crash/power-loss guarantee
+- AND reopening either version depends on the caller's exact pin; the API adds no activation, current pointer or crash/power-loss guarantee
 
 #### Scenario: Refusal and exact candidate reuse
 
@@ -46,3 +46,21 @@ scanning shard payloads.
 - WHEN the candidate is submitted
 - THEN publication MUST refuse the candidate without replacing either immutable file
 - AND an exact already-installed candidate MAY be reused with zero newly published bytes; failed final readback does not imply removal or recovery
+
+### Requirement: The CLI publishes only an externally prepared candidate
+
+The Windows x64 MSVC `wang resource-partition-revision` command MUST require
+`--parent-sha256` and `--candidate-sha256` as independent lowercase SHA-256
+pins and `--partition-id` as a lowercase 16-byte stable identifier, together
+with `--namespace`, `--store`, `--source-root` and `--candidate`. Input
+MUST be a bounded, ordinary uniquely linked direct candidate leaf opened
+without following reparse points in a held source directory physically
+disjoint from the store. The command MUST pass the exact candidate bytes to
+the existing add-only publisher.
+
+#### Scenario: A release pipeline supplies the encoded candidate
+
+- GIVEN that a caller has externally prepared the exact canonical candidate and retained both pins independently
+- WHEN the command accepts the held file and the add-only publisher verifies publication
+- THEN stdout contains one JSON result with the exact immutable key, candidate digest, parent digest, selected ID and logical index byte counts
+- AND refusal emits no result on stdout; the command neither prepares a candidate nor activates one, adds no current pointer, and makes no crash/power-loss guarantee
