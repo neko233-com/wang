@@ -92,10 +92,14 @@ main is a codegen-only trampoline, not a Wang call frame: its two local
 thunks have fixed dense Int32 spill offsets, with the signed resume result
 passed separately. The C owner allocates/clears the bounded frame, calls
 the pure prefix, admits the original worker, waits once on its exact
-handle after a Pending packet, and clears the frame on every returning
-or fatal outcome. Only natural thread retirement and the Completed tag
-enter the resume thunk, now on a fresh activation. Both typed rejection
-and fatal cleanup use the existing native ownership machinery.
+handle after a Pending packet, and clears the frame on return and on
+failures handled by the C owner before it invokes the fatal path. An
+integrity failure inside the retirement helper can terminate the process
+before the owner regains control; it does not guarantee a pre-exit frame
+scrub. The existing machinery retains the original cleanup debt on such
+failure, with no fabricated retirement or resumption. Only natural
+thread retirement and the Completed tag enter the resume thunk, now on
+a fresh activation.
 
 The compiler checks the exact digest of the same embedded FS runtime role
 that the existing typed linker uses, plus the required strong code symbols.
