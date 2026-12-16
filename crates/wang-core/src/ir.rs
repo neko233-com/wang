@@ -55,6 +55,7 @@ pub use propagation_temps::{
     StrongTemporaryCall as ResultTemporaryCall,
 };
 mod sequence;
+pub mod set_equality;
 mod dense_list;
 pub use dense_list::{
     dense_list_binding, dense_list_call, DenseListBinding, DenseListCall, DenseListGeometry,

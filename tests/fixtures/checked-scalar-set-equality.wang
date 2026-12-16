@@ -1,0 +1,69 @@
+fn wide_equal(left: Set<uint64>, right: Set<uint64>) -> bool {
+    return left == right;
+}
+
+fn text_differs(left: ReadOnlySet<string>, right: ReadOnlySet<string>) -> bool {
+    return left != right;
+}
+
+fn mark_left(keys: Set<int32>) -> Set<int32> {
+    Io.Println("left");
+    return keys;
+}
+
+fn mark_right(keys: Set<int32>) -> Set<int32> {
+    Io.Println("right");
+    return keys;
+}
+
+fn main() {
+    let left: Set<int32> = Set.New();
+    let right: Set<int32> = Set.New();
+    let empty: Set<int32> = Set.New();
+    let also_empty: Set<int32> = Set.New();
+    Assert(empty == also_empty);
+    Assert(!((empty != also_empty)));
+    Assert(left.Add(1));
+    Assert(left.Add(2));
+    Assert(right.Add(2));
+    Assert(right.Add(1));
+    Assert(!right.Add(1));
+    Assert(mark_left(left) == mark_right(right));
+    Assert(left == left);
+    Assert(left != empty);
+    Assert(right.Remove(1));
+    Assert(right.Add(3));
+    Assert(left != right);
+    Assert(right.Has(2));
+    Assert(left.Has(1));
+
+    let first: Set<uint64> = Set.New();
+    let second: Set<uint64> = Set.New();
+    let max: uint64 = 18446744073709551615;
+    let high: uint64 = 9223372036854775808;
+    Assert(first.Add(max));
+    Assert(first.Add(high));
+    Assert(second.Add(high));
+    Assert(second.Add(max));
+    Assert(wide_equal(first, second));
+
+    let text1: Set<string> = Set.New();
+    let text2: Set<string> = Set.New();
+    Assert(text1.Add("member"));
+    Assert(text2.Add("mem" + "ber"));
+    let view1: ReadOnlySet<string> = text1;
+    let view2: ReadOnlySet<string> = text2;
+    Assert(!text_differs(view1, view2));
+    Assert(text2.Remove("member"));
+    Assert(text2.Add("other"));
+    Assert(text_differs(view1, view2));
+
+    let flags: Set<bool> = Set.New();
+    let reordered: Set<bool> = Set.New();
+    Assert(flags.Add(true));
+    Assert(flags.Add(false));
+    Assert(reordered.Add(false));
+    Assert(reordered.Add(true));
+    Assert(flags == reordered);
+    Io.Println("set-equality: checked scalar membership");
+}
