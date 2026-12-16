@@ -4537,6 +4537,7 @@ fn default_value(ty: &Type) -> Value {
     }
 }
 
+mod hot_key_collisions;
 mod hot_snapshot;
 // Entry eligibility for fresh non-watch source or rechecked archive runs.
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -4709,15 +4710,19 @@ impl<'a> HotMigration<'a> {
                     _ => return Err(mismatch()),
                 };
                 let borrowed = hot_snapshot::read(items, path)?;
+                let mut collapse = matches!(old, Value::Set(_)).then(||
+                    hot_key_collisions::Collapse::for_removal(self.previous, self.next, from, elem)
+                ).flatten();
                 let mut out = Vec::with_capacity(borrowed.len());
                 for (index, item) in borrowed.iter().enumerate() {
-                    out.push(self.migrate_hot_value(
-                        from,
-                        elem,
-                        item,
-                        &format!("{path}[{index}]"),
-                        depth + 1,
-                    )?);
+                    let item_path = format!("{path}[{index}]");
+                    let migrated = self.migrate_hot_value(from, elem, item, &item_path, depth + 1)?;
+                    if let Some(first) = collapse.as_mut().and_then(|probe| probe.observe(item, &migrated, index)) {
+                        return Err(format!(
+                            "`{item_path}`: hot set element became equal to previously distinct `{path}[{first}]` after class field removal"
+                        ));
+                    }
+                    out.push(migrated);
                 }
                 Ok(match ty {
                     Type::Array(_) => Value::array(out),
@@ -4747,15 +4752,17 @@ impl<'a> HotMigration<'a> {
                     return Err(mismatch());
                 };
                 let borrowed = hot_snapshot::read(entries, path)?;
+                let mut collapse =
+                    hot_key_collisions::Collapse::for_removal(self.previous, self.next, pk, k);
                 let mut out = Vec::with_capacity(borrowed.len());
-                for (index, (key, value)) in borrowed.iter().enumerate() {
-                    let key = self.migrate_hot_value(
-                        pk,
-                        k,
-                        key,
-                        &format!("{path}[{index}].<key>"),
-                        depth + 1,
-                    )?;
+                for (index, (old_key, value)) in borrowed.iter().enumerate() {
+                    let key_path = format!("{path}[{index}].<key>");
+                    let key = self.migrate_hot_value(pk, k, old_key, &key_path, depth + 1)?;
+                    if let Some(first) = collapse.as_mut().and_then(|probe| probe.observe(old_key, &key, index)) {
+                        return Err(format!(
+                            "`{key_path}`: hot map key became equal to previously distinct `{path}[{first}].<key>` after class field removal"
+                        ));
+                    }
                     let value = self.migrate_hot_value(
                         pv,
                         v,
