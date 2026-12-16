@@ -20,14 +20,12 @@ The verifier MUST read the typed image from one held file with a byte limit, and
 - **WHEN** the dedicated verifier checks the image
 - **THEN** it rejects the input before any Wang effects; unsigned bytes provide no publisher authentication
 
-### Requirement: WC3 Origin-bound one-shot execution and publication
+### Requirement: WC3 Origin-bound execution and publication
 
-Only stock non-watch text or JSON `run` on Windows x64 MSVC MAY dispatch a verified typed cold packet. It MUST prove the same global-free, checked direct typed launch/await root before load or effects. It MUST NOT accept named profile overrides or use an ordinary, hot, or native fallback.
-
-Explicit non-provenance server `build-lib` MUST derive the typed image from the actual checked source and reverify the would-be output with its effective policy before atomic publication through the existing archive/report path. Other pack routes MUST NOT use the typed encoder.
+Only stock Win64 MSVC non-watch text/JSON `run` MAY execute a verified packet. It MUST prove the same checked typed root before load or effects and MUST reject profile overrides and other execution routes. Only explicit non-provenance server `build-lib` MAY pack it; it MUST reverify the exact output and effective policy from actual checked source before atomic publication.
 
 #### Scenario: The original source path is not needed at run time
 
-- **GIVEN** a successfully built typed server archive and no original source on disk
+- **GIVEN** a typed archive published through the existing archive/report path and no original source on disk
 - **WHEN** the qualified CLI opens and runs the archive without watching or overriding policy
-- **THEN** it proves and dispatches the checked `Task<int32>` root from the held image; a refused or failed result is not a typed value
+- **THEN** it proves the same global-free, direct typed launch/await root from the held image; it never falls back to ordinary, hot or native execution, and a refused or failed result is not a typed value
