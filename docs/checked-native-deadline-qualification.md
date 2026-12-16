@@ -1,13 +1,14 @@
 # Checked Win64 native deadline qualification
 
-The new checked source certificate and production timer policy are not an active native CLI route. Win64 stock source and cold ABI2 remain separate executors. No stock native support or platform sign-off follows from compiling private probe images or reviewing this source.
+The checked source certificate, production timer policy and exact stock publisher stay unavailable in the default native CLI during qualification.
+The nondefault win64-stock-deadline-native build admits this route only with a newly reviewed production pair and source closure; old or absent evidence must fail rather than substitute an ordinary/prequalification runtime. Win64 stock source and cold ABI2 remain separate executors. No stock native support or platform sign-off follows from compiling private probe images or reviewing this source.
 
 ## Contract before enabling the route
 
 - Admit only a local Win64 MSVC console generation with implicit target, explicit no-plugins, no named profile, no runtime/VM/hosted/cache/fast/prune/session overrides and no external compiler. Require one direct physical Wang file, no redirected ancestors, imports, globals, dependencies or build hooks.
 - Reuse the exact current package policy and require Assert, Io and Task; a manifest or substitute checked Build cannot supply a different origin. Consume this same immutable root proof in the native emitter: one literal Int32 capture, exact lexical launch and wait, exact finite worker and result print.
 - Requalify the alternate native runtime and original stack object with a fresh measured production C/ASM provenance and exact closure pin. Any W146 pin is stale against these changed includes and must never be published with this source. Default ordinary freestanding and private expiry remain distinct and must not supply either this production role or fallback typed execution.
-- Verify executable startup, actual authored PC0/PC1 relocation targets, named imports, no interpreter overlay or plugin, and the retained exact COFF/PE files. Publish only a fresh verified generation without replacement (the stock no-replace Win64 publisher supplies the established directory boundary).
+- Verify executable startup, actual authored PC0/PC1 relocation targets, named imports, no interpreter overlay or plugin, and the retained exact COFF/PE files. The first intended command shape is build main.wang --publish-new --no-plugins -o release-v1 with a direct-child output leaf. The stock no-replace Win64 publisher commits only a fresh generation with its authored COFF, real PE and matching report, and makes no crash-durability or hostile same-user filesystem mutation claim.
 
 ## Runtime and local Windows acceptance
 

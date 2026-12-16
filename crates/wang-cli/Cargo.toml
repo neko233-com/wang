@@ -11,6 +11,11 @@ description = "The Wang language command line toolchain"
 name = "wang"
 path = "src/main.rs"
 
+[features]
+# Source-only promotion remains nondefault. The AOT feature requires the
+# independently qualified fresh production role, never the old W146 pair.
+win64-stock-deadline-native = ["wang-aot/win64-stock-deadline-native"]
+
 [dependencies]
 wang-core = { path = "../wang-core" }
 wang-aot = { path = "../wang-aot" }
