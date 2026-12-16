@@ -1,4 +1,4 @@
-use wang_core::{driver::build_sources, ownership::E_ARENA_ENDED, BufferHost, Vm};
+use wang_core::{driver::build_sources, ownership::{E_ARENA_ENDED, E_ARENA_ESCAPE}, BufferHost, Vm};
 
 const BEGIN: &str = "let frame = Arena.Begin(); let slot: arenaref<int64> = frame.Alloc(42);";
 
@@ -143,4 +143,46 @@ fn independent_shadowed_and_fresh_iteration_frames_keep_working() {
         vm.host().take_out(),
         "checked local arena lifetimes passed\n"
     );
+}
+
+#[test]
+fn direct_return_of_weak_slot_cannot_outlive_only_local_strong_owners() {
+    for (ret, body, at) in [
+        ("arenaref<int64>", "return slot;", "slot"),
+        ("any", "let copy = slot; return copy;", "copy"),
+        ("arenaref<int64>", "let owner = frame; return owner.Alloc(9);", "owner.Alloc(9)"),
+        ("arenaref<int64>", "return Arena.Begin().Alloc(9);", "Arena.Begin().Alloc(9)"),
+    ] {
+        let source = format!("fn leak() -> {ret} {{ {BEGIN} {body} }} fn main() {{}}");
+        let errors = build_sources("main.wang", &[("main.wang".into(), source.clone())]).unwrap_err();
+        let errors: Vec<_> = errors.iter().filter(|d| d.code.as_deref() == Some(E_ARENA_ESCAPE)).collect();
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        let span = errors[0].span.unwrap();
+        assert_eq!(&source[span.start as usize..span.end as usize], at, "{source}");
+    }
+}
+
+#[test]
+fn retained_strong_owner_and_copied_scalar_do_not_look_like_lexical_weak_escape() {
+    let source = r#"
+class Keeper { owner: any; }
+let keeper = new Keeper { owner: 0 };
+fn retained() -> arenaref<int64> {
+    let local = Arena.Begin();
+    let slot: arenaref<int64> = local.Alloc(42);
+    let alias = local;
+    keeper.owner = alias;
+    return slot;
+}
+fn copied() -> int64 {
+    let local = Arena.Begin();
+    let slot: arenaref<int64> = local.Alloc(7);
+    return slot.Get();
+}
+fn main() {
+    AssertEq(retained().Get(), 42);
+    AssertEq(copied(), 7);
+}
+"#;
+    build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
 }

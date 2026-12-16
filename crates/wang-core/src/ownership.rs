@@ -28,6 +28,8 @@ pub const E_BORROW_ESCAPE: &str = "E_BORROW_ESCAPE";
 pub const E_BORROW_WRITE: &str = "E_BORROW_WRITE";
 /// A directly proved local frame may have ended before a slot read or allocation.
 pub const E_ARENA_ENDED: &str = "E_ARENA_ENDED";
+/// A direct weak slot return depends only on a proved local arena frame.
+pub const E_ARENA_ESCAPE: &str = "E_ARENA_ESCAPE";
 
 /// These bits describe possibilities, not guarantees. A read is valid only
 /// when no incoming path marks this binding moved.
