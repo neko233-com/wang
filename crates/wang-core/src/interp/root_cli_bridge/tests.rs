@@ -4,6 +4,123 @@ use super::*;
 use crate::driver::{build_sources, Build};
 use crate::wanglib::{encode_for, open_bytes, ABI_VERSION};
 
+fn authored_deadline_source(n: i32) -> crate::driver::FreshCliDeadlineFixture {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "wang-authored-deadline-{}-{}.wang",
+        std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed),
+    ));
+    let mut source = std::fs::File::create_new(&path).unwrap();
+    write!(source, r#"
+        async fn echo(n: int32) -> int32 {{
+            let deadline: Task = Task.AfterMs(n);
+            let ready: bool = await deadline.Join();
+            Assert(ready);
+            return n;
+        }}
+        fn main() -> int32 {{
+            let pending: Task<int32> = Task.Launch(echo, {n});
+            let result: int32 = await pending;
+            return result;
+        }}
+    "#).unwrap();
+    drop(source);
+    let project = crate::manifest::Project::discover(&path).unwrap();
+    let ordinary = crate::driver::build_fresh_cli_source(&project, None);
+    let staged = crate::driver::build_fresh_cli_deadline_fixture(&project);
+    std::fs::remove_file(&path).unwrap();
+    let Err(errors) = ordinary else { panic!("the ordinary CLI source unexpectedly gained authority") };
+    assert_eq!(errors[0].code.as_deref(), Some("E_TYPED_TASK_LEAF"));
+    staged.expect("checked real source and private loader eventually prove the selected worker")
+}
+
+fn settle_authored_fixture(
+    mut run: super::deadline_fixture::FixtureRun,
+) -> super::deadline_fixture::Progress {
+    use super::deadline_fixture::Progress;
+    let progress = run.finish_until(std::time::Instant::now() + Duration::from_secs(5));
+    if let Progress::Retained(debt) = progress {
+        // A failing in-process oracle must not detach an unverified live
+        // original on unwind. The bounded outer test process owns failure.
+        std::mem::forget(run);
+        panic!("authored fixture could not retire exact root custody: {debt:?}");
+    }
+    progress
+}
+
+#[test]
+fn authored_typed_deadline_returns_i32_or_reports_real_failure_and_timeout() {
+    use super::deadline_fixture::Progress;
+    use super::super::typed_task::DeadlineFixtureConfig;
+    use crate::timer_queue::owned::ReactorRetirement;
+
+    for (n, error) in [(7, None), (-1, Some("E_TYPED_TASK_FAILED")), (60000, Some("E_TYPED_TASK_TIMEOUT"))] {
+        let pending_case = n == 60000;
+        let run = Vm::<StdHost>::invoke_authored_deadline_fixture(
+            authored_deadline_source(n),
+            DeadlineFixtureConfig {
+                observe_budget: if pending_case { Duration::ZERO } else { Duration::from_secs(5) },
+                prove_armed: pending_case,
+                pin_retirement: false,
+            },
+        ).unwrap();
+        let Progress::Finished { result, reactor, worker: Some(worker) } = settle_authored_fixture(run)
+            else { panic!("exact original worker was not joined") };
+        match error {
+            None => assert_eq!(result.unwrap(), 7),
+            Some(code) => {
+                let Err(FreshCliFailure::Run(diagnostics)) = result
+                    else { panic!("expected real worker/observer diagnostic") };
+                assert_eq!(diagnostics.len(), 1);
+                assert_eq!(diagnostics[0].code.as_deref(), Some(code));
+            }
+        }
+        if n == -1 {
+            assert_eq!(reactor, ReactorRetirement::NeverStarted);
+        } else {
+            let ReactorRetirement::Joined(timer) = reactor else { panic!("no exact original reactor") };
+            assert_ne!(timer, worker);
+        }
+    }
+}
+
+#[test]
+fn authored_typed_deadline_retains_original_owners_and_never_promotes_timed_close() {
+    use super::deadline_fixture::{CloseDebt, Progress};
+    use super::super::typed_task::DeadlineFixtureConfig;
+    use crate::timer_queue::owned::ReactorRetirement;
+
+    let mut run = Vm::<StdHost>::invoke_authored_deadline_fixture(
+        authored_deadline_source(0),
+        DeadlineFixtureConfig {
+            observe_budget: Duration::from_secs(5), prove_armed: false, pin_retirement: true,
+        },
+    ).unwrap();
+    let probe = run.take_probe();
+    let active = probe.as_ref().and_then(|probe| probe.terminal.recv_timeout(Duration::from_secs(5)).ok());
+    let first = run.finish_until(std::time::Instant::now());
+    let released = probe.as_ref().is_some_and(|probe| probe.release.send(()).is_ok());
+    let inactive = probe.as_ref().and_then(|probe| probe.retired.recv_timeout(Duration::from_secs(5)).ok());
+    let final_result = settle_authored_fixture(run);
+
+    assert_eq!(active, Some(1));
+    assert!(released);
+    assert_eq!(inactive, Some(0));
+    assert!(matches!(first, Progress::Retained(CloseDebt::Timeout)), "{first:?}");
+    let Progress::Finished {
+        result: Err(FreshCliFailure::Run(diagnostics)),
+        reactor: ReactorRetirement::Joined(timer),
+        worker: Some(worker),
+    } = final_result else { panic!("the same exact owner did not finish with closed resources") };
+    assert_ne!(timer, worker);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code.as_deref(), Some("E_ROOT_DRAIN_TIMEOUT"));
+}
+
+
 const ERROR: &str = r#"
 fn stop() { Assert(false); }
 fn main() {

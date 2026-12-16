@@ -697,12 +697,18 @@ pub fn check(
 pub(crate) enum ExecutorProfile {
     Ordinary,
     FreshSourceTyped,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    FreshSourceTypedDeadlineFixture,
     FreestandingWin64Typed,
     ColdTypedRoot,
 }
 
 impl ExecutorProfile {
     fn admits_typed_tasks(self) -> bool {
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self == Self::FreshSourceTypedDeadlineFixture {
+            return true;
+        }
         matches!(self, Self::FreshSourceTyped | Self::FreestandingWin64Typed | Self::ColdTypedRoot)
     }
 }
@@ -839,6 +845,12 @@ pub(crate) fn check_with_executor_profile(
     if !deferred_async_deadlines.is_empty() {
         let producers: std::collections::BTreeSet<_> = project.resumable_tasks.values()
             .filter_map(|plan| plan.deadline_start.as_ref().map(|start| start.producer)).collect();
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let producers = {
+            let mut producers = producers;
+            producers.extend(checker.deadline_fixture_producer(&project));
+            producers
+        };
         for (operand, module, span) in deferred_async_deadlines {
             if !producers.contains(&operand) {
                 resume_errors.push(Diagnostic::error_code(
