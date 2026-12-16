@@ -103,7 +103,7 @@ impl Plan {
         let mut scan = Scan {
             p, module: f.module, output, result_binds: 0, result_pair,
             fork_condition: fork.map(|plan| plan.condition),
-            locals: vec![], scalar_locals: vec![], result_while_step: None, plan: Plan::default(),
+            locals: vec![], lexical_bindings: vec![], result_while_step: None, plan: Plan::default(),
             unsigned, unsigned_checked: false, nested, nested_checked: false,
         };
         scan.block(source, body, RangeContext::Outside)?;
@@ -142,7 +142,9 @@ struct Scan<'a> {
     result_pair: Option<[ExprId; 2]>,
     fork_condition: Option<ExprId>,
     locals: Vec<(&'a str, ExprId, bool)>,
-    scalar_locals: Vec<(&'a str, ExprId, bool)>,
+    // Every checked binding is a barrier, including an inferred literal
+    // whose initializer type is not the settled type of the local.
+    lexical_bindings: Vec<(&'a str, Option<ExprId>, bool)>,
     result_while_step: Option<ResultWhileStep>,
     plan: Plan,
     unsigned: Option<UnsignedRange>,
@@ -234,10 +236,10 @@ impl<'a> Scan<'a> {
 
     fn while_scalar_slot(&self, e: &Expr) -> Option<ExprId> {
         let ExprKind::Ident(name) = &e.kind else { return None; };
-        let &(_, declaration, mutable) = self.scalar_locals.iter().rev()
-            .find(|(local, _, _)| *local == name.as_str())?;
+        let &(_, Some(declaration), true) = self.lexical_bindings.iter().rev()
+            .find(|(local, _, _)| *local == name.as_str())? else { return None; };
         let ty = self.ty(e)?;
-        (mutable && matches!(ty, Type::Int(IntTy::I32 | IntTy::I64))
+        (matches!(ty, Type::Int(IntTy::I32 | IntTy::I64))
             && self.local(e) && self.p.types.get(declaration as usize) == Some(ty))
             .then_some(declaration)
     }
@@ -316,7 +318,7 @@ impl<'a> Scan<'a> {
     fn block(&mut self, source: &SourceBlock, body: &'a Body, range: RangeContext) -> Option<()> {
         if source.stmts.len() != body.instructions.len() { return None; }
         let mark = self.locals.len();
-        let scalar_mark = self.scalar_locals.len();
+        let lexical_mark = self.lexical_bindings.len();
         for (stmt, inst) in source.stmts.iter().zip(body.instructions.iter()) {
             match (stmt, &inst.op) {
                 (Stmt::Let { name: n, mutable, init: e, .. }, Statement::Bind { name, init })
@@ -325,13 +327,10 @@ impl<'a> Scan<'a> {
                     if strong(self.ty(init)?) {
                         if !self.fresh(init) || !self.plan.bindings.insert(init.id) { return None; }
                         self.locals.push((name, init.id, *mutable));
-                    } else if self.copied(init) {
-                        if matches!(self.ty(init), Some(Type::Int(IntTy::I32 | IntTy::I64))) {
-                            self.scalar_locals.push((name, init.id, *mutable));
-                        }
-                    } else if *mutable || !self.downgrade(init) {
+                    } else if !(self.copied(init) || (!*mutable && self.downgrade(init))) {
                         return None;
                     }
+                    self.lexical_bindings.push((name, Some(init.id), *mutable));
                 }
                 (Stmt::Let { name, mutable: false, init, .. },
                  Statement::PropagateResult { success, operand, plan }) if range != RangeContext::Unsupported =>
@@ -347,6 +346,7 @@ impl<'a> Scan<'a> {
                         _ => false,
                     };
                     self.live_result_bind(init, name, success, operand, *plan, range)?;
+                    self.lexical_bindings.push((name, Some(init.id), false));
                     self.nested_checked |= nested_site;
                 }
                 (Stmt::Assign { op: AssignOp::Set, target, value, .. }, Statement::Assign(s))
@@ -417,7 +417,10 @@ impl<'a> Scan<'a> {
                     } else {
                         return None;
                     };
+                    let induction = self.lexical_bindings.len();
+                    self.lexical_bindings.push((binding, None, false));
                     self.block(inner, body, next)?;
+                    self.lexical_bindings.truncate(induction);
                 }
                 (Stmt::Block(inner), Statement::Scope(child)) => self.block(inner, child, range)?,
                 (Stmt::Return { value: Some(ast), .. }, Statement::Return(Some(e)))
@@ -435,7 +438,7 @@ impl<'a> Scan<'a> {
             }
         }
         self.locals.truncate(mark);
-        self.scalar_locals.truncate(scalar_mark);
+        self.lexical_bindings.truncate(lexical_mark);
         Some(())
     }
 }

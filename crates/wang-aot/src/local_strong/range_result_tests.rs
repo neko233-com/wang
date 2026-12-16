@@ -175,6 +175,23 @@ fn local_strong_while_result_try_cleans_the_iteration_and_live_outer_on_first_er
         "        let accepted = Result.Try(decide_batch(i != fail_at, running.Get() + batch.Get()));",
         "        let accepted = Result.Try(decide_batch(i != fail_at, running.Get() + batch.Get()));\n        let extra = Result.Try(decide_batch(i != fail_at, batch.Get()));",
     );
+    let inferred_shadow = replace_once(
+        &source,
+        "    while (i < end) {\n",
+        "    while (i < end) {\n        var i = 5000000000;\n",
+    );
+    let build = in_memory_build(&inferred_shadow);
+    let program = build.program.as_ref();
+    let body = program.functions["m0::collect_batches"].body.as_ref().unwrap();
+    let shadow = body.stmts.iter().find_map(|stmt| match stmt {
+        Stmt::While { body, .. } => match body.stmts.first()? {
+            Stmt::Let { name, init, .. } if name == "i" => Some(init),
+            _ => None,
+        },
+        _ => None,
+    }).expect("direct inferred counter shadows the while guard's declaration");
+    assert_eq!(program.types.get(shadow.id as usize), Some(&Type::LitInt(5000000000)));
+    assert!(checked(&build, "collect_batches").is_none());
     for candidate in [wrong_counter, twice] {
         let build = in_memory_build(&candidate);
         assert!(checked(&build, "collect_batches").is_none());
