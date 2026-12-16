@@ -1254,6 +1254,8 @@ struct AotCompiler<'a> {
     checked_leaf_frames: HashSet<&'a str>,
     root_plan: Option<checked_root::RootPlan>,
     typed_plan: Option<typed_root::Plan>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    typed_frame: Option<native_typed_frame::NativeScalarFrame<'a>>,
     hosted_win64_leaf: bool,
     self_link_win64: bool,
     pruned_names: HashSet<String>,
@@ -1333,6 +1335,8 @@ impl<'a> AotCompiler<'a> {
             return Err(private_symbols::UNSUPPORTED.into());
         }
         let program = build.program.as_ref();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let mut typed_frame = None;
         let typed_plan = if let Some(source) = origin {
             if !std::ptr::eq(build, source.build()) || !program.uses_typed_tasks()
                 || !is_win64_msvc(&Triple::host()) || std::env::var_os("WANG_AOT_CC").is_some()
@@ -1341,9 +1345,27 @@ impl<'a> AotCompiler<'a> {
             {
                 return Err(typed_root::EXECUTOR.into());
             }
-            let plan = typed_root::Plan::checked(program)?;
-            linker::verify_typed_runtime()?;
-            Some(plan)
+            let adjacent = typed_root::Plan::checked(program);
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if adjacent.is_err() {
+                if let Some(frame) = native_typed_frame::NativeScalarFrame::from_source(build, source) {
+                    // Once the exact frame is recognized, a missing pin
+                    // refuses. Never fall back to another native backend.
+                    linker::verify_qualified_typed_frame_runtime()?;
+                    typed_frame = Some(frame);
+                }
+            }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            let use_frame = typed_frame.is_some();
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+            let use_frame = false;
+            if use_frame {
+                None
+            } else {
+                let plan = adjacent?;
+                linker::verify_typed_runtime()?;
+                Some(plan)
+            }
         } else {
             if program.uses_typed_tasks() { return Err(typed_root::EXECUTOR.into()); }
             None
@@ -1445,6 +1467,8 @@ impl<'a> AotCompiler<'a> {
             self_link_win64: local_win64 && !hosted_win64_leaf,
             root_plan: None,
             typed_plan,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            typed_frame,
             pruned_names,
             pruned_packages: packages.clone(),
             pruned_modules,
@@ -1472,7 +1496,7 @@ impl<'a> AotCompiler<'a> {
         compiler.retained_by = compiler.collect_reachable()?;
         compiler.reachable = compiler.retained_by.keys()
             .map(|key| program.functions[key].clone()).collect();
-        if compiler.typed_plan.is_some() && (!compiler.self_link_win64 || compiler.reachable.len() != 2
+        if compiler.has_typed_owner() && (!compiler.self_link_win64 || compiler.reachable.len() != 2
             || compiler.runtime.plugin.is_some() || !compiler.pruned_modules.is_empty())
         {
             return Err(typed_root::EXECUTOR.into());
@@ -1489,6 +1513,21 @@ impl<'a> AotCompiler<'a> {
         }
         compiler.declare_functions()?;
         Ok(compiler)
+    }
+
+    fn frame_launch(&self) -> Option<&wang_core::ir::CheckedTypedLaunch> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { self.typed_frame.as_ref().map(|frame| frame.proof().handoff().launch()) }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { None }
+    }
+
+    fn has_typed_owner(&self) -> bool {
+        self.typed_plan.is_some() || self.frame_launch().is_some()
+    }
+
+    fn frame_replaces_main(&self, key: &str) -> bool {
+        self.frame_launch().is_some_and(|launch| launch.owner_entry == key)
     }
 
     fn collect_reachable(&self) -> Result<BTreeMap<String, RetainedBy>, String> {
@@ -1510,8 +1549,8 @@ impl<'a> AotCompiler<'a> {
             enqueue(&mut queue, key, RetainedBy::Entry);
         }
         // Typed launches intentionally have Res::None rather than a status call.
-        if let Some(plan) = &self.typed_plan {
-            enqueue(&mut queue, plan.launch.worker.clone(), RetainedBy::Caller(plan.launch.owner_entry.clone()));
+        if let Some(launch) = self.typed_plan.as_ref().map(|plan| &plan.launch).or_else(|| self.frame_launch()) {
+            enqueue(&mut queue, launch.worker.clone(), RetainedBy::Caller(launch.owner_entry.clone()));
         }
         // Initialization is observable even when no one reads the slot.
         // Sorting here only determines explanations, never evaluation order.
@@ -1547,6 +1586,7 @@ impl<'a> AotCompiler<'a> {
 
     fn declare_functions(&mut self) -> Result<(), String> {
         for f in self.reachable.clone() {
+            if self.frame_replaces_main(&f.key) { continue; }
             let sig = signature_for(&f, self)?;
             let linkage = authored_function_linkage(&f);
             let label = self.private_symbols.label(&f.key)
@@ -1647,6 +1687,7 @@ impl<'a> AotCompiler<'a> {
         }
         let reachable = self.reachable.clone();
         for f in reachable {
+            if self.frame_replaces_main(&f.key) { continue; }
             let (func_id, sig) = self
                 .funcs
                 .get(&f.key)
@@ -1689,7 +1730,7 @@ impl<'a> AotCompiler<'a> {
         f: &FnDef,
         resume: Option<(Option<wang_core::ir::ResumePc>, &wang_core::ir::ContinuationPlan)>,
     ) -> Result<(), String> {
-        let scalar = if self.typed_plan.is_some() { None } else {
+        let scalar = if self.has_typed_owner() { None } else {
             self.scalar_register_plan(f, &builder.func.signature, resume.is_some())
         };
         state.source_module = Some(f.module);
@@ -1718,9 +1759,14 @@ impl<'a> AotCompiler<'a> {
                 return Err(typed_root::EXECUTOR.into());
             }
         }
+        if let Some(launch) = self.frame_launch() {
+            if f.key != launch.worker { return Err(typed_root::EXECUTOR.into()); }
+            state.fallible_task_frame = true;
+            state.typed_i32_leaf = true;
+        }
         state.ordinary_invocation_rollback = self.self_link_win64
             && self.runtime.plugin.is_none()
-            && self.typed_plan.is_none()
+            && !self.has_typed_owner()
             && resume.is_none()
             && self.program.continuation(&f.key).is_none();
         state.dense_i32 = self.self_link_win64 && self.runtime.dense_i32.is_some()
@@ -1961,6 +2007,12 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn emit_main(&mut self) -> Result<(), String> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let Some(frame) = self.typed_frame.take() {
+            let result = frame.emit_owned_main(self);
+            self.typed_frame = Some(frame);
+            return result;
+        }
         let main_key = self
             .program
             .main_key()

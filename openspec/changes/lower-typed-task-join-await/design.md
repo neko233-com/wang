@@ -99,7 +99,9 @@ and fatal cleanup use the existing native ownership machinery.
 
 The compiler checks the exact digest of the same embedded FS runtime role
 that the existing typed linker uses, plus the required strong code symbols.
-The reviewed hash slot is deliberately absent until the conventional
-qualification; the synchronous typed compiler dispatcher does not yet
-select the bridge. No output, altered default object, or runtime claim is
-made by these source changes.
+The reviewed hash slot is deliberately absent until conventional
+qualification. The existing typed dispatcher checks the frame proof only
+when the adjacent admission declines; a recognized frame without the pin
+is refused before output. The capability is unavailable with stock assets.
+No output, altered default object, or runtime claim is made by these
+source changes.
