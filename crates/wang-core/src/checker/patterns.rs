@@ -163,9 +163,10 @@ impl Checker {
                 def.variants.iter().filter(|v| !covered.contains(&Key::Enum(v.value)))
                     .map(|v| format!("{}.{}", def.name, v.name)).collect()
             }
-            Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_) => {
+            Type::Array(element) | Type::List(element) | Type::ReadOnlyList(element) => {
                 // An exact all-wildcard row covers one length. A row with
                 // `..` covers every length from its minimum upward.
+                let mut bool_heads = [false; 2];
                 let mut exact = std::collections::HashSet::new();
                 let mut lower = usize::MAX;
                 for pattern in covered {
@@ -173,8 +174,18 @@ impl Checker {
                         if items.iter().all(|p| matches!(p, Key::Any)) {
                             if rest.is_some() { lower = lower.min(items.len()); }
                             else { exact.insert(items.len()); }
+                        } else if element.as_ref() == &Type::Bool && *rest == Some(1) {
+                            if let [Key::Bool(head)] = items.as_slice() {
+                                bool_heads[usize::from(*head)] = true;
+                            }
                         }
                     }
+                }
+                // Complementary single Boolean heads cover every nonempty
+                // sequence, but never the empty sequence. Only unguarded
+                // patterns reach this coverage calculation.
+                if bool_heads == [true, true] {
+                    lower = lower.min(1);
                 }
                 if lower <= exact.len() && (0..lower).all(|n| exact.contains(&n)) {
                     return Vec::new();
