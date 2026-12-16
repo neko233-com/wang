@@ -1605,8 +1605,11 @@ fn cmd_build_bin(
     if incremental && (use_bundle || !wang_aot::native_object_cache_supported(plugins, target)) {
         return Err("`--incremental` requires the Win64 MSVC native self-linker with `--no-plugins` and no `WANG_AOT_CC` override".into());
     }
-    let cache = if incremental { wang_aot::NativeObjectCache::open_current() } else { None };
     let project = Project::discover(path)?;
+    // A requested profile is an admission boundary. An unknown one must
+    // not open the incremental cache or run this package's lifecycle hooks.
+    validate_profile(&project, module_profile)?;
+    let cache = if incremental { wang_aot::NativeObjectCache::open_current() } else { None };
     with_lifecycle(&project, || {
         cmd_build_bin_inner(
             path,
