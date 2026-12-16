@@ -40,8 +40,30 @@ pub(crate) fn reserve(
 
 pub(crate) fn complete(id: i64, n: i32) { task_finish_value(id, TaskValue::I32(n)); }
 
+#[cfg(test)]
+pub(crate) fn settle_deadline_fixture(id: i64, outcome: crate::scheduler::typed_deadline::Terminal) {
+    use crate::scheduler::typed_deadline::Terminal;
+    let (outcome, value) = match outcome {
+        Terminal::Completed(n) => (TaskOutcome::Completed, Some(TaskValue::I32(n))),
+        Terminal::Failed(_) => (TaskOutcome::Failed, None),
+        Terminal::Cancelled => (TaskOutcome::Cancelled, None),
+    };
+    // The private one-frame gate already chose cancellation versus commit.
+    // Later scope close cannot retroactively cancel that decision.
+    task_finish_with(id, value, |_, state| state.outcome = outcome);
+}
+
 impl Observer {
     pub(crate) fn wait(self, scheduler: u64, budget: Duration) -> Result<i32, &'static str> {
+        self.wait_inner(scheduler, budget, true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_deadline_fixture(self, scheduler: u64, budget: Duration) -> Result<i32, &'static str> {
+        self.wait_inner(scheduler, budget, false)
+    }
+
+    fn wait_inner(self, scheduler: u64, budget: Duration, notify_legacy: bool) -> Result<i32, &'static str> {
         let Self { slot, owner } = self;
         if !owner.is_current() || slot.scheduler != scheduler {
             return Err("E_TYPED_TASK_OWNER");
@@ -64,8 +86,10 @@ impl Observer {
             }
             let left = budget.saturating_sub(start.elapsed());
             if left.is_zero() {
-                state.active_cancel.as_ref().ok_or("E_TYPED_TASK_STATE")?
-                    .requested.store(true, Ordering::SeqCst);
+                if notify_legacy {
+                    state.active_cancel.as_ref().ok_or("E_TYPED_TASK_STATE")?
+                        .requested.store(true, Ordering::SeqCst);
+                }
                 return Err("E_TYPED_TASK_TIMEOUT");
             }
             state = slot.finished.wait_timeout(state, left).map_err(|_| "E_TYPED_TASK_STATE")?.0;

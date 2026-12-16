@@ -33,7 +33,7 @@ pub(crate) mod ordinary_join_observation;
 pub(crate) mod ordinary_receive;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[allow(dead_code)] // Private staging; no checker/interpreter activation.
-mod typed_deadline;
+pub(crate) mod typed_deadline;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct State {
