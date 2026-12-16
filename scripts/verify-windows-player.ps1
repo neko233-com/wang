@@ -1,6 +1,15 @@
 #requires -Version 7.4
-[CmdletBinding()]
-param([Parameter(Mandatory)][string]$Wang)
+[CmdletBinding(DefaultParameterSetName = 'Player')]
+param(
+    [Parameter(Mandatory, ParameterSetName = 'Player')][string]$Wang,
+    [Parameter(Mandatory, ParameterSetName = 'HostedIdleC')][string]$HostedIdleCPlan,
+    [Parameter(Mandatory, ParameterSetName = 'HostedIdleC')][string]$HostedIdleCPlanSha256,
+    [Parameter(Mandatory, ParameterSetName = 'HostedIdleC')][string]$HostedIdleCScratchRoot
+)
+if ($PSCmdlet.ParameterSetName -ceq 'HostedIdleC') {
+    & (Join-Path $PSScriptRoot 'verify-windows-hosted-idle-c.ps1') -Plan $HostedIdleCPlan -PlanSha256 $HostedIdleCPlanSha256 -ScratchRoot $HostedIdleCScratchRoot
+    return
+}
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') { throw 'This fixture requires Windows x64.' }

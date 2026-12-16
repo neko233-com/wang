@@ -1,0 +1,5 @@
+hot var count: int32 = 10;
+pub fn Tick() -> int32 {
+    count += 1;
+    return count;
+}
