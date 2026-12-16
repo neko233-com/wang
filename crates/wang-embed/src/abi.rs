@@ -38,7 +38,7 @@ pub enum WangStatus {
     NoFunction = 5,
     /// A value could not be mapped across the boundary (container / fn ref).
     UnsupportedValue = 6,
-    /// A blocking host call was rejected in single-thread mode.
+    /// Blocking host call refused in single-thread mode or same-thread C engine reentry.
     Blocking = 7,
     /// Other internal failure.
     Unknown = 8,

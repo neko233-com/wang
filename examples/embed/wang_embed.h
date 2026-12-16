@@ -5,6 +5,12 @@
  * WangValue.s_len counts UTF-8 bytes, including embedded zeros. Copy returned
  * text before another call on the same engine or shutdown. Diagnostic fields
  * and callback arguments are borrowed only during the callback.
+ * Use one owner thread per live engine. Same-thread entry into an engine
+ * already active on that thread returns WANG_ERR_BLOCKING on status-bearing
+ * calls (no caller output or diagnostic callback). Void shutdown/callback
+ * setters do nothing; value_kind/result_handle keep their VOID/zero sentinels.
+ * Retry shutdown after the outside call returns. This is not a cross-thread
+ * lock and does not validate stale or otherwise invalid raw pointers.
  * For legacy source/name/key inputs and sandbox_root, a non-null pointer
  * plus length zero denotes a C string. allowed_modules entries are C strings.
  * WangValue strings and record API inputs always use exact byte counts.
