@@ -2362,11 +2362,7 @@ pub fn call_builtin<H: Host>(
             if name != "Io.Print" {
                 text.push('\n');
             }
-            if name == "Io.Eprintln" {
-                vm.host().eprint(&text);
-            } else {
-                vm.host().print(&text);
-            }
+            vm.write_console(text, name == "Io.Eprintln", module, span)?;
             Ok(Value::Void)
         }
         "Io.ReadLine" => Ok(Value::str(vm.host().read_line().unwrap_or_default())),

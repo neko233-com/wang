@@ -9,6 +9,7 @@ mod register;
 mod packed_local;
 mod hot_arenas;
 mod hot_arena_refs;
+mod hot_console;
 mod packed_list;
 mod dense_list;
 mod owned_record;
@@ -343,7 +344,7 @@ enum PublicationEffect<'a> {
 fn requires_io_commit(name: &str) -> bool {
     match name {
         "Fs.ReadToString" | "Fs.Exists" | "Fs.ListDir" | "Fs.Cwd" | "Fs.Canonicalize" => false,
-        "Sys.Exec" | "Io.ReadBytes" | "Io.WriteBytes" | "Net.TcpSendWindow" => true,
+        "Sys.Exec" | "Io.ReadLine" | "Io.ReadBytes" | "Io.WriteBytes" | "Net.TcpSendWindow" => true,
         _ => name.starts_with("Fs.") || name.starts_with("Sys.Fs") || name.starts_with("Sys.Os"),
     }
 }
@@ -357,13 +358,13 @@ fn hot_io_gate_classifies_operations_without_invoking_them() {
         "Sys.FsOpenReader", "Sys.FsReadChunk", "Sys.FsSeek", "Sys.FsClose",
         "Sys.FsWriteTextAtomic", "Sys.FsWriteByteBufAtomic", "Sys.FsLockExclusive", "Sys.FsUnlock", "Sys.FsFuture",
         "Sys.OsSetCwd", "Sys.OsMonotonicMs", "Sys.OsExit", "Sys.OsFuture",
-        "Io.ReadBytes", "Io.WriteBytes", "Sys.Exec",
+        "Io.ReadLine", "Io.ReadBytes", "Io.WriteBytes", "Sys.Exec",
     ] {
         assert!(requires_io_commit(name), "{name}");
     }
     for name in [
         "Fs.ReadToString", "Fs.Exists", "Fs.ListDir", "Fs.Cwd", "Fs.Canonicalize",
-        "Io.Println", "Io.ReadLine", "Os.Platform", "Sys.SyncAtomI64Load", "Sys.Execution",
+        "Io.Print", "Io.Println", "Io.Eprintln", "Os.Platform", "Sys.SyncAtomI64Load", "Sys.Execution",
     ] {
         assert!(!requires_io_commit(name), "{name}");
     }
@@ -543,6 +544,7 @@ pub struct Vm<H: Host> {
     owned_archive_stop: Option<OwnedArchiveStop>,
     publication_phase: PublicationPhase,
     candidate_arenas: Option<hot_arenas::CandidateArenas>,
+    candidate_console: Option<hot_console::CandidateConsoleRef>,
     cancel_flag: Option<Arc<TaskCancellation>>,
     current_task: Option<i64>,
     fallible_task: bool,
@@ -618,6 +620,7 @@ impl<H: Host> Vm<H> {
             owned_archive_stop: None,
             publication_phase: PublicationPhase::Idle,
             candidate_arenas: None,
+            candidate_console: None,
             cancel_flag: None,
             current_task: None,
             fallible_task: false,
@@ -1393,6 +1396,14 @@ impl<H: Host> Vm<H> {
         let candidate_arenas = (self.publication_phase == PublicationPhase::HotInitialization)
             .then(hot_arenas::CandidateArenas::default);
         let previous_candidate_arenas = std::mem::replace(&mut self.candidate_arenas, candidate_arenas);
+        // Only this stack frame owns provisional bytes. If a Rust host
+        // unwinds through a candidate, its output cannot outlive that frame.
+        let candidate_console = (self.publication_phase == PublicationPhase::HotInitialization)
+            .then(hot_console::CandidateConsole::begin);
+        let previous_console = std::mem::replace(
+            &mut self.candidate_console,
+            candidate_console.as_ref().map(Rc::downgrade),
+        );
 
         for global in project.globals_in_initialization_order() {
             if preserved_keys.contains(&global.key) {
@@ -1407,6 +1418,8 @@ impl<H: Host> Vm<H> {
                     self.globals.insert(global.key.clone(), value);
                 }
                 Err(mut err) => {
+                    self.candidate_console = previous_console;
+                    drop(candidate_console);
                     if self.globals.get(&global.key).is_some() {
                         err.message = format!(
                             "failed to initialize global `{}`: {}",
@@ -1429,6 +1442,8 @@ impl<H: Host> Vm<H> {
             }
         }
         self.candidate_arenas = previous_candidate_arenas;
+        self.candidate_console = previous_console;
+        let committed_console = candidate_console.map(|console| console.take());
         self.publication_phase = previous_phase;
         // Only the successful observed-archive caller can set the new stamp.
         // Preflight or initializer failure must retain the installed stamp.
@@ -1438,6 +1453,13 @@ impl<H: Host> Vm<H> {
             self.owned_archive_cold_installed = false;
         }
         self.reload_count += u64::from(old_project.is_some());
+        // The committed VM no longer needs either old owner. A running
+        // frame or worker can still retain its own generation independently.
+        drop(old_globals);
+        drop(old_project);
+        if let Some(console) = committed_console {
+            console.publish(&mut self.host);
+        }
         for name in dropped {
             eprintln!("[wang] hot-swap: dropped field {}", name);
         }
