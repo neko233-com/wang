@@ -1,0 +1,11 @@
+import os;
+import "cli.wang" as cli;
+import "windows_manifest.wang" as files;
+
+fn main() {
+    let selection = cli.options(os.args());
+    if (!selection.ready) { return; }
+    let input = files.read(selection.manifest);
+    if (!input.ok) { cli.unreadable(input.kind); return; }
+    cli.render(selection, input.text);
+}

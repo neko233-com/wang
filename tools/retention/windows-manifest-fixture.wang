@@ -1,0 +1,34 @@
+// Explicit fixture only: no file reads or cross-platform test discovery.
+import "src/windows_manifest.wang" as files;
+import "src/explain.wang" as explain;
+
+fn main() {
+    let source = r#"{
+        "format":"wang-pack/1","target":"bin-aot","entry_module":0,
+        "retention":{
+            "format":"wang-retention/1","granularity":"module","triple":"fixture",
+            "modules":[{"id":0,"file":"测试�.wang","state":"included",
+                "excluded":false,"imports":[],"packages":[]}],
+            "image":{"bytes":100,"linked_bytes":100,"appended_bytes":0},
+            "object":{"bytes":42}
+        }
+    }"#;
+    let text = files.decode_utf8(Bytes.FromString(source));
+    Assert(text.ok);
+    AssertEq(text.text, source);
+    let report = explain.describe(Json.Parse(text.text), "m0", false, true);
+    Assert(report.ok);
+    Assert(report.text.Contains("m0 测试�.wang included"));
+    Assert(report.text.Contains("image imports unavailable"));
+
+    // Bad continuation and truncated final scalar cannot become a
+    // replacement-character label or reach the JSON/explanation step.
+    let invalid = files.decode_utf8(Crypto.HexDecodeBytes("7b2266696c65223a22c328227d"));
+    let truncated = files.decode_utf8(Crypto.HexDecodeBytes("7b2266696c65223a22e6b5"));
+    Assert(!invalid.ok && !truncated.ok);
+    AssertEq(invalid.kind, "InvalidUtf8");
+    AssertEq(truncated.kind, "InvalidUtf8");
+    AssertEq(invalid.text, "");
+    AssertEq(truncated.text, "");
+    Io.Println("retention-manifest-utf8-ok");
+}

@@ -1,0 +1,51 @@
+import flags;
+import os;
+import "explain.wang" as explain;
+
+pub class Selection {
+    ready: bool;
+    manifest: string;
+    key: string;
+    list_all: bool;
+    imports: bool;
+}
+
+fn skipped() -> Selection {
+    return new Selection { ready: false, manifest: "", key: "", list_all: false, imports: false };
+}
+
+fn abort(code: int64, message: string) {
+    os.stdio_write("stderr", "wang-retention: " + message + "\n");
+    os.exit(code);
+}
+
+pub fn unreadable(kind: string) {
+    abort(1, "cannot read manifest: " + kind);
+}
+
+pub fn options(argv: List<string>) -> Selection {
+    let p = flags.parser("wang-retention [options] MANIFEST");
+    p.flag("help", "h", "Show this help");
+    p.flag("list", "l", "List all checked modules, even with --why");
+    p.flag("imports", "i", "Show module imports and observed image libraries");
+    p.option("why", "w", "KEY", "Explain a module (m0) or optional function detail (m0::main)");
+    let args = p.parse(argv);
+    if (!args.ok) { abort(2, args.error); return skipped(); }
+    if (args.enabled("help")) { Io.Println(p.usage()); return skipped(); }
+    let key = args.get_or("why", "");
+    if (args.positionals.Len() != 1 || (args.has("why") && key == "")) {
+        abort(2, p.usage());
+        return skipped();
+    }
+    return new Selection {
+        ready: true, manifest: args.positionals.Get(0), key: key,
+        list_all: args.enabled("list"), imports: args.enabled("imports")
+    };
+}
+
+pub fn render(selection: Selection, text: string) {
+    // The two file readers share this sole JSON/explanation path.
+    let result = explain.describe(Json.Parse(text), selection.key, selection.list_all, selection.imports);
+    if (!result.ok) { abort(1, result.text); return; }
+    Io.Println(result.text);
+}
