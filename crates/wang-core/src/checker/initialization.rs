@@ -504,7 +504,7 @@ impl<'a, 'm> Scan<'a, 'm> {
                     let truth = checked_bool(self.project, condition);
                     if truth != Some(false) {
                         self.body(body);
-                        if truth == Some(true) && starts_with_return(body) {
+                        if truth == Some(true) && first_iteration_returns(self.project, body) {
                             return false;
                         }
                     }
@@ -522,7 +522,7 @@ impl<'a, 'm> Scan<'a, 'm> {
                         self.shadow(binding);
                         self.body(body);
                         self.shadows.truncate(outer);
-                        if starts_with_return(body) && enters_literal_range(self.project, bounds) {
+                        if enters_literal_range(self.project, bounds) && first_iteration_returns(self.project, body) {
                             return false;
                         }
                     }
@@ -1005,11 +1005,63 @@ impl<'a, 'm> Scan<'a, 'm> {
     }
 }
 
-// Only an immediate checked return proves this loop cannot reach its
-// outer suffix. A non-fallthrough body alone may break or continue.
-fn starts_with_return(body: &Body) -> bool {
-    matches!(body.instructions.first().map(|instruction| &instruction.op),
-        Some(Statement::Return(_)))
+// The effect scan has already visited the first iteration. This only proves
+// that it cannot reach the loop's suffix through a break or another iteration.
+fn first_iteration_returns(project: &CheckedProject, body: &Body) -> bool {
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum Exit {
+        Return,
+        FallsThrough,
+        Unproved,
+    }
+
+    fn prove(project: &CheckedProject, body: &Body, level: u8, budget: &mut u8) -> Exit {
+        if level == 0 {
+            return Exit::Unproved;
+        }
+        for instruction in &body.instructions {
+            let Some(remaining) = budget.checked_sub(1) else { return Exit::Unproved };
+            *budget = remaining;
+            let exit = match &instruction.op {
+                Statement::Return(_) => Exit::Return,
+                Statement::Bind { .. } | Statement::Evaluate(_) | Statement::Assign(_) => {
+                    Exit::FallsThrough
+                }
+                Statement::Scope(body) => prove(project, body, level - 1, budget),
+                Statement::Branch { condition, if_true, if_false } => {
+                    let truth = checked_bool(project, condition);
+                    // Skip only the arm proved dead by the same checked Bool
+                    // predicate used by the existing effect scan.
+                    let yes = if truth != Some(false) {
+                        prove(project, if_true, level - 1, budget)
+                    } else {
+                        Exit::Return
+                    };
+                    let no = if truth != Some(true) {
+                        if_false.as_ref().map_or(Exit::FallsThrough, |body| {
+                            prove(project, body, level - 1, budget)
+                        })
+                    } else {
+                        Exit::Return
+                    };
+                    match (yes, no) {
+                        (Exit::Unproved, _) | (_, Exit::Unproved) => Exit::Unproved,
+                        (Exit::Return, Exit::Return) => Exit::Return,
+                        _ => Exit::FallsThrough,
+                    }
+                }
+                // In particular, Jump is not equivalent to Return. Do not
+                // infer anything about nested loops or Result transfers.
+                _ => Exit::Unproved,
+            };
+            if exit != Exit::FallsThrough {
+                return exit;
+            }
+        }
+        Exit::FallsThrough
+    }
+
+    prove(project, body, 12, &mut 64) == Exit::Return
 }
 
 fn enters_literal_range(project: &CheckedProject, bounds: &crate::ir::RangeBounds) -> bool {
