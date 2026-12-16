@@ -14,7 +14,8 @@ fn scalar_replay_stops_at_first_changed_frame_or_trap_without_fallback() {
                 var must_not_initialize: int32 = never(0);
                 @Deterministic
                 fn step(state: int32, time_input: int32, random_input: int32) -> int32 {
-                    if (time_input < 0) { return state - random_input; }
+                    let zero: int32 = 0;
+                    if (time_input < zero) { return state - random_input; }
                     return state + time_input + random_input;
                 }
                 @Deterministic
@@ -34,6 +35,10 @@ fn scalar_replay_stops_at_first_changed_frame_or_trap_without_fallback() {
         )],
     )
     .unwrap();
+    // Prime the ordinary annotation refusal first: the replay compiler must
+    // not reuse that cache or publish its graph into ordinary dispatch.
+    let step = &project.functions["m0::step"];
+    assert!(wang_core::ir::checked_scalar_register_graph(&project, step).is_none());
     let rows = [
         (1, -3, 8),
         (2, 4, 14),
@@ -59,6 +64,7 @@ fn scalar_replay_stops_at_first_changed_frame_or_trap_without_fallback() {
             30
         );
     }
+    assert!(wang_core::ir::checked_scalar_register_graph(&project, step).is_none());
     let mut changed = rows;
     changed[2].random_input = 9;
     let mut stream = changed

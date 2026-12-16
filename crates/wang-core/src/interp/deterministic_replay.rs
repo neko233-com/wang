@@ -78,14 +78,15 @@ pub fn replay_scalar_frames(
                 && f.params.len() == 3
                 && f.params.iter().all(|(_, ty)| *ty == signed32)
                 && f.ret == signed32
-                && f.annotations
-                    .iter()
-                    .any(|a| a.name == "Deterministic" && a.args.is_empty())
         })
         .ok_or(ScalarReplayFailure::IneligibleFunction)?;
 
     let kind = Kind::of(&signed32).expect("int32 has a scalar register kind");
-    let program = crate::ir::register_program(project, function)
+    let body = crate::ir::executable_body(project, function)
+        .ok()
+        .flatten()
+        .ok_or(ScalarReplayFailure::IneligibleFunction)?;
+    let program = crate::ir::register::compile_scalar_replay(project, function, body)
         .filter(|p| {
             p.params == 3
                 && p.kinds.get(..3) == Some(&[kind; 3][..])
@@ -121,7 +122,7 @@ pub fn replay_scalar_frames(
             Value::Int(i64::from(row.time_input)),
             Value::Int(i64::from(row.random_input)),
         ];
-        let value = vm.invoke_register(module, program, &args).map_err(|err| {
+        let value = vm.invoke_register(module, &program, &args).map_err(|err| {
             ScalarReplayFailure::Trap {
                 frame,
                 diagnostic: err.diagnostic(project),
