@@ -501,8 +501,12 @@ impl<'a, 'm> Scan<'a, 'm> {
                     condition, body, ..
                 } => {
                     self.expr(condition);
-                    if known_bool(condition) != Some(false) {
+                    let truth = known_bool(condition);
+                    if truth != Some(false) {
                         self.body(body);
+                        if truth == Some(true) && starts_with_return(body) {
+                            return false;
+                        }
                     }
                 }
                 Statement::Range { bounds, binding, body, .. } => {
@@ -518,6 +522,9 @@ impl<'a, 'm> Scan<'a, 'm> {
                         self.shadow(binding);
                         self.body(body);
                         self.shadows.truncate(outer);
+                        if starts_with_return(body) && enters_literal_range(self.project, bounds) {
+                            return false;
+                        }
                     }
                 }
                 Statement::Return(value) => {
@@ -996,6 +1003,35 @@ impl<'a, 'm> Scan<'a, 'm> {
             }
         }
     }
+}
+
+// Only an immediate checked return proves this loop cannot reach its
+// outer suffix. A non-fallthrough body alone may break or continue.
+fn starts_with_return(body: &Body) -> bool {
+    matches!(body.instructions.first().map(|instruction| &instruction.op),
+        Some(Statement::Return(_)))
+}
+
+fn enters_literal_range(project: &CheckedProject, bounds: &crate::ir::RangeBounds) -> bool {
+    use crate::{ir::Integer, types::IntTy};
+
+    let width = bounds.integer;
+    if !matches!(width, Integer::Signed(IntTy::I32 | IntTy::I64)) {
+        return false;
+    }
+    let literal = |expr: &Expr| {
+        if project.types.get(expr.id as usize) != Some(&width.ty())
+            || !matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
+        {
+            return None;
+        }
+        match expr.kind {
+            ExprKind::Int(value) if width.wrap(value) == value => Some(value),
+            _ => None,
+        }
+    };
+    matches!((literal(&bounds.start), literal(&bounds.end)), (Some(start), Some(end))
+        if bounds.less_than(start, end))
 }
 
 /// Select the still-possible subject values (false, true) tested by
