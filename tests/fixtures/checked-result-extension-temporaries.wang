@@ -1,0 +1,65 @@
+var trace: int32 = 0;
+
+fn flag_after_receiver(flag: bool, owner: Weak<int32>, before: int64) -> bool {
+    AssertEq(owner.StrongCount(), before + 1);
+    trace = trace * 10 + 1;
+    return flag;
+}
+
+fn delta_after_argument(value: int32, owner: Weak<int32>, before: int64) -> int32 {
+    AssertEq(owner.StrongCount(), before + 1);
+    trace = trace * 10 + 2;
+    return value;
+}
+
+fn read_result(first: Arc<int32>, flag: bool, second: Rc<int32>, delta: int32) -> Result<int32, int32> {
+    let sum = first.Get() + second.Get() + delta;
+    if (flag) { return Result.Ok(sum); }
+    return Result.Err(sum);
+}
+
+fn checked_ext(owner: Arc<int32>, other: Rc<int32>, flag: bool) -> Result<int32, int32> {
+    let watch_a = owner.Downgrade();
+    let watch_b = other.Downgrade();
+    let before_a = watch_a.StrongCount();
+    let before_b = watch_b.StrongCount();
+    let result = Result.Try(owner.Clone().read_result(
+        flag_after_receiver(flag, watch_a, before_a),
+        other.Clone(),
+        delta_after_argument(1, watch_b, before_b)
+    ));
+    AssertEq(watch_a.StrongCount(), before_a);
+    AssertEq(watch_b.StrongCount(), before_b);
+    trace = trace * 10 + 3;
+    return Result.Ok(result);
+}
+
+fn borrowed_receiver(owner: Arc<int32>, other: Rc<int32>) -> Result<int32, int32> {
+    return Result.Ok(Result.Try(owner.read_result(true, other.Clone(), 1)));
+}
+
+fn main() {
+    let owner = Arc.New(7);
+    let other = Rc.New(5);
+    let a = owner.Downgrade();
+    let b = other.Downgrade();
+    let before_a = a.StrongCount();
+    let before_b = b.StrongCount();
+    let expected_ok: Result<int32, int32> = Result.Ok(13);
+    let expected_err: Result<int32, int32> = Result.Err(13);
+    trace = 0;
+    Assert(checked_ext(owner, other, false) == expected_err);
+    AssertEq(trace, 12);
+    AssertEq(a.StrongCount(), before_a);
+    AssertEq(b.StrongCount(), before_b);
+    Io.Println(trace);
+    trace = 0;
+    Assert(checked_ext(owner, other, true) == expected_ok);
+    AssertEq(trace, 123);
+    AssertEq(a.StrongCount(), before_a);
+    AssertEq(b.StrongCount(), before_b);
+    Io.Println(trace);
+    Assert(borrowed_receiver(owner, other) == expected_ok);
+    AssertEq(a.StrongCount(), before_a);
+    AssertEq(b.StrongCount(), before_b);
+}
