@@ -1,0 +1,10 @@
+fn observed_invalid() -> string {
+    Io.Println("before");
+    return "1e+";
+}
+
+fn main() {
+    let value = ParseF64(observed_invalid());
+    Io.Println(value == 0.0);
+    Io.Println("after");
+}

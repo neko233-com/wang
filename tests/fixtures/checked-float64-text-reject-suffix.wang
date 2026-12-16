@@ -1,0 +1,10 @@
+fn observed_invalid() -> string {
+    Io.Println("before");
+    return "2.5junk";
+}
+
+fn main() {
+    let value = observed_invalid().ToF64();
+    Io.Println(value == 0.0);
+    Io.Println("after");
+}

@@ -2744,11 +2744,28 @@ static int t_f64_scientific_exact(const char *text, int64_t begin,
     return 1;
 }
 
+static int t_f64_ascii_token(const char *text, int64_t len, const char *token, int64_t n) {
+    if (len != n) return 0;
+    for (int64_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)text[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + ('a' - 'A'));
+        if (c != (unsigned char)token[i]) return 0;
+    }
+    return 1;
+}
+
+static double t_f64_text_failure(void) {
+    const char msg[] = "cannot parse text as f64";
+    wang_fail(msg, sizeof(msg) - 1);
+    return 0.0; /* The native test wrapper may return after latching failure. */
+}
+
 double wang_str_to_f64(int64_t h) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
     if (s == 0 || s->data == 0) {
         return 0.0;
     }
+    if (s->len > 0x7fffffffffffffffULL) return t_f64_text_failure();
     int64_t i, len;
     t_trim_bounds(s->data, (int64_t)s->len, &i, &len);
     int neg = 0;
@@ -2757,25 +2774,52 @@ double wang_str_to_f64(int64_t h) {
         ++i;
     }
     const int64_t begin = i;
+    uint64_t special = 0;
+    if (t_f64_ascii_token(s->data + i, len - i, "inf", 3) ||
+        t_f64_ascii_token(s->data + i, len - i, "infinity", 8)) {
+        special = 0x7ff0000000000000ULL;
+    } else if (t_f64_ascii_token(s->data + i, len - i, "nan", 3)) {
+        special = 0x7ff8000000000000ULL;
+    }
+    if (special) {
+        union { uint64_t bits; double value; } decoded;
+        decoded.bits = special | ((uint64_t)neg << 63);
+        return decoded.value;
+    }
+
     double whole = 0.0;
     while (i < len && s->data[i] >= '0' && s->data[i] <= '9') {
         whole = whole * 10.0 + (s->data[i] - '0');
         ++i;
     }
+    int saw_digit = i != begin;
     double frac = 0.0;
     double scale = 10.0;
     if (i < len && s->data[i] == '.') {
-        ++i;
+        const int64_t fractional_begin = ++i;
         while (i < len && s->data[i] >= '0' && s->data[i] <= '9') {
             frac += (s->data[i] - '0') / scale;
             scale *= 10.0;
             ++i;
         }
+        saw_digit |= i != fractional_begin;
     }
+    if (!saw_digit) return t_f64_text_failure();
+
     double v;
-    if (i < len && (s->data[i] == 'e' || s->data[i] == 'E') &&
-        t_f64_scientific_exact(s->data, begin, i, len, &v)) {
-        return neg ? -v : v;
+    if (i < len) {
+        if (s->data[i] != 'e' && s->data[i] != 'E') return t_f64_text_failure();
+        int64_t j = i + 1;
+        if (j < len && (s->data[j] == '-' || s->data[j] == '+')) ++j;
+        const int64_t digits_begin = j;
+        while (j < len && s->data[j] >= '0' && s->data[j] <= '9') ++j;
+        if (j == digits_begin || j != len) return t_f64_text_failure();
+
+        // A valid token outside the numeric envelope still follows the old
+        // decimal fallback. Do not turn a magnitude decision into syntax.
+        if (t_f64_scientific_exact(s->data, begin, i, len, &v)) {
+            return neg ? -v : v;
+        }
     }
     v = whole + frac;
     return neg ? -v : v;

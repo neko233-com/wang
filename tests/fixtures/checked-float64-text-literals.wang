@@ -19,4 +19,17 @@ fn main() {
     let tenth: uint64 = 4591870180066957722;
     Io.Println(Math.Float64ToBits(observed_parse("1e-1", 60)) == tenth);
     Io.Println(Math.Float64ToBits(observed_parse("-0E+999", 70)) == sign);
+    Io.Println(observed_parse("+.5", 80) == 0.5);
+    Io.Println(observed_parse("5.", 90) == 5.0);
+    Io.Println(observed_parse("1.e1", 100) == 10.0);
+    let pos_infinity: uint64 = 9218868437227405312;
+    let neg_infinity: uint64 = 18442240474082181120;
+    let abs_mask: uint64 = 9223372036854775807;
+    Io.Println(Math.Float64ToBits(observed_parse("\u{2009}-InFiNiTy\u{00a0}", 110)) == neg_infinity);
+    Io.Println(Math.Float64ToBits(observed_parse("+inf", 120)) == pos_infinity);
+    let nan_bits = Math.Float64ToBits(observed_parse("+nAn", 130));
+    Io.Println((nan_bits & abs_mask) > pos_infinity);
+    // Syntax controls only: VM range results and legacy native fallback can differ.
+    Io.Println(observed_parse("1e309", 140) > 0.0);
+    Io.Println(observed_parse("-1e-325", 150) <= 0.0);
 }
