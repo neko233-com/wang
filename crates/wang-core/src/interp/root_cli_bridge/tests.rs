@@ -795,6 +795,131 @@ fn discarded_fresh_task_releases_only_producer_record_after_terminal() {
     }
 }
 
+const LEGACY_ARC_OFFER: &str = r#"
+fn read_capture(capture: Arc<int64>, expected: int64) {
+    AssertEq(capture.Get(), expected);
+}
+fn main() -> int32 {
+    var original: Arc<int64> = Arc.New(42);
+    let stored = Task.Launch(read_capture, original, 42);
+    let temporary = Task.Launch(read_capture, Arc.New(43), 43);
+    Assert(stored.Join());
+    Assert(temporary.Join());
+    Assert(stored.IsCompleted());
+    Assert(temporary.IsCompleted());
+    AssertEq(original.Get(), 42);
+    return 0;
+}
+"#;
+
+#[test]
+fn legacy_task_arc_offer_retires_evaluated_copies_before_reserving() {
+    use crate::builtins::TaskOutcome;
+    use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
+
+    let program = source(LEGACY_ARC_OFFER);
+    let permissions = policy(&program);
+    let mut receipt = None;
+    let mut entry = armed(&program, Some(&permissions)).with_join_witness(&mut receipt);
+    entry.vm.legacy_task_arc_offer_witness = Some(Vec::new());
+    entry.vm.task_arc_offer_witness = Some(Vec::new());
+    let mut root = entry.invoke();
+    assert!(matches!(&root.state, Ok(Value::Int(0))));
+    assert!(root.vm.task_arc_offer_witness.as_ref().unwrap().is_empty());
+    let witnesses = root.vm.legacy_task_arc_offer_witness.take().unwrap();
+    let [(stored, stored_weak), (temporary, temporary_weak)] = witnesses.as_slice() else {
+        panic!("one real legacy offer per checked call");
+    };
+    assert_eq!([*stored, *temporary], [2, 1], "stored lexical owner or no source owner, plus one send owner");
+    assert!(!stored_weak.ptr_eq(temporary_weak));
+
+    let (status, joined) = root.finish_with_worker_joins(ROOT_ERROR_GRACE);
+    assert_eq!(status.unwrap(), 0);
+    let (spawned, panicked) = joined.expect("this fixture owns its actual worker pool");
+    assert!(spawned >= 2);
+    assert_eq!(panicked, 0);
+    assert_eq!([stored_weak.strong_count(), temporary_weak.strong_count()], [0, 0]);
+    let (reserved, live, events) = receipt.unwrap().snapshot();
+    assert_eq!((reserved, live), (0, 0));
+    let ids: Vec<_> = events.iter().filter_map(|event| match event {
+        Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(*id),
+        _ => None,
+    }).collect();
+    assert_eq!(ids.len(), 2, "{events:?}");
+    for id in ids {
+        for event in [Event::Running(id), Event::Terminal(id, TaskOutcome::Completed),
+            Event::BodyRetired(id), Event::Retired(id)] {
+            assert_eq!(events.iter().filter(|actual| **actual == event).count(), 1, "{events:?}");
+        }
+    }
+}
+
+#[test]
+fn legacy_arc_offer_releases_on_closed_root_and_denied_worker_service() {
+    use crate::builtins::{call_builtin, probe_task_registry, TaskOutcome};
+    use crate::scheduler::{ordinary_ownership::{Event, Origin, Route}, OwnedScheduler};
+    use crate::value::Shared;
+    use crate::Span;
+
+    let program = source(LEGACY_ARC_OFFER);
+    let permissions = policy(&program);
+    let capture = || vec![
+        Value::fn_ref(0, "read_capture"), Value::arc(Shared::Int(42)), Value::Int(42),
+    ];
+    let release = |vm: &mut Vm<StdHost>| {
+        let witnesses = vm.legacy_task_arc_offer_witness.take().unwrap();
+        let [(strong, weak)] = witnesses.as_slice() else { panic!("one real legacy offer"); };
+        assert_eq!(*strong, 1, "only the send snapshot owns the temporary before reservation");
+        assert_eq!(weak.strong_count(), 0, "a rejected snapshot must not strand the backing");
+    };
+
+    // Close the real admission authority while there are no reservations.
+    let Root { mut vm, close, .. } = armed(&program, Some(&permissions));
+    let ledger = vm.ordinary_owner.as_ref().unwrap().observe_fresh_join_fixture();
+    let binding = SchedulerBinding::Owned(OwnedScheduler::new(1, vm.fs_grants.clone()));
+    let identity = binding.queue().identity();
+    vm.scheduler = Some(binding);
+    vm.legacy_task_arc_offer_witness = Some(Vec::new());
+    let drained = close.on_error(Diagnostic::error_plain("fixture close"), Duration::ZERO);
+    assert_eq!(drained.status, DrainStatus::Quiet);
+    let error = call_builtin(&mut vm, "Task.Launch", capture(), 0, Span::default()).unwrap_err();
+    assert_eq!(error.diagnostic(&program).message, "runtime error: ordinary task ownership is no longer active");
+    release(&mut vm);
+    assert_eq!(probe_task_registry(identity), (0, 0, 0, 0));
+    let (reserved, live, events) = ledger.snapshot();
+    assert_eq!((reserved, live), (0, 0));
+    assert!(events.is_empty(), "{events:?}");
+    let Some(SchedulerBinding::Owned(owner)) = vm.scheduler.take() else { panic!("fixture-owned scheduler") };
+    assert_eq!(owner.finish(), Some((1, 0)));
+
+    // A closed worker service is not a closed root. The root can reserve and
+    // bind, but the existing rejection path retires the offer as Failed.
+    let Root { mut vm, close, .. } = armed(&program, Some(&permissions));
+    let ledger = vm.ordinary_owner.as_ref().unwrap().observe_fresh_join_fixture();
+    let binding = SchedulerBinding::Owned(OwnedScheduler::new(1, vm.fs_grants.clone()));
+    let service = binding.queue().clone();
+    let SchedulerBinding::Owned(owner) = binding else { unreachable!() };
+    assert_eq!(owner.finish(), Some((1, 0)));
+    vm.scheduler = Some(SchedulerBinding::Attached(service));
+    vm.legacy_task_arc_offer_witness = Some(Vec::new());
+    let _task = call_builtin(&mut vm, "Task.Launch", capture(), 0, Span::default()).unwrap();
+    release(&mut vm);
+    let (reserved, live, events) = ledger.snapshot();
+    assert_eq!((reserved, live), (0, 0));
+    let ids: Vec<_> = events.iter().filter_map(|event| match event {
+        Event::Bound(id, Origin::Entry, None, Route::Ordinary) => Some(*id),
+        _ => None,
+    }).collect();
+    let [id] = ids.as_slice() else { panic!("{events:?}") };
+    for event in [Event::Rejected(*id), Event::Terminal(*id, TaskOutcome::Failed),
+        Event::BodyRetired(*id), Event::Retired(*id)] {
+        assert_eq!(events.iter().filter(|actual| **actual == event).count(), 1, "{events:?}");
+    }
+    assert!(!events.contains(&Event::Queued(*id)) && !events.contains(&Event::Running(*id)));
+    let drained = close.on_error(Diagnostic::error_plain("fixture close"), Duration::ZERO);
+    assert_eq!(drained.status, DrainStatus::Quiet);
+}
+
 // The queue probe reads the real Arc's strong count before enqueue: the
 // original lexical binding and exactly one offered owner. The weak witness
 // does not retain the backing allocation while main and the child run.

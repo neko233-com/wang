@@ -564,6 +564,8 @@ pub struct Vm<H: Host> {
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     task_arc_offer_witness: Option<Vec<(usize, std::sync::Weak<Mutex<crate::value::Shared>>)>>,
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    legacy_task_arc_offer_witness: Option<Vec<(usize, std::sync::Weak<Mutex<crate::value::Shared>>)>>,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     receive_capture_witness: Option<Vec<(Value, Value)>>,
     #[cfg(not(target_arch = "wasm32"))]
     in_worker: bool,
@@ -639,6 +641,8 @@ impl<H: Host> Vm<H> {
             producer_only_witness: None,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             task_arc_offer_witness: None,
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            legacy_task_arc_offer_witness: None,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             receive_capture_witness: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -2524,6 +2528,19 @@ impl<H: Host> Vm<H> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            // On native threads only the checked send snapshot crosses admission.
+            // Retire all caller-side evaluated copies before taking a reservation.
+            drop(args);
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if transport == TaskTransport::Legacy {
+                if let Some(witness) = &mut self.legacy_task_arc_offer_witness {
+                    for value in &values {
+                        if let SendValue::Arc(offer) = value {
+                            witness.push((Arc::strong_count(offer), Arc::downgrade(offer)));
+                        }
+                    }
+                }
+            }
             let Some(program) = self.project.clone() else {
                 return Err(RuntimeError::new(module, span, "no program loaded"));
             };
@@ -2585,7 +2602,6 @@ impl<H: Host> Vm<H> {
                 ordinary,
                 self.profile_for_worker(),
             );
-            let _ = args;
             Ok(crate::builtins::task_object(task_id))
         }
     }

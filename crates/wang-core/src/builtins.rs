@@ -2589,15 +2589,16 @@ pub fn call_builtin<H: Host>(
             vm.launch_resumable(module, function, args, span)
         }
         "Task.Launch" | "Task.LaunchScoped" | "Task.LaunchFallible" => {
-            let function = arg(&args, 0, module, span)?;
-            let rest = args.iter().skip(1).cloned().collect();
-            vm.launch_task(module, function, rest, None, name != "Task.Launch", name == "Task.LaunchFallible", span)
+            // Pass the evaluated operands by ownership, not a second snapshot.
+            let mut args = args.into_iter();
+            let function = args.next().ok_or_else(|| err(module, span, "missing argument #1"))?;
+            vm.launch_task(module, function, args.collect(), None, name != "Task.Launch", name == "Task.LaunchFallible", span)
         }
         "Task.LaunchWith" => {
-            let token = arg(&args, 0, module, span)?;
-            let function = arg(&args, 1, module, span)?;
-            let rest = args.iter().skip(2).cloned().collect();
-            vm.launch_task(module, function, rest, Some(token), false, false, span)
+            let mut args = args.into_iter();
+            let token = args.next().ok_or_else(|| err(module, span, "missing argument #1"))?;
+            let function = args.next().ok_or_else(|| err(module, span, "missing argument #2"))?;
+            vm.launch_task(module, function, args.collect(), Some(token), false, false, span)
         }
         "Task.Cancel" => call_task_method(vm, "Cancel", &arg(&args, 0, module, span)?, module, span),
         "Task.Join" => call_task_method(vm, "Join", &arg(&args, 0, module, span)?, module, span),
