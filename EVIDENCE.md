@@ -1028,3 +1028,7 @@
 ### W114 · Foshan / Windows x64
 
 [W114 本机证据](docs/windows-w114-validation.md)：普通 Task 捕获 float32／float64 的真实源码和独立无插件 PE 一致，另有浮点擦除及编辑器匹配重命名局部用例。未签收平台。
+
+### W115 · Foshan / Windows x64
+
+[W115 本机证据](docs/windows-w115-validation.md)：显式 Float64 转换、VM 动态断言与 Win64 不支持擦除的明确拒绝，以及根仍开放时 Channel 的队列提交取消。三项检查最终通过，未签收平台。
