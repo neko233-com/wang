@@ -6,6 +6,8 @@
 
 ## 0. 总进度与验收口径
 
+**W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
+
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
 
 **W150 · Foshan / Windows x64：** [局部验收记录](docs/windows-w150-validation.md)：跨调用 Join、普通任务出错回收、C Embed 输入边界、标量 Set 比较同批推进。一次离线编译，5 项定向通过，首波 4 路实测同时运行。Set 已跑 VM，AOT 仅核对实际降低结构，尚未验证独立 PE。
