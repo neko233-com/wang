@@ -611,4 +611,22 @@ fn partition_selection_rejects_stale_and_invalid_without_replacing_incumbent() {
     read(&reader, b"first!");
     read(&LocalPartitionSelection::open(&fixture.root, NS, old).unwrap(), b"first");
     assert_eq!(fixture.inventory(), before);
+
+    assert!(reader.persist_checkpoint(initial).is_err());
+    let old_reader = LocalPartitionSelection::open(&fixture.root, NS, old).unwrap();
+    let mut pins = Vec::new();
+    for (active, version) in [(&old_reader, initial), (&reader, selected)] {
+        let expected = active.export_receipt().unwrap();
+        let pin = active.persist_checkpoint(version).unwrap();
+        fixture.remember_verified(fixture.root.join(CATALOG)
+            .join(format!("{}.selection", hex::encode(pin))), pin, expected.bytes().len() as u64);
+        assert_eq!(expected.sha256(), pin);
+        assert_eq!(active.persist_checkpoint(version).unwrap(), pin);
+        let reopened = LocalPartitionSelection::reopen_persisted_checkpoint(&fixture.root, NS, pin).unwrap();
+        assert_eq!(reopened.version(), version);
+        read(&reopened, if version == initial { b"first" } else { b"first!" });
+        pins.push(pin);
+    }
+    assert_ne!(pins[0], pins[1]);
+    assert!(LocalPartitionSelection::reopen_persisted_checkpoint(&fixture.root, "wrong.scope", pins[1]).is_err());
 }
