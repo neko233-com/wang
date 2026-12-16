@@ -1,0 +1,100 @@
+import csvbytes;
+
+fn mixed_rows() -> List<csvbytes.ByteRow> {
+    let rows: List<csvbytes.ByteRow> = List.New();
+    let first: List<bytes> = List.New();
+    first.Push(Crypto.HexDecodeBytes("e6b189f09f9880"));
+    first.Push(b"a\"b");
+    first.Push(b"\r\n");
+    rows.Push(new csvbytes.ByteRow { fields: first });
+    let second: List<bytes> = List.New();
+    second.Push(Bytes.New(0));
+    rows.Push(new csvbytes.ByteRow { fields: second });
+    return rows;
+}
+
+@test
+fn encode_bounded_utf8_csv_exact_multilingual_and_stream_roundtrip() {
+    let delim = Crypto.HexDecodeBytes("efbc8c");
+    let rows = mixed_rows();
+    let encoded = csvbytes.encode_rows(rows, delim, 2, 3, 31);
+    Assert(encoded.ok);
+    AssertEq(Crypto.HexEncode(encoded.data), "22e6b189f09f988022efbc8c226122226222efbc8c220d0a220d0a22220d0a");
+    // Divide the first scalar across input feeds to cover the existing
+    // strict UTF-8/CSV parser's interoperability with the new writer.
+    let reader = csvbytes.reader("\u{ff0c}", 3, 16, 2);
+    let first = reader.feed_window(encoded.data, 0, 2, 2);
+    Assert(first.ok);
+    AssertEq(first.batch.rows.Len(), 0);
+    let body = reader.feed_window(encoded.data, 2, 29, 29);
+    Assert(body.ok);
+    AssertEq(body.batch.rows.Len(), 2);
+    AssertEq(body.batch.rows.Get(0).fields.Get(0), "\u{6c49}\u{1f600}");
+    AssertEq(body.batch.rows.Get(0).fields.Get(1), "a\"b");
+    AssertEq(body.batch.rows.Get(0).fields.Get(2), "\r\n");
+    AssertEq(body.batch.rows.Get(1).fields.Get(0), "");
+    Assert(reader.finish().ok);
+}
+
+@test
+fn encode_bounded_utf8_csv_into_is_atomic_and_leaves_tail() {
+    let delim = Crypto.HexDecodeBytes("efbc8c");
+    let rows = mixed_rows();
+    let dst = Bytes.New(40);
+    var i: int32 = 0;
+    while (i < dst.Len()) { dst[i] = 165; i += 1; }
+    let pristine = dst.Slice(0, dst.Len());
+    let insufficient = csvbytes.encode_rows_into(dst, 3, 30, rows, delim, 2, 3, 31);
+    Assert(!insufficient.ok);
+    AssertEq(insufficient.code, "byte_limit");
+    AssertEq(insufficient.written, 0);
+    AssertEq(dst, pristine);
+    let invalid = csvbytes.encode_rows_into(dst, 10, 31, rows, delim, 2, 3, 31);
+    AssertEq(invalid.code, "invalid_destination");
+    AssertEq(dst, pristine);
+    // Reject a late field after the entire first row has already staged.
+    rows.Get(1).fields.Set(0, Crypto.HexDecodeBytes("c080"));
+    let malformed = csvbytes.encode_rows_into(dst, 3, 35, rows, delim, 2, 3, 35);
+    AssertEq(malformed.code, "invalid_utf8");
+    AssertEq(malformed.row, 2);
+    AssertEq(malformed.column, 1);
+    AssertEq(malformed.written, 0);
+    AssertEq(dst, pristine);
+    rows.Get(1).fields.Set(0, Bytes.New(0));
+    let written = csvbytes.encode_rows_into(dst, 3, 35, rows, delim, 2, 3, 31);
+    Assert(written.ok);
+    AssertEq(written.written, 31);
+    AssertEq(Crypto.HexEncode(dst.Slice(3, 34)), "22e6b189f09f988022efbc8c226122226222efbc8c220d0a220d0a22220d0a");
+    AssertEq(Crypto.HexEncode(dst.Slice(0, 3)), "a5a5a5");
+    AssertEq(Crypto.HexEncode(dst.Slice(34, 40)), "a5a5a5a5a5a5");
+}
+
+@test
+fn encode_bounded_utf8_csv_geometry_quotes_and_invalid_delimiters() {
+    let rows = mixed_rows();
+    AssertEq(csvbytes.encode_rows(rows, b",", 1, 3, 40).code, "row_limit");
+    AssertEq(csvbytes.encode_rows(rows, b",", 2, 2, 40).code, "column_limit");
+    AssertEq(csvbytes.encode_rows(rows, b",", -1, 3, 40).code, "invalid_limit");
+    AssertEq(csvbytes.encode_rows(rows, b"xx", 2, 3, 40).code, "invalid_delimiter");
+    AssertEq(csvbytes.encode_rows(rows, b"\r", 2, 3, 40).code, "invalid_delimiter");
+    AssertEq(csvbytes.encode_rows(rows, b"\"", 2, 3, 40).code, "invalid_delimiter");
+    AssertEq(csvbytes.encode_rows(rows, Crypto.HexDecodeBytes("efbbbf"), 2, 3, 40).code, "invalid_delimiter");
+    AssertEq(csvbytes.encode_rows(rows, Crypto.HexDecodeBytes("f09f"), 2, 3, 40).code, "invalid_delimiter");
+    let single: List<csvbytes.ByteRow> = List.New();
+    let fields: List<bytes> = List.New();
+    single.Push(new csvbytes.ByteRow { fields: fields });
+    AssertEq(csvbytes.encode_rows(single, b",", 1, 1, 10).code, "empty_row");
+    fields.Push(b"\"");
+    let refused = csvbytes.encode_rows(single, b",", 1, 1, 5);
+    AssertEq(refused.code, "byte_limit");
+    AssertEq(refused.row, 1);
+    AssertEq(refused.column, 1);
+    AssertEq(refused.data.Len(), 0);
+    let quoted = csvbytes.encode_rows(single, b",", 1, 1, 6);
+    Assert(quoted.ok);
+    AssertEq(Crypto.HexEncode(quoted.data), "222222220d0a");
+    let none: List<csvbytes.ByteRow> = List.New();
+    let empty = csvbytes.encode_rows(none, b",", 0, 0, 0);
+    Assert(empty.ok);
+    AssertEq(empty.data.Len(), 0);
+}
