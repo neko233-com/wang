@@ -2,7 +2,8 @@
 
 ### Requirement: Embed rejects impossible sized input layouts
 
-The C Embed library MUST reject nonempty counted input whose byte extent or
+Its shared UTF-8 name, archive-byte, argument-vector and string-value adapters
+MUST reject nonempty counted input whose byte extent or
 end address is not representable, or whose pointer does not meet the element
 alignment, before constructing a slice. The caller MUST still supply one
 readable allocation for any accepted nonempty input.
