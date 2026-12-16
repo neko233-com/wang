@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const PREFIX: &str = "__wang_local_v1_";
 pub(super) const UNSUPPORTED: &str =
-    "private COFF labels require an uncached ordinary Win64 standalone console build";
+    "private COFF labels require an uncached ordinary Win64 standalone build";
 
 #[derive(Clone, Copy)]
 pub(super) enum Policy {

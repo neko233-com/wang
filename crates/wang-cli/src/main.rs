@@ -168,7 +168,7 @@ enum Command {
         /// Compile without the hot-plugin host for maximum AOT performance.
         #[arg(long)]
         no_plugins: bool,
-        /// Opt in to private local COFF labels (standalone Win64 MSVC console/server with --no-plugins only).
+        /// Opt in to private local COFF labels (standalone Win64 MSVC server/app with --no-plugins only).
         #[arg(long, requires = "no_plugins", conflicts_with_all = [
             "runtime", "vm", "target", "fast_compile", "incremental", "session", "publish_new", "prune"
         ])]

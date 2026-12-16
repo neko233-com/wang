@@ -1,5 +1,6 @@
 use super::{build_project, native_build_session, print_diagnostics, validate_profile, write_pack_manifest, Project};
 use std::path::Path;
+use wang_aot::WindowsSubsystem;
 
 fn validate(
     mode: &str,
@@ -8,10 +9,14 @@ fn validate(
     compiler_override: bool,
     relocation_override: bool,
     detailed_retention: bool,
-) -> Result<(), String> {
-    if !mode.eq_ignore_ascii_case("server") {
-        return Err("E_PRIVATE_SYMBOLS: --private-symbols requires --mode server (Win64 console); omit --private-symbols for --mode app (GUI)".into());
-    }
+) -> Result<(&'static str, WindowsSubsystem), String> {
+    let mode = if mode.eq_ignore_ascii_case("server") {
+        ("server", WindowsSubsystem::Console)
+    } else if mode.eq_ignore_ascii_case("app") {
+        ("app", WindowsSubsystem::Gui)
+    } else {
+        return Err("E_PRIVATE_SYMBOLS: --private-symbols requires --mode server or app".into());
+    };
     if backend.is_some_and(|value| !value.eq_ignore_ascii_case("native")) {
         return Err("E_PRIVATE_SYMBOLS: --private-symbols requires --backend native (no VM fallback)".into());
     }
@@ -24,7 +29,7 @@ fn validate(
     if detailed_retention {
         return Err("E_PRIVATE_SYMBOLS: unset WANG_RETENTION_DETAILS for private-symbol builds".into());
     }
-    Ok(())
+    Ok(mode)
 }
 
 pub(super) fn run(
@@ -34,7 +39,7 @@ pub(super) fn run(
     backend: Option<&str>,
     profile: Option<&str>,
 ) -> Result<(), String> {
-    validate(
+    let (mode, subsystem) = validate(
         mode,
         backend,
         cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")),
@@ -67,9 +72,9 @@ pub(super) fn run(
     }
     // This API does not expose symbol maps or retention reports. Keep the
     // standard pack identity separately, without the optional retention field.
-    let image = wang_aot::build_bin_with_private_symbols(&build, out)
+    let image = wang_aot::build_bin_with_private_symbols_and_subsystem(&build, out, subsystem)
         .map_err(|error| format!("E_PRIVATE_SYMBOLS: native AOT backend failed: {error}"))?;
-    write_pack_manifest(&build, &pack, "server", "bin-aot", None)?;
+    write_pack_manifest(&build, &pack, mode, "bin-aot", None)?;
     println!("wang-aot: wrote {} ({} module(s), plugins off, private symbols on)",
         image.display(), build.program.modules.len());
     Ok(())
@@ -112,9 +117,12 @@ mod tests {
     #[test]
     fn private_symbols_dispatch_guard_never_switches_subsystem_or_backend() {
         assert!(validate("server", None, true, false, false, false).is_ok());
-        assert!(validate("SERVER", Some("Native"), true, false, false, false).is_ok());
+        assert!(matches!(validate("SERVER", Some("Native"), true, false, false, false),
+            Ok(("server", WindowsSubsystem::Console))));
+        assert!(matches!(validate("APP", Some("Native"), true, false, false, false),
+            Ok(("app", WindowsSubsystem::Gui))));
         for (mode, backend, host, cc, reloc, detail, detail_fragment) in [
-            ("app", None, true, false, false, false, "Win64 console"),
+            ("app", Some("vm"), true, false, false, false, "no VM fallback"),
             ("lib", None, true, false, false, false, "--mode server"),
             ("server", Some("vm"), true, false, false, false, "no VM fallback"),
             ("server", Some("wasm"), true, false, false, false, "--backend native"),
@@ -132,7 +140,20 @@ mod tests {
     #[test]
     #[ignore = "real in-process Win64 link needs a fresh runner-owned directory; does not launch the image"]
     fn win64_private_symbols_pack_smoke() {
-        use object::{Architecture, BinaryFormat, Object, ObjectSymbol, SymbolScope};
+        smoke(false);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "real in-process Win64 GUI link in fresh runner-owned scratch; never launches a PE"]
+    fn win64_private_gui_symbols_pack_parity() {
+        smoke(true);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    fn smoke(gui: bool) {
+        use object::{read::pe::PeFile64, Architecture, BinaryFormat, LittleEndian, Object,
+            ObjectSection, ObjectSymbol, SymbolScope};
         use sha2::{Digest, Sha256};
         use std::{
             fs::{self, File, OpenOptions},
@@ -142,6 +163,7 @@ mod tests {
         };
 
         const SOURCE: &[u8] = include_bytes!("../../../tests/fixtures/private-symbol-public-parity.wang");
+        const GUI_SOURCE: &[u8] = include_bytes!("../../../tests/fixtures/private-symbol-gui-parity.wang");
         const MANIFEST: &[u8] = b"[package]\nname = \"parity\"\nversion = \"1.0.0\"\nentry = \"parity.wang\"\n";
         const CAP: u64 = 8 * 1024 * 1024;
         fn create(path: &Path, bytes: &[u8]) {
@@ -180,23 +202,33 @@ mod tests {
             assert!(meta.is_dir() && meta.file_attributes() & 0x400 == 0);
         }
         verify_files(&scratch, &[]);
-        let scope = scratch.join("private-symbols-cli-v1");
+        let scope = scratch.join(if gui { "private-symbols-gui-v1" } else { "private-symbols-cli-v1" });
         fs::create_dir(&scope).unwrap();
         let source = scope.join("parity.wang");
         let manifest = scope.join("wang.toml");
-        assert!(SOURCE.len() + MANIFEST.len() < 1024);
-        create(&source, SOURCE);
+        let fixture = if gui { GUI_SOURCE } else { SOURCE };
+        assert!(fixture.len() + MANIFEST.len() < 1024);
+        create(&source, fixture);
         create(&manifest, MANIFEST);
 
-        let rejected = scope.join("denied-gui");
-        let message = run(&source, Some(&rejected), "app", Some("native"), None).unwrap_err();
-        assert!(message.starts_with("E_PRIVATE_SYMBOLS:") && message.contains("Win64 console"));
+        let rejected = scope.join("denied-backend");
+        let mode = if gui { "app" } else { "server" };
+        let message = run(&source, Some(&rejected), mode, Some("vm"), None).unwrap_err();
+        assert!(message.starts_with("E_PRIVATE_SYMBOLS:") && message.contains("no VM fallback"));
         assert!(!rejected.exists());
         verify_files(&scope, &["parity.wang", "wang.toml"]);
 
         let out = scope.join("product");
-        run(&source, Some(&out), "server", Some("native"), None).unwrap();
-        verify_files(&scope, &["parity.wang", "product", "wang.toml"]);
+        run(&source, Some(&out), mode, Some("native"), None).unwrap();
+        let baseline = scope.join("baseline");
+        if gui {
+            crate::cmd_build_bin(&source, Some(&baseline), mode, None, false, false,
+                None, Some("native"), false, false, &[], None).unwrap();
+            verify_files(&baseline, &["parity.exe", "parity.obj", "wang.pack.json"]);
+            verify_files(&scope, &["baseline", "parity.wang", "product", "wang.toml"]);
+        } else {
+            verify_files(&scope, &["parity.wang", "product", "wang.toml"]);
+        }
         verify_files(&out, &["parity.exe", "parity.obj", "wang.pack.json"]);
         let mut remaining = CAP;
         let authored = read_artifact(&source, &mut remaining);
@@ -204,7 +236,7 @@ mod tests {
         let object = read_artifact(&out.join("parity.obj"), &mut remaining);
         let executable = read_artifact(&out.join("parity.exe"), &mut remaining);
         let report = read_artifact(&out.join("wang.pack.json"), &mut remaining);
-        assert_eq!(authored.as_slice(), SOURCE);
+        assert_eq!(authored.as_slice(), fixture);
         assert_eq!(recipe.as_slice(), MANIFEST);
         let obj = object::File::parse(object.as_slice()).unwrap();
         assert_eq!(obj.format(), BinaryFormat::Coff);
@@ -221,10 +253,60 @@ mod tests {
         let document: serde_json::Value = serde_json::from_slice(&report).unwrap();
         assert_eq!(document["format"].as_str(), Some("wang-pack/1"));
         assert_eq!(document["package"].as_str(), Some("parity"));
-        assert_eq!(document["mode"].as_str(), Some("server"));
+        assert_eq!(document["mode"].as_str(), Some(mode));
         assert_eq!(document["target"].as_str(), Some("bin-aot"));
         assert!(!document.as_object().unwrap().contains_key("retention"));
-        println!("private-symbol-cli-smoke/1 source={} manifest={} object={} pe={} pack={} bytes={}",
-            hash(&authored), hash(&recipe), hash(&object), hash(&executable), hash(&report), CAP - remaining);
+        if gui {
+            fn public_image(bytes: &[u8]) -> (u64, Vec<(Vec<u8>, Vec<u8>)>) {
+                let pe = PeFile64::parse(bytes).unwrap();
+                assert!(pe.is_64());
+                assert_eq!(pe.architecture(), Architecture::X86_64);
+                assert_eq!(pe.kind(), object::ObjectKind::Executable);
+                assert_eq!(pe.nt_headers().optional_header.subsystem.get(LittleEndian),
+                    object::pe::IMAGE_SUBSYSTEM_WINDOWS_GUI);
+                let text = pe.section_by_name(".text").unwrap();
+                assert!(pe.entry().checked_sub(text.address()).is_some_and(|off| off < text.size()));
+                assert!(pe.exports().unwrap().next().is_none());
+                let raw_end = pe.section_table().iter().filter_map(|section| {
+                    let size = u64::from(section.size_of_raw_data.get(LittleEndian));
+                    let offset = u64::from(section.pointer_to_raw_data.get(LittleEndian));
+                    (size != 0).then_some(offset + size)
+                }).max();
+                assert_eq!(raw_end, Some(bytes.len() as u64), "unexpected PE overlay");
+                let mut imports: Vec<_> = pe.imports().unwrap().map(|item| {
+                    let item = item.unwrap();
+                    assert!(item.library().eq_ignore_ascii_case(b"kernel32.dll"));
+                    (item.library().to_ascii_lowercase(), item.name().into_name().unwrap().to_vec())
+                }).collect();
+                imports.sort_unstable();
+                assert!(imports.iter().any(|(_, name)| name.as_slice() == b"ExitProcess"));
+                (pe.entry().checked_sub(pe.relative_address_base()).unwrap(), imports)
+            }
+            let plain_obj = read_artifact(&baseline.join("parity.obj"), &mut remaining);
+            let plain_pe = read_artifact(&baseline.join("parity.exe"), &mut remaining);
+            let plain_pack = read_artifact(&baseline.join("wang.pack.json"), &mut remaining);
+            let plain = object::File::parse(plain_obj.as_slice()).unwrap();
+            assert_eq!(plain.format(), BinaryFormat::Coff);
+            assert_eq!(plain.architecture(), Architecture::X86_64);
+            assert!(plain.symbols().any(|symbol| symbol.name().ok() == Some("wang_m0__game_rule")
+                && symbol.is_definition() && symbol.scope() == SymbolScope::Compilation));
+            assert!(!plain.symbols().any(|symbol| symbol.name().ok() == Some("__wang_local_v1_00000000")));
+            for name in ["main", "wang_m0__score"] {
+                assert!(plain.symbols().any(|symbol| symbol.name().ok() == Some(name)
+                    && symbol.is_definition() && symbol.is_global()));
+                assert!(obj.symbols().any(|symbol| symbol.name().ok() == Some(name)
+                    && symbol.is_definition() && symbol.is_global()));
+            }
+            assert_eq!(public_image(&plain_pe), public_image(&executable));
+            let mut plain_document: serde_json::Value = serde_json::from_slice(&plain_pack).unwrap();
+            assert!(plain_document.as_object_mut().unwrap().remove("retention").is_some());
+            assert_eq!(plain_document, document);
+            println!("private-symbol-gui-parity/1 source={} manifest={} base_object={} base_pe={} base_pack={} object={} pe={} pack={} bytes={}",
+                hash(&authored), hash(&recipe), hash(&plain_obj), hash(&plain_pe), hash(&plain_pack),
+                hash(&object), hash(&executable), hash(&report), CAP - remaining);
+        } else {
+            println!("private-symbol-cli-smoke/1 source={} manifest={} object={} pe={} pack={} bytes={}",
+                hash(&authored), hash(&recipe), hash(&object), hash(&executable), hash(&report), CAP - remaining);
+        }
     }
 }
