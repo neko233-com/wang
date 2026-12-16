@@ -93,6 +93,18 @@ fn inert_scalar_initializer(
     let bits = match project.types.get(expr.id as usize)? {
         Type::Int(width) if op.integer == Some(Integer::Signed(*width)) =>
             width.wrap(source.wrapping_neg()),
+        // The checker treats one bare negative literal as a unit: its
+        // contextual type can settle to the destination while the checked
+        // operation stays untyped and its positive leaf remains signed I64.
+        // Compute the mathematical literal, not a narrowing/wrapping Neg.
+        Type::Int(width)
+            if op.integer.is_none()
+                && width == destination
+                && project.types.get(leaf.id as usize)
+                    == Some(&Type::Int(crate::types::IntTy::I64)) =>
+        {
+            source.checked_neg()?
+        }
         Type::LitInt(value) if op.integer.is_none() && *value == source.wrapping_neg() => *value,
         _ => return None,
     };
