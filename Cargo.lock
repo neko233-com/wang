@@ -1249,6 +1249,7 @@ dependencies = [
  "flate2",
  "hex",
  "hmac",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

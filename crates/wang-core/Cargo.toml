@@ -12,6 +12,8 @@ description = "Compiler, type checker and interpreter for the Wang language"
 private-win64-deadline-fixture = []
 # Nondefault, source-only VM carrier; never selects a native, wire or hosted route.
 private-win64-managed-task-vm = []
+# Authentication seam only; does not opt any loader into signed archives.
+publisher-archives = ["dep:ring"]
 
 [dependencies]
 serde.workspace = true
@@ -30,5 +32,6 @@ windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Sto
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+ring = { version = "=0.17.14", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "2.10", default-features = false, features = ["tls"] }
