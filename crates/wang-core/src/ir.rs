@@ -56,6 +56,8 @@ pub use propagation_temps::{
 };
 mod sequence;
 pub mod set_equality;
+mod queue_read;
+pub use queue_read::{CheckedQueueRead, QueueReadOp};
 mod dense_list;
 pub use dense_list::{
     dense_list_binding, dense_list_call, DenseListBinding, DenseListCall, DenseListGeometry,

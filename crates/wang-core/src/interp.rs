@@ -3667,6 +3667,12 @@ impl<H: Host> Vm<H> {
             }
             CallTarget::BuiltinMethod { name, receiver } => {
                 if let Some(project) = self.project.as_ref() {
+                    if let Some(read) = crate::ir::CheckedQueueRead::checked(
+                        plan, &project.types, project.types.get(expr.id as usize),
+                    ).map_err(|why| RuntimeError::new(module, span, why))? {
+                        let queue = self.eval(module, scopes, read.receiver)?;
+                        return crate::builtins::call_checked_queue_read(read.op, queue, module, span);
+                    }
                     let transfer = crate::ir::ChannelTransferCall::checked(
                         plan, &project.types, project.types.get(expr.id as usize),
                     ).map_err(|why| RuntimeError::new(module, span, why))?;

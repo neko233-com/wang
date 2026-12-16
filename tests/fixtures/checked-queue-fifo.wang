@@ -1,0 +1,39 @@
+fn queue_receiver(q: Queue<int32>) -> Queue<int32> {
+    Io.Println("queue receiver");
+    return q;
+}
+
+fn front(q: Queue<int32>) -> int32 {
+    return queue_receiver(q).Peek();
+}
+
+fn main() {
+    let q: Queue<int32> = Queue.New();
+    q.Push(1);
+    q.Enqueue(2);
+    q.Push(3);
+    q.Push(4);
+    Assert(q.Pop() == 1);
+    Assert(q.Dequeue() == 2);
+    q.Push(5);
+    q.Push(0);
+    q.Push(6);
+    Assert(front(q) == 3);
+    let wider: int64 = q.Peek();
+    Assert(wider == 3);
+    Assert(q.Len() == 5);
+    Assert(q.Pop() == 3);
+    Assert(q.Pop() == 4);
+    Assert(q.Pop() == 5);
+    Assert(q.Peek() == 0);
+    Assert(q.Pop() == 0);
+    Assert(q.Pop() == 6);
+    Assert(q.Len() == 0);
+
+    let flags: Queue<bool> = Queue.New();
+    flags.Push(false);
+    Assert(!flags.Peek());
+    Assert(!flags.Dequeue());
+    Assert(flags.Len() == 0);
+    Io.Println("queue: FIFO and present zero");
+}

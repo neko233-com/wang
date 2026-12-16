@@ -77,6 +77,7 @@ mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
 mod set_equality;
+mod queue_read;
 mod package_pruning;
 mod packed_local;
 mod packed_list;
@@ -4186,6 +4187,15 @@ impl<'a> AotCompiler<'a> {
                         }
                     }
                 }
+                if let Some(read) = wang_core::ir::CheckedQueueRead::checked(
+                    plan, &self.program.types, self.program.types.get(call_expr.id as usize),
+                )? {
+                    let Type::Queue(element) = recv_ty else {
+                        return Err("invalid checked Queue read receiver".into());
+                    };
+                    let receiver = self.expr(builder, state, read.receiver)?;
+                    return self.checked_queue_read(builder, state, receiver, read.op, &element);
+                }
                 let receiver = self.expr(builder, state, base)?;
                 match recv_ty {
                     ref ty if drop_op(ty).is_some() => {
@@ -4885,12 +4895,6 @@ impl<'a> AotCompiler<'a> {
             "Clear" => {
                 self.call_runtime(builder, self.runtime.list_clear, &[receiver]);
                 Ok(zero)
-            }
-            "Pop" | "Dequeue" | "Peek" => {
-                let op = if name == "Peek" { self.runtime.queue_peek } else { self.runtime.queue_pop };
-                let slot = self.call_runtime(builder, op, &[receiver])
-                    .ok_or_else(|| format!("AOT Queue.{name} returned no value"))?;
-                Ok(self.value_from_slot(builder, slot, inner))
             }
             other => Err(format!("AOT does not support `Queue.{}` yet", other)),
         }
