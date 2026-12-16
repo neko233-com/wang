@@ -393,6 +393,27 @@ pub fn open_embed_archive_diagnostics(
     check_header_with_embed_policy(read_header(bytes)?, ArchiveConsumer::Interpreter, packages)
 }
 
+/// Exact ordinary archive checked from caller-owned bytes and the same host
+/// package ceiling used by the Embed engine. The install kind is not mutable
+/// by the embedding caller after the recheck.
+#[doc(hidden)]
+pub struct CheckedEmbedArchive {
+    pub(crate) package: LibPackage,
+    pub(crate) retain_policy: bool,
+}
+
+#[doc(hidden)]
+pub fn open_embed_archive_for_install(
+    bytes: &[u8],
+    packages: Option<&crate::driver::EmbedPackageCeiling>,
+) -> Result<CheckedEmbedArchive, EmbedArchiveOpenError> {
+    let package = open_embed_archive_diagnostics(bytes, packages)?;
+    if let Some(ceiling) = packages {
+        ceiling.check(&package.program).map_err(EmbedArchiveOpenError::Checked)?;
+    }
+    Ok(CheckedEmbedArchive { package, retain_policy: packages.is_some() })
+}
+
 fn check_decoded_header(header: LibHeader, consumer: ArchiveConsumer) -> Result<LibPackage, String> {
     check_header_with_embed_policy(header, consumer, None).map_err(EmbedArchiveOpenError::into_text)
 }

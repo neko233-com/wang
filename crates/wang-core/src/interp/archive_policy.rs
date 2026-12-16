@@ -2,6 +2,8 @@
 //! owner, not every archive consumer. Image identity still commits in the VM.
 use super::*;
 
+mod embedding;
+
 impl PendingReload {
     pub(crate) fn offer_cli_archive(
         slot: &ReloadSlot,
