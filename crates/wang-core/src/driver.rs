@@ -238,8 +238,8 @@ pub fn build_sources_with_links(
     })
 }
 
-/// An ordinary ABI2 archive must carry its own selected entry. Its import
-/// resolution is otherwise the same as a generic linked-memory build.
+/// Reopen ordinary ABI2 source identities: the entry and explicit import
+/// targets are supplied members rather than implicit stock package loads.
 pub(crate) fn build_archive_sources_with_links(
     entry_name: &str,
     sources: &[(String, String)],
@@ -426,8 +426,16 @@ fn build_memory(
         }
     }
     let entry_name = normalize_name(entry_name);
-    // This is only an entry-presence rule. Existing linked imports and
-    // the loader's source precedence after presence checks are unchanged.
+    // Ordinary ABI2 archives distinguish supplied files from stock fallback.
+    // Restricted Embed and direct linked memory keep their own lookup rules.
+    let archive = matches!(
+        input,
+        Memory::Linked {
+            embed_packages: None,
+            require_supplied_entry: true,
+            ..
+        }
+    );
     let supplied_entry_only = sealed
         || matches!(input, Memory::Linked { require_supplied_entry: true, .. });
     if !available.contains_key(&entry_name)
@@ -440,7 +448,9 @@ fn build_memory(
     }
 
     let mut modules: Vec<ModuleUnit> = Vec::new();
-    let mut ids: HashMap<String, usize> = HashMap::new();
+    // An archive member and a bare implicit stock package can share a name
+    // without representing the same module. Legacy memory uses only slot 0.
+    let mut ids: HashMap<String, [Option<usize>; 2]> = HashMap::new();
     let mut diagnostics = Vec::new();
     let mut ambiguous_aliases = HashSet::new();
     let mut imports_by_module: Vec<Vec<(ImportPath, Option<String>, crate::source::Span)>> =
@@ -449,15 +459,18 @@ fn build_memory(
     fn load(
         name: &str,
         depth: usize,
+        archive: bool,
+        member: bool,
         available: &HashMap<String, &str>,
         input: Memory<'_>,
         modules: &mut Vec<ModuleUnit>,
-        ids: &mut HashMap<String, usize>,
+        ids: &mut HashMap<String, [Option<usize>; 2]>,
         imports_by_module: &mut Vec<Vec<(ImportPath, Option<String>, crate::source::Span)>>,
         diagnostics: &mut Vec<Diagnostic>,
         ambiguous_aliases: &mut HashSet<usize>,
     ) -> Option<usize> {
-        if let Some(&id) = ids.get(name) {
+        let slot = if archive && member { 1 } else { 0 };
+        if let Some(id) = ids.get(name).and_then(|identities| identities[slot]) {
             return Some(id);
         }
         // Count only active imports, not siblings or already-interned modules.
@@ -471,6 +484,7 @@ fn build_memory(
         // Preserve the embedded package's precedence for bare package keys.
         // Archive links have already mapped the import to its actual file.
         let embedded = match input {
+            Memory::Linked { .. } if archive && member => None,
             Memory::Linked { embed_packages: Some(_), .. } if available.contains_key(name) => None,
             Memory::Linked { .. } => crate::builtin_packages::lookup(name),
             Memory::Snapshot(_) | Memory::TypedColdSnapshot(_) => None,
@@ -486,8 +500,20 @@ fn build_memory(
                 return None;
             }
         };
-        let source = SourceFile::new(PathBuf::from(name), text);
-        let module_name = name.to_string();
+        let module_name = if archive && embedded.is_some() && available.contains_key(name) {
+            // Preserve the legacy display name unless the archive supplies
+            // a real module with it. A fallback gets no supplied identity.
+            let mut synthetic = format!("<wang-stdlib>/{name}.wang");
+            let mut suffix = 0usize;
+            while available.contains_key(&synthetic) {
+                suffix += 1;
+                synthetic = format!("<wang-stdlib>/{suffix}/{name}.wang");
+            }
+            synthetic
+        } else {
+            name.to_owned()
+        };
+        let source = SourceFile::new(PathBuf::from(&module_name), text);
         let source_for_errors = source.clone();
         let (ast, mut parse_diagnostics) = parser::parse_file(source.clone());
         let has_errors = crate::source::has_errors(&parse_diagnostics);
@@ -505,7 +531,7 @@ fn build_memory(
             .collect();
         modules.push(ModuleUnit {
             id,
-            path: name.to_string(),
+            path: module_name.clone(),
             source,
             ast,
             aliases: HashMap::new(),
@@ -513,7 +539,7 @@ fn build_memory(
             package_root: PathBuf::from("."),
             is_dep: false,
         });
-        ids.insert(name.to_string(), id);
+        ids.entry(name.to_owned()).or_default()[slot] = Some(id);
         imports_by_module.push(imports);
         if has_errors {
             return Some(id);
@@ -539,7 +565,21 @@ fn build_memory(
                         ));
                         continue;
                     }
-                    let target = normalize_relative(name, &path);
+                    if archive && !member {
+                        diagnostics.push(Diagnostic::error_code(
+                            Some(source_for_errors.clone()), span, "E_ARCHIVE_MISSING_MEMBER",
+                            "an unlinked embedded fallback cannot own archive file imports",
+                        ));
+                        continue;
+                    }
+                    let target = normalize_relative(&module_name, &path);
+                    if archive && !available.contains_key(&target) {
+                        diagnostics.push(Diagnostic::error_code(
+                            Some(source_for_errors.clone()), span, "E_ARCHIVE_MISSING_MEMBER",
+                            format!("archive file import `{path}` requires supplied member `{target}`"),
+                        ));
+                        continue;
+                    }
                     if matches!(input, Memory::Linked { embed_packages: Some(_), .. })
                         && !available.contains_key(&target)
                     {
@@ -552,6 +592,8 @@ fn build_memory(
                     let Some(target_id) = load(
                         &target,
                         depth + 1,
+                        archive,
+                        true,
                         available,
                         input,
                         modules,
@@ -572,8 +614,8 @@ fn build_memory(
                     // A bare embedded fallback or a non-relative file
                     // spelling is not a checked source-file edge.
                     let checked_file = available.contains_key(&target)
-                        && crate::builtin_packages::lookup(&target).is_none()
-                        && loader::local_file_import(Path::new(name), Path::new(&path))
+                        && (archive || crate::builtin_packages::lookup(&target).is_none())
+                        && loader::local_file_import(Path::new(&module_name), Path::new(&path))
                             .as_deref() == Some(Path::new(&target));
                     (alias, target_id, checked_file)
                 }
@@ -586,7 +628,14 @@ fn build_memory(
                         ));
                         continue;
                     };
-                    let link = links.get(&(module_name.clone(), name.clone()));
+                    // Only supplied modules can own archived package links;
+                    // synthetic stock fallback never acquires links from a
+                    // supplied member with the same display name.
+                    let link = if archive && !member {
+                        None
+                    } else {
+                        links.get(&(module_name.clone(), name.clone()))
+                    };
                     if let Some(ceiling) = embed_packages {
                         let owner = ceiling.source(&name);
                         let supplied = match link {
@@ -602,7 +651,19 @@ fn build_memory(
                         }
                     }
                     let target = if let Some(target) = link {
-                        target.clone()
+                        if archive {
+                            let target = normalize_name(target);
+                            if !available.contains_key(&target) {
+                                diagnostics.push(Diagnostic::error_code(
+                                    Some(source_for_errors.clone()), span, "E_ARCHIVE_MISSING_MEMBER",
+                                    format!("archive package import `{name}` links to missing supplied member `{target}`"),
+                                ));
+                                continue;
+                            }
+                            target
+                        } else {
+                            target.clone()
+                        }
                     } else if crate::builtin_packages::lookup(&name).is_some() {
                         name.clone()
                     } else {
@@ -619,6 +680,8 @@ fn build_memory(
                     let Some(target_id) = load(
                         &target,
                         depth + 1,
+                        archive,
+                        link.is_some(),
                         available,
                         input,
                         modules,
@@ -657,6 +720,8 @@ fn build_memory(
     let entry = load(
         &entry_name,
         0,
+        archive,
+        true,
         &available,
         input,
         &mut modules,
