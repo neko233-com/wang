@@ -1,0 +1,43 @@
+// No sockets: import only the protocol helpers and test hard-coded wire goldens.
+import "fixtures/soak-loopback-service.wang" as protocol;
+
+fn encoded_reply(op: int32, sequence: int64, digest: int64) -> string {
+    let packet = Bytes.New(8);
+    var offset: int32 = 0;
+    while (offset < 8) {
+        packet.Set(offset, protocol.reply_octet(offset, op, sequence, digest));
+        offset += 1;
+    }
+    return Crypto.HexEncode(packet);
+}
+
+@test
+fn soak_loopback_protocol_offline_goldens() {
+    let first = Crypto.HexDecodeBytes("0100000000ff5731");
+    let second = Crypto.HexDecodeBytes("0101000000805731");
+    let stop = Crypto.HexDecodeBytes("0202000000005731");
+
+    AssertEq(protocol.request_kind(first, 0), 1);
+    AssertEq(protocol.request_kind(second, 1), 1);
+    AssertEq(protocol.request_kind(stop, 2), 2);
+    AssertEq(protocol.request_kind(first, 1), 0);  // old sequence
+    AssertEq(protocol.request_kind(stop, 1), 0);   // premature STOP
+    AssertEq(protocol.request_kind(Crypto.HexDecodeBytes("0202000000015731"), 2), 0);
+    AssertEq(protocol.request_kind(Crypto.HexDecodeBytes("0100000000ff5730"), 0), 0);
+    AssertEq(protocol.request_kind(Crypto.HexDecodeBytes("0300000000ff5731"), 0), 0);
+    AssertEq(protocol.request_kind(Crypto.HexDecodeBytes("0100000000ff57"), 0), 0);
+    AssertEq(protocol.request_kind(Crypto.HexDecodeBytes("0100000000ff573100"), 0), 0);
+
+    let one = protocol.next_digest(1, 0, first.Get(5));
+    let two = protocol.next_digest(one, 1, second.Get(5));
+    AssertEq(one, 512);
+    AssertEq(two, 671);
+    AssertEq(encoded_reply(1, 0, one), "8100000000000231");
+    AssertEq(encoded_reply(1, 1, two), "81010000009f0231");
+    AssertEq(encoded_reply(2, 2, two), "82020000009f0231");
+
+    let wide = Crypto.HexDecodeBytes("01ffffffff015731");
+    AssertEq(protocol.request_kind(wide, 4294967295), 1);
+    AssertEq(protocol.next_digest(65520, 4294967295, 255), 222);
+    AssertEq(encoded_reply(1, 4294967295, 222), "81ffffffffde0031");
+}
