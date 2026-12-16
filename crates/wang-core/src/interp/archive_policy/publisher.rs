@@ -1,10 +1,13 @@
-//! An explicit Win64 Rust client owner for signed App archive snapshots.
+//! An explicit Win64 Rust client owner for signed App archive snapshots, with a fixed transport.
 //! This is not the ordinary VM, host plugin runner, or file watcher.
 
 use super::*;
 use crate::wanglib::{
     open_bytes_for_consumer,
-    publisher::{verify_publisher_snapshot, PublisherError, PublisherPolicy},
+    publisher::{
+        encrypted::{with_open_publisher_snapshot, EncryptedPublisherError, EncryptedPublisherPolicy},
+        verify_publisher_snapshot, PublisherError, PublisherPolicy, VerifiedPublisherSnapshot,
+    },
     ArchiveConsumer, ArchiveTarget,
 };
 use sha2::{Digest, Sha256};
@@ -14,6 +17,7 @@ use std::sync::Weak;
 pub enum ProtectedArchiveError {
     NotAppTarget,
     Publisher(PublisherError),
+    Encrypted(EncryptedPublisherError),
     Archive(String),
     CapabilityDenied(String),
     Initialization(LoadFailure),
@@ -27,8 +31,13 @@ pub enum ProtectedOffer {
     PendingOccupied,
 }
 
+enum SnapshotTransport<'a> {
+    Signed(PublisherPolicy<'a>),
+    Encrypted(EncryptedPublisherPolicy<'a>),
+}
+
 struct Protection<'a> {
-    publisher: PublisherPolicy<'a>,
+    transport: SnapshotTransport<'a>,
     host_capabilities: BTreeSet<String>,
 }
 
@@ -41,10 +50,28 @@ struct CheckedApp {
 
 impl Protection<'_> {
     fn check(&self, snapshot: &[u8]) -> Result<CheckedApp, ProtectedArchiveError> {
+        match &self.transport {
+            SnapshotTransport::Signed(policy) => {
+                let verified = verify_publisher_snapshot(snapshot, policy)
+                    .map_err(ProtectedArchiveError::Publisher)?;
+                self.check_verified(verified)
+            }
+            SnapshotTransport::Encrypted(policy) =>
+                with_open_publisher_snapshot(snapshot, policy, |verified| self.check_verified(verified))
+                    .map_err(ProtectedArchiveError::Encrypted)?,
+        }
+    }
+
+    fn check_verified(
+        &self,
+        verified: VerifiedPublisherSnapshot<'_>,
+    ) -> Result<CheckedApp, ProtectedArchiveError> {
         use ProtectedArchiveError::*;
-        // Verification and ordinary recheck use the same immutable borrow.
-        // No observer/mutation state is reachable from this operation.
-        let verified = verify_publisher_snapshot(snapshot, &self.publisher).map_err(Publisher)?;
+        // Decryption lends only its verified scratch payload here. Complete
+        // ordinary admission while it is borrowed; no raw plaintext escapes.
+        if verified.target() != ArchiveTarget::App {
+            return Err(NotAppTarget);
+        }
         let payload = verified.payload();
         let package = open_bytes_for_consumer(payload, ArchiveConsumer::Exact(verified.target()))
             .map_err(Archive)?;
@@ -125,12 +152,34 @@ impl<'a, H: Host> ProtectedOwnedArchive<'a, H> {
             return Err(NotAppTarget);
         }
         let publisher = PublisherPolicy::new(key, product, channel, target).map_err(Publisher)?;
-        let protection = Arc::new(Protection { publisher, host_capabilities });
+        Self::open_with_transport(host, SnapshotTransport::Signed(publisher), host_capabilities, snapshot)
+    }
+
+    /// Open only an encrypted, publisher-authenticated App snapshot. The
+    /// caller provisions the recipient policy once; all later offers inherit
+    /// this exact mode and policy. Bare, signed-only, and invalid ciphertext
+    /// are errors, never alternate admission routes.
+    pub fn open_encrypted(
+        host: H,
+        policy: EncryptedPublisherPolicy<'a>,
+        host_capabilities: BTreeSet<String>,
+        snapshot: &[u8],
+    ) -> Result<Self, ProtectedArchiveError> {
+        Self::open_with_transport(host, SnapshotTransport::Encrypted(policy), host_capabilities, snapshot)
+    }
+
+    fn open_with_transport(
+        host: H,
+        transport: SnapshotTransport<'a>,
+        host_capabilities: BTreeSet<String>,
+        snapshot: &[u8],
+    ) -> Result<Self, ProtectedArchiveError> {
+        let protection = Arc::new(Protection { transport, host_capabilities });
         let checked = protection.check(snapshot)?;
         let mut vm = Vm::new(host);
         vm.load_for_owned_archive_with_image(
             checked.program, ReloadPolicy::Archive(Some(checked.ceiling)), Some(checked.image),
-        ).map_err(Initialization)?;
+        ).map_err(ProtectedArchiveError::Initialization)?;
         Ok(Self { vm, protection })
     }
 
@@ -227,5 +276,83 @@ mod tests {
         assert_eq!(owner.vm.reload_count, 1);
         assert!(owner.finish_owned_workers().is_some());
         assert!(matches!(offers.offer(&valid), Err(ProtectedArchiveError::OwnerGone)));
+    }
+
+    #[test]
+    fn protected_encrypted_app_reuses_checked_admission_and_never_switches_transport() {
+        use crate::wanglib::publisher::encrypted::seal_publisher_snapshot;
+        use EncryptedPublisherError::{Authentication, Framing, UnsupportedVersion, WrongRecipient};
+        const KEY: [u8; 32] = [53; 32];
+        const RECIPIENT: [u8; 16] = [61; 16];
+        const EPOCH: u32 = 7;
+        let key = Ed25519KeyPair::from_seed_unchecked(&[43; 32]).unwrap();
+        let public: [u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let stable = PublisherPolicy::new(public, "game-client", "stable", ArchiveTarget::App).unwrap();
+        let beta = PublisherPolicy::new(public, "game-client", "beta", ArchiveTarget::App).unwrap();
+        let trusted = || EncryptedPublisherPolicy::new(&stable, &KEY, RECIPIENT, EPOCH).unwrap();
+        let allowed = BTreeSet::from(["Io".to_owned()]);
+        let initial = archive(
+            "hot var visits: int = 10; fn main() { visits += 1; Io.Println(visits); }",
+            ArchiveTarget::App,
+        );
+        let first = authored(&key, "stable", 8, &initial);
+        let wire = seal_publisher_snapshot(&first, &trusted()).unwrap();
+        assert!(wire.len() <= 1024, "keep this witness small");
+        assert!(matches!(ProtectedOwnedArchive::open_encrypted(
+            BufferHost::new(), trusted(), allowed.clone(), &first,
+        ), Err(ProtectedArchiveError::Encrypted(Framing))));
+        assert!(matches!(ProtectedOwnedArchive::open(
+            BufferHost::new(), public, "game-client", "stable", ArchiveTarget::App, allowed.clone(), &wire,
+        ), Err(ProtectedArchiveError::Publisher(PublisherError::Framing))));
+        let mut owner = ProtectedOwnedArchive::open_encrypted(
+            BufferHost::new(), trusted(), allowed, &wire,
+        ).unwrap();
+        let offers = owner.offers();
+        assert_eq!(owner.run().unwrap(), 0);
+        assert_eq!(owner.vm.host().take_out(), "11\n");
+        let installed = owner.vm.installed_archive_image;
+
+        let next = archive(
+            "hot var visits: int = 99; fn main() { visits += 10; Io.Println(visits); }",
+            ArchiveTarget::App,
+        );
+        let second = authored(&key, "stable", 4, &next);
+        let valid = seal_publisher_snapshot(&second, &trusted()).unwrap();
+        assert!(valid.len() <= 1024, "keep this witness small");
+        assert_eq!(offers.offer(&valid).unwrap(), ProtectedOffer::Queued { release_sequence: 4 });
+        let wrong_key = EncryptedPublisherPolicy::new(&stable, &[57; 32], RECIPIENT, EPOCH).unwrap();
+        let wrong_recipient = EncryptedPublisherPolicy::new(&stable, &KEY, [69; 16], EPOCH).unwrap();
+        let wrong_channel = EncryptedPublisherPolicy::new(&beta, &KEY, RECIPIENT, EPOCH).unwrap();
+        let cross_target = archive("fn main() {}", ArchiveTarget::Server);
+        let inner_server = seal_publisher_snapshot(&authored(&key, "stable", 4, &cross_target), &trusted()).unwrap();
+        assert!(matches!(offers.offer(&inner_server),
+            Err(ProtectedArchiveError::Archive(message)) if message.contains("E_ARCHIVE_TARGET")));
+        let mut broken = valid.clone();
+        *broken.last_mut().unwrap() ^= 1;
+        let mut wrong_version = valid.clone();
+        wrong_version[b"WANG.publisher.encrypted\0".len()] += 1;
+        for (bad, expected) in [
+            (second, Framing),
+            (next.clone(), Framing),
+            (broken, Authentication),
+            (wrong_version, UnsupportedVersion),
+            (seal_publisher_snapshot(&first, &wrong_key).unwrap(), Authentication),
+            (seal_publisher_snapshot(&first, &wrong_recipient).unwrap(), WrongRecipient),
+            (seal_publisher_snapshot(&authored(&key, "beta", 8, &initial), &wrong_channel).unwrap(), Authentication),
+        ] {
+            assert!(matches!(offers.offer(&bad), Err(ProtectedArchiveError::Encrypted(actual)) if actual == expected));
+        }
+        let next_stamp: [u8; 32] = Sha256::digest(&next).into();
+        assert_eq!(owner.vm.installed_archive_image, installed);
+        assert_eq!(owner.vm.reload_slot.lock().unwrap().as_ref().unwrap().archive_image, Some(next_stamp));
+        assert_eq!(owner.vm.reload_count, 0);
+        assert_eq!(owner.vm.host().take_out(), "");
+        assert_eq!(owner.vm.host().take_err(), "");
+        assert_eq!(owner.run().unwrap(), 0);
+        assert_eq!(owner.vm.host().take_out(), "21\n");
+        assert_eq!(owner.vm.host().take_err(), "");
+        assert_eq!(owner.vm.installed_archive_image, Some(next_stamp));
+        assert_eq!(owner.vm.reload_count, 1);
+        assert!(owner.finish_owned_workers().is_some());
     }
 }
