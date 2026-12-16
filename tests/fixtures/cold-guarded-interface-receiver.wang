@@ -1,0 +1,42 @@
+interface Reader {
+    fn sample() -> int32;
+}
+
+class Guarded implements Reader {
+    bias: int32;
+    fn sample() -> int32 { return self.bias + ready.Len(); }
+}
+
+class Fallback implements Reader {
+    bias: int32;
+    fn sample() -> int32 { return self.bias + ready.Len() * 2; }
+}
+
+class Opposite implements Reader {
+    bias: int32;
+    fn sample() -> int32 { return self.bias + ready.Len() * 3; }
+}
+
+class Deferred implements Reader {
+    bias: int32;
+    fn sample() -> int32 { return self.bias + later.Len(); }
+}
+
+fn select_guarded_reader(prefer: bool, gate: bool) -> int32 {
+    let receiver: Reader = match (prefer) {
+        true if (gate) => new Guarded { bias: 10 },
+        true => new Fallback { bias: 20 },
+        false => new Opposite { bias: 30 },
+    };
+    return receiver.sample();
+}
+
+let ready: memview = b"abc".View();
+let first = select_guarded_reader(ready.Len() > 0, ready.Len() == 3);
+let later: memview = b"four".View();
+
+fn main() {
+    Io.Println(first);
+    Io.Println(select_guarded_reader(true, false));
+    Io.Println(select_guarded_reader(false, true));
+}
