@@ -124,7 +124,7 @@ fn readonly_interface_field_keeps_holder_and_argument_readiness_first() {
     let regular = "let direct = holder.reader.sample(1);";
     let constructor = "let holder = new Holder { spare: new Deferred { bias: 50 }, reader: new Early { bias: 10 } };";
     let before = READONLY_FIELD.replace(regular, "").replace(constructor,
-        &format!("let direct = holder.spare.sample(1);\n{constructor}"));
+        &format!("let direct = holder.spare.sample(1);\n{}", constructor.replacen("let holder =", "let holder: Holder =", 1)));
     let error = order_error(&before, "holder");
     assert!(error.notes[0].contains("`holder` has no valid default"));
 
