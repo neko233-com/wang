@@ -236,3 +236,74 @@ pub fn transcode_to_pcm16(data: bytes, offset: int32, length: int32, max_input_b
     }
     return new Encoded { ok: true, code: "", data: out };
 }
+
+// Weighted box average in clock ticks, nearest with ties away from zero.
+// The checked source-rate bound keeps |sum| <= 32768 * 2147483647.
+fn rounded_box(sum: int64, weight: int64) -> int64 {
+    if (sum < 0) { return -((-sum + weight / 2) / weight); }
+    return (sum + weight / 2) / weight;
+}
+
+// Offline area/box downsampling only. Keep mono/stereo channel order and
+// normalize a short final interval over real samples, not zero padding.
+pub fn downsample_pcm16(data: bytes, offset: int32, length: int32, target_rate: int32,
+    max_input_bytes: int32, max_input_frames: int32, max_chunks: int32,
+    max_output_frames: int32, max_output_bytes: int32) -> Encoded {
+    if (max_input_bytes < 0 || max_input_frames < 0 || max_chunks < 0 ||
+        max_output_frames < 0 || max_output_bytes < 0) { return rejected("invalid_limit"); }
+    if (target_rate <= 0) { return rejected("invalid_rate"); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return rejected("invalid_window"); }
+    if (length > max_input_bytes) { return rejected("input_byte_limit"); }
+    let info = inspect_pcm16(data, offset, length, max_input_frames, max_chunks);
+    if (!info.ok) { return rejected(info.code); }
+    if (target_rate > info.sample_rate) { return rejected("unsupported_upsample"); }
+
+    let src_ticks = info.sample_rate as int64;
+    let dst_ticks = target_rate as int64;
+    let duration = (info.frames as int64) * dst_ticks;
+    var out_frames = duration / src_ticks;
+    if (duration % src_ticks != 0) { out_frames += 1; }
+    if (out_frames > max_output_frames as int64) { return rejected("output_frame_limit"); }
+    let total = encoded_len_pcm16(out_frames as int32, info.channels);
+    if (total < 0) { return rejected("too_large"); }
+    if (total > max_output_bytes) { return rejected("byte_limit"); }
+    let out = new_pcm16_output(total, info.channels, target_rate);
+    if (target_rate == info.sample_rate || info.frames == 0) {
+        binary.copy(out, 44, data, info.pcm_offset, info.pcm_bytes);
+        return new Encoded { ok: true, code: "", data: out };
+    }
+
+    // One input frame spans dst_ticks; one output frame spans src_ticks.
+    // Cache the current input frame when it overlaps two output intervals.
+    var src = info.pcm_offset;
+    let src_end = src + info.pcm_bytes;
+    let stride = info.channels * 2;
+    var dst: int32 = 44;
+    var available: int64 = 0;
+    var left: int64 = 0;
+    var right: int64 = 0;
+    while (dst < total) {
+        var weight: int64 = 0;
+        var sum_left: int64 = 0;
+        var sum_right: int64 = 0;
+        while (weight < src_ticks && (available > 0 || src < src_end)) {
+            if (available == 0) {
+                left = binary.read_signed_le(data, src, 2);
+                if (info.channels == 2) { right = binary.read_signed_le(data, src + 2, 2); }
+                src += stride;
+                available = dst_ticks;
+            }
+            var take = src_ticks - weight;
+            if (available < take) { take = available; }
+            sum_left += left * take;
+            sum_right += right * take;
+            weight += take;
+            available -= take;
+        }
+        if (weight == 0) { return rejected("invalid_window"); }
+        binary.write_signed_le(out, dst, 2, rounded_box(sum_left, weight));
+        if (info.channels == 2) { binary.write_signed_le(out, dst + 2, 2, rounded_box(sum_right, weight)); }
+        dst += stride;
+    }
+    return new Encoded { ok: true, code: "", data: out };
+}
