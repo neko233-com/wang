@@ -1,6 +1,8 @@
-//! Normalize exact local hot interface globals to their live concrete layouts.
+//! Normalize exact local hot interfaces to their live concrete layouts.
 use super::{function::local_owner, identity::Module, Reload};
 use crate::{checker::{CheckedProject, FnDef, InterfaceDef, StructDef}, types::Type, value::Value};
+
+use std::collections::HashMap;
 
 const MAX_METHODS: usize = 32;
 const MAX_PARAMS: usize = 16;
@@ -42,11 +44,29 @@ fn exact_dispatch(project: &CheckedProject, class: &StructDef, interface: &Inter
     })
 }
 
+/// One checked interface pair. Each actual object still supplies its
+/// concrete key, while the class/signature proof is shared by all of that
+/// class's occurrences in this slot. No object or value is cached here.
+pub(crate) struct InterfaceState<'p> {
+    previous: &'p CheckedProject,
+    next: &'p CheckedProject,
+    old: &'p InterfaceDef,
+    new: &'p InterfaceDef,
+    layouts: HashMap<String, Type>,
+}
+
 impl Reload<'_> {
     pub(crate) fn concrete_interface_state(
         &self, previous: &CheckedProject, next: &CheckedProject,
         from: &str, to: &str, value: &Value, path: &str,
     ) -> Result<(Type, Type), String> {
+        self.interface_state(previous, next, from, to, path)?.concrete(value, path)
+    }
+
+    pub(crate) fn interface_state<'p>(
+        &self, previous: &'p CheckedProject, next: &'p CheckedProject,
+        from: &str, to: &str, path: &str,
+    ) -> Result<InterfaceState<'p>, String> {
         let mismatch = || format!("`{path}`: hot interface contract changed or is not an exact local scalar contract; load cold");
         let old = previous.interfaces.get(from).ok_or_else(mismatch)?;
         let new = next.interfaces.get(to).ok_or_else(mismatch)?;
@@ -71,11 +91,21 @@ impl Reload<'_> {
             return Err(mismatch());
         }
 
+        Ok(InterfaceState { previous, next, old, new, layouts: HashMap::new() })
+    }
+}
+
+impl InterfaceState<'_> {
+    pub(crate) fn concrete(&mut self, value: &Value, path: &str) -> Result<(Type, Type), String> {
+        let (previous, next, old, new) = (self.previous, self.next, self.old, self.new);
         let bad_impl = || format!("`{path}`: live class no longer has a paired local implementation of interface `{}`; load cold", new.name);
         let Value::Obj(object) = value else { return Err(bad_impl()); };
         let class_key = object.try_borrow()
             .map_err(|_| format!("`{path}`: live hot interface object is currently borrowed"))?
             .key.clone();
+        if let Some(layout) = self.layouts.get(&class_key) {
+            return Ok((Type::Struct(class_key), layout.clone()));
+        }
         let prior = previous.structs.get(&class_key).ok_or_else(bad_impl)?;
         let next_key = format!("m{}::{}", new.module, prior.name);
         let current = next.structs.get(&next_key).ok_or_else(bad_impl)?;
@@ -84,8 +114,8 @@ impl Reload<'_> {
             || prior.is_value || current.is_value
             || !prior.type_params.is_empty() || !current.type_params.is_empty()
             || prior.generic_instance.is_some() || current.generic_instance.is_some()
-            || !prior.implements.iter().any(|key| key == from)
-            || !current.implements.iter().any(|key| key == to)
+            || !prior.implements.iter().any(|key| key == &old.key)
+            || !current.implements.iter().any(|key| key == &new.key)
         {
             return Err(bad_impl());
         }
@@ -95,6 +125,8 @@ impl Reload<'_> {
                 new.name,
             ));
         }
-        Ok((Type::Struct(class_key), Type::Struct(next_key)))
+        let layout = Type::Struct(next_key);
+        self.layouts.insert(class_key.clone(), layout.clone());
+        Ok((Type::Struct(class_key), layout))
     }
 }

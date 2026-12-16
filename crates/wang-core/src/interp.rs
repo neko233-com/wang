@@ -4723,13 +4723,32 @@ impl<'a> HotMigration<'a> {
                     _ => return Err(mismatch()),
                 };
                 let borrowed = hot_snapshot::read(items, path)?;
+                // Only a direct, nonempty hot array whose two declared
+                // element types are interfaces opts into this element proof.
+                let mut interface = match (prior, ty, old, from.as_ref(), elem.as_ref()) {
+                    (Type::Array(_), Type::Array(_), Value::Array(_), Type::Struct(a), Type::Struct(b))
+                        if depth == 0 && !borrowed.is_empty()
+                            && self.previous.interfaces.contains_key(a)
+                            && self.next.interfaces.contains_key(b) =>
+                    {
+                        Some(self.schemas.interface_state(
+                            self.previous, self.next, a, b, &format!("{path}[0]"),
+                        )?)
+                    }
+                    _ => None,
+                };
                 let mut collapse = matches!(old, Value::Set(_)).then(||
                     hot_key_collisions::Collapse::for_removal(self.previous, self.next, from, elem)
                 ).flatten();
                 let mut out = Vec::with_capacity(borrowed.len());
                 for (index, item) in borrowed.iter().enumerate() {
                     let item_path = format!("{path}[{index}]");
-                    let migrated = self.migrate_hot_value(from, elem, item, &item_path, depth + 1)?;
+                    let migrated = if let Some(interface) = &mut interface {
+                        let (old_layout, new_layout) = interface.concrete(item, &item_path)?;
+                        self.migrate_hot_value(&old_layout, &new_layout, item, &item_path, depth + 1)?
+                    } else {
+                        self.migrate_hot_value(from, elem, item, &item_path, depth + 1)?
+                    };
                     if let Some(first) = collapse.as_mut().and_then(|probe| probe.observe(item, &migrated, index)) {
                         return Err(format!(
                             "`{item_path}`: hot set element became equal to previously distinct `{path}[{first}]` after class field removal"
