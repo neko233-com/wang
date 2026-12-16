@@ -34,7 +34,7 @@ struct Session {
 
 impl Session {
     fn new() -> Self {
-        Self { checker: SourceWatchSession::local_only(), project: None, last_success: None }
+        Self { checker: SourceWatchSession::local_only_with_body_replay(), project: None, last_success: None }
     }
 
     fn check(&mut self, input: &Input, ownership: bool) -> Result<Value, Vec<Diagnostic>> {

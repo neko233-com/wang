@@ -139,7 +139,7 @@ impl WorkspaceSession {
             if current.is_empty() { return Err(invalid()); }
             self.members = current.iter().map(|(path, canonical, _)| MemberCheck {
                 path: path.clone(), canonical: canonical.clone(),
-                checker: SourceWatchSession::local_only(), last_success: None,
+                checker: SourceWatchSession::local_only_with_body_replay(), last_success: None,
             }).collect();
             self.root = Some(root.path().to_owned());
         }
