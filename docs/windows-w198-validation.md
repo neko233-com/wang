@@ -1,0 +1,7 @@
+# W198: Check the callable interface contract before execution
+
+A concrete implementation of an ordinary interface must now match the interface's resolved positional argument types, modes and result exactly. Parameter names need not match. The concrete method must be a callable synchronous Wang body; a bodyless, foreign, async or unresolved method-local template is not an adapter. Unsupported declaration forms that previously lost their meaning are diagnosed rather than silently normalized. Exact Any-to-Any contracts and ordinary imported interface implementations remain valid.
+
+Three focused checker-only Windows tests passed once on Foshan. They verify rejection of incompatible argument and result types and unsupported callable forms, and acceptance of exact ordinary contracts. The invalid programs were not executed. The two adjusted local hot-reload tests also passed: checker rejection leaves the installed VM unchanged, and valid-source rejection and alias preservation still work. All five test processes exited naturally, both streams closed, and their verified empty working directories were removed.
+
+Measured combined source tree: 52f787ea7e2f292585bad0c7f672926627b4a255. The W198 implementation paths match the tested version. This is scoped ordinary interface conformance, not a full platform, hot-reload or generic-interface sign-off. No hosted CI, full regression or other platform run. Overall estimate 79.30%; complete foundational contracts 7/25.

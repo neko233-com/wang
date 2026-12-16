@@ -90,6 +90,8 @@
 
 **W197：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w197-validation.md)。直接接口数组热重载保留重复元素及具体变量的共享引用；嵌套或只读别名不能借缓存绕过检查，空数组旧行为保留。两项内存用例通过。
 
+**W198：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w198-validation.md)。普通接口实现必须精确匹配参数、模式和返回类型，并具备可执行方法体。三项仅检查器用例、两项有效程序热重载控制通过。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
