@@ -99,6 +99,15 @@ function NewJson([string]$Path, $Value) {
     NewBytes $Path ($utf8.GetBytes(($Value | ConvertTo-Json -Depth 20) + [char]10))
 }
 function HashBytes([byte[]]$Bytes) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)) }
+function CanonicalArtifactPath($Path) {
+    Need ($Path -is [string] -and $Path -cmatch '^[A-Za-z]:[\\/]' -and
+          [IO.Path]::IsPathFullyQualified($Path) -and !$Path.Substring(2).Contains(':')) 'Artifact location must be an absolute Windows local path'
+    # Cargo and producer receipts may spell a separator differently. A path
+    # that needs any normalization other than separator spelling is rejected.
+    $full = [IO.Path]::GetFullPath($Path)
+    Need ($full -ceq $Path.Replace('/', '\')) 'Artifact path has a noncanonical segment'
+    return $full
+}
 function AssertLibtest([byte[]]$Out, [byte[]]$Err, [string[]]$Names) {
     Need ($Err.Length -eq 0) 'Expected exact empty libtest stderr'
     $text = $utf8.GetString($Out).Replace(([string][char]13 + [char]10), [string][char]10)
@@ -166,7 +175,7 @@ try {
         Need ($exe.Length -eq $r.exe.bytes -and $dependency.Length -eq $r.dependency.bytes -and
               $event.reason -ceq 'compiler-artifact' -and $event.target.name -ceq $case.role -and
               ($event.target.kind -join '|') -ceq $r.role_kind -and $event.profile.test -eq $true -and
-              $event.executable -ceq $r.exe.path -and $event.fresh -eq $false) 'Frozen actual role, direct dependency and event do not agree'
+              (CanonicalArtifactPath $event.executable) -ceq (CanonicalArtifactPath $r.exe.path) -and $event.fresh -eq $false) 'Frozen actual role, direct dependency and event do not agree'
         $roles.Add($case.role, [pscustomobject]@{Image=$exe; Dependency=$dependency; EventSha=$r.artifact_sha256})
     }
     if (!$Execute) {
