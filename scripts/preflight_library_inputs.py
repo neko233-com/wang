@@ -7,7 +7,10 @@ absolute git.exe, and --sha256 from an independent review of the UTF-8 JSON:
     "commit":"<40 lowercase hex>","package":"<package.name>","version":"<package.version>",
     "manifest_sha256":"<64 lowercase hex>","license_file":"LICENSE",
     "license_sha256":"<64 lowercase hex>","lock_sha256":null}}}
-Use reviewed-private for private revisions. Origins are literal credential-free
+Use reviewed-private for private revisions. A public-control must identify a
+published catalog row; it matches a reviewed public revision, not a tag attestation.
+Clean means Git-reported status in quiescent clones, not a byte-for-byte checkout
+audit or a guarantee against concurrent changes. Origins are literal credential-free
 HTTPS URLs. Digests cover exact checkout bytes; null requires absent wang.lock.
 Never derive approvals from the candidate. Exit 0 only for all 27 source pins;
 1 incomplete, 2 invalid inputs. No tag resolution, sync, execution of Wang,
@@ -66,13 +69,15 @@ def read(path, digest=None):
     return data
 
 
-def validate(name, pin, remote):
+def validate(name, pin, catalog_row):
     check(type(pin) is dict and pin.keys() == set(
         "kind origin commit package version manifest_sha256 license_file license_sha256 lock_sha256".split()))
     check(pin["kind"] in ("public-control", "reviewed-private"))
     check(re.fullmatch(r"https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9_.-]+)+", pin["origin"]))
     if pin["kind"] == "public-control":
-        check(pin["origin"] == remote == f"https://github.com/neko233-com/{name}.git")
+        check(catalog_row.get("local_only", False) is False and type(catalog_row["tag"]) is str
+              and catalog_row["tag"].strip(), "no-catalog-publication")
+        check(pin["origin"] == catalog_row["remote"] == f"https://github.com/neko233-com/{name}.git")
     check(re.fullmatch("[0-9a-f]{40}", pin["commit"]) and int(pin["commit"], 16))
     for key in ("package", "version"):
         check(type(pin[key]) is str and pin[key].strip())
@@ -95,6 +100,7 @@ def inspect(repo, pin, executable):
             check(count <= 50000, "metadata-limit")
             if stat.S_ISDIR(plain(item).st_mode):
                 stack.append(item)
+    check(stat.S_ISREG(plain(admin / "index").st_mode), "nonstandard-index")
     for special in ("commondir", "objects/info/alternates", "info/grafts", "config.worktree"):
         check(not (admin / special).exists(), "nonstandard-git")
 
@@ -121,11 +127,12 @@ def inspect(repo, pin, executable):
     expected = pin["commit"].encode()
     check(git("rev-parse", "--verify", "HEAD^{commit}").splitlines() == [expected], "commit-mismatch")
     # Never report filenames, diffs, raw diagnostics or candidate file contents.
-    check(not git("status", "--porcelain=v1", "-z", "--untracked-files=normal",
-                  "--ignored=matching", "--ignore-submodules=all"), "dirty")
+    check(not git("rev-parse", "--shared-index-path").strip(), "nonstandard-index")
     index = git("ls-files", "-v", "--stage", "-z").split(b"\0")
     check(all(row.startswith((b"H 100644 ", b"H 100755 ")) for row in index if row),
           "nonstandard-index")
+    check(not git("status", "--porcelain=v1", "-z", "--untracked-files=normal",
+                  "--ignored=matching", "--ignore-submodules=all"), "dirty")
     tracked = {row.split(b"\t", 1)[1] for row in index if row}
     license_file = pin["license_file"]
     check({b"wang.toml", license_file.encode()} <= tracked, "untracked-evidence")
@@ -141,8 +148,14 @@ def inspect(repo, pin, executable):
     check(git("rev-parse", "--verify", "HEAD").splitlines() == [expected], "head-changed")
 
 
+class PrivateArgParser(argparse.ArgumentParser):
+    def error(self, message):
+        # Default argparse diagnostics include untrusted paths and option values.
+        raise Rejected("invalid-arguments")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = PrivateArgParser(description=__doc__)
     for key in ("root", "pins", "git"):
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--sha256", required=True)
@@ -162,7 +175,10 @@ def main():
     for row in rows:
         name = row["name"]
         check(re.fullmatch("wang-[a-z0-9-]+", name) and name not in names and row["path"] == "libraries/" + name)
-        names[name] = row["remote"]
+        check(type(row["remote"]) is str and type(row.get("local_only", False)) is bool)
+        check((row["tag"] is None) if row.get("local_only", False)
+              else (type(row["tag"]) is str and bool(row["tag"].strip())))
+        names[name] = row
     selected = approved["libraries"]
     check(type(selected) is dict and selected.keys() <= names.keys())
     for name, pin in selected.items():
@@ -186,7 +202,7 @@ def main():
             status = "invalid-metadata"
         except (OSError, subprocess.SubprocessError, KeyError, TypeError, IndexError, RecursionError):
             status = "unreadable"
-        results[name] = {"kind": pin["kind"], "commit": pin["commit"], "status": status}
+        results[name] = {"kind": pin["kind"], "status": status}
     matched = sum(r["status"] == "source-matched" for r in results.values())
     print(json.dumps({"schema": "wang-library-source-report/1", "pins_sha256": args.sha256,
                       "source_matches": matched, "total": len(names), "libraries": results}))
