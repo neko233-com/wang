@@ -1,0 +1,25 @@
+fn composed(lo: int64, hi: int64, seed: int64, take_guard: bool) -> int64 {
+    var total: int64 = 0;
+    for i in lo..hi {
+        var j: int64 = 0;
+        while (j < 2) {
+            let flag: bool = (seed + i - j) as bool;
+            let base: int64 = match (flag) {
+                true if (take_guard) => i,
+                true => -i,
+                false => j,
+            };
+            total += base + (flag as int64);
+            j += 1;
+        }
+    }
+    return total;
+}
+
+fn main() {
+    Io.Println(composed(0, 3, 0, true));
+    Io.Println(composed(0, 3, 0, false));
+    Io.Println(composed(0, 1, 4294967296, true));
+    Io.Println(composed(0, 1, -4294967296, true));
+    Io.Println(composed(3, 0, 0, true));
+}
