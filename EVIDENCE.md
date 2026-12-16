@@ -980,3 +980,7 @@
 ### W102 · Foshan / Windows x64
 
 [W102 本机证据](docs/windows-w102-validation.md)：真实 CLI 源／冷 ABI2 文本与严格 JSON 执行，以及两项热更新特殊浮点状态的定向行为检查。未开放类型化任务，未签收整平台。
+
+### W103 · Foshan / Windows x64
+
+[W103 本机证据](docs/windows-w103-validation.md)：受限 Task<int32> 源码 VM 真实任务结果、匹配等待和拒绝，确认真实 CLI 冷包／原生构建明确拒绝且无产物。六项定向以及一项严格规范通过；没有整项异步、ABI 或 Windows 签收。
