@@ -38,11 +38,11 @@ impl ObservedArchive {
 /// A native-plugin checked packet for the public C host. Its program and
 /// baked policy travel together; it does not carry owned worker authority.
 #[doc(hidden)]
-pub struct HostedArchive(pub(crate) LibPackage);
+pub struct HostedArchive(pub(crate) ObservedArchive);
 
 impl HostedArchive {
     pub fn package(&self) -> &LibPackage {
-        &self.0
+        self.0.package()
     }
 }
 
@@ -72,15 +72,8 @@ impl ArchiveWatch {
     /// plugin consumer; keep the policy attached for ordinary VM loading.
     #[doc(hidden)]
     pub fn open_hosted_native(path: &Path, watch: bool) -> Result<(HostedArchive, Option<Self>), String> {
-        let consumer = ArchiveConsumer::NativePlugin;
-        if watch {
-            let (package, observer) = Self::open_for_consumer(path, consumer)?;
-            Ok((HostedArchive(package), Some(observer)))
-        } else {
-            let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-            let package = open_bytes_for_consumer(&bytes, consumer)?;
-            Ok((HostedArchive(package), None))
-        }
+        let (first, observer) = Self::open_observed_for_consumer(path, ArchiveConsumer::NativePlugin)?;
+        Ok((HostedArchive(first), watch.then_some(observer)))
     }
 
     /// Public C host replacement, with the same existing file observation
@@ -94,7 +87,50 @@ impl ArchiveWatch {
         if self.consumer != ArchiveConsumer::NativePlugin {
             return Err("hosted native archive reload requires a NativePlugin observer".into());
         }
-        self.poll_until_stopped(path, stopped).map(|next| next.map(HostedArchive))
+        self.poll_observed_until_stopped(path, stopped)
+            .map(|next| next.map(HostedArchive))
+            .map_err(|error| error.message)
+    }
+
+    /// Observe and update the ordinary native host's single producer slot.
+    /// Stopping or an incomplete observation never withdraws a queued offer.
+    #[doc(hidden)]
+    pub fn poll_hosted_native_reload_until_stopped(
+        &mut self,
+        path: &Path,
+        slot: &ReloadSlot,
+        mut stopped: impl FnMut() -> bool,
+        queued: impl FnOnce(&LibPackage),
+    ) -> Result<(), String> {
+        if self.consumer != ArchiveConsumer::NativePlugin {
+            return Err("hosted native archive reload requires a NativePlugin observer".into());
+        }
+        let observation = self.poll_observed_until_stopped(path, &mut stopped);
+        if stopped() {
+            return Ok(());
+        }
+        Self::apply_hosted_observation(slot, observation, queued)
+    }
+
+    fn apply_hosted_observation(
+        slot: &ReloadSlot,
+        observation: Result<Option<ObservedArchive>, PollArchiveError>,
+        queued: impl FnOnce(&LibPackage),
+    ) -> Result<(), String> {
+        match observation {
+            Ok(Some(archive)) => {
+                queued(archive.package());
+                PendingReload::offer_hosted_archive(slot, HostedArchive(archive));
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(error) => {
+                if let Some(image) = error.complete_rejected_image {
+                    PendingReload::withdraw_hosted_archive_offer(slot, image);
+                }
+                Err(error.message)
+            }
+        }
     }
 
     /// Open the first interpreter archive together with its sealed observation.
@@ -243,6 +279,15 @@ impl ArchiveWatch {
         if stopped() {
             return Ok(None);
         }
+        self.check_observed_bytes(path, fingerprint, &bytes).map(Some)
+    }
+
+    fn check_observed_bytes(
+        &mut self,
+        path: &Path,
+        fingerprint: Fingerprint,
+        bytes: &[u8],
+    ) -> Result<ObservedArchive, PollArchiveError> {
         // A checked or rejected image is still the image observed. An
         // unavailable file never replaces this observation.
         self.observed = fingerprint;
@@ -252,9 +297,9 @@ impl ArchiveWatch {
             message: decode_diagnostic(path, self.consumer, message),
             complete_rejected_image,
         };
-        let header = read_header(&bytes).map_err(|error| failure(error, None))?;
+        let header = read_header(bytes).map_err(|error| failure(error, None))?;
         check_decoded_header(header, self.consumer)
-            .map(|package| Some(ObservedArchive { package, fingerprint }))
+            .map(|package| ObservedArchive { package, fingerprint })
             .map_err(|error| failure(error, Some(fingerprint)))
     }
 
@@ -393,6 +438,75 @@ mod tests {
         });
         assert!(result.unwrap().is_none());
         assert_eq!(second_pass.0.position(), b"later".len() as u64);
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn ordinary_host_watch_discards_stale_offers_and_skips_the_exact_installed_image() {
+        use crate::{BufferHost, Vm};
+        use std::sync::Arc;
+
+        fn bytes(target: &str, seed: i32, step: i32) -> Vec<u8> {
+            let source = format!(
+                "hot var count: int = {seed}; fn main() -> int {{ count += {step}; return count; }}"
+            );
+            let header = serde_json::json!({
+                "format": "wanglib/1", "abi": super::super::ABI_VERSION,
+                "name": "ordinary-host", "version": "1", "target": target, "entry": "main.wang",
+                "files": [{"name": "main.wang", "source": source}],
+            });
+            let mut out = b"WANGLIB\x01".to_vec();
+            out.extend(serde_json::to_vec(&header).unwrap());
+            out
+        }
+
+        let a = bytes("server", 10, 1);
+        let b = bytes("server", 999, 100);
+        let wrong = bytes("app", 901, 2);
+        let path = Path::new("ordinary-host.wanglib");
+        let fingerprint = Fingerprint::from(Sha256::digest(&a));
+        let mut observer = ArchiveWatch {
+            consumer: ArchiveConsumer::NativePlugin,
+            observed: fingerprint,
+            read_error: None,
+        };
+        let cold = observer.check_observed_bytes(path, fingerprint, &a).unwrap();
+        let mut vm = Vm::new(BufferHost::new());
+        vm.load_hosted_archive(HostedArchive(cold)).unwrap();
+        let first = vm.project().unwrap().clone();
+        let slot = vm.reload_slot();
+        assert_eq!(vm.run().unwrap(), 11);
+
+        // Exercise the production two-pass fingerprint, consumption policy
+        // and VM mailbox through actual bytes, without creating a file.
+        let mut offer = |bytes: &[u8]| {
+            let next = read_changed_image(&mut Cursor::new(bytes), observer.observed, &mut || false)
+                .unwrap();
+            let checked = next.map(|(hash, bytes)| observer.check_observed_bytes(path, hash, &bytes))
+                .transpose();
+            ArchiveWatch::apply_hosted_observation(&slot, checked, |_| {})
+        };
+        offer(&b).unwrap();
+        let old_offer = Arc::downgrade(slot.lock().unwrap().as_ref().unwrap().program());
+        assert!(offer(b"WANGLIB\x01{").is_err());
+        assert_ne!(old_offer.strong_count(), 0, "partial writes must not cancel an offer");
+        assert_eq!(offer(&wrong).unwrap_err(), "E_ARCHIVE_TARGET: expected server, found app");
+        assert!(slot.lock().unwrap().is_none());
+        assert_eq!(old_offer.strong_count(), 0, "complete refusal retires the standby only");
+        assert_eq!(vm.run().unwrap(), 12);
+        assert!(Arc::ptr_eq(&first, vm.project().unwrap()));
+
+        offer(&b).unwrap();
+        offer(&a).unwrap();
+        assert_eq!(vm.run().unwrap(), 13);
+        assert!(Arc::ptr_eq(&first, vm.project().unwrap()));
+        assert_eq!(vm.reload_count, 0, "restoring exact installed bytes must not restart main");
+
+        offer(&b).unwrap();
+        let next = slot.lock().unwrap().as_ref().unwrap().program().clone();
+        assert_eq!(vm.run().unwrap(), 113);
+        assert!(Arc::ptr_eq(&next, vm.project().unwrap()));
+        assert_eq!(vm.reload_count, 1);
     }
 
     #[test]
