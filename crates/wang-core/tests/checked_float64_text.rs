@@ -9,6 +9,9 @@ fn ordinary_float64_text_keeps_unicode_trim_sign_and_effect_order() {
     vm.run().unwrap();
     assert_eq!(
         vm.host().take_out(),
-        "true\ntrue\ntrue\n10\ntrue\n20\ntrue\n30\ntrue\n"
+        concat!(
+            "true\ntrue\ntrue\n10\ntrue\n20\ntrue\n30\ntrue\n",
+            "40\ntrue\n50\ntrue\n60\ntrue\n70\ntrue\n"
+        )
     );
 }

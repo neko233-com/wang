@@ -14,4 +14,9 @@ fn main() {
     Io.Println(observed_parse("2.5", 10) == 2.5);
     Io.Println(observed_parse("\u{2009}-2.5\u{00a0}", 20) == -2.5);
     Io.Println(Math.Float64ToBits(observed_parse("\u{3000}-0.0\u{2009}", 30)) == sign);
+    Io.Println(observed_parse("2.5e1", 40) == 25.0);
+    Io.Println(observed_parse("\u{2009}1.25E-1\u{00a0}", 50) == 0.125);
+    let tenth: uint64 = 4591870180066957722;
+    Io.Println(Math.Float64ToBits(observed_parse("1e-1", 60)) == tenth);
+    Io.Println(Math.Float64ToBits(observed_parse("-0E+999", 70)) == sign);
 }
