@@ -2171,6 +2171,7 @@ impl<H: Host> Vm<H> {
         frame: crate::ir::OrdinaryAwaitFrame,
         evaluated: &[Value],
         caller: Option<CallerAwaitRoots<'_>>,
+        prefix: Option<&await_frame_views::PendingAwaitValue<'_>>,
     ) -> Result<Value, RuntimeError> {
         let join = frame.bind(expr).ok_or_else(|| {
             RuntimeError::new(module, expr.span, "invalid checked ordinary await frame")
@@ -2179,7 +2180,7 @@ impl<H: Host> Vm<H> {
         // The receiver/argument has exactly the previous evaluation order.
         // In particular, a synchronous operand may have modified an alias.
         let task = self.eval(module, scopes, join.task)?;
-        await_frame_views::admit(scopes, &task, evaluated, caller)
+        await_frame_views::admit(scopes, &task, evaluated, caller, prefix)
             .map_err(|failure| failure.diagnostic(module, expr.span))?;
         crate::builtins::call_task_method(self, "Join", &task, module, join.join_span)
     }
@@ -2209,7 +2210,8 @@ impl<H: Host> Vm<H> {
         if let Some(checked) = instruction.ordinary_await_condition.as_ref()
             .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
         {
-            return self.eval_checked_await_condition(module, scopes, condition, Some(checked), caller);
+            let value = self.eval_checked_await_condition(module, scopes, condition, Some(checked), caller, None)?;
+            return cond_truthy(&value, module, condition.span);
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let _ = (instruction, caller);
@@ -2225,30 +2227,45 @@ impl<H: Host> Vm<H> {
         condition: &Expr,
         checked: Option<&crate::ir::OrdinaryAwaitCondition>,
         caller: Option<CallerAwaitRoots<'_>>,
-    ) -> Result<bool, RuntimeError> {
-        use crate::ir::BoundAwaitCondition;
+        prefix: Option<&await_frame_views::PendingAwaitValue<'_>>,
+    ) -> Result<Value, RuntimeError> {
+        use crate::ir::{BoundAwaitCondition, Inputs};
 
-        let Some(checked) = checked else {
-            let value = self.eval(module, scopes, condition)?;
-            return cond_truthy(&value, module, condition.span);
-        };
-        let bound = checked.bind(condition).ok_or_else(|| {
-            RuntimeError::new(module, condition.span, "invalid checked ordinary await condition")
-                .with_code("E_VIEW_ASYNC_UNPROVEN")
-        })?;
-        match bound {
-            BoundAwaitCondition::Join(frame) => {
-                let value = self.wait_checked_frame(module, scopes, condition, frame, &[], caller)?;
-                cond_truthy(&value, module, condition.span)
-            }
-            BoundAwaitCondition::StopOn { stop, left, right, left_wait, right_wait } => {
-                if self.eval_checked_await_condition(module, scopes, left, left_wait, caller)? == stop {
-                    return Ok(stop);
+        let Some(checked) = checked else { return self.eval(module, scopes, condition) };
+        let invalid = || RuntimeError::new(module, condition.span, "invalid checked ordinary await condition")
+            .with_code("E_VIEW_ASYNC_UNPROVEN");
+        match checked.bind(condition).ok_or_else(|| invalid())? {
+            BoundAwaitCondition::Join(frame) =>
+                self.wait_checked_frame(module, scopes, condition, frame, &[], caller, prefix),
+            BoundAwaitCondition::Compute { inputs, awaited } => match inputs {
+                Inputs::StopOn(stop, left, right) => {
+                    let lhs = self.eval_checked_await_condition(module, scopes, left, awaited[0], caller, prefix)?;
+                    if cond_truthy(&lhs, module, left.span)? == stop {
+                        return Ok(Value::Bool(stop));
+                    }
+                    // Short circuit consumes the earlier operand as a Bool
+                    // decision; the unused RHS has no evaluation or admission.
+                    let rhs = self.eval_checked_await_condition(module, scopes, right, awaited[1], caller, prefix)?;
+                    Ok(Value::Bool(cond_truthy(&rhs, module, right.span)?))
                 }
-                // The earlier operand is only a Bool decision now. A skipped
-                // branch never evaluates its Task or checks an unrelated graph.
-                self.eval_checked_await_condition(module, scopes, right, right_wait, caller)
-            }
+                Inputs::Unary(UnOp::Not, inner) => {
+                    let value = self.eval_checked_await_condition(module, scopes, inner, awaited[0], caller, prefix)?;
+                    Ok(Value::Bool(!cond_truthy(&value, module, condition.span)?))
+                }
+                Inputs::Binary(op @ (BinOp::Eq | BinOp::Ne), left, right) => {
+                    let lhs = self.eval_checked_await_condition(module, scopes, left, awaited[0], caller, prefix)?;
+                    let retained = await_frame_views::PendingAwaitValue { value: &lhs, parent: prefix };
+                    // Only an actual Bool is trivially safe. A legacy Rust
+                    // host may return a different Value for a Bool signature.
+                    // Still evaluate the genuine RHS operand before admission.
+                    let rhs_prefix = if matches!(&lhs, Value::Bool(_)) { prefix } else { Some(&retained) };
+                    let rhs = self.eval_checked_await_condition(module, scopes, right, awaited[1], caller, rhs_prefix)?;
+                    // The sealed operand types are both Bool, so no aggregate
+                    // equality plan applies; retain the normal dynamic finish.
+                    self.binary_values(module, condition.span, op, lhs, rhs, &Type::Bool)
+                }
+                _ => Err(invalid()),
+            },
         }
     }
 
@@ -2314,7 +2331,7 @@ impl<H: Host> Vm<H> {
                 let value = if let Some(frame) = instruction.ordinary_await
                     .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
                 {
-                    self.wait_checked_frame(module, scopes, init, frame, &[], caller)?
+                    self.wait_checked_frame(module, scopes, init, frame, &[], caller, None)?
                 } else if let Some(frame) = instruction.ordinary_await_call
                     .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
                 {
@@ -2394,7 +2411,7 @@ impl<H: Host> Vm<H> {
                 if let Some(frame) = instruction.ordinary_await
                     .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
                 {
-                    self.wait_checked_frame(module, scopes, e, frame, &[], caller)?;
+                    self.wait_checked_frame(module, scopes, e, frame, &[], caller, None)?;
                     return Ok(Flow::Normal);
                 }
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -3404,7 +3421,7 @@ impl<H: Host> Vm<H> {
                         debug_assert_eq!(values.len(), slot);
                         let result = match awaited {
                             OrdinaryAwaitOperand::Join(frame) =>
-                                self.wait_checked_frame(module, scopes, operand, frame, &values, None),
+                                self.wait_checked_frame(module, scopes, operand, frame, &values, None, None),
                             OrdinaryAwaitOperand::Bridge(bridge) =>
                                 self.eval_await_bridge(module, scopes, operand, bridge, &values),
                         }?;

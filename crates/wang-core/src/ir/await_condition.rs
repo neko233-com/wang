@@ -1,9 +1,8 @@
-//! Ordinary Join through an exact checked Boolean condition. Only StopOn
-//! edges are transparent: an earlier operand has been reduced to a Bool,
-//! never an arbitrary partially evaluated value, when the next one starts.
+//! Checked Boolean continuation paths in an ordinary control condition.
+//! Operator nodes share the same ordered operand identity certificate.
 
 use super::{Compute, Inputs, OrdinaryAwaitFrame};
-use crate::{ast::{Expr, ExprId}, checker::Res, types::Type};
+use crate::{ast::{BinOp, Expr, ExprId, UnOp}, checker::Res, types::Type};
 
 #[derive(Debug)]
 pub(crate) struct OrdinaryAwaitCondition {
@@ -14,30 +13,34 @@ pub(crate) struct OrdinaryAwaitCondition {
 #[derive(Debug)]
 enum Operation {
     Join(OrdinaryAwaitFrame),
-    StopOn {
-        op: Compute,
-        left: ExprId,
-        right: ExprId,
-        left_wait: Option<Box<OrdinaryAwaitCondition>>,
-        right_wait: Option<Box<OrdinaryAwaitCondition>>,
-    },
+    Compute { op: Compute, operands: [Option<Operand>; 2] },
+}
+
+#[derive(Debug)]
+struct Operand {
+    site: ExprId,
+    awaited: Option<Box<OrdinaryAwaitCondition>>,
 }
 
 pub(crate) enum BoundAwaitCondition<'e, 'p> {
     Join(OrdinaryAwaitFrame),
-    StopOn {
-        stop: bool,
-        left: &'e Expr,
-        right: &'e Expr,
-        left_wait: Option<&'p OrdinaryAwaitCondition>,
-        right_wait: Option<&'p OrdinaryAwaitCondition>,
-    },
+    Compute { inputs: Inputs<'e>, awaited: [Option<&'p OrdinaryAwaitCondition>; 2] },
 }
 
 impl OrdinaryAwaitCondition {
-    /// Only retain nodes on checked paths to a real Join. Other terms keep
-    /// ordinary VM evaluation. The source parser bounds expression height;
-    /// this walk does not descend into unrelated call bodies or aggregates.
+    fn operands<'e>(inputs: &Inputs<'e>) -> Option<[Option<&'e Expr>; 2]> {
+        match inputs {
+            Inputs::Unary(UnOp::Not, inner) => Some([Some(*inner), None]),
+            Inputs::StopOn(_, left, right)
+            | Inputs::Binary(BinOp::Eq | BinOp::Ne, left, right) =>
+                Some([Some(*left), Some(*right)]),
+            _ => None,
+        }
+    }
+
+    /// Retain only checked Boolean paths to a direct ordinary Join.
+    /// Other terms keep ordinary VM evaluation. The parser bounds expression
+    /// height; we never descend into a different call body or value graph here.
     pub(crate) fn seal(expr: &Expr, types: &[Type], resolutions: &[Res]) -> Option<Self> {
         if types.get(expr.id as usize) != Some(&Type::Bool) {
             return None;
@@ -46,13 +49,19 @@ impl OrdinaryAwaitCondition {
             Operation::Join(frame)
         } else {
             let Res::Compute { op } = resolutions.get(expr.id as usize)? else { return None };
-            let Inputs::StopOn(_, left, right) = op.bind(expr).ok()? else { return None };
-            let left_wait = Self::seal(left, types, resolutions).map(Box::new);
-            let right_wait = Self::seal(right, types, resolutions).map(Box::new);
-            if left_wait.is_none() && right_wait.is_none() {
+            let inputs = op.bind(expr).ok()?;
+            let expressions = Self::operands(&inputs)?;
+            if expressions.iter().flatten().any(|expr| types.get(expr.id as usize) != Some(&Type::Bool)) {
                 return None;
             }
-            Operation::StopOn { op: *op, left: left.id, right: right.id, left_wait, right_wait }
+            let operands = expressions.map(|term| term.map(|term| Operand {
+                site: term.id,
+                awaited: Self::seal(term, types, resolutions).map(Box::new),
+            }));
+            if operands.iter().flatten().all(|operand| operand.awaited.is_none()) {
+                return None;
+            }
+            Operation::Compute { op: *op, operands }
         };
         Some(Self { site: expr.id, operation })
     }
@@ -66,15 +75,17 @@ impl OrdinaryAwaitCondition {
                 frame.bind(expr)?;
                 Some(BoundAwaitCondition::Join(*frame))
             }
-            Operation::StopOn { op, left, right, left_wait, right_wait } => {
-                let Inputs::StopOn(stop, lhs, rhs) = op.bind(expr).ok()? else { return None };
-                if *left != lhs.id || *right != rhs.id {
+            Operation::Compute { op, operands } => {
+                let inputs = op.bind(expr).ok()?;
+                let actual = Self::operands(&inputs)?;
+                if operands.iter().map(|operand| operand.as_ref().map(|operand| operand.site))
+                    .ne(actual.map(|expr| expr.map(|expr| expr.id)))
+                {
                     return None;
                 }
-                Some(BoundAwaitCondition::StopOn {
-                    stop, left: lhs, right: rhs,
-                    left_wait: left_wait.as_deref(), right_wait: right_wait.as_deref(),
-                })
+                let awaited = std::array::from_fn(|index| operands[index].as_ref()
+                    .and_then(|operand| operand.awaited.as_deref()));
+                Some(BoundAwaitCondition::Compute { inputs, awaited })
             }
         }
     }
