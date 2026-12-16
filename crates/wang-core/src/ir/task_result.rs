@@ -107,6 +107,7 @@ impl<'p> CheckedTypedHandoff<'p> {
         project: &'p CheckedProject, owner: &'p FnDef,
         launch_expr: &'p Expr, await_expr: &'p Expr,
     ) -> Option<Self> {
+        if project.typed_task_group { return None; }
         let proved = Self::checked_stock_root(project, owner, launch_expr, await_expr)?;
         // The reusable/native handoff describes fixed scalar storage only.
         (!matches!(proved.launch.result, TypedTaskKind::TextCapture | TypedTaskKind::Record)).then_some(proved)
@@ -265,6 +266,7 @@ impl<'p> CheckedTypedHelperCall<'p> {
 pub(crate) enum CheckedRootTasks<'p> {
     Single(CheckedTypedHandoff<'p>),
     Serial(Vec<CheckedTypedHandoff<'p>>),
+    Group([CheckedTypedHandoff<'p>; 2]),
     Join([CheckedTypedHandoff<'p>; 2]),
     Helper(CheckedTypedHelperCall<'p>),
 }
@@ -284,6 +286,7 @@ impl<'p> CheckedRootTasks<'p> {
         };
         match &shape {
             Self::Single(site) if exact_leaf(site) => Some(shape),
+            Self::Group(sites) if sites.iter().all(exact_leaf) => Some(shape),
             Self::Serial(sites) if sites.iter().all(exact_leaf) => Some(shape),
             Self::Join([yes, _]) if exact_leaf(yes) => Some(shape),
             _ => None,
@@ -307,6 +310,7 @@ impl<'p> CheckedRootTasks<'p> {
 
     fn main_pairs(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
         if project.typed_helper_key().is_some() { return None; }
+        if project.typed_task_group { return Self::group(project, main); }
         let serial = project.uses_serial_typed_pair();
         let body = executable_body(project, main).ok()??;
         let (mut pending, mut joined) = (None, None);
@@ -358,6 +362,61 @@ impl<'p> CheckedRootTasks<'p> {
             (false, 0, Some(arms), true) => Some(Self::Join(arms)),
             _ => None,
         }
+    }
+
+    // A closed two-slot window. Rebind all four instructions, including
+    // their *original* checker table rows. A serial prefix, alias or dead
+    // extra statement cannot qualify as a smaller group.
+    fn group(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
+        let int = Type::Int(IntTy::I32);
+        let [module] = project.modules.as_slice() else { return None; };
+        if project.typed_task_join().is_some() || !module.aliases.is_empty()
+            || !module.package_imports.is_empty() || module.is_dep
+            || main.ret != int || main.is_async || main.is_extern || main.dll.is_some()
+            || !main.params.is_empty() || !main.type_params.is_empty()
+            || !main.annotations.is_empty() || main.generic_instance.is_some()
+        { return None; }
+        let body = executable_body(project, main).ok()??;
+        let [first, second, a, b, suffix] = body.instructions.as_ref() else { return None; };
+        let Statement::Bind { name: x, init: lx } = &first.op else { return None; };
+        let Statement::Bind { name: y, init: ly } = &second.op else { return None; };
+        let Statement::Bind { name: u, init: ax } = &a.op else { return None; };
+        let Statement::Bind { name: v, init: ay } = &b.op else { return None; };
+        let names = [x, y, u, v];
+        if names.iter().enumerate().any(|(i, name)| names[..i].contains(name)) { return None; }
+        let left = CheckedTypedHandoff::checked_ordered_bindings(project, main, (x, lx), (u, ax))?;
+        let right = CheckedTypedHandoff::checked_ordered_bindings(project, main, (y, ly), (v, ay))?;
+        let mut rows = project.typed_task_pairs();
+        let mut ids = Vec::with_capacity(10);
+        for (site, init) in [(&left, lx), (&right, ly)] {
+            let (launch, wait) = rows.next()?;
+            let (target, capture) = launch_operands(init)?;
+            if !std::ptr::eq(site.launch(), launch) || !std::ptr::eq(site.wait(), wait)
+                || launch.result != TypedTaskKind::Int32
+                || !matches!(&capture.kind, ExprKind::Int(_) | ExprKind::Unary { op: UnOp::Neg, .. })
+                || !matches!(checked_int32_leaf(project, capture, "", 2, &mut 2)?, Int32LeafValue::Constant(_))
+            { return None; }
+            for id in [launch.site, target.id, capture.id, wait.site, wait.task_use] {
+                if ids.contains(&id) { return None; }
+                ids.push(id);
+            }
+        }
+        if rows.next().is_some() { return None; }
+        let Statement::Return(Some(result)) = &suffix.op else { return None; };
+        let local = |expr: &Expr, expected: &str| {
+            matches!(&expr.kind, ExprKind::Ident(name) if name == expected)
+                && project.types.get(expr.id as usize) == Some(&int)
+                && matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
+        };
+        if !local(result, u) && !local(result, v) {
+            let Res::Compute { op } = project.resolutions.get(result.id as usize)? else { return None; };
+            let Inputs::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, lhs, rhs) = op.bind(result).ok()?
+                else { return None; };
+            if !local(lhs, u) || !local(rhs, v) || op.integer != Some(Integer::Signed(IntTy::I32))
+                || project.types.get(result.id as usize) != Some(&int)
+            { return None; }
+        }
+        Some(Self::Group([left, right]))
     }
 
     fn arm_pair(project: &'p CheckedProject, main: &'p FnDef, launch: (&str, &'p Expr),

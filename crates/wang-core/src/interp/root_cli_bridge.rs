@@ -500,7 +500,9 @@ impl<'p> Root<'p, &'p FnDef> {
     fn invoke(mut self) -> Root<'p, Result<Value, RuntimeError>> {
         let outcome = self.vm.invoke_main(self.state, PublicationPhase::OneShotMain);
         let outcome = outcome.and_then(|value| {
-            if self.vm.typed_task.take().is_some_and(|grant| !grant.consumed()) {
+            // Missing observations are errors too. Preserve all outstanding
+            // slots until the same root drains or reports physical debt.
+            if self.vm.typed_task.as_ref().is_some_and(|grant| !grant.consumed()) {
                 return Err(RuntimeError::new(self.state.module, self.state.span,
                     "typed task missing final observation").with_code("E_TYPED_TASK_STATE"));
             }
@@ -529,6 +531,35 @@ impl Root<'_, Result<Value, RuntimeError>> {
     ) -> (Result<i32, FreshCliFailure>, Option<(usize, usize)>) {
         match self.state {
             Ok(value) => {
+                if self.project.typed_task_group {
+                    // Both observer waits consumed the exact result *after*
+                    // drop(guard) and drop(ordinary). Only the two original
+                    // physical workers (or one if spawn was limited) remain.
+                    // Do not publish even a successful code on join debt.
+                    let terminal = terminal.expect("group requires stock source terminal");
+                    let mut errors = Vec::new();
+                    let Some(SchedulerBinding::Owned(pool)) = self.vm.scheduler.as_mut() else {
+                        append_ordinary_error_debt(&mut errors, &crate::scheduler::ordinary_error::Debt::State);
+                        match terminal(&errors) {}
+                    };
+                    let now = Instant::now();
+                    let mut owner = pool.ordinary_error_owner();
+                    let proof = match owner.retire_until(now.checked_add(grace).unwrap_or(now)) {
+                        Ok(proof) => proof,
+                        Err(debt) => {
+                            append_ordinary_error_debt(&mut errors, &debt);
+                            match terminal(&errors) {}
+                        }
+                    };
+                    let joins = Some((proof.joined, proof.panicked));
+                    if let Value::Int(n) = value {
+                        if (1..=2).contains(&proof.joined) && proof.panicked == 0 {
+                            if let Ok(code) = i32::try_from(n) { return (Ok(code), joins); }
+                        }
+                    }
+                    append_ordinary_error_debt(&mut errors, &crate::scheduler::ordinary_error::Debt::State);
+                    return (Err(FreshCliFailure::Run(errors)), joins);
+                }
                 let code = self.vm.finish_main_success(value);
                 // Successful main has waited for accepted work, not for the
                 // OS workers themselves. Consume only this one-shot owner's

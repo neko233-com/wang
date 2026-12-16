@@ -400,6 +400,10 @@ mod tests {
             ("split_wide_other", "let", "", split_wide, 1, Ok(71), other_wide_result),
             ("split_min", "let", "", split_min, 1, Ok(81), result_min),
             ("split_wide_failed", "let", "Assert(false);", split_wide, 1, Err("E_TYPED_TASK_FAILED"), result_above_f64),
+            ("group_ok", "let", "", "", 0, Ok(7), old),
+            ("group_first", "let", "Assert(n == 3);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("group_second", "let", "Assert(n == 10);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("group_both", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("serial_ok", "let", "", serial, 0, Ok(1), old),
             ("serial_chain", "let", "", chain, 0, Ok(4), increment),
             ("serial_failed_middle", "let", "Assert(n == 1);", chain, 0, Err("E_TYPED_TASK_FAILED"), increment),
@@ -416,7 +420,18 @@ mod tests {
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
         ] {
             let path = root.join(format!("{name}.wang"));
-            let source = if name.starts_with("helper_") {
+            let source = if name.starts_with("group_") {
+                format!(r#"
+                    async fn worker(n: int32) -> int32 {{ {check} return n; }}
+                    fn main() -> int32 {{
+                        let first: Task<int32> = Task.Launch(worker, 10);
+                        let second: Task<int32> = Task.Launch(worker, 3);
+                        let a: int32 = await first;
+                        let b: int32 = await second;
+                        return a - b;
+                    }}
+                "#)
+            } else if name.starts_with("helper_") {
                 format!(r#"
                     async fn worker(n: int32) -> int32 {{ {check} return n; }}
                     fn convert(n: int32) -> int32 {{
@@ -506,7 +521,7 @@ mod tests {
             file.flush().unwrap();
             let project = Project::discover(&path).unwrap();
             let lower = build_fresh_cli_source(&project, None);
-            let original = if name.starts_with("serial_") || name.starts_with("helper_")
+            let original = if name.starts_with("group_") || name.starts_with("serial_") || name.starts_with("helper_")
                 || name.starts_with("text_") || name.starts_with("join_") || name.starts_with("record_")
             {
                 assert!(lower.is_err(), "nonstock source cannot admit this checked typed owner");
@@ -532,6 +547,7 @@ mod tests {
                 })
             });
             assert_eq!(offers, match name {
+                "group_ok" | "group_first" | "group_second" | "group_both" => 2,
                 "serial_chain" => 3,
                 "serial_ok" | "serial_failed_middle" => 2,
                 "serial_failed_first" | "text_same" | "text_distinct"

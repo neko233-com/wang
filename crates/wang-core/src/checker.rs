@@ -467,6 +467,7 @@ pub struct CheckedProject {
     // The profile travels with every Arc or cloned checked snapshot.
     hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
+    pub(crate) typed_task_group: bool,
     typed_task_prior: Vec<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     typed_task_join: Option<(ExprId, crate::ir::CheckedTypedAwait)>,
     typed_record_worker: Option<String>,
@@ -2144,6 +2145,7 @@ impl Checker {
         CheckedProject {
             hosted_source_only: self.profile == ExecutorProfile::HostedHotPod,
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
+            typed_task_group: self.typed_tasks.grouped,
             typed_task_prior: self.typed_tasks.prior.clone(),
             typed_task_join: self.typed_tasks.join.clone(),
             typed_record_worker: self.typed_tasks.record_worker.clone(),
