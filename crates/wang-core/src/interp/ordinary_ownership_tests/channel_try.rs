@@ -18,6 +18,7 @@ fn queue() -> Channel<int64> {
 }
 fn worker(ch: Channel<int64>) { CHECKED_OPERATION; }
 fn start(ch: Channel<int64>) -> Task { return Task.Launch(worker, ch); }
+fn cancel_worker(task: Task) -> bool { return task.Cancel(); }
 fn enqueue(ch: Channel<int64>, n: int64) { Assert(ch.TrySend(n)); }
 fn next(ch: Channel<int64>) -> int64 { return ch.ReceiveOr(-7); }
 "#;
@@ -68,7 +69,17 @@ fn until(mut condition: impl FnMut() -> bool, message: &str) {
     }
 }
 
-fn exercise(operation: Ready, close_first: bool) {
+#[derive(Clone, Copy)]
+enum BeforeDelivery {
+    Nothing,
+    CloseRoot,
+    CancelWorker,
+}
+
+fn exercise(operation: Ready, control: BeforeDelivery) {
+    let close_first = matches!(control, BeforeDelivery::CloseRoot);
+    let cancel_first = matches!(control, BeforeDelivery::CancelWorker);
+    let reject_delivery = close_first || cancel_first;
     let source = SOURCE.replace("CHECKED_OPERATION", operation.method());
     let mut vm = loaded(&source);
     install_single_worker(&mut vm);
@@ -127,6 +138,12 @@ fn exercise(operation: Ready, close_first: bool) {
                 let _ = report.send(close.on_error(error, WAIT));
             }));
             until(|| ledger.close_published(), "owning root did not publish close");
+        } else if cancel_first {
+            assert!(!ledger.close_published());
+            assert!(matches!(
+                call(&mut peer, "cancel_worker", vec![worker.clone()]),
+                Value::Bool(true)
+            ));
         }
         probe.release.send(()).unwrap();
         probe.resumed.recv_timeout(WAIT).unwrap();
@@ -150,7 +167,7 @@ fn exercise(operation: Ready, close_first: bool) {
         let (reserved, live, events) = ledger.snapshot();
         assert_eq!((reserved, live), (0, 0));
         assert_eq!(events.iter().filter(|event| matches!(event, Event::Bound(..))).count(), 1);
-        if close_first {
+        if reject_delivery {
             let terminal = index(&events, Event::Terminal(worker_id, TaskOutcome::Cancelled));
             let body = index(&events, Event::BodyRetired(worker_id));
             assert!(terminal.max(body) < index(&events, Event::Retired(worker_id)));
@@ -159,14 +176,14 @@ fn exercise(operation: Ready, close_first: bool) {
         }
 
         // An unrelated VM sees the real queue, not a worker log or a guessed outcome.
-        let remaining = match (operation.is_send(), close_first) {
+        let remaining = match (operation.is_send(), reject_delivery) {
             (true, true) => 0,
             (true, false) => 1,
             (false, true) => 2,
             (false, false) => 1,
         };
         assert_eq!(probe_channel_backing(&queue), Some((id, remaining, ready_backing, limit, false)));
-        match (operation.is_send(), close_first) {
+        match (operation.is_send(), reject_delivery) {
             (true, true) => {}
             (true, false) => assert_eq!(next(&mut peer), 7),
             (false, true) => {
@@ -196,20 +213,26 @@ fn exercise(operation: Ready, close_first: bool) {
 
 #[test]
 fn owned_try_channel_send_close_first_retains_empty_queue_with_and_without_growth() {
-    exercise(Ready::ExtendSend, true);
-    exercise(Ready::SpareSend, true);
+    exercise(Ready::ExtendSend, BeforeDelivery::CloseRoot);
+    exercise(Ready::SpareSend, BeforeDelivery::CloseRoot);
 }
 
 #[test]
 fn owned_try_channel_receive_close_first_retains_zero_and_the_next_payload() {
     for operation in [Ready::TryReceive, Ready::TryRecv, Ready::ReceiveOr] {
-        exercise(operation, true);
+        exercise(operation, BeforeDelivery::CloseRoot);
     }
 }
 
 #[test]
 fn owned_try_channel_committed_transfers_survive_later_close_exactly_once() {
     for operation in [Ready::ExtendSend, Ready::SpareSend, Ready::TryReceive, Ready::TryRecv, Ready::ReceiveOr] {
-        exercise(operation, false);
+        exercise(operation, BeforeDelivery::Nothing);
     }
+}
+
+#[test]
+fn owned_ready_channel_honors_task_cancel_before_delivery_without_root_close() {
+    exercise(Ready::SpareSend, BeforeDelivery::CancelWorker);
+    exercise(Ready::TryReceive, BeforeDelivery::CancelWorker);
 }
