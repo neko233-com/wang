@@ -132,7 +132,11 @@ void wang_embed_shutdown(WangEngine* engine);
 /* Compile and run an in-memory source string; `out` receives `main`'s value. */
 int32_t wang_embed_eval(WangEngine* engine, const char* src, size_t src_len, WangValue* out);
 
-/* Load a .wanglib byte image as the initial program. */
+/* Load a .wanglib byte image as the initial program. For this and
+ * wang_embed_hot_reload, len == 0 is an empty invalid archive
+ * (WANG_ERR_COMPILE); buf may be NULL then. At positive lengths buf must be
+ * readable for len bytes (NULL returns WANG_ERR_NULL). Lengths outside the
+ * addressable slice range return WANG_ERR_INVALID. */
 int32_t wang_embed_load_bytecode(WangEngine* engine, const uint8_t* buf, size_t len);
 
 /*
