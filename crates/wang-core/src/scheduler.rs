@@ -850,10 +850,11 @@ impl Scheduler {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn submit_typed(
         self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
-        capture: i32, reservation: ordinary_ownership::Reservation,
+        capture: i32, owner: crate::builtins::typed_result::RootThread,
+        reservation: ordinary_ownership::Reservation,
     ) -> Option<crate::builtins::typed_result::Observer> {
         let (id, cancel, body, observer) =
-            crate::builtins::typed_result::reserve(self.identity(), reservation);
+            crate::builtins::typed_result::reserve(owner, self.identity(), reservation)?;
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         self.try_enqueue(Work::Ordinary(Job {
             scheduler: self.clone(), program, module, name, args: Vec::new(),
@@ -2395,7 +2396,8 @@ fn typed_queue_rejection_retires_without_an_observer() {
     let program = crate::driver::build_sources("main.wang",
         &[("main.wang".into(), "fn main() {}".into())]).unwrap();
     let (ledger, owner) = Ledger::test_entry();
-    assert!(queue.submit_typed(program, 0, "unused".into(), 0, owner.reserve().unwrap()).is_none());
+    let root = crate::builtins::typed_result::RootThread::capture().unwrap();
+    assert!(queue.submit_typed(program, 0, "unused".into(), 0, root, owner.reserve().unwrap()).is_none());
     assert_eq!(queue.state.pending.load(Ordering::SeqCst), 0);
     let (reserved, active, events) = ledger.snapshot();
     assert_eq!((reserved, active), (0, 0));
