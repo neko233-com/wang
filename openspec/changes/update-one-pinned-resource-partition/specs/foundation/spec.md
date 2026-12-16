@@ -64,3 +64,22 @@ the existing add-only publisher.
 - WHEN the command accepts the held file and the add-only publisher verifies publication
 - THEN stdout contains one JSON result with the exact immutable key, candidate digest, parent digest, selected ID and logical index byte counts
 - AND refusal emits no result on stdout; the command neither prepares a candidate nor activates one, adds no current pointer, and makes no crash/power-loss guarantee
+
+### Requirement: Export a pinned candidate without opening a writer
+
+The Windows x64 MSVC `wang resource-partition-candidate` command MUST require
+an exact installed parent SHA-256, a stable partition ID and an independent
+existing selected V2 receipt SHA-256, with one explicit store and namespace.
+It MUST hold the parent and catalog during verification, open only selected
+prior/replacement receipt and root metadata, enforce the selected reserved
+asset interval, and encode the canonical candidate by changing only that
+row's receipt and root pins. It MUST NOT acquire the writer, read siblings or
+payloads, install a candidate, or select an active index.
+
+#### Scenario: Binary handoff after admission
+
+- GIVEN that both independent pins and selected metadata are admitted and stdout is not a terminal
+- WHEN the request succeeds
+- THEN stdout holds only the bounded canonical candidate bytes with no extra text or newline, and the receiver can retain the digest of the received bytes
+- AND invalid metadata or interactive output is refused before emitting bytes; a failed transport can leave partial output, which is not an accepted candidate
+- AND the command does not open an output path, process assets, verify payload availability, or guarantee activation or crash/power-loss recovery
