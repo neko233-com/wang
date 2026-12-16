@@ -1,9 +1,19 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
-use std::{fs, path::PathBuf, process::{Command, Output}};
+use std::{
+    collections::BTreeMap,
+    env,
+    ffi::OsString,
+    fs,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    process::Output,
+    time::Duration,
+};
 
-#[path = "support/fixture_process.rs"]
-mod fixture_process;
+#[allow(dead_code)]
+#[path = "../src/native_test/windows_job.rs"]
+mod windows_job;
 #[allow(dead_code)]
 mod support;
 
@@ -29,10 +39,38 @@ fn main() {{
 }}
 "#);
         fs::write(self.0.join("main.wang"), source).unwrap();
-        let mut cli = Command::new(env!("CARGO_BIN_EXE_wang"));
-        cli.current_dir(&self.0).args(args)
-            .env_remove("WANG_SANDBOX").env_remove("WANG_JOIN_STATS");
-        fixture_process::run(&mut cli)
+        let system = PathBuf::from(env::var_os("SystemRoot").unwrap());
+        let mut vars = BTreeMap::<&str, OsString>::new();
+        for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "WANG_HOME"] {
+            vars.insert(key, self.0.clone().into());
+        }
+        vars.insert("PATH", system.join("System32").into());
+        vars.insert("SYSTEMROOT", system.clone().into());
+        vars.insert("WINDIR", system.into());
+        let mut block = Vec::new();
+        for (key, value) in vars {
+            block.extend(key.encode_utf16());
+            block.push(b'=' as u16);
+            block.extend(value.encode_wide());
+            block.push(0);
+        }
+        block.push(0);
+
+        // Every caller supplies fixed simple words: no shell or untrusted tail.
+        let tail = args.join(" ");
+        let mut cli = windows_job::Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
+        cli.cwd = Some(&self.0);
+        cli.tail = &tail;
+        cli.environment = Some(&block);
+        let capture = cli.capture(Some(Duration::from_secs(45))).unwrap();
+        // The shared Image gate checks Job membership before resume and only
+        // reports no issues after unforced exit/dual EOF with an empty Job.
+        assert!(capture.issues.is_empty(), "{tail}: {:?}", capture.issues);
+        Output {
+            status: capture.status.expect("original CLI exit status"),
+            stdout: capture.stdout,
+            stderr: capture.stderr,
+        }
     }
 }
 
