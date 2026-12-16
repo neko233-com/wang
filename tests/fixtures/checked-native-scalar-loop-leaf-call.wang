@@ -1,0 +1,19 @@
+fn step(x: int64, enabled: bool) -> int64 {
+    if (enabled) { return x * 3 + 1; }
+    return x - 2;
+}
+
+fn fold(n: int64, enabled: bool) -> int64 {
+    var total: int64 = 0;
+    for i in 0..n {
+        if (i == 1) { continue; }
+        total += step(i, enabled);
+    }
+    return total;
+}
+
+fn main() {
+    Io.Println(fold(4, true));
+    Io.Println(fold(4, false));
+    Io.Println(fold(0, true));
+}
