@@ -61,13 +61,14 @@ impl PreErasure {
         &self, project: &CheckedProject, module: usize, site: ExprId,
     ) -> Option<ViewReturn> {
         let mut remaining = PROOF_STEPS;
-        let (target, body) = exact_return(project, module, site, &mut remaining)?;
+        let target = exact_target(project, module, site, &mut remaining)?;
         let (value, carrier) = match &target.ret {
             Type::Struct(key) => {
                 let definition = project.structs.get(key)?;
                 if definition.module != module || !readonly_opaque_class(definition) {
                     return None;
                 }
+                let (body, local) = readonly_return(project, target, &mut remaining)?;
                 let plan = ConstructorPlan::lower(project, body).ok()?;
                 if plan.definition.key != *key {
                     return None;
@@ -77,9 +78,23 @@ impl PreErasure {
                 if fields.next().is_some() || *field.ty != Type::Any {
                     return None;
                 }
-                (field.expression, ViewReturn::ReadonlyField)
+                let value = if let Some((name, initializer)) = local {
+                    // The only local in the straight-line producer is fresh
+                    // and immutable; only this exact checked field operand
+                    // can name it. Never replace names inside larger expressions.
+                    if !matches!(&field.expression.kind, ExprKind::Ident(field_name) if field_name == name)
+                        || !matches!(project.resolutions.get(field.expression.id as usize), Some(Res::None))
+                        || !matches!(project.types.get(field.expression.id as usize), Some(Type::Any))
+                    {
+                        return None;
+                    }
+                    initializer
+                } else {
+                    field.expression
+                };
+                (value, ViewReturn::ReadonlyField)
             }
-            ty if erases(ty) => (body, ViewReturn::Erased),
+            ty if erases(ty) => (direct_return(target)?, ViewReturn::Erased),
             _ => return None,
         };
         matches!(
@@ -89,12 +104,12 @@ impl PreErasure {
     }
 }
 
-fn exact_return<'a>(
+fn exact_target<'a>(
     project: &'a CheckedProject,
     module: usize,
     site: ExprId,
     remaining: &mut usize,
-) -> Option<(&'a FnDef, &'a Expr)> {
+) -> Option<&'a FnDef> {
     *remaining = remaining.checked_sub(1)?;
     let Res::Fn { module: owner, name, is_extern: false, .. } =
         project.resolutions.get(site as usize)?
@@ -113,11 +128,45 @@ fn exact_return<'a>(
     {
         return None;
     }
+    Some(target)
+}
+
+fn direct_return(target: &FnDef) -> Option<&Expr> {
     let [Stmt::Return { value: Some(value), .. }] = target.body.as_ref()?.stmts.as_slice()
     else {
         return None;
     };
-    Some((target, value))
+    Some(value)
+}
+
+/// Admit a single immediate lexical alias only at the charged readonly
+/// constructor. Erased forwarding helpers still demand a direct return.
+fn readonly_return<'a>(
+    project: &CheckedProject,
+    target: &'a FnDef,
+    remaining: &mut usize,
+) -> Option<(&'a Expr, Option<(&'a str, &'a Expr)>)> {
+    if let Some(value) = direct_return(target) {
+        return Some((value, None));
+    }
+    let [
+        Stmt::Let { name, mutable: false, init, .. },
+        Stmt::Return { value: Some(value), .. },
+    ] = target.body.as_ref()?.stmts.as_slice() else {
+        return None;
+    };
+    *remaining = remaining.checked_sub(1)?;
+    let key = format!("m{}::{name}", target.module);
+    if !target.annotations.is_empty()
+        || target.params.iter().any(|(param, _)| param == name)
+        || project.globals.contains_key(&key)
+        || project.functions.contains_key(&key)
+        || project.modules.get(target.module)?.aliases.contains_key(name)
+        || !matches!(project.types.get(init.id as usize), Some(Type::Any))
+    {
+        return None;
+    }
+    Some((value, Some((name.as_str(), init))))
 }
 
 fn call_result(
@@ -127,7 +176,8 @@ fn call_result(
     pre: &PreErasure,
     remaining: &mut usize,
 ) -> Option<Origin> {
-    let (target, value) = exact_return(project, module, site, remaining)?;
+    let target = exact_target(project, module, site, remaining)?;
+    let value = direct_return(target)?;
     // Keep the class proof at the charged producer. Ordinary erased
     // forwarding must not start tracking or reinterpreting aggregate values.
     if !erases(&target.ret) {

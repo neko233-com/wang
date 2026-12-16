@@ -59,3 +59,33 @@ fn readonly_constructor_carries_only_the_actual_erased_value_into_async() {
     expect_output(&synchronous, "92\n");
     expect_output(&format!("{BODY}\n{COPY}"), "68\n");
 }
+
+#[test]
+fn readonly_constructor_traces_only_the_exact_immutable_erased_alias() {
+    let fixture = |producer: &str, read: &str| {
+        format!(
+            "{BODY}\n\
+            fn prepare(b: byte[]) -> any {{ return {producer}; }}\n\
+            fn offer(b: byte[]) -> Packet {{\n\
+                let payload: any = forward(prepare(b));\n\
+                return new Packet {{ data: payload }};\n\
+            }}\n\
+            fn sample(p: Packet) -> int32 {{ {read} }}\n"
+        )
+    };
+    let raw = fixture("b.View().Sub(1, 2)", "let raw = p.data as memview; return raw.Get(0);");
+    let errors = checked(&raw).expect_err("the exact local stores the owner's view across await");
+    let [diagnostic] = errors.as_slice() else { panic!("{errors:?}") };
+    assert_eq!(diagnostic.code.as_deref(), Some("E_VIEW_ASYNC"), "{errors:?}");
+    let source = diagnostic.file.as_ref().unwrap();
+    let span = diagnostic.span.expect("locate the readonly carrier-producing call");
+    assert_eq!(&source.text[span.start as usize..span.end as usize], "offer(b)");
+
+    let synchronous = raw.replace("async fn inspect", "fn inspect").replace("await step", "step");
+    expect_output(&synchronous, "92\n");
+    expect_output(
+        &fixture("b.Slice(1, 2)", "let copy = p.data as byte[]; return copy.Get(0);"),
+        "68\n",
+    );
+    expect_output(&fixture("66 as int32", "return p.data as int32;"), "68\n");
+}
