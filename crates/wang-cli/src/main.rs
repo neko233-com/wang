@@ -1706,17 +1706,31 @@ fn cmd_build_bin_inner(
                 _ => wang_aot::NativeInput::Ordinary { build, plugins },
             }
         };
+        let dir = out.map(Path::to_path_buf).unwrap_or_else(|| build.root.join("build"));
+        let pack = dir.join("wang.pack.json");
+        if freestanding.is_some() && !build.program.uses_typed_tasks() {
+            // The ordinary local Win64 linker writes its .obj and PE before
+            // the report. Refuse a pack slot we already know is invalid
+            // before either binary changes. This is not a commit protocol.
+            match native_build_session::plain_metadata(&pack) {
+                Ok(None) => {}
+                Ok(Some(meta)) if meta.is_file() => {}
+                Ok(Some(_)) => return Err(format!(
+                    "E_NATIVE_OUTPUT_SLOT: pack report is not a regular file: {}", pack.display(),
+                )),
+                Err(error) => return Err(format!(
+                    "E_NATIVE_OUTPUT_SLOT: cannot inspect pack report {}: {error}", pack.display(),
+                )),
+            }
+        }
         let product = wang_aot::build_bin_selected(
             input, out, target, fast_compile, subsystem, &packages,
         );
         match product {
             Ok(product) => {
                 if timing { eprintln!("[timing] aot+link={:?}", t1.elapsed()); }
-                let dir = out
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| build.root.join("build"));
                 let evidence = retention::describe(build, &product, plugins)?;
-                write_pack_manifest(build, &dir.join("wang.pack.json"), mode, "bin-aot", Some(evidence))?;
+                write_pack_manifest(build, &pack, mode, "bin-aot", Some(evidence))?;
                 println!(
                     "wang-aot: wrote {} ({} module(s), plugins {})",
                     product.executable.display(),
