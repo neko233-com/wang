@@ -110,3 +110,70 @@ fn scan_bounded_jsonwire_strict_unicode_grammar_and_budget_edges() {
     AssertEq(depth.at, 255);
     AssertEq(depth.tokens.Len(), 0);
 }
+
+@test
+fn decode_jsonwire_string_exact_mixed_escapes_and_owned_output() {
+    // Independent JSON reference: all eight short escapes, NUL, an
+    // internal BOM code point, escaped BMP/astral and raw BMP/astral.
+    let literal = Crypto.HexDecodeBytes("225c225c5c5c2f5c625c665c6e5c725c745c75303030305c75464546465c75366334395c75443833445c7544453030e6b189f09f988022");
+    let window = Bytes.New(59);
+    window[1] = 255;
+    window[57] = 255;
+    var j: int32 = 0;
+    while (j < literal.Len()) { window[j + 2] = literal[j]; j += 1; }
+    let result = jsonwire.decode_string_window(window, 2, 55, 55, 26);
+    Assert(result.ok);
+    AssertEq(result.at, -1);
+    AssertEq(Crypto.HexEncode(result.data), "225c2f080c0a0d0900efbbbfe6b189f09f9880e6b189f09f9880");
+    AssertEq(result.data.Len(), 26);
+    result.data[0] = 0;
+    AssertEq(window.Slice(2, 57), literal);
+    AssertEq(window[1], 255);
+    AssertEq(window[57], 255);
+}
+
+@test
+fn decode_jsonwire_string_exact_input_and_output_byte_budgets() {
+    let empty = jsonwire.decode_string_window(b"\"\"", 0, 2, 2, 0);
+    Assert(empty.ok);
+    AssertEq(empty.data.Len(), 0);
+    let pair = b"\"\\uD83D\\uDE00\"";
+    let cap = jsonwire.decode_string_window(pair, 0, pair.Len(), pair.Len(), 4);
+    Assert(cap.ok);
+    AssertEq(Crypto.HexEncode(cap.data), "f09f9880");
+    let short = jsonwire.decode_string_window(pair, 0, pair.Len(), pair.Len(), 3);
+    Assert(!short.ok);
+    AssertEq(short.code, "output_limit");
+    AssertEq(short.at, 1);
+    AssertEq(short.data.Len(), 0);
+    let too_long = jsonwire.decode_string_window(pair, 0, pair.Len(), pair.Len() - 1, 4);
+    AssertEq(too_long.code, "input_limit");
+    AssertEq(too_long.at, -1);
+    AssertEq(too_long.data.Len(), 0);
+    AssertEq(jsonwire.decode_string_window(pair, 1, pair.Len(), pair.Len(), 4).code, "invalid_window");
+    AssertEq(jsonwire.decode_string_window(pair, 0, pair.Len(), pair.Len(), -1).code, "invalid_limit");
+}
+
+fn refused_string(literal: bytes, code: string, at: int32) {
+    let result = jsonwire.decode_string_window(literal, 0, literal.Len(), literal.Len(), 64);
+    Assert(!result.ok);
+    AssertEq(result.code, code);
+    AssertEq(result.at, at);
+    AssertEq(result.data.Len(), 0);
+}
+
+@test
+fn decode_jsonwire_string_refuses_framing_controls_and_invalid_unicode() {
+    refused_string(Bytes.New(0), "expected_string", 0);
+    refused_string(b" \"x\"", "expected_string", 0);
+    refused_string(Crypto.HexDecodeBytes("efbbbf227822"), "expected_string", 0);
+    refused_string(b"\"x\" ", "trailing_input", 3);
+    refused_string(b"\"x\"\"y\"", "trailing_input", 3);
+    refused_string(b"\"x", "unterminated_string", 2);
+    refused_string(Crypto.HexDecodeBytes("220122"), "string_control", 1);
+    refused_string(Crypto.HexDecodeBytes("22eda08022"), "invalid_utf8", 1);
+    refused_string(b"\"\\x\"", "invalid_escape", 2);
+    refused_string(b"\"\\uD83D\"", "unpaired_surrogate", 1);
+    refused_string(b"\"\\uD83D\\u0041\"", "unpaired_surrogate", 1);
+    refused_string(b"\"\\uDE00\"", "unpaired_surrogate", 1);
+}

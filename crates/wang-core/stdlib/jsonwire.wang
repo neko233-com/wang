@@ -308,3 +308,101 @@ pub fn read_i64_window(data: bytes, offset: int32, length: int32) -> Integer {
     if (!negative) { value = -value; }
     return new Integer { ok: true, code: "", value: value };
 }
+
+pub class DecodedString {
+    ok: bool;
+    code: string;
+    at: int32;
+    data: bytes;
+}
+
+fn string_refused(code: string, at: int32) -> DecodedString {
+    return new DecodedString { ok: false, code: code, at: at, data: Bytes.New(0) };
+}
+
+fn escape_byte(code: int32) -> int32 {
+    if (code == 98) { return 8; }
+    if (code == 102) { return 12; }
+    if (code == 110) { return 10; }
+    if (code == 114) { return 13; }
+    if (code == 116) { return 9; }
+    // Quote, slash and backslash map to themselves.
+    return code;
+}
+
+// Replay only after string_token has verified the entire owned input. Raw
+// UTF-8 stays byte-exact. The same replay measures and then writes into
+// private exact-sized output; it never reads caller-owned input again.
+fn decode_string_body(scan: Scanner, output: bytes, limit: int32, write: bool) -> int32 {
+    scan.pos = 1;
+    let end = scan.data.Len() - 1;
+    var dst: int32 = 0;
+    while (scan.pos < end) {
+        let origin = scan.pos;
+        var value = scan.peek();
+        scan.pos += 1;
+        var scalar = false;
+        var width: int32 = 1;
+        if (value == 92) {
+            value = scan.peek();
+            scan.pos += 1;
+            if (value == 117) {
+                let high = scan.unicode_word();
+                if (high < 0) { return -1; }
+                value = high;
+                if (high >= 55296 && high <= 56319) {
+                    scan.pos += 2; // already checked literal backslash-u
+                    let low = scan.unicode_word();
+                    if (low < 0) { return -1; }
+                    value = 65536 + (high - 55296) * 1024 + (low - 56320);
+                }
+                width = utf8.width(value);
+                if (width == 0) { scan.fail("invalid_scalar", origin); return -1; }
+                scalar = true;
+            } else {
+                value = escape_byte(value);
+            }
+        }
+        if (width > limit - dst) {
+            scan.fail("output_limit", origin);
+            return -1;
+        }
+        if (write) {
+            if (scalar) {
+                if (utf8.put_scalar(output, dst, value) != width) {
+                    scan.fail("invalid_scalar", origin);
+                    return -1;
+                }
+            } else {
+                output[dst] = value;
+            }
+        }
+        dst += width;
+    }
+    return dst;
+}
+
+// Parse exactly the supplied quoted literal, without framing whitespace or
+// a leading BOM. Escaped controls and an internal U+FEFF are string data.
+pub fn decode_string_window(data: bytes, offset: int32, length: int32, max_input: int32, max_output: int32) -> DecodedString {
+    if (max_input < 0 || max_output < 0) { return string_refused("invalid_limit", -1); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return string_refused("invalid_window", -1); }
+    if (length > max_input) { return string_refused("input_limit", -1); }
+    let owned = data.Slice(offset, offset + length);
+    let invalid = utf8.first_error(owned);
+    if (invalid >= 0) { return string_refused("invalid_utf8", invalid); }
+    let scan = new Scanner { data: owned, pos: 0, tokens: List.New(), frames: List.New(),
+        max_depth: 0, max_tokens: 1, code: "", at: -1 };
+    if (scan.peek() != 34) { return string_refused("expected_string", 0); }
+    if (!scan.string_token("string")) { return string_refused(scan.code, scan.at); }
+    if (scan.pos != length) { return string_refused("trailing_input", scan.pos); }
+
+    let size = decode_string_body(scan, Bytes.New(0), max_output, false);
+    if (size < 0) { return string_refused(scan.code, scan.at); }
+    let output = Bytes.New(size);
+    if (decode_string_body(scan, output, size, true) != size) {
+        if (scan.code != "") { return string_refused(scan.code, scan.at); }
+        return string_refused("invalid_scalar", scan.pos);
+    }
+    return new DecodedString { ok: true, code: "", at: -1, data: output };
+}
