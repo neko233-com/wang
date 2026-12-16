@@ -914,6 +914,8 @@ impl Scheduler {
                 typed_capture: _,
                 mut ticket,
             }) => {
+                #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                let private_observer = task_id.and_then(crate::builtins::ordinary_observer::producer_slot);
                 if let Some(body) = &ordinary {
                     body.reject_offer();
                 }
@@ -933,6 +935,10 @@ impl Scheduler {
                 }
                 drop(ticket);
                 drop(ordinary);
+                #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if let Some(slot) = private_observer {
+                    crate::builtins::ordinary_observer::delivery_retired(&slot);
+                }
             }
         }
         false
@@ -1088,6 +1094,8 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             drop(ordinary);
             continue;
         }
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let private_observer = task_id.and_then(crate::builtins::ordinary_observer::producer_slot);
         let task_guard = TaskFinishGuard(task_id);
         let body = ordinary.as_ref();
         enum Next {
@@ -1191,6 +1199,10 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         drop(task_guard);
         drop(guard);
         drop(ordinary);
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let Some(slot) = private_observer {
+            crate::builtins::ordinary_observer::delivery_retired(&slot);
+        }
     }
 }
 
