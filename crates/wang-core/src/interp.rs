@@ -2738,6 +2738,18 @@ impl<H: Host> Vm<H> {
                         };
                         Ok(int_value(crate::ir::boolean_integer_bits(flag), &ty))
                     }
+                    Inputs::IntegerToBoolean(source, inner) => {
+                        use crate::ir::Integer;
+                        let value = self.eval(module, scopes, inner)?;
+                        let bits = match (source, value) {
+                            (Integer::Signed(_), Value::Int(bits)) => bits,
+                            (Integer::Unsigned(_), Value::UInt(bits)) => bits as i64,
+                            _ => return Err(RuntimeError::new(
+                                module, inner.span, "invalid checked integer-to-bool operand",
+                            )),
+                        };
+                        Ok(Value::Bool(source.wrap(bits) != 0))
+                    }
                     Inputs::ToFloat32(cast, inner) => {
                         let value = self.eval(module, scopes, inner)?;
                         cast.evaluate(&value).map(Value::Float).ok_or_else(|| {

@@ -684,6 +684,8 @@ pub enum Code {
     StopOn(bool),
     Cast,
     BooleanToInteger,
+    /// Destination is Bool even when a later contextual slot erases it.
+    IntegerToBoolean(Integer),
     ToFloat32(Float32Cast),
     AwaitSync,
     AwaitTaskJoin(TaskJoinForm),
@@ -699,6 +701,7 @@ pub enum Inputs<'a> {
     StopOn(bool, &'a Expr, &'a Expr),
     Cast(&'a Expr),
     BooleanToInteger(&'a Expr),
+    IntegerToBoolean(Integer, &'a Expr),
     ToFloat32(Float32Cast, &'a Expr),
     AwaitSync(&'a Expr),
     AwaitTaskJoin(TaskJoinOperand<'a>),
@@ -739,6 +742,10 @@ impl Compute {
             {
                 Code::BooleanToInteger
             }
+            ExprKind::Cast { expr, .. } if *ty == Type::Bool => types
+                .get(expr.id as usize)
+                .and_then(Integer::of)
+                .map_or(Code::Cast, Code::IntegerToBoolean),
             ExprKind::Cast { expr, .. } => types
                 .get(expr.id as usize)
                 .and_then(|source| Float32Cast::lower(source, ty))
@@ -781,6 +788,9 @@ impl Compute {
             (Code::BooleanToInteger, ExprKind::Cast { expr, .. }) if self.integer.is_some() => {
                 Inputs::BooleanToInteger(expr)
             }
+            (Code::IntegerToBoolean(source), ExprKind::Cast { expr, .. }) if self.integer.is_none() => {
+                Inputs::IntegerToBoolean(source, expr)
+            }
             (Code::ToFloat32(cast), ExprKind::Cast { expr, .. }) => {
                 Inputs::ToFloat32(cast, expr)
             }
@@ -800,7 +810,7 @@ impl Compute {
             Code::Unary(UnOp::Neg) => "neg",
             Code::StopOn(false) => "and.short",
             Code::StopOn(true) => "or.short",
-            Code::Cast | Code::BooleanToInteger | Code::ToFloat32(_) => "cast",
+            Code::Cast | Code::BooleanToInteger | Code::IntegerToBoolean(_) | Code::ToFloat32(_) => "cast",
             Code::AwaitSync => "await.sync",
             Code::AwaitTaskJoin(_) => "await.task.join.sync",
             Code::Float32Arithmetic(op) => op.opcode(),
