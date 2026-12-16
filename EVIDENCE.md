@@ -992,3 +992,7 @@
 ### W105 · Foshan / Windows x64
 
 [W105 本机证据](docs/windows-w105-validation.md)：实际 CLI 冷包 v2 脱离源码运行，v1 普通冷包保持；有符号 Int32 的四个独立原生 PE 回绕与 VM 一致。十二项局部检查；未签收整个平台。
+
+### W106 · Foshan / Windows x64
+
+[W106 本机证据](docs/windows-w106-validation.md)：实际原生 PE 返回观察到的有符号 Int32 任务值，五种不受支持的构建拒绝；实际冷包被拒绝替换时保留原归档和 sidecar，原包在无源目录返回结构化 worker 失败。三项定向夹具和一项严格规范通过；未签收整个平台。
