@@ -2,16 +2,19 @@
 
 ### Requirement: Ordinary Join admits exact pending Wang call arguments
 
-The Windows x64 MSVC VM SHALL check the actual earlier evaluated arguments,
-current lexical roots, and evaluated Task within one bounded value graph when an
-ordinary Join is a unique non-first immediate argument of a checked ordinary
-Wang free call forming the entire local initializer, expression statement, or
-return value. Already evaluated arguments and the Task operand SHALL NOT be
-re-evaluated. Raw views SHALL cause `E_VIEW_ASYNC`; an unproved graph SHALL
-cause `E_VIEW_ASYNC_UNPROVEN`. Refusal precedes Join lookup and all later
-argument and callee execution. This requirement does not cover specialized or
-extern calls, ownership-taking and mutable parameters, synchronous same-stack
-await, other frames, general nested expressions or other executors.
+The Windows x64 MSVC VM SHALL check the actual earlier arguments, lexical roots,
+and evaluated Task in one bounded value graph for the admitted checked ordinary
+Wang free-call shape. It SHALL NOT re-evaluate preserved values. Before Join
+lookup, evaluation of any later argument, or dispatch, it SHALL refuse raw views
+with `E_VIEW_ASYNC` and unproved value graphs with `E_VIEW_ASYNC_UNPROVEN`.
+
+#### Scenario: The Join is in the admitted direct call shape
+
+- **WHEN** one non-first immediate argument is an ordinary Join and the free
+  call forms the entire local initializer, expression statement, or return value
+- **THEN** this check applies only to that caller frame and its current
+  argument prefix, not to specialized or extern calls, ownership-taking or
+  mutable parameters, synchronous same-stack await, or other executors
 
 #### Scenario: An unnamed earlier argument owns a container referencing a raw view
 
