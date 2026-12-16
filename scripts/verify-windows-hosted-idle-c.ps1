@@ -51,15 +51,21 @@ try {
     PlainDirectory $ScratchRoot
     $spec=ReadHeldJson (Hold $Plan $PlanSha256 8192 -ReadBytes)
     ExactKeys $spec @('schema','source','tree','producer','inputs') 'hosted idle C plan'
-    Need ($spec.schema -ceq 'wang-hosted-idle-c-assay/1' -and
+    # PowerShell comparisons can filter collections. Check scalar strings
+    # before every untrusted identity comparison, regex or typed Hold call.
+    Need ($spec.schema -is [string] -and $spec.source -is [string] -and $spec.tree -is [string] -and
+        $spec.schema -ceq 'wang-hosted-idle-c-assay/1' -and
         $spec.source -cmatch '\A[0-9a-f]{40}\z' -and $spec.tree -cmatch '\A[0-9a-f]{40}\z') 'Expected exact source and tree'
     ExactKeys $spec.producer @('path','sha256') 'external grouped producer binding'
+    Need ($spec.producer.path -is [string] -and $spec.producer.sha256 -is [string] -and
+        $spec.producer.sha256 -cmatch '\A[0-9A-F]{64}\z') 'Expected scalar producer location and SHA-256'
     $producer=Hold $spec.producer.path $spec.producer.sha256 8192 -ReadBytes
     $binding=ReadHeldJson $producer
     ExactKeys $binding @('schema','source','tree','target','purpose','roles') 'producer binding'
-    Need ($binding.schema -ceq 'wang-hosted-idle-c-producer-binding/1' -and
-        $binding.source -is [string] -and $binding.source -ceq $spec.source -and
-        $binding.tree -is [string] -and $binding.tree -ceq $spec.tree -and
+    Need ($binding.schema -is [string] -and $binding.source -is [string] -and $binding.tree -is [string] -and
+        $binding.target -is [string] -and $binding.purpose -is [string] -and
+        $binding.schema -ceq 'wang-hosted-idle-c-producer-binding/1' -and
+        $binding.source -ceq $spec.source -and $binding.tree -ceq $spec.tree -and
         $binding.target -ceq 'x86_64-pc-windows-msvc' -and
         $binding.purpose -ceq 'ordinary-nativeplugin-first-package-idle-update') 'Wrong external producer binding identity or intent'
     # This is a corroboration of the independently approved plan and held
@@ -88,7 +94,8 @@ try {
     foreach ($role in $roles.Keys) {
         $pin=$spec.inputs[$role]
         ExactKeys $pin @('path','sha256') $role
-        Need ($pin.path -is [string] -and $pin.sha256 -is [string] -and $unique.Add($pin.path) -and
+        Need ($pin.path -is [string] -and $pin.sha256 -is [string] -and
+            $pin.sha256 -cmatch '\A[0-9A-F]{64}\z' -and $unique.Add($pin.path) -and
             [IO.Path]::GetFileName($pin.path) -ceq $roles[$role][0]) "Wrong held role: $role"
         if ($role.EndsWith('_source')) {
             Need ($pin.path -ceq (Join-Path $fixture $roles[$role][0])) "Untracked fixture source role: $role"
