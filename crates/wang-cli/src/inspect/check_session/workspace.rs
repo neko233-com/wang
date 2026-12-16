@@ -189,6 +189,30 @@ impl WorkspaceSession {
     }
 }
 
+/// Native editor sessions keep their existing leading diagnostic. These
+/// additional rows share the workspace redaction contract and do not widen
+/// the response beyond a small deterministic set.
+pub(crate) fn bounded_source_diagnostics(
+    root: &Path, errors: Vec<Diagnostic>,
+) -> serde_json::Value {
+    const MAX_ROWS: usize = 16;
+    const MAX_RELATIVE_PATH_BYTES: usize = 512;
+    let mut rows = std::collections::BTreeSet::new();
+    let mut truncated = false;
+    for error in errors {
+        let mut row = DiagnosticRow::from_source(root, error);
+        if row.location.as_ref().is_some_and(|at| at.file.len() > MAX_RELATIVE_PATH_BYTES) {
+            row.location = None;
+            truncated = true;
+        }
+        if rows.insert(row) && rows.len() > MAX_ROWS {
+            rows.pop_last();
+            truncated = true;
+        }
+    }
+    serde_json::json!({ "items": rows, "truncated": truncated })
+}
+
 fn source_rows(root: &Path, errors: Vec<Diagnostic>) -> Vec<DiagnosticRow> {
     let mut rows: Vec<_> = errors.into_iter().map(|error| DiagnosticRow::from_source(root, error)).collect();
     rows.sort();

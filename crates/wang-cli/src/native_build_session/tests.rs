@@ -129,6 +129,17 @@ fn native_rebuild_reuses_checked_graph_and_links_without_running_images() {
     assert_eq!(docs[3]["ok"], false);
     assert!(docs[3]["executable"].is_null());
     assert_eq!(docs[3]["diagnostics"][0]["code"], "E_NATIVE_BUILD_SESSION_CHECK");
+    let details = &docs[3]["source_diagnostics"];
+    assert_eq!(details["truncated"], false);
+    let items = details["items"].as_array().unwrap();
+    assert!(items.iter().any(|item| {
+        let at = &item["location"];
+        let start = at["start"].as_u64().unwrap_or(0) as usize;
+        let end = at["end"].as_u64().unwrap_or(0) as usize;
+        at["file"] == "main.wang" && item["message"] == "type mismatch"
+            && BAD.get(start..end) == Some("\"check only\"")
+    }), "{details}");
+    assert!(docs[..3].iter().all(|doc| doc.get("source_diagnostics").is_none()));
     assert_eq!(editor.results[0].image, editor.results[1].image);
     assert_eq!(editor.results[0].pack, editor.results[1].pack);
     assert_ne!(editor.results[1].image, editor.results[2].image);
@@ -216,4 +227,45 @@ fn native_rebuild_preserves_incumbent_pair_at_windows_publication_fences() {
     assert_eq!(committed.published.manifest, format!("{:x}", Sha256::digest(&after.pack)));
     assert_eq!(committed.published.image, format!("{:x}", Sha256::digest(&after.image)));
     assert_naturally_runs(&tree.0.join("product").join(IMAGE), b"22\n");
+}
+
+#[test]
+fn rejected_native_session_source_rows_remain_relative_redacted_and_bounded() {
+    use wang_core::{Diagnostic, SourceFile, Span};
+
+    let root = Path::new("private_workspace");
+    let file = SourceFile::new(root.join("src").join("entry.wang"), "前🦀 name");
+    let unrelated = SourceFile::new("other_context/secret.wang", "x");
+    let external = Diagnostic::error(
+        Some(unrelated), Span::new(0, 1), "private input outside admitted workspace",
+    ).with_note("never serialize private notes");
+    let valid = Diagnostic::error(
+        Some(file.clone()), Span::new(8, 12), "type mismatch: private input",
+    );
+    let split = Diagnostic::error(Some(file), Span::new(4, 6), "invalid scalar split");
+    let text = bounded_source_diagnostics(root, vec![valid, external, split]);
+    let rows = text["items"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|row| row["location"].is_null()).count(), 1);
+    let locations: Vec<_> = rows.iter().filter(|row| !row["location"].is_null()).collect();
+    let [located] = locations.as_slice() else { panic!("{rows:?}"); };
+    assert_eq!(located["location"]["file"], "src/entry.wang");
+    assert_eq!(located["location"]["start"], 8);
+    assert_eq!(located["location"]["end"], 12);
+    assert_eq!(located["message"], "type mismatch");
+    let encoded = text.to_string();
+    for private in ["private_workspace", "other_context", "secret.wang", "private input", "private notes"] {
+        assert!(!encoded.contains(private));
+    }
+
+    let build_rows = |reverse| {
+        let mut errors: Vec<_> = (0..32).map(|n| Diagnostic::error_code(
+            None, Span::default(), &format!("E_TEST_{n:02}"), "local failure",
+        )).collect();
+        if reverse { errors.reverse(); }
+        bounded_source_diagnostics(root, errors)
+    };
+    let bounded = build_rows(false);
+    assert_eq!(bounded, build_rows(true));
+    assert_eq!(bounded["truncated"], true);
+    assert_eq!(bounded["items"].as_array().unwrap().len(), 16);
 }

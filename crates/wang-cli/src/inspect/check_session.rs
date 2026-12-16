@@ -12,6 +12,7 @@ use wang_core::Diagnostic;
 use super::{check_result, document, Input, CHECK_FORMAT};
 
 mod workspace;
+pub(crate) use workspace::bounded_source_diagnostics;
 
 const FORMAT: &str = "wang-check-session/1";
 const MAX_LINE: usize = 256; // includes LF or CRLF

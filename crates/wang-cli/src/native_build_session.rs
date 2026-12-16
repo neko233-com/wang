@@ -13,7 +13,7 @@ use wang_core::driver::{Build, SourceWatchSession};
 use wang_core::project::LocalWorkspaceRoot;
 use wang_core::wanglib::{publish_native_session_report, NativeSessionPeCommit, NativeSessionReportError};
 
-use crate::inspect::check_session::{serve_build_frames, Frame};
+use crate::inspect::check_session::{bounded_source_diagnostics, serve_build_frames, Frame};
 
 const FORMAT: &str = "wang-native-build/1";
 const PACK: &str = "wang.pack.json";
@@ -350,7 +350,14 @@ impl Session {
         Ok(expected)
     }
 
+    #[cfg(test)]
     fn rebuild(&mut self) -> Result<Evidence, Failure> {
+        self.rebuild_with_diagnostics(&mut None)
+    }
+
+    fn rebuild_with_diagnostics(
+        &mut self, source_diagnostics: &mut Option<serde_json::Value>,
+    ) -> Result<Evidence, Failure> {
         if self.blocked { return Err(PUBLISH); }
         if !default_self_link() { return Err(OPTIONS); }
         let root = self.current_root()?;
@@ -367,7 +374,10 @@ impl Session {
         }
         self.stem.get_or_insert_with(|| stem.to_owned());
         let build = self.checker.build_workspace_member(&root, &project, self.profile.as_deref())
-            .map_err(|_| CHECK)?;
+            .map_err(|errors| {
+                *source_diagnostics = Some(bounded_source_diagnostics(root.path(), errors));
+                CHECK
+            })?;
         if build.root.as_path() != root.path() || build.name.as_str() != stem { return Err(INPUT); }
         let reused = self.last_success.as_ref().is_some_and(|previous| {
             Arc::ptr_eq(&previous.program, &build.program)
@@ -400,8 +410,8 @@ impl Session {
     }
 }
 
-fn frame(result: Result<Evidence, Failure>) -> Frame {
-    let (ok, doc) = match result {
+fn frame(result: Result<Evidence, Failure>, source_diagnostics: Option<serde_json::Value>) -> Frame {
+    let (ok, mut doc) = match result {
         Ok(evidence) => (true, json!({"format":FORMAT,"ok":true,"checked_reused":evidence.reused,
             "executable":evidence.image,"manifest":evidence.manifest,"pe_sha256":evidence.published.image,
             "manifest_sha256":evidence.published.manifest,"diagnostics":[]})),
@@ -409,15 +419,22 @@ fn frame(result: Result<Evidence, Failure>) -> Frame {
             "executable":null,"manifest":null,"pe_sha256":null,"manifest_sha256":null,
             "diagnostics":[{"code":error.code,"message":error.message}]})),
     };
+    if let Some(details) = source_diagnostics {
+        doc["source_diagnostics"] = details;
+    }
     Frame { ok, doc, log: None }
 }
 
 fn serve(session: &mut Session, reader: impl BufRead, output: impl Write) -> io::Result<i32> {
-    serve_build_frames(reader, output, |_, _| frame(session.rebuild()))
+    serve_build_frames(reader, output, |_, _| {
+        let mut details = None;
+        let result = session.rebuild_with_diagnostics(&mut details);
+        frame(result, details)
+    })
 }
 
 fn startup_failure(error: Failure) -> i32 {
-    println!("{}", frame(Err(error)).doc);
+    println!("{}", frame(Err(error), None).doc);
     2
 }
 
