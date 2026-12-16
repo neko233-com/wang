@@ -9,9 +9,11 @@
 //! algorithm selection, or unsigned alternative comes from the envelope.
 
 pub mod encrypted;
+pub mod session_order;
 
 use super::{ArchiveTarget, MAGIC};
 use ring::signature::{UnparsedPublicKey, ED25519};
+use std::num::NonZeroU64;
 
 const DOMAIN: &[u8] = b"WANG.publisher.snapshot\0";
 const VERSION: u8 = 1;
@@ -74,13 +76,14 @@ fn valid_label(bytes: &[u8]) -> bool {
 /// with the exact target, the baked policy, and its own capability ceiling.
 pub struct VerifiedPublisherSnapshot<'a> {
     payload: &'a [u8],
-    release_sequence: u64,
+    release_sequence: NonZeroU64,
+    session_scope: [u8; 32],
     target: ArchiveTarget,
 }
 
 impl<'a> VerifiedPublisherSnapshot<'a> {
     pub fn payload(&self) -> &'a [u8] { self.payload }
-    pub fn release_sequence(&self) -> u64 { self.release_sequence }
+    pub fn release_sequence(&self) -> u64 { self.release_sequence.get() }
     pub fn target(&self) -> ArchiveTarget { self.target }
 }
 
@@ -111,13 +114,14 @@ pub fn verify_publisher_snapshot<'a>(
     {
         return Err(Framing);
     }
-    let sequence = u64::from_le_bytes(header[4..12].try_into().map_err(|_| Framing)?);
+    let sequence = NonZeroU64::new(u64::from_le_bytes(header[4..12].try_into().map_err(|_| Framing)?))
+        .ok_or(Framing)?;
     let payload_len = u32::from_le_bytes(header[12..16].try_into().map_err(|_| Framing)?) as usize;
     if payload_len > MAX_PUBLISHER_PAYLOAD_BYTES {
         return Err(Size);
     }
     let start = HEADER_BYTES + product_len + channel_len + target_len;
-    if sequence == 0 || payload_len == 0 || signed.len() != start + payload_len {
+    if payload_len == 0 || signed.len() != start + payload_len {
         return Err(Framing);
     }
     let (product, rest) = signed[HEADER_BYTES..start].split_at(product_len);
@@ -134,7 +138,8 @@ pub fn verify_publisher_snapshot<'a>(
     if !payload.starts_with(MAGIC) {
         return Err(NotOrdinaryArchive);
     }
-    Ok(VerifiedPublisherSnapshot { payload, release_sequence: sequence, target: policy.target })
+    let session_scope = session_order::scope(&policy.key, &header[1..4], &signed[HEADER_BYTES..start]);
+    Ok(VerifiedPublisherSnapshot { payload, release_sequence: sequence, session_scope, target: policy.target })
 }
 
 #[cfg(test)]
