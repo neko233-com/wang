@@ -28,6 +28,7 @@ struct LoopDescriptor {
 struct CheckedLoops {
     regions: Vec<LoopDescriptor>,
     at_pc: Vec<Option<usize>>,
+    terminal_numeric: bool,
 }
 
 impl CheckedLoops {
@@ -36,7 +37,7 @@ impl CheckedLoops {
         self.regions.get(index).copied()
     }
 
-    fn permits_body_call(&self, ops: &[ScalarRegisterOp], pc: usize) -> Option<()> {
+    fn permits_body_effect(&self, ops: &[ScalarRegisterOp], pc: usize) -> Option<()> {
         self.regions.iter().any(|region| region.check < pc && pc < region.exit).then_some(())?;
         for region in &self.regions {
             if pc > region.check {
@@ -60,7 +61,7 @@ impl CheckedLoops {
     fn checked(graph: &ScalarRegisterGraph<'_>) -> Option<Self> {
         use ScalarRegisterOp::*;
         let ops = graph.instructions();
-        let mut loops = Self { regions: Vec::new(), at_pc: vec![None; ops.len()] };
+        let mut loops = Self { regions: Vec::new(), at_pc: vec![None; ops.len()], terminal_numeric: false };
         for (header, op) in ops.iter().enumerate() {
             let (start, check, exit, cursor) = match *op {
                 RangeCheck { cursor, limit, exit, .. } => {
@@ -123,7 +124,17 @@ impl CheckedLoops {
             } else {
                 false
             };
-            if !admitted || ops.iter().any(|op| matches!(op, Binary { operator: BinOp::Div | BinOp::Mod, .. })) {
+            if !admitted { return None; }
+            for (pc, op) in ops.iter().enumerate() {
+                if matches!(op, Binary { operator: BinOp::Div | BinOp::Mod, .. }) {
+                    if graph.result() != wide { return None; }
+                    // The numeric failure is local to the verified body, not
+                    // a guard or range setup that precedes the entry poll.
+                    loops.permits_body_effect(ops, pc)?;
+                    loops.terminal_numeric = true;
+                }
+            }
+            if loops.terminal_numeric && ops.iter().any(|op| matches!(op, Call { .. })) {
                 return None;
             }
         }
@@ -161,6 +172,9 @@ impl<'a> AotCompiler<'a> {
         let graph = checked_scalar_register_graph(self.program, f)?;
         let loops = CheckedLoops::checked(&graph)?;
         if !loops.regions.is_empty() && self.test_mode {
+            return None;
+        }
+        if loops.terminal_numeric && !self.closed_terminal_scalar_image() {
             return None;
         }
         let params = graph.parameter_count();
@@ -215,7 +229,7 @@ impl<'a> AotCompiler<'a> {
                         return None;
                     }
                     if !loops.regions.is_empty() {
-                        loops.permits_body_call(instructions, pc)?;
+                        loops.permits_body_effect(instructions, pc)?;
                         if *module != f.module {
                             return None;
                         }
@@ -241,6 +255,16 @@ impl<'a> AotCompiler<'a> {
             calls,
             loops,
         })
+    }
+
+    fn closed_terminal_scalar_image(&self) -> bool {
+        // No new permission to enter from a worker, error-catching native
+        // case, callee reference or foreign callback. Over-admission is more
+        // costly than keeping the pre-existing structured path.
+        !self.program.resolutions.iter().any(|res| matches!(res, Res::FnRef { .. })
+            || matches!(res, Res::Builtin { name } if name.starts_with("Task.")))
+            && !self.program.functions.values().any(|f| f.is_async || f.is_extern || f.dll.is_some()
+                || f.body.as_ref().is_some_and(super::local_strong::spawns))
     }
 
     fn scalar_loop_leaf_target(&self, module: usize, name: &str) -> Option<()> {
@@ -328,6 +352,7 @@ impl<'a> AotCompiler<'a> {
         // Test failure and the ordinary loop poll keep their own established
         // checks. Their admitted graph modes are disjoint.
         state.cancel_block = stopped;
+        state.terminal_scalar_numeric = plan.loops.terminal_numeric;
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
 
@@ -1302,8 +1327,6 @@ mod tests {
         for name in [
             "bounds_with_call",
             "while_before_condition",
-            "divides_by_three",
-            "remainder_by_three",
         ] {
             let key = format!("m0::{name}");
             assert!(checked_scalar_register_graph(&build.program, &build.program.functions[&key])
@@ -1448,6 +1471,83 @@ mod tests {
     }
 
     const INTEGER_CASTS: &str = include_str!("../../../tests/fixtures/shared-native-scalar-casts.wang");
+
+    #[test]
+    fn native_scalar_loop_integer_fault_has_no_result_or_backedge() {
+        let source = r#"
+            fn collect(lo: int64, limit: int64, divisor: int64) -> int64 {
+                var score: int64 = 0;
+                for cursor in lo..limit {
+                    score = score + (cursor / divisor);
+                    score = score + (cursor % divisor);
+                }
+                return score;
+            }
+            fn only_mod(lo: int64, limit: int64, divisor: int64) -> int64 {
+                var score: int64 = 0;
+                for cursor in lo..limit { score = score + (cursor % divisor); }
+                return score;
+            }
+            fn main() {
+                Io.Println(collect(2, 5, 2));
+                Io.Println(collect(4, 2, 0));
+                let min: int64 = -9223372036854775807 - 1;
+                let next = min + 1;
+                let neg: int64 = -1;
+                Io.Println(collect(min, next, neg));
+            }
+        "#;
+        let build = crate::tests::in_memory_build(source);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let runtime_id = |id| match id {
+            RuntimeId::Slot(index) => compiler.runtime.imports[index].bound.unwrap().as_u32(),
+            RuntimeId::Bound(id) => id.as_u32(),
+        };
+        let fail = runtime_id(compiler.runtime.fail);
+        let cancel = runtime_id(compiler.runtime.cancel_check);
+        let graph = checked_scalar_register_graph(&build.program, &build.program.functions["m0::collect"]).unwrap();
+        assert!(CheckedLoops::checked(&graph).unwrap().terminal_numeric);
+        let (func, emitted) = lower(&mut compiler, "m0::collect");
+        assert_eq!(emitted, graph.instructions().len(), "emit the whole checked scalar graph");
+
+        let calls = func.layout.blocks().flat_map(|block|
+            direct_calls(&func, block).into_iter().map(move |(inst, id)| (block, inst, id)))
+            .collect::<Vec<_>>();
+        assert_eq!(calls.iter().filter(|(_, _, id)| *id == cancel).count(), 1);
+        assert_eq!(calls.iter().filter(|(_, _, id)| *id == fail).count(), 2);
+        assert_eq!(calls.len(), 3);
+        let mut valid_ops = Vec::new();
+        for &(error, _, id) in &calls {
+            if id != fail { continue; }
+            assert_eq!(func.dfg.insts[func.layout.last_inst(error).unwrap()].opcode(), Opcode::Trap);
+            assert!(successors(&func, error).is_empty(), "a returned fatal hook cannot rejoin the graph");
+            let guards = func.layout.blocks().filter(|&block|
+                successors(&func, block).first() == Some(&error)).collect::<Vec<_>>();
+            let [guard] = guards.as_slice() else { panic!("one invalid predicate edge per failure") };
+            let edges = successors(&func, *guard);
+            let [bad, valid] = edges.as_slice() else { panic!("distinct zero and valid paths") };
+            assert_eq!(*bad, error);
+            let operation = func.layout.block_insts(*valid).map(|inst| func.dfg.insts[inst].opcode())
+                .find(|op| matches!(op, Opcode::Sdiv | Opcode::Srem)).expect("machine operation only on valid branch");
+            valid_ops.push(operation);
+        }
+        assert!(valid_ops.contains(&Opcode::Sdiv) && valid_ops.contains(&Opcode::Srem));
+
+        let mut vm = wang_core::Vm::new(wang_core::BufferHost::new());
+        vm.load(build.program.clone(), false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().out, "5\n0\n-9223372036854775808\n");
+        for (name, trap) in [
+            ("collect", NumericTrap::ZeroDivisor),
+            ("only_mod", NumericTrap::ZeroDivisor),
+        ] {
+            let result = vm.run_function(0, name, vec![
+                wang_core::Value::Int(2), wang_core::Value::Int(3), wang_core::Value::Int(0),
+            ]).unwrap_err();
+            assert_eq!(result.len(), 1);
+            assert!(result[0].message.contains(trap.message()), "{result:?}");
+        }
+    }
 
     #[test]
     fn native_scalar_int32_loops_execute_shared_graph_with_typed_wrapping() {

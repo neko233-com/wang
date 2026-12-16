@@ -1048,6 +1048,7 @@ struct FnState {
     cancel_block: Option<Block>,
     test_init_exit: Option<Block>,
     fallible_task_frame: bool,
+    terminal_scalar_numeric: bool,
     typed_phase: typed_root::Phase,
     typed_i32_leaf: bool,
     ordinary_invocation_rollback: bool,
@@ -1089,6 +1090,7 @@ impl FnState {
             cancel_block: None,
             test_init_exit: None,
             fallible_task_frame: false,
+            terminal_scalar_numeric: false,
             typed_phase: typed_root::Phase::Outside,
             typed_i32_leaf: false,
             ordinary_invocation_rollback: false,
@@ -6466,10 +6468,19 @@ impl<'a> AotCompiler<'a> {
         let message = trap.message();
         self.emit_checked_task_failure(builder, state, message)?;
         self.emit_fail(builder, message)?;
-        self.emit_test_failure_check(builder, state)?;
-        // A runtime hook must never fall through to the trapping operation.
-        let fallback = zero_value(builder, result_type);
-        builder.ins().jump(end, &[BlockArg::Value(fallback)]);
+        if state.terminal_scalar_numeric {
+            // Only the closed, standalone scalar-loop plan sets this bit.
+            // Its runtime fail hook exits the process. Defend that boundary
+            // even if the hook unexpectedly returns: no typed placeholder,
+            // later operand, successful return, or loop latch may run.
+            debug_assert!(!self.test_mode && !state.fallible_task_frame && state.drops.is_empty());
+            builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
+        } else {
+            self.emit_test_failure_check(builder, state)?;
+            // A runtime hook must never fall through to the trapping operation.
+            let fallback = zero_value(builder, result_type);
+            builder.ins().jump(end, &[BlockArg::Value(fallback)]);
+        }
 
         builder.switch_to_block(valid);
         let result = valid_value(builder);
