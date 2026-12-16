@@ -238,10 +238,11 @@ impl Vm<StdHost> {
         {
             let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
             let serial = grant.is_serial();
-            let requires_stock_terminal = serial || grant.has_wide_result();
+            let helper = grant.is_helper();
+            let requires_stock_terminal = serial || helper || grant.has_wide_result();
             let (frame, terminal) = match _origin {
                 TypedRootOrigin::StockSource(terminal) => {
-                    (if serial { None } else { typed_scalar_frame::Plan::prove(&project) }, terminal)
+                    (if serial || helper { None } else { typed_scalar_frame::Plan::prove(&project) }, terminal)
                 }
                 TypedRootOrigin::Existing => (None, None),
             };

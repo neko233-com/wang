@@ -519,6 +519,12 @@ impl CheckedProject {
 
     pub(crate) fn uses_serial_typed_pair(&self) -> bool { self.typed_task_prior.is_some() }
 
+    pub(crate) fn typed_helper_key(&self) -> Option<&str> {
+        let (launch, _) = self.typed_task_sources.as_ref()?;
+        let main = self.main_key()?;
+        (launch.owner_entry != main).then_some(launch.owner_entry.as_str())
+    }
+
     pub fn typed_task_launch(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedLaunch> {
         self.typed_task_prior.iter().chain(&self.typed_task_sources)
             .map(|(launch, _)| launch).find(|launch| launch.binds(self, expr))
@@ -1949,6 +1955,7 @@ impl Checker {
     }
 
     fn check_function_bodies(&mut self, mut watch: Option<&mut WatchBodyCheck<'_>>) {
+        self.nominate_stock_typed_helper();
         let start = watch.as_ref().map(|_| std::time::Instant::now());
         let mut entries: Vec<_> = self.functions.values()
             .filter(|f| f.generic_instance.is_none()).cloned().collect();
@@ -1984,8 +1991,9 @@ impl Checker {
         let plain_free = !f.is_async && !f.is_extern && f.type_params.is_empty()
             && f.generic_instance.is_none() && f.annotations.is_empty()
             && f.key == format!("m{}::{}", f.module, f.name);
-        self.typed_tasks.in_entry = plain_free && f.module == self.entry && f.name == "main"
-            && self.globals.is_empty();
+        self.typed_tasks.in_entry = plain_free && f.module == self.entry && self.globals.is_empty()
+            && (f.name == "main" || self.typed_tasks.helper.as_deref() == Some(f.key.as_str()));
+        self.typed_tasks.owner = self.typed_tasks.in_entry.then(|| f.key.clone());
         self.packed_function = plain_free.then(|| f.key.clone());
         self.payload_function = plain_free;
         self.readonly_generic_locals = plain_free;

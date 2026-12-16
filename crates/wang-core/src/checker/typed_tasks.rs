@@ -7,6 +7,8 @@ pub(super) struct Sites {
     pub(super) launch: Option<CheckedTypedLaunch>,
     pub(super) wait: Option<CheckedTypedAwait>,
     pub(super) prior: Option<(CheckedTypedLaunch, CheckedTypedAwait)>,
+    pub(super) helper: Option<String>,
+    pub(super) owner: Option<String>,
     ticket: Option<String>,
     pub(super) in_entry: bool,
     span: Span,
@@ -21,6 +23,34 @@ fn task_annotation(tr: &TypeRef) -> Option<&[TypeRef]> {
 }
 
 impl Checker {
+    // Raw shape nominates one helper for checker context only. The exact
+    // resolved Call/FnDef and both lowered bodies are proved after checking.
+    pub(super) fn nominate_stock_typed_helper(&mut self) {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            if self.profile != ExecutorProfile::FreshSourceTypedDeadline || !self.globals.is_empty() {
+                return;
+            }
+            let key = format!("m{}::main", self.entry);
+            let Some(body) = self.functions.get(&key).and_then(|main| main.body.as_ref()) else { return; };
+            let [Stmt::Return { value: Some(call), .. }] = body.stmts.as_slice() else { return; };
+            let ExprKind::Call { callee, args } = &call.kind else { return; };
+            let ExprKind::Ident(name) = &callee.kind else { return; };
+            let [arg] = args.as_slice() else { return; };
+            if name == "main" || !matches!(&arg.kind, ExprKind::Int(_)) { return; }
+            let key = format!("m{}::{name}", self.entry);
+            let Some(helper) = self.functions.get(&key) else { return; };
+            let int = Type::Int(crate::types::IntTy::I32);
+            if !helper.is_pub && !helper.is_async && !helper.is_extern && helper.dll.is_none()
+                && helper.type_params.is_empty() && helper.annotations.is_empty() && helper.ret == int
+                && helper.take_params.is_empty() && helper.mutable_params.is_empty()
+                && matches!(helper.params.as_slice(), [(_, ty)] if ty == &int)
+            {
+                self.typed_tasks.helper = Some(key);
+            }
+        }
+    }
+
     pub(super) fn check_typed_task_binding(
         &mut self, name: &str, mutable: bool, annotation: Option<&TypeRef>, init: &Expr, span: Span,
     ) -> bool {
@@ -74,7 +104,7 @@ impl Checker {
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let allow_serial = false;
         if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable
-            || (serial && (!allow_serial || self.typed_tasks.prior.is_some()
+            || (serial && (!allow_serial || self.typed_tasks.helper.is_some() || self.typed_tasks.prior.is_some()
                 || self.typed_tasks.wait.is_none() || self.typed_tasks.ticket.as_deref() == Some(name)))
         {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
@@ -137,7 +167,7 @@ impl Checker {
         }
         self.typed_tasks.ticket = Some(name.to_owned());
         self.typed_tasks.launch = Some(CheckedTypedLaunch {
-            site: init.id, owner_entry: format!("m{module}::main"), worker: key,
+            site: init.id, owner_entry: self.typed_tasks.owner.clone().expect("checked typed lexical owner"), worker: key,
             capture: capture.id, result: kind,
         });
     }
@@ -145,7 +175,8 @@ impl Checker {
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(super) fn checked_deadline_producer(&self, project: &CheckedProject) -> Option<ExprId> {
-        if !self.profile.admits_checked_deadline() || self.typed_tasks.prior.is_some() {
+        if !self.profile.admits_checked_deadline() || self.typed_tasks.prior.is_some()
+            || project.typed_helper_key().is_some() {
             return None;
         }
         Some(self.typed_tasks.launch.as_ref()?.deadline_proof(project)?.producer)
@@ -153,6 +184,10 @@ impl Checker {
 
     pub(super) fn prove_typed_task_sites(&self, project: &CheckedProject) -> Vec<Diagnostic> {
         let Some(launch) = &self.typed_tasks.launch else { return Vec::new() };
+        if project.typed_helper_key().is_some() && crate::ir::CheckedTypedHelperCall::checked(project).is_none() {
+            return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
+                "E_TYPED_TASK_CONTEXT", "typed helper requires one exact direct main call, local capture and returned await value")];
+        }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.checked_deadline_producer(project).is_some() {
             return Vec::new();
@@ -275,6 +310,38 @@ mod tests {
         }
         assert!(checked(base.replace("await second", "await first"), stock).is_err());
         assert!(checked(base.replace("let a: int32 = await first;", "let a: int32 = 12;"), stock).is_err());
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn only_stock_can_nominate_one_ordinary_typed_helper() {
+        let base = r#"
+            async fn work(n: int32) -> int32 { return n; }
+            fn helper(n: int32) -> int32 {
+                let pending: Task<int32> = Task.Launch(work, n);
+                let result: int32 = await pending;
+                return result;
+            }
+            fn main() -> int32 { return helper(9); }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(base.into(), stock).unwrap();
+        let proof = crate::ir::CheckedTypedHelperCall::checked(&project).unwrap();
+        assert_eq!(proof.input, 9);
+        assert_eq!(proof.helper.name, "helper");
+        for lower in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped,
+            ExecutorProfile::ColdTypedRoot, ExecutorProfile::FreestandingWin64Typed]
+        {
+            assert!(checked(base.into(), lower).is_err());
+        }
+        for source in [
+            base.replace("return helper(9);", "return helper(9) + helper(8);"),
+            base.replace("return helper(9);", "let call = helper; return call(9);"),
+            base.replace("return result;", "return helper(result);"),
+            base.replace("Task.Launch(work, n)", "Task.Launch(work, 3)"),
+        ] {
+            assert!(checked(source, stock).is_err());
+        }
     }
 
     const DEADLINE_WORKER: &str = r#"async fn echo(n: int32) -> int32 {
