@@ -2,7 +2,7 @@
 
 ### Requirement: Checked scalar Bool matching may terminate at a proven final literal
 
-The checked exact-scalar match projection SHALL permit a final unguarded direct Bool literal to yield its result unconditionally only when the subject has the exact checked Bool type and an earlier unguarded literal proves coverage of the complementary value. No later arm may be removed to establish that proof. The raw and general typed match plans SHALL retain their original patterns and diagnostics. Previously supported wildcard matches remain valid, while other non-wildcard scalar shapes do not receive this proof.
+For a checked Bool subject, the exact-scalar projection SHALL make the final unguarded Bool literal unconditional only if an earlier unguarded literal covers its complement. It SHALL NOT discard later arms or change raw or general typed match patterns or diagnostics. Existing wildcard matches remain valid; other non-wildcard shapes do not gain this proof.
 
 #### Scenario: Earlier complementary literal proves the terminal Bool edge
 
