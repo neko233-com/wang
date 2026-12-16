@@ -544,6 +544,8 @@ enum TaskValue {
 struct TaskState {
     // None is running; a terminal result is immutable.
     terminal: Option<TaskOutcome>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    rejected_payload_probe: Option<rejected_task_probe::Probe>,
     // The historical slot owns the cancellation graph only when live.
     // Workers, children and in-flight observers keep their own explicit pins.
     active_cancel: Option<Arc<TaskCancellation>>,
@@ -820,6 +822,9 @@ mod task_value_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod task_custody_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod rejected_task_probe;
+
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadCompletion) -> Option<u8> {
     use crate::local_io::ReadCompletion;
@@ -871,6 +876,10 @@ fn task_finish_with(
             state.return_value = None;
         }
         // The outcome and its optional return value share this state lock.
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if let Some(probe) = state.rejected_payload_probe.take() {
+            probe.observe(outcome);
+        }
         state.terminal = Some(outcome);
         let parent = state.parent.take();
         #[cfg(not(target_arch = "wasm32"))]
