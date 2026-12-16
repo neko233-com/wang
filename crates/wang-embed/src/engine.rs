@@ -156,6 +156,14 @@ impl WangEngine {
                 "runtime resource signatures are not part of the embedding ABI");
             return WangStatus::UnsupportedValue;
         }
+        // A requested byte buffer has no ABI v1 value carrier. Refuse before
+        // installing the candidate or performing its initializer/main effects.
+        // A null output still explicitly discards the value, as before.
+        if !out.is_null()
+            && main.is_some_and(|function| matches!(&function.ret, wang_core::types::Type::Bytes))
+        {
+            return WangStatus::UnsupportedValue;
+        }
         if let Err(status) = self.load_initial(program.clone()) {
             return status;
         }
