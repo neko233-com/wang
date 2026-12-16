@@ -1040,3 +1040,7 @@
 ### W117 · Foshan / Windows x64
 
 [W117 本机证据](docs/windows-w117-validation.md)：缺失 C ABI 结果槽拒绝分派、受检负字面量范围，以及 Wang 工具保真计算基点。六项定向用例、独立 CLI 示例和严格规范通过；未签收平台。
+
+### W118 · Foshan / Windows x64
+
+[W118 本机证据](docs/windows-w118-validation.md)：完整普通枚举判别值对拍、Option 原生所有权、VM List 快照和 Match 成员导航。七项定向检查及实际独立 PE 对拍通过；未签收平台。
