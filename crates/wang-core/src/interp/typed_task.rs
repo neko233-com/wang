@@ -2,7 +2,7 @@
 //! process-wide handle carries the observer. Worker VMs only get load access.
 use super::*;
 use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
-use crate::ir::{CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind};
+use crate::ir::{CheckedRootTasks, CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind};
 use crate::scheduler::{OwnedScheduler, OwnedTypedText, SchedulerBinding};
 use std::time::{Duration, Instant};
 use super::root_cli_bridge::checked_deadline::CloseOwner;
@@ -86,73 +86,40 @@ impl Grant {
 
     pub(super) fn consumed(&self) -> bool { matches!(self.phase, Phase::Consumed) }
 
-    pub(super) fn has_wide_result(&self) -> bool {
+    fn has_wide_result(&self) -> bool {
         self.sites.as_ref().is_some_and(|sites| sites.wait.result.has_wide_result())
     }
 
-    pub(super) fn has_stock_text(&self) -> bool {
+    fn has_stock_text(&self) -> bool {
         self.sites.as_ref().is_some_and(|sites| sites.launch.result == TypedTaskKind::TextCapture)
     }
 
-    pub(super) fn is_serial(&self) -> bool { self.serial }
-
-    fn root_serial(program: &Arc<CheckedProject>) -> Option<Self> {
-        if !program.globals.is_empty() || !program.uses_serial_typed_pair() { return None; }
-        let entry = program.functions.get(&program.main_key()?)?;
-        if !root_eligibility::Eligibility::prove(program).ok()?.matches(program, entry) { return None; }
-        let role = RootThread::capture()?;
-        let mut pending = None;
-        let mut pairs = Vec::new();
-        for instruction in executable_body(program, entry).ok()??.executable_prefix() {
-            let Statement::Bind { init, .. } = &instruction.op else { continue; };
-            if program.typed_task_launch(init).is_some() {
-                if pairs.len() == 2 || pending.replace(init).is_some() { return None; }
-            } else if program.typed_task_await(init).is_some() {
-                let handoff = CheckedTypedHandoff::checked(program, entry, pending.take()?, init)?;
-                if !handoff.matches_generation(program)
-                    || !crate::ir::typed_task_leaf(program, handoff.worker(), handoff.launch().result)
-                { return None; }
-                pairs.push(Sites::new(&handoff, role));
-            }
-        }
-        if pending.is_some() || pairs.len() != 2 { return None; }
-        let next = pairs.pop();
-        Some(Self {
-            program: program.clone(), sites: pairs.pop(), next, serial: true, second_scheduler: None, helper: None,
-            phase: Phase::Ready, deadline: None,
-        })
+    pub(super) fn allows_detached_shape(&self) -> bool {
+        !self.serial && self.helper.is_none() && !self.has_stock_text()
     }
 
-    pub(super) fn is_helper(&self) -> bool { self.helper.is_some() }
-
-    fn root_helper(program: &Arc<CheckedProject>) -> Option<Self> {
-        let proof = crate::ir::CheckedTypedHelperCall::checked(program)?;
-        let entry = program.functions.get(&program.main_key()?)?;
-        if !root_eligibility::Eligibility::prove(program).ok()?.matches(program, entry) { return None; }
-        let root = RootThread::capture()?;
-        Some(Self {
-            program: program.clone(), sites: Some(Sites::new(&proof.handoff, root)), next: None,
-            serial: false, second_scheduler: None, helper: Some(HelperPhase::Ready),
-            phase: Phase::Ready, deadline: None,
-        })
+    pub(super) fn requires_stock_terminal(&self) -> bool {
+        !self.allows_detached_shape() || self.has_wide_result()
     }
 
     pub(super) fn eligible_root(program: &Arc<CheckedProject>) -> bool {
-        has_root_role() && Self::prove_root_sites(program)
-            .is_some_and(|sites| sites.launch().result != TypedTaskKind::TextCapture)
+        has_root_role() && matches!(Self::prove_ordinary_root(program), Some(CheckedRootTasks::Single(site))
+            if site.launch().result != TypedTaskKind::TextCapture)
     }
 
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
-        if program.uses_serial_typed_pair() { return Self::root_serial(program); }
-        if program.typed_helper_key().is_some() { return Self::root_helper(program); }
-        let proved = Self::prove_root_sites(program)?;
+        let shape = Self::prove_ordinary_root(program)?;
         let owner = RootThread::capture()?;
+        let (first, next, serial, helper) = match shape {
+            CheckedRootTasks::Single(site) => (Sites::new(&site, owner), None, false, None),
+            CheckedRootTasks::Serial([first, next]) =>
+                (Sites::new(&first, owner), Some(Sites::new(&next, owner)), true, None),
+            CheckedRootTasks::Helper(call) =>
+                (Sites::new(&call.handoff, owner), None, false, Some(HelperPhase::Ready)),
+        };
         Some(Self {
-            program: program.clone(),
-            sites: Some(Sites::new(&proved, owner)),
-            next: None, serial: false, second_scheduler: None, helper: None,
-            phase: Phase::Ready,
-            deadline: None,
+            program: program.clone(), sites: Some(first), next, serial, second_scheduler: None, helper,
+            phase: Phase::Ready, deadline: None,
         })
     }
 
@@ -167,7 +134,7 @@ impl Grant {
         program: &Arc<CheckedProject>, observe_budget: Duration,
         #[cfg(test)] config: Option<DeadlineFixtureConfig>,
     ) -> Option<Self> {
-        let proved = Self::prove_sites(program, true)?;
+        let proved = Self::prove_deadline_sites(program)?;
         Self::deadline_main(program, proved.launch().site, proved.wait().site)?;
         let root = RootThread::capture()?;
         Some(Self {
@@ -186,7 +153,7 @@ impl Grant {
 
     // Admission can check the exact root without creating its concrete owner.
     pub(super) fn prove_deadline_root_sites(program: &Arc<CheckedProject>) -> Option<(ExprId, ExprId)> {
-        let proved = Self::prove_sites(program, true)?;
+        let proved = Self::prove_deadline_sites(program)?;
         let (launch, wait) = (proved.launch().site, proved.wait().site);
         Self::deadline_main(program, launch, wait)?;
         Some((launch, wait))
@@ -238,49 +205,20 @@ impl Grant {
         self.deadline.take()
     }
 
-    fn prove_root_sites(program: &Arc<CheckedProject>) -> Option<CheckedTypedHandoff<'_>> {
-        Self::prove_sites(program, false)
-    }
-
-    fn prove_sites(
-        program: &Arc<CheckedProject>, deadline: bool,
-    ) -> Option<CheckedTypedHandoff<'_>> {
-        if !program.globals.is_empty() || program.uses_serial_typed_pair() || program.typed_helper_key().is_some() { return None; }
+    fn prove_ordinary_root(program: &Arc<CheckedProject>) -> Option<CheckedRootTasks<'_>> {
         let entry = program.functions.get(&program.main_key()?)?;
-        let eligibility = if deadline {
-            root_eligibility::Eligibility::prove_deadline(program)
-        } else {
-            root_eligibility::Eligibility::prove(program)
-        };
-        if !eligibility.ok()?.matches(program, entry) {
+        if !root_eligibility::Eligibility::prove(program).ok()?.matches(program, entry) {
             return None;
         }
-        // Rebind both records against the actual executable before allowing
-        // any initializers, main effects, argument evaluation or reservation.
-        let mut launch = None;
-        let mut sites = None;
-        for instruction in executable_body(program, entry).ok()??.executable_prefix() {
-            let Statement::Bind { init, .. } = &instruction.op else { continue; };
-            if program.typed_task_launch(init).is_some() && launch.replace(init).is_some() {
-                return None;
-            }
-            if program.typed_task_await(init).is_some() {
-                if sites.is_some() { return None; }
-                let launch = launch?;
-                sites = Some(if deadline {
-                    CheckedTypedHandoff::checked(program, entry, launch, init)?
-                } else {
-                    CheckedTypedHandoff::checked_stock_root(program, entry, launch, init)?
-                });
-            }
+        CheckedRootTasks::ordinary(program, entry)
+    }
+
+    fn prove_deadline_sites(program: &Arc<CheckedProject>) -> Option<CheckedTypedHandoff<'_>> {
+        let entry = program.functions.get(&program.main_key()?)?;
+        if !root_eligibility::Eligibility::prove_deadline(program).ok()?.matches(program, entry) {
+            return None;
         }
-        let proved = sites?;
-        let valid_worker = if deadline {
-            proved.launch().deadline_proof(program).is_some()
-        } else {
-            crate::ir::typed_task_leaf(program, proved.worker(), proved.launch().result)
-        };
-        valid_worker.then_some(proved)
+        CheckedRootTasks::deadline(program, entry)
     }
 }
 

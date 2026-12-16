@@ -295,6 +295,8 @@ mod tests {
         let crate::ir::Statement::Bind { init: wait, .. } = &body.instructions[2].op else { panic!("await"); };
         let stock_proof = crate::ir::CheckedTypedHandoff::checked_stock_root(&project, main, launch, wait).unwrap();
         assert_eq!(stock_proof.launch().result, TypedTaskKind::TextCapture);
+        assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
+            Some(crate::ir::CheckedRootTasks::Single(site)) if site.launch().result == TypedTaskKind::TextCapture));
         assert!(crate::ir::CheckedTypedHandoff::checked(&project, main, launch, wait).is_none());
         for profile in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::ColdTypedDeadline, ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::FreestandingWin64StockDeadline,
@@ -372,7 +374,13 @@ mod tests {
             }
         "#;
         let stock = ExecutorProfile::FreshSourceTypedDeadline;
-        assert!(checked(base.into(), stock).unwrap().uses_serial_typed_pair());
+        let project = checked(base.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
+            Some(crate::ir::CheckedRootTasks::Serial([first, second]))
+                if first.wait().launch == first.launch().site
+                    && second.wait().launch == second.launch().site
+                    && first.wait().site < second.launch().site));
         for lower in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
         {
@@ -399,6 +407,9 @@ mod tests {
         let proof = crate::ir::CheckedTypedHelperCall::checked(&project).unwrap();
         assert_eq!(proof.input, 9);
         assert_eq!(proof.helper.name, "helper");
+        let main = &project.functions[&project.main_key().unwrap()];
+        assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
+            Some(crate::ir::CheckedRootTasks::Helper(call)) if std::ptr::eq(call.helper, proof.helper)));
         for lower in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped,
             ExecutorProfile::ColdTypedRoot, ExecutorProfile::FreestandingWin64Typed]
         {

@@ -118,16 +118,7 @@ impl<'p> CheckedTypedHandoff<'p> {
     fn checked_owner(
         project: &'p CheckedProject, owner: &'p FnDef, launch_expr: &'p Expr, await_expr: &'p Expr,
     ) -> Option<Self> {
-        // Never make a statement cache or a duplicate numerical ExprId from a
-        // different checked generation a substitute for the original source.
         if owner.module != project.entry || !std::ptr::eq(project.functions.get(&owner.key)?, owner) {
-            return None;
-        }
-        let launch = project.typed_task_launch(launch_expr)?;
-        let wait = project.typed_task_await(await_expr)?;
-        if launch.owner_entry != owner.key || wait.owner_entry != owner.key
-            || wait.launch != launch.site || wait.result != launch.result
-        {
             return None;
         }
         let body = executable_body(project, owner).ok()??;
@@ -140,8 +131,26 @@ impl<'p> CheckedTypedHandoff<'p> {
         }
         let (before, binding) = binding?;
         let (after, observed) = observation?;
+        if before >= after { return None; }
+        Self::checked_ordered_bindings(project, owner, (binding, launch_expr), (observed, await_expr))
+    }
+
+    // Both consumers obtained these exact binding references in executable
+    // order from this owner; the rest of the checked handoff is shared.
+    fn checked_ordered_bindings(
+        project: &'p CheckedProject, owner: &'p FnDef,
+        (binding, launch_expr): (&str, &'p Expr), (observed, await_expr): (&str, &'p Expr),
+    ) -> Option<Self> {
+        // Never make a statement cache or a duplicate numerical ExprId from a
+        // different checked generation a substitute for the original source.
+        if owner.module != project.entry || !std::ptr::eq(project.functions.get(&owner.key)?, owner) {
+            return None;
+        }
+        let launch = project.typed_task_launch(launch_expr)?;
+        let wait = project.typed_task_await(await_expr)?;
         let ExprKind::Await(operand) = &await_expr.kind else { return None };
-        if before >= after || binding == observed
+        if launch.owner_entry != owner.key || wait.owner_entry != owner.key
+            || wait.launch != launch.site || wait.result != launch.result || binding == observed
             || !matches!(&operand.kind, ExprKind::Ident(name) if name == binding)
         {
             return None;
@@ -243,6 +252,74 @@ impl<'p> CheckedTypedHelperCall<'p> {
             || !leaf(project, handoff.worker(), TypedTaskKind::Int32)
         { return None; }
         Some(Self { handoff, helper, call: source_call.id, input })
+    }
+}
+
+/// Internal checked topology, not an ownership grant or continuation.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) enum CheckedRootTasks<'p> {
+    Single(CheckedTypedHandoff<'p>),
+    Serial([CheckedTypedHandoff<'p>; 2]),
+    Helper(CheckedTypedHelperCall<'p>),
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl<'p> CheckedRootTasks<'p> {
+    // Pure source rebind; the real VM separately proves root eligibility and
+    // takes the scheduler owner. No source or backend capability is minted.
+    pub(crate) fn ordinary(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
+        if project.typed_helper_key().is_some() {
+            return Some(Self::Helper(CheckedTypedHelperCall::checked(project)?));
+        }
+        let shape = Self::main_pairs(project, main)?;
+        let exact_leaf = |site: &CheckedTypedHandoff<'_>| {
+            site.matches_generation(project) && leaf(project, site.worker(), site.launch().result)
+        };
+        match &shape {
+            Self::Single(site) if exact_leaf(site) => Some(shape),
+            Self::Serial(sites) if sites.iter().all(exact_leaf) => Some(shape),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn deadline(project: &'p CheckedProject, main: &'p FnDef)
+        -> Option<CheckedTypedHandoff<'p>>
+    {
+        let Self::Single(site) = Self::main_pairs(project, main)? else { return None; };
+        site.launch().deadline_proof(project)?;
+        Some(site)
+    }
+
+    fn main_pairs(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
+        if !project.globals.is_empty() || project.typed_helper_key().is_some()
+            || project.main_key().as_deref() != Some(main.key.as_str())
+            || !std::ptr::eq(project.functions.get(&main.key)?, main)
+        { return None; }
+        let serial = project.uses_serial_typed_pair();
+        let body = executable_body(project, main).ok()??;
+        let (mut pending, mut first, mut next) = (None, None, None);
+        for instruction in body.executable_prefix() {
+            let Statement::Bind { name, init } = &instruction.op else { continue; };
+            if let Some(launch) = project.typed_task_launch(init) {
+                if next.is_some() || (first.is_some() && !serial)
+                    || (serial && launch.result == TypedTaskKind::TextCapture)
+                    || pending.replace((name.as_str(), init)).is_some()
+                { return None; }
+            } else if project.typed_task_await(init).is_some() {
+                let site = CheckedTypedHandoff::checked_ordered_bindings(
+                    project, main, pending.take()?, (name.as_str(), init),
+                )?;
+                if first.is_none() { first = Some(site); }
+                else if next.is_none() { next = Some(site); }
+                else { return None; }
+            }
+        }
+        if pending.is_some() { return None; }
+        match (serial, first?, next) {
+            (false, only, None) => Some(Self::Single(only)),
+            (true, first, Some(next)) => Some(Self::Serial([first, next])),
+            _ => None,
+        }
     }
 }
 
