@@ -82,6 +82,10 @@ pub use task_result::leaf as typed_task_leaf;
 pub(crate) use task_result::{
     launch_operands as typed_task_launch_operands, signature as typed_task_signature,
 };
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod await_condition;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use await_condition::{BoundAwaitCondition, OrdinaryAwaitCondition};
 mod task_await;
 pub use task_await::{TaskJoinForm, TaskJoinOperand};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
