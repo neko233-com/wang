@@ -524,3 +524,52 @@ fn discarded_and_interpolated_text_releases_fresh_native_values_once() {
         assert_eq!(count_frees(body.dfg.inst_results(inst)[0]), 1, "{body}");
     }
 }
+
+#[test]
+fn materialized_text_cleanup_is_exact_on_recoverable_native_failure_and_fallthrough() {
+    let (body, imports) = lower(r#"
+        fn rhs(fail: bool) -> string {
+            Assert(!fail);
+            return "right";
+        }
+        @test fn release_text() {
+            let borrowed = "keeper";
+            "prefix{rhs(true)}";
+            "left" + rhs(true);
+            "compare" == rhs(true);
+            borrowed + rhs(true);
+        }
+    "#);
+    let instructions: Vec<_> = body.layout.blocks()
+        .flat_map(|block| body.layout.block_insts(block))
+        .collect();
+    let called = |symbol: &str| instructions.iter().copied()
+        .filter(|&inst| calls(&body, inst, imports[symbol])).collect::<Vec<_>>();
+    let makes = called("wang_str_new");
+    let sites = called("m0::rhs");
+    let frees = called("wang_rt_free_str");
+    assert_eq!(makes.len(), 4, "{body}");
+    assert_eq!(sites.len(), 4, "{body}");
+
+    let resolves = |value| body.dfg.resolve_aliases(value);
+    let matching_frees = |value| frees.iter().copied()
+        .filter(|&inst| resolves(body.dfg.inst_args(inst)[0]) == resolves(value))
+        .collect::<Vec<_>>();
+    for (&make, &site) in makes[1..].iter().zip(&sites[..3]) {
+        let block = body.layout.inst_block(site).unwrap();
+        assert_eq!(body.layout.inst_block(make), Some(block), "{body}");
+        let instructions: Vec<_> = body.layout.block_insts(block).collect();
+        let make_at = instructions.iter().position(|&i| i == make).unwrap();
+        let call_at = instructions.iter().position(|&i| i == site).unwrap();
+        assert!(make_at < call_at, "{body}");
+        assert!(instructions[call_at + 1..].iter()
+            .any(|&i| calls(&body, i, imports["wang_test_failure_pending"])), "{body}");
+        let edges = destinations(&body, block);
+        let [failure, normal] = edges.as_slice() else { panic!("{body}"); };
+        let free_blocks: Vec<_> = matching_frees(body.dfg.inst_results(make)[0])
+            .into_iter().map(|i| body.layout.inst_block(i).unwrap()).collect();
+        assert_eq!(free_blocks.len(), 2, "{body}");
+        assert!(free_blocks.contains(failure) && free_blocks.contains(normal), "{body}");
+    }
+    assert!(matching_frees(body.dfg.inst_results(makes[0])[0]).is_empty(), "{body}");
+}
