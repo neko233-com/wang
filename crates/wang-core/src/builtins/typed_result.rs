@@ -86,7 +86,7 @@ pub(crate) struct CompletionSubscription {
 }
 
 impl CompletionSubscription {
-    fn wait_on_root(self, budget: Duration) -> TypedPacket {
+    pub(crate) fn wait_on_root(self, budget: Duration) -> TypedPacket {
         let start = Instant::now();
         let mut state = self.retirement.state.lock().map_err(|_| "E_TYPED_TASK_STATE")?;
         loop {

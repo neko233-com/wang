@@ -27,6 +27,10 @@ struct ManagedSourceWitness {
 
 type Unretired<'a> = &'a mut dyn FnMut(&[Diagnostic]) -> std::convert::Infallible;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[path = "typed_scalar_frame.rs"]
+mod typed_scalar_frame;
+
 /// Cold load and execution have different existing CLI diagnostic paths.
 #[doc(hidden)]
 #[derive(Debug)]
@@ -216,6 +220,7 @@ impl Vm<StdHost> {
 
     fn run_typed_root(
         project: Arc<CheckedProject>, allowed: Option<BTreeSet<String>>, args: Vec<String>,
+        _terminal: Option<Unretired<'_>>,
     ) -> Result<i32, FreshCliFailure> {
         let denied = || FreshCliFailure::Load(vec![Diagnostic::error_code(
             None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
@@ -224,11 +229,15 @@ impl Vm<StdHost> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
+            let frame = typed_scalar_frame::Plan::prove(&project);
             let mut vm = Vm::new(StdHost::with_args(args));
             vm.set_allowed_modules(allowed.as_ref());
             vm.typed_task = Some(grant);
             vm.load(project.clone(), false).map_err(FreshCliFailure::Load)?;
             let root = (FreshCli { vm, project: &project }).arm().map_err(|_| denied())?;
+            if let Some(frame) = frame {
+                return typed_scalar_frame::run(root, &project, frame, _terminal);
+            }
             root.invoke().finish(ROOT_ERROR_GRACE)
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -249,7 +258,7 @@ impl Vm<StdHost> {
                 let (project, allowed) = source.into_parts();
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 if project.uses_typed_tasks() {
-                    return Self::run_typed_root(project, allowed, args);
+                    return Self::run_typed_root(project, allowed, args, terminal);
                 }
                 (project, allowed)
             }
