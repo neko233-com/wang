@@ -1165,9 +1165,7 @@ impl<H: Host> Vm<H> {
         archive: crate::wanglib::ObservedArchive,
     ) -> Result<(), Vec<Diagnostic>> {
         let (program, image) = archive.into_program();
-        self.load(program, false)?;
-        self.installed_archive_image = Some(image);
-        Ok(())
+        self.load_with_image(program, false, ReloadPolicy::Keep, Some(image))
     }
 
     /// Install the exact first observed image using owned cold admission.
@@ -1178,14 +1176,12 @@ impl<H: Host> Vm<H> {
         archive: crate::wanglib::ObservedArchive,
     ) -> Result<(), LoadFailure> {
         let (program, image) = archive.into_program();
-        self.load_for_owned_archive(program)?;
-        self.installed_archive_image = Some(image);
-        Ok(())
+        self.load_for_owned_archive_with_image(program, Some(image))
     }
 
     #[doc(hidden)]
     pub fn load_for_embedding(&mut self, project: Arc<CheckedProject>) -> Result<(), LoadFailure> {
-        self.load_staged(project, false, ReloadPolicy::Keep, PublicationPhase::ColdInitialization)
+        self.load_staged(project, false, ReloadPolicy::Keep, PublicationPhase::ColdInitialization, None)
     }
 
     /// First install for the explicitly owned Rust archive runner; legacy
@@ -1193,6 +1189,15 @@ impl<H: Host> Vm<H> {
     #[cfg(not(target_arch = "wasm32"))]
     #[doc(hidden)]
     pub fn load_for_owned_archive(&mut self, project: Arc<CheckedProject>) -> Result<(), LoadFailure> {
+        self.load_for_owned_archive_with_image(project, None)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_for_owned_archive_with_image(
+        &mut self,
+        project: Arc<CheckedProject>,
+        archive_image: Option<[u8; 32]>,
+    ) -> Result<(), LoadFailure> {
         if self.project.is_some() || self.scheduler.is_some() || self.in_worker
             || self.call_depth != 0 || self.publication_phase != PublicationPhase::Idle
         {
@@ -1200,7 +1205,9 @@ impl<H: Host> Vm<H> {
                 None, Span::default(), "E_OWNED_ARCHIVE_INIT_OWNER", "owned archive setup requires a fresh idle VM",
             )]));
         }
-        self.load_staged(project, false, ReloadPolicy::Keep, PublicationPhase::OwnedArchiveInitialization)?;
+        self.load_staged(
+            project, false, ReloadPolicy::Keep, PublicationPhase::OwnedArchiveInitialization, archive_image,
+        )?;
         self.owned_archive_cold_installed = true;
         Ok(())
     }
@@ -1211,10 +1218,21 @@ impl<H: Host> Vm<H> {
         preserve_hot: bool,
         policy: ReloadPolicy,
     ) -> Result<(), Vec<Diagnostic>> {
-        self.load_staged(project, preserve_hot, policy, PublicationPhase::ColdInitialization)
-            .map_err(|failure| match failure {
-                LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
-            })
+        self.load_with_image(project, preserve_hot, policy, None)
+    }
+
+    fn load_with_image(
+        &mut self,
+        project: Arc<CheckedProject>,
+        preserve_hot: bool,
+        policy: ReloadPolicy,
+        archive_image: Option<[u8; 32]>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        self.load_staged(
+            project, preserve_hot, policy, PublicationPhase::ColdInitialization, archive_image,
+        ).map_err(|failure| match failure {
+            LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
+        })
     }
 
     fn prepare_globals(
@@ -1363,6 +1381,7 @@ impl<H: Host> Vm<H> {
         preserve_hot: bool,
         policy: ReloadPolicy,
         cold_phase: PublicationPhase,
+        archive_image: Option<[u8; 32]>,
     ) -> Result<(), LoadFailure> {
         if project.uses_typed_tasks() {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -1449,9 +1468,9 @@ impl<H: Host> Vm<H> {
         self.candidate_console = previous_console;
         let committed_console = candidate_console.map(|console| console.take());
         self.publication_phase = previous_phase;
-        // Only the successful observed-archive caller can set the new stamp.
-        // Preflight or initializer failure must retain the installed stamp.
-        self.installed_archive_image = None;
+        // Publish the exact archive identity with the new state, before any
+        // post-commit host callback. Earlier failures leave the old stamp alone.
+        self.installed_archive_image = archive_image;
         #[cfg(not(target_arch = "wasm32"))]
         if !preserve_hot {
             self.owned_archive_cold_installed = false;
@@ -2013,7 +2032,9 @@ impl<H: Host> Vm<H> {
             let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_));
             let archive_watch = matches!(&candidate.policy, ReloadPolicy::Archive(_));
             let installation = match Self::run_entry(&candidate.program) {
-                Ok(_) => self.load_with_policy(candidate.program, true, candidate.policy),
+                Ok(_) => self.load_with_image(
+                    candidate.program, true, candidate.policy, candidate.archive_image,
+                ),
                 Err(mut diagnostic) => {
                     diagnostic.code = Some("E_HOT_RELOAD_ENTRY".into());
                     Err(vec![diagnostic])
@@ -2021,7 +2042,6 @@ impl<H: Host> Vm<H> {
             };
             match installation {
                 Ok(()) => {
-                    self.installed_archive_image = candidate.archive_image;
                     if let Some(notice) = candidate.commit_notice {
                         self.host.eprint(&format!("{notice}\n"));
                     }
