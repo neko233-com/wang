@@ -23,7 +23,10 @@ impl Authority {
             return Ok(None);
         }
         let state = self.ledger.0.lock().expect("ordinary ownership ledger");
-        if state.closing || !state.live.get(&id).is_some_and(|row| {
+        // A ready operation may have crossed its last statement checkpoint
+        // before task/token cancellation. Observe that signal before the
+        // queue mutation, alongside the root close and liveness checks.
+        if state.closing || cancel.is_cancelled() || !state.live.get(&id).is_some_and(|row| {
             row.route == Route::Ordinary && row.dispatch == Dispatch::Running
                 && !row.body_retired && row.terminal.is_none()
         }) {
