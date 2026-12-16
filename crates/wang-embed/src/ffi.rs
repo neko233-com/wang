@@ -8,8 +8,8 @@ use wang_core::driver::EmbedPackageCeiling;
 use wang_core::value::Value;
 
 use crate::abi::{
-    WangConfig, WangErrorCb, WangHostFn, WangStatus, WangValue, WangValueHandle, WangValueKind,
-    WANG_EMBED_ABI_VERSION,
+    sized_input_fits, WangConfig, WangErrorCb, WangHostFn, WangStatus, WangValue, WangValueHandle,
+    WangValueKind, WANG_EMBED_ABI_VERSION,
 };
 use crate::engine::WangEngine;
 use crate::host::EmbedHost;
@@ -17,7 +17,8 @@ use crate::host::EmbedHost;
 /// Read a pointer + length string. Length 0 means NUL-terminated.
 ///
 /// # Safety
-/// `ptr` must be valid for `len` bytes when `len > 0`.
+/// A non-null pointer must be readable for the accepted byte length, or
+/// through the terminating NUL when len is zero.
 unsafe fn read_str<'a>(ptr: *const c_char, len: usize) -> Result<&'a str, WangStatus> {
     if ptr.is_null() {
         return Ok("");
@@ -25,7 +26,10 @@ unsafe fn read_str<'a>(ptr: *const c_char, len: usize) -> Result<&'a str, WangSt
     let bytes = if len == 0 {
         std::ffi::CStr::from_ptr(ptr).to_bytes()
     } else {
-        std::slice::from_raw_parts(ptr as *const u8, len)
+        if !sized_input_fits::<u8>(ptr as usize, len) {
+            return Err(WangStatus::Invalid);
+        }
+        std::slice::from_raw_parts(ptr.cast::<u8>(), len)
     };
     std::str::from_utf8(bytes).map_err(|_| WangStatus::Invalid)
 }
@@ -185,7 +189,7 @@ unsafe fn archive_bytes<'a>(buf: *const u8, len: usize) -> Result<&'a [u8], Wang
     if buf.is_null() {
         return Err(WangStatus::Null);
     }
-    if len > isize::MAX as usize {
+    if !sized_input_fits::<u8>(buf as usize, len) {
         return Err(WangStatus::Invalid);
     }
     Ok(unsafe { std::slice::from_raw_parts(buf, len) })
@@ -207,6 +211,21 @@ pub extern "C" fn wang_embed_load_bytecode(
         Err(status) => return status.as_i32(),
     };
     engine.load_archive(bytes).as_i32()
+}
+
+/// Read an argument vector after rejecting layouts that cannot form a slice.
+///
+/// # Safety
+/// An accepted nonempty vector must be readable in one allocation for the
+/// synchronous call.
+unsafe fn call_args<'a>(args: *const WangValue, argc: usize) -> Result<&'a [WangValue], WangStatus> {
+    if argc == 0 {
+        return Ok(&[]);
+    }
+    if args.is_null() || !sized_input_fits::<WangValue>(args as usize, argc) {
+        return Err(WangStatus::Invalid);
+    }
+    Ok(unsafe { std::slice::from_raw_parts(args, argc) })
 }
 
 /// Call a module-level function. `module` may be null / empty for the entry
@@ -235,14 +254,9 @@ pub extern "C" fn wang_embed_call(
         Ok(func) => func,
         Err(status) => return status.as_i32(),
     };
-    if args.is_null() && argc != 0 {
-        return WangStatus::Invalid.as_i32();
-    }
-    let argv: &[WangValue] = if argc == 0 {
-        &[]
-    } else {
-        // Safety: `args` valid for `argc` entries.
-        unsafe { std::slice::from_raw_parts(args, argc) }
+    let argv = match unsafe { call_args(args, argc) } {
+        Ok(argv) => argv,
+        Err(status) => return status.as_i32(),
     };
     let module_opt = if module.is_empty() { None } else { Some(module) };
     engine.call(module_opt, func, argv, out).as_i32()
@@ -950,4 +964,49 @@ fn write_value_out(
     // Safety: caller guarantees `out` is a valid slot.
     unsafe { *out = abi };
     WangStatus::Ok
+}
+
+#[cfg(test)]
+mod sized_input_tests {
+    use super::*;
+    use crate::values::abi_to_value;
+    use std::mem::{align_of, size_of};
+    use std::ptr;
+
+    #[test]
+    fn sized_inputs_keep_legacy_empty_and_validate_representable_layout() {
+        // Arithmetic-only checks: no invented address is converted to a pointer.
+        let aligned = align_of::<WangValue>();
+        let count_limit = isize::MAX as usize / size_of::<WangValue>();
+        assert!(sized_input_fits::<WangValue>(aligned, count_limit));
+        assert!(!sized_input_fits::<WangValue>(aligned, count_limit + 1));
+        assert!(!sized_input_fits::<WangValue>(aligned, usize::MAX));
+        assert!(!sized_input_fits::<WangValue>(aligned + 1, 1));
+        assert!(!sized_input_fits::<u8>(usize::MAX - 1, 2));
+
+        // Null branches and real backing arrays only.
+        let name = b"x\0y\0";
+        let text = name.as_ptr().cast::<c_char>();
+        assert_eq!(unsafe { read_str(text, 0) }.unwrap(), "x");
+        assert_eq!(unsafe { read_str(text, 3) }.unwrap(), "x\0y");
+        assert_eq!(unsafe { read_str(ptr::null(), 3) }.unwrap(), "");
+        assert!(unsafe { archive_bytes(ptr::null(), 0) }.unwrap().is_empty());
+        assert_eq!(unsafe { archive_bytes(ptr::null(), 1) }, Err(WangStatus::Null));
+
+        let args = [WangValue {
+            kind: WangValueKind::Str as i32,
+            s: text,
+            s_len: 3,
+            ..WangValue::default()
+        }];
+        let argv = unsafe { call_args(args.as_ptr(), args.len()) }.unwrap();
+        assert_eq!(argv.len(), 1);
+        assert!(unsafe { call_args(ptr::null(), 0) }.unwrap().is_empty());
+        assert!(matches!(unsafe { call_args(ptr::null(), 1) }, Err(WangStatus::Invalid)));
+        assert!(matches!(abi_to_value(&argv[0]), Ok(Value::Str(s)) if s.as_ref() == "x\0y"));
+        let empty = WangValue { s_len: 0, ..argv[0] };
+        assert!(matches!(abi_to_value(&empty), Ok(Value::Str(s)) if s.is_empty()));
+        let missing = WangValue { s: ptr::null(), ..argv[0] };
+        assert!(matches!(abi_to_value(&missing), Ok(Value::Str(s)) if s.is_empty()));
+    }
 }
