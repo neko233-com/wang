@@ -10,6 +10,8 @@ use crate::parser;
 use crate::source::{Diagnostic, SourceFile};
 
 mod native_source;
+#[cfg(test)]
+mod typed_cold_tests;
 mod source_watch;
 pub use native_source::{
     build_freestanding_win64_source, build_native_source, CheckedNativeSource, FreestandingWin64Source,
@@ -291,6 +293,74 @@ pub(crate) fn build_sources_for_embed(
     build_memory(entry, sources, Memory::Linked { links, embed_packages: Some(packages) })
 }
 
+fn cold_typed_error(code: &'static str, message: &'static str) -> Vec<Diagnostic> {
+    vec![Diagnostic::error_code(None, crate::Span::default(), code, message)]
+}
+
+fn supports_cold_typed_root() -> bool {
+    cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+}
+
+/// Check actual filesystem sources once for the versioned typed cold encoder.
+/// The result is a Build for same-module publication only; it is not a VM
+/// grant. Ordinary programs keep the selected profile and loader semantics.
+pub(crate) fn build_typed_cold_pack_source(
+    project: &Project,
+    profile: Option<&str>,
+    ceiling: &BTreeSet<String>,
+) -> Result<Build, Vec<Diagnostic>> {
+    project.validate_profile(profile).map_err(|err| vec![Diagnostic::error_plain(err)])?;
+    let loaded = loader::load(project, profile)?;
+    let one_import_free_source = loaded.modules.len() == 1 && loaded.modules.first().is_some_and(|module| {
+        !module.ast.items.iter().any(|item| matches!(item, Item::Import(_)))
+    });
+    let executor = if supports_cold_typed_root() {
+        checker::ExecutorProfile::ColdTypedRoot
+    } else {
+        checker::ExecutorProfile::Ordinary
+    };
+    let build = check_loaded_with_executor(project, profile, loaded, executor)?;
+    if build.program.uses_typed_tasks() {
+        if !one_import_free_source || !build.program.globals.is_empty() {
+            return Err(cold_typed_error("E_ARCHIVE_TYPED_SOURCE", "typed cold roots require one import-free global-free source"));
+        }
+        require_cold_typed_capabilities(&build.program, ceiling)?;
+    }
+    Ok(build)
+}
+
+fn require_cold_typed_capabilities(
+    program: &CheckedProject, ceiling: &BTreeSet<String>,
+) -> Result<(), Vec<Diagnostic>> {
+    if !ceiling.contains("Task") || program.referenced_capabilities().any(|name| !ceiling.contains(name)) {
+        return Err(cold_typed_error("E_MODULE_DENIED", "typed cold root exceeds the active capability ceiling"));
+    }
+    Ok(())
+}
+
+/// Recheck just the exact supplied virtual entry under the already
+/// intersected local and baked policy. This does not authorize execution.
+pub(crate) fn check_typed_cold_snapshot(
+    entry: &str,
+    source: &str,
+    allowed: &BTreeSet<String>,
+) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    if !supports_cold_typed_root() {
+        return Err(cold_typed_error("E_TYPED_TASK_EXECUTOR", "typed cold roots require the Windows x64 MSVC one-shot VM"));
+    }
+    if !allowed.contains("Task") {
+        return Err(cold_typed_error("E_MODULE_DENIED", "typed cold roots require the active Task capability"));
+    }
+    let project = build_memory(
+        entry, &[(entry.to_owned(), source.to_owned())], Memory::TypedColdSnapshot(allowed),
+    )?;
+    if !project.uses_typed_tasks() || !project.globals.is_empty() {
+        return Err(cold_typed_error("E_ARCHIVE_TYPED_SOURCE", "typed cold envelope requires an actual checked typed root"));
+    }
+    require_cold_typed_capabilities(&project, allowed)?;
+    Ok(project)
+}
+
 #[derive(Clone, Copy)]
 enum Memory<'a> {
     Linked {
@@ -298,6 +368,7 @@ enum Memory<'a> {
         embed_packages: Option<&'a EmbedPackageCeiling>,
     },
     Snapshot(Option<&'a BTreeSet<String>>),
+    TypedColdSnapshot(&'a BTreeSet<String>),
 }
 
 // Virtual keys, not OS paths. Validate before the legacy normalizer can
@@ -324,7 +395,7 @@ fn build_memory(
     sources: &[(String, String)],
     input: Memory<'_>,
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
-    let sealed = matches!(input, Memory::Snapshot(_));
+    let sealed = matches!(input, Memory::Snapshot(_) | Memory::TypedColdSnapshot(_));
     if sealed && (!snapshot_path(entry_name) || sources.iter().any(|(n, _)| !snapshot_path(n))) {
         return Err(vec![Diagnostic::error_plain("noncanonical trusted snapshot name")]);
     }
@@ -385,7 +456,7 @@ fn build_memory(
         let embedded = match input {
             Memory::Linked { embed_packages: Some(_), .. } if available.contains_key(name) => None,
             Memory::Linked { .. } => crate::builtin_packages::lookup(name),
-            Memory::Snapshot(_) => None,
+            Memory::Snapshot(_) | Memory::TypedColdSnapshot(_) => None,
         };
         let text = match (embedded, available.get(name)) {
             (Some(package), _) => package.source,
@@ -431,6 +502,13 @@ fn build_memory(
             return Some(id);
         }
         let imports = imports_by_module[id].clone();
+        if matches!(input, Memory::TypedColdSnapshot(_)) && !imports.is_empty() {
+            diagnostics.push(Diagnostic::error_code(
+                Some(source_for_errors.clone()), imports[0].2, "E_ARCHIVE_TYPED_SOURCE",
+                "typed cold roots do not permit imports, including self-imports",
+            ));
+            return Some(id);
+        }
         let mut aliases = HashMap::new();
         let mut source_file_aliases = std::collections::HashSet::new();
         for (path, alias, span) in imports {
@@ -596,11 +674,12 @@ fn build_memory(
             module.source_file_aliases.clear();
         }
     }
-    let allowed = match input {
-        Memory::Linked { .. } => None,
-        Memory::Snapshot(allowed) => allowed,
+    let (allowed, executor) = match input {
+        Memory::Linked { .. } => (None, checker::ExecutorProfile::Ordinary),
+        Memory::Snapshot(allowed) => (allowed, checker::ExecutorProfile::Ordinary),
+        Memory::TypedColdSnapshot(allowed) => (Some(allowed), checker::ExecutorProfile::ColdTypedRoot),
     };
-    let mut project = checker::check(modules, entry, allowed)?;
+    let mut project = checker::check_with_executor_profile(modules, entry, allowed, None, executor)?;
     for target in ambiguous_aliases {
         project.modules[target].ambiguous_link_target = true;
     }
