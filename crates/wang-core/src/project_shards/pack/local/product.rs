@@ -13,6 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read},
+    num::NonZeroU64,
     path::{Path, PathBuf},
 };
 
@@ -60,6 +61,12 @@ impl ResourcePlan {
     }
 
     fn parse(bytes: &[u8], plan_leaf: &str) -> io::Result<Self> {
+        Self::parse_with_limit(bytes, plan_leaf, None)
+    }
+
+    fn parse_with_limit(
+        bytes: &[u8], plan_leaf: &str, max_shard_bytes: Option<NonZeroU64>,
+    ) -> io::Result<Self> {
         if bytes.len() > MAX_RESOURCE_PLAN_BYTES {
             return Err(invalid("resource plan above byte limit"));
         }
@@ -103,7 +110,17 @@ impl ResourcePlan {
         let plan = Self { namespace: wire.namespace, groups, sources };
         // Same authoritative order, namespace and u64 extent checks as the
         // actual writer. No source payload or destination is touched here.
-        validate_pack(&plan.namespace, &plan.borrow_groups(), None)?;
+        let spans = validate_pack(&plan.namespace, &plan.borrow_groups(), None)?;
+        if let Some(limit) = max_shard_bytes {
+            for (group, bytes) in plan.groups.iter().zip(spans) {
+                if bytes > limit.get() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!(
+                        "resource shard group {} requires {bytes} bytes, above max-shard-bytes {limit}",
+                        hex::encode(group.id),
+                    )));
+                }
+            }
+        }
         Ok(plan)
     }
 }
@@ -210,7 +227,7 @@ fn open_source(root: &HeldDir, key: &str) -> io::Result<(HeldSource, u64)> {
     Ok((HeldSource { file, _parents: parents }, len))
 }
 
-fn read_plan(root: &HeldDir, key: &str) -> io::Result<ResourcePlan> {
+fn read_plan(root: &HeldDir, key: &str, limit: Option<NonZeroU64>) -> io::Result<ResourcePlan> {
     source_key(key, true)?;
     let (mut reader, len) = open_source(root, key)?;
     if len > MAX_RESOURCE_PLAN_BYTES as u64 {
@@ -227,7 +244,10 @@ fn read_plan(root: &HeldDir, key: &str) -> io::Result<ResourcePlan> {
             Err(error) => return Err(error),
         }
     }
-    ResourcePlan::parse(&bytes, key)
+    match limit {
+        Some(limit) => ResourcePlan::parse_with_limit(&bytes, key, Some(limit)),
+        None => ResourcePlan::parse(&bytes, key),
+    }
 }
 
 pub struct ResourcePackResult {
@@ -242,14 +262,37 @@ pub struct ResourcePackResult {
 pub fn prepare_local_resource_pack(
     source_root: &Path, store_root: &Path, plan_leaf: &str, independently_pinned_prior: Option<&str>,
 ) -> io::Result<ResourcePackResult> {
+    prepare_local_resource_pack_inner(source_root, store_root, plan_leaf, independently_pinned_prior, None)
+}
+
+/// Like the default producer, but reject a declared shard larger than this
+/// exact positive byte limit before opening the store or any source asset.
+/// Stable groups, prior verification, receipts and output formats are not changed.
+pub fn prepare_local_resource_pack_with_max_shard_bytes(
+    source_root: &Path, store_root: &Path, plan_leaf: &str,
+    independently_pinned_prior: Option<&str>, max_shard_bytes: NonZeroU64,
+) -> io::Result<ResourcePackResult> {
+    prepare_local_resource_pack_inner(source_root, store_root, plan_leaf, independently_pinned_prior, Some(max_shard_bytes))
+}
+
+fn prepare_local_resource_pack_inner(
+    source_root: &Path, store_root: &Path, plan_leaf: &str,
+    independently_pinned_prior: Option<&str>, max_shard_bytes: Option<NonZeroU64>,
+) -> io::Result<ResourcePackResult> {
     let pin = independently_pinned_prior.map(exact_hex::<32>).transpose()?;
     let source = HeldDir::open(canonical_root_argument(source_root)?)?;
+    // The opt-in gate consumes only the bounded plan and its source-root
+    // custody. Keep the original default path and error order unchanged.
+    let limited_plan = max_shard_bytes.map(|limit| read_plan(&source, plan_leaf, Some(limit))).transpose()?;
     let store_path = canonical_root_argument(store_root)?;
     let held_store = HeldDir::open(store_path)?;
     if contains_physical(&source, &held_store)? || contains_physical(&held_store, &source)? {
         return Err(invalid("resource source and store roots must be disjoint"));
     }
-    let plan = read_plan(&source, plan_leaf)?;
+    let plan = match limited_plan {
+        Some(plan) => plan,
+        None => read_plan(&source, plan_leaf, None)?,
+    };
     let mut store = LocalPackStore::open(&held_store.path)?;
     let prior = pin.map(|sha| store.read_reuse_receipt(&plan.namespace, sha)).transpose()?;
     let groups = plan.borrow_groups();
