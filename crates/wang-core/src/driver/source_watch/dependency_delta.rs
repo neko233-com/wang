@@ -45,6 +45,7 @@ pub struct SourceDependencySnapshot {
 struct Node {
     path: PathBuf,
     signature: [u8; 32],
+    owner_scope: [u8; 32],
     dependencies: Vec<usize>,
 }
 
@@ -98,11 +99,17 @@ impl SourceDependencySnapshot {
         let mut changed = Vec::new();
         let mut removed = Vec::new();
         let mut reindexed = false;
+        let mut owner_changed = false;
         for (&path, &id) in &new_index {
             match old_index.get(path) {
                 Some(&old) => {
                     reindexed |= old != id;
-                    if self.nodes[old].signature != next.nodes[id].signature { changed.push(path); }
+                    owner_changed |= self.nodes[old].owner_scope != next.nodes[id].owner_scope;
+                    if self.nodes[old].signature != next.nodes[id].signature
+                        || self.nodes[old].owner_scope != next.nodes[id].owner_scope
+                    {
+                        changed.push(path);
+                    }
                 }
                 None => changed.push(path),
             }
@@ -110,7 +117,7 @@ impl SourceDependencySnapshot {
         for &path in old_index.keys() {
             if !new_index.contains_key(path) { removed.push(path); }
         }
-        let scope = if self.authority != next.authority {
+        let scope = if self.authority != next.authority || owner_changed {
             SourceDependencyScope::AllAfterAuthorityChange
         } else if reindexed {
             SourceDependencyScope::AllAfterModuleReindex
@@ -166,11 +173,13 @@ fn reverse(nodes: &[Node]) -> Vec<Vec<usize>> {
 }
 
 fn capture_node(module: &CheckedModule, modules: &[CheckedModule], budget: &mut usize) -> Option<Node> {
+    let mut owner = Framed::new(budget);
+    owner.path(&module.package_root)?;
+    owner.flag(module.is_dep)?;
+    let owner_scope = owner.finish();
     let mut hash = Framed::new(budget);
     hash.field(module.path.as_bytes())?;
     hash.path(&module.source.path)?;
-    hash.path(&module.package_root)?;
-    hash.flag(module.is_dep)?;
     hash.field(&Sha256::digest(module.source.text.as_bytes()))?;
 
     let mut dependencies = Vec::with_capacity(module.aliases.len() + module.package_imports.len());
@@ -190,7 +199,7 @@ fn capture_node(module: &CheckedModule, modules: &[CheckedModule], budget: &mut 
     }
     dependencies.sort_unstable();
     dependencies.dedup();
-    Some(Node { path: module.source.path.clone(), signature: hash.finish(), dependencies })
+    Some(Node { path: module.source.path.clone(), signature: hash.finish(), owner_scope, dependencies })
 }
 
 fn authority(
@@ -293,7 +302,8 @@ mod tests {
         SourceDependencySnapshot {
             authority: [authority; 32],
             nodes: rows.iter().map(|(path, signature, deps)| Node {
-                path: PathBuf::from(*path), signature: [*signature; 32], dependencies: deps.to_vec(),
+                path: PathBuf::from(*path),
+                signature: [*signature; 32], owner_scope: [0; 32], dependencies: deps.to_vec(),
             }).collect(),
         }
     }
@@ -364,6 +374,13 @@ mod tests {
         assert_eq!(relocked.scope, SourceDependencyScope::AllAfterAuthorityChange);
         assert!(relocked.changed.is_empty());
         assert_eq!(relocked.affected, paths(&["main", "mid", "peer"]));
+        let mut reowned = graph(1, &[("main", 1, &[1]), ("mid", 2, &[]), ("peer", 3, &[])]);
+        reowned.nodes[1].owner_scope = [9; 32];
+        let reowned = old.impact_to(&reowned);
+        assert_eq!(reowned.scope, SourceDependencyScope::AllAfterAuthorityChange);
+        assert_eq!(reowned.changed, paths(&["mid"]));
+        assert_eq!(reowned.affected, paths(&["main", "mid", "peer"]));
+
         let shuffled = old.impact_to(&shuffled);
         assert_eq!(shuffled.scope, SourceDependencyScope::AllAfterModuleReindex);
         assert_eq!(shuffled.affected, paths(&["main", "mid", "peer"]));
