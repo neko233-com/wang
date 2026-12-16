@@ -368,7 +368,7 @@ mod enum_symbol_tests {
         let source = "enum Motion { Idle(), Move(int32) } \
             fn pass(s: Motion) -> Motion { return s; } fn main() {}";
         let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
-        let doc = symbols(&project);
+        let doc = symbols(&project, false);
         let motion = row(&doc, "m0::Motion");
         assert_eq!(motion["kind"], "enum");
         assert_eq!(motion["symbol_id"], "enum:m0::Motion");
@@ -386,7 +386,7 @@ mod enum_symbol_tests {
             ("left.wang".into(), "pub enum Motion { Idle(), Move(bool) }".into()),
             ("right.wang".into(), "pub enum Motion { Idle(), Move(uint32) }".into()),
         ]).unwrap();
-        let doc = symbols(&project);
+        let doc = symbols(&project, false);
         assert_eq!(row(&doc, "m0::Motion")["type_id"], "enum:10:m0::Motion");
         for alias in ["a", "b"] {
             let owner = project.modules[project.entry].aliases[alias];
