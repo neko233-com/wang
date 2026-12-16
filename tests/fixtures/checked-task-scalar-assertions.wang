@@ -1,0 +1,63 @@
+fn bool_left(flag: bool) -> bool {
+    Io.Println("eq left");
+    return flag;
+}
+
+fn bool_right() -> bool {
+    Io.Println("eq right");
+    return true;
+}
+
+fn word_left(equal: bool) -> uint64 {
+    Io.Println("ne left");
+    if (equal) {
+        return 18446744073709551615;
+    }
+    return 18446744073709551614;
+}
+
+fn word_right() -> uint64 {
+    Io.Println("ne right");
+    return 18446744073709551615;
+}
+
+fn assert_eq_worker(flag: bool) {
+    let seed: int64 = 9223372036854775807;
+    let owner: Arc<int64> = Arc.New(seed);
+    let same: int64 = 9223372036854775807;
+    AssertEq(seed, same);
+    AssertEq(bool_left(flag), bool_right());
+    Io.Println("eq continued");
+}
+
+fn assert_ne_worker(equal: bool) {
+    let seed: int64 = 72;
+    let owner: Arc<int64> = Arc.New(seed);
+    AssertNe(word_left(equal), word_right());
+    Io.Println("ne continued");
+}
+
+fn aggregate() {
+    let child = Task.LaunchScoped(assert_ne_worker, true);
+    Assert(!child.Join());
+    Assert(child.IsDone() && child.IsFailed() && !child.IsCancelled());
+}
+
+fn main() {
+    let q = Task.Launch(assert_eq_worker, false);
+    Assert(!q.Join());
+    Assert(q.IsDone() && q.IsFailed() && !q.IsCancelled());
+    Io.Println("eq failed");
+
+    let n = Task.Launch(aggregate);
+    Assert(!n.Join());
+    Assert(n.IsDone() && n.IsFailed() && !n.IsCancelled());
+    Io.Println("ne failed");
+
+    let eq_ok = Task.Launch(assert_eq_worker, true);
+    Assert(eq_ok.Join() && eq_ok.IsCompleted() && !eq_ok.IsFailed());
+
+    let ne_ok = Task.Launch(assert_ne_worker, false);
+    Assert(ne_ok.Join() && ne_ok.IsCompleted() && !ne_ok.IsFailed());
+    Io.Println("comparison caller alive");
+}

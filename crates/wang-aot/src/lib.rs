@@ -8239,6 +8239,114 @@ mod tests {
 
 
     #[test]
+    fn native_checked_task_scalar_assertions_record_exact_binary_failure_before_cleanup() {
+        use cranelift_codegen::ir::{ExternalName, Inst, InstructionData, Opcode, ValueDef};
+
+        let build = in_memory_build(include_str!(
+            "../../../tests/fixtures/checked-task-scalar-assertions.wang"
+        ));
+        let mut compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        assert!(!compiler.checked_leaf_workers.contains("m0::aggregate"));
+
+        for (worker, left, right, width) in [
+            ("m0::assert_eq_worker", "m0::bool_left", "m0::bool_right", types::I8),
+            ("m0::assert_ne_worker", "m0::word_left", "m0::word_right", types::I64),
+        ] {
+            assert!(compiler.checked_leaf_workers.contains(worker));
+            assert!(compiler.checked_leaf_frames.contains(left));
+            assert!(compiler.checked_leaf_frames.contains(right));
+            let (id, sig) = compiler.funcs[worker].clone();
+            let checked = compiler.program.functions[worker].clone();
+            let mut body = cranelift_codegen::ir::Function::with_name_signature(
+                UserFuncName::user(0, id.as_u32()), sig,
+            );
+            let mut context = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut body, &mut context);
+            compiler.compile_function_body(&mut builder, &mut FnState::new(), &checked, None).unwrap();
+            builder.seal_all_blocks();
+            builder.finalize(compiler.module.target_config());
+
+            let bound = |id| match id {
+                RuntimeId::Slot(slot) => compiler.runtime.imports[slot].bound.unwrap(),
+                RuntimeId::Bound(id) => id,
+            };
+            let own = bound(compiler.runtime.own_call);
+            let record = bound(compiler.runtime.task_record_panic);
+            let legacy_fail = bound(compiler.runtime.fail);
+            let calls = |inst: Inst, id: FuncId| match &body.dfg.insts[inst] {
+                InstructionData::Call { func_ref, .. } => match &body.dfg.ext_funcs[*func_ref].name {
+                    ExternalName::User(name) => body.params.user_named_funcs()[*name].index == id.as_u32(),
+                    _ => false,
+                },
+                _ => false,
+            };
+            let all: Vec<_> = body.layout.blocks().flat_map(|b| body.layout.block_insts(b)).collect();
+            let find_call = |key: &str| {
+                let matches: Vec<_> = all.iter().copied()
+                    .filter(|&i| calls(i, compiler.funcs[key].0)).collect();
+                let [only] = matches.as_slice() else { panic!("expected one call to {key}: {body}"); };
+                *only
+            };
+            let l_call = find_call(left);
+            let r_call = find_call(right);
+            assert!(all.iter().position(|&i| i == l_call).unwrap()
+                < all.iter().position(|&i| i == r_call).unwrap(), "{body}");
+            let l = body.dfg.inst_results(l_call)[0];
+            let r = body.dfg.inst_results(r_call)[0];
+            assert_eq!(body.dfg.value_type(l), width);
+            assert_eq!(body.dfg.value_type(r), width);
+
+            let compare = all.iter().copied().find(|&inst| {
+                if !matches!(&body.dfg.insts[inst], InstructionData::IntCompare {
+                    opcode: Opcode::Icmp, cond: IntCC::Equal, ..
+                }) {
+                    return false;
+                }
+                let args = body.dfg.inst_args(inst);
+                body.dfg.resolve_aliases(args[0]) == l && body.dfg.resolve_aliases(args[1]) == r
+            }).expect("actual comparison must consume the two ordered checked results");
+            let branch = |block| {
+                let term = body.layout.last_inst(block).unwrap();
+                assert_eq!(body.dfg.insts[term].opcode(), Opcode::Brif, "{body}");
+                let targets = body.dfg.insts[term]
+                    .branch_destination(&body.dfg.jump_tables, &body.dfg.exception_tables);
+                [targets[0].block(&body.dfg.value_lists), targets[1].block(&body.dfg.value_lists)]
+            };
+            let [_, failure] = branch(body.layout.inst_block(compare).unwrap());
+            let calls_in = |block, id| body.layout.block_insts(block).filter(|&i| calls(i, id)).count();
+            assert_eq!(calls_in(failure, record), 1, "{body}");
+            let [recover, fallback] = branch(failure);
+            assert_eq!(calls_in(recover, legacy_fail), 0, "{body}");
+            assert_eq!(calls_in(fallback, legacy_fail), 1, "{body}");
+
+            let own_kind = |inst| {
+                if !calls(inst, own) { return None; }
+                let kind = body.dfg.resolve_aliases(body.dfg.inst_args(inst)[0]);
+                let ValueDef::Result(value, _) = body.dfg.value_def(kind) else { return None };
+                match body.dfg.insts[value] {
+                    InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(imm.bits()),
+                    _ => None,
+                }
+            };
+            let allocated = all.iter().copied().filter(|&i| own_kind(i) == Some(220)).collect::<Vec<_>>();
+            let released = body.layout.block_insts(recover).filter(|&i| own_kind(i) == Some(222))
+                .collect::<Vec<_>>();
+            let [allocated] = allocated.as_slice() else { panic!("{body}"); };
+            let [released] = released.as_slice() else { panic!("{body}"); };
+            assert_eq!(body.dfg.resolve_aliases(body.dfg.inst_args(*released)[1]),
+                body.dfg.inst_results(*allocated)[0], "{body}");
+
+            let jump = body.layout.last_inst(recover).unwrap();
+            assert_eq!(body.dfg.insts[jump].opcode(), Opcode::Jump, "{body}");
+            let exit = body.dfg.insts[jump].branch_destination(&body.dfg.jump_tables, &body.dfg.exception_tables)
+                [0].block(&body.dfg.value_lists);
+            assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return, "{body}");
+        }
+    }
+
+    #[test]
     fn native_checked_sequence_membership_emits_structural_reads() {
         use cranelift_object::object::{self, Object, ObjectSymbol};
 
