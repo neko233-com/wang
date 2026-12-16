@@ -1,0 +1,16 @@
+fn bound(marker: int32, position: int64) -> int64 {
+    Io.Println(marker);
+    return position;
+}
+
+fn must_not_enter(var view: memview) -> int32 {
+    // Distinct from the pre-entry range diagnostic if the writer is invoked.
+    return view.Get(2147483647);
+}
+
+fn main() {
+    let original = b"ABC";
+    let saved = original.Slice(1, 2);
+    Bytes.WithWriteWindow(saved, bound(1, 0), bound(2, 2), must_not_enter);
+    Io.Println("unreachable after invalid write window");
+}

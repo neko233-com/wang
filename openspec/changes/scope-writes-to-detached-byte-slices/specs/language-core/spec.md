@@ -18,3 +18,8 @@
 
 - **WHEN** a directly bound Slice uses an out-of-range interval
 - **THEN** the Slice fails before the writer runs.
+
+#### Scenario: A valid copy with a bad write range does not enter its writer
+
+- **WHEN** the Slice succeeds and the write-window bounds evaluate to a range that oversteps the copy
+- **THEN** the bounds run exactly once in order, the range check fails at the call, and neither the writer body nor the caller continuation runs.
