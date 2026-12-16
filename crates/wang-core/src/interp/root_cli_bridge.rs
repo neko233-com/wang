@@ -68,7 +68,7 @@ impl Vm<StdHost> {
 
     pub(crate) fn eligible_cold_root(program: &Arc<CheckedProject>) -> bool {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        { super::typed_task::Grant::root(program).is_some() }
+        { super::typed_task::Grant::eligible_root(program) }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         { let _ = program; false }
     }

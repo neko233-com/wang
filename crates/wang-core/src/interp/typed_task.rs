@@ -1,7 +1,7 @@
 //! A single direct lexical launch/await pair. Neither a Wang Value nor a
 //! process-wide handle carries the observer. Worker VMs only get load access.
 use super::*;
-use crate::builtins::typed_result::{on_root_thread, Observer};
+use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
 use crate::ir::TypedTaskKind;
 use crate::scheduler::{OwnedScheduler, SchedulerBinding};
 use std::time::Duration;
@@ -10,7 +10,7 @@ enum Phase { Leaf, Ready, Pending(Observer), Consumed }
 
 pub(super) struct Grant {
     program: Arc<CheckedProject>,
-    sites: Option<(ExprId, ExprId)>,
+    sites: Option<(ExprId, ExprId, RootThread)>,
     phase: Phase,
 }
 
@@ -21,8 +21,22 @@ impl Grant {
 
     pub(super) fn consumed(&self) -> bool { matches!(self.phase, Phase::Consumed) }
 
+    pub(super) fn eligible_root(program: &Arc<CheckedProject>) -> bool {
+        has_root_role() && Self::prove_root_sites(program).is_some()
+    }
+
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
-        if !on_root_thread() || !program.globals.is_empty() { return None; }
+        let (launch, await_site) = Self::prove_root_sites(program)?;
+        let owner = RootThread::capture()?;
+        Some(Self {
+            program: program.clone(),
+            sites: Some((launch, await_site, owner)),
+            phase: Phase::Ready,
+        })
+    }
+
+    fn prove_root_sites(program: &Arc<CheckedProject>) -> Option<(ExprId, ExprId)> {
+        if !program.globals.is_empty() { return None; }
         let entry = program.functions.get(&program.main_key()?)?;
         if !root_eligibility::Eligibility::prove(program).ok()?.matches(program, entry) {
             return None;
@@ -52,13 +66,13 @@ impl Grant {
                 sites = Some((site, plan.site));
             }
         }
-        Some(Self { program: program.clone(), sites: Some(sites?), phase: Phase::Ready })
+        sites
     }
 }
 
 impl Vm<crate::host::StdHost> {
     pub(crate) fn load_typed_leaf(&mut self, program: Arc<CheckedProject>) -> Result<(), ()> {
-        if !self.in_worker || on_root_thread() || self.current_task.is_none()
+        if !self.in_worker || has_root_role() || self.current_task.is_none()
             || self.ordinary_owner.is_none() || !program.globals.is_empty()
             || !program.uses_typed_tasks() { return Err(()); }
         self.typed_task = Some(Grant { program: program.clone(), sites: None, phase: Phase::Leaf });
@@ -72,7 +86,7 @@ impl<H: Host> Vm<H> {
         name: &str, init: &Expr,
     ) -> Result<bool, RuntimeError> {
         let Some(grant) = &self.typed_task else { return Ok(false); };
-        let Some((launch, observe)) = grant.sites else { return Ok(false); };
+        let Some((launch, observe, root_thread)) = grant.sites else { return Ok(false); };
         if init.id != launch && init.id != observe { return Ok(false); }
         let fail = |code: &'static str| RuntimeError::new(module, init.span,
             format!("typed task binding failed: {code}")).with_code(code);
@@ -80,7 +94,7 @@ impl<H: Host> Vm<H> {
         let admission = || fail("E_TYPED_TASK_ADMISSION");
         let program = self.project.clone().ok_or_else(state)?;
         if !grant.matches(&program) || module != program.entry || self.call_depth != 1
-            || self.publication_phase != PublicationPhase::OneShotMain || !on_root_thread()
+            || self.publication_phase != PublicationPhase::OneShotMain || !root_thread.is_current()
             || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
             || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
         { return Err(fail("E_TYPED_TASK_OWNER")); }
@@ -101,8 +115,9 @@ impl<H: Host> Vm<H> {
             let pool = OwnedScheduler::new(1, self.fs_grants.clone());
             self.scheduler = Some(SchedulerBinding::Owned(pool));
             let queue = self.scheduler.as_ref().ok_or_else(state)?.queue();
-            let observer = queue.submit_typed(program.clone(), worker.module, worker.name.clone(), n, reservation)
-                .ok_or_else(admission)?;
+            let observer = queue.submit_typed(
+                program.clone(), worker.module, worker.name.clone(), n, root_thread, reservation,
+            ).ok_or_else(admission)?;
             self.typed_task.as_mut().ok_or_else(state)?.phase = Phase::Pending(observer);
         } else {
             let plan = program.typed_task_await(init).ok_or_else(state)?;
