@@ -81,8 +81,13 @@ fn checked_scalar_set_equality_links_an_ordinary_win64_image() {
         object::pe::IMAGE_SUBSYSTEM_WINDOWS_CUI);
     let text = image.section_by_name(".text").unwrap();
     assert!(image.entry().checked_sub(text.address()).is_some_and(|off| off < text.size()));
-    let physical_end = image.sections().filter_map(|s| s.file_range())
-        .map(|(start, len)| start.checked_add(len).unwrap()).max();
+    // PE end uses aligned raw section extents. ObjectSection::file_range()
+    // clips the raw extent to the possibly smaller virtual size.
+    let physical_end = image.section_table().iter().filter_map(|section| {
+        let size = u64::from(section.size_of_raw_data.get(LittleEndian));
+        let start = u64::from(section.pointer_to_raw_data.get(LittleEndian));
+        (size != 0).then_some(start + size)
+    }).max();
     assert_eq!(physical_end, Some(pe.len() as u64), "unexpected PE overlay");
     assert!(image.exports().unwrap().next().is_none());
     let mut write_file = false;
