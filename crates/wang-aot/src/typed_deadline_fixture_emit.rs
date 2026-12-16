@@ -15,10 +15,46 @@ pub(crate) const START: &str = "wang_private_deadline_fixture_mainCRTStartup";
 const SHAPE: &str =
     "E_TYPED_TASK_CONTEXT: private deadline fixture requires authored direct launch, await and int32 print";
 
-pub(crate) struct AuthoredCoff(Vec<u8>);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ObjectRole { Fixture, Production }
+
+pub(crate) struct Symbols {
+    pub(crate) pc0: &'static str,
+    pub(crate) pc1: &'static str,
+    pub(crate) enter: &'static str,
+    pub(crate) submit: &'static str,
+    pub(crate) observe: &'static str,
+    pub(crate) fail: &'static str,
+    pub(crate) start: &'static str,
+}
+
+impl ObjectRole {
+    pub(crate) fn symbols(self) -> Symbols {
+        match self {
+            Self::Fixture => Symbols { pc0: PC0, pc1: PC1, enter: ENTER, submit: SUBMIT,
+                observe: OBSERVE, fail: FAIL, start: START },
+            Self::Production => Symbols {
+                pc0: "wang_typed_deadline_win64_pc0",
+                pc1: "wang_typed_deadline_win64_pc1",
+                enter: "wang_typed_deadline_win64_enter",
+                submit: "wang_typed_deadline_win64_submit",
+                observe: "wang_typed_deadline_win64_observe",
+                fail: "wang_typed_deadline_win64_fail",
+                start: "wang_typed_deadline_win64_mainCRTStartup",
+            },
+        }
+    }
+}
+
+// An actual checked emission; there is no arbitrary COFF constructor.
+pub(crate) struct AuthoredCoff {
+    bytes: Vec<u8>,
+    role: ObjectRole,
+}
 
 impl AuthoredCoff {
-    pub(crate) fn bytes(&self) -> &[u8] { &self.0 }
+    pub(crate) fn bytes(&self) -> &[u8] { &self.bytes }
+    pub(crate) fn role(&self) -> ObjectRole { self.role }
 }
 
 struct Plan { capture: i32 }
@@ -122,6 +158,13 @@ impl Plan {
 }
 
 pub(crate) fn emit(source: &FreestandingWin64DeadlineFixture) -> Result<AuthoredCoff, String> {
+    emit_for_role(source, ObjectRole::Fixture)
+}
+
+pub(crate) fn emit_for_role(
+    source: &FreestandingWin64DeadlineFixture, role: ObjectRole,
+) -> Result<AuthoredCoff, String> {
+    let names = role.symbols();
     let plan = Plan::checked(source).ok_or(SHAPE)?;
     let target = Triple::host();
     if !is_win64_msvc(&target) || std::env::var_os("WANG_AOT_CC").is_some() {
@@ -138,13 +181,13 @@ pub(crate) fn emit(source: &FreestandingWin64DeadlineFixture) -> Result<Authored
     );
     let p = types::I64;
     let n = types::I32;
-    let enter = declare(&mut module, ENTER, Linkage::Import, &[], &[p])?;
-    let submit = declare(&mut module, SUBMIT, Linkage::Import, &[n], &[p])?;
-    let observe = declare(&mut module, OBSERVE, Linkage::Import, &[p], &[p])?;
-    let fail = declare(&mut module, FAIL, Linkage::Import, &[], &[])?;
+    let enter = declare(&mut module, names.enter, Linkage::Import, &[], &[p])?;
+    let submit = declare(&mut module, names.submit, Linkage::Import, &[n], &[p])?;
+    let observe = declare(&mut module, names.observe, Linkage::Import, &[p], &[p])?;
+    let fail = declare(&mut module, names.fail, Linkage::Import, &[], &[])?;
     let print = declare(&mut module, PRINT, Linkage::Import, &[p], &[])?;
-    let pc0 = declare(&mut module, PC0, Linkage::Export, &[n], &[p])?;
-    let pc1 = declare(&mut module, PC1, Linkage::Export, &[n], &[n])?;
+    let pc0 = declare(&mut module, names.pc0, Linkage::Export, &[n], &[p])?;
+    let pc1 = declare(&mut module, names.pc1, Linkage::Export, &[n], &[n])?;
     let main = declare(&mut module, "main", Linkage::Export, &[n, p], &[n])?;
 
     // Emit the private checked turns before main, so its relocation span
@@ -203,7 +246,7 @@ pub(crate) fn emit(source: &FreestandingWin64DeadlineFixture) -> Result<Authored
         b.ins().call(fail, &[]);
         b.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
     })?;
-    module.finish().emit().map(AuthoredCoff).map_err(|e| e.to_string())
+    module.finish().emit().map(|bytes| AuthoredCoff { bytes, role }).map_err(|e| e.to_string())
 }
 
 fn declare(

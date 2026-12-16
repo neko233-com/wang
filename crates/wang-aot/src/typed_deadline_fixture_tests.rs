@@ -153,6 +153,34 @@ fn authored_deadline_emits_real_coff_turns_main_and_only_private_relocations() {
     assert!(refusal.starts_with("E_TYPED_TASK_CONTEXT:"), "{refusal}");
 }
 
+#[test]
+fn authored_production_deadline_role_rejects_fixture_code_and_normal_stock() {
+    use crate::typed_deadline_fixture_emit::{emit, emit_for_role, ObjectRole};
+    use sha2::{Digest, Sha256};
+
+    let fixture = Fixture::new();
+    let source = build_freestanding_win64_deadline_fixture(&fixture.source).unwrap();
+    let old = emit(&source).unwrap();
+    let new = emit_for_role(&source, ObjectRole::Production).unwrap();
+    assert_ne!(old.bytes(), new.bytes());
+    assert!(crate::linker::validate_authored_deadline_object(&new)
+        .unwrap_err().contains("different object role"));
+
+    // A normal, genuine macro-off FS asset does not acquire a role by being
+    // correctly hashed. Empty stack here is not a qualification: defer stack
+    // parsing until after the runtime denial, without output or fake C code.
+    let stock = include_bytes!("../assets/runtime-fs-x64-windows.obj");
+    let fs_sha: [u8; 32] = Sha256::digest(stock).into();
+    let unused = b"";
+    let unused_sha: [u8; 32] = Sha256::digest(unused).into();
+    let validate = |obj| crate::linker::validate_production_deadline_objects(
+        obj, stock, &fs_sha, unused, &unused_sha,
+    );
+    assert!(validate(&old).unwrap_err().contains("different object role"));
+    let refused = validate(&new).unwrap_err();
+    assert!(refused.contains("missing wang_typed_deadline_win64_mainCRTStartup"), "{refused}");
+}
+
 fn pinned_input(path_var: &str, sha_var: &str) -> (Vec<u8>, [u8; 32]) {
     let path = PathBuf::from(std::env::var_os(path_var).expect("approved exact physical input path"));
     assert!(path.is_absolute() && path.is_file(), "input role must be an existing absolute file");

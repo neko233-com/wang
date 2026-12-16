@@ -503,13 +503,18 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod deadline_fixture {
     use super::*;
-    use crate::typed_deadline_fixture_emit::{
-        AuthoredCoff, ENTER, FAIL, OBSERVE, PC0, PC1, PRINT, START, SUBMIT,
-    };
+    use crate::typed_deadline_fixture_emit::{AuthoredCoff, ObjectRole, PRINT};
     use sha2::{Digest, Sha256};
 
-    const AUTHORED: [&str; 3] = ["main", PC0, PC1];
-    const RUNTIME: [&str; 6] = [START, ENTER, SUBMIT, OBSERVE, FAIL, PRINT];
+    fn authored_names(role: ObjectRole) -> [&'static str; 3] {
+        let s = role.symbols();
+        ["main", s.pc0, s.pc1]
+    }
+
+    fn runtime_names(role: ObjectRole) -> [&'static str; 6] {
+        let s = role.symbols();
+        [s.start, s.enter, s.submit, s.observe, s.fail, PRINT]
+    }
 
     fn unique_definition<'a>(obj: &'a ObjIn, name: &str) -> Result<&'a SymIn, String> {
         let mut symbols = obj.symbols.iter().flatten().filter(|sym| sym.name == name);
@@ -539,9 +544,10 @@ mod deadline_fixture {
         }).collect()
     }
 
-    fn require_authored(obj: &ObjIn) -> Result<(), String> {
-        let pc0 = unique_definition(obj, PC0)?;
-        let pc1 = unique_definition(obj, PC1)?;
+    fn require_authored(obj: &ObjIn, role: ObjectRole) -> Result<(), String> {
+        let names = role.symbols();
+        let pc0 = unique_definition(obj, names.pc0)?;
+        let pc1 = unique_definition(obj, names.pc1)?;
         let main = unique_definition(obj, "main")?;
         let section = &obj.sections[main.section as usize - 1];
         let outward_text_definitions = obj.symbols.iter().flatten().filter(|sym| {
@@ -549,7 +555,7 @@ mod deadline_fixture {
                 && obj.sections.get(sym.section as usize - 1)
                     .is_some_and(|sec| map_section(&sec.name) == Some(".text"))
         }).count();
-        if outward_text_definitions != AUTHORED.len()
+        if outward_text_definitions != authored_names(role).len()
             || pc0.section != main.section || pc1.section != main.section
             || !(pc0.value < pc1.value && pc1.value < main.value)
             || section.relocs.iter().any(|rel| rel.offset < main.value)
@@ -562,7 +568,7 @@ mod deadline_fixture {
         }
         let mut edges = imports_from_text(obj, section, main.value)?;
         edges.sort_unstable();
-        let mut expected = [ENTER, SUBMIT, OBSERVE, FAIL, PRINT];
+        let mut expected = [names.enter, names.submit, names.observe, names.fail, PRINT];
         expected.sort_unstable();
         if edges != expected {
             return Err(format!("expected exactly the private main relocation edges; got {edges:?}"));
@@ -571,7 +577,16 @@ mod deadline_fixture {
     }
 
     pub(in crate::linker) fn validate(authored: &AuthoredCoff) -> Result<(), String> {
-        require_authored(&parse_coff(authored.bytes(), "authored deadline")?)
+        validate_role(authored, ObjectRole::Fixture)
+    }
+
+    pub(in crate::linker) fn validate_role(
+        authored: &AuthoredCoff, role: ObjectRole,
+    ) -> Result<(), String> {
+        if authored.role() != role {
+            return Err("authored deadline COFF is sealed for a different object role".into());
+        }
+        require_authored(&parse_coff(authored.bytes(), "authored deadline")?, role)
     }
 
     fn exact_bytes(bytes: &[u8], sha: &[u8; 32], role: &str) -> Result<(), String> {
@@ -594,47 +609,89 @@ mod deadline_fixture {
         })
     }
 
+    fn require_runtime(runtime: &ObjIn, role: ObjectRole) -> Result<(), String> {
+        for name in runtime_names(role) { unique_definition(runtime, name)?; }
+        for name in authored_names(role) {
+            if !has_text_import(runtime, name) {
+                return Err(format!("deadline runtime did not call authored {name}"));
+            }
+        }
+        if role == ObjectRole::Production {
+            // The full FS also contains ordinary entry stubs. Their references
+            // cannot substitute for the chosen production startup's own call.
+            let startup = unique_definition(runtime, role.symbols().start)?;
+            let sec = &runtime.sections[startup.section as usize - 1];
+            let end = runtime.symbols.iter().flatten().filter(|s| {
+                s.class == 2 && s.section == startup.section && s.value > startup.value
+            }).map(|s| s.value as usize).min().unwrap_or(sec.data.len()).min(sec.data.len());
+            let selected_calls_main = sec.relocs.iter().any(|rel| {
+                rel.offset >= startup.value && (4..=9).contains(&rel.typ)
+                    && (rel.offset as usize).checked_add(4).is_some_and(|n| n <= end)
+                    && runtime.symbols.get(rel.sym as usize).and_then(Option::as_ref)
+                        .is_some_and(|s| s.section == 0 && s.class == 2 && s.name == "main")
+            });
+            if !selected_calls_main {
+                return Err("selected production deadline startup does not call authored main".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::linker) fn validate_roles(
+        authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
+        stack: &[u8], stack_sha: &[u8; 32], role: ObjectRole,
+    ) -> Result<(), String> {
+        validate_role(authored, role)?;
+        exact_bytes(fs, fs_sha, "runtime")?;
+        exact_bytes(stack, stack_sha, "stack companion")?;
+        if fs == stack || fs == authored.bytes() || stack == authored.bytes() {
+            return Err("private verifier requires three distinct object roles".into());
+        }
+        let user = parse_coff(authored.bytes(), "authored deadline")?;
+        let runtime = parse_coff(fs, "qualified deadline FS")?;
+        require_runtime(&runtime, role)?;
+        let stack = parse_coff(stack, "qualified private stack")?;
+        unique_definition(&stack, "__chkstk")?;
+        let defined_here = |obj: &ObjIn, name: &str| {
+            obj.symbols.iter().flatten().any(|sym| sym.section > 0 && sym.name == name)
+        };
+        if runtime_names(role).iter().any(|name| defined_here(&user, name) || defined_here(&stack, name))
+            || authored_names(role).iter().any(|name| defined_here(&runtime, name) || defined_here(&stack, name))
+            || defined_here(&user, "__chkstk") || defined_here(&runtime, "__chkstk")
+        {
+            return Err("private deadline symbol appeared outside its sole approved object role".into());
+        }
+        if role == ObjectRole::Production {
+            unique_definition(&stack, "_chkstk")?;
+            let old = ObjectRole::Fixture.symbols();
+            let probe = [old.pc0, old.pc1, old.start, old.enter, old.submit, old.observe, old.fail];
+            if probe.into_iter().any(|name| {
+                [&user, &runtime, &stack].iter().any(|obj| {
+                    obj.symbols.iter().flatten().any(|sym| sym.name == name)
+                })
+            }) || defined_here(&user, "_chkstk") || defined_here(&runtime, "_chkstk")
+            {
+                return Err("production deadline role contains private probe/foreign stack symbols".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::linker) fn link(
         authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
         stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
     ) -> Result<crate::PeRuntimeSections, AotError> {
-        fn check(
-            authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32], stack: &[u8], stack_sha: &[u8; 32],
-        ) -> Result<(), String> {
-            exact_bytes(fs, fs_sha, "runtime")?;
-            exact_bytes(stack, stack_sha, "stack companion")?;
-            if fs == stack || fs == authored.bytes() || stack == authored.bytes() {
-                return Err("private linker requires three distinct object roles".into());
-            }
-            validate(authored)?;
-            let user = parse_coff(authored.bytes(), "authored deadline")?;
-            let runtime = parse_coff(fs, "private opt-in FS")?;
-            let stack = parse_coff(stack, "qualified private stack")?;
-            for name in RUNTIME { unique_definition(&runtime, name)?; }
-            unique_definition(&stack, "__chkstk")?;
-            for name in AUTHORED {
-                if !has_text_import(&runtime, name) {
-                    return Err(format!("private runtime did not call authored {name}"));
-                }
-            }
-            let defined_here = |obj: &ObjIn, name: &str| {
-                obj.symbols.iter().flatten().any(|sym| sym.section > 0 && sym.name == name)
-            };
-            if RUNTIME.iter().any(|name| defined_here(&user, name) || defined_here(&stack, name))
-                || AUTHORED.iter().any(|name| defined_here(&runtime, name) || defined_here(&stack, name))
-                || defined_here(&user, "__chkstk") || defined_here(&runtime, "__chkstk")
-            {
-                return Err("private deadline symbol appeared outside its sole approved object role".into());
-            }
-            Ok(())
-        }
-        check(authored, fs, fs_sha, stack, stack_sha).map_err(AotError::linker_internal)?;
-        link_image(&[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console, START)
+        let role = ObjectRole::Fixture; // The production role has no PE-output entry.
+        validate_roles(authored, fs, fs_sha, stack, stack_sha, role).map_err(AotError::linker_internal)?;
+        link_image(&[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console, role.symbols().start)
     }
 }
 
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub(super) use deadline_fixture::{link as link_authored_deadline, validate as validate_authored_deadline};
+pub(super) use deadline_fixture::{
+    link as link_authored_deadline, validate as validate_authored_deadline,
+    validate_roles as validate_authored_deadline_roles,
+};
 
 const TYPED_START: &str = "wang_typed_mainCRTStartup";
 const TYPED_DEFS: [&str; 5] = [

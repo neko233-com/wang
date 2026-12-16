@@ -13,6 +13,18 @@ pub(super) fn validate_authored_deadline_object(
     coff::validate_authored_deadline(authored)
 }
 
+// Closed production object qualification only. There is deliberately no
+// path argument, embedding, link, default or public source authority here.
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn validate_production_deadline_objects(
+    authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
+    fs: &[u8], fs_sha: &[u8; 32], stack: &[u8], stack_sha: &[u8; 32],
+) -> Result<(), String> {
+    coff::validate_authored_deadline_roles(
+        authored, fs, fs_sha, stack, stack_sha, crate::typed_deadline_fixture_emit::ObjectRole::Production,
+    )
+}
+
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) fn link_authored_deadline_object(
     authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
