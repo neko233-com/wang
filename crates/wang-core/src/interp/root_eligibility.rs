@@ -156,6 +156,18 @@ impl<'p> Pass<'p> {
     fn expr(&mut self, expression: &Expr, mode: Mode, depth: usize) -> Proof {
         self.step(depth)?;
         let next = depth + 1;
+        if self.project.uses_typed_tasks() && mode == Mode::Root {
+            if let Some(plan) = self.project.typed_task_launch(expression) {
+                let ExprKind::Call { args, .. } = &expression.kind else { return Err(Declined::Identity); };
+                let [_, capture] = args.as_slice() else { return Err(Declined::Identity); };
+                let worker = self.project.functions.get(&plan.worker).ok_or(Declined::Identity)?;
+                self.expr(capture, Mode::NoProducer, next)?;
+                return self.function(worker, Mode::Frame(None), next);
+            }
+            if self.project.typed_task_await(expression).is_some() {
+                return Ok(());
+            }
+        }
         let resolution = self.project.resolutions.get(expression.id as usize).ok_or(Declined::Identity)?;
         match &expression.kind {
             ExprKind::Call { .. } => self.call(expression, mode, next),
@@ -246,6 +258,9 @@ impl<'p> Pass<'p> {
     }
 
     fn builtin(&mut self, name: &str, source: &Expr, args: &[Expr], mode: Mode, depth: usize) -> Proof {
+        if self.project.uses_typed_tasks() && name.starts_with("Task.") {
+            return Err(Declined::UnownedProducer);
+        }
         match name {
             "Http.Serve" => Err(Declined::Reentry),
             "Time.SleepMs" => {

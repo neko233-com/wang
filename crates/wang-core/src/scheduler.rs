@@ -188,6 +188,8 @@ struct Job {
     profiler: Option<SharedProfiler>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     park: Option<crate::interp::OrdinaryParkPlan>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    typed_capture: Option<i32>,
 
     ticket: FinishGuard,
 }
@@ -837,13 +839,35 @@ impl Scheduler {
             profiler,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             park,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            typed_capture: None,
 
             ticket: FinishGuard(self.clone(), false),
         };
         self.enqueue(Work::Ordinary(job));
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn submit_typed(
+        self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
+        capture: i32, reservation: ordinary_ownership::Reservation,
+    ) -> Option<crate::builtins::typed_result::Observer> {
+        let (id, cancel, body, observer) =
+            crate::builtins::typed_result::reserve(self.identity(), reservation);
+        self.state.pending.fetch_add(1, Ordering::SeqCst);
+        self.try_enqueue(Work::Ordinary(Job {
+            scheduler: self.clone(), program, module, name, args: Vec::new(),
+            cancel: Some(cancel), task_id: Some(id), fallible: false,
+            ordinary: Some(body), profiler: None, park: None, typed_capture: Some(capture),
+            ticket: FinishGuard(self.clone(), false),
+        })).then_some(observer)
+    }
+
     fn enqueue(&self, job: Work) {
+        self.try_enqueue(job);
+    }
+
+    fn try_enqueue(&self, job: Work) -> bool {
         let observation = match &job {
             Work::Ordinary(job) => job.ordinary.as_ref().map(|body| body.observe_queue()),
             _ => None,
@@ -861,7 +885,7 @@ impl Scheduler {
             if let Some(observation) = observation {
                 observation.accepted();
             }
-            return;
+            return true;
         };
         match rejected {
             Work::Resumed(frame, _) => frame.discard(true),
@@ -893,6 +917,7 @@ impl Scheduler {
                 drop(ordinary);
             }
         }
+        false
     }
 
     fn finish(&self) {
@@ -1007,7 +1032,39 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             fallible, ordinary, profiler, ticket: guard,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             park,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            typed_capture,
         } = job;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let Some(capture) = typed_capture {
+            let id = task_id.expect("typed producer");
+            let flag = cancel.expect("typed cancellation");
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let owner = ordinary.as_ref()?.start();
+                if !owner.owns_worker_scope_signal(id, &flag) || flag.is_cancelled() {
+                    return None;
+                }
+                let mut vm = Vm::<StdHost>::new(StdHost::new());
+                vm.attach_scheduler(scheduler.clone());
+                vm.mark_worker();
+                vm.enter_task(Some(id), flag.clone());
+                vm.enter_ordinary_worker(owner);
+                vm.load_typed_leaf(program).ok()?;
+                let value = vm.run_function(module, &name, vec![crate::Value::Int(i64::from(capture))]).ok()?;
+                let crate::Value::Int(value) = value else { return None; };
+                i32::try_from(value).ok()
+            }));
+            match outcome {
+                Ok(Some(n)) => crate::builtins::typed_result::complete(id, n),
+                _ => {
+                    if !flag.is_cancelled() { crate::builtins::task_mark_failed(id); }
+                    crate::builtins::task_finish(id);
+                }
+            }
+            drop(guard);
+            drop(ordinary);
+            continue;
+        }
         let task_guard = TaskFinishGuard(task_id);
         let body = ordinary.as_ref();
         enum Next {
@@ -2315,4 +2372,22 @@ mod resume_tests {
             }
         }
     }
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn typed_queue_rejection_retires_without_an_observer() {
+    use ordinary_ownership::{Event, Ledger};
+    let pool = OwnedScheduler::new(1, Arc::default());
+    let queue = pool.0.clone();
+    assert!(pool.finish().is_some());
+    let program = crate::driver::build_sources("main.wang",
+        &[("main.wang".into(), "fn main() {}".into())]).unwrap();
+    let (ledger, owner) = Ledger::test_entry();
+    assert!(queue.submit_typed(program, 0, "unused".into(), 0, owner.reserve().unwrap()).is_none());
+    assert_eq!(queue.state.pending.load(Ordering::SeqCst), 0);
+    let (reserved, active, events) = ledger.snapshot();
+    assert_eq!((reserved, active), (0, 0));
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::Rejected(_))).count(), 1);
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::Retired(_))).count(), 1);
 }

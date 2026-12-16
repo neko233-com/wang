@@ -526,7 +526,7 @@ pub(crate) enum ResumeJoin {
 }
 
 // Private and fixed-width: no VM-local value or observer handle crosses a thread.
-// The scheduler does not yet produce typed values.
+// Only the sealed Win64 source worker produces typed values.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TaskValue {
@@ -741,11 +741,14 @@ fn create_task_state_at(
     (id, cancel)
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod typed_result;
+
 pub(crate) fn task_finish(id: i64) {
     task_finish_with(id, None, |_, _| {});
 }
 
-#[allow(dead_code)] // Private precursor; no scheduler or language entry point yet.
+#[allow(dead_code)] // Not emitted by other platforms.
 fn task_finish_value(id: i64, value: TaskValue) {
     task_finish_with(id, Some(value), |_, _| {});
 }
