@@ -59,6 +59,7 @@ function CheckMatrixPlan($Spec) {
             Need ((IsName $name) -and $name.StartsWith($c.selection,[StringComparison]::Ordinal) -and
                   $seen.Add($c.role + '|' + $name)) 'Invalid or repeated exact test name'
             if ($c.role -ceq 'wang_host') { Need (ApprovedHostCase $c) 'Host is restricted to its reviewed pure exact selectors' }
+            if ($c.role -ceq 'wang_embed') { Need (ApprovedEmbedCase $c) 'Embed is restricted to its reviewed pure exact selector' }
         }
     }
 }
@@ -122,23 +123,32 @@ function ApprovedHostCase($Case) {
     )
     $Case.mode -ceq 'exact' -and $Case.names.Count -eq 1 -and $names -ccontains $Case.names[0]
 }
-function HostCrateTypes($Types) {
+function ApprovedEmbedCase($Case) {
+    $Case.mode -ceq 'exact' -and $Case.names.Count -eq 1 -and
+        $Case.names[0] -ceq 'ffi::sized_input_tests::sized_inputs_keep_legacy_empty_and_validate_representable_layout'
+}
+function CompositeFfiCrateTypes($Types) {
     $Types -is [array] -and $Types.Count -eq 3 -and
         (@($Types | Sort-Object -CaseSensitive) -join '|') -ceq 'cdylib|rlib|staticlib'
 }
 function FocusedArtifactKind($Event, $Role, $Dependency, $Case) {
-    if ($Case.role -cne 'wang_host') { return ($Event.target.kind -join '|') -ceq $Role.role_kind }
-    Need ((ApprovedHostCase $Case) -and $Role.role_kind -ceq 'lib' -and
-          (HostCrateTypes $Event.target.kind) -and (HostCrateTypes $Event.target.crate_types) -and
-          @($Event.features).Count -eq 0) 'Host libtest requires the exact approved in-process composite target'
+    if ($Case.role -ceq 'wang_host') {
+        $approved=ApprovedHostCase $Case
+        $label='Host'; $crate='wang-host'; $fixture='crates/wang-host/src/hosted_archive_policy_tests.rs'
+    } elseif ($Case.role -ceq 'wang_embed') {
+        $approved=ApprovedEmbedCase $Case
+        $label='Embed'; $crate='wang-embed'; $fixture='crates/wang-embed/src/ffi.rs'
+    } else { return ($Event.target.kind -join '|') -ceq $Role.role_kind }
+    Need ($approved -and $Role.role_kind -ceq 'lib' -and
+          (CompositeFfiCrateTypes $Event.target.kind) -and (CompositeFfiCrateTypes $Event.target.crate_types) -and
+          @($Event.features).Count -eq 0) "$label libtest requires the exact approved in-process composite target"
     $root = [IO.Path]::GetDirectoryName($PSScriptRoot)
-    $source='crates/wang-host/src/lib.rs'
-    $fixture='crates/wang-host/src/hosted_archive_policy_tests.rs'
-    Need ((CanonicalArtifactPath $Event.manifest_path) -ceq (Join-Path $root 'crates\wang-host\Cargo.toml') -and
+    $source="crates/$crate/src/lib.rs"
+    Need ((CanonicalArtifactPath $Event.manifest_path) -ceq (Join-Path $root "crates\$crate\Cargo.toml") -and
           (CanonicalArtifactPath $Event.target.src_path) -ceq (Join-Path $root $source.Replace('/', '\')) -and
           $Role.exe.source -ceq $source -and $Role.dependency.source -ceq $source -and
-          $Role.dep_edges -ccontains $source -and $Role.dep_edges -ccontains $fixture) 'Host artifact is not the approved manifest/source/direct dependency'
-    Need ($Dependency.Length -gt 0 -and $Dependency.Length -le 262144) 'Host direct dependency outside bounded read'
+          $Role.dep_edges -ccontains $source -and $Role.dep_edges -ccontains $fixture) "$label artifact is not the approved manifest/source/direct dependency"
+    Need ($Dependency.Length -gt 0 -and $Dependency.Length -le 262144) "$label direct dependency outside bounded read"
     $raw=[byte[]]::new([int]$Dependency.Length)
     $Dependency.Stream.Position=0
     try { $Dependency.Stream.ReadExactly($raw) } finally { $Dependency.Stream.Position=0 }
@@ -153,9 +163,9 @@ function FocusedArtifactKind($Event, $Role, $Dependency, $Case) {
             }
         }
     )
-    Need ($rows.Count -eq 1) 'Host direct dependency lacks the exact measured output row'
+    Need ($rows.Count -eq 1) "$label direct dependency lacks the exact measured output row"
     $edges=@($rows[0].Split(' ',[StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object {$_.Replace('\','/')})
-    Need ($edges -ccontains $source -and $edges -ccontains $fixture) 'Host direct dependency is missing the approved checked archive fixture'
+    Need ($edges -ccontains $source -and $edges -ccontains $fixture) "$label direct dependency is missing the approved fixture source"
     return $true
 }
 function AssertLibtest([byte[]]$Out, [byte[]]$Err, [string[]]$Names) {
