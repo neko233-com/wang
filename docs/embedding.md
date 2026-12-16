@@ -311,6 +311,8 @@ For a nonempty checked engine, an accepted ABI2 archive installs its baked modul
 
 注册成功后，包装器仅保留该名称的当前委托；诊断回调单独保留一个。场景替换后，已被替换的目标若无其他强引用即可回收。使用同一个拥有者线程串行调用，回调不得重入同一引擎；等调用和回调返回后再替换或 `Dispose`。`Handle` 仅供借用，不能经裸指针抢改回调或销毁引擎，借用期间须保持包装器存活。关闭原生实例后才清除剩余委托。这不是线程安全承诺，也不是 Unity、IL2CPP 或跨平台签收。
 
+.NET 包装器持有原生同步帧期间，从同一实例的回调再次调用 `Eval`、`Call`、`LoadBytecode`、`HotReload` 或记录导入/导出会在进入原生前返回 `Blocking`。此时 `TryDispose()` 返回 `false`；`Dispose()` 拒绝并抛出 `InvalidOperationException`，不销毁引擎或撤销已持有的值句柄。回调返回后可正常重试。同一帧内的值句柄操作、回调注册及借用 `Handle` 也会在进入原生前抛出 `InvalidOperationException`；仍可读取回调已经传入的值并写回结果。不要将异常传播出回调，也不要通过之前取得的裸指针绕过这一规则。这不改变原生 C ABI、归档检查或线程归属。
+
 ### 6.7 嵌入能力 × 状态（wang-embed 层）
 
 | 能力 | 状态 | 依据 | 备注 |

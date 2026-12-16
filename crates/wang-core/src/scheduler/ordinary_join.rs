@@ -91,9 +91,9 @@ impl Prepared {
         let id = task_id.expect("owned worker id");
         let cancel = cancel.expect("owned worker cancellation");
         let after_dispatch = observation.clone();
-        builtins::register_ordinary_join(target, id, Box::new(OrdinaryJoinJob {
+        builtins::register_ordinary_join(target, Box::new(OrdinaryJoinJob {
             plan, output, permit, program, module, name, id, cancel, authority, observation,
-            guards: Guards { _task_guard: task_guard, ticket, body },
+            guards: Guards { task_guard: task_guard, ticket, body },
         }));
         after_dispatch
     }
@@ -102,7 +102,7 @@ impl Prepared {
 struct Guards {
     // Declaration order is the real ordinary epilogue: invoke existing
     // terminal/parent publication before pending release, then retire body.
-    _task_guard: TaskFinishGuard,
+    task_guard: TaskFinishGuard,
     ticket: FinishGuard,
     body: BodyReceipt,
 }
@@ -122,6 +122,10 @@ pub(crate) struct OrdinaryJoinJob {
 }
 
 impl OrdinaryJoinJob {
+    pub(crate) fn registration_identity(&self) -> (i64, Arc<TaskCancellation>) {
+        (self.id, Arc::clone(&self.cancel))
+    }
+
     pub(crate) fn observation(&self) -> Option<&Arc<JoinAttempt>> {
         self.observation.as_ref()
     }
@@ -141,22 +145,22 @@ impl OrdinaryJoinJob {
     }
 
     pub(crate) fn discard(self: Box<Self>, dispatch_failed: bool) {
-        let Self { plan, output, permit, program, module: _, name, id,
-            cancel, authority, observation, guards } = *self;
+        let Self { plan, output, permit, program, module: _, name, id: _,
+            cancel, authority, observation, mut guards } = *self;
         drop((plan, output, permit, program, name, cancel, authority, observation));
         if dispatch_failed {
-            builtins::task_mark_failed(id);
+            guards.task_guard.mark_refused();
         }
         drop(guards);
     }
 
     pub(super) fn execute(self: Box<Self>, delivered: ResumeJoin) {
         let Self { plan, output, permit, program, module, name, id,
-            cancel, authority, observation, guards } = *self;
+            cancel, authority, observation, mut guards } = *self;
         guards.body.run_join_suffix();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if cancel.is_cancelled() {
-                return; // caller cancellation is checked even for ready delivery
+                return false; // caller cancellation is checked even for ready delivery
             }
             let qualified = matches!(delivered, ResumeJoin::Terminal(TaskOutcome::Completed));
             match Vm::<StdHost>::run_ordinary_join_suffix(
@@ -169,16 +173,23 @@ impl OrdinaryJoinJob {
                             observation.suffix_succeeded();
                         }
                     }
+                    false
                 }
                 Err(diagnostic) => {
                     if !cancel.is_cancelled() && diagnostic.code.as_deref() != Some("E_TASK_PANIC") {
                         eprintln!("[wang] coroutine `{name}` failed: {}", diagnostic.message);
                     }
+                    true
                 }
             }
         }));
-        if result.is_err() {
-            eprintln!("[wang] a coroutine panicked");
+        match result {
+            Ok(false) => {}
+            Ok(true) => guards.task_guard.mark_failed(),
+            Err(_) => {
+                guards.task_guard.mark_failed();
+                eprintln!("[wang] a coroutine panicked");
+            }
         }
         drop((permit, program, name, cancel));
         drop(guards);

@@ -828,6 +828,19 @@ fn task_slot_parts(
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod typed_result;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod ordinary_task_producer;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum TaskBodyExit {
+    #[default]
+    Completed,
+    #[cfg(not(target_arch = "wasm32"))]
+    WorkerFailed,
+    #[cfg(not(target_arch = "wasm32"))]
+    Refused,
+}
+
 pub(crate) fn task_finish(id: i64) {
     task_finish_with(id, None, |_, _| {});
 }
@@ -881,8 +894,18 @@ fn task_finish_with(
 
 fn task_finish_slot(
     indexed: Option<i64>,
+    task: Option<Arc<TaskSlot>>,
+    value: Option<TaskValue>,
+    before_publish: impl FnMut(bool, &mut TaskState),
+) {
+    task_finish_slot_with_body(indexed, task, value, TaskBodyExit::Completed, before_publish);
+}
+
+fn task_finish_slot_with_body(
+    indexed: Option<i64>,
     mut task: Option<Arc<TaskSlot>>,
     value: Option<TaskValue>,
+    body_exit: TaskBodyExit,
     mut before_publish: impl FnMut(bool, &mut TaskState),
 ) {
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -902,6 +925,17 @@ fn task_finish_slot(
             // publishes this same candidate without another body callback.
             state.return_value = value;
             state.body_finished = true;
+            match body_exit {
+                TaskBodyExit::Completed => {}
+                #[cfg(not(target_arch = "wasm32"))]
+                TaskBodyExit::WorkerFailed => {
+                    if !state.active_cancel.as_ref().expect("live task cancellation").is_cancelled() {
+                        state.outcome = TaskOutcome::Failed;
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                TaskBodyExit::Refused => state.outcome = TaskOutcome::Failed,
+            }
         }
         if !state.body_finished || state.children != 0 || state.terminal.is_some() {
             break;
@@ -1201,8 +1235,10 @@ pub(crate) fn resume_target(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ResumeJob>) {
+    let slot = task_record(id).expect("new resumed task state");
+    let cancel = slot.active_cancellation().expect("new resumed task cancellation");
     register_join_wait(
-        target, id, ParkedJoin::Resumable(frame),
+        target, id, cancel, ParkedJoin::Resumable(frame),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         None,
     );
@@ -1230,35 +1266,37 @@ pub(crate) fn pending_ordinary_join_target(
     if slot.scheduler != scheduler || caller.is_cancelled() {
         return None;
     }
-    let target_cancel = slot.active_cancellation()?;
-    if caller.includes(&target_cancel) {
-        return None;
+    {
+        // Prove pending identity without exporting a cancellation owner.
+        let target = slot.state.lock().expect("task state poisoned");
+        if caller.includes(target.active_cancel.as_deref()?) {
+            return None;
+        }
     }
     Some(OrdinaryJoinTarget { slot, fresh_owned: required_owner.is_some() })
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn register_ordinary_join(
-    target: OrdinaryJoinTarget, id: i64, frame: Box<crate::scheduler::ordinary_join::OrdinaryJoinJob>,
+    target: OrdinaryJoinTarget, frame: Box<crate::scheduler::ordinary_join::OrdinaryJoinJob>,
 ) {
+    // Pin the existing worker's cancellation, not an id-resolved substitute,
+    // before taking the target gate. The ordinary producer moves with frame.
+    let (id, cancel) = frame.registration_identity();
     let (slot, pin) = if target.fresh_owned {
         (Arc::clone(&target.slot), Some(target))
     } else {
         (target.slot, None)
     };
-    register_join_wait(slot, id, ParkedJoin::Ordinary(frame), pin);
+    register_join_wait(slot, id, cancel, ParkedJoin::Ordinary(frame), pin);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn register_join_wait(
-    target: Arc<TaskSlot>, id: i64, frame: ParkedJoin,
+    target: Arc<TaskSlot>, id: i64, cancel: Arc<TaskCancellation>, frame: ParkedJoin,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ordinary_pin: Option<OrdinaryJoinTarget>,
 ) {
-    let slot = task_record(id).expect("new resumed task state");
-    // This frame is the unique resume producer, so the task is still live.
-    // Pin before taking the target gate: the target may be this same slot.
-    let cancel = slot.active_cancellation().expect("new resumed task cancellation");
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let observation = match &frame {
         ParkedJoin::Ordinary(frame) => frame.observation().cloned(),
@@ -1401,21 +1439,44 @@ pub(crate) fn probe_task_registry(scheduler: u64) -> (usize, usize, usize, usize
     (slots.len() - terminal, terminal, live_links, terminal_links)
 }
 
-fn task_is_done(id: i64) -> bool {
-    observed_task_record(id)
-        .map(|slot| slot.state.lock().expect("task state poisoned").terminal.is_some())
-        .unwrap_or(true)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskObservation {
+    Missing,
+    Pending { cancelled: bool },
+    Terminal(TaskOutcome),
 }
 
-fn task_is_cancelled(id: i64) -> bool {
-    observed_task_record(id).map_or(true, |slot| {
-        let state = slot.state.lock().expect("task state poisoned");
-        match state.terminal {
-            Some(outcome) => outcome == TaskOutcome::Cancelled,
-            None => state.active_cancel.as_ref().expect("live task cancellation").is_cancelled(),
-        }
-    })
+impl TaskObservation {
+    fn is_done(self) -> bool { !matches!(self, Self::Pending { .. }) }
+    fn is_completed(self) -> bool { self == Self::Terminal(TaskOutcome::Completed) }
+    fn is_failed(self) -> bool { self == Self::Terminal(TaskOutcome::Failed) }
+    fn is_cancelled(self) -> bool {
+        matches!(self, Self::Missing | Self::Pending { cancelled: true } | Self::Terminal(TaskOutcome::Cancelled))
+    }
 }
+
+impl TaskSlot {
+    /// Read a checked original slot without a new cancellation or producer claim.
+    fn observe(&self) -> TaskObservation {
+        let state = self.state.lock().expect("task state poisoned");
+        match state.terminal {
+            Some(outcome) => TaskObservation::Terminal(outcome),
+            None => TaskObservation::Pending {
+                cancelled: state.active_cancel.as_ref().expect("live task cancellation").is_cancelled(),
+            },
+        }
+    }
+}
+
+fn observe_task(id: i64) -> TaskObservation {
+    observed_task_record(id).map_or(TaskObservation::Missing, |slot| slot.observe())
+}
+
+#[cfg(test)]
+fn task_is_done(id: i64) -> bool { observe_task(id).is_done() }
+
+#[cfg(test)]
+fn task_is_cancelled(id: i64) -> bool { observe_task(id).is_cancelled() }
 
 pub(crate) fn task_mark_failed(id: i64) {
     if let Some(slot) = task_record(id) {
@@ -1446,11 +1507,8 @@ fn task_deadline_failure(id: i64, module: usize, span: Span) -> R<i64> {
     })
 }
 
-fn task_is_failed(id: i64) -> bool {
-    observed_task_record(id).is_some_and(|slot| {
-        slot.state.lock().expect("task state poisoned").terminal == Some(TaskOutcome::Failed)
-    })
-}
+#[cfg(test)]
+fn task_is_failed(id: i64) -> bool { observe_task(id).is_failed() }
 
 fn task_cancel(id: i64) -> bool {
     let Some(slot) = observed_task_record(id) else { return false };
@@ -1553,10 +1611,10 @@ pub(crate) fn call_task_method<H: Host>(
     match name {
         "Cancel" => Ok(Value::Bool(task_cancel(id))),
         "Join" | "Await" => Ok(Value::Bool(task_join(vm, id, module, span)?)),
-        "IsDone" => Ok(Value::Bool(task_is_done(id))),
-        "IsCompleted" => Ok(Value::Bool(task_is_done(id) && !task_is_cancelled(id) && !task_is_failed(id))),
-        "IsFailed" => Ok(Value::Bool(task_is_failed(id))),
-        "IsCancelled" => Ok(Value::Bool(task_is_cancelled(id))),
+        "IsDone" => Ok(Value::Bool(observe_task(id).is_done())),
+        "IsCompleted" => Ok(Value::Bool(observe_task(id).is_completed())),
+        "IsFailed" => Ok(Value::Bool(observe_task(id).is_failed())),
+        "IsCancelled" => Ok(Value::Bool(observe_task(id).is_cancelled())),
         _ => Err(err(module, span, format!("Task has no method `{name}`"))),
     }
 }

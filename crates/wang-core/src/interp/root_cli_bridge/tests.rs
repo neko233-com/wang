@@ -1052,9 +1052,10 @@ fn fresh_ordinary_empty_channel_close_wakes_the_armed_relay_once() {
         let armed = once(Event::ReceiveArmed(relay, 0));
         let queued = once(Event::ReceiveQueued(relay, 0));
         let claim = once(Event::ReceiveClaimed(relay, 0, Claim::Closed));
-        // Ordinary unlinked workers report the receive error but retain the
-        // existing ordinary terminal policy. Main's own value is unchanged.
-        let done = once(Event::Terminal(relay, TaskOutcome::Completed));
+        // The checked suffix diagnostic becomes Failed only after the suffix
+        // leaves. Independent main's result is unchanged.
+        let done = once(Event::Terminal(relay, TaskOutcome::Failed));
+        assert_eq!(crate::builtins::probe_resume(relay), (0, false, true));
         assert!(armed < once(Event::Running(marker)) && once(Event::Retired(marker)) < queued);
         assert!(queued < claim && claim < done);
         assert!(done.max(once(Event::BodyRetired(relay))) < once(Event::Retired(relay)));

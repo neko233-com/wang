@@ -25,6 +25,7 @@ fn begin(task: Task, output: Channel<bool>) -> Task {
 fn pulse(c: Channel<bool>) { c.Send(true); }
 fn launch_pulse(c: Channel<bool>) -> Task { return Task.Launch(pulse, c); }
 fn release(c: Channel<bool>) { c.TrySend(true); }
+fn close_output(c: Channel<bool>) { c.Close(); }
 fn observe(c: Channel<bool>) -> bool { return c.ReceiveOr(false); }
 fn length(c: Channel<bool>) -> int64 { return c.Len(); }
 fn cancel(task: Task) -> bool { return task.Cancel(); }
@@ -54,7 +55,7 @@ fn until(mut predicate: impl FnMut() -> bool) {
 }
 
 #[derive(Clone, Copy)]
-enum Delivery { Success, CancelTarget, CloseOwner }
+enum Delivery { Success, CancelTarget, CloseOwner, CloseOutput }
 
 fn exercise(delivery: Delivery) {
     exercise_source(delivery, SOURCE.to_owned());
@@ -106,6 +107,12 @@ fn exercise_source(delivery: Delivery, source: String) {
                 assert_eq!(probe_resume(target_id).0, 0);
             }
             Delivery::Success => { call(&mut peer, "release", vec![gate.clone()]); }
+            Delivery::CloseOutput => {
+                // The peer closes only the actual output before releasing the
+                // pending target. The checked suffix still performs Send.
+                call(&mut peer, "close_output", vec![output.clone()]);
+                call(&mut peer, "release", vec![gate.clone()]);
+            }
             Delivery::CancelTarget => {
                 assert!(matches!(call(&mut peer, "cancel", vec![target.clone()]), Value::Bool(true)));
             }
@@ -114,19 +121,23 @@ fn exercise_source(delivery: Delivery, source: String) {
         let (reserved, live, events) = owned.snapshot();
         assert_eq!((reserved, live), (0, 0));
         assert_eq!(probe_scope(join_id), (0, true, true));
-        let closed = matches!(delivery, Delivery::CloseOwner);
-        let expected = if closed { TaskOutcome::Cancelled } else { TaskOutcome::Completed };
+        let cancelled = matches!(delivery, Delivery::CloseOwner);
+        let failed = matches!(delivery, Delivery::CloseOutput);
+        let expected = if cancelled { TaskOutcome::Cancelled } else if failed { TaskOutcome::Failed }
+            else { TaskOutcome::Completed };
+        assert_eq!(probe_resume(join_id), (0, cancelled, failed));
         for event in [Event::Running(join_id), Event::JoinParked(join_id),
             Event::BodyRetired(join_id), Event::Terminal(join_id, expected), Event::Retired(join_id)]
         {
             assert_eq!(events.iter().filter(|e| **e == event).count(), 1, "{events:?}");
         }
         for event in [Event::JoinReady(join_id), Event::JoinSuffix(join_id)] {
-            assert_eq!(events.iter().filter(|e| **e == event).count(), usize::from(!closed));
+            assert_eq!(events.iter().filter(|e| **e == event).count(), usize::from(!cancelled));
         }
+        let wrote = !cancelled && !failed;
         let count = call(&mut peer, "length", vec![output.clone()]);
-        assert!(matches!(count, Value::Int(n) if n == i64::from(!closed)));
-        if !closed {
+        assert!(matches!(count, Value::Int(n) if n == i64::from(wrote)));
+        if wrote {
             assert!(matches!(call(&mut peer, "observe", vec![output.clone()]),
                 Value::Bool(v) if v == matches!(delivery, Delivery::Success)));
         }
@@ -141,6 +152,11 @@ fn exercise_source(delivery: Delivery, source: String) {
 
 #[test]
 fn ordinary_join_releases_worker_and_delivers_once() { exercise(Delivery::Success); }
+
+#[test]
+fn ordinary_join_closed_output_suffix_publishes_failed_after_cleanup() {
+    exercise(Delivery::CloseOutput);
+}
 
 #[test]
 fn ordinary_join_static_form_releases_worker_and_delivers_once() {
