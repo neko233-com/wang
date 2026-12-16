@@ -44,7 +44,7 @@ impl Checker {
         let (kind, owner_entry, launch) = (site.result, site.owner_entry.clone(), site.site);
         let want = kind.value_type();
         if annotation.is_some_and(|ty| self.resolve_type(ty, module) != want) {
-            self.error_code(module, span, "E_TYPED_TASK_TYPE", "typed task result must be int32");
+            self.error_code(module, span, "E_TYPED_TASK_TYPE", format!("typed task result must be {want}"));
             return true;
         }
         self.set_type(operand.id, kind.task_type());
@@ -67,10 +67,18 @@ impl Checker {
                 "typed task launch requires one immutable direct main binding");
             return;
         }
-        if !matches!(args, [arg] if matches!(&arg.kind,
-            TypeRefKind::Named { module: None, name, args } if name == "int32" && args.is_empty()))
-        {
-            self.error_code(module, span, "E_TYPED_TASK_TYPE", "only Task<int32> is admitted");
+        let written = match args {
+            [arg] => match &arg.kind {
+                TypeRefKind::Named { module: None, name, args } if args.is_empty() => name.as_str(),
+                _ => "",
+            },
+            _ => "",
+        };
+        let fresh = self.profile == ExecutorProfile::FreshSourceTyped;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let fresh = fresh || self.profile == ExecutorProfile::FreshSourceTypedDeadline;
+        if written != "int32" && !(fresh && written == "int64") {
+            self.error_code(module, span, "E_TYPED_TASK_TYPE", "only exact admitted source Task<int32> or Task<int64> is available");
             return;
         }
         let Some((target, capture)) = crate::ir::typed_task_launch_operands(init) else {
@@ -82,10 +90,9 @@ impl Checker {
             return;
         };
         let key = format!("m{module}::{worker}");
-        let fresh = self.profile == ExecutorProfile::FreshSourceTyped;
-        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        let fresh = fresh || self.profile == ExecutorProfile::FreshSourceTypedDeadline;
-        let kind = if fresh && self.functions.get(&key)
+        let kind = if written == "int64" {
+            TypedTaskKind::Int64
+        } else if fresh && self.functions.get(&key)
             .is_some_and(|f| crate::ir::typed_task_signature(f, TypedTaskKind::Int64Capture))
         {
             TypedTaskKind::Int64Capture
@@ -98,7 +105,7 @@ impl Checker {
             || !self.functions.get(&key).is_some_and(|f| crate::ir::typed_task_signature(f, kind))
         {
             self.error_code(module, target.span, "E_TYPED_TASK_LAUNCH",
-                "expected an unshadowed direct async worker with an admitted integer parameter and int32 return");
+                "expected an unshadowed direct async worker with the exact admitted integer parameter and result");
             return;
         }
         if !self.check_builtin_module("Task", init.span) { return; }
@@ -139,7 +146,9 @@ impl Checker {
         {
             #[cfg(test)]
             tests::observe_deadline_proof(project, launch);
-            let message = if launch.result == TypedTaskKind::Int64Capture {
+            let message = if launch.result.has_wide_result() {
+                "typed int64 result requires one exact int64 parameter or literal return"
+            } else if launch.result == TypedTaskKind::Int64Capture {
                 "typed int64 capture requires one Assert of the exact parameter/literal equality and one int32 literal return"
             } else {
                 "typed worker must return a bounded pure int32 expression over its parameter; an optional Assert can be false or compare that parameter with one exact int32 literal"
@@ -196,6 +205,26 @@ mod tests {
         let other = text.replace("n == 9007199254740993", "n >= 9007199254740993");
         let errors = checked(other, ExecutorProfile::FreshSourceTyped).unwrap_err();
         assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_TYPED_TASK_LEAF")));
+    }
+
+    #[test]
+    fn exact_wide_result_does_not_open_cold_or_native_admission() {
+        let source = r#"
+            async fn work(n: int64) -> int64 { return n; }
+            fn main() -> int32 {
+                let task: Task<int64> = Task.Launch(work, 9007199254740993);
+                let got: int64 = await task;
+                Assert(got == 9007199254740993);
+                return 1;
+            }
+        "#;
+        assert!(checked(source.into(), ExecutorProfile::FreshSourceTyped).is_ok());
+        for profile in [ExecutorProfile::Ordinary, ExecutorProfile::ColdTypedRoot, ExecutorProfile::FreestandingWin64Typed] {
+            assert!(checked(source.into(), profile).is_err());
+        }
+        let invalid = source.replace("let got: int64", "let got: int32");
+        let errors = checked(invalid, ExecutorProfile::FreshSourceTyped).unwrap_err();
+        assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_TYPED_TASK_TYPE")));
     }
 
     const DEADLINE_WORKER: &str = r#"async fn echo(n: int32) -> int32 {

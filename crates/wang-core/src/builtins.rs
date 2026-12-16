@@ -546,8 +546,9 @@ pub(crate) enum ResumeJoin {
 // Only the sealed Win64 source worker produces typed values.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TaskValue {
+pub(crate) enum TaskValue {
     I32(i32),
+    I64(i64),
 }
 
 #[derive(Default)]

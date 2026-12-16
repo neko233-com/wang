@@ -298,23 +298,32 @@ mod tests {
             let observed: int32 = await ticket;\n\
             if (observed >= bias) { let merged: int32 = observed + carried; return merged - bias; }\n\
             else { return bias + carried; }";
-        let old = ("int32", "2147483647", "n");
-        let wide = ("int64", "9007199254740993", "41");
-        let adjacent_wide = ("int64", "9007199254740992", "41");
+        let old = ("int32", "2147483647", "int32", "n");
+        let wide = ("int64", "9007199254740993", "int32", "41");
+        let adjacent_wide = ("int64", "9007199254740992", "int32", "41");
+        let result_above_f64 = ("int64", "9007199254740993", "int64", "n");
+        let result_max = ("int64", "9223372036854775807", "int64", "n");
+        let result_min = ("int64", "-9223372036854775808", "int64", "n");
+        let check_above_f64 = "let observed: int64 = await ticket; Assert(observed == 9007199254740993); Assert(observed != 9007199254740992); return carried;";
+        let check_max = "let observed: int64 = await ticket; Assert(observed == 9223372036854775807); return carried;";
+        let check_min = "let observed: int64 = await ticket; Assert(observed == -9223372036854775808); return carried;";
         let compare_exact = "Assert(n == 9007199254740993);";
-        for (name, binding, check, tail, live_count, expected, (width, capture, returned)) in [
+        for (name, binding, check, tail, live_count, expected, (width, capture, result_type, returned)) in [
             ("wrap", "let", "", sum, 1, Ok(i32::MIN), old),
             ("ordinary", "var", "", sum, 0, Ok(i32::MIN), old),
             ("failed", "let", "Assert(false);", sum, 1, Err("E_TYPED_TASK_FAILED"), old),
             ("branched", "let", "", branched, 2, Ok(i32::MAX - 1), old),
             ("wide", "let", compare_exact, sum, 1, Ok(42), wide),
             ("wide_mismatch", "let", compare_exact, sum, 1, Err("E_TYPED_TASK_FAILED"), adjacent_wide),
+            ("result_above_f64", "let", "", check_above_f64, 0, Ok(1), result_above_f64),
+            ("result_max", "let", "", check_max, 0, Ok(1), result_max),
+            ("result_min", "let", "", check_min, 0, Ok(1), result_min),
         ] {
             let path = root.join(format!("{name}.wang"));
             let source = format!(r#"
-                async fn worker(n: {width}) -> int32 {{ {check} return {returned}; }}
+                async fn worker(n: {width}) -> {result_type} {{ {check} return {returned}; }}
                 fn main() -> int32 {{
-                    let ticket: Task<int32> = Task.Launch(worker, {capture});
+                    let ticket: Task<{result_type}> = Task.Launch(worker, {capture});
                     {binding} carried: int32 = 1;
                     {tail}
                 }}

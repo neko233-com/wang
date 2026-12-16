@@ -237,10 +237,14 @@ impl Vm<StdHost> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
+            let wide = grant.has_wide_result();
             let (frame, terminal) = match _origin {
                 TypedRootOrigin::StockSource(terminal) => (typed_scalar_frame::Plan::prove(&project), terminal),
                 TypedRootOrigin::Existing => (None, None),
             };
+            // Wide results require the real stock source owner and its
+            // unretired-debt terminal, never convenience/legacy archives.
+            if wide && terminal.is_none() { return Err(denied()); }
             let mut vm = Vm::new(StdHost::with_args(args));
             vm.set_allowed_modules(allowed.as_ref());
             vm.typed_task = Some(grant);
@@ -249,7 +253,11 @@ impl Vm<StdHost> {
             if let Some(frame) = frame {
                 return typed_scalar_frame::run(root, &project, frame, terminal);
             }
-            root.invoke().finish(ROOT_ERROR_GRACE)
+            if wide {
+                root.invoke().finish_with_terminal(ROOT_ERROR_GRACE, terminal).0
+            } else {
+                root.invoke().finish(ROOT_ERROR_GRACE)
+            }
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         { let _ = (project, allowed, args); Err(denied()) }

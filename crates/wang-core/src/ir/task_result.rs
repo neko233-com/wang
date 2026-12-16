@@ -7,14 +7,18 @@ use crate::{
 use super::{executable_body, Call, CallTarget, Code, Inputs, Integer, Statement, TaskJoinForm};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TypedTaskKind { Int32, Int64Capture }
+pub enum TypedTaskKind { Int32, Int64Capture, Int64 }
 
 impl TypedTaskKind {
-    pub fn value_type(self) -> Type { Type::Int(IntTy::I32) }
+    pub fn value_type(self) -> Type {
+        Type::Int(if self.has_wide_result() { IntTy::I64 } else { IntTy::I32 })
+    }
+
+    pub(crate) fn has_wide_result(self) -> bool { self == Self::Int64 }
     pub fn task_type(self) -> Type { Type::TaskResult(Box::new(self.value_type())) }
 
     pub fn capture_type(self) -> Type {
-        Type::Int(match self { Self::Int32 => IntTy::I32, Self::Int64Capture => IntTy::I64 })
+        Type::Int(match self { Self::Int32 => IntTy::I32, Self::Int64Capture | Self::Int64 => IntTy::I64 })
     }
 }
 
@@ -26,7 +30,7 @@ impl TypedTaskCapture {
     pub(crate) fn checked(kind: TypedTaskKind, bits: i64) -> Option<Self> {
         match kind {
             TypedTaskKind::Int32 => Some(Self::Int32(i32::try_from(bits).ok()?)),
-            TypedTaskKind::Int64Capture => Some(Self::Int64(bits)),
+            TypedTaskKind::Int64Capture | TypedTaskKind::Int64 => Some(Self::Int64(bits)),
         }
     }
 
@@ -58,7 +62,7 @@ pub struct CheckedTypedAwait {
 }
 
 /// Layout of a checked typed value, not a target's call-register width or a
-/// public serialization format. Result storage remains exact I32.
+/// public serialization format. Storage widths are bound separately.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TypedTaskValueLayout {
     pub bytes: u8,
@@ -69,7 +73,7 @@ impl TypedTaskKind {
     fn capture_layout(self) -> TypedTaskValueLayout {
         match self {
             Self::Int32 => TypedTaskValueLayout { bytes: 4, alignment: 4 },
-            Self::Int64Capture => TypedTaskValueLayout { bytes: 8, alignment: 8 },
+            Self::Int64Capture | Self::Int64 => TypedTaskValueLayout { bytes: 8, alignment: 8 },
         }
     }
 }
@@ -150,7 +154,10 @@ impl<'p> CheckedTypedHandoff<'p> {
     pub fn worker(&self) -> &'p FnDef { self.worker }
     pub fn capture(&self) -> &'p Expr { self.capture }
     pub fn capture_layout(&self) -> TypedTaskValueLayout { self.launch.result.capture_layout() }
-    pub fn result_layout(&self) -> TypedTaskValueLayout { TypedTaskValueLayout { bytes: 4, alignment: 4 } }
+    pub fn result_layout(&self) -> TypedTaskValueLayout {
+        let bytes = if self.wait.result.has_wide_result() { 8 } else { 4 };
+        TypedTaskValueLayout { bytes, alignment: bytes }
+    }
 }
 
 pub(crate) fn launch_operands(expr: &Expr) -> Option<(&Expr, &Expr)> {
@@ -507,6 +514,16 @@ pub fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bo
     if !signature(worker, kind) { return false; }
     let Ok(Some(body)) = executable_body(project, worker) else { return false };
     let parameter = &worker.params[0].0;
+    if kind.has_wide_result() {
+        // Only exact integer transport: one checked parameter or literal.
+        // Wider arithmetic/effects and detached frames are out of scope.
+        let [ret] = body.instructions.as_ref() else { return false; };
+        let Statement::Return(Some(value)) = &ret.op else { return false; };
+        return project.types.get(value.id as usize) == Some(&kind.value_type())
+            && matches!(project.resolutions.get(value.id as usize), Some(Res::None))
+            && (matches!(&value.kind, ExprKind::Int(_))
+                || matches!(&value.kind, ExprKind::Ident(name) if name == parameter));
+    }
     if kind == TypedTaskKind::Int64Capture {
         return checked_int64_capture_leaf(project, &body, parameter);
     }
