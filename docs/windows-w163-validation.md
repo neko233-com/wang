@@ -1,0 +1,7 @@
+# W163: opt-in private labels for ordinary Win64 GUI
+
+On Foshan, three targeted CLI tests passed. Default and opt-in builds used one tiny authored fixture and the ordinary local Win64 MSVC no-plugin GUI path. Both actual PE32+ files retained AMD64 GUI subsystem 2, entry point and imports/exports. Their COFFs differed at the eligible private symbol without changing the checked public names. Their ordinary app pack reports agreed after excluding only the documented optional retention field. The eight canonical files totaled 12,673 bytes.
+
+The two separately linked GUI executables then ran once each in independent source-free hidden Windows Jobs. Both returned the authored exit code 42, wrote nothing to stdout/stderr, closed both streams and left no active processes. The initial preflight stopped before launch at a startup environment read. Independent import and source inspection showed the diagnostic-only variable; the scoped headless verification subsequently bound the exact four imports and checked that the diagnostic variable was absent. The staged executable copies and empty scratch dirs were removed; the canonical files and evidence were kept.
+
+The option remains off by default. This does not widen VM, plugin, signed distribution, other targets, or formal platform acceptance. No broad regression or hosted CI was used.
