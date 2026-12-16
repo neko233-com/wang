@@ -973,7 +973,11 @@ impl<H: Host> Vm<H> {
     /// Start a fresh instrumented profile for subsequent calls and admissions.
     /// Already admitted worker jobs keep the profile they were given.
     pub fn enable_profiler(&mut self) {
-        self.profiler = Some(Profiler::with_tag(self.profiler_tag.clone()));
+        let profiler = Profiler::with_tag(self.profiler_tag.clone());
+        if let Some(sink) = &self.analysis {
+            sink.observe_profiler(&profiler);
+        }
+        self.profiler = Some(profiler);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -997,8 +1001,8 @@ impl<H: Host> Vm<H> {
     /// Attach a thread-safe analysis sink. Enables function profiling and
     /// publishes stack/heap snapshots while the program runs.
     pub fn attach_analysis(&mut self, sink: AnalysisSink) {
-        self.enable_profiler();
         self.analysis = Some(sink);
+        self.enable_profiler();
     }
 
     /// A handle shared with a file watcher. The watcher publishes a newly
