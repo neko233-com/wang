@@ -3145,12 +3145,24 @@ void wang_task_i32_fail(fs_u64 status_tag) {
 /* PE entry stub: call the generated `main` (argc, argv) and exit with its code. */
 extern fs_i32 main(fs_i32, char **);
 void mainCRTStartup(void) {
+    fs_i32 code = main(0, (char **)0);
+    char gate[8];
+    if (GetEnvironmentVariableA("WANG_AOT_MEMSTATS", gate, sizeof(gate)) > 0 &&
+        gate[0] == '1') {
+        fs_report_memstats();
+    }
+    ExitProcess((fs_u32)code);
+}
+
+/* Selected only by the verified typed root's Win64 FS self-linker. */
+void wang_typed_mainCRTStartup(void) {
     fs_typed_i32.startup_tid = GetCurrentThreadId();
     fs_i32 code = main(0, (char **)0);
     fs_heap_enter();
     unsigned typed_phase = fs_typed_i32.phase;
+    int owes_worker = fs_typed_i32.worker != 0;
     fs_heap_leave();
-    if (typed_phase != FS_I32_OFF && typed_phase != FS_I32_RETIRED) {
+    if (owes_worker || typed_phase != FS_I32_RETIRED) {
         wang_task_i32_fail(typed_phase == FS_I32_REFUSED ? FS_I32_ADMISSION : FS_I32_STATE);
     }
     char gate[8];

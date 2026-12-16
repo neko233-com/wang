@@ -5,6 +5,11 @@
  * 's' deliberately skips observe (expect E_TYPED_TASK_STATE + exit 1).
  */
 #define WANG_FREESTANDING 1
+/* Use /ENTRY:wang_typed_mainCRTStartup with link.exe, or select that same
+ * symbol explicitly in a custom PE linker. Ordinary startup must refuse. */
+#if defined(_MSC_VER)
+#pragma comment(linker, "/entry:wang_typed_mainCRTStartup")
+#endif
 #include "../../src/runtime.c"
 
 extern fs_bool ReadFile(fs_handle file, fs_ptr buffer, fs_dword size,
