@@ -68,28 +68,7 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-#[test]
-fn local_package_graph_keeps_transitive_names_separate_and_reports_consumed_locks() {
-    let owned = Owned(support::exclusive_temp_dir("local-package-graph"));
-    let root = &owned.0;
-    for path in DIRS { fs::create_dir(root.join(path)).unwrap(); }
-    package(root, "", "app",
-        "[dependencies]\nleft={path='vendor/left'}\nright={path='vendor/right'}\n",
-        "import left;\nimport right;\nfn main() { Io.Println(left.answer() + right.answer()); }\n");
-    for (dir, value) in [("left", 3), ("right", 9)] {
-        let local = format!("vendor/{dir}");
-        package(root, &local, dir, "[dependencies]\nleaf={path='leaf'}\n",
-            "import leaf;\npub fn answer() -> int32 { return leaf.value(); }\n");
-        package(root, &format!("{local}/leaf"), "same-leaf", "",
-            &format!("pub fn value() -> int32 {{ return {value}; }}\n"));
-    }
-    const TOP: &str = "version = 1\n";
-    const RIGHT: &str = "version = 1\n# independent local witness\n";
-    write(root, "wang.lock", TOP);
-    write(root, "vendor/right/leaf/wang.lock", RIGHT);
-    let original = snapshot(root);
-    assert_eq!(original.len(), FILES.len());
-
+fn query(root: &Path, tail: &str) -> windows_job::Capture {
     let mut envs = BTreeMap::<&str, OsString>::new();
     for key in ["SYSTEMROOT", "WINDIR"] {
         if let Some(value) = env::var_os(key) { envs.insert(key, value); }
@@ -116,12 +95,38 @@ fn local_package_graph_keeps_transitive_names_separate_and_reports_consumed_lock
         Ok(false)
     };
     let mut image = Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
-    image.tail = "package-graph . --json";
+    image.tail = tail;
     image.cwd = Some(root);
     image.environment = Some(&block);
     image.watch = Some(&mut watch);
     let out = image.capture(Some(Duration::from_secs(12))).unwrap();
     assert!(pid.is_some() && out.issues.is_empty(), "{:?}", out.issues);
+    out
+}
+
+#[test]
+fn local_package_graph_keeps_transitive_names_separate_and_reports_consumed_locks() {
+    let owned = Owned(support::exclusive_temp_dir("local-package-graph"));
+    let root = &owned.0;
+    for path in DIRS { fs::create_dir(root.join(path)).unwrap(); }
+    package(root, "", "app",
+        "[dependencies]\nleft={path='vendor/left'}\nright={path='vendor/right'}\n",
+        "import left;\nimport right;\nfn main() { Io.Println(left.answer() + right.answer()); }\n");
+    for (dir, value) in [("left", 3), ("right", 9)] {
+        let local = format!("vendor/{dir}");
+        package(root, &local, dir, "[dependencies]\nleaf={path='leaf'}\n",
+            "import leaf;\npub fn answer() -> int32 { return leaf.value(); }\n");
+        package(root, &format!("{local}/leaf"), "same-leaf", "",
+            &format!("pub fn value() -> int32 {{ return {value}; }}\n"));
+    }
+    const TOP: &str = "version = 1\n";
+    const RIGHT: &str = "version = 1\n# independent local witness\n";
+    write(root, "wang.lock", TOP);
+    write(root, "vendor/right/leaf/wang.lock", RIGHT);
+    let original = snapshot(root);
+    assert_eq!(original.len(), FILES.len());
+
+    let out = query(root, "package-graph . --json");
     assert_eq!(out.status.and_then(|s| s.code()), Some(0));
     assert!(out.stderr.is_empty(), "{:?}", out.stderr);
     assert_eq!(snapshot(root), original);
@@ -153,4 +158,59 @@ fn local_package_graph_keeps_transitive_names_separate_and_reports_consumed_lock
         }
     });
     assert_eq!(got, expected);
+}
+
+#[test]
+fn package_graph_declarations_distinguish_selection_without_resolving_unused_inputs() {
+    let owned = Owned(support::exclusive_temp_dir("local-package-declarations"));
+    let root = &owned.0;
+    for path in DIRS { fs::create_dir(root.join(path)).unwrap(); }
+    package(root, "", "app", "\
+        [dependencies]\n\
+        binary={path='missing-shadow'}\n\
+        dormant={git='file:///not-a-resolved-origin',branch='unread-ref'}\n\
+        left={path='vendor/left'}\n\
+        missing={path='never-opened'}\n\
+        'unsafe/key'={path='missing-private'}\n",
+        "import left as chosen;\nimport binary;\nfn main() { Io.Println(chosen.answer()); }\n");
+    package(root, "vendor/left", "left", "", "pub fn answer() -> int32 { return 3; }\n");
+    let before = snapshot(root);
+
+    let ordinary = query(root, "package-graph . --json");
+    assert_eq!(ordinary.status.and_then(|s| s.code()), Some(0), "{:?}", ordinary.stderr);
+    assert!(ordinary.stderr.is_empty(), "{:?}", ordinary.stderr);
+    let ordinary: Value = serde_json::from_slice(&ordinary.stdout).unwrap();
+    assert_eq!(ordinary["format"], "wang-package-graph/1");
+    assert!(ordinary["graph"]["packages"][0].get("declarations").is_none());
+
+    let projected = query(root, "package-graph . --declarations --json");
+    assert_eq!(projected.status.and_then(|s| s.code()), Some(0), "{:?}", projected.stderr);
+    assert!(projected.stderr.is_empty(), "{:?}", projected.stderr);
+    let raw = std::str::from_utf8(&projected.stdout).unwrap();
+    assert_eq!(raw.lines().count(), 1);
+    for concealed in ["file://", "unread-ref", "missing-shadow", "never-opened", "unsafe/key", "missing-private"] {
+        assert!(!raw.contains(concealed), "leaked {concealed}: {raw}");
+    }
+    let mut projected: Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(projected["format"], "wang-package-graph/declarations-1");
+    assert_eq!(projected["graph"]["packages"][0]["declarations"], json!([
+        {"name":"binary","source":"path","selected":false},
+        {"name":"dormant","source":"git","selected":false},
+        {"name":"left","source":"path","selected":true},
+        {"name":"missing","source":"path","selected":false},
+        {"name":null,"source":"path","selected":false}
+    ]));
+    assert_eq!(projected["graph"]["packages"][1]["declarations"], json!([]));
+    for row in projected["graph"]["packages"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("declarations");
+    }
+    projected["format"] = json!("wang-package-graph/1");
+    assert_eq!(projected, ordinary, "declaration mode does not change checked edges or IDs");
+
+    let conflict = query(root, "package-graph . --portable --declarations --json");
+    assert_eq!(conflict.status.and_then(|s| s.code()), Some(2), "{:?}", conflict.stderr);
+    assert!(conflict.stdout.is_empty(), "{:?}", conflict.stdout);
+    let diagnostic = std::str::from_utf8(&conflict.stderr).unwrap();
+    assert!(diagnostic.contains("--portable") && diagnostic.contains("--declarations"), "{diagnostic}");
+    assert_eq!(snapshot(root), before);
 }
