@@ -114,3 +114,31 @@ fn readonly_scalar_metadata_cannot_hide_an_erased_raw_view() {
     expect_output(&synchronous, "92\n");
     expect_output(&format!("{body}\n{copy}"), "68\n");
 }
+
+#[test]
+fn readonly_signed_neg_literal_metadata_preserves_raw_view_proof() {
+    let body = BODY.replace(
+        "class Packet { readonly data: any; }",
+        "class Packet { readonly data: any; readonly tag: int32; }",
+    );
+    for tag in ["-1", "-2147483648"] {
+        let raw = RAW.replace("data: forward(view(b))",
+            &format!("tag: {tag}, data: forward(view(b))"));
+        let copy = COPY.replace("data: forward(copy(b))",
+            &format!("tag: {tag}, data: forward(copy(b))"));
+        let source = format!("{body}\n{raw}");
+        let errors = checked(&source).expect_err("checked signed metadata cannot mask the raw view");
+        let [diagnostic] = errors.as_slice() else { panic!("{errors:?}"); };
+        assert_eq!(diagnostic.code.as_deref(), Some("E_VIEW_ASYNC"), "{errors:?}");
+        let file = diagnostic.file.as_ref().unwrap();
+        let span = diagnostic.span.unwrap();
+        assert_eq!(&file.text[span.start as usize..span.end as usize], "offer(b)");
+        expect_output(&format!("{body}\n{copy}"), "68\n");
+    }
+
+    // The same raw view remains valid in the synchronous control.
+    let raw = RAW.replace("data: forward(view(b))", "tag: -2147483648, data: forward(view(b))");
+    let synchronous = format!("{body}\n{raw}").replace("async fn inspect", "fn inspect")
+        .replace("await step", "step");
+    expect_output(&synchronous, "92\n");
+}
