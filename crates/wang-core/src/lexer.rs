@@ -281,36 +281,18 @@ impl Lexer {
                 continue;
             }
             if ch == '/' {
-                if self.peek_next_byte() == Some(b'/') {
-                    while self.pos < self.end && self.peek() != Some('\n') {
-                        self.bump();
+                match self.peek_next_byte() {
+                    Some(b'/') => {
+                        self.skip_line_comment();
+                        continue;
                     }
-                    continue;
-                }
-                if self.peek_next_byte() == Some(b'*') {
-                    self.bump();
-                    self.bump();
-                    let mut depth = 1;
-                    while self.pos < self.end {
-                        if self.peek() == Some('/') && self.peek_next_byte() == Some(b'*') {
-                            self.bump();
-                            self.bump();
-                            depth += 1;
-                        } else if self.peek() == Some('*') && self.peek_next_byte() == Some(b'/') {
-                            self.bump();
-                            self.bump();
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        } else {
-                            self.bump();
+                    Some(b'*') => {
+                        if !self.skip_block_comment() {
+                            self.error(self.span(start), "unterminated block comment");
                         }
+                        continue;
                     }
-                    if depth != 0 {
-                        self.error(self.span(start), "unterminated block comment");
-                    }
-                    continue;
+                    _ => {}
                 }
             }
             if ch.is_ascii_digit() {
@@ -343,28 +325,14 @@ impl Lexer {
             self.lex_bytes_string(start);
             return;
         }
-        if rest.starts_with("r\"") {
-            self.bump();
-            self.lex_raw_string(start, 0);
+        if let Some(hashes) = Self::raw_hashes(rest) {
+            for _ in 0..=hashes {
+                self.bump();
+            }
+            self.lex_raw_string(start, hashes);
             return;
         }
-        if rest.starts_with("r#") {
-            let hashes = rest[1..].bytes().take_while(|b| *b == b'#').count();
-            if rest.as_bytes().get(1 + hashes) == Some(&b'"') {
-                for _ in 0..=hashes {
-                    self.bump();
-                }
-                self.lex_raw_string(start, hashes);
-                return;
-            }
-        }
-        while let Some(c) = self.peek() {
-            if c == '_' || c.is_alphanumeric() {
-                self.bump();
-            } else {
-                break;
-            }
-        }
+        self.skip_ident();
         let text = self.slice(start, self.pos);
         let kind = match text {
             "fn" => TokenKind::Fn,
@@ -544,31 +512,138 @@ impl Lexer {
     fn lex_raw_string(&mut self, start: usize, hashes: usize) {
         self.bump(); // opening quote
         let text_start = self.pos;
-        let terminator = format!("\"{}", "#".repeat(hashes));
-        loop {
-            if self.tail(self.pos).starts_with(&terminator) {
-                let text = self.slice(text_start, self.pos).to_string();
-                for _ in 0..terminator.len() {
-                    self.bump();
-                }
-                self.push(TokenKind::Str(vec![StrPart::Text(text)]), start);
-                return;
-            }
-            match self.peek() {
-                Some(_) => {
-                    self.bump();
-                }
-                None => {
-                    self.error(
-                        Span::new(self.abs(start), self.abs(self.pos)),
-                        "unterminated raw string literal",
-                    );
-                    let text = self.slice(text_start, self.pos).to_string();
-                    self.push(TokenKind::Str(vec![StrPart::Text(text)]), start);
-                    return;
+        let (text_end, closed) = self.skip_raw_body(hashes);
+        if !closed {
+            self.error(self.span(start), "unterminated raw string literal");
+        }
+        let text = self.slice(text_start, text_end).to_string();
+        self.push(TokenKind::Str(vec![StrPart::Text(text)]), start);
+    }
+
+    fn raw_hashes(tail: &str) -> Option<usize> {
+        let tail = tail.strip_prefix('r')?;
+        let hashes = tail.bytes().take_while(|&b| b == b'#').count();
+        (tail.as_bytes().get(hashes) == Some(&b'"')).then_some(hashes)
+    }
+
+    // The opening quote has already been consumed. Return the text end,
+    // excluding the closing delimiter when present.
+    fn skip_raw_body(&mut self, hashes: usize) -> (usize, bool) {
+        while let Some(c) = self.peek() {
+            let at = self.pos;
+            self.bump();
+            if c == '"' {
+                let tail = self.tail(self.pos).as_bytes();
+                if tail.get(..hashes).is_some_and(|prefix| prefix.iter().all(|&b| b == b'#')) {
+                    self.pos += hashes;
+                    return (at, true);
                 }
             }
         }
+        (self.pos, false)
+    }
+
+    fn skip_ident(&mut self) {
+        while self.peek().is_some_and(|c| c == '_' || c.is_alphanumeric()) {
+            self.bump();
+        }
+    }
+
+    fn skip_line_comment(&mut self) {
+        while self.peek().is_some_and(|c| c != '\n') {
+            self.bump();
+        }
+    }
+
+    fn skip_block_comment(&mut self) -> bool {
+        self.bump(); // /
+        self.bump(); // *
+        let mut depth = 1usize;
+        while let Some(c) = self.bump() {
+            match (c, self.peek_byte()) {
+                ('/', Some(b'*')) => {
+                    self.bump();
+                    depth += 1;
+                }
+                ('*', Some(b'/')) => {
+                    self.bump();
+                    depth -= 1;
+                    if depth == 0 {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    // This is only a range finder. The ranged lexer/parser still provide
+    // token validation, expression diagnostics and expression-depth checks.
+    fn interpolation_end(&mut self) -> Option<usize> {
+        enum Frame {
+            Expr(usize),
+            String { interpolated: bool },
+        }
+        let mut frames = vec![Frame::Expr(0)];
+        while let Some(c) = self.peek() {
+            match frames.last_mut()? {
+                Frame::Expr(depth) => match (c, self.peek_next_byte()) {
+                    ('}', _) if *depth == 0 => {
+                        frames.pop();
+                        if frames.is_empty() {
+                            return Some(self.pos);
+                        }
+                        self.bump();
+                    }
+                    ('}', _) => {
+                        *depth -= 1;
+                        self.bump();
+                    }
+                    ('{', _) => {
+                        *depth += 1;
+                        self.bump();
+                    }
+                    ('/', Some(b'/')) => self.skip_line_comment(),
+                    ('/', Some(b'*')) => {
+                        if !self.skip_block_comment() {
+                            return None;
+                        }
+                    }
+                    ('"', _) | ('b', Some(b'"')) => {
+                        if c == 'b' {
+                            self.bump();
+                        }
+                        self.bump();
+                        frames.push(Frame::String { interpolated: c != 'b' });
+                    }
+                    ('r', _) => {
+                        if let Some(hashes) = Self::raw_hashes(self.tail(self.pos)) {
+                            for _ in 0..hashes + 2 {
+                                self.bump();
+                            }
+                            if !self.skip_raw_body(hashes).1 {
+                                return None;
+                            }
+                        } else {
+                            self.skip_ident();
+                        }
+                    }
+                    (c, _) if c == '_' || c.is_alphabetic() => self.skip_ident(),
+                    _ => { self.bump(); }
+                },
+                Frame::String { interpolated } => {
+                    self.bump();
+                    match c {
+                        '\\' => { self.bump(); }
+                        '"' => { frames.pop(); }
+                        '{' if *interpolated => frames.push(Frame::Expr(0)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Called on the backslash in either literal mode. Only a trailing
@@ -646,57 +721,16 @@ impl Lexer {
                     }
                     self.bump();
                     let expr_start = self.pos;
-                    let mut depth = 1usize;
-                    let mut in_string = false;
-                    let mut escaped = false;
-                    while let Some(c) = self.peek() {
-                        if in_string {
-                            if escaped {
-                                escaped = false;
-                            } else if c == '\\' {
-                                escaped = true;
-                            } else if c == '"' {
-                                in_string = false;
-                            }
-                            self.bump();
-                            continue;
+                    if let Some(expr_end) = self.interpolation_end() {
+                        let raw = self.slice(expr_start, expr_end).trim().to_string();
+                        let span = Span::new(self.abs(expr_start), self.abs(expr_end));
+                        if raw.is_empty() {
+                            self.error(span, "empty interpolation expression");
+                        } else {
+                            parts.push(StrPart::Expr(raw, span));
                         }
-                        match c {
-                            '"' => {
-                                in_string = true;
-                                self.bump();
-                            }
-                            '{' => {
-                                depth += 1;
-                                self.bump();
-                            }
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    let expr_end = self.pos;
-                                    let raw = self.slice(expr_start, expr_end).trim().to_string();
-                                    if raw.is_empty() {
-                                        self.error(
-                                            Span::new(self.abs(expr_start), self.abs(expr_end)),
-                                            "empty interpolation expression",
-                                        );
-                                    } else {
-                                        parts.push(StrPart::Expr(
-                                            raw,
-                                            Span::new(self.abs(expr_start), self.abs(expr_end)),
-                                        ));
-                                    }
-                                    self.bump();
-                                    break;
-                                }
-                                self.bump();
-                            }
-                            _ => {
-                                self.bump();
-                            }
-                        }
-                    }
-                    if depth != 0 {
+                        self.bump();
+                    } else {
                         self.error(
                             Span::new(self.abs(start), self.abs(self.pos)),
                             "unterminated interpolation expression",
