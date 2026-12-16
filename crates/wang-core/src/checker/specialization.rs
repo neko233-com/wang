@@ -263,17 +263,54 @@ fn is_closed_integer_add(f: &FnDef, slots: &TemplateSlots, body: &Block) -> bool
         if a != b && ((l == a && r == b) || (l == b && r == a)))
 }
 
+// Translate the callee's slot ordinals into intact caller slot identities.
+// Fixed inputs and repeated slots admit equality only, never coercion.
+fn qualified_forwarded_result(slots: &TemplateSlots, target: &FnDef, actual: &[Type]) -> Option<Type> {
+    let TemplateResult::Slot(result) = slots.result else { return None };
+    if actual.len() != target.params.len() {
+        return None;
+    }
+    let mut bindings: Vec<Option<&Type>> = vec![None; target.type_params.len()];
+    for ((actual, (_, fixed)), slot) in actual.iter().zip(&target.params).zip(&slots.params) {
+        if let Some(ordinal) = slot {
+            if !matches!(actual, Type::GenericSlot { .. }) {
+                return None;
+            }
+            let bound = bindings.get_mut(*ordinal)?;
+            if matches!(*bound, Some(prior) if prior != actual) {
+                return None;
+            }
+            *bound = Some(actual);
+        } else if actual != fixed {
+            return None;
+        }
+    }
+    bindings.get(result).copied().flatten().cloned()
+}
+
 fn forwarding_target(checker: &Checker, caller: &FnDef, callee: &Expr, args: &[Expr]) -> Option<String> {
     let ExprKind::Ident(name) = &callee.kind else { return None };
-    if caller.has_qualified_generic_slots()
-        || caller.type_params.len() != 1 || method_owner(caller).is_some()
-        || caller.params.iter().any(|(param, _)| param == name)
-    {
+    if method_owner(caller).is_some() || caller.params.iter().any(|(param, _)| param == name) {
         return None;
     }
     let key = format!("m{}::{name}", caller.module);
     let target = checker.functions.get(&key)?;
-    if !target.is_specialization_template() || target.has_qualified_generic_slots()
+    if caller.has_qualified_generic_slots() && target.has_qualified_generic_slots() {
+        if method_owner(target).is_some() || declaration_problem(target, None).is_some() {
+            return None;
+        }
+        let slots = TemplateSlots::qualified(target)?;
+        let actual = args.iter().map(|arg| {
+            let ExprKind::Ident(name) = &arg.kind else { return None };
+            caller.params.iter().find(|(param, _)| param == name).map(|(_, ty)| ty.clone())
+        }).collect::<Option<Vec<_>>>()?;
+        return (qualified_forwarded_result(&slots, target, &actual).as_ref() == Some(&caller.ret))
+            .then_some(key);
+    }
+
+    // Marked single-slot composition retains its independent certificate.
+    if caller.has_qualified_generic_slots() || caller.type_params.len() != 1
+        || !target.is_specialization_template() || target.has_qualified_generic_slots()
         || target.type_params.len() != 1
         || method_owner(target).is_some()
         || args.len() != target.params.len()
@@ -458,7 +495,7 @@ impl Checker {
                 )));
             } else {
                 failures.push((f.module, f.span, "E_GENERIC_DECL",
-                    "checked generic bodies must return a parameter of the declared result slot or use a supported closed operation; forwarding requires marked single-type functions".to_owned()));
+                    "checked generic bodies must return a parameter of the declared result slot or use a supported closed operation; forwarding must preserve the exact declared result slot and input roles".to_owned()));
             }
         }
         for key in graph.keys() {
@@ -496,9 +533,22 @@ impl Checker {
             // Only the certified forwarding edge can reach here. Check the
             // source template for diagnostics, but don't generate an erased
             // fallback body; only concrete clones are execution targets.
-            self.check_call_args(template, args, span);
+            let result = if template.has_qualified_generic_slots() {
+                let actual = args.iter().map(|arg| self.check_expr(arg, None)).collect::<Vec<_>>();
+                let Some(result) = qualified_forwarded_result(&slots, template, &actual)
+                    .filter(|result| result == &self.current_ret)
+                else {
+                    self.error_code(self.current_module, span, "E_GENERIC_SLOT",
+                        "checked forwarding must preserve the caller's declared result slot");
+                    return Type::Error;
+                };
+                result
+            } else {
+                self.check_call_args(template, args, span);
+                template.ret.clone()
+            };
             self.set_res(call, direct_resolution(template.module, template.name.clone()));
-            return template.ret.clone();
+            return result;
         }
         if template.params.len() != args.len() {
             self.error_code(self.current_module, span, "E_GENERIC_INFERENCE", format!(

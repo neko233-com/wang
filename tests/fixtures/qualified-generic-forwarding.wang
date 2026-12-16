@@ -1,0 +1,19 @@
+fn pick<X,Y>(value:X, flag:bool, side:Y, alternative:X)->X {
+    if (flag) { return value; }
+    return alternative;
+}
+
+fn route<A,B>(side:A, value:B, flag:bool, alternative:B)->B {
+    return pick(value, flag, side, alternative);
+}
+
+fn note(n:int32)->int32 {
+    Io.Println(n);
+    return n;
+}
+
+fn main() {
+    Io.Println(route("side", note(21), true, note(37)));
+    Io.Println(route("side", 21, false, 37));
+    Io.Println(route(0, "first", false, "second"));
+}

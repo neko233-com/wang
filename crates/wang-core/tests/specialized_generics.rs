@@ -532,3 +532,103 @@ fn contextual_floats_do_not_coerce_typed_values_or_integer_literals() {
             let i:int32=1; same({args}); }}"), "E_GENERIC_INFERENCE");
     }
 }
+
+
+#[test]
+fn qualified_forwarding_maps_permuted_and_repeated_slots_to_concrete_calls() {
+    let project = check(include_str!("../../../tests/fixtures/qualified-generic-forwarding.wang")).unwrap();
+    let returned = |key: &str| {
+        let Stmt::Return { value: Some(value), .. } =
+            &project.functions[key].body.as_ref().unwrap().stmts[0]
+        else { panic!("forwarding must remain a direct return"); };
+        value
+    };
+    let template = returned("m0::route");
+    assert_eq!(
+        project.types[template.id as usize],
+        Type::GenericSlot { declaration: "m0::route".into(), ordinal: 1 }
+    );
+    let Type::GenericSlot { declaration, ordinal } = &project.functions["m0::pick"].ret else {
+        panic!("callee must retain its own symbolic result slot");
+    };
+    assert_eq!((declaration.as_str(), *ordinal), ("m0::pick", 0));
+
+    let mut routes = 0;
+    let mut picks = 0;
+    for f in project.functions.values() {
+        let Some(instance) = f.generic_instance.as_ref() else { continue; };
+        if instance.template == "m0::pick" {
+            picks += 1;
+        } else if instance.template == "m0::route" {
+            routes += 1;
+            let result = returned(&f.key);
+            let Res::Fn { module, name, .. } = &project.resolutions[result.id as usize] else {
+                panic!("concrete forwarding must be resolved directly");
+            };
+            let callee = &project.functions[&format!("m{module}::{name}")];
+            assert!(callee.type_params.is_empty());
+            let callee_instance = callee.generic_instance.as_ref().expect("concrete callee proof");
+            assert_eq!(callee_instance.template, "m0::pick");
+            assert_eq!(callee_instance.concrete_types, [
+                instance.concrete_types[1].clone(), instance.concrete_types[0].clone()
+            ]);
+            assert_eq!(callee.params[0].1, callee.params[3].1);
+            assert_eq!(callee.ret, f.ret);
+            assert_eq!(project.types[result.id as usize], f.ret);
+            assert_ne!(result.id, template.id);
+        } else {
+            panic!("unexpected concrete template: {}", instance.template);
+        }
+    }
+    assert_eq!((routes, picks), (2, 2), "repeat calls reuse both concrete keys");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "21\n37\n21\n37\nsecond\n");
+}
+
+#[test]
+fn qualified_forwarding_refuses_misbound_slots_mixed_domains_and_cycles() {
+    let pick = "fn pick<X,Y>(x:X,y:Y,other:X)->X { return other; }";
+    for (source, marker) in [
+        (format!("{pick} fn wrong<A,B>(x:A,y:B)->B {{ return pick(x,y,x); }} fn main() {{ wrong(1,2); }}"), "exact declared result slot"),
+        (format!("{pick} fn wrong<A,B>(x:A,y:B)->A {{ return pick(x,y,y); }} fn main() {{ wrong(1,2); }}"), "input roles"),
+        ("fn fixed<X>(v:X,flag:bool)->X { return v; } fn wrong<X>(v:X,n:int32)->X { return fixed(v,n); }".into(), "input roles"),
+        ("@Specialize fn target<X>(v:X)->X { return v; } fn wrong<Y>(v:Y)->Y { return target(v); }".into(), "input roles"),
+        ("fn target<X>(v:X)->X { return v; } @Specialize fn wrong<Y>(v:Y)->Y { return target(v); }".into(), "input roles"),
+        ("fn plus<X>(a:X,b:X)->X { return a + b; } fn wrong<Y>(a:Y,b:Y)->Y { return plus(a,b); }".into(), "integer-only"),
+        ("fn a<T>(x:T)->T { return b(x); } fn b<U>(x:U)->U { return a(x); }".into(), "cycle"),
+    ] {
+        let diagnostics = check(&source).unwrap_err();
+        assert!(diagnostics.iter().any(|diag| {
+            diag.code.as_deref() == Some("E_GENERIC_DECL") && diag.message.contains(marker)
+        }), "{source}: {diagnostics:?}");
+    }
+
+    let chain = |hops| {
+        let mut source = String::new();
+        for n in 0..hops {
+            source.push_str(&format!("fn f{n}<T>(x:T)->T {{ return f{}(x); }} ", n + 1));
+        }
+        source.push_str(&format!("fn f{hops}<T>(x:T)->T {{ return x; }} fn main() {{ f0(true); }}"));
+        source
+    };
+    assert!(check(&chain(16)).is_ok());
+    rejects(&chain(17), "E_GENERIC_BUDGET");
+
+    let diagnostics = build_sources("main.wang", &[
+        ("main.wang".into(), r#"import "lib.wang" as lib;
+            fn wrong<T>(value:T)->T { return lib.target(value); }"#.into()),
+        ("lib.wang".into(), "pub fn target<T>(value:T)->T { return value; }".into()),
+    ]).unwrap_err();
+    assert!(diagnostics.iter().any(|diag| diag.code.as_deref() == Some("E_GENERIC_DECL")
+        && diag.message.contains("input roles")), "{diagnostics:?}");
+
+    let mut decls = String::from("fn leaf<T>(x:T)->T { return x; } fn route<T>(x:T)->T { return leaf(x); } ");
+    let mut calls = String::new();
+    for n in 0..SCALAR_INSTANCE_LIMIT - 1 {
+        decls.push_str(&format!("fn used{n}<T>(x:T)->T {{ return x; }} "));
+        calls.push_str(&format!("used{n}(true); "));
+    }
+    rejects(&format!("{decls} fn main() {{ {calls} route(true); }}"), "E_GENERIC_BUDGET");
+}
