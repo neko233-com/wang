@@ -1,0 +1,34 @@
+var order: int32 = 0;
+
+fn cut(digit: int32, position: int32) -> int32 {
+    order = order * 10 + digit;
+    return position;
+}
+
+fn bound(digit: int32, position: int64) -> int64 {
+    order = order * 10 + digit;
+    return position;
+}
+
+fn edit(var view: memview) -> int32 {
+    if (view.Len() == 0) {
+        return 0;
+    }
+    view.Set(0, 91);
+    return view[0];
+}
+
+fn main() {
+    let original = b"ABCDE";
+    let source_alias = original.View();
+    let saved = original.Slice(cut(1, 1), cut(2, 4));
+    Io.Println(order);
+    Io.Println(Bytes.WithWriteWindow(saved, bound(3, 0), bound(4, 2), edit));
+    Io.Println(order);
+    Io.Println(saved[0]);
+    Io.Println(original[1]);
+    Io.Println(source_alias[1]);
+    let empty = original.Slice(5, 5);
+    Io.Println(Bytes.WithWriteWindow(empty, 0, 0, edit));
+    Io.Println(empty.Len());
+}
