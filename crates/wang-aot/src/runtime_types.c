@@ -2763,6 +2763,31 @@ static double t_f64_text_failure(void) {
     return 0.0; /* The native test wrapper may return after latching failure. */
 }
 
+/* Decimal order is the exponent of the first nonzero significant digit.
+ * The near-overflow order 308 and near-zero order -324 are not decided
+ * by order alone. The caller gives magnitudes so subtraction cannot
+ * overflow, even when an explicit exponent cancels mantissa position. */
+static int t_f64_extreme_order(uint64_t position, int position_negative,
+                               uint64_t exponent, int exponent_negative) {
+    if (position_negative == exponent_negative) {
+        const uint64_t edge = exponent_negative ? 325 : 309;
+        if (exponent >= edge || position >= edge - exponent)
+            return exponent_negative ? -1 : 1;
+        return 0;
+    }
+
+    if (exponent >= position) {
+        const uint64_t edge = exponent_negative ? 325 : 309;
+        if (exponent - position >= edge)
+            return exponent_negative ? -1 : 1;
+    } else {
+        const uint64_t edge = position_negative ? 325 : 309;
+        if (position - exponent >= edge)
+            return position_negative ? -1 : 1;
+    }
+    return 0;
+}
+
 double wang_str_to_f64(int64_t h) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
     if (s == 0 || s->data == 0) {
@@ -2791,16 +2816,24 @@ double wang_str_to_f64(int64_t h) {
     }
 
     double whole = 0.0;
+    int64_t first_whole = -1;
     while (i < len && s->data[i] >= '0' && s->data[i] <= '9') {
+        if (first_whole < 0 && s->data[i] != '0') first_whole = i;
         whole = whole * 10.0 + (s->data[i] - '0');
         ++i;
     }
     int saw_digit = i != begin;
+    uint64_t position = first_whole < 0 ? 0 : (uint64_t)(i - first_whole - 1);
+    int64_t first_fractional = -1;
     double frac = 0.0;
     double scale = 10.0;
     if (i < len && s->data[i] == '.') {
         const int64_t fractional_begin = ++i;
         while (i < len && s->data[i] >= '0' && s->data[i] <= '9') {
+            if (first_whole < 0 && first_fractional < 0 && s->data[i] != '0') {
+                first_fractional = i;
+                position = (uint64_t)(i - fractional_begin) + 1;
+            }
             frac += (s->data[i] - '0') / scale;
             scale *= 10.0;
             ++i;
@@ -2813,10 +2846,38 @@ double wang_str_to_f64(int64_t h) {
     if (i < len) {
         if (s->data[i] != 'e' && s->data[i] != 'E') return t_f64_text_failure();
         int64_t j = i + 1;
-        if (j < len && (s->data[j] == '-' || s->data[j] == '+')) ++j;
+        int exponent_negative = 0;
+        if (j < len && (s->data[j] == '-' || s->data[j] == '+')) {
+            exponent_negative = s->data[j] == '-';
+            ++j;
+        }
         const int64_t digits_begin = j;
-        while (j < len && s->data[j] >= '0' && s->data[j] <= '9') ++j;
+        // s->len <= INT64_MAX, so the cap fits in uint64_t. Even the
+        // largest possible opposing position leaves a magnitude of 325
+        // at this cap. Keep validating every digit after saturation.
+        const uint64_t cap = (uint64_t)s->len + 325;
+        uint64_t exponent = 0;
+        while (j < len && s->data[j] >= '0' && s->data[j] <= '9') {
+            const uint64_t digit = (uint64_t)(s->data[j] - '0');
+            if (exponent > (cap - digit) / 10)
+                exponent = cap;
+            else
+                exponent = exponent * 10 + digit;
+            ++j;
+        }
         if (j == digits_begin || j != len) return t_f64_text_failure();
+
+        int extreme = first_whole < 0 && first_fractional < 0 ? -1 :
+            t_f64_extreme_order(position, first_whole < 0, exponent, exponent_negative);
+        if (extreme != 0) {
+            // Order >= 309 is above binary64's overflow midpoint.
+            // Order <= -325 is below 1e-324, itself below half the
+            // least subnormal. Use exact bits, including signed zero.
+            union { uint64_t bits; double value; } decoded;
+            decoded.bits = ((uint64_t)neg << 63) |
+                (extreme > 0 ? 0x7ff0000000000000ULL : 0ULL);
+            return decoded.value;
+        }
     }
 
     // Only after the entire token is known valid. Outside the numeric

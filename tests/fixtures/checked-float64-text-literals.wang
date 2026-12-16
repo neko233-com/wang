@@ -28,9 +28,9 @@ fn main() {
     Io.Println(Math.Float64ToBits(observed_parse("+inf", 120)) == pos_infinity);
     let nan = observed_parse("+nAn", 130);
     Io.Println(nan != nan);
-    // Syntax controls only: VM range results and legacy native fallback can differ.
-    Io.Println(observed_parse("1e309", 140) > 0.0);
-    Io.Println(observed_parse("-1e-325", 150) <= 0.0);
+    // Dynamic extreme exponent classification uses exact signed binary64 bits.
+    Io.Println(Math.Float64ToBits(observed_parse("1e309", 140)) == pos_infinity);
+    Io.Println(Math.Float64ToBits(observed_parse("-1e-325", 150)) == sign);
 
     // Dynamic plain decimals must divide once, not sum rounded fractions.
     let positive: uint64 = 4598895795485655695;
@@ -43,4 +43,17 @@ fn main() {
     Io.Println(Math.Float64ToBits(observed_parse("-0.000", 190)) == sign);
     Io.Println(Math.Float64ToBits(observed_parse("9007199254740992", 200)) == exact_limit);
     Io.Println(Math.Float64ToBits(observed_parse(".000000000000001", 210)) == last_shift);
+
+    let unsigned_zero: uint64 = 0;
+    Io.Println(Math.Float64ToBits(observed_parse("-00012.0e308", 220)) == neg_infinity);
+    Io.Println(Math.Float64ToBits(observed_parse("+.01e-323", 230)) == unsigned_zero);
+    Io.Println(Math.Float64ToBits(observed_parse("-2e-99999999999999999999999", 240)) == sign);
+    Io.Println(Math.Float64ToBits(observed_parse("+2e+99999999999999999999999", 250)) == pos_infinity);
+    Io.Println(Math.Float64ToBits(observed_parse("-0e+99999999999999999999999", 260)) == sign);
+    // The order alone must not clamp these two boundary orders.
+    let near_overflow = observed_parse("0.01e310", 270);
+    Io.Println(near_overflow > 0.0 && Math.Float64ToBits(near_overflow) != pos_infinity);
+    Io.Println(observed_parse("9e-324", 280) > 0.0);
+    // A large exponent entirely cancels the position of the first nonzero.
+    Io.Println(observed_parse("0.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e000000000000000000000310", 290) == 1.0);
 }
