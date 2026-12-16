@@ -1,5 +1,8 @@
 use super::*;
 use std::time::{Duration, Instant};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
 
 /// Wang's worker ID distinguishes worker roles, but every untagged
 /// Rust thread starts with ID 1. The checked grant additionally binds
@@ -22,6 +25,128 @@ pub(crate) fn has_root_role() -> bool { thread_id() == 1 }
 pub(crate) struct Observer {
     slot: Arc<TaskSlot>,
     owner: RootThread,
+    retirement: Option<Arc<Retirement>>,
+}
+
+type TypedPacket = Result<i32, &'static str>;
+
+fn scope_open(slot: &TaskSlot) -> bool {
+    slot.scope_close.as_ref().and_then(std::sync::Weak::upgrade)
+        .is_some_and(|closed| !closed.load(Ordering::SeqCst))
+}
+
+#[derive(Default)]
+struct RetirementState {
+    packet: Option<TypedPacket>,
+    waker: Option<Waker>,
+}
+
+#[derive(Default)]
+struct Retirement {
+    state: Mutex<RetirementState>,
+    ready: Condvar,
+}
+
+/// Unique to the normal typed worker offer. The result is recovered from
+/// the original slot, which no longer has a usable numeric index.
+pub(crate) struct RetirementProducer {
+    slot: Arc<TaskSlot>,
+    retirement: Arc<Retirement>,
+}
+
+impl RetirementProducer {
+    // Called after the actual accepted worker counters and body retire.
+    pub(crate) fn after_worker_retired(self) {
+        let packet = self.slot.state.lock().map_err(|_| "E_TYPED_TASK_STATE")
+            .and_then(|state| match (state.terminal, state.return_value) {
+                (Some(TaskOutcome::Completed), Some(TaskValue::I32(n))) => Ok(n),
+                (Some(TaskOutcome::Failed), None) => Err("E_TYPED_TASK_FAILED"),
+                (Some(TaskOutcome::Cancelled), None) => Err("E_TYPED_TASK_CANCELLED"),
+                _ => Err("E_TYPED_TASK_STATE"),
+            });
+        let waker = {
+            let mut state = self.retirement.state.lock().expect("typed retirement");
+            state.packet = Some(packet);
+            state.waker.take()
+        };
+        self.retirement.ready.notify_one();
+        if let Some(waker) = waker {
+            // Scheduling consumes a wake outside task, ledger and packet
+            // gates. A callback panic cannot alter or replay the result.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()));
+        }
+    }
+}
+
+/// Consumed exact observer; no VM stack, caller context or worker authority.
+pub(crate) struct CompletionSubscription {
+    slot: Arc<TaskSlot>,
+    retirement: Arc<Retirement>,
+    consumed: bool,
+}
+
+impl CompletionSubscription {
+    fn wait_on_root(self, budget: Duration) -> TypedPacket {
+        let start = Instant::now();
+        let mut state = self.retirement.state.lock().map_err(|_| "E_TYPED_TASK_STATE")?;
+        loop {
+            if !scope_open(&self.slot) {
+                return Err("E_TYPED_TASK_OWNER");
+            }
+            if let Some(packet) = state.packet.take() {
+                return packet;
+            }
+            let left = budget.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                // Do not change a terminal slot whose worker is retiring.
+                drop(state);
+                let slot = self.slot.state.lock().map_err(|_| "E_TYPED_TASK_STATE")?;
+                if let Some(cancel) = &slot.active_cancel {
+                    cancel.requested.store(true, Ordering::SeqCst);
+                }
+                return Err("E_TYPED_TASK_TIMEOUT");
+            }
+            state = self.retirement.ready.wait_timeout(state, left)
+                .map_err(|_| "E_TYPED_TASK_STATE")?.0;
+        }
+    }
+}
+
+impl Future for CompletionSubscription {
+    type Output = Result<i32, &'static str>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.consumed {
+            return Poll::Ready(Err("E_TYPED_TASK_STATE"));
+        }
+        let next = cx.waker().clone();
+        let (packet, superseded) = {
+            let mut state = self.retirement.state.lock().expect("typed retirement");
+            if !scope_open(&self.slot) {
+                (Some(Err("E_TYPED_TASK_OWNER")), state.waker.take())
+            } else if let Some(packet) = state.packet.take() {
+                (Some(packet), state.waker.take())
+            } else {
+                (None, state.waker.replace(next))
+            }
+        };
+        // Drop can release a continuation; never do it under the gate.
+        drop(superseded);
+        match packet {
+            Some(packet) => {
+                self.consumed = true;
+                Poll::Ready(packet)
+            }
+            None => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for CompletionSubscription {
+    fn drop(&mut self) {
+        let waker = self.retirement.state.lock().ok().and_then(|mut state| state.waker.take());
+        drop(waker);
+    }
 }
 
 pub(crate) fn reserve(
@@ -35,7 +160,7 @@ pub(crate) fn reserve(
     // Only the local producer has the id. Pin before enqueue; ordinary numeric
     // observation is forbidden and terminal publication retires the index.
     let slot = task_record(id).expect("unsubmitted producer");
-    Some((id, cancel, body.expect("bound producer"), Observer { slot, owner }))
+    Some((id, cancel, body.expect("bound producer"), Observer { slot, owner, retirement: None }))
 }
 
 pub(crate) fn complete(id: i64, n: i32) { task_finish_value(id, TaskValue::I32(n)); }
@@ -54,13 +179,35 @@ pub(crate) fn settle_checked_deadline(id: i64, outcome: crate::scheduler::typed_
 }
 
 impl Observer {
+    // Only the normal leaf offer prepares this pair. Deadline keeps its
+    // original close and observation protocol.
+    pub(crate) fn prepare_retirement(&mut self) -> RetirementProducer {
+        assert!(self.retirement.is_none(), "typed dispatch is unique");
+        let retirement = Arc::new(Retirement::default());
+        self.retirement = Some(retirement.clone());
+        RetirementProducer { slot: self.slot.clone(), retirement }
+    }
+
+    pub(crate) fn subscribe(self, scheduler: u64) -> Result<CompletionSubscription, &'static str> {
+        if !self.owner.is_current() || self.slot.scheduler != scheduler || !scope_open(&self.slot) {
+            return Err("E_TYPED_TASK_OWNER");
+        }
+        let retirement = self.retirement.ok_or("E_TYPED_TASK_STATE")?;
+        Ok(CompletionSubscription { slot: self.slot, retirement, consumed: false })
+    }
+
+    pub(crate) fn wait_retired(self, scheduler: u64, budget: Duration) -> TypedPacket {
+        self.subscribe(scheduler)?.wait_on_root(budget)
+    }
+
+    #[cfg(test)]
     pub(crate) fn wait(self, scheduler: u64, budget: Duration) -> Result<i32, &'static str> {
         self.wait_inner(scheduler, budget, true)
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn wait_checked_deadline_until(self, scheduler: u64, until: Instant) -> Result<i32, &'static str> {
-        let Self { slot, owner } = self;
+        let Self { slot, owner, .. } = self;
         if !owner.is_current() || slot.scheduler != scheduler {
             return Err("E_TYPED_TASK_OWNER");
         }
@@ -100,8 +247,9 @@ impl Observer {
         }
     }
 
+    #[cfg(test)]
     fn wait_inner(self, scheduler: u64, budget: Duration, notify_legacy: bool) -> Result<i32, &'static str> {
-        let Self { slot, owner } = self;
+        let Self { slot, owner, .. } = self;
         if !owner.is_current() || slot.scheduler != scheduler {
             return Err("E_TYPED_TASK_OWNER");
         }
@@ -216,4 +364,86 @@ fn typed_observer_private_retired_and_bounded() {
         assert_eq!(events.iter().filter(|e| matches!(e, Event::Terminal(_, _))).count(), 1);
         assert_eq!(events.iter().filter(|e| matches!(e, Event::Retired(_))).count(), 1);
     }
+}
+
+#[test]
+fn typed_completion_subscription_wakes_once_after_retirement_and_never_replays() {
+    use crate::scheduler::ordinary_ownership::{Event, Ledger};
+    use std::sync::atomic::AtomicUsize;
+    use std::task::Wake;
+
+    #[derive(Default)]
+    struct Counter(AtomicUsize);
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); }
+    }
+    let root = RootThread::capture().unwrap();
+    for expected in [Ok(i32::MIN), Err("E_TYPED_TASK_CANCELLED"), Err("E_TYPED_TASK_FAILED")] {
+        let (ledger, entry) = Ledger::test_entry();
+        let (id, flag, body, mut observer) = reserve(root, 31, entry.reserve().unwrap()).unwrap();
+        let producer = observer.prepare_retirement();
+        body.reject_offer(); // deterministic ledger harness, with no real dispatch
+        let slot = Arc::downgrade(&observer.slot);
+        let mut pending = observer.subscribe(31).unwrap();
+        let counter = Arc::new(Counter::default());
+        let waker = Waker::from(counter.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert_eq!(Pin::new(&mut pending).poll(&mut cx), Poll::Pending);
+        match expected {
+            Err("E_TYPED_TASK_CANCELLED") => flag.requested.store(true, Ordering::SeqCst),
+            Err("E_TYPED_TASK_FAILED") => task_mark_failed(id),
+            _ => {}
+        }
+        complete(id, i32::MIN);
+        assert!(task_record(id).is_none(), "the original producer unindexed");
+        assert_eq!(Pin::new(&mut pending).poll(&mut cx), Poll::Pending);
+        assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+        assert_eq!(ledger.snapshot().1, 1);
+        drop((flag, body));
+        assert_eq!(ledger.snapshot().1, 0);
+        producer.after_worker_retired();
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(Pin::new(&mut pending).poll(&mut cx), Poll::Ready(expected));
+        assert_eq!(Pin::new(&mut pending).poll(&mut cx), Poll::Ready(Err("E_TYPED_TASK_STATE")));
+        drop(pending);
+        assert!(slot.upgrade().is_none());
+        assert_eq!(ledger.snapshot().2.iter().filter(|event| matches!(event, Event::Retired(_))).count(), 1);
+    }
+}
+
+#[test]
+fn typed_retirement_refuses_wrong_owner_cancels_active_timeout_and_replays_no_wake() {
+    use crate::scheduler::ordinary_ownership::Ledger;
+    let root = RootThread::capture().unwrap();
+    let (ledger, entry) = Ledger::test_entry();
+
+    let (id, flag, body, mut observer) = reserve(root, 41, entry.reserve().unwrap()).unwrap();
+    let producer = observer.prepare_retirement();
+    assert!(matches!(observer.subscribe(42), Err("E_TYPED_TASK_OWNER")));
+    assert!(!flag.is_cancelled());
+    body.reject_offer();
+    task_mark_failed(id);
+    task_finish(id);
+    drop((flag, body));
+    drop(producer); // The queue refused it: no authorized subscription escapes.
+    assert_eq!(ledger.snapshot().1, 0);
+
+    let (id, flag, body, mut observer) = reserve(root, 41, entry.reserve().unwrap()).unwrap();
+    let producer = observer.prepare_retirement();
+    body.reject_offer();
+    assert_eq!(observer.wait_retired(41, Duration::ZERO), Err("E_TYPED_TASK_TIMEOUT"));
+    assert!(flag.is_cancelled());
+    complete(id, i32::MAX);
+    drop((flag, body));
+    producer.after_worker_retired();
+    assert_eq!(ledger.snapshot().1, 0);
+
+    let (id, flag, body, mut observer) = reserve(root, 41, entry.reserve().unwrap()).unwrap();
+    let producer = observer.prepare_retirement();
+    body.reject_offer();
+    complete(id, i32::MAX);
+    drop((flag, body));
+    producer.after_worker_retired();
+    assert_eq!(observer.wait_retired(41, Duration::ZERO), Ok(i32::MAX));
+    assert_eq!(ledger.snapshot().1, 0);
 }
