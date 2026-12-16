@@ -2,7 +2,7 @@
 //! This grammar never substitutes for the existing checked cleanup proof.
 use crate::ast::{Expr, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
-use crate::ir::{executable_body, Body, Call, CallTarget, Statement};
+use crate::ir::{executable_body, AssertionInput, Body, Call, CallTarget, Statement};
 use crate::types::{IntTy, Type};
 use std::collections::BTreeSet;
 
@@ -87,19 +87,7 @@ impl Graph<'_> {
                     || (worker && matches!(&self.project.types[init.id as usize], Type::Arc(inner) if **inner == Type::Int(IntTy::I64))
                         && matches!(builtin(self.project, init), Some(("Arc.New", [arg])) if literal_or_local(self.project, arg)))
             }
-            Statement::Evaluate(expr) => match builtin(self.project, expr) {
-                Some(("Panic", [text])) if literal_text(text) => {
-                    self.failure_site = true;
-                    true
-                }
-                Some(("Assert", [flag])) if self.project.types[flag.id as usize] == Type::Bool
-                    && self.scalar(f, flag, 0) => {
-                    self.failure_site = true;
-                    true
-                }
-                Some(("Io.Println" | "Io.Print", [text])) => literal_text(text),
-                _ => self.direct(f, expr, 0),
-            },
+            Statement::Evaluate(expr) => self.evaluate(f, expr),
             Statement::Return(None) => f.ret == Type::Void,
             Statement::Return(Some(value)) => !worker && self.scalar(f, value, 0),
             Statement::Branch { condition, if_true, if_false } => {
@@ -110,6 +98,41 @@ impl Graph<'_> {
             Statement::Scope(body) => self.block(f, body, worker),
             _ => false,
         })
+    }
+
+    fn evaluate(&mut self, f: &FnDef, expr: &Expr) -> bool {
+        let project = self.project;
+        let Some(call) = Call::lower(expr, &project.resolutions[expr.id as usize]) else { return false };
+        match call.assertion() {
+            Ok(Some(assertion)) => {
+                let concrete = match assertion.input {
+                    AssertionInput::Condition(condition) => {
+                        project.types[condition.id as usize] == Type::Bool
+                    }
+                    AssertionInput::Equality(left, right) => {
+                        let left_ty = &project.types[left.id as usize];
+                        let right_ty = &project.types[right.id as usize];
+                        // No mixed widths/types, dynamic comparison, implicit
+                        // erasure or owning temporaries enter the leaf proof.
+                        left_ty == right_ty && matches!(left_ty, Type::Bool | Type::Int(_) | Type::UInt(_))
+                    }
+                };
+                let proved = concrete && assertion.operands().all(|operand| self.scalar(f, operand, 0));
+                self.failure_site |= proved;
+                return proved;
+            }
+            Err(_) => return false,
+            Ok(None) => {}
+        }
+
+        match (call.target, call.arguments()) {
+            (CallTarget::Builtin("Panic"), [text]) if literal_text(text) => {
+                self.failure_site = true;
+                true
+            }
+            (CallTarget::Builtin("Io.Println" | "Io.Print"), [text]) => literal_text(text),
+            _ => self.direct(f, expr, 0),
+        }
     }
 
     fn scalar(&mut self, f: &FnDef, e: &Expr, nesting: usize) -> bool {
@@ -237,6 +260,63 @@ mod tests {
         assert_eq!(frames, vec![
             "m0::consume", "m0::fail_with_owned_value", "m0::gate", "m0::late_operand", "m0::worker",
         ]);
+    }
+
+    #[test]
+    fn checked_task_scalar_assertions_admit_exact_comparison_and_exclude_unproved_operands() {
+        let source = include_str!("../../../tests/fixtures/checked-task-scalar-assertions.wang");
+        let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .unwrap();
+        let mut workers: Vec<_> = checked.checked_task_leaf_workers().collect();
+        workers.sort_unstable_by_key(|&(worker, link)| (worker, link == CheckedTaskLeafLink::Unlinked));
+        assert_eq!(workers, vec![
+            ("m0::assert_eq_worker", CheckedTaskLeafLink::Unlinked),
+            ("m0::assert_eq_worker", CheckedTaskLeafLink::Unlinked),
+            ("m0::assert_ne_worker", CheckedTaskLeafLink::Linked),
+            ("m0::assert_ne_worker", CheckedTaskLeafLink::Unlinked),
+        ]);
+        assert_eq!(checked.checked_task_leaf_frames().collect::<Vec<_>>(), vec![
+            "m0::assert_eq_worker", "m0::assert_ne_worker", "m0::bool_left", "m0::bool_right",
+            "m0::word_left", "m0::word_right",
+        ]);
+
+        let outside = r#"
+            fn mixed_kind() {
+                let signed: int64 = 1;
+                let unsigned: uint64 = 1;
+                AssertEq(signed, unsigned);
+            }
+            fn mixed_width() {
+                let short: int32 = 1;
+                let word: int64 = 1;
+                AssertNe(short, word);
+            }
+            fn dynamic() {
+                let a: any = true;
+                let b: any = false;
+                AssertEq(a, b);
+            }
+            fn floats() {
+                let a: float64 = 1.0;
+                let b: float64 = 2.0;
+                AssertNe(a, b);
+            }
+            fn unknown(flag: bool) {
+                let b: bool = true;
+                AssertEq(flag && b, b);
+            }
+            fn main() {
+                let a = Task.Launch(mixed_kind);
+                let b = Task.Launch(mixed_width);
+                let c = Task.Launch(dynamic);
+                let d = Task.Launch(floats);
+                let e = Task.Launch(unknown, false);
+            }
+        "#;
+        let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), outside.into())])
+            .unwrap();
+        assert_eq!(checked.checked_task_leaf_workers().count(), 0);
+        assert_eq!(checked.checked_task_leaf_frames().count(), 0);
     }
 
     #[test]
