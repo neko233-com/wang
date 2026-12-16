@@ -1,0 +1,5 @@
+fn main() {
+    Io.Println("before-yield");
+    Thread.YieldNow();
+    Io.Println("after-yield");
+}
