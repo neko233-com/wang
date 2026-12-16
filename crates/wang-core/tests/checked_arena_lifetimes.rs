@@ -186,3 +186,58 @@ fn main() {
 "#;
     build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
 }
+
+#[test]
+fn exact_weak_slot_reassignment_preserves_end_and_return_diagnostics() {
+    let body = "let live_frame = Arena.Begin(); let live: arenaref<int64> = live_frame.Alloc(7);
+        var current = live; current = slot;";
+    rejects(
+        &format!("fn f() -> int64 {{ {BEGIN} {body} frame.End(); return current.Get(); }}"),
+        "current",
+        "read the slot before End",
+    );
+    let source = format!("fn f() -> arenaref<int64> {{ {BEGIN} {body} return current; }}");
+    let errors = build_sources("main.wang", &[("main.wang".into(), source.clone())]).unwrap_err();
+    let relevant: Vec<_> = errors.iter().filter(|d| d.code.as_deref() == Some(E_ARENA_ESCAPE)).collect();
+    assert_eq!(relevant.len(), 1, "{errors:?}");
+    let span = relevant[0].span.unwrap();
+    assert_eq!(&source[span.start as usize..span.end as usize], "current");
+}
+
+#[test]
+fn weak_copy_respects_reassignment_to_an_independent_or_retained_frame() {
+    let source = r#"
+class Keeper { owner: any; }
+let keeper = new Keeper { owner: 0 };
+fn change_frame() -> int64 {
+    let old = Arena.Begin();
+    let first: arenaref<int64> = old.Alloc(2);
+    let independent = Arena.Begin();
+    let replacement: arenaref<int64> = independent.Alloc(7);
+    var current = first;
+    current = replacement;
+    old.End();
+    return current.Get();
+}
+fn retained() -> arenaref<int64> {
+    let base = Arena.Begin();
+    let other: arenaref<int64> = base.Alloc(2);
+    let live = Arena.Begin();
+    let replacement: arenaref<int64> = live.Alloc(42);
+    var current = other;
+    current = replacement;
+    keeper.owner = live;
+    return current;
+}
+fn main() {
+    AssertEq(change_frame(), 7);
+    AssertEq(retained().Get(), 42);
+    Io.Println("arena weak reassignment passed");
+}
+"#;
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "arena weak reassignment passed\n");
+}
