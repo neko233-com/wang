@@ -117,6 +117,31 @@ fn exact_int32_typed_root_runs_from_source_and_cold_server_archive() {
 }
 
 #[test]
+fn ordinary_v1_server_archive_still_runs_through_cold_dispatch() {
+    let input = Scratch::empty("ordinary-v1-pack");
+    fs::write(input.0.join("entry.wang"), "fn main() { Io.Println(7); }").unwrap();
+    fs::write(
+        input.0.join("wang.toml"),
+        "[package]\nname='ordinary-v1-fixture'\nversion='0.1.0'\nentry='entry.wang'\n",
+    ).unwrap();
+    let packed = wang(&input.0, &["build-lib", ".", "-o", "ordinary.wanglib"]);
+    assert_eq!(packed.status.code(), Some(0), "{packed:?}");
+    let bundle = input.0.join("ordinary.wanglib");
+    let bytes = fs::read(&bundle).unwrap();
+    assert!(bytes.starts_with(b"WANGLIB\x01"), "ordinary source lost its v1 framing");
+
+    let installed = Scratch::empty("ordinary-v1-installed");
+    fs::rename(bundle, installed.0.join("ordinary.wanglib")).unwrap();
+    assert_eq!(entries(&installed.0), ["ordinary.wanglib"]);
+    let run = wang(&installed.0, &["run", "ordinary.wanglib"]);
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    assert_eq!(run.stdout, b"7\n", "{run:?}");
+    assert_eq!(run.stderr,
+        b"[wanglib] installed ordinary-v1-fixture v0.1.0 (1 module(s), entry entry.wang)\n",
+        "{run:?}");
+}
+
+#[test]
 fn exact_int32_typed_root_still_refuses_default_plugin_build() {
     let input = Scratch::new("typed-source-plugin-refused");
     let refused = wang(&input.0, &["build", "entry.wang", "-o", "refused-bin"]);
