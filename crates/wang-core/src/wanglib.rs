@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::checker::CheckedProject;
-use crate::driver::{build_sources_with_links, Build};
+use crate::driver::{build_archive_sources_with_links, Build};
 use crate::manifest::ModulePolicy;
 use crate::source::Diagnostic;
 
@@ -393,7 +393,7 @@ fn check_header_with_embed_policy(
     }
     let program = match packages {
         Some(packages) => crate::driver::build_sources_for_embed(&header.entry, &sources, &links, packages),
-        None => build_sources_with_links(&header.entry, &sources, &links),
+        None => build_archive_sources_with_links(&header.entry, &sources, &links),
     }.map_err(EmbedArchiveOpenError::Checked)?;
     if target.requires_mobile_checks() {
         validate_mobile_program(&program)?;
