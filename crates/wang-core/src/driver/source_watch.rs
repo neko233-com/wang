@@ -102,6 +102,13 @@ impl SourceWatchSession {
         Self { local_only: true, ..Self::default() }
     }
 
+    /// Enable closed, process-local body replay in trusted local trees.
+    /// Import discovery and authority checks still run on each attempt.
+    pub fn local_only_with_body_replay() -> Self {
+        Self { local_only: true, ..Self::with_body_replay(true) }
+    }
+
+
     /// Enable closed body replay, or (false) only count ordinary body checks.
     pub fn with_body_replay(reuse: bool) -> Self {
         Self { body_mode: Some(reuse), ..Self::default() }
@@ -260,6 +267,7 @@ impl SourceWatchSession {
         let policy = BuildPolicy::for_project(project, profile);
         let eligible = self.last.as_mut().filter(|last| {
             last.profile.as_deref() == profile && last.policy == policy && last.configs.locks == configs.locks
+                && last.configs.pinned_sources == configs.pinned_sources
         });
         let prior = eligible.as_deref().and_then(|last| last.program.upgrade());
         let exact = prior.as_ref().filter(|program| {

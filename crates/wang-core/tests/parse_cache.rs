@@ -312,7 +312,7 @@ pub fn value(seed: int) -> int { return quiet(seed); }
 "#);
     fixture.write("value.wang", "pub fn get() -> int { return 10; }");
     let project = fixture.project();
-    let mut session = SourceWatchSession::with_body_replay(true);
+    let mut session = SourceWatchSession::local_only_with_body_replay();
     let first = session.build_project(&project, None).unwrap();
     assert_eq!(session.body_stats().unwrap().replayed, 0);
 
