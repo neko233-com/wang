@@ -1,0 +1,42 @@
+var trace: int64 = 0;
+
+fn touch() -> bool {
+    trace += 1;
+    return true;
+}
+
+fn tick(value: int64) -> int64 {
+    trace += 10;
+    return value;
+}
+
+fn picked(lo: int64, hi: int64, divisor: int64) -> int64 {
+    var total: int64 = 0;
+    for i in lo..hi {
+        let value: int64 = match (false) {
+            true if (touch()) => tick(100),
+            false if (false) => 20 / divisor,
+            false if (true) => i + 2,
+            _ => tick(400),
+        };
+        total += value;
+    }
+    return total;
+}
+
+fn dynamic(permit: bool) -> int64 {
+    return match (false) {
+        false if (permit && touch()) => trace + 30,
+        false => 5,
+        true => 6,
+    };
+}
+
+fn main() {
+    Io.Println(picked(1, 4, 0));
+    Io.Println(trace);
+    Io.Println(dynamic(false));
+    Io.Println(trace);
+    Io.Println(dynamic(true));
+    Io.Println(trace);
+}

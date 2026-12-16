@@ -85,6 +85,45 @@ impl<'a> MatchPlan<'a> {
         Some(plan)
     }
 
+    /// Select a scalar result without emitting known-unreachable arms.
+    /// Only inert, checked Bool literals can make an evaluated decision.
+    pub(crate) fn literal_bool_arm(
+        &self, types: &[Type], resolutions: &[Res], result: &Type,
+    ) -> Option<&'a Expr> {
+        if self.exact_bool_tail || self.arms.len() > 16
+            || !matches!(result, Type::Bool | Type::Int(_) | Type::UInt(_))
+        {
+            return None;
+        }
+        let inert_bool = |expr: &Expr| {
+            let id = expr.id as usize;
+            match (&expr.kind, types.get(id), resolutions.get(id)) {
+                (ExprKind::Bool(value), Some(Type::Bool), Some(Res::None)) => Some(*value),
+                _ => None,
+            }
+        };
+        let subject = inert_bool(self.subject)?;
+        for arm in self.arms() {
+            let matches = match arm.pattern {
+                PatternPlan::Any => true,
+                PatternPlan::Constant(expr) => inert_bool(expr)? == subject,
+                _ => return None,
+            };
+            if !matches {
+                continue; // the guard would not run
+            }
+            if let Some(guard) = arm.guard {
+                if !inert_bool(guard)? {
+                    continue;
+                }
+            }
+            // Require the result's own checked type, not only equal
+            // representation. No conversion or nominal erasure is inferred.
+            return (types.get(arm.result.id as usize) == Some(result)).then_some(arm.result);
+        }
+        None
+    }
+
     /// A borrowed ordered match with only exact non-owning scalar operands.
     /// Keep a final unguarded wildcard, or prove the final Bool literal is
     /// the only subject left after an earlier unguarded complementary literal.
