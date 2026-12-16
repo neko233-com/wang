@@ -79,3 +79,88 @@ fn full_scores_can_reach_one_hundred() {
     AssertEq(Json.AsI64(Json.Get(result.value, "total_estimate_pct")), 100);
     AssertEq(Json.AsI64(Json.Get(result.value, "windows_core_estimate_pct")), 100);
 }
+
+fn phase116_basis_estimate() -> json {
+    return Json.Parse(r#"{
+  "format": "wang-plan-estimate/2",
+  "commit": "a409da8f0b039ab70887749436d0bcd7d05e91d6",
+  "windows_language_basis_points": 9997,
+  "windows_runtime_basis_points": 9999,
+  "wang_upper_layers_basis_points": 9667,
+  "windows_quality_basis_points": 9954,
+  "other_platform_formal_basis_points": 0,
+  "contracts_signed_off": 7,
+  "contracts_total": 25
+}"#);
+}
+
+@test
+fn basis_points_exact_ratios_and_two_and_four_decimal_displays() {
+    let data = phase116_basis_estimate();
+    let rendered = report.summarize(data, Json.Object(), false);
+    Assert(rendered.ok);
+    let value = rendered.value;
+    AssertEq(Json.AsString(Json.Get(value, "format")), "wang-plan-progress/2");
+    AssertEq(Json.AsI64(Json.Get(value, "total_raw_basis_points.numerator")), 791126);
+    AssertEq(Json.AsI64(Json.Get(value, "total_raw_basis_points.denominator")), 100);
+    AssertEq(Json.AsI64(Json.Get(value, "windows_core_raw_basis_points.numerator")), 449911);
+    AssertEq(Json.AsI64(Json.Get(value, "windows_core_raw_basis_points.denominator")), 45);
+    AssertEq(Json.AsString(Json.Get(value, "total_estimate_pct")), "79.11");
+    AssertEq(Json.AsString(Json.Get(value, "windows_core_estimate_pct")), "99.98");
+    AssertEq(Json.AsString(Json.Get(value, "total_estimate_pct_4dp")), "79.1126");
+    AssertEq(Json.AsString(Json.Get(value, "windows_core_estimate_pct_4dp")), "99.9802");
+    AssertEq(Json.AsI64(Json.Get(value, "contracts_signed_off")), 7);
+    AssertEq(Json.AsI64(Json.Get(value, "contracts_total")), 25);
+    let stable = receipt();
+    Json.Set(stable, "commit", Json.Get(data, "commit"));
+    let with_receipt = report.summarize(data, stable, true);
+    Assert(with_receipt.ok);
+    AssertEq(Json.AsI64(Json.Get(with_receipt.value, "total_raw_basis_points.numerator")), 791126);
+    AssertEq(Json.AsI64(Json.Get(with_receipt.value, "supplied_windows_receipt.passed_per_backend")), 56402);
+}
+
+@test
+fn basis_points_mixed_range_fraction_and_exact_legacy_bytes() {
+    let data = phase116_basis_estimate();
+    Json.Set(data, "windows_language", Json.FromI64(99));
+    AssertEq(report.summarize(data, Json.Object(), false).error, "basis-point estimates must not include whole-percent score fields");
+    let invalid = phase116_basis_estimate();
+    Json.Set(invalid, "windows_language_basis_points", Json.FromI64(10001));
+    AssertEq(report.summarize(invalid, Json.Object(), false).error, "each of the five basis-point scores must be an integer in 0..10000");
+    Json.Set(invalid, "windows_language_basis_points", Json.Parse("9997.0"));
+    AssertEq(report.summarize(invalid, Json.Object(), false).error, "each of the five basis-point scores must be an integer in 0..10000");
+    Json.Set(invalid, "windows_language_basis_points", Json.FromString("9997"));
+    AssertEq(report.summarize(invalid, Json.Object(), false).error, "each of the five basis-point scores must be an integer in 0..10000");
+    let huge = phase116_basis_estimate();
+    Json.Set(huge, "contracts_total", Json.Parse("18446744073709551615"));
+    AssertEq(report.summarize(huge, Json.Object(), false).error, "invalid formal contract counts");
+    let before = report.summarize(estimate(), Json.Object(), false);
+    Assert(before.ok);
+    AssertEq(Json.Stringify(before.value), r#"{"commit":"bc1e09e010e16a49c6a33e07b4baf511a419a6dd","contracts_signed_off":1,"contracts_total":25,"format":"wang-plan-progress/1","other_platform_formal_pct":0,"total_basis_points":4690,"total_estimate_pct":47,"windows_core_estimate_pct":66}"#);
+    let old_receipt = report.summarize(estimate(), receipt(), true);
+    Assert(old_receipt.ok);
+    AssertEq(Json.Stringify(old_receipt.value), r#"{"commit":"bc1e09e010e16a49c6a33e07b4baf511a419a6dd","contracts_signed_off":1,"contracts_total":25,"format":"wang-plan-progress/1","other_platform_formal_pct":0,"supplied_windows_receipt":{"passed_per_backend":56402,"vm_expected_skipped":4},"total_basis_points":4690,"total_estimate_pct":47,"windows_core_estimate_pct":66}"#);
+}
+
+@test
+fn basis_points_round_half_up_without_platform_certification() {
+    let data = phase116_basis_estimate();
+    Json.Set(data, "windows_language_basis_points", Json.FromI64(0));
+    Json.Set(data, "windows_runtime_basis_points", Json.FromI64(0));
+    Json.Set(data, "wang_upper_layers_basis_points", Json.FromI64(398));
+    Json.Set(data, "windows_quality_basis_points", Json.FromI64(0));
+    let tie = report.summarize(data, Json.Object(), false);
+    Assert(tie.ok);
+    AssertEq(Json.AsString(Json.Get(tie.value, "total_estimate_pct_4dp")), "0.9950");
+    AssertEq(Json.AsString(Json.Get(tie.value, "total_estimate_pct")), "1.00");
+    AssertEq(Json.AsString(Json.Get(tie.value, "windows_core_estimate_pct")), "0.00");
+    let almost_done = phase116_basis_estimate();
+    Json.Set(almost_done, "other_platform_formal_basis_points", Json.FromI64(1));
+    AssertEq(report.summarize(almost_done, Json.Object(), false).error, "other formal platforms start after Windows language and runtime");
+    Json.Set(almost_done, "windows_language_basis_points", Json.FromI64(10000));
+    Json.Set(almost_done, "windows_runtime_basis_points", Json.FromI64(10000));
+    let manual = report.summarize(almost_done, Json.Object(), false);
+    Assert(manual.ok);
+    AssertEq(Json.AsI64(Json.Get(manual.value, "other_platform_formal_basis_points")), 1);
+    Assert(!Json.Has(manual.value, "supplied_windows_receipt"));
+}
