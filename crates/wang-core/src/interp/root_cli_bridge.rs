@@ -274,6 +274,7 @@ impl Vm<StdHost> {
     ) -> Result<i32, FreshCliFailure> {
         // Select policy before load or any effect; never treat archive output
         // as the source route just because its reconstructed AST is the same.
+        let stock_source = matches!(&input, FreshCliInput::Source { stock: true, .. });
         let (project, allowed) = match input {
             FreshCliInput::Source { source, stock: _stock } => {
                 let (project, allowed) = source.into_parts();
@@ -289,8 +290,8 @@ impl Vm<StdHost> {
                 (package.program, allowed)
             }
         };
-        Self::run_fresh_cli_inner(
-            project, allowed.as_ref(), args, terminal,
+        Self::run_fresh_cli_inner_with_origin(
+            project, allowed.as_ref(), args, terminal, stock_source,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             None,
         )
@@ -319,6 +320,24 @@ impl Vm<StdHost> {
         #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         join_witness: Option<&mut Option<Arc<Ledger>>>,
     ) -> Result<i32, FreshCliFailure> {
+        // Already checked compatibility callers have no stock source origin,
+        // even if an internal test supplies a physical retirement witness.
+        Self::run_fresh_cli_inner_with_origin(
+            project, allowed_modules, args, terminal, false,
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            join_witness,
+        )
+    }
+
+    fn run_fresh_cli_inner_with_origin(
+        project: Arc<CheckedProject>,
+        allowed_modules: Option<&BTreeSet<String>>,
+        args: Vec<String>,
+        terminal: Option<Unretired<'_>>,
+        stock_source: bool,
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        join_witness: Option<&mut Option<Arc<Ledger>>>,
+    ) -> Result<i32, FreshCliFailure> {
         let mut vm = load_fresh(&project, allowed_modules, args)?;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
@@ -330,18 +349,25 @@ impl Vm<StdHost> {
                         None => root,
                     };
                     let finished = root.invoke();
-                    let owner_scope = match finished.vm.scheduler.as_ref() {
-                        Some(binding @ SchedulerBinding::Owned(_)) => Some(binding.queue().identity()),
-                        _ => None,
+                    // Archive terminals also own cleanup, but they do not
+                    // grant this stock source diagnostic output policy.
+                    let owner_scope = if stock_source && terminal.is_some() {
+                        match finished.vm.scheduler.as_ref() {
+                            Some(binding @ SchedulerBinding::Owned(_)) => Some(binding.queue().identity()),
+                            _ => None,
+                        }
+                    } else {
+                        None
                     };
                     let (result, retirement) = finished.finish_with_terminal(ROOT_ERROR_GRACE, terminal);
+                    if owner_scope.is_none() { return result; }
                     return shutdown_diagnostic::ordinary_result(result, owner_scope, retirement);
                 }
                 Err(fresh) => fresh.vm,
             };
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-        let _ = terminal;
+        let _ = (terminal, stock_source);
         // Ineligible remains an ordinary run on the very same loaded VM.
         vm.run().map_err(FreshCliFailure::Run)
     }
