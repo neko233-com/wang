@@ -44,15 +44,15 @@ impl Offer {
         if Arc::ptr_eq(&input, &output) || task.scheduler != scheduler {
             return None;
         }
-        let active = task.active_cancellation()?;
-        if !Arc::ptr_eq(&active, cancel) {
-            return None;
-        }
-        // The actual worker/Frame already owns this Arc. Carry only its
-        // authenticated identity through the offer and queued check, never a
-        // new cancellation owner that can outlive frame retirement.
-        let cancellation = Arc::downgrade(&active);
-        drop(active);
+        let cancellation = {
+            let state = task.state.lock().expect("receive offer task");
+            let active = state.active_cancel.as_ref()?;
+            if !Arc::ptr_eq(active, cancel) {
+                return None;
+            }
+            // Only the authenticated weak identity leaves the exact gate.
+            Arc::downgrade(active)
+        };
         {
             let mut state = input.state.lock().expect("receive offer channel");
             if state.receive_listener.is_some() || channel_state_ready(&state) {

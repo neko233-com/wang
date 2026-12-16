@@ -1022,7 +1022,7 @@ impl Drop for FinishGuard {
 #[derive(Default)]
 struct TaskFinishGuard {
     producer: Option<crate::builtins::ordinary_task_producer::Producer>,
-    failed: bool,
+    exit: crate::builtins::TaskBodyExit,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1031,15 +1031,17 @@ impl TaskFinishGuard {
         let producer = id.map(|id| crate::builtins::ordinary_task_producer::Producer::pin(
             id, scheduler, cancel.expect("ordinary offer has cancellation"),
         ));
-        Self { producer, failed: false }
+        Self { producer, exit: crate::builtins::TaskBodyExit::Completed }
     }
 
-    fn mark_failed(&mut self) { self.failed = true; }
+    fn mark_failed(&mut self) { self.exit = crate::builtins::TaskBodyExit::WorkerFailed; }
+
+    fn mark_refused(&mut self) { self.exit = crate::builtins::TaskBodyExit::Refused; }
 
     fn refuse(mut self) -> bool {
-        let Some(producer) = self.producer.take() else { return false };
-        producer.refuse();
-        true
+        let offered = self.producer.is_some();
+        self.mark_refused();
+        offered
     }
 }
 
@@ -1047,7 +1049,7 @@ impl TaskFinishGuard {
 impl Drop for TaskFinishGuard {
     fn drop(&mut self) {
         if let Some(producer) = self.producer.take() {
-            if self.failed { producer.fail(); } else { producer.complete(); }
+            producer.finish(self.exit);
         }
     }
 }

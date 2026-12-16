@@ -1,7 +1,7 @@
 //! Move a real ordinary body's existing obligations across the checked receive.
 
 use super::{ordinary_ownership::{Authority, BodyReceipt}, FinishGuard, Scheduler, TaskFinishGuard, Work};
-use crate::builtins::{self, ordinary_receive::{Check, Offer}, TaskCancellation};
+use crate::builtins::{ordinary_receive::{Check, Offer}, TaskCancellation};
 use crate::checker::CheckedProject;
 use crate::host::StdHost;
 use crate::interp::{ordinary_receive::{Delivery, OrdinaryReceivePlan}, SendValue, Vm};
@@ -41,7 +41,7 @@ impl Prepared {
         let scheduler = ticket.0.clone();
         offer.install(lease, scheduler, Frame {
             plan, output, project, module, name, cancel, owner, id,
-            guards: Guards { _task: task, ticket, _body: body },
+            guards: Guards { task: task, ticket, _body: body },
         });
     }
 }
@@ -60,14 +60,14 @@ pub(crate) struct Frame {
 
 struct Guards {
     // Terminal/parent publication, pending, body: the existing ordinary order.
-    _task: TaskFinishGuard,
+    task: TaskFinishGuard,
     ticket: FinishGuard,
     _body: BodyReceipt,
 }
 
 impl Frame {
     pub(crate) fn finish(self, delivery: Option<Delivery>, failed_dispatch: bool) {
-        let Self { plan, output, project, module, name, cancel, owner, id, guards } = self;
+        let Self { plan, output, project, module, name, cancel, owner, id, mut guards } = self;
         if let Some(delivery) = delivery {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if cancel.is_cancelled() {
@@ -84,11 +84,12 @@ impl Frame {
             }));
             if result.is_err() {
                 eprintln!("[wang] a coroutine panicked");
+                guards.task.mark_failed();
             }
         } else {
             drop((output, owner));
             if failed_dispatch {
-                builtins::task_mark_failed(id);
+                guards.task.mark_refused();
             }
         }
         drop((plan, project, name, cancel));

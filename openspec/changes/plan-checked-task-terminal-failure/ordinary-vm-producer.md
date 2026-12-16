@@ -21,3 +21,12 @@ Planned focused validation: existing exact queue-refusal retention test plus
 the accepted-worker startup/pre-cancel fixture. Use only tiny in-memory
 programs with the normal threaded VM scheduler. The cross-executor/native gate,
 public registry reclamation and general carrier migration remain open.
+
+Parked ordinary Join/Receive keep their original producer on dispatch
+refusal and caught suffix unwind. Pending admission borrows live
+cancellation under the exact slot lock; Receive stores only the proved
+weak identity. Ordinary Task status uses one already-authenticated
+observer snapshot, never a scheduling or cancellation owner.
+The in-memory linked test checks pending failure until the real child
+notification, cancellation inheritance, and unchanged terminal status
+through an ordinary alias.

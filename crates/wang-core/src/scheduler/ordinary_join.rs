@@ -93,7 +93,7 @@ impl Prepared {
         let after_dispatch = observation.clone();
         builtins::register_ordinary_join(target, id, Box::new(OrdinaryJoinJob {
             plan, output, permit, program, module, name, id, cancel, authority, observation,
-            guards: Guards { _task_guard: task_guard, ticket, body },
+            guards: Guards { task_guard: task_guard, ticket, body },
         }));
         after_dispatch
     }
@@ -102,7 +102,7 @@ impl Prepared {
 struct Guards {
     // Declaration order is the real ordinary epilogue: invoke existing
     // terminal/parent publication before pending release, then retire body.
-    _task_guard: TaskFinishGuard,
+    task_guard: TaskFinishGuard,
     ticket: FinishGuard,
     body: BodyReceipt,
 }
@@ -141,18 +141,18 @@ impl OrdinaryJoinJob {
     }
 
     pub(crate) fn discard(self: Box<Self>, dispatch_failed: bool) {
-        let Self { plan, output, permit, program, module: _, name, id,
-            cancel, authority, observation, guards } = *self;
+        let Self { plan, output, permit, program, module: _, name, id: _,
+            cancel, authority, observation, mut guards } = *self;
         drop((plan, output, permit, program, name, cancel, authority, observation));
         if dispatch_failed {
-            builtins::task_mark_failed(id);
+            guards.task_guard.mark_refused();
         }
         drop(guards);
     }
 
     pub(super) fn execute(self: Box<Self>, delivered: ResumeJoin) {
         let Self { plan, output, permit, program, module, name, id,
-            cancel, authority, observation, guards } = *self;
+            cancel, authority, observation, mut guards } = *self;
         guards.body.run_join_suffix();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if cancel.is_cancelled() {
@@ -179,6 +179,7 @@ impl OrdinaryJoinJob {
         }));
         if result.is_err() {
             eprintln!("[wang] a coroutine panicked");
+            guards.task_guard.mark_failed();
         }
         drop((permit, program, name, cancel));
         drop(guards);
