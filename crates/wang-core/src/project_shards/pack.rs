@@ -7,6 +7,9 @@
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod local;
 
+mod change;
+pub use change::{ResourceAssetChange, ResourceAssetChanges, ResourceAssetState};
+
 mod partition;
 pub use partition::{
     encode_resource_partition_index, EncodedResourcePartitionIndex, ResourcePartition,
