@@ -31,4 +31,16 @@ fn main() {
     // Syntax controls only: VM range results and legacy native fallback can differ.
     Io.Println(observed_parse("1e309", 140) > 0.0);
     Io.Println(observed_parse("-1e-325", 150) <= 0.0);
+
+    // Dynamic plain decimals must divide once, not sum rounded fractions.
+    let positive: uint64 = 4598895795485655695;
+    let negative: uint64 = 13822267832340431503;
+    let exact_limit: uint64 = 4845873199050653696;
+    let last_shift: uint64 = 4382569440205035030;
+    Io.Println(Math.Float64ToBits(observed_parse("0.29", 160)) == positive);
+    Io.Println(Math.Float64ToBits(observed_parse("+.29", 170)) == positive);
+    Io.Println(Math.Float64ToBits(observed_parse("-.29", 180)) == negative);
+    Io.Println(Math.Float64ToBits(observed_parse("-0.000", 190)) == sign);
+    Io.Println(Math.Float64ToBits(observed_parse("9007199254740992", 200)) == exact_limit);
+    Io.Println(Math.Float64ToBits(observed_parse(".000000000000001", 210)) == last_shift);
 }
