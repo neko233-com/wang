@@ -26,6 +26,8 @@ use wang_core::host::StdHost;
 pub use wang_core::interp::{OwnedArchiveRunOutcome, OwnedArchiveStop};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use wang_core::interp::{HostedArchiveSession, HostedArchiveUpdate};
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod session_abi;
 #[cfg(not(target_arch = "wasm32"))]
 use wang_core::interp::{LoadFailure, OwnedWorkerShutdown};
 use wang_core::interp::ReloadSlot;
