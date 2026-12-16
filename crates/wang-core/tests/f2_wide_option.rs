@@ -112,3 +112,50 @@ fn floating_options_keep_checked_payload_bits_and_ordinary_float_equality() {
         assert!(issues.iter().any(|issue| issue.code.as_deref() == Some(code)), "{issues:?}");
     }
 }
+
+
+#[test]
+fn inferred_some_literals_keep_the_ordinary_scalar_width_and_payload_bits() {
+    use wang_core::{checker::Res, ir::{executable_body, Statement}, types::FloatTy};
+    let text = include_str!("../../../tests/fixtures/checked-option-literal-layouts.wang");
+    let project = build_sources("main.wang", &[("main.wang".into(), text.into())]).unwrap();
+    for (function, payload) in [
+        ("small_upper", SumPayload::Signed(SumWidth::W32)),
+        ("small_lower", SumPayload::Signed(SumWidth::W32)),
+        ("wide_upper", SumPayload::Signed(SumWidth::W64)),
+        ("wide_lower", SumPayload::Signed(SumWidth::W64)),
+        ("decimal", SumPayload::Float(FloatTy::F64)),
+        ("minus_zero", SumPayload::Float(FloatTy::F64)),
+    ] {
+        let f = &project.functions[&format!("m0::{function}")];
+        let body = executable_body(&project, f).unwrap().unwrap();
+        let Statement::Bind { init, .. } = &body.instructions[0].op else { panic!("unannotated local"); };
+        let layout = InlineSum::Option(payload);
+        assert_eq!(project.types[init.id as usize], layout.ty());
+        assert!(matches!(project.resolutions[init.id as usize],
+            Res::InlineSum { variant: InlineVariant::Some, layout: actual } if actual == layout));
+    }
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, concat!(
+        "2147483647\n-2147483648\n2147483648\n-9223372036854775808\n",
+        "4609434218613702656\n9223372036854775808\n",
+    ));
+
+    for (invalid, code) in [
+        ("fn f()->Option<int32> { return Option.Some(2147483648); }", "E_INT_LITERAL_RANGE"),
+        ("fn f(){ let x = Option.Some(18446744073709551615); }", "E_INT_LITERAL_RANGE"),
+        ("fn f()->Option<uint32> { return Option.Some(-1); }", "E_INT_LITERAL_RANGE"),
+        ("fn f(){ let x:any = Option.Some(1.5); }", "E_OPTION_CONTEXT"),
+        ("fn f(){ let x = Option.Some(b\"x\"); }", "E_OPTION_PAYLOAD"),
+    ] {
+        let errors = build_sources("main.wang", &[("main.wang".into(), invalid.into())]).unwrap_err();
+        if code == "E_INT_LITERAL_RANGE" {
+            assert!(errors.iter().any(|d| d.code.as_deref() == Some(code)
+                || d.message.contains("does not fit")), "{invalid}: {errors:?}");
+        } else {
+            assert!(errors.iter().any(|d| d.code.as_deref() == Some(code)), "{invalid}: {errors:?}");
+        }
+    }
+}
