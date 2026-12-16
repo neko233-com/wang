@@ -899,6 +899,20 @@ pub(super) fn verify_typed_runtime(bytes: &[u8]) -> Result<(), String> {
 /// `objects[0]` is the generated code object; remaining entries are
 /// precompiled freestanding runtime objects. The list is generic — callers may
 /// pass any number of runtime objects (e.g. a future `runtime_types` object).
+pub(super) fn build_pe32plus(
+    objects: &[&[u8]], subsystem: crate::WindowsSubsystem,
+) -> Result<(Vec<u8>, crate::PeRuntimeSections), AotError> {
+    let mut bytes = None;
+    let stats = link_image_inner(objects, subsystem, "mainCRTStartup",
+        #[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        None,
+        |image| { bytes = Some(image); Ok(()) },
+    )?;
+    let bytes = bytes.ok_or_else(|| AotError::linker_internal("COFF link completed without a PE image"))?;
+    Ok((bytes, stats))
+}
+
+#[cfg(test)]
 pub fn link_pe32plus(
     objects: &[&[u8]], exe: &Path, subsystem: crate::WindowsSubsystem,
 ) -> Result<crate::PeRuntimeSections, AotError> {
