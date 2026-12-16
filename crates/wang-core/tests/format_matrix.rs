@@ -17,13 +17,16 @@ fn golden(path: &str, input: &str, expected: &str) {
 // A trailing statement makes leaked brace/string/comment state observable.
 macro_rules! layouts {
     ($module:ident, $stmt:expr) => {
+        layouts!($module, $stmt, false);
+    };
+    ($module:ident, $stmt:expr, $line_comment:expr) => {
         mod $module {
             use super::*;
             const LINE: &str = $stmt;
             #[test]
             fn tabs_lf() {
                 // A line beginning within a literal/comment stays byte-exact.
-                let suffix = if LINE.contains('\n') { "\t " } else { "" };
+                let suffix = if $line_comment || LINE.contains('\n') { "\t " } else { "" };
                 golden("case.wang",
                     &format!("fn main() {{\n\t{LINE}\t \nIo.Println(1);\n}}\n"),
                     &format!("fn main() {{\n    {LINE}{suffix}\n    Io.Println(1);\n}}\n"));
@@ -93,8 +96,8 @@ layouts!(byte_literal, "let x: bytes = b\"} // { {\";");
 layouts!(raw_zero, "let x = r\"{ /* //\";");
 layouts!(raw_json, "let x = r#\"{\"a\":\"}\"}\"#;");
 layouts!(raw_hash, "let x = r###\"a\"##{ // b\"###;");
-layouts!(line_comment, "// } { { /* \"");
-layouts!(trailing_comment, "Io.Println(4); // } }");
+layouts!(line_comment, "// } { { /* \"", true);
+layouts!(trailing_comment, "Io.Println(4); // } }", true);
 layouts!(block_comment, "/* } /* { */ } */ Io.Println(1);");
 layouts!(adjacent_comments, "/* { *//* } } */ Io.Println(1);");
 layouts!(
@@ -263,4 +266,36 @@ fn malformed_literal_recovery_does_not_rewrite_editor_buffer() {
         assert!(!result.changed);
         assert_eq!(result.text, broken);
     }
+}
+
+#[test]
+fn exact_comment_tail_survives_lf_crlf_and_no_final_eol_without_freezing_code() {
+    for eol in ["\n", "\r\n"] {
+        let input = [
+            "fn main() {",
+            "\tif (true) { // UTF-8 🦀 \t",
+            "while (false) { break; }  \t",
+            "Io.Println(\"http://example\");  \t",
+            "} // } ignored \t ",
+            "} // EOF 終  \t",
+        ].join(eol);
+        let expected = [
+            "fn main() {",
+            "    if (true) { // UTF-8 🦀 \t",
+            "        while (false) { break; }",
+            "        Io.Println(\"http://example\");",
+            "    } // } ignored \t ",
+            "} // EOF 終  \t",
+        ].join(eol);
+        golden("case.wang", &input, &expected);
+    }
+}
+
+#[test]
+fn unclosed_quote_free_nested_comment_preserves_a_partial_buffer() {
+    let text = "fn main() {\n\tIo.Println(1);  \n/* outer /* inner */  \n  }";
+    assert!(validate_syntax(Path::new("bad.wang"), text).is_err());
+    let result = format_source(text);
+    assert!(!result.changed);
+    assert_eq!(result.text, text);
 }

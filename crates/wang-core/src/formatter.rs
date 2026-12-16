@@ -84,7 +84,7 @@ fn format_body(source: &str) -> FormatResult {
             out.push_str(body);
             out.push_str(eol);
             // A delimiter may close mid-line, followed by executable code.
-            indent = indent.saturating_add_signed(scan_line(body, start, &mut state) as isize);
+            indent = indent.saturating_add_signed(scan_line(body, start, &mut state).delta as isize);
             previous_blank = false;
             continue;
         }
@@ -111,17 +111,27 @@ fn format_body(source: &str) -> FormatResult {
             };
         }
         let code_start = start + body.len() - after_closers.len();
-        let delta = scan_line(after_closers, code_start, &mut state);
+        let scanned = scan_line(after_closers, code_start, &mut state);
         out.push_str(&" ".repeat(indent * 4));
-        // On the opening line trailing spaces may already be literal data.
-        out.push_str(if state.protected(offset) {
+        // Trailing spaces may be part of a literal or comment, not code.
+        out.push_str(if scanned.line_comment || state.protected(offset) {
             trimmed
         } else {
             trimmed.trim_end_matches([' ', '\t'])
         });
         out.push_str(eol);
 
-        indent = indent.saturating_add_signed(delta as isize);
+        indent = indent.saturating_add_signed(scanned.delta as isize);
+    }
+
+    // Literal spans fall back on lexer diagnostics when a quote is present.
+    // A quote-free unfinished nested comment has no lexer pass; preserve that
+    // partial editor buffer too, rather than writing a prefix of a format.
+    if state.block_depth != 0 {
+        return FormatResult {
+            text: source.to_owned(),
+            changed: false,
+        };
     }
 
     let mut text = out;
@@ -200,12 +210,18 @@ impl ScanState<'_> {
     }
 }
 
+#[derive(Default)]
+struct LineScan {
+    delta: i32,
+    line_comment: bool,
+}
+
 /// Count braces only in code. Once a literal opens, skip to its absolute
 /// end and resume scanning immediately, even partway through a later line.
-fn scan_line(line: &str, start: usize, state: &mut ScanState<'_>) -> i32 {
+fn scan_line(line: &str, start: usize, state: &mut ScanState<'_>) -> LineScan {
     let bytes = line.as_bytes();
     let mut i = state.literal_end.saturating_sub(start);
-    let mut delta: i32 = 0;
+    let mut scanned = LineScan::default();
     while i < bytes.len() {
         if let Some((span, rest)) = state.literals.split_first() {
             if span.start as usize == start + i {
@@ -230,23 +246,26 @@ fn scan_line(line: &str, start: usize, state: &mut ScanState<'_>) -> i32 {
         }
 
         match c {
-            '/' if bytes.get(i + 1) == Some(&b'/') => break,
+            '/' if bytes.get(i + 1) == Some(&b'/') => {
+                scanned.line_comment = true;
+                break;
+            }
             '/' if bytes.get(i + 1) == Some(&b'*') => {
                 state.block_depth = 1;
                 i += 2;
             }
             '{' => {
-                delta += 1;
+                scanned.delta += 1;
                 i += 1;
             }
             '}' => {
-                delta -= 1;
+                scanned.delta -= 1;
                 i += 1;
             }
             _ => i += 1,
         }
     }
-    delta
+    scanned
 }
 
 #[cfg(test)]
