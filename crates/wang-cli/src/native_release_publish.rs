@@ -218,6 +218,13 @@ mod win64 {
         if !default_self_link() || !leaf.to_str().is_some_and(ordinary_stem) {
             return Err(usage.into());
         }
+        #[cfg(feature = "win64-stock-deadline-native")]
+        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wang")) && path.is_file() {
+            // Only this explicit new-generation route may consume the
+            // production deadline source. A refusal never retries another
+            // checker, emits a VM bundle, or activates a previous generation.
+            return stock_deadline::publish(path, leaf);
+        }
         let boundary = LocalWorkspaceRoot::open(path)?;
         let root = Directory::open(boundary.path(), false).map_err(|e| format!("cannot identify release root: {e}"))?;
         root.check().map_err(|e| format!("cannot verify release root: {e}"))?;
@@ -268,6 +275,8 @@ mod win64 {
         Ok(())
     }
 
+    #[cfg(feature = "win64-stock-deadline-native")]
+    mod stock_deadline;
     #[cfg(test)]
     mod tests;
 }
