@@ -5,5 +5,5 @@
 - [x] Run the same Windows source and default PE fixture. Compare exact operand order, skipped arguments,
   linked and unlinked Failed observations, cancellation distinction, and nonzero results.
 
-- [ ] Keep the direct signed minimum-value runtime control pending until measured in both executors.
+- [x] Measure the direct signed minimum-value runtime control in the Windows VM and independent Win64 PE (W129).
   The shared repair alone does not prove a physical result.

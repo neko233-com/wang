@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run the exact Windows `owned_archive_watch_withdraws_a_stale_offer_only_after_complete_refusal` fixture.
-- [ ] Validate with `openspec validate supersede-refused-owned-archive-offers --strict`.
+- [x] Run the exact Windows `owned_archive_watch_withdraws_a_stale_offer_only_after_complete_refusal` fixture.
+- [x] Validate with `openspec validate supersede-refused-owned-archive-offers --strict`.
