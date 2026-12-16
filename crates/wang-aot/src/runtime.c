@@ -3199,6 +3199,34 @@ fs_u64 wang_task_i32_observe(fs_u64 ticket) {
     return fs_i32_observe(ticket, FS_I32_WAIT_MS, FS_I32_DRAIN_MS);
 }
 
+// Requires the matching checked native frame/startup owner and a separately
+// qualified Win64 FS runtime object. Stock assets and synchronous callers do
+// not enable or import this compiler-private COFF protocol.
+#ifdef WANG_WIN64_TYPED_READY_V1
+enum { FS_I32_READY_PENDING_V1 = 8 };
+fs_u64 wang_task_i32_poll_ready_v1(fs_u64 ticket) {
+    if (!fs_i32_root()) return fs_i32_packet(FS_I32_OWNER, 0);
+    if (ticket != FS_I32_TICKET) return fs_i32_packet(FS_I32_STATE, 0);
+
+    // Only the serial startup thread assigns/removes the returned handle.
+    // The worker only reads it. Do not inspect its phase or unpublished
+    // scalar here, and do not take the heap gate while it is still running.
+    fs_handle worker = fs_typed_i32.worker;
+    if (!worker) return fs_i32_packet(FS_I32_STATE, 0);
+    fs_dword signal = WaitForSingleObject(worker, 0);
+    if (signal == 258u) return fs_i32_packet(FS_I32_READY_PENDING_V1, 0);
+    if (signal != 0) {
+        // Observation did not prove retirement. Do not close, clear, or
+        // fabricate an outcome; the existing fatal owner still owes it.
+        return fs_i32_packet(FS_I32_STATE, 0);
+    }
+    // This original thread handle has naturally signalled. A thread signal
+    // cannot become unsignalled; drain rechecks it with zero grace, then
+    // reads the terminal, closes exactly this handle, and consumes the slot.
+    return fs_i32_drain(worker, 0, 0);
+}
+#endif
+
 void wang_task_i32_fail(fs_u64 status_tag) {
     if (!fs_i32_root()) return;
     fs_heap_enter();
