@@ -12,7 +12,7 @@ use crate::driver::{build_sources_with_links, Build};
 use crate::manifest::ModulePolicy;
 
 mod cold;
-pub use cold::{open_fresh_cli_archive, pack_cli_server, FreshCliArchive};
+pub use cold::{open_fresh_cli_archive, open_fresh_cli_archive_diagnostics, pack_cli_server, FreshCliArchive};
 pub(crate) use cold::Opened;
 pub mod inspection;
 pub mod provenance;
@@ -586,6 +586,33 @@ fn main() {
         assert!(open(&out).is_ok());
         assert_eq!(crate::Vm::<crate::host::StdHost>::run_opened_cli_archive(packet, vec![]).unwrap(), 0);
     }
+
+    #[test]
+    fn typed_cold_public_open_reports_structured_errors_without_host_paths() {
+        let case = Case::new();
+        let path = case.0.join("artifact.wanglib");
+        fs::write(&path, b"WANGLIB\x02{").unwrap();
+
+        let typed = open_fresh_cli_archive_diagnostics(&path, None).err().unwrap();
+        assert_eq!(typed.len(), 1);
+        assert_eq!(typed[0].code.as_deref(), Some("E_ARCHIVE_TYPED_FORMAT"));
+        let row: serde_json::Value = serde_json::from_str(&typed[0].json_line()).unwrap();
+        assert!(row["file"].is_null());
+        assert!(row["line"].is_null());
+        assert!(!typed[0].message.contains(&*case.0.to_string_lossy()));
+
+        let denied = open_fresh_cli_archive_diagnostics(&path, Some("other")).err().unwrap();
+        assert_eq!(denied[0].code.as_deref(), Some("E_MODULE_DENIED"));
+        assert!(denied[0].span.is_none());
+
+        fs::write(&path, b"WANGLIB\x01{").unwrap();
+        let ordinary = open_fresh_cli_archive_diagnostics(&path, None).err().unwrap();
+        assert_eq!(ordinary.len(), 1);
+        assert!(ordinary[0].code.is_none());
+        assert_eq!(ordinary[0].message, open(&path).err().unwrap());
+        assert_eq!(ordinary[0].message, open_fresh_cli_archive(&path, None).err().unwrap());
+    }
+
 
     #[test]
     fn abi2_reopen_rechecks_and_refuses_typed_source_only_tasks() {
