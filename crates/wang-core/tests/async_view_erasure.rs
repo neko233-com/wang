@@ -48,6 +48,47 @@ fn synchronous_erasure_and_exact_generic_forwarding_cannot_enter_async() {
 }
 
 #[test]
+fn exact_immutable_any_return_does_not_hide_raw_views_from_async() {
+    for producer in [
+        "fn prepare(b: byte[]) -> any {
+             let opaque: any = b.View().Sub(1, 2) as any;
+             return opaque;
+         }",
+        "fn raw(b: byte[]) -> any {
+             let inner: any = b.View().Sub(1, 2) as any;
+             return inner;
+         }
+         fn prepare(b: byte[]) -> any { return forward(raw(b)); }",
+    ] {
+        let source = format!("{producer}\n{NEGATIVE}");
+        let errors = checked(&source).expect_err("the immutable alias cannot hide a raw view");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let d = &errors[0];
+        assert_eq!(d.code.as_deref(), Some("E_VIEW_ASYNC"), "{errors:?}");
+        let file = d.file.as_ref().unwrap();
+        let span = d.span.unwrap();
+        assert_eq!(&file.text[span.start as usize..span.end as usize], "prepare(bytes)");
+
+        let synchronous = source.replace("async fn probe", "fn probe")
+            .replace("await increment", "increment");
+        output(&synchronous, "2\n");
+    }
+
+    for producer in [
+        "fn prepare(b: byte[]) -> any {
+             let copied: any = b.Slice(1, 2) as any;
+             return copied;
+         }",
+        "fn prepare(b: byte[]) -> any {
+             let scalar: any = forward(b.View().Sub(1, 2).Get(0));
+             return scalar;
+         }",
+    ] {
+        output(&format!("{producer}\n{NEGATIVE}"), "2\n");
+    }
+}
+
+#[test]
 fn copied_bytes_and_unrelated_erased_scalars_still_cross_an_ordinary_await() {
     output(
         r#"

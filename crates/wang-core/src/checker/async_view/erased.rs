@@ -68,7 +68,7 @@ impl PreErasure {
                 if definition.module != module || !readonly_opaque_class(definition) {
                     return None;
                 }
-                let (body, local) = readonly_return(project, target, &mut remaining)?;
+                let (body, local) = return_with_alias(project, target, &mut remaining)?;
                 let plan = ConstructorPlan::lower(project, body).ok()?;
                 if plan.definition.key != *key {
                     return None;
@@ -78,23 +78,10 @@ impl PreErasure {
                 if fields.next().is_some() || *field.ty != Type::Any {
                     return None;
                 }
-                let value = if let Some((name, initializer)) = local {
-                    // The only local in the straight-line producer is fresh
-                    // and immutable; only this exact checked field operand
-                    // can name it. Never replace names inside larger expressions.
-                    if !matches!(&field.expression.kind, ExprKind::Ident(field_name) if field_name == name)
-                        || !matches!(project.resolutions.get(field.expression.id as usize), Some(Res::None))
-                        || !matches!(project.types.get(field.expression.id as usize), Some(Type::Any))
-                    {
-                        return None;
-                    }
-                    initializer
-                } else {
-                    field.expression
-                };
+                let value = alias_operand(project, field.expression, local)?;
                 (value, ViewReturn::ReadonlyField)
             }
-            ty if erases(ty) => (direct_return(target)?, ViewReturn::Erased),
+            ty if erases(ty) => (erased_return(project, target, &mut remaining)?, ViewReturn::Erased),
             _ => return None,
         };
         matches!(
@@ -139,9 +126,9 @@ fn direct_return(target: &FnDef) -> Option<&Expr> {
     Some(value)
 }
 
-/// Admit a single immediate lexical alias only at the charged readonly
-/// constructor. Erased forwarding helpers still demand a direct return.
-fn readonly_return<'a>(
+/// Charge a single immediate lexical alias before any use of its initializer.
+/// Callers must still prove that the exact checked operand names the binding.
+fn return_with_alias<'a>(
     project: &CheckedProject,
     target: &'a FnDef,
     remaining: &mut usize,
@@ -169,6 +156,32 @@ fn readonly_return<'a>(
     Some((value, Some((name.as_str(), init))))
 }
 
+fn alias_operand<'a>(
+    project: &CheckedProject,
+    operand: &'a Expr,
+    alias: Option<(&str, &'a Expr)>,
+) -> Option<&'a Expr> {
+    let Some((name, initializer)) = alias else { return Some(operand); };
+    // Only a checked Any local operand can name the fresh binding. Never
+    // substitute it inside a larger expression or through a resolved symbol.
+    if !matches!(&operand.kind, ExprKind::Ident(operand_name) if operand_name == name)
+        || !matches!(project.resolutions.get(operand.id as usize), Some(Res::None))
+        || !matches!(project.types.get(operand.id as usize), Some(Type::Any))
+    {
+        return None;
+    }
+    Some(initializer)
+}
+
+fn erased_return<'a>(
+    project: &CheckedProject,
+    target: &'a FnDef,
+    remaining: &mut usize,
+) -> Option<&'a Expr> {
+    let (value, alias) = return_with_alias(project, target, remaining)?;
+    alias_operand(project, value, alias)
+}
+
 fn call_result(
     project: &CheckedProject,
     module: usize,
@@ -177,12 +190,12 @@ fn call_result(
     remaining: &mut usize,
 ) -> Option<Origin> {
     let target = exact_target(project, module, site, remaining)?;
-    let value = direct_return(target)?;
     // Keep the class proof at the charged producer. Ordinary erased
     // forwarding must not start tracking or reinterpreting aggregate values.
     if !erases(&target.ret) {
         return None;
     }
+    let value = erased_return(project, target, remaining)?;
     expression(project, module, value, target.params.as_slice(), pre, remaining)
 }
 
