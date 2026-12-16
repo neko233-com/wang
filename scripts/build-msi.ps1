@@ -218,14 +218,16 @@ try {
     # WiX resolution order:
     #   1. -WixPath parameter
     #   2. WANG_WIX environment variable
-    #   3. wix.exe on PATH
-    #   4. %USERPROFILE%\.dotnet\tools\wix.exe (dotnet tool install)
-    #   5. Program Files WiX installs (v7 / v3.14)
-    #   6. Portable tree under <repo>\tools\wix*\tools\net*\any\wix.exe
-    $wix = if ($WixPath) {
-        (Resolve-Path -LiteralPath $WixPath).Path
-    } elseif ($env:WANG_WIX -and (Test-Path -LiteralPath $env:WANG_WIX)) {
-        $env:WANG_WIX
+    #   3. Portable tree under <repo>\tools\wix*\tools\net*\any\wix.exe
+    #   4. wix.exe on PATH
+    #   5. %USERPROFILE%\.dotnet\tools\wix.exe (dotnet tool install)
+    #   6. Program Files WiX installs (v7 / v3.14)
+    $wix = if ($PSBoundParameters.ContainsKey('WixPath') -or (Test-Path Env:WANG_WIX)) {
+        $explicit = if ($PSBoundParameters.ContainsKey('WixPath')) { $WixPath } else { $env:WANG_WIX }
+        if ([string]::IsNullOrWhiteSpace($explicit)) { throw 'Explicit WiX path is empty' }
+        $tool = Get-Item -LiteralPath $explicit -ErrorAction Stop
+        if ($tool -isnot [IO.FileInfo]) { throw 'Explicit WiX path must name a file' }
+        $tool.FullName
     } else {
         $candidates = @(
             (Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"),
@@ -260,12 +262,10 @@ try {
     # Probe the wix binary actually starts; a missing .NET runtime fails here with
     # a launcher error rather than an obscure build failure later.
     $wixVersion = (& $wix --version 2>$null | Select-Object -First 1)
-    if (-not $wixVersion) {
+    if ($LASTEXITCODE -ne 0 -or -not $wixVersion) {
         throw "wix.exe did not start at $wix. Install the .NET runtime/SDK it targets, " +
               "or set WANG_WIX to a working wix.exe; a portable runtime can live under <repo>\tools\dotnet*."
     }
-    $wixMajor = 0
-    if ($wixVersion -match "^(\d+)\.") { $wixMajor = [int]$Matches[1] }
 
     New-Item -ItemType Directory -Force $OutDir | Out-Null
     $name = "wang-$Version-$target.msi"
