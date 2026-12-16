@@ -670,6 +670,10 @@ impl<'a, 'm> Scan<'a, 'm> {
                 return None;
             }
             *self.classes.get(global.key.as_str())?
+        } else if let Some(class) =
+            fresh_arguments::readonly_global_field_class(self.project, receiver, interface)
+        {
+            class
         } else {
             let ExprKind::Ident(name) = &receiver.kind else { return None };
             let ty = self.project.types.get(receiver.id as usize)?;
