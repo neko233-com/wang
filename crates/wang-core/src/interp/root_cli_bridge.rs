@@ -46,6 +46,14 @@ enum FreshCliInput {
     Archive(crate::wanglib::LibPackage),
 }
 
+enum TypedRootOrigin<'a> {
+    ColdArchive,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    FreshSource(Option<Unretired<'a>>),
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    _Unsupported(std::marker::PhantomData<&'a ()>),
+}
+
 impl Vm<StdHost> {
     /// Dispatch a successful source build for a one-shot CLI invocation.
     #[doc(hidden)]
@@ -195,7 +203,7 @@ impl Vm<StdHost> {
             Opened::Legacy(package) => Self::run_fresh_cli_archive(package, args),
             Opened::Cold(root) => {
                 let (program, allowed) = root.into_parts();
-                Self::run_typed_root(program, Some(allowed), args)
+                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::ColdArchive)
             }
             Opened::ColdDeadline(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
                 None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
@@ -220,7 +228,7 @@ impl Vm<StdHost> {
 
     fn run_typed_root(
         project: Arc<CheckedProject>, allowed: Option<BTreeSet<String>>, args: Vec<String>,
-        _terminal: Option<Unretired<'_>>,
+        _origin: TypedRootOrigin<'_>,
     ) -> Result<i32, FreshCliFailure> {
         let denied = || FreshCliFailure::Load(vec![Diagnostic::error_code(
             None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
@@ -229,14 +237,17 @@ impl Vm<StdHost> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
-            let frame = typed_scalar_frame::Plan::prove(&project);
+            let (frame, terminal) = match _origin {
+                TypedRootOrigin::FreshSource(terminal) => (typed_scalar_frame::Plan::prove(&project), terminal),
+                TypedRootOrigin::ColdArchive => (None, None),
+            };
             let mut vm = Vm::new(StdHost::with_args(args));
             vm.set_allowed_modules(allowed.as_ref());
             vm.typed_task = Some(grant);
             vm.load(project.clone(), false).map_err(FreshCliFailure::Load)?;
             let root = (FreshCli { vm, project: &project }).arm().map_err(|_| denied())?;
             if let Some(frame) = frame {
-                return typed_scalar_frame::run(root, &project, frame, _terminal);
+                return typed_scalar_frame::run(root, &project, frame, terminal);
             }
             root.invoke().finish(ROOT_ERROR_GRACE)
         }
@@ -258,7 +269,7 @@ impl Vm<StdHost> {
                 let (project, allowed) = source.into_parts();
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 if project.uses_typed_tasks() {
-                    return Self::run_typed_root(project, allowed, args, terminal);
+                    return Self::run_typed_root(project, allowed, args, TypedRootOrigin::FreshSource(terminal));
                 }
                 (project, allowed)
             }
