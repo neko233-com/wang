@@ -31,6 +31,8 @@ mod native_release_publish;
 mod private_symbol_build;
 mod native_test;
 mod package_graph;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod resource_pack;
 mod run_diagnostics;
 mod run_start;
 mod test_list;
@@ -115,6 +117,9 @@ enum Command {
     Symbols(inspect::Input),
     /// Inspect the checked local dependency graph and consumed lock hashes.
     PackageGraph(package_graph::Options),
+    /// Prepare a digest-pinned local resource snapshot; does not build code.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ResourcePack(resource_pack::Options),
     /// Inspect explicitly stable public symbols from checked, locked source.
     StableSymbols {
         #[command(flatten)]
@@ -475,6 +480,8 @@ fn main() {
         Command::Layout { input, ty } => return inspect::query(input, inspect::View::Layout(ty)),
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
         Command::PackageGraph(input) => return package_graph::run(input),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        Command::ResourcePack(input) => resource_pack::run(input),
         Command::StableSymbols { input, verify_source } => {
             return inspect::query(input, inspect::View::StableSymbols(verify_source))
         }

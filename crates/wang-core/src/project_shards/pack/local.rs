@@ -233,6 +233,7 @@ pub struct DiskStats {
     pub newly_published_metadata_bytes: u64,
     pub peak_owned_stage_bytes: u64,
     pub verified_retained_shards: usize,
+    pub verified_retained_shard_bytes: u64,
 }
 
 struct LocalFiles {
@@ -258,6 +259,7 @@ impl PackStore for LocalFiles {
         self.shards.check()?;
         verify(&self.shards.path.join(shard_name(object)), self.shards.id.volume, object)?;
         self.usage.verified_retained_shards += 1;
+        self.usage.verified_retained_shard_bytes += object.len;
         Ok(())
     }
 }
@@ -357,6 +359,9 @@ impl LocalPackStore {
         })
     }
 }
+
+mod product;
+pub use product::{prepare_local_resource_pack, ResourcePackResult, MAX_RESOURCE_PLAN_BYTES};
 
 mod receipt;
 pub use receipt::LocalReuseReceipt;

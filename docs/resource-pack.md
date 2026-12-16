@@ -1,0 +1,47 @@
+# Explicit local resource packs (Windows x64 MSVC)
+
+Resource packing is separate from building Wang code. Existing build commands
+and code manifests do not change. The resource packer works only with explicit,
+separate local source and store roots that the caller controls. The store must
+already contain an ordinary writer.lock file and empty or previously used
+shards/ and catalog/ directories. No current pointer, legacy fallback, search,
+globbing, package hooks, downloads, or automatic publication is performed.
+
+    wang resource-pack --source-root C:\Game\Inputs --store C:\Game\ResourceStore --plan assets.toml
+
+The plan is a direct filename under the source root (up to 4 MiB of UTF-8 TOML).
+Only explicit ASCII relative asset paths are accepted, using / between
+components (up to 16 components and 240 bytes); dot segments, Windows devices, redirects
+and duplicate/case-aliased or file/directory-colliding source keys are refused. Use exact canonical
+spelling. The roots must be absolute, ordinary fixed-drive directories.
+
+    version = 1
+    namespace = "studio.game"
+    [[groups]]
+    id = "01010101010101010101010101010101"
+    [[groups.assets]]
+    id = "11111111111111111111111111111111"
+    source = "maps/early.bin"
+    len = "5"
+    sha256 = "81db8ebbbbc69c6c6ad4a6aa92b76e0c08af547da236b9e2c9dbe1d8285a8130"
+
+Supply plan fingerprints from your content pipeline. The example SHA-256 is
+for five exact bytes, small, without a newline. IDs are fixed lowercase
+16-byte hex, SHA-256 values are fixed lowercase 32-byte hex, and lengths are
+canonical decimal u64 strings. Keep groups stable across edits, with strictly
+increasing AssetIds across all groups. The current catalog root accepts at most
+256 groups and 1024 assets per group; the plan byte limit may bind first.
+
+To reuse a previous snapshot, pass its exact independently retained
+--prior-sha256 value from reuse_receipt_sha256. Without a pin, there is no
+implicit prior snapshot. Reused assets do not reopen their original source
+files, but their retained shard bytes are still read and hashed from the
+private store; write amplification and read verification are different costs.
+Metadata may change in an unchanged shard's catalog page when an earlier
+asset changes size. Its digest-named payload does not change.
+
+The JSON result reports distinct immutable keys, byte counts and logical
+staging peak. It is an explicit handoff, not activation. Sealed unreachable
+objects can remain on failed packaging. No guarantee against hostile changes
+to the source/store directories, automatic cleanup, other platforms,
+unlimited item cardinality or crash/power-loss durability is implied.
