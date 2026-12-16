@@ -24,6 +24,8 @@ pub struct Index {
     pub symbols: Vec<Symbol>,
     #[serde(skip)]
     names: HashSet<String>,
+    #[serde(skip)]
+    surrogate_interiors: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -211,7 +213,7 @@ impl Index {
                 _ => (),
             }
         }
-        let offsets = utf16_map(text);
+        let offsets = utf16_map_recording(text, |at| b.index.surrogate_interiors.push(at));
         for symbol in &mut b.index.symbols {
             for offset in &mut symbol.offsets {
                 *offset = offsets[*offset];
@@ -221,6 +223,9 @@ impl Index {
     }
 
     pub fn query(&self, at: usize, rename: Option<&str>) -> Result<&Symbol, String> {
+        if self.surrogate_interiors.binary_search(&at).is_ok() {
+            return Err("UTF-16 offset splits a Unicode scalar".into());
+        }
         let symbol = self
             .symbols
             .iter()
@@ -252,11 +257,19 @@ impl Index {
 }
 
 pub fn utf16_map(text: &str) -> Vec<usize> {
+    utf16_map_recording(text, |_| {})
+}
+
+fn utf16_map_recording(text: &str, mut surrogate_interior: impl FnMut(usize)) -> Vec<usize> {
     let mut map = vec![0; text.len() + 1];
     let mut n = 0;
     for (i, c) in text.char_indices() {
         map[i] = n;
-        n += c.len_utf16();
+        let width = c.len_utf16();
+        if width == 2 {
+            surrogate_interior(n + 1);
+        }
+        n += width;
     }
     map[text.len()] = n;
     map
@@ -609,6 +622,30 @@ mod tests {
         text.match_indices(word)
             .map(|(start, _)| text[..start].encode_utf16().count())
             .collect()
+    }
+
+    #[test]
+    fn symbol_query_refuses_split_surrogates_without_shifting_valid_utf16_offsets() {
+        let src = "\u{feff}// 汪🐾\r\nfn main() { let 𐐀lane: int32 = 7; Io.Println(𐐀lane); }";
+        let idx = Index::new(src).unwrap();
+        let expected = occurrences(src, "𐐀lane");
+        let len = "𐐀lane".encode_utf16().count();
+        let message = "UTF-16 offset splits a Unicode scalar";
+        assert_eq!(expected.len(), 2);
+        assert_eq!(expected[0], 25, "BOM, BMP, astral pair and CRLF count in the stdin buffer");
+        for &at in &expected {
+            let symbol = idx.query(at, Some("renamed")).unwrap();
+            assert_eq!(symbol.name, "𐐀lane");
+            assert_eq!(symbol.offsets, expected);
+            assert_eq!(idx.query(at + 1, None).unwrap_err(), message);
+            assert_eq!(idx.query(at + 1, Some("renamed")).unwrap_err(), message);
+            assert_eq!(idx.query(at + 2, None).unwrap().offsets, expected);
+            assert!(idx.query(at + len, None).is_err(), "symbol end remains exclusive");
+        }
+        let comment = occurrences(src, "🐾")[0];
+        assert_eq!(idx.query(comment + 1, None).unwrap_err(), message);
+        assert_eq!(idx.query(comment, None).unwrap_err(), "No resolved Wang symbol here");
+        assert_eq!(idx.query(src.encode_utf16().count() + 1, None).unwrap_err(), "No resolved Wang symbol here");
     }
 
     #[test]
