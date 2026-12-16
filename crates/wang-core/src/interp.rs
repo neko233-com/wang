@@ -335,6 +335,7 @@ enum PublicationPhase {
 enum PublicationEffect<'a> {
     Worker,
     HostCallback(&'a str),
+    ForeignImport(&'a str),
     Builtin(&'a str),
 }
 
@@ -1120,6 +1121,10 @@ impl<H: Host> Vm<H> {
                 "E_HOT_RELOAD_UNCOMMITTED_HOST_CALL",
                 format!("cannot call host function `{name}` in an uncommitted hot initializer; call it after the replacement is installed"),
             ),
+            PublicationEffect::ForeignImport(name) => (
+                "E_HOT_RELOAD_UNCOMMITTED_FOREIGN_CALL",
+                format!("cannot call foreign function `{name}` in an uncommitted hot initializer; call it after the replacement is installed"),
+            ),
         };
         let mut error = RuntimeError::new(module, span, message);
         error.diagnostic_code = Some(code);
@@ -1796,6 +1801,10 @@ impl<H: Host> Vm<H> {
         }
         if f.is_extern {
             if f.dll.is_some() {
+                // Even binding the export may run dynamic-library code.
+                self.require_committed_effect(
+                    PublicationEffect::ForeignImport(&f.name), f.module, f.span,
+                )?;
                 return crate::ffi::call_dll(f, &args, call_span);
             }
             // The declaration span is in the target module even for an imported call.
