@@ -517,7 +517,22 @@ pub fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bo
     if kind.has_wide_result() {
         // Only exact integer transport: one checked parameter or literal.
         // Wider arithmetic/effects and detached frames are out of scope.
-        let [ret] = body.instructions.as_ref() else { return false; };
+        let ret = match body.instructions.as_ref() {
+            [ret] => ret,
+            [check, ret] => {
+                let Statement::Evaluate(assertion) = &check.op else { return false; };
+                let Some(call) = project.resolutions.get(assertion.id as usize)
+                    .and_then(|res| Call::lower(assertion, res)) else { return false; };
+                let (CallTarget::Builtin("Assert"), [condition]) = (call.target, call.arguments())
+                    else { return false; };
+                if project.types.get(condition.id as usize) != Some(&Type::Bool)
+                    || !matches!((&condition.kind, project.resolutions.get(condition.id as usize)),
+                        (ExprKind::Bool(false), Some(Res::None)))
+                { return false; }
+                ret
+            }
+            _ => return false,
+        };
         let Statement::Return(Some(value)) = &ret.op else { return false; };
         return project.types.get(value.id as usize) == Some(&kind.value_type())
             && matches!(project.resolutions.get(value.id as usize), Some(Res::None))

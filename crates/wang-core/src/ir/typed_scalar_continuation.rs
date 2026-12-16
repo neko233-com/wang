@@ -189,7 +189,23 @@ impl<'p> Verifier<'p> {
     }
 }
 
-fn prove<'p>(project: &'p CheckedProject, entry: &'p FnDef) -> Option<CheckedScalarContinuation<'p>> {
+struct PrefixProof<'p> {
+    handoff: CheckedTypedHandoff<'p>,
+    capture: TypedTaskCapture,
+    launch: &'p Expr,
+    wait: &'p Expr,
+    await_pc: usize,
+    resume_pc: usize,
+    result: Slot,
+    result_name: &'p str,
+    prefix: Vec<ScalarContinuationBinding>,
+    scope: Locals<'p>,
+    verifier: Verifier<'p>,
+    raw: &'p [Stmt],
+    lowered: &'p [Instruction],
+}
+
+fn prove_prefix<'p>(project: &'p CheckedProject, entry: &'p FnDef, width: u8) -> Option<PrefixProof<'p>> {
     if entry.ret != I32 || !entry.params.is_empty() || !entry.annotations.is_empty()
         || !project.globals.is_empty()
     {
@@ -214,7 +230,7 @@ fn prove<'p>(project: &'p CheckedProject, entry: &'p FnDef) -> Option<CheckedSca
     if !handoff.matches_generation(project)
         || !crate::ir::typed_task_leaf(project, handoff.worker(), handoff.launch().result)
 
-        || handoff.result_layout().bytes != 4 || handoff.result_layout().alignment != 4
+        || handoff.result_layout().bytes != width || handoff.result_layout().alignment != width
     {
         return None;
     }
@@ -236,13 +252,90 @@ fn prove<'p>(project: &'p CheckedProject, entry: &'p FnDef) -> Option<CheckedSca
     let result = verifier.name(&mut locals, result_name)?;
     verifier.reads = 0;
     let resume_pc = await_pc + 1;
-    let suffix = verifier.region(&raw[resume_pc..], &lowered[resume_pc..], locals, resume_pc, MAX_DEPTH)?;
+    Some(PrefixProof { handoff, capture, launch, wait, await_pc, resume_pc, result,
+        result_name, prefix, scope: locals, verifier, raw: &raw[resume_pc..], lowered: &lowered[resume_pc..] })
+}
+
+fn prove<'p>(project: &'p CheckedProject, entry: &'p FnDef) -> Option<CheckedScalarContinuation<'p>> {
+    let PrefixProof { handoff, capture, launch, wait, await_pc, resume_pc, result, prefix,
+        scope, mut verifier, raw, lowered, .. } = prove_prefix(project, entry, 4)?;
+    let suffix = verifier.region(raw, lowered, scope, resume_pc, MAX_DEPTH)?;
     let result_bit = 1_u16 << result;
     let live = verifier.reads & (result_bit - 1);
     if live == 0 || verifier.reads & result_bit == 0 { return None; }
     let shape = CheckedScalarShape { launch_site: launch.id, await_pc, await_site: wait.id, resume_pc,
         result, prefix, live, suffix };
     Some(CheckedScalarContinuation { handoff, shape, capture, launch, wait })
+}
+
+// Stock-only typed equality terminal. It uses the same checked I32
+// prefix/arm verifier as the native descriptor, but does not widen that
+// descriptor's expression/terminal enums or pretend I64 is an I32 spill.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod stock_wide {
+    use super::*;
+
+    #[derive(PartialEq, Eq)]
+    pub(crate) struct Shape {
+        result_slot: Slot,
+        result_site: ExprId,
+        guard_site: ExprId,
+        literal_site: ExprId,
+        literal: i64,
+        await_pc: usize,
+        resume_pc: usize,
+        prefix: Vec<ScalarContinuationBinding>,
+        live: u16,
+        yes: ScalarContinuationRegion,
+        no: ScalarContinuationRegion,
+    }
+
+    impl Shape {
+        pub(crate) fn prefix(&self) -> &[ScalarContinuationBinding] { &self.prefix }
+        pub(crate) fn live_mask(&self) -> u16 { self.live }
+        pub(crate) fn select(&self, result: i64) -> &ScalarContinuationRegion {
+            if result == self.literal { &self.yes } else { &self.no }
+        }
+    }
+
+    pub(crate) struct Proof<'p> {
+        pub(crate) handoff: CheckedTypedHandoff<'p>,
+        pub(crate) capture: TypedTaskCapture,
+        pub(crate) launch: &'p Expr,
+        pub(crate) wait: &'p Expr,
+        pub(crate) shape: Shape,
+    }
+
+    pub(crate) fn checked<'p>(project: &'p CheckedProject, entry: &'p FnDef) -> Option<Proof<'p>> {
+        let PrefixProof { handoff, capture, launch, wait, await_pc, resume_pc, result, result_name,
+            prefix, scope, mut verifier, raw, lowered } = prove_prefix(project, entry, 8)?;
+        let [Stmt::If { cond, then_block, else_block: Some(other), .. }] = raw else { return None; };
+        let [branch] = lowered else { return None; };
+        let Statement::Branch { condition, if_true, if_false: Some(if_false) } = &branch.op
+            else { return None; };
+        if cond.id != condition.id { return None; }
+        verifier.touch(condition, &Type::Bool, MAX_DEPTH)?;
+        let (ExprKind::Binary { op: BinOp::Eq, left, right }, Some(Res::Compute { op })) =
+            (&condition.kind, project.resolutions.get(condition.id as usize)) else { return None; };
+        if op.code != Code::Binary(BinOp::Eq) || op.integer.is_some() { return None; }
+        let wide = Type::Int(IntTy::I64);
+        for expr in [left.as_ref(), right.as_ref()] {
+            verifier.touch(expr, &wide, MAX_DEPTH - 1)?;
+            if !matches!(project.resolutions.get(expr.id as usize), Some(Res::None)) { return None; }
+        }
+        if !matches!(&left.kind, ExprKind::Ident(name) if name == result_name) { return None; }
+        let ExprKind::Int(literal) = &right.kind else { return None; };
+        let yes = verifier.region(&then_block.stmts, &if_true.instructions, scope.clone(), 0, MAX_DEPTH - 1)?;
+        let no = verifier.region(&other.stmts, &if_false.instructions, scope, 0, MAX_DEPTH - 1)?;
+        let result_bit = 1_u16 << result;
+        let live = verifier.reads & (result_bit - 1);
+        // The I64 result has a dedicated, previously empty result slot;
+        // neither returning I32 arm may read it as an I32 local.
+        if live == 0 || verifier.reads & result_bit != 0 { return None; }
+        let shape = Shape { result_slot: result, result_site: left.id, guard_site: condition.id, literal_site: right.id,
+            literal: *literal, await_pc, resume_pc, prefix, live, yes, no };
+        Some(Proof { handoff, capture, launch, wait, shape })
+    }
 }
 
 impl<'p> CheckedScalarContinuation<'p> {

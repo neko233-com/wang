@@ -81,6 +81,8 @@ mod task_deadline;
 pub use task_deadline::{task_delay_ms, DeadlineFailure, MAX_TASK_DELAY_MS};
 mod task_result;
 mod typed_scalar_continuation;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use typed_scalar_continuation::stock_wide;
 pub use typed_scalar_continuation::{
     CheckedScalarContinuation, CheckedScalarShape, ScalarContinuationBinding,
     ScalarContinuationCondition, ScalarContinuationExit, ScalarContinuationExpr,

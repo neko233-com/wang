@@ -122,6 +122,13 @@ impl CompletionSubscription {
         narrow(self.wait_scalar(budget))
     }
 
+    pub(crate) fn wait_on_root_int64(self, budget: Duration) -> Result<i64, &'static str> {
+        match self.wait_scalar(budget)? {
+            TaskValue::I64(value) => Ok(value),
+            TaskValue::I32(_) => Err("E_TYPED_TASK_STATE"),
+        }
+    }
+
     fn wait_scalar(self, budget: Duration) -> TypedPacket {
         let start = Instant::now();
         let mut state = self.retirement.state.lock().map_err(|_| "E_TYPED_TASK_STATE")?;
@@ -236,7 +243,7 @@ impl Observer {
         self.subscribe_width(scheduler, ResultWidth::I32)
     }
 
-    fn subscribe_width(self, scheduler: u64, width: ResultWidth) -> Result<CompletionSubscription, &'static str> {
+    pub(crate) fn subscribe_width(self, scheduler: u64, width: ResultWidth) -> Result<CompletionSubscription, &'static str> {
         if !self.owner.is_current() || self.slot.scheduler != scheduler || !scope_open(&self.slot) {
             return Err("E_TYPED_TASK_OWNER");
         }
@@ -250,10 +257,7 @@ impl Observer {
     }
 
     pub(crate) fn wait_retired_int64(self, scheduler: u64, budget: Duration) -> Result<i64, &'static str> {
-        match self.subscribe_width(scheduler, ResultWidth::I64)?.wait_scalar(budget)? {
-            TaskValue::I64(value) => Ok(value),
-            TaskValue::I32(_) => Err("E_TYPED_TASK_STATE"),
-        }
+        self.subscribe_width(scheduler, ResultWidth::I64)?.wait_on_root_int64(budget)
     }
 
     #[cfg(test)]
@@ -501,5 +505,17 @@ fn typed_retirement_refuses_wrong_owner_cancels_active_timeout_and_replays_no_wa
     drop((flag, body));
     producer.after_worker_retired();
     assert_eq!(observer.wait_retired(41, Duration::ZERO), Ok(i32::MAX));
+    assert_eq!(ledger.snapshot().1, 0);
+
+    let (id, flag, body, mut observer) =
+        reserve_width(root, 41, ResultWidth::I64, entry.reserve().unwrap()).unwrap();
+    let producer = observer.prepare_retirement();
+    let pending = observer.subscribe_width(41, ResultWidth::I64).unwrap();
+    body.reject_offer(); // No OS worker in this deterministic retirement test.
+    flag.requested.store(true, Ordering::SeqCst);
+    assert!(producer.complete(id, i64::MIN));
+    drop((flag, body));
+    producer.after_worker_retired();
+    assert_eq!(pending.wait_on_root_int64(Duration::ZERO), Err("E_TYPED_TASK_CANCELLED"));
     assert_eq!(ledger.snapshot().1, 0);
 }
