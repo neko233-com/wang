@@ -569,16 +569,18 @@ impl Parser {
             self.expect(&TokenKind::Gt, "expected `>` after type parameters");
         }
         let mut implements = Vec::new();
+        let mut implements_spans = Vec::new();
         if self.eat(&TokenKind::Implements).is_some() {
             loop {
-                let (first, _) = self.expect_ident("interface name");
-                let name = if self.eat(&TokenKind::Dot).is_some() {
-                    let (second, _) = self.expect_ident("interface name");
-                    format!("{}.{}", first, second)
+                let (first, first_span) = self.expect_ident("interface name");
+                let (name, name_span) = if self.eat(&TokenKind::Dot).is_some() {
+                    let (second, span) = self.expect_ident("interface name");
+                    (format!("{}.{}", first, second), span)
                 } else {
-                    first
+                    (first, first_span)
                 };
                 implements.push(name);
+                implements_spans.push(name_span);
                 if self.eat(&TokenKind::Comma).is_none() {
                     break;
                 }
@@ -650,6 +652,7 @@ impl Parser {
             annotations,
             type_params,
             implements,
+            implements_spans,
             fields,
             methods,
             span: start.join(end),

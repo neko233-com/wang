@@ -1,0 +1,4 @@
+pub interface Reader {
+    fn remote_code() -> int32;
+}
+pub class Receipt { number: int32; }

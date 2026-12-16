@@ -1,0 +1,13 @@
+// 茶🌱 original code-unit offsets
+import "external.wang" as outside;
+interface Reader {
+    fn local_code() -> int32;
+}
+class Receipt { number: int32; }
+interface Proxy {
+    fn carry(prototype: outside.Receipt) -> outside.Receipt;
+}
+class RemoteBox implements outside.Reader {
+    fn remote_code() -> int32 { return 9; }
+}
+fn main() {}

@@ -218,7 +218,32 @@ impl Index {
                         b.expr(e);
                     }
                 }
+                Item::Interface(interface) => {
+                    for method in &interface.methods {
+                        // Do not guess what a generic prototype's header means.
+                        if !method.type_params.is_empty() {
+                            continue;
+                        }
+                        for param in &method.params {
+                            b.type_ref(&param.ty);
+                        }
+                        if let Some(ret) = &method.ret {
+                            b.type_ref(ret);
+                        }
+                    }
+                }
                 Item::Struct(c) => {
+                    for (name, span) in c.implements.iter().zip(&c.implements_spans) {
+                        if name.contains('.') {
+                            continue; // A single document cannot follow an import.
+                        }
+                        if let Some(&id) = b.module_types.get(name) {
+                            let symbol = &mut b.index.symbols[id];
+                            if symbol.kind == "interface" {
+                                symbol.offsets.push(span.start as usize);
+                            }
+                        }
+                    }
                     b.owner = Some(c.name.clone());
                     b.push_type_parameters(&c.name, c.span, &c.type_params)?;
                     for f in &c.fields {
@@ -738,6 +763,62 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn editor_fixture_buffer(source: &str) -> String {
+        // Repo Wang files are stored LF; an editor can supply BOM/CRLF.
+        format!("\u{feff}{}", source.replace('\n', "\r\n"))
+    }
+
+    #[test]
+    fn local_interface_headers_report_exact_utf16_type_occurrences() {
+        let text = editor_fixture_buffer(include_str!(
+            "../../../tests/fixtures/editor-interface-local/main.wang"
+        ));
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), text.clone())])
+            .expect("the local interface declarations and class satisfy the checker");
+        let idx = Index::new(&text).unwrap();
+        for (name, total) in [("Ticket", 6), ("Reader", 3)] {
+            let expected = occurrences(&text, name);
+            assert_eq!(expected.len(), total);
+            for offset in &expected {
+                let hit = idx.query(*offset, None).unwrap();
+                assert_eq!((hit.name.as_str(), hit.kind), (name, "interface"));
+                assert_eq!(hit.offsets, expected);
+                assert!(idx.query(*offset, Some("Renamed")).is_err());
+            }
+            // Claims depend on original UTF-16 units, not UTF-8 byte offsets.
+            assert_ne!(text.find(name).unwrap(), expected[0]);
+        }
+        let prototype = occurrences(&text, "prototype")[0];
+        assert!(idx.query(prototype, None).is_err());
+        assert!(idx.query(prototype, Some("Renamed")).is_err());
+        let amount = occurrences(&text, "amount");
+        assert_eq!(idx.query(amount[1], Some("total")).unwrap().offsets, amount);
+    }
+
+    #[test]
+    fn interface_headers_do_not_guess_qualified_types_in_same_named_locals() {
+        let text = editor_fixture_buffer(include_str!(
+            "../../../tests/fixtures/editor-interface-qualified/main.wang"
+        ));
+        let external = include_str!("../../../tests/fixtures/editor-interface-qualified/external.wang");
+        crate::driver::build_sources("main.wang", &[
+            ("main.wang".into(), text.clone()),
+            ("external.wang".into(), external.into()),
+        ]).expect("both qualified references are valid and resolve in the imported module");
+        let idx = Index::new(&text).unwrap();
+        for name in ["Reader", "Receipt"] {
+            let expected = occurrences(&text, name);
+            assert_eq!(idx.query(expected[0], None).unwrap().offsets, [expected[0]]);
+            for &position in &expected[1..] {
+                assert!(idx.query(position, None).is_err(), "{name} at {position}");
+                assert!(idx.query(position, Some("Renamed")).is_err());
+            }
+        }
+        for position in occurrences(&text, "outside") {
+            assert!(idx.query(position, None).is_err(), "qualified import alias at {position}");
+        }
+    }
+
     #[test]
     fn scoped_rename() {
         let src="// 🐾\nfn f(n: int) { let x = n; if (true) { let x = 2; Io.Println(x); } Io.Println(\"x {x}\"); }";
