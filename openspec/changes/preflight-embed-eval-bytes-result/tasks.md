@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run the exact Windows `eval_bytes_result` fixture.
-- [ ] Validate with `openspec validate preflight-embed-eval-bytes-result --strict`.
+- [x] Run the exact Windows `eval_bytes_result` fixture.
+- [x] Validate with `openspec validate preflight-embed-eval-bytes-result --strict`.
