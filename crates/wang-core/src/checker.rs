@@ -950,6 +950,8 @@ enum ExprContext {
     FixedFieldReceiver,
     Float64OperandHint,
     IntegerOperandHint,
+    // The enclosing bare unsigned sign chain has already checked its sign.
+    UnsignedLiteralTail,
 }
 
 struct Checker {
@@ -3077,13 +3079,39 @@ impl Checker {
                     self.set_type(expr.id, Type::Int(IntTy::I64));
                     return Type::LitInt(n.wrapping_neg());
                 }
-                // Forward a binary operand hint through an exact sign change.
-                // Standalone unary operations still use the original context.
-                let ty = if *op == UnOp::Neg && context == ExprContext::Float64OperandHint {
-                    self.check_expr_context(expr, expected, context)
-                } else {
-                    self.check_expr(expr, expected)
-                };
+                let mut operand_context = ExprContext::Value;
+                if *op == UnOp::Neg {
+                    if matches!(context, ExprContext::Float64OperandHint | ExprContext::UnsignedLiteralTail) {
+                        operand_context = context;
+                    } else if let Some(Type::UInt(width)) = expected {
+                        // Apply contextual unsigned range to the whole bare
+                        // signed magnitude, not the first unsigned operand.
+                        // Never look through a cast or a general expression.
+                        let mut leaf = expr.as_ref();
+                        let mut negative = true;
+                        while let ExprKind::Unary { op: UnOp::Neg, expr } = &leaf.kind {
+                            negative = !negative;
+                            leaf = expr;
+                        }
+                        let signed = match &leaf.kind {
+                            ExprKind::Int(value) => Some((negative ^ (*value < 0), value.unsigned_abs())),
+                            ExprKind::WideInt(value) => Some((negative, *value)),
+                            _ => None,
+                        };
+                        if let Some((negative, magnitude)) = signed {
+                            if negative && magnitude != 0 {
+                                self.error_code(module, e.span, "E_INT_LITERAL_RANGE",
+                                    format!("integer literal `-{magnitude}` does not fit in `{}`", width.name()));
+                                return Type::Error;
+                            }
+                            // Even sign chains are checked as a unit. Their
+                            // internal negative parts may still use typed
+                            // modulo operations to represent the final value.
+                            operand_context = ExprContext::UnsignedLiteralTail;
+                        }
+                    }
+                }
+                let ty = self.check_expr_context(expr, expected, operand_context);
                 match op {
                     UnOp::Neg => {
                         if !ty.is_numeric() {
@@ -3517,11 +3545,13 @@ impl Checker {
             }
             (Type::LitInt(v), Type::UInt(t)) => {
                 if *v < 0 || *v as u64 > t.max() {
-                    self.error(
-                        module,
-                        e.span,
-                        format!("integer literal `{}` does not fit in `{}`", v, t.name()),
-                    );
+                    let message = format!("integer literal `{}` does not fit in `{}`", v, t.name());
+                    if *v < 0 {
+                        // The parser stores exactly i64::MIN as a negative leaf.
+                        self.error_code(module, e.span, "E_INT_LITERAL_RANGE", message);
+                    } else {
+                        self.error(module, e.span, message);
+                    }
                     self.set_type(e.id, expected.clone());
                     return Type::Error;
                 }
