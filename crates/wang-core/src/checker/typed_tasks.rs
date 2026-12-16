@@ -167,10 +167,11 @@ impl Checker {
         }
         if kind == TypedTaskKind::TextCapture && !matches!(&capture.kind,
             ExprKind::Ident(name) if self.lookup_local(name).is_some_and(|local| local.ty == Type::Str))
-            && !matches!(&capture.kind, ExprKind::Str(_))
+            && !matches!(&capture.kind, ExprKind::Str(parts)
+                if parts.iter().all(|part| matches!(part, crate::ast::StrSeg::Text(_))))
         {
             self.error_code(module, capture.span, "E_TYPED_TASK_TYPE",
-                "typed text capture requires a checked local string or string expression");
+                "typed text capture requires a checked local string or plain literal");
             return;
         }
         if !self.check_builtin_module("Task", init.span) { return; }

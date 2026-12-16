@@ -402,6 +402,7 @@ mod tests {
             ("helper_failed", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("text_same", "let", "", "", 0, Ok(7), ("string", "森林", "int32", "")),
             ("text_distinct", "let", "", "", 0, Ok(9), ("string", "森琳", "int32", "")),
+            ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
         ] {
             let path = root.join(format!("{name}.wang"));
             let source = if name.starts_with("helper_") {
@@ -415,12 +416,22 @@ mod tests {
                     fn main() -> int32 {{ return convert(7); }}
                 "#)
             } else if name.starts_with("text_") {
+                let prefix = if name == "text_over_limit" {
+                    // 6 * 2^10 UTF-8 bytes at runtime, from a tiny source file.
+                    let mut prefix = format!("let s0: string = \"{capture}\";");
+                    for at in 0..10 {
+                        prefix.push_str(&format!("let s{}: string = s{at} + s{at};", at + 1));
+                    }
+                    prefix + "let label: string = s10;"
+                } else {
+                    format!("let label: string = \"{capture}\";")
+                };
                 format!(r#"
                     async fn worker(label: string) -> int32 {{
                         if (label == "森林") {{ return 7; }} else {{ return 9; }}
                     }}
                     fn main() -> int32 {{
-                        let label: string = "{capture}";
+                        {prefix}
                         let job: Task<int32> = Task.Launch(worker, label);
                         let code: int32 = await job;
                         return code;

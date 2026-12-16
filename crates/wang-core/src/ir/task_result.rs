@@ -600,6 +600,7 @@ fn checked_int64_capture_leaf(project: &CheckedProject, body: &super::Body, para
 fn stock_text_dispatch_leaf(project: &CheckedProject, body: &super::Body, parameter: &str) -> Option<()> {
     let [entry] = body.instructions.as_ref() else { return None; };
     let Statement::Branch { condition, if_true, if_false: Some(if_false) } = &entry.op else { return None; };
+    if !matches!(&condition.kind, ExprKind::Binary { op: BinOp::Eq, .. }) { return None; }
     let Some(Res::Compute { op }) = project.resolutions.get(condition.id as usize) else { return None; };
     let Inputs::Binary(BinOp::Eq, left, right) = op.bind(condition).ok()? else { return None; };
     if op.code != Code::Binary(BinOp::Eq) || op.integer.is_some()
