@@ -114,6 +114,7 @@ fn embed_archive_reports_checked_member_path_before_cold_or_hot_installation() {
     assert_eq!(wanglib::ABI_VERSION, 2);
     let original = encode("previous.wang", OLD_SOURCE);
     let valid = encode(CANDIDATE_PATH, CANDIDATE_SOURCE);
+    let encoded_member = wanglib::open_bytes(&valid).unwrap().entry;
     let bad_source = change(
         &valid,
         "return 1234567;",
@@ -198,10 +199,7 @@ fn embed_archive_reports_checked_member_path_before_cold_or_hot_installation() {
                 let (code, path, message) = errors.pop().unwrap();
                 assert_eq!(code, status);
                 if localized {
-                    assert!(
-                        path.replace('\\', "/").ends_with(CANDIDATE_PATH),
-                        "{path:?}"
-                    );
+                    assert_eq!(path.replace('\\', "/"), encoded_member);
                     assert!(!path.contains("previous.wang"), "{path:?}");
                 } else {
                     assert!(path.is_empty(), "{path:?}");
