@@ -120,6 +120,13 @@ pub fn virtual_path(path: string) -> VirtualPath {
     if (path == "") { return virtual_error("empty_path"); }
     if (path.Len() > 4096) { return virtual_error("path_too_long"); }
     let data = Bytes.FromString(path);
+    return virtual_from_bytes(data);
+}
+
+// Reuse the exact public lexical policy after independently admitting a
+// bounded byte snapshot; this does not perform a filesystem lookup.
+fn virtual_from_bytes(data: bytes) -> VirtualPath {
+    if (data.Len() == 0) { return virtual_error("empty_path"); }
     if (data.Len() > 4096) { return virtual_error("path_too_long"); }
     if (virtual_separator(data[0] as int32)) { return virtual_error("rooted_path"); }
 
@@ -165,6 +172,113 @@ pub fn resolve_virtual(base: string, child: string) -> VirtualPath {
         return virtual_error("path_too_long");
     }
     return virtual_key(prefix.value + "/" + suffix.value);
+}
+
+// ---- portable lexical file manifests (not OS or sandbox resolution) ---------
+
+pub class VirtualFileIndex {
+    readonly ok: bool;
+    readonly code: string;
+    // Zero-based ordinals, -1 for the base or for a non-conflict partner.
+    readonly at: int32;
+    readonly other: int32;
+    readonly keys: ReadOnlyList<string>;
+}
+
+class VirtualFileNode {
+    children: Map<string, int32>;
+    file_at: int32;
+    first_under: int32;
+}
+
+fn virtual_file_node() -> VirtualFileNode {
+    return new VirtualFileNode { children: Map.New(), file_at: -1, first_under: -1 };
+}
+
+fn virtual_index_error(code: string, at: int32, other: int32) -> VirtualFileIndex {
+    let empty: List<string> = List.New();
+    return new VirtualFileIndex { ok: false, code: code, at: at, other: other, keys: empty };
+}
+
+// Index file declarations in input order under one lexical resource base.
+// Parent components in a member may never consume the base. The component
+// trie ignores the common base and compares exact normalized string bytes.
+pub fn index_virtual_files(base: string, members: ReadOnlyList<string>, max_files: int32, max_input_bytes: int32, max_key_bytes: int32) -> VirtualFileIndex {
+    if (max_files < 0 || max_files > 4096 ||
+        max_input_bytes < 0 || max_input_bytes > 8388608 ||
+        max_key_bytes < 0 || max_key_bytes > 8388608) {
+        return virtual_index_error("invalid_limit", -1, -1);
+    }
+    if (members.Len() > max_files) {
+        return virtual_index_error("file_limit_exceeded", max_files, -1);
+    }
+
+    // String.Len counts scalars, giving a cheap byte lower bound before
+    // materializing any UTF-8 scratch. The 4096-scalar check also caps that
+    // temporary conversion at 16 KiB; all retained key bytes are checked below.
+    let base_chars = base.Len();
+    if (base_chars > 4096) { return virtual_index_error("path_too_long", -1, -1); }
+    if (base_chars > max_input_bytes) { return virtual_index_error("input_limit_exceeded", -1, -1); }
+    let raw_base = base.AsBytes();
+    if (raw_base.Len() > max_input_bytes) { return virtual_index_error("input_limit_exceeded", -1, -1); }
+    let prefix = virtual_from_bytes(raw_base);
+    if (!prefix.ok) { return virtual_index_error(prefix.code, -1, -1); }
+    var raw_total = raw_base.Len();
+    var key_total: int32 = 0;
+    var prefix_bytes: int32 = 0;
+    if (prefix.value != ".") { prefix_bytes = prefix.value.AsBytes().Len() + 1; }
+
+    let nodes: List<VirtualFileNode> = List.New();
+    nodes.Push(virtual_file_node());
+    let keys: List<string> = List.New();
+    var at: int32 = 0;
+    while (at < members.Len()) {
+        let member = members.Get(at);
+        let scalars = member.Len();
+        if (scalars > 4096) { return virtual_index_error("path_too_long", at, -1); }
+        if (scalars > max_input_bytes - raw_total) { return virtual_index_error("input_limit_exceeded", at, -1); }
+        let raw_member = member.AsBytes();
+        if (raw_member.Len() > max_input_bytes - raw_total) { return virtual_index_error("input_limit_exceeded", at, -1); }
+        raw_total += raw_member.Len();
+        let child = virtual_from_bytes(raw_member);
+        if (!child.ok) { return virtual_index_error(child.code, at, -1); }
+        if (child.value == ".") { return virtual_index_error("root_member", at, -1); }
+        let combined = prefix_bytes + child.value.AsBytes().Len();
+        if (combined > 4096) { return virtual_index_error("path_too_long", at, -1); }
+        if (combined > max_key_bytes - key_total) { return virtual_index_error("key_limit_exceeded", at, -1); }
+
+        let parts: [string] = child.value.Split("/");
+        var node_index: int32 = 0;
+        var i: int32 = 0;
+        while (i < parts.Len()) {
+            let node = nodes.Get(node_index);
+            if (node.file_at >= 0) { return virtual_index_error("file_prefix_collision", at, node.file_at); }
+            if (node.first_under < 0) { node.first_under = at; }
+            let part = parts[i];
+            if (node.children.Has(part)) {
+                node_index = node.children.Get(part);
+            } else {
+                // Including the root, no more than 65,536 node owners.
+                if (nodes.Len() >= 65536) { return virtual_index_error("component_limit_exceeded", at, -1); }
+                node_index = nodes.Len();
+                nodes.Push(virtual_file_node());
+                node.children.Set(part, node_index);
+            }
+            i += 1;
+        }
+        let leaf = nodes.Get(node_index);
+        if (leaf.file_at >= 0) { return virtual_index_error("duplicate_file", at, leaf.file_at); }
+        if (leaf.first_under >= 0) { return virtual_index_error("file_prefix_collision", at, leaf.first_under); }
+        leaf.file_at = at;
+        key_total += combined;
+        if (prefix_bytes == 0) {
+            keys.Push(child.value);
+        } else {
+            keys.Push(prefix.value + "/" + child.value);
+        }
+        at += 1;
+    }
+    return new VirtualFileIndex { ok: true, code: "", at: -1, other: -1, keys: keys };
 }
 
 // ---- read / write -----------------------------------------------------------

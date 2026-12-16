@@ -117,3 +117,82 @@ fn virtual_path_limits_canonical_join_including_separator() {
     expect_failure(fs.resolve_virtual(prefix, child), "path_too_long");
     expect_key(fs.resolve_virtual(doubled("🍵", 10), "."), doubled("🍵", 10));
 }
+
+fn manifest_members(values: [string]) -> List<string> {
+    let result: List<string> = List.New();
+    for value in values { result.Push(value); }
+    return result;
+}
+
+fn reject_manifest(result: fs.VirtualFileIndex, code: string, at: int32, other: int32) {
+    Assert(!result.ok);
+    AssertEq(result.code, code);
+    AssertEq(result.at, at);
+    AssertEq(result.other, other);
+    AssertEq(result.keys.Len(), 0);
+}
+
+@test
+fn index_virtual_file_manifest_preserves_order_and_exact_case() {
+    let input = manifest_members(["models\\old/../B.mesh", "./models/a.mesh", "models/A.mesh", "e\u{301}/图", "é/图"]);
+    let result = fs.index_virtual_files("pack/./art", input, 5, 128, 128);
+    Assert(result.ok);
+    AssertEq(result.code, "");
+    AssertEq(result.at, -1);
+    AssertEq(result.other, -1);
+    AssertEq(result.keys.Len(), 5);
+    AssertEq(result.keys.Get(0), "pack/art/models/B.mesh");
+    AssertEq(result.keys.Get(1), "pack/art/models/a.mesh");
+    AssertEq(result.keys.Get(2), "pack/art/models/A.mesh");
+    AssertEq(result.keys.Get(3), "pack/art/e\u{301}/图");
+    AssertEq(result.keys.Get(4), "pack/art/é/图");
+    input.Set(0, "changed");
+    AssertEq(result.keys.Get(0), "pack/art/models/B.mesh");
+    let distinct = fs.index_virtual_files(".", manifest_members(["art", "artist/x", "artist/xy"]), 3, 64, 64);
+    Assert(distinct.ok);
+    AssertEq(distinct.keys.Get(0), "art");
+    let no_files: List<string> = List.New();
+    let empty = fs.index_virtual_files(".", no_files, 0, 1, 0);
+    Assert(empty.ok);
+    AssertEq(empty.keys.Len(), 0);
+}
+
+@test
+fn index_virtual_file_manifest_rejects_duplicates_and_prefixes_in_both_orders() {
+    reject_manifest(fs.index_virtual_files("game", manifest_members(["a/b", "x", "a\\./q/../b"]), 3, 128, 128),
+        "duplicate_file", 2, 0);
+    reject_manifest(fs.index_virtual_files("game", manifest_members(["a", "x", "a/b"]), 3, 128, 128),
+        "file_prefix_collision", 2, 0);
+    reject_manifest(fs.index_virtual_files("game", manifest_members(["a/z", "a/b", "a"]), 3, 128, 128),
+        "file_prefix_collision", 2, 0);
+    reject_manifest(fs.index_virtual_files("game", manifest_members(["valid", "./..\\outer"]), 2, 128, 128),
+        "parent_escape", 1, -1);
+    reject_manifest(fs.index_virtual_files("game", manifest_members(["valid", "x/.."]), 2, 128, 128),
+        "root_member", 1, -1);
+    reject_manifest(fs.index_virtual_files("game", manifest_members(["valid", "tmp/CON.txt"]), 2, 128, 128),
+        "reserved_name", 1, -1);
+    reject_manifest(fs.index_virtual_files("/outside", manifest_members(["safe"]), 1, 128, 128),
+        "rooted_path", -1, -1);
+}
+
+@test
+fn index_virtual_file_manifest_applies_raw_and_expanded_byte_budgets() {
+    let items = manifest_members(["é", "x"]);
+    let exact = fs.index_virtual_files("pack", items, 2, 7, 13);
+    Assert(exact.ok);
+    AssertEq(exact.keys.Get(0), "pack/é");
+    AssertEq(exact.keys.Get(1), "pack/x");
+    reject_manifest(fs.index_virtual_files("pack", items, 2, 5, 13), "input_limit_exceeded", 0, -1);
+    reject_manifest(fs.index_virtual_files("pack", items, 2, 6, 13), "input_limit_exceeded", 1, -1);
+    reject_manifest(fs.index_virtual_files("pack", items, 2, 7, 12), "key_limit_exceeded", 1, -1);
+    reject_manifest(fs.index_virtual_files("pack", items, 1, 7, 13), "file_limit_exceeded", 1, -1);
+    reject_manifest(fs.index_virtual_files("pack", items, 4097, 7, 13), "invalid_limit", -1, -1);
+    reject_manifest(fs.index_virtual_files("pack", items, 2, -1, 13), "invalid_limit", -1, -1);
+    reject_manifest(fs.index_virtual_files("pack", items, 2, 7, 8388609), "invalid_limit", -1, -1);
+    let large = doubled("a", 12);
+    let prefix = large.AsBytes().Slice(0, 4094).AsString();
+    let exact_path = fs.index_virtual_files(prefix, manifest_members(["b"]), 1, 4095, 4096);
+    Assert(exact_path.ok);
+    AssertEq(exact_path.keys.Get(0).AsBytes().Len(), 4096);
+    reject_manifest(fs.index_virtual_files(prefix, manifest_members(["bc"]), 1, 4096, 4097), "path_too_long", 0, -1);
+}
