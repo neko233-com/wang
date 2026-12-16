@@ -17,6 +17,7 @@ mod range_result_tests;
 enum RangeContext {
     Outside,
     Single,
+    While(LoopId),
     NestedOuter(LoopId),
     NestedInner(LoopId),
     Unsigned(LoopId),
@@ -102,7 +103,7 @@ impl Plan {
         let mut scan = Scan {
             p, module: f.module, output, result_binds: 0, result_pair,
             fork_condition: fork.map(|plan| plan.condition),
-            locals: vec![], plan: Plan::default(),
+            locals: vec![], scalar_locals: vec![], plan: Plan::default(),
             unsigned, unsigned_checked: false, nested, nested_checked: false,
         };
         scan.block(source, body, RangeContext::Outside)?;
@@ -135,6 +136,7 @@ struct Scan<'a> {
     result_pair: Option<[ExprId; 2]>,
     fork_condition: Option<ExprId>,
     locals: Vec<(&'a str, ExprId, bool)>,
+    scalar_locals: Vec<(&'a str, ExprId, bool)>,
     plan: Plan,
     unsigned: Option<UnsignedRange>,
     unsigned_checked: bool,
@@ -191,6 +193,52 @@ impl<'a> Scan<'a> {
         }
     }
 
+    // Unlike the established copied proof, the loop guard and its counter
+    // updates have no owner reads, user calls, or trapping arithmetic. Do
+    // not infer purity from a value's scalar result alone.
+    fn while_integer(&self, e: &Expr) -> bool {
+        if !matches!(self.ty(e), Some(Type::Int(IntTy::I32 | IntTy::I64) | Type::LitInt(_))) {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Int(_) => true,
+            ExprKind::Ident(_) => self.local(e),
+            ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, left, right } =>
+                self.while_integer(left) && self.while_integer(right),
+            _ => false,
+        }
+    }
+
+    fn while_condition(&self, e: &Expr) -> bool {
+        if self.ty(e) != Some(&Type::Bool) {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Bool(_) => true,
+            ExprKind::Ident(_) => self.local(e),
+            ExprKind::Unary { op: UnOp::Not, expr } => self.while_condition(expr),
+            ExprKind::Binary { op: BinOp::And | BinOp::Or, left, right } =>
+                self.while_condition(left) && self.while_condition(right),
+            ExprKind::Binary { op: BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, left, right } =>
+                self.while_integer(left) && self.while_integer(right),
+            _ => false,
+        }
+    }
+
+    fn while_scalar_update(&self, store: &Store) -> bool {
+        let ExprKind::Ident(name) = &store.target.kind else { return false; };
+        let Some(&(_, declaration, true)) = self.scalar_locals.iter().rev()
+            .find(|(local, _, _)| *local == name.as_str()) else { return false; };
+        matches!(store.ty, Type::Int(IntTy::I32 | IntTy::I64))
+            && matches!(store.destination(), Place::Local(_))
+            && matches!(store.value_plan(), StoreValue::Set(_))
+            && self.local(&store.target)
+            && self.p.types.get(declaration as usize) == Some(&store.ty)
+            && self.ty(&store.target) == Some(&store.ty)
+            && self.ty(&store.rhs) == Some(&store.ty)
+            && self.while_integer(&store.rhs)
+    }
+
     fn downgrade(&self, e: &Expr) -> bool {
         self.ty(e).is_some_and(weak)
             && self.method(e, "Downgrade").is_some_and(|r| self.owner(r).is_some())
@@ -235,6 +283,7 @@ impl<'a> Scan<'a> {
     fn block(&mut self, source: &SourceBlock, body: &'a Body, range: RangeContext) -> Option<()> {
         if source.stmts.len() != body.instructions.len() { return None; }
         let mark = self.locals.len();
+        let scalar_mark = self.scalar_locals.len();
         for (stmt, inst) in source.stmts.iter().zip(body.instructions.iter()) {
             match (stmt, &inst.op) {
                 (Stmt::Let { name: n, mutable, init: e, .. }, Statement::Bind { name, init })
@@ -243,7 +292,11 @@ impl<'a> Scan<'a> {
                     if strong(self.ty(init)?) {
                         if !self.fresh(init) || !self.plan.bindings.insert(init.id) { return None; }
                         self.locals.push((name, init.id, *mutable));
-                    } else if !(self.copied(init) || (!*mutable && self.downgrade(init))) {
+                    } else if self.copied(init) {
+                        if matches!(self.ty(init), Some(Type::Int(IntTy::I32 | IntTy::I64))) {
+                            self.scalar_locals.push((name, init.id, *mutable));
+                        }
+                    } else if *mutable || !self.downgrade(init) {
                         return None;
                     }
                 }
@@ -264,7 +317,12 @@ impl<'a> Scan<'a> {
                     self.nested_checked |= nested_site;
                 }
                 (Stmt::Assign { op: AssignOp::Set, target, value, .. }, Statement::Assign(s))
-                    if target.id == s.target.id && value.id == s.rhs.id => self.replace(s)?,
+                    if target.id == s.target.id && value.id == s.rhs.id =>
+                {
+                    if !(matches!(range, RangeContext::While(_)) && self.while_scalar_update(s)) {
+                        self.replace(s)?;
+                    }
+                }
                 (Stmt::Expr(ast), Statement::Evaluate(e)) if ast.id == e.id => {
                     let assertion = self.call(e)?.assertion().ok()??;
                     if !assertion.operands().all(|arg| self.copied(arg)) { return None; }
@@ -276,9 +334,16 @@ impl<'a> Scan<'a> {
                     self.block(then_block, if_true, range)?;
                     if let Some(other) = if_false { self.block(else_block.as_ref()?, other, range)?; }
                 }
+                (Stmt::While { cond, body: inner, .. }, Statement::While { id, condition, body })
+                    if range == RangeContext::Outside && self.output.is_none()
+                        && cond.id == condition.id && self.while_condition(condition) =>
+                {
+                    self.block(inner, body, RangeContext::While(*id))?;
+                }
                 (Stmt::For { var, start, end, body: inner, .. },
                  Statement::Range { id, binding, bounds, body })
-                    if var == binding && !self.locals.iter().any(|(s, _, _)| *s == binding.as_str()) =>
+                    if !matches!(range, RangeContext::While(_))
+                        && var == binding && !self.locals.iter().any(|(s, _, _)| *s == binding.as_str()) =>
                 {
                     // Use the paired checked operands, never an inferred width
                     // from the range variable name or its body consumers.
@@ -307,7 +372,9 @@ impl<'a> Scan<'a> {
                 (Stmt::Return { value: None, .. }, Statement::Return(None)) => {}
                 (Stmt::Break(_), Statement::Jump(jump @ Jump::Break(_)))
                 | (Stmt::Continue(_), Statement::Jump(jump @ Jump::Continue(_))) => {
-                    if let RangeContext::NestedOuter(id) | RangeContext::NestedInner(id) = range {
+                    if let RangeContext::NestedOuter(id) | RangeContext::NestedInner(id)
+                        | RangeContext::While(id) = range
+                    {
                         if jump.loop_id() != id { return None; }
                     }
                 }
@@ -315,6 +382,7 @@ impl<'a> Scan<'a> {
             }
         }
         self.locals.truncate(mark);
+        self.scalar_locals.truncate(scalar_mark);
         Some(())
     }
 }
@@ -430,6 +498,83 @@ mod tests {
             "fn make() -> Rc<int64> { return Rc.New(5000000000); }
              fn f() { var x = Rc.New(4000000000); x = make(); }",
             "fn f() -> Arc<int64> { var x = Arc.New(4000000000); x = Arc.New(5000000000); return x; }",
+        ] {
+            let build = in_memory_build(&format!("{source} fn main() {{}}"));
+            assert!(plan(&build, "m0::f").is_none(), "{source}");
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn checked_while_owner_replacement_releases_each_live_lexical_slot() {
+        let source = r#"
+            fn rotate(limit: int64, mode: int64) -> Weak<int64> {
+                let seed = Rc.New(4000000000);
+                let watched = seed.Downgrade();
+                var current = Arc.New(5000000000);
+                let zero: int64 = 0;
+                let one: int64 = 1;
+                let two: int64 = 2;
+                var turn: int64 = zero;
+                while (turn < limit) {
+                    let replaced = current.Downgrade();
+                    current = Arc.New(current.Get() + one);
+                    AssertEq(replaced.StrongCount(), 0);
+                    var scratch = Rc.New(6000000000);
+                    let retired = scratch.Downgrade();
+                    AssertEq(watched.StrongCount(), 1);
+                    scratch = seed.Clone();
+                    AssertEq(retired.StrongCount(), 0);
+                    AssertEq(watched.StrongCount(), 2);
+                    turn = turn + one;
+                    if (turn == one) { continue; }
+                    if (mode == one) { break; }
+                    if (mode == two) { return scratch.Downgrade(); }
+                }
+                AssertEq(watched.StrongCount(), 1);
+                return current.Downgrade();
+            }
+            fn expired(observer: Weak<int64>) {
+                AssertEq(observer.StrongCount(), 0);
+            }
+            fn main() {
+                expired(rotate(0, 0));
+                expired(rotate(2, 0));
+                expired(rotate(3, 1));
+                expired(rotate(3, 2));
+                Io.Println("while-owner cleanup");
+            }
+        "#;
+        let build = in_memory_build(source);
+        let proved = plan(&build, "m0::rotate").expect("exact checked owner loop");
+        assert_eq!(proved.bindings.len(), 3);
+        assert_eq!(proved.writes.len(), 2, "scalar counter is not an owner slot");
+        assert_eq!(proved.writes.values().filter(|write| write.clone_from.is_some()).count(), 1);
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let (object, thunks, _) = compiler.compile().unwrap();
+        assert!(!object.is_empty());
+        assert!(thunks.is_empty());
+
+        let mut vm = wang_core::Vm::new(wang_core::BufferHost::new());
+        vm.load(build.program.clone(), false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().out, "while-owner cleanup\n");
+
+        // These are checked, but neither a call-shaped guard nor a nested
+        // owner loop can use this proof. Do not execute the negative cases.
+        for source in [
+            "fn gate(n: int64) -> bool { return n > 0; }
+             fn f(n: int64) {
+                 var live = Rc.New(4000000000);
+                 while (gate(n)) { live = Rc.New(5000000000); break; }
+             }",
+            "fn f(enabled: bool) {
+                 var live = Rc.New(4000000000);
+                 while (enabled) {
+                     while (enabled) { live = Rc.New(5000000000); break; }
+                     break;
+                 }
+             }",
         ] {
             let build = in_memory_build(&format!("{source} fn main() {{}}"));
             assert!(plan(&build, "m0::f").is_none(), "{source}");
