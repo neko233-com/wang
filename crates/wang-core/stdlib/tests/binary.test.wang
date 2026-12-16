@@ -419,3 +419,140 @@ fn main() {
     window_vectors();
     Io.Println("binary ok");
 }
+
+fn scan_byte_match_window(m: binary.ByteMatcher, data: bytes, from: int32, count: int32, seen: List<int64>) {
+    var i = from;
+    let end = from + count;
+    while (i < end) {
+        let event = m.next_window(data, i, end - i);
+        Assert(event.ok);
+        Assert(event.next > i && event.next <= end);
+        if (event.found) {
+            seen.Push(event.absolute);
+        } else {
+            AssertEq(event.absolute, -1);
+            AssertEq(event.next, end);
+        }
+        i = event.next;
+    }
+}
+
+fn expected_byte_matches(pattern: bytes, stream: bytes) -> List<int64> {
+    let result: List<int64> = List.New();
+    var i: int32 = 0;
+    while (i <= stream.Len() - pattern.Len()) {
+        var j: int32 = 0;
+        while (j < pattern.Len() && stream[i + j] == pattern[j]) { j += 1; }
+        if (j == pattern.Len()) { result.Push(i as int64); }
+        i += 1;
+    }
+    return result;
+}
+
+fn matcher_oracle(pattern: bytes, stream: bytes) {
+    let expected = expected_byte_matches(pattern, stream);
+    var split: int32 = 0;
+    while (split <= stream.Len()) {
+        let found: List<int64> = List.New();
+        let m = binary.compile_byte_matcher(pattern, 0, pattern.Len(), stream.Len() as int64);
+        scan_byte_match_window(m, stream, 0, split, found);
+        scan_byte_match_window(m, stream, split, stream.Len() - split, found);
+        AssertEq(found.Len(), expected.Len());
+        var i: int32 = 0;
+        while (i < found.Len()) {
+            AssertEq(found.Get(i), expected.Get(i));
+            i += 1;
+        }
+        AssertEq(m.consumed(), stream.Len() as int64);
+        AssertEq(m.finish(), "");
+        split += 1;
+    }
+}
+
+@test
+fn stream_byte_matcher_keeps_overlaps_and_caller_cursors() {
+    let wire = Bytes.New(7);
+    wire[0] = 9;
+    wire[1] = 255;
+    wire[3] = 255;
+    wire[5] = 255;
+    wire[6] = 8;
+    let val = Bytes.New(3);
+    val[0] = 255;
+    val[2] = 255;
+    matcher_oracle(val, wire);
+
+    let scratch = Bytes.FromString("!aba?");
+    let m = binary.compile_byte_matcher(scratch, 1, 3, 5);
+    scratch[1] = 88;
+    scratch[2] = 88;
+    scratch[3] = 88;
+    let a = Bytes.FromString("!ababa?");
+    let first = m.next_window(a, 1, 2);
+    Assert(first.ok && !first.found);
+    AssertEq(first.next, 3);
+    a[1] = 0;
+    a[2] = 0;
+    let next = m.next_window(a, first.next, 3);
+    Assert(next.ok && next.found);
+    AssertEq(next.next, 4);
+    AssertEq(next.absolute, 0);
+    AssertEq(m.consumed(), 3);
+    let overlap = m.next_window(a, next.next, 2);
+    Assert(overlap.ok && overlap.found);
+    AssertEq(overlap.next, 6);
+    AssertEq(overlap.absolute, 2);
+    AssertEq(m.consumed(), 5);
+    AssertEq(m.finish(), "");
+    AssertEq(m.finish(), "");
+    AssertEq(m.next_window(b"", 0, 0).code, "finished");
+}
+
+@test
+fn stream_byte_matcher_falls_back_across_repeated_prefixes() {
+    matcher_oracle(b"aaaaab", b"aaaaaaaaaaaaaaaaaaaaabaaaaaaaaab");
+    matcher_oracle(b"ababaca", b"ababababacabababacababacabababb");
+    matcher_oracle(b"aaaaa", b"aaaaaaaaaaaaaa");
+    matcher_oracle(b"x", b"xx_xxx_");
+    matcher_oracle(b"absent", b"abse");
+    let exact = Bytes.New(4096);
+    AssertEq(binary.compile_byte_matcher(exact, 0, exact.Len(), 0).finish(), "");
+}
+
+@test
+fn stream_byte_matcher_admits_full_offer_and_refuses_without_commit() {
+    let over = binary.compile_byte_matcher(b"a", 0, 1, 3);
+    let bad = over.next_window(b"aaaa", 0, 4);
+    Assert(!bad.ok && !bad.found);
+    AssertEq(bad.code, "limit_exceeded");
+    AssertEq(bad.next, 0);
+    AssertEq(bad.absolute, -1);
+    AssertEq(over.consumed(), 0);
+    AssertEq(over.next_window(b"a", 0, 1).code, "limit_exceeded");
+    AssertEq(over.finish(), "limit_exceeded");
+
+    let m = binary.compile_byte_matcher(b"aba", 0, 3, 4);
+    Assert(m.next_window(b"ab", 0, 2).ok);
+    let bad_window = m.next_window(b"!aX", 1, 2147483647);
+    AssertEq(bad_window.code, "invalid_window");
+    AssertEq(bad_window.next, 1);
+    AssertEq(m.consumed(), 2);
+    Assert(m.next_window(b"", 0, 0).ok);
+    let hit = m.next_window(b"!aX", 1, 2);
+    Assert(hit.ok && hit.found);
+    AssertEq(hit.absolute, 0);
+    AssertEq(hit.next, 2);
+    AssertEq(m.consumed(), 3);
+    let tail = m.next_window(b"!aX", hit.next, 1);
+    Assert(tail.ok && !tail.found);
+    AssertEq(tail.next, 3);
+    AssertEq(m.consumed(), 4);
+    AssertEq(m.finish(), "");
+
+    let wide = binary.compile_byte_matcher(b"a", 0, 1, 9223372036854775807);
+    AssertEq(wide.next_window(b"xa", 0, 2).absolute, 1);
+    AssertEq(binary.compile_byte_matcher(b"a", 1, 1, 2).finish(), "invalid_pattern_window");
+    AssertEq(binary.compile_byte_matcher(b"a", 0, 1, -1).finish(), "invalid_limit");
+    AssertEq(binary.compile_byte_matcher(b"", 0, 0, 0).finish(), "empty_pattern");
+    AssertEq(binary.compile_byte_matcher(Bytes.New(4097), 0, 4097, 10).finish(), "pattern_too_large");
+}

@@ -382,3 +382,119 @@ pub fn read_varint_window(data: bytes, offset: int32, count: int32) -> Varint {
 pub fn read_uvarint_window(data: bytes, offset: int32, count: int32) -> UVarint {
     return as_unsigned(read_window(data, offset, count, false));
 }
+
+// ---- Bounded exact-byte search across caller windows ------------------------
+
+pub class ByteMatch {
+    readonly ok: bool;
+    readonly found: bool;
+    readonly code: string;
+    // First caller index not consumed. On refusal this is the original offset.
+    readonly next: int32;
+    // Zero-based match start in the logical stream, or -1 if there is no match.
+    readonly absolute: int64;
+}
+
+fn byte_match_idle(next: int32, code: string) -> ByteMatch {
+    return new ByteMatch { ok: code == "", found: false, code: code, next: next, absolute: -1 };
+}
+
+fn matcher_window(data: bytes, offset: int32, count: int32) -> bool {
+    return offset >= 0 && count >= 0 && offset <= data.Len() - count;
+}
+
+pub class ByteMatcher {
+    readonly needle: ReadOnlyList<int32>;
+    readonly prefix: ReadOnlyList<int32>;
+    readonly limit: int64;
+    accepted: int64;
+    matched: int32;
+    failure: string;
+    closed: bool;
+
+    pub fn consumed() -> int64 { return self.accepted; }
+
+    // Ordered, single-consumer calls. Offer an entire admissible window, then
+    // resume at next if a match consumed only its prefix; no input is retained.
+    pub fn next_window(data: bytes, offset: int32, count: int32) -> ByteMatch {
+        if (self.failure != "") { return byte_match_idle(offset, self.failure); }
+        if (self.closed) { return byte_match_idle(offset, "finished"); }
+        if (!matcher_window(data, offset, count)) { return byte_match_idle(offset, "invalid_window"); }
+        if ((count as int64) > self.limit - self.accepted) {
+            self.failure = "limit_exceeded";
+            return byte_match_idle(offset, self.failure);
+        }
+
+        let stop = offset + count;
+        let size = self.needle.Len();
+        var matched = self.matched;
+        var i = offset;
+        while (i < stop) {
+            let octet = data[i] as int32;
+            while (matched > 0 && self.needle.Get(matched) != octet) {
+                matched = self.prefix.Get(matched - 1);
+            }
+            if (self.needle.Get(matched) == octet) { matched += 1; }
+            i += 1;
+            if (matched == size) {
+                self.accepted += ((i - offset) as int64);
+                // A suffix of this match may also start the next one.
+                self.matched = self.prefix.Get(size - 1);
+                return new ByteMatch {
+                    ok: true, found: true, code: "", next: i,
+                    absolute: self.accepted - (size as int64)
+                };
+            }
+        }
+        self.accepted += count as int64;
+        self.matched = matched;
+        return byte_match_idle(stop, "");
+    }
+
+    // A short unmatched tail is normal. Repeated finish returns the same
+    // result; all subsequent feeds are refused, even empty ones.
+    pub fn finish() -> string {
+        self.closed = true;
+        return self.failure;
+    }
+}
+
+fn byte_matcher_error(code: string) -> ByteMatcher {
+    let prefix: List<int32> = List.New();
+    return new ByteMatcher {
+        needle: prefix, prefix: prefix, limit: 0, accepted: 0, matched: 0,
+        failure: code, closed: false
+    };
+}
+
+// Capture exactly one nonempty pattern window up to 4 KiB. Its longest
+// proper prefix-suffix table is built once, independent of later source reuse.
+pub fn compile_byte_matcher(pattern: bytes, offset: int32, count: int32, max_stream_bytes: int64) -> ByteMatcher {
+    if (!matcher_window(pattern, offset, count)) { return byte_matcher_error("invalid_pattern_window"); }
+    if (max_stream_bytes < 0) { return byte_matcher_error("invalid_limit"); }
+    if (count == 0) { return byte_matcher_error("empty_pattern"); }
+    if (count > 4096) { return byte_matcher_error("pattern_too_large"); }
+    let needle: List<int32> = List.New();
+    var copied: int32 = 0;
+    while (copied < count) {
+        needle.Push(pattern[offset + copied] as int32);
+        copied += 1;
+    }
+    let prefix: List<int32> = List.New();
+    prefix.Push(0);
+    var matched: int32 = 0;
+    var i: int32 = 1;
+    while (i < count) {
+        let octet = needle.Get(i);
+        while (matched > 0 && needle.Get(matched) != octet) {
+            matched = prefix.Get(matched - 1);
+        }
+        if (needle.Get(matched) == octet) { matched += 1; }
+        prefix.Push(matched);
+        i += 1;
+    }
+    return new ByteMatcher {
+        needle: needle, prefix: prefix, limit: max_stream_bytes, accepted: 0, matched: 0,
+        failure: "", closed: false
+    };
+}
