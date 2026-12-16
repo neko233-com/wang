@@ -112,7 +112,13 @@ impl Vm<StdHost> {
         let plan = super::managed_task::Plan::prove(&project).ok_or_else(rejected)?;
         let vm = load_fresh(&project, allowed.as_ref(), args)?;
         let mut root = (FreshCli { vm, project: &project }).arm_managed(plan).map_err(|_| rejected())?;
-        let scheduler = root.vm.ensure_scheduler();
+        // Only this source-only opt-in owns the new bounded pool. Do not
+        // change ordinary or typed-deadline scheduler parallelism.
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(2));
+        let pool = crate::scheduler::OwnedScheduler::new(workers, root.vm.fs_grants.clone());
+        let binding = SchedulerBinding::Owned(pool);
+        let scheduler = binding.queue().clone();
+        root.vm.scheduler = Some(binding);
         let scope = crate::builtins::managed_task::Scope::root(
             scheduler.identity(), &project, allowed.as_ref(),
         );
