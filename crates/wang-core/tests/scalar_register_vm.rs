@@ -591,3 +591,68 @@ fn imported_and_recursive_edges_remain_boxed_without_recursive_cache_initializat
     assert_eq!(sink.snapshot().direct_register_leaf_calls, 0);
     assert!(sink.snapshot().stack.is_empty());
 }
+
+
+#[test]
+fn exact_fixed_width_negation_dispatches_with_wrapping_and_one_operand_call() {
+    use wang_core::{
+        ast::BinOp,
+        ir::{checked_scalar_register_graph, Integer, ScalarRegisterKind, ScalarRegisterOp},
+        types::{IntTy, UIntTy},
+    };
+    const SOURCE: &str = include_str!("../../../tests/fixtures/shared-register-fixed-width-negation.wang");
+    let project = build_sources("main.wang", &[("main.wang".into(), SOURCE.into())]).unwrap();
+    for (name, lane) in [
+        ("neg_i8", Integer::Signed(IntTy::I8)),
+        ("neg_i16", Integer::Signed(IntTy::I16)),
+        ("neg_i32", Integer::Signed(IntTy::I32)),
+        ("neg_u8", Integer::Unsigned(UIntTy::U8)),
+        ("neg_u16", Integer::Unsigned(UIntTy::U16)),
+        ("neg_u32", Integer::Unsigned(UIntTy::U32)),
+        ("neg_u64", Integer::Unsigned(UIntTy::U64)),
+        ("neg_once", Integer::Signed(IntTy::I16)),
+    ] {
+        let f = &project.functions[&format!("m0::{name}")];
+        let graph = checked_scalar_register_graph(&project, f).expect(name);
+        assert_eq!(graph.result(), ScalarRegisterKind::Integer(lane));
+        let exact: Vec<_> = graph.instructions().windows(2).filter_map(|ops| match ops {
+            [ScalarRegisterOp::Const(zero, 0),
+             ScalarRegisterOp::Binary { operator: BinOp::Sub, width: Some(width), left, right, .. }]
+             if zero == left && *width == lane => Some((*left, *right)),
+            _ => None,
+        }).collect();
+        let [(left, right)] = exact.as_slice() else { panic!("{name}: expected one exact subtraction"); };
+        for r in [left, right] {
+            assert_eq!(graph.register_kinds()[r.index()], ScalarRegisterKind::Integer(lane));
+        }
+        let calls = graph.instructions().iter().filter(|op| matches!(op, ScalarRegisterOp::Call { .. })).count();
+        assert_eq!(calls, usize::from(name == "neg_once"));
+    }
+    assert!(checked_scalar_register_graph(&project, &project.functions["m0::neg_literal_i8"]).is_none());
+
+    let sink = AnalysisSink::new();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.attach_analysis(sink.clone());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, concat!(
+        "-128\n-32768\n-2147483648\n255\n32768\n4294967295\n",
+        "0\n1\n18446744073709551615\n-32768\n-32768\n-128\n"
+    ));
+    assert_eq!(sink.snapshot().register_calls, 10);
+
+    let controls = r#"
+        fn wide(n: int8) -> int64 { return -n; }
+        fn floating(n: float64) -> float64 { return -n; }
+        fn erased(n: int8) -> any { let value: int8 = -n; return value; }
+    "#;
+    let project = build_sources("main.wang", &[("main.wang".into(), controls.into())]).unwrap();
+    for name in ["wide", "floating", "erased"] {
+        assert!(checked_scalar_register_graph(&project, &project.functions[&format!("m0::{name}")]).is_none(),
+            "{name}: unsupported contextual negation must not acquire register lowering");
+    }
+    let literal = "fn wrong() -> uint8 { return -1; }";
+    let errors = build_sources("main.wang", &[("main.wang".into(), literal.into())]).unwrap_err();
+    assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_INT_LITERAL_RANGE")
+        && d.span.is_some_and(|span| &literal[span.start as usize..span.end as usize] == "-1")), "{errors:?}");
+}
