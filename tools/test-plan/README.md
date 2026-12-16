@@ -43,7 +43,9 @@ $LASTEXITCODE  # 3: 有已发现的用例丢失
 
 ## 核对同一次回归的已有结果
 
-`wang run tools/test-plan -- --case-results CASES.json DISCOVERY.json` 使用同一次的正式 `wang test --list --json` 清单和已有 VM／Native 结果。等价的持有文件入口是 `wang run tools/test-plan/src/windows.wang -- --case-results CASES.json DISCOVERY.json`，两份 JSON 各受同一个 1 MiB 输入上限。该模式不能和 `--baseline` 或 `--allow-empty` 合用，不启动测试。
+`wang run tools/test-plan -- --case-results CASES.json DISCOVERY.json` 使用同一次的正式 `wang test --list --json` 清单和已有 VM／Native 结果。上面的通用入口使用整文件读取，**没有 1 MiB 上限**，仅用于可信的小型本地 JSON。Windows 如需硬限制，改用持有文件入口 `wang run tools/test-plan/src/windows.wang -- --case-results CASES.json DISCOVERY.json`；只有该入口对两个 JSON 文件各执行独立的 1 MiB 物理输入上限。该模式不能和 `--baseline` 或 `--allow-empty` 合用，不启动测试。
+
+DISCOVERY.json 必须是成功的 `wang-tests/1` 清单。CASES.json 必须是 `wang-test-case-results/1` 对象，主机与发现清单完全一致，三个结果字段均为字符串数组；每个字符串是原始 `file::function` 标识。
 
 把 `verify-main.ps1 -Stable` 记录的同次 `vm.txt`、`skipped.txt`、`native.txt` 中每个非空行原样放入对应数组（不要预先去重）。以下示例与一次真实回归无关：
 
@@ -57,4 +59,4 @@ $LASTEXITCODE  # 3: 有已发现的用例丢失
 }
 ```
 
-工具只比较精确身份集合，忽略排序，不忽略大小写或文件名。每个 VM 身份必须只出现一次，Native 成功集独立去重。退出 0 表示 `wang-test-case-parity/1` 中三项 `vm_exact`、`native_exact`、`eligible` 均成立；3 表示集合不匹配，或发现清单有签名排除、没有可运行项；2 表示参数、清单、结果格式或结果主机不符。不解析原始控制台日志，不认证结果或绑定提交，不能替代稳定回归脚本、运行结果计数、安装与平台门禁。
+工具只比较精确身份集合，忽略排序，不忽略大小写或文件名。每个 VM 身份必须只出现一次，Native 成功集也不得含重复身份。退出 0 表示 `wang-test-case-parity/1` 中三项 `vm_exact`、`native_exact`、`eligible` 均成立；3 表示集合不匹配，或发现清单有签名排除、没有可运行项；2 表示参数、清单、结果格式或结果主机不符。不解析原始控制台日志，不认证结果或绑定提交，不能替代稳定回归脚本、运行结果计数、安装与平台门禁。
