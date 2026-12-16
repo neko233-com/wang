@@ -649,8 +649,29 @@ mod deadline_fixture {
         }
         let user = parse_coff(authored.bytes(), "authored deadline")?;
         let runtime = parse_coff(fs, "qualified deadline FS")?;
-        require_runtime(&runtime, role)?;
         let stack = parse_coff(stack, "qualified private stack")?;
+
+        // A sealed authored Production object must not allow private probe
+        // names elsewhere. Check all three inputs before validating the
+        // chosen runtime shape, so a mistyped runtime never hides the
+        // foreign-symbol refusal behind a missing production definition.
+        let foreign_roles: &[ObjectRole] = match role {
+            ObjectRole::Production => &[ObjectRole::Fixture, ObjectRole::ExpiryFixture],
+            ObjectRole::ExpiryFixture => &[ObjectRole::Fixture, ObjectRole::Production],
+            ObjectRole::Fixture => &[],
+        };
+        for &other in foreign_roles {
+            let names = other.symbols();
+            for name in [names.pc0, names.pc1, names.start, names.enter, names.submit, names.observe, names.fail] {
+                if [&user, &runtime, &stack].iter().any(|obj| {
+                    obj.symbols.iter().flatten().any(|sym| sym.name == name)
+                }) {
+                    return Err(format!("foreign authored deadline role symbol: {name}"));
+                }
+            }
+        }
+
+        require_runtime(&runtime, role)?;
         unique_definition(&stack, "__chkstk")?;
         let defined_here = |obj: &ObjIn, name: &str| {
             obj.symbols.iter().flatten().any(|sym| sym.section > 0 && sym.name == name)
@@ -661,35 +682,10 @@ mod deadline_fixture {
         {
             return Err("private deadline symbol appeared outside its sole approved object role".into());
         }
-        if role == ObjectRole::Production {
+        if role != ObjectRole::Fixture {
             unique_definition(&stack, "_chkstk")?;
-            let old = ObjectRole::Fixture.symbols();
-            let probe = [old.pc0, old.pc1, old.start, old.enter, old.submit, old.observe, old.fail];
-            if probe.into_iter().any(|name| {
-                [&user, &runtime, &stack].iter().any(|obj| {
-                    obj.symbols.iter().flatten().any(|sym| sym.name == name)
-                })
-            }) || defined_here(&user, "_chkstk") || defined_here(&runtime, "_chkstk")
-            {
-                return Err("production deadline role contains private probe/foreign stack symbols".into());
-            }
-        }
-        if role == ObjectRole::ExpiryFixture {
-            unique_definition(&stack, "_chkstk")?;
-            for other in [ObjectRole::Fixture, ObjectRole::Production] {
-                let foreign = other.symbols();
-                for name in [foreign.pc0, foreign.pc1, foreign.start, foreign.enter,
-                    foreign.submit, foreign.observe, foreign.fail]
-                {
-                    if [&user, &runtime, &stack].iter().any(|obj| {
-                        obj.symbols.iter().flatten().any(|sym| sym.name == name)
-                    }) {
-                        return Err("expiry fixture contains a non-expiry authored role".into());
-                    }
-                }
-            }
             if defined_here(&user, "_chkstk") || defined_here(&runtime, "_chkstk") {
-                return Err("expiry fixture stack companion is not the sole stack owner".into());
+                return Err("deadline stack companion is not the sole stack owner".into());
             }
         }
         Ok(())
@@ -698,10 +694,8 @@ mod deadline_fixture {
     pub(in crate::linker) fn link_expiry(
         authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
         stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
-    ) -> Result<crate::PeRuntimeSections, AotError> {
-        let role = ObjectRole::ExpiryFixture;
-        validate_roles(authored, fs, fs_sha, stack, stack_sha, role).map_err(AotError::linker_internal)?;
-        link_image(&[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console, role.symbols().start)
+    ) -> Result<(crate::PeRuntimeSections, super::super::DeadlineLinkedEvidence), AotError> {
+        link_with_evidence(authored, fs, fs_sha, stack, stack_sha, exe, ObjectRole::ExpiryFixture)
     }
 
     pub(in crate::linker) fn link(
@@ -788,14 +782,14 @@ mod deadline_fixture {
 
     pub(super) fn linked_evidence(
         objs: &[ObjIn], chunk_base: &HashMap<(usize, usize), u32>,
-        text: &OutSec, globals: &HashMap<String, u32>, entry: u32,
+        text: &OutSec, globals: &HashMap<String, u32>, entry: u32, role: ObjectRole,
     ) -> Result<super::super::DeadlineLinkedEvidence, String> {
-        let names = ObjectRole::Production.symbols();
+        let names = role.symbols();
         let user = objs.first().ok_or("missing authored role")?;
-        let runtime = objs.get(1).ok_or("missing production FS role")?;
+        let runtime = objs.get(1).ok_or("missing checked FS role")?;
         let startup = unique_definition(runtime, names.start)?;
         if mapped_address(objs, 1, names.start, globals, chunk_base)? != entry {
-            return Err("PE entry does not map selected production startup".into());
+            return Err("PE entry does not map the selected authored deadline startup".into());
         }
         let main = mapped_address(objs, 0, "main", globals, chunk_base)?;
         let pc0 = mapped_address(objs, 0, names.pc0, globals, chunk_base)?;
@@ -834,12 +828,18 @@ mod deadline_fixture {
         authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
         stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
     ) -> Result<(crate::PeRuntimeSections, super::super::DeadlineLinkedEvidence), AotError> {
-        let role = ObjectRole::Production;
+        link_with_evidence(authored, fs, fs_sha, stack, stack_sha, exe, ObjectRole::Production)
+    }
+
+    fn link_with_evidence(
+        authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
+        stack: &[u8], stack_sha: &[u8; 32], exe: &Path, role: ObjectRole,
+    ) -> Result<(crate::PeRuntimeSections, super::super::DeadlineLinkedEvidence), AotError> {
         validate_roles(authored, fs, fs_sha, stack, stack_sha, role).map_err(AotError::linker_internal)?;
         let mut evidence = None;
         let stats = link_image_inner(
             &[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console,
-            role.symbols().start, Some(&mut evidence),
+            role.symbols().start, Some((role, &mut evidence)),
         )?;
         let evidence = evidence.ok_or_else(|| AotError::linker_internal("missing linked deadline evidence"))?;
         Ok((stats, evidence))
@@ -908,7 +908,10 @@ fn link_image(
 fn link_image_inner(
     objects: &[&[u8]], exe: &Path, subsystem: crate::WindowsSubsystem, startup: &str,
     #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    deadline_evidence: Option<&mut Option<super::DeadlineLinkedEvidence>>,
+    deadline_evidence: Option<(
+        crate::typed_deadline_fixture_emit::ObjectRole,
+        &mut Option<super::DeadlineLinkedEvidence>,
+    )>,
 ) -> Result<crate::PeRuntimeSections, AotError> {
     if objects.is_empty() {
         return Err(AotError::linker_internal(
@@ -1209,9 +1212,9 @@ fn link_image_inner(
         .ok_or_else(|| AotError::linker_internal(format!("runtime entry `{startup}` not found")))?;
 
     #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    if let Some(capture) = deadline_evidence {
+    if let Some((role, capture)) = deadline_evidence {
         *capture = Some(deadline_fixture::linked_evidence(
-            &objs, &chunk_base, &out[".text"], &globals, entry,
+            &objs, &chunk_base, &out[".text"], &globals, entry, role,
         ).map_err(AotError::linker_internal)?);
     }
     write_pe(&out, &imports, entry, relocatable, exe, subsystem)?;

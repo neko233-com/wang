@@ -170,7 +170,7 @@ pub(super) fn validate_expiry_deadline_objects(
 pub(super) fn link_expiry_deadline_object(
     authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
     fs: &[u8], fs_sha: &[u8; 32], stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
-) -> Result<crate::PeRuntimeSections, AotError> {
+) -> Result<(crate::PeRuntimeSections, DeadlineLinkedEvidence), AotError> {
     coff::link_authored_deadline_expiry(authored, fs, fs_sha, stack, stack_sha, exe)
 }
 
