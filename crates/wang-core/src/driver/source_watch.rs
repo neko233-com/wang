@@ -12,6 +12,9 @@ use crate::loader::{self, ParseCache, ParseStats};
 use crate::manifest::Project;
 use crate::source::{Diagnostic, SourceFile};
 
+mod dependency_delta;
+pub use dependency_delta::{SourceDependencyImpact, SourceDependencyScope, SourceDependencySnapshot};
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WatchCheckStats {
     pub hits: u64,
