@@ -58,6 +58,8 @@
 
 **W179：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w179-validation.md)。V2 分片收据可按明确摘要重建复用元数据，仍会核验保留分片；私有首包算术探针在实际 Int32 运算得到 77，不合规输入在提交前拒绝。两组 3 项通过，未接文件重开、生产执行或 CLI。
 
+**W180：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w180-validation.md)。V2 分片收据按独立摘要读回，同一进程关开文件后复用原分片。加密首包有限算术和独立 A41→B42 热更小样本分别通过；未验收跨进程重开或生产可信存储。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
