@@ -306,6 +306,36 @@ mod tests {
     use crate::{driver::build_fresh_cli_source, host::StdHost, manifest::Project};
 
     #[test]
+    fn typed_source_signed_assertion_publishes_only_the_successful_result() {
+        for (capture, expected) in [(i32::MAX, Some(i32::MIN)), (i32::MIN, None)] {
+            let text = format!(r#"
+                async fn echo(n: int32) -> int32 {{ Assert(n >= 0); return n + 1; }}
+                fn main() -> int32 {{
+                    let pending: Task<int32> = Task.Launch(echo, {capture});
+                    let result: int32 = await pending;
+                    return result;
+                }}
+            "#);
+            let path = std::env::temp_dir().join(format!(
+                "wang_typed_assertion_{}_{capture}.wang", std::process::id(),
+            ));
+            let mut file = std::fs::File::create_new(&path).unwrap();
+            std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+            drop(file);
+            let project = Project::discover(&path).unwrap();
+            let checked = build_fresh_cli_source(&project, None);
+            std::fs::remove_file(&path).unwrap();
+            match (Vm::<StdHost>::run_fresh_cli_source(checked.unwrap(), vec![]), expected) {
+                (Ok(actual), Some(expected)) => assert_eq!(actual, expected),
+                (Err(FreshCliFailure::Run(errors)), None) => assert_eq!(
+                    errors[0].code.as_deref(), Some("E_TYPED_TASK_FAILED"),
+                ),
+                _ => panic!("typed assertion did not respect the successful result edge"),
+            }
+        }
+    }
+
+    #[test]
     fn typed_source_root_runs_real_leaf_and_rejects_reopened_arc() {
         for (case, (n, expr, expected, fail)) in [
             (i32::MIN, "n", i32::MIN, false),

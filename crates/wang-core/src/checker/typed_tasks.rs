@@ -131,7 +131,7 @@ impl Checker {
         {
             #[cfg(test)]
             tests::observe_deadline_proof(project, launch);
-            ("E_TYPED_TASK_LEAF", "typed worker must return a bounded pure int32 expression over its parameter, optionally after Assert(false)")
+            ("E_TYPED_TASK_LEAF", "typed worker must return a bounded pure int32 expression over its parameter; an optional Assert can be false or compare that parameter with one exact int32 literal")
         } else {
             return Vec::new();
         };
@@ -334,6 +334,40 @@ mod tests {
             if level == 0 { return "1".into(); }
             let child = balanced_sum(level - 1);
             format!("({child} + {child})")
+        }
+    }
+
+    #[test]
+    fn signed_literal_typed_worker_assertions_require_exact_checked_operands() {
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::FreestandingWin64Typed] {
+            for (condition, accepted) in [
+                ("false", true),
+                ("n >= 0", true),
+                ("-2147483648 <= n", true),
+                ("n == -1", true),
+                ("n != 1", true),
+                ("n < 10", true),
+                ("0 > n", true),
+                ("n == n", false),
+                ("0 == 1", false),
+                ("n >= (1 + 2)", false),
+                ("helper(n) >= 0", false),
+                ("(n as int64) >= 0", false),
+                ("(n >= 0) && (n < 9)", false),
+                ("true", false),
+            ] {
+                let worker = format!(
+                    "fn helper(x:int32) -> int32 {{ return x; }} \
+                     async fn echo(n:int32) -> int32 {{ Assert({condition}); return n; }}"
+                );
+                match (checked(format!("{worker}{MAIN}"), profile), accepted) {
+                    (Ok(_), true) => {}
+                    (Err(errors), false) => assert!(errors.iter().any(
+                        |d| d.code.as_deref() == Some("E_TYPED_TASK_LEAF")
+                    ), "{condition}: {errors:?}"),
+                    (other, _) => panic!("{condition}: unexpected checked result: {other:?}"),
+                }
+            }
         }
     }
 
