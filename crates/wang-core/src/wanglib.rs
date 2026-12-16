@@ -20,6 +20,8 @@ pub use cold::{
 pub(crate) use cold::Opened;
 pub mod inspection;
 pub mod provenance;
+#[cfg(all(feature = "publisher-archives", not(target_arch = "wasm32")))]
+pub mod publisher;
 pub mod reproduce;
 mod sidecar;
 mod target;
