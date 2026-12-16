@@ -701,6 +701,8 @@ struct VarInfo {
     mutable: bool,
     packed: Option<ExprId>,
     class_constructor: Option<ExprId>,
+    // Only immutable Any bindings can relay a proven raw view to a call.
+    async_view_origin: Option<ExprId>,
 }
 
 pub fn check(
@@ -2420,7 +2422,9 @@ impl Checker {
                 );
                 return;
             }
-            scope.insert(name.to_string(), VarInfo { ty, mutable, packed: None, class_constructor: None });
+            scope.insert(name.to_string(), VarInfo {
+                ty, mutable, packed: None, class_constructor: None, async_view_origin: None,
+            });
         }
     }
 
@@ -2555,9 +2559,12 @@ impl Checker {
                     }
                     _ => None,
                 };
+                let async_view_origin = (!*mutable && final_ty == Type::Any
+                    && self.async_views.has_operand_origin(init.id)).then_some(init.id);
                 self.declare(name, final_ty, *mutable, *span);
                 if let Some(local) = self.scopes.last_mut().and_then(|scope| scope.get_mut(name)) {
                     local.class_constructor = class_constructor;
+                    local.async_view_origin = async_view_origin;
                 }
             }
             Stmt::Assign {
@@ -2914,7 +2921,12 @@ impl Checker {
 
     fn check_expr_context(&mut self, e: &Expr, expected: Option<&Type>, context: ExprContext) -> Type {
         let actual = self.check_expr_inner(e, expected, context);
-        self.async_views.observe(self.current_module, e, &actual, self.async_depth > 0);
+        let local_view_origin = match &e.kind {
+            ExprKind::Ident(name) if actual == Type::Any =>
+                self.lookup_local(name).and_then(|local| local.async_view_origin),
+            _ => None,
+        };
+        self.async_views.observe(self.current_module, e, &actual, self.async_depth > 0, local_view_origin);
         // Do this before contextual conversion (including erasure to any).
         // A typed wrapper does not shorten the lifetime of its contents.
         if self.async_depth > 0 && !actual.is_error()
@@ -3491,6 +3503,9 @@ impl Checker {
                     }
                 }
                 self.set_res(e.id, Res::StructCtor { key: key.clone() });
+                if self.async_depth == 0 {
+                    self.async_views.observe_constructor(e, &def, &self.types, &self.resolutions);
+                }
                 Type::Struct(key)
             }
             ExprKind::Cast { expr, ty } => {
@@ -4155,6 +4170,7 @@ impl Checker {
                                 return self.specialize_call(&f, call.id, args, callee.span);
                             }
                             self.check_call_args(&f, args, callee.span);
+                            self.note_async_view_operands(&f, None, args);
                             self.set_res(
                                 call.id,
                                 Res::Fn {
@@ -4191,6 +4207,7 @@ impl Checker {
                         return self.specialize_call(&f, call.id, args, callee.span);
                     }
                     self.check_call_args(&f, args, callee.span);
+                    self.note_async_view_operands(&f, Some(base.as_ref()), args);
                     self.set_res(
                         call.id,
                         Res::UserMethod {
@@ -4238,6 +4255,7 @@ impl Checker {
                     return self.specialize_call(&f, call.id, args, callee.span);
                 }
                 self.check_call_args(&f, args, callee.span);
+                self.note_async_view_operands(&f, None, args);
                 self.set_res(
                     call.id,
                     Res::Fn {

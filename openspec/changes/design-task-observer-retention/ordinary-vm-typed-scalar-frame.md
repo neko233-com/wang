@@ -37,3 +37,10 @@ It covers wrapping, ordinary fallback, worker failure and live/dead slot
 partitioning with a checked branch and suffix store. Its scoped test-only
 counter watches the actual stock dispatch after the original VM drops.
 No test or execution claim is made from these source changes.
+
+The immutable code/storage proof lives in Core IR as CheckedScalarContinuation.
+A native lowerer may inspect original checked launch/await identity, slot and PC
+positions, verified scalar expressions and branch arms without acquiring a stock
+source token, inventing a structural authority, or getting any producer/result
+handle. The VM still checks its original Arc and exclusive source origin and
+owns and consumes its scope and subscription. Native suspend/resume is unchanged.

@@ -112,6 +112,7 @@ impl Checker {
                 mutable,
                 packed: Some(init.id),
                 class_constructor: None,
+                async_view_origin: None,
             },
         );
         self.packed_declarations += 1;

@@ -117,7 +117,7 @@ impl Checker {
         self.set_type(init.id, list_type.clone());
         self.packed_lists.bindings.insert(init.id, owner);
         self.scopes.last_mut().expect("outer let").insert(name.into(), VarInfo {
-            ty: list_type, mutable: false, packed: Some(init.id), class_constructor: None,
+            ty: list_type, mutable: false, packed: Some(init.id), class_constructor: None, async_view_origin: None,
         });
         true
     }

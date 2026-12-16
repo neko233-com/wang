@@ -3,7 +3,7 @@
 
 mod erased;
 
-use super::{CheckedProject, Checker, FnDecl, Span, StructDef, Type};
+use super::{CheckedProject, Checker, FnDecl, FnDef, Res, Span, StructDef, Type};
 use crate::ast::{Expr, ExprId, ExprKind};
 use crate::source::Diagnostic;
 use std::collections::{HashMap, HashSet};
@@ -16,6 +16,7 @@ pub(super) struct Boundary {
     check_erasure: bool,
     pre_erasure: erased::PreErasure,
     async_erased_calls: Vec<(usize, Span, ExprId)>,
+    async_operands: Vec<(usize, Span, ExprId)>,
 }
 
 // Keep declaration order and annotation locations, not duplicate type trees.
@@ -36,7 +37,9 @@ impl Boundary {
         }
     }
 
-    pub(super) fn observe(&mut self, module: usize, expr: &Expr, actual: &Type, is_async: bool) {
+    pub(super) fn observe(
+        &mut self, module: usize, expr: &Expr, actual: &Type, is_async: bool, alias: Option<ExprId>,
+    ) {
         if !self.check_erasure {
             return;
         }
@@ -48,21 +51,45 @@ impl Boundary {
                 self.async_erased_calls.push((module, expr.span, expr.id));
             }
         } else {
-            self.pre_erasure.observe(expr, actual);
+            let opaque_class =
+                matches!(actual, Type::Struct(key) if self.opaque_constructor_classes.contains(key));
+            self.pre_erasure.observe(expr, actual, opaque_class, alias);
         }
+    }
+
+    pub(super) fn observe_constructor(
+        &mut self, expr: &Expr, definition: &StructDef, types: &[Type], resolutions: &[Res],
+    ) {
+        if self.opaque_constructor_classes.contains(&definition.key) {
+            self.pre_erasure.observe_constructor(expr, definition, types, resolutions);
+        }
+    }
+
+    pub(super) fn has_operand_origin(&self, id: ExprId) -> bool {
+        self.pre_erasure.has_operand_origin(id)
     }
 
     pub(super) fn check_erased(&self, project: &CheckedProject) -> Vec<Diagnostic> {
         let mut sites = self.async_erased_calls.clone();
         sites.sort_unstable_by_key(|&(module, span, id)| (module, span.start, span.end, id));
         sites.dedup_by_key(|site| site.2);
-        sites.into_iter().filter_map(|(module, span, site)| {
+        let mut diagnostics: Vec<_> = sites.into_iter().filter_map(|(module, span, site)| {
             let carrier = self.pre_erasure.known_view_return(project, module, site)?;
             Some(Diagnostic::error_code(
                 Some(project.modules[module].source.clone()), span, "E_VIEW_ASYNC",
                 carrier.diagnostic(),
             ))
-        }).collect()
+        }).collect();
+        let mut operands = self.async_operands.clone();
+        operands.sort_unstable_by_key(|&(module, span, id)| (module, span.start, span.end, id));
+        operands.dedup_by_key(|site| site.2);
+        diagnostics.extend(operands.into_iter().filter_map(|(module, span, operand)| {
+            self.pre_erasure.proven_async_operand(project, module, operand).then(|| {
+                Diagnostic::error_code(Some(project.modules[module].source.clone()), span,
+                    "E_VIEW_ASYNC", "this async operand can carry a raw memview; pass a byte copy or scalar")
+            })
+        }));
+        diagnostics
     }
 
     pub(super) fn carries(&self, ty: &Type) -> bool {
@@ -124,6 +151,24 @@ fn class_closure(definitions: &HashMap<String, StructDef>) -> HashSet<String> {
 }
 
 impl Checker {
+    /// Called only for resolved direct call syntax; this also covers that
+    /// syntax when nested under a task/spawn form. Function values, extension
+    /// resolution, interface dispatch and task-specific captures are unchanged.
+    pub(super) fn note_async_view_operands(
+        &mut self, target: &FnDef, receiver: Option<&Expr>, args: &[Expr],
+    ) {
+        if !target.is_async || target.is_extern || self.async_depth != 0
+            || target.params.len() != args.len()
+        {
+            return;
+        }
+        for operand in receiver.into_iter().chain(args) {
+            if self.async_views.has_operand_origin(operand.id) {
+                self.async_views.async_operands.push((self.current_module, operand.span, operand.id));
+            }
+        }
+    }
+
     // Run after every module's skeleton has been filled, before any body.
     pub(super) fn check_async_views(&mut self) {
         if self.async_views.signatures.is_empty() {
