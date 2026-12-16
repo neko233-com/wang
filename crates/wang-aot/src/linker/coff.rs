@@ -951,9 +951,11 @@ fn link_image(
                     oname,
                 )
                 .map_err(|e| {
+                    let symbol = obj.symbols.get(reloc.sym as usize).and_then(Option::as_ref)
+                        .map_or("<missing>", |sym| sym.name.as_str());
                     AotError::linker_internal(format!(
-                        "{} (object `{}`, section `{}`, chunk_off={}, reloc_off={}, sec_len={})",
-                        e, obj.label, sec.name, chunk_off, reloc.offset, sec.data.len()
+                        "{} (object `{}`, section `{}`, target `{}`, chunk_off={}, reloc_off={}, sec_len={})",
+                        e, obj.label, sec.name, symbol, chunk_off, reloc.offset, sec.data.len()
                     ))
                 })?;
                 if reloc.typ == IMAGE_REL_AMD64_ADDR64 {
@@ -1050,6 +1052,16 @@ fn relocation_width(typ: u16) -> Result<usize, String> {
     })
 }
 
+fn checked_rel32(target_rva: i64, field_rva: u32, trailing: u16) -> Result<i32, String> {
+    let next_rva = i64::from(field_rva) + 4 + i64::from(trailing);
+    target_rva.checked_sub(next_rva)
+        .and_then(|disp| i32::try_from(disp).ok())
+        .ok_or_else(|| format!(
+            "AMD64 REL32 displacement exceeds signed 32-bit range (adjusted target RVA {target_rva}, \
+             next instruction RVA {next_rva}, {trailing} trailing bytes)"
+        ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_reloc(
     data: &mut [u8],
@@ -1114,9 +1126,9 @@ fn apply_reloc(
                 // the 4-byte field, because the instruction continues after it:
                 // cmp byte ptr [rip+d], imm8 ends at P+5 (REL32_1) and
                 // mov qword ptr [rip+d], imm32 ends at P+8 (REL32_4).
-                let past = (typ - IMAGE_REL_AMD64_REL32) as i64;
-                let disp = target_rva - (field_rva as i64 + 4 + past);
-                data[off..off + 4].copy_from_slice(&(disp as i32).to_le_bytes());
+                let past = typ - IMAGE_REL_AMD64_REL32;
+                let disp = checked_rel32(target_rva, field_rva, past)?;
+                data[off..off + 4].copy_from_slice(&disp.to_le_bytes());
             }
         }
         IMAGE_REL_AMD64_SECREL => {
@@ -1600,6 +1612,33 @@ mod reloc_fixup_test {
                 0x1_2000 - (0x1_0000 + 4 + extra),
                 "relocation type {typ}"
             );
+        }
+    }
+
+    #[test]
+    fn rel32_boundaries_fail_closed_without_rewriting_slot() {
+        // Fixed four-byte input; only the logical field/symbol RVAs vary.
+        // A signed addend brings each valid case exactly onto its limit.
+        for typ in IMAGE_REL_AMD64_REL32..=IMAGE_REL_AMD64_REL32_5 {
+            let bias = 4 + u32::from(typ - IMAGE_REL_AMD64_REL32);
+            let high = (0x100, 0x100 + bias + 0x8000_0000, -1i32, i32::MAX);
+            let low = (0x8000_0100, 0x100 + bias - 1, 1i32, i32::MIN);
+            for (field, target, addend, expected) in [high, low] {
+                let mut slot = addend.to_le_bytes();
+                apply_reloc(&mut slot, 0, field, typ, Resolved::Defined(target), &[], false, ".text")
+                    .expect("signed endpoint must be represented exactly");
+                assert_eq!(i32::from_le_bytes(slot), expected, "relocation type {typ}");
+
+                // Preserve a nonzero addend and move the target one byte
+                // farther out rather than relying on an all-zero field.
+                let past_limit = if expected == i32::MAX { target + 1 } else { target - 1 };
+                let mut slot = addend.to_le_bytes();
+                let error = apply_reloc(
+                    &mut slot, 0, field, typ, Resolved::Defined(past_limit), &[], false, ".text",
+                ).unwrap_err();
+                assert!(error.contains("AMD64 REL32 displacement exceeds signed 32-bit range"), "{error}");
+                assert_eq!(slot, addend.to_le_bytes(), "rejected relocation type {typ} changed its slot");
+            }
         }
     }
 
