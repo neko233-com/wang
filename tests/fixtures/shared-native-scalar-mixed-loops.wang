@@ -1,0 +1,35 @@
+fn woven(lo: int64, hi: int64, skip: int64, stop: int64, early: int64, enabled: bool) -> int64 {
+    var total: int64 = 0;
+    for i in lo..hi {
+        var j: int64 = 0;
+        while (j < i && enabled) {
+            j += 1;
+            if (j == skip) { continue; }
+            if (j == stop) { break; }
+            if (j == early) { return total + 100; }
+            total += j;
+        }
+        total += i;
+    }
+    while (false) {}
+    for unused in lo..lo {}
+    return total;
+}
+
+fn latchless(enabled: bool, n: int64) -> int64 {
+    while (enabled) {
+        for i in n..n { return i; }
+        return n;
+    }
+    return -1;
+}
+
+fn main() {
+    Io.Println(woven(1, 4, 2, 9, 9, true));
+    Io.Println(woven(1, 4, 2, 3, 9, true));
+    Io.Println(woven(1, 4, 2, 9, 3, true));
+    Io.Println(woven(1, 4, 2, 9, 9, false));
+    Io.Println(woven(4, 1, 2, 9, 9, true));
+    Io.Println(latchless(true, 8));
+    Io.Println(latchless(false, 8));
+}
