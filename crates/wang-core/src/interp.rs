@@ -1057,7 +1057,8 @@ impl<H: Host> Vm<H> {
         slot: &ReloadSlot,
         archive: crate::wanglib::ObservedArchive,
     ) -> bool {
-        PendingReload::offer_archive(slot, archive, None)
+        let policy = ReloadPolicy::Archive(archive.package().runtime_capability_ceiling());
+        PendingReload::offer_archive_with_policy(slot, archive, None, policy)
     }
 
     fn publish_candidate(slot: &ReloadSlot, candidate: PendingReload) {
@@ -1180,8 +1181,9 @@ impl<H: Host> Vm<H> {
         &mut self,
         archive: crate::wanglib::ObservedArchive,
     ) -> Result<(), LoadFailure> {
+        let policy = ReloadPolicy::Archive(archive.package().runtime_capability_ceiling());
         let (program, image) = archive.into_program();
-        self.load_for_owned_archive_with_image(program, Some(image))
+        self.load_for_owned_archive_with_image(program, policy, Some(image))
     }
 
     #[doc(hidden)]
@@ -1194,13 +1196,14 @@ impl<H: Host> Vm<H> {
     #[cfg(not(target_arch = "wasm32"))]
     #[doc(hidden)]
     pub fn load_for_owned_archive(&mut self, project: Arc<CheckedProject>) -> Result<(), LoadFailure> {
-        self.load_for_owned_archive_with_image(project, None)
+        self.load_for_owned_archive_with_image(project, ReloadPolicy::Keep, None)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn load_for_owned_archive_with_image(
         &mut self,
         project: Arc<CheckedProject>,
+        policy: ReloadPolicy,
         archive_image: Option<[u8; 32]>,
     ) -> Result<(), LoadFailure> {
         if self.project.is_some() || self.scheduler.is_some() || self.in_worker
@@ -1211,7 +1214,7 @@ impl<H: Host> Vm<H> {
             )]));
         }
         self.load_staged(
-            project, false, ReloadPolicy::Keep, PublicationPhase::OwnedArchiveInitialization, archive_image,
+            project, false, policy, PublicationPhase::OwnedArchiveInitialization, archive_image,
         )?;
         self.owned_archive_cold_installed = true;
         Ok(())

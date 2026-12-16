@@ -1,5 +1,5 @@
-//! Carry the checked ABI2 policy through the ordinary CLI installation, not
-//! through every archive consumer. The image identity still commits in the VM.
+//! Carry the checked ABI2 policy for the ordinary CLI and explicit Rust archive
+//! owner, not every archive consumer. Image identity still commits in the VM.
 use super::*;
 
 impl PendingReload {
@@ -23,6 +23,17 @@ impl<H: Host> Vm<H> {
         let policy = ReloadPolicy::Archive(archive.package().runtime_capability_ceiling());
         let (program, image) = archive.into_program();
         self.load_with_image(program, false, policy, Some(image))
+    }
+
+    /// Install an already checked package for the explicit non-watching Rust owner.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn load_owned_archive_package(
+        &mut self,
+        package: crate::wanglib::LibPackage,
+    ) -> Result<(), LoadFailure> {
+        let policy = ReloadPolicy::Archive(package.runtime_capability_ceiling());
+        self.load_for_owned_archive_with_image(package.program, policy, None)
     }
 }
 

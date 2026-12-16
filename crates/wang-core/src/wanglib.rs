@@ -408,7 +408,7 @@ impl LibPackage {
     pub fn display_version(&self) -> &str {
         self.package_version.as_deref().unwrap_or(&self.version)
     }
-    /// Ceiling carried by this image when an ordinary CLI archive is installed.
+    /// Ceiling carried by this image when the ordinary CLI or explicit Rust owner installs it.
     /// Open policy is not the same as an explicit empty allow set.
     #[doc(hidden)]
     pub fn runtime_capability_ceiling(&self) -> Option<BTreeSet<String>> {

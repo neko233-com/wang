@@ -6,6 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use wang_core::driver::{self, Build};
 use wang_core::wanglib;
 
+mod archive_ceiling;
+
 const ONCE: &str = include_str!("../tests/fixtures/owned_archive_once.wang.txt");
 const OLD: &str = include_str!("../tests/fixtures/owned_archive_watch_v1.wang.txt");
 const NEW: &str = include_str!("../tests/fixtures/owned_archive_watch_v2.wang.txt");
