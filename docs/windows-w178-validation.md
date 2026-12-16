@@ -1,0 +1,7 @@
+# W178: Bounded Win64 scientific Float64 text parsing
+
+The normal native dynamic parser now admits a small, fully consumed decimal exponent form with exactly representable integer operands. The selected exponent range uses checked integer multiplication or one floating-point division, and a syntactically valid zero preserves its sign. Plain decimal and cases outside the admitted range continue down the existing path. This change does not settle the full lexical, exponent-range, malformed-text, overflow, special-value, or IEEE conversion contract.
+
+The authored program uses one dynamic parser call site and exercises `2.5e1`, Unicode-padded `1.25E-1`, the binary result for `1e-1`, and signed zero with a large exponent. Its previous dynamic whitespace, plain-decimal and side-effect order checks are retained. Foshan rebuilt only the regular Win64 Types component; the exact source marker and both intended parser helper relocations were verified. The prior independent Queue, Pow, Trim and ToI64 code and relocations were unchanged. The new generated object was not force-tracked.
+
+The three targeted Windows VM, structural and link-only Jobs all passed and overlapped by 38.7185 ms. The same authored image was linked with four pinned runtime components and then run once as a source-free Win64 executable. It produced all 71 expected LF output bytes, exit zero, empty stderr and complete EOF, with no remaining processes. Owned run spill and empty directories were removed; canonical evidence was retained. No full regression, hosted CI or other platform was run.
