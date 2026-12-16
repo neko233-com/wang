@@ -409,6 +409,8 @@ fn zero_value(builder: &mut FunctionBuilder, ty: ClType) -> Value {
     }
 }
 
+mod private_symbols;
+
 fn symbol_for(key: &str) -> String {
     if let Some((_, name)) = key.rsplit_once("::") {
         if wang_core::checker::is_scalar_instance_name(name)
@@ -433,6 +435,21 @@ fn symbol_for(key: &str) -> String {
         }
     }
     out
+}
+
+fn authored_function_linkage(f: &FnDef) -> Linkage {
+    let internal_sum = f.ret.contains_inline_sum()
+        || f.params.iter().any(|(_, ty)| ty.contains_inline_sum());
+    let internal_payload = f.has_payload_signature();
+    let internal_float_vector = f.ret == Type::Float32x4
+        || f.params.iter().any(|(_, ty)| *ty == Type::Float32x4);
+    if f.take_params.is_empty() && f.mutable_params.is_empty()
+        && !internal_sum && !internal_payload && !internal_float_vector && f.generic_instance.is_none()
+    {
+        Linkage::Export
+    } else {
+        Linkage::Local
+    }
 }
 
 fn is_method_key(key: &str) -> bool {
@@ -1243,7 +1260,8 @@ struct AotCompiler<'a> {
     funcs: HashMap<String, (FuncId, Signature)>,
     global_slots: HashMap<String, cranelift_module::DataId>,
     runtime: Runtime,
-    reachable: Vec<FnDef>, // Sorted by the same keys as retained_by.
+    reachable: Vec<FnDef>,
+    private_symbols: private_symbols::Labels, // Sorted by the same keys as retained_by.
     order_proofs: HashMap<String, ordered::Calls>,
     strings: u32,
     thunks: String,
@@ -1286,6 +1304,27 @@ impl<'a> AotCompiler<'a> {
         packages: &BTreeSet<String>,
         origin: Option<&wang_core::driver::FreestandingWin64Source>,
     ) -> Result<Self, String> {
+        Self::with_source_symbols(build, plugins, target, test_entries, fast_compile, packages, origin,
+            private_symbols::Policy::Preserve)
+    }
+
+    fn with_source_symbols(
+        build: &'a Build,
+        plugins: bool,
+        target: Option<&str>,
+        test_entries: Vec<(String, String)>,
+        fast_compile: bool,
+        packages: &BTreeSet<String>,
+        origin: Option<&wang_core::driver::FreestandingWin64Source>,
+        symbols: private_symbols::Policy,
+    ) -> Result<Self, String> {
+        if symbols.enabled() && (plugins || target.is_some() || !test_entries.is_empty()
+            || fast_compile || !packages.is_empty() || origin.is_some()
+            || !build.pruned_modules.is_empty() || build.program.uses_typed_tasks()
+            || !is_win64_msvc(&Triple::host()) || std::env::var_os("WANG_AOT_CC").is_some())
+        {
+            return Err(private_symbols::UNSUPPORTED.into());
+        }
         let program = build.program.as_ref();
         let typed_plan = if let Some(source) = origin {
             if !std::ptr::eq(build, source.build()) || !program.uses_typed_tasks()
@@ -1412,6 +1451,7 @@ impl<'a> AotCompiler<'a> {
             runtime,
             retained_by: BTreeMap::new(),
             reachable: Vec::new(),
+            private_symbols: private_symbols::Labels::default(),
             order_proofs: HashMap::new(),
             strings: 0,
             thunks: String::new(),
@@ -1434,6 +1474,12 @@ impl<'a> AotCompiler<'a> {
         compiler.order_proofs = ordered::prove(&compiler)?;
         // Prove the complete reachable image before declarations or cache lookup.
         compiler.root_plan = checked_root::RootPlan::checked(&compiler)?;
+        if symbols.enabled() {
+            if !compiler.self_link_win64 {
+                return Err(private_symbols::UNSUPPORTED.into());
+            }
+            compiler.private_symbols = private_symbols::Labels::plan(program, &compiler.reachable)?;
+        }
         compiler.declare_functions()?;
         Ok(compiler)
     }
@@ -1495,21 +1541,12 @@ impl<'a> AotCompiler<'a> {
     fn declare_functions(&mut self) -> Result<(), String> {
         for f in self.reachable.clone() {
             let sig = signature_for(&f, self)?;
-            let internal_sum = f.ret.contains_inline_sum()
-                || f.params.iter().any(|(_, ty)| ty.contains_inline_sum());
-            let internal_payload = f.has_payload_signature();
-            let internal_float_vector = f.ret == Type::Float32x4
-                || f.params.iter().any(|(_, ty)| *ty == Type::Float32x4);
-            let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty()
-                && !internal_sum && !internal_payload && !internal_float_vector && f.generic_instance.is_none()
-            {
-                Linkage::Export
-            } else {
-                Linkage::Local
-            };
+            let linkage = authored_function_linkage(&f);
+            let label = self.private_symbols.label(&f.key)
+                .map(str::to_owned).unwrap_or_else(|| symbol_for(&f.key));
             let id = self
                 .module
-                .declare_function(&symbol_for(&f.key), linkage, &sig)
+                .declare_function(&label, linkage, &sig)
                 .map_err(|e| format!("cannot declare AOT function `{}`: {}", f.key, e))?;
             self.funcs.insert(f.key.clone(), (id, sig));
         }
@@ -7074,6 +7111,15 @@ pub fn build_bin_with_plan(
     build_bin_with_subsystem(build, out, plugins, target, fast_compile, WindowsSubsystem::Console)
 }
 
+/// Opt in to deterministic labels for eligible private COFF functions.
+/// Builds only the ordinary standalone Win64 console target, without
+/// plugins, a cache, a public symbol map or a detailed retention report.
+pub fn build_bin_with_private_symbols(build: &Build, out: Option<&Path>) -> Result<PathBuf, AotError> {
+    build_bin_impl_symbols(build, out, false, None, false, None, WindowsSubsystem::Console,
+        &BTreeSet::new(), None, private_symbols::Policy::PrivateLabels)
+        .map(|product| product.executable)
+}
+
 /// Like `build_bin_with_plan`, with an explicit Windows subsystem.
 pub fn build_bin_with_subsystem(
     build: &Build,
@@ -7165,6 +7211,25 @@ fn build_bin_impl(
     packages: &BTreeSet<String>,
     origin: Option<&wang_core::driver::FreestandingWin64Source>,
 ) -> Result<NativeBuild, AotError> {
+    build_bin_impl_symbols(build, out, plugins, target, fast_compile, cache, subsystem, packages, origin,
+        private_symbols::Policy::Preserve)
+}
+
+fn build_bin_impl_symbols(
+    build: &Build,
+    out: Option<&Path>,
+    plugins: bool,
+    target: Option<&str>,
+    fast_compile: bool,
+    cache: Option<(&wang_core::driver::CheckedNativeSource, &dyn native_cache::Store)>,
+    subsystem: WindowsSubsystem,
+    packages: &BTreeSet<String>,
+    origin: Option<&wang_core::driver::FreestandingWin64Source>,
+    symbols: private_symbols::Policy,
+) -> Result<NativeBuild, AotError> {
+    if symbols.enabled() && (cache.is_some() || origin.is_some() || subsystem != WindowsSubsystem::Console) {
+        return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
+    }
     if build.program.uses_typed_tasks() != origin.is_some()
         || (origin.is_some() && (cache.is_some() || subsystem != WindowsSubsystem::Console))
     {
@@ -7191,9 +7256,9 @@ fn build_bin_impl(
     let ta = std::time::Instant::now();
     let create_output = || fs::create_dir_all(&dir)
         .map_err(|e| AotError::config(format!("cannot create {}: {}", dir.display(), e)));
-    if origin.is_none() { create_output()?; }
-    let mut compiler = AotCompiler::with_source(
-        build, plugins, target, Vec::new(), fast_compile, packages, origin,
+    if origin.is_none() && !symbols.enabled() { create_output()?; }
+    let mut compiler = AotCompiler::with_source_symbols(
+        build, plugins, target, Vec::new(), fast_compile, packages, origin, symbols,
     ).map_err(AotError::unsupported)?;
     if origin.is_some() { create_output()?; }
     let retained_by = std::mem::take(&mut compiler.retained_by);
@@ -7204,8 +7269,18 @@ fn build_bin_impl(
     let tb = std::time::Instant::now();
     let entry = cache.map(|(origin, store)| (store, native_cache::key(store, origin, &compiler)));
     let lookup = entry.as_ref().map(|(store, key)| (*store, key));
+    let private_labels = symbols.enabled().then(|| std::mem::take(&mut compiler.private_symbols));
+    // Names are fixed at declaration. Keep the audit witness only in this
+    // invocation, not in the returned product or a cache sidecar.
     let ((object, thunks, metadata), hit) =
         native_cache::get_or_codegen(lookup, || compiler.compile()).map_err(AotError::unsupported)?;
+    if let Some(labels) = private_labels {
+        if hit || !thunks.is_empty() {
+            return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
+        }
+        labels.verify(&object).map_err(AotError::unsupported)?;
+        create_output()?;
+    }
     if timing {
         if hit { eprintln!("[timing] codegen=skipped (native object cache hit)"); }
         else { eprintln!("[timing] codegen={:?}", tb.elapsed()); }
@@ -7231,6 +7306,10 @@ fn build_bin_impl(
     let pe_runtime = if origin.is_some() {
         // Never re-select a hosted linker, even if the environment changes during codegen.
         linker::link_typed(&object, &exe_path)?
+    } else if symbols.enabled() {
+        // Admission staked the ordinary in-tree linker. Do not reselect a
+        // hosted compiler or runtime if an environment setting changes.
+        linker::self_link(&obj_path, &exe_path, &triple, subsystem)?
     } else {
         link(
             &obj_path, &exe_path, &dir, plugins, &triple, cross, host.is_some(),
