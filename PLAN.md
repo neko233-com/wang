@@ -28,6 +28,8 @@
 
 **W163（Foshan / Windows x64）：** [局部验收记录](docs/windows-w163-validation.md)。默认关闭的私有符号开关支持普通本机 Win64 GUI：真实 GUI PE 与 App 清单对照通过，两份小程序分别隐藏实跑。插件、VM、签名分发及全量未签收。
 
+**W164（Foshan / Windows x64）：** [局部验收记录](docs/windows-w164-validation.md)。恢复记录与认证载荷绑定的内存模型、不可变 Any 返回别名的异步视图检查共四项通过。未接入可信持久提交，未实测重启或断电。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
