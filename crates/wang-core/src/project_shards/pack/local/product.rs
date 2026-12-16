@@ -3,10 +3,12 @@
 //! no claim against a hostile process changing their ancestors.
 use super::{
     file_options, identify, invalid, HeldDir, LocalPackStore, LocalReuseReceipt, LocalSnapshot,
-    FILE_SHARE_READ,
+    verify, FILE_SHARE_READ,
 };
 use crate::project_shards::pack::{
-    validate_pack, AssetFingerprint, GroupId, PackGroup, MAX_PACK_GROUPS, MAX_PACK_GROUP_ASSETS,
+    encode_resource_partition_index, validate_pack, AssetFingerprint, EncodedResourcePartitionIndex,
+    GroupId, PackDescriptor, PackGroup, ResourcePartition, ResourcePartitionId, ResourcePartitionIndex,
+    ShardObject, MAX_PACK_GROUPS, MAX_PACK_GROUP_ASSETS,
 };
 use serde::Deserialize;
 use std::{
@@ -295,10 +297,16 @@ fn prepare_local_resource_pack_inner(
     };
     let mut store = LocalPackStore::open(&held_store.path)?;
     let prior = pin.map(|sha| store.read_reuse_receipt(&plan.namespace, sha)).transpose()?;
+    prepare_admitted_plan(&mut store, &source, &plan, prior.as_ref())
+}
+
+fn prepare_admitted_plan(
+    store: &mut LocalPackStore, source: &HeldDir, plan: &ResourcePlan, prior: Option<&PackDescriptor>,
+) -> io::Result<ResourcePackResult> {
     let groups = plan.borrow_groups();
-    let snapshot = store.prepare(&plan.namespace, &groups, prior.as_ref(), |group, asset| {
+    let snapshot = store.prepare(&plan.namespace, &groups, prior, |group, asset| {
         let (key, declared) = plan.sources.get(&(group, asset)).ok_or_else(|| invalid("unbound resource input"))?;
-        let (held, len) = open_source(&source, key)?;
+        let (held, len) = open_source(source, key)?;
         if len != *declared { return Err(invalid("source length differs from the resource plan")); }
         // Existing prepare_pack verifies SHA and exact EOF from this same
         // held read. No unchanged source is inspected or opened here.
@@ -306,6 +314,85 @@ fn prepare_local_resource_pack_inner(
     })?;
     let reuse = store.write_reuse_receipt(&snapshot.descriptor)?;
     Ok(ResourcePackResult { snapshot, reuse })
+}
+
+/// An immutable handoff after one selected child was prepared. The returned
+/// top index is in memory only; this API never publishes active selection.
+pub struct ResourcePartitionUpdate {
+    pub selected: ResourcePackResult,
+    pub index: EncodedResourcePartitionIndex,
+}
+
+/// Update exactly one stable partition in a caller-admitted, digest-pinned
+/// index. The index cannot be inferred from the store and is never mutated.
+/// Validate the held plan before opening the store. Reopen only the selected
+/// prior child under the ordinary local writer lease; no sibling is opened.
+pub fn prepare_local_resource_partition_update(
+    source_root: &Path, store_root: &Path, plan_leaf: &str, prior_index: &ResourcePartitionIndex,
+    selected_id: ResourcePartitionId, max_shard_bytes: NonZeroU64,
+) -> io::Result<ResourcePartitionUpdate> {
+    let (slot, row) = select_partition(prior_index, selected_id)?;
+    let source = HeldDir::open(canonical_root_argument(source_root)?)?;
+    let plan = read_plan(&source, plan_leaf, Some(max_shard_bytes))?;
+    check_partition_plan(prior_index, row, &plan)?;
+
+    let store_path = canonical_root_argument(store_root)?;
+    let held_store = HeldDir::open(store_path)?;
+    if contains_physical(&source, &held_store)? || contains_physical(&held_store, &source)? {
+        return Err(invalid("resource source and store roots must be disjoint"));
+    }
+    let mut store = LocalPackStore::open(&held_store.path)?;
+    let prior_child = store.read_reuse_receipt(prior_index.namespace(), row.receipt_sha256)?;
+    prior_index.check_child(row, &prior_child)?;
+    verify_persisted_child_root(&store, &prior_child)?;
+
+    let selected = prepare_admitted_plan(&mut store, &source, &plan, Some(&prior_child))?;
+    let replacement = ResourcePartition { root_sha256: selected.snapshot.descriptor.root().digest(),
+        receipt_sha256: selected.reuse.sha256, ..*row };
+    let published = store.read_reuse_receipt(prior_index.namespace(), replacement.receipt_sha256)?;
+    prior_index.check_child(&replacement, &published)?;
+    if published.digest() != selected.snapshot.descriptor.digest() {
+        return Err(invalid("prepared resource partition readback descriptor differs"));
+    }
+    verify_persisted_child_root(&store, &published)?;
+
+    // This changes exactly the two pin fields of one row. No .parts file
+    // or pointer is written; a failure can leave unreachable child leaves.
+    let mut rows = prior_index.rows().to_vec();
+    rows[slot] = replacement;
+    let index = encode_resource_partition_index(prior_index.namespace(), &rows)?;
+    Ok(ResourcePartitionUpdate { selected, index })
+}
+
+fn select_partition(
+    index: &ResourcePartitionIndex, selected_id: ResourcePartitionId,
+) -> io::Result<(usize, &ResourcePartition)> {
+    index.rows().iter().enumerate().find(|(_, row)| row.id == selected_id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown stable resource partition ID"))
+}
+
+fn check_partition_plan(
+    index: &ResourcePartitionIndex, row: &ResourcePartition, plan: &ResourcePlan,
+) -> io::Result<()> {
+    if plan.namespace != index.namespace() {
+        return Err(invalid("resource partition plan namespace mismatch"));
+    }
+    let first = plan.groups.first().and_then(|group| group.assets.first());
+    let last = plan.groups.last().and_then(|group| group.assets.last());
+    // read_plan has already rejected nonascending asset order, an invalid
+    // namespace, and overflowing or oversized per-group declared lengths.
+    if !matches!((first, last), (Some(first), Some(last)) if row.first <= first.id && last.id <= row.last) {
+        return Err(invalid("resource partition plan escapes its assigned interval or is empty"));
+    }
+    Ok(())
+}
+
+fn verify_persisted_child_root(store: &LocalPackStore, child: &PackDescriptor) -> io::Result<()> {
+    store.files.catalog.check()?;
+    let root = child.root();
+    let path = store.files.catalog.path.join(format!("{}.root", hex::encode(root.digest())));
+    verify(&path, store.files.catalog.id.volume, ShardObject { digest: root.digest(), len: root.bytes().len() as u64 })?;
+    Ok(())
 }
 
 #[cfg(test)]

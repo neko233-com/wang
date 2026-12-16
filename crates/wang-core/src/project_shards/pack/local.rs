@@ -363,7 +363,8 @@ impl LocalPackStore {
 mod product;
 pub use product::{
     prepare_local_resource_pack, prepare_local_resource_pack_with_max_shard_bytes,
-    ResourcePackResult, MAX_RESOURCE_PLAN_BYTES,
+    prepare_local_resource_partition_update, ResourcePackResult, ResourcePartitionUpdate,
+    MAX_RESOURCE_PLAN_BYTES,
 };
 
 mod read;
