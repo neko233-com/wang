@@ -113,12 +113,12 @@ fn open_exact(path: &Path, volume: u32, object: ShardObject) -> io::Result<(File
 }
 
 fn verify(path: &Path, volume: u32, object: ShardObject) -> io::Result<Identity> {
-    let (file, id) = open_exact(path, volume, object)?;
-    verify_content(file, object)?;
+    let (mut file, id) = open_exact(path, volume, object)?;
+    verify_content(&mut file, object)?;
     Ok(id)
 }
 
-fn verify_content(mut file: File, object: ShardObject) -> io::Result<()> {
+fn verify_content(file: &mut impl Read, object: ShardObject) -> io::Result<()> {
     let mut hash = Sha256::new();
     let mut scratch = [0u8; PACK_BUFFER_BYTES];
     let mut remain = object.len;
@@ -217,7 +217,7 @@ fn publish(mut stage: Stage, dir: &HeldDir, name: &str, object: ShardObject) -> 
         // This exact uniquely linked file was already hashed before rename;
         // don't perform a second full payload read on a successful publish.
         Ok((_, id)) if id == stage.id => { stage.renamed = true; Ok(true) }
-        Ok((file, _)) if !moved => { verify_content(file, object)?; Ok(false) }
+        Ok((mut file, _)) if !moved => { verify_content(&mut file, object)?; Ok(false) }
         Err(error) if !moved && error.kind() == io::ErrorKind::NotFound => Err(result.expect("failed rename")),
         Err(error) => Err(error),
         _ => Err(invalid("published pack object has a different identity")),
@@ -362,6 +362,9 @@ impl LocalPackStore {
 
 mod product;
 pub use product::{prepare_local_resource_pack, ResourcePackResult, MAX_RESOURCE_PLAN_BYTES};
+
+mod read;
+pub use read::{read_local_resource_range, LocalResourceReader, VerifiedResourceRange, MAX_LOCAL_RESOURCE_RANGE_BYTES};
 
 mod receipt;
 pub use receipt::LocalReuseReceipt;

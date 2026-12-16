@@ -33,6 +33,8 @@ mod native_test;
 mod package_graph;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_pack;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod resource_read;
 mod run_diagnostics;
 mod run_start;
 mod test_list;
@@ -120,6 +122,9 @@ enum Command {
     /// Prepare a digest-pinned local resource snapshot; does not build code.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ResourcePack(resource_pack::Options),
+    /// Read a verified byte range from one explicitly pinned resource snapshot.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ResourceRead(resource_read::Options),
     /// Inspect explicitly stable public symbols from checked, locked source.
     StableSymbols {
         #[command(flatten)]
@@ -482,6 +487,8 @@ fn main() {
         Command::PackageGraph(input) => return package_graph::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourcePack(input) => resource_pack::run(input),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        Command::ResourceRead(input) => resource_read::run(input),
         Command::StableSymbols { input, verify_source } => {
             return inspect::query(input, inspect::View::StableSymbols(verify_source))
         }
