@@ -31,7 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 const FRESH: &[u8] = b"WANG.fixture.fresh\x01";
 const CURRENT: &str = "current";
 const WRITER: &str = "writer";
-const TINY: usize = 4096;
+pub(crate) const TINY: usize = 4096;
 
 fn other(label: &str) -> io::Error { io::Error::other(label) }
 
@@ -114,7 +114,7 @@ impl Drop for Temp {
 #[derive(Default)]
 enum Fault { #[default] None, BeforeReplace, AfterReplace }
 
-struct FileLease<'r> {
+pub(crate) struct FileLease<'r> {
     root: &'r Path,
     dir: File,
     dir_id: Id,
@@ -124,7 +124,12 @@ struct FileLease<'r> {
 }
 
 impl<'r> FileLease<'r> {
-    fn acquire(root: &'r Path) -> io::Result<Self> {
+    pub(crate) fn writer_is_empty(&self) -> io::Result<bool> {
+        self.check()?;
+        Ok(self.writer.metadata()?.len() == 0)
+    }
+
+    pub(crate) fn acquire(root: &'r Path) -> io::Result<Self> {
         if !local_fixed(root) || root.canonicalize()? != root {
             return Err(other("fixture needs exact canonical local fixed-drive root"));
         }
@@ -226,7 +231,7 @@ struct Fixture { root: PathBuf, owned: Vec<String>, _runner_root: File }
 
 // The dedicated runner provisions this exact directory and retains
 // custody of its ancestors. There is no TEMP fallback or implicit setup.
-fn runner_root() -> io::Result<(PathBuf, File)> {
+pub(crate) fn runner_root() -> io::Result<(PathBuf, File)> {
     let parent = std::env::var_os("WANG_TEST_ACTIVATION_FILE_DIR")
         .map(PathBuf::from).ok_or_else(|| other("WANG_TEST_ACTIVATION_FILE_DIR is required"))?;
     if !local_fixed(&parent)
