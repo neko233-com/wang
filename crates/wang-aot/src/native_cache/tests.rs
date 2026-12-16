@@ -248,7 +248,7 @@ fn the_build_entry_point_relinks_after_the_original_outputs_are_removed() {
     let compile = |source: &CheckedNativeSource, store: &dyn Store| {
         super::super::build_bin_impl(
             source.build(), Some(&fixture.0), false, None, false, Some((source, store)),
-            crate::WindowsSubsystem::Console, &std::collections::BTreeSet::new(),
+            crate::WindowsSubsystem::Console, &std::collections::BTreeSet::new(), None,
         ).unwrap()
     };
     let first = compile(&source, &old);

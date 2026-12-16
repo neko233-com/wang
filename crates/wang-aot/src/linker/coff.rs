@@ -499,6 +499,30 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
     })
 }
 
+const TYPED_START: &str = "wang_typed_mainCRTStartup";
+const TYPED_DEFS: [&str; 5] = [
+    TYPED_START, "wang_task_i32_root_enter", "wang_task_i32_submit",
+    "wang_task_i32_observe", "wang_task_i32_fail",
+];
+
+/// Reject stale, undefined, ambiguous or non-code FS hooks before output.
+pub(super) fn verify_typed_runtime(bytes: &[u8]) -> Result<(), String> {
+    let obj = parse_coff(bytes, "typed FS runtime")?;
+    for name in TYPED_DEFS {
+        let mut symbols = obj.symbols.iter().flatten().filter(|s| s.name == name);
+        let valid = symbols.next().is_some_and(|s| {
+            s.class == 2 && s.section > 0
+                && obj.sections.get(s.section as usize - 1).is_some_and(|sec| {
+                    map_section(&sec.name) == Some(".text") && (s.value as usize) < sec.data.len()
+                })
+        });
+        if !valid || symbols.next().is_some() {
+            return Err(format!("E_TYPED_TASK_EXECUTOR: missing or inconsistent FS definition: {name}"));
+        }
+    }
+    Ok(())
+}
+
 /// Link a list of COFF objects into a PE32+ executable.
 ///
 /// `objects[0]` is the generated code object; remaining entries are
@@ -506,6 +530,20 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
 /// pass any number of runtime objects (e.g. a future `runtime_types` object).
 pub fn link_pe32plus(
     objects: &[&[u8]], exe: &Path, subsystem: crate::WindowsSubsystem,
+) -> Result<crate::PeRuntimeSections, AotError> {
+    link_image(objects, exe, subsystem, "mainCRTStartup")
+}
+
+pub(super) fn link_typed_pe32plus(
+    objects: &[&[u8]], exe: &Path,
+) -> Result<crate::PeRuntimeSections, AotError> {
+    let fs = objects.get(1).ok_or_else(|| AotError::linker_internal("missing typed FS object"))?;
+    verify_typed_runtime(fs).map_err(AotError::linker_internal)?;
+    link_image(objects, exe, crate::WindowsSubsystem::Console, TYPED_START)
+}
+
+fn link_image(
+    objects: &[&[u8]], exe: &Path, subsystem: crate::WindowsSubsystem, startup: &str,
 ) -> Result<crate::PeRuntimeSections, AotError> {
     if objects.is_empty() {
         return Err(AotError::linker_internal(
@@ -519,7 +557,14 @@ pub fn link_pe32plus(
             parse_coff(bytes, &format!("object#{i}")).map_err(AotError::linker_internal)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let plan = reach::plan(&mut objs).map_err(AotError::linker_internal)?;
+    if startup == TYPED_START && objs.iter().enumerate().any(|(i, obj)| {
+        i != 1 && obj.symbols.iter().flatten().any(|s| {
+            s.class == 2 && s.section > 0 && TYPED_DEFS.contains(&s.name.as_str())
+        })
+    }) {
+        return Err(AotError::linker_internal("typed startup or task hook outside FS object"));
+    }
+    let plan = reach::plan_for(&mut objs, startup).map_err(AotError::linker_internal)?;
 
     let order = SECTION_ORDER;
     let mut out: HashMap<&str, OutSec> = HashMap::new();
@@ -792,9 +837,9 @@ pub fn link_pe32plus(
     assert_sections_non_overlapping(&out, relocatable)?;
 
     let entry = globals
-        .get("mainCRTStartup")
+        .get(startup)
         .copied()
-        .ok_or_else(|| AotError::linker_internal("runtime entry `mainCRTStartup` not found"))?;
+        .ok_or_else(|| AotError::linker_internal(format!("runtime entry `{startup}` not found")))?;
 
     write_pe(&out, &imports, entry, relocatable, exe, subsystem)?;
     Ok(plan.stats)

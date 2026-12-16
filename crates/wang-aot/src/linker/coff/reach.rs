@@ -55,7 +55,12 @@ fn target(oi: usize, sym: &SymIn, providers: &HashMap<&str, Part>) -> Option<Par
     }
 }
 
-pub(super) fn plan(objs: &mut [ObjIn]) -> Result<Plan, String> {
+#[cfg(test)]
+fn plan(objs: &mut [ObjIn]) -> Result<Plan, String> {
+    plan_for(objs, "mainCRTStartup")
+}
+
+pub(super) fn plan_for(objs: &mut [ObjIn], startup: &str) -> Result<Plan, String> {
     let mut packed = BTreeMap::new();
     let mut providers = HashMap::new();
     let mut queue = VecDeque::new();
@@ -67,8 +72,8 @@ pub(super) fn plan(objs: &mut [ObjIn]) -> Result<Plan, String> {
             }
         }
     }
-    queue.push_back(Edge::Section(*providers.get("mainCRTStartup")
-        .ok_or("runtime entry `mainCRTStartup` not found")?));
+    queue.push_back(Edge::Section(*providers.get(startup)
+        .ok_or_else(|| format!("runtime entry `{startup}` not found"))?));
     for (oi, obj) in objs.iter().enumerate() {
         let parents: HashSet<_> = obj.sections.iter().filter_map(|sec| sec.parent).collect();
         for (si, sec) in obj.sections.iter().enumerate() {
