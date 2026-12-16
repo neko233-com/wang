@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run the exact affected Rust selectors in the grouped isolated Windows build.
-- [ ] Run `openspec validate execute-checked-bool-match-tail --strict` and record staged evidence before acceptance.
+- [x] Run the exact affected Rust selectors in the grouped isolated Windows build.
+- [x] Run `openspec validate execute-checked-bool-match-tail --strict` and record staged evidence before acceptance.

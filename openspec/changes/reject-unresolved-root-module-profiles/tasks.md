@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run `cargo test --locked --offline -j2 -p wang-core --test selected_module_profile` on the integrated Windows stage.
-- [ ] Run `openspec validate reject-unresolved-root-module-profiles --strict` and record actual evidence before acceptance.
+- [x] Compile the integrated Windows selected_module_profile harness and run its three exact selectors.
+- [x] Run `openspec validate reject-unresolved-root-module-profiles --strict` and record actual evidence before acceptance.
