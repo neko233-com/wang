@@ -114,6 +114,32 @@ pub fn build_fresh_cli_source(
     Ok(FreshCliSource { program: build.program, allowed_modules: build.allowed_modules })
 }
 
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) struct FreshCliDeadlineFixture(FreshCliSource);
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl FreshCliDeadlineFixture {
+    pub(crate) fn into_parts(self) -> (Arc<CheckedProject>, Option<BTreeSet<String>>) {
+        self.0.into_parts()
+    }
+}
+
+// Deliberately not the ordinary sealed source packet, even in libtest.
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn build_fresh_cli_deadline_fixture(
+    project: &Project,
+) -> Result<FreshCliDeadlineFixture, Vec<Diagnostic>> {
+    project.validate_profile(None).map_err(|message| vec![Diagnostic::error_plain(message)])?;
+    let loaded = loader::load(project, None)?;
+    let build = check_loaded_with_executor(
+        project, None, loaded, checker::ExecutorProfile::FreshSourceTypedDeadlineFixture,
+    )?;
+    Ok(FreshCliDeadlineFixture(FreshCliSource {
+        program: build.program, allowed_modules: build.allowed_modules,
+    }))
+}
+
 /// Reuse only unchanged file syntax, then resolve dependencies and check the
 /// current project and profile from scratch.
 pub fn build_project_cached(

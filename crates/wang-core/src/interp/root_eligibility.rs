@@ -48,6 +48,15 @@ pub(super) struct Eligibility<'p> {
 
 impl<'p> Eligibility<'p> {
     pub(super) fn prove(project: &'p CheckedProject) -> Result<Self, Declined> {
+        Self::prove_with(project, #[cfg(test)] false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn prove_deadline_fixture(project: &'p CheckedProject) -> Result<Self, Declined> {
+        Self::prove_with(project, true)
+    }
+
+    fn prove_with(project: &'p CheckedProject, #[cfg(test)] staged_deadline: bool) -> Result<Self, Declined> {
         let key = project.main_key().ok_or(Declined::Identity)?;
         let entry = project.functions.get(&key).ok_or(Declined::Identity)?;
         if entry.module != project.entry || entry.name != "main" {
@@ -58,7 +67,11 @@ impl<'p> Eligibility<'p> {
             [(_, Type::Array(element))] if **element == Type::Str => {}
             _ => return Err(Declined::Identity),
         }
-        let mut pass = Pass { project, remaining: MAX_NODES, seen: HashSet::new() };
+        let mut pass = Pass {
+            project, remaining: MAX_NODES, seen: HashSet::new(),
+            #[cfg(test)]
+            staged_deadline,
+        };
         // These are the actual cold initializer expressions, also used by
         // fresh ordinary worker VMs before they receive their authority.
         for global in project.globals_in_initialization_order() {
@@ -79,6 +92,8 @@ struct Pass<'p> {
     project: &'p CheckedProject,
     remaining: usize,
     seen: HashSet<(&'p str, Mode)>,
+    #[cfg(test)]
+    staged_deadline: bool,
 }
 
 impl<'p> Pass<'p> {
@@ -162,6 +177,10 @@ impl<'p> Pass<'p> {
                 let [_, capture] = args.as_slice() else { return Err(Declined::Identity); };
                 let worker = self.project.functions.get(&plan.worker).ok_or(Declined::Identity)?;
                 self.expr(capture, Mode::NoProducer, next)?;
+                #[cfg(test)]
+                if self.staged_deadline {
+                    return plan.deadline_proof(self.project).map(|_| ()).ok_or(Declined::Identity);
+                }
                 return self.function(worker, Mode::Frame(None), next);
             }
             if self.project.typed_task_await(expression).is_some() {

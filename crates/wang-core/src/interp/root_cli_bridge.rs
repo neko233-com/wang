@@ -196,8 +196,15 @@ impl<'p> FreshCli<'p> {
         let entry = Vm::<StdHost>::run_entry(project).ok()?;
         // This includes all actual cold initializers: ordinary workers
         // replay them before receiving the ledger's worker authority.
-        let proof = Eligibility::prove(project).ok()?;
-        proof.matches(project, entry).then_some(entry)
+        #[cfg(test)]
+        let proof = if self.vm.typed_task.as_ref().is_some_and(|grant| grant.is_deadline_fixture()) {
+            Eligibility::prove_deadline_fixture(project)
+        } else {
+            Eligibility::prove(project)
+        };
+        #[cfg(not(test))]
+        let proof = Eligibility::prove(project);
+        proof.ok()?.matches(project, entry).then_some(entry)
     }
 
     fn arm(mut self) -> Result<Root<'p, &'p FnDef>, Self> {
@@ -295,6 +302,188 @@ impl Root<'_, Result<Value, RuntimeError>> {
                 };
                 (Err(FreshCliFailure::Run(drained.diagnostics)), joins)
             }
+        }
+    }
+}
+
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod deadline_fixture {
+    use std::thread::{self, ThreadId};
+    use std::time::Instant;
+
+    use super::*;
+    use crate::scheduler::typed_deadline::FixtureWorker;
+    use crate::timer_queue::owned::{ReactorRetireError, ReactorRetirement};
+    use super::super::typed_task::{DeadlineFixture, DeadlineFixtureConfig, Grant};
+
+    impl Vm<StdHost> {
+        pub(super) fn invoke_authored_deadline_fixture(
+            packet: crate::driver::FreshCliDeadlineFixture,
+            config: DeadlineFixtureConfig,
+        ) -> Result<FixtureRun, FreshCliFailure> {
+            let denied = || FreshCliFailure::Load(vec![Diagnostic::error_code(
+                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+                "typed task requires an eligible fresh main",
+            )]);
+            let (project, allowed) = packet.into_parts();
+            let grant = Grant::root_deadline_fixture(&project, config).ok_or_else(denied)?;
+            let mut vm = Vm::new(StdHost::with_args(vec![]));
+            vm.set_allowed_modules(allowed.as_ref());
+            vm.typed_task = Some(grant);
+            vm.load(project.clone(), false).map_err(FreshCliFailure::Load)?;
+            let root = (FreshCli { vm, project: &project }).arm().map_err(|_| denied())?;
+            Ok(invoke(root))
+        }
+    }
+
+    fn invoke(mut root: Root<'_, &FnDef>) -> FixtureRun {
+        let result = root.vm.invoke_main(root.state, PublicationPhase::OneShotMain);
+        let mut grant = root.vm.typed_task.take().expect("fixture's exact root grant");
+        let result = result.and_then(|value| {
+            if !grant.consumed() {
+                return Err(RuntimeError::new(root.state.module, root.state.span,
+                    "typed task missing final observation").with_code("E_TYPED_TASK_STATE"));
+            }
+            Ok(value)
+        }).map_err(|error| error.diagnostic(root.project));
+        let deadline = grant.take_deadline_fixture().expect("private deadline fixture");
+        root.vm.ordinary_owner = None; // no new authority can outlive main
+        let worker = match root.vm.scheduler.take() {
+            Some(SchedulerBinding::Owned(pool)) => Some(FixtureWorker::new(pool, deadline.root)),
+            None => None,
+            // The verified binding only creates a fresh owned pool. No
+            // attached scheduler may be closed in this fixture.
+            Some(SchedulerBinding::Attached(_)) => unreachable!("fixture has no attached worker"),
+        };
+        FixtureRun {
+            vm: root.vm, close: root.close, deadline, worker, result: Some(result),
+            cancellation_pending: false, started_close: false, timer_retired: None,
+            sticky_close: None,
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(super) enum CloseDebt {
+        Timer(ReactorRetireError),
+        Worker(ReactorRetireError),
+        Ledger,
+        Timeout,
+    }
+
+    #[derive(Debug)]
+    pub(super) enum Progress {
+        Retained(CloseDebt),
+        Finished {
+            result: Result<i32, FreshCliFailure>,
+            reactor: ReactorRetirement,
+            worker: Option<ThreadId>,
+        },
+    }
+
+    /// An outcome alone never carries the right to release live custody.
+    /// The explicit caller retains this object on every Retained return.
+    #[must_use = "retain and finish the exact root if close reports outstanding custody"]
+    pub(super) struct FixtureRun {
+        vm: Vm<StdHost>,
+        close: CloseScope,
+        deadline: DeadlineFixture,
+        worker: Option<FixtureWorker>,
+        result: Option<Result<Value, Diagnostic>>,
+        cancellation_pending: bool,
+        started_close: bool,
+        timer_retired: Option<ReactorRetirement>,
+        sticky_close: Option<CloseDebt>,
+    }
+
+    impl FixtureRun {
+        pub(super) fn take_probe(&mut self) -> Option<crate::timer_queue::RetirementProbe> {
+            self.deadline.probe.take()
+        }
+
+        fn advance(&mut self) -> Result<Option<Option<ThreadId>>, CloseDebt> {
+            if !self.deadline.root.is_current() {
+                return Err(CloseDebt::Ledger);
+            }
+            if !self.started_close {
+                self.started_close = true;
+                self.cancellation_pending = self.result.as_ref().is_some_and(Result::is_err);
+            }
+            if self.cancellation_pending {
+                if let Some(owner) = &self.deadline.owner {
+                    if !owner.try_cancel_fixture().map_err(CloseDebt::Timer)? {
+                        return Ok(None);
+                    }
+                }
+                self.cancellation_pending = false;
+            }
+            let ledger_quiet = self.close.try_close_deadline_fixture().map_err(|_| CloseDebt::Ledger)?;
+            if self.timer_retired.is_none() {
+                let reactor = if let Some(owner) = &mut self.deadline.owner {
+                    match owner.retire_timer_until(Instant::now()) {
+                        Ok(proof) => proof,
+                        Err(ReactorRetireError::Active | ReactorRetireError::Timeout) => return Ok(None),
+                        Err(error) => return Err(CloseDebt::Timer(error)),
+                    }
+                } else {
+                    ReactorRetirement::NeverStarted
+                };
+                self.timer_retired = Some(reactor);
+            }
+            if !ledger_quiet {
+                return Ok(None);
+            }
+            let worker = if let Some(pool) = &mut self.worker {
+                match pool.try_retire() {
+                    Ok(proof) => proof,
+                    Err(ReactorRetireError::Active) => return Ok(None),
+                    Err(error) => return Err(CloseDebt::Worker(error)),
+                }
+            } else {
+                None
+            };
+            Ok(Some(worker))
+        }
+
+        pub(super) fn finish_until(&mut self, until: Instant) -> Progress {
+            if !self.deadline.root.is_current() || self.result.is_none() {
+                return Progress::Retained(CloseDebt::Ledger);
+            }
+            let worker = loop {
+                match self.advance() {
+                    Ok(Some(worker)) => break worker,
+                    Err(debt) => return self.retained(debt),
+                    Ok(None) => {}
+                }
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return self.retained(CloseDebt::Timeout);
+                }
+                thread::sleep(left.min(Duration::from_millis(1)));
+            };
+            let reactor = self.timer_retired.expect("physical reactor receipt");
+            let result = self.result.take().expect("one root result");
+            let result = match (result, self.sticky_close) {
+                (Ok(value), None) => Ok(self.vm.finish_main_success(value)),
+                (Err(original), None) => Err(FreshCliFailure::Run(vec![original])),
+                (result, Some(debt)) => {
+                    let mut diagnostics: Vec<_> = result.err().into_iter().collect();
+                    let code = if debt == CloseDebt::Timeout {
+                        "E_ROOT_DRAIN_TIMEOUT"
+                    } else {
+                        "E_TYPED_TASK_STATE"
+                    };
+                    diagnostics.push(Diagnostic::error_code(None, crate::Span::default(), code,
+                        "typed root close was not proved within its original budget"));
+                    Err(FreshCliFailure::Run(diagnostics))
+                }
+            };
+            Progress::Finished { result, reactor, worker }
+        }
+
+        fn retained(&mut self, debt: CloseDebt) -> Progress {
+            self.sticky_close.get_or_insert(debt);
+            Progress::Retained(debt)
         }
     }
 }

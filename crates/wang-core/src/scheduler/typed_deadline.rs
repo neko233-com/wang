@@ -155,6 +155,22 @@ impl Owner {
         })))
     }
 
+    #[cfg(test)]
+    pub(crate) fn try_cancel_fixture(&self) -> Result<bool, ReactorRetireError> {
+        if !self.root.is_current() { return Err(ReactorRetireError::State); }
+        let notify = {
+            let mut state = match self.state.try_lock() {
+                Ok(state) => state,
+                Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+                Err(std::sync::TryLockError::Poisoned(_)) => return Err(ReactorRetireError::Poisoned),
+            };
+            if matches!(state.phase, Phase::New | Phase::Terminal(_)) { return Ok(true); }
+            state.cancelled = true;
+            state.phase == Phase::Armed
+        };
+        if notify { self.admission.try_cancellation_changed() } else { Ok(true) }
+    }
+
     pub(crate) fn cancel(&self) -> Cancel {
         if !self.root.is_current() {
             return Cancel::WrongOwner;

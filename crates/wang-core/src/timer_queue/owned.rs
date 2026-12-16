@@ -85,6 +85,18 @@ impl<T: DeadlineTicket> TimerAdmission<T> {
         queue.changed.notify_all();
         true
     }
+
+    #[cfg(test)]
+    pub(crate) fn try_cancellation_changed(&self) -> Result<bool, ReactorRetireError> {
+        let queue = self.0.upgrade().ok_or(ReactorRetireError::State)?;
+        let _state = match queue.state.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::WouldBlock) => return Ok(false),
+            Err(TryLockError::Poisoned(_)) => return Err(ReactorRetireError::Poisoned),
+        };
+        queue.changed.notify_all();
+        Ok(true)
+    }
 }
 
 impl<T: DeadlineTicket> OwnedTimer<T> {
