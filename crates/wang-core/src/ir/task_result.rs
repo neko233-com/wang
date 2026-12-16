@@ -69,7 +69,7 @@ pub(crate) fn signature(worker: &FnDef, kind: TypedTaskKind) -> bool {
         && worker.annotations.is_empty() && worker.key == format!("m{}::{}", worker.module, worker.name)
 }
 
-pub(crate) fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bool {
+pub fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bool {
     if !signature(worker, kind) { return false; }
     let Ok(Some(body)) = executable_body(project, worker) else { return false };
     let parameter = &worker.params[0].0;
