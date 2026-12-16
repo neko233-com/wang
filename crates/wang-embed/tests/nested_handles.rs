@@ -273,3 +273,54 @@ fn refused_children_preserve_ownership_and_issued_tokens_are_independent() {
     assert_eq!(wang_embed_value_release(e.0, row), WangStatus::StaleHandle.as_i32());
     assert_eq!(e.live(), 0);
 }
+
+#[test]
+fn host_set_writes_preserve_wang_uniqueness_and_ordinal_order() {
+    let e = Engine::new();
+    e.eval(r#"
+        fn badges() -> Set<int> {
+            let values: Set<int> = Set.New();
+            values.Add(8);
+            values.Add(13);
+            return values;
+        }
+        fn remove_once(values: Set<int>) -> bool {
+            return values.Remove(8) && !values.Has(8);
+        }
+    "#);
+    assert_eq!(e.call("badges", &[]).kind, WangValueKind::Array as i32);
+    let set = wang_embed_result_handle(e.0);
+    assert_ne!(set, 0);
+    let at = |index, expected| {
+        let mut out = WangValue::default();
+        assert_eq!(wang_embed_value_get_index(e.0, set, index, &mut out), 0);
+        assert_eq!((out.kind, out.i), (WangValueKind::Int as i32, expected));
+    };
+    let len = |expected| {
+        let mut out = usize::MAX;
+        assert_eq!(wang_embed_value_len(e.0, set, &mut out), 0);
+        assert_eq!(out, expected);
+    };
+
+    assert_eq!(wang_embed_value_push(e.0, set, &integer(8)), 0);
+    assert_eq!(wang_embed_value_push(e.0, set, &integer(21)), 0);
+    assert_eq!(wang_embed_value_set_index(e.0, set, 1, &integer(13)), 0);
+    assert_eq!(
+        wang_embed_value_set_index(e.0, set, 1, &integer(8)),
+        WangStatus::Invalid.as_i32()
+    );
+    len(3);
+    at(0, 8);
+    at(1, 13);
+    at(2, 21);
+
+    assert_eq!(wang_embed_value_set_index(e.0, set, 1, &integer(34)), 0);
+    at(1, 34);
+    let result = e.call("remove_once", &[handle(set)]);
+    assert_eq!((result.kind, result.i), (WangValueKind::Bool as i32, 1));
+    len(2);
+    at(0, 34);
+    at(1, 21);
+    e.release(set);
+    assert_eq!(e.live(), 0);
+}
