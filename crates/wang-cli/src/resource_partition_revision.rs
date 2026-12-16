@@ -27,7 +27,7 @@ pub struct Options {
     partition_id: [u8; 16],
 }
 
-fn parse_hex<const N: usize>(value: &str, label: &str) -> Result<[u8; N], String> {
+pub(super) fn parse_hex<const N: usize>(value: &str, label: &str) -> Result<[u8; N], String> {
     let error = || format!("{label} requires exactly {} lowercase hexadecimal digits", 2 * N);
     if value.len() != 2 * N || !value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(error());
@@ -39,7 +39,7 @@ fn parse_hex<const N: usize>(value: &str, label: &str) -> Result<[u8; N], String
     Ok(out)
 }
 
-fn parse_parent_pin(value: &str) -> Result<[u8; 32], String> {
+pub(super) fn parse_parent_pin(value: &str) -> Result<[u8; 32], String> {
     parse_hex(value, "parent-sha256")
 }
 
@@ -47,7 +47,7 @@ fn parse_candidate_pin(value: &str) -> Result<[u8; 32], String> {
     parse_hex(value, "candidate-sha256")
 }
 
-fn parse_partition_id(value: &str) -> Result<[u8; 16], String> {
+pub(super) fn parse_partition_id(value: &str) -> Result<[u8; 16], String> {
     parse_hex(value, "partition-id")
 }
 
