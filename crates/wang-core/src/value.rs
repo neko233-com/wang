@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value as JsonValue;
@@ -265,6 +266,25 @@ pub struct OwnedRecord {
     pub(crate) first: Option<Arc<Mutex<Shared>>>,
 }
 
+/// In-process cancellation token. The numeric label is only for its
+/// existing display; all live copies own the same cancellation flag.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct CancellationToken {
+    id: i64,
+    flag: Arc<AtomicBool>,
+}
+
+impl CancellationToken {
+    pub(crate) fn new(id: i64) -> Self {
+        Self { id, flag: Arc::new(AtomicBool::new(false)) }
+    }
+
+    pub(crate) fn flag(&self) -> &Arc<AtomicBool> {
+        &self.flag
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Void,
@@ -292,6 +312,8 @@ pub enum Value {
     Set(Rc<RefCell<Vec<Value>>>),
     Queue(Rc<RefCell<std::collections::VecDeque<Value>>>),
     Obj(Rc<RefCell<Obj>>),
+    #[doc(hidden)]
+    CancellationToken(CancellationToken),
     #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[doc(hidden)]
     ManagedTask(crate::builtins::managed_task::Observer),
@@ -453,6 +475,7 @@ impl Value {
             Value::Set(_) => "set".to_string(),
             Value::Queue(_) => "queue".to_string(),
             Value::Obj(obj) => obj.borrow().name.clone(),
+            Value::CancellationToken(_) => Obj::TOKEN_KEY.to_string(),
             #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Value::ManagedTask(_) => "Task".to_string(),
             Value::Fn(_) => "fn".to_string(),
@@ -526,6 +549,7 @@ impl Value {
                     .collect();
                 format!("{} {{ {} }}", obj.name, inner.join(", "))
             }
+            Value::CancellationToken(token) => format!("{} {{ id: {} }}", Obj::TOKEN_KEY, token.id),
             #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Value::ManagedTask(_) => "<Task>".to_string(),
             Value::Fn(f) => format!("<fn {}>", f.name),
@@ -842,6 +866,7 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
                         .unwrap_or(false)
                 })
         }
+        (Value::CancellationToken(a), Value::CancellationToken(b)) => Arc::ptr_eq(a.flag(), b.flag()),
         (Value::Fn(a), Value::Fn(b)) => a.module == b.module && a.name == b.name,
         (Value::Bytes(a), Value::Bytes(b)) => {
             if Rc::ptr_eq(a, b) {

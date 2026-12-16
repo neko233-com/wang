@@ -53,7 +53,7 @@ use crate::ir::{
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
 use crate::types::{FloatTy, Type};
-use crate::value::{values_equal, Int32x4, Obj, Value};
+use crate::value::{values_equal, CancellationToken, Int32x4, Obj, Value};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::net::NetRegistry;
@@ -184,10 +184,10 @@ pub(crate) enum SendValue {
     Str(String),
     Array(Vec<SendValue>),
     List(Vec<SendValue>),
-    /// Opaque runtime handle (channel, task, cancellation token). The object
-    /// identity lives in a process-wide registry; only the numeric id crosses
-    /// the thread boundary.
+    /// Opaque registry-backed channel or task.
     Handle { name: String, id: i64 },
+    /// A queue or worker capture owns the same cancellation flag as the sender.
+    CancellationToken(CancellationToken),
     #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ManagedTask(crate::builtins::managed_task::Observer),
     /// Cross-thread strong reference (`arc<T>`). The `Arc` itself is
@@ -264,7 +264,7 @@ impl PayloadCopy {
             }
             Value::Obj(object) => {
                 let object = object.borrow();
-                if object.is_runtime_resource() {
+                if matches!(object.key.as_str(), Obj::CHANNEL_KEY | Obj::TASK_KEY) {
                     if let Some((_, Value::Int(id))) =
                         object.fields.iter().find(|(name, _)| name == "id")
                     {
@@ -281,6 +281,7 @@ impl PayloadCopy {
             }
             #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Value::ManagedTask(_) => return Err("managed Task requires a checked ordinary worker argument".into()),
+            Value::CancellationToken(token) => SendValue::CancellationToken(token.clone()),
             Value::Arc(inner) => SendValue::Arc(inner.clone()),
             other => {
                 return Err(format!(
@@ -314,6 +315,7 @@ impl SendValue {
             }),
             #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             SendValue::ManagedTask(observer) => Value::ManagedTask(observer),
+            SendValue::CancellationToken(token) => Value::CancellationToken(token),
             SendValue::Arc(inner) => Value::Arc(inner),
         }
     }
@@ -4369,10 +4371,7 @@ fn checked_any_cast(
             Value::Obj(obj) => obj.borrow().name == "Task",
             _ => false,
         },
-        Type::Cancellation => match &value {
-            Value::Obj(obj) => obj.borrow().name == "CancellationToken",
-            _ => false,
-        },
+        Type::Cancellation => matches!(value, Value::CancellationToken(_)),
         Type::Fn(_, _) => matches!(value, Value::Fn(_)),
         Type::Enum(_) | Type::PayloadEnum(_) => false, // nominal enum identity cannot be restored from erasure
         Type::Struct(key) => match &value {

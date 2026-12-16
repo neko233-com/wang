@@ -12,7 +12,7 @@ use crate::abi::{sized_input_fits, WangStatus, WangValue, WangValueKind};
 // the original static type. Inspect only the value crossing this boundary.
 pub(crate) fn runtime_resource(value: &Value) -> bool {
     // A borrowed object whose identity is unavailable cannot be exported.
-    value.is_managed_task() ||
+    value.is_managed_task() || matches!(value, Value::CancellationToken(_)) ||
         matches!(value, Value::Obj(obj) if obj.try_borrow().map_or(true, |o| o.is_runtime_resource()))
 }
 
