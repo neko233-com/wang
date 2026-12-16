@@ -874,8 +874,19 @@ impl Scheduler {
         capture: crate::ir::TypedTaskCapture, owner: crate::builtins::typed_result::RootThread,
         reservation: ordinary_ownership::Reservation,
     ) -> Option<crate::builtins::typed_result::Observer> {
+        self.submit_typed_width(program, module, name, capture, owner,
+            crate::builtins::typed_result::ResultWidth::I32, reservation)
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn submit_typed_width(
+        self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
+        capture: crate::ir::TypedTaskCapture, owner: crate::builtins::typed_result::RootThread,
+        width: crate::builtins::typed_result::ResultWidth,
+        reservation: ordinary_ownership::Reservation,
+    ) -> Option<crate::builtins::typed_result::Observer> {
         let (id, cancel, body, mut observer) =
-            crate::builtins::typed_result::reserve(owner, self.identity(), reservation)?;
+            crate::builtins::typed_result::reserve_width(owner, self.identity(), width, reservation)?;
         let retirement = observer.prepare_retirement();
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         self.try_enqueue(Work::Ordinary(Job {
@@ -1145,14 +1156,11 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 vm.load_typed_leaf(program).ok()?;
                 let value = vm.run_function(module, &name, vec![crate::Value::Int(capture.into_bits())]).ok()?;
                 let crate::Value::Int(value) = value else { return None; };
-                i32::try_from(value).ok()
+                Some(value)
             }));
-            match outcome {
-                Ok(Some(n)) => crate::builtins::typed_result::complete(id, n),
-                _ => {
-                    if !flag.is_cancelled() { crate::builtins::task_mark_failed(id); }
-                    crate::builtins::task_finish(id);
-                }
+            if !matches!(outcome, Ok(Some(n)) if retirement.complete(id, n)) {
+                if !flag.is_cancelled() { crate::builtins::task_mark_failed(id); }
+                crate::builtins::task_finish(id);
             }
             drop((flag, args, task_guard));
             drop(guard);

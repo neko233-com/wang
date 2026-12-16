@@ -26,9 +26,33 @@ pub(crate) struct Observer {
     slot: Arc<TaskSlot>,
     owner: RootThread,
     retirement: Option<Arc<Retirement>>,
+    width: ResultWidth,
 }
 
-type TypedPacket = Result<i32, &'static str>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResultWidth { I32, I64 }
+
+impl ResultWidth {
+    fn accept(self, value: TaskValue) -> bool {
+        matches!((self, value),
+            (Self::I32, TaskValue::I32(_)) | (Self::I64, TaskValue::I64(_)))
+    }
+    pub(crate) fn result(self, n: i64) -> Option<TaskValue> {
+        match self {
+            Self::I32 => Some(TaskValue::I32(i32::try_from(n).ok()?)),
+            Self::I64 => Some(TaskValue::I64(n)),
+        }
+    }
+}
+
+type TypedPacket = Result<TaskValue, &'static str>;
+
+fn narrow(packet: TypedPacket) -> Result<i32, &'static str> {
+    match packet? {
+        TaskValue::I32(value) => Ok(value),
+        TaskValue::I64(_) => Err("E_TYPED_TASK_STATE"),
+    }
+}
 
 fn scope_open(slot: &TaskSlot) -> bool {
     slot.scope_close.as_ref().and_then(std::sync::Weak::upgrade)
@@ -52,14 +76,22 @@ struct Retirement {
 pub(crate) struct RetirementProducer {
     slot: Arc<TaskSlot>,
     retirement: Arc<Retirement>,
+    width: ResultWidth,
 }
 
 impl RetirementProducer {
     // Called after the actual accepted worker counters and body retire.
+    pub(crate) fn complete(&self, id: i64, n: i64) -> bool {
+        let Some(value) = self.width.result(n) else { return false; };
+        if !task_record(id).is_some_and(|slot| Arc::ptr_eq(&slot, &self.slot)) { return false; }
+        task_finish_value(id, value);
+        true
+    }
+
     pub(crate) fn after_worker_retired(self) {
         let packet = self.slot.state.lock().map_err(|_| "E_TYPED_TASK_STATE")
             .and_then(|state| match (state.terminal, state.return_value) {
-                (Some(TaskOutcome::Completed), Some(TaskValue::I32(n))) => Ok(n),
+                (Some(TaskOutcome::Completed), Some(value)) if self.width.accept(value) => Ok(value),
                 (Some(TaskOutcome::Failed), None) => Err("E_TYPED_TASK_FAILED"),
                 (Some(TaskOutcome::Cancelled), None) => Err("E_TYPED_TASK_CANCELLED"),
                 _ => Err("E_TYPED_TASK_STATE"),
@@ -86,7 +118,11 @@ pub(crate) struct CompletionSubscription {
 }
 
 impl CompletionSubscription {
-    pub(crate) fn wait_on_root(self, budget: Duration) -> TypedPacket {
+    pub(crate) fn wait_on_root(self, budget: Duration) -> Result<i32, &'static str> {
+        narrow(self.wait_scalar(budget))
+    }
+
+    fn wait_scalar(self, budget: Duration) -> TypedPacket {
         let start = Instant::now();
         let mut state = self.retirement.state.lock().map_err(|_| "E_TYPED_TASK_STATE")?;
         loop {
@@ -135,7 +171,7 @@ impl Future for CompletionSubscription {
         match packet {
             Some(packet) => {
                 self.consumed = true;
-                Poll::Ready(packet)
+                Poll::Ready(narrow(packet))
             }
             None => Poll::Pending,
         }
@@ -153,6 +189,13 @@ pub(crate) fn reserve(
     owner: RootThread, scheduler: u64,
     reservation: crate::scheduler::ordinary_ownership::Reservation,
 ) -> Option<(i64, Arc<TaskCancellation>, crate::scheduler::ordinary_ownership::BodyReceipt, Observer)> {
+    reserve_width(owner, scheduler, ResultWidth::I32, reservation)
+}
+
+pub(crate) fn reserve_width(
+    owner: RootThread, scheduler: u64, width: ResultWidth,
+    reservation: crate::scheduler::ordinary_ownership::Reservation,
+) -> Option<(i64, Arc<TaskCancellation>, crate::scheduler::ordinary_ownership::BodyReceipt, Observer)> {
     if !owner.is_current() {
         return None; // the unbound reservation rolls back; no task or queue ticket
     }
@@ -160,9 +203,10 @@ pub(crate) fn reserve(
     // Only the local producer has the id. Pin before enqueue; ordinary numeric
     // observation is forbidden and terminal publication retires the index.
     let slot = task_record(id).expect("unsubmitted producer");
-    Some((id, cancel, body.expect("bound producer"), Observer { slot, owner, retirement: None }))
+    Some((id, cancel, body.expect("bound producer"), Observer { slot, owner, retirement: None, width }))
 }
 
+#[cfg(test)]
 pub(crate) fn complete(id: i64, n: i32) { task_finish_value(id, TaskValue::I32(n)); }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -185,19 +229,31 @@ impl Observer {
         assert!(self.retirement.is_none(), "typed dispatch is unique");
         let retirement = Arc::new(Retirement::default());
         self.retirement = Some(retirement.clone());
-        RetirementProducer { slot: self.slot.clone(), retirement }
+        RetirementProducer { slot: self.slot.clone(), retirement, width: self.width }
     }
 
     pub(crate) fn subscribe(self, scheduler: u64) -> Result<CompletionSubscription, &'static str> {
+        self.subscribe_width(scheduler, ResultWidth::I32)
+    }
+
+    fn subscribe_width(self, scheduler: u64, width: ResultWidth) -> Result<CompletionSubscription, &'static str> {
         if !self.owner.is_current() || self.slot.scheduler != scheduler || !scope_open(&self.slot) {
             return Err("E_TYPED_TASK_OWNER");
         }
+        if self.width != width { return Err("E_TYPED_TASK_STATE"); }
         let retirement = self.retirement.ok_or("E_TYPED_TASK_STATE")?;
         Ok(CompletionSubscription { slot: self.slot, retirement, consumed: false })
     }
 
-    pub(crate) fn wait_retired(self, scheduler: u64, budget: Duration) -> TypedPacket {
+    pub(crate) fn wait_retired(self, scheduler: u64, budget: Duration) -> Result<i32, &'static str> {
         self.subscribe(scheduler)?.wait_on_root(budget)
+    }
+
+    pub(crate) fn wait_retired_int64(self, scheduler: u64, budget: Duration) -> Result<i64, &'static str> {
+        match self.subscribe_width(scheduler, ResultWidth::I64)?.wait_scalar(budget)? {
+            TaskValue::I64(value) => Ok(value),
+            TaskValue::I32(_) => Err("E_TYPED_TASK_STATE"),
+        }
     }
 
     #[cfg(test)]

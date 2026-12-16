@@ -58,6 +58,10 @@ impl Grant {
 
     pub(super) fn consumed(&self) -> bool { matches!(self.phase, Phase::Consumed) }
 
+    pub(super) fn has_wide_result(&self) -> bool {
+        self.sites.as_ref().is_some_and(|sites| sites.wait.result.has_wide_result())
+    }
+
     pub(super) fn eligible_root(program: &Arc<CheckedProject>) -> bool {
         has_root_role() && Self::prove_root_sites(program).is_some()
     }
@@ -267,13 +271,15 @@ impl<H: Host> Vm<H> {
                 self.typed_task.as_mut().ok_or_else(state)?.phase = Phase::Pending(observer);
                 return Ok(true);
             }
-            let observer = queue.submit_typed(
-                program.clone(), worker.module, worker.name.clone(), capture, root_thread, reservation,
+            use crate::builtins::typed_result::ResultWidth;
+            let width = if plan.result.has_wide_result() { ResultWidth::I64 } else { ResultWidth::I32 };
+            let observer = queue.submit_typed_width(
+                program.clone(), worker.module, worker.name.clone(), capture, root_thread, width, reservation,
             ).ok_or_else(admission)?;
             self.typed_task.as_mut().ok_or_else(state)?.phase = Phase::Pending(observer);
         } else {
-            program.typed_task_await(init).filter(|plan| *plan == &sites.wait)
-                .ok_or_else(state)?;
+            let wide = program.typed_task_await(init).filter(|plan| *plan == &sites.wait)
+                .ok_or_else(state)?.result.has_wide_result();
             let Some(SchedulerBinding::Owned(_)) = &self.scheduler else { return Err(state()); };
             let scheduler = self.scheduler.as_ref().ok_or_else(state)?.queue().identity();
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
@@ -320,8 +326,13 @@ impl<H: Host> Vm<H> {
                 }
                 return Ok(true);
             }
-            let n = observer.wait_retired(scheduler, Duration::from_secs(2)).map_err(fail)?;
-            scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), Value::Int(i64::from(n)));
+            let budget = Duration::from_secs(2);
+            let bits = if wide {
+                observer.wait_retired_int64(scheduler, budget).map_err(fail)?
+            } else {
+                i64::from(observer.wait_retired(scheduler, budget).map_err(fail)?)
+            };
+            scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), Value::Int(bits));
         }
         Ok(true)
     }
