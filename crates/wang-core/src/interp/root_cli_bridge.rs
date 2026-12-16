@@ -18,6 +18,13 @@ use crate::scheduler::{
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+struct ManagedSourceWitness {
+    slots: Vec<std::sync::Weak<crate::builtins::TaskSlot>>,
+    outcomes: Vec<crate::builtins::TaskOutcome>,
+    physical: Option<(usize, usize)>,
+}
+
 type Unretired<'a> = &'a mut dyn FnMut(&[Diagnostic]) -> std::convert::Infallible;
 
 /// Cold load and execution have different existing CLI diagnostic paths.
@@ -72,6 +79,62 @@ impl Vm<StdHost> {
                 "checked deadline execution requires fresh Windows x64 MSVC source",
             )]))
         }
+    }
+
+    /// Nondefault source-only ordinary VM Task carrier. Neither this
+    /// certificate nor a managed value can be opened from a package.
+    #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[doc(hidden)]
+    pub fn run_win64_managed_task_source(
+        source: crate::driver::FreshCliSource, args: Vec<String>,
+        on_unretired: impl FnOnce(&[Diagnostic]) -> std::convert::Infallible,
+    ) -> Result<i32, FreshCliFailure> {
+        let mut callback = Some(on_unretired);
+        let mut terminal = |errors: &[Diagnostic]| callback.take().expect("linear CLI terminal")(errors);
+        Self::run_managed_task_input(
+            source, args, &mut terminal,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn run_managed_task_input(
+        source: crate::driver::FreshCliSource, args: Vec<String>, terminal: Unretired<'_>,
+        #[cfg(test)]
+        receipt: Option<&mut Option<ManagedSourceWitness>>,
+    ) -> Result<i32, FreshCliFailure> {
+        let (project, allowed) = source.into_parts();
+        let rejected = || FreshCliFailure::Load(vec![Diagnostic::error_code(
+            None, crate::Span::default(), "E_TASK_CARRIER_UNPROVEN",
+            "managed Task requires a closed checked ordinary source root",
+        )]);
+        let plan = super::managed_task::Plan::prove(&project).ok_or_else(rejected)?;
+        let vm = load_fresh(&project, allowed.as_ref(), args)?;
+        let mut root = (FreshCli { vm, project: &project }).arm_managed(plan).map_err(|_| rejected())?;
+        let scheduler = root.vm.ensure_scheduler();
+        let scope = crate::builtins::managed_task::Scope::root(
+            scheduler.identity(), &project, allowed.as_ref(),
+        );
+        root.vm.managed_task_scope = Some(scope.clone());
+        drop(scheduler);
+        #[cfg(test)]
+        if receipt.is_some() {
+            root.vm.managed_task_witness = Some(Vec::new());
+        }
+        let finished = root.invoke();
+        #[cfg(test)]
+        let slots = finished.vm.managed_task_witness.clone();
+        let (result, physical) = finished.finish_with_terminal(ROOT_ERROR_GRACE, Some(terminal));
+        #[cfg(test)]
+        if let Some(receipt) = receipt {
+            *receipt = Some(ManagedSourceWitness {
+                slots: slots.unwrap_or_default(), outcomes: scope.completed_outcomes(), physical,
+            });
+        }
+        #[cfg(not(test))]
+        let _ = physical;
+        result
     }
 
     /// Dispatch a reopened ABI 2 package under its installed capability ceiling.
@@ -262,7 +325,7 @@ struct FreshCli<'p> {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 impl<'p> FreshCli<'p> {
-    fn eligible(&self) -> Option<&'p FnDef> {
+    fn fresh_entry(&self) -> Option<&'p FnDef> {
         if !Arc::ptr_eq(self.vm.project()?, self.project)
             || self.vm.scheduler.is_some()
             || self.vm.ordinary_owner.is_some()
@@ -278,7 +341,12 @@ impl<'p> FreshCli<'p> {
             return None;
         }
         let project: &'p CheckedProject = self.project.as_ref();
-        let entry = Vm::<StdHost>::run_entry(project).ok()?;
+        Vm::<StdHost>::run_entry(project).ok()
+    }
+
+    fn eligible(&self) -> Option<&'p FnDef> {
+        let entry = self.fresh_entry()?;
+        let project: &'p CheckedProject = self.project.as_ref();
         // This includes all actual cold initializers: ordinary workers
         // replay them before receiving the ledger's worker authority.
         let proof = if self.vm.typed_task.as_ref().is_some_and(|grant| grant.is_deadline()) {
@@ -289,14 +357,27 @@ impl<'p> FreshCli<'p> {
         proof.ok()?.matches(project, entry).then_some(entry)
     }
 
-    fn arm(mut self) -> Result<Root<'p, &'p FnDef>, Self> {
+    fn arm(self) -> Result<Root<'p, &'p FnDef>, Self> {
         let Some(entry) = self.eligible() else { return Err(self); };
+        Ok(self.arm_entry(entry, true))
+    }
+
+    #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn arm_managed(self, proof: super::managed_task::Plan) -> Result<Root<'p, &'p FnDef>, Self> {
+        let Some(entry) = self.fresh_entry().filter(|entry| proof.matches(self.project, entry))
+            else { return Err(self) };
+        let mut root = self.arm_entry(entry, false);
+        root.vm.managed_task_plan = Some(proof);
+        Ok(root)
+    }
+
+    fn arm_entry(mut self, entry: &'p FnDef, report_join: bool) -> Root<'p, &'p FnDef> {
         let global_free = self.project.globals.is_empty();
-        let join_stats = (global_free && std::env::var("WANG_JOIN_STATS").as_deref() == Ok("1"))
+        let join_stats = (report_join && global_free && std::env::var("WANG_JOIN_STATS").as_deref() == Ok("1"))
             .then(|| Arc::new(JoinStats::default()));
         let (close, authority) = Ledger::fresh_cli_scope(global_free, join_stats.clone());
         self.vm.ordinary_owner = Some(authority);
-        Ok(Root { vm: self.vm, project: self.project.as_ref(), state: entry, close, join_stats })
+        Root { vm: self.vm, project: self.project.as_ref(), state: entry, close, join_stats }
     }
 }
 
@@ -397,10 +478,14 @@ impl Root<'_, Result<Value, RuntimeError>> {
                 let now = Instant::now();
                 let until = now.checked_add(grace).unwrap_or(now);
                 let mut drained = self.close.on_error_until(original, until);
+                #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                let managed = self.vm.managed_task_scope.is_some();
+                #[cfg(not(feature = "private-win64-managed-task-vm"))]
+                let managed = false;
                 if let (Some(terminal), Some(SchedulerBinding::Owned(pool))) =
                     (terminal, self.vm.scheduler.as_mut())
                 {
-                    if pool.has_ordinary_error_timer() {
+                    if pool.has_ordinary_error_timer() || managed {
                         use crate::scheduler::ordinary_error::Debt;
                         let mut owner = pool.ordinary_error_owner();
                         let proof = if drained.status == DrainStatus::Quiet {

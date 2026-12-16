@@ -4,6 +4,10 @@ use super::*;
 use crate::driver::{build_sources, Build};
 use crate::wanglib::{encode_for, open_bytes, ABI_VERSION};
 
+#[cfg(feature = "private-win64-managed-task-vm")]
+#[path = "managed_task_tests.rs"]
+mod managed_task;
+
 fn authored_deadline_source(n: i32) -> crate::driver::FreshCliDeadlineFixture {
     authored_deadline_source_with_suffix(n, " -> int32", "return result;")
 }
