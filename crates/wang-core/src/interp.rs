@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 mod register;
 mod packed_local;
 mod hot_arenas;
+mod hot_arena_refs;
 mod packed_list;
 mod dense_list;
 mod owned_record;
@@ -1226,17 +1227,22 @@ impl<H: Host> Vm<H> {
                 let owner = migration.schemas.modules.old[global.module];
                 sources.insert((owner, global.name.as_str()), global);
             }
-            // Record only direct Rc roots selected by the same slot pairing.
-            // Do not decide compatibility here or depend on declaration order.
+            // Record only direct owners selected by the same hot slot pairing.
+            // Do not depend on whether an observer or owner is declared first.
             for global in project.globals_in_initialization_order().filter(|g| g.hot) {
-                if !matches!(&global.ty, Type::Rc(t) if matches!(t.as_ref(), Type::Struct(_))) {
+                let arena = global.ty == Type::Arena;
+                if !arena && !matches!(&global.ty, Type::Rc(t) if matches!(t.as_ref(), Type::Struct(_))) {
                     continue;
                 }
                 let owner = migration.schemas.modules.new[global.module];
                 let Some(prior) = sources.get(&(owner, global.name.as_str())) else { continue };
                 if prior.ty == global.ty {
                     if let Some(value) = self.globals.get(&prior.key) {
-                        migration.class_owners.note(&global.ty, value);
+                        if arena {
+                            migration.arena_owners.note(value);
+                        } else {
+                            migration.class_owners.note(&global.ty, value);
+                        }
                     }
                 }
             }
@@ -3878,6 +3884,7 @@ struct HotMigration<'a> {
     next: &'a CheckedProject,
     schemas: crate::hot_schema::Reload<'a>,
     class_owners: crate::hot_schema::class_handle::Owners<'a>,
+    arena_owners: hot_arena_refs::Owners,
     // An address is only an identity within the live source graph. Neither
     // these keys nor the checked type IDs are written into archives.
     copies: HashMap<(usize, Type, Type), Value>,
@@ -3896,6 +3903,7 @@ impl<'a> HotMigration<'a> {
             next,
             schemas,
             class_owners: Default::default(),
+            arena_owners: Default::default(),
             copies: HashMap::new(),
             dropped: Vec::new(),
             defaults: 0,
@@ -4107,8 +4115,11 @@ impl<'a> HotMigration<'a> {
                 }
                 Ok(old.clone())
             }
-            (Type::Arena, Value::Arena(_))
-            | (Type::ArenaRef(_), Value::ArenaRef(_)) => Ok(old.clone()),
+            (Type::Arena, Value::Arena(_)) => Ok(old.clone()),
+            (Type::ArenaRef(_), Value::ArenaRef(slot)) => {
+                self.arena_owners.validate_slot(prior, ty, slot, path)?;
+                Ok(old.clone())
+            }
             (Type::Struct(key), Value::Obj(object)) => {
                 let object = hot_snapshot::read(object, path)?;
                 self.migrate_object(key, &object, path, depth)
