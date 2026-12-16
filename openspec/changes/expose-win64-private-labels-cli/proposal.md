@@ -4,7 +4,7 @@ Expose the existing standalone Win64 COFF private-label policy in the CLI withou
 
 ## What Changes
 
-- Add default-off local Win64 MSVC console/server opt-in to build-bin.
+- Add default-off ordinary standalone local Win64 MSVC opt-in to build-bin, preserving server/console and app/GUI.
 - Refuse incompatible requests before writing build outputs.
 - Reuse the existing standalone AOT API; no code generation or ABI changes.
 - Retain basic pack metadata, without optional retention reports or maps.

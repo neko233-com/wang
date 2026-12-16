@@ -512,13 +512,14 @@ Native AOT binary (Cranelift) and explicit VM bundle:
 .\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --backend vm
 ```
 
-A local Windows x64 MSVC standalone console/server build can opt in to deterministic private COFF labels:
+An ordinary standalone build on local Windows x64 MSVC can opt in to deterministic private COFF labels. Server mode keeps its console subsystem; app mode keeps its GUI subsystem:
 
 ~~~powershell
-.\target\debug\wang.exe build-bin tests\fixtures\private-symbol-public-parity.wang --no-plugins --private-symbols -o build\private-labels
+.\target\debug\wang.exe build-bin tests\fixtures\private-symbol-public-parity.wang --mode server --backend native --no-plugins --private-symbols -o build\private-labels
+.\target\debug\wang.exe build-bin tests\fixtures\private-symbol-gui-parity.wang --mode app --backend native --no-plugins --private-symbols -o build\private-labels-app
 ~~~
 
-The option is off by default and only renames eligible non-public local functions. It is not encryption, does not change public ABI, and does not support Windows GUI (--mode app). Use the default self-linker without build hooks, cross targets, VM bundles, pruning, incremental compilation, build sessions or release publication. The opt-in writes basic pack metadata without a retention report or symbol map.
+The option is off by default and only renames eligible non-public local functions. It is not encryption and does not change the public ABI or the program's startup. It requires the default self-linker and `--no-plugins`: no alternate linker or relocation override, build hooks, cross targets, VM bundles, watched or alternative runtime routes, pruning, incremental compilation, build sessions, or release publication. The opt-in writes basic pack metadata without a retention report or symbol map.
 
 Run the same SIMD example in the interpreter and the native executable:
 
