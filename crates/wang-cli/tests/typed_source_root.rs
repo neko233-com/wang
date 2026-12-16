@@ -117,6 +117,63 @@ fn exact_int32_typed_root_runs_from_source_and_cold_server_archive() {
 }
 
 #[test]
+fn typed_cold_failed_replacement_preserves_owner_and_runs_original_worker_failure() {
+    let input = Scratch::empty("typed-cold-failed-replacement");
+    let source_path = input.0.join("entry.wang");
+    let original = SOURCE
+        .replace("{ return n; }", "{ Assert(false); return n; }")
+        .replace("Io.Println(result);", "Io.Println(\"unexpected continuation\");");
+    fs::write(&source_path, &original).unwrap();
+    fs::write(
+        input.0.join("wang.toml"),
+        "[package]\nname='typed-failure-owner'\nversion='0.1.0'\nentry='entry.wang'\n",
+    ).unwrap();
+
+    let pack = ["build-lib", ".", "--target", "server", "-o", "app.wanglib"];
+    let initial = wang(&input.0, &pack);
+    assert_eq!(initial.status.code(), Some(0), "{initial:?}");
+    let bundle = input.0.join("app.wanglib");
+    let sidecar = input.0.join("app.pack.json");
+    let owner_archive = fs::read(&bundle).unwrap();
+    let owner_sidecar = fs::read(&sidecar).unwrap();
+    assert!(owner_archive.starts_with(b"WANGLIB\x02"));
+    assert!(serde_json::from_slice::<serde_json::Value>(&owner_sidecar).unwrap().is_object());
+    let owner_entries = entries(&input.0);
+    assert_eq!(owner_entries,
+        ["app.pack.json", "app.wanglib", "entry.wang", "fixture.stderr", "fixture.stdout", "wang.toml"]);
+
+    // A root can only offer a checked leaf; replacing Assert(false) with an
+    // actual I/O effect fails checking before touching any owned output.
+    let rejected = original.replace("Assert(false);", "Io.Println(n);");
+    assert_ne!(rejected, original);
+    fs::write(&source_path, rejected).unwrap();
+    let replacement = wang(&input.0, &pack);
+    assert_eq!(replacement.status.code(), Some(1), "{replacement:?}");
+    assert!(replacement.stdout.is_empty(), "{replacement:?}");
+    let diagnostic = std::str::from_utf8(&replacement.stderr).unwrap();
+    assert!(diagnostic.contains("E_TYPED_TASK_LEAF"), "{diagnostic}");
+    assert_eq!(fs::read(&bundle).unwrap(), owner_archive, "existing archive was replaced");
+    assert_eq!(fs::read(&sidecar).unwrap(), owner_sidecar, "existing sidecar was replaced");
+    assert_eq!(entries(&input.0), owner_entries, "failed pack left a partial or temporary file");
+
+    // Open only the preserved bytes from an otherwise empty cwd. The
+    // invalid replacement source and original project never participate.
+    let installed = Scratch::empty("typed-cold-failure-installed");
+    fs::rename(bundle, installed.0.join("app.wanglib")).unwrap();
+    fs::remove_file(source_path).unwrap();
+    assert_eq!(entries(&installed.0), ["app.wanglib"]);
+    let run = wang(&installed.0, &["run", "app.wanglib", "--error-format", "json"]);
+    assert_eq!(run.status.code(), Some(1), "{run:?}");
+    assert!(run.stdout.is_empty(), "failed worker exposed its continuation: {run:?}");
+    let stderr = std::str::from_utf8(&run.stderr).unwrap();
+    let line = stderr.strip_suffix('\n').expect("one newline-terminated diagnostic");
+    assert!(!line.contains('\n'), "extra stderr: {stderr:?}");
+    let row: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(row["severity"], "error");
+    assert_eq!(row["code"], "E_TYPED_TASK_FAILED");
+}
+
+#[test]
 fn ordinary_v1_server_archive_still_runs_through_cold_dispatch() {
     let input = Scratch::empty("ordinary-v1-pack");
     fs::write(input.0.join("entry.wang"), "fn main() { Io.Println(7); }").unwrap();
