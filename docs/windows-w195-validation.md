@@ -1,0 +1,7 @@
+# W195: Preserve a verified local interface alias during hot reload
+
+An ordinary VM hot reload now supports a direct interface-typed hot global when its live concrete class is the exact paired local class and both interface and actual dispatched method contracts satisfy the scoped checks. It migrates that live concrete object, not the candidate initializer. Concrete and interface references preserve one shared migrated object even when the interface is visited first. The previous interface-to-concrete path is unchanged.
+
+The Win64 Foshan integration test used only inline Wang code and an in-memory host. It rejected a changed interface contract, a live class without the required implementation, and a concrete method whose actual return became Any while the interface still required Int32. The incumbent remained usable after each rejection. A valid method-body update then preserved the concrete alias and produced the expected new results. The exact selected process exited naturally, both streams closed, and the private empty working directory was removed.
+
+Measured combined source tree: 83dd30f61ff7b1d98c7d19cb6835ab06770285ed. The five W195 files match that tree. This is scoped to the admitted ordinary direct local interfaces and scalar method contracts, not every alias/layout, persistence, watcher or platform. No full regression, GitHub Actions, or other platform run. Overall estimate remains 79.30%; foundation contracts remain 7/25.
