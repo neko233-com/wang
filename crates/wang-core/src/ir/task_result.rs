@@ -32,6 +32,100 @@ pub struct CheckedTypedAwait {
     pub result: TypedTaskKind,
 }
 
+/// Layout of a checked typed value, not a target's call-register width or a
+/// public serialization format. This stage admits only the exact I32 scalar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TypedTaskValueLayout {
+    pub bytes: u8,
+    pub alignment: u8,
+}
+
+impl TypedTaskKind {
+    fn layout(self) -> TypedTaskValueLayout {
+        match self {
+            Self::Int32 => TypedTaskValueLayout { bytes: 4, alignment: 4 },
+        }
+    }
+}
+
+/// Shared VM/AOT proof of one checked typed handoff in the original generation.
+/// It is not an admission ticket, generic Task handle, scheduler frame or ABI.
+pub struct CheckedTypedHandoff<'p> {
+    generation: &'p CheckedProject,
+    launch: &'p CheckedTypedLaunch,
+    wait: &'p CheckedTypedAwait,
+    worker: &'p FnDef,
+    capture: &'p Expr,
+}
+
+impl<'p> CheckedTypedHandoff<'p> {
+    pub fn checked(
+        project: &'p CheckedProject, owner: &'p FnDef,
+        launch_expr: &'p Expr, await_expr: &'p Expr,
+    ) -> Option<Self> {
+        // Never make a statement cache or a duplicate numerical ExprId from a
+        // different checked generation a substitute for the original source.
+        if project.main_key().as_deref() != Some(owner.key.as_str())
+            || owner.module != project.entry
+            || !std::ptr::eq(project.functions.get(&owner.key)?, owner)
+        {
+            return None;
+        }
+        let launch = project.typed_task_launch(launch_expr)?;
+        let wait = project.typed_task_await(await_expr)?;
+        if launch.owner_entry != owner.key || wait.owner_entry != owner.key
+            || wait.launch != launch.site || wait.result != launch.result
+        {
+            return None;
+        }
+        let body = executable_body(project, owner).ok()??;
+        let mut binding = None;
+        let mut observation = None;
+        for (position, instruction) in body.executable_prefix().iter().enumerate() {
+            let Statement::Bind { name, init } = &instruction.op else { continue; };
+            if std::ptr::eq(init, launch_expr) { binding = Some((position, name)); }
+            if std::ptr::eq(init, await_expr) { observation = Some((position, name)); }
+        }
+        let (before, binding) = binding?;
+        let (after, observed) = observation?;
+        let ExprKind::Await(operand) = &await_expr.kind else { return None };
+        if before >= after || binding == observed
+            || !matches!(&operand.kind, ExprKind::Ident(name) if name == binding)
+        {
+            return None;
+        }
+        let (target, capture) = launch_operands(launch_expr)?;
+        let ids = [launch.site, target.id, capture.id, wait.site, wait.task_use];
+        if ids.iter().enumerate().any(|(at, id)| ids[..at].contains(id)) {
+            return None;
+        }
+        let value = launch.result.value_type();
+        if !matches!(project.types.get(target.id as usize), Some(Type::Fn(params, ret))
+            if matches!(params.as_slice(), [input] if input == &value) && ret.as_ref() == &value)
+        {
+            return None;
+        }
+        let worker = project.functions.get(&launch.worker)?;
+        if worker.module != owner.module || worker.key == owner.key || worker.dll.is_some()
+            || !signature(worker, launch.result)
+        {
+            return None;
+        }
+        Some(Self { generation: project, launch, wait, worker, capture })
+    }
+
+    pub fn matches_generation(&self, project: &CheckedProject) -> bool {
+        std::ptr::eq(self.generation, project)
+    }
+
+    pub fn launch(&self) -> &'p CheckedTypedLaunch { self.launch }
+    pub fn wait(&self) -> &'p CheckedTypedAwait { self.wait }
+    pub fn worker(&self) -> &'p FnDef { self.worker }
+    pub fn capture(&self) -> &'p Expr { self.capture }
+    pub fn capture_layout(&self) -> TypedTaskValueLayout { self.launch.result.layout() }
+    pub fn result_layout(&self) -> TypedTaskValueLayout { self.wait.result.layout() }
+}
+
 pub(crate) fn launch_operands(expr: &Expr) -> Option<(&Expr, &Expr)> {
     let ExprKind::Call { callee, args } = &expr.kind else { return None };
     let ExprKind::Field { base, name } = &callee.kind else { return None };
