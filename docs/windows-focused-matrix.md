@@ -102,3 +102,10 @@ Admission checks those raw arrays, test profile, the exact host manifest and
 source paths, and the actual held direct dependency's own output row and
 host policy source. It does not rewrite the event, admit a normal library
 or a stock-linked role, or grant generic composite kinds to another crate.
+
+The same bounded composite-target check admits only the exact pure
+'ffi::sized_input_tests::sized_inputs_keep_legacy_empty_and_validate_representable_layout'
+selector for the logical 'wang_embed' role. It binds the actual no-feature
+Embed event to its own Cargo.toml, lib.rs and direct dependency row with
+ffi.rs; ordinary Embed integration tests retain their normal test kind.
+Neither exception admits other library crates, arbitrary selectors, or stock.
