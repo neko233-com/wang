@@ -332,7 +332,7 @@ if ($Flavor -eq 'HostSession') {
         $header -cnotmatch '(?m)^typedef uint64_t wang_host_session;\r?$') {
         throw 'Expected the standalone Wang host-session C header.'
     }
-    $declared = Get-SdkDeclaredImports $header 'wang_host_'
+    $declared = Get-SdkDeclaredImports $header 'wang_host_session_'
     if ($declared.Length -ne $session.Length -or @($declared | Where-Object { $_ -cnotin $session }).Count) {
         throw 'Host SDK header does not declare the exact session API.'
     }
