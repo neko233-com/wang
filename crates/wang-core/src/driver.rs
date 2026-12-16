@@ -95,9 +95,9 @@ pub fn build_fresh_cli_source(
     project: &Project, profile: Option<&str>,
 ) -> Result<FreshCliSource, Vec<Diagnostic>> {
     project.validate_profile(profile).map_err(|message| vec![Diagnostic::error_plain(message)])?;
-    // Keep typed source closed until the isolated scheduler/VM lane is
-    // integrated. No other caller of check_loaded selects this profile.
-    const TYPED_SOURCE_EXECUTOR_READY: bool = false;
+    // The fresh source CLI and separate Win64 scheduler/VM lane have been
+    // integrated in this candidate. Other callers remain on ordinary checking.
+    const TYPED_SOURCE_EXECUTOR_READY: bool = true;
     let executor = if TYPED_SOURCE_EXECUTOR_READY
         && cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
     {

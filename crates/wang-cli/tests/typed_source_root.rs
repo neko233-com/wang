@@ -44,6 +44,7 @@ fn wang(dir: &Path, args: &[&str]) -> Output {
     command
         .current_dir(dir)
         .env_remove("WANG_SANDBOX")
+        .env_remove("WANG_JOIN_STATS")
         .env_remove("WANG_AOT_TIMING")
         .env_remove("WANG_AOT_CC")
         .args(args);
