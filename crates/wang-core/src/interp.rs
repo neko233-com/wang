@@ -4616,6 +4616,19 @@ impl<'a> HotMigration<'a> {
             }
             return Err(format!("`{path}`: incompatible hot enum type or variant"));
         }
+        // Interfaces themselves have no object layout. Normalize the live
+        // direct slot before forming the copy key so concrete aliases share
+        // the very same candidate snapshot, independently of slot order.
+        if depth == 0 {
+            if let (Type::Struct(from), Type::Struct(to)) = (prior, ty) {
+                if self.next.interfaces.contains_key(to) {
+                    let (from, to) = self.schemas.concrete_interface_state(
+                        self.previous, self.next, from, to, old, path,
+                    )?;
+                    return self.migrate_hot_value(&from, &to, old, path, depth);
+                }
+            }
+        }
         let address = match old {
             Value::Obj(v) => Rc::as_ptr(v) as usize,
             Value::Array(v) | Value::List(v) | Value::Set(v) => Rc::as_ptr(v) as usize,

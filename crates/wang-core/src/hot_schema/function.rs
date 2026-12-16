@@ -10,7 +10,7 @@ fn scalar(ty: &Type) -> bool {
 
 // A virtual archive uses the same synthetic package root for every module.
 // Also require the checked file edge, not just a matching path/ordinal.
-fn local_owner(project: &CheckedProject, id: usize) -> bool {
+pub(super) fn local_owner(project: &CheckedProject, id: usize) -> bool {
     let (Some(root), Some(owner)) = (project.modules.get(project.entry), project.modules.get(id))
     else {
         return false;

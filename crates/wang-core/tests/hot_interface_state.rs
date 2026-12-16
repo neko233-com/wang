@@ -1,0 +1,79 @@
+//! Ordinary checked source, in-memory VM; no watcher, filesystem or host effects.
+use std::sync::Arc;
+use wang_core::{driver::build_sources, BufferHost, CheckedProject, Vm};
+
+const OLD: &str = r#"
+interface Reader { fn sample(offset: int32) -> int32; }
+class Aggro implements Reader {
+    bias: int32;
+    fn sample(offset: int32) -> int32 { return self.bias + offset; }
+}
+class Safe implements Reader {
+    fn sample(offset: int32) -> int32 { return offset; }
+}
+hot var held: Aggro = new Aggro { bias: 11 };
+hot var current: Reader = held;
+fn main() {
+    Io.Println(held.bias);
+    held.bias += 2;
+    Io.Println(current.sample(1));
+}
+"#;
+
+fn checked(source: &str) -> Arc<CheckedProject> {
+    build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()
+}
+
+fn reject(vm: &mut Vm<BufferHost>, next: &str, installed: &Arc<CheckedProject>, detail: &str) {
+    let errors = vm.load(checked(next), true).unwrap_err();
+    let [error] = errors.as_slice() else { panic!("{errors:?}") };
+    assert_eq!(error.code.as_deref(), Some("E_HOT_SCHEMA_INCOMPATIBLE"), "{errors:?}");
+    assert!(error.message.contains("current") && error.message.contains(detail), "{errors:?}");
+    assert!(Arc::ptr_eq(vm.project().unwrap(), installed));
+    assert_eq!(vm.reload_count, 0);
+}
+
+#[test]
+fn local_hot_interface_keeps_concrete_alias_and_refuses_changed_contract_or_live_implementation() {
+    let old = checked(OLD);
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(old.clone(), false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "11\n14\n");
+
+    reject(&mut vm, &OLD.replace("sample", "read"), &old, "hot interface contract changed");
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "13\n16\n");
+
+    let lost = OLD.replace("class Aggro implements Reader", "class Aggro")
+        .replace("current: Reader = held", "current: Reader = new Safe {}");
+    reject(&mut vm, &lost, &old, "live class no longer has a paired local implementation");
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "15\n18\n");
+
+    // The nominal implements checker accepts an Any return. Hot migration
+    // must prove the actual would-be dispatch even though its cold default
+    // is the independent Safe class.
+    let wildcard = OLD.replace(
+        "fn sample(offset: int32) -> int32 { return self.bias + offset; }",
+        "fn sample(offset: int32) -> any { return offset; }",
+    ).replace("current: Reader = held", "current: Reader = new Safe {}");
+    reject(&mut vm, &wildcard, &old, "exact local method signature and body");
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "17\n20\n");
+
+    // Resolve the interface first during migration, then the concrete
+    // alias. Candidate's independent cold defaults must not replace them.
+    let declarations = "hot var held: Aggro = new Aggro { bias: 11 };\nhot var current: Reader = held;";
+    assert!(OLD.contains(declarations));
+    let next = OLD.replace(
+        declarations,
+        "hot var current: Reader = new Safe {};\nhot var held: Aggro = new Aggro { bias: 100 };",
+    ).replace("self.bias + offset", "self.bias * 2 + offset");
+    let next = checked(&next);
+    vm.load(next.clone(), true).unwrap();
+    assert_eq!(vm.reload_count, 1);
+    assert!(Arc::ptr_eq(vm.project().unwrap(), &next));
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "19\n43\n");
+}

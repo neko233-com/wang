@@ -7,6 +7,12 @@
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod local;
 
+mod partition;
+pub use partition::{
+    encode_resource_partition_index, EncodedResourcePartitionIndex, ResourcePartition,
+    ResourcePartitionId, ResourcePartitionIndex, MAX_PARTITION_INDEX_BYTES, MAX_RESOURCE_PARTITIONS,
+};
+
 mod receipt;
 pub use receipt::{encode_reuse_receipt, open_reuse_receipt, ReuseReceipt, MAX_PACK_RECEIPT_BYTES};
 

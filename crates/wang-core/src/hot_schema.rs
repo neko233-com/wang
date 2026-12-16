@@ -13,6 +13,7 @@ pub(crate) mod class_handle;
 mod function;
 mod handle;
 mod identity;
+mod interface_state;
 
 const SCHEMA: &str = "WangSchema";
 const RECORD: &str = "WangRecord";
