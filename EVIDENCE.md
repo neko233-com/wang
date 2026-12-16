@@ -1036,3 +1036,7 @@
 ### W116 · Foshan / Windows x64
 
 [W116 本机证据](docs/windows-w116-validation.md)：纯 Wang JSON Wire 与目录齐套、普通任务模块取消源码和独立 PE 对拍、编辑器直接调用身份。五项 Rust、四项 Wang 和严格规范通过；未签收平台或 27 个二方库。
+
+### W117 · Foshan / Windows x64
+
+[W117 本机证据](docs/windows-w117-validation.md)：缺失 C ABI 结果槽拒绝分派、受检负字面量范围，以及 Wang 工具保真计算基点。六项定向用例、独立 CLI 示例和严格规范通过；未签收平台。
