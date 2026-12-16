@@ -996,3 +996,7 @@
 ### W106 · Foshan / Windows x64
 
 [W106 本机证据](docs/windows-w106-validation.md)：实际原生 PE 返回观察到的有符号 Int32 任务值，五种不受支持的构建拒绝；实际冷包被拒绝替换时保留原归档和 sidecar，原包在无源目录返回结构化 worker 失败。三项定向夹具和一项严格规范通过；未签收整个平台。
+
+### W107 · Foshan / Windows x64
+
+[W107 本机证据](docs/windows-w107-validation.md)：冷包结构化诊断、条件括号恢复、借用快照、依赖声明和纯 Wang PNG。九项 Rust、两项 Wang、两项严格规范最终通过；保留初始夹具失败与单文件输出分类误报。未签收整个平台。
