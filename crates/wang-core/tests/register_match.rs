@@ -1,7 +1,73 @@
-use wang_core::{driver::build_sources, AnalysisSink, BufferHost, Span, Value, Vm};
+use wang_core::{
+    ast::BinOp,
+    driver::build_sources,
+    ir::{checked_scalar_register_graph, ScalarRegisterOp},
+    AnalysisSink, BufferHost, Span, Value, Vm,
+};
 
 const FIXTURE: &str = include_str!("../../../tests/checked-register-match.test.wang");
 const TRAPS: &str = include_str!("../../../tests/fixtures/checked-register-match-traps.wang");
+
+#[test]
+fn exhaustive_bool_register_match_is_lazy_and_ordered_in_both_directions() {
+    let source = r#"
+var trace: int = 0;
+fn clear() { trace = 0; }
+fn subject(flag: bool) -> bool { trace = trace * 10 + 1; return flag; }
+fn guard(allow: bool) -> bool { trace = trace * 10 + 2; return allow; }
+fn mark(tag: int, value: int) -> int { trace = trace * 10 + tag; return value; }
+fn route(flag: bool, allow: bool, divisor: int) -> int {
+    return match (subject(flag)) {
+        true if (guard(allow)) => mark(3, 41),
+        true => mark(4, 42),
+        false => 20 / mark(5, divisor),
+    };
+}
+fn reverse(flag: bool) -> bool {
+    return match (flag) { false => true, true => false };
+}
+fn main() {}
+"#;
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    for (name, written_tests_before_tail) in [("route", 2), ("reverse", 1)] {
+        let function = &project.functions[&format!("m{}::{name}", project.entry)];
+        let graph = checked_scalar_register_graph(&project, function).expect("shared checked graph");
+        assert_eq!(
+            graph.instructions().iter().filter(|op| matches!(
+                op, ScalarRegisterOp::Binary { operator: BinOp::Eq, .. }
+            )).count(),
+            written_tests_before_tail,
+            "{name}: the proven tail adds no impossible miss edge",
+        );
+    }
+
+    let entry = project.entry;
+    let mut vm = Vm::new(BufferHost::new());
+    let sink = AnalysisSink::new();
+    vm.attach_analysis(sink.clone());
+    vm.load(project, false).unwrap();
+    for (flag, allow, divisor, expected, trace) in [
+        (true, true, 0, 41, 123),
+        (true, false, 0, 42, 124),
+        (false, true, 2, 10, 15),
+    ] {
+        vm.run_function(entry, "clear", Vec::new()).unwrap();
+        let value = vm.run_function(
+            entry, "route", vec![Value::Bool(flag), Value::Bool(allow), Value::Int(divisor)],
+        ).unwrap();
+        assert!(matches!(value, Value::Int(value) if value == expected));
+        assert!(matches!(vm.globals()["m0::trace"], Value::Int(value) if value == trace));
+    }
+    vm.run_function(entry, "clear", Vec::new()).unwrap();
+    let error = vm.run_function(entry, "route", vec![Value::Bool(false), Value::Bool(true), Value::Int(0)]).unwrap_err();
+    assert!(error[0].message.contains("division by zero"), "{error:?}");
+    assert!(matches!(vm.globals()["m0::trace"], Value::Int(15)));
+    for value in [false, true] {
+        let reversed = vm.run_function(entry, "reverse", vec![Value::Bool(value)]).unwrap();
+        assert!(matches!(reversed, Value::Bool(result) if result != value));
+    }
+    assert_eq!(sink.snapshot().register_calls, 6);
+}
 
 #[test]
 fn scalar_match_dispatches_on_existing_operations_in_real_source_vm() {
@@ -57,9 +123,6 @@ fn scalar_match_traps_keep_exact_spans_and_never_retry_or_visit_later_arms() {
 #[test]
 fn scalar_match_keeps_unadmitted_forms_on_the_existing_structured_path() {
     let source = r#"
-        fn no_wildcard(flag: bool) -> int {
-            return match (flag) { true => 1, false => 2 };
-        }
         fn text(input: int) -> int {
             return match ("go") { "go" => input, _ => 0 };
         }
@@ -70,7 +133,6 @@ fn scalar_match_keeps_unadmitted_forms_on_the_existing_structured_path() {
             return match (input) { 0 => Math.Iabs(input), _ => 42 };
         }
         fn main() {
-            Io.Println(no_wildcard(false));
             Io.Println(text(4));
             Io.Println(aggregate(5));
             Io.Println(unsupported_arm(7));
@@ -82,6 +144,6 @@ fn scalar_match_keeps_unadmitted_forms_on_the_existing_structured_path() {
     vm.attach_analysis(sink.clone());
     vm.load(project, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);
-    assert_eq!(vm.host().out, "2\n4\n5\n42\n");
+    assert_eq!(vm.host().out, "4\n5\n42\n");
     assert_eq!(sink.snapshot().register_calls, 0);
 }
