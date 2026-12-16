@@ -45,3 +45,57 @@ fn copies_each_acyclic_alias_but_bounds_depth_values_and_text() {
     let mut fewer_bytes = PayloadCopy { remaining_text_bytes: 3, ..PayloadCopy::new() };
     assert!(fewer_bytes.copy(&input).unwrap_err().contains("copied text byte limit"));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ordinary_owned_offer_rolls_back_before_admission_when_later_handle_is_borrowed() {
+    use crate::{
+        driver::build_sources, host::BufferHost,
+        scheduler::ordinary_ownership::Ledger,
+        value::{CancellationToken, Shared},
+        Span, Vm,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let source = r#"
+        fn channel() -> Channel<int64> {
+            let data: Channel<int64> = Channel.Create(2);
+            return data;
+        }
+        fn consume(value: Arc<int64>, token: CancellationToken, out: Channel<int64>) {}
+        fn main() {}
+    "#;
+    let program = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(program, false).unwrap();
+    let channel = vm.run_function(0, "channel", vec![]).unwrap();
+    let Value::Obj(object) = &channel else { panic!("ordinary checked channel") };
+    let (ledger, entry) = Ledger::test_entry();
+    vm.ordinary_owner = Some(entry);
+
+    let kept = Arc::new(Mutex::new(Shared::Int(41)));
+    let token = CancellationToken::new(71);
+    let token_owner = Arc::downgrade(token.flag());
+    let borrowed = object.borrow_mut();
+    let result = vm.launch_task(0, Value::fn_ref(0, "consume"),
+        vec![Value::Arc(kept.clone()), Value::CancellationToken(token), channel.clone()],
+        None, false, false, Span::default());
+    drop(borrowed);
+
+    let error = result.expect_err("late borrowed resource must refuse before submission");
+    assert!(error.message.contains("payload object is already mutably borrowed"));
+    assert!(vm.scheduler.is_none());
+    let (reserved, live, events) = ledger.snapshot();
+    assert_eq!((reserved, live), (0, 0));
+    assert!(events.is_empty());
+    assert!(token_owner.upgrade().is_none());
+    assert_eq!(Arc::strong_count(&kept), 1, "only the caller's original Arc remains");
+    assert!(matches!(&*kept.lock().unwrap(), Shared::Int(41)));
+
+    // Each moved occurrence still spends one value from the old cap.
+    let mut budget = PayloadCopy { remaining_values: 1, ..PayloadCopy::new() };
+    let SendValue::Arc(moved) = budget.take_worker_input(Value::Arc(kept.clone())).unwrap()
+        else { panic!("ordinary strong owner not preserved") };
+    assert!(Arc::ptr_eq(&kept, &moved));
+    assert!(budget.take_worker_input(Value::Int(3)).unwrap_err().contains("copied value limit"));
+}

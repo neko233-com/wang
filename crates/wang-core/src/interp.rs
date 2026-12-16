@@ -230,9 +230,31 @@ impl PayloadCopy {
         Ok(text.to_owned())
     }
 
-    fn copy(&mut self, value: &Value) -> Result<SendValue, String> {
+    fn charge_value(&mut self) -> Result<(), String> {
         self.remaining_values = self.remaining_values.checked_sub(1)
             .ok_or("worker or channel payload exceeds the copied value limit")?;
+        Ok(())
+    }
+
+    fn copy(&mut self, value: &Value) -> Result<SendValue, String> {
+        self.charge_value()?;
+        self.copy_charged(value)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_worker_input(&mut self, value: Value) -> Result<SendValue, String> {
+        self.charge_value()?;
+        match value {
+            // The evaluated argument already owns one strong reference.
+            // Donate exactly that claim, not a cloned reference plus a
+            // parallel cleanup obligation. Nested values remain snapshots.
+            Value::Arc(owner) => Ok(SendValue::Arc(owner)),
+            Value::CancellationToken(token) => Ok(SendValue::CancellationToken(token)),
+            other => self.copy_charged(&other),
+        }
+    }
+
+    fn copy_charged(&mut self, value: &Value) -> Result<SendValue, String> {
         Ok(match value {
             Value::Void => SendValue::Void,
             Value::Bool(v) => SendValue::Bool(*v),
@@ -264,7 +286,8 @@ impl PayloadCopy {
                 }
             }
             Value::Obj(object) => {
-                let object = object.borrow();
+                let object = object.try_borrow()
+                    .map_err(|_| "worker or channel payload object is already mutably borrowed")?;
                 if matches!(object.key.as_str(), Obj::CHANNEL_KEY | Obj::TASK_KEY) {
                     if let Some((_, Value::Int(id))) =
                         object.fields.iter().find(|(name, _)| name == "id")
@@ -2996,13 +3019,26 @@ impl<H: Host> Vm<H> {
             _ => args,
         };
         let mut payload = PayloadCopy::new();
+        #[cfg(target_arch = "wasm32")]
         for value in &args {
-            values.push(
-                payload.copy(value)
-                    .map_err(|message| RuntimeError::new(module, span, message))?,
-            );
+            values.push(payload.copy(value)
+                .map_err(|message| RuntimeError::new(module, span, message))?);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        for value in args {
+            // Dropping this staging vector on a later refused operand
+            // releases precisely its initialized captures; no worker
+            // reservation or observer exists until the loop commits.
+            values.push(payload.take_worker_input(value)
+                .map_err(|message| RuntimeError::new(module, span, message))?);
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let has_explicit_token = token.is_some();
         let cancel = token.as_ref().and_then(crate::builtins::token_flag_value);
+        // The ordinary submission needs only the independently pinned flag,
+        // not the evaluated LaunchWith value as a second caller-side owner.
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(token);
         let parent = if scoped { self.current_task } else { None };
         #[cfg(target_arch = "wasm32")]
         {
@@ -3020,9 +3056,7 @@ impl<H: Host> Vm<H> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // On native threads only the checked send snapshot crosses admission.
-            // Retire all caller-side evaluated copies before taking a reservation.
-            drop(args);
+            // Only the initialized owned capture snapshot crosses admission.
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             if transport == TaskTransport::Legacy {
                 if let Some(witness) = &mut self.legacy_task_arc_offer_witness {
@@ -3046,7 +3080,7 @@ impl<H: Host> Vm<H> {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             if transport == TaskTransport::ProducerOnly {
                 let reservation = reserved.filter(|_| {
-                    !scoped && !fallible && token.is_none() && park.is_none() && values.is_empty()
+                    !scoped && !fallible && !has_explicit_token && park.is_none() && values.is_empty()
                 }).ok_or_else(|| RuntimeError::new(module, span, "missing owned Task producer reservation"))?;
                 let (task_id, flag, ordinary) =
                     crate::builtins::create_producer_only_task_state(scheduler.identity(), reservation);
@@ -3067,7 +3101,7 @@ impl<H: Host> Vm<H> {
             );
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             if let Some(park) = park {
-                debug_assert!(!scoped && !fallible && token.is_none() && ordinary.is_some());
+                debug_assert!(!scoped && !fallible && !has_explicit_token && ordinary.is_some());
                 scheduler.submit_park_task(
                     program, target.module, target.name.clone(), values,
                     task_id, flag, ordinary, self.profile_for_worker(), park,
