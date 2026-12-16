@@ -2,7 +2,7 @@
 //! the queued check rechecks the FIFO, or rearms without blocking the worker.
 
 use super::{channel_slot, channel_state_ready, observed_task_record, wake_channel_waiters,
-    ChannelSlot, ChannelState, SendValue, TaskCancellation, TaskSlot};
+    ChannelSlot, ChannelState, SendValue, TaskCancellation, TaskSlot, TaskState};
 use crate::interp::ordinary_receive::Delivery;
 use crate::scheduler::{ordinary_ownership::{receive::{Claim, ReceiveLease}, FrameHandoffTail},
     ordinary_receive::Frame, Scheduler};
@@ -25,6 +25,7 @@ fn parked() -> &'static Mutex<HashMap<i64, Arc<Registration>>> {
 pub(crate) struct Offer {
     input: Arc<ChannelSlot>,
     task: Arc<TaskSlot>,
+    cancellation: Weak<TaskCancellation>,
     id: i64,
 }
 
@@ -40,11 +41,18 @@ impl Offer {
         let input = channel(input)?;
         let output = channel(output)?;
         let task = observed_task_record(task_id)?;
-        if Arc::ptr_eq(&input, &output) || task.scheduler != scheduler
-            || !Arc::ptr_eq(&task.cancel, cancel)
-        {
+        if Arc::ptr_eq(&input, &output) || task.scheduler != scheduler {
             return None;
         }
+        let active = task.active_cancellation()?;
+        if !Arc::ptr_eq(&active, cancel) {
+            return None;
+        }
+        // The actual worker/Frame already owns this Arc. Carry only its
+        // authenticated identity through the offer and queued check, never a
+        // new cancellation owner that can outlive frame retirement.
+        let cancellation = Arc::downgrade(&active);
+        drop(active);
         {
             let mut state = input.state.lock().expect("receive offer channel");
             if state.receive_listener.is_some() || channel_state_ready(&state) {
@@ -52,13 +60,13 @@ impl Offer {
             }
             state.receive_listener = Some(Listener::Reserved(task_id));
         }
-        Some(Self { input, task, id: task_id })
+        Some(Self { input, task, cancellation, id: task_id })
     }
 
     pub(crate) fn install(self, lease: ReceiveLease, scheduler: Arc<Scheduler>, frame: Frame) {
         let registration = Arc::new(Registration {
             input: self.input.clone(), task: self.task.clone(), id: self.id, lease, scheduler,
-            frame: Mutex::new(Some(frame)),
+            cancellation: self.cancellation.clone(), frame: Mutex::new(Some(frame)),
         });
         let new = {
             let mut index = parked().lock().expect("ordinary receive index");
@@ -73,8 +81,8 @@ impl Offer {
             let mut task = self.task.state.lock().expect("receive registration task");
             let mut gate = registration.lease.lock();
             assert!(matches!(input.receive_listener.as_ref(), Some(Listener::Reserved(id)) if *id == self.id));
-            assert!(task.receive_waiter.is_none() && task.terminal.is_none());
-            if gate.closing() || self.task.cancel.is_cancelled() {
+            assert!(task.receive_waiter.is_none());
+            if gate.closing() || !registration.can_deliver(&task) {
                 false
             } else {
                 gate.arm(Arc::downgrade(&registration));
@@ -107,6 +115,7 @@ impl Drop for Offer {
 pub(crate) struct Registration {
     input: Arc<ChannelSlot>,
     task: Arc<TaskSlot>,
+    cancellation: Weak<TaskCancellation>,
     id: i64,
     lease: ReceiveLease,
     scheduler: Arc<Scheduler>,
@@ -172,6 +181,15 @@ enum Action {
 }
 
 impl Registration {
+    // The caller already holds the receiving task's gate. A terminal or
+    // mismatched receipt cannot authorize a FIFO change. Do not lock the
+    // task again or upgrade a weak pointer after validating the slot.
+    fn can_deliver(&self, task: &TaskState) -> bool {
+        task.active_cancel.as_deref().is_some_and(|active| {
+            std::ptr::eq(active, self.cancellation.as_ptr()) && !active.is_cancelled()
+        })
+    }
+
     pub(crate) fn cancel(self: Arc<Self>) {
         let claim = self.pick(Action::Cancel);
         drop(self);
@@ -194,7 +212,7 @@ impl Registration {
             // publishes under the second lock; root close under the third.
             let mut task = self.task.state.lock().expect("receive claim task");
             let mut gate = self.lease.lock();
-            let cancelled = gate.closing() || self.task.cancel.is_cancelled();
+            let cancelled = gate.closing() || !self.can_deliver(&task);
             let (claim, delivery) = if cancelled {
                 (Claim::Cancelled, None)
             } else {
