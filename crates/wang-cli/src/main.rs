@@ -41,6 +41,8 @@ mod resource_partition_index;
 mod resource_partition_read;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_partition_revision;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod resource_partition_candidate;
 mod run_diagnostics;
 mod run_start;
 mod test_list;
@@ -140,6 +142,9 @@ enum Command {
     /// Publish one existing pinned resource partition candidate without activation.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ResourcePartitionRevision(resource_partition_revision::Options),
+    /// Export an encoded candidate from an existing parent and selected receipt.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ResourcePartitionCandidate(resource_partition_candidate::Options),
     /// Inspect explicitly stable public symbols from checked, locked source.
     StableSymbols {
         #[command(flatten)]
@@ -510,6 +515,8 @@ fn main() {
         Command::ResourcePartitionRead(input) => resource_partition_read::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourcePartitionRevision(input) => resource_partition_revision::run(input),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        Command::ResourcePartitionCandidate(input) => resource_partition_candidate::run(input),
         Command::StableSymbols { input, verify_source } => {
             return inspect::query(input, inspect::View::StableSymbols(verify_source))
         }

@@ -158,6 +158,28 @@ by its own digest. This is not activation, a current-pointer update, rollback
 or crash/power-loss recovery. A final readback failure can leave an unreachable
 newly added candidate rather than removing it.
 
+## Export a candidate from an existing V2 receipt (Windows x64 MSVC)
+
+    wang resource-partition-candidate --store C:\Game\ResourceStore --namespace studio.game --parent-sha256 <parent-SHA256> --partition-id <partition-ID> --child-receipt-sha256 <receipt-SHA256>
+
+The independently pinned parent `.parts` index and selected replacement V2
+receipt must already be installed in the same store. The command verifies
+only the selected prior and replacement receipt/root metadata and asset
+bounds; the replacement root pin comes from the authenticated V2 receipt.
+Only the selected row's two pins may change. This export never opens the
+writer lock, scans siblings or reads payloads, and never publishes or
+activates the candidate.
+
+Send stdout through a **byte-preserving** pipe or redirection to a fresh
+destination. Terminal output is refused. Successful stdout is only the
+canonical `.parts` bytes, with no newline, JSON or digest preamble. A
+shell may create or truncate its redirection destination before Wang starts;
+Wang does not open or write an output path itself. Discard a failed or partial
+stream. After success compute SHA-256 over the exact received bytes and
+retain the pin separately for any later explicit publication. Export does
+not prepare new assets, prove payload availability, remove an old version,
+or promise crash/power-loss recovery.
+
 ### Publish an externally prepared candidate from the CLI (Windows x64 MSVC)
 
     wang resource-partition-revision --source-root C:\Game\ReleaseInputs --candidate next.parts --store C:\Game\ResourceStore --namespace studio.game --parent-sha256 <parent-SHA256> --candidate-sha256 <candidate-SHA256> --partition-id <partition-ID>
@@ -168,7 +190,7 @@ hexadecimal digits. Provide the already encoded candidate as one direct,
 ordinary single-link file in a dedicated source directory physically disjoint
 from the existing store. The CLI reads only bounded candidate index bytes; it
 does not generate them. For example, a Rust resource pipeline can export the
-encoded index returned by `prepare_local_resource_partition_update`.
+encoded index returned by `prepare_local_resource_partition_update`, or use `resource-partition-candidate` as described above when the V2 receipt already exists.
 
 A verified publication emits one JSON result with the parent pin, partition
 ID, immutable candidate key and digest, and logical index byte counts. A

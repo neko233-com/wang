@@ -223,6 +223,13 @@ fn source_file_call_matches(
 }
 
 fn signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
+    if !f.annotations.is_empty() {
+        return None;
+    }
+    scalar_signature(f)
+}
+
+fn scalar_signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
     if f.is_extern
         || f.is_async
         || f.body.is_none()
@@ -231,7 +238,6 @@ fn signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
         || f.generic_instance.is_some()
         || !f.take_params.is_empty()
         || !f.mutable_params.is_empty()
-        || !f.annotations.is_empty()
         || f.params.len() > MAX_ARGS
         || f.key != format!("m{}::{}", f.module, f.name)
     {
@@ -246,7 +252,36 @@ fn signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
 }
 
 pub(crate) fn compile(project: &CheckedProject, f: &FnDef, body: &Body) -> Option<Program> {
-    let (params, result) = signature(f)?;
+    compile_with_signature(project, f, body, signature(f)?)
+}
+
+/// Deliberately not cached in the ordinary register slot: annotation support
+/// here never changes ordinary dispatch or the native graph query.
+pub(crate) fn compile_scalar_replay(
+    project: &CheckedProject,
+    f: &FnDef,
+    body: &Body,
+) -> Option<Program> {
+    let [annotation] = f.annotations.as_slice() else {
+        return None;
+    };
+    if annotation.name != "Deterministic" || !annotation.args.is_empty() {
+        return None;
+    }
+    let (params, result) = scalar_signature(f)?;
+    let i32_kind = Kind::Integer(Integer::Signed(IntTy::I32));
+    if params.as_slice() != [i32_kind; 3] || result != i32_kind {
+        return None;
+    }
+    compile_with_signature(project, f, body, (params, result))
+}
+
+fn compile_with_signature(
+    project: &CheckedProject,
+    f: &FnDef,
+    body: &Body,
+    (params, result): (Vec<Kind>, Kind),
+) -> Option<Program> {
     let mut program = lower::compile(project, f, body, params, result)?;
     if !program.verify(project) {
         return None;
