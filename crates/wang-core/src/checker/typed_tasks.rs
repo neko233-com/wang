@@ -110,9 +110,9 @@ impl Checker {
     }
 
 
-    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[cfg(all(any(test, feature = "private-win64-deadline-fixture"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(super) fn deadline_fixture_producer(&self, project: &CheckedProject) -> Option<ExprId> {
-        if self.profile != ExecutorProfile::FreshSourceTypedDeadlineFixture {
+        if !self.profile.admits_deadline_fixture() {
             return None;
         }
         Some(self.typed_tasks.launch.as_ref()?.deadline_proof(project)?.producer)
@@ -120,7 +120,7 @@ impl Checker {
 
     pub(super) fn prove_typed_task_sites(&self, project: &CheckedProject) -> Vec<Diagnostic> {
         let Some(launch) = &self.typed_tasks.launch else { return Vec::new() };
-        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        #[cfg(all(any(test, feature = "private-win64-deadline-fixture"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.deadline_fixture_producer(project).is_some() {
             return Vec::new();
         }

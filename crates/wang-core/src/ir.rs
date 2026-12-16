@@ -74,6 +74,8 @@ mod task_deadline;
 pub use task_deadline::{task_delay_ms, DeadlineFailure, MAX_TASK_DELAY_MS};
 mod task_result;
 pub use task_result::{CheckedTypedAwait, CheckedTypedLaunch, TypedTaskKind};
+#[cfg(all(feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use task_result::CheckedTypedDeadline;
 #[doc(hidden)]
 pub use task_result::leaf as typed_task_leaf;
 pub(crate) use task_result::{
