@@ -1032,3 +1032,7 @@
 ### W115 · Foshan / Windows x64
 
 [W115 本机证据](docs/windows-w115-validation.md)：显式 Float64 转换、VM 动态断言与 Win64 不支持擦除的明确拒绝，以及根仍开放时 Channel 的队列提交取消。三项检查最终通过，未签收平台。
+
+### W116 · Foshan / Windows x64
+
+[W116 本机证据](docs/windows-w116-validation.md)：纯 Wang JSON Wire 与目录齐套、普通任务模块取消源码和独立 PE 对拍、编辑器直接调用身份。五项 Rust、四项 Wang 和严格规范通过；未签收平台或 27 个二方库。
