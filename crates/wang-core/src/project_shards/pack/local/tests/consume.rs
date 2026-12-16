@@ -123,3 +123,42 @@ fn held_local_session_reuses_same_handle_and_releases_exact_owned_shards() {
     drop(fixture);
     assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
 }
+
+#[test]
+#[ignore = "requires a separately provisioned empty local Win64 runner directory"]
+fn partitioned_local_reader_opens_only_selected_child() {
+    use crate::project_shards::pack::{encode_resource_partition_index, ResourcePartition};
+    use crate::project_shards::pack::local::PartitionedLocalResourceReader;
+
+    let fixture = Fixture::open_with("WANG_TEST_RESOURCE_PARTITION_DIR");
+    let parent = fixture.root.parent().unwrap().to_owned();
+    let b = [fp(B, b"abcdef")];
+    let mut writer = LocalPackStore::open(&fixture.root).unwrap();
+    let snapshot = writer.prepare(NS, &[PackGroup { id: RIGHT, assets: &b }], None, |group, id| {
+        assert_eq!((group, id), (RIGHT, B));
+        Ok(Cursor::new(b"abcdef".as_slice()))
+    }).unwrap();
+    fixture.remember_snapshot(&snapshot);
+    let receipt = writer.write_reuse_receipt(&snapshot.descriptor).unwrap();
+    fixture.remember_receipt(&receipt);
+    let before = fixture.inventory();
+    assert!(before.1 <= 2048);
+
+    let absent = ResourcePartition { id: LEFT, first: A, last: A,
+        receipt_sha256: [0x38; 32], root_sha256: [0x39; 32] };
+    let present = ResourcePartition { id: RIGHT, first: B, last: B,
+        receipt_sha256: receipt.sha256, root_sha256: snapshot.descriptor.root().digest() };
+    let index = encode_resource_partition_index(NS, &[absent, present]).unwrap();
+    let reader = PartitionedLocalResourceReader::open(&fixture.root, NS, index.sha256(), index.bytes()).unwrap();
+    let got = reader.read_asset_range(B, 1, 3, 6).unwrap();
+    assert_eq!(got.bytes, b"bcd");
+    assert_eq!(got.verified_shard_bytes, 6);
+    assert!(reader.read_asset_range(A, 0, 1, 6).is_err());
+    assert_eq!(reader.read_asset_range([17; 16], 0, 1, 6).err().unwrap().kind(), io::ErrorKind::NotFound);
+    assert!(reader.read_asset_range(B, 0, 1, 5).is_err());
+    assert_eq!(fixture.inventory(), before);
+    drop(reader);
+    drop(writer);
+    drop(fixture);
+    assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
+}

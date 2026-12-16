@@ -6,10 +6,10 @@ use super::{
 };
 use crate::project_shards::{
     catalog::{AssetId, CatalogRoot, MAX_CATALOG_PAGE_BYTES, MAX_CATALOG_ROOT_BYTES},
-    pack::{CatalogArtifact, PackDescriptor},
+    pack::{CatalogArtifact, PackDescriptor, ResourcePartition, ResourcePartitionIndex},
     ShardSource,
 };
-use std::{io::{self, Read, Seek, SeekFrom}, marker::PhantomData, path::Path};
+use std::{io::{self, Read, Seek, SeekFrom}, marker::PhantomData, path::{Path, PathBuf}};
 
 mod session;
 pub use session::{LocalResourceReadKind, LocalResourceReadSession, LocalResourceSessionRange};
@@ -54,6 +54,13 @@ impl LocalResourceReader {
     pub fn open(
         store: &Path, namespace: &str, independent_receipt_sha256: [u8; 32],
     ) -> io::Result<Self> {
+        Self::open_checked(store, namespace, independent_receipt_sha256, None)
+    }
+
+    fn open_checked(
+        store: &Path, namespace: &str, independent_receipt_sha256: [u8; 32],
+        selected: Option<(&ResourcePartitionIndex, &ResourcePartition)>,
+    ) -> io::Result<Self> {
         let root = HeldDir::open(canonical_root_argument(store)?)?;
         let catalog = HeldDir::open(root.path.join(CATALOG))?;
         let shards = HeldDir::open(root.path.join(SHARDS))?;
@@ -61,6 +68,9 @@ impl LocalResourceReader {
             return Err(invalid("resource directories are not distinct same-volume objects"));
         }
         let descriptor = read_pinned_from(&catalog, namespace, independent_receipt_sha256)?;
+        if let Some((index, row)) = selected {
+            index.check_child(row, &descriptor)?;
+        }
         let artifact = descriptor.root();
         let mut bytes = vec![0; artifact.bytes().len().min(MAX_CATALOG_ROOT_BYTES)];
         let len = read_catalog(&catalog, artifact, "root", &mut bytes)?;
@@ -88,6 +98,40 @@ impl LocalResourceReader {
         let page = self.descriptor.pages().iter().find(|page| page.digest() == *digest)
             .ok_or_else(|| invalid("selected resource page is not in the pinned receipt"))?;
         read_catalog(&self.catalog, page, "page", scratch)
+    }
+}
+
+/// Read from an explicit caller-pinned partition table. Opening the table
+/// reads no filesystem data. Every request opens only its selected child
+/// through the ordinary cooperating Win64, no-writer-lock reader.
+pub struct PartitionedLocalResourceReader {
+    store: PathBuf,
+    index: ResourcePartitionIndex,
+}
+
+impl PartitionedLocalResourceReader {
+    pub fn open(
+        store: &Path, namespace: &str, partition_sha256: [u8; 32], partition_bytes: &[u8],
+    ) -> io::Result<Self> {
+        let index = ResourcePartitionIndex::open(namespace, partition_sha256, partition_bytes)?;
+        let store = canonical_root_argument(store)?;
+        Ok(Self { store, index })
+    }
+
+    /// Verify child scope and exact bounds before any shard is opened.
+    /// A missing/corrupt selected child never probes an unrelated one.
+    pub fn read_asset_range(
+        &self, asset: AssetId, offset: u64, length: usize, max_verify_bytes: u64,
+    ) -> io::Result<VerifiedResourceRange> {
+        if length > MAX_LOCAL_RESOURCE_RANGE_BYTES || offset.checked_add(length as u64).is_none() {
+            return Err(invalid("invalid bounded resource output range"));
+        }
+        self.index.with_selected(asset, |row| {
+            let child = LocalResourceReader::open_checked(
+                &self.store, self.index.namespace(), row.receipt_sha256, Some((&self.index, row)),
+            )?;
+            child.read_asset_range(asset, offset, length, max_verify_bytes)
+        })
     }
 }
 

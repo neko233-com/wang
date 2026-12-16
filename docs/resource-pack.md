@@ -99,3 +99,23 @@ the ordinary cooperating local file path, not a hostile local writer,
 network files, other platforms, or power-loss recovery. A session caches
 no payload bytes and does not authenticate just part of a previously
 unverified shard.
+
+## Compose multiple explicitly pinned packs (Rust)
+
+A `ResourcePartitionIndex` sits above independent child packs rather than
+raising their limits. Author stable ordered disjoint inclusive AssetId
+intervals and unique partition IDs, with each row's exact child V2 receipt
+and corresponding V1 root digest. The caller independently retains the top
+index digest. Each interval reserves ownership even if its currently
+authored assets occupy only part of it; gaps and missing children fail
+without probing another row.
+
+The codec admits up to 256 children (index metadata below 32 KiB), each with
+its existing 256-group, 1024-assets-per-group and producer plan-size caps.
+There is no flattened global offset or claim of real large-disk performance.
+`PartitionedLocalResourceReader` (Windows x64 MSVC) accepts the top index
+bytes directly, reads only the selected child and checks its root and
+ordered asset bounds before using the existing verified range path. It
+accepts no ambient pointer or store write. No index persistence, CLI,
+automated rebalance, selected-child writer or activation workflow is
+provided here.
