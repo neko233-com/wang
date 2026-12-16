@@ -37,6 +37,7 @@ struct Builder {
     scopes: Vec<HashMap<String, Option<usize>>>,
     // Named types do not occupy the module's value namespace.
     module_types: HashMap<String, usize>,
+    type_parameters: Vec<HashMap<String, usize>>,
     import_aliases: HashSet<String>,
     pattern_locals: HashMap<(u32, u32), String>,
     owner: Option<String>,
@@ -160,7 +161,9 @@ impl Index {
         }
         for item in &module.items {
             match item {
-                Item::Fn(f) => b.declare(&f.name, "function", f.span, ty(&f.ret), None)?,
+                Item::Fn(f) => b.declare(
+                    &f.name, "function", f.span, declaration_hint(&f.ret, &[&f.type_params]), None,
+                )?,
                 Item::Global(g) => b.declare(&g.name, "global", g.span, ty(&g.ty), None)?,
                 Item::Struct(c) => {
                     b.declare(&c.name, "class", c.span, Some(c.name.clone()), None)?;
@@ -169,12 +172,16 @@ impl Index {
                             &f.name,
                             "field",
                             f.span,
-                            Some(f.ty.display()),
+                            type_hint(&f.ty, |name| c.type_params.iter().any(|p| p == name)),
                             Some(&c.name),
                         )?;
                     }
                     for m in &c.methods {
-                        b.declare(&m.name, "method", m.span, ty(&m.ret), Some(&c.name))?;
+                        b.declare(
+                            &m.name, "method", m.span,
+                            declaration_hint(&m.ret, &[&c.type_params, &m.type_params]),
+                            Some(&c.name),
+                        )?;
                     }
                 }
                 Item::Enum(e) => {
@@ -213,12 +220,14 @@ impl Index {
                 }
                 Item::Struct(c) => {
                     b.owner = Some(c.name.clone());
+                    b.push_type_parameters(&c.name, c.span, &c.type_params)?;
                     for f in &c.fields {
                         b.type_ref(&f.ty);
                     }
                     for f in &c.methods {
                         b.function(f)?;
                     }
+                    b.type_parameters.pop();
                     b.owner = None;
                 }
                 _ => (),
@@ -290,6 +299,22 @@ fn utf16_map_recording(text: &str, mut surrogate_interior: impl FnMut(usize)) ->
 
 fn ty(t: &Option<TypeRef>) -> Option<String> {
     t.as_ref().map(TypeRef::display)
+}
+
+fn declaration_hint(t: &Option<TypeRef>, scopes: &[&[String]]) -> Option<String> {
+    t.as_ref().and_then(|t| type_hint(t, |name| {
+        scopes.iter().any(|params| params.iter().any(|param| param == name))
+    }))
+}
+
+fn type_hint(t: &TypeRef, is_parameter: impl FnOnce(&str) -> bool) -> Option<String> {
+    if let TypeRefKind::Named { module: None, name, .. } = &t.kind {
+        if is_parameter(name) {
+            // A generic placeholder is not a known nominal receiver.
+            return None;
+        }
+    }
+    Some(t.display())
 }
 
 fn inline_payload_name(subject: Option<&str>, variant: crate::types::InlineVariant) -> Option<String> {
@@ -395,11 +420,51 @@ impl Builder {
             .filter(|&id| self.index.symbols[id].kind == "enum")
     }
 
+    fn push_type_parameters(&mut self, owner: &str, span: Span, params: &[String]) -> Result<(), String> {
+        let mut scope = HashMap::with_capacity(params.len());
+        if !params.is_empty() {
+            let from = self.position(span, owner)
+                .ok_or_else(|| format!("Missing generic declaration: {owner}"))? + owner.len();
+            let i = self.tokens.partition_point(|(pos, _)| *pos < from);
+            // After the declaration name, the parsed angle-bracket header
+            // contains exactly these identifiers before any signature/body.
+            let header = self.tokens.get(i..i + params.len()).filter(|header| {
+                header.iter().zip(params).all(|((pos, token), param)| {
+                    *pos < span.end as usize && token == param
+                })
+            }).ok_or_else(|| format!("Missing type parameter header: {owner}"))?;
+            for (at, name) in header {
+                scope.insert(name.clone(), self.index.symbols.len());
+                self.index.symbols.push(Symbol {
+                    name: name.clone(),
+                    kind: "type-parameter",
+                    offsets: vec![*at],
+                    ty: None,
+                    match_payload: false,
+                });
+            }
+        }
+        self.type_parameters.push(scope);
+        Ok(())
+    }
+
+    fn type_parameter(&self, name: &str) -> Option<usize> {
+        self.type_parameters.iter().rev().find_map(|scope| scope.get(name).copied())
+    }
+
+    fn local_type_hint(&self, t: &TypeRef) -> Option<String> {
+        type_hint(t, |name| self.type_parameter(name).is_some())
+    }
+
     fn type_ref(&mut self, t: &TypeRef) {
         match &t.kind {
             TypeRefKind::Array(t) | TypeRefKind::FixedArray { element: t, .. } => self.type_ref(t),
             TypeRefKind::Named { module, name, args } => {
                 if module.is_none() {
+                    if let Some(id) = self.type_parameter(name) {
+                        self.index.symbols[id].offsets.push(t.span.start as usize);
+                        return;
+                    }
                     if let Some(&id) = self.module_types.get(name) {
                         self.index.symbols[id].offsets.push(t.span.start as usize);
                     }
@@ -413,9 +478,10 @@ impl Builder {
 
     fn function(&mut self, f: &FnDecl) -> Result<(), String> {
         self.scopes.push(HashMap::new());
+        self.push_type_parameters(&f.name, f.span, &f.type_params)?;
         for p in &f.params {
             self.type_ref(&p.ty);
-            self.declare(&p.name, "parameter", p.span, Some(p.ty.display()), None)?;
+            self.declare(&p.name, "parameter", p.span, self.local_type_hint(&p.ty), None)?;
         }
         if let Some(t) = &f.ret {
             self.type_ref(t);
@@ -423,6 +489,7 @@ impl Builder {
         if let Some(body) = &f.body {
             self.block(body)?;
         }
+        self.type_parameters.pop();
         self.scopes.pop();
         Ok(())
     }
@@ -442,7 +509,11 @@ impl Builder {
                         self.type_ref(t);
                     }
                     let inferred = self.expr(init);
-                    self.declare(name, "local", *span, ty(t).or(inferred), None)?;
+                    let hint = match t {
+                        Some(t) => self.local_type_hint(t),
+                        None => inferred,
+                    };
+                    self.declare(name, "local", *span, hint, None)?;
                 }
                 Stmt::For {
                     var,
@@ -616,7 +687,7 @@ impl Builder {
             ExprKind::Cast { expr, ty } => {
                 self.expr(expr);
                 self.type_ref(ty);
-                return Some(ty.display());
+                return self.local_type_hint(ty);
             }
             ExprKind::Await(expr) => return self.expr(expr),
             ExprKind::Match { subject, arms } => {
@@ -1108,6 +1179,53 @@ fn all_concrete(flag: bool, left: Concrete, right: Concrete) -> int32 {
         let wide = occurrences(source, "wide");
         assert_eq!(wide.len(), 3);
         assert_eq!(index.query(wide[2], Some("fallback")).unwrap().offsets, wide);
+    }
+
+    #[test]
+    fn generic_type_parameters_navigate_to_their_own_header_not_the_module_type() {
+        let source = concat!(
+            "// \u{1f43e}\r\n",
+            r#"
+class Item { id: int32; }
+class Holder<Item> {
+    readonly value: Item;
+    fn get() -> Item { return self.value; }
+}
+fn pass<Item>(value: Item) -> Item { return value; }
+fn outside(value: Item) -> Item {
+    let fresh = new Item { id: 7 };
+    return value;
+}
+"#
+        );
+        let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .expect("the checker admits independent generic and nominal type names");
+        let pass = &checked.functions["m0::pass"];
+        for ty in [&pass.params[0].1, &pass.ret] {
+            assert!(matches!(ty, Type::GenericSlot { declaration, ordinal: 0 }
+                if declaration == "m0::pass"));
+        }
+        let holder = &checked.structs["m0::Holder"];
+        assert!(matches!(&holder.fields[0].1, Type::GenericSlot { declaration, ordinal: 0 }
+            if declaration == "m0::Holder"));
+        let outside = &checked.functions["m0::outside"];
+        assert_eq!(outside.ret, Type::Struct("m0::Item".into()));
+
+        let index = Index::new(source).unwrap();
+        let at = occurrences(source, "Item");
+        assert_eq!(at.len(), 10);
+        for (kind, offsets) in [
+            ("class", vec![at[0], at[7], at[8], at[9]]),
+            ("type-parameter", vec![at[1], at[2], at[3]]),
+            ("type-parameter", vec![at[4], at[5], at[6]]),
+        ] {
+            for &at in &offsets {
+                let symbol = index.query(at, None).unwrap();
+                assert_eq!(symbol.kind, kind);
+                assert_eq!(symbol.offsets, offsets);
+                assert!(index.query(at, Some("Other")).is_err(), "not a renameable value");
+            }
+        }
     }
 
     #[test]
