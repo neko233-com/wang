@@ -54,7 +54,24 @@ impl Vm<StdHost> {
         // Select policy before load or any effect; never treat archive output
         // as the source route just because its reconstructed AST is the same.
         let (project, allowed) = match input {
-            FreshCliInput::Source(source) => source.into_parts(),
+            FreshCliInput::Source(source) => {
+                let (project, allowed) = source.into_parts();
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if project.uses_typed_tasks() {
+                    let denied = || FreshCliFailure::Load(vec![Diagnostic::error_code(
+                        None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+                        "typed task requires an eligible fresh source main",
+                    )]);
+                    let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
+                    let mut vm = Vm::new(StdHost::with_args(args));
+                    vm.set_allowed_modules(allowed.as_ref());
+                    vm.typed_task = Some(grant);
+                    vm.load(project.clone(), false).map_err(FreshCliFailure::Load)?;
+                    let root = (FreshCli { vm, project: &project }).arm().map_err(|_| denied())?;
+                    return root.invoke().finish(ROOT_ERROR_GRACE);
+                }
+                (project, allowed)
+            }
             FreshCliInput::Archive(package) => {
                 let allowed = package.runtime_capability_ceiling();
                 (package.program, allowed)
@@ -189,6 +206,13 @@ impl<'p> Root<'p, &'p FnDef> {
 
     fn invoke(mut self) -> Root<'p, Result<Value, RuntimeError>> {
         let outcome = self.vm.invoke_main(self.state, PublicationPhase::OneShotMain);
+        let outcome = outcome.and_then(|value| {
+            if self.vm.typed_task.take().is_some_and(|grant| !grant.consumed()) {
+                return Err(RuntimeError::new(self.state.module, self.state.span,
+                    "typed task missing final observation").with_code("E_TYPED_TASK_STATE"));
+            }
+            Ok(value)
+        });
         self.vm.ordinary_owner = None;
         Root { vm: self.vm, project: self.project, state: outcome, close: self.close,
             join_stats: self.join_stats }

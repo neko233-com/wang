@@ -13,6 +13,8 @@ mod dense_list;
 mod owned_record;
 mod owned_sleep;
 mod root_cli_bridge;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod typed_task;
 mod archive_policy;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_join;
@@ -493,6 +495,8 @@ pub struct Vm<H: Host> {
     scheduler: Option<crate::scheduler::SchedulerBinding>,
     #[cfg(not(target_arch = "wasm32"))]
     ordinary_owner: Option<crate::scheduler::ordinary_ownership::Authority>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    typed_task: Option<typed_task::Grant>,
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     producer_only_witness: Option<Vec<(i64, std::sync::Weak<crate::builtins::TaskSlot>)>>,
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -557,6 +561,8 @@ impl<H: Host> Vm<H> {
             scheduler: None,
             #[cfg(not(target_arch = "wasm32"))]
             ordinary_owner: None,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            typed_task: None,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             producer_only_witness: None,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -1277,6 +1283,19 @@ impl<H: Host> Vm<H> {
         policy: ReloadPolicy,
         cold_phase: PublicationPhase,
     ) -> Result<(), LoadFailure> {
+        if project.uses_typed_tasks() {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            let admitted = !preserve_hot && self.project.is_none()
+                && self.typed_task.as_ref().is_some_and(|grant| grant.matches(&project));
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+            let admitted = false;
+            if !admitted {
+                return Err(LoadFailure::Preflight(vec![Diagnostic::error_code(
+                    None, Span::default(), "E_TYPED_TASK_EXECUTOR",
+                    "typed task requires a sealed fresh source root",
+                )]));
+            }
+        }
         let PreparedGlobals { globals, preserved_keys, dropped } = self
             .prepare_globals(&project, preserve_hot, &policy)
             .map_err(LoadFailure::Preflight)?;
@@ -1950,6 +1969,10 @@ impl<H: Host> Vm<H> {
         let span = instruction.span;
         match &instruction.op {
             Statement::Bind { name, init } => {
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if self.typed_task.is_some() && self.bind_typed_task(module, scopes, name, init)? {
+                    return Ok(Flow::Normal);
+                }
                 let project = self.project.as_deref()
                     .ok_or_else(|| RuntimeError::new(module, init.span, "missing checked binding project"))?;
                 if let Some(plan) = crate::ir::dense_list_binding(project, module, init)
@@ -2492,6 +2515,15 @@ impl<H: Host> Vm<H> {
         expr: &Expr,
     ) -> Result<Value, RuntimeError> {
         let ty = self.expr_type(expr.id);
+        // Typed handles have no generic runtime representation. A stale
+        // descriptor or a leaked local must not reach Boolean Await/Join.
+        if matches!(ty, Type::TaskResult(_))
+            || matches!(&expr.kind, ExprKind::Await(task)
+                if matches!(self.expr_type(task.id), Type::TaskResult(_)))
+        {
+            return Err(RuntimeError::new(module, expr.span, "unbound typed task site")
+                .with_code("E_TYPED_TASK_STATE"));
+        }
         let concrete_list = matches!(ty, Type::List(_));
         let value = self.eval_checked(module, scopes, expr, ty)?;
         // Existing aliases and legal erased conversions can supply an Array
@@ -3653,6 +3685,7 @@ fn checked_any_cast(
         Type::Weak(_) => matches!(value, Value::WeakRc(_) | Value::WeakArc(_)),
         Type::Arena => matches!(value, Value::Arena(_)),
         Type::ArenaRef(_) => matches!(value, Value::ArenaRef(_)),
+        Type::TaskResult(_) => false,
         Type::Task => match &value {
             Value::Obj(obj) => obj.borrow().name == "Task",
             _ => false,
@@ -3809,7 +3842,7 @@ fn default_value(ty: &Type) -> Value {
         Type::Map(_, _) => Value::map(Vec::new()),
         Type::Set(_) => Value::set(Vec::new()),
         Type::Queue(_) => Value::queue(std::collections::VecDeque::new()),
-        Type::Channel(_) | Type::Task | Type::Cancellation => Value::Void,
+        Type::Channel(_) | Type::Task | Type::TaskResult(_) | Type::Cancellation => Value::Void,
         Type::Rc(_) | Type::Arc(_) | Type::Weak(_) | Type::Arena | Type::ArenaRef(_) => {
             Value::Void
         }

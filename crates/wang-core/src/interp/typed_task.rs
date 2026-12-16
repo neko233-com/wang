@@ -1,0 +1,162 @@
+//! A single direct lexical launch/await pair. Neither a Wang Value nor a
+//! process-wide handle carries the observer. Worker VMs only get load access.
+use super::*;
+use crate::builtins::typed_result::{on_root_thread, Observer};
+use crate::ir::TypedTaskKind;
+use crate::scheduler::{OwnedScheduler, SchedulerBinding};
+use std::time::Duration;
+
+enum Phase { Leaf, Ready, Pending(Observer), Consumed }
+
+pub(super) struct Grant {
+    program: Arc<CheckedProject>,
+    sites: Option<(ExprId, ExprId)>,
+    phase: Phase,
+}
+
+impl Grant {
+    pub(super) fn matches(&self, program: &Arc<CheckedProject>) -> bool {
+        Arc::ptr_eq(&self.program, program)
+    }
+
+    pub(super) fn consumed(&self) -> bool { matches!(self.phase, Phase::Consumed) }
+
+    pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
+        if !on_root_thread() || !program.globals.is_empty() { return None; }
+        let entry = program.functions.get(&program.main_key()?)?;
+        if !root_eligibility::Eligibility::prove(program).ok()?.matches(program, entry) {
+            return None;
+        }
+        // Rebind both records against the actual executable before allowing
+        // any initializers, main effects, argument evaluation or reservation.
+        let mut launch = None;
+        let mut sites = None;
+        for instruction in executable_body(program, entry).ok()??.executable_prefix() {
+            let Statement::Bind { name, init } = &instruction.op else { continue; };
+            if let Some(plan) = program.typed_task_launch(init) {
+                if launch.is_some() || plan.owner_entry != entry.key || plan.site != init.id
+                    || !matches!(plan.result, TypedTaskKind::Int32) { return None; }
+                let worker = program.functions.get(&plan.worker)?;
+                if worker.key != plan.worker || !crate::ir::typed_task_leaf(program, worker, plan.result) {
+                    return None;
+                }
+                launch = Some((plan.site, name));
+            }
+            if let Some(plan) = program.typed_task_await(init) {
+                let (site, local) = launch?;
+                let ExprKind::Await(operand) = &init.kind else { return None; };
+                if sites.is_some() || plan.owner_entry != entry.key || plan.launch != site
+                    || plan.site != init.id || operand.id != plan.task_use
+                    || !matches!(&operand.kind, ExprKind::Ident(id) if id == local)
+                    || !matches!(plan.result, TypedTaskKind::Int32) { return None; }
+                sites = Some((site, plan.site));
+            }
+        }
+        Some(Self { program: program.clone(), sites: Some(sites?), phase: Phase::Ready })
+    }
+}
+
+impl Vm<crate::host::StdHost> {
+    pub(crate) fn load_typed_leaf(&mut self, program: Arc<CheckedProject>) -> Result<(), ()> {
+        if !self.in_worker || on_root_thread() || self.current_task.is_none()
+            || self.ordinary_owner.is_none() || !program.globals.is_empty()
+            || !program.uses_typed_tasks() { return Err(()); }
+        self.typed_task = Some(Grant { program: program.clone(), sites: None, phase: Phase::Leaf });
+        self.load(program, false).map_err(|_| ())
+    }
+}
+
+impl<H: Host> Vm<H> {
+    pub(super) fn bind_typed_task(
+        &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>,
+        name: &str, init: &Expr,
+    ) -> Result<bool, RuntimeError> {
+        let Some(grant) = &self.typed_task else { return Ok(false); };
+        let Some((launch, observe)) = grant.sites else { return Ok(false); };
+        if init.id != launch && init.id != observe { return Ok(false); }
+        let fail = |code: &'static str| RuntimeError::new(module, init.span,
+            format!("typed task binding failed: {code}")).with_code(code);
+        let state = || fail("E_TYPED_TASK_STATE");
+        let admission = || fail("E_TYPED_TASK_ADMISSION");
+        let program = self.project.clone().ok_or_else(state)?;
+        if !grant.matches(&program) || module != program.entry || self.call_depth != 1
+            || self.publication_phase != PublicationPhase::OneShotMain || !on_root_thread()
+            || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
+            || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
+        { return Err(fail("E_TYPED_TASK_OWNER")); }
+        if init.id == launch {
+            if !matches!(grant.phase, Phase::Ready) || self.scheduler.is_some() {
+                return Err(state());
+            }
+            let plan = program.typed_task_launch(init).ok_or_else(state)?;
+            let worker = program.functions.get(&plan.worker).ok_or_else(state)?;
+            let ExprKind::Call { args, .. } = &init.kind else { return Err(state()); };
+            let [_, capture] = args.as_slice() else { return Err(state()); };
+            if plan.capture != capture.id { return Err(state()); }
+            self.require_committed_effect(PublicationEffect::Worker, module, init.span)?;
+            let Value::Int(n) = self.eval(module, scopes, capture)? else { return Err(state()); };
+            let n = i32::try_from(n).map_err(|_| state())?;
+            let reservation = self.ordinary_owner.as_ref().and_then(|o| o.reserve()).ok_or_else(admission)?;
+            // One finite leaf, no helper/parking jobs or CPU-count fanout.
+            let pool = OwnedScheduler::new(1, self.fs_grants.clone());
+            self.scheduler = Some(SchedulerBinding::Owned(pool));
+            let queue = self.scheduler.as_ref().ok_or_else(state)?.queue();
+            let observer = queue.submit_typed(program.clone(), worker.module, worker.name.clone(), n, reservation)
+                .ok_or_else(admission)?;
+            self.typed_task.as_mut().ok_or_else(state)?.phase = Phase::Pending(observer);
+        } else {
+            let plan = program.typed_task_await(init).ok_or_else(state)?;
+            if plan.launch != launch { return Err(state()); }
+            let Some(SchedulerBinding::Owned(_)) = &self.scheduler else { return Err(state()); };
+            let scheduler = self.scheduler.as_ref().ok_or_else(state)?.queue().identity();
+            let grant = self.typed_task.as_mut().ok_or_else(state)?;
+            let Phase::Pending(observer) = std::mem::replace(&mut grant.phase, Phase::Consumed)
+                else { return Err(state()); };
+            let n = observer.wait(scheduler, Duration::from_secs(2)).map_err(fail)?;
+            scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), Value::Int(i64::from(n)));
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{driver::build_fresh_cli_source, host::StdHost, manifest::Project};
+
+    #[test]
+    fn typed_source_root_runs_real_leaf_and_rejects_reopened_arc() {
+        for (n, fail) in [(i32::MIN, false), (i32::MAX, false), (7, true)] {
+            let check = if fail { "Assert(false);" } else { "" };
+            let text = format!(r#"
+                async fn echo(n: int32) -> int32 {{ {check} return n; }}
+                fn main() -> int32 {{
+                    let pending: Task<int32> = Task.Launch(echo, {n});
+                    let result: int32 = await pending;
+                    return result;
+                }}
+            "#);
+            let path = std::env::temp_dir().join(format!("wang_typed_{}_{}.wang", std::process::id(), n.unsigned_abs()));
+            let mut file = std::fs::File::create_new(&path).unwrap();
+            std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+            drop(file);
+            let project = Project::discover(&path).unwrap();
+            let first = build_fresh_cli_source(&project, None);
+            let second = build_fresh_cli_source(&project, None);
+            std::fs::remove_file(&path).unwrap();
+            let (program, allowed) = first.unwrap().into_parts();
+            assert!(program.uses_typed_tasks());
+            let Err(FreshCliFailure::Load(errors)) =
+                Vm::<StdHost>::run_fresh_cli(program, allowed.as_ref(), vec![])
+                else { panic!("bare checked project received typed authority"); };
+            assert_eq!(errors[0].code.as_deref(), Some("E_TYPED_TASK_EXECUTOR"));
+            let outcome = Vm::<StdHost>::run_fresh_cli_source(second.unwrap(), vec![]);
+            if fail {
+                let Err(FreshCliFailure::Run(errors)) = outcome else { panic!("failed worker returned"); };
+                assert_eq!(errors[0].code.as_deref(), Some("E_TYPED_TASK_FAILED"));
+            } else {
+                assert_eq!(outcome.unwrap(), n);
+            }
+        }
+    }
+}
