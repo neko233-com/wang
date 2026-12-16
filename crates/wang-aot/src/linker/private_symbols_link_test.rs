@@ -67,7 +67,7 @@ struct PublicImage {
 
 fn check_image(pe: &[u8]) -> PublicImage {
     let image = PeFile64::parse(pe).unwrap();
-    assert_eq!(image.format(), BinaryFormat::Pe);
+    assert_eq!(object::File::parse(pe).unwrap().format(), BinaryFormat::Pe);
     assert!(image.is_64());
     assert_eq!(image.kind(), ObjectKind::Executable);
     assert_eq!(image.architecture(), Architecture::X86_64);
