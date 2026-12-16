@@ -35,15 +35,29 @@ pub(crate) struct ErrorOwner<'a> {
 }
 
 impl OwnedScheduler {
-    pub(crate) fn has_ordinary_error_timer(&self) -> bool {
-        self.0.timers.get().is_some()
-    }
-
     pub(crate) fn ordinary_error_owner(&mut self) -> ErrorOwner<'_> {
         ErrorOwner {
             pool: self, thread: thread::current().id(), timer: None, workers: None,
             joined: 0, panicked: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fence_ordinary_worker_exit(&self) -> (
+        std::sync::mpsc::Receiver<ThreadId>,
+        std::sync::mpsc::Sender<()>,
+        Vec<(ThreadId, std::os::windows::io::OwnedHandle)>,
+    ) {
+        use std::os::windows::io::AsHandle;
+        let (entered, event) = std::sync::mpsc::channel();
+        let (release, clear) = std::sync::mpsc::channel();
+        let pool = self.0.pool.lock().expect("worker pool");
+        let originals = pool.threads.iter().map(|worker| {
+            (worker.thread().id(), worker.as_handle().try_clone_to_owned().expect("duplicate observation handle"))
+        }).collect();
+        let mut fence = self.0.state.worker_exit_fence.lock().expect("single worker exit fence");
+        assert!(fence.replace((entered, clear)).is_none());
+        (event, release, originals)
     }
 
     #[cfg(test)]
@@ -70,7 +84,7 @@ impl ErrorOwner<'_> {
                         Err(error) => return Err(Debt::Physical(error)),
                     }
                 } else {
-                    // The source-only managed carrier admits no timer.
+                    // Timerless work still owes the original worker handles.
                     ReactorRetirement::NeverStarted
                 };
                 self.timer = Some(proof);

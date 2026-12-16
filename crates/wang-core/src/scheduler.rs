@@ -39,11 +39,16 @@ mod managed_task;
 #[allow(dead_code)] // Private staging; no checker/interpreter activation.
 pub(crate) mod typed_deadline;
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+type WorkerExitFence = (mpsc::Sender<std::thread::ThreadId>, mpsc::Receiver<()>);
+
 #[cfg(not(target_arch = "wasm32"))]
 struct State {
     pending: AtomicUsize,
     lock: Mutex<()>,
     done: Condvar,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    worker_exit_fence: Mutex<Option<WorkerExitFence>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -539,6 +544,8 @@ impl Scheduler {
             pending: AtomicUsize::new(0),
             lock: Mutex::new(()),
             done: Condvar::new(),
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            worker_exit_fence: Mutex::new(None),
         });
         let rx = Arc::new(Mutex::new(rx));
         let mut threads = Vec::new();
@@ -1035,7 +1042,19 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             let receiver = rx.lock().expect("scheduler receiver poisoned");
             match receiver.recv() {
                 Ok(job) => job,
-                Err(_) => return,
+                Err(_) => {
+                    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                    {
+                        drop(receiver);
+                        let fence = _state.worker_exit_fence.lock().expect("worker exit fence").take();
+                        if let Some((entered, release)) = fence {
+                            if entered.send(std::thread::current().id()).is_ok() {
+                                let _ = release.recv_timeout(std::time::Duration::from_secs(4));
+                            }
+                        }
+                    }
+                    return;
+                }
             }
         };
         let job = match job {

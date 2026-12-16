@@ -484,40 +484,37 @@ impl Root<'_, Result<Value, RuntimeError>> {
                 let now = Instant::now();
                 let until = now.checked_add(grace).unwrap_or(now);
                 let mut drained = self.close.on_error_until(original, until);
-                #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-                let managed = self.vm.managed_task_scope.is_some();
-                #[cfg(not(feature = "private-win64-managed-task-vm"))]
-                let managed = false;
+                // Timerless ordinary work still owns physical workers, even
+                // after its ledger is quiet. The stock one-shot terminal can
+                // retain those handles on the original stack on expiry.
                 if let (Some(terminal), Some(SchedulerBinding::Owned(pool))) =
                     (terminal, self.vm.scheduler.as_mut())
                 {
-                    if pool.has_ordinary_error_timer() || managed {
-                        use crate::scheduler::ordinary_error::Debt;
-                        let mut owner = pool.ordinary_error_owner();
-                        let proof = if drained.status == DrainStatus::Quiet {
-                            owner.retire_until(until)
-                        } else {
-                            Err(Debt::Timeout)
-                        };
-                        match proof {
-                            Ok(proof) => {
-                                let _joined_timer = proof.timer;
-                                if proof.panicked != 0 {
-                                    drained.diagnostics.push(Diagnostic::error_code(
-                                        None, crate::Span::default(), "E_ROOT_DRAIN_STATE",
-                                        "an owned ordinary worker panicked before physical retirement",
-                                    ));
-                                }
-                                return (Err(FreshCliFailure::Run(drained.diagnostics)),
-                                    Some((proof.joined, proof.panicked)));
+                    use crate::scheduler::ordinary_error::Debt;
+                    let mut owner = pool.ordinary_error_owner();
+                    let proof = if drained.status == DrainStatus::Quiet {
+                        owner.retire_until(until)
+                    } else {
+                        Err(Debt::Timeout)
+                    };
+                    match proof {
+                        Ok(proof) => {
+                            let _joined_timer = proof.timer;
+                            if proof.panicked != 0 {
+                                drained.diagnostics.push(Diagnostic::error_code(
+                                    None, crate::Span::default(), "E_ROOT_DRAIN_STATE",
+                                    "an owned ordinary worker panicked before physical retirement",
+                                ));
                             }
-                            Err(debt) => {
-                                append_ordinary_error_debt(&mut drained.diagnostics, &debt);
-                                // Never return a reusable Rust VM, release an
-                                // unproved worker handle, or report it joined.
-                                // The real CLI callback diagnoses and exits.
-                                match terminal(&drained.diagnostics) {}
-                            }
+                            return (Err(FreshCliFailure::Run(drained.diagnostics)),
+                                Some((proof.joined, proof.panicked)));
+                        }
+                        Err(debt) => {
+                            append_ordinary_error_debt(&mut drained.diagnostics, &debt);
+                            // Never return a reusable Rust VM, release an
+                            // unproved worker handle, or report it joined.
+                            // The real CLI callback diagnoses and exits.
+                            match terminal(&drained.diagnostics) {}
                         }
                     }
                 }

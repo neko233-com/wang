@@ -640,6 +640,87 @@ fn fresh_main_alias_waiters_release_exact_pins_after_one_cancel_and_one_delivery
 }
 
 #[test]
+fn timerless_stock_error_uses_the_original_worker_bound() {
+    use std::os::windows::io::{AsRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+
+    fn wait(handle: &OwnedHandle, millis: u32) -> u32 {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn WaitForSingleObject(handle: usize, millis: u32) -> u32;
+        }
+        // SAFETY: this observation handle duplicates the actual worker handle
+        // before teardown. The wait never consumes either handle.
+        unsafe { WaitForSingleObject(handle.as_raw_handle() as usize, millis) }
+    }
+
+    let project = source(r#"
+        fn worker(ready: Channel<bool>) { ready.Send(true); }
+        fn fail() { Assert(false); }
+        fn main() {
+            let ready: Channel<bool> = Channel.Create(1);
+            let task: Task = Task.Launch(worker, ready);
+            Assert(ready.Receive());
+            Assert(task.Join());
+            fail();
+        }
+    "#);
+    let allowed = policy(&project);
+    let mut witness = None;
+    let root = armed(&project, Some(&allowed)).with_join_witness(&mut witness).invoke();
+    let original = checked_error(&root.state, &project);
+    let mut must_not_terminate = |_: &[Diagnostic]| -> std::convert::Infallible {
+        std::process::exit(97);
+    };
+    let (result, physical) = root.finish_with_terminal(ROOT_ERROR_GRACE, Some(&mut must_not_terminate));
+    let Err(FreshCliFailure::Run(diagnostics)) = result else { panic!("expected original error") };
+    assert_eq!(diagnostics.len(), 1);
+    assert_first(&diagnostics[0], &original);
+    assert_eq!(physical, Some((2, 0)));
+
+    let root = armed(&project, Some(&allowed)).with_join_witness(&mut witness).invoke();
+    let original = checked_error(&root.state, &project);
+    let ledger = witness.take().expect("exact ordinary root");
+    let Some(SchedulerBinding::Owned(pool)) = root.vm.scheduler.as_ref() else { panic!("owned pool") };
+    let (entered, release, workers) = pool.fence_ordinary_worker_exit();
+    assert_eq!(workers.len(), 2);
+
+    struct ObservedTerminal;
+    let mut observation = None;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut release = Some(release);
+        let mut terminal = |diagnostics: &[Diagnostic]| -> std::convert::Infallible {
+            let (reserved, live, _) = ledger.snapshot();
+            let held = entered.recv_timeout(ROOT_ERROR_GRACE).ok().and_then(|origin| {
+                workers.iter().find(|(id, _)| *id == origin).map(|(_, handle)| wait(handle, 0))
+            });
+            let released = release.take().expect("linear terminal").send(()).is_ok();
+            let until = Instant::now() + ROOT_ERROR_GRACE;
+            if workers.iter().any(|(_, handle)| {
+                let budget = until.saturating_duration_since(Instant::now()).as_millis() as u32;
+                wait(handle, budget) != WAIT_OBJECT_0
+            }) {
+                std::process::exit(98);
+            }
+            // Test-only escape: never unwind until both original OS worker
+            // objects are signaled. Production's CLI callback exits instead.
+            observation = Some((diagnostics.to_vec(), held, released, reserved, live));
+            std::panic::panic_any(ObservedTerminal);
+        };
+        root.finish_with_terminal(Duration::from_millis(500), Some(&mut terminal))
+    }));
+    assert!(matches!(caught, Err(payload) if payload.is::<ObservedTerminal>()),
+        "timerless root must invoke its terminal rather than block on or drop the worker");
+    let (diagnostics, held, released, reserved, live) = observation.unwrap();
+    assert_eq!(held, Some(WAIT_TIMEOUT), "fenced original worker was physically live on terminal entry");
+    assert!(released);
+    assert_eq!((reserved, live), (0, 0), "logical ledger was already quiet");
+    let [first, debt] = diagnostics.as_slice() else { panic!("original error then one debt") };
+    assert_first(first, &original);
+    assert_eq!(debt.code.as_deref(), Some("E_ROOT_DRAIN_TIMEOUT"));
+}
+
+#[test]
 fn ordinary_error_retains_and_reaps_the_original_timer_and_worker_pool() {
     use crate::scheduler::ordinary_error::Debt;
     use crate::timer_queue::owned::ReactorRetirement;
