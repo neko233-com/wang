@@ -3199,6 +3199,106 @@ fs_u64 wang_task_i32_observe(fs_u64 ticket) {
     return fs_i32_observe(ticket, FS_I32_WAIT_MS, FS_I32_DRAIN_MS);
 }
 
+// Requires the matching checked native frame/startup owner and a separately
+// qualified Win64 FS runtime object. Stock assets and synchronous callers do
+// not enable or import this compiler-private COFF protocol.
+#ifdef WANG_WIN64_TYPED_READY_V1
+enum { FS_I32_READY_PENDING_V1 = 8 };
+fs_u64 wang_task_i32_poll_ready_v1(fs_u64 ticket) {
+    if (!fs_i32_root()) return fs_i32_packet(FS_I32_OWNER, 0);
+    if (ticket != FS_I32_TICKET) return fs_i32_packet(FS_I32_STATE, 0);
+
+    // Only the serial startup thread assigns/removes the returned handle.
+    // The worker only reads it. Do not inspect its phase or unpublished
+    // scalar here, and do not take the heap gate while it is still running.
+    fs_handle worker = fs_typed_i32.worker;
+    if (!worker) return fs_i32_packet(FS_I32_STATE, 0);
+    fs_dword signal = WaitForSingleObject(worker, 0);
+    if (signal == 258u) return fs_i32_packet(FS_I32_READY_PENDING_V1, 0);
+    if (signal != 0) {
+        // Observation did not prove retirement. Do not close, clear, or
+        // fabricate an outcome; the existing fatal owner still owes it.
+        return fs_i32_packet(FS_I32_STATE, 0);
+    }
+    // This original thread handle has naturally signalled. A thread signal
+    // cannot become unsignalled; drain rechecks it with zero grace, then
+    // reads the terminal, closes exactly this handle, and consumes the slot.
+    return fs_i32_drain(worker, 0, 0);
+}
+
+void wang_task_i32_fail(fs_u64 status_tag);
+
+/* Internal roles emitted from the same checked Build. The prefix writes
+   exactly the compiler-declared dense live words; the suffix reads only
+   those and the signed result. Neither receives a Task token. */
+typedef void (*fs_i32_frame_prefix)(fs_i32 *);
+typedef fs_i32 (*fs_i32_frame_resume)(const fs_i32 *, fs_i32);
+#define FS_I32_FRAME_WORDS_V1 12u
+
+static void fs_i32_frame_clear_v1(volatile fs_i32 *words) {
+    for (unsigned i = 0; i < FS_I32_FRAME_WORDS_V1; ++i) words[i] = 0;
+}
+
+/* Called only by the generated main bridge of the existing typed CRT
+   owner. Its callbacks are link-time local, not registry/user callbacks. */
+fs_i32 wang_task_i32_run_frame_v1(fs_u64 entry, fs_i32 capture, fs_u64 prefix,
+        fs_u64 resume, fs_u64 word_count) {
+    if (!fs_i32_root()) {
+        fs_i32_fatal(FS_I32_OWNER);
+        return 0;
+    }
+    if (!entry || !prefix || !resume || !word_count || word_count > FS_I32_FRAME_WORDS_V1
+        || !wang_task_i32_root_enter()) {
+        wang_task_i32_fail(FS_I32_ADMISSION);
+        return 0;
+    }
+    fs_i32 words[FS_I32_FRAME_WORDS_V1];
+    fs_i32_frame_clear_v1(words);
+    ((fs_i32_frame_prefix)(fs_size_t)prefix)(words);
+    fs_u64 ticket = wang_task_i32_submit(entry, capture);
+    if (!ticket) {
+        fs_i32_frame_clear_v1(words);
+        wang_task_i32_fail(FS_I32_ADMISSION);
+        return 0;
+    }
+
+    fs_u64 packet = wang_task_i32_poll_ready_v1(ticket);
+    unsigned status = (unsigned)(packet >> 32);
+    if (status == FS_I32_READY_PENDING_V1) {
+        // No Wang frame occupies this wait: the prefix call has returned.
+        // Wait on the original handle once, never spin on logical readiness.
+        fs_handle original = fs_typed_i32.worker;
+        fs_dword waited = original ? WaitForSingleObject(original, FS_I32_WAIT_MS) : 0xffffffffu;
+        if (waited == 0 || waited == 258u) {
+            packet = wang_task_i32_poll_ready_v1(ticket);
+            status = (unsigned)(packet >> 32);
+            if (status == FS_I32_READY_PENDING_V1) {
+                status = waited == 258u ? FS_I32_TIMEOUT : FS_I32_STATE;
+            }
+        } else {
+            status = FS_I32_STATE;
+        }
+    }
+    if (status != FS_I32_COMPLETED) {
+        fs_i32_frame_clear_v1(words);
+        // Requests cancellation and drains the same original handle if it
+        // remains owed. Failed or cancelled typed results do not run PC1.
+        wang_task_i32_fail(status);
+        return 0;
+    }
+    if (fs_typed_i32.worker != 0) {
+        fs_i32_frame_clear_v1(words);
+        wang_task_i32_fail(FS_I32_STATE);
+        return 0;
+    }
+    fs_u32 bits = (fs_u32)packet;
+    fs_i32 value = bits <= 0x7fffffffu ? (fs_i32)bits : -1 - (fs_i32)(~bits);
+    fs_i32 answer = ((fs_i32_frame_resume)(fs_size_t)resume)(words, value);
+    fs_i32_frame_clear_v1(words);
+    return answer;
+}
+#endif
+
 void wang_task_i32_fail(fs_u64 status_tag) {
     if (!fs_i32_root()) return;
     fs_heap_enter();

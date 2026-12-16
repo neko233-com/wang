@@ -878,8 +878,18 @@ const TYPED_DEFS: [&str; 5] = [
 
 /// Reject stale, undefined, ambiguous or non-code FS hooks before output.
 pub(super) fn verify_typed_runtime(bytes: &[u8]) -> Result<(), String> {
+    verify_typed_defs(bytes, &TYPED_DEFS)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn verify_typed_frame_runtime(bytes: &[u8]) -> Result<(), String> {
+    verify_typed_runtime(bytes)?;
+    verify_typed_defs(bytes, &["wang_task_i32_poll_ready_v1", "wang_task_i32_run_frame_v1"])
+}
+
+fn verify_typed_defs(bytes: &[u8], definitions: &[&str]) -> Result<(), String> {
     let obj = parse_coff(bytes, "typed FS runtime")?;
-    for name in TYPED_DEFS {
+    for &name in definitions {
         let mut symbols = obj.symbols.iter().flatten().filter(|s| s.name == name);
         let valid = symbols.next().is_some_and(|s| {
             s.class == 2 && s.section > 0
