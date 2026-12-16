@@ -73,13 +73,14 @@ pub(super) fn admit(
     caller: Option<CallerAwaitRoots<'_>>,
     prefix: Option<&PendingAwaitValue<'_>>,
 ) -> Result<(), Failure> {
-    let lexical = || scopes.iter().chain(caller.into_iter().flat_map(|frame| frame.scopes));
-    let pending = || evaluated.iter().chain(caller.into_iter().flat_map(|frame| frame.evaluated))
+    let callers = || std::iter::successors(caller, |frame| frame.previous.copied());
+    let lexical = || scopes.iter().chain(callers().flat_map(|frame| frame.scopes));
+    let pending = || evaluated.iter().chain(callers().flat_map(|frame| frame.evaluated))
         .chain(PendingAwaitValue::values(prefix));
     let size = lexical().try_fold(0usize, |count, scope| count.checked_add(scope.len()))
         .filter(|count| {
             count.saturating_add(evaluated.len())
-                .saturating_add(caller.map_or(0, |frame| frame.evaluated.len()))
+                .saturating_add(callers().fold(0usize, |count, frame| count.saturating_add(frame.evaluated.len())))
                 .saturating_add(PendingAwaitValue::values(prefix).take(MAX_ROOTS).count())
                 .saturating_add(1) <= MAX_ROOTS
         })
