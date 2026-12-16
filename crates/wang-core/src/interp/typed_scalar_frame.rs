@@ -1,4 +1,4 @@
-//! Exact checked PCs for one stock non-adjacent scalar await. This frame
+//! Bounded checked regions for one stock non-adjacent scalar await. This frame
 //! cannot retain Wang locals, a VM, a callable value or an unchecked stack.
 
 use super::*;
@@ -6,7 +6,7 @@ use super::super::{PublicationEffect, TraceFrame};
 use crate::ast::{BinOp, Expr, ExprId, ExprKind, Stmt};
 use crate::builtins::typed_result::{CompletionSubscription, RootThread};
 use crate::checker::Res;
-use crate::ir::{executable_body, CheckedTypedHandoff, Code, Integer, Statement};
+use crate::ir::{executable_body, CheckedTypedHandoff, Code, Instruction, Integer, Statement};
 use crate::scheduler::OwnedScheduler;
 use crate::types::{IntTy, Type};
 use std::sync::Weak;
@@ -19,14 +19,135 @@ thread_local! {
     static DETACHED_ROUTE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const MAX_SLOTS: usize = 12;
+const MAX_NODES: usize = 96;
+const MAX_DEPTH: usize = 8;
+
+type Slot = usize;
+type Locals<'p> = Vec<(&'p str, Slot)>;
+
+#[derive(PartialEq, Eq)]
 struct Shape {
-    launch_pc: usize,
-    save_pc: usize,
+    launch_site: ExprId,
     await_pc: usize,
+    await_site: ExprId,
     resume_pc: usize,
-    sites: [ExprId; 4],
-    add_inputs: [ExprId; 2],
+    result: Slot,
+    prefix: Vec<Binding>,
+    live: u16,
+    suffix: Region,
+}
+
+#[derive(PartialEq, Eq)]
+struct Scalar {
+    site: ExprId,
+    kind: ScalarOp,
+}
+
+#[derive(PartialEq, Eq)]
+enum ScalarOp {
+    Literal(i32),
+    Read(Slot),
+    Arithmetic(BinOp, Box<Scalar>, Box<Scalar>),
+}
+
+impl Scalar {
+    fn eval(&self, slots: &Slots) -> Option<i32> {
+        match &self.kind {
+            ScalarOp::Literal(bits) => Some(*bits),
+            ScalarOp::Read(slot) => slots.0[*slot],
+            ScalarOp::Arithmetic(op, left, right) => {
+                ARITHMETIC.arithmetic(*op, i64::from(left.eval(slots)?), i64::from(right.eval(slots)?))
+                    .ok().and_then(|bits| i32::try_from(bits).ok())
+            }
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Condition {
+    Literal(ExprId, bool),
+    Compare(ExprId, BinOp, Scalar, Scalar),
+}
+
+impl Condition {
+    fn eval(&self, slots: &Slots) -> Option<bool> {
+        match self {
+            Self::Literal(_, value) => Some(*value),
+            Self::Compare(_, op, left, right) => {
+                let (left, right) = (left.eval(slots)?, right.eval(slots)?);
+                Some(match op {
+                    BinOp::Eq => left == right, BinOp::Ne => left != right,
+                    BinOp::Lt => left < right, BinOp::Le => left <= right,
+                    BinOp::Gt => left > right, BinOp::Ge => left >= right,
+                    _ => return None,
+                })
+            }
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Binding {
+    pc: usize,
+    slot: Slot,
+    init: Scalar,
+}
+
+#[derive(PartialEq, Eq)]
+struct Region {
+    binds: Vec<Binding>,
+    terminal_pc: usize,
+    terminal: Exit,
+}
+
+#[derive(PartialEq, Eq)]
+enum Exit {
+    Return(Scalar),
+    Branch { condition: Condition, yes: Box<Region>, no: Box<Region> },
+}
+
+struct Slots([Option<i32>; MAX_SLOTS]);
+
+impl Slots {
+    fn put(&mut self, slot: Slot, value: i32) -> Option<()> {
+        let target = self.0.get_mut(slot)?;
+        if target.is_some() { return None; }
+        *target = Some(value);
+        Some(())
+    }
+
+    fn execute_bindings(&mut self, builds: &[Binding]) -> Option<()> {
+        for build in builds {
+            let value = build.init.eval(self)?;
+            self.put(build.slot, value)?;
+        }
+        Some(())
+    }
+
+    fn retain(&mut self, exact: u16) {
+        for (slot, value) in self.0.iter_mut().enumerate() {
+            if exact & (1 << slot) == 0 { *value = None; }
+        }
+    }
+
+    fn mask(&self) -> u16 {
+        self.0.iter().enumerate().fold(0, |mask, (slot, value)| {
+            if value.is_some() { mask | (1 << slot) } else { mask }
+        })
+    }
+}
+
+impl Region {
+    fn run(&self, slots: &mut Slots) -> Option<i32> {
+        slots.execute_bindings(&self.binds)?;
+        match &self.terminal {
+            Exit::Return(value) => value.eval(slots),
+            Exit::Branch { condition, yes, no } => {
+                if condition.eval(slots)? { yes.run(slots) } else { no.run(slots) }
+            }
+        }
+    }
 }
 
 pub(super) struct Plan {
@@ -38,10 +159,117 @@ struct Proof<'p> {
     handoff: CheckedTypedHandoff<'p>,
     shape: Shape,
     capture: i32,
-    carry: i32,
     launch: &'p Expr,
     wait: &'p Expr,
-    after: &'p Expr,
+}
+
+struct Verifier<'p> {
+    project: &'p CheckedProject,
+    ticket: &'p str,
+    nodes: Vec<ExprId>,
+    next_slot: Slot,
+    reads: u16,
+}
+
+impl<'p> Verifier<'p> {
+    fn touch(&mut self, expr: &Expr, ty: &Type, depth: usize) -> Option<()> {
+        if self.nodes.len() == MAX_NODES || depth == 0 || self.nodes.contains(&expr.id)
+            || self.project.types.get(expr.id as usize) != Some(ty)
+        {
+            return None;
+        }
+        self.nodes.push(expr.id);
+        Some(())
+    }
+
+    fn name(&mut self, locals: &mut Locals<'p>, name: &'p str) -> Option<Slot> {
+        if self.next_slot == MAX_SLOTS || name == self.ticket || locals.iter().any(|(used, _)| *used == name) {
+            return None;
+        }
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        locals.push((name, slot));
+        Some(slot)
+    }
+
+    fn scalar(&mut self, expr: &Expr, locals: &Locals<'_>, depth: usize) -> Option<Scalar> {
+        self.touch(expr, &I32, depth)?;
+        let kind = match (&expr.kind, self.project.resolutions.get(expr.id as usize)?) {
+            (ExprKind::Int(bits), Res::None) => ScalarOp::Literal(i32::try_from(*bits).ok()?),
+            (ExprKind::Ident(name), Res::None) => {
+                let slot = locals.iter().find(|(local, _)| *local == name.as_str())?.1;
+                self.reads |= 1 << slot;
+                ScalarOp::Read(slot)
+            }
+            (ExprKind::Binary { op: operator, left, right }, Res::Compute { op })
+                if matches!(operator, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                    && op.code == Code::Binary(*operator) && op.integer == Some(ARITHMETIC) =>
+            {
+                ScalarOp::Arithmetic(*operator, Box::new(self.scalar(left, locals, depth - 1)?),
+                    Box::new(self.scalar(right, locals, depth - 1)?))
+            }
+            _ => return None,
+        };
+        Some(Scalar { site: expr.id, kind })
+    }
+
+    fn condition(&mut self, expr: &Expr, locals: &Locals<'_>) -> Option<Condition> {
+        self.touch(expr, &Type::Bool, MAX_DEPTH)?;
+        match (&expr.kind, self.project.resolutions.get(expr.id as usize)?) {
+            (ExprKind::Bool(value), Res::None) => Some(Condition::Literal(expr.id, *value)),
+            (ExprKind::Binary { op: operator, left, right }, Res::Compute { op })
+                if matches!(operator, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+                    && op.code == Code::Binary(*operator) && op.integer.is_none() =>
+            {
+                Some(Condition::Compare(expr.id, *operator,
+                    self.scalar(left, locals, MAX_DEPTH - 1)?,
+                    self.scalar(right, locals, MAX_DEPTH - 1)?))
+            }
+            _ => None,
+        }
+    }
+
+    fn bind(
+        &mut self, raw: &'p Stmt, lowered: &Statement, locals: &mut Locals<'p>, pc: usize,
+    ) -> Option<Binding> {
+        let Stmt::Let { name, init, mutable: false, .. } = raw else { return None };
+        let Statement::Bind { name: lowered_name, init: lowered_init } = lowered else { return None };
+        if name != lowered_name || init.id != lowered_init.id { return None; }
+        let init = self.scalar(lowered_init, locals, MAX_DEPTH)?;
+        let slot = self.name(locals, name)?;
+        Some(Binding { pc, slot, init })
+    }
+
+    fn region(
+        &mut self, raw: &'p [Stmt], lowered: &[Instruction], mut locals: Locals<'p>,
+        start_pc: usize, depth: usize,
+    ) -> Option<Region> {
+        if depth == 0 || raw.len() != lowered.len() || raw.len() > MAX_SLOTS + 1 {
+            return None;
+        }
+        let (last, prefix) = raw.split_last()?;
+        let (last_ir, prefix_ir) = lowered.split_last()?;
+        let mut binds = Vec::new();
+        for (offset, (source, checked)) in prefix.iter().zip(prefix_ir).enumerate() {
+            binds.push(self.bind(source, &checked.op, &mut locals, start_pc + offset)?);
+        }
+        let terminal = match (last, &last_ir.op) {
+            (Stmt::Return { value: Some(value), .. }, Statement::Return(Some(checked))) if value.id == checked.id => {
+                Exit::Return(self.scalar(checked, &locals, MAX_DEPTH)?)
+            }
+            (Stmt::If { cond, then_block, else_block: Some(else_block), .. },
+             Statement::Branch { condition, if_true, if_false: Some(if_false) }) if cond.id == condition.id => {
+                // Each arm returns. Its lexical bindings cannot leak across
+                // the other arm, and no synthetic join PC is inferred.
+                let condition = self.condition(condition, &locals)?;
+                let yes = self.region(&then_block.stmts, &if_true.instructions, locals.clone(), 0, depth - 1)?;
+                let no = self.region(&else_block.stmts, &if_false.instructions, locals, 0, depth - 1)?;
+                Exit::Branch { condition, yes: Box::new(yes), no: Box::new(no) }
+            }
+            _ => return None,
+        };
+        Some(Region { binds, terminal_pc: start_pc + prefix.len(), terminal })
+    }
 }
 
 fn prove_body<'p>(project: &'p CheckedProject, entry: &'p FnDef) -> Option<Proof<'p>> {
@@ -51,16 +279,19 @@ fn prove_body<'p>(project: &'p CheckedProject, entry: &'p FnDef) -> Option<Proof
         return None;
     }
     let body = executable_body(project, entry).ok()??;
-    let [launch, save, wait, resume] = body.executable_prefix() else { return None };
-    if body.instructions.len() != 4 { return None; }
-    let Statement::Bind { name: task, init: launch } = &launch.op else { return None };
-    let Statement::Bind { name: carried, init: save } = &save.op else { return None };
-    let Statement::Bind { name: result, init: wait } = &wait.op else { return None };
-    let Statement::Return(Some(after)) = &resume.op else { return None };
-    if task == carried || task == result || carried == result { return None; }
-    let [_, Stmt::Let { mutable: false, name, init, .. }, _, _] =
-        entry.body.as_ref()?.stmts.as_slice() else { return None };
-    if name != carried || init.id != save.id { return None; }
+    let raw = entry.body.as_ref()?.stmts.as_slice();
+    let lowered = body.instructions.as_ref();
+    if raw.len() != lowered.len() || raw.len() > MAX_SLOTS + 2 { return None; }
+    let Statement::Bind { name: ticket, init: launch } = &lowered.first()?.op else { return None };
+    let Stmt::Let { name, init, mutable: false, .. } = raw.first()? else { return None };
+    if name != ticket || init.id != launch.id { return None; }
+    let (await_pc, (result_name, wait)) = lowered.iter().enumerate().find_map(|(pc, instruction)| {
+        let Statement::Bind { name, init } = &instruction.op else { return None };
+        project.typed_task_await(init).map(|_| (pc, (name, init)))
+    })?;
+    if await_pc < 2 || await_pc + 1 >= lowered.len() { return None; }
+    let Stmt::Let { name, init, mutable: false, .. } = &raw[await_pc] else { return None };
+    if name != result_name || init.id != wait.id || name == ticket { return None; }
 
     let handoff = CheckedTypedHandoff::checked(project, entry, launch, wait)?;
     if !handoff.matches_generation(project)
@@ -70,34 +301,31 @@ fn prove_body<'p>(project: &'p CheckedProject, entry: &'p FnDef) -> Option<Proof
     {
         return None;
     }
-    let literal = |expr: &Expr| {
-        let ExprKind::Int(bits) = &expr.kind else { return None };
-        (project.types.get(expr.id as usize) == Some(&I32)
-            && matches!(project.resolutions.get(expr.id as usize), Some(Res::None)))
-            .then(|| i32::try_from(*bits).ok()).flatten()
+    let captured = handoff.capture();
+    let ExprKind::Int(bits) = &captured.kind else { return None };
+    if !matches!(project.resolutions.get(captured.id as usize), Some(Res::None)) { return None; }
+    let capture = i32::try_from(*bits).ok()?;
+
+    let mut verifier = Verifier {
+        project, ticket: ticket.as_str(), nodes: vec![launch.id, captured.id, wait.id, handoff.wait().task_use],
+        next_slot: 0, reads: 0,
     };
-    let capture = literal(handoff.capture())?;
-    let carry = literal(save)?;
-    let ExprKind::Binary { op: BinOp::Add, left, right } = &after.kind else { return None };
-    let local = |expr: &Expr, expected: &str| {
-        matches!(&expr.kind, ExprKind::Ident(name) if name == expected)
-            && matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
-            && project.types.get(expr.id as usize) == Some(&I32)
-    };
-    if !local(left, carried) || !local(right, result)
-        || project.types.get(after.id as usize) != Some(&I32)
-        || !matches!(project.resolutions.get(after.id as usize), Some(Res::Compute { op })
-            if op.code == Code::Binary(BinOp::Add) && op.integer == Some(ARITHMETIC))
-    {
-        return None;
+    let mut locals = Vec::new();
+    let mut prefix = Vec::new();
+    for pc in 1..await_pc {
+        let binding = verifier.bind(&raw[pc], &lowered[pc].op, &mut locals, pc)?;
+        prefix.push(binding);
     }
-    let sites = [launch.id, save.id, wait.id, after.id];
-    let add_inputs = [left.id, right.id];
-    let ids = [sites[0], sites[1], sites[2], sites[3], add_inputs[0], add_inputs[1],
-        handoff.capture().id, handoff.wait().task_use];
-    if ids.iter().enumerate().any(|(index, id)| ids[..index].contains(id)) { return None; }
-    let shape = Shape { launch_pc: 0, save_pc: 1, await_pc: 2, resume_pc: 3, sites, add_inputs };
-    Some(Proof { handoff, shape, capture, carry, launch, wait, after })
+    let result = verifier.name(&mut locals, result_name)?;
+    verifier.reads = 0;
+    let resume_pc = await_pc + 1;
+    let suffix = verifier.region(&raw[resume_pc..], &lowered[resume_pc..], locals, resume_pc, MAX_DEPTH)?;
+    let result_bit = 1_u16 << result;
+    let live = verifier.reads & (result_bit - 1);
+    if live == 0 || verifier.reads & result_bit == 0 { return None; }
+    let shape = Shape { launch_site: launch.id, await_pc, await_site: wait.id, resume_pc,
+        result, prefix, live, suffix };
+    Some(Proof { handoff, shape, capture, launch, wait })
 }
 
 impl Plan {
@@ -117,28 +345,25 @@ impl Plan {
 struct Frame {
     program: Arc<CheckedProject>,
     plan: Plan,
-    // Exactly one explicit live-out value and the authenticated result slot.
-    carry: i32,
+    live: Slots,
     result: CompletionSubscription,
 }
 
 impl Frame {
     fn wait_resume(self, active: &Arc<CheckedProject>, entry: &FnDef) -> Result<i32, RuntimeError> {
-        let Frame { program, plan, carry, result } = self;
+        let Frame { program, plan, mut live, result } = self;
         let state = || failure(entry, entry.span, "E_TYPED_TASK_STATE");
-        if !Arc::ptr_eq(&program, active) {
+        if !Arc::ptr_eq(&program, active) || live.mask() != plan.shape.live {
             return Err(state());
         }
-        let proof = plan.rebind(active, entry).ok_or_else(state)?;
-        // Save only a checked scalar and the owned result while suspended.
-        // This is the process root, never a scheduler worker or VM call frame.
+        let wait_span = plan.rebind(active, entry).ok_or_else(state)?.wait.span;
+        // No VM call frame, only the exact live scalar slots. The stock
+        // process root, not a scheduler worker, synchronously waits.
         let observed = result.wait_on_root(ROOT_ERROR_GRACE)
-            .map_err(|code| failure(entry, proof.wait.span, code))?;
+            .map_err(|code| failure(entry, wait_span, code))?;
         let proof = plan.rebind(active, entry).ok_or_else(state)?;
-        if proof.carry != carry { return Err(state()); }
-        ARITHMETIC.arithmetic(BinOp::Add, i64::from(carry), i64::from(observed))
-            .ok().and_then(|n| i32::try_from(n).ok())
-            .ok_or_else(|| failure(entry, proof.after.span, "E_TYPED_TASK_STATE"))
+        live.put(proof.shape.result, observed).ok_or_else(state)?;
+        proof.shape.suffix.run(&mut live).ok_or_else(state)
     }
 }
 
@@ -164,6 +389,12 @@ pub(super) fn run(
         .ok_or_else(|| diagnose(failure(entry, entry.span, "E_TYPED_TASK_STATE")))?;
     let physical_root = RootThread::capture()
         .ok_or_else(|| diagnose(failure(entry, proof.launch.span, "E_TYPED_TASK_OWNER")))?;
+    // All prefix operations are pure, bounded and total. Stage them before
+    // admission; no discarded branch or released VM has an observable effect.
+    let mut live = Slots([None; MAX_SLOTS]);
+    live.execute_bindings(&proof.shape.prefix)
+        .ok_or_else(|| diagnose(failure(entry, proof.launch.span, "E_TYPED_TASK_STATE")))?;
+    live.retain(proof.shape.live);
     vm.publication_phase = PublicationPhase::OneShotMain;
     vm.require_committed_effect(PublicationEffect::Worker, entry.module, proof.launch.span)
         .map_err(diagnose)?;
@@ -190,7 +421,7 @@ pub(super) fn run(
     ).ok_or_else(|| failure(entry, proof.launch.span, "E_TYPED_TASK_ADMISSION"))
         .and_then(|observe| observe.subscribe(queue.identity())
             .map_err(|code| failure(entry, proof.wait.span, code)))
-        .and_then(|result| Frame { program: project.clone(), plan, carry: proof.carry, result }
+        .and_then(|result| Frame { program: project.clone(), plan, live, result }
             .wait_resume(project, entry));
 
     let result = match outcome {
@@ -293,10 +524,16 @@ mod tests {
                 "runner fixture must not inherit a Wang manifest: {}", manifest.display());
         }
         assert!(fs::read_dir(&root).unwrap().next().is_none());
-        for (name, binding, check, wants_frame, expected) in [
-            ("wrap", "let", "", true, Ok(i32::MIN)),
-            ("ordinary", "var", "", false, Ok(i32::MIN)),
-            ("failed", "let", "Assert(false);", true, Err("E_TYPED_TASK_FAILED")),
+        let sum = "let observed: int32 = await ticket; return carried + observed;";
+        let branched = "let bias: int32 = 2; let dead: int32 = 9;\n\
+            let observed: int32 = await ticket;\n\
+            if (observed >= bias) { let merged: int32 = observed + carried; return merged - bias; }\n\
+            else { return bias + carried; }";
+        for (name, binding, check, tail, live_count, expected) in [
+            ("wrap", "let", "", sum, 1, Ok(i32::MIN)),
+            ("ordinary", "var", "", sum, 0, Ok(i32::MIN)),
+            ("failed", "let", "Assert(false);", sum, 1, Err("E_TYPED_TASK_FAILED")),
+            ("branched", "let", "", branched, 2, Ok(i32::MAX - 1)),
         ] {
             let path = root.join(format!("{name}.wang"));
             let source = format!(r#"
@@ -304,8 +541,7 @@ mod tests {
                 fn main() -> int32 {{
                     let ticket: Task<int32> = Task.Launch(worker, 2147483647);
                     {binding} carried: int32 = 1;
-                    let observed: int32 = await ticket;
-                    return carried + observed;
+                    {tail}
                 }}
             "#);
             assert!(source.len() < 1024);
@@ -321,8 +557,9 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{:?}", error.into_diagnostics()));
             drop(file);
             assert!(fs::read_dir(&root).unwrap().next().is_none(), "owned fixture residue");
-            assert_eq!(Plan::prove(&original).is_some(), wants_frame);
-            if let Some(plan) = Plan::prove(&original) {
+            let proof = Plan::prove(&original);
+            assert_eq!(proof.as_ref().map(|plan| plan.shape.live.count_ones()).unwrap_or(0), live_count);
+            if let Some(plan) = proof {
                 let cloned = Arc::new((*original).clone());
                 let other = cloned.functions.get(&cloned.main_key().unwrap()).unwrap();
                 assert!(plan.rebind(&cloned, other).is_none(), "a shared checked cache is not original Arc custody");
@@ -331,7 +568,7 @@ mod tests {
             let actual = Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
                 panic!("scalar worker should retire: {errors:?}")
             });
-            assert_eq!(witness.count(), if wants_frame { 1 } else { 0 }, "{name}: exact post-drop route");
+            assert_eq!(witness.count(), if live_count > 0 { 1 } else { 0 }, "{name}: exact post-drop route");
             match (actual, expected) {
                 (Ok(actual), Ok(wanted)) => assert_eq!(actual, wanted),
                 (Err(FreshCliFailure::Run(errors)), Err(code)) => {

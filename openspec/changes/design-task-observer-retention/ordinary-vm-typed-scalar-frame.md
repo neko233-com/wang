@@ -1,36 +1,39 @@
 # Owned checked non-adjacent typed scalar frame
 
-On stock fresh Win64 source, the existing checker can already admit a typed
-launch and await with intervening statements. The default VM can now detach one
-such linearly checked frame from the interpreter: launch the checked Int32 worker
-with an exact literal argument, bind one distinct immutable Int32 literal, await
-the original typed result into a distinct binding, and return carry plus result
-using the shared checked Int32 arithmetic operation. The original owner, module,
-Arc generation, checked expression ids, PC and slot roles are proved before
-any effect and rebound before resume. The exact owned carry is one Int32; no
-dynamic Wang value, host access, VM, stack or file descriptor travels through
-the wait. The still-synchronous *process root*, not a worker, waits on the
-original completion subscription. A packet binds only after physical worker
-body/pending retirement, without permitting a repeat observation.
+Only the stock fresh-source Win64 command may detach a bounded scalar region
+around one checked Int32 task await. The launch uses the original literal
+argument and exact checked leaf. Between launch and await, immutable Int32
+bindings may use checked literals, exact lexical reads and shared wrapping
+addition/subtraction/multiplication. At await the frame copies only the explicit
+union of pre-await slot reads required by the verified suffix, not the full
+locals table. The result has its own empty slot filled once, only by the
+original post-retirement typed subscription. Neither task handles nor stale
+shadows are treated as scalar slots.
 
-This path first uses the same fresh-source loader and entry eligibility checks,
-then transfers only the authenticated close ledger, exact offer reservation and
-single worker pool. It drops its VM before offering work. On error it closes
-the scope under the existing bounded drain and ordinary physical join policy;
-stock CLI retains the owner for the existing fatal terminal callback if that
-drain cannot prove retirement. A refused queue offers no observation. Source
-shapes outside this exact plan retain their previous stock semantics, with no
-fallback after this route commits to an offer.
+The continuation verifies bounded immutable Int32 stores and exactly returning
+regions. It may return a scalar expression directly or branch on a checked Bool
+literal/signed Int32 comparison, with a separately checked returning region for
+each arm. Each branch has lexical storage; it cannot manufacture a join PC.
+The verifier rebinds the original Arc, main, module, launch/await sites, per-region
+instruction positions, input identities, live mask and result slot. It rejects
+unproved shape and caps at 12 scalar slots, 96 expression roots and depth 8 in
+each graph. No arbitrary calls, mutations, loops, traps, host effects or
+exotic values are lowered into the detached frame. Existing source outside
+this boundary stays on the prior VM route before any offer.
 
-The exact frame is not a generic typed scheduler API or continuation with
-arbitrary loads, branches, methods, typed structures, native stack transforms,
-or a public C/Embed/PE ABI. Native non-adjacent typed lowering remains out of
-scope. No runtime or build result is claimed here.
+It uses the same fresh-source loader and eligibility checks and transfers only
+the original scope, validated offer reservation and bounded one-worker pool.
+It drops the whole VM before offering work. The process root still waits
+synchronously, and the worker does not wait for the root continuation. On
+worker failure/cancellation or admission refusal the suffix never executes;
+error close and physical join retain the existing scoped rules. There is no
+post-admission replay or fallback, generic task representation, archive
+widening, native stack transform or external ABI change.
 
-The authored stock route test is ignored unless explicitly selected with
-WANG_TEST_TYPED_SCALAR_ROOT pointing to a separately provisioned empty local
-runner-owned directory. It creates exactly one source smaller than 1 KiB at a
-time using CREATE_NEW and current-handle delete-on-close, checks through the
-actual stock source packet, then checks the directory is empty before execution.
-Convenience source packets and the checked cold archive route do not enable this
-new frame.
+The one ignored stock proof uses WANG_TEST_TYPED_SCALAR_ROOT, a separately
+provisioned, local empty non-reparse runner directory with no ancestor
+wang.toml, and an exclusively created delete-on-close source <1 KiB at a time.
+It covers wrapping, ordinary fallback, worker failure and live/dead slot
+partitioning with a checked branch and suffix store. Its scoped test-only
+counter watches the actual stock dispatch after the original VM drops.
+No test or execution claim is made from these source changes.
