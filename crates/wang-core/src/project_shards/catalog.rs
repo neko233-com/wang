@@ -157,28 +157,43 @@ impl CatalogPage {
         dst: &mut [u8],
         source: &mut S,
     ) -> io::Result<()> {
+        let offset = self.checked_asset_offset(id, relative, buffer_len(dst)?)?;
+        let mut source = OrdinalSource {
+            source,
+            first: self.first_shard,
+        };
+        ShardIndex::new(&self.spans)?.read_exact_at(&mut source, offset, dst)
+    }
+
+    /// Resolve a range in the writer's one-shard page layout without a payload callback.
+    fn single_shard_range(&self, id: AssetId, relative: u64, length: u64) -> io::Result<Option<(usize, u64)>> {
+        let offset = self.checked_asset_offset(id, relative, length)?;
+        if length == 0 {
+            return Ok(None);
+        }
+        if self.spans.len() != 1 {
+            return Err(bad_page("resource stream requires one shard per selected page"));
+        }
+        Ok(Some((self.first_shard, offset)))
+    }
+
+    fn checked_asset_offset(&self, id: AssetId, relative: u64, length: u64) -> io::Result<u64> {
         let slot = self
             .assets
             .binary_search_by_key(&id, |asset| asset.id)
             .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "unknown resource asset ID"))?;
         let asset = &self.assets[slot];
         let end = relative
-            .checked_add(buffer_len(dst)?)
+            .checked_add(length)
             .ok_or_else(|| invalid_range("resource asset read end overflows"))?;
         if end > asset.len {
             return Err(invalid_range(
                 "resource read range is outside the indexed asset",
             ));
         }
-        let offset = asset
-            .start
+        asset.start
             .checked_add(relative)
-            .ok_or_else(|| invalid_range("resource read offset overflows"))?;
-        let mut source = OrdinalSource {
-            source,
-            first: self.first_shard,
-        };
-        ShardIndex::new(&self.spans)?.read_exact_at(&mut source, offset, dst)
+            .ok_or_else(|| invalid_range("resource read offset overflows"))
     }
 }
 
