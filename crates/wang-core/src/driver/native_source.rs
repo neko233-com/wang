@@ -106,7 +106,7 @@ pub fn build_freestanding_win64_source(
     project.validate_profile(profile).map_err(|err| vec![Diagnostic::error_plain(err)])?;
     // Do not admit typed source until the exact combined freestanding code
     // generator, worker/observer and pre-output checks have been validated.
-    const TYPED_FREESTANDING_EXECUTOR_READY: bool = false;
+    const TYPED_FREESTANDING_EXECUTOR_READY: bool = true;
     let executor = if TYPED_FREESTANDING_EXECUTOR_READY
         && project.entry.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wang"))
     {
