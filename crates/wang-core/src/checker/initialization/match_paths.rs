@@ -1,9 +1,10 @@
 //! Possible subjects for the cold initializer dependency scan. This is
 //! separate from type checking and exhaustiveness: all arms were checked.
 
-use super::{known_bool, CheckedProject, Res};
-use crate::{ast::{Expr, ExprKind, MatchPattern, UnOp}, checker::settle_literal,
+use super::{CheckedProject, Res};
+use crate::{ast::{BinOp, Expr, ExprKind, MatchPattern, UnOp}, checker::settle_literal,
     ir::{Inputs, Integer}, types::Type};
+use std::cmp::Ordering;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ExactInteger {
@@ -32,7 +33,7 @@ fn possible(values: &mut [bool]) -> ArmPath<'_> {
 impl MatchPaths {
     pub(super) fn new(project: &CheckedProject, subject: &Expr) -> Self {
         if project.types.get(subject.id as usize) == Some(&Type::Bool) {
-            let truth = known_bool(subject);
+            let truth = checked_bool(project, subject);
             Self(Possibilities::Bool([truth != Some(true), truth != Some(false)]))
         } else if let Some(subject) = integer_subject(project, subject) {
             Self(Possibilities::Integer(subject, [true]))
@@ -62,6 +63,65 @@ impl MatchPaths {
             _ => ArmPath::Unproved,
         }
     }
+}
+
+/// Cold path fact only. Callers must still scan the evaluated expression
+/// for required-global reads and other effects. An unknown prefix is never
+/// skipped even when a later value would determine the final Boolean.
+pub(super) fn checked_bool(project: &CheckedProject, expr: &Expr) -> Option<bool> {
+    fn prove(project: &CheckedProject, expr: &Expr, remaining: &mut usize) -> Option<bool> {
+        *remaining = remaining.checked_sub(1)?;
+        if project.types.get(expr.id as usize) != Some(&Type::Bool) {
+            return None;
+        }
+        let resolution = project.resolutions.get(expr.id as usize)?;
+        if let (ExprKind::Bool(value), Res::None) = (&expr.kind, resolution) {
+            return Some(*value);
+        }
+        let Res::Compute { op } = resolution else { return None };
+        match op.bind(expr).ok()? {
+            Inputs::Unary(UnOp::Not, inner) => Some(!prove(project, inner, remaining)?),
+            Inputs::StopOn(stop, left, right) => {
+                let first = prove(project, left, remaining)?;
+                if first == stop { Some(stop) } else { prove(project, right, remaining) }
+            }
+            Inputs::IntegerToBoolean(width, operand) => {
+                let original = integer_subject(project, operand)?;
+                (original.width == width).then_some(original.bits != 0)
+            }
+            Inputs::Binary(bin @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+                left, right) => {
+                if matches!(bin, BinOp::Eq | BinOp::Ne)
+                    && project.types.get(left.id as usize) == Some(&Type::Bool)
+                    && project.types.get(right.id as usize) == Some(&Type::Bool)
+                {
+                    let equal = prove(project, left, remaining)? == prove(project, right, remaining)?;
+                    return Some(if bin == BinOp::Eq { equal } else { !equal });
+                }
+                let left = integer_subject(project, left)?;
+                let right = integer_subject(project, right)?;
+                if left.width != right.width { return None; }
+                let order = match left.width {
+                    Integer::Signed(_) => left.bits.cmp(&right.bits),
+                    Integer::Unsigned(_) => (left.bits as u64).cmp(&(right.bits as u64)),
+                };
+                Some(match bin {
+                    BinOp::Eq => order == Ordering::Equal,
+                    BinOp::Ne => order != Ordering::Equal,
+                    BinOp::Lt => order == Ordering::Less,
+                    BinOp::Le => order != Ordering::Greater,
+                    BinOp::Gt => order == Ordering::Greater,
+                    BinOp::Ge => order != Ordering::Less,
+                    _ => return None,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    // Fixed-depth literal operands add only a constant amount per node.
+    let mut remaining = 64;
+    prove(project, expr, &mut remaining)
 }
 
 fn integer_type(ty: &Type) -> Option<Integer> {

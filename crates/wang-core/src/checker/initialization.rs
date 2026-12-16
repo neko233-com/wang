@@ -13,7 +13,7 @@ mod match_paths;
 mod root_proof;
 use call_effects::{immutable_callbacks, CallEffect, Callback, ImmutableCallbacks, Invocation};
 use local_interfaces::{Candidates, Locals, Sites};
-use match_paths::{ArmPath, MatchPaths};
+use match_paths::{checked_bool, ArmPath, MatchPaths};
 use root_proof::RootProof;
 
 use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, MatchPattern, Stmt, StrSeg, UnOp};
@@ -489,7 +489,7 @@ impl<'a, 'm> Scan<'a, 'm> {
                     if_false,
                 } => {
                     self.expr(condition);
-                    let truth = known_bool(condition);
+                    let truth = checked_bool(self.project, condition);
                     let true_next = truth != Some(false) && self.body(if_true);
                     let false_next =
                         truth != Some(true) && if_false.as_ref().is_none_or(|body| self.body(body));
@@ -501,7 +501,7 @@ impl<'a, 'm> Scan<'a, 'm> {
                     condition, body, ..
                 } => {
                     self.expr(condition);
-                    let truth = known_bool(condition);
+                    let truth = checked_bool(self.project, condition);
                     if truth != Some(false) {
                         self.body(body);
                         if truth == Some(true) && starts_with_return(body) {
@@ -838,7 +838,7 @@ impl<'a, 'm> Scan<'a, 'm> {
             if self.project.types.get(subject.id as usize) != Some(&Type::Bool) {
                 return None;
             }
-            let mut paths = Some(match known_bool(subject) {
+            let mut paths = Some(match checked_bool(self.project, subject) {
                 Some(false) => [true, false],
                 Some(true) => [false, true],
                 None => [true, true],
@@ -851,7 +851,7 @@ impl<'a, 'm> Scan<'a, 'm> {
                 if !entered.iter().any(|path| *path) {
                     continue;
                 }
-                let guard = arm.guard.as_ref().map_or(Some(true), known_bool);
+                let guard = arm.guard.as_ref().map_or(Some(true), |guard| checked_bool(self.project, guard));
                 if guard == Some(false) {
                     continue;
                 }
@@ -941,7 +941,7 @@ impl<'a, 'm> Scan<'a, 'm> {
             ExprKind::Binary { op, left, right } => {
                 self.expr(left);
                 if !matches!(
-                    (op, known_bool(left)),
+                    (op, checked_bool(self.project, left)),
                     (BinOp::And, Some(false)) | (BinOp::Or, Some(true))
                 ) {
                     self.expr(right);
@@ -977,7 +977,7 @@ impl<'a, 'm> Scan<'a, 'm> {
                     arm.pattern.visit(&mut |expr| self.expr(expr));
                     let guard = if let Some(guard) = &arm.guard {
                         self.expr(guard);
-                        known_bool(guard)
+                        checked_bool(self.project, guard)
                     } else {
                         Some(true)
                     };
