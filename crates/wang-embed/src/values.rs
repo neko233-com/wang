@@ -12,7 +12,8 @@ use crate::abi::{sized_input_fits, WangStatus, WangValue, WangValueKind};
 // the original static type. Inspect only the value crossing this boundary.
 pub(crate) fn runtime_resource(value: &Value) -> bool {
     // A borrowed object whose identity is unavailable cannot be exported.
-    matches!(value, Value::Obj(obj) if obj.try_borrow().map_or(true, |o| o.is_runtime_resource()))
+    value.is_managed_task() ||
+        matches!(value, Value::Obj(obj) if obj.try_borrow().map_or(true, |o| o.is_runtime_resource()))
 }
 
 pub(crate) fn resource_type(ty: &Type) -> bool {
@@ -76,14 +77,9 @@ pub(crate) fn borrowed_value(value: &Value) -> WangValue {
         Value::Bytes(_) | Value::MemView(_) | Value::Ptr(_) => {
             out.kind = WangValueKind::Unsupported as i32
         }
-        Value::Rc(_)
-        | Value::RcFromArc(_)
-        | Value::WeakRc(_)
-        | Value::Arc(_)
-        | Value::WeakArc(_)
-        | Value::Arena(_)
-        | Value::ArenaRef(_)
-        | Value::PayloadEnum(..) => out.kind = WangValueKind::Unsupported as i32,
+        // Core feature unification may add opaque Rust-only carriers.
+        // Never reinterpret an unrecognized value as an ABI handle.
+        _ => out.kind = WangValueKind::Unsupported as i32,
     }
     out
 }

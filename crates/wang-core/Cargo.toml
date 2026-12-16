@@ -10,6 +10,8 @@ description = "Compiler, type checker and interpreter for the Wang language"
 [features]
 # Internal, non-default; all implementation is also restricted to Win64 MSVC.
 private-win64-deadline-fixture = []
+# Nondefault, source-only VM carrier; never selects a native, wire or hosted route.
+private-win64-managed-task-vm = []
 
 [dependencies]
 serde.workspace = true

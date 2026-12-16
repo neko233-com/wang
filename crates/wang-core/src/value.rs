@@ -292,6 +292,9 @@ pub enum Value {
     Set(Rc<RefCell<Vec<Value>>>),
     Queue(Rc<RefCell<std::collections::VecDeque<Value>>>),
     Obj(Rc<RefCell<Obj>>),
+    #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[doc(hidden)]
+    ManagedTask(crate::builtins::managed_task::Observer),
     Fn(Rc<FnValue>),
     /// Owned mutable byte buffer (`byte[]`).
     Bytes(Rc<RefCell<Vec<u8>>>),
@@ -450,6 +453,8 @@ impl Value {
             Value::Set(_) => "set".to_string(),
             Value::Queue(_) => "queue".to_string(),
             Value::Obj(obj) => obj.borrow().name.clone(),
+            #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Value::ManagedTask(_) => "Task".to_string(),
             Value::Fn(_) => "fn".to_string(),
             Value::Bytes(_) => "byte[]".to_string(),
             Value::MemView(_) => "memview".to_string(),
@@ -521,6 +526,8 @@ impl Value {
                     .collect();
                 format!("{} {{ {} }}", obj.name, inner.join(", "))
             }
+            #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Value::ManagedTask(_) => "<Task>".to_string(),
             Value::Fn(f) => format!("<fn {}>", f.name),
             Value::Bytes(b) => crate::ir::BufferText::Bytes.render(&b.borrow()),
             Value::MemView(v) => {
@@ -579,6 +586,17 @@ impl Value {
             Value::Float(v) => Some(*v),
             _ => None,
         }
+    }
+
+    /// True only for the opaque source-only observer, never a legacy object.
+    /// No external ABI may convert this value to an object or a scalar handle.
+    #[doc(hidden)]
+    pub fn is_managed_task(&self) -> bool {
+        #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if matches!(self, Value::ManagedTask(_)) {
+            return true;
+        }
+        false
     }
 
     pub fn is_truthy_number(&self) -> Option<f64> {
@@ -808,6 +826,8 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
                     .zip(b.iter())
                     .all(|(x, y)| equal_depth(x, y, depth + 1))
         }
+        #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        (Value::ManagedTask(a), Value::ManagedTask(b)) => a.same(b),
         (Value::Obj(a), Value::Obj(b)) => {
             if Rc::ptr_eq(a, b) {
                 return true;

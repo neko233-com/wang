@@ -63,11 +63,15 @@ impl ErrorOwner<'_> {
         let timer = match self.timer {
             Some(proof) => proof,
             None => {
-                let service = scheduler.timers.get().ok_or(Debt::State)?;
-                let proof = match service.try_retire_ordinary_error() {
-                    Ok(proof) => proof,
-                    Err(ReactorRetireError::Active) => return Ok(None),
-                    Err(error) => return Err(Debt::Physical(error)),
+                let proof = if let Some(service) = scheduler.timers.get() {
+                    match service.try_retire_ordinary_error() {
+                        Ok(proof) => proof,
+                        Err(ReactorRetireError::Active) => return Ok(None),
+                        Err(error) => return Err(Debt::Physical(error)),
+                    }
+                } else {
+                    // The source-only managed carrier admits no timer.
+                    ReactorRetirement::NeverStarted
                 };
                 self.timer = Some(proof);
                 proof

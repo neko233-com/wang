@@ -31,6 +31,9 @@ type R<T> = Result<T, RuntimeError>;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_receive;
+#[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[doc(hidden)]
+pub mod managed_task;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_observer;
 #[cfg(windows)]
@@ -872,9 +875,19 @@ pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadComplet
 fn task_finish_with(
     id: i64,
     value: Option<TaskValue>,
+    before_publish: impl FnMut(bool, &mut TaskState),
+) {
+    task_finish_slot(Some(id), task_record(id), value, before_publish);
+}
+
+fn task_finish_slot(
+    indexed: Option<i64>,
+    mut task: Option<Arc<TaskSlot>>,
+    value: Option<TaskValue>,
     mut before_publish: impl FnMut(bool, &mut TaskState),
 ) {
-    let mut task = task_record(id);
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    let _ = indexed;
     let mut child = None;
     #[cfg(not(target_arch = "wasm32"))]
     let mut ordinary_acks = Vec::new();
@@ -939,7 +952,7 @@ fn task_finish_with(
             // needed after terminal publication and the normal waiter pass.
             // Finalize the record before acknowledging terminal ownership
             // and before the worker/queue-refusal path drops pending/body.
-            retire_producer_slot(id, &slot);
+            if let Some(id) = indexed { retire_producer_slot(id, &slot); }
         }
         #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if slot.private_observer.is_some() {
@@ -1442,6 +1455,10 @@ fn task_is_failed(id: i64) -> bool {
 
 fn task_cancel(id: i64) -> bool {
     let Some(slot) = observed_task_record(id) else { return false };
+    task_cancel_slot(&slot)
+}
+
+fn task_cancel_slot(slot: &TaskSlot) -> bool {
     let state = slot.state.lock().expect("task state poisoned");
     let accepted = state.active_cancel.as_ref().is_some_and(|cancel| {
         !cancel.is_cancelled() && !cancel.requested.swap(true, Ordering::SeqCst)
@@ -1458,6 +1475,10 @@ fn task_cancel(id: i64) -> bool {
 
 fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<bool> {
     let slot = task_slot(id, module, span)?;
+    task_join_slot(vm, &slot, module, span)
+}
+
+fn task_join_slot<H: Host>(vm: &mut Vm<H>, slot: &TaskSlot, module: usize, span: Span) -> R<bool> {
     vm.check_cancelled(module, span)?;
     if slot.active_cancellation().is_some_and(|cancel| vm.join_would_cycle(&cancel)) {
         return Ok(false);
@@ -1540,6 +1561,15 @@ pub(crate) fn call_task_method<H: Host>(
     module: usize,
     span: Span,
 ) -> R<Value> {
+    #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if let Value::ManagedTask(observer) = receiver {
+        return observer.method(vm, name, module, span);
+    }
+    #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if vm.in_managed_task_scope() {
+        return Err(err(module, span, "unproved Task carrier in managed source")
+            .with_code("E_TASK_CARRIER_UNPROVEN"));
+    }
     let id = handle_id(receiver, "Task")
         .ok_or_else(|| err(module, span, "expected a Task receiver"))?;
     match name {
@@ -3733,6 +3763,14 @@ pub fn call_method<H: Host>(
         Value::Set(set) => call_set_method(name, set, args, module, span),
         Value::Queue(queue) => call_queue_method(name, queue, args, module, span),
         Value::Json(json) => call_json_method(vm, name, json, args, module, span),
+        #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        Value::ManagedTask(observer) => {
+            if !args.is_empty() {
+                return Err(err(module, span, "managed Task method expects no arguments")
+                    .with_code("E_TASK_CARRIER_UNPROVEN"));
+            }
+            observer.method(vm, name, module, span)
+        }
         Value::Obj(object) => {
             let kind = object.borrow().name.clone();
             match kind.as_str() {

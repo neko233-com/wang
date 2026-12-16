@@ -21,6 +21,8 @@ mod owned_sleep;
 #[cfg(test)]
 mod payload_copy_tests;
 mod root_cli_bridge;
+#[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod managed_task;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod typed_task;
 mod archive_policy;
@@ -180,6 +182,8 @@ pub(crate) enum SendValue {
     /// identity lives in a process-wide registry; only the numeric id crosses
     /// the thread boundary.
     Handle { name: String, id: i64 },
+    #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ManagedTask(crate::builtins::managed_task::Observer),
     /// Cross-thread strong reference (`arc<T>`). The `Arc` itself is
     /// `Send + Sync`; the inner payload is the Send-safe [`Shared`] subset.
     Arc(std::sync::Arc<std::sync::Mutex<crate::value::Shared>>),
@@ -269,6 +273,8 @@ impl PayloadCopy {
                     object.name
                 ));
             }
+            #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Value::ManagedTask(_) => return Err("managed Task requires a checked ordinary worker argument".into()),
             Value::Arc(inner) => SendValue::Arc(inner.clone()),
             other => {
                 return Err(format!(
@@ -300,6 +306,8 @@ impl SendValue {
                 name,
                 fields: vec![("id".to_string(), Value::Int(id))],
             }),
+            #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            SendValue::ManagedTask(observer) => Value::ManagedTask(observer),
             SendValue::Arc(inner) => Value::Arc(inner),
         }
     }
@@ -585,7 +593,12 @@ pub struct Vm<H: Host> {
     cancel_flag: Option<Arc<TaskCancellation>>,
     current_task: Option<i64>,
     fallible_task: bool,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    managed_task_scope: Option<Arc<crate::builtins::managed_task::Scope>>,
+    #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    managed_task_plan: Option<managed_task::Plan>,
+    #[cfg(all(test, feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    managed_task_witness: Option<Vec<std::sync::Weak<crate::builtins::TaskSlot>>>,    #[cfg(not(target_arch = "wasm32"))]
     await_delivery: AwaitDelivery,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -663,6 +676,12 @@ impl<H: Host> Vm<H> {
             cancel_flag: None,
             current_task: None,
             fallible_task: false,
+            #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            managed_task_scope: None,
+            #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            managed_task_plan: None,
+            #[cfg(all(test, feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            managed_task_witness: None,
             #[cfg(not(target_arch = "wasm32"))]
             await_delivery: AwaitDelivery::Ordinary,
             rng_state: seed.get(),
@@ -3378,6 +3397,12 @@ impl<H: Host> Vm<H> {
         let plan = Call::lower(expr, &resolution)
             .ok_or_else(|| RuntimeError::new(module, expr.span, "unresolved function call"))?;
         let span = expr.span;
+        #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self.managed_task_scope.is_some()
+            && matches!(plan.target, CallTarget::Builtin("Task.Launch"))
+        {
+            return self.launch_managed_task(module, scopes, expr.id, plan, span);
+        }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         let checked_join = await_call.map(|frame| frame.bind(expr, plan).ok_or_else(|| {
             RuntimeError::new(module, span, "invalid checked ordinary await call")

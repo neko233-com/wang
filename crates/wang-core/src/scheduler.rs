@@ -33,6 +33,8 @@ pub(crate) mod ordinary_join_observation;
 pub(crate) mod ordinary_receive;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_error;
+#[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod managed_task;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[allow(dead_code)] // Private staging; no checker/interpreter activation.
 pub(crate) mod typed_deadline;
@@ -170,6 +172,8 @@ impl OwnedScheduler {
 #[cfg(not(target_arch = "wasm32"))]
 enum Work {
     Ordinary(Job),
+    #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    Managed(Box<managed_task::Job>),
     Resumed(Box<ResumeJob>, ResumeDelivery),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     OrdinaryJoin(Box<ordinary_join::OrdinaryJoinJob>, crate::builtins::ResumeJoin),
@@ -878,6 +882,8 @@ impl Scheduler {
     fn try_enqueue(&self, job: Work) -> bool {
         let observation = match &job {
             Work::Ordinary(job) => job.ordinary.as_ref().map(|body| body.observe_queue()),
+            #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::Managed(job) => Some(job.observe_queue()),
             _ => None,
         };
         let rejected = {
@@ -896,6 +902,8 @@ impl Scheduler {
             return true;
         };
         match rejected {
+            #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::Managed(job) => (*job).reject(),
             Work::Resumed(frame, _) => frame.discard(true),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Work::OrdinaryJoin(frame, _) => frame.discard(true),
@@ -1032,6 +1040,11 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         };
         let job = match job {
             Work::Ordinary(job) => job,
+            #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::Managed(job) => {
+                (*job).execute();
+                continue;
+            }
             Work::Resumed(frame, value) => {
                 frame.execute(value, index);
                 continue;
