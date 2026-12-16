@@ -192,9 +192,9 @@ impl OwnedArchiveInput {
         }
     }
 
-    fn install(self, vm: &mut Vm<StdHost>) -> Result<(), LoadFailure> {
+    fn install<H: wang_core::host::Host>(self, vm: &mut Vm<H>) -> Result<(), LoadFailure> {
         match self {
-            Self::Once(package) => vm.load_for_owned_archive(package.program),
+            Self::Once(package) => vm.load_owned_archive_package(package),
             Self::Watched(archive) => vm.load_owned_observed_archive(archive),
         }
     }
@@ -212,8 +212,9 @@ fn open_owned_initial(path: &Path, watch: bool) -> Result<(OwnedArchiveInput, Op
 
 /// Run a caller-trusted local native-plugin archive on this owning thread.
 /// Cold initializers cannot launch Wang workers in this role; put such
-/// launches in main. A watched image equal to the committed archive does
-/// not restart the live root. On normal completion, owned workers are joined. This
+/// launches in main. The checked image's capability ceiling can narrow but
+/// cannot widen through a replacement. A watched image equal to the committed
+/// archive does not restart the live root. On normal completion, owned workers are joined. This
 /// can wait for accepted finite work and does not certify TCP, FFI, host
 /// callback or caller TLS shutdown, or authorize unloading a DLL.
 #[cfg(not(target_arch = "wasm32"))]
