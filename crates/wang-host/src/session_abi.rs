@@ -43,11 +43,20 @@ thread_local! {
 fn call(operation: impl FnOnce() -> Result<i32, i32>) -> i32 {
     match catch_unwind(AssertUnwindSafe(operation)) {
         Ok(Ok(status)) | Ok(Err(status)) => status,
-        // Do not run arbitrary panic payload destructors at the C boundary.
         Err(payload) => {
-            std::mem::forget(payload);
+            dispose_panic(payload);
             INTERNAL
         }
+    }
+}
+
+// Retire ordinary unwind payloads outside every registry borrow. A payload
+// can have a user-defined destructor; if that destructor panics too, abort
+// before ever dropping the second payload or unwinding across C.
+fn dispose_panic(payload: Box<dyn std::any::Any + Send>) {
+    match catch_unwind(AssertUnwindSafe(move || drop(payload))) {
+        Ok(()) => {}
+        Err(_destructor_panic) => std::process::abort(),
     }
 }
 
@@ -107,7 +116,7 @@ fn with_session<T>(token: u64, operation: impl FnOnce(&mut Session) -> Result<T,
         }
         Err(payload) => {
             replace_busy(token, Slot::Poisoned)?;
-            std::mem::forget(payload);
+            dispose_panic(payload);
             drop(session);
             Err(INTERNAL)
         }
@@ -157,7 +166,7 @@ pub unsafe extern "C" fn wang_host_session_create(
             }
             Err(payload) => {
                 release_reservation(token);
-                std::mem::forget(payload);
+                dispose_panic(payload);
                 Err(INTERNAL)
             }
         }

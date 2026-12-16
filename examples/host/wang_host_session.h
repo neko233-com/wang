@@ -13,7 +13,8 @@
 extern "C" {
 #endif
 
-/* Nonzero ID, not an address. Use and drop only on its creating thread. */
+/* Nonzero ID, not an address. Use and drop only on its creating thread
+   and in the same loaded host library instance. Never reuse after unload. */
 typedef uint64_t wang_host_session;
 
 enum {
@@ -33,8 +34,9 @@ enum {
    wang_host_abi_version and the old path-based exports are unchanged. */
 uint32_t wang_host_session_abi_version(void);
 
-/* Up to 16 live handles on each owner thread; at most 64 MiB per archive and
-   256 UTF-8 bytes per nonempty entry name. Inputs are exact, not terminated
+/* Per owner thread, up to 16 live/reserved handles; per input span, at most
+   64 MiB per archive and 256 UTF-8 bytes per nonempty entry name. These are
+   not a process-wide session or VM-memory cap. Inputs are exact, not terminated
    strings. Caller owns readable stable buffers through the call; output is
    writable, aligned and does not overlap inputs. The host copies input and
    keeps no foreign buffer. Output is written only on OK.
@@ -48,7 +50,9 @@ int32_t wang_host_session_create(
 int32_t wang_host_session_tick(wang_host_session session, int32_t *out_value);
 
 /* Only between ticks. REJECTED preserves the installed generation/state.
-   On an internal unwind the token is poisoned; only drop remains valid.
+   When the Rust profile supports unwind, a caught live-operation panic
+   poisons the token; only drop remains valid. A panic while disposing of
+   the caught payload aborts. Release uses panic=abort.
    A COMMITTED update is installed, not just enqueued. */
 int32_t wang_host_session_apply(
     wang_host_session session, const uint8_t *archive, size_t archive_len);
