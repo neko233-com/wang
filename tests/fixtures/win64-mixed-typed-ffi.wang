@@ -1,0 +1,16 @@
+// The Rust fixture binds this token once to an exact owned absolute DLL path.
+extern "__WANG_TEST_OWNED_FFI_DLL__" {
+    fn wang_ffi_probe_mix(a: int8, b: float32, c: uint16, d: float64,
+        e: uint64, f: int32, g: float32, h: int16) -> uint32;
+    fn wang_ffi_probe_return_i8() -> int8;
+    fn wang_ffi_probe_return_f32() -> float32;
+}
+
+fn main() {
+    let mask = wang_ffi_probe_mix(int8(-101), float32(1.25), uint16(53190), float64(-7.5),
+        uint64(4328719365), int32(-777777), float32(-3.125), int16(-27129));
+    Assert(uint64(mask) == uint64(2781020415));
+    Assert(int64(wang_ffi_probe_return_i8()) == -117);
+    Assert(float64(wang_ffi_probe_return_f32()) == -3.25);
+    Io.Println("win64 mixed-width ffi: 8 slots, signed/float returns");
+}
