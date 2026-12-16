@@ -632,3 +632,50 @@ fn qualified_forwarding_refuses_misbound_slots_mixed_domains_and_cycles() {
     }
     rejects(&format!("{decls} fn main() {{ {calls} route(true); }}"), "E_GENERIC_BUDGET");
 }
+
+#[test]
+fn certified_generic_literal_branches_prove_return_without_erasure() {
+    let source = r#"
+fn pick<T>(value: T) -> T {
+    { if (true) { return value; } }
+}
+@Specialize fn marked<T>(value: T) -> T {
+    if (false) {} else { return value; }
+}
+class Selector {
+    unused: int32;
+    fn Read<T,U>(other: U, value: T) -> T {
+        if (false) {} else { return value; }
+    }
+}
+fn main() {
+    let selector = new Selector { unused: 0 };
+    Io.Println(pick(31));
+    Io.Println(marked(false));
+    Io.Println(selector.Read(1, true));
+}
+"#;
+    let project = check(source).unwrap();
+    for (key, slots) in [
+        ("m0::pick", vec![Type::Int(IntTy::I32)]),
+        ("m0::marked", vec![Type::Bool]),
+        ("m0::Selector::Read", vec![Type::Bool, Type::Int(IntTy::I32)]),
+    ] {
+        assert!(project.functions.values().any(|f| f.generic_instance.as_ref()
+            .is_some_and(|origin| origin.template == key && origin.concrete_types == slots)));
+    }
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "31\nfalse\ntrue\n");
+
+    for declaration in [
+        "fn pick<T>(yes: bool, value: T) -> T { if (yes) { return value; } }",
+        "fn pick<T>(value: T) -> T { if (false) { return value; } }",
+        "class C { yes: bool; fn Read<T>(value: T) -> T { if (self.yes) { return value; } } }",
+    ] {
+        rejects(&format!("{declaration} fn main() {{}}"), "E_GENERIC_DECL");
+    }
+    rejects("fn pick<T,U>(a:T,b:U)->T { if (true) { return a; } else { return b; } }
+        fn main() { pick(1,2); }", "E_GENERIC_SLOT");
+}

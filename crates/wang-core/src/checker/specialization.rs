@@ -391,6 +391,47 @@ fn body_is_closed(
     })
 }
 
+// A template certificate still validates every branch, including dead ones.
+// This separate shape check determines only whether the function can fall
+// through. After ordinary checking, only a resolved exact Bool literal
+// (never a fixed parameter, receiver field or generic value) can pick a side.
+fn literal_branches_return(
+    body: &Block, depth: usize, budget: &mut usize,
+    literal: &impl Fn(&Expr) -> Option<bool>,
+) -> bool {
+    if depth >= TEMPLATE_DEPTH {
+        return false;
+    }
+    for stmt in &body.stmts {
+        let Some(remaining) = budget.checked_sub(1) else { return false };
+        *budget = remaining;
+        let returns = match stmt {
+            Stmt::Return { value: Some(_), .. } => true,
+            Stmt::Block(inner) => literal_branches_return(inner, depth + 1, budget, literal),
+            Stmt::If { cond, then_block, else_block, .. } => {
+                let known = literal(cond);
+                let yes = known == Some(false)
+                    || literal_branches_return(then_block, depth + 1, budget, literal);
+                yes && (known == Some(true) || else_block.as_ref().is_some_and(|other| {
+                    literal_branches_return(other, depth + 1, budget, literal)
+                }))
+            }
+            _ => return false,
+        };
+        if returns {
+            return true;
+        }
+    }
+    false
+}
+
+fn bool_literal(cond: &Expr) -> Option<bool> {
+    match cond.kind {
+        ExprKind::Bool(value) => Some(value),
+        _ => None,
+    }
+}
+
 // Each template can certify at most one outgoing edge. Prove every path
 // before any concrete function body can request a downstream instance.
 fn composition_problem<'a>(
@@ -417,6 +458,26 @@ fn composition_problem<'a>(
 }
 
 impl Checker {
+    pub(super) fn specialized_literal_returns(&self, function: &FnDef, body: &Block) -> bool {
+        let origin = function.generic_instance.as_ref().map_or(function.key.as_str(), |instance| {
+            instance.template.as_str()
+        });
+        if !self.scalar_specialization.is_verified(origin) {
+            return false;
+        }
+        let mut budget = TEMPLATE_STATEMENTS;
+        literal_branches_return(body, 0, &mut budget, &|cond| {
+            let at = cond.id as usize;
+            if self.types.get(at) == Some(&Type::Bool)
+                && matches!(self.resolutions.get(at), Some(Res::None))
+            {
+                bool_literal(cond)
+            } else {
+                None
+            }
+        })
+    }
+
     pub(super) fn resolve_free_signature_type(
         &mut self,
         tr: &TypeRef,
@@ -485,8 +546,13 @@ impl Checker {
                 graph.insert(f.key.clone(), None);
                 proven_slots.insert(f.key.clone(), slots);
             } else if f.body.as_ref().is_some_and(|body| {
-                super::block_returns(body)
-                    && body_is_closed(self, f, owner, &slots, body, 0, &mut budget, &mut proof)
+                body_is_closed(self, f, owner, &slots, body, 0, &mut budget, &mut proof)
+                    && (super::block_returns(body) || {
+                        // Source prequalification only. The body checker again
+                        // demands resolved Bool and the same checked certificate.
+                        let mut return_budget = TEMPLATE_STATEMENTS;
+                        literal_branches_return(body, 0, &mut return_budget, &bool_literal)
+                    })
             }) {
                 graph.insert(f.key.clone(), proof.forwarded);
                 proven_slots.insert(f.key.clone(), slots);

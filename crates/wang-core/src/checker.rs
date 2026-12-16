@@ -2005,6 +2005,7 @@ impl Checker {
             if f.ret != Type::Void
                 && !block_returns(body)
                 && !(plain_free && definite_return::proven(body))
+                && !self.specialized_literal_returns(f, body)
             {
                 self.error(
                     f.module,
