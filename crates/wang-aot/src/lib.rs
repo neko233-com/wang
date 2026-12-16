@@ -53,6 +53,8 @@ mod class_equality_tests;
 mod native_case_tests;
 #[cfg(test)]
 mod integer_bool_tests;
+#[cfg(test)]
+mod float64_cast_tests;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod fallible_inline_result_tests;
 mod logging;
@@ -85,6 +87,7 @@ mod linq;
 const RUNTIME_C: &str = include_str!("runtime.c");
 const RUNTIME_TYPES_C: &str = include_str!("runtime_types.c");
 const ANY_BOOL_ERROR: &str = "E_NATIVE_ANY_BOOL: Boolean erasure requires a tagged value; keep a concrete bool or use the VM";
+const ANY_FLOAT64_ERROR: &str = "E_NATIVE_ANY_F64: Float64 casts across any require a tagged value; keep a concrete float64 or use the VM";
 const ANY_STRING_ERROR: &str = "E_NATIVE_ANY_STRING: cannot cast `any` to `string` without literal provenance; keep a concrete string or use the VM";
 const ANY_CLASS_ERROR: &str = "E_NATIVE_ANY_CLASS: cannot cast `any` to a class or interface without matching constructor provenance; keep a typed reference or use the VM";
 
@@ -3001,6 +3004,11 @@ impl<'a> AotCompiler<'a> {
                     if value_ty == Type::Bool && ret == Some(types::I64) {
                         return Err(ANY_BOOL_ERROR.into());
                     }
+                    if value_ty == Type::Float(wang_core::types::FloatTy::F64)
+                        && ret == Some(types::I64)
+                    {
+                        return Err(ANY_FLOAT64_ERROR.into());
+                    }
                     let raw = match self.program.const_eval_return(value.id) {
                         Some(folded) => Self::lower_const_scalar(builder, folded),
                         None => self.expr(builder, state, value)?,
@@ -3308,9 +3316,15 @@ impl<'a> AotCompiler<'a> {
                         builder.ins().fpromote(types::F64, rounded)
                     }
                     Inputs::Cast(inner) => {
-                        let value = self.expr(builder, state, inner)?;
                         let from = self.expr_type(inner.id)?;
-                        self.cast(builder, state, expr, value, &from, &op.integer.map_or(ty, |i| i.ty()))?
+                        let target = op.result_type(ty.clone());
+                        if op.is_float64_cast() && (ty != target || matches!(from, Type::Any)) {
+                            // Native erased words cannot perform the VM's
+                            // Float64 assertion or carry a dynamically tagged result.
+                            return Err(ANY_FLOAT64_ERROR.into());
+                        }
+                        let value = self.expr(builder, state, inner)?;
+                        self.cast(builder, state, expr, value, &from, &target)?
                     }
                 };
                 Ok(Self::wrap_integer(builder, value, op.integer))
