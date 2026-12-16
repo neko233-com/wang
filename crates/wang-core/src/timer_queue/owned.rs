@@ -58,9 +58,27 @@ impl<T: DeadlineTicket> TimerAdmission<T> {
         };
         queue.register_locked(state, at, ticket)
     }
+
+    /// Flags are published before this call. A live weak admission cannot
+    /// bypass the timer gate, even if registration and cancellation race.
+    pub(crate) fn cancellation_changed(&self) -> bool {
+        let Some(queue) = self.0.upgrade() else {
+            return false;
+        };
+        let Ok(_state) = queue.state.lock() else {
+            return false;
+        };
+        queue.changed.notify_all();
+        true
+    }
 }
 
 impl<T: DeadlineTicket> OwnedTimer<T> {
+    #[cfg(test)]
+    pub(crate) fn probe_retirement(&self) -> super::RetirementProbe {
+        self.queue.probe_retirement()
+    }
+
     pub(crate) fn new() -> (Self, TimerAdmission<T>) {
         let queue = TimerQueue::new_with_admission(Admission::OwnedUnused);
         let admission = TimerAdmission(Arc::downgrade(&queue));
