@@ -209,6 +209,38 @@ fn bad_page(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+pub(super) use root::encode_pack_root;
+
+/// The writer emits at most one contiguous physical shard per page. Asset
+/// offsets are absolute in this snapshot and checked against its prefix sum.
+pub(super) fn encode_pack_catalog(
+    namespace: &str,
+    base: u64,
+    ordinal: u32,
+    shard_len: u64,
+    rows: impl ExactSizeIterator<Item = (AssetId, u64, u64)>,
+) -> io::Result<Vec<u8>> {
+    let namespace_len = u8::try_from(namespace.len()).map_err(|_| bad_page("oversized resource namespace"))?;
+    let asset_count = rows.len();
+    if shard_len == 0 || asset_count == 0 || asset_count > MAX_ASSETS {
+        return Err(bad_page("invalid output resource page counts"));
+    }
+    let mut page = MAGIC.to_vec();
+    page.push(namespace_len);
+    page.extend_from_slice(namespace.as_bytes());
+    page.extend_from_slice(&base.to_le_bytes());
+    page.extend_from_slice(&ordinal.to_le_bytes());
+    page.extend_from_slice(&1u16.to_le_bytes());
+    page.extend_from_slice(&(asset_count as u16).to_le_bytes());
+    page.extend_from_slice(&shard_len.to_le_bytes());
+    for (id, start, len) in rows {
+        page.extend_from_slice(&id);
+        page.extend_from_slice(&start.to_le_bytes());
+        page.extend_from_slice(&len.to_le_bytes());
+    }
+    Ok(page)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
