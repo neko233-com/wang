@@ -91,7 +91,7 @@ pub use typed_scalar_continuation::{
 pub(crate) use task_result::CheckedTypedHelperCall;
 pub use task_result::{CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskCapture, TypedTaskKind, TypedTaskValueLayout};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub(crate) use task_result::CheckedTypedDeadline;
+pub(crate) use task_result::{CheckedTypedDeadline, STOCK_TYPED_TEXT_BYTES};
 #[doc(hidden)]
 pub use task_result::leaf as typed_task_leaf;
 pub(crate) use task_result::{

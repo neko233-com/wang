@@ -3,7 +3,7 @@
 use super::*;
 use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
 use crate::ir::{CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind};
-use crate::scheduler::{OwnedScheduler, SchedulerBinding};
+use crate::scheduler::{OwnedScheduler, OwnedTypedText, SchedulerBinding};
 use std::time::{Duration, Instant};
 use super::root_cli_bridge::checked_deadline::CloseOwner;
 
@@ -37,22 +37,22 @@ enum HelperPhase { Ready, Active, Spent }
 
 #[cfg(test)]
 thread_local! {
-    static SERIAL_OFFERS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static SCOPED_OFFERS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
-pub(super) fn with_serial_offer_witness<T>(run: impl FnOnce() -> T) -> (T, usize) {
+pub(super) fn with_scoped_offer_witness<T>(run: impl FnOnce() -> T) -> (T, usize) {
     struct Clear;
     impl Drop for Clear {
-        fn drop(&mut self) { SERIAL_OFFERS.with(|witness| witness.set(None)); }
+        fn drop(&mut self) { SCOPED_OFFERS.with(|witness| witness.set(None)); }
     }
-    SERIAL_OFFERS.with(|witness| {
+    SCOPED_OFFERS.with(|witness| {
         assert!(witness.get().is_none());
         witness.set(Some(0));
     });
     let _clear = Clear;
     let result = run();
-    let offers = SERIAL_OFFERS.with(|witness| witness.get().expect("armed serial witness"));
+    let offers = SCOPED_OFFERS.with(|witness| witness.get().expect("armed stock offer witness"));
     (result, offers)
 }
 
@@ -88,6 +88,10 @@ impl Grant {
 
     pub(super) fn has_wide_result(&self) -> bool {
         self.sites.as_ref().is_some_and(|sites| sites.wait.result.has_wide_result())
+    }
+
+    pub(super) fn has_stock_text(&self) -> bool {
+        self.sites.as_ref().is_some_and(|sites| sites.launch.result == TypedTaskKind::TextCapture)
     }
 
     pub(super) fn is_serial(&self) -> bool { self.serial }
@@ -134,7 +138,8 @@ impl Grant {
     }
 
     pub(super) fn eligible_root(program: &Arc<CheckedProject>) -> bool {
-        has_root_role() && Self::prove_root_sites(program).is_some()
+        has_root_role() && Self::prove_root_sites(program)
+            .is_some_and(|sites| sites.launch().result != TypedTaskKind::TextCapture)
     }
 
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
@@ -261,7 +266,12 @@ impl Grant {
             }
             if program.typed_task_await(init).is_some() {
                 if sites.is_some() { return None; }
-                sites = Some(CheckedTypedHandoff::checked(program, entry, launch?, init)?);
+                let launch = launch?;
+                sites = Some(if deadline {
+                    CheckedTypedHandoff::checked(program, entry, launch, init)?
+                } else {
+                    CheckedTypedHandoff::checked_stock_root(program, entry, launch, init)?
+                });
             }
         }
         let proved = sites?;
@@ -355,8 +365,19 @@ impl<H: Host> Vm<H> {
             let [_, capture] = args.as_slice() else { return Err(state()); };
             if plan.capture != capture.id { return Err(state()); }
             self.require_committed_effect(PublicationEffect::Worker, module, init.span)?;
-            let Value::Int(n) = self.eval(module, scopes, capture)? else { return Err(state()); };
-            let capture = crate::ir::TypedTaskCapture::checked(plan.result, n).ok_or_else(state)?;
+            enum Offer { Integer(crate::ir::TypedTaskCapture), Text(OwnedTypedText) }
+            let text_allowed = !grant.serial && grant.helper.is_none() && grant.deadline.is_none();
+            let value = self.eval(module, scopes, capture)?;
+            let capture = match (plan.result, value) {
+                (TypedTaskKind::TextCapture, Value::Str(text)) if text_allowed => {
+                    let owned = OwnedTypedText::copy_checked(&text)
+                        .ok_or_else(|| fail("E_TYPED_TASK_CAPTURE_LENGTH"))?;
+                    Offer::Text(owned)
+                }
+                (kind, Value::Int(n)) =>
+                    Offer::Integer(crate::ir::TypedTaskCapture::checked(kind, n).ok_or_else(state)?),
+                _ => return Err(state()),
+            };
             let reservation = self.ordinary_owner.as_ref().and_then(|o| o.reserve()).ok_or_else(admission)?;
             // One finite leaf at a time. A reached second launch uses the
             // exact original owned pool, after its first body/packet retired.
@@ -378,7 +399,7 @@ impl<H: Host> Vm<H> {
                 }
                 let close = fixture.close.as_mut().ok_or_else(state)?;
                 close.timer = Some(owner); // Keep even on a rejected enqueue.
-                let crate::ir::TypedTaskCapture::Int32(n) = capture else { return Err(state()); };
+                let Offer::Integer(crate::ir::TypedTaskCapture::Int32(n)) = capture else { return Err(state()); };
                 let (observer, accepted) = close.timer.as_ref().ok_or_else(admission)?
                     .submit_checked(queue, n, reservation).ok_or_else(admission)?;
                 if !accepted { return Err(admission()); }
@@ -387,14 +408,17 @@ impl<H: Host> Vm<H> {
             }
             use crate::builtins::typed_result::ResultWidth;
             let width = if plan.result.has_wide_result() { ResultWidth::I64 } else { ResultWidth::I32 };
-            let observer = queue.submit_typed_width(
-                program.clone(), worker.module, worker.name.clone(), capture, root_thread, width, reservation,
-            ).ok_or_else(admission)?;
+            let observer = match capture {
+                Offer::Integer(capture) => queue.submit_typed_width(
+                    program.clone(), worker.module, worker.name.clone(), capture, root_thread, width, reservation),
+                Offer::Text(capture) => queue.submit_typed_text(
+                    program.clone(), worker.module, worker.name.clone(), capture, root_thread, reservation),
+            }.ok_or_else(admission)?;
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             grant.phase = Phase::Pending(observer);
             #[cfg(test)]
-            if grant.serial {
-                SERIAL_OFFERS.with(|witness| {
+            if grant.serial || grant.has_stock_text() {
+                SCOPED_OFFERS.with(|witness| {
                     if let Some(n) = witness.get() { witness.set(Some(n + 1)); }
                 });
             }

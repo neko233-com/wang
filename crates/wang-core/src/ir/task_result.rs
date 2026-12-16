@@ -1,13 +1,16 @@
 //! Checked typed task routes. No representation in the legacy status call ABI.
 use crate::{
-    ast::{BinOp, Expr, ExprId, ExprKind, Stmt, UnOp},
+    ast::{BinOp, Expr, ExprId, ExprKind, Stmt, StrSeg, UnOp},
     checker::{CheckedProject, FnDef, Res},
     types::{IntTy, Type},
 };
 use super::{executable_body, Call, CallTarget, Code, Inputs, Integer, Statement, TaskJoinForm};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TypedTaskKind { Int32, Int64Capture, Int64 }
+pub enum TypedTaskKind { Int32, Int64Capture, Int64, TextCapture }
+
+/// UTF-8 bytes per owned stock typed text capture, not Unicode scalar count.
+pub(crate) const STOCK_TYPED_TEXT_BYTES: usize = 4096;
 
 impl TypedTaskKind {
     pub fn value_type(self) -> Type {
@@ -18,7 +21,11 @@ impl TypedTaskKind {
     pub fn task_type(self) -> Type { Type::TaskResult(Box::new(self.value_type())) }
 
     pub fn capture_type(self) -> Type {
-        Type::Int(match self { Self::Int32 => IntTy::I32, Self::Int64Capture | Self::Int64 => IntTy::I64 })
+        match self {
+            Self::Int32 => Type::Int(IntTy::I32),
+            Self::Int64Capture | Self::Int64 => Type::Int(IntTy::I64),
+            Self::TextCapture => Type::Str,
+        }
     }
 }
 
@@ -31,6 +38,7 @@ impl TypedTaskCapture {
         match kind {
             TypedTaskKind::Int32 => Some(Self::Int32(i32::try_from(bits).ok()?)),
             TypedTaskKind::Int64Capture | TypedTaskKind::Int64 => Some(Self::Int64(bits)),
+            TypedTaskKind::TextCapture => None,
         }
     }
 
@@ -70,11 +78,12 @@ pub struct TypedTaskValueLayout {
 }
 
 impl TypedTaskKind {
-    fn capture_layout(self) -> TypedTaskValueLayout {
-        match self {
+    fn capture_layout(self) -> Option<TypedTaskValueLayout> {
+        Some(match self {
             Self::Int32 => TypedTaskValueLayout { bytes: 4, alignment: 4 },
             Self::Int64Capture | Self::Int64 => TypedTaskValueLayout { bytes: 8, alignment: 8 },
-        }
+            Self::TextCapture => return None,
+        })
     }
 }
 
@@ -90,6 +99,15 @@ pub struct CheckedTypedHandoff<'p> {
 
 impl<'p> CheckedTypedHandoff<'p> {
     pub fn checked(
+        project: &'p CheckedProject, owner: &'p FnDef,
+        launch_expr: &'p Expr, await_expr: &'p Expr,
+    ) -> Option<Self> {
+        let proved = Self::checked_stock_root(project, owner, launch_expr, await_expr)?;
+        // The reusable/native handoff describes fixed scalar storage only.
+        (proved.launch.result != TypedTaskKind::TextCapture).then_some(proved)
+    }
+
+    pub(crate) fn checked_stock_root(
         project: &'p CheckedProject, owner: &'p FnDef,
         launch_expr: &'p Expr, await_expr: &'p Expr,
     ) -> Option<Self> {
@@ -157,7 +175,11 @@ impl<'p> CheckedTypedHandoff<'p> {
     pub fn wait(&self) -> &'p CheckedTypedAwait { self.wait }
     pub fn worker(&self) -> &'p FnDef { self.worker }
     pub fn capture(&self) -> &'p Expr { self.capture }
-    pub fn capture_layout(&self) -> TypedTaskValueLayout { self.launch.result.capture_layout() }
+    pub fn capture_layout(&self) -> TypedTaskValueLayout {
+        // Public construction refuses text; the private stock ownership
+        // path borrows only launch/wait, never a native capture layout.
+        self.launch.result.capture_layout().expect("fixed-width handoff")
+    }
     pub fn result_layout(&self) -> TypedTaskValueLayout {
         let bytes = if self.wait.result.has_wide_result() { 8 } else { 4 };
         TypedTaskValueLayout { bytes, alignment: bytes }
@@ -574,10 +596,44 @@ fn checked_int64_capture_leaf(project: &CheckedProject, body: &super::Body, para
     (local(left) && literal(right)) || (literal(left) && local(right))
 }
 
+// Real checked control flow, not an arbitrary callback or text operation.
+fn stock_text_dispatch_leaf(project: &CheckedProject, body: &super::Body, parameter: &str) -> Option<()> {
+    let [entry] = body.instructions.as_ref() else { return None; };
+    let Statement::Branch { condition, if_true, if_false: Some(if_false) } = &entry.op else { return None; };
+    let Some(Res::Compute { op }) = project.resolutions.get(condition.id as usize) else { return None; };
+    let Inputs::Binary(BinOp::Eq, left, right) = op.bind(condition).ok()? else { return None; };
+    if op.code != Code::Binary(BinOp::Eq) || op.integer.is_some()
+        || project.types.get(condition.id as usize) != Some(&Type::Bool)
+        || left.id == right.id || left.id == condition.id || right.id == condition.id
+    { return None; }
+    let exact_text = |expr: &Expr| project.types.get(expr.id as usize) == Some(&Type::Str)
+        && matches!(project.resolutions.get(expr.id as usize), Some(Res::None));
+    let local = |expr: &Expr| exact_text(expr) && matches!(&expr.kind, ExprKind::Ident(name) if name == parameter);
+    let literal = |expr: &Expr| {
+        let ExprKind::Str(parts) = &expr.kind else { return false; };
+        exact_text(expr) && parts.iter().try_fold(0usize, |total, part| match part {
+            StrSeg::Text(text) => total.checked_add(text.len()).filter(|n| *n <= STOCK_TYPED_TEXT_BYTES),
+            StrSeg::Expr(_) => None,
+        }).is_some()
+    };
+    if !(local(left) && literal(right) || literal(left) && local(right)) { return None; }
+    let result = |arm: &super::Body| {
+        let [ret] = arm.instructions.as_ref() else { return false; };
+        let Statement::Return(Some(value)) = &ret.op else { return false; };
+        project.types.get(value.id as usize) == Some(&Type::Int(IntTy::I32))
+            && matches!((&value.kind, project.resolutions.get(value.id as usize)),
+                (ExprKind::Int(n), Some(Res::None)) if i32::try_from(*n).is_ok())
+    };
+    (result(if_true) && result(if_false)).then_some(())
+}
+
 pub fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bool {
     if !signature(worker, kind) { return false; }
     let Ok(Some(body)) = executable_body(project, worker) else { return false };
     let parameter = &worker.params[0].0;
+    if kind == TypedTaskKind::TextCapture {
+        return stock_text_dispatch_leaf(project, &body, parameter).is_some();
+    }
     if kind.has_wide_result() {
         // Only exact integer transport: one checked parameter or literal.
         // Wider arithmetic/effects and detached frames are out of scope.

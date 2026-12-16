@@ -241,14 +241,15 @@ impl Vm<StdHost> {
             let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
             let serial = grant.is_serial();
             let helper = grant.is_helper();
-            let requires_stock_terminal = serial || helper || grant.has_wide_result();
+            let text = grant.has_stock_text();
+            let requires_stock_terminal = serial || helper || text || grant.has_wide_result();
             let (frame, terminal) = match _origin {
                 TypedRootOrigin::StockSource(terminal) => {
-                    (if serial || helper { None } else { typed_scalar_frame::Plan::prove(&project) }, terminal)
+                    (if serial || helper || text { None } else { typed_scalar_frame::Plan::prove(&project) }, terminal)
                 }
                 TypedRootOrigin::Existing => (None, None),
             };
-            // Serial pairs and wide results require the real stock source
+            // Serial pairs, helper calls, owned text and wide results require the real stock source
             // owner and its unretired-debt terminal, never a reopen or lower-level executor.
             if requires_stock_terminal && terminal.is_none() { return Err(denied()); }
             let mut vm = Vm::new(StdHost::with_args(args));

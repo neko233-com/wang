@@ -400,6 +400,8 @@ mod tests {
             ("serial_failed_first", "let", "Assert(false);", serial, 0, Err("E_TYPED_TASK_FAILED"), old),
             ("helper_ok", "let", "", "", 0, Ok(7), old),
             ("helper_failed", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("text_same", "let", "", "", 0, Ok(7), ("string", "森林", "int32", "")),
+            ("text_distinct", "let", "", "", 0, Ok(9), ("string", "森琳", "int32", "")),
         ] {
             let path = root.join(format!("{name}.wang"));
             let source = if name.starts_with("helper_") {
@@ -411,6 +413,18 @@ mod tests {
                         return observed;
                     }}
                     fn main() -> int32 {{ return convert(7); }}
+                "#)
+            } else if name.starts_with("text_") {
+                format!(r#"
+                    async fn worker(label: string) -> int32 {{
+                        if (label == "森林") {{ return 7; }} else {{ return 9; }}
+                    }}
+                    fn main() -> int32 {{
+                        let label: string = "{capture}";
+                        let job: Task<int32> = Task.Launch(worker, label);
+                        let code: int32 = await job;
+                        return code;
+                    }}
                 "#)
             } else {
                 format!(r#"
@@ -431,7 +445,7 @@ mod tests {
             file.flush().unwrap();
             let project = Project::discover(&path).unwrap();
             let lower = build_fresh_cli_source(&project, None);
-            let original = if name.starts_with("serial_") || name.starts_with("helper_") {
+            let original = if name.starts_with("serial_") || name.starts_with("helper_") || name.starts_with("text_") {
                 assert!(lower.is_err(), "nonstock source cannot admit this checked typed owner");
                 None
             } else {
@@ -449,12 +463,14 @@ mod tests {
                 assert!(plan.rebind(&cloned, other).is_none(), "a shared checked cache is not original Arc custody");
             }
             let witness = RouteWitness::arm();
-            let (actual, offers) = crate::interp::typed_task::with_serial_offer_witness(|| {
+            let (actual, offers) = crate::interp::typed_task::with_scoped_offer_witness(|| {
                 Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
                     panic!("scalar worker should retire: {errors:?}")
                 })
             });
-            assert_eq!(offers, match name { "serial_ok" => 2, "serial_failed_first" => 1, _ => 0 });
+            assert_eq!(offers, match name {
+                "serial_ok" => 2, "serial_failed_first" | "text_same" | "text_distinct" => 1, _ => 0,
+            });
             assert_eq!(witness.count(), if live_count > 0 { 1 } else { 0 }, "{name}: exact post-drop route");
             match (actual, expected) {
                 (Ok(actual), Ok(wanted)) => assert_eq!(actual, wanted),

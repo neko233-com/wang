@@ -190,6 +190,33 @@ enum Work {
     Probe(Box<dyn FnOnce() + Send>),
 }
 
+// No Rc, erased Value, or handle can cross through the text capture.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) struct OwnedTypedText(String);
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl OwnedTypedText {
+    pub(crate) fn copy_checked(text: &str) -> Option<Self> {
+        (text.len() <= crate::ir::STOCK_TYPED_TEXT_BYTES).then(|| Self(text.to_owned()))
+    }
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn typed_owned_text_charges_utf8_bytes_before_copy() {
+    let cap = crate::ir::STOCK_TYPED_TEXT_BYTES;
+    let exact = "界".repeat(cap / 3) + &"a".repeat(cap % 3);
+    assert_eq!(exact.len(), cap);
+    assert_eq!(OwnedTypedText::copy_checked(&exact).unwrap().0, exact);
+    assert!(OwnedTypedText::copy_checked(&(exact + "a")).is_none());
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+enum TypedInput {
+    Integer(crate::ir::TypedTaskCapture),
+    Text(OwnedTypedText),
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 struct Job {
     scheduler: Arc<Scheduler>,
@@ -205,7 +232,7 @@ struct Job {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     park: Option<crate::interp::OrdinaryParkPlan>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    typed_capture: Option<(crate::ir::TypedTaskCapture, crate::builtins::typed_result::RetirementProducer)>,
+    typed_capture: Option<(TypedInput, crate::builtins::typed_result::RetirementProducer)>,
 
     task_guard: TaskFinishGuard,
     ticket: FinishGuard,
@@ -885,10 +912,37 @@ impl Scheduler {
         width: crate::builtins::typed_result::ResultWidth,
         reservation: ordinary_ownership::Reservation,
     ) -> Option<crate::builtins::typed_result::Observer> {
+        self.submit_typed_input(program, module, name, TypedInput::Integer(capture), owner, width, reservation)
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn submit_typed_text(
+        self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
+        capture: OwnedTypedText, owner: crate::builtins::typed_result::RootThread,
+        reservation: ordinary_ownership::Reservation,
+    ) -> Option<crate::builtins::typed_result::Observer> {
+        self.submit_typed_input(program, module, name, TypedInput::Text(capture), owner,
+            crate::builtins::typed_result::ResultWidth::I32, reservation)
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn submit_typed_input(
+        self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
+        capture: TypedInput, owner: crate::builtins::typed_result::RootThread,
+        width: crate::builtins::typed_result::ResultWidth,
+        reservation: ordinary_ownership::Reservation,
+    ) -> Option<crate::builtins::typed_result::Observer> {
+        if matches!(&capture, TypedInput::Text(_)) {
+            let worker = program.functions.get(&format!("m{module}::{name}"))?;
+            if width != crate::builtins::typed_result::ResultWidth::I32
+                || worker.module != module || worker.name != name || worker.dll.is_some()
+                || !crate::ir::typed_task_leaf(&program, worker, crate::ir::TypedTaskKind::TextCapture)
+            { return None; }
+        }
         if width == crate::builtins::typed_result::ResultWidth::I64 {
             // This producer must have the actual checked width at admission,
             // not just an I64-looking VM integer after the worker returns.
-            if !matches!(capture, crate::ir::TypedTaskCapture::Int64(_)) { return None; }
+            if !matches!(&capture, TypedInput::Integer(crate::ir::TypedTaskCapture::Int64(_))) { return None; }
             let key = format!("m{module}::{name}");
             let worker = program.functions.get(&key)?;
             if worker.module != module || worker.name != name
@@ -954,7 +1008,7 @@ impl Scheduler {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 park,
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-                typed_capture: _,
+                typed_capture,
                 task_guard, mut ticket,
             }) => {
                 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -968,7 +1022,7 @@ impl Scheduler {
                 // publication and any reentrant ready work.
                 drop((args, cancel, profiler, program, name, scheduler));
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-                drop(park);
+                drop((park, typed_capture));
                 ticket.release_slot();
                 if !task_guard.refuse() {
                     if let Some(id) = task_id {
@@ -1166,7 +1220,11 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 vm.enter_task(Some(id), flag.clone());
                 vm.enter_ordinary_worker(owner);
                 vm.load_typed_leaf(program).ok()?;
-                let value = vm.run_function(module, &name, vec![crate::Value::Int(capture.into_bits())]).ok()?;
+                let capture = match capture {
+                    TypedInput::Integer(n) => crate::Value::Int(n.into_bits()),
+                    TypedInput::Text(OwnedTypedText(text)) => crate::Value::str(text),
+                };
+                let value = vm.run_function(module, &name, vec![capture]).ok()?;
                 let crate::Value::Int(value) = value else { return None; };
                 Some(value)
             }));

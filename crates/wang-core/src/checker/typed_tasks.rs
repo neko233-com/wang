@@ -134,7 +134,20 @@ impl Checker {
             return;
         };
         let key = format!("m{module}::{worker}");
-        let kind = if written == "int64" {
+        let text_worker = written == "int32" && self.functions.get(&key)
+            .is_some_and(|f| crate::ir::typed_task_signature(f, TypedTaskKind::TextCapture));
+        let prior_text = self.typed_tasks.launch.as_ref()
+            .is_some_and(|site| site.result == TypedTaskKind::TextCapture);
+        if text_worker || prior_text {
+            if !allow_serial || serial || self.typed_tasks.helper.is_some() {
+                self.error_code(module, span, "E_TYPED_TASK_EXECUTOR",
+                    "an owned string capture requires the single stock Windows source main pair");
+                return;
+            }
+        }
+        let kind = if text_worker {
+            TypedTaskKind::TextCapture
+        } else if written == "int64" {
             TypedTaskKind::Int64
         } else if fresh && self.functions.get(&key)
             .is_some_and(|f| crate::ir::typed_task_signature(f, TypedTaskKind::Int64Capture))
@@ -149,13 +162,27 @@ impl Checker {
             || !self.functions.get(&key).is_some_and(|f| crate::ir::typed_task_signature(f, kind))
         {
             self.error_code(module, target.span, "E_TYPED_TASK_LAUNCH",
-                "expected an unshadowed direct async worker with the exact admitted integer parameter and result");
+                "expected an unshadowed direct async worker with the exact admitted parameter and integer result");
+            return;
+        }
+        if kind == TypedTaskKind::TextCapture && !matches!(&capture.kind,
+            ExprKind::Ident(name) if self.lookup_local(name).is_some_and(|local| local.ty == Type::Str))
+            && !matches!(&capture.kind, ExprKind::Str(_))
+        {
+            self.error_code(module, capture.span, "E_TYPED_TASK_TYPE",
+                "typed text capture requires a checked local string or string expression");
             return;
         }
         if !self.check_builtin_module("Task", init.span) { return; }
         let want = kind.capture_type();
-        // Exact source scalar context: no Any, reference or numeric coercion.
-        if self.check_expr(capture, Some(&want)) != want { return; }
+        // Exact source context: no Any, reference or numeric coercion.
+        if self.check_expr(capture, Some(&want)) != want {
+            if kind == TypedTaskKind::TextCapture {
+                self.error_code(module, capture.span, "E_TYPED_TASK_TYPE",
+                    "typed text capture requires an exact string");
+            }
+            return;
+        }
         self.set_type(target.id, Type::Fn(vec![want], Box::new(kind.value_type())));
         self.set_res(target.id, Res::FnRef { module, name: worker.clone() });
         self.set_type(init.id, kind.task_type());
@@ -209,6 +236,8 @@ impl Checker {
             tests::observe_deadline_proof(project, launch);
             let message = if launch.result.has_wide_result() {
                 "typed int64 result requires one exact int64 parameter or literal return, optionally after Assert(false)"
+            } else if launch.result == TypedTaskKind::TextCapture {
+                "typed string worker requires exact parameter/literal equality with two returning int32 literal arms"
             } else if launch.result == TypedTaskKind::Int64Capture {
                 "typed int64 capture requires one Assert of the exact parameter/literal equality and one int32 literal return"
             } else {
@@ -241,6 +270,46 @@ mod tests {
             id: 0, path: "main.wang".into(), source, ast, aliases: HashMap::new(),
             source_file_aliases: HashSet::new(), package_root: PathBuf::from("."), is_dep: false,
         }], 0, None, None, profile)
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_owned_text_requires_exact_source_profile_and_worker_branch() {
+        let source = r#"
+            async fn classify(scene: string) -> int32 {
+                if (scene == "森林") { return 7; } else { return 9; }
+            }
+            fn main() -> int32 {
+                let label: string = "森林";
+                let task: Task<int32> = Task.Launch(classify, label);
+                let got: int32 = await task;
+                return got;
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(source.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let body = crate::ir::executable_body(&project, main).unwrap().unwrap();
+        let crate::ir::Statement::Bind { init: launch, .. } = &body.instructions[1].op else { panic!("launch"); };
+        let crate::ir::Statement::Bind { init: wait, .. } = &body.instructions[2].op else { panic!("await"); };
+        let stock_proof = crate::ir::CheckedTypedHandoff::checked_stock_root(&project, main, launch, wait).unwrap();
+        assert_eq!(stock_proof.launch().result, TypedTaskKind::TextCapture);
+        assert!(crate::ir::CheckedTypedHandoff::checked(&project, main, launch, wait).is_none());
+        for profile in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::ColdTypedDeadline, ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::FreestandingWin64StockDeadline,
+            ExecutorProfile::HostedHotPod]
+        {
+            assert!(checked(source.into(), profile).is_err());
+        }
+        for (candidate, code) in [
+            (source.replace("scene ==", "scene !="), "E_TYPED_TASK_LEAF"),
+            (source.replace("label: string", "label: any"), "E_TYPED_TASK_TYPE"),
+            (source.replace("return got;", "let second: Task<int32> = Task.Launch(classify, label); let last: int32 = await second; return last;"),
+                "E_TYPED_TASK_EXECUTOR"),
+        ] {
+            let errors = checked(candidate, stock).unwrap_err();
+            assert!(errors.iter().any(|error| error.code.as_deref() == Some(code)), "{errors:?}");
+        }
     }
 
     #[test]
