@@ -1,4 +1,4 @@
-//! Direct lexical pairs or one checked two-slot group. Neither a Wang Value nor a
+//! Direct lexical pairs or one bounded checked task group. Neither a Wang Value nor a
 //! process-wide handle carries the observer. Worker VMs only get load access.
 use super::*;
 use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
@@ -34,7 +34,7 @@ enum Phase {
     Leaf, Ready, Pending(Observer), Consumed,
     // Slots never leave the entry VM except for a consuming retired wait.
     // On error the root retains every unobserved sibling during close.
-    Group { step: usize, slots: [Option<Observer>; 2] },
+    Group { step: usize, slots: Vec<(Sites, Option<Observer>)> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,7 +91,12 @@ impl Grant {
     }
 
     pub(super) fn consumed(&self) -> bool {
-        matches!(&self.phase, Phase::Consumed | Phase::Group { step: 4, slots: [None, None] })
+        match &self.phase {
+            Phase::Consumed => true,
+            Phase::Group { step, slots } =>
+                *step == slots.len() * 2 && slots.iter().all(|(_, observer)| observer.is_none()),
+            _ => false,
+        }
     }
 
     fn has_wide_result(&self) -> bool {
@@ -123,27 +128,27 @@ impl Grant {
         let mut remaining = std::collections::VecDeque::new();
         let mut phase = Phase::Ready;
         let (first, serial, helper) = match shape {
-            CheckedRootTasks::Group([first, second]) => {
-                remaining.push_back(Sites::new(&second, owner));
-                phase = Phase::Group { step: 0, slots: [None, None] };
-                (Sites::new(&first, owner), false, None)
+            CheckedRootTasks::Group(sites) => {
+                let slots = sites.iter().map(|site| (Sites::new(site, owner), None)).collect();
+                phase = Phase::Group { step: 0, slots };
+                (None, false, None)
             }
-            CheckedRootTasks::Single(site) => (Sites::new(&site, owner), false, None),
+            CheckedRootTasks::Single(site) => (Some(Sites::new(&site, owner)), false, None),
             CheckedRootTasks::Serial(sequence) => {
                 let (first, tail) = sequence.split_first()?;
                 remaining.extend(tail.iter().map(|site| Sites::new(site, owner)));
-                (Sites::new(first, owner), true, None)
+                (Some(Sites::new(first, owner)), true, None)
             }
             CheckedRootTasks::Helper(call) =>
-                (Sites::new(&call.handoff, owner), false, Some(HelperPhase::Ready)),
+                (Some(Sites::new(&call.handoff, owner)), false, Some(HelperPhase::Ready)),
             CheckedRootTasks::Join([yes, no]) => {
                 let mut sites = Sites::new(&yes, owner);
                 sites.alternative = Some(no.wait().clone());
-                (sites, false, None)
+                (Some(sites), false, None)
             }
         };
         Some(Self {
-            program: program.clone(), sites: Some(first), remaining, serial, serial_scheduler: None, helper,
+            program: program.clone(), sites: first, remaining, serial, serial_scheduler: None, helper,
             phase, deadline: None,
         })
     }
@@ -298,9 +303,17 @@ impl<H: Host> Vm<H> {
         let grant = self.typed_task.as_ref().ok_or_else(state)?;
         let Phase::Group { step, slots } = &grant.phase else { return Err(state()); };
         let at = *step;
-        let index = at % 2;
-        let site = if index == 0 { grant.sites.as_ref() } else { grant.remaining.front() }
-            .ok_or_else(state)?;
+        let width = slots.len();
+        if !(2..=crate::checker::MAX_STOCK_TYPED_GROUP).contains(&width) || at >= width * 2 {
+            return Err(state());
+        }
+        let index = at % width;
+        let (site, _) = &slots[index];
+        // A failed wait may consume one observer without advancing. No
+        // inconsistent prefix can submit again or observe a different slot.
+        if !slots.iter().enumerate().all(|(slot, (_, observer))|
+            observer.is_some() == if at < width { slot < at } else { slot >= index })
+        { return Err(state()); }
         let program = self.project.clone().ok_or_else(state)?;
         let root = site.root;
         if !grant.matches(&program) || !program.typed_task_group || module != program.entry
@@ -314,16 +327,15 @@ impl<H: Host> Vm<H> {
         let body = executable_body(&program, main).ok().flatten().ok_or_else(state)?;
         let Statement::Bind { name: bound, init: original } =
             &body.instructions.get(at).ok_or_else(state)?.op else { return Err(state()); };
-        if at >= 4 || bound != name || !std::ptr::eq(original, init) { return Err(state()); }
+        if bound != name || !std::ptr::eq(original, init) { return Err(state()); }
         let scheduler = match (at, grant.serial_scheduler, &self.scheduler) {
             (0, None, None) => None,
-            (1..=3, Some(id), Some(binding @ SchedulerBinding::Owned(_)))
-                if binding.queue().identity() == id => Some(id),
+            (_, Some(id), Some(binding @ SchedulerBinding::Owned(_)))
+                if at > 0 && binding.queue().identity() == id => Some(id),
             _ => return Err(state()),
         };
 
-        if at < 2 {
-            if slots[index].is_some() || (at == 1 && slots[0].is_none()) { return Err(state()); }
+        if at < width {
             let plan = program.typed_task_launch(init)
                 .filter(|plan| *plan == &site.launch && plan.result == TypedTaskKind::Int32)
                 .ok_or_else(state)?;
@@ -339,11 +351,11 @@ impl<H: Host> Vm<H> {
             let queue = self.scheduler.as_ref().ok_or_else(state)?.queue();
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             let Phase::Group { step, slots } = &mut grant.phase else { return Err(state()); };
-            if *step != at || slots[index].is_some() { return Err(state()); }
+            if *step != at || slots[index].1.is_some() { return Err(state()); }
             grant.serial_scheduler = Some(queue.identity());
             // No fallible operation between successful enqueue and custody.
-            // A rejected second offer leaves slot zero and the pool intact.
-            slots[index] = Some(queue.submit_typed(program.clone(), worker.module, worker.name.clone(),
+            // A rejected later offer leaves all earlier slots and the pool intact.
+            slots[index].1 = Some(queue.submit_typed(program.clone(), worker.module, worker.name.clone(),
                 capture, root, reservation).ok_or_else(admission)?);
             *step += 1;
             #[cfg(test)]
@@ -353,13 +365,12 @@ impl<H: Host> Vm<H> {
         } else {
             let id = scheduler.ok_or_else(state)?;
             if !program.typed_task_await(init).is_some_and(|wait| wait == &site.wait && wait.launch == site.launch.site)
-                || (at == 2 && slots[1].is_none()) || (at == 3 && slots[0].is_some())
             { return Err(state()); }
             let locals = scopes.last_mut().ok_or_else(state)?;
             if locals.contains_key(name) { return Err(state()); }
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             let Phase::Group { step, slots } = &mut grant.phase else { return Err(state()); };
-            let observer = slots[index].take().ok_or_else(state)?;
+            let observer = slots[index].1.take().ok_or_else(state)?;
             let n = observer.wait_retired(id, Duration::from_secs(2)).map_err(fail)?;
             locals.insert(name.to_owned(), Value::Int(i64::from(n)));
             *step += 1;

@@ -3,6 +3,7 @@ mod typed_tasks;
 
 // A stock serial proof owns a bounded list of sites, never a pool per site.
 pub(crate) const MAX_STOCK_TYPED_PAIRS: usize = 8;
+pub(crate) const MAX_STOCK_TYPED_GROUP: usize = 4;
 mod task_capture_literals;
 mod definite_return;
 mod extensions;

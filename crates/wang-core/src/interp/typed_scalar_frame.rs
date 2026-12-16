@@ -401,6 +401,8 @@ mod tests {
             ("split_min", "let", "", split_min, 1, Ok(81), result_min),
             ("split_wide_failed", "let", "Assert(false);", split_wide, 1, Err("E_TYPED_TASK_FAILED"), result_above_f64),
             ("group_ok", "let", "", "", 0, Ok(7), old),
+            ("group_four", "let", "", "", 0, Ok(4), old),
+            ("group_four_failed_middle", "let", "Assert(n > 1);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("group_first", "let", "Assert(n == 3);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("group_second", "let", "Assert(n == 10);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("group_both", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
@@ -420,7 +422,22 @@ mod tests {
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
         ] {
             let path = root.join(format!("{name}.wang"));
-            let source = if name.starts_with("group_") {
+            let source = if name.starts_with("group_four") {
+                format!(r#"
+                    async fn worker(n: int32) -> int32 {{ {check} return n; }}
+                    fn main() -> int32 {{
+                        let t0: Task<int32> = Task.Launch(worker, 2);
+                        let t1: Task<int32> = Task.Launch(worker, 1);
+                        let t2: Task<int32> = Task.Launch(worker, 4);
+                        let t3: Task<int32> = Task.Launch(worker, 3);
+                        let a0: int32 = await t0;
+                        let a1: int32 = await t1;
+                        let a2: int32 = await t2;
+                        let a3: int32 = await t3;
+                        return (a0 + a1) + (a2 - a3);
+                    }}
+                "#)
+            } else if name.starts_with("group_") {
                 format!(r#"
                     async fn worker(n: int32) -> int32 {{ {check} return n; }}
                     fn main() -> int32 {{
@@ -547,6 +564,7 @@ mod tests {
                 })
             });
             assert_eq!(offers, match name {
+                "group_four" | "group_four_failed_middle" => 4,
                 "group_ok" | "group_first" | "group_second" | "group_both" => 2,
                 "serial_chain" => 3,
                 "serial_ok" | "serial_failed_middle" => 2,

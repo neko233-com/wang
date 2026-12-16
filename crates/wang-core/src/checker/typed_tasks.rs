@@ -9,9 +9,9 @@ pub(super) struct Sites {
     pub(super) prior: Vec<(CheckedTypedLaunch, CheckedTypedAwait)>,
     pub(super) join: Option<(ExprId, CheckedTypedAwait)>,
     checking_arm: Option<ExprId>,
-    // Keep the first ticket current until its ordered await. The second
-    // cannot be used as a value, observed out of order, or extended.
-    queued: Option<(String, CheckedTypedLaunch)>,
+    // Only the oldest outstanding ticket may be awaited. Pending rows are
+    // checker metadata, not Wang values or runtime observers.
+    queued: std::collections::VecDeque<(String, CheckedTypedLaunch)>,
     pub(super) grouped: bool,
     pub(super) helper: Option<String>,
     pub(super) record_worker: Option<String>,
@@ -205,9 +205,9 @@ impl Checker {
         self.typed_tasks.wait = Some(CheckedTypedAwait {
             site: init.id, owner_entry, launch, task_use: operand.id, result: kind, record_key,
         });
-        if let Some((ticket, second)) = self.typed_tasks.queued.take() {
+        if let Some((ticket, next)) = self.typed_tasks.queued.pop_front() {
             self.typed_tasks.prior.push((
-                self.typed_tasks.launch.replace(second).expect("original first ticket"),
+                self.typed_tasks.launch.replace(next).expect("original oldest ticket"),
                 self.typed_tasks.wait.take().expect("checked first observation"),
             ));
             self.typed_tasks.ticket = Some(ticket);
@@ -230,6 +230,11 @@ impl Checker {
         let group = serial && allow_serial && self.typed_tasks.wait.is_none()
             && self.typed_tasks.prior.is_empty() && self.modules.len() == 1
             && self.typed_tasks.launch.as_ref().is_some_and(|l| l.result == TypedTaskKind::Int32);
+        if group && self.typed_tasks.queued.len() + 1 >= MAX_STOCK_TYPED_GROUP {
+            self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
+                format!("stock main admits at most {MAX_STOCK_TYPED_GROUP} grouped typed slots"));
+            return;
+        }
         if serial && allow_serial && self.typed_tasks.prior.len() + 1 >= MAX_STOCK_TYPED_PAIRS {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
                 format!("stock main admits at most {MAX_STOCK_TYPED_PAIRS} serial typed pairs"));
@@ -237,8 +242,9 @@ impl Checker {
         }
         if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable
             || (serial && (!allow_serial || self.typed_tasks.helper.is_some()
-                || self.typed_tasks.grouped || (!group && self.typed_tasks.wait.is_none()) || self.typed_tasks.join.is_some()
-                || self.typed_tasks.ticket.as_deref() == Some(name)))
+                || (!group && (self.typed_tasks.grouped || self.typed_tasks.wait.is_none())) || self.typed_tasks.join.is_some()
+                || self.typed_tasks.ticket.as_deref() == Some(name)
+                || self.typed_tasks.queued.iter().any(|(ticket, _)| ticket == name)))
         {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
                 "typed launch requires an immutable direct main binding and no outstanding earlier ticket");
@@ -297,7 +303,7 @@ impl Checker {
         };
 
         if group && kind != TypedTaskKind::Int32 {
-            self.error_code(module, span, "E_TYPED_TASK_CONTEXT", "overlapping tickets require two int32 leaves");
+            self.error_code(module, span, "E_TYPED_TASK_CONTEXT", "overlapping tickets require int32 leaves");
             return;
         }
         let site = CheckedTypedLaunch {
@@ -343,7 +349,7 @@ impl Checker {
         self.typed_tasks.span = target.span;
         if group {
             self.typed_tasks.grouped = true;
-            self.typed_tasks.queued = Some((name.to_owned(), site));
+            self.typed_tasks.queued.push_back((name.to_owned(), site));
             return;
         }
         if serial {
@@ -373,13 +379,13 @@ impl Checker {
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.typed_tasks.grouped {
-            if self.typed_tasks.queued.is_none() && self.typed_tasks.wait.is_some()
+            if self.typed_tasks.queued.is_empty() && self.typed_tasks.wait.is_some()
                 && project.main_key().and_then(|key| project.functions.get(&key))
                     .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
                         Some(crate::ir::CheckedRootTasks::Group(_))))
             { return Vec::new(); }
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
-                "E_TYPED_TASK_CONTEXT", "expected two literal int32 launches, ordered awaits and a direct int32 result")];
+                "E_TYPED_TASK_CONTEXT", "expected 2 to 4 literal int32 launches, ordered awaits and a bounded int32 result")];
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.checked_deadline_producer(project).is_some() {
@@ -640,8 +646,9 @@ mod tests {
         let stock = ExecutorProfile::FreshSourceTypedDeadline;
         let project = checked(src.into(), stock).unwrap();
         let main = &project.functions[&project.main_key().unwrap()];
-        let Some(crate::ir::CheckedRootTasks::Group([a, b])) =
+        let Some(crate::ir::CheckedRootTasks::Group(sites)) =
             crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("expected a checked group") };
+        let [a, b] = sites.as_slice() else { panic!("expected two checked slots") };
         assert_ne!(a.launch().site, b.launch().site);
         assert_eq!(a.wait().launch, a.launch().site);
         assert_eq!(b.wait().launch, b.launch().site);
@@ -651,12 +658,32 @@ mod tests {
             src.replace("await left", "await right"),
             src.replace("let b: int32 = await right;", "let b: int32 = 3;"),
             src.replace("let a:", "let third: Task<int32> = Task.Launch(work, 6); let a:"),
+            src.replace("let b:", "let third: Task<int32> = Task.Launch(work, 6); let b:"),
             src.replace("let a:", "if (true) { Assert(true); } let a:"),
             src.replace("work, 3", "work, 1 + 2"),
         ] { assert!(checked(bad, stock).is_err()); }
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
         { assert!(checked(src.into(), profile).is_err()); }
+        for count in 3..=MAX_STOCK_TYPED_GROUP + 1 {
+            let mut example = String::from("async fn work(n: int32) -> int32 { return n; } fn main() -> int32 {");
+            for i in 0..count {
+                example.push_str(&format!("let t{i}: Task<int32> = Task.Launch(work, {i});"));
+            }
+            for i in 0..count {
+                example.push_str(&format!("let a{i}: int32 = await t{i};"));
+            }
+            example.push_str("return a0 + a1 - a2; }");
+            if count > MAX_STOCK_TYPED_GROUP {
+                assert!(checked(example, stock).is_err());
+            } else {
+                let project = checked(example, stock).unwrap();
+                let main = &project.functions[&project.main_key().unwrap()];
+                assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
+                    Some(crate::ir::CheckedRootTasks::Group(sites))
+                        if sites.len() == count && sites.iter().all(|site| site.wait().launch == site.launch().site)));
+            }
+        }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

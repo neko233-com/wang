@@ -266,7 +266,7 @@ impl<'p> CheckedTypedHelperCall<'p> {
 pub(crate) enum CheckedRootTasks<'p> {
     Single(CheckedTypedHandoff<'p>),
     Serial(Vec<CheckedTypedHandoff<'p>>),
-    Group([CheckedTypedHandoff<'p>; 2]),
+    Group(Vec<CheckedTypedHandoff<'p>>),
     Join([CheckedTypedHandoff<'p>; 2]),
     Helper(CheckedTypedHelperCall<'p>),
 }
@@ -364,7 +364,7 @@ impl<'p> CheckedRootTasks<'p> {
         }
     }
 
-    // A closed two-slot window. Rebind all four instructions, including
+    // A closed, bounded window. Rebind all launches and waits, including
     // their *original* checker table rows. A serial prefix, alias or dead
     // extra statement cannot qualify as a smaller group.
     fn group(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
@@ -377,18 +377,27 @@ impl<'p> CheckedRootTasks<'p> {
             || !main.annotations.is_empty() || main.generic_instance.is_some()
         { return None; }
         let body = executable_body(project, main).ok()??;
-        let [first, second, a, b, suffix] = body.instructions.as_ref() else { return None; };
-        let Statement::Bind { name: x, init: lx } = &first.op else { return None; };
-        let Statement::Bind { name: y, init: ly } = &second.op else { return None; };
-        let Statement::Bind { name: u, init: ax } = &a.op else { return None; };
-        let Statement::Bind { name: v, init: ay } = &b.op else { return None; };
-        let names = [x, y, u, v];
-        if names.iter().enumerate().any(|(i, name)| names[..i].contains(name)) { return None; }
-        let left = CheckedTypedHandoff::checked_ordered_bindings(project, main, (x, lx), (u, ax))?;
-        let right = CheckedTypedHandoff::checked_ordered_bindings(project, main, (y, ly), (v, ay))?;
+        let (suffix, bindings) = body.instructions.split_last()?;
+        let width = bindings.len() / 2;
+        if bindings.len() != width * 2 || !(2..=crate::checker::MAX_STOCK_TYPED_GROUP).contains(&width) {
+            return None;
+        }
+        let (launches, waits) = bindings.split_at(width);
         let mut rows = project.typed_task_pairs();
-        let mut ids = Vec::with_capacity(10);
-        for (site, init) in [(&left, lx), (&right, ly)] {
+        let mut ids = Vec::with_capacity(width * 5);
+        let mut names = Vec::with_capacity(width * 2);
+        let mut observed = Vec::with_capacity(width);
+        let mut sites = Vec::with_capacity(width);
+        for (start, observe) in launches.iter().zip(waits) {
+            let Statement::Bind { name: ticket, init } = &start.op else { return None; };
+            let Statement::Bind { name: result, init: awaited } = &observe.op else { return None; };
+            for name in [ticket.as_str(), result.as_str()] {
+                if names.contains(&name) { return None; }
+                names.push(name);
+            }
+            observed.push(result.as_str());
+            let site = CheckedTypedHandoff::checked_ordered_bindings(project, main,
+                (ticket, init), (result, awaited))?;
             let (launch, wait) = rows.next()?;
             let (target, capture) = launch_operands(init)?;
             if !std::ptr::eq(site.launch(), launch) || !std::ptr::eq(site.wait(), wait)
@@ -400,23 +409,35 @@ impl<'p> CheckedRootTasks<'p> {
                 if ids.contains(&id) { return None; }
                 ids.push(id);
             }
+            sites.push(site);
         }
         if rows.next().is_some() { return None; }
         let Statement::Return(Some(result)) = &suffix.op else { return None; };
-        let local = |expr: &Expr, expected: &str| {
-            matches!(&expr.kind, ExprKind::Ident(name) if name == expected)
-                && project.types.get(expr.id as usize) == Some(&int)
-                && matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
-        };
-        if !local(result, u) && !local(result, v) {
-            let Res::Compute { op } = project.resolutions.get(result.id as usize)? else { return None; };
-            let Inputs::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, lhs, rhs) = op.bind(result).ok()?
-                else { return None; };
-            if !local(lhs, u) || !local(rhs, v) || op.integer != Some(Integer::Signed(IntTy::I32))
-                || project.types.get(result.id as usize) != Some(&int)
-            { return None; }
+        Self::group_result(project, result, &observed, &mut ids, width)?;
+        Some(Self::Group(sites))
+    }
+
+    // Finite simple arithmetic over distinct observed locals. No constants,
+    // calls, references, casts, effects or transfers after the waits.
+    fn group_result(project: &CheckedProject, expr: &Expr, observed: &[&str],
+        visited: &mut Vec<ExprId>, budget: usize,
+    ) -> Option<usize> {
+        if budget == 0 || visited.contains(&expr.id)
+            || project.types.get(expr.id as usize) != Some(&Type::Int(IntTy::I32))
+        { return None; }
+        visited.push(expr.id);
+        match (&expr.kind, project.resolutions.get(expr.id as usize)?) {
+            (ExprKind::Ident(name), Res::None) =>
+                observed.iter().position(|local| name.as_str() == *local).map(|slot| 1 << slot),
+            (_, Res::Compute { op }) if budget > 1 && op.integer == Some(Integer::Signed(IntTy::I32)) => {
+                let Inputs::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, lhs, rhs) = op.bind(expr).ok()?
+                    else { return None; };
+                let left = Self::group_result(project, lhs, observed, visited, budget - 1)?;
+                let right = Self::group_result(project, rhs, observed, visited, budget - 1)?;
+                (left & right == 0).then_some(left | right)
+            }
+            _ => None,
         }
-        Some(Self::Group([left, right]))
     }
 
     fn arm_pair(project: &'p CheckedProject, main: &'p FnDef, launch: (&str, &'p Expr),
