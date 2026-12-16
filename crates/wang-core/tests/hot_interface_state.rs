@@ -24,6 +24,13 @@ fn checked(source: &str) -> Arc<CheckedProject> {
     build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()
 }
 
+fn checker_rejects_without_hot_load(vm: &Vm<BufferHost>, source: &str, installed: &Arc<CheckedProject>) {
+    let errors = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap_err();
+    assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_INTERFACE_IMPL_SIGNATURE")), "{errors:?}");
+    assert!(Arc::ptr_eq(vm.project().unwrap(), installed));
+    assert_eq!(vm.reload_count, 0);
+}
+
 fn reject(vm: &mut Vm<BufferHost>, next: &str, installed: &Arc<CheckedProject>, detail: &str) {
     let errors = vm.load(checked(next), true).unwrap_err();
     let [error] = errors.as_slice() else { panic!("{errors:?}") };
@@ -51,14 +58,13 @@ fn local_hot_interface_keeps_concrete_alias_and_refuses_changed_contract_or_live
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "15\n18\n");
 
-    // The nominal implements checker accepts an Any return. Hot migration
-    // must prove the actual would-be dispatch even though its cold default
-    // is the independent Safe class.
+    // An erased concrete result now fails during ordinary checking, before
+    // it can replace the installed project (even with Safe as the default).
     let wildcard = OLD.replace(
         "fn sample(offset: int32) -> int32 { return self.bias + offset; }",
         "fn sample(offset: int32) -> any { return offset; }",
     ).replace("current: Reader = held", "current: Reader = new Safe {}");
-    reject(&mut vm, &wildcard, &old, "exact local method signature and body");
+    checker_rejects_without_hot_load(&vm, &wildcard, &old);
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "17\n20\n");
 
@@ -101,10 +107,15 @@ fn direct_hot_interface_array_preserves_repeated_concrete_alias_and_rejects_bad_
         "fn sample(offset: int32) -> int32 { return self.bias + offset; }",
         "fn sample(offset: int32) -> any { return offset; }",
     );
-    let errors = vm.load(checked(&wildcard), true).unwrap_err();
+    checker_rejects_without_hot_load(&vm, &wildcard, &prior);
+
+    // This candidate does check: its cold array uses only Safe. Hot
+    // migration must reject the previously retained Aggro at actors[0].
+    let lost = next_source.replace("class Aggro implements Reader", "class Aggro");
+    let errors = vm.load(checked(&lost), true).unwrap_err();
     let [error] = errors.as_slice() else { panic!("{errors:?}") };
     assert_eq!(error.code.as_deref(), Some("E_HOT_SCHEMA_INCOMPATIBLE"));
-    assert!(error.message.contains("actors[0]") && error.message.contains("exact local method signature and body"), "{errors:?}");
+    assert!(error.message.contains("actors[0]") && error.message.contains("paired local implementation"), "{errors:?}");
     assert!(Arc::ptr_eq(vm.project().unwrap(), &prior));
     assert_eq!(vm.reload_count, 0);
     vm.run().unwrap();

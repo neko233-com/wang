@@ -31,8 +31,13 @@ fn describe(shape: Shape) -> string {
 - Interface methods are declarations only; a body is rejected.
 - `implements` accepts one or more comma-separated interface names, including
   `module.Interface` for cross-module contracts.
-- Every declared method must exist on the class with matching parameter and
-  return types. Missing or mismatched methods are compile errors.
+- Every declared method must have a concrete synchronous Wang implementation
+  on the class. Resolved parameters (in order, including modes) and result
+  types must match exactly; parameter names need not match. `any` matches
+  only `any`, and normal call or FFI coercions do not adapt implementations.
+- Missing, extern, bodyless and unmaterialized generic implementations are
+  compile errors. Interface signatures do not admit `async`, method type
+  parameters or nondefault parameter modes.
 - A class value is assignable to an interface parameter only when the class
   declares `implements` for that interface.
 - Calls through an interface use dynamic dispatch on the runtime class key.
