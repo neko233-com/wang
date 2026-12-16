@@ -26,7 +26,6 @@ fn publish(_: &Path, _: &Path, usage: &str) -> Result<(), String> { Err(usage.in
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 mod win64 {
-    use std::collections::BTreeSet;
     use std::ffi::OsString;
     use std::fs::{self, File};
     use std::io::{self, Write};
@@ -36,7 +35,6 @@ mod win64 {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use wang_aot::{NativeInput, WindowsSubsystem};
     use wang_core::driver::SourceWatchSession;
     use wang_core::project::LocalWorkspaceRoot;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -249,10 +247,8 @@ mod win64 {
         let stage = Stage::reserve(&root, &boundary, stem)?;
         let result = (|| {
             stage.check(&root).map_err(|e| format!("cannot verify native stage: {e}"))?;
-            let product = wang_aot::build_bin_selected(
-                NativeInput::Ordinary { build: &build, plugins: false }, Some(&stage.directory.path),
-                None, false, WindowsSubsystem::Console, &BTreeSet::new(),
-            ).map_err(|e| format!("native generation build failed: {e}"))?;
+            let product = wang_aot::build_staged_win64_console(&build, &stage.directory.path)
+                .map_err(|e| format!("native generation build failed: {e}"))?;
             if product.executable != stage.image || product.object != stage.object || product.pe_runtime.is_none() {
                 return Err("self-linker did not produce the checked private native generation".into());
             }

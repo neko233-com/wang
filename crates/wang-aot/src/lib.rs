@@ -7281,7 +7281,7 @@ pub fn build_bin_with_private_symbols_and_subsystem(
     build: &Build, out: Option<&Path>, subsystem: WindowsSubsystem,
 ) -> Result<PathBuf, AotError> {
     build_bin_impl_symbols(build, out, false, None, false, None, subsystem,
-        &BTreeSet::new(), None, private_symbols::Policy::PrivateLabels)
+        &BTreeSet::new(), None, private_symbols::Policy::PrivateLabels, LinkRequirement::Configured)
         .map(|product| product.executable)
 }
 
@@ -7377,7 +7377,28 @@ fn build_bin_impl(
     origin: Option<&wang_core::driver::FreestandingWin64Source>,
 ) -> Result<NativeBuild, AotError> {
     build_bin_impl_symbols(build, out, plugins, target, fast_compile, cache, subsystem, packages, origin,
-        private_symbols::Policy::Preserve)
+        private_symbols::Policy::Preserve, LinkRequirement::Configured)
+}
+
+/// Ordinary staged publication must never fall back to hosted output. The
+/// caller owns the stage and still verifies the product before publication.
+pub fn build_staged_win64_console(build: &Build, stage: &Path) -> Result<NativeBuild, AotError> {
+    build_bin_impl_symbols(build, Some(stage), false, None, false, None, WindowsSubsystem::Console,
+        &BTreeSet::new(), None, private_symbols::Policy::Preserve, LinkRequirement::StagedWin64)
+}
+
+enum LinkRequirement {
+    Configured,
+    StagedWin64,
+}
+
+impl LinkRequirement {
+    fn check(self, self_link_win64: bool) -> Result<(), AotError> {
+        if matches!(self, Self::StagedWin64) && !self_link_win64 {
+            return Err(AotError::unsupported("staged publication requires Windows x64 MSVC self-link"));
+        }
+        Ok(())
+    }
 }
 
 fn build_bin_impl_symbols(
@@ -7391,6 +7412,7 @@ fn build_bin_impl_symbols(
     packages: &BTreeSet<String>,
     origin: Option<&wang_core::driver::FreestandingWin64Source>,
     symbols: private_symbols::Policy,
+    requirement: LinkRequirement,
 ) -> Result<NativeBuild, AotError> {
     if build.program.is_hosted_source_only() {
         return Err(AotError::unsupported("hosted VM source programs cannot be built natively"));
@@ -7433,6 +7455,8 @@ fn build_bin_impl_symbols(
     // Carry forward the in-tree lane chosen by the compiler. Do not consult
     // the hosted override again after codegen or change linkers on failure.
     let self_link_win64 = compiler.self_link_win64;
+    // The CLI's earlier environment check is not the final backend decision.
+    requirement.check(self_link_win64)?;
     if symbols.enabled() && !self_link_win64 {
         return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
     }
@@ -9399,6 +9423,14 @@ mod tests {
                 assert!(emit() == expected, "{target} object changed on build {attempt}");
             }
         }
+    }
+
+    #[test]
+    fn staged_publication_requires_final_self_link_selection() {
+        assert!(LinkRequirement::StagedWin64.check(false).is_err());
+        assert!(LinkRequirement::StagedWin64.check(true).is_ok());
+        assert!(LinkRequirement::Configured.check(false).is_ok());
+        assert!(LinkRequirement::Configured.check(true).is_ok());
     }
 
     #[test]

@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use wang_aot::{NativeInput, WindowsSubsystem};
 use wang_core::driver::{Build, SourceWatchSession};
 use wang_core::project::LocalWorkspaceRoot;
 use wang_core::wanglib::{publish_native_session_report, NativeSessionPeCommit, NativeSessionReportError};
@@ -280,10 +279,7 @@ impl Session {
         &mut self, build: &Build, stage: &mut Stage, output: &Path, image: &str,
     ) -> Result<Pair, Failure> {
         if !default_self_link() { return Err(OPTIONS); }
-        let product = wang_aot::build_bin_selected(
-            NativeInput::Ordinary { build, plugins: false }, Some(&stage.path), None,
-            false, WindowsSubsystem::Console, &BTreeSet::new(),
-        ).map_err(|_| LINK)?;
+        let product = wang_aot::build_staged_win64_console(build, &stage.path).map_err(|_| LINK)?;
         if product.executable != stage.image || product.object != stage.object || product.pe_runtime.is_none() {
             return Err(LINK);
         }
