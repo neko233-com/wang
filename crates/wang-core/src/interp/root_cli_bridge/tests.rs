@@ -5,6 +5,16 @@ use crate::driver::{build_sources, Build};
 use crate::wanglib::{encode_for, open_bytes, ABI_VERSION};
 
 fn authored_deadline_source(n: i32) -> crate::driver::FreshCliDeadlineFixture {
+    authored_deadline_source_with_suffix(n, " -> int32", "return result;")
+}
+
+fn authored_deadline_print_source(n: i32) -> crate::driver::FreshCliDeadlineFixture {
+    authored_deadline_source_with_suffix(n, "", "Io.Println(result);")
+}
+
+fn authored_deadline_source_with_suffix(
+    n: i32, ret: &str, suffix: &str,
+) -> crate::driver::FreshCliDeadlineFixture {
     use std::io::Write;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -21,10 +31,10 @@ fn authored_deadline_source(n: i32) -> crate::driver::FreshCliDeadlineFixture {
             Assert(ready);
             return n;
         }}
-        fn main() -> int32 {{
+        fn main(){ret} {{
             let pending: Task<int32> = Task.Launch(echo, {n});
             let result: int32 = await pending;
-            return result;
+            {suffix}
         }}
     "#).unwrap();
     drop(source);
@@ -63,6 +73,7 @@ fn authored_typed_deadline_returns_i32_or_reports_real_failure_and_timeout() {
             authored_deadline_source(n),
             DeadlineFixtureConfig {
                 observe_budget: if pending_case { Duration::ZERO } else { Duration::from_secs(5) },
+                pre_bind_budget: None,
                 prove_armed: pending_case,
                 pin_retirement: false,
             },
@@ -87,26 +98,79 @@ fn authored_typed_deadline_returns_i32_or_reports_real_failure_and_timeout() {
     }
 }
 
+
+#[derive(Clone, Default)]
+struct CapturedDeadlineStdout(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedDeadlineStdout {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+#[test]
+fn authored_typed_deadline_prints_only_after_original_pre_bind_retirement() {
+    use super::deadline_fixture::Progress;
+    use super::super::typed_task::DeadlineFixtureConfig;
+    use crate::timer_queue::owned::ReactorRetirement;
+
+    let output = CapturedDeadlineStdout::default();
+    let run = Vm::<StdHost>::invoke_authored_deadline_with_stdout_fixture(
+        authored_deadline_print_source(7),
+        DeadlineFixtureConfig {
+            observe_budget: Duration::from_secs(5), pre_bind_budget: None,
+            prove_armed: false, pin_retirement: false,
+        },
+        output.clone(),
+    ).unwrap();
+    let finished_before_post_main_close = run.pre_bind_physical();
+    let bound = run.bound_int32();
+    let printed = output.0.lock().unwrap().clone();
+    let final_result = settle_authored_fixture(run);
+    let Progress::Finished {
+        result: Ok(0), reactor: ReactorRetirement::Joined(reactor), worker: Some(worker),
+    } = final_result else { panic!("authored print failed after exact retirement") };
+    assert_eq!(finished_before_post_main_close, Some((ReactorRetirement::Joined(reactor), Some(worker))));
+    assert_ne!(reactor, worker);
+    assert_eq!(bound, Some(7));
+    assert_eq!(printed.as_slice(), b"7\n");
+    assert_eq!(output.0.lock().unwrap().as_slice(), b"7\n");
+}
+
 #[test]
 fn authored_typed_deadline_retains_original_owners_and_never_promotes_timed_close() {
     use super::deadline_fixture::{CloseDebt, Progress};
     use super::super::typed_task::DeadlineFixtureConfig;
     use crate::timer_queue::owned::ReactorRetirement;
 
-    let mut run = Vm::<StdHost>::invoke_authored_deadline_fixture(
-        authored_deadline_source(0),
+    let output = CapturedDeadlineStdout::default();
+    let mut run = Vm::<StdHost>::invoke_authored_deadline_with_stdout_fixture(
+        authored_deadline_print_source(0),
         DeadlineFixtureConfig {
-            observe_budget: Duration::from_secs(5), prove_armed: false, pin_retirement: true,
+            observe_budget: Duration::from_secs(5), pre_bind_budget: Some(Duration::ZERO),
+            prove_armed: false, pin_retirement: true,
         },
+        output.clone(),
     ).unwrap();
+    let active = run.pre_bind_active();
+    let bound = run.bound_int32();
+    let natural = run.pre_bind_physical();
+    let printed_before_release = output.0.lock().unwrap().clone();
     let probe = run.take_probe();
-    let active = probe.as_ref().and_then(|probe| probe.terminal.recv_timeout(Duration::from_secs(5)).ok());
     let first = run.finish_until(std::time::Instant::now());
+    let origins = run.retained_origins();
     let released = probe.as_ref().is_some_and(|probe| probe.release.send(()).is_ok());
     let inactive = probe.as_ref().and_then(|probe| probe.retired.recv_timeout(Duration::from_secs(5)).ok());
     let final_result = settle_authored_fixture(run);
 
     assert_eq!(active, Some(1));
+    assert!(bound.is_none());
+    assert!(natural.is_none());
+    assert!(printed_before_release.is_empty());
+    assert!(output.0.lock().unwrap().is_empty(), "retry must never resume authored print");
     assert!(released);
     assert_eq!(inactive, Some(0));
     assert!(matches!(first, Progress::Retained(CloseDebt::Timeout)), "{first:?}");
@@ -115,6 +179,7 @@ fn authored_typed_deadline_retains_original_owners_and_never_promotes_timed_clos
         reactor: ReactorRetirement::Joined(timer),
         worker: Some(worker),
     } = final_result else { panic!("the same exact owner did not finish with closed resources") };
+    assert_eq!(origins, Some((timer, worker)));
     assert_ne!(timer, worker);
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].code.as_deref(), Some("E_ROOT_DRAIN_TIMEOUT"));

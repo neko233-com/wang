@@ -58,6 +58,11 @@ impl StdHost {
         }
     }
 
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn with_fixture_stdout(output: impl Write + Send + 'static) -> Self {
+        Self { out: Box::new(output), ..Self::with_args(vec![]) }
+    }
+
     pub fn with_args(args: Vec<String>) -> Self {
         Self {
             out: Box::new(io::stdout()),

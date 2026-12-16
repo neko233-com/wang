@@ -128,6 +128,11 @@ impl Owner {
         self.timer.probe_retirement()
     }
 
+    #[cfg(test)]
+    pub(crate) fn original_thread_fixture(&self) -> Option<ThreadId> {
+        self.timer.original_thread_fixture()
+    }
+
     fn submit_frame(
         &self, scheduler: &Arc<Scheduler>, capture: i32, delay_ms: i64,
         #[cfg(test)] producer: Option<Producer>,
@@ -250,6 +255,14 @@ pub(crate) struct FixtureWorker {
 impl FixtureWorker {
     pub(crate) fn new(pool: super::OwnedScheduler, root: RootThread) -> Self {
         Self { pool, root, sealed: false, thread: None, settled: None }
+    }
+
+    pub(crate) fn original_thread_fixture(&self) -> Option<ThreadId> {
+        if self.sealed {
+            return self.thread.as_ref().map(|original| original.thread().id());
+        }
+        let pool = self.pool.0.pool.try_lock().ok()?;
+        if let [original] = pool.threads.as_slice() { Some(original.thread().id()) } else { None }
     }
 
     /// Nonblocking stage: hold the unique original handle on pending,
