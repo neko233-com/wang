@@ -36,8 +36,8 @@ fn main() {
     let copied = raw.Slice(0, 3);
     let buffers: Map<bytes, int32> = Map.New();
     buffers.Set(raw, 0);
-    let readonly: ReadOnlyMap<bytes, int32> = buffers;
-    Assert(readonly.Get(copied) == 0);
+    let read_view: ReadOnlyMap<bytes, int32> = buffers;
+    Assert(read_view.Get(copied) == 0);
     Assert(buffers.Remove(copied) == 0);
 
     let views: Map<memview, int32> = Map.New();
