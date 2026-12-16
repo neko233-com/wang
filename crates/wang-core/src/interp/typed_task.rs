@@ -126,14 +126,18 @@ mod tests {
 
     #[test]
     fn typed_source_root_runs_real_leaf_and_rejects_reopened_arc() {
-        for (n, expr, expected, fail) in [
+        for (case, (n, expr, expected, fail)) in [
             (i32::MIN, "n", i32::MIN, false),
             (i32::MAX, "n", i32::MAX, false),
             (i32::MIN, "-1 - n", i32::MAX, false),
             (i32::MAX, "-1 - n", i32::MIN, false),
+            (i32::MAX, "n + 1", i32::MIN, false),
+            (i32::MIN, "-n", i32::MIN, false),
+            (i32::MAX, "((n + 1) * 3) - 4", 2147483644, false),
+            (7, "2147483647 + 1", i32::MIN, false),
             (7, "(n * 0) + -(2 + 3)", -5, false),
             (7, "-1 - n", 0, true),
-        ] {
+        ].into_iter().enumerate() {
             let check = if fail { "Assert(false);" } else { "" };
             let text = format!(r#"
                 async fn echo(n: int32) -> int32 {{ {check} return {expr}; }}
@@ -143,7 +147,7 @@ mod tests {
                     return result;
                 }}
             "#);
-            let path = std::env::temp_dir().join(format!("wang_typed_{}_{}_{expected}_{fail}.wang", std::process::id(), n.unsigned_abs()));
+            let path = std::env::temp_dir().join(format!("wang_typed_{}_{case}.wang", std::process::id()));
             let mut file = std::fs::File::create_new(&path).unwrap();
             std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
             drop(file);

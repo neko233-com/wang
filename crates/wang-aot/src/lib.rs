@@ -995,6 +995,7 @@ struct FnState {
     test_init_exit: Option<Block>,
     fallible_task_frame: bool,
     typed_phase: typed_root::Phase,
+    typed_i32_leaf: bool,
     ready_await: Option<(u32, Value)>,
     packed_local: [Option<packed_local::PackedLocalSlot>; wang_core::ir::PackedRecordLayout::PLACES_PER_FRAME],
     packed_loans: [Option<packed_list::Loan>; wang_core::ir::PackedPlace::LIMIT],
@@ -1034,6 +1035,7 @@ impl FnState {
             test_init_exit: None,
             fallible_task_frame: false,
             typed_phase: typed_root::Phase::Outside,
+            typed_i32_leaf: false,
             ready_await: None,
             packed_local: [None; wang_core::ir::PackedRecordLayout::PLACES_PER_FRAME],
             packed_loans: [None; wang_core::ir::PackedPlace::LIMIT],
@@ -1626,6 +1628,7 @@ impl<'a> AotCompiler<'a> {
             if f.key == plan.launch.worker {
                 // Assert(false) records TLS failure and locally unwinds this worker.
                 state.fallible_task_frame = true;
+                state.typed_i32_leaf = true;
             } else if f.key == plan.launch.owner_entry {
                 state.typed_phase = typed_root::Phase::Ready;
             } else {
@@ -3080,7 +3083,23 @@ impl<'a> AotCompiler<'a> {
             _ => None,
         };
         let single = matches!(ty, Type::Float(wang_core::types::FloatTy::F32));
+        let wrap_typed_i32 = state.typed_i32_leaf
+            && ty == Type::Int(wang_core::types::IntTy::I32)
+            && matches!(&expr.kind,
+                ExprKind::Unary { op: UnOp::Neg, .. } |
+                ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, .. });
         let value = self.lower_expr(builder, state, expr, ty)?;
+        // This frame is the exact worker already admitted by the shared
+        // expression proof. Mirror VM Int32 arithmetic before forwarding the
+        // value to a parent operation or returning through the I64 carrier.
+        // Ordinary codegen and typed main/capture retain their own policy.
+        let value = if wrap_typed_i32 {
+            if builder.func.dfg.value_type(value) != types::I64 {
+                return Err("E_TYPED_TASK_STATE: invalid Int32 worker arithmetic carrier".into());
+            }
+            let low = builder.ins().ireduce(types::I32, value);
+            builder.ins().sextend(types::I64, low)
+        } else { value };
         if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Index { .. }) {
             self.emit_test_failure_check(builder, state)?;
         }

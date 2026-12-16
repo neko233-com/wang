@@ -38,7 +38,7 @@ fn run(image: impl AsRef<Path>, dir: &Path, args: &[&str]) -> Output {
     fixture_process::run(&mut command)
 }
 
-fn execute_native(worker_first_statement: &str) -> Output {
+fn execute_native(worker_first_statement: &str, expr: &str, capture: i32) -> Output {
     let scratch = Scratch::new();
     let source_dir = scratch.0.join("source");
     let executable_dir = scratch.0.join("image");
@@ -51,9 +51,9 @@ fn execute_native(worker_first_statement: &str) -> Output {
         &source,
         format!(
             r#"
-async fn echo(n: int32) -> int32 {{ {worker_first_statement} return n; }}
+async fn echo(n: int32) -> int32 {{ {worker_first_statement} return {expr}; }}
 fn main() {{
-    let pending: Task<int32> = Task.Launch(echo, -2147483648);
+    let pending: Task<int32> = Task.Launch(echo, {capture});
     let result: int32 = await pending;
     Io.Println(result);
 }}
@@ -103,15 +103,30 @@ fn main() {{
 
 #[test]
 fn exact_int32_typed_root_links_and_runs_as_standalone_win64_pe() {
-    let output = execute_native("");
+    let output = execute_native("", "n", i32::MIN);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(output.stdout, b"-2147483648\n", "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
 }
 
 #[test]
+fn typed_native_worker_arithmetic_canonicalizes_signed_int32() {
+    for (expr, capture, expected) in [
+        ("n + 1", i32::MAX, i32::MIN),
+        ("-n", i32::MIN, i32::MIN),
+        ("((n + 1) * 3) - 4", i32::MAX, 2147483644),
+        ("2147483647 + 1", 7, i32::MIN),
+    ] {
+        let output = execute_native("", expr, capture);
+        assert_eq!(output.status.code(), Some(0), "{expr}: {output:?}");
+        assert_eq!(output.stdout, format!("{expected}\n").as_bytes(), "{expr}: {output:?}");
+        assert!(output.stderr.is_empty(), "{expr}: {output:?}");
+    }
+}
+
+#[test]
 fn exact_int32_typed_native_worker_failure_stops_before_continuation() {
-    let output = execute_native("Assert(false);");
+    let output = execute_native("Assert(false);", "n", i32::MIN);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = std::str::from_utf8(&output.stderr).unwrap();
