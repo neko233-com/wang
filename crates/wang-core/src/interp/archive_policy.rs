@@ -11,6 +11,14 @@ impl PendingReload {
         let policy = ReloadPolicy::Archive(archive.package().runtime_capability_ceiling());
         Self::offer_archive_with_policy(slot, archive, Some(notice), policy)
     }
+
+    pub(crate) fn offer_owned_archive(
+        slot: &ReloadSlot,
+        archive: crate::wanglib::ObservedArchive,
+    ) -> bool {
+        let policy = ReloadPolicy::Archive(archive.package().runtime_capability_ceiling());
+        Self::offer_archive_with_policy(slot, archive, None, policy)
+    }
 }
 
 impl<H: Host> Vm<H> {

@@ -111,16 +111,13 @@ fn run_after_initial(
             {
                 if stopping() { break; }
                 if owned {
-                    let next = observer.poll_owned_native_until_stopped(path, stopping);
+                    let next = observer.poll_owned_native_reload_until_stopped(
+                        path, &slot, stopping, |package|
+                            format!("queued replacement: {} v{}", package.name, package.display_version()),
+                    );
                     if stopping() { break; }
                     match next {
-                        Ok(Some(archive)) => {
-                            let package = archive.package();
-                            let notice = format!("queued replacement: {} v{}", package.name, package.display_version());
-                            if Vm::<StdHost>::publish_owned_observed_archive(&slot, archive) {
-                                report(notice);
-                            }
-                        }
+                        Ok(Some(notice)) => report(notice),
                         Ok(None) => {}
                         Err(error) => report(format!("hot-swap rejected: {error}")),
                     }

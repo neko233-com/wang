@@ -1061,8 +1061,7 @@ impl<H: Host> Vm<H> {
         slot: &ReloadSlot,
         archive: crate::wanglib::ObservedArchive,
     ) -> bool {
-        let policy = ReloadPolicy::Archive(archive.package().runtime_capability_ceiling());
-        PendingReload::offer_archive_with_policy(slot, archive, None, policy)
+        PendingReload::offer_owned_archive(slot, archive)
     }
 
     fn publish_candidate(slot: &ReloadSlot, candidate: PendingReload) {
