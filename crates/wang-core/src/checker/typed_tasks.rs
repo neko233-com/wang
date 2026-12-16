@@ -116,7 +116,7 @@ impl Checker {
         } else if !project.functions.get(&launch.worker)
             .is_some_and(|worker| crate::ir::typed_task_leaf(project, worker, launch.result))
         {
-            ("E_TYPED_TASK_LEAF", "typed worker must return its int32 parameter, optionally after Assert(false)")
+            ("E_TYPED_TASK_LEAF", "typed worker must return a bounded pure int32 expression over its parameter without overflow, optionally after Assert(false)")
         } else {
             return Vec::new();
         };
@@ -170,6 +170,45 @@ mod tests {
         assert_eq!(native.typed_task_sources, source.typed_task_sources);
         let errors = checked(text, ExecutorProfile::Ordinary).unwrap_err();
         assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_TYPED_TASK_EXECUTOR")));
+    }
+
+    #[test]
+    fn bounded_int32_leaf_is_shared_and_fails_closed() {
+        let checks = [
+            ("-1 - n".into(), true),
+            ("(n * 0) + -(2 + 3)".into(), true),
+            ("-2147483648".into(), true),
+            ("n + 1".into(), false),
+            ("-n".into(), false),
+            ("n * 2".into(), false),
+            ("(n + 1) * 0".into(), false),
+            ("2147483647 + 1".into(), false),
+            ("12 / 3".into(), false), // even folded division is outside the contract
+            ("n / n".into(), false),
+            ("n as int32".into(), false),
+            ("other(n)".into(), false),
+            ("-(".repeat(8) + "1" + &")".repeat(8), false),
+            (balanced_sum(4), true), // 31 AST nodes
+            (balanced_sum(5), false), // 63 nodes, still within depth
+        ];
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::FreestandingWin64Typed] {
+            for (expr, accepted) in &checks {
+                let worker = format!("fn other(x:int32)->int32 {{ return x; }} async fn echo(n:int32)->int32 {{ return {expr}; }}");
+                let checked = checked(format!("{worker}{MAIN}"), profile);
+                if *accepted {
+                    assert!(checked.is_ok(), "{expr}: {checked:?}");
+                } else {
+                    let errors = checked.unwrap_err();
+                    assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_TYPED_TASK_LEAF")), "{expr}: {errors:?}");
+                }
+            }
+        }
+
+        fn balanced_sum(level: u8) -> String {
+            if level == 0 { return "1".into(); }
+            let child = balanced_sum(level - 1);
+            format!("({child} + {child})")
+        }
     }
 
     #[test]
