@@ -553,6 +553,53 @@ mod publication_tests {
         }
     }
 
+    #[test]
+    fn abi2_reopen_rechecks_and_refuses_typed_source_only_tasks() {
+        const OPEN_CONTROL: &str = "fn main() { Io.Println(17); }";
+        const TYPED: &str = r#"
+async fn echo(n: int32) -> int32 { return n; }
+fn main() {
+    let pending: Task<int32> = Task.Launch(echo, -2147483648);
+    let result: int32 = await pending;
+    Io.Println(result);
+}
+"#;
+
+        // Use the real, private codec on two intentionally authored test
+        // inputs. The typed one is not a checked Build or published product:
+        // the public pack route must already reject this source.
+        let header = |source: &str, required: &[&str]| LibHeader {
+            format: "wanglib/1".into(),
+            abi: ABI_VERSION,
+            name: "typed-reopen-fixture".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            package_version: Some("0.1.0".into()),
+            entry: "entry.wang".into(),
+            target: ArchiveTarget::Server.tag().into(),
+            files: vec![LibFile { name: "entry.wang".into(), source: source.into() }],
+            links: Vec::new(),
+            required: required.iter().map(|name| (*name).to_owned()).collect(),
+            policy: ModulePolicy::default(),
+        };
+        let control = Case::new();
+        let file = control.0.join("artifact.wanglib");
+        fs::write(&file, encode_header(&header(OPEN_CONTROL, &["Io"])).unwrap()).unwrap();
+        let installed = open(&file).expect("ABI2 control must open through the real verifier");
+        assert_eq!(installed.entry, "entry.wang");
+        assert!(installed.program.main_key().is_some());
+
+        let typed = Case::new();
+        let file = typed.0.join("artifact.wanglib");
+        fs::write(&file, encode_header(&header(TYPED, &["Io", "Task"])).unwrap()).unwrap();
+        let error = open(&file).err().expect("an ABI2 opener must not admit a source-only task");
+        assert!(
+            error.contains("[E_TYPED_TASK_EXECUTOR] typed tasks require the checked one-shot source VM"),
+            "{error}"
+        );
+        assert!(error.contains("entry.wang"), "{error}");
+        assert_eq!(typed.names(), ["artifact.wanglib"]);
+    }
+
     #[cfg(windows)]
     #[test]
     fn library_pair_excludes_another_publisher_and_keeps_the_primary_error() {
