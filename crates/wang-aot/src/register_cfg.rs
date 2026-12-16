@@ -2,7 +2,7 @@
 //! No input expressions, source-name scopes or ownership decisions enter here.
 use super::*;
 use wang_core::ir::{
-    checked_scalar_register_graph, ScalarRegisterGraph, ScalarRegisterKind, ScalarRegisterOp,
+    checked_scalar_register_graph, ScalarRegister, ScalarRegisterGraph, ScalarRegisterKind, ScalarRegisterOp,
 };
 use wang_core::types::IntTy;
 
@@ -11,128 +11,91 @@ pub(super) struct Plan<'a> {
     leaders: Vec<bool>,
     // Only checked Call PCs can carry a preflighted native function ID.
     calls: Vec<Option<FuncId>>,
-    range: Option<SignedRange>,
-    while_loop: Option<SignedWhile>,
+    loops: CheckedLoops,
 }
 
 #[derive(Clone, Copy)]
-struct SignedRange {
-    header: usize,
-    latch: usize,
-    exit: usize,
-}
-
-impl SignedRange {
-    fn checked(graph: &ScalarRegisterGraph<'_>) -> Option<Option<Self>> {
-        use ScalarRegisterOp::*;
-        let ops = graph.instructions();
-        let Some(start) = ops.iter().position(|op| matches!(op, RangeStart { .. })) else {
-            return Some(None);
-        };
-        let signed = ScalarRegisterKind::Integer(Integer::Signed(IntTy::I64));
-        if graph.result() != signed
-            || graph
-                .register_kinds()
-                .iter()
-                .any(|&kind| kind != signed && kind != ScalarRegisterKind::Bool)
-        {
-            return None;
-        }
-
-        let header = start + 1;
-        let RangeStart { cursor, limit, .. } = *ops.get(start)? else {
-            return None;
-        };
-        let RangeCheck {
-            cursor: checked_cursor,
-            limit: checked_limit,
-            exit,
-            ..
-        } = *ops.get(header)? else {
-            return None;
-        };
-        let latch = exit.checked_sub(1)?;
-        if cursor != checked_cursor
-            || limit != checked_limit
-            || latch <= header
-            || !matches!(ops.get(latch), Some(LoopNext { header: site }) if *site == header)
-        {
-            return None;
-        }
-
-        // The checked graph proves typed, hidden induction slots and every
-        // predecessor. This first native loop tier adds no calls or numeric
-        // failure policy, and accepts only one physical range and its latch.
-        for (pc, op) in ops.iter().enumerate() {
-            match *op {
-                RangeStart { .. } if pc == start => {}
-                RangeCheck { .. } if pc == header => {}
-                LoopNext { .. } if pc == latch => {}
-                RangeStart { .. } | RangeCheck { .. } | LoopNext { .. }
-                | WhileHead { .. } | WhileCheck { .. } | Call { .. }
-                | Binary { operator: BinOp::Div | BinOp::Mod, .. } => return None,
-                // The verifier already proves the exact result kind and no
-                // successor for each Return. Scalar locals own no cleanup,
-                // so an in-range return is the same terminal ABI edge.
-                Return(_) => {}
-                _ => {}
-            }
-        }
-        Some(Some(Self { header, latch, exit }))
-    }
-}
-
-#[derive(Clone, Copy)]
-struct SignedWhile {
+struct LoopDescriptor {
     header: usize,
     check: usize,
-    latch: usize,
     exit: usize,
+    latch: Option<usize>,
+    // A range latch advances this exact hidden register. A Bool while
+    // re-evaluates its guard without changing any induction register.
+    cursor: Option<ScalarRegister>,
 }
 
-impl SignedWhile {
-    fn checked(graph: &ScalarRegisterGraph<'_>) -> Option<Option<Self>> {
+struct CheckedLoops {
+    regions: Vec<LoopDescriptor>,
+    at_pc: Vec<Option<usize>>,
+}
+
+impl CheckedLoops {
+    fn at(&self, pc: usize) -> Option<LoopDescriptor> {
+        let index = (*self.at_pc.get(pc)?)?;
+        self.regions.get(index).copied()
+    }
+
+    fn checked(graph: &ScalarRegisterGraph<'_>) -> Option<Self> {
         use ScalarRegisterOp::*;
         let ops = graph.instructions();
-        let Some(header) = ops.iter().position(|op| matches!(op, WhileHead { .. })) else {
-            return Some(None);
-        };
-        let signed = ScalarRegisterKind::Integer(Integer::Signed(IntTy::I64));
-        if header == 0
-            || graph.result() != signed
-            || graph
-                .register_kinds()
-                .iter()
-                .any(|&kind| kind != signed && kind != ScalarRegisterKind::Bool)
-        {
-            return None;
+        let mut loops = Self { regions: Vec::new(), at_pc: vec![None; ops.len()] };
+        for (header, op) in ops.iter().enumerate() {
+            let (start, check, exit, cursor) = match *op {
+                RangeCheck { cursor, limit, exit, .. } => {
+                    let start = header.checked_sub(1)?;
+                    if !matches!(ops.get(start),
+                        Some(RangeStart { cursor: c, limit: l, .. }) if *c == cursor && *l == limit)
+                    {
+                        return None;
+                    }
+                    (Some(start), header, exit, Some(cursor))
+                }
+                WhileHead { check, exit, .. } => {
+                    if check <= header || !matches!(ops.get(check),
+                        Some(WhileCheck { header: site, .. }) if *site == header)
+                    {
+                        return None;
+                    }
+                    (None, check, exit, None)
+                }
+                _ => continue,
+            };
+            let body = check.checked_add(1)?;
+            if body >= exit || exit >= ops.len() { return None; }
+            // A checked body whose every path breaks or returns has no latch.
+            // If a backedge exists the verifier fixes it at this exact PC.
+            let last = exit - 1;
+            let latch = matches!(ops.get(last), Some(LoopNext { header: site }) if *site == header)
+                .then_some(last);
+            let index = loops.regions.len();
+            for pc in [start, Some(header), (check != header).then_some(check), latch]
+                .into_iter().flatten()
+            {
+                if loops.at_pc.get_mut(pc)?.replace(index).is_some() { return None; }
+            }
+            loops.regions.push(LoopDescriptor { header, check, exit, latch, cursor });
         }
-        let WhileHead { check, exit, .. } = ops[header] else {
-            return None;
-        };
-        let latch = exit.checked_sub(1)?;
-        if !(header < check && check < latch)
-            || !matches!(ops.get(check), Some(WhileCheck { header: site, .. }) if *site == header)
-            || !matches!(ops.get(latch), Some(LoopNext { header: site }) if *site == header)
-        {
-            return None;
-        }
-
-        // The shared verifier owns the Bool definition and every guarded edge.
-        // Keep this standalone loop nontrapping and call-free, so the existing
-        // native body-entry cancellation poll cannot reorder observable work.
+        // Every setup, check and backedge is charged to its exact verified
+        // loop. CFG reachability, nesting and definition proofs remain in core.
         for (pc, op) in ops.iter().enumerate() {
-            match *op {
-                WhileHead { .. } if pc == header => {}
-                WhileCheck { .. } if pc == check => {}
-                LoopNext { .. } if pc == latch => {}
-                WhileHead { .. } | WhileCheck { .. } | LoopNext { .. }
-                | RangeStart { .. } | RangeCheck { .. } | Call { .. }
-                | Binary { operator: BinOp::Div | BinOp::Mod, .. } => return None,
-                _ => {}
+            if matches!(op, RangeStart { .. } | RangeCheck { .. } | WhileHead { .. }
+                | WhileCheck { .. } | LoopNext { .. }) != loops.at_pc[pc].is_some()
+            {
+                return None;
             }
         }
-        Some(Some(Self { header, check, latch, exit }))
+        if !loops.regions.is_empty() {
+            let signed = ScalarRegisterKind::Integer(Integer::Signed(IntTy::I64));
+            if graph.result() != signed
+                || graph.register_kinds().iter().any(|&kind| kind != signed && kind != ScalarRegisterKind::Bool)
+                || ops.iter().any(|op| matches!(op,
+                    Call { .. } | Binary { operator: BinOp::Div | BinOp::Mod, .. }))
+            {
+                return None;
+            }
+        }
+        Some(loops)
     }
 }
 
@@ -164,9 +127,8 @@ impl<'a> AotCompiler<'a> {
         }
 
         let graph = checked_scalar_register_graph(self.program, f)?;
-        let range = SignedRange::checked(&graph)?;
-        let while_loop = SignedWhile::checked(&graph)?;
-        if (range.is_some() || while_loop.is_some()) && self.test_mode {
+        let loops = CheckedLoops::checked(&graph)?;
+        if !loops.regions.is_empty() && self.test_mode {
             return None;
         }
         let params = graph.parameter_count();
@@ -190,6 +152,13 @@ impl<'a> AotCompiler<'a> {
         let mut leaders = vec![false; instructions.len()];
         let mut calls = vec![None; instructions.len()];
         *leaders.first_mut()? = true;
+        for region in &loops.regions {
+            for pc in [Some(region.header), Some(region.check + 1), Some(region.exit), region.latch]
+                .into_iter().flatten()
+            {
+                *leaders.get_mut(pc)? = true;
+            }
+        }
         for (pc, op) in instructions.iter().enumerate() {
             match op {
                 If { target, .. } => {
@@ -199,25 +168,8 @@ impl<'a> AotCompiler<'a> {
                 Jump(target) => *leaders.get_mut(*target)? = true,
                 Statement(_) | EndStatement | Const(..) | Copy(..) | CastInteger { .. }
                 | Unary { .. } | Binary { .. } | Return(_) => {}
-                RangeStart { .. } => {
-                    range?;
-                }
-                RangeCheck { .. } => {
-                    let range = range?;
-                    *leaders.get_mut(range.header)? = true;
-                    *leaders.get_mut(range.header + 1)? = true;
-                    *leaders.get_mut(range.exit)? = true;
-                }
-                LoopNext { .. } => {
-                    let latch = range.map(|r| r.latch).or(while_loop.map(|w| w.latch))?;
-                    *leaders.get_mut(latch)? = true;
-                }
-                WhileHead { .. } => *leaders.get_mut(while_loop?.header)? = true,
-                WhileCheck { .. } => {
-                    let while_loop = while_loop?;
-                    *leaders.get_mut(while_loop.check + 1)? = true;
-                    *leaders.get_mut(while_loop.exit)? = true;
-                }
+                RangeStart { .. } | RangeCheck { .. } | LoopNext { .. }
+                | WhileHead { .. } | WhileCheck { .. } => { loops.at(pc)?; }
                 Call {
                     dst,
                     module,
@@ -248,8 +200,7 @@ impl<'a> AotCompiler<'a> {
             graph,
             leaders,
             calls,
-            range,
-            while_loop,
+            loops,
         })
     }
 
@@ -308,7 +259,7 @@ impl<'a> AotCompiler<'a> {
             .collect();
         let target = |pc: usize| blocks[pc].expect("checked scalar block leader");
         let entry = target(0);
-        let stopped = (self.test_mode || plan.range.is_some() || plan.while_loop.is_some())
+        let stopped = (self.test_mode || !plan.loops.regions.is_empty())
             .then(|| builder.create_block());
         // Test failure and the ordinary loop poll keep their own established
         // checks. Their admitted graph modes are disjoint.
@@ -436,11 +387,13 @@ impl<'a> AotCompiler<'a> {
                     exit,
                     ..
                 } => {
+                    let region = plan.loops.at(pc).ok_or("missing checked scalar range")?;
+                    debug_assert_eq!((pc, exit, Some(cursor)), (region.check, region.exit, region.cursor));
                     let current = builder.use_var(vars[cursor.index()]);
                     let last = builder.use_var(vars[limit.index()]);
                     let enters = builder.ins().icmp(IntCC::SignedLessThan, current, last);
                     let poll = builder.create_block();
-                    builder.ins().brif(enters, poll, &[], target(exit), &[]);
+                    builder.ins().brif(enters, poll, &[], target(region.exit), &[]);
                     builder.switch_to_block(poll);
                     // The helper can still be called from ordinary worker TLS.
                     // Empty/exhausted ranges and the latch do not poll.
@@ -448,27 +401,23 @@ impl<'a> AotCompiler<'a> {
                     builder.ins().jump(target(pc + 1), &[]);
                 }
                 LoopNext { header } => {
-                    if let Some(while_loop) = plan.while_loop {
-                        debug_assert_eq!((pc, header), (while_loop.latch, while_loop.header));
-                        builder.ins().jump(target(header), &[]);
-                        continue;
+                    let region = plan.loops.at(pc).ok_or("missing checked scalar latch")?;
+                    debug_assert_eq!((Some(pc), header), (region.latch, region.header));
+                    if let Some(cursor) = region.cursor {
+                        let word = builder.use_var(vars[cursor.index()]);
+                        let one = builder.ins().iconst(types::I64, 1);
+                        let next = builder.ins().iadd(word, one);
+                        builder.def_var(vars[cursor.index()], next);
                     }
-                    let RangeCheck { cursor, .. } = graph.instructions()[header] else {
-                        return Err("AOT scalar range latch has no checked header".into());
-                    };
-                    let word = builder.use_var(vars[cursor.index()]);
-                    let one = builder.ins().iconst(types::I64, 1);
-                    let next = builder.ins().iadd(word, one);
-                    builder.def_var(vars[cursor.index()], next);
-                    builder.ins().jump(target(header), &[]);
+                    builder.ins().jump(target(region.header), &[]);
                 }
                 WhileHead { .. } => {}
                 WhileCheck { header, input } => {
-                    let while_loop = plan.while_loop.expect("preflighted scalar while");
-                    debug_assert_eq!((pc, header), (while_loop.check, while_loop.header));
+                    let region = plan.loops.at(pc).ok_or("missing checked scalar while")?;
+                    debug_assert_eq!((pc, header), (region.check, region.header));
                     let condition = builder.use_var(vars[input.index()]);
                     let poll = builder.create_block();
-                    builder.ins().brif(condition, poll, &[], target(while_loop.exit), &[]);
+                    builder.ins().brif(condition, poll, &[], target(region.exit), &[]);
                     builder.switch_to_block(poll);
                     // Like the structured native path, poll only on entry to
                     // the body, never on the false edge or on the backedge.
@@ -850,6 +799,12 @@ mod tests {
         assert_eq!(calls[0].1, target);
     }
 
+    fn single_loop(graph: &ScalarRegisterGraph<'_>) -> LoopDescriptor {
+        let loops = CheckedLoops::checked(graph).unwrap();
+        let [region] = loops.regions.as_slice() else { panic!("expected one verified loop"); };
+        *region
+    }
+
     const RANGE: &str = include_str!("../../../tests/fixtures/shared-native-scalar-range.wang");
 
     fn integer_branch(func: &Function, block: Block) -> Option<(Inst, IntCC)> {
@@ -930,9 +885,9 @@ mod tests {
         let key = "m0::summarize_range";
         let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key])
             .unwrap();
-        let range = SignedRange::checked(&graph).unwrap().unwrap();
+        let range = single_loop(&graph);
         assert!(matches!(
-            graph.instructions()[range.latch],
+            graph.instructions()[range.latch.unwrap()],
             ScalarRegisterOp::LoopNext { header } if header == range.header
         ));
         let (func, emitted) = lower(&mut compiler, key);
@@ -1076,9 +1031,10 @@ mod tests {
         let key = "m0::summarize_while";
         let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key])
             .unwrap();
-        let while_loop = SignedWhile::checked(&graph).unwrap().unwrap();
+        let while_loop = single_loop(&graph);
+        assert!(while_loop.cursor.is_none());
         assert!(matches!(
-            graph.instructions()[while_loop.latch],
+            graph.instructions()[while_loop.latch.unwrap()],
             LoopNext { header } if header == while_loop.header
         ));
         let (func, emitted) = lower(&mut compiler, key);
@@ -1190,13 +1146,20 @@ mod tests {
         let (worker, _) = WHILE.split_once("fn main()").unwrap();
         let build = crate::tests::in_memory_build(&format!("{worker}\n{controls}"));
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        for name in ["while_with_call", "while_with_division", "nested_while", "while_without_latch"] {
+        for name in ["while_with_call", "while_with_division"] {
             let key = format!("m0::{name}");
             let f = &build.program.functions[&key];
             let graph = checked_scalar_register_graph(&build.program, f)
                 .expect("real verified graph beyond selected native scope");
-            assert!(SignedWhile::checked(&graph).is_none(), "{name} must not widen preflight");
+            assert!(CheckedLoops::checked(&graph).is_none(), "{name} must not widen preflight");
             assert_eq!(lower(&mut compiler, &key).1, 0);
+        }
+
+        for (name, count) in [("nested_while", 2), ("while_without_latch", 1)] {
+            let key = format!("m0::{name}");
+            let graph = checked_scalar_register_graph(&build.program, &build.program.functions[&key]).unwrap();
+            assert_eq!(CheckedLoops::checked(&graph).unwrap().regions.len(), count);
+            assert_eq!(lower(&mut compiler, &key).1, graph.instructions().len());
         }
 
         let tests = select_tests(&build.program, None).unwrap();
@@ -1272,7 +1235,6 @@ mod tests {
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         for name in [
             "bounds_with_call",
-            "nested_ranges",
             "while_before_condition",
             "divides_by_three",
             "remainder_by_three",
@@ -1284,6 +1246,11 @@ mod tests {
             assert_eq!(lower(&mut compiler, &key).1, 0, "{name} must keep structured lowering");
         }
 
+        let nested = "m0::nested_ranges";
+        let graph = checked_scalar_register_graph(&build.program, &build.program.functions[nested]).unwrap();
+        assert_eq!(CheckedLoops::checked(&graph).unwrap().regions.len(), 2);
+        assert_eq!(lower(&mut compiler, nested).1, graph.instructions().len());
+
         let no_latch = "m0::returns_without_a_latch";
         let f = &compiler.program.functions[no_latch];
         let verified = checked_scalar_register_graph(compiler.program, f).unwrap();
@@ -1292,7 +1259,8 @@ mod tests {
         assert!(!verified.instructions().iter()
             .any(|op| matches!(op, ScalarRegisterOp::LoopNext { .. })));
         assert!(compiler.funcs.contains_key(no_latch));
-        assert!(compiler.scalar_register_plan(f, &compiler.funcs[no_latch].1, false).is_none());
+        assert!(single_loop(&verified).latch.is_none());
+        assert_eq!(lower(&mut compiler, no_latch).1, verified.instructions().len());
 
         let owner = "m0::returns_with_a_local_owner";
         assert!(compiler.funcs.contains_key(owner));
@@ -1331,6 +1299,86 @@ mod tests {
         assert_eq!(analysis.snapshot().register_calls, 5);
     }
 
+
+    const MIXED_LOOPS: &str = include_str!("../../../tests/fixtures/shared-native-scalar-mixed-loops.wang");
+    const MIXED_OUTPUT: &str = "12\n9\n106\n6\n0\n8\n-1\n";
+
+    #[test]
+    fn native_scalar_mixed_loops_keep_each_verified_poll_and_latch_local() {
+        let build = crate::tests::in_memory_build(MIXED_LOOPS);
+        let mut compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let program = build.program.as_ref();
+        let poll = compiler.runtime.imports.iter().find(|entry| entry.name == "wang_cancel_check")
+            .and_then(|entry| entry.bound).unwrap().as_u32();
+        for (key, layout) in [
+            ("m0::woven", &[(true, true), (false, true), (false, true), (true, true)][..]),
+            ("m0::latchless", &[(false, false), (true, false)][..]),
+        ] {
+            let graph = checked_scalar_register_graph(program, &program.functions[key]).unwrap();
+            let loops = CheckedLoops::checked(&graph).unwrap();
+            let shape: Vec<_> = loops.regions.iter().map(|region|
+                (region.cursor.is_some(), region.latch.is_some())).collect();
+            assert_eq!(shape.as_slice(), layout, "{key}");
+            for region in &loops.regions {
+                // The actual graph check and (if present) latch name their
+                // own region, even when nested or directly after another exit.
+                assert_eq!(loops.at(region.check).unwrap().header, region.header);
+                if let Some(latch) = region.latch {
+                    assert_eq!(loops.at(latch).unwrap().header, region.header);
+                    assert!(matches!(graph.instructions()[latch],
+                        ScalarRegisterOp::LoopNext { header } if header == region.header));
+                }
+            }
+
+            let (func, emitted) = lower(&mut compiler, key);
+            assert_eq!(emitted, graph.instructions().len(), "{key} must execute verified code");
+            let cfg = cranelift_codegen::flowgraph::ControlFlowGraph::with_function(&func);
+            let polls: Vec<_> = func.layout.blocks().flat_map(|block|
+                direct_calls(&func, block).into_iter().map(move |(call, id)| (block, call, id))
+            ).collect();
+            assert_eq!(polls.len(), layout.len(), "{func}");
+            let mut stop = None;
+            let mut guards = HashSet::new();
+            for (block, call, id) in polls {
+                assert_eq!(id, poll, "{func}");
+                let preds: Vec<_> = cfg.pred_iter(block).map(|pred| pred.block).collect();
+                let [guard] = preds.as_slice() else { panic!("poll must have one local true edge: {func}"); };
+                assert!(guards.insert(*guard));
+                let entering = successors(&func, *guard);
+                let [enter, leave] = entering.as_slice() else { panic!("{func}"); };
+                assert_eq!(*enter, block, "{func}");
+                assert_ne!(enter, leave, "{func}");
+                let (predicate, condition) = integer_branch(&func, block).expect("cancel predicate");
+                assert_eq!(condition, IntCC::NotEqual);
+                assert_eq!(call_arg(&func, predicate, 0), call_result(&func, call));
+                let edges = successors(&func, block);
+                let [aborted, body] = edges.as_slice() else { panic!("{func}"); };
+                assert_ne!(aborted, body);
+                assert_ne!(leave, body);
+                if let Some(previous) = stop { assert_eq!(*aborted, previous); }
+                stop = Some(*aborted);
+            }
+            let failure = func.layout.last_inst(stop.unwrap()).unwrap();
+            assert_eq!(func.dfg.insts[failure].opcode(), Opcode::Return);
+            assert_eq!(constant(&func, call_arg(&func, failure, 0)), 0);
+        }
+    }
+
+    #[test]
+    fn mixed_loop_fixture_checks_exact_vm_results_and_verified_register_entry() {
+        let project = wang_core::driver::build_sources(
+            "main.wang", &[("main.wang".into(), MIXED_LOOPS.into())],
+        ).unwrap();
+        let analysis = wang_core::AnalysisSink::new();
+        let mut vm = wang_core::Vm::new(wang_core::BufferHost::new());
+        vm.attach_analysis(analysis.clone());
+        vm.load(project, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().out, MIXED_OUTPUT);
+        assert_eq!(analysis.snapshot().register_calls, 7);
+    }
 
     const INTEGER_CASTS: &str = include_str!("../../../tests/fixtures/shared-native-scalar-casts.wang");
 
@@ -1439,9 +1487,9 @@ mod tests {
         let key = "m0::route_range";
         let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key])
             .unwrap();
-        let range = SignedRange::checked(&graph).unwrap().unwrap();
+        let range = single_loop(&graph);
         assert_eq!(
-            graph.instructions()[range.header + 1..range.latch]
+            graph.instructions()[range.header + 1..range.latch.unwrap()]
                 .iter()
                 .filter(|op| matches!(op, ScalarRegisterOp::Return(_)))
                 .count(),
@@ -1546,8 +1594,8 @@ mod tests {
         let key = "m0::route_range";
         let f = &native_case.program.functions[key];
         assert!(native_case.funcs.contains_key(key));
-        assert!(SignedRange::checked(&checked_scalar_register_graph(native_case.program, f).unwrap())
-            .unwrap().is_some());
+        assert!(single_loop(&checked_scalar_register_graph(native_case.program, f).unwrap())
+            .latch.is_some());
         assert!(native_case.scalar_register_plan(f, &native_case.funcs[key].1, false).is_none(),
             "native case remains on its own recovery path");
 
