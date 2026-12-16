@@ -34,12 +34,42 @@ impl ViewReturn {
 }
 
 pub(super) fn readonly_opaque_class(def: &StructDef) -> bool {
-    !def.is_value
-        && def.type_params.is_empty()
-        && def.generic_instance.is_none()
-        && def.implements.is_empty()
-        && matches!(def.fields.as_slice(), [(name, Type::Any, _)]
-            if def.readonly_fields.contains(name))
+    if def.is_value
+        || !def.type_params.is_empty()
+        || def.generic_instance.is_some()
+        || !def.implements.is_empty()
+        || def.fields.len() > PROOF_STEPS
+    {
+        return false;
+    }
+
+    // Allow exactly one erased field and only readonly scalar metadata
+    // beside it. Mutable and other opaque fields require a different proof.
+    let mut erased_field = false;
+    for (name, ty, _) in &def.fields {
+        if !def.readonly_fields.contains(name) {
+            return false;
+        }
+        if *ty == Type::Any {
+            if erased_field {
+                return false;
+            }
+            erased_field = true;
+        } else if !matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_)) {
+            return false;
+        }
+    }
+    erased_field
+}
+
+fn inert_scalar_initializer(ty: &Type, expr: &Expr) -> bool {
+    matches!(
+        (ty, &expr.kind),
+        (Type::Bool, ExprKind::Bool(_))
+            | (Type::Int(_), ExprKind::Int(_))
+            | (Type::UInt(_), ExprKind::Int(_) | ExprKind::WideInt(_))
+            | (Type::Float(_), ExprKind::Float(_))
+    )
 }
 
 #[derive(Default)]
@@ -73,12 +103,21 @@ impl PreErasure {
                 if plan.definition.key != *key {
                     return None;
                 }
-                let mut fields = plan.initializers();
-                let field = fields.next()?.ok()?;
-                if fields.next().is_some() || *field.ty != Type::Any {
-                    return None;
+                // Charge the bounded constructor scan before walking its
+                // lowered initializers, which match names, not source order.
+                remaining = remaining.checked_sub(plan.definition.fields.len().saturating_sub(1))?;
+                let mut erased_operand = None;
+                for field in plan.initializers() {
+                    let field = field.ok()?;
+                    if *field.ty == Type::Any {
+                        if erased_operand.replace(field.expression).is_some() {
+                            return None;
+                        }
+                    } else if !inert_scalar_initializer(field.ty, field.expression) {
+                        return None;
+                    }
                 }
-                let value = alias_operand(project, field.expression, local)?;
+                let value = alias_operand(project, erased_operand?, local)?;
                 (value, ViewReturn::ReadonlyField)
             }
             ty if erases(ty) => (erased_return(project, target, &mut remaining)?, ViewReturn::Erased),
