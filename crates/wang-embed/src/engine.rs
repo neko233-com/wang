@@ -387,6 +387,11 @@ impl WangEngine {
             }
         }
 
+        // Unlike eval, call requires a result slot, even for void. Do not
+        // run an effectful body or native callback before that admission.
+        if out.is_null() {
+            return WangStatus::Null;
+        }
         match self.vm.run_function(module_id, func, values) {
             Ok(value) => self.write_out(out, &value),
             Err(diags) => {

@@ -149,6 +149,8 @@ int32_t wang_embed_load_bytecode(WangEngine* engine, const uint8_t* buf, size_t 
  * their declared widths. A float32 rounds to single precision; a finite
  * input that rounds to infinity is rejected. Scalar mismatches return
  * WANG_ERR_INVALID before the function runs, leaving out unchanged.
+ * For a valid call the out slot is required, including for void. Missing
+ * out returns WANG_ERR_NULL before dispatch; the last result is unchanged.
  */
 int32_t wang_embed_call(WangEngine* engine,
                        const char* module, size_t module_len,

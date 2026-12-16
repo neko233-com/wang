@@ -261,3 +261,60 @@ fn invalid_extern_arguments_fail_before_the_callback() {
     );
     assert_eq!(visits.get(), 1);
 }
+
+#[test]
+fn missing_call_result_slot_does_not_dispatch_or_replace_the_last_handle() {
+    let visits = Cell::new(0usize);
+    let engine = Engine::load(r#"
+        var calls: int64 = 0;
+        extern fn observe(v:int16) -> int64;
+        fn saved() -> [int64] { return [73]; }
+        fn seen() -> int64 { return calls; }
+        fn publish() -> [int64] {
+            calls += 1;
+            let mark = observe(3);
+            return [mark];
+        }
+    "#);
+    let raw = engine.0;
+    let user = ptr::from_ref(&visits).cast_mut().cast();
+    assert_eq!(
+        wang_embed_register_host_fn(raw, b"observe".as_ptr().cast(), 7, Some(observe), user),
+        WangStatus::Ok.as_i32()
+    );
+    assert_eq!(engine.call("saved", &[], WangStatus::Ok).kind, WangValueKind::Array as i32);
+    let saved = wang_embed_result_handle(raw);
+    assert_ne!(saved, 0);
+    let publish = b"publish";
+    assert_eq!(
+        wang_embed_call(
+            raw, ptr::null(), 0, publish.as_ptr().cast(), publish.len(),
+            ptr::null(), 0, ptr::null_mut(),
+        ),
+        WangStatus::Null.as_i32()
+    );
+    let wrong_arg = signed(7);
+    assert_eq!(
+        wang_embed_call(
+            raw, ptr::null(), 0, publish.as_ptr().cast(), publish.len(),
+            &wrong_arg, 1, ptr::null_mut(),
+        ),
+        WangStatus::Invalid.as_i32()
+    );
+    assert_eq!(visits.get(), 0);
+    assert_eq!(wang_embed_result_handle(raw), saved);
+    assert_eq!(engine.call("seen", &[], WangStatus::Ok).i, 0);
+
+    assert_eq!(engine.call("publish", &[], WangStatus::Ok).kind, WangValueKind::Array as i32);
+    let fresh = wang_embed_result_handle(raw);
+    assert_ne!(fresh, 0);
+    assert_ne!(fresh, saved);
+    assert_eq!(visits.get(), 1);
+    assert_eq!(engine.call("seen", &[], WangStatus::Ok).i, 1);
+    for (handle, expected) in [(saved, 73), (fresh, 42)] {
+        let mut value = WangValue::default();
+        assert_eq!(wang_embed_value_get_index(raw, handle, 0, &mut value), 0);
+        assert_eq!((value.kind, value.i), (WangValueKind::Int as i32, expected));
+        assert_eq!(wang_embed_value_release(raw, handle), 0);
+    }
+}
