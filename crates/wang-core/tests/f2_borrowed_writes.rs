@@ -148,3 +148,69 @@ fn builtin_dependencies_with_mutators_do_not_add_new_errors_on_import() {
     let p = checked("import binary; fn main() {}");
     assert!(locations(&p).is_empty());
 }
+
+
+const INTERFACE_BORROW: &str = include_str!("../../../tests/fixtures/checked-nominal-interface-borrow.wang");
+
+#[test]
+fn checked_nominal_interface_dispatch_visits_read_only_view_writes() {
+    use wang_core::{ast::Stmt, checker::Res};
+    let borrowed = INTERFACE_BORROW.replace(
+        "independent.Set(0, nested.Get(0));",
+        "nested.Set(0, 0);",
+    );
+    let target = checked(&borrowed);
+    let dispatch = &target.functions["m0::dispatch"];
+    let Stmt::Return { value: Some(call), .. } = &dispatch.body.as_ref().unwrap().stmts[0] else {
+        panic!("expected ordinary interface call in return");
+    };
+    assert!(matches!(&target.resolutions[call.id as usize], Res::InterfaceMethod { interface, method }
+        if interface == "m0::ViewAction" && method == "apply"));
+    assert_eq!(locations(&target), ["nested"]);
+
+    let concrete = borrowed
+        .replace("dispatch(action: ViewAction,", "dispatch(action: Reader,")
+        .replace("let action: ViewAction", "let action: Reader");
+    let concrete = checked(&concrete);
+    let dispatch = &concrete.functions["m0::dispatch"];
+    let Stmt::Return { value: Some(call), .. } = &dispatch.body.as_ref().unwrap().stmts[0] else {
+        panic!("expected ordinary concrete call in return");
+    };
+    assert!(matches!(&concrete.resolutions[call.id as usize], Res::UserMethod { key, .. }
+        if key == "m0::Reader::apply"));
+    assert_eq!(locations(&concrete), ["nested"]);
+}
+
+#[test]
+fn checked_interface_copy_and_unrelated_qualified_methods_stay_allowed() {
+    let standalone = checked(INTERFACE_BORROW);
+    assert!(locations(&standalone).is_empty());
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(standalone, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "98\nabc\n");
+
+    let source = format!("import \"peer.wang\" as peer;\n{INTERFACE_BORROW}");
+    let peer = r#"
+pub interface ViewAction {
+    fn apply(view: memview) -> int32;
+}
+class Different implements ViewAction {
+    fn apply(view: memview) -> int32 {
+        let unrelated = view.Sub(0, 1);
+        unrelated.Set(0, 0);
+        return 0;
+    }
+}
+"#;
+    let project = build_sources("main.wang", &[
+        ("main.wang".into(), source),
+        ("peer.wang".into(), peer.into()),
+    ]).unwrap();
+    let peer_interface = project.interfaces.values()
+        .find(|def| def.name == "ViewAction" && def.module != project.entry)
+        .expect("second qualified ViewAction");
+    assert!(project.functions.contains_key(&format!("m{}::Different::apply", peer_interface.module)));
+    assert!(locations(&project).is_empty(),
+        "same short interface and method names in another module are not the checked dispatch target");
+}

@@ -152,7 +152,38 @@ fn own_source(project: &CheckedProject, id: usize) -> bool {
         && crate::builtin_packages::lookup(&module.path).is_none()
 }
 
+type InterfaceTargets<'a> = HashMap<&'a str, HashMap<&'a str, Vec<&'a str>>>;
+
+fn interface_targets(project: &CheckedProject) -> InterfaceTargets<'_> {
+    let mut targets = InterfaceTargets::new();
+    for class in project.structs.values() {
+        if class.is_value || !own_source(project, class.module) {
+            continue;
+        }
+        for identity in &class.implements {
+            let Some(interface) = project.interfaces.get(identity) else { continue };
+            for method in &interface.methods {
+                let key = format!("{}::{}", class.key, method.name);
+                let Some(implementation) = project.functions.get(&key) else { continue };
+                if implementation.body.is_none() || implementation.is_extern {
+                    continue;
+                }
+                targets.entry(interface.key.as_str()).or_default()
+                    .entry(method.name.as_str()).or_default().push(implementation.key.as_str());
+            }
+        }
+    }
+    for methods in targets.values_mut() {
+        for implementations in methods.values_mut() {
+            implementations.sort_unstable();
+            implementations.dedup();
+        }
+    }
+    targets
+}
+
 pub(super) fn entry_functions(project: &CheckedProject) -> HashSet<String> {
+    let interfaces = interface_targets(project);
     let mut pending: Vec<_> = project.main_key().into_iter().collect();
     for f in project.functions.values() {
         if own_source(project, f.module)
@@ -179,7 +210,7 @@ pub(super) fn entry_functions(project: &CheckedProject) -> HashSet<String> {
         .filter(|g| own_source(project, g.module))
     {
         if let Some(expr) = &global.init {
-            call_targets(project, expr, &mut pending);
+            call_targets(project, &interfaces, expr, &mut pending);
         }
     }
     let mut reachable = HashSet::new();
@@ -193,7 +224,7 @@ pub(super) fn entry_functions(project: &CheckedProject) -> HashSet<String> {
         if let Ok(Some(body)) = executable_body(project, f) {
             walk(
                 body,
-                &mut |e| call_targets(project, e, &mut pending),
+                &mut |e| call_targets(project, &interfaces, e, &mut pending),
                 &mut |_| {},
             );
         }
@@ -266,7 +297,9 @@ fn walk<'a>(
     }
 }
 
-fn call_targets(project: &CheckedProject, expr: &Expr, out: &mut Vec<String>) {
+fn call_targets(
+    project: &CheckedProject, interfaces: &InterfaceTargets<'_>, expr: &Expr, out: &mut Vec<String>,
+) {
     if let Some(res) = project.resolutions.get(expr.id as usize) {
         if let Res::FnRef { module, name } = res {
             out.push(format!("m{module}::{name}"));
@@ -283,15 +316,25 @@ fn call_targets(project: &CheckedProject, expr: &Expr, out: &mut Vec<String>) {
                     out.push(format!("m{module}::{name}"))
                 }
                 CallTarget::UserMethod { key, .. } => out.push(key.to_owned()),
+                CallTarget::InterfaceMethod { interface, method, receiver }
+                    if matches!(project.types.get(receiver.id as usize),
+                        Some(Type::Struct(key)) if key == interface) =>
+                {
+                    // The checked receiver has the exact interface identity.
+                    // Its runtime class can be any of this nominal method set.
+                    if let Some(implementations) = interfaces.get(interface).and_then(|m| m.get(method)) {
+                        out.extend(implementations.iter().map(|&key| key.to_owned()));
+                    }
+                }
                 _ => {}
             }
             for operand in plan.operands() {
-                call_targets(project, operand, out);
+                call_targets(project, interfaces, operand, out);
             }
             return;
         }
     }
-    let mut visit = |e: &Expr| call_targets(project, e, out);
+    let mut visit = |e: &Expr| call_targets(project, interfaces, e, out);
     match &expr.kind {
         ExprKind::Call { callee, args } => {
             visit(callee);
