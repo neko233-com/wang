@@ -47,6 +47,8 @@ struct Parser {
     // Enabled only while parsing free statements and script imports.
     script_body: bool,
     script_return: bool,
+    // Only a control header borrows these statement delimiters for recovery.
+    condition_header: Option<&'static str>,
 }
 
 impl Parser {
@@ -62,6 +64,7 @@ impl Parser {
             deferred: Vec::new(),
             script_body: false,
             script_return: false,
+            condition_header: None,
         }
     }
 
@@ -1044,13 +1047,15 @@ impl Parser {
         }
     }
 
-    fn parse_condition(&mut self, keyword: &str) -> Expr {
+    fn parse_condition(&mut self, keyword: &'static str) -> Expr {
         // Parse normally, including grouping, so expression spans, IDs, depth
         // limits and error recovery are unchanged. A bare but otherwise valid
         // expression is fully consumed before reporting the missing envelope.
         let start = self.pos;
         let before = self.diagnostics.len();
+        let previous_header = self.condition_header.replace(keyword);
         let cond = self.parse_expression();
+        self.condition_header = previous_header;
         if self.diagnostics.len() == before
             && !self.depth_error()
             && !fully_parenthesized(&self.tokens[start..self.pos])
@@ -1065,10 +1070,27 @@ impl Parser {
         cond
     }
 
+    /// Do not reinterpret a following else, sibling statement, or containing
+    /// close brace as the body of a control statement with a missing opening.
+    fn parse_control_block(&mut self, keyword: &str) -> Block {
+        if self.at(&TokenKind::LBrace) {
+            return self.parse_block();
+        }
+        let at = self.peek_span().start;
+        let span = Span { start: at, end: at };
+        if !self.depth_error() {
+            self.diagnostics.push(Diagnostic::error_code(
+                Some(self.file.clone()), span, "E_CONTROL_BLOCK",
+                format!("expected `{{` to start the `{keyword}` block"),
+            ));
+        }
+        Block { stmts: Vec::new(), span }
+    }
+
     fn parse_if(&mut self) -> Stmt {
         let start = self.advance().span;
         let cond = self.parse_condition("if");
-        let then_block = self.parse_block();
+        let then_block = self.parse_control_block("if");
         let else_block = if self.eat(&TokenKind::Else).is_some() {
             if self.at(&TokenKind::If) {
                 let nested = self.nested(Self::parse_if);
@@ -1077,7 +1099,7 @@ impl Parser {
                     stmts: vec![nested],
                 })
             } else {
-                Some(self.parse_block())
+                Some(self.parse_control_block("else"))
             }
         } else {
             None
@@ -1097,7 +1119,7 @@ impl Parser {
     fn parse_while(&mut self) -> Stmt {
         let start = self.advance().span;
         let cond = self.parse_condition("while");
-        let body = self.parse_block();
+        let body = self.parse_control_block("while");
         Stmt::While {
             cond,
             body,
@@ -1501,6 +1523,26 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> Expr {
+        if let Some(keyword) = self.condition_header {
+            if matches!(self.peek(), TokenKind::RParen | TokenKind::LBrace
+                | TokenKind::RBrace | TokenKind::Else | TokenKind::Eof)
+            {
+                let token = self.peek_span();
+                if !self.depth_error() {
+                    self.diagnostics.push(Diagnostic::error_code(
+                        Some(self.file.clone()), token, "E_CONDITION_EXPR",
+                        format!("expected an expression in the `{keyword}` condition; found {}", self.peek().describe()),
+                    ));
+                }
+                // Keep the closing parenthesis/body opener for its owner.
+                // Invalid trees never enter checking or execution.
+                return Expr {
+                    id: self.alloc_id(),
+                    kind: ExprKind::Int(0),
+                    span: Span { start: token.start, end: token.start },
+                };
+            }
+        }
         let token = self.advance();
         let span = token.span;
         match token.kind {

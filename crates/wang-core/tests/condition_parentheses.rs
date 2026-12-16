@@ -54,6 +54,51 @@ fn driver_reports_each_bad_header_once_without_swallowing_an_else_or_body() {
 }
 
 #[test]
+fn malformed_operands_do_not_eat_control_delimiters_or_hide_neighboring_headers() {
+    use wang_core::ast::{Item, Stmt};
+    let src = "fn main() { if () { let a = 1; } else if (true && ) { let b = 2; } \
+               while { let c = 3; } if true {} } fn tail() {}";
+    let (ast, errors) = parse_file(SourceFile::new("main.wang", src));
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    for (diag, (marker, offset)) in errors.iter().zip([("if ()", 4), ("&& )", 3), ("while {", 6)]) {
+        let at = src.find(marker).unwrap() + offset;
+        assert_eq!(diag.code.as_deref(), Some("E_CONDITION_EXPR"), "{diag:?}");
+        assert_eq!(diag.span, Some(Span::new(at, at + 1)), "{diag:?}");
+    }
+    let bare = src.rfind("true").unwrap();
+    assert_eq!(errors[3].code.as_deref(), Some("E_CONDITION_PARENS"));
+    assert_eq!(errors[3].span, Some(Span::new(bare, bare + 4)));
+    let [Item::Fn(main), Item::Fn(tail)] = ast.items.as_slice() else { panic!("{ast:?}"); };
+    assert_eq!(tail.name, "tail");
+    let [Stmt::If { then_block, else_block: Some(other), .. }, Stmt::While { body, .. },
+        Stmt::If { .. }] = main.body.as_ref().unwrap().stmts.as_slice() else { panic!("{main:?}"); };
+    assert!(matches!(&then_block.stmts[..], [Stmt::Let { name, .. }] if name == "a"));
+    assert!(matches!(&other.stmts[..], [Stmt::If { then_block, .. }]
+        if matches!(&then_block.stmts[..], [Stmt::Let { name, .. }] if name == "b")));
+    assert!(matches!(&body.stmts[..], [Stmt::Let { name, .. }] if name == "c"));
+}
+
+#[test]
+fn missing_control_openers_do_not_absorb_else_or_following_statements() {
+    use wang_core::ast::{Item, Stmt};
+    let src = "fn main() { if (true) else { let retained = 1; } while (false) let sibling = 2; } fn tail() {}";
+    let (ast, errors) = parse_file(SourceFile::new("main.wang", src));
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for (diag, marker) in errors.iter().zip(["else", "let sibling"]) {
+        let at = src.find(marker).unwrap();
+        assert_eq!(diag.code.as_deref(), Some("E_CONTROL_BLOCK"), "{diag:?}");
+        assert_eq!(diag.span, Some(Span::new(at, at)), "{diag:?}");
+    }
+    let [Item::Fn(main), Item::Fn(tail)] = ast.items.as_slice() else { panic!("{ast:?}"); };
+    assert_eq!(tail.name, "tail");
+    let [Stmt::If { then_block, else_block: Some(other), .. }, Stmt::While { body, .. },
+        Stmt::Let { name, .. }] = main.body.as_ref().unwrap().stmts.as_slice() else { panic!("{main:?}"); };
+    assert!(then_block.stmts.is_empty() && body.stmts.is_empty());
+    assert!(matches!(&other.stmts[..], [Stmt::Let { name, .. }] if name == "retained"));
+    assert_eq!(name, "sibling");
+}
+
+#[test]
 fn nested_delimiters_comments_and_strings_do_not_end_the_condition() {
     let src = r#"fn main() {
         if /* ) */ (ok && probe(")(", true)) /* ( */ {
