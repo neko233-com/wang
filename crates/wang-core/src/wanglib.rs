@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::checker::CheckedProject;
 use crate::driver::{build_sources_with_links, Build};
 use crate::manifest::ModulePolicy;
+use crate::source::Diagnostic;
 
 mod cold;
 pub use cold::{open_fresh_cli_archive, open_fresh_cli_archive_diagnostics, pack_cli_server, FreshCliArchive};
@@ -323,23 +324,55 @@ pub fn open_bytes_for_embed(
     bytes: &[u8],
     packages: &crate::driver::EmbedPackageCeiling,
 ) -> Result<LibPackage, String> {
-    check_header_with_embed_policy(read_header(bytes)?, ArchiveConsumer::Interpreter, Some(packages))
+    open_embed_archive_diagnostics(bytes, Some(packages)).map_err(EmbedArchiveOpenError::into_text)
+}
+
+/// Keep checked source diagnostics intact for an embedder with structured errors.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum EmbedArchiveOpenError {
+    Archive(String),
+    Checked(Vec<Diagnostic>),
+}
+
+impl From<String> for EmbedArchiveOpenError {
+    fn from(message: String) -> Self {
+        Self::Archive(message)
+    }
+}
+
+impl EmbedArchiveOpenError {
+    fn into_text(self) -> String {
+        match self {
+            Self::Archive(message) => message,
+            Self::Checked(diagnostics) => crate::source::render_diagnostics(&diagnostics),
+        }
+    }
+}
+
+/// Same interpreter archive admission, with diagnostics before string rendering.
+#[doc(hidden)]
+pub fn open_embed_archive_diagnostics(
+    bytes: &[u8],
+    packages: Option<&crate::driver::EmbedPackageCeiling>,
+) -> Result<LibPackage, EmbedArchiveOpenError> {
+    check_header_with_embed_policy(read_header(bytes)?, ArchiveConsumer::Interpreter, packages)
 }
 
 fn check_decoded_header(header: LibHeader, consumer: ArchiveConsumer) -> Result<LibPackage, String> {
-    check_header_with_embed_policy(header, consumer, None)
+    check_header_with_embed_policy(header, consumer, None).map_err(EmbedArchiveOpenError::into_text)
 }
 
 fn check_header_with_embed_policy(
     header: LibHeader,
     consumer: ArchiveConsumer,
     packages: Option<&crate::driver::EmbedPackageCeiling>,
-) -> Result<LibPackage, String> {
+) -> Result<LibPackage, EmbedArchiveOpenError> {
     if header.abi != ABI_VERSION {
         return Err(format!(
             ".wanglib ABI {} is not supported by this runtime (expected ABI {}); rebuild it with `wang build-lib`",
             header.abi, ABI_VERSION
-        ));
+        ).into());
     }
     let target = ArchiveTarget::parse_tag(&header.target)?;
     consumer.check_current_host(target)?;
@@ -352,7 +385,7 @@ fn check_header_with_embed_policy(
             if previous != &link.to {
                 return Err(format!(
                     "E_ARCHIVE_DUPLICATE: conflicting targets for `{}` in `{}`", key.1, key.0
-                ));
+                ).into());
             }
         } else {
             links.insert(key, link.to);
@@ -361,7 +394,7 @@ fn check_header_with_embed_policy(
     let program = match packages {
         Some(packages) => crate::driver::build_sources_for_embed(&header.entry, &sources, &links, packages),
         None => build_sources_with_links(&header.entry, &sources, &links),
-    }.map_err(|diagnostics| crate::source::render_diagnostics(&diagnostics))?;
+    }.map_err(EmbedArchiveOpenError::Checked)?;
     if target.requires_mobile_checks() {
         validate_mobile_program(&program)?;
     }
