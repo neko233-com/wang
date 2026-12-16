@@ -29,6 +29,21 @@ fn expression_type<'a>(project: &'a CheckedProject, expr: &Expr) -> Option<&'a T
     project.types.get(expr.id as usize)
 }
 
+// These resolved methods allocate a fresh array but copy element handles.
+// Do not derive the element from the expression result: it may be erased
+// to any, and even [int32] has a reference-typed array shell.
+pub(super) fn shallow_snapshot_retains_elements(
+    project: &CheckedProject, receiver: &Type, name: &str,
+) -> bool {
+    let element = match (receiver, name) {
+        (Type::Map(key, _) | Type::ReadOnlyMap(key, _), "Keys") => key,
+        (Type::Map(_, value) | Type::ReadOnlyMap(_, value), "Values") => value,
+        (Type::Set(value) | Type::ReadOnlySet(value), "Values") => value,
+        _ => return false,
+    };
+    is_reference_type(project, element) || matches!(element.as_ref(), Type::Any | Type::TypeParam)
+}
+
 pub(super) fn retains_input(project: &CheckedProject, state: &State, expr: &Expr) -> bool {
     // Reading a scalar from a borrowed object is a copy, not an escaping
     // reference. Any/TypeParam can preserve provenance from a known root,
@@ -54,6 +69,9 @@ pub(super) fn retains_input(project: &CheckedProject, state: &State, expr: &Expr
                 return false;
             };
             match (expression_type(project, base), name.as_str()) {
+                (Some(receiver), name) if shallow_snapshot_retains_elements(project, receiver, name) => {
+                    carries(base)
+                }
                 (Some(Type::Bytes), "View")
                 | (Some(Type::MemView), "Sub")
                 | (Some(Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_)), "Get")
