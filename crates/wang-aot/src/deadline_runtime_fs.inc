@@ -45,6 +45,10 @@ typedef struct {
     FsDeadlineRetireFault fault;
     fs_dword os_error;
 } FsDeadlinePhysical;
+#if defined(WANG_PRIVATE_AUTHORED_EXPIRY_PROBE)
+static void fs_authored_expiry_timer_closed(const FsDeadlineRetirement *,
+    const FsDeadlinePhysical *);
+#endif
 
 /* Protected by G. An active service holds only its thread here, with the
  * event in fs_deadline_signal. On quiescence the event moves here under G
@@ -158,6 +162,9 @@ static FsDeadlineReap fs_deadline_reap_idle(void) {
 
     fs_heap_enter();
     FsDeadlineReap result = fs_deadline_apply_retirement(&fs_deadline_retirement, &claim, &fact);
+#if defined(WANG_PRIVATE_AUTHORED_EXPIRY_PROBE)
+    if (result == FS_DEADLINE_REAP_CLEAR) fs_authored_expiry_timer_closed(&claim, &fact);
+#endif
 #if defined(WANG_PRIVATE_TIMER_PROBE)
     if (result == FS_DEADLINE_REAP_CLEAR) {
         fs_deadline_test_signaled += fact.signaled != 0;

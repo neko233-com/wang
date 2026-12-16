@@ -75,12 +75,23 @@ fs_u64 FS_AUTHORED_ROLE(observe)(fs_u64 ticket) {
         return fs_i32_packet(FS_I32_STATE, 0);
 
     FsTypedProbePacket terminal;
+#if defined(WANG_PRIVATE_AUTHORED_EXPIRY_PROBE)
+    if (!fs_authored_expiry_arm()) return fs_i32_packet(FS_I32_STATE, 0);
+    FsAuthoredDrain drained = fs_authored_drain(&terminal, 0);
+#else
     FsAuthoredDrain drained = fs_authored_drain(&terminal, FS_AUTHORED_WAIT_MS);
+#endif
     if (drained == FS_AUTHORED_EXPIRED) {
         /* A late completion after this decision cannot become a result, even
          * if cancellation lost a race to the last real worker. */
         drained = fs_authored_cancel_and_drain();
         if (drained == FS_AUTHORED_DRAINED) {
+#if defined(WANG_PRIVATE_AUTHORED_EXPIRY_PROBE)
+            if (!fs_authored_expiry_finish()) {
+                fs_authored_deadline.phase = FS_AUTHORED_HELD;
+                return fs_i32_packet(FS_I32_STATE, 0);
+            }
+#endif
             fs_authored_deadline.phase = FS_AUTHORED_OBSERVED;
             fs_authored_deadline.status = FS_I32_TIMEOUT;
             return fs_i32_packet(FS_I32_TIMEOUT, 0);
@@ -119,6 +130,12 @@ void FS_AUTHORED_ROLE(fail)(void) {
 
 void FS_AUTHORED_ROLE(mainCRTStartup)(void) {
     fs_authored_deadline.startup_tid = GetCurrentThreadId();
+#if defined(WANG_PRIVATE_AUTHORED_EXPIRY_PROBE)
+    if (!fs_authored_expiry_prepare()) {
+        fs_i32_fatal(FS_I32_STATE);
+        return;
+    }
+#endif
     fs_i32 code = main(0, (char **)0);
     if (fs_authored_deadline.phase != FS_AUTHORED_OBSERVED ||
         fs_authored_deadline.status != FS_I32_COMPLETED) {

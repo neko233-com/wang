@@ -16,7 +16,7 @@ const SHAPE: &str =
     "E_TYPED_TASK_CONTEXT: private deadline fixture requires authored direct launch, await and int32 print";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ObjectRole { Fixture, Production }
+pub(crate) enum ObjectRole { Fixture, Production, ExpiryFixture }
 
 pub(crate) struct Symbols {
     pub(crate) pc0: &'static str,
@@ -33,6 +33,15 @@ impl ObjectRole {
         match self {
             Self::Fixture => Symbols { pc0: PC0, pc1: PC1, enter: ENTER, submit: SUBMIT,
                 observe: OBSERVE, fail: FAIL, start: START },
+            Self::ExpiryFixture => Symbols {
+                pc0: "wang_typed_deadline_expiry_fixture_pc0",
+                pc1: "wang_typed_deadline_expiry_fixture_pc1",
+                enter: "wang_typed_deadline_expiry_fixture_enter",
+                submit: "wang_typed_deadline_expiry_fixture_submit",
+                observe: "wang_typed_deadline_expiry_fixture_observe",
+                fail: "wang_typed_deadline_expiry_fixture_fail",
+                start: "wang_typed_deadline_expiry_fixture_mainCRTStartup",
+            },
             Self::Production => Symbols {
                 pc0: "wang_typed_deadline_win64_pc0",
                 pc1: "wang_typed_deadline_win64_pc1",
@@ -166,6 +175,9 @@ pub(crate) fn emit_for_role(
 ) -> Result<AuthoredCoff, String> {
     let names = role.symbols();
     let plan = Plan::checked(source).ok_or(SHAPE)?;
+    if role == ObjectRole::ExpiryFixture && plan.capture != 60_000 {
+        return Err("E_TYPED_TASK_CONTEXT: private deadline expiry fixture requires capture 60000".into());
+    }
     let target = Triple::host();
     if !is_win64_msvc(&target) || std::env::var_os("WANG_AOT_CC").is_some() {
         return Err("private deadline fixture requires Win64 MSVC self-link".into());

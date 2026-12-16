@@ -156,6 +156,24 @@ mod column_types;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod custody_control_test;
 
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn validate_expiry_deadline_objects(
+    authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
+    fs: &[u8], fs_sha: &[u8; 32], stack: &[u8], stack_sha: &[u8; 32],
+) -> Result<(), String> {
+    coff::validate_authored_deadline_roles(
+        authored, fs, fs_sha, stack, stack_sha, crate::typed_deadline_fixture_emit::ObjectRole::ExpiryFixture,
+    )
+}
+
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn link_expiry_deadline_object(
+    authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
+    fs: &[u8], fs_sha: &[u8; 32], stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
+) -> Result<crate::PeRuntimeSections, AotError> {
+    coff::link_authored_deadline_expiry(authored, fs, fs_sha, stack, stack_sha, exe)
+}
+
 #[cfg(test)]
 mod selflink_test {
     use super::*;
