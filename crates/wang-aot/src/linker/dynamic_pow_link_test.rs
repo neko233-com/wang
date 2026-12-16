@@ -17,7 +17,7 @@ const SOURCE: &str = include_str!("../../../../tests/fixtures/checked-dynamic-fl
 const MAX_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
 const TYPES_MARKER_PREFIX: &str = "wang_types_input_v1_";
 
-fn bounded_artifact(path: &Path, dir: &Path, left: &mut u64) -> Vec<u8> {
+pub(super) fn bounded_artifact(path: &Path, dir: &Path, left: &mut u64) -> Vec<u8> {
     assert_eq!(path.parent(), Some(dir));
     let meta = fs::symlink_metadata(path).unwrap();
     assert!(meta.is_file() && meta.file_attributes() & 0x400 == 0);
