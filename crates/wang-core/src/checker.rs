@@ -3206,13 +3206,39 @@ impl Checker {
                 ty
             }
             ExprKind::Unary { op, expr } => {
-                // Check the signed literal as a whole: -2147483648 fits an
-                // int32 lane even though its positive magnitude does not.
-                if let (UnOp::Neg, ExprKind::Int(n), None | Some(Type::Int(_))) =
-                    (op, &expr.kind, expected)
-                {
-                    self.set_type(expr.id, Type::Int(IntTy::I64));
-                    return Type::LitInt(n.wrapping_neg());
+                // A bare sign chain is a literal, not a sequence of
+                // operations already committed to the destination width.
+                // Calculate the final signed magnitude before typing the
+                // outer node; e.g. -(-128) is positive and not an int8.
+                if *op == UnOp::Neg && matches!(expected, None | Some(Type::Int(_))) {
+                    let mut leaf = expr.as_ref();
+                    let mut negate = true;
+                    while let ExprKind::Unary { op: UnOp::Neg, expr } = &leaf.kind {
+                        negate = !negate;
+                        leaf = expr;
+                    }
+                    if let ExprKind::Int(value) = leaf.kind {
+                        let literal = if negate { value.checked_neg() } else { Some(value) };
+                        let Some(literal) = literal else {
+                            self.error_code(module, e.span, "E_INT_LITERAL_RANGE",
+                                "positive signed integer literal is too large for int64");
+                            return Type::Error;
+                        };
+                        // Preserve exact source nodes and intermediate bits.
+                        // Only the outer expression is later contextualized;
+                        // its pure integral chain has an i64 carrier until then.
+                        let carrier = Type::Int(IntTy::I64);
+                        let mut current = expr.as_ref();
+                        loop {
+                            self.set_type(current.id, carrier.clone());
+                            let ExprKind::Unary { op: UnOp::Neg, expr } = &current.kind else { break };
+                            let op = crate::ir::Compute::lower(current, &carrier, &self.types, &self.resolutions)
+                                .expect("bare negation has a checked operation");
+                            self.set_res(current.id, Res::Compute { op });
+                            current = expr;
+                        }
+                        return Type::LitInt(literal);
+                    }
                 }
                 let mut operand_context = ExprContext::Value;
                 if *op == UnOp::Neg {
