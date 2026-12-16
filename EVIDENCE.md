@@ -1000,3 +1000,7 @@
 ### W107 · Foshan / Windows x64
 
 [W107 本机证据](docs/windows-w107-validation.md)：冷包结构化诊断、条件括号恢复、借用快照、依赖声明和纯 Wang PNG。九项 Rust、两项 Wang、两项严格规范最终通过；保留初始夹具失败与单文件输出分类误报。未签收整个平台。
+
+### W108 · Foshan / Windows x64
+
+[W108 本机证据](docs/windows-w108-validation.md)：Win64 普通回收故障防护私有探针及真实 CLI／原生 PE 对拍，冷初始化回调、Arena 弱槽、编辑器代理对和 PCM 转码的定向检查。未签收整个平台。
