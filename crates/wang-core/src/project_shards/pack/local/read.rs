@@ -11,6 +11,9 @@ use crate::project_shards::{
 };
 use std::{io::{self, Read, Seek, SeekFrom}, marker::PhantomData, path::Path};
 
+mod session;
+pub use session::{LocalResourceReadKind, LocalResourceReadSession, LocalResourceSessionRange};
+
 /// Largest single returned range. Verification I/O is separately budgeted.
 pub const MAX_LOCAL_RESOURCE_RANGE_BYTES: usize = 1024 * 1024;
 
@@ -76,13 +79,15 @@ impl LocalResourceReader {
         self.catalog.check()?;
         self.shards.check()?;
         read_selected(&self.directory, &self.objects, asset, offset, length, max_verify_bytes,
-            |digest, scratch| {
-                let page = self.descriptor.pages().iter().find(|page| page.digest() == *digest)
-                    .ok_or_else(|| invalid("selected resource page is not in the pinned receipt"))?;
-                read_catalog(&self.catalog, page, "page", scratch)
-            },
+            |digest, scratch| self.fetch_page(digest, scratch),
             |object| open_exact(&self.shards.path.join(shard_name(object)), self.shards.id.volume, object)
                 .map(|(file, _)| file))
+    }
+
+    fn fetch_page(&self, digest: &[u8; 32], scratch: &mut [u8]) -> io::Result<usize> {
+        let page = self.descriptor.pages().iter().find(|page| page.digest() == *digest)
+            .ok_or_else(|| invalid("selected resource page is not in the pinned receipt"))?;
+        read_catalog(&self.catalog, page, "page", scratch)
     }
 }
 

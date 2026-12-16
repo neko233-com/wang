@@ -365,6 +365,7 @@ pub use product::{prepare_local_resource_pack, ResourcePackResult, MAX_RESOURCE_
 
 mod read;
 pub use read::{read_local_resource_range, LocalResourceReader, VerifiedResourceRange, MAX_LOCAL_RESOURCE_RANGE_BYTES};
+pub use read::{LocalResourceReadKind, LocalResourceReadSession, LocalResourceSessionRange};
 
 mod receipt;
 pub use receipt::LocalReuseReceipt;

@@ -62,3 +62,29 @@ the explicit verification budget is checked before opening that shard.
 An authenticated short read on a very large shard would need a separate
 chunk index. This command does not imply sampled I/O performance, protection
 against hostile directory mutation, or crash/power-loss guarantees.
+
+## Reuse one verified shard across reads (Rust, Windows x64 MSVC)
+
+The win64 local-store Rust API offers
+`LocalResourceReader::begin_range_session(max_verify_bytes)` for game
+code that reads several ranges from the same installed shard. The reader
+must first admit an independently pinned V2 receipt. This is opt-in; the
+one-shot Rust API and `wang resource-read` behave as before.
+
+The session keeps exactly the last successfully selected payload handle
+available for reuse. It checks directory custody and current exact on-disk
+root and selected page against the admitted receipt on each valid request.
+A nonempty miss verifies the full shard before returning a range. Reuse
+checks and reads the same held read-only file without reopening or
+rehashing it. The fixed budget is in whole-shard bytes, not range bytes.
+Each successful result reports `VerifiedNow` with its actual hash bytes,
+`ReusedHeld` with zero hash bytes, or `NoPayload` for a valid empty range.
+A failed switch does not discard a different incumbent; an error on the
+held payload or on the root/directory custody check clears its handle.
+
+While held, ordinary Win64 opens for modification/deletion are denied.
+Use `clear()` or drop the session before retiring that shard. This protects
+the ordinary cooperating local file path, not a hostile local writer,
+network files, other platforms, or power-loss recovery. A session caches
+no payload bytes and does not authenticate just part of a previously
+unverified shard.

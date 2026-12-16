@@ -54,3 +54,72 @@ fn read_pinned_local_range_without_writer_or_unrelated_shard() {
     drop(fixture);
     assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
 }
+
+#[test]
+#[ignore = "requires a separately provisioned empty local Win64 runner directory"]
+fn held_local_session_reuses_same_handle_and_releases_exact_owned_shards() {
+    use crate::project_shards::pack::local::LocalResourceReadKind::{ReusedHeld, VerifiedNow};
+    use std::{io::{Seek, SeekFrom, Write}, os::windows::fs::OpenOptionsExt};
+
+    fn mutate_owned(path: &Path, expected: Identity, byte: u8) {
+        let mut file = file_options(0).read(true).write(true).open(path).unwrap();
+        assert_eq!(identify(&file, false).unwrap(), expected);
+        let len = file.metadata().unwrap().len();
+        file.seek(SeekFrom::Start(len - 1)).unwrap();
+        file.write_all(&[byte]).unwrap();
+        file.flush().unwrap();
+        assert_eq!(identify(&file, false).unwrap(), expected);
+        assert_eq!(file.metadata().unwrap().len(), len);
+    }
+
+    let fixture = Fixture::open_with("WANG_TEST_RESOURCE_SESSION_DIR");
+    let parent = fixture.root.parent().unwrap().to_owned();
+    let a = [fp(A, b"first")];
+    let b = [fp(B, b"abcdef")];
+    let groups = [PackGroup { id: LEFT, assets: &a }, PackGroup { id: RIGHT, assets: &b }];
+    let mut writer = LocalPackStore::open(&fixture.root).unwrap();
+    let snapshot = writer.prepare(NS, &groups, None, |group, id| {
+        Ok(Cursor::new(match (group, id) {
+            (LEFT, A) => b"first".as_slice(),
+            (RIGHT, B) => b"abcdef".as_slice(),
+            _ => panic!("unexpected source"),
+        }))
+    }).unwrap();
+    fixture.remember_snapshot(&snapshot);
+    let receipt = writer.write_reuse_receipt(&snapshot.descriptor).unwrap();
+    fixture.remember_receipt(&receipt);
+    let before = fixture.inventory();
+    assert!(before.1 <= 4096);
+
+    let left = fixture.root.join(snapshot.descriptor.objects().next().unwrap().key());
+    let right = fixture.root.join(snapshot.descriptor.objects().nth(1).unwrap().key());
+    let left_id = fixture.files.borrow()[&left];
+    let right_id = fixture.files.borrow()[&right];
+    let reader = LocalResourceReader::open(&fixture.root, NS, receipt.sha256).unwrap();
+    let mut session = reader.begin_range_session(6);
+    let first = session.read_asset_range(B, 1, 2).unwrap();
+    let second = session.read_asset_range(B, 3, 2).unwrap();
+    assert_eq!((first.kind, first.verified_shard_bytes), (VerifiedNow, 6));
+    assert_eq!(first.bytes, b"bc");
+    assert_eq!((second.kind, second.verified_shard_bytes), (ReusedHeld, 0));
+    assert_eq!(second.bytes, b"de");
+    // Intent-only Win32 opens, never deleting or rewriting the retained leaf.
+    assert_eq!(file_options(FILE_SHARE_READ).write(true).open(&right).unwrap_err().raw_os_error(), Some(32));
+    let mut delete_probe = file_options(FILE_SHARE_READ);
+    delete_probe.access_mode(0x0001_0000); // DELETE access, neither unlink nor disposition
+    assert_eq!(delete_probe.open(&right).unwrap_err().raw_os_error(), Some(32));
+
+    mutate_owned(&left, left_id, b'Z');
+    assert!(session.read_asset_range(A, 0, 2).is_err());
+    assert_eq!(session.read_asset_range(B, 0, 1).unwrap().kind, ReusedHeld);
+    session.clear();
+    mutate_owned(&right, right_id, b'Z');
+    assert!(session.read_asset_range(B, 1, 2).is_err());
+    assert_eq!(fixture.inventory(), before);
+
+    drop(session);
+    drop(reader);
+    drop(writer);
+    drop(fixture);
+    assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
+}
