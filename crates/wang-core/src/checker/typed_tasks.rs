@@ -67,7 +67,6 @@ impl Checker {
                 "typed task launch requires one immutable direct main binding");
             return;
         }
-        let kind = TypedTaskKind::Int32;
         if !matches!(args, [arg] if matches!(&arg.kind,
             TypeRefKind::Named { module: None, name, args } if name == "int32" && args.is_empty()))
         {
@@ -83,21 +82,30 @@ impl Checker {
             return;
         };
         let key = format!("m{module}::{worker}");
+        let fresh = self.profile == ExecutorProfile::FreshSourceTyped;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let fresh = fresh || self.profile == ExecutorProfile::FreshSourceTypedDeadline;
+        let kind = if fresh && self.functions.get(&key)
+            .is_some_and(|f| crate::ir::typed_task_signature(f, TypedTaskKind::Int64Capture))
+        {
+            TypedTaskKind::Int64Capture
+        } else {
+            TypedTaskKind::Int32
+        };
         if self.is_local("Task") || self.lookup_global(module, "Task").is_some()
             || self.modules[module].aliases.contains_key("Task")
             || self.is_local(worker) || self.lookup_global(module, worker).is_some()
             || !self.functions.get(&key).is_some_and(|f| crate::ir::typed_task_signature(f, kind))
         {
             self.error_code(module, target.span, "E_TYPED_TASK_LAUNCH",
-                "expected an unshadowed direct async worker with one int32 parameter and int32 return");
+                "expected an unshadowed direct async worker with an admitted integer parameter and int32 return");
             return;
         }
         if !self.check_builtin_module("Task", init.span) { return; }
-        let want = kind.value_type();
-        // Check the argument once with its nominal scalar context. The
-        // result plan never accepts a Value::Any or wider runtime carrier.
+        let want = kind.capture_type();
+        // Exact source scalar context: no Any, reference or numeric coercion.
         if self.check_expr(capture, Some(&want)) != want { return; }
-        self.set_type(target.id, Type::Fn(vec![want.clone()], Box::new(want)));
+        self.set_type(target.id, Type::Fn(vec![want], Box::new(kind.value_type())));
         self.set_res(target.id, Res::FnRef { module, name: worker.clone() });
         self.set_type(init.id, kind.task_type());
         self.declare(name, kind.task_type(), false, span);
@@ -131,7 +139,12 @@ impl Checker {
         {
             #[cfg(test)]
             tests::observe_deadline_proof(project, launch);
-            ("E_TYPED_TASK_LEAF", "typed worker must return a bounded pure int32 expression over its parameter; an optional Assert can be false or compare that parameter with one exact int32 literal")
+            let message = if launch.result == TypedTaskKind::Int64Capture {
+                "typed int64 capture requires one Assert of the exact parameter/literal equality and one int32 literal return"
+            } else {
+                "typed worker must return a bounded pure int32 expression over its parameter; an optional Assert can be false or compare that parameter with one exact int32 literal"
+            };
+            ("E_TYPED_TASK_LEAF", message)
         } else {
             return Vec::new();
         };
@@ -158,6 +171,31 @@ mod tests {
             id: 0, path: "main.wang".into(), source, ast, aliases: HashMap::new(),
             source_file_aliases: HashSet::new(), package_root: PathBuf::from("."), is_dep: false,
         }], 0, None, None, profile)
+    }
+
+    #[test]
+    fn wide_typed_capture_remains_exact_and_source_only() {
+        let text = r#"
+            async fn work(n: int64) -> int32 { Assert(n == 9007199254740993); return 41; }
+            fn main() -> int32 {
+                let task: Task<int32> = Task.Launch(work, 9007199254740993);
+                let carry: int32 = 1;
+                let value: int32 = await task;
+                return carry + value;
+            }
+        "#;
+        let source = checked(text.into(), ExecutorProfile::FreshSourceTyped).unwrap();
+        let entry = &source.functions[&source.main_key().unwrap()];
+        let proof = crate::ir::CheckedScalarContinuation::checked(&source, entry).unwrap();
+        assert_eq!(proof.capture(), crate::ir::TypedTaskCapture::Int64(9007199254740993));
+        assert_eq!(proof.handoff().capture_layout().bytes, 8);
+        assert_eq!(proof.handoff().result_layout().bytes, 4);
+        for profile in [ExecutorProfile::Ordinary, ExecutorProfile::ColdTypedRoot, ExecutorProfile::FreestandingWin64Typed] {
+            assert!(checked(text.into(), profile).is_err());
+        }
+        let other = text.replace("n == 9007199254740993", "n >= 9007199254740993");
+        let errors = checked(other, ExecutorProfile::FreshSourceTyped).unwrap_err();
+        assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_TYPED_TASK_LEAF")));
     }
 
     const DEADLINE_WORKER: &str = r#"async fn echo(n: int32) -> int32 {

@@ -8,7 +8,7 @@ use crate::{
     types::{IntTy, Type},
     Span,
 };
-use super::{executable_body, CheckedTypedHandoff, Code, Instruction, Integer, Statement};
+use super::{TypedTaskCapture, executable_body, CheckedTypedHandoff, Code, Instruction, Integer, Statement};
 
 const I32: Type = Type::Int(IntTy::I32);
 const ARITHMETIC: Integer = Integer::Signed(IntTy::I32);
@@ -75,7 +75,7 @@ pub enum ScalarContinuationExit {
 pub struct CheckedScalarContinuation<'p> {
     handoff: CheckedTypedHandoff<'p>,
     shape: CheckedScalarShape,
-    capture: i32,
+    capture: TypedTaskCapture,
     launch: &'p Expr,
     wait: &'p Expr,
 }
@@ -213,7 +213,7 @@ fn prove<'p>(project: &'p CheckedProject, entry: &'p FnDef) -> Option<CheckedSca
     let handoff = CheckedTypedHandoff::checked(project, entry, launch, wait)?;
     if !handoff.matches_generation(project)
         || !crate::ir::typed_task_leaf(project, handoff.worker(), handoff.launch().result)
-        || handoff.capture_layout().bytes != 4 || handoff.capture_layout().alignment != 4
+
         || handoff.result_layout().bytes != 4 || handoff.result_layout().alignment != 4
     {
         return None;
@@ -221,7 +221,7 @@ fn prove<'p>(project: &'p CheckedProject, entry: &'p FnDef) -> Option<CheckedSca
     let captured = handoff.capture();
     let ExprKind::Int(bits) = &captured.kind else { return None };
     if !matches!(project.resolutions.get(captured.id as usize), Some(Res::None)) { return None; }
-    let capture = i32::try_from(*bits).ok()?;
+    let capture = TypedTaskCapture::checked(handoff.launch().result, *bits)?;
 
     let mut verifier = Verifier {
         project, ticket: ticket.as_str(), nodes: vec![launch.id, captured.id, wait.id, handoff.wait().task_use],
@@ -255,7 +255,7 @@ impl<'p> CheckedScalarContinuation<'p> {
     pub fn handoff(&self) -> &CheckedTypedHandoff<'p> { &self.handoff }
     pub fn launch_expr(&self) -> &'p Expr { self.launch }
     pub fn await_expr(&self) -> &'p Expr { self.wait }
-    pub fn capture_bits(&self) -> i32 { self.capture }
+    pub fn capture(&self) -> TypedTaskCapture { self.capture }
     pub fn shape(&self) -> &CheckedScalarShape { &self.shape }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

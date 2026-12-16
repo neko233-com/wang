@@ -7,11 +7,36 @@ use crate::{
 use super::{executable_body, Call, CallTarget, Code, Inputs, Integer, Statement, TaskJoinForm};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TypedTaskKind { Int32 }
+pub enum TypedTaskKind { Int32, Int64Capture }
 
 impl TypedTaskKind {
     pub fn value_type(self) -> Type { Type::Int(IntTy::I32) }
     pub fn task_type(self) -> Type { Type::TaskResult(Box::new(self.value_type())) }
+
+    pub fn capture_type(self) -> Type {
+        Type::Int(match self { Self::Int32 => IntTy::I32, Self::Int64Capture => IntTy::I64 })
+    }
+}
+
+/// Owned integer transport; never an erased VM or public task value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TypedTaskCapture { Int32(i32), Int64(i64) }
+
+impl TypedTaskCapture {
+    pub(crate) fn checked(kind: TypedTaskKind, bits: i64) -> Option<Self> {
+        match kind {
+            TypedTaskKind::Int32 => Some(Self::Int32(i32::try_from(bits).ok()?)),
+            TypedTaskKind::Int64Capture => Some(Self::Int64(bits)),
+        }
+    }
+
+    pub fn int32_bits(self) -> Option<i32> {
+        match self { Self::Int32(n) => Some(n), Self::Int64(_) => None }
+    }
+
+    pub(crate) fn into_bits(self) -> i64 {
+        match self { Self::Int32(n) => i64::from(n), Self::Int64(n) => n }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,7 +58,7 @@ pub struct CheckedTypedAwait {
 }
 
 /// Layout of a checked typed value, not a target's call-register width or a
-/// public serialization format. This stage admits only the exact I32 scalar.
+/// public serialization format. Result storage remains exact I32.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TypedTaskValueLayout {
     pub bytes: u8,
@@ -41,9 +66,10 @@ pub struct TypedTaskValueLayout {
 }
 
 impl TypedTaskKind {
-    fn layout(self) -> TypedTaskValueLayout {
+    fn capture_layout(self) -> TypedTaskValueLayout {
         match self {
             Self::Int32 => TypedTaskValueLayout { bytes: 4, alignment: 4 },
+            Self::Int64Capture => TypedTaskValueLayout { bytes: 8, alignment: 8 },
         }
     }
 }
@@ -99,9 +125,10 @@ impl<'p> CheckedTypedHandoff<'p> {
         if ids.iter().enumerate().any(|(at, id)| ids[..at].contains(id)) {
             return None;
         }
-        let value = launch.result.value_type();
+        let capture_type = launch.result.capture_type();
+        let result_type = launch.result.value_type();
         if !matches!(project.types.get(target.id as usize), Some(Type::Fn(params, ret))
-            if matches!(params.as_slice(), [input] if input == &value) && ret.as_ref() == &value)
+            if matches!(params.as_slice(), [input] if input == &capture_type) && ret.as_ref() == &result_type)
         {
             return None;
         }
@@ -122,8 +149,8 @@ impl<'p> CheckedTypedHandoff<'p> {
     pub fn wait(&self) -> &'p CheckedTypedAwait { self.wait }
     pub fn worker(&self) -> &'p FnDef { self.worker }
     pub fn capture(&self) -> &'p Expr { self.capture }
-    pub fn capture_layout(&self) -> TypedTaskValueLayout { self.launch.result.layout() }
-    pub fn result_layout(&self) -> TypedTaskValueLayout { self.wait.result.layout() }
+    pub fn capture_layout(&self) -> TypedTaskValueLayout { self.launch.result.capture_layout() }
+    pub fn result_layout(&self) -> TypedTaskValueLayout { TypedTaskValueLayout { bytes: 4, alignment: 4 } }
 }
 
 pub(crate) fn launch_operands(expr: &Expr) -> Option<(&Expr, &Expr)> {
@@ -139,7 +166,7 @@ impl CheckedTypedLaunch {
         let Some((target, capture)) = launch_operands(expr) else { return false };
         self.site == expr.id && self.capture == capture.id
             && project.types.get(expr.id as usize) == Some(&self.result.task_type())
-            && project.types.get(capture.id as usize) == Some(&self.result.value_type())
+            && project.types.get(capture.id as usize) == Some(&self.result.capture_type())
             && matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
             && matches!((&target.kind, project.resolutions.get(target.id as usize)),
                 (ExprKind::Ident(written), Some(Res::FnRef { module, name }))
@@ -172,7 +199,7 @@ pub(crate) struct CheckedTypedDeadline {
 impl CheckedTypedLaunch {
     #[allow(dead_code)]
     pub(crate) fn deadline_proof(&self, project: &CheckedProject) -> Option<CheckedTypedDeadline> {
-        if project.modules.len() != 1
+        if self.result != TypedTaskKind::Int32 || project.modules.len() != 1
             || project.main_key().as_deref() != Some(self.owner_entry.as_str())
         {
             return None;
@@ -317,7 +344,7 @@ impl CheckedTypedAwait {
 
 pub(crate) fn signature(worker: &FnDef, kind: TypedTaskKind) -> bool {
     let ty = kind.value_type();
-    matches!(worker.params.as_slice(), [(_, arg)] if arg == &ty) && worker.ret == ty
+    matches!(worker.params.as_slice(), [(_, arg)] if arg == &kind.capture_type()) && worker.ret == ty
         && worker.is_async && !worker.is_extern && worker.type_params.is_empty()
         && worker.generic_instance.is_none() && !worker.is_specialization_template()
         && worker.mutable_params.is_empty() && worker.take_params.is_empty()
@@ -446,10 +473,43 @@ fn checked_int32_assertion(project: &CheckedProject, condition: &Expr, parameter
         | (Some(Constant(_)), Some(ParameterDependent)))
 }
 
+// A deliberately separate I64 input shape. Exact comparison proves that
+// the full-width capture is used, not narrowed to an I32 or float carrier.
+fn checked_int64_capture_leaf(project: &CheckedProject, body: &super::Body, parameter: &str) -> bool {
+    let [check, ret] = body.instructions.as_ref() else { return false; };
+    let (Statement::Evaluate(assertion), Statement::Return(Some(result))) = (&check.op, &ret.op)
+        else { return false; };
+    if !matches!((&result.kind, project.resolutions.get(result.id as usize)),
+        (ExprKind::Int(n), Some(Res::None)) if i32::try_from(*n).is_ok())
+        || project.types.get(result.id as usize) != Some(&TypedTaskKind::Int32.value_type())
+    {
+        return false;
+    }
+    let Some(call) = project.resolutions.get(assertion.id as usize)
+        .and_then(|res| Call::lower(assertion, res)) else { return false; };
+    let (CallTarget::Builtin("Assert"), [condition]) = (call.target, call.arguments()) else { return false; };
+    let (ExprKind::Binary { op: BinOp::Eq, left, right }, Some(Res::Compute { op })) =
+        (&condition.kind, project.resolutions.get(condition.id as usize)) else { return false; };
+    if op.code != Code::Binary(BinOp::Eq) || op.integer.is_some()
+        || project.types.get(condition.id as usize) != Some(&Type::Bool)
+        || left.id == right.id || condition.id == left.id || condition.id == right.id
+    {
+        return false;
+    }
+    let i64_operand = |expr: &Expr| project.types.get(expr.id as usize) == Some(&Type::Int(IntTy::I64))
+        && matches!(project.resolutions.get(expr.id as usize), Some(Res::None));
+    let local = |expr: &Expr| i64_operand(expr) && matches!(&expr.kind, ExprKind::Ident(name) if name == parameter);
+    let literal = |expr: &Expr| i64_operand(expr) && matches!(&expr.kind, ExprKind::Int(_));
+    (local(left) && literal(right)) || (literal(left) && local(right))
+}
+
 pub fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bool {
     if !signature(worker, kind) { return false; }
     let Ok(Some(body)) = executable_body(project, worker) else { return false };
     let parameter = &worker.params[0].0;
+    if kind == TypedTaskKind::Int64Capture {
+        return checked_int64_capture_leaf(project, &body, parameter);
+    }
     let returns_checked_i32 = |expr: &Expr| {
         let mut nodes = LEAF_EXPR_NODES;
         checked_int32_leaf(project, expr, parameter, LEAF_EXPR_DEPTH, &mut nodes).is_some()

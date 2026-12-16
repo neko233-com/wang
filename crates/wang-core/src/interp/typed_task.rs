@@ -241,7 +241,7 @@ impl<H: Host> Vm<H> {
             if plan.capture != capture.id { return Err(state()); }
             self.require_committed_effect(PublicationEffect::Worker, module, init.span)?;
             let Value::Int(n) = self.eval(module, scopes, capture)? else { return Err(state()); };
-            let n = i32::try_from(n).map_err(|_| state())?;
+            let capture = crate::ir::TypedTaskCapture::checked(plan.result, n).ok_or_else(state)?;
             let reservation = self.ordinary_owner.as_ref().and_then(|o| o.reserve()).ok_or_else(admission)?;
             // One finite leaf, no helper/parking jobs or CPU-count fanout.
             let pool = OwnedScheduler::new(1, self.fs_grants.clone());
@@ -260,6 +260,7 @@ impl<H: Host> Vm<H> {
                 }
                 let close = fixture.close.as_mut().ok_or_else(state)?;
                 close.timer = Some(owner); // Keep even on a rejected enqueue.
+                let crate::ir::TypedTaskCapture::Int32(n) = capture else { return Err(state()); };
                 let (observer, accepted) = close.timer.as_ref().ok_or_else(admission)?
                     .submit_checked(queue, n, reservation).ok_or_else(admission)?;
                 if !accepted { return Err(admission()); }
@@ -267,7 +268,7 @@ impl<H: Host> Vm<H> {
                 return Ok(true);
             }
             let observer = queue.submit_typed(
-                program.clone(), worker.module, worker.name.clone(), n, root_thread, reservation,
+                program.clone(), worker.module, worker.name.clone(), capture, root_thread, reservation,
             ).ok_or_else(admission)?;
             self.typed_task.as_mut().ok_or_else(state)?.phase = Phase::Pending(observer);
         } else {
