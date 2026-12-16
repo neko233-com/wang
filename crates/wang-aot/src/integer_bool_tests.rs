@@ -59,10 +59,15 @@ fn integer_bool_lowering_uses_checked_nonzero_not_raw_slot_narrowing() {
 
 #[test]
 fn integer_bool_lowering_refuses_untagged_native_erasure() {
-    let source = r#"
-        fn erased(n: int32) -> any { return n as bool; }
-        fn main() { Assert(erased(256) as bool); }
-    "#;
-    let issue = lower(source, "erased").unwrap_err();
-    assert!(issue.starts_with("E_NATIVE_ANY_BOOL:"), "{issue}");
+    for body in [
+        "return n as bool;",
+        "let value = n as bool; return value;",
+        "let value: any = n as bool; return value;",
+    ] {
+        let source = format!(
+            "fn erased(n: int32) -> any {{ {body} }} fn main() {{ Assert(erased(256) as bool); }}",
+        );
+        let issue = lower(&source, "erased").unwrap_err();
+        assert_eq!(issue, ANY_BOOL_ERROR, "{body}");
+    }
 }

@@ -83,6 +83,7 @@ mod linq;
 
 const RUNTIME_C: &str = include_str!("runtime.c");
 const RUNTIME_TYPES_C: &str = include_str!("runtime_types.c");
+const ANY_BOOL_ERROR: &str = "E_NATIVE_ANY_BOOL: Boolean erasure requires a tagged value; keep a concrete bool or use the VM";
 const ANY_STRING_ERROR: &str = "E_NATIVE_ANY_STRING: cannot cast `any` to `string` without literal provenance; keep a concrete string or use the VM";
 const ANY_CLASS_ERROR: &str = "E_NATIVE_ANY_CLASS: cannot cast `any` to a class or interface without matching constructor provenance; keep a typed reference or use the VM";
 
@@ -2990,17 +2991,25 @@ impl<'a> AotCompiler<'a> {
                     return Err("E_TYPED_TASK_STATE: unproved native typed result return".into());
                 }
                 if let Some(value) = value {
+                    let value_ty = self.expr_type(value.id)?;
+                    let ret = builder.func.signature.returns.first().map(|p| p.value_type);
+                    // The checker intentionally keeps the producer concrete
+                    // on an `any` return. Do not infer support from that Bool
+                    // node: the native enclosing return has an erased I64
+                    // ABI, not a tagged Boolean carrier.
+                    if value_ty == Type::Bool && ret == Some(types::I64) {
+                        return Err(ANY_BOOL_ERROR.into());
+                    }
                     let raw = match self.program.const_eval_return(value.id) {
                         Some(folded) => Self::lower_const_scalar(builder, folded),
                         None => self.expr(builder, state, value)?,
                     };
-                    let ret = builder.func.signature.returns.first().map(|p| p.value_type);
                     simd::check_abi(builder, raw, ret)?;
-                    let out = match self.expr_type(value.id)? {
+                    let out = match value_ty {
                         Type::Bool => self.as_bool(builder, raw),
                         _ => raw,
                     };
-                    let out = if let Some(op) = drop_op(&self.expr_type(value.id)?) {
+                    let out = if let Some(op) = drop_op(&value_ty) {
                         if op == 233 || op == 234 { return Err("AOT does not support escaping arena handles".into()); }
                         self.own_result(builder, value, out, op)?
                     } else { out };
@@ -3268,7 +3277,7 @@ impl<'a> AotCompiler<'a> {
                     }
                     Inputs::IntegerToBoolean(source, inner) => {
                         if ty != Type::Bool {
-                            return Err("E_NATIVE_ANY_BOOL: integer-to-bool erasure requires a tagged value; keep a concrete bool or use the VM".into());
+                            return Err(ANY_BOOL_ERROR.into());
                         }
                         let raw = self.expr(builder, state, inner)?;
                         if self.expr_type(inner.id)? != source.ty()

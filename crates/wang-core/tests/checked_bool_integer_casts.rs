@@ -94,14 +94,19 @@ fn main() {
         let Res::Compute { op } = res else { return None; };
         let Code::IntegerToBoolean(source) = op.code else { return None; };
         assert_eq!(op.opcode(), "cast");
-        assert_eq!(contextual, &wang_core::Type::Any);
-        Some(source)
+        Some((source, contextual.clone()))
     }).collect::<Vec<_>>();
     assert_eq!(kinds.len(), 4);
-    for expected in [
-        Integer::Signed(IntTy::I8), Integer::Signed(IntTy::I32), Integer::Unsigned(UIntTy::U64),
+    for (lane, context, count) in [
+        (Integer::Signed(IntTy::I8), wang_core::Type::Any, 2),
+        (Integer::Signed(IntTy::I32), wang_core::Type::Bool, 1),
+        (Integer::Unsigned(UIntTy::U64), wang_core::Type::Bool, 1),
     ] {
-        assert!(kinds.contains(&expected), "{kinds:?}");
+        assert_eq!(kinds.iter().filter(|(origin, ty)| *origin == lane && *ty == context).count(),
+            count, "{kinds:?}");
+    }
+    for name in ["boxed_signed", "boxed_unsigned"] {
+        assert_eq!(project.functions[&format!("m0::{name}")].ret, wang_core::Type::Any);
     }
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();
