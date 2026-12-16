@@ -686,15 +686,136 @@ mod deadline_fixture {
         link_image(&[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console, role.symbols().start)
     }
 
+
+    fn mapped_address(
+        objs: &[ObjIn], owner: usize, name: &str, globals: &HashMap<String, u32>,
+        chunk_base: &HashMap<(usize, usize), u32>,
+    ) -> Result<u32, String> {
+        let sym = unique_definition(&objs[owner], name)?;
+        let base = chunk_base.get(&(owner, sym.section as usize - 1))
+            .ok_or_else(|| format!("live code did not map object role {owner} symbol {name}"))?;
+        let addr = base.checked_add(sym.value).ok_or("mapped symbol RVA overflow")?;
+        if globals.get(name).copied() != Some(addr) {
+            return Err(format!("global {name} does not bind the live object role {owner}"));
+        }
+        Ok(addr)
+    }
+
+    fn final_text(text: &OutSec, rva: u32, len: usize) -> Option<&[u8]> {
+        let off = rva.checked_sub(text.vaddr)? as usize;
+        text.data.get(off..off.checked_add(len)?)
+    }
+
+    fn actual_runtime_call(
+        runtime: &ObjIn, chunk_base: &HashMap<(usize, usize), u32>,
+        text: &OutSec, destination: &str, target_rva: u32, selected_entry: Option<&SymIn>,
+    ) -> Result<u32, String> {
+        let mut proven = None;
+        for (idx, sec) in runtime.sections.iter().enumerate() {
+            let Some(&base) = chunk_base.get(&(1, idx)) else { continue };
+            if map_section(&sec.name) != Some(".text") {
+                continue;
+            }
+            let (start, end) = if let Some(entry) = selected_entry {
+                if entry.section as usize - 1 != idx {
+                    continue;
+                }
+                let end = runtime.symbols.iter().flatten().filter(|s| {
+                    s.class == 2 && s.section == entry.section && s.value > entry.value
+                }).map(|s| s.value as usize).min().unwrap_or(sec.data.len()).min(sec.data.len());
+                (entry.value as usize, end)
+            } else {
+                (0, sec.data.len())
+            };
+            for relocation in &sec.relocs {
+                let Some(symbol) = runtime.symbols.get(relocation.sym as usize).and_then(Option::as_ref)
+                    else { continue };
+                if symbol.name != destination || symbol.section != 0 || symbol.class != 2 {
+                    continue;
+                }
+                let off = relocation.offset as usize;
+                let tail = off.checked_add(4).ok_or("runtime call field overflow")?;
+                let Some(opcode) = off.checked_sub(1) else { continue };
+                if opcode < start || tail > end {
+                    continue; // not inside the actual requested live code contribution
+                }
+                if relocation.typ != IMAGE_REL_AMD64_REL32
+                    || sec.data.get(opcode) != Some(&0xE8)
+                    || sec.data.get(off..tail) != Some(&[0, 0, 0, 0][..])
+                {
+                    return Err(format!("live FS edge to {destination} is not a zero-addend E8 REL32 call"));
+                }
+                let field = base.checked_add(relocation.offset).ok_or("runtime call RVA overflow")?;
+                let linked = final_text(text, field.checked_sub(1).ok_or("missing call opcode")?, 5)
+                    .ok_or_else(|| format!("linked call to {destination} is outside final .text"))?;
+                let disp = i32::from_le_bytes(linked[1..].try_into().unwrap());
+                if linked[0] != 0xE8 || i64::from(field) + 4 + i64::from(disp) != i64::from(target_rva)
+                    || proven.replace(field).is_some()
+                {
+                    return Err(format!("final live FS call to {destination} is misbound or ambiguous"));
+                }
+            }
+        }
+        proven.ok_or_else(|| format!("no relocated live FS call to authored {destination}"))
+    }
+
+    pub(super) fn linked_evidence(
+        objs: &[ObjIn], chunk_base: &HashMap<(usize, usize), u32>,
+        text: &OutSec, globals: &HashMap<String, u32>, entry: u32,
+    ) -> Result<super::super::DeadlineLinkedEvidence, String> {
+        let names = ObjectRole::Production.symbols();
+        let user = objs.first().ok_or("missing authored role")?;
+        let runtime = objs.get(1).ok_or("missing production FS role")?;
+        let startup = unique_definition(runtime, names.start)?;
+        if mapped_address(objs, 1, names.start, globals, chunk_base)? != entry {
+            return Err("PE entry does not map selected production startup".into());
+        }
+        let main = mapped_address(objs, 0, "main", globals, chunk_base)?;
+        let pc0 = mapped_address(objs, 0, names.pc0, globals, chunk_base)?;
+        let pc1 = mapped_address(objs, 0, names.pc1, globals, chunk_base)?;
+        let authored = [
+            unique_definition(user, names.pc0)?,
+            unique_definition(user, names.pc1)?,
+            unique_definition(user, "main")?,
+        ];
+        if !(pc0 < pc1 && pc1 < main) || authored.iter().any(|s| s.section != authored[0].section) {
+            return Err("authored turns did not map to ordered disjoint code spans".into());
+        }
+        let source = &user.sections[authored[0].section as usize - 1].data;
+        let turn = |index: usize, rva: u32| {
+            let begin = authored[index].value as usize;
+            let end = authored[index + 1].value as usize;
+            let original = source.get(begin..end).filter(|s| !s.is_empty())
+                .ok_or("authored turn has no original byte range")?;
+            if final_text(text, rva, original.len()) != Some(original) {
+                return Err("authored turn bytes were not preserved in linked .text");
+            }
+            Ok((rva, original.to_vec()))
+        };
+        let turns = [turn(0, pc0)?, turn(1, pc1)?];
+        let calls = [
+            (actual_runtime_call(runtime, chunk_base, text, "main", main, Some(startup))?, main),
+            (actual_runtime_call(runtime, chunk_base, text, names.pc0, pc0, None)?, pc0),
+            (actual_runtime_call(runtime, chunk_base, text, names.pc1, pc1, None)?, pc1),
+        ];
+        Ok(super::super::DeadlineLinkedEvidence { entry, turns, calls })
+    }
+
     // Only the ignored link-only qualification calls this test-gated route.
     // It neither selects embedded assets nor falls back to either old startup.
     pub(in crate::linker) fn link_production(
         authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
         stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
-    ) -> Result<crate::PeRuntimeSections, AotError> {
+    ) -> Result<(crate::PeRuntimeSections, super::super::DeadlineLinkedEvidence), AotError> {
         let role = ObjectRole::Production;
         validate_roles(authored, fs, fs_sha, stack, stack_sha, role).map_err(AotError::linker_internal)?;
-        link_image(&[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console, role.symbols().start)
+        let mut evidence = None;
+        let stats = link_image_inner(
+            &[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console,
+            role.symbols().start, Some(&mut evidence),
+        )?;
+        let evidence = evidence.ok_or_else(|| AotError::linker_internal("missing linked deadline evidence"))?;
+        Ok((stats, evidence))
     }
 }
 
@@ -749,6 +870,17 @@ pub(super) fn link_typed_pe32plus(
 
 fn link_image(
     objects: &[&[u8]], exe: &Path, subsystem: crate::WindowsSubsystem, startup: &str,
+) -> Result<crate::PeRuntimeSections, AotError> {
+    link_image_inner(objects, exe, subsystem, startup,
+        #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        None,
+    )
+}
+
+fn link_image_inner(
+    objects: &[&[u8]], exe: &Path, subsystem: crate::WindowsSubsystem, startup: &str,
+    #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    deadline_evidence: Option<&mut Option<super::DeadlineLinkedEvidence>>,
 ) -> Result<crate::PeRuntimeSections, AotError> {
     if objects.is_empty() {
         return Err(AotError::linker_internal(
@@ -1048,6 +1180,12 @@ fn link_image(
         .copied()
         .ok_or_else(|| AotError::linker_internal(format!("runtime entry `{startup}` not found")))?;
 
+    #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if let Some(capture) = deadline_evidence {
+        *capture = Some(deadline_fixture::linked_evidence(
+            &objs, &chunk_base, &out[".text"], &globals, entry,
+        ).map_err(AotError::linker_internal)?);
+    }
     write_pe(&out, &imports, entry, relocatable, exe, subsystem)?;
     Ok(plan.stats)
 }

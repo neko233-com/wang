@@ -261,7 +261,9 @@ fn authored_production_deadline_validates_measured_runtime_and_stack_without_lin
         Sha256::digest(&runtime), Sha256::digest(&stack), Sha256::digest(authored.bytes()));
 }
 
-fn assert_linked_production_deadline_image(bytes: &[u8]) -> u64 {
+fn assert_linked_production_deadline_image(
+    bytes: &[u8], evidence: &crate::linker::DeadlineLinkedEvidence,
+) -> u64 {
     use object::{Architecture, LittleEndian, Object, ObjectKind, ObjectSection, SectionKind};
     use object::read::pe::PeFile64;
 
@@ -275,6 +277,29 @@ fn assert_linked_production_deadline_image(bytes: &[u8]) -> u64 {
     assert_eq!(text.kind(), SectionKind::Text);
     assert!(entry.checked_sub(text.address()).is_some_and(|off| off < text.size()),
         "PE entry must land in its actual text range");
+    let image_base = image.relative_address_base();
+    let entry_rva = entry.checked_sub(image_base).expect("entry relative to image base");
+    assert_eq!(entry_rva, u64::from(evidence.entry), "header did not select the proved startup");
+    let text_rva = text.address().checked_sub(image_base).expect("text relative to image base");
+    let text_data = text.data().expect("physical merged .text");
+    let text_slice = |rva: u32, len: usize| {
+        let off = u64::from(rva).checked_sub(text_rva).expect("RVA inside .text");
+        let off = usize::try_from(off).unwrap();
+        text_data.get(off..off.checked_add(len).expect("text range"))
+            .expect("physical code range inside .text")
+    };
+    for (addr, original) in &evidence.turns {
+        assert_eq!(text_slice(*addr, original.len()), original.as_slice(), "mapped authored turn bytes");
+    }
+    assert_eq!(evidence.calls[1].1, evidence.turns[0].0);
+    assert_eq!(evidence.calls[2].1, evidence.turns[1].0);
+    for (field, target) in evidence.calls {
+        let instruction = text_slice(field.checked_sub(1).unwrap(), 5);
+        assert_eq!(instruction[0], 0xE8, "actual live near call encoding");
+        let displacement = i32::from_le_bytes(instruction[1..].try_into().unwrap());
+        assert_eq!(i64::from(field) + 4 + i64::from(displacement), i64::from(target),
+            "final PE call did not land on its exact authored code address");
+    }
     let physical_end = image.sections().filter_map(|s| s.file_range())
         .map(|(start, size)| start.checked_add(size).expect("bounded PE section"))
         .max().expect("at least one stored PE section");
@@ -292,7 +317,7 @@ fn assert_linked_production_deadline_image(bytes: &[u8]) -> u64 {
     ] {
         assert!(imported.contains(need), "missing live Win64 import {}", String::from_utf8_lossy(need));
     }
-    entry.checked_sub(image.relative_address_base()).expect("entry relative to image base")
+    entry_rva
 }
 
 #[test]
@@ -351,15 +376,15 @@ fn authored_production_deadline_links_measured_roles_without_running() {
         std::fs::create_dir(&case).unwrap();
         assert_eq!(production_directory(&case), case);
         let pe = case.join("authored.exe");
-        let live = crate::linker::link_production_deadline_object(
+        let (live, evidence) = crate::linker::link_production_deadline_object(
             &authored, &runtime, &runtime_sha, &stack, &stack_sha, &pe,
         ).unwrap();
         for name in [production.start, production.enter, production.submit, production.observe,
-            production.fail, production.pc0, production.pc1, PRINT] {
+            production.fail, PRINT] {
             assert!(live.kept_entries.contains(name), "missing live production role {name}");
         }
         for name in [legacy.start, legacy.enter, legacy.submit, legacy.observe, legacy.fail,
-            legacy.pc0, legacy.pc1, "wang_typed_mainCRTStartup", "wang_task_join",
+            "wang_typed_mainCRTStartup", "wang_task_join",
             "wang_task_spawn_resumable"] {
             assert!(!live.kept_entries.contains(name), "legacy/fixture role reachable: {name}");
         }
@@ -372,7 +397,7 @@ fn authored_production_deadline_links_measured_roles_without_running() {
             let mut bytes = Vec::with_capacity(len as usize);
             image.take(PE_MAX + 1).read_to_end(&mut bytes).unwrap();
             assert_eq!(bytes.len() as u64, len);
-            let entry_rva = assert_linked_production_deadline_image(&bytes);
+            let entry_rva = assert_linked_production_deadline_image(&bytes, &evidence);
             std::fs::File::create_new(case.join("authored.obj")).unwrap()
                 .write_all(authored.bytes()).unwrap();
             println!("production-deadline-link-only/1 case={label} source={:x} runtime={:x} stack={:x} authored={:x} pe={:x} entry_rva={entry_rva:x}",

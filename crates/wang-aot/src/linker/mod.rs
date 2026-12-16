@@ -25,13 +25,21 @@ pub(super) fn validate_production_deadline_objects(
     )
 }
 
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) struct DeadlineLinkedEvidence {
+    pub(super) entry: u32,
+    pub(super) turns: [(u32, Vec<u8>); 2],
+    // Exact fields/targets for selected startup→main and live FS→PC0/PC1.
+    pub(super) calls: [(u32, u32); 3],
+}
+
 // Separate closed qualification: an actual PE may be written to owned
 // scratch, but no application is started and no normal entry calls here.
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) fn link_production_deadline_object(
     authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
     fs: &[u8], fs_sha: &[u8; 32], stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
-) -> Result<crate::PeRuntimeSections, AotError> {
+) -> Result<(crate::PeRuntimeSections, DeadlineLinkedEvidence), AotError> {
     coff::link_production_authored_deadline(authored, fs, fs_sha, stack, stack_sha, exe)
 }
 
