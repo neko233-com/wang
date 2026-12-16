@@ -178,14 +178,18 @@ impl WangEngine {
     }
 
     fn open_archive(&mut self, bytes: &[u8]) -> Result<wanglib::LibPackage, WangStatus> {
-        let opened = match self.package_ceiling.as_ref() {
-            Some(ceiling) => wanglib::open_bytes_for_embed(bytes, ceiling),
-            None => wanglib::open_bytes_for_consumer(bytes, wanglib::ArchiveConsumer::Interpreter),
-        };
-        opened.map_err(|message| {
-            self.report(WangStatus::Compile, "", "", message);
-            WangStatus::Compile
-        })
+        wanglib::open_embed_archive_diagnostics(bytes, self.package_ceiling.as_ref())
+            .map_err(|failure| {
+                match failure {
+                    wanglib::EmbedArchiveOpenError::Archive(message) => {
+                        self.report(WangStatus::Compile, "", "", message);
+                    }
+                    wanglib::EmbedArchiveOpenError::Checked(diagnostics) => {
+                        self.report_diagnostics(WangStatus::Compile, &diagnostics);
+                    }
+                }
+                WangStatus::Compile
+            })
     }
 
     /// Load a `.wanglib` byte image as the initial program.
