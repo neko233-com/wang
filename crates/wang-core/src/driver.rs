@@ -768,7 +768,7 @@ fn build_memory(
     Ok(Arc::new(project))
 }
 
-fn normalize_name(name: &str) -> String {
+pub(crate) fn normalize_name(name: &str) -> String {
     name.replace('\\', "/").trim_start_matches("./").to_string()
 }
 

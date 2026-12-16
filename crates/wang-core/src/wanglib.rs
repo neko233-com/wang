@@ -379,15 +379,35 @@ fn check_header_with_embed_policy(
     let sources: Vec<(String, String)> = header.files.into_iter()
         .map(|file| (file.name, file.source)).collect();
     let mut links = HashMap::new();
+    let mut alternate_from = HashMap::new();
     for link in header.links {
-        let key = (link.from, link.package);
+        let (from, spelling) = if packages.is_none() {
+            let normalized = crate::driver::normalize_name(&link.from);
+            let spelling = (normalized != link.from).then_some(link.from);
+            (normalized, spelling)
+        } else {
+            // Restricted Embed retains the raw link and its existing ceiling.
+            (link.from, None)
+        };
+        let key = (from, link.package);
         if let Some(previous) = links.get(&key) {
+            // The writer records byte-identical repeated imports including
+            // separate aliases. Do not collapse distinct source spellings.
+            if alternate_from.get(&key) != spelling.as_ref() {
+                return Err(format!(
+                    "E_ARCHIVE_DUPLICATE: conflicting source spellings for `{}` in `{}`",
+                    key.1, key.0
+                ).into());
+            }
             if previous != &link.to {
                 return Err(format!(
                     "E_ARCHIVE_DUPLICATE: conflicting targets for `{}` in `{}`", key.1, key.0
                 ).into());
             }
         } else {
+            if let Some(raw) = spelling {
+                alternate_from.insert(key.clone(), raw);
+            }
             links.insert(key, link.to);
         }
     }
