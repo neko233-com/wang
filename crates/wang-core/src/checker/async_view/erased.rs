@@ -1,7 +1,7 @@
 //! Exact same-module erasure provenance. This is not dynamic type inference.
 use super::super::{CheckedProject, FnDef, Res, StructDef};
-use crate::ast::{Expr, ExprId, ExprKind, Stmt};
-use crate::ir::ConstructorPlan;
+use crate::ast::{Expr, ExprId, ExprKind, Stmt, UnOp};
+use crate::ir::{ConstructorPlan, Inputs, Integer};
 use crate::types::Type;
 use std::collections::HashSet;
 
@@ -62,14 +62,53 @@ pub(super) fn readonly_opaque_class(def: &StructDef) -> bool {
     erased_field
 }
 
-fn inert_scalar_initializer(ty: &Type, expr: &Expr) -> bool {
-    matches!(
+fn inert_scalar_initializer(
+    project: &CheckedProject, ty: &Type, expr: &Expr, remaining: &mut usize,
+) -> Option<()> {
+    if matches!(
         (ty, &expr.kind),
         (Type::Bool, ExprKind::Bool(_))
             | (Type::Int(_), ExprKind::Int(_))
             | (Type::UInt(_), ExprKind::Int(_) | ExprKind::WideInt(_))
             | (Type::Float(_), ExprKind::Float(_))
-    )
+    ) {
+        return Some(());
+    }
+
+    // A normal negative signed literal is a checked Neg over one concrete
+    // leaf. The existing metadata scan paid for the outer node only.
+    // Do not recurse into arbitrary arithmetic, casts, calls, or sign chains.
+    let Type::Int(destination) = ty else { return None };
+    let Res::Compute { op } = project.resolutions.get(expr.id as usize)? else { return None };
+    let Inputs::Unary(UnOp::Neg, leaf) = op.bind(expr).ok()? else { return None };
+    *remaining = remaining.checked_sub(1)?;
+    let (ExprKind::Int(raw), Res::None) = (&leaf.kind, project.resolutions.get(leaf.id as usize)?)
+        else { return None };
+    let source = match project.types.get(leaf.id as usize)? {
+        Type::Int(width) if width.wrap(*raw) == *raw => *raw,
+        Type::LitInt(value) if value == raw => *value,
+        _ => return None,
+    };
+    if source < 0 { return None; }
+    let bits = match project.types.get(expr.id as usize)? {
+        Type::Int(width) if op.integer == Some(Integer::Signed(*width)) =>
+            width.wrap(source.wrapping_neg()),
+        // The checker treats one bare negative literal as a unit: its
+        // contextual type can settle to the destination while the checked
+        // operation stays untyped and its positive leaf remains signed I64.
+        // Compute the mathematical literal, not a narrowing/wrapping Neg.
+        Type::Int(width)
+            if op.integer.is_none()
+                && width == destination
+                && project.types.get(leaf.id as usize)
+                    == Some(&Type::Int(crate::types::IntTy::I64)) =>
+        {
+            source.checked_neg()?
+        }
+        Type::LitInt(value) if op.integer.is_none() && *value == source.wrapping_neg() => *value,
+        _ => return None,
+    };
+    (destination.wrap(bits) == bits).then_some(())
 }
 
 #[derive(Default)]
@@ -113,8 +152,8 @@ impl PreErasure {
                         if erased_operand.replace(field.expression).is_some() {
                             return None;
                         }
-                    } else if !inert_scalar_initializer(field.ty, field.expression) {
-                        return None;
+                    } else {
+                        inert_scalar_initializer(project, field.ty, field.expression, &mut remaining)?;
                     }
                 }
                 let value = alias_operand(project, erased_operand?, local)?;
