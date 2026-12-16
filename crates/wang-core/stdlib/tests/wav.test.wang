@@ -214,3 +214,58 @@ fn transcode_integer_pcm_refuses_limits_and_malformed_riff() {
     source[20] = 3;
     AssertEq(wav.transcode_to_pcm16(source, 0, source.Len(), source.Len(), 16, 4, 60).code, "unsupported_format");
 }
+
+fn downsample_oracle(input: string, rate: int32, expected: string, limit: int32) {
+    let source = Crypto.HexDecodeBytes(input);
+    let wrapped = Bytes.New(source.Len() + 6);
+    wrapped[1] = 99;
+    binary.copy(wrapped, 2, source, 0, source.Len());
+    let rendered = wav.downsample_pcm16(wrapped, 2, source.Len(), rate, source.Len(), 16, 5, 16, limit);
+    Assert(rendered.ok);
+    AssertEq(Crypto.HexEncode(rendered.data), expected);
+    AssertEq(wrapped[1], 99);
+    AssertEq(wrapped.Slice(2, 2 + source.Len()), source);
+}
+
+@test
+fn downsample_pcm16_box_exact_rational_stereo_ties_and_tail() {
+    // Independent overlap-weight oracles: 44100->29400 averages [0,9,-9,6,12]
+    // into [3,-3,8,12]; the last partial interval normalizes over 12 alone.
+    downsample_oracle("524946463a00000057415645666d7420120000000100010044ac0000885801000200100000004a554e4b010000002600646174610a00000000000900f7ff06000c00", 29400, "524946462c00000057415645666d74201000000001000100d8720000b0e500000200100064617461080000000300fdff08000c00", 52);
+    // Separate L/R ramps and extrema force negative and positive half ties.
+    downsample_oracle("524946463800000057415645666d7420100000000100020080bb000000ee02000400100064617461140000000200feff0300fdff0080ff7fff7f00800900f7ff", 24000, "524946463000000057415645666d74201000000001000200c05d00000077010004001000646174610c0000000300fdffffffffff0900f7ff", 56);
+}
+
+@test
+fn downsample_pcm16_box_identity_empty_and_extreme_rate() {
+    downsample_oracle("524946463a00000057415645666d7420120000000100010044ac0000885801000200100000004a554e4b010000002600646174610a00000000000900f7ff06000c00", 44100, "524946462e00000057415645666d7420100000000100010044ac00008858010002001000646174610a00000000000900f7ff06000c00", 54);
+    downsample_oracle("524946462400000057415645666d7420100000000100020080bb000000ee0200040010006461746100000000", 24000, "524946462400000057415645666d74201000000001000200c05d000000770100040010006461746100000000", 44);
+    let pcm = Crypto.HexDecodeBytes("ff7f0080");
+    let source = wav.encode_pcm16(pcm, 0, 2, 1, 2147483647, 48);
+    Assert(source.ok);
+    let out = wav.downsample_pcm16(source.data, 0, 48, 2147483646, 48, 2, 2, 2, 48);
+    Assert(out.ok);
+    let inspected = wav.inspect_pcm16(out.data, 0, out.data.Len(), 2, 2);
+    Assert(inspected.ok);
+    AssertEq(inspected.sample_rate, 2147483646);
+    AssertEq(out.data.Slice(inspected.pcm_offset, out.data.Len()), pcm);
+}
+
+@test
+fn downsample_pcm16_box_refuses_budgets_and_invalid_wave() {
+    let source = Crypto.HexDecodeBytes("524946463a00000057415645666d7420120000000100010044ac0000885801000200100000004a554e4b010000002600646174610a00000000000900f7ff06000c00");
+    let len = source.Len();
+    AssertEq(wav.downsample_pcm16(source, 0, len, 0, len, 5, 3, 4, 52).code, "invalid_rate");
+    AssertEq(wav.downsample_pcm16(source, 0, len, 44101, len, 5, 3, 4, 52).code, "unsupported_upsample");
+    AssertEq(wav.downsample_pcm16(source, 0, len, 29400, len - 1, 5, 3, 4, 52).code, "input_byte_limit");
+    AssertEq(wav.downsample_pcm16(source, 0, len, 29400, len, 4, 3, 4, 52).code, "frame_limit");
+    AssertEq(wav.downsample_pcm16(source, 0, len, 29400, len, 5, 2, 4, 52).code, "chunk_limit");
+    AssertEq(wav.downsample_pcm16(source, 0, len, 29400, len, 5, 3, 3, 52).code, "output_frame_limit");
+    let capped = wav.downsample_pcm16(source, 0, len, 29400, len, 5, 3, 4, 51);
+    AssertEq(capped.code, "byte_limit");
+    AssertEq(capped.data.Len(), 0);
+    let malformed = Crypto.HexDecodeBytes("524946463100000057415645666d7420100000000100010044ac00008858010002001000646174610a00000000000900f7ff06000c00000000");
+    let bad = wav.downsample_pcm16(malformed, 0, malformed.Len(), 29400, malformed.Len(), 10, 5, 10, 64);
+    AssertEq(bad.code, "truncated_chunk");
+    AssertEq(bad.data.Len(), 0);
+}
