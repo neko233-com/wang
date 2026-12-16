@@ -141,3 +141,65 @@ fn probe() -> int32 {
 fn main() {}
 "#).unwrap();
 }
+
+const MATCHED_CALLBACK: &str = r#"
+let observed = probe();
+let later: memview = b"ready".View();
+fn late(value: any) -> bool { return later.Len() > 0; }
+fn safe(value: any) -> bool { return true; }
+fn probe() -> int32 {
+    let rows: List<int32> = [1, 2];
+    var pick = false;
+    pick = true;
+    let saved = match (pick) { true => late, false => safe };
+    let alias = match (true) { true => saved, false => safe };
+    rows.QUERY(alias);
+    return 1;
+}
+fn main() {}
+"#;
+
+#[test]
+fn finite_callback_alternatives_follow_the_callable_value_through_immutable_aliases() {
+    for method in ["Where", "Map", "Any", "All", "Count", "First"] {
+        let src = MATCHED_CALLBACK.replace("QUERY", method);
+        order(&src, "late", "later");
+    }
+    let immediate = MATCHED_CALLBACK.replace(
+        "rows.QUERY(alias)",
+        "rows.Count(match (pick) { true => late, false => safe })",
+    );
+    order(&immediate, "late", "later");
+
+    // The unknown mutable guard can fail; the trailing wildcard then
+    // supplies a real call target even for a constant subject.
+    let fallback = MATCHED_CALLBACK.replace(
+        "match (pick) { true => late, false => safe }",
+        "match (true) { true if (!pick) => safe, _ => late }",
+    ).replace("QUERY", "Count");
+    order(&fallback, "late", "later");
+}
+
+#[test]
+fn finite_callback_choices_keep_unreachable_and_noninvoked_bodies_lazy() {
+    let src = MATCHED_CALLBACK.replace("QUERY", "Count");
+    for choice in [
+        "match (false) { true => late, false => safe }",
+        "match (pick) { true if (false) => late, _ => safe }",
+        "match (pick) { true if (true) => safe, false => safe, _ => late }",
+    ] {
+        let control = src.replace("match (pick) { true => late, false => safe }", choice);
+        check(&control).unwrap_or_else(|issues| panic!("{choice}: {issues:?}"));
+    }
+    let empty = src.replace("rows.Count(alias)", "List.New().Count(alias)");
+    check(&empty).unwrap();
+    let held = src.replace("rows.Count(alias);", "let unused = alias;");
+    check(&held).unwrap();
+
+    let ready = src.replace(
+        "let observed = probe();\nlet later: memview = b\"ready\".View();",
+        "let later: memview = b\"ready\".View();\nlet observed = probe();",
+    );
+    assert_ne!(ready, src);
+    check(&ready).unwrap();
+}
