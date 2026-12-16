@@ -1,6 +1,7 @@
 // png: deterministic, non-interlaced RGBA8 with stored DEFLATE blocks.
 import binary;
 import checksum;
+import zlib;
 
 pub class Encoded {
     ok: bool;
@@ -285,58 +286,74 @@ fn inflate_rgba8(data: bytes, offset: int32, count: int32, width: int32, height:
     return new Decoded { ok: true, code: "", width: width, height: height, data: image };
 }
 
-// Exact restricted profile: IHDR, one or more consecutive IDATs, empty IEND.
-// Return tightly packed RGBA8; failures never publish a partial image. The
-// input budget covers all chunk reads; the output budget covers all pixels.
-pub fn decode_rgba8(data: bytes, offset: int32, length: int32, max_bytes: int32, max_output_bytes: int32) -> Decoded {
-    if (max_bytes < 0 || max_output_bytes < 0) { return bad_decode("invalid_limit"); }
-    if (offset < 0 || length < 0 || offset > data.Len() - length) { return bad_decode("invalid_window"); }
-    if (length > max_bytes) { return bad_decode("byte_limit"); }
-    if (length < 68) { return bad_decode("invalid_structure"); }
+class Idat {
+    code: string;
+    stream: bytes;
+    start: int32;
+    count: int32;
+    width: int32;
+    height: int32;
+}
+
+fn bad_idat(code: string) -> Idat {
+    return new Idat { code: code, stream: Bytes.New(0), start: 0, count: 0, width: 0, height: 0 };
+}
+
+fn ready_idat(stream: bytes, start: int32, count: int32, width: int32, height: int32) -> Idat {
+    return new Idat { code: "", stream: stream, start: start, count: count, width: width, height: height };
+}
+
+// Shared restricted container admission: IHDR, consecutive IDATs and
+// empty IEND. Check CRCs before exposing the complete IDAT stream.
+fn verified_idat(data: bytes, offset: int32, length: int32, max_bytes: int32, max_output_bytes: int32, minimum: int32) -> Idat {
+    if (max_bytes < 0 || max_output_bytes < 0) { return bad_idat("invalid_limit"); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return bad_idat("invalid_window"); }
+    if (length > max_bytes) { return bad_idat("byte_limit"); }
+    if (length < 57 + minimum) { return bad_idat("invalid_structure"); }
     if (binary.read_be(data, offset, 4) != 0x89504e47 || binary.read_be(data, offset + 4, 4) != 0x0d0a1a0a) {
-        return bad_decode("invalid_signature");
+        return bad_idat("invalid_signature");
     }
     if (binary.read_be(data, offset + 8, 4) != 13 || binary.read_be(data, offset + 12, 4) != 0x49484452) {
-        return bad_decode("invalid_structure");
+        return bad_idat("invalid_structure");
     }
     let crc = checksum.new_crc32();
-    if (!matching_crc(data, offset + 12, 13, crc)) { return bad_decode("checksum_mismatch"); }
+    if (!matching_crc(data, offset + 12, 13, crc)) { return bad_idat("checksum_mismatch"); }
     if (data[offset + 24] != 8 || data[offset + 25] != 6 || data[offset + 26] != 0 ||
         data[offset + 27] != 0 || data[offset + 28] != 0) {
-        return bad_decode("unsupported_format");
+        return bad_idat("unsupported_format");
     }
     let width = binary.read_be(data, offset + 16, 4);
     let height = binary.read_be(data, offset + 20, 4);
     if (width < 1 || width > 2147483647 || height < 1 || height > 2147483647) {
-        return bad_decode("invalid_dimensions");
+        return bad_idat("invalid_dimensions");
     }
-    if (width > (max_output_bytes as int64) / height / 4) { return bad_decode("output_limit"); }
+    if (width > (max_output_bytes as int64) / height / 4) { return bad_idat("output_limit"); }
 
     let iend = offset + length - 12;
     if (binary.read_be(data, iend, 4) != 0 || binary.read_be(data, iend + 4, 4) != 0x49454e44) {
-        return bad_decode("invalid_structure");
+        return bad_idat("invalid_structure");
     }
-    if (!matching_crc(data, iend + 4, 0, crc)) { return bad_decode("checksum_mismatch"); }
+    if (!matching_crc(data, iend + 4, 0, crc)) { return bad_idat("checksum_mismatch"); }
 
     let first = offset + 33;
     var at = first;
     var joined: int32 = 0;
     var chunks: int32 = 0;
     while (at < iend) {
-        if (iend - at < 12) { return bad_decode("invalid_structure"); }
+        if (iend - at < 12) { return bad_idat("invalid_structure"); }
         let len = binary.read_be(data, at, 4);
         if (len > (iend - at - 12) as int64 || binary.read_be(data, at + 4, 4) != 0x49444154) {
-            return bad_decode("invalid_structure");
+            return bad_idat("invalid_structure");
         }
         let n = len as int32;
-        if (!matching_crc(data, at + 4, n, crc)) { return bad_decode("checksum_mismatch"); }
+        if (!matching_crc(data, at + 4, n, crc)) { return bad_idat("checksum_mismatch"); }
         joined += n;
         chunks += 1;
         at += 12 + n;
     }
-    if (joined < 11) { return bad_decode("invalid_structure"); }
+    if (joined < minimum) { return bad_idat("invalid_structure"); }
     if (chunks == 1) {
-        return inflate_rgba8(data, first + 8, joined, width as int32, height as int32);
+        return ready_idat(data, first + 8, joined, width as int32, height as int32);
     }
 
     // Verify all extents and checksums before allocating the bounded
@@ -347,10 +364,72 @@ pub fn decode_rgba8(data: bytes, offset: int32, length: int32, max_bytes: int32,
     while (at < iend) {
         let n = binary.read_be(data, at, 4) as int32;
         if (n < 0 || n > iend - at - 12 || n > joined - copied ||
-            !binary.copy(stream, copied, data, at + 8, n)) { return bad_decode("invalid_structure"); }
+            !binary.copy(stream, copied, data, at + 8, n)) { return bad_idat("invalid_structure"); }
         copied += n;
         at += 12 + n;
     }
-    if (copied != joined) { return bad_decode("invalid_structure"); }
-    return inflate_rgba8(stream, 0, joined, width as int32, height as int32);
+    if (copied != joined) { return bad_idat("invalid_structure"); }
+    return ready_idat(stream, 0, joined, width as int32, height as int32);
+}
+
+// Original low-copy stored-only API with its existing minimum stream size,
+// error order and direct reconstruction into the final pixel buffer.
+pub fn decode_rgba8(data: bytes, offset: int32, length: int32, max_bytes: int32, max_output_bytes: int32) -> Decoded {
+    let payload = verified_idat(data, offset, length, max_bytes, max_output_bytes, 11);
+    if (payload.code != "") { return bad_decode(payload.code); }
+    return inflate_rgba8(payload.stream, payload.start, payload.count, payload.width, payload.height);
+}
+
+// Opt-in compressed decoder. Work units are bounded separately from input
+// bytes and packed output bytes, including the container scan and filtering.
+pub fn decode_rgba8_zlib(data: bytes, offset: int32, length: int32, max_bytes: int32, max_output_bytes: int32, max_work: int64) -> Decoded {
+    if (max_bytes < 0 || max_output_bytes < 0 || max_work < 0) { return bad_decode("invalid_limit"); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return bad_decode("invalid_window"); }
+    if (length > max_bytes) { return bad_decode("byte_limit"); }
+    // Cover chunk traversal/CRC, a possible coalesced allocation and copy.
+    // These units bound the algorithm, not wall time or total live memory.
+    let container_work = 1024 + (length as int64) * 4;
+    if (max_work < container_work) { return bad_decode("work_limit"); }
+    let payload = verified_idat(data, offset, length, max_bytes, max_output_bytes, 8);
+    if (payload.code != "") { return bad_decode(payload.code); }
+
+    let row = payload.width * 4;
+    let packed = row * payload.height;
+    let filtered = (packed as int64) + (payload.height as int64);
+    if (filtered > 2147483647) { return bad_decode("scanline_limit"); }
+    // Read filter and raw bytes, write compacted bytes, then allocate and
+    // copy the exact packed image. Reserve this before native-independent
+    // inflate work starts; unused reservation is not credited back.
+    let filter_work = filtered + (packed as int64) * 3;
+    let remaining = max_work - container_work;
+    if (remaining < filter_work) { return bad_decode("work_limit"); }
+    let stream = zlib.decode_window(payload.stream, payload.start, payload.count, payload.count,
+        filtered as int32, remaining - filter_work);
+    if (!stream.ok) {
+        if (stream.code == "output_limit") { return bad_decode("invalid_scanline_length"); }
+        return bad_decode(stream.code);
+    }
+    if ((stream.data.Len() as int64) != filtered) { return bad_decode("invalid_scanline_length"); }
+
+    // Each row consumes one extra filter byte, so forward compaction never
+    // overwrites unread input. Predictions read only the produced prefix.
+    let flat = stream.data;
+    var src: int32 = 0;
+    var dst: int32 = 0;
+    while (dst < packed) {
+        let filter = flat[src] as int32;
+        src += 1;
+        if (filter > 4) { return bad_decode("unsupported_filter"); }
+        var column: int32 = 0;
+        while (column < row) {
+            let sample = flat[src] as int32;
+            flat[dst] = (sample + predict(filter, flat, dst, column, row)) % 256;
+            src += 1;
+            dst += 1;
+            column += 1;
+        }
+    }
+    let image = Bytes.New(packed);
+    binary.copy(image, 0, flat, 0, packed);
+    return new Decoded { ok: true, code: "", width: payload.width, height: payload.height, data: image };
 }
