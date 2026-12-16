@@ -215,3 +215,86 @@ pub fn plan(current: json, baseline: json, compare: bool, allow_empty: bool) -> 
     Json.Put(result, "allowed", Json.FromBool(allowed));
     return new Plan { ok: true, allowed: allowed, error: "", value: result };
 }
+
+// Release receipts contain exact output identities, not commands or evidence
+// of execution by themselves. Validate identities against checked discovery.
+fn receipt_ids(doc: json, field: string, seen: Set<string>) -> string {
+    let items = Json.Get(doc, field);
+    if (Json.Type(items) != "array") { return "missing receipt array: " + field; }
+    var i: int64 = 0;
+    while (i < Json.Len(items)) {
+        let item = Json.Get(items, "[" + ToString(i) + "]");
+        if (Json.Type(item) != "string") { return "invalid receipt identity in " + field; }
+        let id = Json.AsString(item);
+        if (id == "" || id.Contains("\n") || id.Contains("\r")) { return "invalid receipt identity in " + field; }
+        if (seen.Has(id)) { return "duplicate receipt identity in " + field; }
+        seen.Add(id);
+        i += 1;
+    }
+    return "";
+}
+
+fn receipt_mismatch(doc: json, field: string, want: Set<string>) -> bool {
+    let items = Json.Get(doc, field);
+    if (Json.Len(items) != want.Len()) { return true; }
+    var i: int64 = 0;
+    while (i < Json.Len(items)) {
+        let id = Json.AsString(Json.Get(items, "[" + ToString(i) + "]"));
+        if (!want.Has(id)) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+// Refuse excluded signatures and empty runs independently of identity
+// equality. A successful empty snapshot is useful for discovery, not parity.
+pub fn case_parity(discovery: json, receipt: json) -> Plan {
+    let found = fresh();
+    let issue = collect(discovery, found);
+    if (issue != "") { return invalid("current: " + issue); }
+    if (Json.Type(receipt) != "object" || text(receipt, "format") != "wang-test-case-results/1") {
+        return invalid("expected wang-test-case-results/1");
+    }
+    let host = text(discovery, "host");
+    if (text(receipt, "host") != host) { return invalid("different result host"); }
+
+    let want_passed: Set<string> = Set.New();
+    let want_skipped: Set<string> = Set.New();
+    let tests = Json.Get(discovery, "tests");
+    var i: int64 = 0;
+    while (i < Json.Len(tests)) {
+        let row = Json.Get(tests, "[" + ToString(i) + "]");
+        let file = text(row, "file");
+        let name = text(row, "function");
+        if (file == "" || name.Contains(":") || name.Contains("\n") || name.Contains("\r")) {
+            return invalid("discovery identity is not representable in result format");
+        }
+        let id = file + "::" + name;
+        if (selection(row, host, file) == "runnable") { want_passed.Add(id); }
+        else { want_skipped.Add(id); }
+        i += 1;
+    }
+
+    let vm: Set<string> = Set.New();
+    let native_seen: Set<string> = Set.New();
+    let passed_issue = receipt_ids(receipt, "vm_passed", vm);
+    if (passed_issue != "") { return invalid(passed_issue); }
+    let skipped_issue = receipt_ids(receipt, "vm_skipped", vm);
+    if (skipped_issue != "") { return invalid(skipped_issue); }
+    let native_issue = receipt_ids(receipt, "native_passed", native_seen);
+    if (native_issue != "") { return invalid(native_issue); }
+
+    let vm_ok = !receipt_mismatch(receipt, "vm_passed", want_passed)
+        && !receipt_mismatch(receipt, "vm_skipped", want_skipped);
+    let native_ok = !receipt_mismatch(receipt, "native_passed", want_passed);
+    let has_cases = want_passed.Len() > 0 && Json.Len(Json.Get(discovery, "excluded")) == 0;
+    let allowed = has_cases && vm_ok && native_ok;
+    let report = Json.Object();
+    Json.Put(report, "format", Json.FromString("wang-test-case-parity/1"));
+    Json.Put(report, "host", Json.FromString(host));
+    Json.Put(report, "allowed", Json.FromBool(allowed));
+    Json.Put(report, "vm_exact", Json.FromBool(vm_ok));
+    Json.Put(report, "native_exact", Json.FromBool(native_ok));
+    Json.Put(report, "eligible", Json.FromBool(has_cases));
+    return new Plan { ok: true, allowed: allowed, error: "", value: report };
+}

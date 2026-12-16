@@ -40,3 +40,21 @@ $LASTEXITCODE  # 3: 有已发现的用例丢失
 - 身份是相对文件标签和函数名，区分大小写。`module` 是单次检查图内编号，不作跨次身份。单份清单中同键重复（含不同模块或跨 tests/excluded）直接拒绝。移动或改名按消失和新增处理；同名同文件的实现变化不在范围内。
 - 仅接收正式 `wang-tests/1` 成功清单，主机字段限 `windows/linux/macos` 且双方一致，文件标签限规范相对形式。平台标签不匹配时必须标为平台跳过。`files` 可含过滤后没有行的入口，不虚构这些文件。输入须来自可信本地生产步骤；该版本没有完整选择参数和源摘要，工具不推测或认证它们。
 - 只衡量发现清单，不代表已通过、可原生编译、已完成生命周期验证或任何私有运行时准入。工具在内存中读取选择集；建议按受影响组生成清单。本工具不自动选择要跳过的回归项。
+
+## 核对同一次回归的已有结果
+
+`wang run tools/test-plan -- --case-results CASES.json DISCOVERY.json` 使用同一次的正式 `wang test --list --json` 清单和已有 VM／Native 结果。等价的持有文件入口是 `wang run tools/test-plan/src/windows.wang -- --case-results CASES.json DISCOVERY.json`，两份 JSON 各受同一个 1 MiB 输入上限。该模式不能和 `--baseline` 或 `--allow-empty` 合用，不启动测试。
+
+把 `verify-main.ps1 -Stable` 记录的同次 `vm.txt`、`skipped.txt`、`native.txt` 中每个非空行原样放入对应数组（不要预先去重）。以下示例与一次真实回归无关：
+
+```json
+{
+  "format": "wang-test-case-results/1",
+  "host": "windows",
+  "vm_passed": ["core.test.wang::roundtrip"],
+  "vm_skipped": [],
+  "native_passed": ["core.test.wang::roundtrip"]
+}
+```
+
+工具只比较精确身份集合，忽略排序，不忽略大小写或文件名。每个 VM 身份必须只出现一次，Native 成功集独立去重。退出 0 表示 `wang-test-case-parity/1` 中三项 `vm_exact`、`native_exact`、`eligible` 均成立；3 表示集合不匹配，或发现清单有签名排除、没有可运行项；2 表示参数、清单、结果格式或结果主机不符。不解析原始控制台日志，不认证结果或绑定提交，不能替代稳定回归脚本、运行结果计数、安装与平台门禁。

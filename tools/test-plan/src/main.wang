@@ -16,7 +16,7 @@ fn main() {
     if (!selection.ready) { return; }
     let current = document(selection.current);
     var prior = Json.Null();
-    if (selection.compare) {
+    if (selection.compare || selection.case_results) {
         prior = document(selection.baseline);
     }
     cli.render(selection, current, prior);
