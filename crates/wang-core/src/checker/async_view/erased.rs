@@ -3,7 +3,7 @@ use super::super::{CheckedProject, FnDef, Res, StructDef};
 use crate::ast::{Expr, ExprId, ExprKind, Stmt, UnOp};
 use crate::ir::{ConstructorPlan, Inputs, Integer};
 use crate::types::Type;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
 enum Origin {
@@ -124,18 +124,93 @@ fn inert_scalar_initializer(
     (destination.wrap(bits) == bits).then_some(())
 }
 
+// Record only checked child ids, not cloned input trees or a runtime stamp.
+enum OperandOrigin {
+    Alias(ExprId),
+    Cast(ExprId),
+    FreshArray(Box<[ExprId]>),
+    SyncCall(Box<[ExprId]>),
+}
+
 #[derive(Default)]
 pub(super) struct PreErasure {
     raw: HashSet<ExprId>,
     erase_cast: HashSet<ExprId>,
+    operands: HashMap<ExprId, OperandOrigin>,
 }
 
 impl PreErasure {
-    pub(super) fn observe(&mut self, expr: &Expr, actual: &Type) {
+    pub(super) fn observe(
+        &mut self, expr: &Expr, actual: &Type, opaque_class: bool, alias: Option<ExprId>,
+    ) {
         if *actual == Type::MemView {
             self.raw.insert(expr.id);
-        } else if erases(actual) && matches!(expr.kind, ExprKind::Cast { .. }) {
-            self.erase_cast.insert(expr.id);
+            return;
+        }
+        let origin = match &expr.kind {
+            ExprKind::Ident(_) if *actual == Type::Any => alias.map(OperandOrigin::Alias),
+            ExprKind::Cast { expr: source, .. } if erases(actual) => {
+                self.erase_cast.insert(expr.id);
+                Some(OperandOrigin::Cast(source.id))
+            }
+            ExprKind::Array(items) if erased_array(actual) && items.len() < PROOF_STEPS =>
+                Some(OperandOrigin::FreshArray(items.iter().map(|item| item.id).collect())),
+            ExprKind::Call { args, .. } if (erases(actual) || erased_array(actual) || opaque_class)
+                && args.len() < PROOF_STEPS =>
+                Some(OperandOrigin::SyncCall(args.iter().map(|arg| arg.id).collect())),
+            _ => None,
+        };
+        if let Some(origin) = origin {
+            self.operands.insert(expr.id, origin);
+        }
+    }
+
+    pub(super) fn has_operand_origin(&self, id: ExprId) -> bool {
+        self.raw.contains(&id) || self.operands.contains_key(&id)
+    }
+
+    pub(super) fn proven_async_operand(&self, project: &CheckedProject, module: usize, id: ExprId) -> bool {
+        let mut remaining = PROOF_STEPS;
+        self.proven_operand(project, module, id, true, &mut remaining).is_some()
+    }
+
+    fn proven_operand(
+        &self, project: &CheckedProject, module: usize, id: ExprId,
+        aggregate: bool, remaining: &mut usize,
+    ) -> Option<()> {
+        *remaining = remaining.checked_sub(1)?;
+        if self.raw.contains(&id) {
+            return Some(());
+        }
+        match self.operands.get(&id)? {
+            OperandOrigin::Alias(source) => {
+                // An immutable Any slot identity is stable; a mutable array
+                // or class contained by it is not. Only forward raw views.
+                self.proven_operand(project, module, *source, false, remaining)
+            }
+            OperandOrigin::Cast(source) =>
+                self.proven_operand(project, module, *source, aggregate, remaining),
+            OperandOrigin::FreshArray(items) if aggregate => {
+                if items.len() > *remaining { return None; }
+                items.iter().any(|&item| self.proven_operand(project, module, item, true, remaining).is_some())
+                    .then_some(())
+            }
+            OperandOrigin::SyncCall(args) => {
+                let target = exact_target(project, module, id, remaining)?;
+                if erases(&target.ret) {
+                    let value = erased_return(project, target, remaining)?;
+                    match expression(project, module, value, target.params.as_slice(), self, remaining)? {
+                        Origin::Raw => Some(()),
+                        Origin::Param(index) =>
+                            self.proven_operand(project, module, *args.get(index)?, false, remaining),
+                    }
+                } else if aggregate {
+                    self.known_view_target(project, module, target, remaining).map(|_| ())
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
@@ -144,6 +219,12 @@ impl PreErasure {
     ) -> Option<ViewReturn> {
         let mut remaining = PROOF_STEPS;
         let target = exact_target(project, module, site, &mut remaining)?;
+        self.known_view_target(project, module, target, &mut remaining)
+    }
+
+    fn known_view_target(
+        &self, project: &CheckedProject, module: usize, target: &FnDef, remaining: &mut usize,
+    ) -> Option<ViewReturn> {
         if erased_array(&target.ret) {
             let literal = direct_return(target)?;
             let ExprKind::Array(items) = &literal.kind else { return None };
@@ -154,12 +235,12 @@ impl PreErasure {
             // positive result identifies an actual Raw element, never an
             // unknown or caller-dependent erased parameter. No aggregate
             // aliases, nesting, or subsequent reads are followed.
-            remaining = remaining.checked_sub(1)?;
-            if items.len() > remaining {
+            *remaining = remaining.checked_sub(1)?;
+            if items.len() > *remaining {
                 return None;
             }
             return items.iter().any(|item| matches!(
-                expression(project, module, item, target.params.as_slice(), self, &mut remaining),
+                expression(project, module, item, target.params.as_slice(), self, remaining),
                 Some(Origin::Raw)
             )).then_some(ViewReturn::FreshArray);
         }
@@ -170,14 +251,14 @@ impl PreErasure {
                     return None;
                 }
                 let carrier = opaque_constructor_class(definition)?;
-                let (body, local) = return_with_alias(project, target, &mut remaining)?;
+                let (body, local) = return_with_alias(project, target, remaining)?;
                 let plan = ConstructorPlan::lower(project, body).ok()?;
                 if plan.definition.key != *key {
                     return None;
                 }
                 // Charge the bounded constructor scan before walking its
                 // lowered initializers, which match names, not source order.
-                remaining = remaining.checked_sub(plan.definition.fields.len().saturating_sub(1))?;
+                *remaining = remaining.checked_sub(plan.definition.fields.len().saturating_sub(1))?;
                 let mut erased_operand = None;
                 for field in plan.initializers() {
                     let field = field.ok()?;
@@ -186,17 +267,17 @@ impl PreErasure {
                             return None;
                         }
                     } else {
-                        inert_scalar_initializer(project, field.ty, field.expression, &mut remaining)?;
+                        inert_scalar_initializer(project, field.ty, field.expression, remaining)?;
                     }
                 }
                 let value = alias_operand(project, erased_operand?, local)?;
                 (value, carrier)
             }
-            ty if erases(ty) => (erased_return(project, target, &mut remaining)?, ViewReturn::Erased),
+            ty if erases(ty) => (erased_return(project, target, remaining)?, ViewReturn::Erased),
             _ => return None,
         };
         matches!(
-            expression(project, module, value, target.params.as_slice(), self, &mut remaining),
+            expression(project, module, value, target.params.as_slice(), self, remaining),
             Some(Origin::Raw)
         ).then_some(carrier)
     }
