@@ -497,9 +497,17 @@ pub class Decoder {
     }
 }
 
+fn hex_window(data: bytes, offset: int32, length: int32) -> bool {
+    if (offset < 0 || length < 0) { return false; }
+    // Guard the sum in our API's coordinate width, independent of the
+    // backing container's physical length or active VM/native representation.
+    if (offset > 2147483647 - length) { return false; }
+    return offset + length <= data.Len();
+}
+
 // Base16 is byte-aligned: no padding, spare bits, or carry between pairs.
 pub fn hex_encode_window(data: bytes, offset: int32, length: int32, limit: int32) -> Encoded {
-    if (!window(data, offset, length)) { return encode_error("invalid_window"); }
+    if (!hex_window(data, offset, length)) { return encode_error("invalid_window"); }
     if (limit < 0) { return encode_error("invalid_limit"); }
     // Check before doubling; the output size must fit both int32 and limit.
     if (length > limit / 2) { return encode_error("limit_exceeded"); }
@@ -523,7 +531,7 @@ fn hex_digit(c: int32) -> int32 {
 }
 
 pub fn hex_decode_window(data: bytes, offset: int32, length: int32, limit: int32) -> Decoded {
-    if (!window(data, offset, length)) { return failed("invalid_window", -1); }
+    if (!hex_window(data, offset, length)) { return failed("invalid_window", -1); }
     if (limit < 0) { return failed("invalid_limit", -1); }
     let end = offset + length;
     if (length % 2 != 0) { return failed("invalid_length", end); }

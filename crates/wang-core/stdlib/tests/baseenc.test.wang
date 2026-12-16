@@ -413,6 +413,7 @@ fn hex_window_refusals() {
     AssertEq(baseenc.hex_decode_window(packet, 1, 4, 1).code, "limit_exceeded");
     AssertEq(baseenc.hex_decode_window(packet, 0, 0, -1).code, "invalid_limit");
     AssertEq(baseenc.hex_decode_window(packet, 1, 2147483647, 2).code, "invalid_window");
+    AssertEq(baseenc.hex_encode_window(packet, 1, 2147483647, 2).code, "invalid_window");
     AssertEq(baseenc.hex_encode_window(packet, -1, 1, 2).code, "invalid_window");
     AssertEq(baseenc.hex_encode_window(packet, 0, 0, -1).code, "invalid_limit");
     let short = baseenc.hex_encode_window(packet, 1, 2, 3);
