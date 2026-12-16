@@ -2865,6 +2865,7 @@ impl<'a> AotCompiler<'a> {
             Statement::Assign(store) => self.compile_store(builder, state, store)?,
             Statement::Evaluate(expr) => {
                 let value = self.expr(builder, state, expr)?;
+                self.release_scalar_text_input(builder, state, expr, value)?;
                 if let Some(op) = drop_op(&self.expr_type(expr.id)?) {
                     if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Match { .. }) { self.own(builder, op, value, None); }
                 }
@@ -4782,8 +4783,12 @@ impl<'a> AotCompiler<'a> {
             .ok_or_else(|| "AOT signed decimal parser returned no value".into())
     }
 
-    /// Only after a non-retaining scalar read. Never chase aliases through a
-    /// variable, conversion, field or call, even if it reused an SSA register.
+    fn take_materialized_text(&self, state: &mut FnState, expr: &Expr, value: Value) -> bool {
+        TextPlan::materializes_temporary(self.program, expr) && state.temps.remove(&value)
+    }
+
+    /// Only after a discard or non-retaining scalar read. Never chase aliases
+    /// through a variable, conversion, field or call, even if it reused SSA.
     fn release_scalar_text_input(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -4791,10 +4796,7 @@ impl<'a> AotCompiler<'a> {
         expr: &Expr,
         value: Value,
     ) -> Result<(), String> {
-        if matches!(&expr.kind, ExprKind::Str(_) | ExprKind::Binary { op: BinOp::Add, .. })
-            && self.expr_type(expr.id)? == Type::Str
-            && state.temps.remove(&value)
-        {
+        if self.take_materialized_text(state, expr, value) {
             self.free_rt(builder, value);
         }
         Ok(())
@@ -6367,9 +6369,10 @@ impl<'a> AotCompiler<'a> {
                     let value = self.expr(builder, state, expr)?;
                     let ty = self.expr_type(expr.id)?;
                     if matches!(ty, Type::Str) {
-                        // Existing variable/parameter: owned outside this
-                        // lowering, must not be released here.
-                        (value, false)
+                        // Existing variables/parameters stay borrowed. A
+                        // checked fresh operand transfers its native receipt
+                        // to this interpolation, including a one-part template.
+                        (value, self.take_materialized_text(state, expr, value))
                     } else {
                         (self.to_string(builder, value, &ty)?, true)
                     }

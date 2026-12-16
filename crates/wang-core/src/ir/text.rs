@@ -1,5 +1,6 @@
 //! Ordered text operands and deterministic formatting of buffer snapshots.
-use crate::ast::{Expr, ExprKind, StrSeg};
+use crate::ast::{BinOp, Expr, ExprKind, StrSeg};
+use crate::checker::{CheckedProject, Res};
 use crate::Type;
 
 /// Exact signed result width of a resolved decimal text conversion.
@@ -56,6 +57,24 @@ impl<'a> TextPlan<'a> {
             return None;
         };
         Some(Self { parts })
+    }
+
+    /// Exact checked producers whose text storage is fresh. This is only
+    /// evidence about the producer: native lowering must also hold the SSA
+    /// temporary receipt before it may release or transfer the allocation.
+    pub fn materializes_temporary(project: &CheckedProject, expr: &Expr) -> bool {
+        let ty = |e: &Expr| project.types.get(e.id as usize);
+        if ty(expr) != Some(&Type::Str) {
+            return false;
+        }
+        match (&expr.kind, project.resolutions.get(expr.id as usize)) {
+            (ExprKind::Str(_), Some(Res::None)) => true,
+            (ExprKind::Binary { op: BinOp::Add, left, right }, Some(Res::Compute { op })) => {
+                ty(left) == Some(&Type::Str) && ty(right) == Some(&Type::Str)
+                    && matches!(op.bind(expr), Ok(super::Inputs::Binary(BinOp::Add, _, _)))
+            }
+            _ => false,
+        }
     }
 
     pub fn operands(&self) -> impl Iterator<Item = TextOperand<'a>> {

@@ -487,3 +487,40 @@ fn paired_owners_roll_back_only_acquired_members_before_the_old_destination() {
     // Success: release outgoing x, then saved, then the two *new* x fields.
     assert_eq!(drops(edges(allocations[3])[1]), [1, 0, 1, 0, 3, 2]);
 }
+
+#[test]
+fn discarded_and_interpolated_text_releases_fresh_native_values_once() {
+    let (body, imports) = lower(r#"
+        @test fn dispose_text() {
+            let keeper = "borrowed";
+            keeper;
+            "discard";
+            "left" + keeper;
+            "prefix{keeper + keeper}";
+            "{keeper + keeper}";
+            AssertEq(keeper, "borrowed");
+        }
+    "#);
+    let instructions: Vec<_> = body.layout.blocks()
+        .flat_map(|block| body.layout.block_insts(block))
+        .collect();
+    let extract = |symbol: &str| instructions.iter().copied()
+        .filter(|&inst| calls(&body, inst, imports[symbol])).collect::<Vec<_>>();
+    let makes = extract("wang_str_new");
+    let frees = extract("wang_rt_free_str");
+    let resolves = |value| body.dfg.resolve_aliases(value);
+    let count_frees = |value| frees.iter()
+        .filter(|&&inst| resolves(body.dfg.inst_args(inst)[0]) == resolves(value)).count();
+
+    // The original keeper is borrowed on every use, including the last
+    // assertion. Other materializations before that assertion are fresh.
+    assert_eq!(count_frees(body.dfg.inst_results(makes[0])[0]), 0);
+    for &inst in &makes[1..4] {
+        assert_eq!(count_frees(body.dfg.inst_results(inst)[0]), 1, "{body}");
+    }
+    let concatenations = extract("wang_str_concat_imm");
+    assert_eq!(concatenations.len(), 4, "{body}");
+    for inst in concatenations {
+        assert_eq!(count_frees(body.dfg.inst_results(inst)[0]), 1, "{body}");
+    }
+}
