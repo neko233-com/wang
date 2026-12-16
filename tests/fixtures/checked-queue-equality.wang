@@ -12,7 +12,41 @@ fn order_matches(a: Queue<int32>, b: Queue<int32>) -> bool {
     return traced_left(a) == traced_right(b);
 }
 
+fn same_f64_fifo(left: Queue<float64>, right: Queue<float64>) -> bool {
+    return left == right;
+}
+
+fn check_float64_equality() {
+    let sign: uint64 = 9223372036854775808;
+    let minus_zero = Math.Float64FromBits(sign);
+    let tiny = Math.Float64FromBits(1);
+    let nan = Math.Float64FromBits(9221120237041090560);
+    let floats_left: Queue<float64> = Queue.New();
+    let floats_right: Queue<float64> = Queue.New();
+    let floats_reordered: Queue<float64> = Queue.New();
+    floats_left.Push(0.0);
+    floats_left.Push(1.5);
+    floats_left.Push(tiny);
+    floats_right.Push(minus_zero);
+    floats_right.Push(1.5);
+    floats_right.Push(tiny);
+    floats_reordered.Push(0.0);
+    floats_reordered.Push(tiny);
+    floats_reordered.Push(1.5);
+    Assert(same_f64_fifo(floats_left, floats_right));
+    Assert(floats_left != floats_reordered);
+    floats_left.Push(nan);
+    Assert(floats_left != floats_right);
+    floats_right.Push(nan);
+    Assert(floats_left != floats_right);
+    Assert(same_f64_fifo(floats_left, floats_left));
+    Assert(floats_left.Len() == 4);
+    Assert(floats_right.Len() == 4);
+    Assert(floats_reordered.Len() == 3);
+}
+
 fn main() {
+    check_float64_equality();
     let wrapped: Queue<int32> = Queue.New();
     let plain: Queue<int32> = Queue.New();
     Assert(wrapped == plain);

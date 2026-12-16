@@ -1,8 +1,8 @@
 //! Checked ordinary FIFO equality, independent of allocation and ring head.
-use crate::{ast::BinOp, value::{values_equal, Value}, Type};
+use crate::{ast::BinOp, types::FloatTy, value::{values_equal, Value}, Type};
 
 pub const NATIVE_QUEUE_EQUALITY_ERROR: &str =
-    "E_NATIVE_QUEUE_EQUALITY: native queue equality requires identical Bool, integer, string, bytes or memview elements";
+    "E_NATIVE_QUEUE_EQUALITY: native queue equality requires identical Bool, integer, float64, string, bytes or memview elements";
 
 #[derive(Clone, Copy, Debug)]
 pub struct QueueEqualityPlan<'t> {
@@ -26,7 +26,7 @@ impl<'t> QueueEqualityPlan<'t> {
         };
         let element = element.as_ref();
         if lhs != rhs || !matches!(
-            element, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Str | Type::Bytes | Type::MemView
+            element, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(FloatTy::F64) | Type::Str | Type::Bytes | Type::MemView
         ) {
             return Err(NATIVE_QUEUE_EQUALITY_ERROR);
         }

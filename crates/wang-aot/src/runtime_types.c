@@ -827,11 +827,12 @@ int64_t wang_queue_len(int64_t h) {
 }
 
 /* Called only for exact checked Queue<T>. Tag 0 is a canonical scalar
- * slot, tag 1 compares the bytes of a string, bytes or memview.
+ * slot, tag 1 compares the bytes of a string, bytes or memview, and
+ * tag 3 uses the existing ordered binary64 slot comparator.
  * Each ring has its own head and capacity. Do not materialize a snapshot,
  * invoke a user operation, or read physical list order. */
 int64_t wang_queue_equal(int64_t a, int64_t b, int64_t tag) {
-    if (tag != 0 && tag != 1) return 0;
+    if (tag != 0 && tag != 1 && tag != 3) return 0;
     if (a == b) return 1;
     const WangSeq *left = (const WangSeq *)(intptr_t)a;
     const WangSeq *right = (const WangSeq *)(intptr_t)b;

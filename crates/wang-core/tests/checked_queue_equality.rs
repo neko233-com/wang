@@ -15,6 +15,13 @@ fn checked_queue_equality_uses_fifo_order_and_preserves_the_rings() {
         .unwrap().unwrap();
     assert_eq!(plan.element(), &Type::Int(wang_core::types::IntTy::I32));
     assert!(plan.result(true));
+    let function = &checked.functions["m0::same_f64_fifo"];
+    let body = executable_body(&checked, function).unwrap().unwrap();
+    let Statement::Return(Some(expr)) = &body.instructions[0].op else { panic!("float64 queue equality return") };
+    let ExprKind::Binary { op, left, right } = &expr.kind else { panic!("float64 queue comparison") };
+    let plan = QueueEqualityPlan::lower(*op, &checked.types[left.id as usize], &checked.types[right.id as usize])
+        .unwrap().unwrap();
+    assert_eq!(plan.element(), &Type::Float(wang_core::types::FloatTy::F64));
     for ty in [Type::Any, Type::Float(wang_core::types::FloatTy::F32), Type::Queue(Box::new(Type::Bool))] {
         let queue = Type::Queue(Box::new(ty));
         assert_eq!(QueueEqualityPlan::lower(BinOp::Eq, &queue, &queue).unwrap_err(), NATIVE_QUEUE_EQUALITY_ERROR);
