@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run the exact Windows `owned_archive_once_and_watched_loads_refuse_runtime_ceiling_widening` witness.
-- [ ] Validate with `openspec validate retain-owned-archive-capability-ceiling --strict`.
+- [x] Run the exact Windows `owned_archive_once_and_watched_loads_refuse_runtime_ceiling_widening` witness.
+- [x] Validate with `openspec validate retain-owned-archive-capability-ceiling --strict`.
