@@ -124,3 +124,121 @@ fn sdk_retains_external_borrowed_fence_and_reports_unobservable_commit() {
     assert!(matches!(ProtectedApp::open(BufferHost::new(), config(), &mut service, None), Err(Error::Unavailable)));
     assert_eq!(service.compares, 3);
 }
+
+#[test]
+fn encrypted_app_bootstrap_and_idle_update_use_exact_recipient_and_provider_wire() {
+    use std::{cell::RefCell, rc::Rc};
+    use wang_core::{
+        Host, interp::ProtectedArchiveError,
+        wanglib::publisher::encrypted::{seal_publisher_snapshot, EncryptedPublisherError, EncryptedPublisherPolicy},
+    };
+
+    struct CheckedOutput(Rc<RefCell<String>>);
+    impl Host for CheckedOutput {
+        fn print(&mut self, text: &str) { self.0.borrow_mut().push_str(text); }
+        fn eprint(&mut self, _: &str) { panic!("unexpected stderr from encrypted fixture"); }
+        fn now_ms(&mut self) -> i64 { 0 }
+    }
+
+    // Fixed test keys and provisioned scope only; sealing still uses the
+    // production AEAD and its fresh OS salt, never a replayed test nonce.
+    const ROOT: [u8; 32] = [71; 32];
+    const OTHER_ROOT: [u8; 32] = [72; 32];
+    const RECIPIENT: [u8; 16] = [73; 16];
+    const EPOCH: u32 = 5;
+    const CREDENTIAL: [u8; 32] = [74; 32];
+    let key = Ed25519KeyPair::from_seed_unchecked(&[70; 32]).unwrap();
+    let publisher = PublisherPolicy::new(key.public_key().as_ref().try_into().unwrap(),
+        "game", "stable", ArchiveTarget::App).unwrap();
+    let config = |recipient, epoch, credential_id| Config {
+        profile: [76; 32],
+        verifier: Verifier::Encrypted {
+            policy: EncryptedPublisherPolicy::new(&publisher, &ROOT, recipient, epoch).unwrap(),
+            credential_id,
+        },
+        max_capabilities: BTreeSet::from(["Io".into()]),
+    };
+    let selected = || config(RECIPIENT, EPOCH, CREDENTIAL);
+    let package = |source: &str| {
+        let program = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let mut build = Build::from_checked(program, ".".into(), "game", "1");
+        build.allowed_modules = Some(BTreeSet::from(["Io".to_owned()]));
+        encode_for(&build, "app").unwrap()
+    };
+    let a_payload = package("hot var hp: int32 = 100; fn main() {}");
+    let b_payload = package(r#"hot var hp: int32 = 77;
+        fn patch() -> int32 { Io.Println("encrypted update committed"); return 77; }
+        let staged: int32 = patch(); fn main() {}"#);
+    let a_signed = sign(&key, 41, &a_payload);
+    let b_signed = sign(&key, 42, &b_payload);
+    let approved = EncryptedPublisherPolicy::new(&publisher, &ROOT, RECIPIENT, EPOCH).unwrap();
+    let a_wire = seal_publisher_snapshot(&a_signed, &approved).unwrap();
+    let a_other_seal = seal_publisher_snapshot(&a_signed, &approved).unwrap();
+    let b_wire = seal_publisher_snapshot(&b_signed, &approved).unwrap();
+    let bad_key = EncryptedPublisherPolicy::new(&publisher, &OTHER_ROOT, RECIPIENT, EPOCH).unwrap();
+    let other_recipient = EncryptedPublisherPolicy::new(&publisher, &ROOT, [75; 16], EPOCH).unwrap();
+    let other_epoch = EncryptedPublisherPolicy::new(&publisher, &ROOT, RECIPIENT, EPOCH + 1).unwrap();
+    let b_wrong_key = seal_publisher_snapshot(&b_signed, &bad_key).unwrap();
+    let b_wrong_recipient = seal_publisher_snapshot(&b_signed, &other_recipient).unwrap();
+    let b_wrong_epoch = seal_publisher_snapshot(&b_signed, &other_epoch).unwrap();
+    let mut b_tampered = b_wire.clone();
+    *b_tampered.last_mut().unwrap() ^= 1;
+    assert!([&a_wire, &a_other_seal, &b_wire, &b_wrong_key, &b_wrong_recipient, &b_wrong_epoch]
+        .iter().all(|wire| wire.len() <= 16 * 1024));
+    assert_ne!(a_wire, a_other_seal);
+    let a_hash: [u8; 32] = Sha256::digest(&a_wire).into();
+    let b_hash: [u8; 32] = Sha256::digest(&b_wire).into();
+
+    let mut provider = Provider {
+        binding: selected().deployment_binding().unwrap(),
+        slot: AuthoritativeSlot::Fresh { bootstrap_wire_sha256: a_hash },
+        objects: BTreeMap::new(), compares: 0, lost_ack: false,
+        unobservable_after_compare: false, unavailable: false,
+    };
+    let output = Rc::new(RefCell::new(String::new()));
+    let host = || CheckedOutput(Rc::clone(&output));
+    for mismatched in [
+        config([75; 16], EPOCH, CREDENTIAL), config(RECIPIENT, EPOCH + 1, CREDENTIAL),
+        config(RECIPIENT, EPOCH, [77; 32]),
+    ] {
+        assert_ne!(mismatched.deployment_binding().unwrap(), provider.binding);
+        assert!(matches!(ProtectedApp::open(host(), mismatched, &mut provider, Some(&a_wire)),
+            Err(Error::Unavailable)));
+    }
+    assert!(matches!(ProtectedApp::open(host(), selected(), &mut provider, Some(&a_other_seal)),
+        Err(Error::Identity)));
+    assert!(output.borrow().is_empty());
+    assert_eq!(provider.compares, 0);
+    assert!(provider.objects.is_empty());
+
+    {
+        let mut app = ProtectedApp::open(host(), selected(), &mut provider, Some(&a_wire)).unwrap();
+        let first = app.committed_stamp().unwrap();
+        assert_eq!(first.sequence.get(), 41);
+        assert_eq!(first.inner_sha256, <[u8; 32]>::from(Sha256::digest(&a_payload)));
+        for (wire, wanted) in [
+            (&b_tampered, EncryptedPublisherError::Authentication),
+            (&b_wrong_key, EncryptedPublisherError::Authentication),
+            (&b_wrong_recipient, EncryptedPublisherError::WrongRecipient),
+            (&b_wrong_epoch, EncryptedPublisherError::WrongRecipient),
+            (&b_signed, EncryptedPublisherError::Framing),
+        ] {
+            assert!(matches!(app.activate_idle(wire),
+                Err(Error::InvalidOffer(ProtectedArchiveError::Encrypted(actual))) if actual == wanted));
+            assert_eq!(app.committed_stamp().unwrap(), first);
+            assert!(output.borrow().is_empty());
+        }
+        assert!(matches!(app.activate_idle(&a_other_seal), Err(Error::ReleaseOrder)));
+        assert_eq!(app.activate_idle(&b_wire).unwrap(), Activation::Reloaded);
+        let next = app.committed_stamp().unwrap();
+        assert_eq!(next.sequence.get(), 42);
+        assert_eq!(next.inner_sha256, <[u8; 32]>::from(Sha256::digest(&b_payload)));
+        assert_eq!(output.borrow().as_str(), "encrypted update committed\n");
+    }
+    assert_eq!(provider.compares, 2);
+    assert_eq!(provider.objects.len(), 2);
+    assert_eq!(provider.objects[&a_hash], a_wire);
+    assert_eq!(provider.objects[&b_hash], b_wire);
+    let AuthoritativeSlot::Enrolled(record) = provider.slot else { panic!("encrypted App not enrolled") };
+    assert_eq!(&record.bytes()[80..], &b_hash[..]);
+}
