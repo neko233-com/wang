@@ -31,6 +31,8 @@ type R<T> = Result<T, RuntimeError>;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_receive;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod ordinary_observer;
 #[cfg(windows)]
 mod windows_file_lock;
 #[cfg(not(target_arch = "wasm32"))]
@@ -500,6 +502,8 @@ pub(crate) struct TaskSlot {
     scheduler: u64,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     producer_only: bool,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    private_observer: Option<i64>,
 }
 
 impl TaskSlot {
@@ -760,6 +764,33 @@ fn create_task_state_at(
     #[cfg(not(target_arch = "wasm32"))] scope_close: Option<std::sync::Weak<AtomicBool>>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))] producer_only: bool,
 ) -> (i64, Arc<TaskCancellation>) {
+    let (slot, cancel) = task_slot_parts(
+        token, parent,
+        #[cfg(not(target_arch = "wasm32"))]
+        scheduler,
+        #[cfg(not(target_arch = "wasm32"))]
+        ordinary_terminal,
+        #[cfg(not(target_arch = "wasm32"))]
+        scope_close,
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        producer_only,
+    );
+    task_table()
+        .lock()
+        .expect("task table poisoned")
+        .insert(id, slot);
+    (id, cancel)
+}
+
+fn task_slot_parts(
+    token: Option<Arc<AtomicBool>>,
+    parent: Option<LinkedTaskParent>,
+    #[cfg(not(target_arch = "wasm32"))] scheduler: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    ordinary_terminal: Option<crate::scheduler::ordinary_ownership::TerminalReceipt>,
+    #[cfg(not(target_arch = "wasm32"))] scope_close: Option<std::sync::Weak<AtomicBool>>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))] producer_only: bool,
+) -> (Arc<TaskSlot>, Arc<TaskCancellation>) {
     let (parent, parent_cancel) = match parent {
         Some(parent) => (Some(parent.slot), Some(parent.cancel)),
         None => (None, None),
@@ -786,12 +817,10 @@ fn create_task_state_at(
         scheduler,
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         producer_only,
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        private_observer: None,
     });
-    task_table()
-        .lock()
-        .expect("task table poisoned")
-        .insert(id, slot);
-    (id, cancel)
+    (slot, cancel)
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -849,6 +878,8 @@ fn task_finish_with(
     let mut child = None;
     #[cfg(not(target_arch = "wasm32"))]
     let mut ordinary_acks = Vec::new();
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let mut private_observer_terminals = Vec::new();
     while let Some(slot) = task {
         let mut state = slot.state.lock().expect("task state poisoned");
         if let Some(outcome) = child {
@@ -910,6 +941,10 @@ fn task_finish_with(
             // and before the worker/queue-refusal path drops pending/body.
             retire_producer_slot(id, &slot);
         }
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if slot.private_observer.is_some() {
+            private_observer_terminals.push(slot);
+        }
         // Only the child publishing its terminal result drops the parent's
         // ticket: no worker needs to park while its descendants execute.
         child = Some(outcome);
@@ -920,6 +955,10 @@ fn task_finish_with(
     #[cfg(not(target_arch = "wasm32"))]
     for (ack, outcome) in ordinary_acks {
         ack.published(outcome);
+    }
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    for slot in private_observer_terminals {
+        ordinary_observer::terminal_published(&slot);
     }
 }
 
@@ -1306,11 +1345,11 @@ pub(crate) fn probe_scope(task: i64) -> (usize, bool, bool) {
 }
 
 fn task_record(id: i64) -> Option<Arc<TaskSlot>> {
-    task_table()
-        .lock()
-        .expect("task table poisoned")
-        .get(&id)
-        .cloned()
+    let legacy = task_table().lock().expect("task table poisoned").get(&id).cloned();
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    return legacy.or_else(|| ordinary_observer::producer_slot(id));
+    #[cfg(not(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    legacy
 }
 
 fn observed_task_record(id: i64) -> Option<Arc<TaskSlot>> {
