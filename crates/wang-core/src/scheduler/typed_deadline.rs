@@ -17,7 +17,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Terminal {
+pub(crate) enum Terminal {
     Completed(i32),
     Failed(DeadlineFailure),
     Cancelled,
@@ -49,7 +49,7 @@ type Shared = Arc<Mutex<State>>;
 
 /// A checked root must retain this non-clone owner across timeout. Neither
 /// the queue nor the one-shot producer ever owns the exact reactor handle.
-pub(super) struct Owner {
+pub(crate) struct Owner {
     root: RootThread,
     scheduler: u64,
     state: Shared,
@@ -58,7 +58,7 @@ pub(super) struct Owner {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Cancel {
+pub(crate) enum Cancel {
     Requested,
     AlreadyTerminal,
     WakeUnavailable,
@@ -66,7 +66,7 @@ pub(super) enum Cancel {
 }
 
 impl Owner {
-    pub(super) fn new(root: RootThread, scheduler: &Arc<Scheduler>) -> Option<Self> {
+    pub(crate) fn new(root: RootThread, scheduler: &Arc<Scheduler>) -> Option<Self> {
         if !root.is_current() {
             return None;
         }
@@ -85,6 +85,53 @@ impl Owner {
     }
 
     pub(super) fn submit(&self, scheduler: &Arc<Scheduler>, capture: i32, delay_ms: i64) -> bool {
+        self.submit_frame(scheduler, capture, delay_ms, #[cfg(test)] None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submit_checked_fixture(
+        &self, scheduler: &Arc<Scheduler>, capture: i32,
+        reservation: super::ordinary_ownership::Reservation,
+    ) -> Option<(crate::builtins::typed_result::Observer, bool)> {
+        if !self.root.is_current() || self.scheduler != scheduler.identity()
+            || self.state.lock().ok()?.phase != Phase::New
+        {
+            return None;
+        }
+        let (id, cancel, body, observer) = crate::builtins::typed_result::reserve(
+            self.root, self.scheduler, reservation,
+        )?;
+        drop(cancel); // The slot retains its own shielded cancellation pin.
+        let accepted = self.submit_frame(scheduler, capture, i64::from(capture), Some(Producer { id, body }));
+        Some((observer, accepted))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_after_arm(&self, scheduler: &Arc<Scheduler>, budget: Duration) -> bool {
+        if !self.root.is_current() || self.scheduler != scheduler.identity() {
+            return false;
+        }
+        let state = self.state.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        if !scheduler.try_enqueue(Work::Probe(Box::new(move || {
+            if let Ok(state) = state.lock() {
+                let _ = send.send((state.phase == Phase::Armed, 6 * 7));
+            }
+        }))) {
+            return false;
+        }
+        receive.recv_timeout(budget).ok() == Some((true, 42))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_fixture_retirement(&self) -> crate::timer_queue::RetirementProbe {
+        self.timer.probe_retirement()
+    }
+
+    fn submit_frame(
+        &self, scheduler: &Arc<Scheduler>, capture: i32, delay_ms: i64,
+        #[cfg(test)] producer: Option<Producer>,
+    ) -> bool {
         if !self.root.is_current() || self.scheduler != scheduler.identity() {
             return false;
         }
@@ -101,12 +148,14 @@ impl Owner {
                 capture,
                 state: self.state.clone(),
                 guard: FinishGuard(scheduler.clone(), false),
+                #[cfg(test)]
+                producer,
             },
             stage: Stage::Start { delay_ms, admission: self.admission.clone() },
         })))
     }
 
-    pub(super) fn cancel(&self) -> Cancel {
+    pub(crate) fn cancel(&self) -> Cancel {
         if !self.root.is_current() {
             return Cancel::WrongOwner;
         }
@@ -139,7 +188,7 @@ impl Owner {
     /// This proves timer retirement only, never scheduler worker retirement.
     /// Check the separate post-active-decrement receipt, then join the exact
     /// original OS reactor under the caller's bounded close budget.
-    pub(super) fn retire_timer_until(
+    pub(crate) fn retire_timer_until(
         &mut self,
         until: Instant,
     ) -> Result<ReactorRetirement, ReactorRetireError> {
@@ -171,6 +220,82 @@ impl Owner {
     }
 }
 
+
+#[cfg(test)]
+pub(crate) struct FixtureWorker {
+    pool: super::OwnedScheduler,
+    root: RootThread,
+    sealed: bool,
+    thread: Option<std::thread::JoinHandle<()>>,
+    settled: Option<Result<Option<ThreadId>, ReactorRetireError>>,
+}
+
+#[cfg(test)]
+impl FixtureWorker {
+    pub(crate) fn new(pool: super::OwnedScheduler, root: RootThread) -> Self {
+        Self { pool, root, sealed: false, thread: None, settled: None }
+    }
+
+    /// Nonblocking stage: hold the unique original handle on pending,
+    /// unknown status or timeout; only a signalled OS thread may be joined.
+    pub(crate) fn try_retire(&mut self) -> Result<Option<ThreadId>, ReactorRetireError> {
+        if !self.root.is_current() {
+            return Err(ReactorRetireError::State);
+        }
+        if let Some(settled) = self.settled {
+            return settled;
+        }
+        if !self.sealed {
+            let scheduler = &self.pool.0;
+            let (sender, worker) = {
+                let mut pool = scheduler.pool.try_lock().map_err(|error| match error {
+                    std::sync::TryLockError::WouldBlock => ReactorRetireError::Active,
+                    std::sync::TryLockError::Poisoned(_) => ReactorRetireError::Poisoned,
+                })?;
+                if scheduler.state.pending.load(super::Ordering::SeqCst) != 0 {
+                    return Err(ReactorRetireError::Active);
+                }
+                if scheduler.timers.get().is_some() || scheduler.local_io.get().is_some()
+                    || pool.sender.is_none() || pool.threads.len() > 1
+                    || pool.threads.first().is_some_and(|handle| handle.thread().id() == thread::current().id())
+                {
+                    return Err(ReactorRetireError::State);
+                }
+                let sender = pool.sender.take();
+                let worker = pool.threads.pop();
+                scheduler.workers.store(0, super::Ordering::SeqCst);
+                (sender, worker)
+            };
+            self.sealed = true;
+            self.thread = worker;
+            drop(sender);
+        }
+        let Some(original) = self.thread.as_ref() else {
+            self.settled = Some(Ok(None));
+            return Ok(None);
+        };
+        if !crate::timer_queue::owned::physically_exited(original)? {
+            return Err(ReactorRetireError::Active);
+        }
+        let original = self.thread.take().ok_or(ReactorRetireError::State)?;
+        let id = original.thread().id();
+        let settled = original.join().map(|_| Some(id)).map_err(|_| ReactorRetireError::Panicked {
+            reactor: id,
+            debt: crate::timer_queue::owned::ReactorDebt {
+                active: 0, queued: 0, logical_running: false,
+            },
+        });
+        self.settled = Some(settled);
+        settled
+    }
+}
+
+#[cfg(test)]
+struct Producer {
+    id: i64,
+    body: super::ordinary_ownership::BodyReceipt,
+}
+
 pub(super) struct Turn {
     frame: Frame,
     stage: Stage,
@@ -185,13 +310,21 @@ struct Frame {
     capture: i32,
     state: Shared,
     guard: FinishGuard,
+    #[cfg(test)]
+    producer: Option<Producer>,
 }
 
 impl Turn {
     pub(super) fn execute(self) {
         let Self { frame, stage } = self;
         match stage {
-            Stage::Start { delay_ms, admission } => frame.arm(delay_ms, admission),
+            Stage::Start { delay_ms, admission } => {
+                #[cfg(test)]
+                if let Some(producer) = &frame.producer {
+                    let _ = producer.body.start();
+                }
+                frame.arm(delay_ms, admission);
+            }
             Stage::Ready => {
                 let captured = frame.capture;
                 frame.settle(Terminal::Completed(captured));
@@ -201,6 +334,12 @@ impl Turn {
 
     pub(super) fn reject(self) {
         let Self { frame, stage } = self;
+        #[cfg(test)]
+        if matches!(&stage, Stage::Start { .. }) {
+            if let Some(producer) = &frame.producer {
+                producer.body.reject_offer();
+            }
+        }
         drop(stage);
         frame.settle(Terminal::Failed(DeadlineFailure::ServiceUnavailable));
     }
@@ -237,16 +376,29 @@ impl Frame {
     }
 
     fn settle(self, candidate: Terminal) {
-        let Self { capture: _, state, guard } = self;
-        {
+        let Self {
+            capture: _, state, guard,
+            #[cfg(test)]
+            producer,
+        } = self;
+        let outcome = {
             let mut state = state.lock().expect("typed deadline state");
             debug_assert!(!matches!(state.phase, Phase::New | Phase::Terminal(_)));
             // The state gate is the one race between cancellation and
             // typed commitment. After this mutation cancellation is late.
             let outcome = if state.cancelled { Terminal::Cancelled } else { candidate };
             state.phase = Phase::Terminal(outcome);
+            outcome
+        };
+        #[cfg(test)]
+        if let Some(producer) = &producer {
+            crate::builtins::typed_result::settle_deadline_fixture(producer.id, outcome);
         }
+        #[cfg(not(test))]
+        let _ = outcome;
         drop(guard);
+        #[cfg(test)]
+        drop(producer);
     }
 }
 

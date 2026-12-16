@@ -35,6 +35,18 @@ impl CloseScope {
         Self(ledger)
     }
 
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn try_close_deadline_fixture(&self) -> Result<bool, ()> {
+        let mut state = match self.0.0.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(()),
+        };
+        state.closing = true;
+        self.0.2.store(true, Ordering::SeqCst);
+        Ok(state.quiet())
+    }
+
     /// Keep the original error. No successful result or reuse permit is
     /// produced by expiration. The grace controls the one condition wait,
     /// not host preemption or the OS's wall-clock scheduling latency.

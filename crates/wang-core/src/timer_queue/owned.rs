@@ -197,7 +197,7 @@ impl<T: DeadlineTicket> OwnedTimer<T> {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn physically_exited(original: &JoinHandle<()>) -> Result<bool, ReactorRetireError> {
+pub(crate) fn physically_exited(original: &JoinHandle<()>) -> Result<bool, ReactorRetireError> {
     use std::os::windows::io::AsRawHandle;
 
     #[link(name = "kernel32")]
