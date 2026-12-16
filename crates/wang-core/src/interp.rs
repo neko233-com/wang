@@ -10,6 +10,8 @@ mod packed_local;
 mod hot_arenas;
 mod hot_arena_refs;
 mod hot_console;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod await_frame_views;
 mod packed_list;
 mod dense_list;
 mod owned_record;
@@ -2116,6 +2118,26 @@ impl<H: Host> Vm<H> {
         Ok(())
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn wait_checked_frame(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        expr: &Expr,
+        frame: crate::ir::OrdinaryAwaitFrame,
+    ) -> Result<Value, RuntimeError> {
+        let join = frame.bind(expr).ok_or_else(|| {
+            RuntimeError::new(module, expr.span, "invalid checked ordinary await frame")
+                .with_code("E_VIEW_ASYNC_UNPROVEN")
+        })?;
+        // The receiver/argument has exactly the previous evaluation order.
+        // In particular, a synchronous operand may have modified an alias.
+        let task = self.eval(module, scopes, join.task)?;
+        await_frame_views::admit(scopes, &task)
+            .map_err(|failure| failure.diagnostic(module, expr.span))?;
+        crate::builtins::call_task_method(self, "Join", &task, module, join.join_span)
+    }
+
     fn exec_stmt(
         &mut self,
         module: usize,
@@ -2164,6 +2186,15 @@ impl<H: Host> Vm<H> {
                     }
                     return Ok(Flow::Normal);
                 }
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                let value = if let Some(frame) = instruction.ordinary_await
+                    .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
+                {
+                    self.wait_checked_frame(module, scopes, init, frame)?
+                } else {
+                    self.local_value(module, scopes, init, None)?
+                };
+                #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
                 let value = self.local_value(module, scopes, init, None)?;
                 scopes
                     .last_mut()
@@ -2230,6 +2261,13 @@ impl<H: Host> Vm<H> {
                             return Ok(Flow::Normal);
                         }
                     }
+                }
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if let Some(frame) = instruction.ordinary_await
+                    .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
+                {
+                    self.wait_checked_frame(module, scopes, e, frame)?;
+                    return Ok(Flow::Normal);
                 }
                 self.eval(module, scopes, e)?;
                 Ok(Flow::Normal)

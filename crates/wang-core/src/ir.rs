@@ -83,6 +83,8 @@ pub(crate) use task_result::{
 };
 mod task_await;
 pub use task_await::{TaskJoinForm, TaskJoinOperand};
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use task_await::OrdinaryAwaitFrame;
 mod text;
 pub use text::{BufferText, SignedDecimal, TextOperand, TextPlan};
 pub use call::{Call, CallTarget, SpawnTargetError};
