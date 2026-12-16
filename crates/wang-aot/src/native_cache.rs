@@ -53,6 +53,18 @@ pub(super) fn store(cache: &NativeObjectCache) -> &dyn Store {
     cache.store.as_ref()
 }
 
+/// The initial support check is only a preflight. Bind both lookup and
+/// publication to the compiler's actual lane, without rereading overrides.
+/// Identity is local to this invocation; equivalent fresh checks still key alike.
+pub(super) fn admitted(
+    source: &CheckedNativeSource, build: &wang_core::driver::Build,
+    compiler: &AotCompiler<'_>, plugins: bool,
+) -> bool {
+    compiler.self_link_win64 && !plugins && compiler.module.isa().flags().enable_verifier()
+        && std::ptr::eq(source.build(), build)
+        && std::ptr::eq(compiler.program, build.program.as_ref())
+}
+
 pub(super) fn key(
     store: &dyn Store, origin: &CheckedNativeSource, compiler: &AotCompiler<'_>,
 ) -> Key {

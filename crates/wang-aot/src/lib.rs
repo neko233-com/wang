@@ -7447,7 +7447,9 @@ fn build_bin_impl_symbols(
         .chain(packages.iter().map(|key| format!("pkg:{key}"))).collect();
     if timing { eprintln!("[timing] aot-new={:?}", ta.elapsed()); }
     let tb = std::time::Instant::now();
-    let entry = cache.map(|(origin, store)| (store, native_cache::key(store, origin, &compiler)));
+    let entry = cache
+        .filter(|(source, _)| native_cache::admitted(source, build, &compiler, plugins))
+        .map(|(source, store)| (store, native_cache::key(store, source, &compiler)));
     let lookup = entry.as_ref().map(|(store, key)| (*store, key));
     let private_labels = symbols.enabled().then(|| std::mem::take(&mut compiler.private_symbols));
     // Names are fixed at declaration. Keep the audit witness only in this

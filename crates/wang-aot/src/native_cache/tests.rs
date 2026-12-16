@@ -76,6 +76,23 @@ fn plan<'a>(origin: &'a CheckedNativeSource, fast: bool) -> AotCompiler<'a> {
 }
 
 #[test]
+fn cache_admission_uses_the_selected_lane_and_same_checked_build() {
+    let fixture = Fixture::new();
+    fixture.write("wang.toml", "[package]\nname=\"lane\"\nentry=\"main.wang\"\n");
+    fixture.write("main.wang", "fn main() {}");
+    let source = build_native_source(&fixture.0, None).unwrap();
+    let fresh = build_native_source(&fixture.0, None).unwrap();
+    let mut compiler = plan(&source, false);
+    let build = source.build();
+    assert_eq!(admitted(&source, build, &compiler, false), compiler.self_link_win64);
+    assert!(!admitted(&fresh, build, &compiler, false));
+    assert!(!admitted(&source, build, &compiler, true));
+    assert!(!admitted(&source, build, &plan(&source, true), false));
+    compiler.self_link_win64 = false;
+    assert!(!admitted(&source, build, &compiler, false));
+}
+
+#[test]
 fn checked_package_cache_keys_are_exact_and_separate_from_stems() {
     let fixture = Fixture::new();
     fixture.write("wang.toml", r#"[package]
