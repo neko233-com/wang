@@ -6,6 +6,8 @@
 
 ## 0. 总进度与验收口径
 
+**W146 · Foshan / Windows x64：** [局部验收记录](docs/windows-w146-validation.md)：正式 CLI 支持受限 ABI2 冷归档计时；共用起跑门按实际重叠验收，独立原生生产对象保持与默认 stock 分离。未签收 Windows。
+
 **W145 · Foshan / Windows x64：** [局部验收记录](docs/windows-w145-validation.md)：正式 `wang run` 已支持受限的 `Task<int32>` 计时源码；借用、构建钩子和可选原生资格同批完成定向验证。八个用例通过，完整契约仍 7/25。
 
 **W144 · Foshan / Windows x64：** [局部验收记录](docs/windows-w144-validation.md)：验证共享原子热换边界、未知 profile 无副作用拒绝、MSI 只读取证格式和私有 Win64 超时回收。未启用公开 deadline 或签收 Windows。
