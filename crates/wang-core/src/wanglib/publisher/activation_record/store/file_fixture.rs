@@ -224,7 +224,7 @@ impl Lease for FileLease<'_> {
 
 struct Fixture { root: PathBuf, owned: Vec<String>, _runner_root: File }
 
-// The dedicated runner provisions this exact empty directory and retains
+// The dedicated runner provisions this exact directory and retains
 // custody of its ancestors. There is no TEMP fallback or implicit setup.
 fn runner_root() -> io::Result<(PathBuf, File)> {
     let parent = std::env::var_os("WANG_TEST_ACTIVATION_FILE_DIR")
@@ -247,9 +247,8 @@ fn runner_root() -> io::Result<(PathBuf, File)> {
     let id = identify(&held, true)?;
     if parent.canonicalize()?.as_os_str() != parent.as_os_str()
         || identify(&directory(&parent)?, true)? != id
-        || fs::read_dir(&parent)?.next().transpose()?.is_some()
     {
-        return Err(other("fixture runner directory changed or is not empty"));
+        return Err(other("fixture runner directory identity changed"));
     }
     Ok((parent, held))
 }
@@ -257,6 +256,9 @@ fn runner_root() -> io::Result<(PathBuf, File)> {
 impl Fixture {
     fn new() -> io::Result<Self> {
         let (parent, held) = runner_root()?;
+        if fs::read_dir(&parent)?.next().transpose()?.is_some() {
+            return Err(other("single-process fixture runner directory is not empty"));
+        }
         let root = parent.join(format!("wang-activation-fixture-{}", nonce()?));
         fs::create_dir(&root)?;
         let fixture = Self { root, owned: vec![CURRENT.into(), WRITER.into()], _runner_root: held };
@@ -322,4 +324,130 @@ fn tiny_file_slot_keeps_one_writer_and_reobserves_replace() {
     assert_eq!(prepare(&mut reopened, auth, &old, &b).err(), Some(PrepareError::StalePrior));
     assert_eq!(prepare(&mut reopened, auth, &new, &a).err(),
         Some(PrepareError::Refused(super::Refusal::NotNewer)));
+}
+
+// Unlike the single-process fixture above, these three selectors leave the
+// shared runner's exact evidence in place. The runner starts a new libtest
+// process per selector and removes its exact files only after the final EOF.
+// The compiled test key, canned releases and named phase specify trusted
+// expected record bytes independently of disk. This is test authority only.
+
+const PHASE_ENV: &str = "WANG_TEST_ACTIVATION_FILE_PHASE";
+
+struct Canned {
+    a41: Vec<u8>,
+    b42: Vec<u8>,
+    a43: Vec<u8>,
+}
+
+impl Canned {
+    fn new(key: &Ed25519KeyPair) -> Self {
+        Self {
+            a41: signed(key, 41, b'A'),
+            b42: signed(key, 42, b'B'),
+            a43: signed(key, 43, b'A'),
+        }
+    }
+}
+
+fn wire_digest(wire: &[u8]) -> [u8; 32] { Sha256::digest(wire).into() }
+
+fn pinned(authority: Authority<'_>, wire: &[u8]) -> Slot {
+    // Construct the trusted test expectation from compiled-in test data,
+    // never by enrolling, advancing or hashing the current on-disk slot.
+    let first = authority.recover(
+        crate::wanglib::publisher::activation_record::Enrollment::Fresh, None, None,
+    ).unwrap();
+    Slot::Enrolled(first.propose(wire).unwrap().encode())
+}
+
+fn exact_ledger(lease: &mut FileLease<'_>, authority: Authority<'_>, expected: &Slot, wires: &[&[u8]]) {
+    lease.check().unwrap();
+    assert_eq!(lease.writer.metadata().unwrap().len(), 0);
+    let mut names = vec![CURRENT.to_owned(), WRITER.to_owned()];
+    names.extend(wires.iter().map(|wire| hex::encode(wire_digest(wire))));
+    names.sort_unstable();
+    // At most one extra entry is read, so a foreign or leftover name denies
+    // the phase instead of being ignored/adopted/deleted by the fixture.
+    let mut observed = fs::read_dir(lease.root).unwrap().take(names.len() + 1)
+        .map(|entry| entry.unwrap().file_name().into_string().expect("plain fixture name"))
+        .collect::<Vec<_>>();
+    observed.sort_unstable();
+    assert_eq!(observed, names);
+    let actual = lease.slot().ok().expect("present valid runner slot");
+    assert!(&actual == expected, "slot disagrees with compiled-in phase expectation");
+    for wire in wires {
+        assert_eq!(lease.wire(&wire_digest(wire), TINY).ok().as_deref(), Some(*wire));
+    }
+    assert!(super::recover(lease, authority, &actual).is_ok(),
+        "stored slot and exact active wire did not reauthenticate");
+}
+
+fn expect_order_refusal(lease: &mut FileLease<'_>, authority: Authority<'_>, pin: &Slot, wire: &[u8]) {
+    assert_eq!(prepare(lease, authority, pin, wire).err(),
+        Some(PrepareError::Refused(super::Refusal::NotNewer)));
+}
+
+fn marker(phase: &str, expected: &Slot) {
+    let Slot::Enrolled(bytes) = expected else { panic!("phase ended without an enrolled release") };
+    println!("WANG_ACTIVATION_PHASE {phase} pid={} record_sha256={} wire_sha256={}",
+        std::process::id(), hex::encode(wire_digest(bytes)), hex::encode(&bytes[80..]));
+}
+
+fn phase(
+    name: &str,
+    run: impl FnOnce(&mut FileLease<'_>, Authority<'_>, &Canned),
+) {
+    assert_eq!(std::env::var_os(PHASE_ENV).as_deref(), Some(OsStr::new(name)),
+        "dedicated runner must explicitly select this one phase");
+    let (root, _held) = runner_root().expect("validated preprovisioned phase root");
+    let mut lease = FileLease::acquire(&root).expect("sole fixture writer over preprovisioned lock");
+    let key = Ed25519KeyPair::from_seed_unchecked(&[56; 32]).unwrap();
+    let public = key.public_key().as_ref().try_into().unwrap();
+    let policy = PublisherPolicy::new(public, "game", "stable", ArchiveTarget::App).unwrap();
+    run(&mut lease, Authority::Signed(&policy), &Canned::new(&key));
+}
+
+#[test]
+#[ignore = "dedicated exact-selector cross-process fixture; leaves its tiny runner ledger"]
+fn phase_1_install_b42() {
+    phase("install-b42", |lease, auth, canned| {
+        let a = pinned(auth, &canned.a41);
+        let b = pinned(auth, &canned.b42);
+        exact_ledger(lease, auth, &Slot::Fresh, &[]);
+        assert_eq!(prepare(lease, auth, &Slot::Fresh, &canned.a41).unwrap().commit(), Outcome::Committed);
+        exact_ledger(lease, auth, &a, &[&canned.a41]);
+        assert_eq!(prepare(lease, auth, &a, &canned.b42).unwrap().commit(), Outcome::Committed);
+        exact_ledger(lease, auth, &b, &[&canned.a41, &canned.b42]);
+        marker("install-b42", &b);
+    });
+}
+
+#[test]
+#[ignore = "dedicated exact-selector cross-process fixture; leaves its tiny runner ledger"]
+fn phase_2_reopen_b42_and_reissue_a43() {
+    phase("reopen-b42-reissue-a43", |lease, auth, canned| {
+        let b = pinned(auth, &canned.b42);
+        let next = pinned(auth, &canned.a43);
+        exact_ledger(lease, auth, &b, &[&canned.a41, &canned.b42]);
+        expect_order_refusal(lease, auth, &b, &canned.a41);
+        expect_order_refusal(lease, auth, &b, &canned.b42);
+        exact_ledger(lease, auth, &b, &[&canned.a41, &canned.b42]);
+        assert_eq!(prepare(lease, auth, &b, &canned.a43).unwrap().commit(), Outcome::Committed);
+        exact_ledger(lease, auth, &next, &[&canned.a41, &canned.b42, &canned.a43]);
+        marker("reopen-b42-reissue-a43", &next);
+    });
+}
+
+#[test]
+#[ignore = "dedicated exact-selector cross-process fixture; read-only following reissue"]
+fn phase_3_reopen_a43() {
+    phase("reopen-a43", |lease, auth, canned| {
+        let next = pinned(auth, &canned.a43);
+        let wires = [&canned.a41[..], &canned.b42[..], &canned.a43[..]];
+        exact_ledger(lease, auth, &next, &wires);
+        for wire in wires { expect_order_refusal(lease, auth, &next, wire); }
+        exact_ledger(lease, auth, &next, &wires);
+        marker("reopen-a43", &next);
+    });
 }
