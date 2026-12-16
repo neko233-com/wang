@@ -1,13 +1,20 @@
-//! Conservative async boundary for statically visible raw byte views.
-//! This index belongs to one checker pass; no inference from erased values.
+//! Conservative async boundary for raw byte views.
+//! Exact same-module return proofs complement the visible-type check.
 
-use super::{Checker, FnDecl, Span, StructDef, Type};
+mod erased;
+
+use super::{CheckedProject, Checker, FnDecl, Span, StructDef, Type};
+use crate::ast::{Expr, ExprId, ExprKind};
+use crate::source::Diagnostic;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct Boundary {
     signatures: Vec<Signature>,
     classes: HashSet<String>,
+    check_erasure: bool,
+    pre_erasure: erased::PreErasure,
+    async_erased_calls: Vec<(usize, Span, ExprId)>,
 }
 
 // Keep declaration order and annotation locations, not duplicate type trees.
@@ -26,6 +33,31 @@ impl Boundary {
                 result: decl.ret.as_ref().map(|t| t.span),
             });
         }
+    }
+
+    pub(super) fn observe(&mut self, module: usize, expr: &Expr, actual: &Type, is_async: bool) {
+        if !self.check_erasure {
+            return;
+        }
+        if is_async {
+            if erased::erases(actual) && matches!(expr.kind, ExprKind::Call { .. }) {
+                self.async_erased_calls.push((module, expr.span, expr.id));
+            }
+        } else {
+            self.pre_erasure.observe(expr, actual);
+        }
+    }
+
+    pub(super) fn check_erased(&self, project: &CheckedProject) -> Vec<Diagnostic> {
+        let mut sites = self.async_erased_calls.clone();
+        sites.sort_unstable_by_key(|&(module, span, id)| (module, span.start, span.end, id));
+        sites.dedup_by_key(|site| site.2);
+        sites.into_iter().filter_map(|(module, span, site)| {
+            self.pre_erasure.known_view_return(project, module, site).then(|| Diagnostic::error_code(
+                Some(project.modules[module].source.clone()), span, "E_VIEW_ASYNC",
+                "a synchronous helper returns an erased memview; return a byte copy or scalar",
+            ))
+        }).collect()
     }
 
     pub(super) fn carries(&self, ty: &Type) -> bool {
@@ -92,6 +124,7 @@ impl Checker {
         if self.async_views.signatures.is_empty() {
             return;
         }
+        self.async_views.check_erasure = true;
         self.async_views.classes = class_closure(&self.structs);
         for signature in std::mem::take(&mut self.async_views.signatures) {
             // Registration records a key only for the definition it inserts.

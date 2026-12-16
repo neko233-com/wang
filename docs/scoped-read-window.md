@@ -123,9 +123,12 @@ even when an async method never reads its implicit receiver. A class
 holding `List<byte[]>` does not carry a view just because another module
 declares a same-named class holding `List<memview>`.
 
-The check uses resolved types before conversion to `any`. It cannot recover
-a value already erased elsewhere, infer dynamic interface implementations,
-follow pointers or prove the lifetime of a growing buffer. A function
-reference's signature does not itself store its arguments. These are
-limits of the check, not permission to transfer hidden borrows. The
-synchronous window rules above still apply.
+The check uses resolved types before conversion to `any`. It also rejects
+a proven raw view returned through exact same-module synchronous helpers
+with one return expression, including a direct generic identity. An
+independent copy or a scalar is not a view. This does not recover arbitrary
+erased values, follow mutable aliases or fields, infer dynamic interface
+implementations, follow pointers or prove the lifetime of a growing
+buffer. A function reference's signature does not itself store its
+arguments. These are limits of the check, not permission to transfer
+hidden borrows. The synchronous window rules above still apply.

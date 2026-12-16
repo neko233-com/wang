@@ -820,7 +820,10 @@ pub(crate) fn check_with_executor_profile(
     let byte_growth_requests = std::mem::take(&mut checker.byte_growth_requests);
     let tcp_send_window_requests = std::mem::take(&mut checker.tcp_send_window_requests);
     let mut project = checker.finish();
-    let mut diagnostics = checker.prove_typed_task_sites(&project);
+    let mut diagnostics = checker.async_views.check_erased(&project);
+    if diagnostics.is_empty() {
+        diagnostics = checker.prove_typed_task_sites(&project);
+    }
     if diagnostics.is_empty() {
         diagnostics = crate::layout::check(&mut project);
     }
@@ -2830,6 +2833,7 @@ impl Checker {
 
     fn check_expr_context(&mut self, e: &Expr, expected: Option<&Type>, context: ExprContext) -> Type {
         let actual = self.check_expr_inner(e, expected, context);
+        self.async_views.observe(self.current_module, e, &actual, self.async_depth > 0);
         // Do this before contextual conversion (including erasure to any).
         // A typed wrapper does not shorten the lifetime of its contents.
         if self.async_depth > 0 && !actual.is_error()
