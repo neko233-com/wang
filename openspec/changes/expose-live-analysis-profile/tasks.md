@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run the focused Windows `runtime_analysis_profile` fixture.
-- [ ] Validate with `openspec validate expose-live-analysis-profile --strict`.
+- [x] Run the focused Windows `runtime_analysis_profile` fixture.
+- [x] Validate with `openspec validate expose-live-analysis-profile --strict`.
