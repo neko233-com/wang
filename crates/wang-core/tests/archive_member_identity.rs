@@ -164,3 +164,64 @@ fn ordinary_abi2_reports_missing_quoted_and_explicit_targets_at_the_import() {
     header.links[0].to = "minstd".into();
     assert_missing_member(&header, "minstd", "minstd");
 }
+
+#[test]
+fn ordinary_abi2_normalizes_link_owners_without_collapsing_distinct_spellings() {
+    let root = Scratch::new();
+    let (_, bytes) = natural_library(&root.0);
+    let mut header = header_of(&bytes);
+    let stock = header.links[0].to.clone();
+    header.links[0].from = r".\main.wang".into();
+    header
+        .files
+        .iter_mut()
+        .find(|member| member.name == stock)
+        .unwrap()
+        .source = LOCAL_STEP.into();
+    let entry = header
+        .files
+        .iter_mut()
+        .find(|member| member.name == "main.wang")
+        .unwrap();
+    entry.name = "./main.wang".into();
+    entry.source = MAIN.replace("stock.step(1) == 48271", "stock.step(1) == 73");
+
+    // An alternate source spelling retains the explicit package link.
+    // Silently replacing it with real embedded fallback would return 48271.
+    execute(wanglib::open_bytes(&bytes_of(&header)).unwrap().program);
+    let mut absent = header.clone();
+    absent.links[0].to = "fs".into();
+    assert_missing_member(&absent, "minstd", "fs");
+
+    let mut duplicate = header.links[0].clone();
+    duplicate.from = "main.wang".into();
+    header.links.push(duplicate);
+    let reject = |header: &LibHeader| {
+        let err = wanglib::open_bytes(&bytes_of(header)).err().unwrap();
+        assert!(err.contains("E_ARCHIVE_DUPLICATE: conflicting source spellings"));
+        assert!(err.contains("main.wang") && err.contains("minstd"));
+    };
+    reject(&header);
+    header.links[1].to = "fs".into();
+    reject(&header);
+
+    // Two genuine same-source imports under different aliases still produce
+    // and reopen the writer's identical links.
+    fs::write(
+        root.0.join("main.wang"),
+        MAIN.replace("fn main()", "import minstd as repeated;\nfn main()")
+            .replace(
+                "return 71;",
+                "Assert(repeated.step(1) == 48271); return 71;",
+            ),
+    )
+    .unwrap();
+    let (direct, bytes) = encode(&root.0, "main.wang");
+    execute(direct);
+    let header = header_of(&bytes);
+    assert_eq!(header.links.len(), 2);
+    assert_eq!(header.links[0].from, header.links[1].from);
+    assert_eq!(header.links[0].package, header.links[1].package);
+    assert_eq!(header.links[0].to, header.links[1].to);
+    execute(wanglib::open_bytes(&bytes).unwrap().program);
+}
