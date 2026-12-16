@@ -95,3 +95,45 @@ pub let selected: Reader = new Deferred { bias: 10 };
     )
     .expect("same short names, skipped dispatch and a mutable binding do not prove the local class");
 }
+
+
+const READONLY_FIELD: &str = include_str!("../../../tests/fixtures/cold-readonly-interface-field.wang");
+
+#[test]
+fn cold_readonly_interface_field_uses_its_checked_slot_and_actual_method() {
+    use wang_core::{BufferHost, Vm};
+    let project = build_sources("main.wang", &[("main.wang".into(), READONLY_FIELD.into())]).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "14\n15\n57\n");
+
+    for (before, after, root) in [
+        ("holder.reader.sample(1)", "holder.spare.sample(1)", "holder.spare.sample(1)"),
+        ("holder.reader.sample(2)", "holder.spare.sample(2)", "through_helper()"),
+    ] {
+        let source = READONLY_FIELD.replacen(before, after, 1);
+        let error = order_error(&source, root);
+        assert!(error.notes[0].contains("read in `Deferred.sample` at "));
+        assert!(error.notes[1].contains("`later` has no valid default"));
+    }
+}
+
+#[test]
+fn readonly_interface_field_keeps_holder_and_argument_readiness_first() {
+    let regular = "let direct = holder.reader.sample(1);";
+    let constructor = "let holder = new Holder { spare: new Deferred { bias: 50 }, reader: new Early { bias: 10 } };";
+    let before = READONLY_FIELD.replace(regular, "").replace(constructor,
+        &format!("let direct = holder.spare.sample(1);\n{constructor}"));
+    let error = order_error(&before, "holder");
+    assert!(error.notes[0].contains("`holder` has no valid default"));
+
+    let before_argument = READONLY_FIELD.replacen(regular,
+        "let direct = holder.spare.sample(future.Len());\nlet future: memview = b\"x\".View();", 1);
+    let error = order_error(&before_argument, "future");
+    assert!(error.notes[0].contains("`future` has no valid default"));
+
+    let replacement = format!("{READONLY_FIELD}\nfn overwrite() {{ holder.reader = new Deferred {{ bias: 2 }}; }}");
+    let errors = build_sources("main.wang", &[("main.wang".into(), replacement)]).unwrap_err();
+    assert!(errors.iter().any(|error| error.message.contains("field `reader` is readonly")), "{errors:?}");
+}
