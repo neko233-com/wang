@@ -30,6 +30,14 @@ try {
 hot var counter: int = 10;
 fn version() -> int { return 1; }
 fn echo(value: string) -> string { return value; }
+fn current() -> int { return counter; }
+fn payload() -> List<List<int>> {
+    let inner: List<int> = List.New();
+    inner.Push(117);
+    let outer: List<List<int>> = List.New();
+    outer.Push(inner);
+    return outer;
+}
 fn bump() -> int { counter = counter + 1; return counter; }
 '@
         provisional = @'
@@ -50,6 +58,13 @@ hot var counter: int = 100;
 fn version() -> int { return 2; }
 fn bump() -> int { counter = counter + 1; return counter; }
 fn publish() -> int { return publish_host(counter); }
+fn payload() -> List<List<int>> {
+    let inner: List<int> = List.New();
+    inner.Push(229);
+    let outer: List<List<int>> = List.New();
+    outer.Push(inner);
+    return outer;
+}
 '@
         incompatible = @'
 hot var counter: string = "bad";
