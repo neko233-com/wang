@@ -1,4 +1,14 @@
-use wang_core::ir::DyadicFloat64Pow;
+use wang_core::{driver::build_sources, ir::DyadicFloat64Pow, BufferHost, Vm};
+
+#[test]
+fn ordinary_pow_reciprocal_overflow_preserves_subnormal_class_and_sign() {
+    let source = include_str!("../../../tests/fixtures/checked-dynamic-float64-pow.wang");
+    let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(checked, false).unwrap();
+    vm.run_function(0, "check_reciprocal_overflow", vec![]).unwrap();
+    assert!(vm.host().take_out().is_empty());
+}
 
 #[test]
 fn exact_dyadic_pow_words_cover_both_signs_and_each_binary64_boundary() {

@@ -3462,9 +3462,10 @@ static double t_pow_pos(double a, double b) {
             un >>= 1;
             if (un != 0) base *= base;
         }
-        if (n < 0) r = 1.0 / r;
-        /* An intermediate overflow only happens when the true result is
-         * already out of range; fall back to exp/log for the rest. */
+        /* Reciprocal of an overflowed positive power is not necessarily
+         * zero: the final magnitude can still be a nonzero subnormal.
+         * Leave that infinity for the existing exp/log scaled path. */
+        if (n < 0 && t_finite_d(r)) r = 1.0 / r;
         if (t_finite_d(r)) return r;
     }
     return t_exp(b * t_ln(a));
