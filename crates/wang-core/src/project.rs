@@ -1,16 +1,18 @@
 //! Multi-project workspaces described by `wang.project.toml`.
 //!
 //! A workspace file sits at the repository root and lists member package
-//! globs. Discovery recursively collects every nested directory that carries
-//! a `wang.toml`. When no `wang.project.toml` is found, the CLI behaves as a
-//! single-package project (see [`crate::manifest::Project::discover`]).
+//! globs. By default, discovery recursively collects nested packages under
+//! those bases. With `[workspace] recursive = false`, the resolved directories
+//! must directly contain their package manifests and are never descended into.
+//! A single-segment glob still enumerates its immediate parent. Without a
+//! workspace file the CLI uses ordinary single-package discovery.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::manifest::Project;
+use crate::manifest::{Manifest, Project};
 
 mod local_boundary;
 use local_boundary::ordinary_metadata;
@@ -25,10 +27,18 @@ struct WorkspaceFile {
     workspace: WorkspaceSection,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 struct WorkspaceSection {
     #[serde(default)]
     members: Vec<String>,
+    #[serde(default = "recursive_default")]
+    recursive: bool,
+}
+
+fn recursive_default() -> bool { true }
+
+impl Default for WorkspaceSection {
+    fn default() -> Self { Self { members: Vec::new(), recursive: recursive_default() } }
 }
 
 /// A discovered workspace: its root and every member package, ordered by path.
@@ -89,15 +99,49 @@ fn load_file(
     let parsed: WorkspaceFile =
         toml::from_str(&text).map_err(|e| format!("invalid {}: {}", file.display(), e))?;
 
+    let exact = !parsed.workspace.recursive;
+    // Exact mode accepts only ordinary selected paths in the workspace;
+    // legacy discovery keeps its original path and recursion behavior.
+    let exact_boundary = if exact && boundary.is_none() {
+        Some(LocalWorkspaceRoot::open(root)?)
+    } else {
+        None
+    };
+    let selected_boundary = boundary.or(exact_boundary.as_ref());
+    let selected_root = exact_boundary.as_ref().map(LocalWorkspaceRoot::path).unwrap_or(root);
     let mut bases: BTreeSet<PathBuf> = BTreeSet::new();
     for pattern in &parsed.workspace.members {
-        resolve_pattern(root, pattern, &mut bases, boundary)?;
+        resolve_pattern(selected_root, pattern, &mut bases, selected_boundary, exact)?;
     }
 
     let mut members: Vec<Project> = Vec::new();
-    let mut scan = boundary.map(|root| LocalScan { root, visited: BTreeSet::new() });
-    for base in bases {
-        collect_projects(&base, &mut members, scan.as_mut())?;
+    if exact {
+        let selected = selected_boundary.expect("exact discovery has local admission");
+        let mut exact_bases = BTreeSet::new();
+        for base in bases {
+            let base = selected.admit_dir(&base)?;
+            let canonical = base.canonicalize()
+                .map_err(|error| format!("cannot identify exact workspace member {}: {error}", base.display()))?;
+            let canonical = selected.admit_dir(&canonical)?;
+            if boundary.is_some()
+                && canonical.strip_prefix(selected.path()).expect("admitted root")
+                    .components().count() > EDITOR_MAX_DEPTH
+            {
+                return Err("workspace editor directory limit exceeded".into());
+            }
+            exact_bases.insert(canonical);
+        }
+        if boundary.is_some() && exact_bases.len() > EDITOR_MAX_MEMBERS {
+            return Err("workspace editor member limit exceeded".into());
+        }
+        for base in exact_bases {
+            members.push(load_exact_package(selected, &base)?);
+        }
+    } else {
+        let mut scan = boundary.map(|root| LocalScan { root, visited: BTreeSet::new() });
+        for base in bases {
+            collect_projects(&base, &mut members, scan.as_mut())?;
+        }
     }
     members.sort_by(|a, b| a.root.cmp(&b.root));
     members.dedup_by(|a, b| a.root == b.root);
@@ -107,17 +151,41 @@ fn load_file(
     })
 }
 
+fn load_exact_package(boundary: &LocalWorkspaceRoot, dir: &Path) -> Result<Project, String> {
+    let root = boundary.admit_dir(dir)?;
+    let manifest_path = boundary.admit_file(&root.join("wang.toml"))?;
+    if !ordinary_metadata(&manifest_path)?.is_some_and(|entry| entry.is_file()) {
+        return Err(format!("exact workspace member is missing its direct manifest: {}", manifest_path.display()));
+    }
+    // Manifest::load opens only this directory's file; it has no synthetic
+    // or ancestor fallback even if the selected manifest disappears.
+    let manifest = Manifest::load(&root)?;
+    let entry = manifest.entry_path(&root);
+    Ok(Project { root, entry, manifest, single_file: false })
+}
+
 /// Resolve one `members` entry into concrete base directories. Entries without
 /// a glob are treated as an explicit relative directory; entries containing
 /// `*` match one path segment against immediate children.
 fn resolve_pattern(
     root: &Path, pattern: &str, out: &mut BTreeSet<PathBuf>, boundary: Option<&LocalWorkspaceRoot>,
+    exact: bool,
 ) -> Result<(), String> {
     let admit = |path: PathBuf| match boundary {
         Some(boundary) => boundary.admit(&path),
         None => Ok(path),
     };
     let normalized = pattern.replace('\\', "/");
+    if exact {
+        let path = Path::new(&normalized);
+        let relative = !normalized.is_empty()
+            && !normalized.contains(':')
+            && path.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+        let glob_parent = normalized.rsplit_once('/').map_or("", |(parent, _)| parent);
+        if !relative || glob_parent.contains('*') {
+            return Err(format!("invalid exact workspace member '{pattern}': expected a relative directory or one final-segment glob"));
+        }
+    }
     if !normalized.contains('*') {
         let dir = admit(root.join(&normalized))?;
         if !dir.exists() {
@@ -146,6 +214,7 @@ fn resolve_pattern(
             parent.display()
         ));
     }
+    let mut found = false;
     for entry in std::fs::read_dir(&parent)
         .map_err(|e| format!("cannot read {}: {}", parent.display(), e))?
     {
@@ -154,9 +223,13 @@ fn resolve_pattern(
         if glob_match(&glob, &name) {
             let matched = admit(entry.path())?;
             if matched.is_dir() {
+                found = true;
                 out.insert(matched);
             }
         }
+    }
+    if exact && !found {
+        return Err(format!("exact workspace glob `{pattern}` matched no package directories"));
     }
     Ok(())
 }
@@ -243,3 +316,6 @@ fn collect_projects(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod exact_tests;
