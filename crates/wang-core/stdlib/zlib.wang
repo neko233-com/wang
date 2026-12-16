@@ -1,0 +1,376 @@
+// Bounded decoder for a single RFC 1950 stream using RFC 1951 blocks.
+// No preset dictionary, concatenated members, host codec or global state.
+import binary;
+import checksum;
+
+pub class Decoded {
+    ok: bool;
+    code: string;
+    data: bytes;
+}
+
+fn rejected(code: string) -> Decoded {
+    return new Decoded { ok: false, code: code, data: Bytes.New(0) };
+}
+
+class Input {
+    data: bytes;
+    pos: int32;
+    end: int32;
+    octet: int32;
+    left: int32;
+    work: int64;
+    code: string;
+
+    fn fail(code: string) {
+        if (self.code == "") { self.code = code; }
+    }
+
+    fn spend(units: int64) -> bool {
+        if (self.code != "") { return false; }
+        if (units > self.work) { self.fail("work_limit"); return false; }
+        self.work -= units;
+        return true;
+    }
+
+    // Non-Huffman fields are LSB-first. The reservoir never reads ahead.
+    fn bits(width: int32) -> int32 {
+        if (!self.spend(width as int64)) { return -1; }
+        var value: int32 = 0;
+        var place: int32 = 1;
+        var i: int32 = 0;
+        while (i < width) {
+            if (self.left == 0) {
+                if (self.pos == self.end) { self.fail("truncated_deflate"); return -1; }
+                self.octet = self.data[self.pos] as int32;
+                self.pos += 1;
+                self.left = 8;
+            }
+            value += (self.octet % 2) * place;
+            self.octet /= 2;
+            self.left -= 1;
+            place *= 2;
+            i += 1;
+        }
+        return value;
+    }
+}
+
+class Output {
+    data: bytes;
+    filled: int32;
+    limit: int32;
+
+    fn reserve(input: Input, amount: int32) -> bool {
+        if (amount > self.limit - self.filled) { input.fail("output_limit"); return false; }
+        if (!input.spend(amount as int64)) { return false; }
+        let required = self.filled + amount;
+        if (required <= self.data.Len()) { return true; }
+        var capacity = self.data.Len();
+        if (capacity < 256) { capacity = 256; }
+        if (capacity > self.limit) { capacity = self.limit; }
+        if (capacity < required && capacity <= self.limit / 2) { capacity *= 2; }
+        if (capacity < required) { capacity = required; }
+        // Charge zero initialization and copies separately from actual writes.
+        if (!input.spend(capacity as int64 + self.filled as int64)) { return false; }
+        let grown = Bytes.New(capacity);
+        binary.copy(grown, 0, self.data, 0, self.filled);
+        self.data = grown;
+        return true;
+    }
+}
+
+class Tree {
+    counts: List<int32>;
+    symbols: List<int32>;
+    depth: int32;
+}
+
+class Trees {
+    literals: Tree;
+    distances: Tree;
+}
+
+fn zeros(size: int32) -> List<int32> {
+    let list: List<int32> = List.New();
+    var i: int32 = 0;
+    while (i < size) {
+        list.Push(0);
+        i += 1;
+    }
+    return list;
+}
+
+fn no_tree() -> Tree {
+    return new Tree { counts: List.New(), symbols: List.New(), depth: 0 };
+}
+
+fn malformed_tree(input: Input) -> Tree {
+    input.fail("invalid_huffman_tree");
+    return no_tree();
+}
+
+// Store only counts per length and the canonical symbol order. A shape is
+// complete unless it is the explicit empty distance alphabet or a 1-bit
+// singleton literal/distance tree. The code-length alphabet is complete.
+fn build_tree(input: Input, lengths: List<int32>, from: int32, size: int32, kind: int32) -> Tree {
+    if (!input.spend(128 + (size as int64) * 8)) { return no_tree(); }
+    let counts = zeros(16);
+    var depth: int32 = 0;
+    var i: int32 = 0;
+    while (i < size) {
+        let len = lengths.Get(from + i);
+        if (len > 0) {
+            counts.Set(len, counts.Get(len) + 1);
+            if (len > depth) { depth = len; }
+        }
+        i += 1;
+    }
+    if (depth == 0) {
+        if (kind == 2 && size == 1) { return no_tree(); }
+        return malformed_tree(input);
+    }
+
+    var slots: int32 = 1;
+    var width: int32 = 1;
+    var first: int32 = 0;
+    let cursor = zeros(16);
+    while (width <= depth) {
+        let count = counts.Get(width);
+        slots = slots * 2 - count;
+        if (slots < 0) { return malformed_tree(input); }
+        cursor.Set(width, first);
+        first += count;
+        width += 1;
+    }
+    if (slots != 0 && (kind == 0 || depth != 1 || first != 1)) { return malformed_tree(input); }
+    let symbols = zeros(first);
+    i = 0;
+    while (i < size) {
+        let len = lengths.Get(from + i);
+        if (len > 0) {
+            let at = cursor.Get(len);
+            symbols.Set(at, i);
+            cursor.Set(len, at + 1);
+        }
+        i += 1;
+    }
+    return new Tree { counts: counts, symbols: symbols, depth: depth };
+}
+
+// Huffman integers, unlike surrounding fields, are read MSB-first.
+fn symbol(input: Input, tree: Tree) -> int32 {
+    var code: int32 = 0;
+    var first: int32 = 0;
+    var at: int32 = 0;
+    var width: int32 = 1;
+    while (width <= tree.depth) {
+        let bit = input.bits(1);
+        if (bit < 0) { return -1; }
+        code = code * 2 + bit;
+        let count = tree.counts.Get(width);
+        if (code >= first && code - first < count) { return tree.symbols.Get(at + code - first); }
+        first = (first + count) * 2;
+        at += count;
+        width += 1;
+    }
+    input.fail("invalid_huffman_code");
+    return -1;
+}
+
+fn no_trees() -> Trees {
+    return new Trees { literals: no_tree(), distances: no_tree() };
+}
+
+fn fixed(input: Input) -> Trees {
+    if (!input.spend(320)) { return no_trees(); }
+    let lengths = zeros(320);
+    var i: int32 = 0;
+    while (i < 320) {
+        var len: int32 = 8;
+        if (i >= 144) { len = 9; }
+        if (i >= 256) { len = 7; }
+        if (i >= 280) { len = 8; }
+        if (i >= 288) { len = 5; }
+        lengths.Set(i, len);
+        i += 1;
+    }
+    return new Trees { literals: build_tree(input, lengths, 0, 288, 1), distances: build_tree(input, lengths, 288, 32, 2) };
+}
+
+fn dynamic(input: Input) -> Trees {
+    let nlit = input.bits(5) + 257;
+    let ndist = input.bits(5) + 1;
+    let ncode = input.bits(4) + 4;
+    if (input.code != "") { return no_trees(); }
+    if (nlit > 286) { input.fail("invalid_huffman_tree"); return no_trees(); }
+    let order = b"\u{10}\u{11}\u{12}\u{0}\u{8}\u{7}\u{9}\u{6}\u{a}\u{5}\u{b}\u{4}\u{c}\u{3}\u{d}\u{2}\u{e}\u{1}\u{f}";
+    let code_lengths = zeros(19);
+    var i: int32 = 0;
+    while (i < ncode) {
+        let len = input.bits(3);
+        if (len < 0) { return no_trees(); }
+        code_lengths.Set(order[i] as int32, len);
+        i += 1;
+    }
+    let code_tree = build_tree(input, code_lengths, 0, 19, 0);
+    let total = nlit + ndist;
+    if (!input.spend(total as int64 * 2)) { return no_trees(); }
+    let lengths = zeros(total);
+    var prev: int32 = 0;
+    i = 0;
+    while (i < total) {
+        let value = symbol(input, code_tree);
+        if (value < 0) { return no_trees(); }
+        var count: int32 = 1;
+        var len = value;
+        if (value == 16) {
+            if (i == 0) { input.fail("invalid_huffman_repeat"); return no_trees(); }
+            count = input.bits(2) + 3;
+            len = prev;
+        } else if (value == 17) {
+            count = input.bits(3) + 3;
+            len = 0;
+        } else if (value == 18) {
+            count = input.bits(7) + 11;
+            len = 0;
+        }
+        if (input.code != "") { return no_trees(); }
+        if (count > total - i) { input.fail("invalid_huffman_repeat"); return no_trees(); }
+        let stop = i + count;
+        while (i < stop) {
+            lengths.Set(i, len);
+            i += 1;
+        }
+        prev = len;
+    }
+    if (lengths.Get(256) == 0) { input.fail("missing_end_code"); return no_trees(); }
+    return new Trees { literals: build_tree(input, lengths, 0, nlit, 1), distances: build_tree(input, lengths, nlit, ndist, 2) };
+}
+
+fn stored(input: Input, output: Output) -> bool {
+    input.left = 0;
+    let len = input.bits(16);
+    let inverse = input.bits(16);
+    if (input.code != "") { return false; }
+    if (len + inverse != 65535) { input.fail("invalid_stored_length"); return false; }
+    if (len > input.end - input.pos) { input.fail("truncated_deflate"); return false; }
+    if (!input.spend(len as int64) || !output.reserve(input, len)) { return false; }
+    binary.copy(output.data, output.filled, input.data, input.pos, len);
+    input.pos += len;
+    output.filled += len;
+    return true;
+}
+
+fn span_bits(input: Input, code: int32, distance: bool) -> int32 {
+    if (distance) {
+        if (code < 4) { return code + 1; }
+    } else {
+        if (code < 265) { return code - 254; }
+        if (code == 285) { return 258; }
+    }
+    var extra: int32 = 0;
+    var min: int32 = 0;
+    var scale: int32 = 1;
+    if (distance) {
+        extra = code / 2 - 1;
+        min = 1;
+    } else {
+        extra = (code - 261) / 4;
+        min = 3;
+    }
+    var i: int32 = 0;
+    while (i < extra) {
+        scale *= 2;
+        i += 1;
+    }
+    var base = (2 + code % 2) * scale + min;
+    if (!distance) { base = (4 + (code - 265) % 4) * scale + min; }
+    let field = input.bits(extra);
+    if (!distance && code == 284 && field == 31) {
+        input.fail("reserved_length_code");
+        return -1;
+    }
+    return base + field;
+}
+
+fn coded(input: Input, output: Output, trees: Trees, window: int32) -> bool {
+    while (input.code == "") {
+        let value = symbol(input, trees.literals);
+        if (value < 0) { return false; }
+        if (value < 256) {
+            if (!output.reserve(input, 1)) { return false; }
+            output.data[output.filled] = value;
+            output.filled += 1;
+        } else if (value == 256) {
+            return true;
+        } else {
+            if (value > 285) { input.fail("reserved_length_code"); return false; }
+            let len = span_bits(input, value, false);
+            if (input.code != "") { return false; }
+            let code = symbol(input, trees.distances);
+            if (code < 0) { return false; }
+            if (code > 29) { input.fail("reserved_distance_code"); return false; }
+            let distance = span_bits(input, code, true);
+            if (input.code != "") { return false; }
+            if (distance > output.filled || distance > window) { input.fail("invalid_distance"); return false; }
+            if (!output.reserve(input, len)) { return false; }
+            let end = output.filled + len;
+            // Forward copy intentionally sees bytes written earlier in
+            // this same back-reference when length exceeds distance.
+            while (output.filled < end) {
+                output.data[output.filled] = output.data[output.filled - distance];
+                output.filled += 1;
+            }
+        }
+    }
+    return false;
+}
+
+pub fn decode_window(data: bytes, offset: int32, length: int32, max_input: int32, max_output: int32, max_work: int64) -> Decoded {
+    if (max_input < 0 || max_output < 0 || max_work < 0) { return rejected("invalid_limit"); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return rejected("invalid_window"); }
+    if (length > max_input) { return rejected("input_limit"); }
+    if (length < 8) { return rejected("invalid_zlib_header"); }
+    let cmf = data[offset] as int32;
+    let flags = data[offset + 1] as int32;
+    let exponent = cmf / 16;
+    if (cmf % 16 != 8 || exponent > 7 || (cmf * 256 + flags) % 31 != 0) { return rejected("invalid_zlib_header"); }
+    if (flags / 32 % 2 != 0) { return rejected("unsupported_dictionary"); }
+    var window: int32 = 256;
+    var j: int32 = 0;
+    while (j < exponent) { window *= 2; j += 1; }
+    let trailer = offset + length - 4;
+    let input = new Input { data: data, pos: offset + 2, end: trailer, octet: 0, left: 0, work: max_work, code: "" };
+    let output = new Output { data: Bytes.New(0), filled: 0, limit: max_output };
+    var last: int32 = 0;
+    var fixed_trees = no_trees();
+    while (last == 0) {
+        last = input.bits(1);
+        let kind = input.bits(2);
+        if (input.code != "") { return rejected(input.code); }
+        if (kind == 0) {
+            if (!stored(input, output)) { return rejected(input.code); }
+        } else if (kind == 1) {
+            if (fixed_trees.literals.depth == 0) { fixed_trees = fixed(input); }
+            if (!coded(input, output, fixed_trees, window)) { return rejected(input.code); }
+        } else if (kind == 2) {
+            let trees = dynamic(input);
+            if (!coded(input, output, trees, window)) { return rejected(input.code); }
+        } else {
+            return rejected("reserved_block");
+        }
+    }
+    if (input.pos != trailer) { return rejected("trailing_deflate"); }
+    if (!input.spend(output.filled as int64)) { return rejected(input.code); }
+    let adler = checksum.new_adler32();
+    adler.write_window(output.data, 0, output.filled);
+    if (adler.sum() != binary.read_be(data, trailer, 4)) { return rejected("checksum_mismatch"); }
+    if (output.filled == output.data.Len()) {
+        return new Decoded { ok: true, code: "", data: output.data };
+    }
+    if (!input.spend(output.filled as int64 * 2)) { return rejected(input.code); }
+    let result = Bytes.New(output.filled);
+    binary.copy(result, 0, output.data, 0, output.filled);
+    return new Decoded { ok: true, code: "", data: result };
+}
