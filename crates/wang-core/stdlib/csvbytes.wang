@@ -63,3 +63,158 @@ pub fn reader(delimiter: string, max_columns: int32, max_chars: int32, max_recor
         csv_failed: false
     };
 }
+
+// Byte-oriented canonical writer. All fields are quoted, quotes are doubled,
+// and every row ends in CRLF. No new parser or platform capability.
+pub class ByteRow {
+    fields: List<bytes>;
+}
+
+pub class EncodedRows {
+    ok: bool;
+    code: string;
+    row: int32;
+    column: int32;
+    data: bytes;
+}
+
+pub class WriteResult {
+    ok: bool;
+    code: string;
+    row: int32;
+    column: int32;
+    written: int32;
+}
+
+class WritePlan {
+    code: string;
+    row: int32;
+    column: int32;
+    size: int32;
+    delimiter: bytes;
+    rows: List<ByteRow>;
+}
+
+fn invalid_write(code: string, row: int32, column: int32) -> WritePlan {
+    return new WritePlan { code: code, row: row, column: column, size: 0, delimiter: Bytes.New(0), rows: List.New() };
+}
+
+fn captured_rows(rows: ReadOnlyList<ByteRow>, delimiter: bytes, max_rows: int32, max_columns: int32, max_bytes: int32) -> WritePlan {
+    if (max_rows < 0 || max_columns < 0 || max_bytes < 0) { return invalid_write("invalid_limit", 0, 0); }
+    let dl = delimiter.Len();
+    if (dl < 1 || dl > 4) { return invalid_write("invalid_delimiter", 0, 0); }
+    let sep = delimiter.Slice(0, dl);
+    let scalar = utf8.read_window(sep, 0, dl);
+    let point = scalar.point;
+    if (scalar.size != dl || point == 34 || point == 13 || point == 10 || point == 65279) {
+        return invalid_write("invalid_delimiter", 0, 0);
+    }
+    let total_rows = rows.Len();
+    if (total_rows > max_rows) { return invalid_write("row_limit", 0, 0); }
+    // Four bytes is the smallest possible row: two quotes and CRLF.
+    if (total_rows > max_bytes / 4) { return invalid_write("byte_limit", 0, 0); }
+    let staged: List<ByteRow> = List.New();
+    var remaining = max_bytes;
+    var r: int32 = 0;
+    while (r < total_rows) {
+        let input = rows.Get(r).fields;
+        let count = input.Len();
+        if (count == 0) { return invalid_write("empty_row", r + 1, 0); }
+        if (count > max_columns) { return invalid_write("column_limit", r + 1, 0); }
+        let structure = (count as int64) * 2 + ((count - 1) as int64) * (dl as int64) + 2;
+        if (structure > remaining as int64) { return invalid_write("byte_limit", r + 1, 0); }
+        remaining -= structure as int32;
+        let fields: List<bytes> = List.New();
+        var c: int32 = 0;
+        while (c < count) {
+            let original = input.Get(c);
+            let n = original.Len();
+            // Reject with constant-time geometry before copying or scanning
+            // untrusted UTF-8. Validate the exact private snapshot emitted.
+            if (n > remaining) { return invalid_write("byte_limit", r + 1, c + 1); }
+            remaining -= n;
+            let field = original.Slice(0, n);
+            if (!utf8.valid(field)) { return invalid_write("invalid_utf8", r + 1, c + 1); }
+            var i: int32 = 0;
+            while (i < n) {
+                if (field[i] == 34) {
+                    if (remaining == 0) { return invalid_write("byte_limit", r + 1, c + 1); }
+                    remaining -= 1;
+                }
+                i += 1;
+            }
+            fields.Push(field);
+            c += 1;
+        }
+        staged.Push(new ByteRow { fields: fields });
+        r += 1;
+    }
+    return new WritePlan { code: "", row: 0, column: 0, size: max_bytes - remaining, delimiter: sep, rows: staged };
+}
+
+// The private plan contains only independently owned, checked field bytes.
+// All geometry was admitted before emission; no signal or failure follows
+// the first write. The caller may not concurrently modify its destination.
+fn emit(plan: WritePlan, dst: bytes, offset: int32) {
+    var cursor = offset;
+    var r: int32 = 0;
+    while (r < plan.rows.Len()) {
+        let fields = plan.rows.Get(r).fields;
+        var c: int32 = 0;
+        while (c < fields.Len()) {
+            if (c > 0) {
+                var d: int32 = 0;
+                while (d < plan.delimiter.Len()) {
+                    dst[cursor] = plan.delimiter[d];
+                    cursor += 1;
+                    d += 1;
+                }
+            }
+            let field = fields.Get(c);
+            dst[cursor] = 34;
+            cursor += 1;
+            var i: int32 = 0;
+            while (i < field.Len()) {
+                let value = field[i];
+                dst[cursor] = value;
+                cursor += 1;
+                if (value == 34) {
+                    dst[cursor] = 34;
+                    cursor += 1;
+                }
+                i += 1;
+            }
+            dst[cursor] = 34;
+            cursor += 1;
+            c += 1;
+        }
+        dst[cursor] = 13;
+        dst[cursor + 1] = 10;
+        cursor += 2;
+        r += 1;
+    }
+}
+
+pub fn encode_rows(rows: ReadOnlyList<ByteRow>, delimiter: bytes, max_rows: int32, max_columns: int32, max_bytes: int32) -> EncodedRows {
+    let plan = captured_rows(rows, delimiter, max_rows, max_columns, max_bytes);
+    if (plan.code != "") {
+        return new EncodedRows { ok: false, code: plan.code, row: plan.row, column: plan.column, data: Bytes.New(0) };
+    }
+    let data = Bytes.New(plan.size);
+    emit(plan, data, 0);
+    return new EncodedRows { ok: true, code: "", row: 0, column: 0, data: data };
+}
+
+pub fn encode_rows_into(dst: bytes, offset: int32, capacity: int32, rows: ReadOnlyList<ByteRow>, delimiter: bytes, max_rows: int32, max_columns: int32, max_bytes: int32) -> WriteResult {
+    if (offset < 0 || capacity < 0 || offset > dst.Len() - capacity) {
+        return new WriteResult { ok: false, code: "invalid_destination", row: 0, column: 0, written: 0 };
+    }
+    var limit = max_bytes;
+    if (capacity < limit) { limit = capacity; }
+    let plan = captured_rows(rows, delimiter, max_rows, max_columns, limit);
+    if (plan.code != "") {
+        return new WriteResult { ok: false, code: plan.code, row: plan.row, column: plan.column, written: 0 };
+    }
+    emit(plan, dst, offset);
+    return new WriteResult { ok: true, code: "", row: 0, column: 0, written: plan.size };
+}
