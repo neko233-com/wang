@@ -1,0 +1,166 @@
+// The report describes the checked source graph, not the emitted image.
+// Only reverse source-import edges determine the affected set.
+import heap;
+
+class ModuleNode {
+    id: int64;
+    file: string;
+    excluded: bool;
+    users: List<int64>;
+    distance: int32;
+}
+
+pub class Report {
+    ok: bool;
+    value: json;
+    error: string;
+}
+
+fn refused(message: string) -> Report {
+    return new Report { ok: false, value: Json.Null(), error: message };
+}
+
+fn field(doc: json, key: string) -> string {
+    let value = Json.Get(doc, key);
+    if (Json.Type(value) != "string") { return ""; }
+    return Json.AsString(value);
+}
+
+fn at(array: json, index: int32) -> json {
+    return Json.Get(array, "[" + ToString(index) + "]");
+}
+
+fn module_id(value: json) -> int64 {
+    if (Json.Type(value) != "int") { return -1; }
+    let id = Json.AsI64(value);
+    // AsI64 also supports numeric coercion. Do not let overflowing
+    // unsigned JSON numbers alias a real i64 module ID.
+    if (id < 0 || Json.AsString(value) != ToString(id)) { return -1; }
+    return id;
+}
+
+fn key(id: int64) -> string {
+    return "m" + ToString(id);
+}
+
+fn write_row(node: ModuleNode) -> json {
+    let row = Json.Object();
+    Json.Set(row, "module", Json.FromString(key(node.id)));
+    Json.Set(row, "file", Json.FromString(node.file));
+    Json.Set(row, "excluded", Json.FromBool(node.excluded));
+    Json.Set(row, "hops", Json.FromI64(node.distance as int64));
+    return row;
+}
+
+pub fn analyze(doc: json, changed: string) -> Report {
+    if (field(doc, "format") != "wang-pack/1" || field(doc, "target") != "bin-aot") {
+        return refused("expected a native build-bin manifest");
+    }
+    let retention = Json.Get(doc, "retention");
+    if (field(retention, "format") != "wang-retention/1") {
+        return refused("missing or unsupported retention report");
+    }
+    if (Json.Has(retention, "granularity") && field(retention, "granularity") != "module") {
+        return refused("unsupported retention granularity");
+    }
+    let rows = Json.Get(retention, "modules");
+    if (Json.Type(rows) != "array" || Json.Len(rows) == 0) {
+        return refused("missing module table");
+    }
+    let count = Json.Len(rows);
+    if (count > 4096) { return refused("module budget exceeded"); }
+    let nodes: Map<int64, ModuleNode> = Map.New();
+    var changed_id: int64 = -1;
+    var index: int32 = 0;
+    while (index < count) {
+        let row = at(rows, index);
+        let id = module_id(Json.Get(row, "id"));
+        let file = field(row, "file");
+        let excluded_value = Json.Get(row, "excluded");
+        if (id < 0 || file == "" || file.Len() > 1024 || Json.Type(excluded_value) != "bool") {
+            return refused("invalid module row");
+        }
+        if (nodes.Has(id)) { return refused("duplicate module ID: " + key(id)); }
+        let excluded = Json.AsBool(excluded_value);
+        var state = "included";
+        if (excluded) { state = "excluded"; }
+        if ((Json.Has(retention, "granularity") || Json.Has(row, "state")) && field(row, "state") != state) {
+            return refused("inconsistent module state: " + key(id));
+        }
+        nodes.Set(id, new ModuleNode { id: id, file: file, excluded: excluded, users: List.New(), distance: -1 });
+        if (changed == key(id)) { changed_id = id; }
+        index += 1;
+    }
+    let entry = module_id(Json.Get(doc, "entry_module"));
+    if (entry < 0 || !nodes.Has(entry)) { return refused("unknown entry module"); }
+    if (nodes.Get(entry).excluded) { return refused("excluded entry module"); }
+    var budget: int32 = 65536;
+    index = 0;
+    while (index < count) {
+        let row = at(rows, index);
+        let owner = nodes.Get(module_id(Json.Get(row, "id")));
+        let imports = Json.Get(row, "imports");
+        if (Json.Type(imports) != "array") { return refused("missing module imports: " + key(owner.id)); }
+        let edge_count = Json.Len(imports);
+        if (edge_count > budget) { return refused("import edge budget exceeded"); }
+        budget -= edge_count;
+        let unique: Set<int64> = Set.New();
+        var edge: int32 = 0;
+        while (edge < edge_count) {
+            let dependency = module_id(at(imports, edge));
+            if (dependency < 0 || !nodes.Has(dependency)) {
+                return refused("unknown module import: " + key(owner.id));
+            }
+            if (!unique.Add(dependency)) { return refused("duplicate module import: " + key(owner.id)); }
+            let target = nodes.Get(dependency);
+            target.users.Push(owner.id);
+            edge += 1;
+        }
+        index += 1;
+    }
+    if (changed_id < 0) { return refused("unknown module key"); }
+
+    // Breadth first in the reverse graph; assignment before enqueue cuts cycles.
+    // Use only integer IDs in the queue; the graph remains local to this call.
+    let queue: List<int64> = List.New();
+    let start = nodes.Get(changed_id);
+    start.distance = 0;
+    queue.Push(changed_id);
+    index = 0;
+    while (index < queue.Len()) {
+        let current = nodes.Get(queue.Get(index));
+        var edge: int32 = 0;
+        while (edge < current.users.Len()) {
+            let user = nodes.Get(current.users.Get(edge));
+            if (user.distance < 0) {
+                user.distance = current.distance + 1;
+                queue.Push(user.id);
+            }
+            edge += 1;
+        }
+        index += 1;
+    }
+
+    // Within each BFS depth, sort sparse numeric IDs with the Wang heap.
+    // Do not combine distance and ID into one priority: i64 IDs can be large.
+    let ordered = Json.Array();
+    let group = heap.min_queue();
+    index = 0;
+    while (index < queue.Len()) {
+        let depth = nodes.Get(queue.Get(index)).distance;
+        while (index < queue.Len() && nodes.Get(queue.Get(index)).distance == depth) {
+            let id = queue.Get(index);
+            if (!group.push(key(id), id)) { return refused("invalid impact ordering"); }
+            index += 1;
+        }
+        while (group.len() > 0) {
+            let next = group.pop();
+            Json.Push(ordered, write_row(nodes.Get(next.priority)));
+        }
+    }
+    let result = Json.Object();
+    Json.Set(result, "format", Json.FromString("wang-retention-impact/1"));
+    Json.Set(result, "changed", Json.FromString(changed));
+    Json.Set(result, "affected", ordered);
+    return new Report { ok: true, value: result, error: "" };
+}

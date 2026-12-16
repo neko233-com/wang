@@ -1,0 +1,78 @@
+import "../src/impact.wang" as impact;
+
+fn sample() -> json {
+    return Json.Parse(r#"{"format":"wang-pack/1","target":"bin-aot","entry_module":0,"retention":{"format":"wang-retention/1","granularity":"module","triple":"fixture","modules":[{"id":12,"file":"preview.wang","state":"included","excluded":false,"imports":[0],"packages":[]},{"id":10,"file":"cache.wang","state":"included","excluded":false,"imports":[4],"packages":[]},{"id":90,"file":"isolated.wang","state":"included","excluded":false,"imports":[],"packages":[]},{"id":4,"file":"schema.wang","state":"excluded","excluded":true,"imports":[2],"packages":[]},{"id":0,"file":"main.wang","state":"included","excluded":false,"imports":[10,2],"packages":[]},{"id":2,"file":"cache.wang","state":"included","excluded":false,"imports":[4],"packages":[]}],"image":{"bytes":100,"linked_bytes":100,"appended_bytes":0},"object":{"bytes":42}}}"#);
+}
+
+fn check_row(rows: json, index: int32, id: string, hops: int64) {
+    let row = Json.Get(rows, "[" + ToString(index) + "]");
+    AssertEq(Json.AsString(Json.Get(row, "module")), id);
+    AssertEq(Json.AsI64(Json.Get(row, "hops")), hops);
+}
+
+@test
+fn reverse_impact_keeps_shortest_hops_across_cycles_and_diamonds() {
+    let answer = impact.analyze(sample(), "m4");
+    Assert(answer.ok);
+    AssertEq(Json.AsString(Json.Get(answer.value, "format")), "wang-retention-impact/1");
+    AssertEq(Json.AsString(Json.Get(answer.value, "changed")), "m4");
+    let rows = Json.Get(answer.value, "affected");
+    AssertEq(Json.Len(rows), 5);
+    check_row(rows, 0, "m4", 0);
+    check_row(rows, 1, "m2", 1);
+    check_row(rows, 2, "m10", 1);
+    check_row(rows, 3, "m0", 2);
+    check_row(rows, 4, "m12", 3);
+    Assert(Json.AsBool(Json.Get(rows, "[0].excluded")));
+    Assert(!Json.AsBool(Json.Get(rows, "[1].excluded")));
+    AssertEq(Json.AsString(Json.Get(rows, "[1].file")), Json.AsString(Json.Get(rows, "[2].file")));
+}
+
+@test
+fn disconnected_impact_emits_only_the_selected_node() {
+    let result = impact.analyze(sample(), "m90");
+    Assert(result.ok);
+    let rows = Json.Get(result.value, "affected");
+    AssertEq(Json.Len(rows), 1);
+    check_row(rows, 0, "m90", 0);
+    AssertEq(impact.analyze(sample(), "m090").error, "unknown module key");
+}
+
+@test
+fn invalid_disconnected_edges_and_duplicate_nodes_are_refused() {
+    let unknown = sample();
+    Json.Set(unknown, "retention.modules[2].imports", Json.Parse("[999]"));
+    let bad = impact.analyze(unknown, "m4");
+    Assert(!bad.ok);
+    AssertEq(Json.Type(bad.value), "null");
+    AssertEq(bad.error, "unknown module import: m90");
+
+    let duplicate_edge = sample();
+    Json.Set(duplicate_edge, "retention.modules[2].imports", Json.Parse("[4,4]"));
+    AssertEq(impact.analyze(duplicate_edge, "m4").error, "duplicate module import: m90");
+
+    let invalid_id = sample();
+    Json.Set(invalid_id, "retention.modules[2].id", Json.Parse("18446744073709551615"));
+    AssertEq(impact.analyze(invalid_id, "m4").error, "invalid module row");
+
+    let duplicate_node = sample();
+    Json.Set(duplicate_node, "retention.modules[2].id", Json.FromI64(0));
+    AssertEq(impact.analyze(duplicate_node, "m4").error, "duplicate module ID: m0");
+}
+
+@test
+fn oversized_module_tables_and_excluded_entries_are_refused() {
+    let oversized = sample();
+    let rows = Json.Array();
+    var i: int32 = 0;
+    while (i < 4097) {
+        Json.Push(rows, Json.Null());
+        i += 1;
+    }
+    Json.Set(oversized, "retention.modules", rows);
+    AssertEq(impact.analyze(oversized, "m4").error, "module budget exceeded");
+
+    let excluded = sample();
+    Json.Set(excluded, "entry_module", Json.FromI64(4));
+    AssertEq(impact.analyze(excluded, "m4").error, "excluded entry module");
+}
