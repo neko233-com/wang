@@ -2338,10 +2338,6 @@ int64_t wang_str_replace(int64_t h, int64_t old, int64_t new) {
     return (int64_t)(intptr_t)out;
 }
 
-static int t_is_space(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-}
-
 /* Private, little-endian WC17 table emitted by the compiler on demand.
  * Map rows carry a scalar key and up to three 21-bit output scalars.
  * Context rows carry inclusive endpoints and the effective UCD class. */
@@ -2512,8 +2508,7 @@ int64_t wang_str_case_unicode17(int64_t h, const uint8_t *bytes, int64_t size, i
     return 0;
 }
 
-/* Unicode 17.0 White_Space, matching Rust str::trim. The legacy float
- * parser still uses its original byte-oriented classifier. */
+/* Unicode 17.0 White_Space, matching Rust str::trim. */
 static int t_trim_space_width(const char *text, int64_t size) {
     if (size <= 0) return 0;
     const unsigned char *b = (const unsigned char *)text;
@@ -2674,11 +2669,8 @@ double wang_str_to_f64(int64_t h) {
     if (s == 0 || s->data == 0) {
         return 0.0;
     }
-    int64_t i = 0;
-    int64_t len = (int64_t)s->len;
-    while (i < len && t_is_space(s->data[i])) {
-        ++i;
-    }
+    int64_t i, len;
+    t_trim_bounds(s->data, (int64_t)s->len, &i, &len);
     int neg = 0;
     if (i < len && (s->data[i] == '-' || s->data[i] == '+')) {
         neg = s->data[i] == '-';

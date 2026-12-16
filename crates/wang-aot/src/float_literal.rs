@@ -41,6 +41,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(parse_calls, 1, "only the effectful dynamic operand uses the runtime parser");
+        assert_eq!(parse_calls, 1, "only the shared dynamic parse site uses the runtime parser");
     }
 }

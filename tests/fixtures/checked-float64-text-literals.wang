@@ -1,6 +1,6 @@
-fn observed_plain() -> string {
-    Io.Println(10);
-    return "2.5";
+fn observed_parse(text: string, marker: int) -> float64 {
+    Io.Println(marker);
+    return text.ToF64();
 }
 
 fn main() {
@@ -11,5 +11,7 @@ fn main() {
     Io.Println(speed == 25.0);
     Io.Println(drag == 0.125);
     Io.Println(Math.Float64ToBits(zero) == sign);
-    Io.Println(observed_plain().ToF64() == 2.5);
+    Io.Println(observed_parse("2.5", 10) == 2.5);
+    Io.Println(observed_parse("\u{2009}-2.5\u{00a0}", 20) == -2.5);
+    Io.Println(Math.Float64ToBits(observed_parse("\u{3000}-0.0\u{2009}", 30)) == sign);
 }
