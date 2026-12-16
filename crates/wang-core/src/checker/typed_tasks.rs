@@ -147,7 +147,7 @@ impl Checker {
             #[cfg(test)]
             tests::observe_deadline_proof(project, launch);
             let message = if launch.result.has_wide_result() {
-                "typed int64 result requires one exact int64 parameter or literal return"
+                "typed int64 result requires one exact int64 parameter or literal return, optionally after Assert(false)"
             } else if launch.result == TypedTaskKind::Int64Capture {
                 "typed int64 capture requires one Assert of the exact parameter/literal equality and one int32 literal return"
             } else {

@@ -4,12 +4,12 @@
 use super::*;
 use super::super::{PublicationEffect, TraceFrame};
 use crate::ast::BinOp;
-use crate::builtins::typed_result::{CompletionSubscription, RootThread};
+use crate::builtins::typed_result::{CompletionSubscription, ResultWidth, RootThread};
 
 use crate::ir::{
     CheckedScalarContinuation, CheckedScalarShape, Integer, ScalarContinuationBinding,
     ScalarContinuationCondition, ScalarContinuationExit, ScalarContinuationExpr,
-    ScalarContinuationOp, ScalarContinuationRegion,
+    ScalarContinuationOp, ScalarContinuationRegion, TypedTaskCapture, stock_wide,
 };
 use crate::scheduler::OwnedScheduler;
 use crate::types::IntTy;
@@ -92,22 +92,79 @@ fn run_region(region: &ScalarContinuationRegion, slots: &mut Slots) -> Option<i3
     }
 }
 
+enum Shape {
+    Int32(CheckedScalarShape),
+    Int64(stock_wide::Shape),
+}
+
+impl Shape {
+    fn live_mask(&self) -> u16 {
+        match self { Self::Int32(shape) => shape.live_mask(), Self::Int64(shape) => shape.live_mask() }
+    }
+    fn width(&self) -> ResultWidth {
+        match self { Self::Int32(_) => ResultWidth::I32, Self::Int64(_) => ResultWidth::I64 }
+    }
+}
+
+enum Proof<'p> {
+    Int32(CheckedScalarContinuation<'p>),
+    Int64(stock_wide::Proof<'p>),
+}
+
+impl<'p> Proof<'p> {
+    fn checked(project: &'p CheckedProject, entry: &'p FnDef) -> Option<Self> {
+        if let Some(proof) = CheckedScalarContinuation::checked(project, entry) {
+            Some(Self::Int32(proof))
+        } else {
+            stock_wide::checked(project, entry).map(Self::Int64)
+        }
+    }
+    fn into_shape(self) -> Shape {
+        match self {
+            Self::Int32(proof) => Shape::Int32(proof.into_shape()),
+            Self::Int64(proof) => Shape::Int64(proof.shape),
+        }
+    }
+    fn matches(&self, shape: &Shape) -> bool {
+        match (self, shape) {
+            (Self::Int32(proof), Shape::Int32(shape)) => proof.shape() == shape,
+            (Self::Int64(proof), Shape::Int64(shape)) => &proof.shape == shape,
+            _ => false,
+        }
+    }
+    fn handoff(&self) -> &crate::ir::CheckedTypedHandoff<'p> {
+        match self { Self::Int32(p) => p.handoff(), Self::Int64(p) => &p.handoff }
+    }
+    fn launch_expr(&self) -> &'p crate::ast::Expr {
+        match self { Self::Int32(p) => p.launch_expr(), Self::Int64(p) => p.launch }
+    }
+    fn await_expr(&self) -> &'p crate::ast::Expr {
+        match self { Self::Int32(p) => p.await_expr(), Self::Int64(p) => p.wait }
+    }
+    fn capture(&self) -> TypedTaskCapture {
+        match self { Self::Int32(p) => p.capture(), Self::Int64(p) => p.capture }
+    }
+    fn prefix(&self) -> &[ScalarContinuationBinding] {
+        match self { Self::Int32(p) => p.shape().prefix(), Self::Int64(p) => p.shape.prefix() }
+    }
+}
+
 pub(super) struct Plan {
     original: Weak<CheckedProject>,
-    shape: CheckedScalarShape,
+    shape: Shape,
 }
 
 impl Plan {
     pub(super) fn prove(project: &Arc<CheckedProject>) -> Option<Self> {
         let entry = project.functions.get(&project.main_key()?)?;
-        let proof = CheckedScalarContinuation::checked(project, entry)?;
+        let proof = Proof::checked(project, entry)?;
         Some(Self { original: Arc::downgrade(project), shape: proof.into_shape() })
     }
 
-    fn rebind<'p>(&self, project: &'p Arc<CheckedProject>, entry: &'p FnDef) -> Option<CheckedScalarContinuation<'p>> {
+    fn rebind<'p>(&self, project: &'p Arc<CheckedProject>, entry: &'p FnDef) -> Option<Proof<'p>> {
         if !Arc::ptr_eq(&self.original.upgrade()?, project) { return None; }
-        let proof = CheckedScalarContinuation::checked(project, entry)?;
-        (proof.shape() == &self.shape).then_some(proof)
+        let proof = Proof::checked(project, entry)?;
+        proof.matches(&self.shape).then_some(proof)
     }
 }
 
@@ -128,11 +185,23 @@ impl Frame {
         let wait_span = plan.rebind(active, entry).ok_or_else(state)?.await_expr().span;
         // No VM call frame, only the exact live scalar slots. The stock
         // process root, not a scheduler worker, synchronously waits.
-        let observed = result.wait_on_root(ROOT_ERROR_GRACE)
-            .map_err(|code| failure(entry, wait_span, code))?;
-        let proof = plan.rebind(active, entry).ok_or_else(state)?;
-        live.put(proof.shape().result_slot(), observed).ok_or_else(state)?;
-        run_region(proof.shape().suffix(), &mut live).ok_or_else(state)
+        let diagnose = |code| failure(entry, wait_span, code);
+        match plan.shape.width() {
+            ResultWidth::I32 => {
+                let observed = result.wait_on_root(ROOT_ERROR_GRACE).map_err(diagnose)?;
+                let Some(Proof::Int32(proof)) = plan.rebind(active, entry) else { return Err(state()); };
+                live.put(proof.shape().result_slot(), observed).ok_or_else(state)?;
+                run_region(proof.shape().suffix(), &mut live).ok_or_else(state)
+            }
+            ResultWidth::I64 => {
+                // Only a genuine retired I64 payload reaches the typed
+                // equality terminal. No failure or cancelled result is
+                // represented by false, zero or an alternate resume edge.
+                let observed = result.wait_on_root_int64(ROOT_ERROR_GRACE).map_err(diagnose)?;
+                let Some(Proof::Int64(proof)) = plan.rebind(active, entry) else { return Err(state()); };
+                run_region(proof.shape.select(observed), &mut live).ok_or_else(state)
+            }
+        }
     }
 }
 
@@ -161,9 +230,9 @@ pub(super) fn run(
     // All prefix operations are pure, bounded and total. Stage them before
     // admission; no discarded branch or released VM has an observable effect.
     let mut live = Slots([None; MAX_SLOTS]);
-    live.execute_bindings(proof.shape().prefix())
+    live.execute_bindings(proof.prefix())
         .ok_or_else(|| diagnose(failure(entry, proof.launch_expr().span, "E_TYPED_TASK_STATE")))?;
-    live.retain(proof.shape().live_mask());
+    live.retain(plan.shape.live_mask());
     vm.publication_phase = PublicationPhase::OneShotMain;
     vm.require_committed_effect(PublicationEffect::Worker, entry.module, proof.launch_expr().span)
         .map_err(diagnose)?;
@@ -184,11 +253,12 @@ pub(super) fn run(
 
     let mut pool = SchedulerBinding::Owned(OwnedScheduler::new(1, fs_grants));
     let queue = pool.queue();
-    let outcome = queue.submit_typed(
+    let width = plan.shape.width();
+    let outcome = queue.submit_typed_width(
         project.clone(), proof.handoff().worker().module, proof.handoff().worker().name.clone(),
-        proof.capture(), physical_root, reservation,
+        proof.capture(), physical_root, width, reservation,
     ).ok_or_else(|| failure(entry, proof.launch_expr().span, "E_TYPED_TASK_ADMISSION"))
-        .and_then(|observe| observe.subscribe(queue.identity())
+        .and_then(|observe| observe.subscribe_width(queue.identity(), width)
             .map_err(|code| failure(entry, proof.await_expr().span, code)))
         .and_then(|result| Frame { program: project.clone(), plan, live, result }
             .wait_resume(project, entry));
@@ -306,6 +376,9 @@ mod tests {
         let result_min = ("int64", "-9223372036854775808", "int64", "n");
         let check_above_f64 = "let observed: int64 = await ticket; Assert(observed == 9007199254740993); Assert(observed != 9007199254740992); return carried;";
         let check_max = "let observed: int64 = await ticket; Assert(observed == 9223372036854775807); return carried;";
+        let split_wide = "let observed: int64 = await ticket; if (observed == 9007199254740993) { return carried + 40; } else { return carried + 70; }";
+        let split_min = "let observed: int64 = await ticket; if (observed == -9223372036854775808) { return carried + 80; } else { return carried; }";
+        let other_wide_result = ("int64", "9007199254740992", "int64", "n");
         let check_min = "let observed: int64 = await ticket; Assert(observed == -9223372036854775808); return carried;";
         let compare_exact = "Assert(n == 9007199254740993);";
         for (name, binding, check, tail, live_count, expected, (width, capture, result_type, returned)) in [
@@ -318,6 +391,10 @@ mod tests {
             ("result_above_f64", "let", "", check_above_f64, 0, Ok(1), result_above_f64),
             ("result_max", "let", "", check_max, 0, Ok(1), result_max),
             ("result_min", "let", "", check_min, 0, Ok(1), result_min),
+            ("split_wide", "let", "", split_wide, 1, Ok(41), result_above_f64),
+            ("split_wide_other", "let", "", split_wide, 1, Ok(71), other_wide_result),
+            ("split_min", "let", "", split_min, 1, Ok(81), result_min),
+            ("split_wide_failed", "let", "Assert(false);", split_wide, 1, Err("E_TYPED_TASK_FAILED"), result_above_f64),
         ] {
             let path = root.join(format!("{name}.wang"));
             let source = format!(r#"
@@ -342,7 +419,7 @@ mod tests {
             drop(file);
             assert!(fs::read_dir(&root).unwrap().next().is_none(), "owned fixture residue");
             let proof = Plan::prove(&original);
-            assert_eq!(proof.as_ref().map(|plan| plan.shape.live_slots().count()).unwrap_or(0), live_count);
+            assert_eq!(proof.as_ref().map(|plan| plan.shape.live_mask().count_ones() as usize).unwrap_or(0), live_count);
             if let Some(plan) = proof {
                 let cloned = Arc::new((*original).clone());
                 let other = cloned.functions.get(&cloned.main_key().unwrap()).unwrap();
