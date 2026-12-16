@@ -1,4 +1,4 @@
-//! Link the existing authored Float64 text fixture without starting a PE.
+//! Link exact authored Float64 text fixtures without starting a PE.
 
 use super::{
     dynamic_pow_link_test::bounded_artifact, embedded_asset, RUNTIME_LOG_PREFIX,
@@ -18,6 +18,28 @@ const PARSER: &str = "wang_str_to_f64";
 #[test]
 #[ignore = "links the authored Float64 text program in owned Win64 scratch; does not run it"]
 fn checked_float64_text_literals_link_one_ordinary_win64_image() {
+    link_float64_text(SOURCE, "linked-float64-text-v1");
+}
+
+#[test]
+#[ignore = "links the authored suffix refusal in owned Win64 scratch; does not run it"]
+fn checked_float64_text_suffix_refusal_links_one_ordinary_win64_image() {
+    link_float64_text(
+        include_str!("../../../../tests/fixtures/checked-float64-text-reject-suffix.wang"),
+        "linked-float64-text-reject-suffix-v1",
+    );
+}
+
+#[test]
+#[ignore = "links the authored exponent refusal in owned Win64 scratch; does not run it"]
+fn checked_float64_text_exponent_refusal_links_one_ordinary_win64_image() {
+    link_float64_text(
+        include_str!("../../../../tests/fixtures/checked-float64-text-reject-exponent.wang"),
+        "linked-float64-text-reject-exponent-v1",
+    );
+}
+
+fn link_float64_text(source: &str, leaf: &str) {
     assert!(env::var_os("WANG_AOT_CC").is_none(), "expected the in-tree linker");
     let parent = PathBuf::from(env::var_os("WANG_TEST_FLOAT64_TEXT_LINK_DIR").unwrap());
     let meta = fs::symlink_metadata(&parent).unwrap();
@@ -58,9 +80,9 @@ fn checked_float64_text_literals_link_one_ordinary_win64_image() {
     })
     .collect::<Vec<_>>();
 
-    let dir = parent.canonicalize().unwrap().join("linked-float64-text-v1");
+    let dir = parent.canonicalize().unwrap().join(leaf);
     fs::create_dir(&dir).unwrap();
-    let build = crate::tests::in_memory_build(SOURCE);
+    let build = crate::tests::in_memory_build(source);
     let linked = crate::build_bin_with_plan(&build, Some(&dir), false, None, false).unwrap();
     assert_eq!(linked.target, "x86_64-pc-windows-msvc");
     assert!(linked.pe_runtime.is_some(), "expected an ordinary self-linked image");
@@ -107,7 +129,7 @@ fn checked_float64_text_literals_link_one_ordinary_win64_image() {
 
     println!(
         "float64-text-win64-link/1 source={:x} obj={:x} pe={:x} runtime={}",
-        Sha256::digest(SOURCE.as_bytes()),
+        Sha256::digest(source.as_bytes()),
         Sha256::digest(&coff),
         Sha256::digest(&pe),
         runtime_pins.join(",")
