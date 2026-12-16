@@ -102,6 +102,27 @@ impl Binding {
     pub(crate) fn sequence(&self) -> std::num::NonZeroU64 { self.sequence }
 }
 
+/// The expected pin is explicitly retained by the provisioned host, never
+/// inferred from an absent slot, a default path or user-provided archives.
+pub(crate) fn reopen(
+    lease: &mut impl Lease,
+    authority: Authority<'_>,
+    expected_record_sha256: [u8; 32],
+) -> Result<(Binding, Vec<u8>), PrepareError> {
+    let Slot::Enrolled(bytes) = lease.slot().map_err(|_| PrepareError::Unavailable)? else {
+        return Err(PrepareError::StalePrior);
+    };
+    let actual: [u8; 32] = Sha256::digest(bytes).into();
+    if actual != expected_record_sha256 { return Err(PrepareError::StalePrior); }
+    let selector = bytes[80..].try_into().expect("fixed-width record");
+    let wire = lease.wire(selector, max_wire(authority)).map_err(|_| PrepareError::Unavailable)?;
+    let prior = authority.recover(
+        Enrollment::Enrolled { expected_record_sha256 }, Some(&bytes), Some(&wire),
+    ).map_err(PrepareError::Refused)?;
+    let binding = prior.active.as_ref().map(Binding::from_record).ok_or(PrepareError::StalePrior)?;
+    Ok((binding, wire))
+}
+
 #[must_use]
 pub(crate) struct Prepared<'lease, 'policy, 'wire, L: Lease> {
     lease: &'lease mut L,

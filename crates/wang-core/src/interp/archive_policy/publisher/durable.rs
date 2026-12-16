@@ -1,5 +1,5 @@
-//! Private idle assembly, deliberately without first-install or cold-reopen.
-//! No stock app/CLI or file path can construct its provider or warm custody.
+//! Private strict cold/reopen and idle assembly. No stock app/CLI or file
+//! path can construct its provider or trusted sole-owner custody.
 #![allow(dead_code)]
 
 use super::*;
@@ -36,9 +36,8 @@ enum Failure {
     Vm(LoadFailure),
 }
 
-/// Only a future verified cold/reopen path may create the warm tuple. It
-/// must derive live VM, binding and policy from the same admitted store wire
-/// before making the owner available. Never wrap an ordinary or ordered VM.
+/// Created only by strict first install or explicit enrolled reopen, with
+/// VM, binding and policy from the same exact admitted wire.
 struct DurableIdle<'a, H: Host, F: OwnerFence> {
     vm: Vm<H>,
     protection: Protection<'a>,
@@ -52,6 +51,64 @@ fn release(binding: &Binding) -> Release {
 
 fn exact_checked(candidate: &CheckedApp, binding: &Binding) -> bool {
     candidate.image == binding.inner() && candidate.release_sequence == binding.sequence().get()
+}
+
+/// Only the provisioned host may select this mode or issue either pin.
+/// A bootstrap pin must bind the exact wire offered at this explicit first
+/// install. Reopen names no external wire and never falls back to Fresh.
+enum TrustedStart<'wire> {
+    Fresh { wire: &'wire [u8], expected_wire_sha256: [u8; 32] },
+    Enrolled { expected_record_sha256: [u8; 32] },
+}
+
+impl<'a, H: Host, F: OwnerFence> DurableIdle<'a, H, F> {
+    fn start(
+        host: H,
+        protection: Protection<'a>,
+        mut fence: F,
+        trusted: TrustedStart<'_>,
+    ) -> Result<Self, Failure> {
+        let mut transaction = fence.begin().map_err(|_| Failure::Unavailable)?;
+        let mut vm = Vm::new(host);
+        let authority = protection.activation_authority();
+        let active = match trusted {
+            TrustedStart::Fresh { wire, expected_wire_sha256 } => {
+                // Authenticate and bound the wire before hashing; offline
+                // startup names must not select the publisher or audience.
+                let checked = protection.with_checked(wire, |checked, _| Ok(checked)).map_err(Failure::Offer)?;
+                let actual: [u8; 32] = Sha256::digest(wire).into();
+                if actual != expected_wire_sha256 { return Err(Failure::Identity); }
+                let proposed = store::prepare(&mut transaction, authority, &store::Slot::Fresh, wire)
+                    .map_err(|_| Failure::Unavailable)?;
+                let binding = proposed.candidate_binding();
+                if proposed.prior_binding().is_some() || !exact_checked(&checked, &binding) {
+                    return Err(Failure::Identity);
+                }
+                vm.activate_checked_cold(release(&binding), checked.program, checked.ceiling, || {
+                    match proposed.commit() {
+                        Outcome::Committed => VmOutcome::Committed,
+                        Outcome::NotCommitted => VmOutcome::NotCommitted,
+                        Outcome::Indeterminate => VmOutcome::Indeterminate,
+                    }
+                }).map_err(Failure::Vm)?;
+                binding
+            }
+            TrustedStart::Enrolled { expected_record_sha256 } => {
+                let (binding, wire) = store::reopen(&mut transaction, authority, expected_record_sha256)
+                    .map_err(|_| Failure::Unavailable)?;
+                let checked = protection.with_checked(&wire, |checked, _| Ok(checked)).map_err(Failure::Offer)?;
+                if !exact_checked(&checked, &binding) { return Err(Failure::Identity); }
+                // Sole owner plus this SAME held transaction keep the
+                // authenticated record stable through strict initialization.
+                // Reopen observes prior authority; it never stages or writes.
+                vm.activate_checked_cold(release(&binding), checked.program, checked.ceiling,
+                    || VmOutcome::Committed).map_err(Failure::Vm)?;
+                binding
+            }
+        };
+        drop(transaction);
+        Ok(Self { vm, protection, active, fence })
+    }
 }
 
 impl<H: Host, F: OwnerFence> DurableIdle<'_, H, F> {
@@ -123,10 +180,11 @@ mod tests {
         leased: bool,
         writes: usize,
         change: Change,
+        unreadable: bool,
     }
 
     #[derive(Clone, Copy)]
-    enum Change { Reject, CommitLostAck }
+    enum Change { Reject, CommitLostAck, CommitButUnreadable }
 
     struct TestFence(Rc<RefCell<State>>);
     struct TestTransaction(Rc<RefCell<State>>);
@@ -143,7 +201,10 @@ mod tests {
         }
     }
     impl Lease for TestTransaction {
-        fn slot(&mut self) -> Result<Slot, Unavailable> { Ok(self.0.borrow().slot.clone()) }
+        fn slot(&mut self) -> Result<Slot, Unavailable> {
+            let state = self.0.borrow();
+            if state.unreadable { Err(Unavailable) } else { Ok(state.slot.clone()) }
+        }
         fn wire(&mut self, digest: &[u8; 32], max: usize) -> Result<Vec<u8>, Unavailable> {
             self.0.borrow().wires.get(digest).filter(|wire| wire.len() <= max).cloned().ok_or(Unavailable)
         }
@@ -156,7 +217,11 @@ mod tests {
             let mut state = self.0.borrow_mut();
             if &state.slot != expected { return Err(Unavailable); }
             state.writes += 1;
-            if matches!(state.change, Change::CommitLostAck) { state.slot = next.clone(); }
+            match state.change {
+                Change::Reject => {},
+                Change::CommitLostAck | Change::CommitButUnreadable => state.slot = next.clone(),
+            }
+            if matches!(state.change, Change::CommitButUnreadable) { state.unreadable = true; }
             Err(Unavailable)
         }
     }
@@ -206,7 +271,8 @@ mod tests {
             fn init() -> int { Io.Println("published"); return 4; }
             let staged: int = init(); fn main() {}"#);
         let state = Rc::new(RefCell::new(State {
-            slot: Slot::Fresh, wires: BTreeMap::new(), leased: false, writes: 0, change: Change::CommitLostAck,
+            slot: Slot::Fresh, wires: BTreeMap::new(), leased: false, writes: 0,
+            change: Change::CommitLostAck, unreadable: false,
         }));
         let mut fence = TestFence(Rc::clone(&state));
         // Quiet, in-memory seeded incumbent only. Not a durable cold path.
@@ -257,4 +323,88 @@ mod tests {
         assert!(owner.active.slot() == state.borrow().slot);
         assert_eq!(state.borrow().writes, 4);
     }
+
+    #[test]
+    fn strict_fresh_and_exact_enrolled_start_never_fallback_or_publish_early() {
+        let key = Ed25519KeyPair::from_seed_unchecked(&[58; 32]).unwrap();
+        let public: [u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let protection = || Protection {
+            transport: SnapshotTransport::Signed(
+                PublisherPolicy::new(public, "game", "stable", ArchiveTarget::App).unwrap(),
+            ),
+            host_capabilities: BTreeSet::from(["Io".to_owned()]),
+        };
+        let state = Rc::new(RefCell::new(State {
+            slot: Slot::Fresh, wires: BTreeMap::new(), leased: false, writes: 0,
+            change: Change::CommitLostAck, unreadable: false,
+        }));
+        let allowed = signed(&key, 41, &package("hot var visits: int = 7; fn main() {}"));
+        let withheld = signed(&key, 41, &package(r#"
+            fn init() -> int { Io.Println("must not escape cold initialization"); return 1; }
+            let side_effect: int = init(); fn main() {}"#));
+        let open = |wire: &[u8], pin| DurableIdle::start(
+            HostWitness(Rc::clone(&state)), protection(), TestFence(Rc::clone(&state)),
+            TrustedStart::Fresh { wire, expected_wire_sha256: pin },
+        );
+        let zero = [0; 32];
+        assert!(matches!(open(&allowed, zero), Err(Failure::Identity)));
+        let Err(Failure::Vm(LoadFailure::Initialization(diags))) =
+            open(&withheld, Sha256::digest(&withheld).into())
+            else { panic!("cold console must fail in the protected initializer") };
+        assert_eq!(diags[0].code.as_deref(), Some("E_PROTECTED_ACTIVATION_EFFECT"));
+        assert!(state.borrow().slot == Slot::Fresh);
+        assert!(state.borrow().wires.is_empty());
+        assert_eq!(state.borrow().writes, 0);
+
+        state.borrow_mut().change = Change::Reject;
+        let allowed_pin = Sha256::digest(&allowed).into();
+        assert!(matches!(open(&allowed, allowed_pin), Err(Failure::Vm(_))));
+        assert!(state.borrow().slot == Slot::Fresh);
+        assert_eq!(state.borrow().writes, 1);
+
+        state.borrow_mut().change = Change::CommitLostAck;
+        let owner = open(&allowed, allowed_pin).unwrap();
+        assert_eq!(owner.vm.protected_sequence, Some(owner.active.sequence()));
+        assert_eq!(owner.vm.installed_archive_image, Some(owner.active.inner()));
+        assert_eq!(owner.active.sequence().get(), 41);
+        let Slot::Enrolled(record) = owner.active.slot() else { panic!("not enrolled") };
+        let record_pin = Sha256::digest(record).into();
+        drop(owner);
+
+        let reopen = |pin| DurableIdle::start(
+            HostWitness(Rc::clone(&state)), protection(), TestFence(Rc::clone(&state)),
+            TrustedStart::Enrolled { expected_record_sha256: pin },
+        );
+        assert!(matches!(reopen(zero), Err(Failure::Unavailable)));
+        let stable = reopen(record_pin).unwrap();
+        assert_eq!(stable.active.sequence().get(), 41);
+        assert_eq!(stable.vm.protected_sequence, Some(stable.active.sequence()));
+        assert!(stable.active.slot() == state.borrow().slot);
+        drop(stable);
+        assert!(matches!(open(&allowed, allowed_pin), Err(Failure::Unavailable)));
+        assert_eq!(state.borrow().writes, 2);
+
+        let stored_wire: [u8; 32] = Sha256::digest(&allowed).into();
+        state.borrow_mut().wires.get_mut(&stored_wire).unwrap()[0] ^= 1;
+        assert!(matches!(reopen(record_pin), Err(Failure::Unavailable)));
+        assert_eq!(state.borrow().writes, 2);
+        assert!(state.borrow().slot == Slot::Enrolled(record));
+
+        let uncertain = Rc::new(RefCell::new(State {
+            slot: Slot::Fresh, wires: BTreeMap::new(), leased: false, writes: 0,
+            change: Change::CommitButUnreadable, unreadable: false,
+        }));
+        let boot_uncertain = || DurableIdle::start(
+            HostWitness(Rc::clone(&uncertain)), protection(), TestFence(Rc::clone(&uncertain)),
+            TrustedStart::Fresh { wire: &allowed, expected_wire_sha256: allowed_pin },
+        );
+        let Err(Failure::Vm(LoadFailure::Initialization(diags))) = boot_uncertain()
+            else { panic!("ambiguous first CAS must return no owner") };
+        assert_eq!(diags[0].code.as_deref(), Some("E_PROTECTED_ACTIVATION_UNKNOWN"));
+        assert!(!uncertain.borrow().leased);
+        assert_eq!(uncertain.borrow().writes, 1);
+        assert!(matches!(boot_uncertain(), Err(Failure::Unavailable)));
+        assert_eq!(uncertain.borrow().writes, 1);
+    }
+
 }

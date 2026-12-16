@@ -40,6 +40,45 @@ fn certify<H: Host>(commit: impl FnOnce() -> Outcome) -> Result<(), (Diagnostic,
 }
 
 impl<H: Host> Vm<H> {
+    /// Start a completely fresh checked App and publish its authenticated
+    /// identity only after strict (no console, builtin or host effect) global
+    /// initialization and either confirmed first commit or authenticated reopen.
+    pub(super) fn activate_checked_cold(
+        &mut self,
+        candidate: Release,
+        project: Arc<CheckedProject>,
+        ceiling: BTreeSet<String>,
+        certify_start: impl FnOnce() -> Outcome,
+    ) -> Result<(), LoadFailure> {
+        if self.activation_gate.get() != Gate::Idle || self.project.is_some()
+            || self.installed_archive_image.is_some() || self.protected_sequence.is_some()
+            || self.publication_phase != PublicationPhase::Idle || self.call_depth != 0
+            || self.scheduler.is_some() || self.in_worker || self.owned_archive_stop.is_some()
+            || self.analysis.is_some() || self.profiler.is_some() || !self.mocks.is_empty()
+            || self.current_task.is_some() || self.fallible_task || self.cancel_flag.is_some()
+            || self.protected_release_order.is_some()
+            || Arc::strong_count(&self.reload_slot) != 1 || Arc::weak_count(&self.reload_slot) != 0
+            || !self.reload_slot.try_lock().is_ok_and(|pending| pending.is_none())
+        {
+            return Err(LoadFailure::Preflight(vec![Diagnostic::error_code(None, Span::default(),
+                "E_PROTECTED_ACTIVATION_OWNER", "protected startup requires a fresh exclusive idle owner")]));
+        }
+        Self::run_entry(&project).map_err(|diag| LoadFailure::Preflight(vec![diag]))?;
+        self.activation_gate.set(Gate::Evaluating);
+        let result = self.load_staged_before_publish(
+            project, false, ReloadPolicy::Archive(Some(ceiling)),
+            PublicationPhase::OwnedArchiveInitialization, Some(candidate.image),
+            Some(candidate.sequence), || certify::<H>(certify_start), || {},
+        );
+        if !self.activation_quarantined() {
+            self.activation_gate.set(Gate::Idle);
+        }
+        if result.is_ok() {
+            self.owned_archive_cold_installed = true;
+        }
+        result
+    }
+
     /// One exclusive, idle VM with no scheduler or callbacks in flight.
     /// The future protected owner must serialize this with checked offer,
     /// caller authority, and metadata. No source-watch/public load uses it.
