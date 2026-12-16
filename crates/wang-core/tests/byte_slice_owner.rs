@@ -123,6 +123,7 @@ fn snapshot_result_does_not_gain_read_window_or_growth_authority() {
     }
 }
 
+#[test]
 fn slice_fixture_reaches_both_checked_windows_and_mutates_only_the_detached_copy() {
     let project = check(include_str!("../../../tests/fixtures/detached-slice-write-window.wang")).unwrap();
     assert!(ownership::check(&project).is_empty());
