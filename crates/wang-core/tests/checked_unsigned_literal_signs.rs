@@ -95,3 +95,33 @@ fn main() {}
             "{source}: {errors:?}");
     }
 }
+
+#[test]
+fn concrete_float_peer_supplies_context_without_admitting_integer_overflow() {
+    let source = r#"
+fn float_right(x: float64) -> bool { return x == -(-9223372036854775808); }
+fn float_left(x: float64) -> bool { return -(-9223372036854775808) == x; }
+fn float_narrow(x: float32) -> bool { return -(-9223372036854775808) <= x; }
+fn main() {}
+"#;
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    for name in ["float_right", "float_left", "float_narrow"] {
+        for (number, expected) in [(9223372036854775808.0, true), (0.0, false)] {
+            assert!(matches!(vm.run_function(0, name, vec![Value::Float(number)]).unwrap(),
+                Value::Bool(value) if value == expected), "{name}");
+        }
+    }
+
+    for source in [
+        "fn bad(x: int64) -> bool { return -(-9223372036854775808) == x; }",
+        "fn bad(x: int64) -> bool { return x == -(-9223372036854775808); }",
+        "fn bad() { let x = -(-9223372036854775808); }",
+        "fn bad() -> int64 { return -(-9223372036854775808); }",
+    ] {
+        let errors = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap_err();
+        assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_INT_LITERAL_RANGE")),
+            "{source}: {errors:?}");
+    }
+}
