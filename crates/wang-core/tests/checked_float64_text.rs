@@ -13,7 +13,8 @@ fn ordinary_float64_text_keeps_unicode_trim_sign_and_effect_order() {
             "true\ntrue\ntrue\n10\ntrue\n20\ntrue\n30\ntrue\n",
             "40\ntrue\n50\ntrue\n60\ntrue\n70\ntrue\n",
             "80\ntrue\n90\ntrue\n100\ntrue\n110\ntrue\n",
-            "120\ntrue\n130\ntrue\n140\ntrue\n150\ntrue\n"
+            "120\ntrue\n130\ntrue\n140\ntrue\n150\ntrue\n",
+            "160\ntrue\n170\ntrue\n180\ntrue\n190\ntrue\n200\ntrue\n210\ntrue\n"
         )
     );
 }

@@ -2664,16 +2664,17 @@ static int64_t t_decimal_signed(int64_t h, int narrow) {
 int64_t wang_str_to_i32(int64_t h) { return t_decimal_signed(h, 1); }
 int64_t wang_str_to_i64(int64_t h) { return t_decimal_signed(h, 0); }
 
-/* A bounded normal binary64 lane for fully checked scientific decimals.
+/* A bounded normal binary64 lane for fully checked decimal tokens.
  * Compute from the integer significand, not the already rounded fallback.
+ * A plain token has no exponent suffix and uses an implicit exponent zero.
  * Other inputs retain the old conversion, including its error policy. */
-static int t_f64_scientific_exact(const char *text, int64_t begin,
-                                  int64_t exponent_at, int64_t end, double *out) {
+static int t_f64_decimal_exact(const char *text, int64_t begin,
+                               int64_t significand_end, int64_t end, double *out) {
     const uint64_t exact_limit = 1ULL << 53;
     const uint64_t shift_limit = 15;
     uint64_t significand = 0, frac_digits = 0;
     int saw_digit = 0, after_dot = 0;
-    for (int64_t i = begin; i < exponent_at; ++i) {
+    for (int64_t i = begin; i < significand_end; ++i) {
         const char c = text[i];
         if (c == '.' && !after_dot) {
             after_dot = 1;
@@ -2688,27 +2689,29 @@ static int t_f64_scientific_exact(const char *text, int64_t begin,
     }
     if (!saw_digit) return 0;
 
-    int64_t i = exponent_at + 1;
-    int exponent_negative = 0;
-    if (i < end && (text[i] == '-' || text[i] == '+')) {
-        exponent_negative = text[i] == '-';
-        ++i;
-    }
-    if (i == end) return 0;
     uint64_t exponent = 0;
-    // A positive explicit exponent can cancel the fractional digit count.
-    // frac_digits is bounded by the length of the signed-index input range.
-    const uint64_t exponent_limit = frac_digits + shift_limit;
+    int exponent_negative = 0;
     int exponent_fits = 1;
-    for (; i < end; ++i) {
-        const char c = text[i];
-        if (c < '0' || c > '9') return 0;
-        const uint64_t digit = (uint64_t)(c - '0');
-        if (exponent_fits) {
-            if (exponent > (exponent_limit - digit) / 10)
-                exponent_fits = 0;
-            else
-                exponent = exponent * 10 + digit;
+    if (significand_end < end) {
+        int64_t i = significand_end + 1;
+        if (i < end && (text[i] == '-' || text[i] == '+')) {
+            exponent_negative = text[i] == '-';
+            ++i;
+        }
+        if (i == end) return 0;
+        // A positive explicit exponent can cancel the fractional digit count.
+        // frac_digits is bounded by the length of the signed-index input range.
+        const uint64_t exponent_limit = frac_digits + shift_limit;
+        for (; i < end; ++i) {
+            const char c = text[i];
+            if (c < '0' || c > '9') return 0;
+            const uint64_t digit = (uint64_t)(c - '0');
+            if (exponent_fits) {
+                if (exponent > (exponent_limit - digit) / 10)
+                    exponent_fits = 0;
+                else
+                    exponent = exponent * 10 + digit;
+            }
         }
     }
     if (!significand) {
@@ -2814,12 +2817,12 @@ double wang_str_to_f64(int64_t h) {
         const int64_t digits_begin = j;
         while (j < len && s->data[j] >= '0' && s->data[j] <= '9') ++j;
         if (j == digits_begin || j != len) return t_f64_text_failure();
+    }
 
-        // A valid token outside the numeric envelope still follows the old
-        // decimal fallback. Do not turn a magnitude decision into syntax.
-        if (t_f64_scientific_exact(s->data, begin, i, len, &v)) {
-            return neg ? -v : v;
-        }
+    // Only after the entire token is known valid. Outside the numeric
+    // envelope, retain the old decimal fallback instead of refusing syntax.
+    if (t_f64_decimal_exact(s->data, begin, i, len, &v)) {
+        return neg ? -v : v;
     }
     v = whole + frac;
     return neg ? -v : v;
