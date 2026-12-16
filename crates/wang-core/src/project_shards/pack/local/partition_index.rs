@@ -1,17 +1,17 @@
-//! Explicit initial partition index enrollment and exact local reopen.
+//! Explicit partition index enrollment, revision publication and exact local reopen.
 //! Nothing here infers an active snapshot or verifies child payload.
 use super::{
-    file_options, identify, invalid, HeldDir, LocalPackStore, CATALOG, FILE_SHARE_READ,
+    file_options, identify, invalid, HeldDir, Identity, LocalPackStore, CATALOG, FILE_SHARE_READ,
     product::{canonical_root_argument, contains_physical, exact_hex, open_source, source_key,
         verify_persisted_child_root},
 };
 use crate::project_shards::pack::{
     encode_resource_partition_index, EncodedResourcePartitionIndex, ResourcePartition,
-    ResourcePartitionIndex, MAX_PARTITION_INDEX_BYTES, MAX_RESOURCE_PARTITIONS,
+    ResourcePartitionId, ResourcePartitionIndex, MAX_PARTITION_INDEX_BYTES, MAX_RESOURCE_PARTITIONS,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{io::{self, Read}, os::windows::fs::MetadataExt, path::Path};
+use std::{fs::File, io::{self, Read}, os::windows::fs::MetadataExt, path::Path};
 
 const SUFFIX: &str = "parts";
 const SPARSE_FILE: u32 = 0x200;
@@ -96,7 +96,9 @@ impl LocalPartitionIndex {
     pub fn sha256(&self) -> [u8; 32] { self.sha256 }
 }
 
-fn read_pinned_from(catalog: &HeldDir, namespace: &str, sha256: [u8; 32]) -> io::Result<LocalPartitionIndex> {
+fn hold_pinned_from(catalog: &HeldDir, namespace: &str, sha256: [u8; 32])
+    -> io::Result<(File, Identity, LocalPartitionIndex)>
+{
     catalog.check()?;
     let path = catalog.path.join(format!("{}.{}", hex::encode(sha256), SUFFIX));
     let file = file_options(FILE_SHARE_READ).read(true).open(&path)?;
@@ -112,7 +114,11 @@ fn read_pinned_from(catalog: &HeldDir, namespace: &str, sha256: [u8; 32]) -> io:
     if identify(&file, false)? != id {
         return Err(invalid("partition index identity changed"));
     }
-    Ok(LocalPartitionIndex { bytes, index, sha256 })
+    Ok((file, id, LocalPartitionIndex { bytes, index, sha256 }))
+}
+
+fn read_pinned_from(catalog: &HeldDir, namespace: &str, sha256: [u8; 32]) -> io::Result<LocalPartitionIndex> {
+    hold_pinned_from(catalog, namespace, sha256).map(|(_, _, index)| index)
 }
 
 /// Open only a caller-pinned index, with no writer, children, scan or lookup
@@ -136,6 +142,7 @@ pub(super) fn open_held_local_partition_index(
     Ok((root, catalog, index))
 }
 
+/// Receipt for an immutable top-index publication, not active selection.
 pub struct ResourcePartitionEnrollment {
     pub index: LocalPartitionIndex,
     /// Exact immutable relative key, never a caller-supplied output path.
@@ -174,6 +181,60 @@ pub fn enroll_local_resource_partition_index(
         return Err(invalid("published partition index readback differs"));
     }
     store.check_receipt_custody()?;
+    Ok(ResourcePartitionEnrollment { index: reopened, key: format!("catalog/{name}"),
+        newly_published_index_bytes: store.files.usage.newly_published_metadata_bytes })
+}
+
+/// Append an explicitly pinned candidate for one partition of an installed
+/// parent. The caller chooses both digests; neither is an active pointer.
+/// Only the selected child's prior/new metadata is opened, never payloads
+/// or a sibling. The parent's read-share-only handle stays live across the
+/// add-only publication. Failure cannot overwrite the parent or candidate;
+/// a just-published leaf can remain unreachable if final readback fails.
+pub fn publish_local_resource_partition_revision(
+    store: &Path, namespace: &str, independent_parent_sha256: [u8; 32],
+    selected_id: ResourcePartitionId, independent_candidate_sha256: [u8; 32],
+    candidate_bytes: &[u8],
+) -> io::Result<ResourcePartitionEnrollment> {
+    let candidate = ResourcePartitionIndex::open(namespace, independent_candidate_sha256, candidate_bytes)?;
+    let mut store = LocalPackStore::open(&canonical_root_argument(store)?)?;
+    let (parent_file, parent_id, parent) =
+        hold_pinned_from(&store.files.catalog, namespace, independent_parent_sha256)?;
+
+    if parent.index().rows().len() != candidate.rows().len() {
+        return Err(invalid("resource partition revision changed the row count"));
+    }
+    let mut selected = None;
+    for (before, after) in parent.index().rows().iter().zip(candidate.rows()) {
+        if before.id == selected_id {
+            if (before.id, before.first, before.last) != (after.id, after.first, after.last) {
+                return Err(invalid("resource partition revision changed the selected interval or ID"));
+            }
+            selected = Some((before, after));
+        } else if before != after {
+            return Err(invalid("resource partition revision changed an unselected row"));
+        }
+    }
+    let (before, after) = selected.ok_or_else(|| invalid("selected resource partition is absent"))?;
+    let previous_child = store.read_reuse_receipt(namespace, before.receipt_sha256)?;
+    parent.index().check_child(before, &previous_child)?;
+    verify_persisted_child_root(&store, &previous_child)?;
+    if before != after {
+        let updated_child = store.read_reuse_receipt(namespace, after.receipt_sha256)?;
+        candidate.check_child(after, &updated_child)?;
+        verify_persisted_child_root(&store, &updated_child)?;
+    }
+
+    store.check_receipt_custody()?;
+    let name = store.files.metadata(candidate_bytes, independent_candidate_sha256, SUFFIX)?;
+    let reopened = read_pinned_from(&store.files.catalog, namespace, independent_candidate_sha256)?;
+    if reopened.bytes() != candidate_bytes {
+        return Err(invalid("published partition revision readback differs"));
+    }
+    store.check_receipt_custody()?;
+    if identify(&parent_file, false)? != parent_id {
+        return Err(invalid("partition revision parent identity changed"));
+    }
     Ok(ResourcePartitionEnrollment { index: reopened, key: format!("catalog/{name}"),
         newly_published_index_bytes: store.files.usage.newly_published_metadata_bytes })
 }
