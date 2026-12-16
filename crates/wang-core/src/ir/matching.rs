@@ -5,10 +5,16 @@ use crate::types::{InlineVariant, Type};
 
 use super::PayloadCase;
 
+#[cfg(test)]
+mod exact_bool_tests;
+
 pub struct MatchPlan<'a> {
     pub subject: &'a Expr,
     arms: &'a [MatchArm],
     resolutions: Option<&'a [Res]>,
+    // Only the checked exact-scalar view may replace a proven final Bool
+    // literal with an unconditional edge. Raw match plans never set this.
+    exact_bool_tail: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +76,7 @@ impl<'a> MatchPlan<'a> {
         let ExprKind::Match { subject, arms } = &expr.kind else {
             return None;
         };
-        Some(Self { subject, arms, resolutions: None })
+        Some(Self { subject, arms, resolutions: None, exact_bool_tail: false })
     }
 
     pub fn checked(expr: &'a Expr, resolutions: &'a [Res]) -> Option<Self> {
@@ -80,9 +86,9 @@ impl<'a> MatchPlan<'a> {
     }
 
     /// A borrowed ordered match with only exact non-owning scalar operands.
-    /// The final unguarded wildcard supplies an unconditional result edge;
-    /// other finite exhaustive shapes do not need a register coverage proof.
-    pub(crate) fn exact_scalar(self, types: &[Type], result: &Type) -> Option<Self> {
+    /// Keep a final unguarded wildcard, or prove the final Bool literal is
+    /// the only subject left after an earlier unguarded complementary literal.
+    pub(crate) fn exact_scalar(mut self, types: &[Type], result: &Type) -> Option<Self> {
         fn scalar(ty: &Type) -> bool {
             matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_))
         }
@@ -90,26 +96,58 @@ impl<'a> MatchPlan<'a> {
         if !scalar(subject) || !scalar(result) || self.arms.is_empty() {
             return None;
         }
+
+        // Always derive the proof from the written arms, never from a
+        // previously specialized view of this plan.
+        self.exact_bool_tail = false;
+        let mut covered = [false; 2];
+        let mut exact_bool_tail = false;
         for (index, arm) in self.arms().enumerate() {
-            match arm.pattern {
-                PatternPlan::Any => {}
-                PatternPlan::Constant(value) if types.get(value.id as usize) == Some(subject) => {}
+            let literal = match arm.pattern {
+                PatternPlan::Any => None,
+                PatternPlan::Constant(value) if types.get(value.id as usize) == Some(subject) => {
+                    match &value.kind {
+                        ExprKind::Bool(value) if subject == &Type::Bool => Some(*value),
+                        _ => None,
+                    }
+                }
                 _ => return None,
-            }
-            if arm.is_fallback() != (index + 1 == self.arms.len())
-                || arm.guard.is_some_and(|guard| types.get(guard.id as usize) != Some(&Type::Bool))
+            };
+            if arm.guard.is_some_and(|guard| types.get(guard.id as usize) != Some(&Type::Bool))
                 || types.get(arm.result.id as usize) != Some(result)
             {
                 return None;
             }
+
+            if index + 1 == self.arms.len() {
+                if !arm.is_fallback() {
+                    let tail = literal?;
+                    if arm.guard.is_some() || covered[usize::from(tail)] || !covered[usize::from(!tail)] {
+                        return None;
+                    }
+                    exact_bool_tail = true;
+                }
+            } else if arm.is_fallback() {
+                return None;
+            } else if arm.guard.is_none() {
+                if let Some(value) = literal {
+                    covered[usize::from(value)] = true;
+                }
+            }
         }
+        self.exact_bool_tail = exact_bool_tail;
         Some(self)
     }
 
     pub fn arms(&self) -> impl Iterator<Item = MatchArmPlan<'a>> {
         let resolutions = self.resolutions;
-        self.arms.iter().map(move |arm| MatchArmPlan {
-            pattern: PatternPlan::lower(&arm.pattern, resolutions),
+        let proven_tail = self.exact_bool_tail.then(|| self.arms.len() - 1);
+        self.arms.iter().enumerate().map(move |(index, arm)| MatchArmPlan {
+            pattern: if proven_tail == Some(index) {
+                PatternPlan::Any
+            } else {
+                PatternPlan::lower(&arm.pattern, resolutions)
+            },
             guard: arm.guard.as_ref(),
             result: &arm.result,
         })

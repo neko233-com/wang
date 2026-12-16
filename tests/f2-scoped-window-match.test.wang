@@ -30,7 +30,7 @@ fn read_boolean(window: memview) -> int32 {
     return match (window.Len() > 0) {
         false if (false) => window.Get(0),
         true => window[0],
-        _ => 0,
+        false => 0,
     };
 }
 

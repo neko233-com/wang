@@ -64,10 +64,6 @@ fn delegate(w: memview) -> int32 { return w.Get(0); }
         ),
         ("match (w[0]) { 68 => 4, _ => outside }", "outside }"),
         (
-            "match (w.Len() > 0) { true => 4, false => 1 }",
-            "match (w.Len() > 0) { true => 4, false => 1 }",
-        ),
-        (
             "match (\"go\") { \"go\" => 4, _ => 1 }",
             "match (\"go\") { \"go\" => 4, _ => 1 }",
         ),
