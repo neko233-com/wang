@@ -500,7 +500,7 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
 }
 
 
-#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod deadline_fixture {
     use super::*;
     use crate::typed_deadline_fixture_emit::{AuthoredCoff, ObjectRole, PRINT};
@@ -576,6 +576,7 @@ mod deadline_fixture {
         Ok(())
     }
 
+    #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
     pub(in crate::linker) fn validate(authored: &AuthoredCoff) -> Result<(), String> {
         validate_role(authored, ObjectRole::Fixture)
     }
@@ -616,7 +617,7 @@ mod deadline_fixture {
                 return Err(format!("deadline runtime did not call authored {name}"));
             }
         }
-        if role != ObjectRole::Fixture {
+        if role.strictly_bound_runtime() {
             // The full FS also contains ordinary entry stubs. Their references
             // cannot substitute for the chosen production startup's own call.
             let startup = unique_definition(runtime, role.symbols().start)?;
@@ -655,18 +656,10 @@ mod deadline_fixture {
         // names elsewhere. Check all three inputs before validating the
         // chosen runtime shape, so a mistyped runtime never hides the
         // foreign-symbol refusal behind a missing production definition.
-        let foreign_roles: &[ObjectRole] = match role {
-            ObjectRole::Production => &[ObjectRole::Fixture, ObjectRole::ExpiryFixture],
-            ObjectRole::ExpiryFixture => &[ObjectRole::Fixture, ObjectRole::Production],
-            ObjectRole::Fixture => &[],
-        };
-        for &other in foreign_roles {
-            let names = other.symbols();
-            for name in [names.pc0, names.pc1, names.start, names.enter, names.submit, names.observe, names.fail] {
-                if [&user, &runtime, &stack].iter().any(|obj| {
-                    obj.symbols.iter().flatten().any(|sym| sym.name == name)
-                }) {
-                    return Err(format!("foreign authored deadline role symbol: {name}"));
+        for object in [&user, &runtime, &stack] {
+            for symbol in object.symbols.iter().flatten() {
+                if role.foreign_namespaces().iter().any(|prefix| symbol.name.starts_with(*prefix)) {
+                    return Err(format!("foreign authored deadline role symbol: {}", symbol.name));
                 }
             }
         }
@@ -682,7 +675,7 @@ mod deadline_fixture {
         {
             return Err("private deadline symbol appeared outside its sole approved object role".into());
         }
-        if role != ObjectRole::Fixture {
+        if role.strictly_bound_runtime() {
             unique_definition(&stack, "_chkstk")?;
             if defined_here(&user, "_chkstk") || defined_here(&runtime, "_chkstk") {
                 return Err("deadline stack companion is not the sole stack owner".into());
@@ -691,13 +684,16 @@ mod deadline_fixture {
         Ok(())
     }
 
+    #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
     pub(in crate::linker) fn link_expiry(
         authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
         stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
     ) -> Result<(crate::PeRuntimeSections, super::super::DeadlineLinkedEvidence), AotError> {
-        link_with_evidence(authored, fs, fs_sha, stack, stack_sha, exe, ObjectRole::ExpiryFixture)
+        link_with_evidence(authored, fs, fs_sha, stack, stack_sha, ObjectRole::ExpiryFixture,
+            |image| write_pe_output(exe, &image, false))
     }
 
+    #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
     pub(in crate::linker) fn link(
         authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
         stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
@@ -822,36 +818,57 @@ mod deadline_fixture {
         Ok(super::super::DeadlineLinkedEvidence { entry, turns, calls })
     }
 
-    // Only the ignored link-only qualification calls this test-gated route.
-    // It neither selects embedded assets nor falls back to either old startup.
+    // Path writers remain test-only; production returns an image buffer to
+    // the external no-replace publisher only after the same joined proof.
+    #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
     pub(in crate::linker) fn link_production(
         authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
         stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
     ) -> Result<(crate::PeRuntimeSections, super::super::DeadlineLinkedEvidence), AotError> {
-        link_with_evidence(authored, fs, fs_sha, stack, stack_sha, exe, ObjectRole::Production)
+        link_with_evidence(authored, fs, fs_sha, stack, stack_sha, ObjectRole::Production,
+            |image| write_pe_output(exe, &image, true))
+    }
+
+    #[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(in crate::linker) fn link_production_bytes(
+        authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
+        stack: &[u8], stack_sha: &[u8; 32],
+    ) -> Result<(Vec<u8>, crate::PeRuntimeSections, super::super::DeadlineLinkedEvidence), AotError> {
+        let mut pe = None;
+        let (stats, evidence) = link_with_evidence(
+            authored, fs, fs_sha, stack, stack_sha, ObjectRole::Production,
+            |image| { pe = Some(image); Ok(()) },
+        )?;
+        let pe = pe.ok_or_else(|| AotError::linker_internal("missing joined deadline PE image"))?;
+        Ok((pe, stats, evidence))
     }
 
     fn link_with_evidence(
         authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
-        stack: &[u8], stack_sha: &[u8; 32], exe: &Path, role: ObjectRole,
+        stack: &[u8], stack_sha: &[u8; 32], role: ObjectRole,
+        output: impl FnOnce(Vec<u8>) -> Result<(), AotError>,
     ) -> Result<(crate::PeRuntimeSections, super::super::DeadlineLinkedEvidence), AotError> {
         validate_roles(authored, fs, fs_sha, stack, stack_sha, role).map_err(AotError::linker_internal)?;
         let mut evidence = None;
         let stats = link_image_inner(
-            &[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console,
-            role.symbols().start, Some((role, &mut evidence)),
+            &[authored.bytes(), fs, stack], crate::WindowsSubsystem::Console,
+            role.symbols().start, Some((role, &mut evidence)), output,
         )?;
         let evidence = evidence.ok_or_else(|| AotError::linker_internal("missing linked deadline evidence"))?;
         Ok((stats, evidence))
     }
+
 }
 
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) use deadline_fixture::{
     link as link_authored_deadline, link_production as link_production_authored_deadline,
-    link_expiry as link_authored_deadline_expiry,
-    validate as validate_authored_deadline, validate_roles as validate_authored_deadline_roles,
+    link_expiry as link_authored_deadline_expiry, validate as validate_authored_deadline,
 };
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) use deadline_fixture::validate_roles as validate_authored_deadline_roles;
+#[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) use deadline_fixture::link_production_bytes as link_production_deadline_bytes;
 
 const TYPED_START: &str = "wang_typed_mainCRTStartup";
 const TYPED_DEFS: [&str; 5] = [
@@ -899,19 +916,21 @@ pub(super) fn link_typed_pe32plus(
 fn link_image(
     objects: &[&[u8]], exe: &Path, subsystem: crate::WindowsSubsystem, startup: &str,
 ) -> Result<crate::PeRuntimeSections, AotError> {
-    link_image_inner(objects, exe, subsystem, startup,
-        #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    link_image_inner(objects, subsystem, startup,
+        #[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         None,
+        |image| write_pe_output(exe, &image, false),
     )
 }
 
 fn link_image_inner(
-    objects: &[&[u8]], exe: &Path, subsystem: crate::WindowsSubsystem, startup: &str,
-    #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    objects: &[&[u8]], subsystem: crate::WindowsSubsystem, startup: &str,
+    #[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     deadline_evidence: Option<(
         crate::typed_deadline_fixture_emit::ObjectRole,
         &mut Option<super::DeadlineLinkedEvidence>,
     )>,
+    output: impl FnOnce(Vec<u8>) -> Result<(), AotError>,
 ) -> Result<crate::PeRuntimeSections, AotError> {
     if objects.is_empty() {
         return Err(AotError::linker_internal(
@@ -1211,18 +1230,13 @@ fn link_image_inner(
         .copied()
         .ok_or_else(|| AotError::linker_internal(format!("runtime entry `{startup}` not found")))?;
 
-    #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    let new_only = deadline_evidence.as_ref().is_some_and(|(role, _)|
-        *role == crate::typed_deadline_fixture_emit::ObjectRole::Production);
-    #[cfg(not(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-    let new_only = false;
-    #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if let Some((role, capture)) = deadline_evidence {
         *capture = Some(deadline_fixture::linked_evidence(
             &objs, &chunk_base, &out[".text"], &globals, entry, role,
         ).map_err(AotError::linker_internal)?);
     }
-    write_pe(&out, &imports, entry, relocatable, exe, subsystem, new_only)?;
+    output(encode_pe(&out, &imports, entry, relocatable, subsystem)?)?;
     Ok(plan.stats)
 }
 
@@ -1555,15 +1569,13 @@ fn build_reloc_section(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_pe(
+fn encode_pe(
     out: &HashMap<&str, OutSec>,
     imports: &[Import],
     entry: u32,
     relocatable: bool,
-    exe: &Path,
     subsystem: crate::WindowsSubsystem,
-    new_only: bool,
-) -> Result<(), AotError> {
+) -> Result<Vec<u8>, AotError> {
     // Emit `.reloc` only when it carries entries; skip the empty section
     // otherwise so the stripped-preferred-base layout stays valid.
     let mut order = SECTION_ORDER.to_vec();
@@ -1704,11 +1716,15 @@ fn write_pe(
         sec_table += 40;
     }
 
+    Ok(image)
+}
+
+fn write_pe_output(exe: &Path, image: &[u8], new_only: bool) -> Result<(), AotError> {
     let result = if new_only {
         use std::io::Write;
-        std::fs::File::create_new(exe).and_then(|mut f| f.write_all(&image))
+        std::fs::File::create_new(exe).and_then(|mut f| f.write_all(image))
     } else {
-        std::fs::write(exe, &image)
+        std::fs::write(exe, image)
     };
     result.map_err(|e| AotError::config(format!("cannot write PE executable {}: {}", exe.display(), e)))?;
     Ok(())

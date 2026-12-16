@@ -11,6 +11,8 @@ authors.workspace = true
 private-win64-deadline-fixture = ["wang-core/private-win64-deadline-fixture"]
 # Internal qualification only. This never selects a CLI or default executor.
 win64-deadline-production-assets = []
+# Requires the reviewed stock production timing policy in addition to checked source.
+win64-stock-deadline-native = ["win64-deadline-production-assets"]
 # Private LinkOnly staging remains opt-in and test-gated.
 private-win64-deadline-production-stage = ["win64-deadline-production-assets", "private-win64-deadline-fixture"]
 

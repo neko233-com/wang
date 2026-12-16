@@ -1,22 +1,39 @@
-//! Opt-in, test-only lowering of the exact authored typed-deadline shape.
-//! No generic task/await lowering, production runtime, or cache participates.
+//! Opt-in lowering from closed authored typed-deadline source certificates.
+//! No generic task/await lowering, caller-supplied COFF, or ordinary cache participates.
 use super::*;
+use wang_core::ast::ExprId;
+#[cfg(all(test, feature = "private-win64-deadline-fixture"))]
 use wang_core::driver::FreestandingWin64DeadlineFixture;
+#[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use wang_core::driver::Win64StockDeadlineSource;
 use wang_core::ir::TypedTaskKind;
 
+#[cfg(all(test, feature = "private-win64-deadline-fixture"))]
 pub(crate) const PC0: &str = "wang_private_deadline_fixture_pc0";
+#[cfg(all(test, feature = "private-win64-deadline-fixture"))]
 pub(crate) const PC1: &str = "wang_private_deadline_fixture_pc1";
+#[cfg(all(test, feature = "private-win64-deadline-fixture"))]
 pub(crate) const ENTER: &str = "wang_private_deadline_fixture_enter";
+#[cfg(all(test, feature = "private-win64-deadline-fixture"))]
 pub(crate) const SUBMIT: &str = "wang_private_deadline_fixture_submit";
+#[cfg(all(test, feature = "private-win64-deadline-fixture"))]
 pub(crate) const OBSERVE: &str = "wang_private_deadline_fixture_observe";
+#[cfg(all(test, feature = "private-win64-deadline-fixture"))]
 pub(crate) const FAIL: &str = "wang_private_deadline_fixture_fail";
 pub(crate) const PRINT: &str = "wang_println_int";
+#[cfg(all(test, feature = "private-win64-deadline-fixture"))]
 pub(crate) const START: &str = "wang_private_deadline_fixture_mainCRTStartup";
 const SHAPE: &str =
     "E_TYPED_TASK_CONTEXT: private deadline fixture requires authored direct launch, await and int32 print";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ObjectRole { Fixture, Production, ExpiryFixture }
+pub(crate) enum ObjectRole {
+    Production,
+    #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
+    Fixture,
+    #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
+    ExpiryFixture,
+}
 
 pub(crate) struct Symbols {
     pub(crate) pc0: &'static str,
@@ -31,8 +48,10 @@ pub(crate) struct Symbols {
 impl ObjectRole {
     pub(crate) fn symbols(self) -> Symbols {
         match self {
+            #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
             Self::Fixture => Symbols { pc0: PC0, pc1: PC1, enter: ENTER, submit: SUBMIT,
                 observe: OBSERVE, fail: FAIL, start: START },
+            #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
             Self::ExpiryFixture => Symbols {
                 pc0: "wang_typed_deadline_expiry_fixture_pc0",
                 pc1: "wang_typed_deadline_expiry_fixture_pc1",
@@ -53,6 +72,24 @@ impl ObjectRole {
             },
         }
     }
+
+    pub(crate) fn strictly_bound_runtime(self) -> bool {
+        match self {
+            #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
+            Self::Fixture => false,
+            _ => true,
+        }
+    }
+    pub(crate) fn foreign_namespaces(self) -> &'static [&'static str] {
+        match self {
+            #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
+            Self::Fixture => &[],
+            #[cfg(all(test, feature = "private-win64-deadline-fixture"))]
+            Self::ExpiryFixture => &["wang_private_deadline_fixture_", "wang_typed_deadline_win64_"],
+            Self::Production => &["wang_private_deadline_fixture_", "wang_typed_deadline_expiry_fixture_"],
+        }
+    }
+
 }
 
 // An actual checked emission; there is no arbitrary COFF constructor.
@@ -67,6 +104,32 @@ impl AuthoredCoff {
 }
 
 struct Plan { capture: i32 }
+struct SiteRef<'a> {
+    owner_entry: &'a str,
+    worker: &'a str,
+    launch: ExprId,
+    target: ExprId,
+    capture: ExprId,
+    root_await: ExprId,
+    producer: ExprId,
+    worker_await: ExprId,
+    assertion: ExprId,
+    returned: ExprId,
+}
+
+// Only called from the two sealed source constructors, never from a public Build.
+macro_rules! exact_sites {
+    ($sites:expr) => {{
+        let sites = $sites;
+        SiteRef {
+            owner_entry: sites.owner_entry, worker: sites.worker, launch: sites.launch,
+            target: sites.target, capture: sites.capture, root_await: sites.root_await,
+            producer: sites.producer, worker_await: sites.worker_await,
+            assertion: sites.assertion, returned: sites.returned,
+        }
+    }};
+}
+
 
 fn immutable_local(p: &CheckedProject, expr: &Expr, local: &str) -> bool {
     matches!(&expr.kind, ExprKind::Ident(name) if name == local)
@@ -95,11 +158,11 @@ fn exact_i32_literal(p: &CheckedProject, expr: &Expr) -> Option<i32> {
 }
 
 impl Plan {
-    fn checked(source: &FreestandingWin64DeadlineFixture) -> Option<Self> {
+    fn checked(build: &Build, sites: SiteRef<'_>, allow_resolved_policy: bool) -> Option<Self> {
         use wang_core::ast::Stmt;
-        let (build, sites) = source.checked();
         let p = &build.program;
-        if !p.globals.is_empty() || build.allowed_modules.is_some() || !build.pruned_modules.is_empty()
+        if !p.globals.is_empty() || (!allow_resolved_policy && build.allowed_modules.is_some())
+            || !build.pruned_modules.is_empty()
             || p.main_key().as_deref() != Some(sites.owner_entry)
         {
             return None;
@@ -166,18 +229,34 @@ impl Plan {
     }
 }
 
+#[cfg(all(test, feature = "private-win64-deadline-fixture"))]
 pub(crate) fn emit(source: &FreestandingWin64DeadlineFixture) -> Result<AuthoredCoff, String> {
     emit_for_role(source, ObjectRole::Fixture)
 }
-
+#[cfg(all(test, feature = "private-win64-deadline-fixture"))]
 pub(crate) fn emit_for_role(
     source: &FreestandingWin64DeadlineFixture, role: ObjectRole,
 ) -> Result<AuthoredCoff, String> {
-    let names = role.symbols();
-    let plan = Plan::checked(source).ok_or(SHAPE)?;
+    let (build, sites) = source.checked();
+    let plan = Plan::checked(build, exact_sites!(sites), false).ok_or(SHAPE)?;
     if role == ObjectRole::ExpiryFixture && plan.capture != 60_000 {
         return Err("E_TYPED_TASK_CONTEXT: private deadline expiry fixture requires capture 60000".into());
     }
+    emit_plan(plan, role)
+}
+#[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn emit_stock(source: &Win64StockDeadlineSource) -> Result<AuthoredCoff, String> {
+    let (build, sites, capture) = source.checked();
+    let plan = Plan::checked(build, exact_sites!(sites), true).ok_or(SHAPE)?;
+    if plan.capture != capture {
+        return Err("E_TYPED_TASK_CONTEXT: native deadline capture differs from its checked source".into());
+    }
+    emit_plan(plan, ObjectRole::Production)
+}
+
+fn emit_plan(plan: Plan, role: ObjectRole) -> Result<AuthoredCoff, String> {
+    let names = role.symbols();
+
     let target = Triple::host();
     if !is_win64_msvc(&target) || std::env::var_os("WANG_AOT_CC").is_some() {
         return Err("private deadline fixture requires Win64 MSVC self-link".into());
