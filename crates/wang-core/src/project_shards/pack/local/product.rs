@@ -108,7 +108,7 @@ impl ResourcePlan {
     }
 }
 
-fn exact_hex<const N: usize>(text: &str) -> io::Result<[u8; N]> {
+pub(super) fn exact_hex<const N: usize>(text: &str) -> io::Result<[u8; N]> {
     if text.len() != N * 2 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(invalid("resource IDs and SHA-256 pins require exact lowercase hex"));
     }
@@ -117,7 +117,7 @@ fn exact_hex<const N: usize>(text: &str) -> io::Result<[u8; N]> {
     Ok(out)
 }
 
-fn exact_len(text: &str) -> io::Result<u64> {
+pub(super) fn exact_len(text: &str) -> io::Result<u64> {
     if text.is_empty() || text.len() > 20 || (text.len() > 1 && text.starts_with('0'))
         || !text.bytes().all(|byte| byte.is_ascii_digit())
     {
@@ -144,7 +144,7 @@ fn source_key(key: &str, direct: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn canonical_root_argument(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn canonical_root_argument(path: &Path) -> io::Result<PathBuf> {
     let text = path.to_str().ok_or_else(|| invalid("resource root path must be Unicode"))?;
     let value = text.strip_prefix(r"\\?\").unwrap_or(text);
     if value.len() > 4096 || value.split('\\').count() > 65 {

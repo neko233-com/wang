@@ -45,3 +45,20 @@ staging peak. It is an explicit handoff, not activation. Sealed unreachable
 objects can remain on failed packaging. No guarantee against hostile changes
 to the source/store directories, automatic cleanup, other platforms,
 unlimited item cardinality or crash/power-loss durability is implied.
+
+## Read one verified asset range (Windows x64 MSVC)
+
+    wang resource-read --store C:\Game\ResourceStore --namespace studio.game --receipt-sha256 <V2-receipt-SHA-256> --asset <asset-ID> --offset 0 --length 5 --max-verify-bytes 1048576
+
+The V2 receipt SHA-256 is an independent explicit pin, not a mutable
+manifest path. Offsets, lengths and verification budgets are canonical
+decimal u64 values. Successful stdout is exactly the verified raw range
+(up to 1 MiB); verification errors produce no asset bytes. There is no
+implicit current receipt, fallback, directory scan, writer lock, or store write.
+
+The root and selected catalog page are checked against the pinned snapshot.
+The read opens at most the selected shard and hashes its complete payload:
+the explicit verification budget is checked before opening that shard.
+An authenticated short read on a very large shard would need a separate
+chunk index. This command does not imply sampled I/O performance, protection
+against hostile directory mutation, or crash/power-loss guarantees.
