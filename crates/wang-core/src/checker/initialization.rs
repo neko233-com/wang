@@ -1,6 +1,7 @@
 //! A cold initializer must not read a required-initializer global before its
-//! own initializer has finished. Follow resolved synchronous Wang calls only;
-//! proven source callbacks contribute edges; opaque and detached effects do not.
+//! own initializer has finished. Follow resolved synchronous Wang edges;
+//! a reachable opaque Wang call is not a proof of readiness. Detached bodies
+//! and raw host/FFI contracts are outside this scan.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -11,6 +12,7 @@ mod local_interfaces;
 mod root_proof;
 use call_effects::{immutable_callbacks, CallEffect, Callback, ImmutableCallbacks, Invocation};
 use local_interfaces::{Candidates, Locals, Sites};
+use root_proof::RootProof;
 
 use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, MatchPattern, Stmt, StrSeg, UnOp};
 use crate::ir::{
@@ -66,22 +68,38 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
     let mut functions = HashMap::new();
     let mut passive_prefix = !project.interfaces.is_empty();
     let mut prefix = root_proof::Prefix::new(project, &ranks);
+    let mut required = project.globals_in_initialization_order().enumerate()
+        .filter(|(_, slot)| requires_initializer(&slot.ty)).peekable();
     for (rank, global) in project.globals_in_initialization_order().enumerate() {
+        while required.peek().is_some_and(|(index, _)| *index < rank) {
+            required.next();
+        }
+        // Once every required slot is ready, the initializer ordering rule
+        // cannot reject later operations, including opaque or default reads.
+        let Some(&(_, unavailable)) = required.peek() else { break };
         passive_prefix &= !global.hot;
-        let exact = prefix.advance(global, rank);
+        let (completed, exact) = match prefix.advance_proof(global, rank) {
+            RootProof::Completed => (true, None),
+            RootProof::Blocked(witness) => (false, Some(witness)),
+            RootProof::Unproven => (false, None),
+        };
         let Some(init) = &global.init else { continue };
         let mut scan = Scan::new(project, &classes, &callback_globals, &[]);
         scan.expr(init);
-        if passive_prefix && !passive_initializer(project, init) {
+        let adjacent = if passive_prefix && !passive_initializer(project, init) {
             // Only the first non-passive root may have this one extra edge.
             // Keep the helper first (including the slot's own readiness read)
             // and never add the assigned class to reusable function facts.
             passive_prefix = false;
-            if let Some(function) = adjacent_method(project, init) {
-                let call = Invocation::direct(function, Vec::new());
+            let proof = adjacent_method(project, init);
+            if let Some(proof) = proof {
+                let call = Invocation::direct(proof.method, Vec::new());
                 scan.facts.calls.push((call, init.span));
             }
-        }
+            proof
+        } else {
+            None
+        };
         let blocked = |read: &&Read<'_>| ranks[read.global.key.as_str()] >= rank;
         let mut failure = scan
             .facts
@@ -89,13 +107,19 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
             .iter()
             .find(blocked)
             .map(|read| (*read, read.span, None));
+        let mut unknown = scan.facts.opaque.first().map(|site| (*site, site.span, None));
         if failure.is_none() {
             // Each context comes directly from one checked call site. A
             // parameter forwarded to another function never creates a new
             // receiver proof, so recursion cannot grow the context space.
-            let mut queue: VecDeque<_> = scan.facts.calls.into_iter().collect();
+            let mut queue: VecDeque<_> = scan.facts.calls.into_iter().map(|(call, root_span)| {
+                let proven_site = adjacent
+                    .filter(|proof| proof.helper.key == call.function.key && root_span == init.span)
+                    .map(|proof| proof.site);
+                (call, root_span, proven_site)
+            }).collect();
             let mut visited = HashSet::new();
-            while let Some((call, root_span)) = queue.pop_front() {
+            while let Some((call, root_span, proven_site)) = queue.pop_front() {
                 if call.ready_callback.is_some_and(|slot| ranks[slot.key.as_str()] >= rank) {
                     // The operand read reports the premature slot. Do not
                     // invent a callback invocation before it has a value.
@@ -103,7 +127,7 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                 }
                 let function = call.function;
                 let key = (function.key.as_str(), call.receivers);
-                if !visited.insert(key.clone()) {
+                if !visited.insert((key.clone(), proven_site)) {
                     continue;
                 }
                 let facts = functions.entry(key).or_insert_with_key(|(_, receivers)| {
@@ -121,7 +145,13 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                     failure = Some((*read, root_span, Some(function)));
                     break;
                 }
-                queue.extend(facts.calls.iter().map(|(callee, _)| (callee.clone(), root_span)));
+                if unknown.is_none() {
+                    unknown = facts.opaque.iter().find(|site| Some(site.id) != proven_site)
+                        .map(|site| (*site, root_span, Some(function)));
+                }
+                // The adjacency witness applies to this one initiating root
+                // edge, never a recursive or unrelated visit to the helper.
+                queue.extend(facts.calls.iter().map(|(callee, _)| (callee.clone(), root_span, None)));
             }
         }
         if let Some((read, root_span, through)) = failure.or(exact) {
@@ -151,6 +181,28 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                 target.display_path()
             ));
             diagnostics.push(diagnostic);
+        } else if !completed {
+            if let Some((site, root_span, through)) = unknown {
+                let root = &project.modules[global.module].source;
+                let mut diagnostic = Diagnostic::error_code(
+                    Some(root.clone()), root_span, "E_GLOBAL_INIT_UNPROVEN_CALL",
+                    format!("cannot prove the synchronous Wang call in initializer for `{}` avoids unready globals", global.name),
+                );
+                let source = through.map_or(root, |function| &project.modules[function.module].source);
+                let (line, column) = source.line_col(site.span.start);
+                let location = format!("{}:{line}:{column}", source.display_path());
+                diagnostic.notes.push(match through {
+                    Some(function) => format!("unproven call in `{}` at {location}", function.name),
+                    None => format!("unproven call at {location}"),
+                });
+                let target = &project.modules[unavailable.module].source;
+                let (line, column) = target.line_col(unavailable.span.start);
+                diagnostic.notes.push(format!(
+                    "`{}` has no valid default; its initializer is declared at {}:{line}:{column}",
+                    unavailable.name, target.display_path()
+                ));
+                diagnostics.push(diagnostic);
+            }
         }
     }
     diagnostics
@@ -172,10 +224,17 @@ struct Receiver<'a> {
     class: &'a str,
 }
 
+#[derive(Clone, Copy)]
+struct OpaqueSite {
+    id: ExprId,
+    span: Span,
+}
+
 #[derive(Default)]
 struct Facts<'a> {
     reads: Vec<Read<'a>>,
     calls: Vec<(Invocation<'a>, Span)>,
+    opaque: Vec<OpaqueSite>,
 }
 
 fn resolved_global<'a>(project: &'a CheckedProject, expr: &Expr) -> Option<&'a GlobalDef> {
@@ -212,7 +271,14 @@ fn passive_initializer(project: &CheckedProject, expr: &Expr) -> bool {
         || literal_class(project, expr).is_some()
 }
 
-fn adjacent_method<'a>(project: &'a CheckedProject, init: &Expr) -> Option<&'a FnDef> {
+#[derive(Clone, Copy)]
+struct AdjacentMethod<'a> {
+    helper: &'a FnDef,
+    method: &'a FnDef,
+    site: ExprId,
+}
+
+fn adjacent_method<'a>(project: &'a CheckedProject, init: &Expr) -> Option<AdjacentMethod<'a>> {
     let call = Call::lower(init, project.resolutions.get(init.id as usize)?)?;
     let CallTarget::Function { module, name, is_extern: false } = call.target else {
         return None;
@@ -255,6 +321,7 @@ fn adjacent_method<'a>(project: &'a CheckedProject, init: &Expr) -> Option<&'a F
         .functions
         .get(&format!("{}::{method}", class.key))
         .filter(|f| !f.is_async && !f.is_extern && f.body.is_some())
+        .map(|method| AdjacentMethod { helper, method, site: expr.id })
 }
 
 // A class-to-interface coercion changes the checked type, not the object's
@@ -479,13 +546,14 @@ impl<'a, 'm> Scan<'a, 'm> {
             return;
         }
         match self.call_effect(expr.id, plan) {
-            CallEffect::Finite(calls) => self.facts.calls.extend(
-                calls.into_iter().map(|call| (call, expr.span)),
-            ),
-            CallEffect::NoInvoke => {}
-            // This stage classifies unknown effects without changing their
-            // current acceptance or treating them as proven empty.
-            CallEffect::Unproven => {}
+            CallEffect::Finite { calls, incomplete } => {
+                self.facts.calls.extend(calls.into_iter().map(|call| (call, expr.span)));
+                if incomplete {
+                    self.facts.opaque.push(OpaqueSite { id: expr.id, span: expr.span });
+                }
+            }
+            CallEffect::NoInvoke | CallEffect::ExternalBoundary => {}
+            CallEffect::Unproven => self.facts.opaque.push(OpaqueSite { id: expr.id, span: expr.span }),
         }
     }
 
@@ -500,6 +568,12 @@ impl<'a, 'm> Scan<'a, 'm> {
                 self.project.functions.get(&format!("m{module}::{name}"))
             }
             CallTarget::UserMethod { key, .. } => self.project.functions.get(key),
+            CallTarget::ReadWindow { module, reader }
+            | CallTarget::WriteWindow { module, writer: reader } => {
+                // Both checked forms synchronously enter the named function;
+                // range expressions are already visited as ordinary operands.
+                self.project.functions.get(&format!("m{module}::{reader}"))
+            }
             CallTarget::InterfaceMethod { interface, method, receiver } => {
                 if let Some(methods) = self.local_methods(receiver, interface, method) {
                     return CallEffect::from_calls(
@@ -511,9 +585,21 @@ impl<'a, 'm> Scan<'a, 'm> {
             CallTarget::BuiltinMethod {
                 name: name @ ("Where" | "Map" | "Any" | "All" | "Count" | "First"),
                 receiver,
-            } => return self.query_effect(name, receiver, plan.arguments()),
-            _ => None,
+            } if matches!(self.project.types.get(receiver.id as usize),
+                Some(Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_))) => {
+                return self.query_effect(name, receiver, plan.arguments());
+            }
+            CallTarget::Function { is_extern: true, .. } => return CallEffect::ExternalBoundary,
+            // These checked operations have no synchronous unnamed Wang
+            // body. Spawn's operands were visited before leaving the scan;
+            // runtime worker launch is not a call into this cold frame.
+            CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. }
+            | CallTarget::IntegerShift(_) | CallTarget::Fma32 | CallTarget::Simd(_)
+            | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) => return CallEffect::NoInvoke,
         };
+        if callee.is_some_and(|function| function.is_extern) {
+            return CallEffect::ExternalBoundary;
+        }
         if let Some(calls) = callee.and_then(|function| self.local_argument_calls(site, function, plan))
         {
             return CallEffect::from_calls(calls);

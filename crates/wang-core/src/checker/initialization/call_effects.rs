@@ -36,18 +36,32 @@ impl<'a> Callback<'a> {
 
 pub(super) enum CallEffect<'a> {
     NoInvoke,
-    Finite(Vec<Invocation<'a>>),
-    /// Stage one leaves this behavior unchanged. Unknown is not evidence of
-    /// purity or a proof that the callee cannot read an unready global.
+    /// Raw host and DLL bodies are outside this checked-Wang proof, not
+    /// assertions of purity or of arbitrary external reentry safety.
+    ExternalBoundary,
+    Finite { calls: Vec<Invocation<'a>>, incomplete: bool },
     Unproven,
 }
 
 impl<'a> CallEffect<'a> {
     pub(super) fn from_calls(calls: impl IntoIterator<Item = Invocation<'a>>) -> Self {
-        let calls: Vec<_> = calls.into_iter()
-            .filter(|call| !call.function.is_async && call.function.body.is_some())
-            .collect();
-        if calls.is_empty() { Self::Unproven } else { Self::Finite(calls) }
+        let mut targets = Vec::new();
+        let mut incomplete = false;
+        for call in calls {
+            if call.function.is_extern || call.function.body.is_none() {
+                incomplete = true;
+            } else {
+                // The calling operation determines whether the body is
+                // entered. A direct call in the VM invokes its checked body;
+                // launches and detached spawn do not come through here.
+                targets.push(call);
+            }
+        }
+        if targets.is_empty() {
+            Self::Unproven
+        } else {
+            Self::Finite { calls: targets, incomplete }
+        }
     }
 }
 

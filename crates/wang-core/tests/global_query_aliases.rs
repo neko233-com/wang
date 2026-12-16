@@ -71,11 +71,23 @@ fn aliases_capture_the_binding_not_its_future_spelling() {
 
 #[test]
 fn inner_mutable_and_early_exits_do_not_leak_targets() {
-    accepted(&project(
+    let unproven = project(
         "let predicate = reads;
          { var predicate = reads; predicate = safe;
            let copied = predicate; return items.Count(copied); }",
-    ));
+    );
+    let issues = build_sources("main.wang", &[("main.wang".into(), unproven.clone())]).unwrap_err();
+    let [issue] = issues.as_slice() else { panic!("{issues:?}") };
+    assert_eq!(issue.code.as_deref(), Some("E_GLOBAL_INIT_UNPROVEN_CALL"));
+    let span = issue.span.unwrap();
+    assert_eq!(&unproven[span.start as usize..span.end as usize], "inspect()");
+    assert!(issue.notes[0].contains("unproven call in `inspect`"));
+    let ready = unproven.replace(
+        "let observed = inspect();\nlet later: memview = b\"ab\".View();",
+        "let later: memview = b\"ab\".View();\nlet observed = inspect();",
+    );
+    assert_ne!(ready, unproven);
+    accepted(&ready);
     // Both arms are considered. The first returns before the second is scanned.
     accepted(&project(
         "let predicate = safe;

@@ -125,8 +125,8 @@ fn main() {}
 }
 
 #[test]
-fn an_unproven_mutable_source_keeps_its_existing_acceptance_boundary() {
-    check(r#"
+fn an_unproven_mutable_source_is_refused_until_required_slots_are_ready() {
+    let source = r#"
 var selected = reader;
 let observed = probe();
 let later: memview = b"ready".View();
@@ -139,7 +139,19 @@ fn probe() -> int32 {
     return rows.Count(copy);
 }
 fn main() {}
-"#).unwrap();
+"#;
+    let errors = check(source).unwrap_err();
+    let [issue] = errors.as_slice() else { panic!("{errors:?}") };
+    assert_eq!(issue.code.as_deref(), Some("E_GLOBAL_INIT_UNPROVEN_CALL"));
+    let span = issue.span.unwrap();
+    assert_eq!(&source[span.start as usize..span.end as usize], "probe()");
+    assert!(issue.notes[0].contains("unproven call in `probe`"));
+    let ready = source.replace(
+        "let observed = probe();\nlet later: memview = b\"ready\".View();",
+        "let later: memview = b\"ready\".View();\nlet observed = probe();",
+    );
+    assert_ne!(ready, source);
+    check(&ready).unwrap();
 }
 
 const MATCHED_CALLBACK: &str = r#"
