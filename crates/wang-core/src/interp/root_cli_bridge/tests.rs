@@ -656,13 +656,13 @@ fn timerless_stock_error_uses_the_original_worker_bound() {
 
     let project = source(r#"
         fn worker(ready: Channel<bool>) { ready.Send(true); }
-        fn fail() { Assert(false); }
+        fn stop() { Assert(false); }
         fn main() {
             let ready: Channel<bool> = Channel.Create(1);
             let task: Task = Task.Launch(worker, ready);
             Assert(ready.Receive());
             Assert(task.Join());
-            fail();
+            stop();
         }
     "#);
     let allowed = policy(&project);
