@@ -51,6 +51,8 @@ mod musl_test_runtime;
 mod class_equality_tests;
 #[cfg(test)]
 mod native_case_tests;
+#[cfg(test)]
+mod integer_bool_tests;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod fallible_inline_result_tests;
 mod logging;
@@ -3263,6 +3265,19 @@ impl<'a> AotCompiler<'a> {
                         let zero = builder.ins().iconst(types::I64, wang_core::ir::boolean_integer_bits(false));
                         let one = builder.ins().iconst(types::I64, wang_core::ir::boolean_integer_bits(true));
                         builder.ins().select(flag, one, zero)
+                    }
+                    Inputs::IntegerToBoolean(source, inner) => {
+                        if ty != Type::Bool {
+                            return Err("E_NATIVE_ANY_BOOL: integer-to-bool erasure requires a tagged value; keep a concrete bool or use the VM".into());
+                        }
+                        let raw = self.expr(builder, state, inner)?;
+                        if self.expr_type(inner.id)? != source.ty()
+                            || builder.func.dfg.value_type(raw) != types::I64
+                        {
+                            return Err("AOT invalid checked integer-to-bool operand".into());
+                        }
+                        let bits = Self::wrap_integer(builder, raw, Some(source));
+                        builder.ins().icmp_imm_s(IntCC::NotEqual, bits, 0)
                     }
                     Inputs::ToFloat32(cast, inner) => {
                         use wang_core::ir::Float32Cast;

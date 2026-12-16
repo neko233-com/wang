@@ -71,3 +71,55 @@ fn conversion_does_not_imply_boolean_numeric_coercion_or_floating_casts() {
         );
     }
 }
+
+#[test]
+fn checked_integer_to_bool_keeps_boolean_payload_under_erasure() {
+    let source = r#"
+fn boxed_signed(n: int32) -> any { return n as bool; }
+fn boxed_unsigned(n: uint64) -> any { return n as bool; }
+fn main() {
+    let wrapped_zero: any = (256 as int8) as bool;
+    let wrapped_nonzero: any = ((-129) as int8) as bool;
+    let maximum: uint64 = 18446744073709551615;
+    Assert(!(wrapped_zero as bool));
+    Assert(wrapped_nonzero as bool);
+    Assert(!(boxed_signed(0) as bool));
+    Assert(boxed_signed(-2147483648) as bool);
+    Assert(boxed_unsigned(maximum) as bool);
+    Io.Println("integer bool erasure passed");
+}
+"#;
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let kinds = project.resolutions.iter().zip(&project.types).filter_map(|(res, contextual)| {
+        let Res::Compute { op } = res else { return None; };
+        let Code::IntegerToBoolean(source) = op.code else { return None; };
+        assert_eq!(op.opcode(), "cast");
+        assert_eq!(contextual, &wang_core::Type::Any);
+        Some(source)
+    }).collect::<Vec<_>>();
+    assert_eq!(kinds.len(), 4);
+    for expected in [
+        Integer::Signed(IntTy::I8), Integer::Signed(IntTy::I32), Integer::Unsigned(UIntTy::U64),
+    ] {
+        assert!(kinds.contains(&expected), "{kinds:?}");
+    }
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    let actual = vm.run_function(0, "boxed_unsigned", vec![wang_core::Value::UInt(u64::MAX)]).unwrap();
+    assert!(matches!(actual, wang_core::Value::Bool(true)), "{actual:?}");
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "integer bool erasure passed\n");
+}
+
+#[test]
+fn integer_to_bool_is_not_an_implicit_conversion() {
+    for source in [
+        "fn f(n: int32) -> bool { return n; }",
+        "fn f(n: uint64) -> bool { let p: bool = n; return p; }",
+        "fn f(x: float32) -> bool { return x as bool; }",
+    ] {
+        let issues = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap_err();
+        assert!(issues.iter().any(|d| d.message.contains("type mismatch") || d.message.contains("cannot cast")),
+            "{source}: {issues:?}");
+    }
+}

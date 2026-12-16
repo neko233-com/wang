@@ -272,7 +272,8 @@ fn scalar(p: &CheckedProject, e: &Expr) -> bool {
     match p.resolutions.get(e.id as usize) {
         Some(Res::None) => matches!(&e.kind, ExprKind::Ident(_) | ExprKind::Int(_) | ExprKind::Bool(_)),
         Some(Res::Compute { op }) => match op.bind(e) {
-            Ok(Inputs::Unary(_, child) | Inputs::Cast(child) | Inputs::BooleanToInteger(child)) => scalar(p, child),
+            Ok(Inputs::Unary(_, child) | Inputs::Cast(child) | Inputs::BooleanToInteger(child)
+                | Inputs::IntegerToBoolean(_, child)) => scalar(p, child),
             Ok(Inputs::Binary(_, a, b) | Inputs::StopOn(_, a, b)) => scalar(p, a) && scalar(p, b),
             Ok(Inputs::Constant(_)) => match &e.kind {
                 ExprKind::Binary { left, right, .. } => scalar(p, left) && scalar(p, right),
