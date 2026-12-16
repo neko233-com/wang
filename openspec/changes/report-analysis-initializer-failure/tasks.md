@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run the exact Windows `analysis_init_json` fixture.
-- [ ] Validate with `openspec validate report-analysis-initializer-failure --strict`.
+- [x] Run both Windows support fixtures directly through the fresh normal CLI; do not repeat via the Rust wrapper.
+- [x] Validate with `openspec validate report-analysis-initializer-failure --strict`.
