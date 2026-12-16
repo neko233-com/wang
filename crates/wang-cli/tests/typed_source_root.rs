@@ -1,4 +1,4 @@
-// The ordinary archive/AOT checker must refuse the exact source accepted by
+// Archive and default plugin builds must refuse the exact source accepted by
 // the sealed Win64 one-shot entry, rather than admitting an old bool Task.
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
@@ -52,7 +52,7 @@ fn wang(dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn exact_int32_typed_root_runs_on_source_and_refuses_archive_and_native() {
+fn exact_int32_typed_root_runs_on_source_and_refuses_archive_and_plugin_build() {
     let input = Scratch::new("typed-source-root");
     let source = wang(&input.0, &["run", "entry.wang"]);
     assert_eq!(source.status.code(), Some(0), "{source:?}");
@@ -65,8 +65,8 @@ fn exact_int32_typed_root_runs_on_source_and_refuses_archive_and_native() {
             &["build-lib", "entry.wang", "-o", "refused.wanglib"][..],
         ),
         (
-            "native",
-            &["build", "entry.wang", "--no-plugins", "-o", "refused-bin"][..],
+            "plugin",
+            &["build", "entry.wang", "-o", "refused-bin"][..],
         ),
     ] {
         let input = Scratch::new(label);
