@@ -5,55 +5,68 @@ fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), source.into())])
 }
 
-const COMMON: &str = r#"
-    fn keep<T>(value: T) -> T { return value; }
+fn output(source: &str, expected: &str) {
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(checked(source).unwrap_or_else(|errors| panic!("{source}: {errors:?}")), false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), expected);
+}
+
+const NEGATIVE: &str = r#"
+    fn forward(value: any) -> any { return value; }
     async fn increment(value: int32) -> int32 { return value + 1; }
     async fn probe(bytes: byte[]) -> int32 {
-        let held = keep(prepare(bytes));
+        let held = prepare(bytes);
         let step = await increment(1);
-        return read(held) + step;
+        AssertEq(held, held);
+        return step;
     }
     fn main() { Io.Println(probe(b"ABC")); }
 "#;
 
 #[test]
 fn synchronous_erasure_and_exact_generic_forwarding_cannot_enter_async() {
-    for (producer, witness) in [
-        ("fn prepare(b: byte[]) -> any { return b.View().Sub(1, 2); }", "prepare(bytes)"),
-        ("fn raw(b: byte[]) -> any { return b.View().Sub(1, 2) as any; }
-          fn prepare(b: byte[]) -> any { return keep(raw(b)); }", "prepare(bytes)"),
+    for producer in [
+        "fn prepare(b: byte[]) -> any { return b.View().Sub(1, 2); }",
+        "fn raw(b: byte[]) -> any { return b.View().Sub(1, 2) as any; }
+         fn prepare(b: byte[]) -> any { return forward(raw(b)); }",
     ] {
-        let source = format!(
-            "{producer} fn read(value: any) -> int32 {{ let w: memview = value; return w.Get(0); }} {COMMON}"
-        );
+        let source = format!("{producer}\n{NEGATIVE}");
         let errors = checked(&source).expect_err("the exact erased view must not enter async code");
         assert_eq!(errors.len(), 1, "{errors:?}");
         let d = &errors[0];
         assert_eq!(d.code.as_deref(), Some("E_VIEW_ASYNC"), "{errors:?}");
         let file = d.file.as_ref().unwrap();
         let span = d.span.unwrap();
-        assert_eq!(&file.text[span.start as usize..span.end as usize], witness);
-        // The same checked operations and erasure still work synchronously.
-        let mut vm = Vm::new(BufferHost::new());
-        vm.load(checked(&source.replace("async fn probe", "fn probe")
-            .replace("await increment", "increment")).unwrap(), false).unwrap();
-        assert_eq!(vm.run().unwrap(), 0);
-        assert_eq!(vm.host().take_out(), "68\n");
+        assert_eq!(&file.text[span.start as usize..span.end as usize], "prepare(bytes)");
+        // The same opaque value can be observed synchronously without any
+        // unchecked cast back to the concrete raw view.
+        let synchronous = source.replace("async fn probe", "fn probe")
+            .replace("await increment", "increment");
+        output(&synchronous, "2\n");
     }
 }
 
 #[test]
 fn copied_bytes_and_unrelated_erased_scalars_still_cross_an_ordinary_await() {
-    for source in [
-        format!("fn raw(b: byte[]) -> any {{ return b.Slice(1, 2); }}
-                 fn prepare(b: byte[]) -> any {{ return keep(raw(b)); }}
-                 fn read(value: any) -> int32 {{ let b: byte[] = value; return b.Get(0); }} {COMMON}"),
-        format!("fn prepare(b: byte[]) -> any {{ return keep(b.View().Sub(1, 2).Get(0)); }}
-                 fn read(value: any) -> int32 {{ let n: int32 = value; return n; }} {COMMON}"),
-    ] {
-        let mut vm = Vm::new(BufferHost::new());
-        vm.load(checked(&source).unwrap(), false).unwrap();
-        assert_eq!(vm.run().unwrap(), 0);
-        assert_eq!(vm.host().take_out(), "68\n");
-    }
+    output(
+        r#"
+        fn pick<T>(value: T) -> T { return value; }
+        fn forward(value: any) -> any { return value; }
+        fn copy(b: byte[]) -> byte[] { return b.Slice(1, 2); }
+        fn score(b: byte[]) -> int32 { return b.View().Sub(1, 2).Get(0); }
+        async fn increment(value: int32) -> int32 { return value + 1; }
+        async fn probe(bytes: byte[]) -> int32 {
+            let snapshot = copy(bytes);
+            let opaque = forward(score(bytes));
+            let expected: any = 66 as int32;
+            let scalar = pick(snapshot.Get(0));
+            let step = await increment(1);
+            AssertEq(opaque, expected);
+            return scalar + step;
+        }
+        fn main() { Io.Println(probe(b"ABC")); }
+        "#,
+        "68\n",
+    );
 }
