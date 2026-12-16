@@ -191,9 +191,12 @@ impl Checker {
         }
         let layout = if let (None, InlineVariant::Some, [expr]) = (context, variant, args) {
             let actual = self.check_expr(expr, None);
-            let payload = if matches!(actual, Type::LitInt(_)) {
-                SumPayload::Signed(SumWidth::W32)
-            } else if let Some(payload) = SumPayload::from_option_scalar(&actual) {
+            // Match ordinary inference when no Option layout was written.
+            // Keep the original literal for the normal checked coercion.
+            let settled = actual.is_literal().then(|| settle_literal(actual.clone()));
+            let payload = if let Some(payload) =
+                SumPayload::from_option_scalar(settled.as_ref().unwrap_or(&actual))
+            {
                 payload
             } else if actual.is_error() {
                 return Type::Error;

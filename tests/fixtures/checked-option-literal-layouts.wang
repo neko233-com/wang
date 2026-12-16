@@ -1,0 +1,50 @@
+fn small_upper() -> Option<int32> {
+    let inferred = Option.Some(2147483647);
+    return inferred;
+}
+fn small_lower() -> Option<int32> {
+    let inferred = Option.Some(-2147483648);
+    return inferred;
+}
+fn wide_upper() -> Option<int64> {
+    let inferred = Option.Some(2147483648);
+    return inferred;
+}
+fn wide_lower() -> Option<int64> {
+    let inferred = Option.Some(-9223372036854775808);
+    return inferred;
+}
+fn decimal() -> Option<float64> {
+    let inferred = Option.Some(1.5);
+    return inferred;
+}
+fn minus_zero() -> Option<float64> {
+    let inferred = Option.Some(-0.0);
+    return inferred;
+}
+fn small(input: Option<int32>) -> int32 {
+    return match (input) {
+        Option.Some(value) => value,
+        Option.None() => 0,
+    };
+}
+fn wide(input: Option<int64>) -> int64 {
+    return match (input) {
+        Option.Some(value) => value,
+        Option.None() => 0,
+    };
+}
+fn bits(input: Option<float64>) -> uint64 {
+    return match (input) {
+        Option.Some(value) => Math.Float64ToBits(value),
+        Option.None() => 0,
+    };
+}
+fn main() {
+    Io.Println(small(small_upper()));
+    Io.Println(small(small_lower()));
+    Io.Println(wide(wide_upper()));
+    Io.Println(wide(wide_lower()));
+    Io.Println(bits(decimal()));
+    Io.Println(bits(minus_zero()));
+}
