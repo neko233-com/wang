@@ -293,7 +293,7 @@ struct Scan<'a, 'm> {
     shadows: Vec<&'a str>,
     callback_lets: HashMap<ExprId, &'a str>,
     // The innermost binding wins. Even an unknown function masks its outer namesake.
-    callbacks: Vec<(&'a str, Option<Callback<'a>>)>,
+    callbacks: Vec<(&'a str, Option<Vec<Callback<'a>>>)>,
     local_sites: Sites<'a>,
     active_locals: Option<Rc<Locals<'a>>>,
     facts: Facts<'a>,
@@ -382,7 +382,7 @@ impl<'a, 'm> Scan<'a, 'm> {
                         // not the source name, before installing a shadow.
                         let immutable = self.callback_lets.get(&init.id).copied() == Some(name.as_str());
                         let target = if immutable {
-                            self.callback_target(init)
+                            self.callback_targets(init)
                         } else {
                             None
                         };
@@ -713,21 +713,81 @@ impl<'a, 'm> Scan<'a, 'm> {
         {
             return CallEffect::NoInvoke;
         }
-        CallEffect::from_calls(self.callback_target(callback).map(Callback::invocation))
+        CallEffect::from_calls(
+            self.callback_targets(callback).into_iter().flatten().map(Callback::invocation),
+        )
     }
 
-    fn callback_target(&self, callback: &Expr) -> Option<Callback<'a>> {
-        match self.project.resolutions.get(callback.id as usize)? {
+    fn callback_targets(&self, callback: &Expr) -> Option<Vec<Callback<'a>>> {
+        // The ordinary interest is a small, checked set of source functions.
+        // Do not recursively chase arbitrary value producers or accumulate
+        // an unbounded union through a chain of local declarations.
+        let mut remaining_steps = 64;
+        self.collect_callback_targets(callback, &mut remaining_steps)
+    }
+
+    fn collect_callback_targets(
+        &self, callback: &Expr, remaining_steps: &mut usize,
+    ) -> Option<Vec<Callback<'a>>> {
+        const MAX_TARGETS: usize = 16;
+        *remaining_steps = remaining_steps.checked_sub(1)?;
+        if !self.is_function(callback) {
+            return None;
+        }
+        let resolution = self.project.resolutions.get(callback.id as usize)?;
+        if let (ExprKind::Match { subject, arms }, Res::None) = (&callback.kind, resolution) {
+            if self.project.types.get(subject.id as usize) != Some(&Type::Bool) {
+                return None;
+            }
+            let mut paths = Some(match known_bool(subject) {
+                Some(false) => [true, false],
+                Some(true) => [false, true],
+                None => [true, true],
+            });
+            let mut targets: Vec<Callback<'a>> = Vec::new();
+            for arm in arms {
+                // Charge even a skipped arm so this proof is bounded.
+                *remaining_steps = remaining_steps.checked_sub(1)?;
+                let entered = boolean_paths(&mut paths, &arm.pattern)?;
+                if !entered.iter().any(|path| *path) {
+                    continue;
+                }
+                let guard = arm.guard.as_ref().map_or(Some(true), known_bool);
+                if guard == Some(false) {
+                    continue;
+                }
+                for target in self.collect_callback_targets(&arm.result, remaining_steps)? {
+                    if !targets.iter().any(|known| {
+                        known.function.key == target.function.key
+                            && known.ready_slot.map(|s| &s.key) == target.ready_slot.map(|s| &s.key)
+                    }) {
+                        if targets.len() == MAX_TARGETS {
+                            return None;
+                        }
+                        targets.push(target);
+                    }
+                }
+                // A dynamic guard may either invoke this arm or fall through.
+                if guard == Some(true) {
+                    entered.fill(false);
+                }
+            }
+            if paths?.into_iter().any(|path| path) || targets.is_empty() {
+                return None;
+            }
+            return Some(targets);
+        }
+        match resolution {
             Res::FnRef { module, name } => {
                 let function = self.project.functions.get(&format!("m{module}::{name}"))?;
-                Some(Callback { function, ready_slot: None })
+                Some(vec![Callback { function, ready_slot: None }])
             }
             Res::Global { .. } => {
                 let slot = resolved_global(self.project, callback)?;
                 let function = *self.callback_globals.get(slot.key.as_str())?;
-                Some(Callback { function, ready_slot: Some(slot) })
+                Some(vec![Callback { function, ready_slot: Some(slot) }])
             }
-            Res::None if self.is_function(callback) => {
+            Res::None => {
                 let ExprKind::Ident(name) = &callback.kind else {
                     return None;
                 };
@@ -735,7 +795,7 @@ impl<'a, 'm> Scan<'a, 'm> {
                     .iter()
                     .rev()
                     .find(|(bound, _)| *bound == name.as_str())
-                    .and_then(|(_, target)| *target)
+                    .and_then(|(_, target)| target.clone())
             }
             _ => None,
         }
