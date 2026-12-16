@@ -103,7 +103,7 @@ impl Plan {
         let mut scan = Scan {
             p, module: f.module, output, result_binds: 0, result_pair,
             fork_condition: fork.map(|plan| plan.condition),
-            locals: vec![], scalar_locals: vec![], plan: Plan::default(),
+            locals: vec![], scalar_locals: vec![], result_while_step: None, plan: Plan::default(),
             unsigned, unsigned_checked: false, nested, nested_checked: false,
         };
         scan.block(source, body, RangeContext::Outside)?;
@@ -128,6 +128,12 @@ impl Plan {
     }
 }
 
+struct ResultWhileStep {
+    declaration: ExprId,
+    target: ExprId,
+    checked: bool,
+}
+
 struct Scan<'a> {
     p: &'a CheckedProject,
     module: usize,
@@ -137,6 +143,7 @@ struct Scan<'a> {
     fork_condition: Option<ExprId>,
     locals: Vec<(&'a str, ExprId, bool)>,
     scalar_locals: Vec<(&'a str, ExprId, bool)>,
+    result_while_step: Option<ResultWhileStep>,
     plan: Plan,
     unsigned: Option<UnsignedRange>,
     unsigned_checked: bool,
@@ -225,18 +232,44 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn while_scalar_update(&self, store: &Store) -> bool {
-        let ExprKind::Ident(name) = &store.target.kind else { return false; };
-        let Some(&(_, declaration, true)) = self.scalar_locals.iter().rev()
-            .find(|(local, _, _)| *local == name.as_str()) else { return false; };
-        matches!(store.ty, Type::Int(IntTy::I32 | IntTy::I64))
-            && matches!(store.destination(), Place::Local(_))
+    fn while_scalar_slot(&self, e: &Expr) -> Option<ExprId> {
+        let ExprKind::Ident(name) = &e.kind else { return None; };
+        let &(_, declaration, mutable) = self.scalar_locals.iter().rev()
+            .find(|(local, _, _)| *local == name.as_str())?;
+        let ty = self.ty(e)?;
+        (mutable && matches!(ty, Type::Int(IntTy::I32 | IntTy::I64))
+            && self.local(e) && self.p.types.get(declaration as usize) == Some(ty))
+            .then_some(declaration)
+    }
+
+    fn while_scalar_update(&self, store: &Store) -> Option<ExprId> {
+        let declaration = self.while_scalar_slot(&store.target)?;
+        (matches!(store.destination(), Place::Local(_))
             && matches!(store.value_plan(), StoreValue::Set(_))
-            && self.local(&store.target)
-            && self.p.types.get(declaration as usize) == Some(&store.ty)
             && self.ty(&store.target) == Some(&store.ty)
             && self.ty(&store.rhs) == Some(&store.ty)
-            && self.while_integer(&store.rhs)
+            && self.while_integer(&store.rhs))
+            .then_some(declaration)
+    }
+
+    // Admit a closed scalar counter loop for the Result composition, not
+    // arbitrary interleavings of return sites or a dynamic loop plan. The
+    // final checked Set must rebind the same lexical counter after the one
+    // direct propagation. Revalidate that association with the body scopes
+    // active so a same-name local cannot satisfy the outer counter proof.
+    fn checked_result_while_step(&self, condition: &Expr, body: &Body) -> Option<ResultWhileStep> {
+        if self.result_pair.is_some() || self.result_binds != 0 || self.result_while_step.is_some()
+            || body.instructions.iter().filter(|inst|
+                matches!(&inst.op, Statement::PropagateResult { .. })).count() != 1
+        {
+            return None;
+        }
+        let ExprKind::Binary { op: BinOp::Lt, left, .. } = &condition.kind else { return None; };
+        let declaration = self.while_scalar_slot(left)?;
+        let Statement::Assign(step) = &body.instructions.last()?.op else { return None; };
+        (self.while_scalar_update(step) == Some(declaration)).then_some(ResultWhileStep {
+            declaration, target: step.target.id, checked: false,
+        })
     }
 
     fn downgrade(&self, e: &Expr) -> bool {
@@ -319,7 +352,21 @@ impl<'a> Scan<'a> {
                 (Stmt::Assign { op: AssignOp::Set, target, value, .. }, Statement::Assign(s))
                     if target.id == s.target.id && value.id == s.rhs.id =>
                 {
-                    if !(matches!(range, RangeContext::While(_)) && self.while_scalar_update(s)) {
+                    let local_scalar = if matches!(range, RangeContext::While(_)) {
+                        self.while_scalar_update(s)
+                    } else {
+                        None
+                    };
+                    if let Some(declaration) = local_scalar {
+                        if let Some(step) = self.result_while_step.as_mut() {
+                            if step.target == s.target.id {
+                                if step.declaration != declaration || self.result_binds != 1 || step.checked {
+                                    return None;
+                                }
+                                step.checked = true;
+                            }
+                        }
+                    } else {
                         self.replace(s)?;
                     }
                 }
@@ -335,10 +382,16 @@ impl<'a> Scan<'a> {
                     if let Some(other) = if_false { self.block(else_block.as_ref()?, other, range)?; }
                 }
                 (Stmt::While { cond, body: inner, .. }, Statement::While { id, condition, body })
-                    if range == RangeContext::Outside && self.output.is_none()
+                    if range == RangeContext::Outside
                         && cond.id == condition.id && self.while_condition(condition) =>
                 {
+                    if self.output.is_some() {
+                        self.result_while_step = Some(self.checked_result_while_step(condition, body)?);
+                    }
                     self.block(inner, body, RangeContext::While(*id))?;
+                    if self.result_while_step.take().is_some_and(|step| !step.checked || self.result_binds != 1) {
+                        return None;
+                    }
                 }
                 (Stmt::For { var, start, end, body: inner, .. },
                  Statement::Range { id, binding, bounds, body })
