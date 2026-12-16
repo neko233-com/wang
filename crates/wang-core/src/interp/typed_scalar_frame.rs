@@ -398,6 +398,9 @@ mod tests {
             ("split_wide_failed", "let", "Assert(false);", split_wide, 1, Err("E_TYPED_TASK_FAILED"), result_above_f64),
             ("serial_ok", "let", "", serial, 0, Ok(1), old),
             ("serial_failed_first", "let", "Assert(false);", serial, 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("join_true", "let", "", "", 0, Ok(19), old),
+            ("join_false", "let", "", "", 0, Ok(29), old),
+            ("join_worker_failed", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("helper_ok", "let", "", "", 0, Ok(7), old),
             ("helper_failed", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("text_same", "let", "", "", 0, Ok(7), ("string", "森林", "int32", "")),
@@ -414,6 +417,30 @@ mod tests {
                         return observed;
                     }}
                     fn main() -> int32 {{ return convert(7); }}
+                "#)
+            } else if name.starts_with("join_") {
+                let select_then = name != "join_false";
+                // These caller assertions would give a different diagnostic
+                // if a failed worker let either arm or the join run onward.
+                let poison = if name == "join_worker_failed" { "Assert(false);" } else { "" };
+                format!(r#"
+                    async fn worker(n: int32) -> int32 {{ {check} return n + 1; }}
+                    fn main() -> int32 {{
+                        let ticket: Task<int32> = Task.Launch(worker, 7);
+                        let select_then: bool = {select_then};
+                        var score: int32 = 0;
+                        if (select_then) {{
+                            let points: int32 = await ticket;
+                            {poison}
+                            score = points + 10;
+                        }} else {{
+                            let points: int32 = await ticket;
+                            {poison}
+                            score = points + 20;
+                        }}
+                        {poison}
+                        return score + 1;
+                    }}
                 "#)
             } else if name.starts_with("text_") {
                 let prefix = if name == "text_over_limit" {
@@ -456,7 +483,9 @@ mod tests {
             file.flush().unwrap();
             let project = Project::discover(&path).unwrap();
             let lower = build_fresh_cli_source(&project, None);
-            let original = if name.starts_with("serial_") || name.starts_with("helper_") || name.starts_with("text_") {
+            let original = if name.starts_with("serial_") || name.starts_with("helper_")
+                || name.starts_with("text_") || name.starts_with("join_")
+            {
                 assert!(lower.is_err(), "nonstock source cannot admit this checked typed owner");
                 None
             } else {
@@ -480,7 +509,10 @@ mod tests {
                 })
             });
             assert_eq!(offers, match name {
-                "serial_ok" => 2, "serial_failed_first" | "text_same" | "text_distinct" => 1, _ => 0,
+                "serial_ok" => 2,
+                "serial_failed_first" | "text_same" | "text_distinct"
+                | "join_true" | "join_false" | "join_worker_failed" => 1,
+                _ => 0,
             });
             assert_eq!(witness.count(), if live_count > 0 { 1 } else { 0 }, "{name}: exact post-drop route");
             match (actual, expected) {
