@@ -126,7 +126,10 @@ declares a same-named class holding `List<memview>`.
 The check uses resolved types before conversion to `any`. It also rejects
 a proven raw view returned through exact same-module synchronous helpers
 with one return expression, including a direct `any` identity. An
-independent copy or a scalar is not a view. This does not recover arbitrary
+independent copy or a scalar is not a view. A direct same-module constructor
+return can also prove that the sole readonly `any` field of a concrete class
+stores a view. Only that producing call is rejected, not the class type.
+This does not recover arbitrary
 erased values, follow mutable aliases or fields, infer dynamic interface
 implementations, follow pointers or prove the lifetime of a growing
 buffer. A function reference's signature does not itself store its

@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 pub(super) struct Boundary {
     signatures: Vec<Signature>,
     classes: HashSet<String>,
+    readonly_opaque_classes: HashSet<String>,
     check_erasure: bool,
     pre_erasure: erased::PreErasure,
     async_erased_calls: Vec<(usize, Span, ExprId)>,
@@ -40,7 +41,10 @@ impl Boundary {
             return;
         }
         if is_async {
-            if erased::erases(actual) && matches!(expr.kind, ExprKind::Call { .. }) {
+            if matches!(expr.kind, ExprKind::Call { .. }) &&
+                (erased::erases(actual) ||
+                    matches!(actual, Type::Struct(key) if self.readonly_opaque_classes.contains(key)))
+            {
                 self.async_erased_calls.push((module, expr.span, expr.id));
             }
         } else {
@@ -53,9 +57,10 @@ impl Boundary {
         sites.sort_unstable_by_key(|&(module, span, id)| (module, span.start, span.end, id));
         sites.dedup_by_key(|site| site.2);
         sites.into_iter().filter_map(|(module, span, site)| {
-            self.pre_erasure.known_view_return(project, module, site).then(|| Diagnostic::error_code(
+            let carrier = self.pre_erasure.known_view_return(project, module, site)?;
+            Some(Diagnostic::error_code(
                 Some(project.modules[module].source.clone()), span, "E_VIEW_ASYNC",
-                "a synchronous helper returns an erased memview; return a byte copy or scalar",
+                carrier.diagnostic(),
             ))
         }).collect()
     }
@@ -126,6 +131,10 @@ impl Checker {
         }
         self.async_views.check_erasure = true;
         self.async_views.classes = class_closure(&self.structs);
+        self.async_views.readonly_opaque_classes = self.structs.values()
+            .filter(|definition| erased::readonly_opaque_class(definition))
+            .map(|definition| definition.key.clone())
+            .collect();
         for signature in std::mem::take(&mut self.async_views.signatures) {
             // Registration records a key only for the definition it inserts.
             let f = &self.functions[&signature.key];

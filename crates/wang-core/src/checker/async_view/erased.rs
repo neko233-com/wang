@@ -1,6 +1,7 @@
 //! Exact same-module erasure provenance. This is not dynamic type inference.
-use super::super::{CheckedProject, Res};
+use super::super::{CheckedProject, FnDef, Res, StructDef};
 use crate::ast::{Expr, ExprId, ExprKind, Stmt};
+use crate::ir::ConstructorPlan;
 use crate::types::Type;
 use std::collections::HashSet;
 
@@ -18,6 +19,29 @@ pub(super) fn erases(ty: &Type) -> bool {
     matches!(ty, Type::Any | Type::TypeParam)
 }
 
+pub(super) enum ViewReturn {
+    Erased,
+    ReadonlyField,
+}
+
+impl ViewReturn {
+    pub(super) fn diagnostic(self) -> &'static str {
+        match self {
+            Self::Erased => "a synchronous helper returns an erased memview; return a byte copy or scalar",
+            Self::ReadonlyField => "a synchronous helper returns a readonly field holding an erased memview; return a byte copy or scalar",
+        }
+    }
+}
+
+pub(super) fn readonly_opaque_class(def: &StructDef) -> bool {
+    !def.is_value
+        && def.type_params.is_empty()
+        && def.generic_instance.is_none()
+        && def.implements.is_empty()
+        && matches!(def.fields.as_slice(), [(name, Type::Any, _)]
+            if def.readonly_fields.contains(name))
+}
+
 #[derive(Default)]
 pub(super) struct PreErasure {
     raw: HashSet<ExprId>,
@@ -33,19 +57,44 @@ impl PreErasure {
         }
     }
 
-    pub(super) fn known_view_return(&self, project: &CheckedProject, module: usize, site: ExprId) -> bool {
+    pub(super) fn known_view_return(
+        &self, project: &CheckedProject, module: usize, site: ExprId,
+    ) -> Option<ViewReturn> {
         let mut remaining = PROOF_STEPS;
-        matches!(call_result(project, module, site, self, &mut remaining), Some(Origin::Raw))
+        let (target, body) = exact_return(project, module, site, &mut remaining)?;
+        let (value, carrier) = match &target.ret {
+            Type::Struct(key) => {
+                let definition = project.structs.get(key)?;
+                if definition.module != module || !readonly_opaque_class(definition) {
+                    return None;
+                }
+                let plan = ConstructorPlan::lower(project, body).ok()?;
+                if plan.definition.key != *key {
+                    return None;
+                }
+                let mut fields = plan.initializers();
+                let field = fields.next()?.ok()?;
+                if fields.next().is_some() || *field.ty != Type::Any {
+                    return None;
+                }
+                (field.expression, ViewReturn::ReadonlyField)
+            }
+            ty if erases(ty) => (body, ViewReturn::Erased),
+            _ => return None,
+        };
+        matches!(
+            expression(project, module, value, target.params.as_slice(), self, &mut remaining),
+            Some(Origin::Raw)
+        ).then_some(carrier)
     }
 }
 
-fn call_result(
-    project: &CheckedProject,
+fn exact_return<'a>(
+    project: &'a CheckedProject,
     module: usize,
     site: ExprId,
-    pre: &PreErasure,
     remaining: &mut usize,
-) -> Option<Origin> {
+) -> Option<(&'a FnDef, &'a Expr)> {
     *remaining = remaining.checked_sub(1)?;
     let Res::Fn { module: owner, name, is_extern: false, .. } =
         project.resolutions.get(site as usize)?
@@ -58,7 +107,7 @@ fn call_result(
     let key = format!("m{owner}::{name}");
     let target = project.functions.get(&key)?;
     if target.key != key || target.is_async || target.is_extern
-        || !erases(&target.ret) || target.is_specialization_template()
+        || target.is_specialization_template()
         || target.generic_instance.is_some()
         || !target.take_params.is_empty() || !target.mutable_params.is_empty()
     {
@@ -68,6 +117,22 @@ fn call_result(
     else {
         return None;
     };
+    Some((target, value))
+}
+
+fn call_result(
+    project: &CheckedProject,
+    module: usize,
+    site: ExprId,
+    pre: &PreErasure,
+    remaining: &mut usize,
+) -> Option<Origin> {
+    let (target, value) = exact_return(project, module, site, remaining)?;
+    // Keep the class proof at the charged producer. Ordinary erased
+    // forwarding must not start tracking or reinterpreting aggregate values.
+    if !erases(&target.ret) {
+        return None;
+    }
     expression(project, module, value, target.params.as_slice(), pre, remaining)
 }
 

@@ -1,0 +1,61 @@
+use std::sync::Arc;
+use wang_core::{driver::build_sources, BufferHost, CheckedProject, Diagnostic, Vm};
+
+fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_sources("main.wang", &[("main.wang".into(), source.into())])
+}
+
+fn expect_output(source: &str, output: &str) {
+    let project = checked(source).unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), output);
+}
+
+const BODY: &str = r#"
+class Packet { readonly data: any; }
+
+fn forward(value: any) -> any { return value; }
+
+async fn step(n: int32) -> int32 { return n + 1; }
+async fn inspect(b: byte[]) -> int32 {
+    let held = offer(b);
+    let increment = await step(1);
+    b.Set(1, 90);
+    return sample(held) + increment;
+}
+fn main() { Io.Println(inspect(b"ABC")); }
+"#;
+
+const RAW: &str = r#"
+fn view(b: byte[]) -> any { return b.View().Sub(1, 2); }
+fn offer(b: byte[]) -> Packet { return new Packet { data: forward(view(b)) }; }
+fn sample(p: Packet) -> int32 { let raw = p.data as memview; return raw.Get(0); }
+"#;
+
+const COPY: &str = r#"
+fn copy(b: byte[]) -> any { return b.Slice(1, 2); }
+fn offer(b: byte[]) -> Packet { return new Packet { data: forward(copy(b)) }; }
+fn sample(p: Packet) -> int32 { let copy = p.data as byte[]; return copy.Get(0); }
+"#;
+
+#[test]
+fn readonly_constructor_carries_only_the_actual_erased_value_into_async() {
+    let raw = format!("{BODY}\n{RAW}");
+    let errors = checked(&raw).expect_err("the caller would retain a raw view");
+    let [diagnostic] = errors.as_slice() else { panic!("{errors:?}") };
+    assert_eq!(diagnostic.code.as_deref(), Some("E_VIEW_ASYNC"), "{errors:?}");
+    let source = diagnostic.file.as_ref().unwrap();
+    let span = diagnostic.span.expect("the class-producing call must be located");
+    assert!(source.path.ends_with("main.wang"));
+    assert_eq!(&source.text[span.start as usize..span.end as usize], "offer(b)");
+
+    // Same producer, cast and field read are valid synchronously. The view
+    // observes the owner change, unlike the copy in the async control.
+    let synchronous = raw
+        .replace("async fn inspect", "fn inspect")
+        .replace("await step", "step");
+    expect_output(&synchronous, "92\n");
+    expect_output(&format!("{BODY}\n{COPY}"), "68\n");
+}
