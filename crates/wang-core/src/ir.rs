@@ -672,7 +672,7 @@ pub fn compound(op: AssignOp) -> Option<BinOp> {
 pub struct Compute {
     pub code: Code,
     pub integer: Option<Integer>,
-    // Width of the checked floating arithmetic, before contextual coercion.
+    // Width of floating arithmetic or a binary64 cast, before contextual coercion.
     float_result: Option<FloatTy>,
 }
 
@@ -772,9 +772,15 @@ impl Compute {
             (Code::Float32Arithmetic(_)
                 | Code::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod),
                 Type::Float(width)) => Some(*width),
+            (Code::Cast, Type::Float(FloatTy::F64)) => Some(FloatTy::F64),
             _ => None,
         };
         Some(Self { code, integer, float_result })
+    }
+
+    /// True only for a cast whose written destination was binary64.
+    pub fn is_float64_cast(self) -> bool {
+        self.code == Code::Cast && self.float_result == Some(FloatTy::F64)
     }
 
     /// The operation produces its checked scalar before promotion or erasure
