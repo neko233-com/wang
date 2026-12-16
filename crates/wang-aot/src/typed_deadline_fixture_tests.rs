@@ -181,16 +181,77 @@ fn authored_production_deadline_role_rejects_fixture_code_and_normal_stock() {
     assert!(refused.contains("missing wang_typed_deadline_win64_mainCRTStartup"), "{refused}");
 }
 
-fn pinned_input(path_var: &str, sha_var: &str) -> (Vec<u8>, [u8; 32]) {
-    let path = PathBuf::from(std::env::var_os(path_var).expect("approved exact physical input path"));
-    assert!(path.is_absolute() && path.is_file(), "input role must be an existing absolute file");
+fn pinned_sha(sha_var: &str) -> [u8; 32] {
     let hex = std::env::var(sha_var).expect("approved measured SHA-256");
     assert!(hex.len() == 64 && hex.as_bytes().iter().all(u8::is_ascii_hexdigit));
     let mut expected = [0; 32];
     for (index, bytes) in expected.iter_mut().enumerate() {
         *bytes = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap();
     }
+    expected
+}
+
+fn pinned_input(path_var: &str, sha_var: &str) -> (Vec<u8>, [u8; 32]) {
+    let path = PathBuf::from(std::env::var_os(path_var).expect("approved exact physical input path"));
+    assert!(path.is_absolute() && path.is_file(), "input role must be an existing absolute file");
+    let expected = pinned_sha(sha_var);
     (std::fs::read(path).unwrap(), expected)
+}
+
+fn production_input(
+    scratch: &std::path::Path, name: &str, sha_var: &str, max: u64,
+) -> (Vec<u8>, [u8; 32]) {
+    use std::io::Read;
+    use std::os::windows::fs::MetadataExt;
+
+    const REPARSE_POINT: u32 = 0x400;
+    let path = scratch.join(name);
+    assert!(scratch.is_absolute() && !scratch.components().any(|part| {
+        matches!(part, std::path::Component::ParentDir | std::path::Component::CurDir)
+    }), "supply the exact absolute private object directory");
+    for ancestor in scratch.ancestors() {
+        let meta = std::fs::symlink_metadata(ancestor).unwrap();
+        assert!(meta.is_dir() && meta.file_attributes() & REPARSE_POINT == 0,
+            "object directory must stay inside its physical path");
+    }
+    let meta = std::fs::symlink_metadata(&path).unwrap();
+    assert!(meta.is_file() && meta.file_attributes() & REPARSE_POINT == 0,
+        "expected the exact regular object role: {name}");
+    let physical = std::fs::canonicalize(&path).unwrap();
+    let expected = std::fs::canonicalize(scratch).unwrap().join(name);
+    assert_eq!(physical, expected, "object role escaped its approved scratch directory");
+    let file = std::fs::File::open(&physical).unwrap();
+    let len = file.metadata().unwrap().len();
+    assert!((1..=max).contains(&len), "object role size is outside its bound: {name}");
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(max + 1).read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes.len() as u64, len, "object role changed while opening: {name}");
+    (bytes, pinned_sha(sha_var))
+}
+
+#[test]
+#[ignore = "requires separately measured exact production runtime and x64 stack COFF; no link"]
+fn authored_production_deadline_validates_measured_runtime_and_stack_without_linking() {
+    use crate::typed_deadline_fixture_emit::{emit_for_role, ObjectRole};
+    use sha2::{Digest, Sha256};
+
+    let scratch = PathBuf::from(std::env::var_os("WANG_WIN64_DEADLINE_PRODUCTION_INPUT_DIR")
+        .expect("owner-approved exact private object directory"));
+    let (runtime, runtime_sha) = production_input(
+        &scratch, "runtime-deadline-fs-x64-windows.obj", "WANG_WIN64_DEADLINE_PRODUCTION_FS_SHA256",
+        8 * 1024 * 1024,
+    );
+    let (stack, stack_sha) = production_input(
+        &scratch, "runtime-deadline-chkstk-x64-windows.obj", "WANG_WIN64_DEADLINE_PRODUCTION_STACK_SHA256",
+        64 * 1024,
+    );
+    let fixture = Fixture::new();
+    let source = build_freestanding_win64_deadline_fixture(&fixture.source).unwrap();
+    let authored = emit_for_role(&source, ObjectRole::Production).unwrap();
+    crate::linker::validate_production_deadline_objects(&authored, &runtime, &runtime_sha, &stack, &stack_sha)
+        .expect("three authenticated, disjoint authored deadline object roles");
+    println!("validated production deadline runtime {:x}; stack {:x}; authored {:x}; no link",
+        Sha256::digest(&runtime), Sha256::digest(&stack), Sha256::digest(authored.bytes()));
 }
 
 // Actual linking is explicitly gated and gets its measured C/assembler
