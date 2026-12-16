@@ -140,7 +140,7 @@ fn valid_oid(s: &str) -> bool {
 fn verify_install(package: &Path, pin: &Qualification) -> Result<(Vec<u8>, Vec<u8>), String> {
     if !valid_oid(pin.producer_commit) || !valid_oid(pin.producer_tree)
         || pin.producer_receipt == [0; 32] || pin.canonical_source == [0; 32]
-        || pin.runtime.len == 0 || pin.runtime.len > MICROSOFT_SECTION_CAP
+        || pin.runtime.len == 0 || pin.runtime.len > RUNTIME_CAP
         || pin.stack.len == 0 || pin.stack.len > STACK_CAP
         || pin.runtime.sha == pin.stack.sha
     {
