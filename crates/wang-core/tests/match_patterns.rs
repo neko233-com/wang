@@ -98,3 +98,27 @@ fn main() {
         "unreachable match arm",
     );
 }
+
+#[test]
+fn sequence_reachability_uses_the_union_before_the_match_is_complete() {
+    for (ty, patterns) in [
+        ("[bool]", "[true, ..] => 1, [false, ..] => 2, [_, ..] if (true) => 3, [] => 0"),
+        ("List<bool>", "[false, ..] => 1, [true, ..] => 2, [.., true] => 3, [] => 0"),
+        ("ReadOnlyList<int>", "[_, _] => 1, [_, _, _, ..] => 2, [_, .., 7] => 3, _ => 0"),
+        ("[int]", "[.., _, _] => 1, [_] => 2, [_, ..] => 3, [] => 0"),
+        ("[int]", "[.., _] => 1, [_, ..] => 2, [] => 0"),
+    ] {
+        let source = format!("fn f(xs: {ty}) -> int {{ return match (xs) {{ {patterns} }}; }}");
+        reject(&source, "E_MATCH_UNREACHABLE", "unreachable match arm");
+    }
+
+    for (ty, patterns) in [
+        ("[bool]", "[true, ..] if (false) => 1, [false, ..] => 2, [_, ..] => 3, [] => 0"),
+        ("[bool]", "[true, ..] => 1, [false, ..] => 2, _ => 0"),
+        ("[int]", "[_, _, _, ..] => 3, [_] => 1, [_, ..] => 2, [] => 0"),
+        ("[int]", "[_, _] => 2, [_] => 1, [_, _, _, ..] => 3, [] => 0"),
+    ] {
+        let source = format!("fn f(xs: {ty}) -> int {{ return match (xs) {{ {patterns} }}; }}");
+        build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
+    }
+}
