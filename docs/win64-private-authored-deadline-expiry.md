@@ -30,9 +30,8 @@ also rejected when a genuine Production-authored object is paired with
 foreign code. The expiry link reuses the checked final entry, full turn bytes,
 and three actual relocated near-call assertions, and emits the measured entry RVA.
 
-Separate validation is still pending: compile the exact C and standalone stack
-roles, run the ignored linker once, then use an independent bounded Windows
-Job for the one exact held PE. The Run gate must establish the executable entry,
-all three fixture COFF paths, the actual Win64 imports and authored PC target
-relocations, and the code-only timeout output. No C, ASM, Cargo, LinkOnly or PE
-was run for this source-only donor.
+The exact W144 candidate passed separate runtime and stack production, the
+ignored LinkOnly test and one independent native run on Foshan. See
+[the W144 local receipt](windows-w144-validation.md). The result proves a
+private observer expiration on a still-pending timer, not natural expiration
+or public typed-task support.

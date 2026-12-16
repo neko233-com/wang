@@ -6,6 +6,8 @@
 
 ## 0. 总进度与验收口径
 
+**W144 · Foshan / Windows x64：** [局部验收记录](docs/windows-w144-validation.md)：验证共享原子热换边界、未知 profile 无副作用拒绝、MSI 只读取证格式和私有 Win64 超时回收。未启用公开 deadline 或签收 Windows。
+
 **W143 · Foshan / Windows x64：** [局部验收记录](docs/windows-w143-validation.md)：并行验证擦除视图借用边界、受检 int32 任务断言、构建旧产物保护、Wang 有界清单读取和 MSI 输入预检。完整契约仍 7/25。
 
 **W142 · Foshan / Windows x64：** [局部验收记录](docs/windows-w142-validation.md)：三份真实 Wang 作者程序与已实测的独立生产角色链接，实际 PE 通过正 int32、零和越界失败三路，真实退出并无残留；私有路径，未启用公开类型化停驻。
