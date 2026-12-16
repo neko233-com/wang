@@ -9,6 +9,18 @@ pub trait Host {
     fn print(&mut self, text: &str);
     fn eprint(&mut self, text: &str);
     fn now_ms(&mut self) -> i64;
+
+    /// Elapsed monotonic time for ordinary native-hosted VM queries.
+    /// The default retains the process-wide origin, established by the
+    /// first default query. A game host can supply its own elapsed clock.
+    /// This does not control sleeping, task deadlines, or standalone AOT.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn monotonic_elapsed(&mut self) -> std::time::Duration {
+        use std::sync::OnceLock;
+        use std::time::Instant;
+        static BASE: OnceLock<Instant> = OnceLock::new();
+        BASE.get_or_init(Instant::now).elapsed()
+    }
     fn sleep_ms(&mut self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }

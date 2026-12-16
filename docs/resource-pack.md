@@ -155,8 +155,26 @@ digest, reads it back, and returns its key and logical bytes newly added.
 Reusing an exact existing candidate adds zero bytes. A conflicting file at
 the candidate key is never replaced. The parent remains independently readable
 by its own digest. This is not activation, a current-pointer update, rollback
-or crash/power-loss recovery, and it has no CLI. A final readback failure can
-leave an unreachable newly added candidate rather than removing it.
+or crash/power-loss recovery. A final readback failure can leave an unreachable
+newly added candidate rather than removing it.
+
+### Publish an externally prepared candidate from the CLI (Windows x64 MSVC)
+
+    wang resource-partition-revision --source-root C:\Game\ReleaseInputs --candidate next.parts --store C:\Game\ResourceStore --namespace studio.game --parent-sha256 <parent-SHA256> --candidate-sha256 <candidate-SHA256> --partition-id <partition-ID>
+
+Keep the parent and candidate SHA-256 pins independently; both require 64
+lowercase hexadecimal digits. The stable partition ID requires 32 lowercase
+hexadecimal digits. Provide the already encoded candidate as one direct,
+ordinary single-link file in a dedicated source directory physically disjoint
+from the existing store. The CLI reads only bounded candidate index bytes; it
+does not generate them. For example, a Rust resource pipeline can export the
+encoded index returned by `prepare_local_resource_partition_update`.
+
+A verified publication emits one JSON result with the parent pin, partition
+ID, immutable candidate key and digest, and logical index byte counts. A
+publication refusal writes no result to stdout. Identical existing candidates
+add zero index bytes. Publication does not activate an index or promise crash
+or power-loss recovery; this command is not an end-to-end CLI update workflow.
 
 ## Enroll a local partition index (Windows x64 MSVC)
 
