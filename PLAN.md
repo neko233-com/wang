@@ -24,6 +24,8 @@
 
 **W161（Foshan / Windows x64）：** [局部验收记录](docs/windows-w161-validation.md)。默认关闭的私有符号选项限定 Win64 独立控制台构建。三项局部测试通过，真实小样本共 7,743 字节；GUI 模式拒绝且未写出文件，不宣称 GUI 支持。
 
+**W162（Foshan / Windows x64）：** [局部验收记录](docs/windows-w162-validation.md)。普通 Queue<float64> 在 VM 和原生端一致，含正负零、NaN 与 FIFO 小样本；Win64 程序实跑通过，float32 的原生拒绝仍保留。未做全量验收。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
