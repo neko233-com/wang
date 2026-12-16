@@ -116,6 +116,8 @@ impl Checker {
         } else if !project.functions.get(&launch.worker)
             .is_some_and(|worker| crate::ir::typed_task_leaf(project, worker, launch.result))
         {
+            #[cfg(test)]
+            tests::observe_deadline_proof(project, launch);
             ("E_TYPED_TASK_LEAF", "typed worker must return a bounded pure int32 expression over its parameter, optionally after Assert(false)")
         } else {
             return Vec::new();
@@ -143,6 +145,116 @@ mod tests {
             id: 0, path: "main.wang".into(), source, ast, aliases: HashMap::new(),
             source_file_aliases: HashSet::new(), package_root: PathBuf::from("."), is_dep: false,
         }], 0, None, None, profile)
+    }
+
+    const DEADLINE_WORKER: &str = r#"async fn echo(n: int32) -> int32 {
+        let deadline: Task = Task.AfterMs(n);
+        let ready: bool = await deadline.Join();
+        Assert(ready);
+        return n;
+    }"#;
+    const LEAF_REFUSAL: &str =
+        "typed worker must return a bounded pure int32 expression over its parameter, optionally after Assert(false)";
+
+    type StagedWitness = [ExprId; 12];
+
+    thread_local! {
+        static PROOF_PROBE: std::cell::Cell<Option<Option<StagedWitness>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn observe_deadline_proof(project: &CheckedProject, launch: &CheckedTypedLaunch) {
+        PROOF_PROBE.with(|probe| {
+            if probe.get().is_none() {
+                return;
+            }
+            probe.set(Some(launch.deadline_proof(project).map(|proof| {
+                assert_eq!(proof.owner_entry, "m0::main");
+                assert_eq!(proof.worker, "m0::echo");
+                assert_eq!((proof.launch, proof.capture), (launch.site, launch.capture));
+                [
+                    proof.launch, proof.target, proof.capture, proof.root_await,
+                    proof.producer, proof.duration, proof.worker_await, proof.join, proof.receiver,
+                    proof.assertion, proof.condition, proof.returned,
+                ]
+            })));
+        });
+    }
+
+    fn checked_before_refusal(
+        source: String,
+        profile: ExecutorProfile,
+    ) -> (Result<CheckedProject, Vec<Diagnostic>>, Option<StagedWitness>) {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                PROOF_PROBE.with(|probe| probe.set(None));
+            }
+        }
+        PROOF_PROBE.with(|probe| assert!(probe.replace(Some(None)).is_none()));
+        let _reset = Reset;
+        let result = checked(source, profile);
+        let staged = PROOF_PROBE.with(|probe| probe.get().flatten());
+        (result, staged)
+    }
+
+    fn assert_leaf_refusal(result: Result<CheckedProject, Vec<Diagnostic>>) {
+        let errors = result.unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code.as_deref(), Some("E_TYPED_TASK_LEAF"));
+        assert_eq!(errors[0].message, LEAF_REFUSAL);
+    }
+
+    #[test]
+    fn staged_typed_deadline_proves_exact_checked_sites_without_granting_execution() {
+        let source = format!("{DEADLINE_WORKER}\n{MAIN}");
+        let mut canonical = None;
+        for profile in [
+            ExecutorProfile::FreshSourceTyped,
+            ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed,
+        ] {
+            let (result, staged) = checked_before_refusal(source.clone(), profile);
+            assert_leaf_refusal(result);
+            let sites = staged.expect("exact source earned an inert proof");
+            assert_eq!(sites.into_iter().collect::<HashSet<_>>().len(), sites.len());
+            if let Some(old) = canonical {
+                assert_eq!(old, sites);
+            }
+            canonical = Some(sites);
+        }
+        let (result, staged) = checked_before_refusal(source, ExecutorProfile::Ordinary);
+        assert!(result.unwrap_err().iter().any(|d| d.code.as_deref() == Some("E_TYPED_TASK_EXECUTOR")));
+        assert!(staged.is_none());
+
+        let (result, staged) = checked_before_refusal(format!("{WORKER}{MAIN}"), ExecutorProfile::FreshSourceTyped);
+        assert!(result.is_ok(), "existing pure worker changed: {result:?}");
+        assert!(staged.is_none());
+    }
+
+    #[test]
+    fn staged_typed_deadline_rejects_alternate_operand_await_and_escaping_worker() {
+        for replacement in [
+            DEADLINE_WORKER.replace("AfterMs(n)", "AfterMs(0)"),
+            DEADLINE_WORKER.replace("deadline.Join()", "Task.Join(deadline)"),
+            DEADLINE_WORKER.replace("Assert(ready)", "Assert(true)"),
+            DEADLINE_WORKER.replace("return n;", "return n + 1;"),
+            DEADLINE_WORKER.replace("let ready: bool", "let copied: Task = deadline; let ready: bool")
+                .replace("deadline.Join()", "copied.Join()"),
+        ] {
+            let (result, staged) = checked_before_refusal(
+                format!("{replacement}\n{MAIN}"), ExecutorProfile::FreshSourceTyped,
+            );
+            assert_leaf_refusal(result);
+            assert!(staged.is_none(), "{replacement}");
+        }
+        let (result, staged) = checked_before_refusal(
+            format!("{DEADLINE_WORKER}\n{MAIN}\nfn other() {{ let alias = echo; }}"),
+            ExecutorProfile::FreshSourceTyped,
+        );
+        let errors = result.unwrap_err();
+        assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_ASYNC_RESULT_ERASURE")), "{errors:?}");
+        assert!(staged.is_none());
     }
 
     #[test]
