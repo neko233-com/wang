@@ -53,21 +53,37 @@ fn simple(value: &Value) -> bool {
         obj.fields.len() <= 4 && obj.fields.iter().all(|(_, value)| leaf(value))))
 }
 
+/// An actual strict-operator operand held by its evaluator stack frame. The
+/// links are borrowed and never become VM state or a second owner of a Value.
+pub(super) struct PendingAwaitValue<'a> {
+    pub(super) value: &'a Value,
+    pub(super) parent: Option<&'a PendingAwaitValue<'a>>,
+}
+
+impl<'a> PendingAwaitValue<'a> {
+    fn values(head: Option<&'a Self>) -> impl Iterator<Item = &'a Value> {
+        std::iter::successors(head, |node| node.parent).map(|node| node.value)
+    }
+}
+
 pub(super) fn admit(
     scopes: &[HashMap<String, Value>],
     task: &Value,
     evaluated: &[Value],
     caller: Option<CallerAwaitRoots<'_>>,
+    prefix: Option<&PendingAwaitValue<'_>>,
 ) -> Result<(), Failure> {
     let lexical = || scopes.iter().chain(caller.into_iter().flat_map(|frame| frame.scopes));
-    let pending = || evaluated.iter().chain(caller.into_iter().flat_map(|frame| frame.evaluated));
+    let pending = || evaluated.iter().chain(caller.into_iter().flat_map(|frame| frame.evaluated))
+        .chain(PendingAwaitValue::values(prefix));
     let size = lexical().try_fold(0usize, |count, scope| count.checked_add(scope.len()))
         .filter(|count| {
             count.saturating_add(evaluated.len())
                 .saturating_add(caller.map_or(0, |frame| frame.evaluated.len()))
+                .saturating_add(PendingAwaitValue::values(prefix).take(MAX_ROOTS).count())
                 .saturating_add(1) <= MAX_ROOTS
         })
-        .ok_or(Failure::Unproved(if evaluated.is_empty() && caller.is_none() {
+        .ok_or(Failure::Unproved(if evaluated.is_empty() && caller.is_none() && prefix.is_none() {
             "lexical root limit"
         } else {
             "frame root limit"
@@ -221,18 +237,18 @@ mod tests {
         let bytes = Rc::new(RefCell::new(vec![b'B']));
         let view = Value::memview(bytes, 0, 1);
         let roots = [HashMap::from([("a".into(), cycle.clone()), ("b".into(), cycle.clone())])];
-        let safe = admit(&roots, &Value::Void, &[], None);
+        let safe = admit(&roots, &Value::Void, &[], None, None);
         cell.borrow_mut().push(view);
-        let rejected = admit(&roots, &Value::Void, &[], None);
+        let rejected = admit(&roots, &Value::Void, &[], None, None);
         cell.borrow_mut().clear(); // never leave a self-cycle behind on an assertion edge
         assert_eq!(safe, Ok(()));
         assert_eq!(rejected, Err(Failure::View));
 
         let locked = cell.borrow_mut();
-        assert_eq!(admit(&roots, &Value::Void, &[], None), Err(BUSY));
+        assert_eq!(admit(&roots, &Value::Void, &[], None, None), Err(BUSY));
         drop(locked);
 
         let too_many = [HashMap::from([("large".into(), Value::array(vec![Value::Void; MAX_EDGES]))])];
-        assert_eq!(admit(&too_many, &Value::Void, &[], None), Err(Failure::Unproved("value edge or nesting limit")));
+        assert_eq!(admit(&too_many, &Value::Void, &[], None, None), Err(Failure::Unproved("value edge or nesting limit")));
     }
 }
