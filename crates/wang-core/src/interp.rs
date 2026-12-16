@@ -30,7 +30,7 @@ mod typed_task;
 mod archive_policy;
 #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use archive_policy::publisher::{
-    ProtectedArchiveError, ProtectedArchiveOffers, ProtectedOffer, ProtectedOwnedArchive,
+    trusted_activation, ProtectedArchiveError, ProtectedArchiveOffers, ProtectedOffer, ProtectedOwnedArchive,
 };
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_join;

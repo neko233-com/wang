@@ -2,6 +2,7 @@
 //! This is not the ordinary VM, host plugin runner, or file watcher.
 
 mod durable;
+pub use durable::api as trusted_activation;
 
 use super::*;
 use crate::wanglib::{

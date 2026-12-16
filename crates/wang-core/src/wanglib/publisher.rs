@@ -51,6 +51,15 @@ pub struct PublisherPolicy<'a> {
 }
 
 impl<'a> PublisherPolicy<'a> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn activation_scope(&self) -> [u8; 32] {
+        let fields = [self.product.as_bytes(), self.channel.as_bytes(), self.target.tag().as_bytes()];
+        let lengths = fields.map(|field| field.len() as u8);
+        session_order::scope(&self.key, &lengths, &fields.concat())
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn activation_is_app(&self) -> bool { self.target == ArchiveTarget::App }
     pub fn new(
         key: [u8; 32],
         product: &'a str,

@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::interp::protected_activation::{Applied, Outcome as VmOutcome, Release};
+
+pub mod api;
 use crate::wanglib::publisher::activation_record::{
     store::{self, Binding, Lease, Outcome, PrepareError, Unavailable},
     Authority, Refusal,
@@ -14,8 +16,8 @@ use crate::wanglib::publisher::activation_record::{
 /// already have authenticated its principal and pinned its store/config.
 /// This trait does not turn an ordinary directory into trusted authority.
 trait OwnerFence {
-    type Transaction: Lease;
-    fn begin(&mut self) -> Result<Self::Transaction, Unavailable>;
+    type Transaction<'t>: Lease where Self: 't;
+    fn begin(&mut self) -> Result<Self::Transaction<'_>, Unavailable>;
 }
 
 impl Protection<'_> {
@@ -62,13 +64,22 @@ enum TrustedStart<'wire> {
 }
 
 impl<'a, H: Host, F: OwnerFence> DurableIdle<'a, H, F> {
-    fn start(
-        host: H,
-        protection: Protection<'a>,
-        mut fence: F,
-        trusted: TrustedStart<'_>,
-    ) -> Result<Self, Failure> {
+    #[cfg(test)]
+    fn start(host: H, protection: Protection<'a>, mut fence: F, trusted: TrustedStart<'_>)
+        -> Result<Self, Failure>
+    {
         let mut transaction = fence.begin().map_err(|_| Failure::Unavailable)?;
+        let (vm, active) = Self::start_under(host, &protection, &mut transaction, trusted)?;
+        drop(transaction);
+        Ok(Self { vm, protection, active, fence })
+    }
+
+    fn start_under(
+        host: H,
+        protection: &Protection<'a>,
+        transaction: &mut impl Lease,
+        trusted: TrustedStart<'_>,
+    ) -> Result<(Vm<H>, Binding), Failure> {
         let mut vm = Vm::new(host);
         let authority = protection.activation_authority();
         let active = match trusted {
@@ -78,7 +89,7 @@ impl<'a, H: Host, F: OwnerFence> DurableIdle<'a, H, F> {
                 let checked = protection.with_checked(wire, |checked, _| Ok(checked)).map_err(Failure::Offer)?;
                 let actual: [u8; 32] = Sha256::digest(wire).into();
                 if actual != expected_wire_sha256 { return Err(Failure::Identity); }
-                let proposed = store::prepare(&mut transaction, authority, &store::Slot::Fresh, wire)
+                let proposed = store::prepare(transaction, authority, &store::Slot::Fresh, wire)
                     .map_err(|_| Failure::Unavailable)?;
                 let binding = proposed.candidate_binding();
                 if proposed.prior_binding().is_some() || !exact_checked(&checked, &binding) {
@@ -94,7 +105,7 @@ impl<'a, H: Host, F: OwnerFence> DurableIdle<'a, H, F> {
                 binding
             }
             TrustedStart::Enrolled { expected_record_sha256 } => {
-                let (binding, wire) = store::reopen(&mut transaction, authority, expected_record_sha256)
+                let (binding, wire) = store::reopen(transaction, authority, expected_record_sha256)
                     .map_err(|_| Failure::Unavailable)?;
                 let checked = protection.with_checked(&wire, |checked, _| Ok(checked)).map_err(Failure::Offer)?;
                 if !exact_checked(&checked, &binding) { return Err(Failure::Identity); }
@@ -106,8 +117,7 @@ impl<'a, H: Host, F: OwnerFence> DurableIdle<'a, H, F> {
                 binding
             }
         };
-        drop(transaction);
-        Ok(Self { vm, protection, active, fence })
+        Ok((vm, active))
     }
 }
 
@@ -192,7 +202,7 @@ mod tests {
         fn drop(&mut self) { self.0.borrow_mut().leased = false; }
     }
     impl OwnerFence for TestFence {
-        type Transaction = TestTransaction;
+        type Transaction<'t> = TestTransaction where Self: 't;
         fn begin(&mut self) -> Result<TestTransaction, Unavailable> {
             let mut state = self.0.borrow_mut();
             if state.leased { return Err(Unavailable); }
