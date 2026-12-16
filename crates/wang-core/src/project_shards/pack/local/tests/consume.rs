@@ -297,3 +297,113 @@ sha256 = "{digest_b}"
     drop(fixture);
     assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
 }
+
+#[test]
+#[ignore = "requires a separately provisioned empty local Win64 runner directory"]
+fn enroll_partition_index_add_only_and_reopen_without_writer_or_children() {
+    use crate::project_shards::pack::local::{
+        enroll_local_resource_partition_index, open_local_resource_partition_index,
+    };
+    use std::io::{Seek, SeekFrom, Write};
+
+    let fixture = Fixture::open_with("WANG_TEST_RESOURCE_PARTITION_INDEX_DIR");
+    let parent = fixture.root.parent().unwrap().to_owned();
+    let source = parent.join("partition-index-input");
+    fs::create_dir(&source).unwrap();
+    let source_id = HeldDir::open(source.clone()).unwrap().id;
+    let first = [fp(A, b"first")];
+    let second = [fp(B, b"abcdef")];
+    let (left, right, left_receipt, right_receipt) = {
+        let mut store = LocalPackStore::open(&fixture.root).unwrap();
+        let left = store.prepare(NS, &[PackGroup { id: LEFT, assets: &first }], None, |_, _| Ok(Cursor::new(b"first".as_slice()))).unwrap();
+        let right = store.prepare(NS, &[PackGroup { id: RIGHT, assets: &second }], None, |_, _| Ok(Cursor::new(b"abcdef".as_slice()))).unwrap();
+        fixture.remember_snapshot(&left);
+        fixture.remember_snapshot(&right);
+        let a = store.write_reuse_receipt(&left.descriptor).unwrap();
+        let b = store.write_reuse_receipt(&right.descriptor).unwrap();
+        fixture.remember_receipt(&a);
+        fixture.remember_receipt(&b);
+        (left, right, a, b)
+    };
+    let child_a = left.descriptor.objects().next().unwrap();
+    let child_b = right.descriptor.objects().next().unwrap();
+    let held_a = file_options(0).read(true).open(fixture.root.join(child_a.key())).unwrap();
+    let held_b = file_options(0).read(true).open(fixture.root.join(child_b.key())).unwrap();
+    for object in [child_a, child_b] {
+        assert_eq!(file_options(FILE_SHARE_READ).read(true).open(fixture.root.join(object.key())).unwrap_err().raw_os_error(), Some(32));
+    }
+    let plan_text = format!(r#"version = 1
+namespace = "studio.game"
+[[partitions]]
+first = "{first}"
+last = "{first}"
+id = "{left}"
+receipt_sha256 = "{left_receipt}"
+root_sha256 = "{left_root}"
+[[partitions]]
+first = "{second}"
+last = "{second}"
+id = "{right}"
+receipt_sha256 = "{right_receipt}"
+root_sha256 = "{right_root}"
+"#,
+        first=hex::encode(A), second=hex::encode(B), left=hex::encode(LEFT), right=hex::encode(RIGHT),
+        left_receipt=hex::encode(left_receipt.sha256), right_receipt=hex::encode(right_receipt.sha256),
+        left_root=hex::encode(left.descriptor.root().digest()), right_root=hex::encode(right.descriptor.root().digest()));
+    let plan_file = OwnedSource::create(&source, "partitions.toml", plan_text.as_bytes());
+    let plan_pin = Sha256::digest(plan_text.as_bytes()).into();
+    let missing_store = parent.join("missing");
+    let refusal = enroll_local_resource_partition_index(&source, &missing_store, "partitions.toml", [0; 32], NS).err().unwrap();
+    assert_eq!(refusal.to_string(), "partition enrollment plan digest mismatch");
+    assert!(!missing_store.exists());
+    let wrong_root = plan_text.replace(&hex::encode(left.descriptor.root().digest()), &hex::encode([0x75; 32]));
+    plan_file.replace_bytes(wrong_root.as_bytes());
+    assert!(enroll_local_resource_partition_index(&source, &fixture.root, "partitions.toml", Sha256::digest(wrong_root.as_bytes()).into(), NS).is_err());
+    plan_file.replace_bytes(plan_text.as_bytes());
+
+    let first = enroll_local_resource_partition_index(&source, &fixture.root, "partitions.toml", plan_pin, NS).unwrap();
+    assert_eq!(first.index.index().rows().len(), 2);
+    let sha = first.index.sha256();
+    let path = fixture.root.join(&first.key);
+    let size = first.index.bytes().len() as u64;
+    assert_eq!(first.key, format!("catalog/{}.parts", hex::encode(sha)));
+    assert_eq!(first.newly_published_index_bytes, size);
+    fixture.remember_verified(path.clone(), sha, size);
+    let id = fixture.files.borrow()[&path];
+    let repeated = enroll_local_resource_partition_index(&source, &fixture.root, "partitions.toml", plan_pin, NS).unwrap();
+    assert_eq!(repeated.newly_published_index_bytes, 0);
+    assert_eq!(repeated.index.bytes(), first.index.bytes());
+    assert_eq!(verify(&path, id.volume, ShardObject { digest: sha, len: size }).unwrap(), id);
+    drop(held_a);
+    drop(held_b);
+
+    let writer = LocalPackStore::open(&fixture.root).unwrap();
+    let child_lock = file_options(0).read(true).open(fixture.root.join(&left_receipt.key)).unwrap();
+    let opened = open_local_resource_partition_index(&fixture.root, NS, sha).unwrap();
+    assert_eq!(opened.bytes(), first.index.bytes());
+    assert!(open_local_resource_partition_index(&fixture.root, "studio.other", sha).is_err());
+    drop(child_lock);
+    drop(writer);
+    let unchanged = fixture.inventory();
+    assert!(unchanged.1 + plan_text.len() as u64 <= 4096);
+
+    let mut wrong = first.index.bytes().to_vec();
+    *wrong.last_mut().unwrap() ^= 1;
+    {
+        let mut file = file_options(0).read(true).write(true).open(&path).unwrap();
+        assert_eq!(identify(&file, false).unwrap(), id);
+        file.seek(SeekFrom::Start(size - 1)).unwrap();
+        file.write_all(&wrong[wrong.len() - 1..]).unwrap();
+        assert_eq!(identify(&file, false).unwrap(), id);
+    }
+    assert!(open_local_resource_partition_index(&fixture.root, NS, sha).is_err());
+    assert!(enroll_local_resource_partition_index(&source, &fixture.root, "partitions.toml", plan_pin, NS).is_err());
+    assert_eq!(verify(&path, id.volume, ShardObject { digest: Sha256::digest(&wrong).into(), len: size }).unwrap(), id);
+    assert_eq!(fixture.inventory(), unchanged);
+
+    drop(plan_file);
+    assert_eq!(HeldDir::open(source.clone()).unwrap().id, source_id);
+    fs::remove_dir(&source).unwrap();
+    drop(fixture);
+    assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
+}
