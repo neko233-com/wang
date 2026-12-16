@@ -242,6 +242,8 @@ if (status == WANG_OK) {
 
 Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，随后在 MSVC 开发者 pwsh 运行 `pwsh -NoProfile -File ./tests/embed-handle-abi.ps1`。
 
+原生 C 引擎仍由同一个拥有者线程串行调用。回调期间，同线程再次进入已有原生帧的引擎会在解引用前拒绝：状态接口返回 `WANG_ERR_BLOCKING`，不写输出也不回调诊断；值类型/最近结果查询仍用 Void/0 表示不可用；关闭与替换诊断回调的 void 接口不做任何操作，须等外层调用返回再试。双引擎记录接口在读任一引擎前保留双方的所有者；同一引擎的只读预检仍可正常使用。这不是跨线程锁，也不验证已销毁或无效的裸指针。
+
 ### 6.2 ABI 函数表
 
 | 函数 | 入参 | 返回 | 状态 |

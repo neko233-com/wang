@@ -1,7 +1,11 @@
 //! `#[no_mangle]` C ABI entry points. Thin wrappers over [`WangEngine`];
 //! all real logic lives in the safe Rust layer so panics stay contained.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::marker::PhantomData;
+use std::ptr::NonNull;
+use std::rc::Rc;
 use std::ffi::{c_char, c_void};
 
 use wang_core::driver::EmbedPackageCeiling;
@@ -34,13 +38,71 @@ unsafe fn read_str<'a>(ptr: *const c_char, len: usize) -> Result<&'a str, WangSt
     std::str::from_utf8(bytes).map_err(|_| WangStatus::Invalid)
 }
 
-/// # Safety
-/// Returns a mutable borrow only when `raw` is a live engine handle.
-unsafe fn engine_mut(raw: *mut WangEngine) -> Result<&'static mut WangEngine, WangStatus> {
-    if raw.is_null() {
-        Err(WangStatus::Null)
-    } else {
-        Ok(&mut *raw)
+std::thread_local! {
+    // Address identity only. Keep no engine reference or registry borrow
+    // across an external callback, including any diagnostic callback.
+    static ACTIVE_ENGINES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+struct EngineFrame {
+    raw: NonNull<WangEngine>,
+    _owner_thread: PhantomData<Rc<()>>,
+}
+
+impl EngineFrame {
+    fn enter(raw: *const WangEngine) -> Result<Self, WangStatus> {
+        let raw = NonNull::new(raw.cast_mut()).ok_or(WangStatus::Null)?;
+        let address = raw.as_ptr() as usize;
+        ACTIVE_ENGINES
+            .try_with(|frames| {
+                let mut frames = frames.try_borrow_mut().map_err(|_| WangStatus::Blocking)?;
+                if frames.contains(&address) {
+                    return Err(WangStatus::Blocking);
+                }
+                frames.try_reserve(1).map_err(|_| WangStatus::Invalid)?;
+                frames.push(address);
+                Ok(())
+            })
+            .map_err(|_| WangStatus::Blocking)??;
+        Ok(Self { raw, _owner_thread: PhantomData })
+    }
+
+    // Acquire both address leases before inspecting the caller's memory.
+    // On a refused writer the reader lease is dropped without a borrow.
+    fn pair(reader: *mut WangEngine, writer: *const WangEngine)
+        -> Result<(Self, Option<Self>), WangStatus>
+    {
+        if reader.is_null() || writer.is_null() {
+            return Err(WangStatus::Null);
+        }
+        let first = Self::enter(reader)?;
+        let second = if std::ptr::eq(reader, writer) { None } else { Some(Self::enter(writer)?) };
+        Ok((first, second))
+    }
+
+    /// Caller guarantees the engine is live and owned by this thread.
+    unsafe fn borrow(&self) -> &WangEngine {
+        unsafe { self.raw.as_ref() }
+    }
+
+    /// Caller guarantees the engine is live and exclusively owned here.
+    unsafe fn borrow_mut(&mut self) -> &mut WangEngine {
+        unsafe { self.raw.as_mut() }
+    }
+}
+
+impl Drop for EngineFrame {
+    fn drop(&mut self) {
+        let address = self.raw.as_ptr() as usize;
+        // Even shutdown releases only the address, without touching a
+        // possibly already-destroyed WangEngine allocation.
+        let _ = ACTIVE_ENGINES.try_with(|frames| {
+            if let Ok(mut frames) = frames.try_borrow_mut() {
+                if let Some(index) = frames.iter().position(|&held| held == address) {
+                    frames.swap_remove(index);
+                }
+            }
+        });
     }
 }
 
@@ -150,9 +212,10 @@ fn configured_engine(config: &WangConfig, packages: Option<EmbedPackageCeiling>)
 /// engine may be initialized afterwards; no globals or hot vars survive.
 #[no_mangle]
 pub extern "C" fn wang_embed_shutdown(engine: *mut WangEngine) {
-    if !engine.is_null() {
-        // Safety: handle came from `wang_embed_init`.
-        let _ = unsafe { Box::from_raw(engine) };
+    if let Ok(frame) = EngineFrame::enter(engine) {
+        // The caller owns this live allocation. The address remains leased
+        // throughout destruction; reentrant shutdown is a void no-op.
+        drop(unsafe { Box::from_raw(frame.raw.as_ptr()) });
     }
 }
 
@@ -164,10 +227,11 @@ pub extern "C" fn wang_embed_eval(
     src_len: usize,
     out: *mut WangValue,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     // Safety: `src` valid for `src_len` bytes.
     let source = match unsafe { read_str(src, src_len) } {
         Ok(source) => source,
@@ -202,10 +266,11 @@ pub extern "C" fn wang_embed_load_bytecode(
     buf: *const u8,
     len: usize,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     let bytes = match unsafe { archive_bytes(buf, len) } {
         Ok(bytes) => bytes,
         Err(status) => return status.as_i32(),
@@ -241,10 +306,11 @@ pub extern "C" fn wang_embed_call(
     argc: usize,
     out: *mut WangValue,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     // Safety: string pointers valid for their lengths.
     let module = match unsafe { read_str(module, module_len) } {
         Ok(module) => module,
@@ -271,10 +337,11 @@ pub extern "C" fn wang_embed_register_host_fn(
     callback: WangHostFn,
     user: *mut c_void,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     // Safety: `name` valid for `name_len` bytes.
     let name = match unsafe { read_str(name, name_len) } {
         Ok(name) => name,
@@ -294,10 +361,11 @@ pub extern "C" fn wang_embed_hot_reload(
     buf: *const u8,
     len: usize,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     let bytes = match unsafe { archive_bytes(buf, len) } {
         Ok(bytes) => bytes,
         Err(status) => return status.as_i32(),
@@ -312,8 +380,8 @@ pub extern "C" fn wang_embed_set_error_cb(
     cb: WangErrorCb,
     user: *mut c_void,
 ) {
-    if let Ok(engine) = unsafe { engine_mut(engine) } {
-        engine.set_error_cb(cb, user);
+    if let Ok(mut frame) = EngineFrame::enter(engine) {
+        unsafe { frame.borrow_mut() }.set_error_cb(cb, user);
     }
 }
 
@@ -343,22 +411,26 @@ pub extern "C" fn wang_embed_record_preflight(
     schema: *const c_char,
     schema_len: usize,
 ) -> i32 {
-    if writer.is_null() || reader.is_null() {
-        return WangStatus::Null.as_i32();
-    }
+    let (mut reader, writer) = match EngineFrame::pair(reader, writer) {
+        Ok(pair) => pair,
+        Err(status) => return status.as_i32(),
+    };
     let verdict = {
-        // Caller supplies live engines and a sized UTF-8 name. All borrows
-        // are shared here, even if writer and reader designate one engine.
         let schema = match unsafe { record_name(schema, schema_len) } {
             Ok(schema) => schema,
             Err(status) => return status.as_i32(),
         };
-        unsafe { (&*reader).preflight_record(&*writer, schema) }
+        let target = unsafe { reader.borrow() };
+        let source = match &writer {
+            Some(frame) => unsafe { frame.borrow() },
+            None => target,
+        };
+        target.preflight_record(source, schema)
     };
     match verdict {
         Ok(()) => WangStatus::Ok.as_i32(),
-        // The error is owned. No engine or name borrow survives the check.
-        Err(message) => unsafe { (&mut *reader).invalid_record(message) }.as_i32(),
+        // Shared borrows ended; both address leases remain through reporting.
+        Err(message) => unsafe { reader.borrow_mut() }.invalid_record(message).as_i32(),
     }
 }
 
@@ -378,10 +450,11 @@ pub extern "C" fn wang_embed_record_export(
     if needed.is_null() || (output.is_null() && capacity != 0) {
         return WangStatus::Null.as_i32();
     }
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     let (module, global) = match unsafe { record_name(module, module_len).and_then(|m| record_name(global, global_len).map(|g| (m, g))) } {
         Ok(names) => names,
         Err(status) => return status.as_i32(),
@@ -483,6 +556,11 @@ pub unsafe extern "C" fn wang_embed_record_migrate(
         return WangStatus::Invalid.as_i32();
     }
 
+    let (mut reader, writer) = match EngineFrame::pair(reader, writer) {
+        Ok((reader, Some(writer))) => (reader, writer),
+        Ok((_, None)) => return WangStatus::Invalid.as_i32(),
+        Err(status) => return status.as_i32(),
+    };
     let result = {
         let id = match unsafe { record_name(schema, schema_len) } {
             Ok(id) => id,
@@ -491,12 +569,13 @@ pub unsafe extern "C" fn wang_embed_record_migrate(
         // Only shared reads while input slices or engine borrows exist.
         let saved = unsafe { std::slice::from_raw_parts(input, len) };
         let supplied = unsafe { std::slice::from_raw_parts(seed, seed_len) };
-        unsafe { (&*reader).migrate_record(&*writer, id, saved, supplied) }
+        unsafe { reader.borrow().migrate_record(writer.borrow(), id, saved, supplied) }
     };
-    // Both outcomes are owned. No input or engine reference crosses this point.
+    // Both outcomes are owned. No input or engine reference crosses this point;
+    // keep both address leases during any reader diagnostic callback.
     match result {
         Ok(bytes) => unsafe { publish_record(&bytes, output, capacity, needed) },
-        Err(message) => unsafe { (&mut *reader).invalid_record(message) }.as_i32(),
+        Err(message) => unsafe { reader.borrow_mut() }.invalid_record(message).as_i32(),
     }
 }
 
@@ -516,10 +595,11 @@ pub extern "C" fn wang_embed_record_import(
     if len == 0 || len > wang_core::record::MAX_RECORD_BYTES {
         return WangStatus::Invalid.as_i32();
     }
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     let schema = match unsafe { record_name(schema, schema_len) } {
         Ok(schema) => schema,
         Err(status) => return status.as_i32(),
@@ -559,10 +639,11 @@ pub extern "C" fn wang_embed_value_new_list(
     engine: *mut WangEngine,
     out: *mut u64,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if out.is_null() {
         return WangStatus::Null.as_i32();
     }
@@ -575,10 +656,11 @@ pub extern "C" fn wang_embed_value_new_map(
     engine: *mut WangEngine,
     out: *mut u64,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if out.is_null() {
         return WangStatus::Null.as_i32();
     }
@@ -593,10 +675,11 @@ pub extern "C" fn wang_embed_value_new_obj(
     class_name_len: usize,
     out: *mut u64,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if out.is_null() {
         return WangStatus::Null.as_i32();
     }
@@ -624,10 +707,11 @@ pub extern "C" fn wang_embed_value_kind(
     engine: *mut WangEngine,
     handle: u64,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(_) => return WangValueKind::Void as i32,
     };
+    let engine = unsafe { frame.borrow() };
     match engine.value_get(handle) {
         Ok(value) => {
             let mut scratch = String::new();
@@ -644,10 +728,11 @@ pub extern "C" fn wang_embed_value_len(
     handle: u64,
     out_len: *mut usize,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if out_len.is_null() {
         return WangStatus::Null.as_i32();
     }
@@ -668,10 +753,11 @@ pub extern "C" fn wang_embed_value_get_index(
     index: usize,
     out: *mut WangValue,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if out.is_null() {
         return WangStatus::Null.as_i32();
     }
@@ -694,10 +780,11 @@ pub extern "C" fn wang_embed_value_get_key(
     key_len: usize,
     out: *mut WangValue,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if out.is_null() {
         return WangStatus::Null.as_i32();
     }
@@ -756,10 +843,11 @@ pub unsafe extern "C" fn wang_embed_value_retain_index(
     index: usize,
     out: *mut WangValueHandle,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     retain_child(engine, parent, out, |value| {
         crate::values_abi::value_get_index(value, index)
     })
@@ -779,10 +867,11 @@ pub unsafe extern "C" fn wang_embed_value_retain_key(
     key_len: usize,
     out: *mut WangValueHandle,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if key.is_null() && key_len != 0 {
         return WangStatus::Null.as_i32();
     }
@@ -802,10 +891,11 @@ pub extern "C" fn wang_embed_value_set_index(
     index: usize,
     item: *const WangValue,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if item.is_null() {
         return WangStatus::Null.as_i32();
     }
@@ -830,10 +920,11 @@ pub extern "C" fn wang_embed_value_set_key(
     key_len: usize,
     item: *const WangValue,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if item.is_null() {
         return WangStatus::Null.as_i32();
     }
@@ -860,10 +951,11 @@ pub extern "C" fn wang_embed_value_push(
     handle: u64,
     item: *const WangValue,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if item.is_null() {
         return WangStatus::Null.as_i32();
     }
@@ -891,10 +983,11 @@ pub extern "C" fn wang_embed_value_next(
     out_key: *mut WangValue,
     out_val: *mut WangValue,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     if cursor.is_null() || out_key.is_null() || out_val.is_null() {
         return WangStatus::Null.as_i32();
     }
@@ -926,10 +1019,11 @@ pub extern "C" fn wang_embed_value_release(
     engine: *mut WangEngine,
     handle: u64,
 ) -> i32 {
-    let engine = match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine,
+    let mut frame = match EngineFrame::enter(engine) {
+        Ok(frame) => frame,
         Err(status) => return status.as_i32(),
     };
+    let engine = unsafe { frame.borrow_mut() };
     match engine.value_release(handle) {
         Ok(()) => WangStatus::Ok.as_i32(),
         Err(status) => status.as_i32(),
@@ -940,8 +1034,8 @@ pub extern "C" fn wang_embed_value_release(
 /// result was a scalar or void.
 #[no_mangle]
 pub extern "C" fn wang_embed_result_handle(engine: *mut WangEngine) -> u64 {
-    match unsafe { engine_mut(engine) } {
-        Ok(engine) => engine.result_handle(),
+    match EngineFrame::enter(engine) {
+        Ok(frame) => unsafe { frame.borrow() }.result_handle(),
         Err(_) => 0,
     }
 }
