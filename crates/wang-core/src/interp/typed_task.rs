@@ -2,7 +2,7 @@
 //! process-wide handle carries the observer. Worker VMs only get load access.
 use super::*;
 use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
-use crate::ir::TypedTaskKind;
+use crate::ir::{CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind};
 use crate::scheduler::{OwnedScheduler, SchedulerBinding};
 use std::time::{Duration, Instant};
 use super::root_cli_bridge::checked_deadline::CloseOwner;
@@ -32,9 +32,21 @@ pub(super) struct DeadlineRunState {
 
 enum Phase { Leaf, Ready, Pending(Observer), Consumed }
 
+struct Sites {
+    launch: CheckedTypedLaunch,
+    wait: CheckedTypedAwait,
+    root: RootThread,
+}
+
+impl Sites {
+    fn new(proved: &CheckedTypedHandoff<'_>, root: RootThread) -> Self {
+        Self { launch: proved.launch().clone(), wait: proved.wait().clone(), root }
+    }
+}
+
 pub(super) struct Grant {
     program: Arc<CheckedProject>,
-    sites: Option<(ExprId, ExprId, RootThread)>,
+    sites: Option<Sites>,
     phase: Phase,
     deadline: Option<DeadlineRunState>,
 }
@@ -51,11 +63,11 @@ impl Grant {
     }
 
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
-        let (launch, await_site) = Self::prove_root_sites(program)?;
+        let proved = Self::prove_root_sites(program)?;
         let owner = RootThread::capture()?;
         Some(Self {
             program: program.clone(),
-            sites: Some((launch, await_site, owner)),
+            sites: Some(Sites::new(&proved, owner)),
             phase: Phase::Ready,
             deadline: None,
         })
@@ -72,10 +84,11 @@ impl Grant {
         program: &Arc<CheckedProject>, observe_budget: Duration,
         #[cfg(test)] config: Option<DeadlineFixtureConfig>,
     ) -> Option<Self> {
-        let (launch, wait) = Self::prove_deadline_root_sites(program)?;
+        let proved = Self::prove_sites(program, true)?;
+        Self::deadline_main(program, proved.launch().site, proved.wait().site)?;
         let root = RootThread::capture()?;
         Some(Self {
-            program: program.clone(), sites: Some((launch, wait, root)), phase: Phase::Ready,
+            program: program.clone(), sites: Some(Sites::new(&proved, root)), phase: Phase::Ready,
             deadline: Some(DeadlineRunState {
                 root, observe_budget, close: None,
                 #[cfg(test)] config,
@@ -88,7 +101,8 @@ impl Grant {
 
     // Admission can check the exact root without creating its concrete owner.
     pub(super) fn prove_deadline_root_sites(program: &Arc<CheckedProject>) -> Option<(ExprId, ExprId)> {
-        let (launch, wait) = Self::prove_sites(program, true)?;
+        let proved = Self::prove_sites(program, true)?;
+        let (launch, wait) = (proved.launch().site, proved.wait().site);
         Self::deadline_main(program, launch, wait)?;
         Some((launch, wait))
     }
@@ -139,13 +153,13 @@ impl Grant {
         self.deadline.take()
     }
 
-    fn prove_root_sites(program: &Arc<CheckedProject>) -> Option<(ExprId, ExprId)> {
+    fn prove_root_sites(program: &Arc<CheckedProject>) -> Option<CheckedTypedHandoff<'_>> {
         Self::prove_sites(program, false)
     }
 
     fn prove_sites(
         program: &Arc<CheckedProject>, deadline: bool,
-    ) -> Option<(ExprId, ExprId)> {
+    ) -> Option<CheckedTypedHandoff<'_>> {
         if !program.globals.is_empty() { return None; }
         let entry = program.functions.get(&program.main_key()?)?;
         let eligibility = if deadline {
@@ -161,32 +175,22 @@ impl Grant {
         let mut launch = None;
         let mut sites = None;
         for instruction in executable_body(program, entry).ok()??.executable_prefix() {
-            let Statement::Bind { name, init } = &instruction.op else { continue; };
-            if let Some(plan) = program.typed_task_launch(init) {
-                if launch.is_some() || plan.owner_entry != entry.key || plan.site != init.id
-                    || !matches!(plan.result, TypedTaskKind::Int32) { return None; }
-                let worker = program.functions.get(&plan.worker)?;
-                let valid_worker = if deadline {
-                    plan.deadline_proof(program).is_some()
-                } else {
-                    crate::ir::typed_task_leaf(program, worker, plan.result)
-                };
-                if worker.key != plan.worker || !valid_worker {
-                    return None;
-                }
-                launch = Some((plan.site, name));
+            let Statement::Bind { init, .. } = &instruction.op else { continue; };
+            if program.typed_task_launch(init).is_some() && launch.replace(init).is_some() {
+                return None;
             }
-            if let Some(plan) = program.typed_task_await(init) {
-                let (site, local) = launch?;
-                let ExprKind::Await(operand) = &init.kind else { return None; };
-                if sites.is_some() || plan.owner_entry != entry.key || plan.launch != site
-                    || plan.site != init.id || operand.id != plan.task_use
-                    || !matches!(&operand.kind, ExprKind::Ident(id) if id == local)
-                    || !matches!(plan.result, TypedTaskKind::Int32) { return None; }
-                sites = Some((site, plan.site));
+            if program.typed_task_await(init).is_some() {
+                if sites.is_some() { return None; }
+                sites = Some(CheckedTypedHandoff::checked(program, entry, launch?, init)?);
             }
         }
-        sites
+        let proved = sites?;
+        let valid_worker = if deadline {
+            proved.launch().deadline_proof(program).is_some()
+        } else {
+            crate::ir::typed_task_leaf(program, proved.worker(), proved.launch().result)
+        };
+        valid_worker.then_some(proved)
     }
 }
 
@@ -209,7 +213,8 @@ impl<H: Host> Vm<H> {
         name: &str, init: &Expr,
     ) -> Result<bool, RuntimeError> {
         let Some(grant) = &self.typed_task else { return Ok(false); };
-        let Some((launch, observe, root_thread)) = grant.sites else { return Ok(false); };
+        let Some(sites) = &grant.sites else { return Ok(false); };
+        let (launch, observe, root_thread) = (sites.launch.site, sites.wait.site, sites.root);
         if init.id != launch && init.id != observe { return Ok(false); }
         let fail = |code: &'static str| RuntimeError::new(module, init.span,
             format!("typed task binding failed: {code}")).with_code(code);
@@ -225,7 +230,11 @@ impl<H: Host> Vm<H> {
             if !matches!(grant.phase, Phase::Ready) || self.scheduler.is_some() {
                 return Err(state());
             }
-            let plan = program.typed_task_launch(init).ok_or_else(state)?;
+            let plan = program.typed_task_launch(init).filter(|plan| *plan == &sites.launch)
+                .ok_or_else(state)?;
+            if grant.deadline.is_some() && plan.deadline_proof(&program).is_none() {
+                return Err(state());
+            }
             let worker = program.functions.get(&plan.worker).ok_or_else(state)?;
             let ExprKind::Call { args, .. } = &init.kind else { return Err(state()); };
             let [_, capture] = args.as_slice() else { return Err(state()); };
@@ -241,9 +250,7 @@ impl<H: Host> Vm<H> {
             if let Some(fixture) = self.typed_task.as_mut().ok_or_else(state)?.deadline.as_mut() {
                 // This exact authored plan supplies the same immutable scalar
                 // to AfterMs and the result; no arbitrary callbacks/delay input.
-                if plan.deadline_proof(&program).is_none() {
-                    return Err(state());
-                }
+
                 let owner = crate::scheduler::typed_deadline::Owner::new(root_thread, queue)
                     .ok_or_else(admission)?;
                 #[cfg(test)]
@@ -264,8 +271,8 @@ impl<H: Host> Vm<H> {
             ).ok_or_else(admission)?;
             self.typed_task.as_mut().ok_or_else(state)?.phase = Phase::Pending(observer);
         } else {
-            let plan = program.typed_task_await(init).ok_or_else(state)?;
-            if plan.launch != launch { return Err(state()); }
+            program.typed_task_await(init).filter(|plan| *plan == &sites.wait)
+                .ok_or_else(state)?;
             let Some(SchedulerBinding::Owned(_)) = &self.scheduler else { return Err(state()); };
             let scheduler = self.scheduler.as_ref().ok_or_else(state)?.queue().identity();
             let grant = self.typed_task.as_mut().ok_or_else(state)?;

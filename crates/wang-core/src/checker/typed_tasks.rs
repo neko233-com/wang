@@ -288,6 +288,39 @@ mod tests {
     }
 
     #[test]
+    fn typed_handoff_binds_exact_generation_and_both_scalar_layouts() {
+        use crate::ir::{executable_body, CheckedTypedHandoff, Statement, TypedTaskValueLayout};
+
+        fn sites(project: &CheckedProject) -> (&crate::checker::FnDef, &crate::ast::Expr, &crate::ast::Expr) {
+            let owner = &project.functions[&project.main_key().unwrap()];
+            let body = executable_body(project, owner).unwrap().unwrap();
+            let [launch, wait, ..] = body.executable_prefix() else { panic!("typed fixture sites") };
+            let Statement::Bind { init: launch, .. } = &launch.op else { panic!("typed fixture launch") };
+            let Statement::Bind { init: wait, .. } = &wait.op else { panic!("typed fixture await") };
+            (owner, launch, wait)
+        }
+
+        let text = format!("{WORKER}{MAIN}");
+        let vm = checked(text.clone(), ExecutorProfile::FreshSourceTyped).unwrap();
+        let native = checked(text, ExecutorProfile::FreestandingWin64Typed).unwrap();
+        let (owner, launch, wait) = sites(&vm);
+        let (other_owner, other_launch, other_wait) = sites(&native);
+        let handoff = CheckedTypedHandoff::checked(&vm, owner, launch, wait).unwrap();
+        assert!(handoff.matches_generation(&vm) && !handoff.matches_generation(&native));
+        assert_eq!(handoff.launch().capture, handoff.capture().id);
+        assert_eq!(handoff.wait().launch, handoff.launch().site);
+        assert_eq!(handoff.worker().key, "m0::echo");
+        let scalar = TypedTaskValueLayout { bytes: 4, alignment: 4 };
+        assert_eq!(handoff.capture_layout(), scalar);
+        assert_eq!(handoff.result_layout(), scalar);
+        assert_eq!((launch.id, wait.id), (other_launch.id, other_wait.id));
+        assert!(CheckedTypedHandoff::checked(&vm, other_owner, launch, wait).is_none());
+        assert!(CheckedTypedHandoff::checked(&vm, owner, other_launch, wait).is_none());
+        assert!(CheckedTypedHandoff::checked(&vm, owner, launch, other_wait).is_none());
+        assert!(CheckedTypedHandoff::checked(&native, other_owner, other_launch, other_wait).is_some());
+    }
+
+    #[test]
     fn freestanding_profile_checks_the_same_sites_without_widening_default() {
         let text = format!("{WORKER}{MAIN}");
         let native = checked(text.clone(), ExecutorProfile::FreestandingWin64Typed).unwrap();

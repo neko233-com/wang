@@ -80,7 +80,7 @@ pub use channel_transfer::{ChannelTransferCall, ChannelTransferOp, ChannelTransf
 mod task_deadline;
 pub use task_deadline::{task_delay_ms, DeadlineFailure, MAX_TASK_DELAY_MS};
 mod task_result;
-pub use task_result::{CheckedTypedAwait, CheckedTypedLaunch, TypedTaskKind};
+pub use task_result::{CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind, TypedTaskValueLayout};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) use task_result::CheckedTypedDeadline;
 #[doc(hidden)]
