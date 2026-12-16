@@ -360,4 +360,5 @@ fn real_local_v2_receipt_reopens_and_reuses_exact_peer_without_source() {
     assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned fixture must leave no residue");
 }
 
+mod consume;
 mod restart;
