@@ -716,6 +716,66 @@ fn withdraw_unconsumed_source_offer(slot: &wang_core::interp::ReloadSlot) {
     drop(pending);
 }
 
+fn refuse_superseded_source_offer(
+    slot: &wang_core::interp::ReloadSlot,
+    queued: &mut Option<SourceWatchSnapshot>,
+    checked: &SourceWatchSnapshot,
+    after_check: &SourceWatchSnapshot,
+) -> bool {
+    if !checked.confirmed_byte_change(after_check, None) {
+        return false;
+    }
+    // Do not invalidate an earlier pending program that still matches the
+    // bytes just observed (for example, an edit reverted while checking).
+    if queued.as_ref().is_some_and(|offer| offer.confirmed_byte_change(after_check, None)) {
+        withdraw_unconsumed_source_offer(slot);
+        *queued = None;
+    }
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn source_offer_changed_during_check_is_not_published_or_allowed_to_evict_the_current_offer() {
+    let root = std::env::temp_dir().join(format!(
+        "wang-checked-offer-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+    ));
+    std::fs::create_dir(&root).unwrap();
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0.join("tiny.wang"));
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    let scope = Fixture(root);
+    let file = scope.0.join("tiny.wang");
+    let observe = |byte: &[u8]| {
+        std::fs::write(&file, byte).unwrap();
+        SourceWatchSnapshot::capture(std::slice::from_ref(&file))
+    };
+    let mut queued = Some(observe(b"b"));
+    let checked = observe(b"c");
+    let vm = Vm::new(StdHost::with_args(Vec::new()));
+    let slot = vm.reload_slot();
+    let valid = wang_core::driver::build_sources(
+        "main.wang", &[("main.wang".into(), "fn main() {}".into())],
+    ).unwrap();
+    Vm::<StdHost>::publish_source_reload(&slot, valid, None);
+
+    let reverted = observe(b"b");
+    assert!(refuse_superseded_source_offer(&slot, &mut queued, &checked, &reverted));
+    assert!(queued.is_some() && slot.lock().unwrap().is_some());
+    std::fs::remove_file(&file).unwrap();
+    assert!(!refuse_superseded_source_offer(&slot, &mut queued, &checked, &checked.recapture()));
+    let later = observe(b"d");
+    assert!(refuse_superseded_source_offer(&slot, &mut queued, &checked, &later));
+    assert!(queued.is_none() && slot.lock().unwrap().is_none());
+    let rechecked = observe(b"c");
+    assert!(!refuse_superseded_source_offer(&slot, &mut queued, &checked, &rechecked));
+}
+
 fn validate_profile(project: &Project, profile: Option<&str>) -> Result<(), String> {
     project.validate_profile(profile)
 }
@@ -802,10 +862,13 @@ fn cmd_run(
             // The last attempt can record unavailable/failed reads. Only a
             // checked offer's separate snapshot describes its queued bytes.
             let mut offered: Option<SourceWatchSnapshot> = None;
+            let mut retry_discarded_check = false;
             loop {
                 std::thread::sleep(Duration::from_millis(200));
                 let latest = last_snapshot.recapture();
-                if latest == last_snapshot {
+                // A rejected build must be checked again even if the source
+                // reverts to that build's exact bytes before the next poll.
+                if !std::mem::take(&mut retry_discarded_check) && latest == last_snapshot {
                     continue;
                 }
                 if offered.as_ref().is_some_and(|queued| {
@@ -848,6 +911,16 @@ fn cmd_run(
                     Ok(new_build) => {
                         checked_watch_paths = new_build.watch_paths.clone();
                         let (snapshot, consumed_bytes) = session.snapshot_for_offer(&new_build, &latest);
+                        // A valid check can finish after a newer edit. Do not
+                        // let a positively contradicted candidate reach a VM
+                        // safe point while waiting for the next watcher tick.
+                        let after_check = consumed_bytes.recapture();
+                        if refuse_superseded_source_offer(&slot, &mut offered, &consumed_bytes, &after_check) {
+                            last_snapshot = snapshot;
+                            retry_discarded_check = true;
+                            eprintln!("[wang] source-watch discarded a checked program superseded before publication");
+                            continue;
+                        }
                         let modules = new_build.program.modules.len();
                         Vm::<StdHost>::publish_source_reload(
                             &slot, new_build.program, new_build.allowed_modules,
