@@ -39,6 +39,8 @@ mod resource_read;
 mod resource_partition_index;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_partition_read;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod resource_partition_revision;
 mod run_diagnostics;
 mod run_start;
 mod test_list;
@@ -135,6 +137,9 @@ enum Command {
     /// Read one verified byte range from an explicitly pinned partition index.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ResourcePartitionRead(resource_partition_read::Options),
+    /// Publish one existing pinned resource partition candidate without activation.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ResourcePartitionRevision(resource_partition_revision::Options),
     /// Inspect explicitly stable public symbols from checked, locked source.
     StableSymbols {
         #[command(flatten)]
@@ -503,6 +508,8 @@ fn main() {
         Command::ResourcePartitionIndex(input) => resource_partition_index::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourcePartitionRead(input) => resource_partition_read::run(input),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        Command::ResourcePartitionRevision(input) => resource_partition_revision::run(input),
         Command::StableSymbols { input, verify_source } => {
             return inspect::query(input, inspect::View::StableSymbols(verify_source))
         }

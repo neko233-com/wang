@@ -239,5 +239,34 @@ pub fn publish_local_resource_partition_revision(
         newly_published_index_bytes: store.files.usage.newly_published_metadata_bytes })
 }
 
+/// File-facing adapter for the same add-only publisher. Admit only one
+/// direct ordinary leaf under a separate held source root. Keep its original
+/// read-share-only handle and both roots live through publication.
+pub fn publish_local_resource_partition_revision_from_file(
+    source: &Path, store: &Path, candidate_leaf: &str, namespace: &str,
+    independent_parent_sha256: [u8; 32], selected_id: ResourcePartitionId,
+    independent_candidate_sha256: [u8; 32],
+) -> io::Result<ResourcePartitionEnrollment> {
+    source_key(candidate_leaf, true)?;
+    if !crate::hot_schema::valid_id(namespace) || namespace.len() > u8::MAX as usize {
+        return Err(invalid("invalid resource partition namespace"));
+    }
+    let source = canonical_root_argument(source)?;
+    let store = canonical_root_argument(store)?;
+    let source = HeldDir::open(source)?;
+    let store = HeldDir::open(store)?;
+    if contains_physical(&source, &store)? || contains_physical(&store, &source)? {
+        return Err(invalid("resource source and store roots must be disjoint"));
+    }
+    let (mut candidate, size) = open_source(&source, candidate_leaf)?;
+    let bytes = read_exact_bytes(&mut candidate, size, MAX_PARTITION_INDEX_BYTES)?;
+    let published = publish_local_resource_partition_revision(
+        &store.path, namespace, independent_parent_sha256, selected_id,
+        independent_candidate_sha256, &bytes,
+    )?;
+    drop(candidate);
+    Ok(published)
+}
+
 #[cfg(test)]
 mod tests;
