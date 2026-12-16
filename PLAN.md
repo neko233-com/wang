@@ -6,6 +6,8 @@
 
 ## 0. 总进度与验收口径
 
+**W149 · Foshan / Windows x64：** [局部验收记录](docs/windows-w149-validation.md)：普通 Join 校验调用方已求值的参数；原生 C 宿主替换归档保留权限上限和失败回滚。一次离线编译，两个功能方向共 3 个进程同批实测并行、全部通过。
+
 **W148 · Foshan / Windows x64：** [局部验收记录](docs/windows-w148-validation.md)：可选 Win64 原生 deadline 使用独立生产角色和受保护的 `--publish-new`，正式 CLI 已纳入共用起跑矩阵。默认 stock 与其他平台的验收状态不变。
 
 **W147 · Foshan / Windows x64：** [局部验收记录](docs/windows-w147-validation.md)：受检普通 Join 保护真实帧借用，checked C Embed 归档权限随状态提交且不能扩大。一次编译，四个独立用例共用起跑门并实测同时运行；均通过。
