@@ -135,3 +135,15 @@ implementations, follow pointers or prove the lifetime of a growing
 buffer. A function reference's signature does not itself store its
 arguments. These are limits of the check, not permission to transfer
 hidden borrows. The synchronous window rules above still apply.
+
+On Windows x64 MSVC the structured VM additionally checks the actual
+local roots at a checked ordinary Task Join when `await` is the entire
+statement or the whole local initializer. It checks after evaluating
+the Task operand once and before looking up or waiting on that Task, so
+a synchronous operand that modifies a nested `any` field through an
+alias cannot hide a view. A proven raw view is `E_VIEW_ASYNC`. Foreign
+pointers, inaccessible storage and exceeding the finite root, node,
+edge or depth bounds report `E_VIEW_ASYNC_UNPROVEN` instead. Independent
+bytes do not borrow the original window. There is no heap-wide scan or
+change to synchronous `await`, native execution, compound-expression
+temporaries, other frames, or worker-copy and resume-slot rules.

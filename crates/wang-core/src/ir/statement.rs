@@ -23,6 +23,8 @@ pub struct Body {
 pub struct Instruction {
     pub span: Span,
     pub op: Statement,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) ordinary_await: Option<super::OrdinaryAwaitFrame>,
 }
 
 #[derive(Debug)]
@@ -382,6 +384,16 @@ impl Lowerer<'_> {
                 (*span, propagation.unwrap_or_else(|| Statement::Return(value.clone())))
             }
         };
-        Ok(Instruction { span, op })
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let ordinary_await = match &op {
+            Statement::Bind { init, .. } | Statement::Evaluate(init) =>
+                super::OrdinaryAwaitFrame::seal(init, self.types, self.resolutions),
+            _ => None,
+        };
+        Ok(Instruction {
+            span, op,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            ordinary_await,
+        })
     }
 }
