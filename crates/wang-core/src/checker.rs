@@ -461,6 +461,8 @@ impl ArcTaskHandoffSite {
 
 #[derive(Clone, Debug)]
 pub struct CheckedProject {
+    // The profile travels with every Arc or cloned checked snapshot.
+    hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, CheckedTaskLeafSite>,
@@ -494,6 +496,22 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    /// Whether this check is authorized solely for the Rust hosted-source VM.
+    pub fn is_hosted_source_only(&self) -> bool {
+        self.hosted_source_only
+    }
+
+    /// A compatibility guard for public checked DTOs, not an authority or
+    /// a claim that arbitrary modifications to a checked project are valid.
+    #[doc(hidden)]
+    pub fn has_direct_value_struct_globals(&self) -> bool {
+        self.globals.values().any(|global| {
+            matches!(&global.ty, Type::Struct(key)
+                if self.value_layout(key).is_some()
+                    || self.structs.get(key).is_some_and(|def| def.is_value))
+        })
+    }
+
     pub fn uses_typed_tasks(&self) -> bool {
         self.typed_task_sources.is_some()
     }
@@ -696,6 +714,7 @@ pub fn check(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExecutorProfile {
     Ordinary,
+    HostedHotPod,
     FreshSourceTyped,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     FreshSourceTypedDeadline,
@@ -836,6 +855,9 @@ pub(crate) fn check_with_executor_profile(
     }
     if diagnostics.is_empty() {
         diagnostics = crate::layout::check(&mut project);
+    }
+    if diagnostics.is_empty() && profile == ExecutorProfile::HostedHotPod {
+        diagnostics = crate::hot_schema::pod_state::check_hosted_globals(&project);
     }
     if diagnostics.is_empty() {
         diagnostics.extend(project.packed_records.finish(&project.value_layouts, &project.modules));
@@ -1865,7 +1887,12 @@ impl Checker {
             if ty == Type::Void {
                 self.error(g.module, g.span, "global initializer cannot produce `void`");
             }
-            if self.is_record(&ty) || self.is_record(&g.ty) {
+            if (self.is_record(&ty) || self.is_record(&g.ty))
+                && !(self.profile == ExecutorProfile::HostedHotPod
+                    && crate::hot_schema::pod_state::declared_hosted_global(
+                        &self.structs, self.entry, &g, &ty,
+                    ))
+            {
                 self.error(g.module, g.span, "globals cannot contain a value struct");
             }
             if let Some(family) = ty.inline_sum().or_else(|| g.ty.inline_sum()) {
@@ -2072,6 +2099,7 @@ impl Checker {
             })
             .collect();
         CheckedProject {
+            hosted_source_only: self.profile == ExecutorProfile::HostedHotPod,
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
@@ -2660,6 +2688,11 @@ impl Checker {
                 }
             }
             Stmt::Spawn { call, span } => {
+                if self.profile == ExecutorProfile::HostedHotPod {
+                    self.error_code(self.current_module, *span, "E_HOSTED_SOURCE_TASK",
+                        "hosted POD source does not admit detached workers");
+                    return;
+                }
                 if !matches!(call.kind, ExprKind::Call { .. }) {
                     self.error(
                         self.current_module,
@@ -4475,6 +4508,13 @@ impl Checker {
                     }
                 }
             }
+            Type::Task if self.profile == ExecutorProfile::HostedHotPod => {
+                self.error_code(
+                    module, span, "E_HOSTED_SOURCE_TASK",
+                    "hosted POD source does not admit Task receiver methods",
+                );
+                (vec![], Type::Error)
+            }
             Type::Task => match name {
                 "Cancel" => (vec![], Type::Bool),
                 "Join" | "Await" => (vec![], Type::Bool),
@@ -4947,6 +4987,11 @@ impl Checker {
     }
 
     fn check_builtin(&mut self, id: ExprId, name: &str, args: &[Expr], span: Span) -> Option<Type> {
+        if self.profile == ExecutorProfile::HostedHotPod && name.starts_with("Task.") {
+            self.error_code(self.current_module, span, "E_HOSTED_SOURCE_TASK",
+                "hosted POD source does not admit Task operations");
+            return Some(Type::Error);
+        }
         let module = self.current_module;
         let simple = |checker: &mut Checker, args: &[Expr], params: &[Type], ret: Type| -> Type {
             if params.len() != args.len() {

@@ -1597,6 +1597,12 @@ pub(crate) fn call_task_method<H: Host>(
     module: usize,
     span: Span,
 ) -> R<Value> {
+    // A host argument can reach this dispatcher through an erased receiver.
+    // Refuse before observing either a managed carrier or an ordinary Task ID.
+    if vm.project().is_some_and(|project| project.is_hosted_source_only()) {
+        return Err(err(module, span, "hosted POD source does not admit Task receiver methods")
+            .with_code("E_HOSTED_SOURCE_TASK"));
+    }
     #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if let Value::ManagedTask(observer) = receiver {
         return observer.method(vm, name, module, span);

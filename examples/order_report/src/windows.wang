@@ -1,0 +1,21 @@
+// Deliberately not imported by the portable package entry: native bounded
+// file reads are restricted to Win64 MSVC by the compiler.
+import fs;
+import os;
+import "bounded_csv.wang" as bounded;
+import "cli.wang" as cli;
+
+fn main() {
+    let selection = cli.options(os.args(), false);
+    if (!selection.ready) { return; }
+    if (os.platform() != "windows") {
+        cli.abort("bounded CSV input requires the Win64 filesystem capability", 1);
+        return;
+    }
+    let source = fs.read_byte_buf_limited(selection.path, 1048576);
+    if (!source.ok) {
+        cli.abort("cannot read bounded CSV input: " + source.kind, 1);
+        return;
+    }
+    cli.render(bounded.summarize(source.data, selection.statuses, 4096), selection);
+}

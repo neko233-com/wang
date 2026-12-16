@@ -10,7 +10,7 @@ pub class Report {
     data: json;
 }
 
-fn invalid(message: string) -> Report {
+pub fn invalid(message: string) -> Report {
     return new Report { ok: false, error: message, data: Json.Null() };
 }
 
@@ -92,7 +92,7 @@ fn ledger() -> Ledger {
     return new Ledger { seen: Set.New(), rows: Json.Array(), paid: "0", refunded: "0" };
 }
 
-fn valid_filters(statuses: ReadOnlyList<string>) -> bool {
+pub fn valid_filters(statuses: ReadOnlyList<string>) -> bool {
     var i: int32 = 0;
     while (i < statuses.Len()) {
         if (!valid_status(statuses.Get(i))) { return false; }
@@ -122,33 +122,62 @@ pub fn summarize(input: json, statuses: ReadOnlyList<string>) -> Report {
     return book.result(currency);
 }
 
+pub fn csv_error(batch: csvstream.Batch) -> string {
+    return "CSV record " + ToString(batch.record) + " column " + ToString(batch.column) + ": " + batch.code;
+}
+
+pub class CsvLedger {
+    book: Ledger;
+    currency: string;
+    record: int32;
+    issue: string;
+
+    pub fn consume(rows: List<csvstream.Row>, statuses: ReadOnlyList<string>) {
+        var i: int32 = 0;
+        while (i < rows.Len()) {
+            let fields = rows.Get(i).fields;
+            self.record += 1;
+            if (self.issue == "") {
+                if (self.record == 1) {
+                    if (fields.Len() != 5 || fields.Get(0) != "currency" || fields.Get(1) != "id" || fields.Get(2) != "status" || fields.Get(3) != "price" || fields.Get(4) != "quantity") {
+                        self.issue = "expected CSV header currency,id,status,price,quantity";
+                    }
+                } else {
+                    let prefix = "CSV record " + ToString(self.record) + ": ";
+                    if (fields.Len() != 5) {
+                        self.issue = prefix + "expected five fields";
+                    } else {
+                        if (self.record == 2) { self.currency = fields.Get(0); }
+                        if (!valid_currency(self.currency) || fields.Get(0) != self.currency) {
+                            self.issue = prefix + "expected one uppercase currency for all orders";
+                        } else {
+                            let issue = self.book.add(fields.Get(1), fields.Get(2), fields.Get(3), fields.Get(4), statuses);
+                            if (issue != "") { self.issue = prefix + issue; }
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    pub fn finish() -> Report {
+        if (self.record < 2) { return invalid("expected CSV header and at least one order"); }
+        if (self.issue != "") { return invalid(self.issue); }
+        return self.book.result(self.currency);
+    }
+}
+
+pub fn csv_ledger() -> CsvLedger {
+    return new CsvLedger { book: ledger(), currency: "", record: 0, issue: "" };
+}
+
 pub fn summarize_csv(text: string, statuses: ReadOnlyList<string>) -> Report {
     if (!valid_filters(statuses)) { return invalid("unknown status filter"); }
-    // This small-file example retains the input and the final JSON in memory.
     if (text.Len() > 1048576) { return invalid("CSV input too large"); }
     let batch = csvstream.parse(text, ",", 5, 4096, 10001);
-    if (!batch.ok) {
-        return invalid("CSV record " + ToString(batch.record) + " column " + ToString(batch.column) + ": " + batch.code);
-    }
-    if (batch.rows.Len() < 2) { return invalid("expected CSV header and at least one order"); }
-    let header = batch.rows.Get(0).fields;
-    if (header.Len() != 5 || header.Get(0) != "currency" || header.Get(1) != "id" || header.Get(2) != "status" || header.Get(3) != "price" || header.Get(4) != "quantity") {
-        return invalid("expected CSV header currency,id,status,price,quantity");
-    }
-    let book = ledger();
-    var currency = "";
-    var i: int32 = 1;
-    while (i < batch.rows.Len()) {
-        let fields = batch.rows.Get(i).fields;
-        i += 1;
-        let prefix = "CSV record " + ToString(i) + ": ";
-        if (fields.Len() != 5) { return invalid(prefix + "expected five fields"); }
-        if (i == 2) { currency = fields.Get(0); }
-        if (!valid_currency(currency) || fields.Get(0) != currency) {
-            return invalid(prefix + "expected one uppercase currency for all orders");
-        }
-        let issue = book.add(fields.Get(1), fields.Get(2), fields.Get(3), fields.Get(4), statuses);
-        if (issue != "") { return invalid(prefix + issue); }
-    }
-    return book.result(currency);
+    if (!batch.ok) { return invalid(csv_error(batch)); }
+    let book = csv_ledger();
+    book.consume(batch.rows, statuses);
+    return book.finish();
 }

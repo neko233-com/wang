@@ -350,6 +350,43 @@ pub fn build_sources(
     build_sources_with_links(entry_name, sources, &HashMap::new())
 }
 
+/// Source checked for `Vm::load_hosted_sources` only. There is no public
+/// constructor from a checked project or getter for the underlying Arc.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct HostedSources(Arc<CheckedProject>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HostedSources {
+    pub(crate) fn into_program(self) -> Arc<CheckedProject> {
+        self.0
+    }
+}
+
+/// Build in-memory source for an ordinary hosted VM, with opt-in support for
+/// direct flat POD `hot var` state. This is not an archive or native-AOT build.
+/// All other checker rules, including the requirements for typed tasks, apply.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_hosted_sources(
+    entry_name: &str,
+    sources: &[(String, String)],
+) -> Result<HostedSources, Vec<Diagnostic>> {
+    if !sources.iter().any(|(name, _)| normalize_name(name) == normalize_name(entry_name)) {
+        return Err(vec![Diagnostic::error_plain("hosted source map is missing its entry")]);
+    }
+    build_memory_with_hosted_pod(
+        entry_name,
+        sources,
+        Memory::Linked {
+            links: &HashMap::new(),
+            embed_packages: None,
+            require_supplied_entry: false,
+        },
+        true,
+    )
+    .map(HostedSources)
+}
+
 /// Like [`build_sources`], but package imports are resolved through an explicit
 /// link table. `.wanglib` archives use this to stay self-contained even when the
 /// original project used git/path package dependencies.
@@ -545,6 +582,15 @@ fn build_memory(
     entry_name: &str,
     sources: &[(String, String)],
     input: Memory<'_>,
+) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_memory_with_hosted_pod(entry_name, sources, input, false)
+}
+
+fn build_memory_with_hosted_pod(
+    entry_name: &str,
+    sources: &[(String, String)],
+    input: Memory<'_>,
+    hosted_pod: bool,
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     let sealed = matches!(input, Memory::Snapshot(_) | Memory::TypedColdSnapshot(..));
     if sealed && (!snapshot_path(entry_name) || sources.iter().any(|(n, _)| !snapshot_path(n))) {
@@ -891,6 +937,8 @@ fn build_memory(
         }
     }
     let (allowed, executor) = match input {
+        Memory::Linked { embed_packages: None, require_supplied_entry: false, links }
+            if hosted_pod && links.is_empty() => (None, checker::ExecutorProfile::HostedHotPod),
         Memory::Linked { .. } => (None, checker::ExecutorProfile::Ordinary),
         Memory::Snapshot(allowed) => (allowed, checker::ExecutorProfile::Ordinary),
         Memory::TypedColdSnapshot(allowed, executor) => (Some(allowed), executor),

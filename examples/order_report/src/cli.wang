@@ -1,0 +1,92 @@
+import flags;
+import fs;
+import os;
+import "report.wang" as report;
+
+pub class Selection {
+    ready: bool;
+    path: string;
+    statuses: List<string>;
+    csv: bool;
+    pretty: bool;
+    output: string;
+}
+
+fn skipped() -> Selection {
+    return new Selection {
+        ready: false, path: "", statuses: List.New(), csv: false, pretty: false, output: ""
+    };
+}
+
+pub fn abort(message: string, code: int64) {
+    os.stdio_write("stderr", "order-report: " + message + "\n");
+    os.exit(code);
+}
+
+// Both entrypoints use the same flags and validation for reports. Only
+// the portable entry provides a format switch: Win64 bounded input is CSV.
+pub fn options(argv: List<string>, portable: bool) -> Selection {
+    var heading = "order-report-win64 [options] CSV";
+    if (portable) { heading = "order-report [options] FILE"; }
+    let p = flags.parser(heading);
+    p.flag("help", "h", "Show this help");
+    p.flag("pretty", "p", "Indent JSON");
+    if (portable) { p.flag("csv", "c", "Read a CSV ledger instead of YAML"); }
+    p.many("status", "s", "STATUS", "Include paid or refunded orders; default: both");
+    p.option("output", "o", "PATH", "Write a new file instead of stdout");
+    let args = p.parse(argv);
+    if (!args.ok) {
+        abort(args.error + "\n" + p.usage(), 2);
+        return skipped();
+    }
+    if (args.enabled("help")) {
+        Io.Println(p.usage());
+        return skipped();
+    }
+    if (args.positionals.Len() != 1) {
+        abort("expected one input file\n" + p.usage(), 2);
+        return skipped();
+    }
+    let statuses = args.all("status");
+    var i: int32 = 0;
+    while (i < statuses.Len()) {
+        if (!report.valid_status(statuses.Get(i))) {
+            abort("--status expects paid or refunded", 2);
+            return skipped();
+        }
+        i += 1;
+    }
+    let output = args.get_or("output", "");
+    if (args.has("output") && output.Trim() == "") {
+        abort("empty output path", 2);
+        return skipped();
+    }
+    var csv = true;
+    if (portable) { csv = args.enabled("csv"); }
+    return new Selection {
+        ready: true, path: args.positionals.Get(0), statuses: statuses, csv: csv,
+        pretty: args.enabled("pretty"), output: output
+    };
+}
+
+pub fn render(summary: report.Report, selection: Selection) {
+    if (!summary.ok) {
+        abort(summary.error, 1);
+        return;
+    }
+    var content = "";
+    if (selection.pretty) {
+        content = Json.Pretty(summary.data);
+    } else {
+        content = Json.Stringify(summary.data);
+    }
+    if (selection.output == "") {
+        Io.Println(content);
+    } else {
+        if (fs.exists(selection.output)) {
+            abort("output already exists", 1);
+            return;
+        }
+        fs.write_text_atomic(selection.output, content + "\n");
+    }
+}
