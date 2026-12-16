@@ -42,6 +42,8 @@
 
 **W169：Foshan / Windows x64 .NET 宿主验证** [局部验收记录](docs/windows-w169-validation.md)。用当前 CLI 构建四个微型归档，经真实 Embed DLL 验证：候选初始化失败保住旧状态；成功切换后旧值和新值仍可独立读取，释放旧句柄后它立即失效。未覆盖并发宿主调用或生产保护链。
 
+**W171：Foshan / Windows x64 私有激活验证** [局部验收记录](docs/windows-w171-validation.md)。空闲 VM 在宿主明确提交后才发布；拒绝会还原、结果不明会隔离，同镜像升序号只更新记录。可变别名会在初始化前被拒绝，5 项通过。并行的负整数字面量检查失败，未合入；可信存储与生产首包仍未签收。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。

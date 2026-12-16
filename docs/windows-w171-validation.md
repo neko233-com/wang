@@ -1,0 +1,9 @@
+# W171: Private idle protected publication and negative literal view provenance
+
+On the private opt-in Win64 publisher feature, a checked replacement for an idle VM prepares state and buffers console output before asking the host whether it committed. A definite rejection restores the incumbent and discards the candidate output. An indeterminate commit quarantines that VM; an unwind panic follows the same path in unwind builds, whereas an aborting panic terminates the process. Reissuing the exact active image at a higher sequence commits metadata without rerunning initialization.
+
+For this private path, preserved live hot values are restricted to exactly typed immutable scalar or string carriers. A retained mutable alias is refused before either initialization or the host commit callback. Legacy watcher and session mailbox coexistence is refused, and ordinary loading cannot supersede a protected sequence once pinned. Public, unpinned ordinary loading has no new opt-in behavior. This is an idle, no-worker, in-memory gate. It is not an independently authenticated store, a public SDK or CLI entry point, a cold-start bootstrap, an application-restart test or power-loss evidence.
+
+Foshan ran five exact passing Win64 library tests in one bounded test process. It exited naturally with code 0, both streams reached EOF, and no process remained. The test checked the in-memory incumbent, console, exact image and sequence, rollback/indeterminate outcomes, the mutable-alias refusal and legacy-route refusal.
+
+The same scoped batch independently ran a negative-literal async view test. That test failed, so its two checker/test source changes were excluded from this merge. The two protected VM files in this commit match the tested batch byte for byte. Both owned scratch directories were empty and removed after the two processes exited. No hosted CI, full Windows regression or cross-platform check was run.
