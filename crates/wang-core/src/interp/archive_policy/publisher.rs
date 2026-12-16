@@ -6,6 +6,7 @@ use crate::wanglib::{
     open_bytes_for_consumer,
     publisher::{
         encrypted::{with_open_publisher_snapshot, EncryptedPublisherError, EncryptedPublisherPolicy},
+        session_order::{ApplyMode, Attempt, OrderError, ReleaseOrder, ReleaseStamp},
         verify_publisher_snapshot, PublisherError, PublisherPolicy, VerifiedPublisherSnapshot,
     },
     ArchiveConsumer, ArchiveTarget,
@@ -23,6 +24,8 @@ pub enum ProtectedArchiveError {
     Initialization(LoadFailure),
     OwnerGone,
     MailboxUnavailable,
+    ReleaseOrder(OrderError),
+    InvalidOrderedEntry(Diagnostic),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,22 +52,35 @@ struct CheckedApp {
 }
 
 impl Protection<'_> {
-    fn check(&self, snapshot: &[u8]) -> Result<CheckedApp, ProtectedArchiveError> {
+    fn with_checked<R>(
+        &self,
+        snapshot: &[u8],
+        accept: impl FnOnce(CheckedApp, &VerifiedPublisherSnapshot<'_>) -> Result<R, ProtectedArchiveError>,
+    ) -> Result<R, ProtectedArchiveError> {
         match &self.transport {
             SnapshotTransport::Signed(policy) => {
                 let verified = verify_publisher_snapshot(snapshot, policy)
                     .map_err(ProtectedArchiveError::Publisher)?;
-                self.check_verified(verified)
+                self.admit(verified, accept)
             }
             SnapshotTransport::Encrypted(policy) =>
-                with_open_publisher_snapshot(snapshot, policy, |verified| self.check_verified(verified))
+                with_open_publisher_snapshot(snapshot, policy, |verified| self.admit(verified, accept))
                     .map_err(ProtectedArchiveError::Encrypted)?,
         }
     }
 
-    fn check_verified(
+    fn admit<R>(
         &self,
         verified: VerifiedPublisherSnapshot<'_>,
+        accept: impl FnOnce(CheckedApp, &VerifiedPublisherSnapshot<'_>) -> Result<R, ProtectedArchiveError>,
+    ) -> Result<R, ProtectedArchiveError> {
+        let checked = self.check_verified(&verified)?;
+        accept(checked, &verified)
+    }
+
+    fn check_verified(
+        &self,
+        verified: &VerifiedPublisherSnapshot<'_>,
     ) -> Result<CheckedApp, ProtectedArchiveError> {
         use ProtectedArchiveError::*;
         // Decryption lends only its verified scratch payload here. Complete
@@ -97,12 +113,64 @@ impl Protection<'_> {
     }
 }
 
+pub(in crate::interp) struct OrderedMailbox {
+    order: ReleaseOrder,
+    queued: Option<([u8; 32], Attempt)>,
+}
+
+pub(in crate::interp) struct ApplyingOffer {
+    mailbox: Arc<Mutex<OrderedMailbox>>,
+    attempt: Option<Attempt>,
+    pub(in crate::interp) mode: ApplyMode,
+}
+
+impl ApplyingOffer {
+    pub(in crate::interp) fn begin(
+        mailbox: &Arc<Mutex<OrderedMailbox>>,
+        image: Option<[u8; 32]>,
+    ) -> Result<Self, &'static str> {
+        let mut guard = mailbox.lock().map_err(|_| "ordered archive mailbox is unavailable")?;
+        let Some((expected, attempt)) = guard.queued.take() else {
+            return Err("ordered archive candidate has no reservation");
+        };
+        if image != Some(expected) {
+            let _ = guard.order.abort(&attempt);
+            return Err("ordered archive candidate image does not match its reservation");
+        }
+        match guard.order.begin(&attempt) {
+            Ok(mode) => Ok(Self { mailbox: Arc::clone(mailbox), attempt: Some(attempt), mode }),
+            Err(_) => {
+                let _ = guard.order.abort(&attempt);
+                Err("ordered archive reservation could not begin")
+            }
+        }
+    }
+
+    // Called only with the unique applying token at the VM commit boundary.
+    // No foreign code runs with this internal lock held.
+    pub(in crate::interp) fn commit(mut self) {
+        let attempt = self.attempt.take().expect("owned applying reservation");
+        self.mailbox.lock().unwrap_or_else(|poison| poison.into_inner())
+            .order.commit_applied(&attempt).expect("unique applying reservation");
+    }
+}
+
+impl Drop for ApplyingOffer {
+    fn drop(&mut self) {
+        if let Some(attempt) = self.attempt.take() {
+            let _ = self.mailbox.lock().unwrap_or_else(|poison| poison.into_inner())
+                .order.abort(&attempt);
+        }
+    }
+}
+
 /// The only mutation entry while this protected VM is live. No unsigned
 /// candidate API, raw reload slot, path, or file watcher is exposed.
 #[derive(Clone)]
 pub struct ProtectedArchiveOffers<'a> {
     protection: Arc<Protection<'a>>,
     slot: Weak<Mutex<Option<PendingReload>>>,
+    ordered: Option<Weak<Mutex<OrderedMailbox>>>,
 }
 
 impl ProtectedArchiveOffers<'_> {
@@ -110,22 +178,37 @@ impl ProtectedArchiveOffers<'_> {
     /// even another authentic image cannot replace it before consumption.
     /// Queued is not installed: the VM still controls safe-point admission,
     /// narrowing, initializer commit/rollback and worker retirement.
-    /// No ordering or antirollback is inferred from a release sequence.
+    /// Only owners explicitly opened in ordered mode compare release
+    /// sequences. Enqueuing a release never advances the committed sequence.
     pub fn offer(&self, snapshot: &[u8]) -> Result<ProtectedOffer, ProtectedArchiveError> {
         use ProtectedArchiveError::*;
-        let checked = self.protection.check(snapshot)?;
-        let slot = self.slot.upgrade().ok_or(OwnerGone)?;
-        let mut pending = slot.lock().map_err(|_| MailboxUnavailable)?;
-        if pending.is_some() {
-            return Ok(ProtectedOffer::PendingOccupied);
-        }
-        *pending = Some(PendingReload {
-            program: checked.program,
-            policy: ReloadPolicy::Archive(Some(checked.ceiling)),
-            commit_notice: None,
-            archive_image: Some(checked.image),
-        });
-        Ok(ProtectedOffer::Queued { release_sequence: checked.release_sequence })
+        self.protection.with_checked(snapshot, |checked, verified| {
+            let slot = self.slot.upgrade().ok_or(OwnerGone)?;
+            let mut pending = slot.lock().map_err(|_| MailboxUnavailable)?;
+            if let Some(order) = &self.ordered {
+                let order = order.upgrade().ok_or(OwnerGone)?;
+                let mut order = order.lock().map_err(|_| MailboxUnavailable)?;
+                let attempt = match order.order.reserve(verified) {
+                    Ok(attempt) => attempt,
+                    Err(OrderError::Busy) => return Ok(ProtectedOffer::PendingOccupied),
+                    Err(other) => return Err(ReleaseOrder(other)),
+                };
+                if pending.is_some() || order.queued.is_some() {
+                    let _ = order.order.abort(&attempt);
+                    return Err(MailboxUnavailable);
+                }
+                order.queued = Some((checked.image, attempt));
+            } else if pending.is_some() {
+                return Ok(ProtectedOffer::PendingOccupied);
+            }
+            *pending = Some(PendingReload {
+                program: checked.program,
+                policy: ReloadPolicy::Archive(Some(checked.ceiling)),
+                commit_notice: None,
+                archive_image: Some(checked.image),
+            });
+            Ok(ProtectedOffer::Queued { release_sequence: checked.release_sequence })
+        })
     }
 }
 
@@ -152,7 +235,20 @@ impl<'a, H: Host> ProtectedOwnedArchive<'a, H> {
             return Err(NotAppTarget);
         }
         let publisher = PublisherPolicy::new(key, product, channel, target).map_err(Publisher)?;
-        Self::open_with_transport(host, SnapshotTransport::Signed(publisher), host_capabilities, snapshot)
+        Self::open_with_transport(host, SnapshotTransport::Signed(publisher), host_capabilities, snapshot, false)
+    }
+
+    /// Verify strictly increasing releases for this live signed App owner.
+    /// This does not retain a rollback floor after the owner is recreated.
+    /// Initializers, capabilities, and host effects retain the existing VM
+    /// rules; this mode adds release ordering, not an external transaction.
+    pub fn open_ordered(
+        host: H,
+        publisher: PublisherPolicy<'a>,
+        host_capabilities: BTreeSet<String>,
+        snapshot: &[u8],
+    ) -> Result<Self, ProtectedArchiveError> {
+        Self::open_with_transport(host, SnapshotTransport::Signed(publisher), host_capabilities, snapshot, true)
     }
 
     /// Open only an encrypted, publisher-authenticated App snapshot. The
@@ -165,7 +261,17 @@ impl<'a, H: Host> ProtectedOwnedArchive<'a, H> {
         host_capabilities: BTreeSet<String>,
         snapshot: &[u8],
     ) -> Result<Self, ProtectedArchiveError> {
-        Self::open_with_transport(host, SnapshotTransport::Encrypted(policy), host_capabilities, snapshot)
+        Self::open_with_transport(host, SnapshotTransport::Encrypted(policy), host_capabilities, snapshot, false)
+    }
+
+    /// Encrypted-only equivalent of the session-ordered signed owner.
+    pub fn open_encrypted_ordered(
+        host: H,
+        policy: EncryptedPublisherPolicy<'a>,
+        host_capabilities: BTreeSet<String>,
+        snapshot: &[u8],
+    ) -> Result<Self, ProtectedArchiveError> {
+        Self::open_with_transport(host, SnapshotTransport::Encrypted(policy), host_capabilities, snapshot, true)
     }
 
     fn open_with_transport(
@@ -173,13 +279,25 @@ impl<'a, H: Host> ProtectedOwnedArchive<'a, H> {
         transport: SnapshotTransport<'a>,
         host_capabilities: BTreeSet<String>,
         snapshot: &[u8],
+        ordered: bool,
     ) -> Result<Self, ProtectedArchiveError> {
         let protection = Arc::new(Protection { transport, host_capabilities });
-        let checked = protection.check(snapshot)?;
-        let mut vm = Vm::new(host);
-        vm.load_for_owned_archive_with_image(
-            checked.program, ReloadPolicy::Archive(Some(checked.ceiling)), Some(checked.image),
-        ).map_err(ProtectedArchiveError::Initialization)?;
+        let vm = protection.with_checked(snapshot, |checked, verified| {
+            let mut vm = Vm::new(host);
+            if ordered {
+                Vm::<H>::run_entry(&checked.program).map_err(ProtectedArchiveError::InvalidOrderedEntry)?;
+            }
+            vm.load_for_owned_archive_with_image(
+                checked.program, ReloadPolicy::Archive(Some(checked.ceiling)), Some(checked.image),
+            ).map_err(ProtectedArchiveError::Initialization)?;
+            if ordered {
+                vm.protected_release_order = Some(Arc::new(Mutex::new(OrderedMailbox {
+                    order: ReleaseOrder::after_install(verified),
+                    queued: None,
+                })));
+            }
+            Ok(vm)
+        })?;
         Ok(Self { vm, protection })
     }
 
@@ -187,7 +305,14 @@ impl<'a, H: Host> ProtectedOwnedArchive<'a, H> {
         ProtectedArchiveOffers {
             protection: Arc::clone(&self.protection),
             slot: Arc::downgrade(&self.vm.reload_slot),
+            ordered: self.vm.protected_release_order.as_ref().map(Arc::downgrade),
         }
+    }
+
+    /// The in-session committed sequence/image, if this owner is ordered.
+    pub fn committed_release(&self) -> Option<ReleaseStamp> {
+        let mailbox = self.vm.protected_release_order.as_ref()?;
+        Some(mailbox.lock().ok()?.order.committed())
     }
 
     /// Run only the protected App root. Do not expose raw VM access to hosts.
@@ -222,6 +347,59 @@ mod tests {
         let signature = key.sign(&bytes);
         bytes.extend_from_slice(signature.as_ref());
         bytes
+    }
+
+    #[test]
+    fn ordered_protected_app_advances_only_at_the_vm_commit_boundary() {
+        let key = Ed25519KeyPair::from_seed_unchecked(&[73; 32]).unwrap();
+        let public = key.public_key().as_ref().try_into().unwrap();
+        let publisher = PublisherPolicy::new(public, "game-client", "stable", ArchiveTarget::App).unwrap();
+        let a = archive("hot var visits: int = 10; fn main() { visits += 1; Io.Println(visits); }", ArchiveTarget::App);
+        let b = archive("hot var visits: int = 99; fn main() { visits += 10; Io.Println(visits); }", ArchiveTarget::App);
+        let invalid = archive(r#"hot var visits: int = 99;
+            fn stage(n: int) -> int { Io.Println("discard me"); return 1 / n; }
+            let failure: int = stage(0);
+            fn main() {}"#, ArchiveTarget::App);
+        let signed = |seq, payload: &[u8]| {
+            let wire = authored(&key, "stable", seq, payload);
+            assert!(wire.len() <= 1024);
+            wire
+        };
+        let mut owner = ProtectedOwnedArchive::open_ordered(
+            BufferHost::new(), publisher, BTreeSet::from(["Io".into()]), &signed(8, &a),
+        ).unwrap();
+        let offers = owner.offers();
+        let seq = |owner: &ProtectedOwnedArchive<'_, BufferHost>| owner.committed_release().unwrap().sequence().get();
+        assert_eq!(owner.run().unwrap(), 0);
+        assert_eq!(owner.vm.host().take_out(), "11\n");
+        let queued = |release_sequence| ProtectedOffer::Queued { release_sequence };
+        assert_eq!(offers.offer(&signed(9, &b)).unwrap(), queued(9));
+        assert!(matches!(offers.offer(&signed(7, &a)), Err(ProtectedArchiveError::ReleaseOrder(OrderError::Stale))));
+        assert!(matches!(offers.offer(&signed(8, &a)), Err(ProtectedArchiveError::ReleaseOrder(OrderError::Replay))));
+        assert!(matches!(offers.offer(&signed(8, &b)), Err(ProtectedArchiveError::ReleaseOrder(OrderError::SequenceConflict))));
+        assert!(matches!(offers.offer(&authored(&key, "beta", 12, &a)), Err(ProtectedArchiveError::Publisher(PublisherError::WrongAudience))));
+        assert_eq!(offers.offer(&signed(10, &a)).unwrap(), ProtectedOffer::PendingOccupied);
+        assert_eq!(seq(&owner), 8);
+        assert_eq!(owner.run().unwrap(), 0);
+        assert_eq!(owner.vm.host().take_out(), "21\n");
+        let b_stamp = owner.committed_release().unwrap();
+        assert_eq!(b_stamp.sequence().get(), 9);
+        assert_eq!(owner.vm.installed_archive_image, Some(b_stamp.image()));
+        assert_eq!(offers.offer(&signed(10, &invalid)).unwrap(), queued(10));
+        assert_eq!(owner.run().unwrap(), 0, "old root can finish after a failed candidate");
+        assert_eq!(owner.vm.host().take_out(), "31\n");
+        assert!(owner.vm.host().take_err().contains("failed to initialize global"));
+        assert_eq!(owner.committed_release(), Some(b_stamp));
+        assert_eq!(owner.vm.installed_archive_image, Some(b_stamp.image()));
+        assert_eq!(offers.offer(&signed(10, &a)).unwrap(), queued(10));
+        assert_eq!(owner.run().unwrap(), 0);
+        assert_eq!(owner.vm.host().take_out(), "32\n");
+        assert_eq!(offers.offer(&signed(11, &a)).unwrap(), queued(11));
+        assert_eq!(owner.run().unwrap(), 0);
+        assert_eq!(owner.vm.host().take_out(), "33\n");
+        assert_eq!(seq(&owner), 11);
+        assert_eq!(owner.vm.reload_count, 2, "same image only advances the stamp");
+        assert!(owner.finish_owned_workers().is_some());
     }
 
     #[test]
