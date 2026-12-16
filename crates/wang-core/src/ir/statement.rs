@@ -25,6 +25,8 @@ pub struct Instruction {
     pub op: Statement,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) ordinary_await: Option<super::OrdinaryAwaitFrame>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) ordinary_await_call: Option<super::OrdinaryAwaitCall>,
 }
 
 #[derive(Debug)]
@@ -390,8 +392,16 @@ impl Lowerer<'_> {
                 super::OrdinaryAwaitFrame::seal(init, self.types, self.resolutions),
             _ => None,
         };
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let ordinary_await_call = match &op {
+            Statement::Bind { init, .. } | Statement::Evaluate(init) | Statement::Return(Some(init)) =>
+                super::OrdinaryAwaitCall::seal(init, self.types, self.resolutions),
+            _ => None,
+        };
         Ok(Instruction {
             span, op,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            ordinary_await_call,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             ordinary_await,
         })

@@ -53,21 +53,29 @@ fn simple(value: &Value) -> bool {
         obj.fields.len() <= 4 && obj.fields.iter().all(|(_, value)| leaf(value))))
 }
 
-pub(super) fn admit(scopes: &[HashMap<String, Value>], task: &Value) -> Result<(), Failure> {
-    let size = scopes.iter().try_fold(1usize, |count, scope| count.checked_add(scope.len()))
-        .filter(|count| *count <= MAX_ROOTS).ok_or(Failure::Unproved("lexical root limit"))?;
-    if simple(task) && scopes.iter().flat_map(HashMap::values).all(simple) {
+pub(super) fn admit(
+    scopes: &[HashMap<String, Value>],
+    task: &Value,
+    evaluated: &[Value],
+) -> Result<(), Failure> {
+    let size = scopes.iter().try_fold(0usize, |count, scope| count.checked_add(scope.len()))
+        .filter(|count| count.saturating_add(evaluated.len()).saturating_add(1) <= MAX_ROOTS)
+        .ok_or(Failure::Unproved(if evaluated.is_empty() { "lexical root limit" } else { "frame root limit" }))?;
+    if simple(task) && evaluated.iter().all(simple) && scopes.iter().flat_map(HashMap::values).all(simple) {
         return Ok(());
     }
     // Keep refusal order independent of HashMap random seeds. This vector
     // holds borrowed lexical roots only, never clones a Wang Value.
-    let mut roots = Vec::with_capacity(size - 1);
+    let mut roots = Vec::with_capacity(size);
     for (scope, values) in scopes.iter().enumerate() {
         roots.extend(values.iter().map(|(name, value)| (scope, name.as_str(), value)));
     }
     roots.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
     let mut walk = Walk::default();
     walk.value(task, 0)?;
+    for value in evaluated {
+        walk.value(value, 0)?;
+    }
     for (_, _, value) in roots {
         walk.value(value, 0)?;
     }
@@ -202,18 +210,18 @@ mod tests {
         let bytes = Rc::new(RefCell::new(vec![b'B']));
         let view = Value::memview(bytes, 0, 1);
         let roots = [HashMap::from([("a".into(), cycle.clone()), ("b".into(), cycle.clone())])];
-        let safe = admit(&roots, &Value::Void);
+        let safe = admit(&roots, &Value::Void, &[]);
         cell.borrow_mut().push(view);
-        let rejected = admit(&roots, &Value::Void);
+        let rejected = admit(&roots, &Value::Void, &[]);
         cell.borrow_mut().clear(); // never leave a self-cycle behind on an assertion edge
         assert_eq!(safe, Ok(()));
         assert_eq!(rejected, Err(Failure::View));
 
         let locked = cell.borrow_mut();
-        assert_eq!(admit(&roots, &Value::Void), Err(BUSY));
+        assert_eq!(admit(&roots, &Value::Void, &[]), Err(BUSY));
         drop(locked);
 
         let too_many = [HashMap::from([("large".into(), Value::array(vec![Value::Void; MAX_EDGES]))])];
-        assert_eq!(admit(&too_many, &Value::Void), Err(Failure::Unproved("value edge or nesting limit")));
+        assert_eq!(admit(&too_many, &Value::Void, &[]), Err(Failure::Unproved("value edge or nesting limit")));
     }
 }

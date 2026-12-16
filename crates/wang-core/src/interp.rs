@@ -521,6 +521,11 @@ impl ReloadPolicy {
     }
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+type AwaitCallFrame = crate::ir::OrdinaryAwaitCall;
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+type AwaitCallFrame = ();
+
 /// A resumed VM must never mistake a spent or missing delivery for an
 /// ordinary await. Each worker step owns a fresh, non-cloneable slot.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2127,6 +2132,7 @@ impl<H: Host> Vm<H> {
         scopes: &mut Vec<HashMap<String, Value>>,
         expr: &Expr,
         frame: crate::ir::OrdinaryAwaitFrame,
+        evaluated: &[Value],
     ) -> Result<Value, RuntimeError> {
         let join = frame.bind(expr).ok_or_else(|| {
             RuntimeError::new(module, expr.span, "invalid checked ordinary await frame")
@@ -2135,9 +2141,22 @@ impl<H: Host> Vm<H> {
         // The receiver/argument has exactly the previous evaluation order.
         // In particular, a synchronous operand may have modified an alias.
         let task = self.eval(module, scopes, join.task)?;
-        await_frame_views::admit(scopes, &task)
+        await_frame_views::admit(scopes, &task, evaluated)
             .map_err(|failure| failure.diagnostic(module, expr.span))?;
         crate::builtins::call_task_method(self, "Join", &task, module, join.join_span)
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn checked_await_call(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        expr: &Expr,
+        frame: AwaitCallFrame,
+    ) -> Result<Value, RuntimeError> {
+        let concrete_list = matches!(self.expr_type(expr.id), Type::List(_));
+        let value = self.eval_call(module, scopes, expr, Some(frame))?;
+        Ok(Self::retag_checked_list(concrete_list, value))
     }
 
     fn exec_stmt(
@@ -2192,7 +2211,11 @@ impl<H: Host> Vm<H> {
                 let value = if let Some(frame) = instruction.ordinary_await
                     .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
                 {
-                    self.wait_checked_frame(module, scopes, init, frame)?
+                    self.wait_checked_frame(module, scopes, init, frame, &[])?
+                } else if let Some(frame) = instruction.ordinary_await_call
+                    .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
+                {
+                    self.checked_await_call(module, scopes, init, frame)?
                 } else {
                     self.local_value(module, scopes, init, None)?
                 };
@@ -2268,7 +2291,14 @@ impl<H: Host> Vm<H> {
                 if let Some(frame) = instruction.ordinary_await
                     .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
                 {
-                    self.wait_checked_frame(module, scopes, e, frame)?;
+                    self.wait_checked_frame(module, scopes, e, frame, &[])?;
+                    return Ok(Flow::Normal);
+                }
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if let Some(frame) = instruction.ordinary_await_call
+                    .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
+                {
+                    self.checked_await_call(module, scopes, e, frame)?;
                     return Ok(Flow::Normal);
                 }
                 self.eval(module, scopes, e)?;
@@ -2342,6 +2372,12 @@ impl<H: Host> Vm<H> {
             Statement::Return(value) => {
                 let value = match value {
                     Some(e) => {
+                        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                        if let Some(frame) = instruction.ordinary_await_call
+                            .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
+                        {
+                            return self.checked_await_call(module, scopes, e, frame).map(Flow::Return);
+                        }
                         use crate::ir::ConstantScalar;
                         let checked = self.project.as_ref().and_then(|p| p.const_eval_return(e.id));
                         match checked {
@@ -2737,12 +2773,16 @@ impl<H: Host> Vm<H> {
         }
         let concrete_list = matches!(ty, Type::List(_));
         let value = self.eval_checked(module, scopes, expr, ty)?;
+        Ok(Self::retag_checked_list(concrete_list, value))
+    }
+
+    fn retag_checked_list(concrete_list: bool, value: Value) -> Value {
         // Existing aliases and legal erased conversions can supply an Array
         // wrapper for a checked List. Retag the same storage, not its items.
-        Ok(match (concrete_list, value) {
+        match (concrete_list, value) {
             (true, Value::Array(items)) => Value::List(items),
             (_, value) => value,
-        })
+        }
     }
 
     fn eval_checked(
@@ -2990,7 +3030,7 @@ impl<H: Host> Vm<H> {
                 expr.span,
                 "range expressions are only valid in `for` loops",
             )),
-            ExprKind::Call { .. } => self.eval_call(module, scopes, expr),
+            ExprKind::Call { .. } => self.eval_call(module, scopes, expr, None),
             ExprKind::Field { .. } => {
                 let project = self.project.as_deref()
                     .ok_or_else(|| RuntimeError::new(module, expr.span, "no program loaded"))?;
@@ -3203,7 +3243,10 @@ impl<H: Host> Vm<H> {
         module: usize,
         scopes: &mut Vec<HashMap<String, Value>>,
         expr: &Expr,
+        await_call: Option<AwaitCallFrame>,
     ) -> Result<Value, RuntimeError> {
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        let _ = await_call;
         if let Some(project) = self.project.as_deref() {
             if let Some(plan) = crate::ir::dense_list_call(project, module, expr)
                 .map_err(|e| RuntimeError::new(module, expr.span, e))?
@@ -3225,6 +3268,11 @@ impl<H: Host> Vm<H> {
         let plan = Call::lower(expr, &resolution)
             .ok_or_else(|| RuntimeError::new(module, expr.span, "unresolved function call"))?;
         let span = expr.span;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let checked_join = await_call.map(|frame| frame.bind(expr, plan).ok_or_else(|| {
+            RuntimeError::new(module, span, "invalid checked ordinary await call")
+                .with_code("E_VIEW_ASYNC_UNPROVEN")
+        })).transpose()?;
         if let Some(assertion) = plan.assertion().map_err(|why| RuntimeError::new(module, span, why))? {
             let values = self.eval_args(module, scopes, assertion.operands())?;
             let class_equal = self.project.as_deref().and_then(|project| {
@@ -3237,17 +3285,27 @@ impl<H: Host> Vm<H> {
         match plan.target {
             CallTarget::Function { module: target, name, .. }
             | CallTarget::Extension { module: target, name, .. } => {
-                let values = plan.operands().enumerate().map(|(i, operand)| {
+                let operands = plan.operands();
+                let mut values = Vec::with_capacity(operands.size_hint().0);
+                for (i, operand) in operands.enumerate() {
+                    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                    if let Some((slot, frame)) = checked_join.filter(|(slot, _)| *slot == i) {
+                        debug_assert_eq!(values.len(), slot);
+                        let result = self.wait_checked_frame(module, scopes, operand, frame, &values)?;
+                        values.push(result);
+                        continue;
+                    }
                     if plan.takes_argument(i) {
                         if let ExprKind::Ident(name) = &operand.kind {
                             let slot = scopes.iter_mut().rev()
                                 .find_map(|scope| scope.get_mut(name))
                                 .ok_or_else(|| RuntimeError::new(module, operand.span, "invalid checked take local"))?;
-                            return Ok(std::mem::replace(slot, Value::Void));
+                            values.push(std::mem::replace(slot, Value::Void));
+                            continue;
                         }
                     }
-                    self.eval(module, scopes, operand)
-                }).collect::<Result<Vec<_>, _>>()?;
+                    values.push(self.eval(module, scopes, operand)?);
+                }
                 let owns_rc = |operand: &Expr| self.expr_type(operand.id)
                     .direct_inline_sum().is_some_and(|layout| layout.owns_rc());
                 let checked = plan.requires_checked_direct_call() || owns_rc(expr) || plan.operands().any(owns_rc)

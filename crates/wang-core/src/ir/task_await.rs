@@ -30,8 +30,8 @@ pub(crate) struct OrdinaryAwaitFrame {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 impl OrdinaryAwaitFrame {
-    // Called only for the complete initializer or standalone expression.
-    // A parent call/operator cannot keep a partial operand at this boundary.
+    // Seal the exact Join identity. The enclosing checked instruction
+    // separately proves which evaluated roots are live.
     pub(crate) fn seal(expr: &Expr, types: &[Type], resolutions: &[Res]) -> Option<Self> {
         let Res::Compute { op } = resolutions.get(expr.id as usize)? else { return None };
         let super::Code::AwaitTaskJoin(form) = op.code else { return None };
@@ -46,6 +46,59 @@ impl OrdinaryAwaitFrame {
         let ExprKind::Await(inner) = &expr.kind else { return None };
         let join = self.form.bind(inner)?;
         (self.site == expr.id && self.task == join.task.id).then_some(join)
+    }
+}
+
+/// The complete outer evaluation is a resolved Wang free call. Its first
+/// unfinished argument is the certified Join; operands before it are held
+/// by the evaluator, not by the lexical environment.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OrdinaryAwaitCall {
+    call: crate::ast::ExprId,
+    target: usize,
+    arity: usize,
+    index: usize,
+    join: OrdinaryAwaitFrame,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl OrdinaryAwaitCall {
+    fn target(call: Call<'_>) -> Option<usize> {
+        match call.target {
+            CallTarget::Function { module, is_extern: false, .. }
+                if !call.requires_checked_direct_call() => Some(module),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn seal(expr: &Expr, types: &[Type], resolutions: &[Res]) -> Option<Self> {
+        if matches!(types.get(expr.id as usize)?, Type::TaskResult(_)) {
+            return None;
+        }
+        let call = Call::lower(expr, resolutions.get(expr.id as usize)?)?;
+        let target = Self::target(call)?;
+        let mut joins = call.arguments().iter().enumerate().filter_map(|(index, arg)| {
+            if types.get(arg.id as usize) != Some(&Type::Bool) {
+                return None;
+            }
+            OrdinaryAwaitFrame::seal(arg, types, resolutions).map(|join| (index, join))
+        });
+        let (index, join) = joins.next()?;
+        if index == 0 || joins.next().is_some() {
+            return None;
+        }
+        Some(Self { call: expr.id, target, arity: call.arguments().len(), index, join })
+    }
+
+    pub(crate) fn bind(self, expr: &Expr, call: Call<'_>) -> Option<(usize, OrdinaryAwaitFrame)> {
+        if self.call != expr.id || Self::target(call)? != self.target
+            || call.arguments().len() != self.arity
+        {
+            return None;
+        }
+        self.join.bind(call.arguments().get(self.index)?)?;
+        Some((self.index, self.join))
     }
 }
 
