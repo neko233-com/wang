@@ -406,3 +406,156 @@ pub fn decode_string_window(data: bytes, offset: int32, length: int32, max_input
     }
     return new DecodedString { ok: true, code: "", at: -1, data: output };
 }
+
+pub class EncodedJson {
+    ok: bool;
+    code: string;
+    at: int32;
+    data: bytes;
+}
+
+pub class QuoteWrite {
+    ok: bool;
+    code: string;
+    at: int32;
+    written: int32;
+}
+
+class QuotePlan {
+    code: string;
+    at: int32;
+    source: bytes;
+    size: int32;
+}
+
+fn no_json_output(code: string, at: int32) -> EncodedJson {
+    return new EncodedJson { ok: false, code: code, at: at, data: Bytes.New(0) };
+}
+
+fn no_quote_plan(code: string, at: int32) -> QuotePlan {
+    return new QuotePlan { code: code, at: at, source: Bytes.New(0), size: 0 };
+}
+
+fn short_escape(value: int32) -> int32 {
+    if (value == 34 || value == 92) { return value; }
+    if (value == 8) { return 98; }
+    if (value == 9) { return 116; }
+    if (value == 10) { return 110; }
+    if (value == 12) { return 102; }
+    if (value == 13) { return 114; }
+    return -1;
+}
+
+fn capture_quote(data: bytes, offset: int32, length: int32, max_input: int32, max_output: int32) -> QuotePlan {
+    if (max_input < 0 || max_output < 0) { return no_quote_plan("invalid_limit", -1); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return no_quote_plan("invalid_window", -1); }
+    if (length > max_input) { return no_quote_plan("input_limit", -1); }
+    if (max_output < 2 || length > max_output - 2) { return no_quote_plan("output_limit", -1); }
+    let source = data.Slice(offset, offset + length);
+    let invalid = utf8.first_error(source);
+    if (invalid >= 0) { return no_quote_plan("invalid_utf8", invalid); }
+
+    var remaining = max_output - 2 - length;
+    var at: int32 = 0;
+    while (at < length) {
+        let value = source[at] as int32;
+        var extra: int32 = 0;
+        if (short_escape(value) >= 0) { extra = 1; }
+        else if (value < 32) { extra = 5; }
+        if (extra > remaining) { return no_quote_plan("output_limit", at); }
+        remaining -= extra;
+        at += 1;
+    }
+    return new QuotePlan { code: "", at: -1, source: source, size: max_output - remaining };
+}
+
+fn lowercase_hex(value: int32) -> int32 {
+    if (value < 10) { return 48 + value; }
+    return 87 + value;
+}
+
+fn emit_quote(plan: QuotePlan, dst: bytes, offset: int32) {
+    // All destination geometry is proved before this first write.
+    dst[offset] = 34;
+    var put = offset + 1;
+    var i: int32 = 0;
+    while (i < plan.source.Len()) {
+        let value = plan.source[i] as int32;
+        let escaped = short_escape(value);
+        if (escaped >= 0) {
+            dst[put] = 92;
+            dst[put + 1] = escaped;
+            put += 2;
+        } else if (value < 32) {
+            dst[put] = 92;
+            dst[put + 1] = 117;
+            dst[put + 2] = 48;
+            dst[put + 3] = 48;
+            dst[put + 4] = lowercase_hex(value / 16);
+            dst[put + 5] = lowercase_hex(value % 16);
+            put += 6;
+        } else {
+            dst[put] = value;
+            put += 1;
+        }
+        i += 1;
+    }
+    dst[put] = 34;
+}
+
+// Quote valid raw UTF-8 as one JSON string; no Unicode normalization.
+pub fn quote_string_window(data: bytes, offset: int32, length: int32, max_input: int32, max_output: int32) -> EncodedJson {
+    let plan = capture_quote(data, offset, length, max_input, max_output);
+    if (plan.code != "") { return no_json_output(plan.code, plan.at); }
+    let output = Bytes.New(plan.size);
+    emit_quote(plan, output, 0);
+    return new EncodedJson { ok: true, code: "", at: -1, data: output };
+}
+
+// The captured input is independent even when source and destination are
+// windows in the same bytes object. Failure changes no destination bytes.
+pub fn quote_string_into(dst: bytes, offset: int32, capacity: int32, data: bytes, start: int32,
+    length: int32, max_input: int32, max_output: int32) -> QuoteWrite {
+    if (offset < 0 || capacity < 0 || offset > dst.Len() - capacity) {
+        return new QuoteWrite { ok: false, code: "invalid_destination", at: -1, written: 0 };
+    }
+    var limit = max_output;
+    if (capacity < limit) { limit = capacity; }
+    let plan = capture_quote(data, start, length, max_input, limit);
+    if (plan.code != "") { return new QuoteWrite { ok: false, code: plan.code, at: plan.at, written: 0 }; }
+    emit_quote(plan, dst, offset);
+    return new QuoteWrite { ok: true, code: "", at: -1, written: plan.size };
+}
+
+// Remove only insignificant framing whitespace from one checked JSON value.
+// Copy the original nonoverlapping lexemes, not reconstructed values.
+pub fn compact_window(data: bytes, offset: int32, length: int32, max_input: int32, max_depth: int32,
+    max_tokens: int32, max_output: int32) -> EncodedJson {
+    if (max_output < 0) { return no_json_output("invalid_limit", -1); }
+    let scan = scan_window(data, offset, length, max_input, max_depth, max_tokens);
+    if (!scan.ok) { return no_json_output(scan.code, scan.at); }
+    var size: int32 = 0;
+    var i: int32 = 0;
+    while (i < scan.tokens.Len()) {
+        let token = scan.tokens.Get(i);
+        let width = token.end - token.start;
+        if (width > max_output - size) { return no_json_output("output_limit", token.start); }
+        size += width;
+        i += 1;
+    }
+    if (size == scan.data.Len()) { return new EncodedJson { ok: true, code: "", at: -1, data: scan.data }; }
+    let output = Bytes.New(size);
+    var at: int32 = 0;
+    i = 0;
+    while (i < scan.tokens.Len()) {
+        let token = scan.tokens.Get(i);
+        var src = token.start;
+        while (src < token.end) {
+            output[at] = scan.data[src];
+            at += 1;
+            src += 1;
+        }
+        i += 1;
+    }
+    return new EncodedJson { ok: true, code: "", at: -1, data: output };
+}
