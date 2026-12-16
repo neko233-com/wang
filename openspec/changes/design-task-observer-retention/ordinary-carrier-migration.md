@@ -94,10 +94,15 @@ continuation scheduling, native default admission, and cross-backend custody
 evidence are all outstanding. No implementation or execution is claimed.
 
 The shared CheckedTypedHandoff checker is a source prerequisite only. It
-uses the actual executable launch and await nodes from the same checked
-project, binds the resolved worker/capture/result to one exact Int32 value
-layout, and rejects equal-looking nodes of another generation. VM admission
-uses the common proof before retaining its original program and exact
-records; native can consume the same proof without changing its ABI.
+uses the original executable launch and await nodes visible in the supplied
+checked project, binds the resolved worker/capture/result to one exact Int32
+value layout, and rejects equal-looking nodes of an independently checked
+graph. Rust clones may intentionally share the existing FunctionBody cache;
+AST-node equality is not a standalone generation authority and says nothing
+about arbitrary cloned or manually spliced host values. The borrowed
+descriptor's generation comparison is against its actual CheckedProject;
+the VM's runnable grant retains and authenticates the original Arc plus
+the exact records. Native uses its original checked compilation input, not
+a substitute project or numeric site. Neither path changes a public ABI.
 This still does not create a worker activation, observer ticket or
 non-adjacent typed continuation.
