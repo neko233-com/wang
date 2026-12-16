@@ -86,3 +86,33 @@ fn resource_plan_rejects_ambiguous_inputs_and_numeric_overflow() {
     assert_eq!(canonical_root_argument(Path::new(r"C:\Fixture\Input")).unwrap(),
         PathBuf::from(r"\\?\C:\Fixture\Input"));
 }
+
+#[test]
+fn shard_budget_is_per_group_and_preserves_default_extent_admission() {
+    let input = plan().replace("2199023255552", "6").replace("len = \"7\"", "len = \"5\"");
+    let cap = NonZeroU64::new(6).unwrap();
+    let ordinary = ResourcePlan::parse(input.as_bytes(), "resources.toml").unwrap();
+    let limited = ResourcePlan::parse_with_limit(input.as_bytes(), "resources.toml", Some(cap)).unwrap();
+    assert_eq!(ordinary.namespace, limited.namespace);
+    let lengths = validate_pack(&limited.namespace, &limited.borrow_groups(), None).unwrap();
+    assert_eq!(lengths, [6, 5]);
+    assert_eq!(lengths.iter().sum::<u64>(), 11);
+    let grown = input.replace("len = \"6\"", "len = \"7\"");
+    assert!(ResourcePlan::parse(grown.as_bytes(), "resources.toml").is_ok());
+    let error = ResourcePlan::parse_with_limit(grown.as_bytes(), "resources.toml", Some(cap)).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(),
+        "resource shard group 01010101010101010101010101010101 requires 7 bytes, above max-shard-bytes 6");
+}
+
+#[test]
+fn shard_budget_rejects_virtual_two_tib_before_payload_or_store_work() {
+    let input = plan();
+    let boundary = 2u64 << 40;
+    let equal = NonZeroU64::new(boundary).unwrap();
+    let below = NonZeroU64::new(boundary - 1).unwrap();
+    assert!(ResourcePlan::parse_with_limit(input.as_bytes(), "resources.toml", Some(equal)).is_ok());
+    let error = ResourcePlan::parse_with_limit(input.as_bytes(), "resources.toml", Some(below)).err().unwrap();
+    assert_eq!(error.to_string(),
+        "resource shard group 01010101010101010101010101010101 requires 2199023255552 bytes, above max-shard-bytes 2199023255551");
+}
