@@ -89,3 +89,27 @@ fn exact_int32_typed_root_runs_on_source_and_refuses_archive_and_native() {
         assert_eq!(entries, ["entry.wang", "fixture.stderr", "fixture.stdout"], "{label}");
     }
 }
+
+#[test]
+fn typed_source_respects_explicit_task_denial_before_effects() {
+    let input = Scratch::new("typed-source-denied");
+    let source = SOURCE.replace("fn main() {", "fn main() {\n    Io.Println(\"before-launch\");");
+    assert!(source.contains("before-launch"));
+    fs::write(input.0.join("entry.wang"), source).unwrap();
+
+    let manifest = input.0.join("wang.toml");
+    let policy = "[package]\nname='typed-policy-fixture'\nversion='0.1.0'\nentry='entry.wang'\n[modules]\nallow=['Io','Task']\n";
+    fs::write(&manifest, policy).unwrap();
+    let allowed = wang(&input.0, &["run", "."]);
+    assert_eq!(allowed.status.code(), Some(0), "{allowed:?}");
+    assert_eq!(allowed.stdout, b"before-launch\n-2147483648\n", "{allowed:?}");
+    assert!(allowed.stderr.is_empty(), "{allowed:?}");
+
+    fs::write(&manifest, format!("{policy}deny=['Task']\n")).unwrap();
+    let denied = wang(&input.0, &["run", "."]);
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    assert!(denied.stdout.is_empty(), "source ran before Task denial: {denied:?}");
+    let stderr = std::str::from_utf8(&denied.stderr).unwrap();
+    assert!(stderr.contains("[E_MODULE_DENIED] builtin module \x60Task\x60 is disabled by the project module policy"), "{stderr}");
+    assert!(!stderr.contains("E_TYPED_TASK_EXECUTOR"), "wrong executor lane: {stderr}");
+}
