@@ -260,7 +260,16 @@ impl Parser {
                     if !annotations.is_empty() {
                         self.error(start, "annotations on an extern DLL block are not supported");
                     }
+                    let literal_span = self.peek_span();
+                    let before_name = self.diagnostics.len();
                     let dll = self.str_parts_text(parts);
+                    if self.diagnostics.len() == before_name {
+                        if let Some(reason) = crate::ffi::library_name_error(&dll) {
+                            self.diagnostics.push(Diagnostic::error_code(
+                                Some(self.file.clone()), literal_span, crate::ffi::LIBRARY_NAME_CODE, reason,
+                            ));
+                        }
+                    }
                     self.advance();
                     self.expect(&TokenKind::LBrace, "expected `{` after extern DLL name");
                     let mut first: Option<FnDecl> = None;

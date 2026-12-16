@@ -21,6 +21,38 @@ fn refusal(source: &str, fragment: &str, range: &str) {
 }
 
 #[test]
+fn typed_dll_names_must_reach_the_binder_unchanged() {
+    for (literal, reason) in [
+        (r#""""#, "must not be empty"),
+        (r#""probe\0-not-the-same-library""#, "must not contain NUL"),
+        (r#""probe\u{0}-not-the-same-library""#, "must not contain NUL"),
+    ] {
+        let source = format!("extern {literal} {{ fn first(); fn second(); }} fn main() {{}}");
+        let errors = check(&source).expect_err("invalid library name was checked");
+        let [error] = errors.as_slice() else {
+            panic!("expected one diagnostic on the library token: {errors:?}");
+        };
+        assert_eq!(error.code.as_deref(), Some("E_FFI_LIBRARY"));
+        assert!(error.message.contains(reason), "{error:?}");
+        let start = source.find(literal).unwrap();
+        assert_eq!(error.span, Some(Span::new(start, start + literal.len())));
+    }
+
+    let source = r#"
+        extern "donn\u{00e9}es.dll" { fn first(); fn second(); }
+        extern fn echo(text:string) -> string;
+        fn main() {}
+    "#;
+    let checked = check(source).unwrap();
+    for name in ["first", "second"] {
+        let import = &checked.functions[&format!("m0::{name}")];
+        assert_eq!(import.dll.as_deref(), Some("donn\u{00e9}es.dll"));
+        ffi::validate_dll_signature(import).unwrap();
+    }
+    assert!(checked.functions["m0::echo"].dll.is_none());
+}
+
+#[test]
 fn dll_signature_gate_checks_unused_parameters_and_returns_in_a_block() {
     for ty in [
         "string", "bool", "any", "json", "byte[]", "memview", "Ticket", "Shade", "[int32]",

@@ -28,7 +28,7 @@ use crate::ffi_loader;
 
 mod signature;
 mod vm_import;
-pub(crate) use signature::declaration_error;
+pub(crate) use signature::{declaration_error, library_name_error, LIBRARY_NAME_CODE};
 
 type R<T> = Result<T, RuntimeError>;
 
@@ -72,8 +72,11 @@ pub fn resolve_export(dll: &str, fn_name: &str) -> R<usize> {
 }
 
 /// Recheck the imported signature before constructing a target-specific
-/// adapter. This only checks the type contract, not availability of a symbol.
+/// adapter. This checks the declared binding, not availability of a symbol.
 pub fn validate_dll_signature(f: &FnDef) -> Result<(), String> {
+    if let Some(reason) = f.dll.as_deref().and_then(library_name_error) {
+        return Err(reason.into());
+    }
     signature::binding(f).map(|_| ())
 }
 

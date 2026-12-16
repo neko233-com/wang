@@ -34,6 +34,9 @@ fn before_bind<T>(
     span: Span,
     bind: impl FnOnce() -> R<T>,
 ) -> R<(Option<Argument>, ResultKind, T)> {
+    if let Some(reason) = f.dll.as_deref().and_then(signature::library_name_error) {
+        return Err(err(f.module, f.span, reason).with_code(signature::LIBRARY_NAME_CODE));
+    }
     let signature = signature::binding(f).map_err(|message| err(f.module, f.span, message))?;
     let unsupported = |reason: &str| {
         err(f.module, f.span, format!("VM DLL import {}: {reason}; expected zero or one integer/ptr argument and integer/ptr/void result", f.name))
@@ -132,6 +135,25 @@ unsafe fn invoke<Ret>(address: usize, argument: Option<Argument>) -> Ret {
 mod tests {
     use super::*;
     use crate::driver::build_sources;
+
+    #[test]
+    fn typed_dll_name_gate_refuses_before_the_vm_or_native_binder() {
+        let source = r#"extern "declarations-only" { fn permit(x:int32); } fn main() {}"#;
+        let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let mut import = checked.functions["m0::permit"].clone();
+        for invalid_name in ["", "probe\0-not-the-same-library"] {
+            import.dll = Some(invalid_name.into());
+            let error = before_bind(&import, &[Value::Int(2)], import.span, || -> R<()> {
+                panic!("invalid typed library name reached the provider");
+            }).err().unwrap();
+            let diag = error.diagnostic(&checked);
+            assert_eq!(diag.code.as_deref(), Some(signature::LIBRARY_NAME_CODE));
+            assert_eq!(diag.span, Some(import.span));
+            // The AOT adapter invokes this contract before emitting its resolver.
+            let native = super::super::validate_dll_signature(&import).unwrap_err();
+            assert_eq!(diag.message, native);
+        }
+    }
 
     #[test]
     fn dll_signature_gate_d4_refuses_before_provider() {
