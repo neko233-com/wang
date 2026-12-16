@@ -6,6 +6,7 @@ use super::*;
 use crate::interp::protected_activation::{Applied, Outcome as VmOutcome, Release};
 
 pub mod api;
+mod prototype;
 use crate::wanglib::publisher::activation_record::{
     store::{self, Binding, Lease, Outcome, PrepareError, Unavailable},
     Authority, Refusal,
@@ -80,15 +81,30 @@ impl<'a, H: Host, F: OwnerFence> DurableIdle<'a, H, F> {
         transaction: &mut impl Lease,
         trusted: TrustedStart<'_>,
     ) -> Result<(Vm<H>, Binding), Failure> {
+        Self::start_proved_under(host, protection, transaction, trusted, |_| Ok(()))
+            .map(|(vm, active, ())| (vm, active))
+    }
+
+    // The checked App is authenticated before validation, and the exact Arc
+    // consumed here is the one later installed. Ordinary SDK supplies no
+    // extra restriction; the private finite witness requires an exact proof.
+    fn start_proved_under<P>(
+        host: H,
+        protection: &Protection<'a>,
+        transaction: &mut impl Lease,
+        trusted: TrustedStart<'_>,
+        proof: impl FnOnce(&CheckedApp) -> Result<P, Failure>,
+    ) -> Result<(Vm<H>, Binding, P), Failure> {
         let mut vm = Vm::new(host);
         let authority = protection.activation_authority();
-        let active = match trusted {
+        let (active, proved) = match trusted {
             TrustedStart::Fresh { wire, expected_wire_sha256 } => {
                 // Authenticate and bound the wire before hashing; offline
                 // startup names must not select the publisher or audience.
                 let checked = protection.with_checked(wire, |checked, _| Ok(checked)).map_err(Failure::Offer)?;
                 let actual: [u8; 32] = Sha256::digest(wire).into();
                 if actual != expected_wire_sha256 { return Err(Failure::Identity); }
+                let proved = proof(&checked)?;
                 let proposed = store::prepare(transaction, authority, &store::Slot::Fresh, wire)
                     .map_err(|_| Failure::Unavailable)?;
                 let binding = proposed.candidate_binding();
@@ -102,22 +118,23 @@ impl<'a, H: Host, F: OwnerFence> DurableIdle<'a, H, F> {
                         Outcome::Indeterminate => VmOutcome::Indeterminate,
                     }
                 }).map_err(Failure::Vm)?;
-                binding
+                (binding, proved)
             }
             TrustedStart::Enrolled { expected_record_sha256 } => {
                 let (binding, wire) = store::reopen(transaction, authority, expected_record_sha256)
                     .map_err(|_| Failure::Unavailable)?;
                 let checked = protection.with_checked(&wire, |checked, _| Ok(checked)).map_err(Failure::Offer)?;
                 if !exact_checked(&checked, &binding) { return Err(Failure::Identity); }
+                let proved = proof(&checked)?;
                 // Sole owner plus this SAME held transaction keep the
                 // authenticated record stable through strict initialization.
                 // Reopen observes prior authority; it never stages or writes.
                 vm.activate_checked_cold(release(&binding), checked.program, checked.ceiling,
                     || VmOutcome::Committed).map_err(Failure::Vm)?;
-                binding
+                (binding, proved)
             }
         };
-        Ok((vm, active))
+        Ok((vm, active, proved))
     }
 }
 
@@ -417,4 +434,58 @@ mod tests {
         assert_eq!(uncertain.borrow().writes, 1);
     }
 
+
+    #[test]
+    fn finite_int32_health_probe_preflights_before_first_commit_and_consumes_owner() {
+        let key = Ed25519KeyPair::from_seed_unchecked(&[61; 32]).unwrap();
+        let public = key.public_key().as_ref().try_into().unwrap();
+        let protection = || Protection {
+            transport: SnapshotTransport::Signed(
+                PublisherPolicy::new(public, "game", "stable", ArchiveTarget::App).unwrap(),
+            ),
+            host_capabilities: BTreeSet::from(["Io".to_owned()]),
+        };
+        let state = Rc::new(RefCell::new(State {
+            slot: Slot::Fresh, wires: BTreeMap::new(), leased: false, writes: 0,
+            change: Change::CommitLostAck, unreadable: false,
+        }));
+        let prepare = |wire: &[u8]| prototype::Prototype::prepare_fresh(
+            protection(), TestFence(Rc::clone(&state)), wire, Sha256::digest(wire).into(),
+        );
+        for source in [
+            "let hp: int32 = 99; fn main() -> int32 { return hp; }",
+            "fn main() -> int32 { Io.Println(99); return 99; }",
+            "fn main() -> int32 { while (true) {} return 99; }",
+            "fn damage() -> int32 { return 35; } fn main() -> int32 { return damage(); }",
+            "fn main() -> int32 { return 1 / 1; }",
+        ] {
+            let wire = signed(&key, 41, &package(source));
+            let Err(Failure::Vm(LoadFailure::Preflight(diags))) = prepare(&wire) else {
+                panic!("valid signed but unsupported prototype reached startup");
+            };
+            assert_eq!(diags[0].code.as_deref(), Some("E_PROTECTED_PROTOTYPE"));
+            assert_eq!(state.borrow().writes, 0);
+            assert!(state.borrow().wires.is_empty());
+            assert!(!state.borrow().leased);
+        }
+
+        let healthy = signed(&key, 41, &package(
+            "// health after a hit and recovery\nfn main() -> int32 { let health: int32 = 100; return health - (20 + 15) + 12; }",
+        ));
+        let mut corrupt = healthy.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert!(matches!(prepare(&corrupt), Err(Failure::Offer(_))));
+        assert!(state.borrow().slot == Slot::Fresh);
+        assert_eq!(state.borrow().writes, 0);
+
+        let prepared = prepare(&healthy).ok().expect("exact finite authored health probe");
+        assert!(prepared.has_runtime_arithmetic(), "the positive fixture must exercise actual Int32 VM arithmetic");
+        assert!(!state.borrow().leased);
+        assert_eq!(state.borrow().writes, 1);
+        let before = state.borrow().slot.clone();
+        assert_eq!(prepared.run_once().unwrap(), 77);
+        assert!(state.borrow().slot == before);
+        assert!(!state.borrow().leased);
+        assert_eq!(state.borrow().writes, 1);
+    }
 }
