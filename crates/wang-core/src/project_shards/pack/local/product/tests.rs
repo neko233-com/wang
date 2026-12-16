@@ -116,3 +116,28 @@ fn shard_budget_rejects_virtual_two_tib_before_payload_or_store_work() {
     assert_eq!(error.to_string(),
         "resource shard group 01010101010101010101010101010101 requires 2199023255552 bytes, above max-shard-bytes 2199023255551");
 }
+
+#[test]
+fn selected_partition_plan_requires_known_id_exact_scope_and_full_nonempty_membership() {
+    let first = [0x11; 16];
+    let last = [0x22; 16];
+    let row = ResourcePartition { id: [1; 16], first, last, receipt_sha256: [2; 32], root_sha256: [3; 32] };
+    let sibling = ResourcePartition { id: [2; 16], first: [0x30; 16], last: [0x3f; 16],
+        receipt_sha256: [4; 32], root_sha256: [5; 32] };
+    let encoded = encode_resource_partition_index("studio.game", &[row, sibling]).unwrap();
+    let index = ResourcePartitionIndex::open("studio.game", encoded.sha256(), encoded.bytes()).unwrap();
+    assert_eq!(select_partition(&index, [1; 16]).unwrap(), (0, &row));
+    assert_eq!(select_partition(&index, [3; 16]).unwrap_err().kind(), io::ErrorKind::NotFound);
+    let base = plan();
+    let cap = NonZeroU64::new(2u64 << 40).unwrap();
+    let admitted = |body: &str| ResourcePlan::parse_with_limit(body.as_bytes(), "resources.toml", Some(cap)).unwrap();
+    assert!(check_partition_plan(&index, &row, &admitted(&base)).is_ok());
+    assert!(check_partition_plan(&index, &row, &admitted(&base.replace("studio.game", "studio.other"))).is_err());
+    assert!(check_partition_plan(&index, &row, &admitted(&base.replace(
+        "22222222222222222222222222222222", "23232323232323232323232323232323",
+    ))).is_err());
+    assert!(check_partition_plan(&index, &row, &admitted(&base.replace(
+        "11111111111111111111111111111111", "10101010101010101010101010101010",
+    ))).is_err());
+    assert!(check_partition_plan(&index, &row, &admitted("version=1\nnamespace=\"studio.game\"\ngroups=[]")).is_err());
+}

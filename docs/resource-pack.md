@@ -117,5 +117,23 @@ There is no flattened global offset or claim of real large-disk performance.
 bytes directly, reads only the selected child and checks its root and
 ordered asset bounds before using the existing verified range path. It
 accepts no ambient pointer or store write. No index persistence, CLI,
-automated rebalance, selected-child writer or activation workflow is
-provided here.
+automated rebalance or activation workflow is provided here.
+
+## Update one selected resource partition (Rust, Windows x64 MSVC)
+
+Call `prepare_local_resource_partition_update` with the already admitted
+digest-pinned top index, one explicit stable partition ID, one bounded source
+plan and a positive shard byte cap. The plan must be nonempty and all asset
+IDs must stay within the selected reserved interval. The producer checks
+these requirements and namespace before opening the destination or any
+asset. It verifies only that child's prior pinned receipt/root, uses the
+ordinary writer and retained shard verification, and reads back the
+prepared child's new receipt/root before handing off the canonical new index.
+
+The encoded index is returned in memory. Only that child's two digest pins
+can change; other intervals, IDs and pins are copied without opening
+siblings. Old referenced files are not replaced or deleted. This does not
+prove whether unavailable siblings are installed. A failed update returns
+no new top index but may leave newly sealed unreachable child files.
+There is no active pointer, GC, first-enrollment API, rebalancing, CLI or
+crash-atomic publication.
