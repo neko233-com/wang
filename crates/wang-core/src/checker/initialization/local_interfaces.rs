@@ -4,7 +4,7 @@
 //! initialization scanner still determines which expression operands execute.
 mod boolean_match;
 
-use super::{known_bool, resolved_global, CheckedProject, Res, StructDef};
+use super::{checked_bool, resolved_global, CheckedProject, Res, StructDef};
 use crate::ast::{Expr, ExprId, ExprKind};
 use crate::ir::{Body, ConstructorPlan, Jump, Place, ResultSuccess, Statement, StoreValue};
 use std::collections::{BTreeSet, HashMap};
@@ -237,7 +237,7 @@ impl<'a> Proof<'a, '_> {
             Statement::Scope(child) => return self.block(child, state, None, record),
             Statement::Branch { condition, if_true, if_false } => {
                 self.root(condition, &state, record);
-                let truth = known_bool(condition);
+                let truth = checked_bool(self.project, condition);
                 let mut exits = Exits::default();
                 if truth != Some(false) {
                     exits.merge(self.block(if_true, state.clone(), None, record));
@@ -252,7 +252,7 @@ impl<'a> Proof<'a, '_> {
                 return exits;
             }
             Statement::While { condition, body, .. } => {
-                let truth = known_bool(condition);
+                let truth = checked_bool(self.project, condition);
                 if truth == Some(false) {
                     self.root(condition, &state, record);
                 } else {
@@ -304,7 +304,7 @@ impl<'a> Proof<'a, '_> {
         let crossed = self.block(body, head.clone(), index, record);
         // An unknown condition or a range can skip the body; a true while
         // falls through only on a break. Returns never leave an outgoing edge.
-        let mut exit = if condition.and_then(known_bool) == Some(true) { None } else { Some(head) };
+        let mut exit = if condition.and_then(|condition| checked_bool(self.project, condition)) == Some(true) { None } else { Some(head) };
         join(&mut exit, crossed.breaks);
         Exits { next: exit, ..Exits::default() }
     }

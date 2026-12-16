@@ -3,7 +3,7 @@ use crate::ast::{Expr, ExprKind};
 use crate::ir::{MatchPlan, PatternPlan};
 use crate::Type;
 
-use super::super::{fresh_arguments, known_bool, CheckedProject};
+use super::super::{checked_bool, fresh_arguments, CheckedProject};
 use super::Candidates;
 use std::collections::BTreeSet;
 
@@ -24,7 +24,7 @@ pub(super) fn candidates<'a>(project: &'a CheckedProject, expr: &'a Expr) -> Opt
     if plan.arms().take(MAX_ARMS + 1).count() > MAX_ARMS {
         return None;
     }
-    let known = known_bool(plan.subject);
+    let known = checked_bool(project, plan.subject);
     let mut remaining = [known != Some(true), known != Some(false)];
     let mut classes = BTreeSet::new();
     for arm in plan.arms() {
@@ -39,7 +39,7 @@ pub(super) fn candidates<'a>(project: &'a CheckedProject, expr: &'a Expr) -> Opt
             _ => return None,
         };
         let guard = match arm.guard {
-            Some(guard) if project.types.get(guard.id as usize) == Some(&Type::Bool) => known_bool(guard),
+            Some(guard) if project.types.get(guard.id as usize) == Some(&Type::Bool) => checked_bool(project, guard),
             Some(_) => return None,
             None => Some(true),
         };
