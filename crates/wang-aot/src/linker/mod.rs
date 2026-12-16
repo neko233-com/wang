@@ -6,6 +6,20 @@
 //! go through the toolchain in the caller, not through this module.
 
 mod coff;
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn validate_authored_deadline_object(
+    authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
+) -> Result<(), String> {
+    coff::validate_authored_deadline(authored)
+}
+
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn link_authored_deadline_object(
+    authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
+    fs: &[u8], fs_sha: &[u8; 32], stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
+) -> Result<crate::PeRuntimeSections, AotError> {
+    coff::link_authored_deadline(authored, fs, fs_sha, stack, stack_sha, exe)
+}
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod ordinary_retirement_test;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

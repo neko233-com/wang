@@ -129,3 +129,72 @@ fn authored_deadline_fixture_does_not_change_normal_checker_routes() {
     require_error(build_freestanding_win64_deadline_fixture(&fixture.source),
         "E_TYPED_TASK_LEAF", "typed deadline fixture requires the exact checked continuation");
 }
+
+#[test]
+fn authored_deadline_emits_real_coff_turns_main_and_only_private_relocations() {
+    use crate::typed_deadline_fixture_emit::emit;
+
+    let fixture = Fixture::new();
+    let positive = build_freestanding_win64_deadline_fixture(&fixture.source).unwrap();
+    let success = emit(&positive).expect("actual authored positive object");
+    crate::linker::validate_authored_deadline_object(&success).unwrap();
+
+    std::fs::write(&fixture.source, SOURCE.replace("Task.Launch(echo, 7)", "Task.Launch(echo, -1)"))
+        .unwrap();
+    let negative = build_freestanding_win64_deadline_fixture(&fixture.source).unwrap();
+    let failure = emit(&negative).expect("range failure is a runtime worker outcome");
+    crate::linker::validate_authored_deadline_object(&failure).unwrap();
+    assert_ne!(success.bytes(), failure.bytes(), "authored capture must affect emitted code");
+
+    std::fs::write(&fixture.source, SOURCE.replace("Io.Println(result)", "Io.Println(999)"))
+        .unwrap();
+    let valid_worker = build_freestanding_win64_deadline_fixture(&fixture.source).unwrap();
+    let refusal = emit(&valid_worker).err().expect("different root tail is not a private fixture");
+    assert!(refusal.starts_with("E_TYPED_TASK_CONTEXT:"), "{refusal}");
+}
+
+fn pinned_input(path_var: &str, sha_var: &str) -> (Vec<u8>, [u8; 32]) {
+    let path = PathBuf::from(std::env::var_os(path_var).expect("approved exact physical input path"));
+    assert!(path.is_absolute() && path.is_file(), "input role must be an existing absolute file");
+    let hex = std::env::var(sha_var).expect("approved measured SHA-256");
+    assert!(hex.len() == 64 && hex.as_bytes().iter().all(u8::is_ascii_hexdigit));
+    let mut expected = [0; 32];
+    for (index, bytes) in expected.iter_mut().enumerate() {
+        *bytes = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap();
+    }
+    (std::fs::read(path).unwrap(), expected)
+}
+
+// Actual linking is explicitly gated and gets its measured C/assembler
+// records from the validating owner. This selector never launches a PE.
+#[test]
+#[ignore = "requires separately qualified private C and stack producer receipts"]
+fn authored_deadline_links_only_measured_native_runtime_and_stack_roles() {
+    use crate::typed_deadline_fixture_emit::emit;
+    use sha2::{Digest, Sha256};
+
+    let output = PathBuf::from(std::env::var_os("WANG_PRIVATE_DEADLINE_LINK_OUTPUT")
+        .expect("approved distinct output directory"));
+    assert!(output.is_absolute() && !output.exists(), "link output must be a new isolated directory");
+    let (fs, fs_sha) = pinned_input("WANG_PRIVATE_DEADLINE_FS_COFF", "WANG_PRIVATE_DEADLINE_FS_SHA256");
+    let (stack, stack_sha) = pinned_input("WANG_PRIVATE_DEADLINE_STACK_COFF", "WANG_PRIVATE_DEADLINE_STACK_SHA256");
+    assert_eq!(<[u8; 32]>::from(Sha256::digest(&fs)), fs_sha);
+    assert_eq!(<[u8; 32]>::from(Sha256::digest(&stack)), stack_sha);
+    let fixture = Fixture::new();
+    let ok = emit(&build_freestanding_win64_deadline_fixture(&fixture.source).unwrap()).unwrap();
+    std::fs::write(&fixture.source, SOURCE.replace("Task.Launch(echo, 7)", "Task.Launch(echo, -1)"))
+        .unwrap();
+    let denied = emit(&build_freestanding_win64_deadline_fixture(&fixture.source).unwrap()).unwrap();
+    assert_ne!(ok.bytes(), denied.bytes());
+    crate::linker::validate_authored_deadline_object(&ok).unwrap();
+    crate::linker::validate_authored_deadline_object(&denied).unwrap();
+
+    std::fs::create_dir(&output).unwrap();
+    for (name, code) in [("authored_success", ok), ("authored_invalid_range", denied)] {
+        let obj = output.join(format!("{name}.obj"));
+        let exe = output.join(format!("{name}.exe"));
+        crate::linker::link_authored_deadline_object(&code, &fs, &fs_sha, &stack, &stack_sha, &exe)
+            .unwrap();
+        std::fs::File::create_new(&obj).unwrap().write_all(code.bytes()).unwrap();
+    }
+}
