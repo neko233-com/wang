@@ -52,6 +52,8 @@
 
 **W176：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w176-validation.md)。普通原生 Float64 转换复用 Unicode 去空白规则；VM、目标文件、独立链接和实际原生小样本通过，保留负零与调用顺序。未承诺科学记数法或非法输入的全量一致性。
 
+**W177：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w177-validation.md)。真实双分片文件和外部 Rust 宿主用法分别通过小样本；未改分片保持物理文件和摘要不变。宿主接口仍须显式可信后端，不提供默认存储、执行或 CLI。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
