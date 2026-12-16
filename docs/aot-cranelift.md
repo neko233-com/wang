@@ -356,6 +356,8 @@ native: X passed, Y failed, Z unsupported, N file(s)
 5. 调 `wang_host_run_watch`（默认）或 `wang_host_run`（`WANG_PLUGIN_ONCE`）。
 6. 宿主返回值 `>= 0` 时作为进程退出码，不再执行 AOT `main`。
 
+The native C host installs the checked ABI2 archive and its baked module policy together. In watch mode, a replacement can retain or narrow the live policy; adding an unused permission or dropping a live ceiling is rejected before initialization. If a candidate fails, the current program, hot state, and policy stay in service. This is separate from the Rust owner API and does not confer worker shutdown or DLL unload authority.
+
 `--no-plugins` 会：
 
 - 不声明、不调用 `wang_plugin_bootstrap`；

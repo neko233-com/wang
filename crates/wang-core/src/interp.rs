@@ -486,6 +486,7 @@ enum ReloadPolicy {
     Source(Option<BTreeSet<String>>),
     Archive(Option<BTreeSet<String>>),
     EmbedArchive(Option<BTreeSet<String>>),
+    HostedArchive(Option<BTreeSet<String>>),
 }
 
 impl ReloadPolicy {
@@ -498,6 +499,7 @@ impl ReloadPolicy {
             Self::Source(next) => (next, "source watch"),
             Self::Archive(next) => (next, "archive watch"),
             Self::EmbedArchive(next) => (next, "checked Embed archive"),
+            Self::HostedArchive(next) => (next, "native host archive"),
         };
         if let Some(previous) = installed {
             let escalation = match checked {
@@ -1439,6 +1441,7 @@ impl<H: Host> Vm<H> {
         let old_policy = match policy {
             ReloadPolicy::Keep => None,
             ReloadPolicy::Source(next) | ReloadPolicy::Archive(next) | ReloadPolicy::EmbedArchive(next)
+            | ReloadPolicy::HostedArchive(next)
                 => Some(std::mem::replace(&mut self.allowed_modules, next)),
         };
         let old_project = self.project.replace(project.clone());
@@ -2071,7 +2074,7 @@ impl<H: Host> Vm<H> {
                 return Ok(());
             }
             let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_));
-            let archive_watch = matches!(&candidate.policy, ReloadPolicy::Archive(_));
+            let archive_watch = matches!(&candidate.policy, ReloadPolicy::Archive(_) | ReloadPolicy::HostedArchive(_));
             let installation = match Self::run_entry(&candidate.program) {
                 Ok(_) => self.load_with_image(
                     candidate.program, true, candidate.policy, candidate.archive_image,

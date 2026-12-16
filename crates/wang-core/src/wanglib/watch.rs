@@ -35,6 +35,17 @@ impl ObservedArchive {
     }
 }
 
+/// A native-plugin checked packet for the public C host. Its program and
+/// baked policy travel together; it does not carry owned worker authority.
+#[doc(hidden)]
+pub struct HostedArchive(pub(crate) LibPackage);
+
+impl HostedArchive {
+    pub fn package(&self) -> &LibPackage {
+        &self.0
+    }
+}
+
 /// An archive observer; the last observed image is not a VM commit receipt.
 pub struct ArchiveWatch {
     consumer: ArchiveConsumer,
@@ -55,6 +66,35 @@ impl ArchiveWatch {
     ) -> Result<(LibPackage, Self), String> {
         let (first, watcher) = Self::open_observed_for_consumer(path, consumer)?;
         Ok((first.package, watcher))
+    }
+
+    /// Open the public C host's initial archive using the existing native
+    /// plugin consumer; keep the policy attached for ordinary VM loading.
+    #[doc(hidden)]
+    pub fn open_hosted_native(path: &Path, watch: bool) -> Result<(HostedArchive, Option<Self>), String> {
+        let consumer = ArchiveConsumer::NativePlugin;
+        if watch {
+            let (package, observer) = Self::open_for_consumer(path, consumer)?;
+            Ok((HostedArchive(package), Some(observer)))
+        } else {
+            let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let package = open_bytes_for_consumer(&bytes, consumer)?;
+            Ok((HostedArchive(package), None))
+        }
+    }
+
+    /// Public C host replacement, with the same existing file observation
+    /// semantics and native-plugin consumer as startup.
+    #[doc(hidden)]
+    pub fn poll_hosted_native_until_stopped(
+        &mut self,
+        path: &Path,
+        stopped: impl FnMut() -> bool,
+    ) -> Result<Option<HostedArchive>, String> {
+        if self.consumer != ArchiveConsumer::NativePlugin {
+            return Err("hosted native archive reload requires a NativePlugin observer".into());
+        }
+        self.poll_until_stopped(path, stopped).map(|next| next.map(HostedArchive))
     }
 
     /// Open the first interpreter archive together with its sealed observation.
