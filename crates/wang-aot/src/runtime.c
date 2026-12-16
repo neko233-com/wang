@@ -2186,6 +2186,7 @@ static int fs_task_should_stop(void) {
 }
 
 static fs_dword fs_task_tramp(fs_ptr raw);
+static fs_dword fs_task_tramp_owned_ctx(fs_ptr raw);
 
 fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     fs_i64 *ctx = (fs_i64 *)wang_rt_alloc(5 * sizeof(fs_i64));
@@ -2200,7 +2201,7 @@ fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     return (fs_ptr)ctx;
 }
 
-enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
+enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2, FS_TASK_OWNS_CONTEXT = 4 };
 
 static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
     /* Healthy long-running roots also retire old leases at admissions.
@@ -2262,7 +2263,9 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     }
     worker->lease.birth = ++fs_ordinary_last_birth;
     fs_dword tid = 0;
-    fs_handle thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)worker, 0, &tid);
+    fs_ptr start = (mode & FS_TASK_OWNS_CONTEXT)
+        ? (fs_ptr)fs_task_tramp_owned_ctx : (fs_ptr)fs_task_tramp;
+    fs_handle thread = CreateThread(0, 0, start, (fs_ptr)worker, 0, &tid);
     if (!thread) {
         fs_heap_leave();
         wang_rt_free(worker);
@@ -2285,6 +2288,14 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
 
 fs_i64 wang_task_spawn(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
     return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, tok, 0);
+}
+
+/* Private counterpart of wang_task_ctx_new. Zero leaves the heap block
+ * (and its staged arguments) with the caller; nonzero hands it to this
+ * worker. The raw ordinary import keeps its original context contract. */
+fs_i64 wang_task_spawn_owned_ctx(fs_i64 e, fs_i64 ctx) {
+    if (!ctx) return 0;
+    return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, 0, FS_TASK_OWNS_CONTEXT);
 }
 
 fs_i64 wang_task_spawn_scoped(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
@@ -2721,7 +2732,7 @@ fs_i64 wang_task_record_panic(const char *ptr, fs_i64 len) {
     return 1;
 }
 
-static fs_dword fs_task_tramp(fs_ptr raw) {
+static fs_dword fs_task_tramp_impl(fs_ptr raw, int owns_context) {
     /* Only the ordinary CreateThread call can enter this trampoline. Its
      * parameter is the allocated wrapper, never a bare timer/resume record. */
     FsOrdinaryThreadTask *worker = (FsOrdinaryThreadTask *)raw;
@@ -2743,6 +2754,14 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     }
     FsResume *ready = 0;
     fs_heap_enter();
+    if (owns_context) {
+        /* The generated entry has finished with the argument words and
+         * released its own captures. Reuse this block before publishing
+         * the body result, without retiring the observer or OS lease. */
+        fs_ptr context = t->ctx;
+        t->ctx = 0;
+        fs_free_unlocked(context);
+    }
     fs_task_finish(t, &ready);
     if (t->detached) {
         wang_rt_free(t->ctx);
@@ -2754,6 +2773,14 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     fs_dispatch_resumes(ready);
     fs_ordinary_publish_tail(worker, birth, tid);
     return 0;
+}
+
+static fs_dword fs_task_tramp(fs_ptr raw) {
+    return fs_task_tramp_impl(raw, 0);
+}
+
+static fs_dword fs_task_tramp_owned_ctx(fs_ptr raw) {
+    return fs_task_tramp_impl(raw, 1);
 }
 
 /* A token is a single 64-bit flag on the shared arena: 0 = live, 1 = cancelled.

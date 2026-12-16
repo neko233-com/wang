@@ -9,10 +9,16 @@ extern fs_bool ReadFile(fs_handle file, fs_ptr buffer, fs_dword size, fs_dword *
 static int handled_body, detached_body, tail_replies;
 static fs_u64 first_claim_birth, second_claim_birth;
 static int claim_count, invalid_observation;
+static fs_ptr handled_context;
+static FsHdr *handled_header;
+static fs_u64 before_handled_free;
 
-static void foo_handled(fs_ptr unused) {
-    (void)unused;
+static void foo_handled(fs_ptr context) {
+    const fs_i64 *words = (const fs_i64 *)context;
     fs_heap_enter();
+    if (context != handled_context || !words || words[0] != 2 ||
+        words[1] != 4294967313ll || words[2] != -9000000007ll || words[3] || words[4] ||
+        fs_stat_free_n != before_handled_free) invalid_observation = 1;
     ++handled_body;
     fs_heap_leave();
 }
@@ -43,7 +49,7 @@ static void fs_ordinary_probe_claim(FsOrdinaryThreadTask *worker, fs_u64 birth,
         fs_ordinary_claimed == worker && worker->lease.birth == birth &&
         worker->lease.thread == thread && worker->lease.tid == tid &&
         worker->lease.phase == FS_ORDINARY_LEASE_CLAIMED &&
-        t->body_finished && t->done && claim_count == tail_replies &&
+        t->body_finished && t->done && !t->ctx && claim_count == tail_replies &&
         ((claim_count == 0 && !t->detached && handled_body == 1 &&
           !fs_ordinary_test_waits && !fs_ordinary_test_closes) ||
          (claim_count == 1 && t->detached && detached_body == 1 &&
@@ -91,13 +97,30 @@ fs_i32 main(fs_i32 argc, char **argv) {
     REQUIRE(fs_ordinary_classify_receipt(0, 1, 0, 0, 1) == FS_ORDINARY_RECEIPT_HELD);
     REQUIRE(fs_ordinary_classify_receipt(0, 1, 1, 0, 0) == FS_ORDINARY_RECEIPT_HELD);
     REQUIRE(fs_ordinary_classify_receipt(0, 1, 1, 0, 1) == FS_ORDINARY_RECEIPT_SETTLED);
-    fs_i64 handle = wang_task_spawn((fs_i64)(fs_size_t)foo_handled, 0, 0);
+    REQUIRE(!wang_task_spawn_owned_ctx((fs_i64)(fs_size_t)foo_handled, 0));
+    handled_context = wang_task_ctx_new(2, 4294967313ll, -9000000007ll, 0, 0);
+    REQUIRE(handled_context);
+    handled_header = (FsHdr *)handled_context - 1;
+    before_handled_free = fs_stat_free_n;
+    fs_i64 handle = wang_task_spawn_owned_ctx((fs_i64)(fs_size_t)foo_handled,
+        (fs_i64)(fs_size_t)handled_context);
     REQUIRE(handle && wang_task_join(handle) && wang_task_join(handle));
     fs_heap_enter();
     int logical_not_physical =
         fs_ordinary_debt == 1 && !fs_pending_workers && !fs_ordinary_test_waits;
+    FsTaskRec *handled = (FsTaskRec *)(fs_size_t)handle;
+    int released_before_observation = !handled->ctx && handled_body == 1 &&
+        fs_stat_free_n == before_handled_free + 1 &&
+        fs_buf_list[fs_size_class(5 * sizeof(fs_i64))] == handled_header;
     fs_heap_leave();
-    REQUIRE(logical_not_physical && wang_task_completed(handle));
+    REQUIRE(logical_not_physical && released_before_observation && wang_task_completed(handle));
+    /* The exact released block is already reusable while the original OS
+     * worker is still live behind its tail gate. Acquire it only once. */
+    fs_ptr recycled = wang_task_ctx_new(0, 0, 0, 0, 0);
+    fs_ptr other = wang_task_ctx_new(0, 0, 0, 0, 0);
+    REQUIRE(recycled == handled_context && other && other != recycled);
+    wang_rt_free(other);
+    wang_rt_free(recycled);
     wang_task_drain(); /* driver releases a only inside its verified wait claim */
     REQUIRE(!invalid_observation && tail_replies == 1 && claim_count == 1 &&
             fs_ordinary_test_waits == 1 && fs_ordinary_test_closes == 1 &&
@@ -118,6 +141,14 @@ fs_i32 main(fs_i32 argc, char **argv) {
     REQUIRE(wang_task_join(handle) && wang_task_completed(handle));
     REQUIRE(!wang_task_spawn((fs_i64)(fs_size_t)foo_handled, 0, 0));
     REQUIRE(!wang_task_spawn_detached((fs_i64)(fs_size_t)foo_detached, 0));
+    fs_i64 *refused_context = (fs_i64 *)wang_task_ctx_new(1, 47, 0, 0, 0);
+    REQUIRE(refused_context);
+    fs_u64 before_refusal_free = fs_stat_free_n;
+    REQUIRE(!wang_task_spawn_owned_ctx((fs_i64)(fs_size_t)foo_handled,
+        (fs_i64)(fs_size_t)refused_context));
+    REQUIRE(fs_stat_free_n == before_refusal_free && refused_context[0] == 1 && refused_context[1] == 47);
+    wang_rt_free(refused_context);
+    REQUIRE(fs_stat_free_n == before_refusal_free + 1);
     fs_heap_enter();
     int still_quarantined = fs_ordinary_fault && !fs_ordinary_debt && !fs_pending_workers &&
         fs_ordinary_last_birth == second_claim_birth && fs_ordinary_test_closes == 2 &&

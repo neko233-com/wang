@@ -513,6 +513,7 @@ struct Runtime {
     channel_capacity: RuntimeId,
     task_ctx_new: RuntimeId,
     task_spawn: RuntimeId,
+    task_spawn_owned_ctx: Option<RuntimeId>,
     task_spawn_scoped: RuntimeId,
     task_spawn_fallible: RuntimeId,
     task_spawn_checked_leaf: RuntimeId,
@@ -747,6 +748,11 @@ impl Runtime {
                 &[types::I64, types::I64, types::I64],
                 &[types::I64],
             )?,
+            task_spawn_owned_ctx: if default_win64 && !plugins {
+                Some(declare("wang_task_spawn_owned_ctx", &[types::I64, types::I64], &[types::I64])?)
+            } else {
+                None
+            },
             task_spawn_scoped: declare(
                 "wang_task_spawn_scoped",
                 &[types::I64, types::I64, types::I64],
@@ -2504,12 +2510,11 @@ impl<'a> AotCompiler<'a> {
     fn drain_workers(&mut self, builder: &mut FunctionBuilder) {
         // A dropped handle does not detach its task from the process lifetime.
         // Deadlines own scheduler tickets even when no Wang worker was spawned.
-        if [
+        if self.runtime.task_spawn_owned_ctx.into_iter().chain([
             self.runtime.task_spawn_detached, self.runtime.task_spawn,
             self.runtime.task_spawn_scoped, self.runtime.task_spawn_fallible,
             self.runtime.task_spawn_checked_leaf, self.runtime.task_spawn_resumable, self.runtime.task_after_ms,
-        ].into_iter()
-            .any(|id| matches!(id, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some())) {
+        ]).any(|id| matches!(id, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some())) {
             self.call_runtime(builder, self.runtime.task_drain, &[]);
         }
     }
@@ -2600,6 +2605,10 @@ impl<'a> AotCompiler<'a> {
         let token = token.unwrap_or(zero);
         let (id, spawn_args) = match plan.launch {
             TaskLaunch::Detached => (self.runtime.task_spawn_detached, vec![entry, ctx]),
+            TaskLaunch::Ordinary(_) if rollback => (
+                self.runtime.task_spawn_owned_ctx.ok_or("missing owned task context import")?,
+                vec![entry, ctx],
+            ),
             TaskLaunch::Ordinary(_) => (self.runtime.task_spawn, vec![entry, ctx, token]),
             TaskLaunch::CheckedLeaf => (self.runtime.task_spawn_checked_leaf, vec![entry, ctx]),
             TaskLaunch::Scoped => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
