@@ -66,6 +66,8 @@ enum Admission {
     OwnedUnused,
     OwnedUsed,
     OwnedSealed,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    OrdinarySealed,
 }
 
 struct State<T> {

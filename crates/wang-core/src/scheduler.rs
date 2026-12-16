@@ -32,6 +32,8 @@ pub(crate) mod ordinary_join_observation;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_receive;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod ordinary_error;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[allow(dead_code)] // Private staging; no checker/interpreter activation.
 pub(crate) mod typed_deadline;
 

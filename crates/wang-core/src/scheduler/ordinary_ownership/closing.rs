@@ -51,7 +51,11 @@ impl CloseScope {
     /// produced by expiration. The grace controls the one condition wait,
     /// not host preemption or the OS's wall-clock scheduling latency.
     pub(crate) fn on_error(self, original: Diagnostic, grace: Duration) -> ErrorDrain {
-        let started = Instant::now();
+        let now = Instant::now();
+        self.on_error_until(original, now.checked_add(grace).unwrap_or(now))
+    }
+
+    pub(crate) fn on_error_until(self, original: Diagnostic, until: Instant) -> ErrorDrain {
         let ledger = self.0;
         let wakes = {
             let mut state = ledger.0.lock().expect("ordinary ownership ledger");
@@ -95,7 +99,7 @@ impl CloseScope {
 
         let mut state = ledger.0.lock().expect("ordinary ownership ledger");
         loop {
-            let remaining = grace.saturating_sub(started.elapsed());
+            let remaining = until.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }

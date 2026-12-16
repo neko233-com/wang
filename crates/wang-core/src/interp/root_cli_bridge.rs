@@ -16,7 +16,9 @@ use crate::scheduler::{
     SchedulerBinding,
 };
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+type Unretired<'a> = &'a mut dyn FnMut(&[Diagnostic]) -> std::convert::Infallible;
 
 /// Cold load and execution have different existing CLI diagnostic paths.
 #[doc(hidden)]
@@ -53,7 +55,9 @@ impl Vm<StdHost> {
     ) -> Result<i32, FreshCliFailure> {
         let (source, deadline) = source.into_parts();
         if !deadline {
-            return Self::run_fresh_cli_source(source, args);
+            let mut once = Some(on_unretired);
+            let mut terminate = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
+            return Self::run_fresh_cli_input_with_terminal(FreshCliInput::Source(source), args, Some(&mut terminate));
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
@@ -101,10 +105,12 @@ impl Vm<StdHost> {
                 let (program, allowed) = root.into_parts();
                 Self::dispatch_checked_deadline(program, Some(allowed), args, on_unretired)
             }
-            ordinary => {
-                let _ = on_unretired;
-                Self::run_opened_cli_ordinary(ordinary, args)
+            crate::wanglib::Opened::Legacy(package) => {
+                let mut once = Some(on_unretired);
+                let mut terminate = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
+                Self::run_fresh_cli_input_with_terminal(FreshCliInput::Archive(package), args, Some(&mut terminate))
             }
+            ordinary => Self::run_opened_cli_ordinary(ordinary, args),
         }
     }
 
@@ -161,6 +167,12 @@ impl Vm<StdHost> {
     }
 
     fn run_fresh_cli_input(input: FreshCliInput, args: Vec<String>) -> Result<i32, FreshCliFailure> {
+        Self::run_fresh_cli_input_with_terminal(input, args, None)
+    }
+
+    fn run_fresh_cli_input_with_terminal(
+        input: FreshCliInput, args: Vec<String>, terminal: Option<Unretired<'_>>,
+    ) -> Result<i32, FreshCliFailure> {
         // Select policy before load or any effect; never treat archive output
         // as the source route just because its reconstructed AST is the same.
         let (project, allowed) = match input {
@@ -177,7 +189,11 @@ impl Vm<StdHost> {
                 (package.program, allowed)
             }
         };
-        Self::run_fresh_cli(project, allowed.as_ref(), args)
+        Self::run_fresh_cli_inner(
+            project, allowed.as_ref(), args, terminal,
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            None,
+        )
     }
 
     /// Compatibility entry for already checked projects with no dispatch origin.
@@ -189,7 +205,7 @@ impl Vm<StdHost> {
         args: Vec<String>,
     ) -> Result<i32, FreshCliFailure> {
         Self::run_fresh_cli_inner(
-            project, allowed_modules, args,
+            project, allowed_modules, args, None,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             None,
         )
@@ -199,6 +215,7 @@ impl Vm<StdHost> {
         project: Arc<CheckedProject>,
         allowed_modules: Option<&BTreeSet<String>>,
         args: Vec<String>,
+        terminal: Option<Unretired<'_>>,
         #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         join_witness: Option<&mut Option<Arc<Ledger>>>,
     ) -> Result<i32, FreshCliFailure> {
@@ -212,11 +229,13 @@ impl Vm<StdHost> {
                         Some(receipt) => root.with_join_witness(receipt),
                         None => root,
                     };
-                    return root.invoke().finish(ROOT_ERROR_GRACE);
+                    return root.invoke().finish_with_terminal(ROOT_ERROR_GRACE, terminal).0;
                 }
                 Err(fresh) => fresh.vm,
             };
         }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        let _ = terminal;
         // Ineligible remains an ordinary run on the very same loaded VM.
         vm.run().map_err(FreshCliFailure::Run)
     }
@@ -281,6 +300,24 @@ impl<'p> FreshCli<'p> {
     }
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn append_ordinary_error_debt(diagnostics: &mut Vec<Diagnostic>, debt: &crate::scheduler::ordinary_error::Debt) {
+    use crate::scheduler::ordinary_error::Debt;
+    if *debt == Debt::Timeout {
+        if !diagnostics.iter().any(|d| d.code.as_deref() == Some("E_ROOT_DRAIN_TIMEOUT")) {
+            diagnostics.push(Diagnostic::error_code(
+                None, crate::Span::default(), "E_ROOT_DRAIN_TIMEOUT",
+                "owned ordinary timer or worker did not physically retire within the root cleanup budget",
+            ));
+        }
+    } else {
+        diagnostics.push(Diagnostic::error_code(
+            None, crate::Span::default(), "E_ROOT_DRAIN_STATE",
+            format!("owned ordinary timer or worker retirement could not be proved: {debt:?}"),
+        ));
+    }
+}
+
 // Budget for the one private cooperative error drain, not a runtime
 // deadline for main/host I/O or a proof of worker thread exit.
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -330,7 +367,13 @@ impl Root<'_, Result<Value, RuntimeError>> {
     }
 
     fn finish_with_worker_joins(
-        mut self, grace: Duration,
+        self, grace: Duration,
+    ) -> (Result<i32, FreshCliFailure>, Option<(usize, usize)>) {
+        self.finish_with_terminal(grace, None)
+    }
+
+    fn finish_with_terminal(
+        mut self, grace: Duration, terminal: Option<Unretired<'_>>,
     ) -> (Result<i32, FreshCliFailure>, Option<(usize, usize)>) {
         match self.state {
             Ok(value) => {
@@ -351,7 +394,42 @@ impl Root<'_, Result<Value, RuntimeError>> {
             }
             Err(error) => {
                 let original = error.diagnostic(self.project);
-                let drained = self.close.on_error(original, grace);
+                let now = Instant::now();
+                let until = now.checked_add(grace).unwrap_or(now);
+                let mut drained = self.close.on_error_until(original, until);
+                if let (Some(terminal), Some(SchedulerBinding::Owned(pool))) =
+                    (terminal, self.vm.scheduler.as_mut())
+                {
+                    if pool.has_ordinary_error_timer() {
+                        use crate::scheduler::ordinary_error::Debt;
+                        let mut owner = pool.ordinary_error_owner();
+                        let proof = if drained.status == DrainStatus::Quiet {
+                            owner.retire_until(until)
+                        } else {
+                            Err(Debt::Timeout)
+                        };
+                        match proof {
+                            Ok(proof) => {
+                                let _joined_timer = proof.timer;
+                                if proof.panicked != 0 {
+                                    drained.diagnostics.push(Diagnostic::error_code(
+                                        None, crate::Span::default(), "E_ROOT_DRAIN_STATE",
+                                        "an owned ordinary worker panicked before physical retirement",
+                                    ));
+                                }
+                                return (Err(FreshCliFailure::Run(drained.diagnostics)),
+                                    Some((proof.joined, proof.panicked)));
+                            }
+                            Err(debt) => {
+                                append_ordinary_error_debt(&mut drained.diagnostics, &debt);
+                                // Never return a reusable Rust VM, release an
+                                // unproved worker handle, or report it joined.
+                                // The real CLI callback diagnoses and exits.
+                                match terminal(&drained.diagnostics) {}
+                            }
+                        }
+                    }
+                }
                 // Only the fresh CLI owns admission: main has exited, and
                 // Quiet means all reservations, bodies, and wake tails retired.
                 // Do not wait for work or claim reuse if the scope timed out.
