@@ -25,7 +25,7 @@ pub(super) fn validate_production_deadline_objects(
     )
 }
 
-#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) struct DeadlineLinkedEvidence {
     pub(super) entry: u32,
     pub(super) turns: [(u32, Vec<u8>); 2],
@@ -34,7 +34,7 @@ pub(super) struct DeadlineLinkedEvidence {
 }
 
 
-#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) fn verify_deadline_linked_image(
     bytes: &[u8], evidence: &DeadlineLinkedEvidence,
 ) -> Result<u64, String> {
@@ -119,6 +119,16 @@ pub(super) fn link_production_deadline_object(
 ) -> Result<(crate::PeRuntimeSections, DeadlineLinkedEvidence), AotError> {
     coff::link_production_authored_deadline(authored, fs, fs_sha, stack, stack_sha, exe)
 }
+
+
+#[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn link_production_deadline_bytes(
+    authored: &crate::typed_deadline_fixture_emit::AuthoredCoff,
+    fs: &[u8], fs_sha: &[u8; 32], stack: &[u8], stack_sha: &[u8; 32],
+) -> Result<(Vec<u8>, crate::PeRuntimeSections, DeadlineLinkedEvidence), AotError> {
+    coff::link_production_deadline_bytes(authored, fs, fs_sha, stack, stack_sha)
+}
+
 
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) fn link_authored_deadline_object(

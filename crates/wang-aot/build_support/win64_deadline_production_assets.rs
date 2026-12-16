@@ -57,6 +57,7 @@ struct FilePin {
 
 struct Qualification {
     producer_commit: &'static str,
+    producer_policy: &'static str,
     producer_tree: &'static str,
     producer_receipt: [u8; 32],
     canonical_source: [u8; 32],
@@ -71,6 +72,8 @@ struct Qualification {
 const QUALIFIED: Option<Qualification> = Some(Qualification {
     producer_commit: "5ba6c9dce960b04cdc52e89a1cf9aa8ce86f5b5d",
     producer_tree: "dacc3dc8d3ee0b1434041d241ee16eb0d5ad2ab9",
+    // Historical private W146 pair; not authority for the stock publisher.
+    producer_policy: "private-deadline-max-plus-5000-6000/1",
     producer_receipt: [0x85, 0x93, 0xda, 0xf1, 0xd8, 0x87, 0xf9, 0x8c, 0xba, 0x1a, 0x4c, 0xd6, 0x07, 0xb5, 0x69, 0x47, 0xce, 0xce, 0xb2, 0xaa, 0x6e, 0x5a, 0xbf, 0x88, 0xe2, 0x64, 0x38, 0x90, 0x60, 0x08, 0x02, 0x47],
     canonical_source: [0x3e, 0x96, 0x2a, 0xcc, 0x28, 0x8b, 0xc4, 0x78, 0x8b, 0x98, 0x15, 0x9d, 0x05, 0x1b, 0xaf, 0x8a, 0x22, 0xa6, 0xbc, 0x42, 0x7e, 0x59, 0xb9, 0x4a, 0x5b, 0xeb, 0xef, 0x19, 0x7f, 0xad, 0x8d, 0xeb],
     runtime: FilePin { len: 224_335, sha: [0x47, 0x90, 0xf8, 0x15, 0xa6, 0xf8, 0xa3, 0x43, 0x64, 0x18, 0x24, 0x7c, 0x26, 0x3f, 0x0c, 0x73, 0x5d, 0x33, 0x0f, 0x06, 0x8c, 0x1d, 0xfa, 0xef, 0x55, 0xb2, 0x8b, 0x85, 0xd1, 0x23, 0x5c, 0x60] },
@@ -125,6 +128,7 @@ fn write_snapshot(
             "pub(super) const ROLE_ABI: &str = {:?};\n",
             "pub(super) const PRODUCER_COMMIT: &str = {:?};\n",
             "pub(super) const PRODUCER_TREE: &str = {:?};\n",
+            "pub(super) const PRODUCER_POLICY: &str = {:?};\n",
             "pub(super) const PRODUCER_RECEIPT: [u8; 32] = {:?};\n",
             "pub(super) const SOURCE_CLOSURE: [u8; 32] = {:?};\n",
             "pub(super) const RUNTIME_SHA: [u8; 32] = {:?};\n",
@@ -133,11 +137,12 @@ fn write_snapshot(
             "pub(super) static STACK: &[u8; {}] = include_bytes!({:?});\n",
             "const VERIFIED_DEADLINE_PRODUCTION_PAIR: Option<GeneratedDeadlineProductionBundle> = Some(GeneratedDeadlineProductionBundle {{\n",
             "    abi: ROLE_ABI, producer_commit: PRODUCER_COMMIT, producer_tree: PRODUCER_TREE,\n",
+            "    producer_policy: PRODUCER_POLICY,\n",
             "    producer_receipt: PRODUCER_RECEIPT, source_closure: SOURCE_CLOSURE,\n",
             "    runtime: RUNTIME, runtime_sha: RUNTIME_SHA, stack: STACK, stack_sha: STACK_SHA,\n",
             "}});\n",
         ),
-        ROLE_ABI, pin.producer_commit, pin.producer_tree, pin.producer_receipt,
+        ROLE_ABI, pin.producer_commit, pin.producer_tree, pin.producer_policy, pin.producer_receipt,
         pin.canonical_source, pin.runtime.sha, pin.stack.sha, pin.runtime.len,
         rt_leaf, pin.stack.len, st_leaf,
     );
@@ -151,6 +156,7 @@ fn valid_oid(s: &str) -> bool {
 
 fn verify_install(package: &Path, pin: &Qualification) -> Result<(Vec<u8>, Vec<u8>), String> {
     if !valid_oid(pin.producer_commit) || !valid_oid(pin.producer_tree)
+        || !matches!(pin.producer_policy, "private-deadline-max-plus-5000-6000/1" | "stock-deadline-2000-observe-2000-close/1")
         || pin.producer_receipt == [0; 32] || pin.canonical_source == [0; 32]
         || pin.runtime.len == 0 || pin.runtime.len > RUNTIME_CAP
         || pin.stack.len == 0 || pin.stack.len > STACK_CAP
@@ -381,6 +387,7 @@ mod qualification {
         Qualification {
             producer_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             producer_tree: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            producer_policy: "private-deadline-max-plus-5000-6000/1",
             producer_receipt: [0x55; 32],
             canonical_source: source_closure(package).unwrap(),
             runtime: synthetic_pin(&runtime),

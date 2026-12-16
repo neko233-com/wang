@@ -64,12 +64,15 @@ mod thread_yield;
 mod ordered;
 mod checked_root;
 mod typed_root;
-#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod typed_deadline_fixture_emit;
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod typed_deadline_fixture_tests;
-#[cfg(all(test, feature = "private-win64-deadline-production-stage", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(all(any(all(test, feature = "private-win64-deadline-production-stage"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod typed_deadline_production_stage;
+#[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[doc(hidden)]
+pub use typed_deadline_production_stage::{stage_win64_stock_deadline, StagedWin64StockDeadline};
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;

@@ -1,28 +1,47 @@
-//! Closed, opt-in link-only stage for the selected Win64 production role.
-//! None of the ordinary CLI/VM, archive, plugin or cache paths call it.
+//! Closed, opt-in staging for the selected Win64 deadline production role.
+//! Only the explicit stock publisher can use the bounded non-test adapter.
 
-use crate::linker::{self, DeadlineLinkedEvidence};
-use crate::typed_deadline_fixture_emit::{emit_for_role, ObjectRole, PRINT};
+use crate::linker;
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
+use crate::linker::DeadlineLinkedEvidence;
+use crate::typed_deadline_fixture_emit::{ObjectRole, PRINT};
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
+use crate::typed_deadline_fixture_emit::emit_for_role;
+#[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use crate::typed_deadline_fixture_emit::emit_stock;
 use crate::AotError;
 use sha2::{Digest, Sha256};
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 use std::fs::{self, File};
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 use std::io::{Read, Write};
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 use std::path::{Component, Path, PathBuf};
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 use wang_core::driver::FreestandingWin64DeadlineFixture;
 
 const ABI: &str = "wang-win64-authored-deadline/1";
+const STOCK_POLICY: &str = "stock-deadline-2000-observe-2000-close/1";
+const PRIVATE_POLICY: &str = "private-deadline-max-plus-5000-6000/1";
+#[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use wang_core::driver::Win64StockDeadlineSource;
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 const STAGE: &str = "verified-win64-deadline-production";
 const PE_CAP: usize = 2 * 1024 * 1024;
 const RUNTIME_CAP: usize = 8 * 1024 * 1024;
 const STACK_CAP: usize = 64 * 1024;
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 const FILE_SHARE_READ: u32 = 1;
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 #[derive(Clone, Copy)]
 struct GeneratedDeadlineProductionBundle {
     abi: &'static str,
     producer_commit: &'static str,
+    producer_policy: &'static str,
     producer_tree: &'static str,
     producer_receipt: [u8; 32],
     source_closure: [u8; 32],
@@ -39,7 +58,8 @@ impl VerifiedProductionBundle {
     fn resolve(raw: Option<GeneratedDeadlineProductionBundle>) -> Result<Self, AotError> {
         let raw = raw.filter(|_| DEADLINE_PRODUCTION_QUALIFIED).ok_or_else(||
             AotError::unsupported("E_TYPED_TASK_EXECUTOR: Win64 deadline production assets unavailable"))?;
-        if raw.abi != ABI || !valid_oid(raw.producer_commit) || !valid_oid(raw.producer_tree)
+        if raw.abi != ABI || !matches!(raw.producer_policy, PRIVATE_POLICY | STOCK_POLICY)
+            || !valid_oid(raw.producer_commit) || !valid_oid(raw.producer_tree)
             || raw.producer_receipt == [0; 32] || raw.source_closure == [0; 32]
             || !(1..=RUNTIME_CAP).contains(&raw.runtime.len()) || !(1..=STACK_CAP).contains(&raw.stack.len())
             || raw.runtime_sha == raw.stack_sha || sha(raw.runtime) != raw.runtime_sha
@@ -51,6 +71,7 @@ impl VerifiedProductionBundle {
     }
 }
 
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 struct StagedProductionDeadline {
     object: PathBuf,
     executable: PathBuf,
@@ -72,6 +93,7 @@ fn valid_oid(s: &str) -> bool {
 
 fn sha(bytes: &[u8]) -> [u8; 32] { Sha256::digest(bytes).into() }
 
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 fn entire_directory(path: &Path) -> Result<(), AotError> {
     if !path.is_absolute() || path.components().any(|part|
         matches!(part, Component::ParentDir | Component::CurDir))
@@ -87,10 +109,12 @@ fn entire_directory(path: &Path) -> Result<(), AotError> {
     Ok(())
 }
 
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 fn stage_io(error: std::io::Error) -> AotError {
     AotError::config(format!("Win64 deadline staging: {error}"))
 }
 
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 fn read_physical(path: &Path, cap: usize) -> Result<(File, Vec<u8>), AotError> {
     let meta = fs::symlink_metadata(path).map_err(stage_io)?;
     if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
@@ -113,12 +137,14 @@ fn read_physical(path: &Path, cap: usize) -> Result<(File, Vec<u8>), AotError> {
     Ok((file, bytes))
 }
 
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 fn stage_checked_production_deadline(
     checked: &FreestandingWin64DeadlineFixture, parent: &Path,
 ) -> Result<StagedProductionDeadline, AotError> {
     stage_with_generated_record(checked, VERIFIED_DEADLINE_PRODUCTION_PAIR, parent)
 }
 
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 fn stage_with_generated_record(
     checked: &FreestandingWin64DeadlineFixture, record: Option<GeneratedDeadlineProductionBundle>,
     parent: &Path,
@@ -141,19 +167,7 @@ fn stage_with_generated_record(
     let (live, joined) = linker::link_production_deadline_object(
         &authored, bundle.runtime, &bundle.runtime_sha, bundle.stack, &bundle.stack_sha, &executable,
     )?;
-    let symbols = role.symbols();
-    for need in [symbols.start, symbols.enter, symbols.submit, symbols.observe, symbols.fail, PRINT] {
-        if !live.kept_entries.contains(need) {
-            return Err(AotError::linker_internal(format!("production deadline role is not live: {need}")));
-        }
-    }
-    if live.kept_entries.iter().any(|name|
-        name.starts_with("wang_private_deadline_fixture_")
-            || name.starts_with("wang_typed_deadline_expiry_fixture_")
-            || matches!(name.as_str(), "wang_typed_mainCRTStartup" | "wang_task_join" | "wang_task_spawn_resumable"))
-    {
-        return Err(AotError::linker_internal("foreign deadline or ordinary task route became live"));
-    }
+    verify_live_production_role(&live)?;
     let (image_handle, image) = read_physical(&executable, PE_CAP)?;
     linker::verify_deadline_linked_image(&image, &joined).map_err(AotError::linker_internal)?;
 
@@ -176,7 +190,76 @@ fn stage_with_generated_record(
     })
 }
 
-#[cfg(test)]
+
+#[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[doc(hidden)]
+pub struct StagedWin64StockDeadline {
+    object: Vec<u8>,
+    executable: Vec<u8>,
+    entry_rva: u32,
+    pe_runtime: crate::PeRuntimeSections,
+}
+
+#[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl StagedWin64StockDeadline {
+    pub fn object_bytes(&self) -> &[u8] { &self.object }
+    pub fn executable_bytes(&self) -> &[u8] { &self.executable }
+    pub fn entry_rva(&self) -> u32 { self.entry_rva }
+    pub fn pe_runtime(&self) -> &crate::PeRuntimeSections { &self.pe_runtime }
+}
+
+/// The only non-test consumer of the bound Win64 deadline production role.
+/// It accepts neither a generic Build nor paths, role objects, overrides,
+/// output options or an ordinary object cache. The explicit release caller
+/// must publish the exact returned bytes through its own no-replace protocol.
+#[cfg(all(feature = "win64-stock-deadline-native", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[doc(hidden)]
+pub fn stage_win64_stock_deadline(
+    checked: &Win64StockDeadlineSource,
+) -> Result<StagedWin64StockDeadline, AotError> {
+    let bundle = VerifiedProductionBundle::resolve(VERIFIED_DEADLINE_PRODUCTION_PAIR)?.0;
+    if bundle.producer_policy != STOCK_POLICY || std::env::var_os("WANG_AOT_CC").is_some() {
+        return Err(AotError::unsupported(
+            "E_TYPED_TASK_EXECUTOR: Win64 stock deadline requires the reviewed 2s observe/2s close production runtime",
+        ));
+    }
+
+    let authored = emit_stock(checked).map_err(AotError::unsupported)?;
+    let (image, live, joined) = linker::link_production_deadline_bytes(
+        &authored, bundle.runtime, &bundle.runtime_sha, bundle.stack, &bundle.stack_sha,
+    )?;
+    verify_live_production_role(&live)?;
+    if !(1..=PE_CAP).contains(&image.len()) || !(1..=RUNTIME_CAP).contains(&authored.bytes().len()) {
+        return Err(AotError::linker_internal("Win64 deadline emitted image is outside its role bound"));
+    }
+    let entry_rva = linker::verify_deadline_linked_image(&image, &joined)
+        .map_err(AotError::linker_internal)?;
+    let entry_rva = u32::try_from(entry_rva)
+        .map_err(|_| AotError::linker_internal("Win64 deadline entry RVA is outside PE32+ range"))?;
+    Ok(StagedWin64StockDeadline {
+        object: authored.bytes().to_vec(), executable: image, entry_rva, pe_runtime: live,
+    })
+}
+
+fn verify_live_production_role(live: &crate::PeRuntimeSections) -> Result<(), AotError> {
+    let role = ObjectRole::Production;
+    let symbols = role.symbols();
+    for need in [symbols.start, symbols.enter, symbols.submit, symbols.observe, symbols.fail, PRINT] {
+        if !live.kept_entries.contains(need) {
+            return Err(AotError::linker_internal(format!("production deadline role is not live: {need}")));
+        }
+    }
+    if live.kept_entries.iter().any(|name|
+        name.starts_with("wang_private_deadline_fixture_")
+            || name.starts_with("wang_typed_deadline_expiry_fixture_")
+            || matches!(name.as_str(), "wang_typed_mainCRTStartup" | "wang_task_join" | "wang_task_spawn_resumable"))
+    {
+        return Err(AotError::linker_internal("foreign deadline or ordinary task route became live"));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "private-win64-deadline-production-stage"))]
 mod tests {
     use super::*;
     use crate::typed_deadline_fixture_tests::{Fixture, SOURCE};
