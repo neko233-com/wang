@@ -46,6 +46,8 @@
 
 **W172：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w172-validation.md)。工作区新增精确选包，开启后不递归扫描不相关资源目录；默认递归不变。上一轮失败的 `-1` 和 int32 最小值视图检查已修复，两组定向测试并行通过。
 
+**W173：Foshan / Windows x64 私有宿主验证** [局部验收记录](docs/windows-w173-validation.md)。同一份认证归档通过 App 校验和宿主提交；明确拒绝保留旧版本，回执丢失但读回确认后可发布，同包升序号不重跑初始化。仅用内存宿主进行局部验收，未接入生产存储与冷启动。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。

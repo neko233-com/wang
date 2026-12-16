@@ -1,0 +1,7 @@
+# W173: Exact checked App and private idle host commit
+
+The Win64 private publisher path uses the same authenticated archive bytes for checked App admission and the host transaction. It checks the App mode and admitted capability policy and binds the incumbent and candidate to the exact record and image identities. The private owner takes a trusted supplied fence and lease, not a filesystem path or an independently authenticated production provider.
+
+One Windows x64 in-memory test exercised the real checked signed App, the private idle VM, and a small host transaction model. A bad signature performs no write. A definitive refusal leaves sequence 41 and the old VM state alone. A lost acknowledgement with an exact readback at 42 updates the owner pin and VM before post-commit output. The fixture then observes the intended host unwind, not a failed assertion, and checks that output occurred only after releasing the transaction lease. Reissuing the exact image at sequence 43 updates the record without reinitializing.
+
+The bounded process passed once on Foshan, exited naturally with code zero and complete EOF, and left no processes. Its single empty scratch directory was verified and removed. The host unwind is a test of unwind builds, not process abort or crash recovery. This does not add a public SDK or CLI entry, an OS-backed trusted or durable provider, a cold first install or reboot path, or a running-worker handover. No full regression, hosted CI or cross-platform check ran.
