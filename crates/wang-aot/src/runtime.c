@@ -2204,9 +2204,12 @@ enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
 
 static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
     /* Healthy long-running roots also retire old leases at admissions.
-     * Never block another worker or apply backpressure on a polling timeout. */
+     * Never block another worker or apply backpressure on a polling timeout.
+     * A held receipt is permanent: transfer neither a context nor a thread. */
     for (int i = 0; i < FS_ORDINARY_REAP_BUDGET; ++i) {
-        if (fs_ordinary_reap_one(0) != FS_ORDINARY_REAP_PROGRESS) break;
+        FsOrdinaryReap reaped = fs_ordinary_reap_one(0);
+        if (reaped == FS_ORDINARY_REAP_HELD) return 0;
+        if (reaped != FS_ORDINARY_REAP_PROGRESS) break;
     }
     FsOrdinaryThreadTask *worker =
         (FsOrdinaryThreadTask *)wang_rt_alloc(sizeof(FsOrdinaryThreadTask));
@@ -2249,7 +2252,10 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     /* Allocate the record before the OS call and publish every successful
      * returned handle under G. The entrant also acquires G before its body. */
     fs_heap_enter();
-    if (fs_ordinary_last_birth == ~(fs_u64)0 || fs_ordinary_debt == ~(fs_size_t)0) {
+    /* Recheck under the same lock as CreateThread and lease publication.
+     * A worker may have quarantined the scheduler after our zero-time probe. */
+    if (fs_ordinary_fault || fs_ordinary_last_birth == ~(fs_u64)0 ||
+        fs_ordinary_debt == ~(fs_size_t)0) {
         fs_heap_leave();
         wang_rt_free(worker);
         return 0;
@@ -2631,6 +2637,7 @@ fs_i64 wang_task_join(fs_i64 h) {
         int done = t->done;
         int ok = !t->terminal_cancelled && !t->terminal_failed;
         int owner_fault = fs_resume_owner_fault;
+        int ordinary_fault = fs_ordinary_fault;
         fs_heap_leave();
         if (done) return ok;
         if (owner_fault) {
@@ -2640,6 +2647,14 @@ fs_i64 wang_task_join(fs_i64 h) {
             return 0;
         }
         if (fs_task_should_stop()) return 0;
+        if (ordinary_fault) {
+            /* A corrupt admission can abandon logical terminal debt.
+             * Completed targets above still return their immutable Bool;
+             * an unresolved waiter cannot trade missing evidence for false
+             * or acquire the ordinary worker's original OS handle. */
+            fs_ordinary_fail_drain();
+            return 0; /* ExitProcess does not return */
+        }
         Sleep(1);
     }
 }

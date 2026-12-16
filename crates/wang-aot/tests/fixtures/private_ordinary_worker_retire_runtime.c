@@ -56,10 +56,34 @@ static void fs_ordinary_probe_claim(FsOrdinaryThreadTask *worker, fs_u64 birth,
     if (expected) wang_println_int(stage == 0 ? 200 : 201);
 }
 
+static void wait_through_fault(fs_ptr event) {
+    /* Leave the real worker pending while the harness injects only the
+     * quarantine bit. Bounded fallback detects a missing Join fail-stop. */
+    WaitForSingleObject(event, 2500);
+}
+
 #define REQUIRE(x) do { if (!(x)) return __LINE__; } while (0)
 fs_i32 main(fs_i32 argc, char **argv) {
     (void)argc;
     (void)argv;
+    char fault_case[4] = {0};
+    if (GetEnvironmentVariableA("WANG_TEST_ORDINARY_JOIN_QUARANTINE", fault_case,
+                               sizeof(fault_case)) == 1 && fault_case[0] == '1') {
+        fs_handle event = CreateEventA(0, 1, 0, 0);
+        REQUIRE(event);
+        fs_i64 pending = wang_task_spawn((fs_i64)(fs_size_t)wait_through_fault,
+            (fs_i64)(fs_size_t)event, 0);
+        REQUIRE(pending);
+        fs_heap_enter();
+        FsTaskRec *task = (FsTaskRec *)(fs_size_t)pending;
+        int owes_pending = !task->done && fs_pending_workers == 1 && fs_ordinary_debt == 1;
+        fs_ordinary_fault = 1; /* Test-only injection, no fabricated OS receipt. */
+        fs_heap_leave();
+        REQUIRE(owes_pending);
+        wang_println_int(203);
+        (void)wang_task_join(pending);
+        return __LINE__; /* expected ExitProcess(1) instead */
+    }
     /* Detached pure receipts, never passed to any real handle API. */
     REQUIRE(fs_ordinary_classify_receipt(0xffffffffu, 0, 0, 0, 1) == FS_ORDINARY_RECEIPT_HELD);
     REQUIRE(fs_ordinary_classify_receipt(0x102u, 0, 0, 0, 1) == FS_ORDINARY_RECEIPT_HELD);
@@ -88,6 +112,18 @@ fs_i32 main(fs_i32 argc, char **argv) {
         handled_body == 1 && detached_body == 1;
     fs_heap_leave();
     REQUIRE(drained && wang_task_join(handle)); /* no detached t is read after free */
+    fs_heap_enter();
+    fs_ordinary_fault = 1; /* Test-only terminal-compatible quarantine. */
+    fs_heap_leave();
+    REQUIRE(wang_task_join(handle) && wang_task_completed(handle));
+    REQUIRE(!wang_task_spawn((fs_i64)(fs_size_t)foo_handled, 0, 0));
+    REQUIRE(!wang_task_spawn_detached((fs_i64)(fs_size_t)foo_detached, 0));
+    fs_heap_enter();
+    int still_quarantined = fs_ordinary_fault && !fs_ordinary_debt && !fs_pending_workers &&
+        fs_ordinary_last_birth == second_claim_birth && fs_ordinary_test_closes == 2 &&
+        handled_body == 1 && detached_body == 1;
+    fs_heap_leave();
+    REQUIRE(still_quarantined);
     wang_println_int(202);
     return 0;
 }
