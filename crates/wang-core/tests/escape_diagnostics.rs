@@ -99,3 +99,51 @@ fn ordinary_and_byte_escapes_decode_the_same_text_and_raw_strings_are_untouched(
     );
     assert_eq!(tokens[3].kind, TokenKind::Eof);
 }
+
+#[test]
+fn interpolation_ranges_ignore_inner_comments_raw_strings_and_nested_string_text() {
+    for expr in [
+        "1 /* } /* { \" */ } */ + 2",
+        "1 // } \" { ignored\r\n + 2",
+        r##"r#"literal " } { 🦀"#"##,
+        r#""inner{ "}" }end""#,
+    ] {
+        let prefix = "\u{feff}\"前{";
+        let source = format!("{prefix}{expr}}}後\"");
+        let (tokens, errors) = lex(SourceFile::new("probe.wang", &source));
+        assert!(errors.is_empty(), "{source}: {errors:?}");
+        assert_eq!(tokens[0].kind, TokenKind::Str(vec![
+            StrPart::Text("前".into()),
+            StrPart::Expr(expr.into(), Span::new(prefix.len(), prefix.len() + expr.len())),
+            StrPart::Text("後".into()),
+        ]));
+        let program = format!("fn main() {{ let value = {source}; }}");
+        // The BOM belongs at the file boundary, not in front of an inner token.
+        let program = format!("\u{feff}{}", program.replace('\u{feff}', ""));
+        build_sources("probe.wang", &[("probe.wang".into(), program)]).unwrap();
+    }
+}
+
+#[test]
+fn interpolation_range_cannot_close_a_comment_beyond_its_input_window() {
+    let lead = "/* 前 */ ";
+    let before_end = "\"前{ 1 /* }";
+    let source = format!("{lead}{before_end} */ }}尾\"");
+    let end = lead.len() + before_end.len();
+    let (tokens, errors) =
+        lex_range(SourceFile::new("probe.wang", &source), lead.len(), end);
+    assert_eq!(tokens[1].span, Span::new(end, end));
+    assert_eq!(errors[0].span, Some(Span::new(lead.len(), end)));
+    assert_eq!(errors[0].message, "unterminated interpolation expression");
+}
+
+#[test]
+fn malformed_inner_unicode_escape_does_not_hide_the_interpolation_boundary() {
+    let prefix = "fn main() { let value = \"前{ \"内";
+    let source = format!(r#"{prefix}\u{{41Z" }}尾"; }}"#);
+    let errors = build_sources("probe.wang", &[("probe.wang".into(), source.clone())])
+        .expect_err("a malformed Unicode escape must be rejected");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].message, "expected `}` after unicode escape");
+    assert_location(&errors[0], &source, prefix, r"\u{41");
+}
