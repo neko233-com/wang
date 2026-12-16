@@ -47,8 +47,16 @@ fn main() {
 | `limit_exceeded` | -1；完整输出超过上限 |
 | `non_canonical` | 最后一个有效字符；未用的低位不为零，如 `Zh==` 不是 `Zg==` 的合法替代 |
 
+## 增量编码
+
+- `codec.encoder(max_input_bytes, max_wire_bytes)` 创建顺序、单消费者编码器。输入上限以被接受的原始字节计；输出上限包含最终 ASCII 和约定填充。负上限拒绝为 `invalid_limit`。
+- `push(data, offset, length)` 可用不同缓冲区或同一缓冲区的多个窗口。它只返回本次形成的完整组，未满的尾部由编码器以整数保留；不会保留或改写输入缓冲区。调用方按顺序拼接各次结果。
+- 同次调用先检查窗口和累计预算，再读取源字节或分配输出，即使超预算的部分只会在 `finish()` 输出。坏窗口可重试；`input_limit_exceeded` 与 `wire_limit_exceeded` 为粘滞错误，不返回错误调用的部分结果、不推进计数，已返回的较早完整组不撤销。
+- `finish()` 最多一次返回带正确位填充及约定 `=` 的最后一组；其后重复完成返回空文本，继续 `push` 报 `finished`。`input_count()` 统计接受的输入字节，`output_count()` 只统计已交付的 ASCII 字节，含最终填充。
+- [扫描记录示例](../examples/inventory_code.wang) 逐段喂入两个原始字节，仍输出 `-_8` 和 `7P7Q====`，不读取记录的版本／状态字节。新入口及窗口复用用例保留到统一 Windows 回归，尚未运行。
+
 ## 依赖、裁剪与验收
 
 - [源码](../crates/wang-core/stdlib/baseenc.wang) 全部为 Wang；使用 `Bytes`、整数运算及整块编码的 `Panic`，无其他包、文件、网络、动态库、全局初始化或反射根。模块策略必须允许原始包名，不因别名绕过授权。未导入时不加载此模块；单独导入的归档仅需 baseenc。二进制裁剪与实际体积另行验收。
-- 时间复杂度与输入长度成正比。编解码累积值始终小于 16384；长度计算用 int64 再检查 int32。解码使用固定 256 字节反查表，窗口接口除返回值与常量大小的临时表外不保留与输入等长的副本。不支持 MIME 宽松解码或跨块流状态。
+- 时间复杂度与输入长度成正比。单组编码和流式解码最多持有 40 位累积值；长度计算用 int64 再检查 int32。解码使用固定 256 字节反查表；单窗口解码不复制原窗口，流式解码会在预算内取得当次窗口快照。流式编码不保留输入窗口。任何入口均不支持 MIME 宽松解码。
 - [Wang 用例](../crates/wang-core/stdlib/tests/baseenc.test.wang) 覆盖已知向量、全部字节、空值、非法拼写、长度上界及窗口；[策略用例](../crates/wang-core/tests/stdlib_policy.rs) 覆盖拒绝、别名和归档。集中验收时对照解释器、Cranelift 及归档，Windows/MSVC、Linux 静态 musl 和 macOS/Darwin 依主线矩阵核验；Wasm 为实验目标。

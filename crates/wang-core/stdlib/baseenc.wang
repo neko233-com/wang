@@ -40,55 +40,173 @@ fn padding(count: int64, six: bool) -> int64 {
     return (8 - count % 8) % 8;
 }
 
+fn encoded_size(length: int32, six: bool, padded: bool) -> int32 {
+    if (length < 0) { return -1; }
+    var size = symbols(length, six);
+    if (padded) { size += padding(size, six); }
+    if (size > 2147483647) { return -1; }
+    return size as int32;
+}
+
+fn encode_error(code: string) -> Encoded {
+    return new Encoded { ok: false, code: code, text: "" };
+}
+
+fn encode_success(text: string) -> Encoded {
+    return new Encoded { ok: true, code: "", text: text };
+}
+
+fn put_digits(out: bytes, offset: int32, count: int32, value: int64, radix: int64, first: int64, letters: bytes) {
+    var place = first;
+    var index: int32 = 0;
+    while (index < count) {
+        out[offset + index] = letters[((value / place) % radix) as int32] as int32;
+        place = place / radix;
+        index += 1;
+    }
+}
+
+// At rest at most four pending input bytes; the largest temporary value is
+// one five-byte quantum (40 bits). No input or output buffers are retained.
+class EncodeCarry {
+    count: int32;
+    value: int64;
+
+    fn groups(input: bytes, offset: int32, length: int32, out: bytes, letters: bytes) -> int32 {
+        let radix = letters.Len() as int64;
+        var quantum: int32 = 5;
+        var digits: int32 = 8;
+        var first: int64 = 34359738368; // 32^7
+        if (radix == 64) {
+            quantum = 3;
+            digits = 4;
+            first = 262144; // 64^3
+        }
+        let end = offset + length;
+        var cursor = offset;
+        var written: int32 = 0;
+        while (cursor < end) {
+            self.value = self.value * 256 + (input[cursor] as int64);
+            self.count += 1;
+            if (self.count == quantum) {
+                put_digits(out, written, digits, self.value, radix, first, letters);
+                self.count = 0;
+                self.value = 0;
+                written += digits;
+            }
+            cursor += 1;
+        }
+        return written;
+    }
+
+    // The caller supplies an exactly sized final window, including any pad.
+    fn tail(out: bytes, offset: int32, letters: bytes) {
+        let radix = letters.Len() as int64;
+        var width: int32 = 5;
+        if (radix == 64) { width = 6; }
+        let bits = self.count * 8;
+        let digits = (bits + width - 1) / width;
+        let padded_bits = digits * width;
+        let aligned = self.value * power2(padded_bits - bits);
+        put_digits(out, offset, digits, aligned, radix, power2(padded_bits - width), letters);
+        var i = offset + digits;
+        while (i < out.Len()) {
+            out[i] = 61;
+            i += 1;
+        }
+    }
+}
+
+pub class Encoder {
+    readonly six: bool;
+    readonly alternate: bool;
+    readonly padded: bool;
+    readonly input_limit: int32;
+    readonly wire_limit: int32;
+    carry: EncodeCarry;
+    accepted: int32;
+    emitted: int32;
+    finished: bool;
+    failure: string;
+
+    pub fn input_count() -> int32 { return self.accepted; }
+    pub fn output_count() -> int32 { return self.emitted; }
+
+    fn reject(code: string) -> Encoded {
+        self.failure = code;
+        return encode_error(code);
+    }
+
+    pub fn push(data: bytes, offset: int32, length: int32) -> Encoded {
+        if (self.failure != "") { return encode_error(self.failure); }
+        if (self.finished) { return encode_error("finished"); }
+        if (!window(data, offset, length)) { return encode_error("invalid_window"); }
+        if (length > self.input_limit - self.accepted) { return self.reject("input_limit_exceeded"); }
+        let next = self.accepted + length;
+        let wire = encoded_size(next, self.six, self.padded);
+        if (wire < 0 || wire > self.wire_limit) { return self.reject("wire_limit_exceeded"); }
+        if (length == 0) { return encode_success(""); }
+        var quantum: int32 = 5;
+        var digits: int32 = 8;
+        if (self.six) { quantum = 3; digits = 4; }
+        // Compare whole groups before and after this push. Both lengths
+        // fit int32 and the result cannot exceed the admitted wire size.
+        let size = (next / quantum - self.accepted / quantum) * digits;
+        let out = Bytes.New(size);
+        let letters = alphabet(self.six, self.alternate);
+        let written = self.carry.groups(data, offset, length, out, letters);
+        self.accepted = next;
+        self.emitted += written;
+        return encode_success(out.AsString());
+    }
+
+    pub fn finish() -> Encoded {
+        if (self.failure != "") { return encode_error(self.failure); }
+        if (self.finished) { return encode_success(""); }
+        let size = encoded_size(self.accepted, self.six, self.padded) - self.emitted;
+        self.finished = true;
+        if (size == 0) { return encode_success(""); }
+        let out = Bytes.New(size);
+        self.carry.tail(out, 0, alphabet(self.six, self.alternate));
+        self.emitted += size;
+        self.carry.count = 0;
+        self.carry.value = 0;
+        return encode_success(out.AsString());
+    }
+}
+
 pub class Codec {
     readonly six: bool;
     readonly alternate: bool;
     readonly padded: bool;
 
     pub fn encoded_len(length: int32) -> int32 {
-        if (length < 0) { return -1; }
-        var size = symbols(length, self.six);
-        if (self.padded) { size += padding(size, self.six); }
-        if (size > 2147483647) { return -1; }
-        return size as int32;
+        return encoded_size(length, self.six, self.padded);
     }
 
     pub fn encode_window(data: bytes, offset: int32, length: int32) -> Encoded {
-        if (!window(data, offset, length)) {
-            return new Encoded { ok: false, code: "invalid_window", text: "" };
-        }
+        if (!window(data, offset, length)) { return encode_error("invalid_window"); }
         let size = self.encoded_len(length);
-        if (size < 0) { return new Encoded { ok: false, code: "too_large", text: "" }; }
+        if (size < 0) { return encode_error("too_large"); }
+        let carry = new EncodeCarry { count: 0, value: 0 };
         let letters = alphabet(self.six, self.alternate);
-        let radix = letters.Len();
         let output = Bytes.New(size);
-        let end = offset + length;
-        var i = offset;
-        var out: int32 = 0;
-        // scale = 2^(number of pending bits). After emitting each group
-        // pending < scale < radix, so multiplying by 256 stays below 16384.
-        var pending: int32 = 0;
-        var scale: int32 = 1;
-        while (i < end) {
-            pending = pending * 256 + (data[i] as int32);
-            scale *= 256;
-            while (scale >= radix) {
-                scale = scale / radix;
-                output[out] = letters[pending / scale] as int32;
-                out += 1;
-                pending = pending % scale;
-            }
-            i += 1;
-        }
-        if (scale > 1) {
-            output[out] = letters[pending * (radix / scale)] as int32;
-            out += 1;
-        }
-        while (out < size) {
-            output[out] = 61;
-            out += 1;
-        }
-        return new Encoded { ok: true, code: "", text: output.AsString() };
+        let written = carry.groups(data, offset, length, output, letters);
+        if (written < size) { carry.tail(output, written, letters); }
+        return encode_success(output.AsString());
+    }
+
+    // One ordered raw-byte stream. Finish-time padding counts against the
+    // wire budget as soon as the associated source bytes are accepted.
+    pub fn encoder(max_input_bytes: int32, max_wire_bytes: int32) -> Encoder {
+        var failure = "";
+        if (max_input_bytes < 0 || max_wire_bytes < 0) { failure = "invalid_limit"; }
+        return new Encoder {
+            six: self.six, alternate: self.alternate, padded: self.padded,
+            input_limit: max_input_bytes, wire_limit: max_wire_bytes,
+            accepted: 0, emitted: 0, finished: false, failure: failure,
+            carry: new EncodeCarry { count: 0, value: 0 }
+        };
     }
 
     pub fn encode(data: bytes) -> string {
