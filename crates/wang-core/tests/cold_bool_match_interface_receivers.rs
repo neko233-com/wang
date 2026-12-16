@@ -1,4 +1,4 @@
-//! Test only the checker. No Wang program is executed in this test target.
+//! Cold checker controls and one fully initialized dispatch program.
 use std::sync::Arc;
 use wang_core::driver::build_sources;
 use wang_core::{CheckedProject, Diagnostic};
@@ -59,4 +59,58 @@ fn cold_bool_match_receiver_preserves_subject_reads() {
     // If both are present, the actual subject read takes precedence over
     // the selected method's read in the cold dependency diagnostic.
     rejects(&source, "select_reader");
+}
+
+
+const GUARDED: &str = include_str!("../../../tests/fixtures/cold-guarded-interface-receiver.wang");
+const GUARDED_CALL: &str = "select_guarded_reader(ready.Len() > 0, ready.Len() == 3)";
+
+#[test]
+fn cold_guarded_interface_dispatch_keeps_the_exact_checked_method_and_selected_class() {
+    use wang_core::{ast::Stmt, checker::Res, BufferHost, Vm};
+    let project = check(GUARDED).unwrap();
+    let worker = &project.functions["m0::select_guarded_reader"];
+    let statements = &worker.body.as_ref().unwrap().stmts;
+    let Stmt::Return { value: Some(call), .. } = &statements[1] else {
+        panic!("fixture must return its interface call directly");
+    };
+    assert!(matches!(&project.resolutions[call.id as usize],
+        Res::InterfaceMethod { interface, method } if interface == "m0::Reader" && method == "sample"));
+    for class in ["Guarded", "Fallback", "Opposite", "Deferred"] {
+        let key = format!("m0::{class}");
+        let [interface] = project.structs[&key].implements.as_slice() else { panic!("one checked interface"); };
+        assert_eq!(interface, "m0::Reader");
+        assert!(project.functions.contains_key(&format!("{key}::sample")));
+    }
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "13\n26\n39\n");
+}
+
+#[test]
+fn cold_guarded_interface_proof_keeps_both_guard_outcomes_and_effect_order() {
+    let denies = |source: &str, expected_read: &str| {
+        let issues = check(source).unwrap_err();
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        let issue = &issues[0];
+        assert_eq!(issue.code.as_deref(), Some("E_GLOBAL_INIT_ORDER"));
+        let span = issue.span.unwrap();
+        assert_eq!(&source[span.start as usize..span.end as usize], GUARDED_CALL);
+        assert_eq!(span.start as usize, source.find(GUARDED_CALL).unwrap());
+        assert!(issue.notes[0].contains(&format!("read in `{expected_read}` at ")), "{issues:?}");
+        assert!(issue.notes[1].contains("`later` has no valid default"), "{issues:?}");
+    };
+    let guarded = replace_once(GUARDED, "new Guarded { bias: 10 }", "new Deferred { bias: 10 }");
+    let fallback = replace_once(GUARDED, "new Fallback { bias: 20 }", "new Deferred { bias: 20 }");
+    let opposite = replace_once(GUARDED, "new Opposite { bias: 30 }", "new Deferred { bias: 30 }");
+    for variant in [&guarded, &fallback, &opposite] {
+        denies(variant, "Deferred.sample");
+    }
+    check(&replace_once(&guarded, "true if (gate)", "true if (false)")).unwrap();
+    check(&replace_once(&fallback, "true if (gate)", "true if (!false)")).unwrap();
+    check(&replace_once(&opposite, "match (prefer)", "match (true)")).unwrap();
+
+    let early_guard_read = replace_once(&guarded, "true if (gate)", "true if (later.Len() > 0)");
+    denies(&early_guard_read, "select_guarded_reader");
 }
