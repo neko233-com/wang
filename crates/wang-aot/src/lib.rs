@@ -1630,7 +1630,7 @@ impl<'a> AotCompiler<'a> {
                 state.fallible_task_frame = true;
                 state.typed_i32_leaf = true;
             } else if f.key == plan.launch.owner_entry {
-                state.typed_phase = typed_root::Phase::Ready;
+                state.typed_phase = plan.entry_phase();
             } else {
                 return Err(typed_root::EXECUTOR.into());
             }
@@ -1786,7 +1786,9 @@ impl<'a> AotCompiler<'a> {
                 state.local_strong = local_strong::Plan::checked(self.program, f, body);
             }
             self.compile_block(builder, state, body)?;
-            if matches!(state.typed_phase, typed_root::Phase::Ready | typed_root::Phase::Pending(_)) {
+            if matches!(state.typed_phase,
+                typed_root::Phase::InitCapture | typed_root::Phase::Ready | typed_root::Phase::Pending(_))
+            {
                 return Err("E_TYPED_TASK_STATE: incomplete native typed task".into());
             }
         }
@@ -2978,6 +2980,12 @@ impl<'a> AotCompiler<'a> {
                 builder.ins().jump(target, &[]);
             }
             Statement::Return(value) => {
+                if !matches!(state.typed_phase, typed_root::Phase::Outside)
+                    && (!matches!(state.typed_phase, typed_root::Phase::Consumed)
+                        || !self.typed_plan.as_ref().is_some_and(|plan| plan.permits_return(value.as_ref())))
+                {
+                    return Err("E_TYPED_TASK_STATE: unproved native typed result return".into());
+                }
                 if let Some(value) = value {
                     let raw = match self.program.const_eval_return(value.id) {
                         Some(folded) => Self::lower_const_scalar(builder, folded),
