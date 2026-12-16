@@ -82,6 +82,8 @@
 
 **W193：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w193-validation.md)。Rust 读取接口新增显式分区索引，按资产 ID 只打开命中的包；三项元数据用例与一项真实小样本通过。分区写入和发布仍待验证。
 
+**W194：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w194-validation.md)。极端科学记数法只在能证明越界时输出带符号的无穷或零；完整词法和旧边界路径仍保留。VM、AOT、独立链接和真实原生输出定向通过。
+
 **W195：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w195-validation.md)。普通热重载保留受支持的接口全局与具体对象的共享引用，并核对实际派发签名；三类不兼容更新拒绝后旧 VM 仍可继续运行。定向内存用例通过。
 
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
