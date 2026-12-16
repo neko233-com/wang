@@ -8,7 +8,7 @@ use super::{ordinary_join_observation::JoinAttempt,
 use crate::builtins::{self, OrdinaryJoinTarget, ResumeJoin, TaskCancellation, TaskOutcome};
 use crate::checker::CheckedProject;
 use crate::host::StdHost;
-use crate::interp::{ordinary_join::OrdinaryJoinPlan, SendValue, Vm};
+use crate::interp::{ordinary_join::{JoinCarry, OrdinaryJoinPlan}, SendValue, Vm};
 use crate::value::Obj;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -29,6 +29,7 @@ pub(super) struct Prepared {
     target: OrdinaryJoinTarget,
     plan: OrdinaryJoinPlan,
     output: SendValue,
+    carry: JoinCarry,
     authority: Authority,
     permit: JoinPermit,
     observation: Option<Arc<JoinAttempt>>,
@@ -48,11 +49,12 @@ impl Prepared {
         {
             return None;
         }
-        let [SendValue::Handle { name, id }, SendValue::Handle { name: output, .. }] = args.as_slice()
+        let [SendValue::Handle { name, id }, SendValue::Handle { name: output, .. }, rest @ ..] = args.as_slice()
         else { return None };
         if name.as_str() != Obj::TASK_KEY || output.as_str() != Obj::CHANNEL_KEY {
             return None;
         }
+        let carry = checked.capture(rest)?;
         let required_owner = match checked.admission {
             JoinAdmission::FreshMainOnly => {
                 // No check should mint or consume a receipt before eligibility.
@@ -75,10 +77,10 @@ impl Prepared {
         }
         let permit = JoinPermit(scheduler.clone());
         let observation = required_owner.and_then(Authority::fresh_join_observation);
-        let output = args.pop().expect("checked channel parameter");
-        args.clear(); // the validated target pin, not the nominal capture, survives parking
+        let output = args.remove(1); // exactly the checked channel parameter
+        args.clear(); // the pinned target and fixed Bool, not the nominal task capture, survive
         let authority = owner.take().expect("owned ordinary Join");
-        Some(Self { target, plan: plan.take().expect("checked split"), output, authority, permit,
+        Some(Self { target, plan: plan.take().expect("checked split"), output, carry, authority, permit,
             observation })
     }
 
@@ -87,12 +89,12 @@ impl Prepared {
         task_id: Option<i64>, cancel: Option<Arc<TaskCancellation>>,
         task_guard: TaskFinishGuard, ticket: FinishGuard, body: BodyReceipt,
     ) -> Option<Arc<JoinAttempt>> {
-        let Self { target, plan, output, authority, permit, observation } = self;
+        let Self { target, plan, output, carry, authority, permit, observation } = self;
         let id = task_id.expect("owned worker id");
         let cancel = cancel.expect("owned worker cancellation");
         let after_dispatch = observation.clone();
         builtins::register_ordinary_join(target, Box::new(OrdinaryJoinJob {
-            plan, output, permit, program, module, name, id, cancel, authority, observation,
+            plan, output, carry, permit, program, module, name, id, cancel, authority, observation,
             guards: Guards { task_guard: task_guard, ticket, body },
         }));
         after_dispatch
@@ -110,6 +112,7 @@ struct Guards {
 pub(crate) struct OrdinaryJoinJob {
     plan: OrdinaryJoinPlan,
     output: SendValue,
+    carry: JoinCarry,
     permit: JoinPermit,
     program: Arc<CheckedProject>,
     module: usize,
@@ -145,7 +148,7 @@ impl OrdinaryJoinJob {
     }
 
     pub(crate) fn discard(self: Box<Self>, dispatch_failed: bool) {
-        let Self { plan, output, permit, program, module: _, name, id: _,
+        let Self { plan, output, carry: _, permit, program, module: _, name, id: _,
             cancel, authority, observation, mut guards } = *self;
         drop((plan, output, permit, program, name, cancel, authority, observation));
         if dispatch_failed {
@@ -155,7 +158,7 @@ impl OrdinaryJoinJob {
     }
 
     pub(super) fn execute(self: Box<Self>, delivered: ResumeJoin) {
-        let Self { plan, output, permit, program, module, name, id,
+        let Self { plan, output, carry, permit, program, module, name, id,
             cancel, authority, observation, mut guards } = *self;
         guards.body.run_join_suffix();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -165,7 +168,7 @@ impl OrdinaryJoinJob {
             let qualified = matches!(delivered, ResumeJoin::Terminal(TaskOutcome::Completed));
             match Vm::<StdHost>::run_ordinary_join_suffix(
                 &program, guards.ticket.0.clone(), authority, id,
-                cancel.clone(), &plan, module, &name, output, qualified,
+                cancel.clone(), &plan, module, &name, output, carry, qualified,
             ) {
                 Ok(()) => {
                     if qualified {

@@ -419,6 +419,35 @@ fn fresh_cli_source_ordinary_join_parks_while_unrelated_worker_runs() {
 }
 
 #[test]
+fn fresh_main_ordinary_join_carries_one_bool_into_two_suffix_instructions() {
+    use super::super::ordinary_join::OrdinaryJoinPlan;
+    use crate::ir::{executable_body, Statement};
+    use crate::scheduler::ordinary_ownership::JoinAdmission;
+
+    let source_text = JOIN_WITNESS
+        .replace("fn join_and_report(task: Task, output: Channel<bool>) {\n    let joined = task.Join();\n    output.Send(joined);\n}",
+            "fn join_and_report(task: Task, output: Channel<bool>, seed: bool) {\n    let saved = seed;\n    let joined = task.Join();\n    let merged = saved == joined;\n    output.Send(merged);\n}")
+        .replace("Task.Launch(join_and_report, target, report)", "Task.Launch(join_and_report, target, report, false)")
+        .replace("Assert(report.Receive());", "Assert(!report.Receive());");
+    let live = source(&source_text);
+    let allowed = policy(&live);
+    // The original witness requires the independent worker to start after
+    // Parked but before the target settles and the observer's suffix runs.
+    // The target completed true; the retained false changes the sent Bool.
+    assert_join_witness(live, Some(&allowed), crate::builtins::TaskOutcome::Completed);
+
+    let mutable = source(&source_text.replace("let saved = seed;", "var saved: bool = seed;"));
+    assert!(Eligibility::prove(&mutable).is_ok(), "still a valid ordinary fresh program");
+    let main = &mutable.functions[&mutable.main_key().unwrap()];
+    let launch = executable_body(&mutable, main).unwrap().unwrap().executable_prefix().iter()
+        .find_map(|instruction| match &instruction.op {
+            Statement::Bind { name, init } if name == "observer" => Some(init),
+            _ => None,
+        }).expect("authored observer site");
+    assert!(OrdinaryJoinPlan::prove(&mutable, launch, JoinAdmission::FreshMainOnly).is_none());
+}
+
+#[test]
 fn fresh_cli_archive_only_abi2_ordinary_join_parks_while_unrelated_worker_runs() {
     assert_eq!(ABI_VERSION, 2);
     let bytes = {
