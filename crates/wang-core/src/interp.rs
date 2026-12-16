@@ -340,6 +340,7 @@ enum PublicationEffect<'a> {
 }
 
 // Atom storage belongs to the shared registry, not the provisional VM globals.
+#[cfg(not(target_arch = "wasm32"))]
 fn publishes_atomic_state(name: &str) -> bool {
     use crate::ir::{AtomicAccess, OrderedAtomicOp};
 
@@ -1127,6 +1128,7 @@ impl<H: Host> Vm<H> {
             return Ok(());
         }
         let (code, message) = match effect {
+            #[cfg(not(target_arch = "wasm32"))]
             PublicationEffect::Builtin(name) if publishes_atomic_state(name) => (
                 "E_HOT_RELOAD_UNCOMMITTED_SYNC",
                 format!("cannot call `{name}` in an uncommitted hot initializer; call it after the replacement is installed"),
