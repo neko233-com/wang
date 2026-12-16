@@ -1,0 +1,82 @@
+import zlib;
+import binary;
+
+fn exact_case(encoded: string, expected: string, limit: int32) {
+    let body = Crypto.HexDecodeBytes(encoded);
+    let framed = Bytes.New(body.Len() + 3);
+    binary.copy(framed, 2, body, 0, body.Len());
+    let out = zlib.decode_window(framed, 2, body.Len(), body.Len(), limit, 100000);
+    Assert(out.ok);
+    AssertEq(Crypto.HexEncode(out.data), expected);
+    AssertEq(framed.Slice(2, 2 + body.Len()), body);
+}
+
+@test
+fn decode_bounded_zlib_stored_fixed_dynamic_and_empty() {
+    exact_case("7801010500faff004100ff4203490183", "004100ff42", 5);
+    exact_case("7801030000000001", "", 0);
+    exact_case("78010dc0010900000080a06df57f54890b03de014a", "4142424242", 5);
+    // The only nonzero lengths are a literal and EOB, with an unused
+    // distance alphabet explicitly encoded by one zero length.
+    exact_case("780105c081080000000020d6fd254e00620062", "61", 1);
+    let overlap = Crypto.HexDecodeBytes("7801731c050067f841c4");
+    let out = zlib.decode_window(overlap, 0, overlap.Len(), overlap.Len(), 259, 100000);
+    Assert(out.ok);
+    AssertEq(out.data.Len(), 259);
+    var i: int32 = 0;
+    while (i < 259) { AssertEq(out.data[i], 65); i += 1; }
+}
+
+@test
+fn decode_bounded_zlib_multiblock_max_distance_and_window_ceiling() {
+    // Nonfinal stored block of 32 KiB, then a fixed block copying exactly
+    // 258 bytes from the oldest permitted history. The wire tail and
+    // checksum are independently authored.
+    let tail = Crypto.HexDecodeBytes("1bbdff1f008f72018d");
+    let stream = Bytes.New(32775 + tail.Len());
+    binary.copy(stream, 0, Crypto.HexDecodeBytes("7801000080ff7f"), 0, 7);
+    stream[7] = 65;
+    stream[8] = 66;
+    stream[263] = 67;
+    binary.copy(stream, 32775, tail, 0, tail.Len());
+    let out = zlib.decode_window(stream, 0, stream.Len(), stream.Len(), 33026, 400000);
+    Assert(out.ok);
+    AssertEq(out.data.Len(), 33026);
+    AssertEq(out.data.Slice(0, 258), out.data.Slice(32768, 33026));
+    AssertEq(out.data[32768], 65);
+    AssertEq(out.data[32769], 66);
+    AssertEq(out.data[33024], 67);
+
+    stream[0] = 8;
+    stream[1] = 29;
+    let refused = zlib.decode_window(stream, 0, stream.Len(), stream.Len(), 33026, 400000);
+    AssertEq(refused.code, "invalid_distance");
+    AssertEq(refused.data.Len(), 0);
+}
+
+fn refused_case(encoded: string, code: string) {
+    let body = Crypto.HexDecodeBytes(encoded);
+    let out = zlib.decode_window(body, 0, body.Len(), body.Len(), 260, 100000);
+    Assert(!out.ok);
+    AssertEq(out.code, code);
+    AssertEq(out.data.Len(), 0);
+}
+
+@test
+fn decode_bounded_zlib_refuses_invalid_codes_integrity_and_budgets() {
+    refused_case("78017304420000000001", "invalid_distance");
+    refused_case("78011b030000000001", "reserved_length_code");
+    refused_case("780173043e0000000001", "reserved_distance_code");
+    refused_case("7801731cf9000000000001", "reserved_length_code");
+    refused_case("78010dc0010900000080a0ffff0100000001", "invalid_huffman_repeat");
+    refused_case("7801010500f9ff004100ff4203490183", "invalid_stored_length");
+    refused_case("7801070100000000", "reserved_block");
+    refused_case("7801030000000000", "checksum_mismatch");
+    refused_case("780103000000000001", "trailing_deflate");
+    refused_case("7820030000000001", "unsupported_dictionary");
+    let body = Crypto.HexDecodeBytes("7801731c050067f841c4");
+    AssertEq(zlib.decode_window(body, 0, body.Len(), body.Len() - 1, 259, 100000).code, "input_limit");
+    AssertEq(zlib.decode_window(body, 0, body.Len(), body.Len(), 258, 100000).code, "output_limit");
+    AssertEq(zlib.decode_window(body, 0, body.Len(), body.Len(), 259, 0).code, "work_limit");
+    AssertEq(zlib.decode_window(body, -1, body.Len(), body.Len(), 259, 100000).code, "invalid_window");
+}
