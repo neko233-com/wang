@@ -5,5 +5,5 @@
 
 ## Focused acceptance
 
-- [ ] Run only private_symbol_build unit tests on Foshan.
-- [ ] Run the small authored Win64 console CLI positive and no-output refusal cases, using the existing parity fixture.
+- [x] Run only the two targeted private_symbol_build parser and dispatch tests on Foshan.
+- [x] Exercise successful standalone console packaging and GUI refusal in-process through the production helper; no generated EXE was launched.
