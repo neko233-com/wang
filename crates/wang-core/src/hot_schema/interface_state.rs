@@ -1,0 +1,72 @@
+//! Normalize exact local hot interface globals to their live concrete layouts.
+use super::{function::local_owner, identity::Module, Reload};
+use crate::{checker::{CheckedProject, FnDef}, types::Type, value::Value};
+
+const MAX_METHODS: usize = 32;
+const MAX_PARAMS: usize = 16;
+
+fn scalar(ty: &Type) -> bool {
+    matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str)
+}
+
+fn simple(method: &FnDef) -> bool {
+    !method.is_async
+        && method.type_params.is_empty()
+        && method.generic_instance.is_none()
+        && method.mutable_params.is_empty()
+        && method.take_params.is_empty()
+        && method.params.len() <= MAX_PARAMS
+        && method.params.iter().all(|(_, ty)| scalar(ty))
+        && (method.ret == Type::Void || scalar(&method.ret))
+}
+
+impl Reload<'_> {
+    pub(crate) fn concrete_interface_state(
+        &self, previous: &CheckedProject, next: &CheckedProject,
+        from: &str, to: &str, value: &Value, path: &str,
+    ) -> Result<(Type, Type), String> {
+        let mismatch = || format!("`{path}`: hot interface contract changed or is not an exact local scalar contract; load cold");
+        let old = previous.interfaces.get(from).ok_or_else(mismatch)?;
+        let new = next.interfaces.get(to).ok_or_else(mismatch)?;
+        let owner = self.modules.old.get(old.module).ok_or_else(mismatch)?;
+        let old_root = previous.modules.get(previous.entry).ok_or_else(mismatch)?;
+        let new_root = next.modules.get(next.entry).ok_or_else(mismatch)?;
+        if old.key != from || new.key != to || old.name != new.name
+            || !matches!(owner, Module::Entry | Module::File(_))
+            || self.modules.new.get(new.module) != Some(owner)
+            || old_root.path != new_root.path || old_root.package_root != new_root.package_root
+            || !local_owner(previous, old.module) || !local_owner(next, new.module)
+            || old.methods.is_empty() || old.methods.len() > MAX_METHODS
+            || old.methods.len() != new.methods.len()
+            || !old.methods.iter().all(|prior| {
+                simple(prior) && new.methods.iter().find(|m| m.name == prior.name)
+                    .is_some_and(|current| simple(current)
+                        && prior.ret == current.ret
+                        && prior.params.iter().map(|(_, ty)| ty)
+                            .eq(current.params.iter().map(|(_, ty)| ty)))
+            })
+        {
+            return Err(mismatch());
+        }
+
+        let bad_impl = || format!("`{path}`: live class no longer has a paired local implementation of interface `{}`; load cold", new.name);
+        let Value::Obj(object) = value else { return Err(bad_impl()); };
+        let class_key = object.try_borrow()
+            .map_err(|_| format!("`{path}`: live hot interface object is currently borrowed"))?
+            .key.clone();
+        let prior = previous.structs.get(&class_key).ok_or_else(bad_impl)?;
+        let next_key = format!("m{}::{}", new.module, prior.name);
+        let current = next.structs.get(&next_key).ok_or_else(bad_impl)?;
+        if prior.key != class_key || current.key != next_key || current.name != prior.name
+            || prior.module != old.module || current.module != new.module
+            || prior.is_value || current.is_value
+            || !prior.type_params.is_empty() || !current.type_params.is_empty()
+            || prior.generic_instance.is_some() || current.generic_instance.is_some()
+            || !prior.implements.iter().any(|key| key == from)
+            || !current.implements.iter().any(|key| key == to)
+        {
+            return Err(bad_impl());
+        }
+        Ok((Type::Struct(class_key), Type::Struct(next_key)))
+    }
+}
