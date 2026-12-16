@@ -8,6 +8,7 @@
 //! image. A 64-byte Ed25519 signature follows the signed bytes. No key,
 //! algorithm selection, or unsigned alternative comes from the envelope.
 
+pub(crate) mod activation_record;
 pub mod encrypted;
 pub mod session_order;
 
