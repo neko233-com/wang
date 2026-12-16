@@ -215,3 +215,93 @@ fn self_link_private_typed_i32_runtime_probe() {
     println!("typed-i32-runtime-link/1 stack={stack_sha} combined={combined_sha} pe={} imports={}",
         sha(&pe), actual.join(","));
 }
+
+// New independent native quarantine gate. The immutable W98 and W104
+// fixtures above retain their original names, source pins and evidence.
+const QUARANTINE_SOURCE_LF_PINS: &[(&str, &str)] = &[
+    ("src/runtime.c", "43b253b80be1e60ca60b2619e943ce5acb0469495d05fb04e416a6f0e7ed9cca"),
+    ("src/ordinary_worker_retire_fs.inc", "6f4a867a09f376b121e7f173cb1d435dbee3849380e849792cb3a49ba71318bc"),
+    ("src/resume_worker_retire_fs.inc", "3ef72a4bb6c885a2573ae6c863d96b955520b7574b2cbc477b7a15ddc6b439a5"),
+    ("src/deadline_runtime_fs.inc", "dbecf76fc135b6e6ed8164c05de3e6de1996593c49add4fcd109139851fedc34"),
+    ("src/deadline_queue.inc", "d9e68faff2bde64f7744b1487f56d555e6ad2e58198f8bad4921251635f6d17e"),
+    ("src/local_io_fs.inc", "8e3bfed6035f98ac6c7f3b265372fa6b9e5ff944c3505675f9c4ca58ea657af9"),
+    ("src/clock_us.h", "54210eb737672b5c302f0217e482feed8855a15c161a6baf1c2ec20fa1feca5e"),
+    ("src/plugin_windows.inc", "d6e0dbe3340f444e234bc79d38bee7839da3da8d965c9a9ba39041665fd56f85"),
+    ("src/chkstk.asm", "7357827cc15c8057d97edb5c6327f0e44da4e3385e7dc1598119a276e8e6e902"),
+    ("tests/fixtures/private_ordinary_worker_retire_runtime.c", "c13357f63e1830c394d4a9ab64962348c64d8c8630b4e3aa6698f39e948d28f8"),
+];
+
+fn quarantine_sources(manifest: &Path) -> String {
+    // Exact receipt bytes can differ between Windows checkouts due to
+    // CRLF. Check the immutable source after *only* CRLF→LF conversion.
+    // Separately bind raw bytes to the external pre-compile receipt.
+    let mut aggregate = Sha256::new();
+    for &(relative, want_lf) in QUARANTINE_SOURCE_LF_PINS {
+        let relative_path = Path::new(relative);
+        let parent = manifest.join(relative_path.parent().unwrap());
+        let name = relative_path.file_name().unwrap().to_str().unwrap();
+        let bytes = read_regular(&parent, name, OBJECT_LIMIT);
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(sha(text.replace("\r\n", "\n").as_bytes()), want_lf, "source drift: {relative}");
+        aggregate.update((relative.len() as u64).to_le_bytes());
+        aggregate.update(relative.as_bytes());
+        aggregate.update((bytes.len() as u64).to_le_bytes());
+        aggregate.update(&bytes);
+    }
+    format!("{:x}", aggregate.finalize())
+}
+
+#[test]
+#[ignore = "links only separately compiled and independently measured W108 quarantine COFF"]
+fn self_link_private_ordinary_worker_quarantine_probe() {
+    let root = qualified_case_dir("WANG_TEST_ORDINARY_QUARANTINE_DIR", "w108-ordinary-quarantine-c-");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap();
+    let delivered_sources = env::var("WANG_TEST_ORDINARY_QUARANTINE_SOURCES_SHA256").unwrap();
+    let actual_sources = quarantine_sources(&manifest);
+    assert!(actual_sources.eq_ignore_ascii_case(&delivered_sources), "raw precompile source receipt drift");
+    let (probe, probe_sha) = input(
+        &root, "private_ordinary_quarantine_runtime.obj", "WANG_TEST_ORDINARY_QUARANTINE_PROBE_SHA256",
+    );
+    let (stack, stack_sha) = input(
+        &root, "private_ordinary_quarantine_chkstk.obj", "WANG_TEST_ORDINARY_QUARANTINE_STACK_SHA256",
+    );
+    let objects = [relocatable(&probe), relocatable(&stack)];
+    for name in ["main", "mainCRTStartup", "wang_task_join", "wang_task_spawn", "wang_task_spawn_detached"] {
+        require_definition(&objects, name, 0);
+    }
+    require_definition(&objects, "__chkstk", 1);
+
+    let out = root.join("linked");
+    fs::create_dir(&out).unwrap();
+    plain(&out, true);
+    assert_eq!(out.canonicalize().unwrap(), out);
+    let file = "private_ordinary_quarantine.exe";
+    coff::link_pe32plus(&[&probe, &stack], &out.join(file), WindowsSubsystem::Console).unwrap();
+
+    let bytes = read_regular(&out, file, PE_LIMIT);
+    let image = object::File::parse(&*bytes).unwrap();
+    assert_eq!(image.format(), BinaryFormat::Pe);
+    assert_eq!(image.kind(), ObjectKind::Executable);
+    assert_eq!(image.architecture(), Architecture::X86_64);
+    assert!(image.is_64() && image.sections().any(|section| section.kind() == SectionKind::Text
+        && image.entry().checked_sub(section.address()).is_some_and(|off| off < section.size())));
+    let required = [
+        "ReadFile", "GetEnvironmentVariableA", "CreateEventA", "CreateThread", "GetThreadId",
+        "WaitForSingleObject", "CloseHandle", "ExitProcess",
+    ];
+    let mut counts = [0; 8];
+    for import in image.imports().unwrap() {
+        let import = import.unwrap();
+        let name = import.name().into_name().unwrap();
+        for (i, required) in required.iter().enumerate() {
+            if name == required.as_bytes() {
+                assert!(import.library().eq_ignore_ascii_case(b"kernel32.dll"));
+                counts[i] += 1;
+            }
+        }
+    }
+    assert_eq!(counts, [1; 8]);
+    assert_eq!(quarantine_sources(&manifest), actual_sources, "sources changed during linking");
+    println!("ordinary-worker-quarantine-link/1 sources={actual_sources} probe={probe_sha} stack={stack_sha} pe={}",
+        sha(&bytes));
+}
