@@ -3,7 +3,8 @@
 use super::{
     file_options, identify, invalid, HeldDir, Identity, LocalPackStore, CATALOG, FILE_SHARE_READ,
     product::{canonical_root_argument, contains_physical, exact_hex, open_source, source_key,
-        verify_persisted_child_root},
+        verify_persisted_child_root, verify_persisted_child_root_in_catalog},
+    receipt,
 };
 use crate::project_shards::pack::{
     encode_resource_partition_index, EncodedResourcePartitionIndex, ResourcePartition,
@@ -133,13 +134,61 @@ pub fn open_local_resource_partition_index(
 pub(super) fn open_held_local_partition_index(
     store: &Path, namespace: &str, independent_index_sha256: [u8; 32],
 ) -> io::Result<(HeldDir, HeldDir, LocalPartitionIndex)> {
+    let (root, catalog) = open_partition_catalog(store)?;
+    let index = read_pinned_from(&catalog, namespace, independent_index_sha256)?;
+    Ok((root, catalog, index))
+}
+
+fn open_partition_catalog(store: &Path) -> io::Result<(HeldDir, HeldDir)> {
     let root = HeldDir::open(canonical_root_argument(store)?)?;
     let catalog = HeldDir::open(root.path.join(CATALOG))?;
     if root.id == catalog.id || root.id.volume != catalog.id.volume {
         return Err(invalid("partition catalog must be a distinct same-volume directory"));
     }
-    let index = read_pinned_from(&catalog, namespace, independent_index_sha256)?;
-    Ok((root, catalog, index))
+    Ok((root, catalog))
+}
+
+/// Encode only an in-memory candidate from an already installed parent
+/// and an already published selected V2 receipt. No writer lease, sibling,
+/// payload, publication, activation or output path is involved.
+pub fn prepare_local_resource_partition_candidate(
+    store: &Path, namespace: &str, independent_parent_sha256: [u8; 32],
+    selected_id: ResourcePartitionId, independent_child_receipt_sha256: [u8; 32],
+) -> io::Result<EncodedResourcePartitionIndex> {
+    if !crate::hot_schema::valid_id(namespace) || namespace.len() > u8::MAX as usize {
+        return Err(invalid("invalid resource partition namespace"));
+    }
+    let (root, catalog) = open_partition_catalog(store)?;
+    let (parent_file, parent_id, parent) =
+        hold_pinned_from(&catalog, namespace, independent_parent_sha256)?;
+    let (slot, row) = parent.index().rows().iter().enumerate()
+        .find(|(_, row)| row.id == selected_id)
+        .ok_or_else(|| invalid("selected resource partition is absent"))?;
+    let prior = receipt::read_pinned_from(&catalog, namespace, row.receipt_sha256)?;
+    parent.index().check_child(row, &prior)?;
+    verify_persisted_child_root_in_catalog(&catalog, &prior)?;
+    let replacement = if independent_child_receipt_sha256 == row.receipt_sha256 {
+        *row
+    } else {
+        let child = receipt::read_pinned_from(&catalog, namespace, independent_child_receipt_sha256)?;
+        let replacement = ResourcePartition {
+            receipt_sha256: independent_child_receipt_sha256,
+            root_sha256: child.root().digest(),
+            ..*row
+        };
+        parent.index().check_child(&replacement, &child)?;
+        verify_persisted_child_root_in_catalog(&catalog, &child)?;
+        replacement
+    };
+    let mut rows = parent.index().rows().to_vec();
+    rows[slot] = replacement;
+    let encoded = encode_resource_partition_index(namespace, &rows)?;
+    root.check()?;
+    catalog.check()?;
+    if identify(&parent_file, false)? != parent_id {
+        return Err(invalid("partition candidate parent identity changed"));
+    }
+    Ok(encoded)
 }
 
 /// Receipt for an immutable top-index publication, not active selection.

@@ -388,10 +388,14 @@ fn check_partition_plan(
 }
 
 pub(super) fn verify_persisted_child_root(store: &LocalPackStore, child: &PackDescriptor) -> io::Result<()> {
-    store.files.catalog.check()?;
+    verify_persisted_child_root_in_catalog(&store.files.catalog, child)
+}
+
+pub(super) fn verify_persisted_child_root_in_catalog(catalog: &HeldDir, child: &PackDescriptor) -> io::Result<()> {
+    catalog.check()?;
     let root = child.root();
-    let path = store.files.catalog.path.join(format!("{}.root", hex::encode(root.digest())));
-    verify(&path, store.files.catalog.id.volume, ShardObject { digest: root.digest(), len: root.bytes().len() as u64 })?;
+    let path = catalog.path.join(format!("{}.root", hex::encode(root.digest())));
+    verify(&path, catalog.id.volume, ShardObject { digest: root.digest(), len: root.bytes().len() as u64 })?;
     Ok(())
 }
 
