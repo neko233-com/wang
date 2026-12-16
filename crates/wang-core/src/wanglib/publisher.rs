@@ -8,6 +8,8 @@
 //! image. A 64-byte Ed25519 signature follows the signed bytes. No key,
 //! algorithm selection, or unsigned alternative comes from the envelope.
 
+pub mod encrypted;
+
 use super::{ArchiveTarget, MAGIC};
 use ring::signature::{UnparsedPublicKey, ED25519};
 
