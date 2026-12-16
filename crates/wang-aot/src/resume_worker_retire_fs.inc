@@ -34,6 +34,9 @@ static void fs_resume_probe_tail(FsResumeWorker *);
 static void fs_resume_probe_claim(FsResumeWorker *, fs_u64, fs_handle, fs_dword);
 static fs_u64 fs_resume_test_signals, fs_resume_test_closes;
 #endif
+#if defined(WANG_PRIVATE_AUTHORED_EXPIRY_PROBE)
+static void fs_authored_expiry_worker_closed(fs_u64, fs_handle, fs_dword);
+#endif
 
 static int fs_resume_physically_empty_locked(void) {
     return !fs_resume_worker_debt && !fs_resume_worker_fault && !fs_resume_owner_fault &&
@@ -152,6 +155,9 @@ static FsResumeReap fs_resume_reap_one(fs_dword limit) {
         fs_heap_leave();
         return FS_RESUME_REAP_ROTATED;
     }
+#if defined(WANG_PRIVATE_AUTHORED_EXPIRY_PROBE)
+    fs_authored_expiry_worker_closed(birth, h, tid);
+#endif
 #if defined(WANG_PRIVATE_RESUME_WORKER_RETIRE_PROBE)
     ++fs_resume_test_signals;
     ++fs_resume_test_closes;

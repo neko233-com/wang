@@ -440,3 +440,81 @@ fn authored_deadline_links_only_measured_native_runtime_and_stack_roles() {
         std::fs::File::create_new(&obj).unwrap().write_all(code.bytes()).unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires independently measured native expiry FS and stack COFF, link only"]
+fn authored_deadline_expiry_links_measured_private_roles_without_running() {
+    use crate::typed_deadline_fixture_emit::{emit_for_role, ObjectRole};
+    use sha2::{Digest, Sha256};
+
+    const SOURCE: &str = include_str!("../../../tests/fixtures/private-authored-deadline-expiry.wang");
+    let input = PathBuf::from(std::env::var_os("WANG_PRIVATE_DEADLINE_EXPIRY_INPUT_DIR")
+        .expect("owner-approved exact expiry input directory"));
+    let parent = PathBuf::from(std::env::var_os("WANG_PRIVATE_DEADLINE_EXPIRY_OUTPUT_PARENT")
+        .expect("owner-approved exact isolated output parent"));
+    fn canonical_dir(path: &std::path::Path) -> PathBuf {
+        use std::os::windows::fs::MetadataExt;
+        assert!(path.is_absolute() && !path.components().any(|x| {
+            matches!(x, std::path::Component::CurDir | std::path::Component::ParentDir)
+        }), "require exact absolute physical directory");
+        for part in path.ancestors() {
+            let m = std::fs::symlink_metadata(part).unwrap();
+            assert!(m.is_dir() && m.file_attributes() & 0x400 == 0, "reparse path");
+        }
+        std::fs::canonicalize(path).unwrap()
+    }
+    let input = canonical_dir(&input);
+    let parent = canonical_dir(&parent);
+    assert!(!parent.starts_with(&input) && !input.starts_with(&parent), "disjoint input and output roles");
+    let output = parent.join("linked-native-authored-expiry-fixture");
+    assert!(!output.exists(), "never replace a previous actual link");
+    let (runtime, runtime_sha) = production_input(
+        &input, "runtime-expiry-fs-x64-windows.obj", "WANG_PRIVATE_DEADLINE_EXPIRY_FS_SHA256",
+        8 * 1024 * 1024,
+    );
+    let (stack, stack_sha) = production_input(
+        &input, "runtime-expiry-chkstk-x64-windows.obj", "WANG_PRIVATE_DEADLINE_EXPIRY_STACK_SHA256",
+        64 * 1024,
+    );
+    let fixture = Fixture::new();
+    let ordinary = build_freestanding_win64_deadline_fixture(&fixture.source).unwrap();
+    assert!(emit_for_role(&ordinary, ObjectRole::ExpiryFixture).is_err(),
+        "normal capture must not acquire the private expiry role");
+    std::fs::write(&fixture.source, SOURCE).unwrap();
+    let sealed = build_freestanding_win64_deadline_fixture(&fixture.source).unwrap();
+    let authored = emit_for_role(&sealed, ObjectRole::ExpiryFixture).unwrap();
+    assert!(crate::linker::validate_authored_deadline_object(&authored).is_err());
+    assert!(crate::linker::validate_production_deadline_objects(
+        &authored, &runtime, &runtime_sha, &stack, &stack_sha,
+    ).is_err());
+    crate::linker::validate_expiry_deadline_objects(
+        &authored, &runtime, &runtime_sha, &stack, &stack_sha,
+    ).unwrap();
+
+    std::fs::create_dir(&output).unwrap();
+    assert_eq!(canonical_dir(&output), output);
+    let image = output.join("authored-expiry.exe");
+    let live = crate::linker::link_expiry_deadline_object(
+        &authored, &runtime, &runtime_sha, &stack, &stack_sha, &image,
+    ).unwrap();
+    let expiry = ObjectRole::ExpiryFixture.symbols();
+    for expected in [expiry.start, expiry.enter, expiry.submit, expiry.observe, expiry.fail] {
+        assert!(live.kept_entries.contains(expected), "missing live private C role {expected}");
+    }
+    // The independent Run gate validates the linked PE's actual authored
+    // main/PC targets; runtime-only kept_entries does not list authored PCs.
+    use std::io::Read;
+    const PE_MAX: u64 = 2 * 1024 * 1024;
+    let file = std::fs::File::open(&image).unwrap();
+    let len = file.metadata().unwrap().len();
+    assert!((1..=PE_MAX).contains(&len));
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(PE_MAX + 1).read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes.len() as u64, len);
+    assert_eq!(bytes.get(..2), Some(&b"MZ"[..]));
+    std::fs::File::create_new(output.join("authored-expiry.obj")).unwrap()
+        .write_all(authored.bytes()).unwrap();
+    println!("authored-deadline-expiry-link-only/1 source={:x} runtime={:x} stack={:x} authored={:x} pe={:x}",
+        Sha256::digest(SOURCE.as_bytes()), Sha256::digest(&runtime), Sha256::digest(&stack),
+        Sha256::digest(authored.bytes()), Sha256::digest(&bytes));
+}

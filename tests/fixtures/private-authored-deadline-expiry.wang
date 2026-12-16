@@ -1,0 +1,11 @@
+async fn echo(n: int32) -> int32 {
+    let deadline: Task = Task.AfterMs(n);
+    let ready: bool = await deadline.Join();
+    Assert(ready);
+    return n;
+}
+fn main() {
+    let task: Task<int32> = Task.Launch(echo, 60000);
+    let result: int32 = await task;
+    Io.Println(result);
+}
