@@ -477,10 +477,10 @@ fn stream_byte_matcher_keeps_overlaps_and_caller_cursors() {
     wire[3] = 255;
     wire[5] = 255;
     wire[6] = 8;
-    let val = Bytes.New(3);
-    val[0] = 255;
-    val[2] = 255;
-    matcher_oracle(val, wire);
+    let needle_bytes = Bytes.New(3);
+    needle_bytes[0] = 255;
+    needle_bytes[2] = 255;
+    matcher_oracle(needle_bytes, wire);
 
     let scratch = Bytes.FromString("!aba?");
     let m = binary.compile_byte_matcher(scratch, 1, 3, 5);
