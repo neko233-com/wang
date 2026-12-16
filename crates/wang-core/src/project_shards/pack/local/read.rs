@@ -1,7 +1,8 @@
 //! Explicit resource consumption for a cooperating private local store.
 //! No writer lock, mutable pointer, installer, engine hooks or ambient lookup.
 use super::{
-    invalid, open_exact, product::canonical_root_argument, receipt::read_pinned_from, shard_name,
+    invalid, open_exact, partition_index::open_held_local_partition_index,
+    product::canonical_root_argument, receipt::read_pinned_from, shard_name,
     verify_content, HeldDir, ShardObject, CATALOG, SHARDS,
 };
 use crate::project_shards::{
@@ -30,6 +31,13 @@ pub fn read_local_resource_range(
     offset: &str, length: &str, max_verify_bytes: &str,
 ) -> io::Result<VerifiedResourceRange> {
     let receipt = super::product::exact_hex(receipt_sha256)?;
+    let (id, offset, length, budget) = parse_range_arguments(asset, offset, length, max_verify_bytes)?;
+    LocalResourceReader::open(store, namespace, receipt)?.read_asset_range(id, offset, length, budget)
+}
+
+fn parse_range_arguments(
+    asset: &str, offset: &str, length: &str, max_verify_bytes: &str,
+) -> io::Result<(AssetId, u64, usize, u64)> {
     let id = super::product::exact_hex(asset)?;
     let offset = super::product::exact_len(offset)?;
     let length = super::product::exact_len(length)?;
@@ -37,7 +45,24 @@ pub fn read_local_resource_range(
     if length > MAX_LOCAL_RESOURCE_RANGE_BYTES as u64 || offset.checked_add(length).is_none() {
         return Err(invalid("invalid bounded resource output range"));
     }
-    LocalResourceReader::open(store, namespace, receipt)?.read_asset_range(id, offset, length as usize, budget)
+    Ok((id, offset, length as usize, budget))
+}
+
+/// String-facing range read from a caller-pinned on-disk partition index.
+/// Validate arguments before store access and keep the same store/catalog
+/// custody while opening the exact selected child, never a sibling.
+pub fn read_local_resource_partition_range(
+    store: &Path, namespace: &str, index_sha256: &str, asset: &str,
+    offset: &str, length: &str, max_verify_bytes: &str,
+) -> io::Result<VerifiedResourceRange> {
+    let pin = super::product::exact_hex(index_sha256)?;
+    let (id, offset, length, budget) = parse_range_arguments(asset, offset, length, max_verify_bytes)?;
+    let (root, catalog, admitted) = open_held_local_partition_index(store, namespace, pin)?;
+    let index = admitted.index();
+    index.with_selected(id, |row| {
+        let child = LocalResourceReader::open_under(root, catalog, index.namespace(), row.receipt_sha256, Some((index, row)))?;
+        child.read_asset_range(id, offset, length, budget)
+    })
 }
 
 /// Explicit V2 receipt and exact persisted V1 catalog root.
@@ -63,6 +88,13 @@ impl LocalResourceReader {
     ) -> io::Result<Self> {
         let root = HeldDir::open(canonical_root_argument(store)?)?;
         let catalog = HeldDir::open(root.path.join(CATALOG))?;
+        Self::open_under(root, catalog, namespace, independent_receipt_sha256, selected)
+    }
+
+    fn open_under(
+        root: HeldDir, catalog: HeldDir, namespace: &str, independent_receipt_sha256: [u8; 32],
+        selected: Option<(&ResourcePartitionIndex, &ResourcePartition)>,
+    ) -> io::Result<Self> {
         let shards = HeldDir::open(root.path.join(SHARDS))?;
         if catalog.id == shards.id || catalog.id.volume != root.id.volume || shards.id.volume != root.id.volume {
             return Err(invalid("resource directories are not distinct same-volume objects"));
