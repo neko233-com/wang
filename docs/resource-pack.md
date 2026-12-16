@@ -243,7 +243,24 @@ The subsequent `read_asset_range` still independently verifies the requested
 data under the ordinary read budget; selection itself is not proof that any
 shard payload is available. Other readers and older explicit pins are
 unaffected. This Rust API has no CLI, on-disk current pointer, store-wide
-activation, restart or crash recovery, or semantic downgrade protection.
+activation, crash recovery, or semantic downgrade protection.
+
+### Reopen an explicit selection in a fresh process (Rust, Windows x64 MSVC)
+
+`export_receipt()` returns at most 305 bytes containing only a versioned wire
+format, the namespace, the installed `.parts` SHA-256 and the local generation.
+Retain the bytes and their digest separately in caller-owned trusted state.
+`LocalPartitionSelection::reopen_from_receipt` requires that independently
+retained receipt digest and the expected namespace before it opens the exact
+store and installed top index. It takes no receipt path and does not write
+files, take a writer lease, open children or payloads, search, or discover any
+current version. A missing or altered top index fails; it never falls back.
+
+The generation is restored for this reader's compare-and-select operations.
+It is not a release sequence, a freshness claim, or evidence that older
+receipts are no longer authorized. No crash recovery, atomic persistence,
+rollback protection or payload availability is provided by this API. Do not
+derive the expected digest from untrusted receipt bytes.
 
 ## Read one range from a persisted partition index (Windows x64 MSVC)
 

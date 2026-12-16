@@ -372,7 +372,8 @@ pub use partition_index::{
     prepare_local_resource_partition_candidate, publish_local_resource_partition_revision,
     publish_local_resource_partition_revision_from_file,
     LocalPartitionIndex, LocalPartitionSelection, LocalPartitionSelectionVersion, ResourcePartitionEnrollment,
-    MAX_RESOURCE_PARTITION_PLAN_BYTES,
+    LocalPartitionSelectionReceipt, MAX_RESOURCE_PARTITION_PLAN_BYTES,
+    MAX_RESOURCE_SELECTION_RECEIPT_BYTES,
 };
 
 mod product;

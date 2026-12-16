@@ -448,5 +448,8 @@ impl LocalPartitionSelection {
     }
 }
 
+mod selection_receipt;
+pub use selection_receipt::{LocalPartitionSelectionReceipt, MAX_RESOURCE_SELECTION_RECEIPT_BYTES};
+
 #[cfg(test)]
 mod tests;
