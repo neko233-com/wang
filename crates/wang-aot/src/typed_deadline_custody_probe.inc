@@ -10,6 +10,12 @@ typedef struct {
     FsDeadlineReason reason;
 } FsTypedProbePacket;
 
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_AUTHORED_OBJECT)
+/* These strong definitions must come from the separately checked authored
+ * object. The private runtime never supplies either callback. */
+extern fs_u64 wang_private_deadline_fixture_pc0(fs_i32 capture);
+extern fs_i32 wang_private_deadline_fixture_pc1(fs_i32 capture);
+#endif
 static struct {
     FsTaskRec task;
     FsTaskRec *child;
@@ -24,6 +30,17 @@ static struct {
     FsTypedProbePacket terminal;
 } fs_typed_probe;
 
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_AUTHORED_OBJECT)
+/* Called under G after the pure checked callback returns. Cancellation
+ * cannot unlink an active frame, but it can defeat result staging. */
+static int fs_typed_authored_still_owns(FsResume *frame, FsResumeWorker *owner,
+    fs_u64 birth, fs_dword tid) {
+    return !fs_typed_probe.invalid && fs_typed_probe.frame == frame &&
+        frame->task == &fs_typed_probe.task && fs_cur_task() == frame->task &&
+        frame->worker == owner && owner->birth == birth &&
+        fs_resume_owns_frame_locked(owner, frame, tid);
+}
+#endif
 static int fs_typed_probe_attach_locked(FsTaskRec *parent, FsTaskRec *child) {
     if (parent != &fs_typed_probe.task) return 0;
     if (!fs_typed_probe.frame || fs_typed_probe.child || fs_typed_probe.starts != 1 ||
@@ -71,7 +88,26 @@ static int fs_typed_probe_invoke(FsResume *frame, FsResumeDelivery delivery, fs_
         fs_typed_probe.starts = 1;
         fs_typed_probe.start_birth = frame->worker->birth;
         fs_typed_probe.start_tid = tid;
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_AUTHORED_OBJECT)
+        if (fs_task_cancel_requested(frame->task)) {
+            *action = 0;
+        } else {
+            FsResumeWorker *owner = frame->worker;
+            fs_u64 birth = owner->birth;
+            fs_i32 capture = fs_typed_probe.capture;
+            fs_heap_leave();
+            fs_u64 produced = wang_private_deadline_fixture_pc0(capture);
+            fs_heap_enter();
+            if (!fs_typed_authored_still_owns(frame, owner, birth, tid) ||
+                produced != (fs_u64)(fs_u32)capture + 1u) {
+                fs_typed_probe.invalid = 1;
+            } else {
+                *action = (fs_i64)produced;
+            }
+        }
+#else
         *action = (fs_i64)((fs_u64)(fs_u32)fs_typed_probe.capture + 1u);
+#endif
     } else if (frame->pc == 1 && fs_typed_probe.starts == 1 &&
                !fs_typed_probe.ready_claims && fs_typed_probe.child &&
                fs_resume_target(frame) == fs_typed_probe.child &&
@@ -83,10 +119,30 @@ static int fs_typed_probe_invoke(FsResume *frame, FsResumeDelivery delivery, fs_
         fs_typed_probe.ready_tid = tid;
         *action = 0;
         if (delivery == FS_RESUME_COMPLETED && !fs_task_cancel_requested(frame->task)) {
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_AUTHORED_OBJECT)
+            fs_i32 capture = fs_typed_probe.capture;
+            /* Even a contradictory child outcome must never run PC1. */
+            if (capture < 0 || capture > FS_DEADLINE_MAX_DELAY) {
+                fs_typed_probe.invalid = 1;
+            } else {
+                FsResumeWorker *owner = frame->worker;
+                fs_u64 birth = owner->birth;
+                fs_heap_leave();
+                fs_i32 result = wang_private_deadline_fixture_pc1(capture);
+                fs_heap_enter();
+                if (!fs_typed_authored_still_owns(frame, owner, birth, tid) || result != capture) {
+                    fs_typed_probe.invalid = 1;
+                } else if (!fs_task_cancel_requested(frame->task)) {
+                    fs_typed_probe.staged = result;
+                    fs_typed_probe.bodies = 1;
+                }
+            }
+#else
             /* Private test body representing exactly a captured int32 return,
              * not a standalone Wang codegen or a Boolean body invocation. */
             fs_typed_probe.staged = (fs_i32)frame->slots[0];
             fs_typed_probe.bodies = 1;
+#endif
         }
     } else {
         fs_typed_probe.invalid = 1;
@@ -117,6 +173,9 @@ static int fs_typed_probe_release(FsResume *frame, int failed) {
         }
     }
     /* Stage private outcome only. Decrement and OS close are still owed. */
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_AUTHORED_OBJECT)
+    if (result.status == FS_TYPED_PROBE_INTEGRITY) fs_typed_probe.invalid = 1;
+#endif
     fs_typed_probe.terminal = result;
     fs_typed_probe.frame = 0;
     fs_typed_probe.released = 1;
@@ -180,12 +239,22 @@ static int fs_typed_probe_open_gate(void) {
 static int fs_typed_probe_take(FsTypedProbePacket *out) {
     fs_heap_enter();
     FsTaskRec *child = fs_typed_probe.child;
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_AUTHORED_OBJECT)
+    /* Before-start worker refusal, TLS failure or allocation failure may
+     * leave no child. It can never be a completed typed result. */
+    int child_owed = child ? !child->done || child->parent || child->waiters
+        : fs_typed_probe.terminal.status == FS_TYPED_PROBE_COMPLETED;
+#endif
     if (!out || fs_typed_probe.root_tid != GetCurrentThreadId() || fs_cur_task() ||
         fs_typed_probe.consumed || fs_typed_probe.invalid || !fs_typed_probe.released ||
         fs_typed_probe.frame || fs_typed_probe.legacy_calls || fs_pending_workers ||
         fs_live_resume || fs_dormant_resumes || fs_task_registry ||
         !fs_typed_probe.task.done || fs_typed_probe.task.children ||
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_AUTHORED_OBJECT)
+        child_owed ||
+#else
         !child || !child->done || child->parent || child->waiters ||
+#endif
         fs_deadline_active || fs_deadlines || !fs_deadline_physically_empty_locked() ||
         !fs_resume_physically_empty_locked() || !fs_ordinary_physically_empty_locked()) {
         fs_heap_leave();
@@ -200,7 +269,11 @@ static int fs_typed_probe_take(FsTypedProbePacket *out) {
     }
     fs_typed_probe.consumed = 1;
     fs_typed_probe.child = 0;
+#if defined(WANG_PRIVATE_TYPED_DEADLINE_AUTHORED_OBJECT)
+    if (child) fs_free_unlocked(child);
+#else
     fs_free_unlocked(child);
+#endif
     *out = terminal;
     fs_heap_leave();
     return 1;
