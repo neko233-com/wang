@@ -6,6 +6,8 @@
 
 ## 0. 总进度与验收口径
 
+**W143 · Foshan / Windows x64：** [局部验收记录](docs/windows-w143-validation.md)：并行验证擦除视图借用边界、受检 int32 任务断言、构建旧产物保护、Wang 有界清单读取和 MSI 输入预检。完整契约仍 7/25。
+
 **W142 · Foshan / Windows x64：** [局部验收记录](docs/windows-w142-validation.md)：三份真实 Wang 作者程序与已实测的独立生产角色链接，实际 PE 通过正 int32、零和越界失败三路，真实退出并无残留；私有路径，未启用公开类型化停驻。
 
 **W141 · Foshan / Windows x64：** [局部验收记录](docs/windows-w141-validation.md)：私有 VM 先真实退役后交付，分别实测独立 Win64 运行时、栈对象及作者 COFF 角色。5 项定向 Rust 通过；不链接生产角色 PE，公开路径不变。
