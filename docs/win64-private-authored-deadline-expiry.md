@@ -25,7 +25,10 @@ typed_deadline_fixture_tests::authored_deadline_expiry_links_measured_private_ro
 It rejects a normal capture (including 7), seals the exact 60000 capture under
 the separate expiry namespace, refuses old object roles, and uses only the
 two independently measured expiry runtime and stack inputs. It writes just one
-fresh authored object and one PE and never executes it.
+fresh authored object and one PE and never executes it. Both namespaces are
+also rejected when a genuine Production-authored object is paired with
+foreign code. The expiry link reuses the checked final entry, full turn bytes,
+and three actual relocated near-call assertions, and emits the measured entry RVA.
 
 Separate validation is still pending: compile the exact C and standalone stack
 roles, run the ignored linker once, then use an independent bounded Windows

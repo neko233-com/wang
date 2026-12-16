@@ -100,8 +100,8 @@ static int fs_authored_expiry_prepare(void) {
  * readiness. The zero observation budget changes no clock or terminal fact. */
 static int fs_authored_expiry_arm(void) {
     if (!expiry.armed || WaitForSingleObject(expiry.armed, 5000u) != 0) return 0;
-    const fs_u64 now = GetTickCount64();
     fs_heap_enter();
+    const fs_u64 now = GetTickCount64();
     int ok = expiry.published && !expiry.bad && fs_typed_probe.frame == expiry.frame &&
         fs_typed_probe.child == expiry.child && expiry_dormant_locked(expiry.frame, expiry.child) &&
         fs_deadlines->due_ms > now && fs_deadline_retirement.epoch == expiry.timer_epoch &&

@@ -261,7 +261,7 @@ fn authored_production_deadline_validates_measured_runtime_and_stack_without_lin
         Sha256::digest(&runtime), Sha256::digest(&stack), Sha256::digest(authored.bytes()));
 }
 
-fn assert_linked_production_deadline_image(
+fn assert_linked_authored_deadline_image(
     bytes: &[u8], evidence: &crate::linker::DeadlineLinkedEvidence,
 ) -> u64 {
     use object::{Architecture, LittleEndian, Object, ObjectKind, ObjectSection, SectionKind};
@@ -397,7 +397,7 @@ fn authored_production_deadline_links_measured_roles_without_running() {
             let mut bytes = Vec::with_capacity(len as usize);
             image.take(PE_MAX + 1).read_to_end(&mut bytes).unwrap();
             assert_eq!(bytes.len() as u64, len);
-            let entry_rva = assert_linked_production_deadline_image(&bytes, &evidence);
+            let entry_rva = assert_linked_authored_deadline_image(&bytes, &evidence);
             std::fs::File::create_new(case.join("authored.obj")).unwrap()
                 .write_all(authored.bytes()).unwrap();
             println!("production-deadline-link-only/1 case={label} source={:x} runtime={:x} stack={:x} authored={:x} pe={:x} entry_rva={entry_rva:x}",
@@ -486,7 +486,20 @@ fn authored_deadline_expiry_links_measured_private_roles_without_running() {
     assert!(crate::linker::validate_authored_deadline_object(&authored).is_err());
     assert!(crate::linker::validate_production_deadline_objects(
         &authored, &runtime, &runtime_sha, &stack, &stack_sha,
-    ).is_err());
+    ).unwrap_err().contains("different object role"));
+    let production = emit_for_role(&ordinary, ObjectRole::Production).unwrap();
+    let legacy = emit_for_role(&ordinary, ObjectRole::Fixture).unwrap();
+    let legacy_sha: [u8; 32] = Sha256::digest(legacy.bytes()).into();
+    let foreign_legacy = crate::linker::validate_production_deadline_objects(
+        &production, legacy.bytes(), &legacy_sha, &stack, &stack_sha,
+    ).unwrap_err();
+    assert!(foreign_legacy.starts_with("foreign authored deadline role symbol: ")
+        && foreign_legacy.contains("wang_private_deadline_fixture_"), "{foreign_legacy}");
+    let wrong_runtime = crate::linker::validate_production_deadline_objects(
+        &production, &runtime, &runtime_sha, &stack, &stack_sha,
+    ).unwrap_err();
+    assert!(wrong_runtime.starts_with("foreign authored deadline role symbol: ")
+        && wrong_runtime.contains("wang_typed_deadline_expiry_fixture_"), "{wrong_runtime}");
     crate::linker::validate_expiry_deadline_objects(
         &authored, &runtime, &runtime_sha, &stack, &stack_sha,
     ).unwrap();
@@ -494,15 +507,15 @@ fn authored_deadline_expiry_links_measured_private_roles_without_running() {
     std::fs::create_dir(&output).unwrap();
     assert_eq!(canonical_dir(&output), output);
     let image = output.join("authored-expiry.exe");
-    let live = crate::linker::link_expiry_deadline_object(
+    let (live, evidence) = crate::linker::link_expiry_deadline_object(
         &authored, &runtime, &runtime_sha, &stack, &stack_sha, &image,
     ).unwrap();
     let expiry = ObjectRole::ExpiryFixture.symbols();
     for expected in [expiry.start, expiry.enter, expiry.submit, expiry.observe, expiry.fail] {
         assert!(live.kept_entries.contains(expected), "missing live private C role {expected}");
     }
-    // The independent Run gate validates the linked PE's actual authored
-    // main/PC targets; runtime-only kept_entries does not list authored PCs.
+    // Runtime-only kept_entries does not list authored PCs. Check their
+    // physical ranges/targets again after reading the finished PE.
     use std::io::Read;
     const PE_MAX: u64 = 2 * 1024 * 1024;
     let file = std::fs::File::open(&image).unwrap();
@@ -511,10 +524,10 @@ fn authored_deadline_expiry_links_measured_private_roles_without_running() {
     let mut bytes = Vec::with_capacity(len as usize);
     file.take(PE_MAX + 1).read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes.len() as u64, len);
-    assert_eq!(bytes.get(..2), Some(&b"MZ"[..]));
+    let entry_rva = assert_linked_authored_deadline_image(&bytes, &evidence);
     std::fs::File::create_new(output.join("authored-expiry.obj")).unwrap()
         .write_all(authored.bytes()).unwrap();
-    println!("authored-deadline-expiry-link-only/1 source={:x} runtime={:x} stack={:x} authored={:x} pe={:x}",
+    println!("authored-deadline-expiry-link-only/1 source={:x} runtime={:x} stack={:x} authored={:x} pe={:x} entry_rva={entry_rva:x}",
         Sha256::digest(SOURCE.as_bytes()), Sha256::digest(&runtime), Sha256::digest(&stack),
         Sha256::digest(authored.bytes()), Sha256::digest(&bytes));
 }
