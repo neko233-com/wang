@@ -345,8 +345,11 @@ enum PublicationEffect<'a> {
 fn requires_io_commit(name: &str) -> bool {
     match name {
         "Fs.ReadToString" | "Fs.Exists" | "Fs.ListDir" | "Fs.Cwd" | "Fs.Canonicalize" => false,
+        // The checked VM's flush is a no-op; level only reads the current policy.
+        "Log.Level" | "Log.Flush" => false,
         "Sys.Exec" | "Io.ReadLine" | "Io.ReadBytes" | "Io.WriteBytes" | "Net.TcpSendWindow" => true,
-        _ => name.starts_with("Fs.") || name.starts_with("Sys.Fs") || name.starts_with("Sys.Os"),
+        _ => name.starts_with("Fs.") || name.starts_with("Sys.Fs")
+            || name.starts_with("Sys.Os") || name.starts_with("Log."),
     }
 }
 
@@ -360,12 +363,16 @@ fn hot_io_gate_classifies_operations_without_invoking_them() {
         "Sys.FsWriteTextAtomic", "Sys.FsWriteByteBufAtomic", "Sys.FsLockExclusive", "Sys.FsUnlock", "Sys.FsFuture",
         "Sys.OsSetCwd", "Sys.OsMonotonicMs", "Sys.OsExit", "Sys.OsFuture",
         "Io.ReadLine", "Io.ReadBytes", "Io.WriteBytes", "Sys.Exec",
+        "Log.Configure", "Log.SetLevel", "Log.SetFormat", "Log.SetAppender", "Log.SetLogger",
+        "Log.SetMaxLines", "Log.SetClock", "Log.Trace", "Log.Debug", "Log.Info", "Log.Warn",
+        "Log.Error", "Log.InfoFields", "Log.Event",
     ] {
         assert!(requires_io_commit(name), "{name}");
     }
     for name in [
         "Fs.ReadToString", "Fs.Exists", "Fs.ListDir", "Fs.Cwd", "Fs.Canonicalize",
         "Io.Print", "Io.Println", "Io.Eprintln", "Os.Platform", "Sys.SyncAtomI64Load", "Sys.Execution",
+        "Log.Level", "Log.Flush",
     ] {
         assert!(!requires_io_commit(name), "{name}");
     }
