@@ -89,3 +89,28 @@ fn readonly_constructor_traces_only_the_exact_immutable_erased_alias() {
     );
     expect_output(&fixture("66 as int32", "return p.data as int32;"), "68\n");
 }
+
+#[test]
+fn readonly_scalar_metadata_cannot_hide_an_erased_raw_view() {
+    let body = BODY.replace(
+        "class Packet { readonly data: any; }",
+        "class Packet { readonly data: any; readonly tag: int32; }",
+    );
+    // Reverse the literal's source order to prove that the selected operand
+    // follows the checked name and not the Any field's declaration index.
+    let raw = RAW.replace("data: forward(view(b))", "tag: 1, data: forward(view(b))");
+    let copy = COPY.replace("data: forward(copy(b))", "tag: 1, data: forward(copy(b))");
+    let source = format!("{body}\n{raw}");
+    let errors = checked(&source).expect_err("readonly scalar metadata cannot mask the raw view");
+    let [diagnostic] = errors.as_slice() else {
+        panic!("{errors:?}");
+    };
+    assert_eq!(diagnostic.code.as_deref(), Some("E_VIEW_ASYNC"), "{errors:?}");
+    let file = diagnostic.file.as_ref().unwrap();
+    let span = diagnostic.span.unwrap();
+    assert_eq!(&file.text[span.start as usize..span.end as usize], "offer(b)");
+
+    let synchronous = source.replace("async fn inspect", "fn inspect").replace("await step", "step");
+    expect_output(&synchronous, "92\n");
+    expect_output(&format!("{body}\n{copy}"), "68\n");
+}
