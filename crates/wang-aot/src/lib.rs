@@ -482,6 +482,7 @@ struct Import {
 struct Runtime {
     imports: Vec<Import>,
     ffi_resolve: RuntimeId,
+    ffi_resolve_typed_utf8: Option<RuntimeId>,
     ptr_alloc: RuntimeId,
     ptr_free: RuntimeId,
     ptr_check: RuntimeId,
@@ -689,6 +690,11 @@ impl Runtime {
         };
         Ok(Self {
             ffi_resolve: declare("wang_ffi_resolve", &[ptr, ptr], &[ptr])?,
+            ffi_resolve_typed_utf8: if call_conv == CallConv::WindowsFastcall && ptr == types::I64 {
+                Some(declare("wang_ffi_resolve_typed_utf8", &[ptr, types::I64, ptr, types::I64], &[ptr])?)
+            } else {
+                None
+            },
             ptr_alloc: declare("wang_ptr_alloc", &[types::I64], &[ptr])?,
             ptr_free: declare("wang_ptr_free", &[ptr], &[])?,
             ptr_check: declare("wang_ptr_check", &[ptr, types::I64], &[])?,

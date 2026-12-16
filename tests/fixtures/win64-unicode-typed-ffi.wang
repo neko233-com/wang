@@ -1,0 +1,11 @@
+extern "__WANG_TEST_OWNED_FFI_DLL__" {
+    fn wang_ffi_unicode_probe(input:int32) -> int32;
+}
+
+fn main() {
+    let first:int32 = wang_ffi_unicode_probe(37);
+    let second:int32 = wang_ffi_unicode_probe(-8);
+    AssertEq(first, -117);
+    AssertEq(second, 41);
+    Io.Println("win64 typed unicode ffi: ok");
+}
