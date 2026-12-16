@@ -339,6 +339,14 @@ enum PublicationEffect<'a> {
     Builtin(&'a str),
 }
 
+// Atom storage belongs to the shared registry, not the provisional VM globals.
+fn publishes_atomic_state(name: &str) -> bool {
+    use crate::ir::{AtomicAccess, OrderedAtomicOp};
+
+    matches!(name, "Sys.SyncAtomI64New" | "Sys.SyncAtomBoolNew")
+        || OrderedAtomicOp::from_builtin(name).is_some_and(|op| op.access() != AtomicAccess::Load)
+}
+
 // Called on canonical builtin names, never on package aliases or source text.
 // Even read-like Sys file/OS calls enter the shared lazy registry. The five
 // raw Fs observations do not publish a handle or mutate persistent VM state.
@@ -1119,6 +1127,10 @@ impl<H: Host> Vm<H> {
             return Ok(());
         }
         let (code, message) = match effect {
+            PublicationEffect::Builtin(name) if publishes_atomic_state(name) => (
+                "E_HOT_RELOAD_UNCOMMITTED_SYNC",
+                format!("cannot call `{name}` in an uncommitted hot initializer; call it after the replacement is installed"),
+            ),
             PublicationEffect::Builtin(name) if requires_io_commit(name) => (
                 "E_HOT_RELOAD_UNCOMMITTED_IO",
                 format!("cannot call `{name}` in an uncommitted hot initializer; call it after the replacement is installed"),

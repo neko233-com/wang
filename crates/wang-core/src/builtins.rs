@@ -5445,6 +5445,9 @@ fn atomic_cas_failure(success: Ordering) -> Ordering {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod hot_atomic_publication_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod atomic_order_tests {
     use super::{Ordering, atomic_cas_failure};
 
