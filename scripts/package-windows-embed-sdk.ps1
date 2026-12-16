@@ -164,6 +164,16 @@ function Confirm-SdkImportLibrary([byte[]]$Bytes, [string[]]$Declared, [string]$
                 if ($symbol -cnotmatch ('^' + $Prefix + '[a-z0-9_]+$') -or !$symbols.Add($symbol)) {
                     throw 'Unexpected or repeated Wang embed import symbol.'
                 }
+                if ($Exact.Count) {
+                    # IMPORT_OBJECT_HEADER: CODE=0, NAME/NO_PREFIX/UNDECORATE=1/2/3
+                    # in bits 2..4; all reserved bits must be zero. Our already
+                    # checked host symbol syntax starts with w and has no @, so
+                    # the two name transformations provably preserve its bytes.
+                    $typeInfo = [BitConverter]::ToUInt16($Bytes, $at + 18)
+                    if ($typeInfo -notin @(4, 8, 12)) {
+                        throw 'Host SDK requires an exact named AMD64 code import; ordinal, alias, data and reserved forms are unsupported.'
+                    }
+                }
             }
         } else { throw 'Unexpected SDK import archive member; the static .lib is not supported.' }
         $i = $end + ($len -band 1)
@@ -245,12 +255,19 @@ function Confirm-HostSdkExports([byte[]]$Bytes, [string[]]$Expected) {
     $ordinals = Get-HostSdkRva $Bytes $table $count ([BitConverter]::ToUInt32($Bytes, $dir + 36)) (2 * $Expected.Length)
     $unique = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $ord = [Collections.Generic.HashSet[int]]::new()
+    $previous = ''
     for ($i = 0; $i -lt $Expected.Length; $i++) {
         $name = Get-HostSdkExportString $Bytes $table $count ([BitConverter]::ToUInt32($Bytes, $names + $i * 4))
         $position = [int][BitConverter]::ToUInt16($Bytes, $ordinals + $i * 2)
         if ($name -cnotin $Expected -or !$unique.Add($name) -or $position -ge $Expected.Length -or !$ord.Add($position)) {
             throw 'Unexpected or repeated host DLL export name or ordinal.'
         }
+        # The PE loader locates a named export by binary search of the
+        # lexical name-pointer table. This roster is strictly ASCII.
+        if ($i -gt 0 -and [StringComparer]::Ordinal.Compare($previous, $name) -ge 0) {
+            throw 'Host DLL name-pointer table is not in strict ASCII lexical order.'
+        }
+        $previous = $name
         $function = [long][BitConverter]::ToUInt32($Bytes, $functions + 4 * $position)
         if ($function -ge $exportRva -and $function -lt $exportRva + $exportSize) {
             throw 'Host SDK does not admit forwarded exports.'
