@@ -53,8 +53,20 @@ try {
     ExactKeys $spec @('schema','source','tree','producer','inputs') 'hosted idle C plan'
     Need ($spec.schema -ceq 'wang-hosted-idle-c-assay/1' -and
         $spec.source -cmatch '\A[0-9a-f]{40}\z' -and $spec.tree -cmatch '\A[0-9a-f]{40}\z') 'Expected exact source and tree'
-    ExactKeys $spec.producer @('path','sha256') 'external grouped producer evidence'
-    $producer=Hold $spec.producer.path $spec.producer.sha256 262144
+    ExactKeys $spec.producer @('path','sha256') 'external grouped producer binding'
+    $producer=Hold $spec.producer.path $spec.producer.sha256 8192 -ReadBytes
+    $binding=ReadHeldJson $producer
+    ExactKeys $binding @('schema','source','tree','target','purpose','roles') 'producer binding'
+    Need ($binding.schema -ceq 'wang-hosted-idle-c-producer-binding/1' -and
+        $binding.source -is [string] -and $binding.source -ceq $spec.source -and
+        $binding.tree -is [string] -and $binding.tree -ceq $spec.tree -and
+        $binding.target -ceq 'x86_64-pc-windows-msvc' -and
+        $binding.purpose -ceq 'ordinary-nativeplugin-first-package-idle-update') 'Wrong external producer binding identity or intent'
+    # This is a corroboration of the independently approved plan and held
+    # bytes, not compiler attestation. The grouped producer must independently
+    # establish C import-linking, PE/ABI role and both real build-lib outputs
+    # before its binding can be approved. No ambient checkout is used as
+    # proof that any binary was built from source.
     ExactKeys $spec.inputs @('consumer','host','first','second','c_source','first_source','second_source') 'input roster'
     $roles=[ordered]@{
         consumer=@('hosted-idle-c.exe',1048576); host=@('wang_host.dll',64MB);
@@ -66,6 +78,13 @@ try {
     $fixture=Join-Path $root 'crates/wang-host/tests/fixtures'
     $files=[ordered]@{}
     $unique=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    Need ($unique.Add($Plan) -and $unique.Add($producer.Path)) 'Plan and external binding must be distinct'
+    $intent=[ordered]@{
+        consumer='msvc-c-session-consumer-pe'; host='wang-host-session-abi1-dll';
+        first='ordinary-nativeplugin-package-a'; second='ordinary-nativeplugin-package-b';
+        c_source='authored-c-consumer'; first_source='authored-wang-package-a'; second_source='authored-wang-package-b'
+    }
+    ExactKeys $binding.roles @($roles.Keys) 'producer role roster'
     foreach ($role in $roles.Keys) {
         $pin=$spec.inputs[$role]
         ExactKeys $pin @('path','sha256') $role
@@ -74,6 +93,10 @@ try {
         if ($role.EndsWith('_source')) {
             Need ($pin.path -ceq (Join-Path $fixture $roles[$role][0])) "Untracked fixture source role: $role"
         }
+        $bound=$binding.roles[$role]
+        ExactKeys $bound @('kind','sha256') "external producer role $role"
+        Need ($bound.kind -is [string] -and $bound.kind -ceq $intent[$role] -and
+            $bound.sha256 -is [string] -and $bound.sha256 -ceq $pin.sha256) "Producer and independent plan role differ: $role"
         $files[$role]=Hold $pin.path $pin.sha256 $roles[$role][1]
     }
     $bin=[IO.Path]::GetDirectoryName($files.consumer.Path)
@@ -116,7 +139,7 @@ if ($null -ne $originalError) { throw $originalError }
 Need ($scratch.status -ceq 'removed_empty' -and $scratch.logical_bytes_after -eq 0) 'Owned empty C cwd did not retire.'
 [ordered]@{
     schema='wang-hosted-idle-c-assay-result/1'; plan_sha256=$PlanSha256
-    source=$spec.source; tree=$spec.tree; producer_sha256=$producer.Sha256
+    source=$spec.source; tree=$spec.tree; external_producer_binding_sha256=$producer.Sha256
     host_sha256=$files.host.Sha256; first_sha256=$files.first.Sha256; second_sha256=$files.second.Sha256
     job=$result.Receipt; scratch=$scratch
 } | ConvertTo-Json -Depth 12 -Compress
