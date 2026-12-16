@@ -2,7 +2,7 @@
 
 ### Requirement: T1 Owned Int32 task result in one-shot source
 
-Only a sealed Windows x64 MSVC one-shot source VM MAY admit the typed route. Its global-free direct main MUST bind exactly one explicitly annotated `Task<int32>` launch and one later immutable await result in the same main body. The launch MUST name a checked async worker taking one immutable `int32` and declaring an `int32` return. The first worker body MUST return that argument, optionally after the exact checked `Assert(false)` failure operation. No ordinary producer may be mixed into this typed root. A legacy `Task` MUST preserve Boolean Join behavior and MUST NOT erase a non-void async result.
+Only a sealed Windows x64 MSVC one-shot source VM MAY admit typed tasks. A global-free direct main MUST bind one explicit immutable `Task<int32>` launch and one later immutable await in the same body. Its checked async worker MUST take one immutable `int32` and return it, optionally after checked `Assert(false)`. The root MUST NOT mix ordinary task producers. Legacy `Task` MUST retain Boolean Join and MUST NOT erase non-void async results.
 
 #### Scenario: Source root observes the exact owned result
 
