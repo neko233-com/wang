@@ -3,8 +3,8 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::{check_loaded, Build};
-use crate::checker::CheckedProject;
+use super::{check_loaded, check_loaded_with_executor, Build};
+use crate::checker::{CheckedProject, ExecutorProfile};
 use crate::loader;
 use crate::manifest::{ModulePolicy, Project};
 use crate::source::Diagnostic;
@@ -75,6 +75,48 @@ pub fn build_native_source(
     }
     checked_identity(&build.program, &mut input);
     Ok(CheckedNativeSource { build, fingerprint: input.0.finalize().into() })
+}
+
+/// Uncached filesystem check for the local freestanding MSVC link route.
+/// No caller-provided Build, checked Arc, cached object, VM source grant or
+/// reopened archive can construct this token. AOT independently admits only
+/// its exact self-link route; the Build view does not convey the token.
+#[doc(hidden)]
+pub struct FreestandingWin64Source {
+    build: Build,
+}
+
+impl FreestandingWin64Source {
+    pub fn build(&self) -> &Build { &self.build }
+}
+
+/// Run the same ordinary discovery, selected-profile and loader steps before
+/// sealing their exact build. No incremental parse or object cache is used.
+#[doc(hidden)]
+pub fn build_freestanding_win64_source(
+    path: &Path, profile: Option<&str>,
+) -> Result<FreestandingWin64Source, Vec<Diagnostic>> {
+    if !cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+        || std::env::var_os("WANG_AOT_CC").is_some()
+    {
+        return Err(vec![Diagnostic::error_code(None, crate::Span::default(),
+            "E_TYPED_TASK_EXECUTOR", "typed native source requires local Win64 MSVC self-link")]);
+    }
+    let project = Project::discover(path).map_err(|err| vec![Diagnostic::error_plain(err)])?;
+    project.validate_profile(profile).map_err(|err| vec![Diagnostic::error_plain(err)])?;
+    // Do not admit typed source until the exact combined freestanding code
+    // generator, worker/observer and pre-output checks have been validated.
+    const TYPED_FREESTANDING_EXECUTOR_READY: bool = false;
+    let executor = if TYPED_FREESTANDING_EXECUTOR_READY
+        && project.entry.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wang"))
+    {
+        ExecutorProfile::FreestandingWin64Typed
+    } else {
+        ExecutorProfile::Ordinary
+    };
+    let loaded = loader::load(&project, profile)?;
+    let build = check_loaded_with_executor(&project, profile, loaded, executor)?;
+    Ok(FreestandingWin64Source { build })
 }
 
 fn canonicalize_module_policy(policy: &mut ModulePolicy) {

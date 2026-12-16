@@ -1613,6 +1613,7 @@ fn cmd_build_bin(
             fast_compile,
             prune,
             module_profile,
+            incremental,
             cache.as_ref(),
         )
     })
@@ -1629,6 +1630,7 @@ fn cmd_build_bin_inner(
     fast_compile: bool,
     prune: &[String],
     module_profile: Option<&str>,
+    incremental_requested: bool,
     cache: Option<&wang_aot::NativeObjectCache>,
 ) -> Result<(), String> {
     let timing = std::env::var("WANG_AOT_TIMING").is_ok();
@@ -1655,8 +1657,25 @@ fn cmd_build_bin_inner(
     } else {
         None
     };
+    // This branch is strictly local, uncached and freestanding. Preserve
+    // refusal on --incremental even if opening its cache returned None.
+    let freestanding = if !use_bundle && runtime.is_none() && !plugins
+        && target.is_none() && mode == "server" && !fast_compile
+        && !incremental_requested && cache.is_none() && prune.is_empty()
+        && wang_aot::native_object_cache_supported(false, None)
+    {
+        Some(wang_core::driver::build_freestanding_win64_source(path, module_profile)
+            .map_err(|diags| {
+                print_diagnostics(&diags);
+                "build failed".to_string()
+            })?)
+    } else {
+        None
+    };
     let mut ordinary;
     let build = if let Some(origin) = &checked {
+        origin.build()
+    } else if let Some(origin) = &freestanding {
         origin.build()
     } else {
         ordinary = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
@@ -1671,9 +1690,15 @@ fn cmd_build_bin_inner(
         } else {
             wang_aot::WindowsSubsystem::Console
         };
-        let input = match (checked.as_ref(), cache) {
-            (Some(origin), Some(cache)) => wang_aot::NativeInput::Incremental(origin, cache),
-            _ => wang_aot::NativeInput::Ordinary { build, plugins },
+        let input = if build.program.uses_typed_tasks() {
+            let origin = freestanding.as_ref().ok_or_else(||
+                "E_TYPED_TASK_EXECUTOR: typed source requires the freestanding Win64 token".to_string())?;
+            wang_aot::NativeInput::FreestandingWin64(origin)
+        } else {
+            match (checked.as_ref(), cache) {
+                (Some(origin), Some(cache)) => wang_aot::NativeInput::Incremental(origin, cache),
+                _ => wang_aot::NativeInput::Ordinary { build, plugins },
+            }
         };
         let product = wang_aot::build_bin_selected(
             input, out, target, fast_compile, subsystem, &packages,
@@ -1796,7 +1821,7 @@ fn cmd_build_inner(
     validate_binary_mode(&mode)?;
     match target {
         "native" => cmd_build_bin_inner(
-            path, out, &mode, None, false, plugins, None, false, &[], module_profile, None,
+            path, out, &mode, None, false, plugins, None, false, &[], module_profile, false, None,
         ),
         "wasm" | "web" => {
             let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;

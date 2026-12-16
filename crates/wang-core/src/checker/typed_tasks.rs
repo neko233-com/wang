@@ -58,7 +58,7 @@ impl Checker {
 
     fn check_typed_launch(&mut self, name: &str, mutable: bool, args: &[TypeRef], init: &Expr, span: Span) {
         let module = self.current_module;
-        if self.profile != ExecutorProfile::FreshSourceTyped {
+        if !self.profile.admits_typed_tasks() {
             self.error_code(module, span, "E_TYPED_TASK_EXECUTOR", "typed tasks require the checked one-shot source VM");
             return;
         }
@@ -160,6 +160,16 @@ mod tests {
         assert_eq!(launch.site, wait.launch);
         assert_eq!(launch.result, wait.result);
         assert_ne!(launch.capture, wait.task_use);
+    }
+
+    #[test]
+    fn freestanding_profile_checks_the_same_sites_without_widening_default() {
+        let text = format!("{WORKER}{MAIN}");
+        let native = checked(text.clone(), ExecutorProfile::FreestandingWin64Typed).unwrap();
+        let source = checked(text.clone(), ExecutorProfile::FreshSourceTyped).unwrap();
+        assert_eq!(native.typed_task_sources, source.typed_task_sources);
+        let errors = checked(text, ExecutorProfile::Ordinary).unwrap_err();
+        assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_TYPED_TASK_EXECUTOR")));
     }
 
     #[test]

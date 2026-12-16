@@ -11,7 +11,9 @@ use crate::source::{Diagnostic, SourceFile};
 
 mod native_source;
 mod source_watch;
-pub use native_source::{build_native_source, CheckedNativeSource};
+pub use native_source::{
+    build_freestanding_win64_source, build_native_source, CheckedNativeSource, FreestandingWin64Source,
+};
 pub use source_watch::{SourceWatchError, SourceWatchSession, SourceWatchSnapshot, WatchCheckStats};
 
 pub struct Build {

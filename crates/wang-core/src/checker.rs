@@ -696,6 +696,13 @@ pub fn check(
 pub(crate) enum ExecutorProfile {
     Ordinary,
     FreshSourceTyped,
+    FreestandingWin64Typed,
+}
+
+impl ExecutorProfile {
+    fn admits_typed_tasks(self) -> bool {
+        matches!(self, Self::FreshSourceTyped | Self::FreestandingWin64Typed)
+    }
 }
 
 pub(crate) fn check_with_watch_bodies(
