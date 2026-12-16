@@ -169,6 +169,12 @@ pub(crate) fn emit(source: &FreestandingWin64DeadlineFixture) -> Result<Authored
         let observe = m.declare_func_in_func(observe.0, b.func);
         let fail = m.declare_func_in_func(fail.0, b.func);
         let print = m.declare_func_in_func(print.0, b.func);
+        // The fixture linker proves all five imported definitions belong to
+        // this exact PE. Keep them undefined in this object, but require
+        // native relative call relocations rather than far address loads.
+        for reference in [enter, submit, observe, fail, print] {
+            b.func.dfg.ext_funcs[reference].colocated = true;
+        }
 
         let call = b.ins().call(enter, &[]);
         let entered = b.inst_results(call)[0];
