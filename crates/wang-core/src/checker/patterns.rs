@@ -16,6 +16,14 @@ enum Key {
     Invalid,
 }
 
+const MAX_EMPTY_OPTION_DEPTH: usize = 16;
+const MAX_EMPTY_OPTION_SITES: usize = 64;
+
+enum EmptyOptionSite {
+    Constructor(ExprId),
+    Match(ExprId),
+}
+
 impl Key {
     fn covers(&self, other: &Key) -> bool {
         if matches!(self, Self::Any) { return true; }
@@ -280,21 +288,47 @@ impl Checker {
         result
     }
 
+    fn empty_option_sites(
+        &self, expr: &Expr, default: &Type, depth: usize, remaining: &mut usize,
+        sites: &mut Vec<EmptyOptionSite>,
+    ) -> Option<()> {
+        if depth >= MAX_EMPTY_OPTION_DEPTH || self.types.get(expr.id as usize) != Some(default) {
+            return None;
+        }
+        *remaining = remaining.checked_sub(1)?;
+        let resolution = self.resolutions.get(expr.id as usize)?;
+        match (&expr.kind, resolution) {
+            (ExprKind::Call { args, .. }, Res::InlineSum { variant: InlineVariant::None, layout })
+                if args.is_empty() && &layout.ty() == default =>
+            {
+                sites.push(EmptyOptionSite::Constructor(expr.id));
+            }
+            (ExprKind::Match { arms, .. }, Res::None) if !arms.is_empty() => {
+                // This is a proof about result expressions, not reachability:
+                // every written result must still be an intrinsic empty value.
+                for arm in arms {
+                    self.empty_option_sites(&arm.result, default, depth + 1, remaining, sites)?;
+                }
+                sites.push(EmptyOptionSite::Match(expr.id));
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
     fn contextualize_match_none(&mut self, arms: &[MatchArm], results: &mut [Type]) {
         let default = InlineFamily::Option.default_layout();
+        let default_ty = default.ty();
         let mut bare = Vec::new();
         let mut agreed = None;
         for (index, (arm, result)) in arms.iter().zip(results.iter()).enumerate() {
             let Some(layout @ InlineSum::Option(_)) = result.direct_inline_sum() else { return };
-            let id = arm.result.id;
-            if layout == default
-                && matches!(&arm.result.kind, ExprKind::Call { args, .. } if args.is_empty())
-                && matches!(
-                    self.resolutions.get(id as usize),
-                    Some(Res::InlineSum { variant: InlineVariant::None, layout }) if *layout == default
-                )
-            {
-                bare.push((index, id));
+            let mut sites = Vec::new();
+            let mut remaining = MAX_EMPTY_OPTION_SITES;
+            if layout == default && self.empty_option_sites(
+                &arm.result, &default_ty, 0, &mut remaining, &mut sites,
+            ).is_some() {
+                bare.push((index, sites));
             } else if agreed.is_some_and(|prior| prior != layout) {
                 return;
             } else {
@@ -302,14 +336,21 @@ impl Checker {
             }
         }
         let Some(layout) = agreed.filter(|layout| *layout != default) else { return };
-        // Only the intrinsic empty constructor lacks a payload to infer.
-        // Its ordinary check already resolved the name and arity in the arm
-        // scope. Fill both checked slots; no guards or results are rechecked.
+        // Commit only after every concrete sibling agrees. Internal match
+        // nodes change their checked result type; only authentic None leaves
+        // change their resolution. Subjects, guards and patterns stay checked.
         let ty = layout.ty();
-        for (index, id) in bare {
+        for (index, sites) in bare {
             results[index] = ty.clone();
-            self.set_type(id, ty.clone());
-            self.set_res(id, Res::InlineSum { variant: InlineVariant::None, layout });
+            for site in sites {
+                match site {
+                    EmptyOptionSite::Constructor(id) => {
+                        self.set_type(id, ty.clone());
+                        self.set_res(id, Res::InlineSum { variant: InlineVariant::None, layout });
+                    }
+                    EmptyOptionSite::Match(id) => self.set_type(id, ty.clone()),
+                }
+            }
         }
     }
 }
