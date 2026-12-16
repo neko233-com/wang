@@ -11,7 +11,7 @@ fn main() {
         return;
     }
     var prior = Json.Null();
-    if (selection.compare) {
+    if (selection.compare || selection.case_results) {
         let baseline = files.read(selection.baseline);
         if (!baseline.ok) {
             cli.reject("cannot read " + selection.baseline + ": " + baseline.kind);

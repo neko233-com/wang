@@ -7,6 +7,7 @@ pub class Selection {
     current: string;
     baseline: string;
     compare: bool;
+    case_results: bool;
     allow_empty: bool;
 }
 
@@ -16,7 +17,7 @@ pub fn reject(message: string) {
 }
 
 fn skipped() -> Selection {
-    return new Selection { ready: false, current: "", baseline: "", compare: false, allow_empty: false };
+    return new Selection { ready: false, current: "", baseline: "", compare: false, case_results: false, allow_empty: false };
 }
 
 pub fn options(argv: List<string>) -> Selection {
@@ -24,23 +25,34 @@ pub fn options(argv: List<string>) -> Selection {
     p.flag("help", "h", "Show this help");
     p.flag("allow-empty", "", "Allow no discovered rows, never lost, skipped-only or excluded-only selections");
     p.option("baseline", "b", "PRIOR.json", "Check for lost runnable tests in the same selection and host");
+    p.option("case-results", "", "CASES.json", "Compare checked discovery with exact VM and Native identity sets");
     let args = p.parse(argv);
     if (!args.ok) { reject(args.error); return skipped(); }
     if (args.enabled("help")) { Io.Println(p.usage()); return skipped(); }
     let compare = args.has("baseline");
-    let path = args.get_or("baseline", "");
-    if (args.positionals.Len() != 1 || (compare && path == "")) {
+    let cases = args.has("case-results");
+    var path = args.get_or("baseline", "");
+    if (cases) { path = args.get_or("case-results", ""); }
+    if (args.positionals.Len() != 1 || ((compare || cases) && path == "")
+        || (cases && (compare || args.enabled("allow-empty")))) {
         reject(p.usage());
         return skipped();
     }
     return new Selection {
         ready: true, current: args.positionals.Get(0), baseline: path,
-        compare: compare, allow_empty: args.enabled("allow-empty")
+        compare: compare, case_results: cases, allow_empty: args.enabled("allow-empty")
     };
 }
 
 pub fn render(selection: Selection, current: json, prior: json) {
-    let result = inventory.plan(current, prior, selection.compare, selection.allow_empty);
+    if (selection.case_results) {
+        print_plan(inventory.case_parity(current, prior));
+        return;
+    }
+    print_plan(inventory.plan(current, prior, selection.compare, selection.allow_empty));
+}
+
+fn print_plan(result: inventory.Plan) {
     if (!result.ok) { reject(result.error); return; }
     os.stdio_write("stdout", Json.Stringify(result.value) + "\n");
     if (!result.allowed) { os.exit(3); }

@@ -144,3 +144,50 @@ fn reject_unknown_format_and_unreliable_paths() {
     Json.Set(unsafe_file, "excluded[0].file", Json.FromString("../z.test.wang"));
     Assert(!inventory.plan(unsafe_file, Json.Null(), false, false).ok);
 }
+
+fn case_results() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-test-case-results/1","host":"windows",
+        "vm_passed":["z.test.wang::restored","z.test.wang::paint"],
+        "vm_skipped":["z.test.wang::slow"],
+        "native_passed":["z.test.wang::paint","z.test.wang::restored"]
+    }"#);
+}
+
+fn case_discovery() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-tests/1","host":"windows","ok":true,"diagnostics":[],
+        "files":1,"total":3,"skipped":1,"runnable":2,"tests":[
+            {"file":"z.test.wang","group":"z","function":"paint","module":0,"platform":null,"skip_reason":null},
+            {"file":"z.test.wang","group":"z","function":"restored","module":0,"platform":null,"skip_reason":null},
+            {"file":"z.test.wang","group":"z","function":"slow","module":0,"platform":null,"skip_reason":"ignore"}
+        ],"excluded":[]
+    }"#);
+}
+
+@test
+fn case_parity_checks_exact_sets_not_counts_or_order() {
+    let parity = inventory.case_parity(case_discovery(), case_results());
+    Assert(parity.ok && parity.allowed);
+    let wrong = case_results();
+    Json.Put(wrong, "native_passed", Json.Parse(r#"["z.test.wang::paint","z.test.wang::slow"]"#));
+    let mismatch = inventory.case_parity(case_discovery(), wrong);
+    Assert(mismatch.ok && !mismatch.allowed);
+    Assert(Json.AsBool(Json.Get(mismatch.value, "vm_exact")));
+    Assert(!Json.AsBool(Json.Get(mismatch.value, "native_exact")));
+    Json.Put(wrong, "vm_skipped", Json.Parse(r#"["z.test.wang::paint"]"#));
+    Assert(!inventory.case_parity(case_discovery(), wrong).ok);
+}
+
+@test
+fn case_parity_refuses_bad_receipts_and_empty_runs() {
+    let receipt = case_results();
+    Json.Put(receipt, "vm_passed", Json.Parse("[42]"));
+    Assert(!inventory.case_parity(case_discovery(), receipt).ok);
+    Json.Put(receipt, "host", Json.FromString("linux"));
+    Assert(!inventory.case_parity(case_discovery(), receipt).ok);
+    let empty = Json.Parse(r#"{"format":"wang-test-case-results/1","host":"windows","vm_passed":[],"vm_skipped":[],"native_passed":[]}"#);
+    let result = inventory.case_parity(empty_inventory(), empty);
+    Assert(result.ok && !result.allowed);
+    Assert(!Json.AsBool(Json.Get(result.value, "eligible")));
+}
