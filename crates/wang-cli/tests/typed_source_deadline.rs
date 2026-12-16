@@ -48,7 +48,7 @@ fn main() {{
         self.invoke(args)
     }
 
-    fn invoke(&self, args: &[&str]) -> Output {
+    fn environment(&self) -> Vec<u16> {
         let system = PathBuf::from(env::var_os("SystemRoot").unwrap());
         let mut vars = BTreeMap::<&str, OsString>::new();
         for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "WANG_HOME"] {
@@ -65,7 +65,11 @@ fn main() {{
             block.push(0);
         }
         block.push(0);
+        block
+    }
 
+    fn invoke(&self, args: &[&str]) -> Output {
+        let block = self.environment();
         // Every caller supplies fixed simple words: no shell or untrusted tail.
         let tail = args.join(" ");
         let mut cli = windows_job::Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
@@ -87,6 +91,55 @@ fn main() {{
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn stock_matrix_zero_deadline_owns_exact_cli_before_execution() {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let scratch = Scratch::new();
+    scratch.write_source(0);
+    let block = scratch.environment();
+    let mut cli = windows_job::Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
+    cli.cwd = Some(&scratch.0);
+    cli.tail = "run main.wang";
+    cli.environment = Some(&block);
+    let (capture, actual) = cli.capture_matrix_stock(Duration::from_secs(12)).unwrap();
+    assert!(capture.issues.is_empty(), "{:?}", capture.issues);
+    assert_eq!(capture.status.and_then(|s| s.code()), Some(0));
+    assert_eq!(capture.stdout, b"0\n");
+    assert!(capture.stderr.is_empty());
+    assert_eq!(actual.exit, 0);
+    assert!(actual.stdout_eof && actual.stderr_eof);
+    assert_eq!(actual.active, 0);
+
+    // Standalone libtest still exercises the same capped at-create path. Only
+    // the exact matrix worker supplies its private output directory.
+    if let Some(directory) = env::var_os("WANG_FOCUSED_MATRIX_STOCK_RECEIPT_DIR") {
+        let directory = Path::new(&directory);
+        assert!(directory.is_absolute());
+        assert_eq!(env::temp_dir().as_path(), directory);
+        let report = serde_json::json!({
+            "schema": "wang-focused-matrix-stock-child/1",
+            "pid": actual.pid,
+            "birth_filetime": actual.birth_filetime,
+            "image": actual.image.to_str().expect("exact Unicode stock path"),
+            "exit": actual.exit,
+            "before_execution": true,
+            "active_process_limit": 1,
+            "stdout_eof": actual.stdout_eof,
+            "stderr_eof": actual.stderr_eof,
+            "active_final": actual.active,
+            "forced": false,
+            "stdout_sha256": format!("{:x}", Sha256::digest(&capture.stdout)).to_ascii_uppercase(),
+            "stderr_sha256": format!("{:x}", Sha256::digest(&capture.stderr)).to_ascii_uppercase(),
+        });
+        let mut out = fs::OpenOptions::new().write(true).create_new(true)
+            .open(directory.join("stock-child.json")).unwrap();
+        serde_json::to_writer(&mut out, &report).unwrap();
+        out.flush().unwrap();
     }
 }
 

@@ -23,7 +23,7 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
@@ -45,6 +45,59 @@ pub(super) struct Capture {
     pub issues: Vec<String>,
 }
 
+struct OwnedCapture {
+    capture: Capture,
+    #[cfg(test)]
+    matrix_stock: Option<MatrixStockWitness>,
+}
+
+#[cfg(test)]
+pub(super) struct MatrixStockWitness {
+    pub pid: u32,
+    pub birth_filetime: u64,
+    pub image: std::path::PathBuf,
+    pub exit: i32,
+    pub stdout_eof: bool,
+    pub stderr_eof: bool,
+    pub active: u32,
+}
+
+#[cfg(test)]
+fn stock_at_creation(job: &Job, process: &OwnedHandle, root: u32, expected: &Path)
+    -> io::Result<(u64, std::path::PathBuf)>
+{
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetProcessId, GetProcessTimes, QueryFullProcessImageNameW};
+    let mut image = vec![0u16; 32768];
+    let mut len = image.len() as u32;
+    let mut member = 0;
+    let mut created = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut exit = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut kernel = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut user = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let handle = process.as_raw_handle();
+    // SAFETY: use only the owned suspended root and already assigned Job handles.
+    unsafe {
+        check(IsProcessInJob(handle, job.0.as_raw_handle(), &mut member))?;
+        if member == 0 || root == 0 || GetProcessId(handle) != root || job.active()? != 1 {
+            return Err(io::Error::other("stock root is not the sole at-create Job member"));
+        }
+        check(QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut len))?;
+        check(GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user))?;
+    }
+    if len == 0 || len as usize >= image.len() {
+        return Err(io::Error::other("stock process image path exceeded its bounded buffer"));
+    }
+    let path = std::path::PathBuf::from(OsString::from_wide(&image[..len as usize]));
+    let birth = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    if !expected.is_absolute() || path.as_os_str() != expected.as_os_str() || birth == 0 {
+        return Err(io::Error::other("suspended image did not identify the exact bound stock path"));
+    }
+    Ok((birth, path))
+}
+
 fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
         Err(io::Error::last_os_error())
@@ -56,7 +109,7 @@ fn check(ok: i32) -> io::Result<()> {
 struct Job(OwnedHandle);
 
 impl Job {
-    fn new() -> io::Result<Self> {
+    fn new(one_process: bool) -> io::Result<Self> {
         // SAFETY: unnamed, non-inheritable and owned by this file alone.
         unsafe {
             let raw = CreateJobObjectW(null(), null());
@@ -66,6 +119,10 @@ impl Job {
             let job = Self(OwnedHandle::from_raw_handle(raw));
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if one_process {
+                limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                limits.BasicLimitInformation.ActiveProcessLimit = 1;
+            }
             check(SetInformationJobObject(
                 raw,
                 JobObjectExtendedLimitInformation,
@@ -363,8 +420,23 @@ impl<'a> Image<'a> {
         }
     }
 
+    #[cfg(test)]
+    pub fn capture_matrix_stock(self, budget: Duration) -> io::Result<(Capture, MatrixStockWitness)> {
+        if self.nested_git || self.watch.is_some() || self.cwd.is_none() || self.environment.is_none() {
+            return Err(io::Error::other("stock matrix child requires isolated simple ownership"));
+        }
+        let result = self.capture_owned(Some(budget), true)?;
+        let witness = result.matrix_stock
+            .ok_or_else(|| io::Error::other(format!("stock child evidence refused: {:?}", result.capture.issues)))?;
+        Ok((result.capture, witness))
+    }
+
     pub fn capture(self, budget: Option<Duration>) -> io::Result<Capture> {
-        let job = Job::new()?;
+        self.capture_owned(budget, false).map(|result| result.capture)
+    }
+
+    fn capture_owned(self, budget: Option<Duration>, matrix_stock: bool) -> io::Result<OwnedCapture> {
+        let job = Job::new(matrix_stock)?;
         let (stdout, out) = Stream::pipe()?;
         let (stderr, err) = Stream::pipe()?;
         let (process, thread, root_id) = self.create(&job, out, err)?;
@@ -383,7 +455,16 @@ impl<'a> Image<'a> {
         #[cfg(test)]
         let watching = self.watch.is_some();
         #[cfg(test)]
-        let driven = child.drive(thread, root_id, budget, self.watch);
+        let start = if matrix_stock {
+            Some(stock_at_creation(&child.job, &child.process, root_id, self.exe))
+        } else {
+            None
+        };
+        #[cfg(test)]
+        let driven = match &start {
+            Some(Err(e)) => Err(io::Error::other(e.to_string())),
+            _ => child.drive(thread, root_id, budget, self.watch),
+        };
         #[cfg(not(test))]
         let driven = child.drive(thread, root_id, budget);
         if let Err(e) = driven {
@@ -405,11 +486,29 @@ impl<'a> Image<'a> {
                 status.as_ref().and_then(ExitStatus::code), child.stdout.done, child.stderr.done,
                 child.job.active());
         }
-        Ok(Capture {
-            status,
-            stdout: child.stdout.bytes,
-            stderr: child.stderr.bytes,
-            issues,
+        #[cfg(test)]
+        let matrix_stock = if matrix_stock {
+            match (start, status.as_ref().and_then(ExitStatus::code), child.job.active()) {
+                (Some(Ok((birth_filetime, image))), Some(exit), Ok(active))
+                    if issues.is_empty() && child.stdout.done && child.stderr.done && active == 0 =>
+                    Some(MatrixStockWitness {
+                        pid: root_id, birth_filetime, image, exit,
+                        stdout_eof: child.stdout.done, stderr_eof: child.stderr.done, active,
+                    }),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Ok(OwnedCapture {
+            #[cfg(test)]
+            matrix_stock,
+            capture: Capture {
+                status,
+                stdout: child.stdout.bytes,
+                stderr: child.stderr.bytes,
+                issues,
+            },
         })
     }
 }

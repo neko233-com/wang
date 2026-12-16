@@ -59,3 +59,36 @@ A bad case does not replay the other cases or hide first-attempt failure.
 Carry prior passes only with independently proven unchanged frozen role,
 declared runtime inputs and case command/oracle, never as newly executed
 evidence. The matrix does not initiate a new full regression.
+
+## Opt-in stock-bound case (plan schema 2)
+
+A version-2 plan may add just the reviewed exact integration selector
+'stock_matrix_zero_deadline_owns_exact_cli_before_execution' from role
+'typed_source_deadline' with mode 'stock-exact'. Keep its full exact name
+as the sole entry in names; it is never a prefix or shell command. Run
+with an explicit '-HeavySlots 1' reservation (the coordinator accounts
+for any concurrent compiler or other heavy group independently). Pure
+version-1 plans still use the original exact/subgroup roles and charge no
+stock slot. The stock mode does not admit previous deadline fixtures or
+allow changing the child command.
+
+The frozen ordinary receipt must contain the real normal, non-test Wang
+artifact and the stock-bound integration role. The integration's direct
+Cargo dependency file must give exactly the same CARGO_BIN_EXE_wang
+absolute path. The launcher holds that **live bound path**, its frozen
+copy, the original and frozen direct stock dependency files, and the
+artifact events for the whole matrix. An optional build must not target
+any of those live paths. No PATH search, alternate stock binary, arbitrary
+child environment, or fallback is used.
+
+The stock fixture starts one pinned CLI by the dedicated Windows
+Job-at-creation path in isolated scratch. Its own inner kernel Job has an
+active-process limit of one. Before resuming, the fixture checks the
+original process handle for the expected loaded image, original PID,
+creation time, and sole private Job membership. The receipt is written only
+after actual exit, dual EOF, natural zero active members, and the expected
+CLI bytes. The enclosing matrix also verifies its own harness Job and the
+receipt's exact stock image and child lifetime. It never infers children
+from Windows cumulative counts. Only one genuine stock execution is
+authorized by this selector; a normal standalone test uses the same capped
+path but does not publish a matrix receipt.

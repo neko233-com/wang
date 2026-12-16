@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$PlanSha256,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateRange(1, 4)][int]$Parallel = 4,
+    [ValidateRange(0, 2)][int]$HeavySlots = 0,
     [switch]$Execute
 )
 Set-StrictMode -Version Latest
@@ -21,12 +22,13 @@ function RecordValue($Object, [string]$Key) {
     return $null
 }
 function IsHash($Value) { $Value -is [string] -and $Value -cmatch '\A[0-9A-F]{64}\z' }
+function IsJsonInteger($Value) { $Value -is [int] -or $Value -is [long] }
 function IsName($Value) {
     $Value -is [string] -and $Value.Length -le 360 -and $Value -cmatch '\A[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*\z'
 }
 function CheckMatrixPlan($Spec) {
     ExactKeys $Spec @('schema','source','tree','compile_bank','compile_sha256','runtime_inputs','cases') 'plan'
-    Need ($Spec.schema -ceq 'wang-windows-focused-matrix/1' -and
+    Need ($Spec.schema -cin @('wang-windows-focused-matrix/1','wang-windows-focused-matrix/2') -and
           $Spec.source -cmatch '\A[a-f0-9]{40}\z' -and $Spec.tree -cmatch '\A[a-f0-9]{40}\z' -and
           $Spec.compile_bank -is [string] -and (IsHash $Spec.compile_sha256)) 'Wrong candidate or compile receipt pin'
     Need ($Spec.runtime_inputs -is [Collections.IDictionary] -and $Spec.runtime_inputs.Count -le 64) 'Wrong runtime input owners'
@@ -44,7 +46,11 @@ function CheckMatrixPlan($Spec) {
               $c.role -cne 'wang' -and $c.selection -is [string] -and $c.names -is [array] -and $c.names.Count -in (1..8) -and
               ($c.budget_ms -is [int] -or $c.budget_ms -is [long]) -and
               $c.budget_ms -ge 10000 -and $c.budget_ms -le 45000) 'Invalid case identity, role or budget'
-        if ($c.mode -ceq 'exact') {
+        if ($c.mode -ceq 'stock-exact') {
+            $identity='stock_matrix_zero_deadline_owns_exact_cli_before_execution'
+            Need ($Spec.schema -ceq 'wang-windows-focused-matrix/2' -and $c.role -ceq 'typed_source_deadline' -and
+                  $c.selection -ceq $identity -and $c.names.Count -eq 1 -and $c.names[0] -ceq $identity) 'Stock admission allows only the single reviewed exact selector'
+        } elseif ($c.mode -ceq 'exact') {
             Need ($c.names.Count -eq 1 -and $c.names[0] -ceq $c.selection) 'Exact case must name one identical test'
         } elseif ($c.mode -ceq 'subgroup') {
             Need ($c.selection.Length -le 360 -and $c.selection -cmatch '\A[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*(?:::)?\z') 'Invalid subgroup prefix'
@@ -122,6 +128,62 @@ function AssertLibtest([byte[]]$Out, [byte[]]$Err, [string[]]$Names) {
     }
     Need ($actual.SetEquals($Names)) 'Did not run the exact approved libtest names'
 }
+function ReadStockRole($Compile, $Spec, $Harness, $ExactSelectorDependency) {
+    $stock = RecordValue $Compile.products 'wang'
+    Need ($null -ne $stock -and $stock.test_profile -eq $false -and $stock.fresh -eq $false) 'Missing exact ordinary measured stock role'
+    foreach ($edge in 'crates/wang-cli/tests/typed_source_deadline.rs','crates/wang-cli/src/native_test/windows_job.rs') {
+        Need ($Harness.dep_edges -ccontains $edge) 'Stock harness lacks the approved at-creation source closure'
+    }
+    $bound = CanonicalArtifactPath $stock.bound_path
+    Need ((CanonicalArtifactPath $stock.exe.path) -ceq $bound -and
+          (CanonicalArtifactPath $Harness.stock_binding) -ceq $bound) 'Stock role and integration do not bind the same canonical executable'
+    $text = $utf8.GetString($ExactSelectorDependency.Bytes)
+    $entries = [regex]::Matches($text, '(?m)^# env-dep:CARGO_BIN_EXE_wang=([^\r\n]+)\r?$')
+    Need ($entries.Count -eq 1) 'Expected exactly one real Cargo stock binding env-dep'
+    $escaped = $entries[0].Groups[1].Value
+    Need (!$escaped.Replace('\\', '').Contains('\')) 'Invalid escaped stock binding in direct dependency file'
+    Need ((CanonicalArtifactPath ($escaped.Replace('\\', '\'))) -ceq $bound) 'Direct test dependency did not bind the live stock executable'
+
+    $frozen=PinFile (Join-Path $Spec.compile_bank 'wang.exe') $stock.exe.sha256
+    $live=PinFile $bound $stock.exe.sha256
+    $frozenDep=PinFile (Join-Path $Spec.compile_bank 'wang.d') $stock.dependency.sha256
+    $liveDep=PinFile (CanonicalArtifactPath $stock.dependency.path) $stock.dependency.sha256
+    $event=ReadHeldJson (PinFile (Join-Path $Spec.compile_bank 'wang.artifact.json') $stock.artifact_sha256 -ReadBytes)
+    Need ($live.Length -eq $stock.exe.bytes -and $frozen.Length -eq $live.Length -and
+          $liveDep.Length -eq $stock.dependency.bytes -and $frozenDep.Length -eq $liveDep.Length -and
+          $event.reason -ceq 'compiler-artifact' -and $event.target.name -ceq 'wang' -and
+          ($event.target.kind -join '|') -ceq 'bin' -and $event.profile.test -eq $false -and $event.fresh -eq $false -and
+          @($event.features).Count -eq 0 -and (CanonicalArtifactPath $event.executable) -ceq $bound) 'Stock files or authenticated ordinary artifact event do not agree'
+    return [pscustomobject]@{Image=$live; Frozen=$frozen; Dependency=$liveDep; EventSha=$stock.artifact_sha256}
+}
+function ReadStockWitness($Case, $ParentExitUtc) {
+    $path = Join-Path $Case.SI.WorkingDirectory 'stock-child.json'
+    PlainDirectory $Case.SI.WorkingDirectory
+    $f = Get-Item -LiteralPath $path -Force
+    Need ($f -is [IO.FileInfo] -and !($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Missing ordinary stock child witness'
+    $h = [IO.File]::Open($path,'Open','Read','Read')
+    try {
+        Need ($h.Length -gt 0 -and $h.Length -le 8192) 'Stock child witness exceeds its byte envelope'
+        $bytes = [byte[]]::new([int]$h.Length); $h.ReadExactly($bytes)
+    } finally { $h.Dispose() }
+    $j = ReadHeldJson ([pscustomobject]@{Bytes=$bytes})
+    ExactKeys $j @('schema','pid','birth_filetime','image','exit','before_execution','active_process_limit',
+        'stdout_eof','stderr_eof','active_final','forced','stdout_sha256','stderr_sha256') 'stock child witness'
+    Need ($j.schema -ceq 'wang-focused-matrix-stock-child/1' -and (IsJsonInteger $j.pid) -and
+          $j.pid -gt 0 -and $j.pid -ne $Case.Process.Id -and (IsJsonInteger $j.birth_filetime) -and
+          (CanonicalArtifactPath $j.image) -ceq $Case.Role.Stock.Image.Path -and
+          (IsJsonInteger $j.exit) -and $j.exit -eq 0 -and $j.before_execution -is [bool] -and $j.before_execution -and
+          (IsJsonInteger $j.active_process_limit) -and $j.active_process_limit -eq 1 -and
+          $j.stdout_eof -is [bool] -and $j.stdout_eof -and $j.stderr_eof -is [bool] -and $j.stderr_eof -and
+          (IsJsonInteger $j.active_final) -and $j.active_final -eq 0 -and $j.forced -is [bool] -and !$j.forced -and
+          $j.stdout_sha256 -ceq (HashBytes ([byte[]]@(48,10))) -and $j.stderr_sha256 -ceq (HashBytes ([byte[]]::new(0)))) 'Wrong actual stock child identity, output or natural owned retirement'
+    $culture=[Globalization.CultureInfo]::InvariantCulture
+    Need ($j.birth_filetime -ge [DateTimeOffset]::Parse($Case.ResumeRequested,$culture).UtcDateTime.ToFileTimeUtc() -and
+          $j.birth_filetime -lt [DateTimeOffset]::Parse($ParentExitUtc,$culture).UtcDateTime.ToFileTimeUtc()) 'Stock child birth is outside parent execution'
+    return [ordered]@{witness_sha256=(HashBytes $bytes);bound_stock_sha256=$Case.Role.Stock.Image.Sha256;stock_direct_dependency_sha256=$Case.Role.Stock.Dependency.Sha256;
+        stock_artifact_event_sha256=$Case.Role.Stock.EventSha;owned_child_count=1;child=$j}
+}
+
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') { throw 'Windows x64 is required' }
 Import-Module (Join-Path $PSScriptRoot 'lib/windows-job-evidence.psm1')
 $held = [Collections.Generic.List[object]]::new()
@@ -134,6 +196,8 @@ function PinFile([string]$Path, [string]$Sha, [switch]$ReadBytes) {
 try {
     $spec = ReadHeldJson (PinFile $Plan $PlanSha256 -ReadBytes)
     CheckMatrixPlan $spec
+    $heavy=@($spec.cases | Where-Object {$_.mode -ceq 'stock-exact'}).Count
+    Need ($heavy -le $HeavySlots) 'No reserved heavy slot for the selected stock case'
     PlainDirectory $spec.compile_bank
     $compile = ReadHeldJson (PinFile (Join-Path $spec.compile_bank 'receipt.json') $spec.compile_sha256 -ReadBytes)
     Need ($compile.schema -cmatch '\A(?:stock-)?w[0-9]+-[a-z0-9-]+-no-run/1\z' -and
@@ -163,20 +227,25 @@ try {
             $selected = @($roster | Where-Object { $_.StartsWith($case.selection, [StringComparison]::Ordinal) })
             Need ($selected.Count -eq $case.names.Count) 'Subgroup does not bind the full approved exact-name roster'
         }
+        $stockCase=$case.mode -ceq 'stock-exact'
+        $r = RecordValue $compile.products $case.role
+        $binding=RecordValue $r 'stock_binding'
+        Need (($stockCase -and $binding -is [string]) -or (!$stockCase -and $null -eq $binding)) 'Wrong stock mode for the exact frozen role'
         if ($roles.ContainsKey($case.role)) { continue }
 
-        $r = RecordValue $compile.products $case.role
         Need ($null -ne $r -and $r.test_profile -eq $true -and $r.role_kind -cin @('test','lib') -and
-              $null -eq (RecordValue $r 'stock_binding') -and $r.fresh -eq $false -and
+              $r.fresh -eq $false -and
               $r.exe.unit -ceq $case.role -and $r.dependency.unit -ceq $case.role) 'Expected a newly measured ordinary libtest role'
         $exe = PinFile (Join-Path $spec.compile_bank ($case.role + '.exe')) $r.exe.sha256
-        $dependency = PinFile (Join-Path $spec.compile_bank ($case.role + '.d')) $r.dependency.sha256
+        $dependency = PinFile (Join-Path $spec.compile_bank ($case.role + '.d')) $r.dependency.sha256 -ReadBytes:$stockCase
         $event = ReadHeldJson (PinFile (Join-Path $spec.compile_bank ($case.role + '.artifact.json')) $r.artifact_sha256 -ReadBytes)
         Need ($exe.Length -eq $r.exe.bytes -and $dependency.Length -eq $r.dependency.bytes -and
               $event.reason -ceq 'compiler-artifact' -and $event.target.name -ceq $case.role -and
               ($event.target.kind -join '|') -ceq $r.role_kind -and $event.profile.test -eq $true -and
               (CanonicalArtifactPath $event.executable) -ceq (CanonicalArtifactPath $r.exe.path) -and $event.fresh -eq $false) 'Frozen actual role, direct dependency and event do not agree'
-        $roles.Add($case.role, [pscustomobject]@{Image=$exe; Dependency=$dependency; EventSha=$r.artifact_sha256})
+        $stockBinding=$null
+        if ($stockCase) { $stockBinding=ReadStockRole $compile $spec $r $dependency }
+        $roles.Add($case.role, [pscustomobject]@{Image=$exe; Dependency=$dependency; EventSha=$r.artifact_sha256; Stock=$stockBinding})
     }
     if (!$Execute) {
         "Focused matrix inputs passed for $($spec.source); no tests launched."
@@ -225,6 +294,7 @@ try {
         $si.Environment['SYSTEMDRIVE']=[IO.Path]::GetPathRoot($win).TrimEnd('\')
         $si.Environment['PATH']=''
         foreach ($key in @('TEMP','TMP','HOME','USERPROFILE','LOCALAPPDATA','APPDATA')) { $si.Environment[$key]=$local }
+        if ($null -ne $role.Stock) { $si.Environment['WANG_FOCUSED_MATRIX_STOCK_RECEIPT_DIR']=$local }
         return [pscustomobject]@{
             Spec=$Case; Dir=$dir; Role=$role; SI=$si; Argv=$argv; Job=$null; Process=$null; BeforeExecution=$false
             Birth=$null; Out=$null; Err=$null; OutTask=$null; ErrTask=$null; ResumeRequested=$null; Resume=$null
@@ -277,7 +347,7 @@ try {
             $errEOF=$null -ne $c.Err -and $null -ne $c.ErrTask -and $c.Err.Eof -and $c.ErrTask.IsCompletedSuccessfully
             $natural=$c.BeforeExecution -and $null -ne $c.Resume -and !$forced -and $reaped -and
                      $outEOF -and $errEOF -and $active -eq 0 -and !$c.StopError
-            $outSHA=$null; $errSHA=$null; $job=$null
+            $outSHA=$null; $errSHA=$null; $job=$null; $stockChild=$null
             if ($null -ne $outBytes) { NewBytes (Join-Path $c.Dir 'stdout.raw') $outBytes; $outSHA=HashBytes $outBytes }
             if ($null -ne $errBytes) { NewBytes (Join-Path $c.Dir 'stderr.raw') $errBytes; $errSHA=HashBytes $errBytes }
             if ($natural) {
@@ -294,6 +364,7 @@ try {
                 try {
                     Need ($natural -and $exit -eq 0) 'App failed or Job/EOF did not retire naturally'
                     AssertLibtest $outBytes $errBytes $c.Spec.names
+                    if ($null -ne $c.Role.Stock) { $stockChild=ReadStockWitness $c $osExit }
                 } catch { $c.Failure=$_.Exception.Message }
             }
             $row=[ordered]@{
@@ -303,7 +374,7 @@ try {
                 resumed_utc=$c.Resume; resumed_elapsed_ms=$c.ResumeMs; actual_exit_utc=$osExit; actual_exit=$exit
                 budget_ms=$c.Spec.budget_ms; observed_elapsed_ms=$rootClock.ElapsedMilliseconds; stdout_eof=$outEOF; stderr_eof=$errEOF
                 stdout_sha256=$outSHA; stderr_sha256=$errSHA; reaped=$reaped; active=$active; forced=$forced; natural=$natural
-                stop_error=$c.StopError; failure=$c.Failure; passed=$natural -and !$c.Failure; job=$job
+                stop_error=$c.StopError; failure=$c.Failure; passed=$natural -and !$c.Failure; job=$job; stock_child=$stockChild
             }
             NewJson (Join-Path $c.Dir 'receipt.json') $row
             $results.Add($row)
@@ -398,7 +469,7 @@ try {
     NewJson (Join-Path $OutputDirectory 'matrix.json') ([ordered]@{
         schema='wang-windows-focused-results/1'; source=$spec.source; tree=$spec.tree; plan_sha256=$PlanSha256
         compile_sha256=$spec.compile_sha256; compile_job_sha256=$compile.job_sha256; planned=$spec.cases.Count
-        max_parallel=$Parallel; waves=@($waves | ForEach-Object {$_}); results=@($results | ForEach-Object {$_}); fatal=$fatal
+        max_parallel=$Parallel; reserved_heavy_slots=$HeavySlots; stock_cases=$heavy; waves=@($waves | ForEach-Object {$_}); results=@($results | ForEach-Object {$_}); fatal=$fatal
         no_compiler_started_by_controller=$true; no_implicit_test_discovery=$true
     })
     Need (!$fatal -and $failed.Count -eq 0 -and $results.Count -eq $spec.cases.Count) 'Focused matrix did not pass every approved case; receipts preserved'
