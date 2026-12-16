@@ -17,6 +17,34 @@ The first line reports the target and included/checked module count. Each row ha
 
 Module inspection does **not** require a list of functions, globals, or symbols. For optional diagnostics only, rebuild with `WANG_RETENTION_DETAILS=1` and query an exact function key such as `--why m0::main`. Without those tables this query reports a diagnostic; the tool does not infer a function decision from module inclusion. Old reports without module states derive them from `excluded`; legacy function-only reports keep their existing view.
 
+## Checked-source impact query
+
+`--affected mN` answers which checked modules import a given changed module,
+directly or transitively. It is exclusive with `--why`, `--list`, and `--imports`.
+It works with the normal and bounded Windows entries and does not require
+`WANG_RETENTION_DETAILS`.
+
+```powershell
+wang run tools/retention -- --affected m4 tools/retention/examples/impact.pack.json
+wang run tools/retention/src/windows.wang -- --affected m4 tools/retention/examples/impact.pack.json
+wang test tools/retention/tests/impact.test.wang
+```
+
+The source-only example is a synthetic manifest, not a build receipt. Its
+expected order is `m4` (0), `m2` and `m10` (1), `m0` (2), and `m12` (3);
+`m90` is disconnected. Both commands are intended to emit a single
+`wang-retention-impact/1` JSON object with `changed` and `affected` fields.
+Each impacted row carries the build-local `module`, display-only `file`,
+`excluded` flag and minimum `hops`. Included and excluded modules both
+participate, cycles terminate, and equal-hop rows are sorted by numeric ID.
+
+The graph budget is 4,096 modules and 65,536 direct import edges. Duplicate
+IDs and edges, dangling imports, invalid used graph fields, and unknown module
+keys fail without a partial report. The mode describes only the checked
+**source graph**; it is not actual cache invalidation, runtime reachability,
+file authentication or permission evidence. It opens no files named in the
+manifest. Source fixtures are pending the consolidated Windows campaign.
+
 ## Bounded Windows input
 
 For an explicit Win64 source-VM read, use:

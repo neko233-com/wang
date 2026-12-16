@@ -144,6 +144,18 @@ impl CatalogRoot {
         page.read_asset_at(id, relative, dst, source)
     }
 
+    /// Resolve only the selected persisted page, retaining exact root/page binding.
+    pub(in crate::project_shards) fn single_shard_asset_range<F>(
+        &self, id: AssetId, relative: u64, length: u64, page_scratch: &mut [u8], fetch_page: F,
+    ) -> io::Result<Option<(usize, u64)>>
+    where
+        F: FnOnce(&[u8; 32], &mut [u8]) -> io::Result<usize>,
+    {
+        let entry = self.entry_for(id)?;
+        let page = self.fetch_entry(entry, page_scratch, fetch_page)?;
+        page.single_shard_range(id, relative, length)
+    }
+
     /// Like the uncached read, but reuses one decoded metadata page across
     /// visits and across roots pinning that exact page for the same namespace
     /// and ID interval. The fetcher and scratch are untouched on a hit.
@@ -405,6 +417,32 @@ mod tests {
         root.read_asset_at_cached(B, 0, &mut out, &mut cache, &mut scratch,
             |_, _| panic!("bad candidates must preserve the incumbent"), &mut shards).unwrap();
         assert_eq!(out, *b"TBok");
+    }
+
+    #[test]
+    fn single_shard_stream_selection_uses_pinned_page_and_checked_virtual_offset() {
+        let page = crate::project_shards::catalog::encode_pack_catalog(NS, HI, 42, 10,
+            [(B, HI, 4), (C, HI + 4, 6)].into_iter()).unwrap();
+        let pin = digest(&page);
+        let wire = root_bytes(&[(A, A, [9; 32]), (B, C, pin)]);
+        let root = CatalogRoot::open(NS, digest(&wire), &wire).unwrap();
+        let mut scratch = [0; 256];
+        let fetched = |selected: &[u8; 32], dst: &mut [u8]| {
+            assert_eq!(*selected, pin);
+            from_bytes(&page, dst)
+        };
+        assert_eq!(root.single_shard_asset_range(C, 1, 3, &mut scratch, fetched).unwrap(), Some((42, 5)));
+        assert_eq!(root.single_shard_asset_range(C, 6, 0, &mut scratch, fetched).unwrap(), None);
+        assert!(root.single_shard_asset_range(C, 5, 2, &mut scratch, fetched).is_err());
+        assert_eq!(root.single_shard_asset_range(GAP, 0, 1, &mut scratch, fetched).unwrap_err().kind(),
+            io::ErrorKind::NotFound);
+
+        let multiple = page_bytes(NS, HI, 42, &[B, C]);
+        let multiple_pin = digest(&multiple);
+        let multi_wire = root_bytes(&[(B, C, multiple_pin)]);
+        let multi = CatalogRoot::open(NS, digest(&multi_wire), &multi_wire).unwrap();
+        assert!(multi.single_shard_asset_range(B, 0, 4, &mut scratch,
+            |_, dst| from_bytes(&multiple, dst)).is_err());
     }
 
     #[test]

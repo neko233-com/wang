@@ -7,6 +7,9 @@
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod local;
 
+mod change;
+pub use change::{ResourceAssetChange, ResourceAssetChanges, ResourceAssetState};
+
 mod partition;
 pub use partition::{
     encode_resource_partition_index, EncodedResourcePartitionIndex, ResourcePartition,
@@ -205,6 +208,13 @@ where
 fn validate_pack(namespace: &str, groups: &[PackGroup<'_>], prior: Option<&PackDescriptor>)
     -> io::Result<Vec<u64>>
 {
+    validate_pack_with_total(namespace, groups, prior).map(|(lengths, _)| lengths)
+}
+
+/// Return the same checked shard lengths and aggregate used for pack admission.
+fn validate_pack_with_total(namespace: &str, groups: &[PackGroup<'_>], prior: Option<&PackDescriptor>)
+    -> io::Result<(Vec<u64>, u64)>
+{
     if !crate::hot_schema::valid_id(namespace) || namespace.len() > usize::from(u8::MAX)
         || prior.is_some_and(|old| old.namespace != namespace) || groups.len() > MAX_PACK_GROUPS
     {
@@ -233,7 +243,7 @@ fn validate_pack(namespace: &str, groups: &[PackGroup<'_>], prior: Option<&PackD
         total = total.checked_add(len).ok_or_else(|| invalid("pack length overflows u64"))?;
         lengths.push(len);
     }
-    Ok(lengths)
+    Ok((lengths, total))
 }
 
 fn transfer(

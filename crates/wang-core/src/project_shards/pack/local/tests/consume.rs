@@ -520,3 +520,95 @@ fn publish_one_pinned_partition_revision_without_replacing_parent_or_incumbent()
     assert_eq!(installed.bytes(), parent.bytes());
     assert_eq!(installed.index().rows(), &[old, sibling]);
 }
+
+#[test]
+#[ignore = "requires a separately provisioned empty local Win64 runner directory"]
+fn partition_selection_rejects_stale_and_invalid_without_replacing_incumbent() {
+    use crate::project_shards::pack::{encode_resource_partition_index, ResourcePartition};
+    use crate::project_shards::pack::local::{LocalPartitionSelection, LocalPartitionSelectionVersion};
+    use std::io::Read;
+
+    let fixture = Fixture::open_with("WANG_TEST_RESOURCE_PARTITION_SELECTION_DIR");
+    let (old, next, bad, sibling_key, new_payload) = {
+        let mut writer = LocalPackStore::open(&fixture.root).unwrap();
+        let mut child = |group, asset, bytes: &[u8]| {
+            let fingerprint = [fp(asset, bytes)];
+            let pack = writer.prepare(NS, &[PackGroup { id: group, assets: &fingerprint }],
+                None, |_, _| Ok(Cursor::new(bytes))).unwrap();
+            fixture.remember_snapshot(&pack);
+            let receipt = writer.write_reuse_receipt(&pack.descriptor).unwrap();
+            fixture.remember_receipt(&receipt);
+            let payload = pack.descriptor.objects().next().unwrap();
+            (ResourcePartition { id: group, first: asset, last: asset,
+                receipt_sha256: receipt.sha256, root_sha256: pack.descriptor.root().digest() },
+                receipt.key, payload)
+        };
+        let (old, _, _) = child(LEFT, A, b"first");
+        let (next, _, new_payload) = child(LEFT, A, b"first!");
+        let (sibling, sibling_key, _) = child(RIGHT, B, b"peer");
+        let mut install = |rows: &[ResourcePartition]| {
+            let index = encode_resource_partition_index(NS, rows).unwrap();
+            let leaf = writer.files.metadata(index.bytes(), index.sha256(), "parts").unwrap();
+            fixture.remember_verified(fixture.root.join(CATALOG).join(leaf), index.sha256(),
+                index.bytes().len() as u64);
+            index.sha256()
+        };
+        (install(&[old, sibling]), install(&[next, sibling]), install(&[next, ResourcePartition {
+            receipt_sha256: [0x77; 32], ..sibling
+        }]), sibling_key, new_payload)
+    };
+    let before = fixture.inventory();
+    assert!(before.1 <= 4096);
+    let mut reader = LocalPartitionSelection::open(&fixture.root, NS, old).unwrap();
+    let initial = LocalPartitionSelectionVersion { generation: 0, index_sha256: old };
+    let read = |reader: &LocalPartitionSelection, expected: &[u8]| {
+        let range = reader.read_asset_range(A, 0, expected.len(), 6).unwrap();
+        assert_eq!(range.bytes.as_slice(), expected);
+    };
+    let check_old = |reader: &LocalPartitionSelection| {
+        assert_eq!(reader.version(), initial);
+        read(reader, b"first");
+    };
+    check_old(&reader);
+    let mut old_stream = reader.open_asset_stream(initial, A, 1, 4, 5).unwrap();
+    assert_eq!(old_stream.verified_shard_bytes(), 5);
+    assert!(reader.select_revision(LocalPartitionSelectionVersion { generation: 1, ..initial },
+        LEFT, next).is_err());
+    assert!(reader.select_revision(LocalPartitionSelectionVersion { index_sha256: next, ..initial },
+        LEFT, next).is_err());
+    assert!(reader.select_revision(initial, LEFT, [0x71; 32]).is_err());
+    assert!(reader.select_revision(initial, LEFT, bad).is_err());
+    check_old(&reader);
+
+    let sibling_guard = file_options(0).read(true).open(fixture.root.join(sibling_key)).unwrap();
+    let payload_guard = file_options(0).read(true).open(fixture.root.join(new_payload.key())).unwrap();
+    let writer_guard = LocalPackStore::open(&fixture.root).unwrap();
+    let selected = reader.select_revision(initial, LEFT, next).unwrap();
+    assert_eq!(selected, LocalPartitionSelectionVersion { generation: 1, index_sha256: next });
+    let stale = reader.open_asset_stream(initial, A, 0, 6, 6).err().unwrap();
+    assert_eq!(stale.to_string(), "stale local partition selection generation or pin");
+    let budget = reader.open_asset_stream(selected, A, 0, 6, 5).err().unwrap();
+    assert_eq!(budget.to_string(), "selected resource shard exceeds verification budget");
+    drop(payload_guard);
+    let mut next_stream = reader.open_asset_stream(selected, A, 0, 6, 6).unwrap();
+    assert_eq!(next_stream.verified_shard_bytes(), 6);
+    let mut old_bytes = [0; 4];
+    old_stream.read_exact(&mut old_bytes).unwrap();
+    assert_eq!(&old_bytes, b"irst");
+    assert_eq!(old_stream.remaining(), 0);
+    let mut next_bytes = [0; 6];
+    next_stream.read_exact(&mut next_bytes[..2]).unwrap();
+    next_stream.read_exact(&mut next_bytes[2..]).unwrap();
+    assert_eq!(&next_bytes, b"first!");
+    assert_eq!(reader.version(), selected);
+    drop(next_stream);
+    drop(old_stream);
+    drop(writer_guard);
+    drop(sibling_guard);
+    read(&reader, b"first!");
+    assert!(reader.select_revision(initial, LEFT, old).is_err());
+    assert_eq!(reader.version(), selected);
+    read(&reader, b"first!");
+    read(&LocalPartitionSelection::open(&fixture.root, NS, old).unwrap(), b"first");
+    assert_eq!(fixture.inventory(), before);
+}

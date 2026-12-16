@@ -19,6 +19,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
 };
 
+pub use read::stream::LocalResourceAssetStream;
+
 const WRITER: &str = "writer.lock";
 const SHARDS: &str = "shards";
 const CATALOG: &str = "catalog";
@@ -82,6 +84,10 @@ impl HeldDir {
             .open(&path)?;
         let id = identify(&file, true)?;
         Ok(Self { path, file, id })
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { path: self.path.clone(), file: self.file.try_clone()?, id: self.id })
     }
 
     fn check(&self) -> io::Result<()> {
@@ -365,14 +371,14 @@ pub use partition_index::{
     enroll_local_resource_partition_index, open_local_resource_partition_index,
     prepare_local_resource_partition_candidate, publish_local_resource_partition_revision,
     publish_local_resource_partition_revision_from_file,
-    LocalPartitionIndex, ResourcePartitionEnrollment,
+    LocalPartitionIndex, LocalPartitionSelection, LocalPartitionSelectionVersion, ResourcePartitionEnrollment,
     MAX_RESOURCE_PARTITION_PLAN_BYTES,
 };
 
 mod product;
 pub use product::{
-    prepare_local_resource_pack, prepare_local_resource_pack_with_max_shard_bytes,
-    prepare_local_resource_partition_update, ResourcePackResult, ResourcePartitionUpdate,
+    prepare_local_resource_pack, prepare_local_resource_pack_with_limits, prepare_local_resource_pack_with_max_shard_bytes,
+    prepare_local_resource_partition_update, ResourcePackLimits, ResourcePackResult, ResourcePartitionUpdate,
     MAX_RESOURCE_PLAN_BYTES,
 };
 

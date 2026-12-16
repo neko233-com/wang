@@ -7264,11 +7264,16 @@ fn build_bin_impl_symbols(
     let ta = std::time::Instant::now();
     let create_output = || fs::create_dir_all(&dir)
         .map_err(|e| AotError::config(format!("cannot create {}: {}", dir.display(), e)));
-    if origin.is_none() && !symbols.enabled() { create_output()?; }
     let mut compiler = AotCompiler::with_source_symbols(
         build, plugins, target, Vec::new(), fast_compile, packages, origin, symbols,
     ).map_err(AotError::unsupported)?;
-    if origin.is_some() { create_output()?; }
+    // Carry forward the in-tree lane chosen by the compiler. Do not consult
+    // the hosted override again after codegen or change linkers on failure.
+    let self_link_win64 = compiler.self_link_win64;
+    if symbols.enabled() && !self_link_win64 {
+        return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
+    }
+    if origin.is_some() || !self_link_win64 { create_output()?; }
     let retained_by = std::mem::take(&mut compiler.retained_by);
     let excluded_modules = compiler.pruned_modules.iter().map(|(&k, v)| (k, v.clone())).collect();
     let requested_pruning = compiler.pruned_names.iter().cloned()
@@ -7287,7 +7292,6 @@ fn build_bin_impl_symbols(
             return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
         }
         labels.verify(&object).map_err(AotError::unsupported)?;
-        create_output()?;
     }
     if timing {
         if hit { eprintln!("[timing] codegen=skipped (native object cache hit)"); }
@@ -7300,6 +7304,18 @@ fn build_bin_impl_symbols(
         format!("{}.o", stem)
     };
     let obj_path = dir.join(obj_name);
+    let prepared = if self_link_win64 && origin.is_none() {
+        let start = std::time::Instant::now();
+        let prepared = linker::prepare_ordinary_pe(&object, &obj_path, subsystem)?;
+        if timing { eprintln!("[timing] prepare-pe={:?}", start.elapsed()); }
+        // The ordinary PE is complete before either destination is touched.
+        // File I/O failures during direct output are separate; the stock CLI
+        // retains its existing staged publication and rollback policy.
+        create_output()?;
+        Some(prepared)
+    } else {
+        None
+    };
     let tc = std::time::Instant::now();
     fs::write(&obj_path, &object)
         .map_err(|e| AotError::config(format!("cannot write {}: {}", obj_path.display(), e)))?;
@@ -7314,12 +7330,10 @@ fn build_bin_impl_symbols(
     let pe_runtime = if origin.is_some() {
         // Never re-select a hosted linker, even if the environment changes during codegen.
         linker::link_typed(&object, &exe_path)?
-    } else if symbols.enabled() {
-        // Admission staked the ordinary in-tree linker. Do not reselect a
-        // hosted compiler or runtime if an environment setting changes.
-        linker::self_link(&obj_path, &exe_path, &triple, subsystem)?
+    } else if let Some(prepared) = prepared {
+        linker::write_ordinary_pe(prepared, &exe_path)?
     } else {
-        link(
+        link_hosted(
             &obj_path, &exe_path, &dir, plugins, &triple, cross, host.is_some(),
             &thunks, None, subsystem,
         )?
@@ -7423,11 +7437,10 @@ fn build_selected_tests_impl(
     if entries.is_empty() {
         return Err(AotError::config("no eligible `@test` functions found"));
     }
-    fs::create_dir_all(out_dir)
-        .map_err(|e| AotError::config(format!("cannot create {}: {}", out_dir.display(), e)))?;
     let stem = sanitize_file(&build.name);
     let compiler = AotCompiler::new(build, false, None, entries, false)
         .map_err(AotError::unsupported)?;
+    let self_link_win64 = compiler.self_link_win64;
     let (object, thunks, _) = compiler.compile().map_err(AotError::unsupported)?;
     let triple = Triple::host();
     let obj_name = if triple.binary_format == BinaryFormat::Coff {
@@ -7436,6 +7449,11 @@ fn build_selected_tests_impl(
         format!("{stem}.o")
     };
     let obj_path = out_dir.join(obj_name);
+    let prepared = self_link_win64.then(|| {
+        linker::prepare_ordinary_pe(&object, &obj_path, WindowsSubsystem::Console)
+    }).transpose()?;
+    fs::create_dir_all(out_dir)
+        .map_err(|e| AotError::config(format!("cannot create {}: {}", out_dir.display(), e)))?;
     fs::write(&obj_path, object)
         .map_err(|e| AotError::config(format!("cannot write {}: {}", obj_path.display(), e)))?;
     let suffix = if triple.operating_system == OperatingSystem::Windows {
@@ -7444,18 +7462,14 @@ fn build_selected_tests_impl(
         ""
     };
     let exe_path = out_dir.join(format!("{stem}{suffix}"));
-    link(
-        &obj_path,
-        &exe_path,
-        out_dir,
-        false,
-        &triple,
-        false,
-        false,
-        &thunks,
-        runtime,
-        WindowsSubsystem::Console,
-    )?;
+    if let Some(prepared) = prepared {
+        linker::write_ordinary_pe(prepared, &exe_path)?;
+    } else {
+        link_hosted(
+            &obj_path, &exe_path, out_dir, false, &triple, false, false, &thunks, runtime,
+            WindowsSubsystem::Console,
+        )?;
+    }
     Ok(exe_path)
 }
 
@@ -7475,7 +7489,7 @@ fn sanitize_file(name: &str) -> String {
     }
 }
 
-fn link(
+fn link_hosted(
     obj: &Path,
     exe: &Path,
     dir: &Path,
@@ -7489,11 +7503,7 @@ fn link(
 ) -> Result<Option<PeRuntimeSections>, AotError> {
     let local_pe = !cross && is_win64_msvc(target);
     let subsystem = if local_pe { subsystem } else { WindowsSubsystem::Console };
-    let debug_cc = std::env::var("WANG_AOT_CC").is_ok();
-    let self_link_ok = !debug_cc && local_pe;
-    if self_link_ok {
-        return linker::self_link(obj, exe, target, subsystem);
-    }
+
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
     if !cross && !plugins && !appended_host && thunks.trim().is_empty() {
         if let Some((runtime, types)) = _test_runtime.and_then(|session| session.musl.objects(target)) {

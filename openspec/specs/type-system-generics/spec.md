@@ -289,9 +289,32 @@ A value struct MAY contain immutable [T; N] fields of int32, uint32, float32, ui
 
 其他普通函数签名仍保留擦除。显式类型实参、约束和通用递归实例化尚未实现。回归见 `specialized_generics.rs` 和 `examples/generics.wang`。
 
+### Requirement: Qualified slots for ordinary checked methods
+
+An unannotated ordinary synchronous method with a checked bare result slot
+on a concrete non-generic class without interface dispatch MUST bind one or
+two scalar slots by the owning declaration and their original ordinal.
+The existing single-slot direct scalar equality proof may likewise be used
+on this concrete receiver. The same class/method spelling in different
+modules or an opposed concrete tuple MUST NOT reuse the same instance.
+A bare result slot may not be supplied by a different slot, even when the
+inferred operands would coincidentally have the same type. A type parameter
+used with type arguments (for example `T<int32>`) MUST be rejected rather than
+silently resolved as a bare parameter. The existing `@Specialize` method
+contract still admits only one type parameter.
+
+This is a checked direct-call contract, not arbitrary generic receivers,
+interface dispatch, recursive methods, host ABI or value-layout support.
+
 ### Requirement: R10-any — 顶层 `any` 与显式下转 [partial]
 
 语言 SHALL 把 `any` 作为用户可写的顶层动态类型：
+
+#### Scenario: The outer runtime tag cannot restore a checked identity
+
+- **WHEN** an explicit cast or contextual assignment tries to recover an unproven contained nominal or ownership/view type or a function signature from an erased value or slot
+- **THEN** checking reports `E_ERASED_TYPE_IDENTITY` at the source operand rather than granting a type from the outer tag. Dedicated typed-channel and async-view rules keep their own diagnostics.
+- Direct class/interface recovery from `any` still requires runtime evidence of the exact declaration or implementation. Concrete typed flows, byte buffers and existing scalar-only compatibility paths are not changed by this rule; it does not introduce reified runtime type tags for general aggregates.
 
 #### Scenario: R10-any 场景
 - **Given** `let boxed: any = 42; let n = boxed as int;`，**When** 运行，**Then** `n == 42`。

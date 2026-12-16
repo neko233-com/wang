@@ -13,6 +13,7 @@ use crate::project_shards::{
 use std::{io::{self, Read, Seek, SeekFrom}, marker::PhantomData, path::{Path, PathBuf}};
 
 mod session;
+pub(super) mod stream;
 pub use session::{LocalResourceReadKind, LocalResourceReadSession, LocalResourceSessionRange};
 
 /// Largest single returned range. Verification I/O is separately budgeted.
@@ -58,10 +59,25 @@ pub fn read_local_resource_partition_range(
     let pin = super::product::exact_hex(index_sha256)?;
     let (id, offset, length, budget) = parse_range_arguments(asset, offset, length, max_verify_bytes)?;
     let (root, catalog, admitted) = open_held_local_partition_index(store, namespace, pin)?;
-    let index = admitted.index();
-    index.with_selected(id, |row| {
-        let child = LocalResourceReader::open_under(root, catalog, index.namespace(), row.receipt_sha256, Some((index, row)))?;
-        child.read_asset_range(id, offset, length, budget)
+    read_held_partition_range(root, catalog, admitted.index(), id, offset, length, budget)
+}
+
+pub(super) fn read_held_partition_range(
+    root: HeldDir, catalog: HeldDir, index: &ResourcePartitionIndex,
+    asset: AssetId, offset: u64, length: usize, max_verify_bytes: u64,
+) -> io::Result<VerifiedResourceRange> {
+    if length > MAX_LOCAL_RESOURCE_RANGE_BYTES || offset.checked_add(length as u64).is_none() {
+        return Err(invalid("invalid bounded resource output range"));
+    }
+    open_held_partition_child(root, catalog, index, asset)?
+        .read_asset_range(asset, offset, length, max_verify_bytes)
+}
+
+fn open_held_partition_child(
+    root: HeldDir, catalog: HeldDir, index: &ResourcePartitionIndex, asset: AssetId,
+) -> io::Result<LocalResourceReader> {
+    index.with_selected(asset, |row| {
+        LocalResourceReader::open_under(root, catalog, index.namespace(), row.receipt_sha256, Some((index, row)))
     })
 }
 

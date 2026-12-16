@@ -9,10 +9,16 @@ fn main() {
     record[2] = 255;
     record[3] = 0;
     let url = baseenc.base64url(false);
-    let segment = url.encode_window(record, 1, 2);
-    if (!segment.ok) { Panic(segment.code); }
-    let shelf = url.decode_limited(segment.text, 2);
+    // The scanner can deliver each shelf byte separately. Never feed the
+    // version or status bytes just to form a contiguous encoding quantum.
+    let encoder = url.encoder(2, 3);
+    let first = encoder.push(record, 1, 1);
+    let second = encoder.push(record, 2, 1);
+    let last = encoder.finish();
+    if (!first.ok || !second.ok || !last.ok) { Panic("cannot encode shelf id"); }
+    let segment = first.text + second.text + last.text;
+    let shelf = url.decode_limited(segment, 2);
     if (!shelf.ok || shelf.data.Len() != 2) { Panic("invalid shelf id"); }
-    Io.Println(segment.text);
+    Io.Println(segment);
     Io.Println(baseenc.base32(true).encode(shelf.data));
 }

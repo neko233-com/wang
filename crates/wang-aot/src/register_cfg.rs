@@ -107,12 +107,23 @@ impl CheckedLoops {
             }
         }
         if !loops.regions.is_empty() {
-            let signed = ScalarRegisterKind::Integer(Integer::Signed(IntTy::I64));
-            if graph.result() != signed
-                || graph.register_kinds().iter().any(|&kind| kind != signed && kind != ScalarRegisterKind::Bool)
-                || ops.iter().any(|op| matches!(op,
-                    Binary { operator: BinOp::Div | BinOp::Mod, .. }))
-            {
+            let wide = ScalarRegisterKind::Integer(Integer::Signed(IntTy::I64));
+            let narrow = ScalarRegisterKind::Integer(Integer::Signed(IntTy::I32));
+            let bool_kind = ScalarRegisterKind::Bool;
+            // Retain the existing signed64 lane and its checked loop-body
+            // callees. An Int32 result uses a smaller lane: no calls, no
+            // traps or integer conversions. A range retains its established
+            // signed64 induction registers; exact Int32 arithmetic is still
+            // normalized at each checked operation, not just on return.
+            let admitted = if graph.result() == wide {
+                graph.register_kinds().iter().all(|&kind| kind == wide || kind == bool_kind)
+            } else if graph.result() == narrow {
+                graph.register_kinds().iter().all(|&kind| kind == wide || kind == narrow || kind == bool_kind)
+                    && !ops.iter().any(|op| matches!(op, Call { .. } | CastInteger { .. }))
+            } else {
+                false
+            };
+            if !admitted || ops.iter().any(|op| matches!(op, Binary { operator: BinOp::Div | BinOp::Mod, .. })) {
                 return None;
             }
         }
@@ -1437,6 +1448,75 @@ mod tests {
     }
 
     const INTEGER_CASTS: &str = include_str!("../../../tests/fixtures/shared-native-scalar-casts.wang");
+
+    #[test]
+    fn native_scalar_int32_loops_execute_shared_graph_with_typed_wrapping() {
+        let source = r#"
+            fn fold_range(start: int64, end: int64, seed: int32, step: int32) -> int32 {
+                var score: int32 = seed;
+                for index in start..end { score = score + step; }
+                return score;
+            }
+            fn fold_while(count: int32, seed: int32, step: int32) -> int32 {
+                let zero: int32 = 0;
+                let one: int32 = 1;
+                var remaining: int32 = count;
+                var score: int32 = seed;
+                while (remaining > zero) {
+                    remaining = remaining - one;
+                    score = score + step;
+                }
+                return score;
+            }
+            fn used(n: int32) -> int32 { return n; }
+            fn declined(end: int64, seed: int32) -> int32 {
+                var score: int32 = seed;
+                for index in 0..end { score = used(score); }
+                return score;
+            }
+            fn main() {
+                Io.Println(fold_range(0, 2, 2147483646, 1));
+                Io.Println(fold_range(2, 0, 7, 1));
+                let seed: int32 = -2147483647;
+                let step: int32 = -1;
+                Io.Println(fold_while(2, seed, step));
+                Io.Println(fold_while(0, 6, step));
+                Io.Println(declined(1, 9));
+            }
+        "#;
+        let build = crate::tests::in_memory_build(source);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let cancel = compiler.runtime.imports.iter().find(|entry| entry.name == "wang_cancel_check")
+            .and_then(|entry| entry.bound).unwrap().as_u32();
+        let width = Integer::Signed(IntTy::I32);
+        for key in ["m0::fold_range", "m0::fold_while"] {
+            let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key]).unwrap();
+            let region = single_loop(&graph);
+            assert_eq!(region.cursor.is_some(), key == "m0::fold_range");
+            assert_eq!(graph.result(), ScalarRegisterKind::Integer(width));
+            assert!(graph.instructions().iter().any(|op| matches!(op,
+                ScalarRegisterOp::Binary { operator: BinOp::Add, width: Some(actual), .. }
+                    if *actual == width)));
+            let (func, count) = lower(&mut compiler, key);
+            assert_eq!(count, graph.instructions().len(), "entire checked graph is emitted");
+            let calls = func.layout.blocks().flat_map(|bb| direct_calls(&func, bb))
+                .map(|(_, target)| target).collect::<Vec<_>>();
+            assert_eq!(calls, [cancel], "only the body-entry cancellation check");
+            assert!(func.layout.blocks().flat_map(|bb| func.layout.block_insts(bb))
+                .any(|inst| func.dfg.insts[inst].opcode() == Opcode::Ireduce
+                    && func.dfg.value_type(func.dfg.inst_results(inst)[0]) == types::I32));
+        }
+        let declined = "m0::declined";
+        assert!(checked_scalar_register_graph(&build.program, &build.program.functions[declined])
+            .expect("the negative is checked and register-executable").instructions().iter()
+            .any(|op| matches!(op, ScalarRegisterOp::Call { .. })));
+        assert_eq!(lower(&mut compiler, declined).1, 0, "narrow CFG does not admit calls");
+
+        let mut vm = wang_core::Vm::new(wang_core::BufferHost::new());
+        vm.load(build.program.clone(), false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().out, "-2147483648\n7\n2147483647\n6\n9\n");
+    }
 
     #[test]
     fn scalar_integer_cast_native_branches_keep_the_written_narrow_width() {

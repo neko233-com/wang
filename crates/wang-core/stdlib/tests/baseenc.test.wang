@@ -263,6 +263,95 @@ fn decode_incremental_base_terminal_wire_is_strict() {
     failure(wrong.push(b"+/8", 0, 3), "invalid_character", 0);
 }
 
+fn encode_stream_vector(codec: baseenc.Codec, raw: bytes, expected: string) {
+    var at: int32 = 0;
+    while (at <= raw.Len()) {
+        let enc = codec.encoder(raw.Len(), expected.Len());
+        let first = enc.push(raw, 0, at);
+        let second = enc.push(raw, at, raw.Len() - at);
+        let end = enc.finish();
+        Assert(first.ok && second.ok && end.ok);
+        AssertEq(first.text + second.text + end.text, expected);
+        AssertEq(codec.encode(raw), expected);
+        AssertEq(enc.input_count(), raw.Len());
+        AssertEq(enc.output_count(), expected.Len());
+        AssertEq(enc.finish().text, "");
+        AssertEq(enc.push(raw, 0, 0).code, "finished");
+        at += 1;
+    }
+}
+
+@test
+fn encode_incremental_matches_known_quantums_for_all_alphabets() {
+    encode_stream_vector(baseenc.base64(true), b"fooba", "Zm9vYmE=");
+    encode_stream_vector(baseenc.base64(false), b"fooba", "Zm9vYmE");
+    encode_stream_vector(baseenc.base32(true), b"foobar", "MZXW6YTBOI======");
+    encode_stream_vector(baseenc.base32(false), b"foobar", "MZXW6YTBOI");
+    encode_stream_vector(baseenc.base32hex(true), b"foobar", "CPNMUOJ1E8======");
+    encode_stream_vector(baseenc.base32hex(false), b"foobar", "CPNMUOJ1E8");
+    let binary = Bytes.New(2);
+    binary[0] = 251;
+    binary[1] = 255;
+    encode_stream_vector(baseenc.base64url(true), binary, "-_8=");
+    encode_stream_vector(baseenc.base64url(false), binary, "-_8");
+    encode_stream_vector(baseenc.base32(true), Bytes.New(0), "");
+}
+
+@test
+fn encode_incremental_carry_does_not_retain_a_reused_window() {
+    let input = Bytes.FromString("!foo?");
+    let enc = baseenc.base64(true).encoder(3, 4);
+    let first = enc.push(input, 1, 1);
+    Assert(first.ok);
+    AssertEq(first.text, "");
+    AssertEq(enc.output_count(), 0);
+    input[1] = 0;
+    AssertEq(enc.push(input, 1, 2147483647).code, "invalid_window");
+    AssertEq(enc.input_count(), 1);
+    Assert(enc.push(input, 5, 0).ok);
+    let second = enc.push(input, 2, 2);
+    Assert(second.ok);
+    AssertEq(second.text, "Zm9v");
+    AssertEq(enc.finish().text, "");
+    input[2] = 0;
+    AssertEq(second.text, "Zm9v");
+    AssertEq(enc.input_count(), 3);
+    AssertEq(enc.output_count(), 4);
+}
+
+@test
+fn encode_incremental_limits_reserve_the_tail_before_reading_input() {
+    let raw = baseenc.base64(true).encoder(4, 8);
+    AssertEq(raw.push(b"foo", 0, 3).text, "Zm9v");
+    let src = raw.push(b"ba", 0, 2);
+    Assert(!src.ok);
+    AssertEq(src.text, "");
+    AssertEq(src.code, "input_limit_exceeded");
+    AssertEq(raw.input_count(), 3);
+    AssertEq(raw.output_count(), 4);
+    AssertEq(raw.finish().code, "input_limit_exceeded");
+
+    let wire = baseenc.base64(true).encoder(10, 7);
+    AssertEq(wire.push(b"foo", 0, 3).text, "Zm9v");
+    let tail = wire.push(b"b", 0, 1);
+    Assert(!tail.ok);
+    AssertEq(tail.text, "");
+    AssertEq(tail.code, "wire_limit_exceeded");
+    AssertEq(wire.input_count(), 3);
+    AssertEq(wire.output_count(), 4);
+    AssertEq(wire.push(b"", 0, 0).code, "wire_limit_exceeded");
+    AssertEq(wire.finish().code, "wire_limit_exceeded");
+
+    let exact = baseenc.base64(false).encoder(1, 2);
+    Assert(exact.push(b"f", 0, 1).ok);
+    AssertEq(exact.output_count(), 0);
+    AssertEq(exact.finish().text, "Zg");
+    AssertEq(exact.output_count(), 2);
+    AssertEq(exact.finish().text, "");
+    AssertEq(baseenc.base32(true).encoder(-1, 0).finish().code, "invalid_limit");
+    AssertEq(baseenc.base32(true).encoder(0, -1).push(b"", 0, 0).code, "invalid_limit");
+}
+
 fn main() {
     canonical_spellings();
     binary_link_alphabets();
@@ -272,5 +361,8 @@ fn main() {
     decode_incremental_base_vectors_and_reused_windows();
     decode_incremental_base_limits_and_failed_feed_are_atomic();
     decode_incremental_base_terminal_wire_is_strict();
+    encode_incremental_matches_known_quantums_for_all_alphabets();
+    encode_incremental_carry_does_not_retain_a_reused_window();
+    encode_incremental_limits_reserve_the_tail_before_reading_input();
     Io.Println("baseenc ok");
 }

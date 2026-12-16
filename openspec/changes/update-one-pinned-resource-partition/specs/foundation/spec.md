@@ -83,3 +83,21 @@ payloads, install a candidate, or select an active index.
 - THEN stdout holds only the bounded canonical candidate bytes with no extra text or newline, and the receiver can retain the digest of the received bytes
 - AND invalid metadata or interactive output is refused before emitting bytes; a failed transport can leave partial output, which is not an accepted candidate
 - AND the command does not open an output path, process assets, verify payload availability, or guarantee activation or crash/power-loss recovery
+
+### Requirement: Select an installed index only in the caller's reader
+
+The Rust `LocalPartitionSelection` MUST open an explicitly pinned installed
+index at generation zero. An explicit `select_revision` MUST match the
+reader's current generation and digest, require an independently authorized
+distinct installed digest in the same held store and catalog, and verify the
+selected prior and candidate receipt and root metadata and reserved bounds.
+Only the selected row's two pins may differ. Siblings and payloads MUST NOT
+be opened during selection.
+
+#### Scenario: A failed selection preserves the reader's incumbent
+
+- GIVEN a caller-owned reader with a previously selected index
+- WHEN the caller supplies a stale token or the candidate fails admission
+- THEN the reader retains its original selection and generation without disk changes
+- AND an admitted candidate advances the generation by one only after verification; future reads still verify their requested payload independently
+- AND this API does not imply CLI support, an on-disk current pointer, store-wide activation, durable rollback or downgrade protection

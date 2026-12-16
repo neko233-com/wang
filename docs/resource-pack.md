@@ -226,6 +226,25 @@ verified top bytes and the typed directory. No directory scan, current
 pointer, arbitrary output path, revision CLI, activation, GC or
 power-loss guarantee is provided.
 
+## Select an installed partition index in one process (Rust, Windows x64 MSVC)
+
+`LocalPartitionSelection::open` opens an exact installed index digest in a
+caller-owned reader at generation zero. `version()` returns the local
+generation and digest. To switch that reader, pass both expected current
+values to `select_revision`, with one stable partition ID and the independently
+authorized digest of a distinct installed candidate. Under the same held
+store and catalog, the method allows only the selected row's receipt and root
+pins to change. It checks the selected prior and new receipt/root metadata
+against their reserved bounds, without opening a writer, sibling or payload.
+
+Only after verification succeeds does the reader select the candidate and
+advance its local generation. Refusal leaves its old selection unchanged.
+The subsequent `read_asset_range` still independently verifies the requested
+data under the ordinary read budget; selection itself is not proof that any
+shard payload is available. Other readers and older explicit pins are
+unaffected. This Rust API has no CLI, on-disk current pointer, store-wide
+activation, restart or crash recovery, or semantic downgrade protection.
+
 ## Read one range from a persisted partition index (Windows x64 MSVC)
 
     wang resource-partition-read --store C:\Game\ResourceStore --namespace studio.game --index-sha256 <independent-index-SHA256> --asset <asset-ID> --offset 1 --length 3 --max-verify-bytes 6

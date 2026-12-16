@@ -1570,13 +1570,22 @@ impl Checker {
             return;
         }
         let outer = self.generic_params.clone();
-        let mut method_type_params: Vec<String> = outer.iter().cloned().collect();
+        let owner_key = format!("m{module}::{class}");
+        let mut method_type_params = self.structs[&owner_key].type_params.clone();
         for param in &decl.type_params {
             if !method_type_params.contains(param) {
                 method_type_params.push(param.clone());
             }
         }
         self.reject_explicit_params(module, &decl.params, "methods");
+        // As for ordinary free functions, certify the written bare slots
+        // before any call can request a concrete instance. An owner with
+        // its own generic slots is not this concrete-receiver contract.
+        let slot_scope = if outer.is_empty() {
+            specialization::plain_template_slots(decl).map(|params| (key.as_str(), params))
+        } else {
+            None
+        };
         self.generic_params = method_type_params.iter().cloned().collect();
         let mut params = Vec::new();
         for p in &decl.params {
@@ -1596,7 +1605,7 @@ impl Checker {
                 );
                 continue;
             }
-            let ty = self.resolve_type(&p.ty, module);
+            let ty = self.resolve_free_signature_type(&p.ty, module, slot_scope);
             if ty == Type::Void {
                 self.error(module, p.span, "parameters cannot have type `void`");
             }
@@ -1605,7 +1614,7 @@ impl Checker {
         let ret = decl
             .ret
             .as_ref()
-            .map(|t| self.resolve_type(t, module))
+            .map(|t| self.resolve_free_signature_type(t, module, slot_scope))
             .unwrap_or(Type::Void);
         self.generic_params = outer;
         self.async_views.note(&key, decl);
@@ -2159,6 +2168,11 @@ impl Checker {
                 args,
             } => {
                 if qualifier.is_none() && self.generic_params.contains(name) {
+                    if !args.is_empty() {
+                        self.error_code(module, tr.span, "E_GENERIC_SLOT_APPLICATION",
+                            format!("type parameter {name} must be bare; it does not accept type arguments"));
+                        return Type::Error;
+                    }
                     return Type::TypeParam;
                 }
                 if qualifier.is_none() && name == "Task" && !args.is_empty() {
@@ -3462,6 +3476,13 @@ impl Checker {
                 if source.restores_erased_channel(&target) {
                     return self.reject_channel_erasure(expr.span, &source, &target);
                 }
+                if source.restores_erased_checked_identity(&target)
+                    // check_expr_context reports the dedicated async-view
+                    // boundary on the whole cast before any conversion.
+                    && !(self.async_depth > 0 && self.async_views.carries(&target))
+                {
+                    return self.reject_checked_identity_erasure(expr.span, &source, &target);
+                }
                 if self.is_record(&source) || self.is_record(&target) {
                     self.error(module, e.span, "value struct casts are not supported");
                     return Type::Error;
@@ -3543,6 +3564,16 @@ impl Checker {
         Type::Error
     }
 
+    fn reject_checked_identity_erasure(&mut self, span: Span, source: &Type, target: &Type) -> Type {
+        self.error_code(
+            self.current_module,
+            span,
+            "E_ERASED_TYPE_IDENTITY",
+            format!("cannot recover checked identity from erased {source} as {target}; keep the original concrete type"),
+        );
+        Type::Error
+    }
+
     fn coerce(&mut self, e: &Expr, actual: Type, expected: &Type) -> Type {
         let module = self.current_module;
         if actual.is_error() || expected.is_error() {
@@ -3570,6 +3601,10 @@ impl Checker {
         if actual.restores_erased_channel(expected) {
             self.set_type(e.id, Type::Error);
             return self.reject_channel_erasure(e.span, &actual, expected);
+        }
+        if actual.restores_erased_checked_identity(expected) {
+            self.set_type(e.id, Type::Error);
+            return self.reject_checked_identity_erasure(e.span, &actual, expected);
         }
         if actual != *expected {
             // Contextual matching, arrays and nested call arguments may
@@ -6305,7 +6340,7 @@ fn assignable(from: &Type, to: &Type) -> bool {
         (a, b) if a == b => true,
         (a, b) if a.contains_payload_enum() || b.contains_payload_enum() => false,
         (GenericSlot { .. }, _) | (_, GenericSlot { .. }) => false,
-        (a, b) if a.restores_erased_channel(b) => false,
+        (a, b) if a.restores_erased_channel(b) || a.restores_erased_checked_identity(b) => false,
         (Int32x4 | Float32x4 | InlineSum(_), _) | (_, Int32x4 | Float32x4 | InlineSum(_)) => false,
         // `any` is a top type: values flow into it implicitly, but a downcast
         // needs an explicit checked `as`. Generic erasure is bidirectional
