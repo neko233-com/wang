@@ -1,0 +1,32 @@
+interface ViewAction {
+    fn apply(view: memview) -> int32;
+}
+
+class Reader implements ViewAction {
+    fn apply(view: memview) -> int32 {
+        let nested = view.Sub(1, 2).Sub(0, 1);
+        let owned = b"0";
+        let independent = owned.View();
+        independent.Set(0, nested.Get(0));
+        return independent.Get(0);
+    }
+}
+
+class Unrelated {
+    fn apply(view: memview) -> int32 {
+        let unrelated = view.Sub(0, 1);
+        unrelated.Set(0, 0);
+        return 0;
+    }
+}
+
+fn dispatch(action: ViewAction, view: memview) -> int32 {
+    return action.apply(view);
+}
+
+fn main() {
+    let action: ViewAction = new Reader {};
+    let source = b"abc";
+    Io.Println(dispatch(action, source.View()));
+    Io.Println(source.AsString());
+}
