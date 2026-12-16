@@ -32,6 +32,9 @@ pub(super) struct DeadlineRunState {
 
 enum Phase { Leaf, Ready, Pending(Observer), Consumed }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HelperPhase { Ready, Active, Spent }
+
 #[cfg(test)]
 thread_local! {
     static SERIAL_OFFERS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -71,6 +74,7 @@ pub(super) struct Grant {
     next: Option<Sites>,
     serial: bool,
     second_scheduler: Option<u64>,
+    helper: Option<HelperPhase>,
     phase: Phase,
     deadline: Option<DeadlineRunState>,
 }
@@ -110,7 +114,21 @@ impl Grant {
         if pending.is_some() || pairs.len() != 2 { return None; }
         let next = pairs.pop();
         Some(Self {
-            program: program.clone(), sites: pairs.pop(), next, serial: true, second_scheduler: None,
+            program: program.clone(), sites: pairs.pop(), next, serial: true, second_scheduler: None, helper: None,
+            phase: Phase::Ready, deadline: None,
+        })
+    }
+
+    pub(super) fn is_helper(&self) -> bool { self.helper.is_some() }
+
+    fn root_helper(program: &Arc<CheckedProject>) -> Option<Self> {
+        let proof = crate::ir::CheckedTypedHelperCall::checked(program)?;
+        let entry = program.functions.get(&program.main_key()?)?;
+        if !root_eligibility::Eligibility::prove(program).ok()?.matches(program, entry) { return None; }
+        let root = RootThread::capture()?;
+        Some(Self {
+            program: program.clone(), sites: Some(Sites::new(&proof.handoff, root)), next: None,
+            serial: false, second_scheduler: None, helper: Some(HelperPhase::Ready),
             phase: Phase::Ready, deadline: None,
         })
     }
@@ -121,12 +139,13 @@ impl Grant {
 
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
         if program.uses_serial_typed_pair() { return Self::root_serial(program); }
+        if program.typed_helper_key().is_some() { return Self::root_helper(program); }
         let proved = Self::prove_root_sites(program)?;
         let owner = RootThread::capture()?;
         Some(Self {
             program: program.clone(),
             sites: Some(Sites::new(&proved, owner)),
-            next: None, serial: false, second_scheduler: None,
+            next: None, serial: false, second_scheduler: None, helper: None,
             phase: Phase::Ready,
             deadline: None,
         })
@@ -148,7 +167,7 @@ impl Grant {
         let root = RootThread::capture()?;
         Some(Self {
             program: program.clone(), sites: Some(Sites::new(&proved, root)),
-            next: None, serial: false, second_scheduler: None,
+            next: None, serial: false, second_scheduler: None, helper: None,
             phase: Phase::Ready,
             deadline: Some(DeadlineRunState {
                 root, observe_budget, close: None,
@@ -221,7 +240,7 @@ impl Grant {
     fn prove_sites(
         program: &Arc<CheckedProject>, deadline: bool,
     ) -> Option<CheckedTypedHandoff<'_>> {
-        if !program.globals.is_empty() || program.uses_serial_typed_pair() { return None; }
+        if !program.globals.is_empty() || program.uses_serial_typed_pair() || program.typed_helper_key().is_some() { return None; }
         let entry = program.functions.get(&program.main_key()?)?;
         let eligibility = if deadline {
             root_eligibility::Eligibility::prove_deadline(program)
@@ -261,7 +280,7 @@ impl Vm<crate::host::StdHost> {
             || self.ordinary_owner.is_none() || !program.globals.is_empty()
             || !program.uses_typed_tasks() { return Err(()); }
         self.typed_task = Some(Grant {
-            program: program.clone(), sites: None, next: None, serial: false, second_scheduler: None, phase: Phase::Leaf,
+            program: program.clone(), sites: None, next: None, serial: false, second_scheduler: None, helper: None, phase: Phase::Leaf,
             deadline: None,
         });
         self.load(program, false).map_err(|_| ())
@@ -269,6 +288,32 @@ impl Vm<crate::host::StdHost> {
 }
 
 impl<H: Host> Vm<H> {
+    pub(super) fn enter_stock_typed_helper(
+        &mut self, call: &Expr, module: usize, name: &str, values: &[Value],
+    ) -> Result<bool, RuntimeError> {
+        let Some(grant) = &mut self.typed_task else { return Ok(false); };
+        let Some(phase) = grant.helper else { return Ok(false); };
+        let fail = || RuntimeError::new(module, call.span, "invalid stock typed helper call")
+            .with_code("E_TYPED_TASK_OWNER");
+        let project = self.project.as_ref().ok_or_else(fail)?;
+        if phase != HelperPhase::Ready || !grant.matches(project) || self.call_depth != 1
+            || self.publication_phase != PublicationPhase::OneShotMain || self.scheduler.is_some()
+            || !grant.sites.as_ref().is_some_and(|sites| sites.root.is_current())
+        { return Err(fail()); }
+        let proof = crate::ir::CheckedTypedHelperCall::checked(project).ok_or_else(fail)?;
+        if proof.call != call.id || proof.helper.module != module || proof.helper.name != name
+            || !matches!(values, [Value::Int(bits)] if *bits == i64::from(proof.input))
+        { return Err(fail()); }
+        grant.helper = Some(HelperPhase::Active);
+        Ok(true)
+    }
+
+    pub(super) fn leave_stock_typed_helper(&mut self) {
+        if let Some(grant) = &mut self.typed_task {
+            grant.helper = Some(HelperPhase::Spent);
+        }
+    }
+
     pub(super) fn bind_typed_task(
         &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>,
         name: &str, init: &Expr,
@@ -283,7 +328,12 @@ impl<H: Host> Vm<H> {
         let state = || fail("E_TYPED_TASK_STATE");
         let admission = || fail("E_TYPED_TASK_ADMISSION");
         let program = self.project.clone().ok_or_else(state)?;
-        if !grant.matches(&program) || module != program.entry || self.call_depth != 1
+        let correct_depth = match grant.helper {
+            None => self.call_depth == 1,
+            Some(HelperPhase::Active) => self.call_depth == 2,
+            _ => false,
+        };
+        if !grant.matches(&program) || module != program.entry || !correct_depth
             || self.publication_phase != PublicationPhase::OneShotMain || !root_thread.is_current()
             || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
             || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())

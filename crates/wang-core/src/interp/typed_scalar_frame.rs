@@ -398,16 +398,30 @@ mod tests {
             ("split_wide_failed", "let", "Assert(false);", split_wide, 1, Err("E_TYPED_TASK_FAILED"), result_above_f64),
             ("serial_ok", "let", "", serial, 0, Ok(1), old),
             ("serial_failed_first", "let", "Assert(false);", serial, 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("helper_ok", "let", "", "", 0, Ok(7), old),
+            ("helper_failed", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
         ] {
             let path = root.join(format!("{name}.wang"));
-            let source = format!(r#"
+            let source = if name.starts_with("helper_") {
+                format!(r#"
+                    async fn worker(n: int32) -> int32 {{ {check} return n; }}
+                    fn convert(n: int32) -> int32 {{
+                        let job: Task<int32> = Task.Launch(worker, n);
+                        let observed: int32 = await job;
+                        return observed;
+                    }}
+                    fn main() -> int32 {{ return convert(7); }}
+                "#)
+            } else {
+                format!(r#"
                 async fn worker(n: {width}) -> {result_type} {{ {check} return {returned}; }}
                 fn main() -> int32 {{
                     let ticket: Task<{result_type}> = Task.Launch(worker, {capture});
                     {binding} carried: int32 = 1;
                     {tail}
                 }}
-            "#);
+            "#)
+            };
             assert!(source.len() < 1024);
             // CREATE_NEW prevents overwrite. Even if discovery or checking
             // panics, this exact handle deletes only the file it created.
@@ -417,8 +431,8 @@ mod tests {
             file.flush().unwrap();
             let project = Project::discover(&path).unwrap();
             let lower = build_fresh_cli_source(&project, None);
-            let original = if name.starts_with("serial_") {
-                assert!(lower.is_err(), "nonstock source cannot admit a second typed pair");
+            let original = if name.starts_with("serial_") || name.starts_with("helper_") {
+                assert!(lower.is_err(), "nonstock source cannot admit this checked typed owner");
                 None
             } else {
                 Some(lower.unwrap().into_parts().0)

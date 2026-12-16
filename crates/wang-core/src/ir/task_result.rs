@@ -93,12 +93,16 @@ impl<'p> CheckedTypedHandoff<'p> {
         project: &'p CheckedProject, owner: &'p FnDef,
         launch_expr: &'p Expr, await_expr: &'p Expr,
     ) -> Option<Self> {
+        if project.main_key().as_deref() != Some(owner.key.as_str()) { return None; }
+        Self::checked_owner(project, owner, launch_expr, await_expr)
+    }
+
+    fn checked_owner(
+        project: &'p CheckedProject, owner: &'p FnDef, launch_expr: &'p Expr, await_expr: &'p Expr,
+    ) -> Option<Self> {
         // Never make a statement cache or a duplicate numerical ExprId from a
         // different checked generation a substitute for the original source.
-        if project.main_key().as_deref() != Some(owner.key.as_str())
-            || owner.module != project.entry
-            || !std::ptr::eq(project.functions.get(&owner.key)?, owner)
-        {
+        if owner.module != project.entry || !std::ptr::eq(project.functions.get(&owner.key)?, owner) {
             return None;
         }
         let launch = project.typed_task_launch(launch_expr)?;
@@ -157,6 +161,66 @@ impl<'p> CheckedTypedHandoff<'p> {
     pub fn result_layout(&self) -> TypedTaskValueLayout {
         let bytes = if self.wait.result.has_wide_result() { 8 } else { 4 };
         TypedTaskValueLayout { bytes, alignment: bytes }
+    }
+}
+
+/// A single ordinary function identity taken from the original checked
+/// project, never an arbitrary callable. Code proof alone has no owner/pool.
+pub(crate) struct CheckedTypedHelperCall<'p> {
+    pub(crate) handoff: CheckedTypedHandoff<'p>,
+    pub(crate) helper: &'p FnDef,
+    pub(crate) call: ExprId,
+    pub(crate) input: i32,
+}
+
+impl<'p> CheckedTypedHelperCall<'p> {
+    pub(crate) fn checked(project: &'p CheckedProject) -> Option<Self> {
+        if !project.globals.is_empty() || project.uses_serial_typed_pair() { return None; }
+        let main = project.functions.get(&project.main_key()?)?;
+        let helper = project.functions.get(project.typed_helper_key()?)?;
+        let int = Type::Int(IntTy::I32);
+        let plain = |f: &FnDef| f.module == project.entry && !f.is_async && !f.is_extern
+            && f.dll.is_none() && f.type_params.is_empty() && f.annotations.is_empty()
+            && f.generic_instance.is_none() && f.ret == int
+            && f.take_params.is_empty() && f.mutable_params.is_empty()
+            && f.key == format!("m{}::{}", f.module, f.name);
+        if !plain(main) || !main.params.is_empty() || !plain(helper) || helper.is_pub
+            || std::ptr::eq(main, helper) { return None; }
+        let [(parameter, ty)] = helper.params.as_slice() else { return None; };
+        if ty != &int { return None; }
+        let main_body = executable_body(project, main).ok()??;
+        let [return_main] = main_body.instructions.as_ref() else { return None; };
+        let Statement::Return(Some(source_call)) = &return_main.op else { return None; };
+        let ExprKind::Call { callee, .. } = &source_call.kind else { return None; };
+        if !matches!(&callee.kind, ExprKind::Ident(name) if name == &helper.name)
+            || project.types.get(source_call.id as usize) != Some(&int)
+        { return None; }
+        let call = Call::lower(source_call, project.resolutions.get(source_call.id as usize)?)?;
+        let (CallTarget::Function { module, name, is_extern: false }, [input]) =
+            (call.target, call.arguments()) else { return None; };
+        if module != helper.module || name != helper.name
+            || project.types.get(input.id as usize) != Some(&int)
+            || !matches!(project.resolutions.get(input.id as usize), Some(Res::None))
+        { return None; }
+        let ExprKind::Int(bits) = &input.kind else { return None; };
+        let input = i32::try_from(*bits).ok()?;
+
+        let helper_body = executable_body(project, helper).ok()??;
+        let [start, observe, ret] = helper_body.instructions.as_ref() else { return None; };
+        let Statement::Bind { init: launch, .. } = &start.op else { return None; };
+        let Statement::Bind { name: observed, init: wait } = &observe.op else { return None; };
+        let Statement::Return(Some(result)) = &ret.op else { return None; };
+        let handoff = CheckedTypedHandoff::checked_owner(project, helper, launch, wait)?;
+        let local = |expr: &Expr, expected: &str| {
+            matches!(&expr.kind, ExprKind::Ident(name) if name == expected)
+                && project.types.get(expr.id as usize) == Some(&int)
+                && matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
+        };
+        if handoff.launch().result != TypedTaskKind::Int32
+            || !local(handoff.capture(), parameter) || !local(result, observed)
+            || !leaf(project, handoff.worker(), TypedTaskKind::Int32)
+        { return None; }
+        Some(Self { handoff, helper, call: source_call.id, input })
     }
 }
 

@@ -3779,6 +3779,12 @@ impl<H: Host> Vm<H> {
                     || self.project.as_ref().is_some_and(|project| {
                         plan.carries_direct_payload(expr.id, &project.types)
                     });
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if self.enter_stock_typed_helper(expr, target, name, &values)? {
+                    let result = self.invoke_function(target, name, values, span, checked);
+                    self.leave_stock_typed_helper();
+                    return result;
+                }
                 self.invoke_function(target, name, values, span, checked)
             }
             CallTarget::Builtin("Channel.Select") => {
