@@ -1570,13 +1570,22 @@ impl Checker {
             return;
         }
         let outer = self.generic_params.clone();
-        let mut method_type_params: Vec<String> = outer.iter().cloned().collect();
+        let owner_key = format!("m{module}::{class}");
+        let mut method_type_params = self.structs[&owner_key].type_params.clone();
         for param in &decl.type_params {
             if !method_type_params.contains(param) {
                 method_type_params.push(param.clone());
             }
         }
         self.reject_explicit_params(module, &decl.params, "methods");
+        // As for ordinary free functions, certify the written bare slots
+        // before any call can request a concrete instance. An owner with
+        // its own generic slots is not this concrete-receiver contract.
+        let slot_scope = if outer.is_empty() {
+            specialization::plain_template_slots(decl).map(|params| (key.as_str(), params))
+        } else {
+            None
+        };
         self.generic_params = method_type_params.iter().cloned().collect();
         let mut params = Vec::new();
         for p in &decl.params {
@@ -1596,7 +1605,7 @@ impl Checker {
                 );
                 continue;
             }
-            let ty = self.resolve_type(&p.ty, module);
+            let ty = self.resolve_free_signature_type(&p.ty, module, slot_scope);
             if ty == Type::Void {
                 self.error(module, p.span, "parameters cannot have type `void`");
             }
@@ -1605,7 +1614,7 @@ impl Checker {
         let ret = decl
             .ret
             .as_ref()
-            .map(|t| self.resolve_type(t, module))
+            .map(|t| self.resolve_free_signature_type(t, module, slot_scope))
             .unwrap_or(Type::Void);
         self.generic_params = outer;
         self.async_views.note(&key, decl);
@@ -2159,6 +2168,11 @@ impl Checker {
                 args,
             } => {
                 if qualifier.is_none() && self.generic_params.contains(name) {
+                    if !args.is_empty() {
+                        self.error_code(module, tr.span, "E_GENERIC_SLOT_APPLICATION",
+                            format!("type parameter {name} must be bare; it does not accept type arguments"));
+                        return Type::Error;
+                    }
                     return Type::TypeParam;
                 }
                 if qualifier.is_none() && name == "Task" && !args.is_empty() {

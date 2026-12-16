@@ -212,7 +212,7 @@ fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static 
     {
         return Some("checked generic functions require a synchronous non-entry Wang function with one or two type parameters");
     }
-    if method_owner(f).is_some() && f.type_params.len() != 1 {
+    if method_owner(f).is_some() && !f.has_qualified_generic_slots() && f.type_params.len() != 1 {
         return Some("@Specialize class methods still require exactly one type parameter");
     }
     if method_owner(f).is_some()
@@ -220,7 +220,11 @@ fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static 
             !class.is_value && class.type_params.is_empty() && class.implements.is_empty()
         })
     {
-        return Some("@Specialize methods require a concrete non-generic class without interface dispatch");
+        return Some(if f.has_qualified_generic_slots() {
+            "checked generic methods require a concrete non-generic class without interface dispatch"
+        } else {
+            "@Specialize methods require a concrete non-generic class without interface dispatch"
+        });
     }
     if !f.has_qualified_generic_slots() && (f.ret != Type::TypeParam
         || !f.params.iter().any(|(_, ty)| *ty == Type::TypeParam)
