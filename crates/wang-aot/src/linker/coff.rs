@@ -499,6 +499,143 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
     })
 }
 
+
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod deadline_fixture {
+    use super::*;
+    use crate::typed_deadline_fixture_emit::{
+        AuthoredCoff, ENTER, FAIL, OBSERVE, PC0, PC1, PRINT, START, SUBMIT,
+    };
+    use sha2::{Digest, Sha256};
+
+    const AUTHORED: [&str; 3] = ["main", PC0, PC1];
+    const RUNTIME: [&str; 6] = [START, ENTER, SUBMIT, OBSERVE, FAIL, PRINT];
+
+    fn unique_definition<'a>(obj: &'a ObjIn, name: &str) -> Result<&'a SymIn, String> {
+        let mut symbols = obj.symbols.iter().flatten().filter(|sym| sym.name == name);
+        let sym = symbols.next().ok_or_else(|| format!("{}: missing {name}", obj.label))?;
+        let defined = sym.class == 2 && sym.section > 0
+            && obj.sections.get(sym.section as usize - 1).is_some_and(|sec| {
+                map_section(&sec.name) == Some(".text") && (sym.value as usize) < sec.data.len()
+            });
+        if !defined || symbols.next().is_some() {
+            return Err(format!("{}: expected a unique strong code definition for {name}", obj.label));
+        }
+        Ok(sym)
+    }
+
+    fn imports_from_text<'a>(
+        obj: &'a ObjIn, section: &'a SectionIn, begin: u32,
+    ) -> Result<Vec<&'a str>, String> {
+        section.relocs.iter().filter(|rel| rel.offset >= begin).map(|rel| {
+            let target = obj.symbols.get(rel.sym as usize).and_then(Option::as_ref)
+                .ok_or_else(|| format!("{}: invalid code relocation", obj.label))?;
+            if (rel.offset as usize).checked_add(4).is_none_or(|end| end > section.data.len())
+                || !(4..=9).contains(&rel.typ) || target.section != 0 || target.class != 2
+            {
+                return Err(format!("{}: expected an actual rel32 import for {}", obj.label, target.name));
+            }
+            Ok(target.name.as_str())
+        }).collect()
+    }
+
+    fn require_authored(obj: &ObjIn) -> Result<(), String> {
+        let pc0 = unique_definition(obj, PC0)?;
+        let pc1 = unique_definition(obj, PC1)?;
+        let main = unique_definition(obj, "main")?;
+        let section = &obj.sections[main.section as usize - 1];
+        let outward_text_definitions = obj.symbols.iter().flatten().filter(|sym| {
+            sym.class == 2 && sym.section > 0
+                && obj.sections.get(sym.section as usize - 1)
+                    .is_some_and(|sec| map_section(&sec.name) == Some(".text"))
+        }).count();
+        if outward_text_definitions != AUTHORED.len()
+            || pc0.section != main.section || pc1.section != main.section
+            || !(pc0.value < pc1.value && pc1.value < main.value)
+            || section.relocs.iter().any(|rel| rel.offset < main.value)
+            || obj.sections.iter().enumerate().any(|(index, sec)| {
+                index != main.section as usize - 1 && map_section(&sec.name) == Some(".text")
+                    && !sec.relocs.is_empty()
+            })
+        {
+            return Err("expected two pure authored turns preceding exactly one relocated main".into());
+        }
+        let mut edges = imports_from_text(obj, section, main.value)?;
+        edges.sort_unstable();
+        let mut expected = [ENTER, SUBMIT, OBSERVE, FAIL, PRINT];
+        expected.sort_unstable();
+        if edges != expected {
+            return Err(format!("expected exactly the private main relocation edges; got {edges:?}"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::linker) fn validate(authored: &AuthoredCoff) -> Result<(), String> {
+        require_authored(&parse_coff(authored.bytes(), "authored deadline")?)
+    }
+
+    fn exact_bytes(bytes: &[u8], sha: &[u8; 32], role: &str) -> Result<(), String> {
+        let actual: [u8; 32] = Sha256::digest(bytes).into();
+        if &actual != sha {
+            return Err(format!("measured private {role} did not match its exact SHA-256"));
+        }
+        Ok(())
+    }
+
+    fn has_text_import(obj: &ObjIn, name: &str) -> bool {
+        obj.sections.iter().filter(|sec| map_section(&sec.name) == Some(".text")).any(|sec| {
+            sec.relocs.iter().any(|rel| {
+                (4..=9).contains(&rel.typ)
+                    && (rel.offset as usize).checked_add(4).is_some_and(|end| end <= sec.data.len())
+                    && obj.symbols.get(rel.sym as usize).and_then(Option::as_ref).is_some_and(|sym| {
+                        sym.section == 0 && sym.class == 2 && sym.name == name
+                    })
+            })
+        })
+    }
+
+    pub(in crate::linker) fn link(
+        authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32],
+        stack: &[u8], stack_sha: &[u8; 32], exe: &Path,
+    ) -> Result<crate::PeRuntimeSections, AotError> {
+        fn check(
+            authored: &AuthoredCoff, fs: &[u8], fs_sha: &[u8; 32], stack: &[u8], stack_sha: &[u8; 32],
+        ) -> Result<(), String> {
+            exact_bytes(fs, fs_sha, "runtime")?;
+            exact_bytes(stack, stack_sha, "stack companion")?;
+            if fs == stack || fs == authored.bytes() || stack == authored.bytes() {
+                return Err("private linker requires three distinct object roles".into());
+            }
+            validate(authored)?;
+            let user = parse_coff(authored.bytes(), "authored deadline")?;
+            let runtime = parse_coff(fs, "private opt-in FS")?;
+            let stack = parse_coff(stack, "qualified private stack")?;
+            for name in RUNTIME { unique_definition(&runtime, name)?; }
+            unique_definition(&stack, "__chkstk")?;
+            for name in AUTHORED {
+                if !has_text_import(&runtime, name) {
+                    return Err(format!("private runtime did not call authored {name}"));
+                }
+            }
+            let defined_here = |obj: &ObjIn, name: &str| {
+                obj.symbols.iter().flatten().any(|sym| sym.section > 0 && sym.name == name)
+            };
+            if RUNTIME.iter().any(|name| defined_here(&user, name) || defined_here(&stack, name))
+                || AUTHORED.iter().any(|name| defined_here(&runtime, name) || defined_here(&stack, name))
+                || defined_here(&user, "__chkstk") || defined_here(&runtime, "__chkstk")
+            {
+                return Err("private deadline symbol appeared outside its sole approved object role".into());
+            }
+            Ok(())
+        }
+        check(authored, fs, fs_sha, stack, stack_sha).map_err(AotError::linker_internal)?;
+        link_image(&[authored.bytes(), fs, stack], exe, crate::WindowsSubsystem::Console, START)
+    }
+}
+
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) use deadline_fixture::{link as link_authored_deadline, validate as validate_authored_deadline};
+
 const TYPED_START: &str = "wang_typed_mainCRTStartup";
 const TYPED_DEFS: [&str; 5] = [
     TYPED_START, "wang_task_i32_root_enter", "wang_task_i32_submit",
