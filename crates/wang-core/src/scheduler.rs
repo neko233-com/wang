@@ -31,6 +31,9 @@ pub(crate) mod ordinary_join;
 pub(crate) mod ordinary_join_observation;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_receive;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[allow(dead_code)] // Private staging; no checker/interpreter activation.
+mod typed_deadline;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct State {
@@ -170,6 +173,8 @@ enum Work {
     OrdinaryJoin(Box<ordinary_join::OrdinaryJoinJob>, crate::builtins::ResumeJoin),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     OrdinaryReceive(crate::builtins::ordinary_receive::Check),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    TypedDeadline(Box<typed_deadline::Turn>),
     #[cfg(test)]
     Probe(Box<dyn FnOnce() + Send>),
 }
@@ -894,6 +899,8 @@ impl Scheduler {
             Work::OrdinaryJoin(frame, _) => frame.discard(true),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Work::OrdinaryReceive(check) => check.reject(),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::TypedDeadline(turn) => (*turn).reject(),
             #[cfg(test)]
             Work::Probe(_) => panic!("probe needs a live scheduler"),
             Work::Ordinary(Job {
@@ -1034,6 +1041,11 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Work::OrdinaryReceive(check) => {
                 check.execute();
+                continue;
+            }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::TypedDeadline(turn) => {
+                (*turn).execute();
                 continue;
             }
         };
