@@ -1,7 +1,6 @@
 // png: deterministic, non-interlaced RGBA8 with stored DEFLATE blocks.
 import binary;
 import checksum;
-import zlib;
 
 pub class Encoded {
     ok: bool;
@@ -380,56 +379,33 @@ pub fn decode_rgba8(data: bytes, offset: int32, length: int32, max_bytes: int32,
     return inflate_rgba8(payload.stream, payload.start, payload.count, payload.width, payload.height);
 }
 
-// Opt-in compressed decoder. Work units are bounded separately from input
-// bytes and packed output bytes, including the container scan and filtering.
-pub fn decode_rgba8_zlib(data: bytes, offset: int32, length: int32, max_bytes: int32, max_output_bytes: int32, max_work: int64) -> Decoded {
-    if (max_bytes < 0 || max_output_bytes < 0 || max_work < 0) { return bad_decode("invalid_limit"); }
-    if (offset < 0 || length < 0 || offset > data.Len() - length) { return bad_decode("invalid_window"); }
-    if (length > max_bytes) { return bad_decode("byte_limit"); }
-    // Cover chunk traversal/CRC, a possible coalesced allocation and copy.
-    // These units bound the algorithm, not wall time or total live memory.
-    let container_work = 1024 + (length as int64) * 4;
-    if (max_work < container_work) { return bad_decode("work_limit"); }
-    let payload = verified_idat(data, offset, length, max_bytes, max_output_bytes, 8);
-    if (payload.code != "") { return bad_decode(payload.code); }
+// An owned, exact IDAT payload after the restricted PNG framing checks.
+// Both the captured input window and any output bytes are private copies;
+// this result does not carry original input aliases or execution authority.
+pub class IdatSnapshot {
+    code: string;
+    data: bytes;
+    width: int32;
+    height: int32;
+}
 
-    let row = payload.width * 4;
-    let packed = row * payload.height;
-    let filtered = (packed as int64) + (payload.height as int64);
-    if (filtered > 2147483647) { return bad_decode("scanline_limit"); }
-    // Read filter and raw bytes, write compacted bytes, then allocate and
-    // copy the exact packed image. Reserve this before native-independent
-    // inflate work starts; unused reservation is not credited back.
-    let filter_work = filtered + (packed as int64) * 3;
-    let remaining = max_work - container_work;
-    if (remaining < filter_work) { return bad_decode("work_limit"); }
-    let stream = zlib.decode_window(payload.stream, payload.start, payload.count, payload.count,
-        filtered as int32, remaining - filter_work);
-    if (!stream.ok) {
-        if (stream.code == "output_limit") { return bad_decode("invalid_scanline_length"); }
-        return bad_decode(stream.code);
-    }
-    if ((stream.data.Len() as int64) != filtered) { return bad_decode("invalid_scanline_length"); }
+fn snapshot_failure(code: string) -> IdatSnapshot {
+    return new IdatSnapshot { code: code, data: Bytes.New(0), width: 0, height: 0 };
+}
 
-    // Each row consumes one extra filter byte, so forward compaction never
-    // overwrites unread input. Predictions read only the produced prefix.
-    let flat = stream.data;
-    var src: int32 = 0;
-    var dst: int32 = 0;
-    while (dst < packed) {
-        let filter = flat[src] as int32;
-        src += 1;
-        if (filter > 4) { return bad_decode("unsupported_filter"); }
-        var column: int32 = 0;
-        while (column < row) {
-            let sample = flat[src] as int32;
-            flat[dst] = (sample + predict(filter, flat, dst, column, row)) % 256;
-            src += 1;
-            dst += 1;
-            column += 1;
-        }
+pub fn checked_idat_snapshot(data: bytes, offset: int32, length: int32, max_bytes: int32, max_output_bytes: int32) -> IdatSnapshot {
+    if (max_bytes < 0 || max_output_bytes < 0) { return snapshot_failure("invalid_limit"); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return snapshot_failure("invalid_window"); }
+    if (length > max_bytes) { return snapshot_failure("byte_limit"); }
+    if (length < 65) { return snapshot_failure("invalid_structure"); }
+    let frozen = Bytes.New(length);
+    binary.copy(frozen, 0, data, offset, length);
+    let checked = verified_idat(frozen, 0, length, max_bytes, max_output_bytes, 8);
+    if (checked.code != "") { return snapshot_failure(checked.code); }
+    if (checked.start == 0) {
+        return new IdatSnapshot { code: "", data: checked.stream, width: checked.width, height: checked.height };
     }
-    let image = Bytes.New(packed);
-    binary.copy(image, 0, flat, 0, packed);
-    return new Decoded { ok: true, code: "", width: payload.width, height: payload.height, data: image };
+    let payload = Bytes.New(checked.count);
+    binary.copy(payload, 0, checked.stream, checked.start, checked.count);
+    return new IdatSnapshot { code: "", data: payload, width: checked.width, height: checked.height };
 }

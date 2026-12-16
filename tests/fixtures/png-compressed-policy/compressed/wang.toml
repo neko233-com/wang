@@ -1,0 +1,10 @@
+[package]
+name = "png-compressed-restricted"
+version = "0.1.0"
+entry = "main.wang"
+
+[modules]
+allow = ["png_compressed", "png", "binary", "checksum", "Simd", "Bytes", "List", "Assert", "Crypto"]
+
+[modules.profiles.with_zlib]
+allow = ["png_compressed", "png", "zlib", "binary", "checksum", "Simd", "Bytes", "List", "Assert", "Crypto"]

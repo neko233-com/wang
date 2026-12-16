@@ -1,0 +1,94 @@
+// Explicit compressed PNG entry; the legacy png package does not import zlib.
+import binary;
+import png;
+import zlib;
+
+fn bad_decode(code: string) -> png.Decoded {
+    return new png.Decoded { ok: false, code: code, width: 0, height: 0, data: Bytes.New(0) };
+}
+
+fn magnitude(n: int32) -> int32 {
+    if (n < 0) { return -n; }
+    return n;
+}
+
+// Use the exact Paeth tie order: left, above, above-left.
+fn paeth(left: int32, above: int32, corner: int32) -> int32 {
+    let p = left + above - corner;
+    let dl = magnitude(p - left);
+    let da = magnitude(p - above);
+    let dc = magnitude(p - corner);
+    if (dl <= da && dl <= dc) { return left; }
+    if (da <= dc) { return above; }
+    return corner;
+}
+
+fn predict(filter: int32, output: bytes, pos: int32, col: int32, row: int32) -> int32 {
+    if (filter == 0) { return 0; }
+    var left: int32 = 0;
+    var above: int32 = 0;
+    var corner: int32 = 0;
+    if (col >= 4) { left = output[pos - 4] as int32; }
+    if (pos >= row) {
+        above = output[pos - row] as int32;
+        if (col >= 4) { corner = output[pos - row - 4] as int32; }
+    }
+    if (filter == 1) { return left; }
+    if (filter == 2) { return above; }
+    if (filter == 3) { return (left + above) / 2; }
+    return paeth(left, above, corner);
+}
+
+// Opt-in compressed decoder. Work units are bounded separately from input
+// bytes and packed output bytes, including the container scan and filtering.
+pub fn decode_rgba8(data: bytes, offset: int32, length: int32, max_bytes: int32, max_output_bytes: int32, max_work: int64) -> png.Decoded {
+    if (max_bytes < 0 || max_output_bytes < 0 || max_work < 0) { return bad_decode("invalid_limit"); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return bad_decode("invalid_window"); }
+    if (length > max_bytes) { return bad_decode("byte_limit"); }
+    // Cover input snapshot, chunk traversal/CRC, and exact IDAT extraction.
+    // These units bound the algorithm, not wall time or total live memory.
+    let container_work = 1024 + (length as int64) * 8;
+    if (max_work < container_work) { return bad_decode("work_limit"); }
+    let payload = png.checked_idat_snapshot(data, offset, length, max_bytes, max_output_bytes);
+    if (payload.code != "") { return bad_decode(payload.code); }
+
+    let row = payload.width * 4;
+    let packed = row * payload.height;
+    let filtered = (packed as int64) + (payload.height as int64);
+    if (filtered > 2147483647) { return bad_decode("scanline_limit"); }
+    // Read filter and raw bytes, write compacted bytes, then allocate and
+    // copy the exact packed image. Reserve this before native-independent
+    // inflate work starts; unused reservation is not credited back.
+    let filter_work = filtered + (packed as int64) * 3;
+    let remaining = max_work - container_work;
+    if (remaining < filter_work) { return bad_decode("work_limit"); }
+    let stream = zlib.decode_window(payload.data, 0, payload.data.Len(), payload.data.Len(),
+        filtered as int32, remaining - filter_work);
+    if (!stream.ok) {
+        if (stream.code == "output_limit") { return bad_decode("invalid_scanline_length"); }
+        return bad_decode(stream.code);
+    }
+    if ((stream.data.Len() as int64) != filtered) { return bad_decode("invalid_scanline_length"); }
+
+    // Each row consumes one extra filter byte, so forward compaction never
+    // overwrites unread input. Predictions read only the produced prefix.
+    let flat = stream.data;
+    var src: int32 = 0;
+    var dst: int32 = 0;
+    while (dst < packed) {
+        let filter = flat[src] as int32;
+        src += 1;
+        if (filter > 4) { return bad_decode("unsupported_filter"); }
+        var column: int32 = 0;
+        while (column < row) {
+            let sample = flat[src] as int32;
+            flat[dst] = (sample + predict(filter, flat, dst, column, row)) % 256;
+            src += 1;
+            dst += 1;
+            column += 1;
+        }
+    }
+    let image = Bytes.New(packed);
+    binary.copy(image, 0, flat, 0, packed);
+    return new png.Decoded { ok: true, code: "", width: payload.width, height: payload.height, data: image };
+}
