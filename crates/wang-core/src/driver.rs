@@ -233,7 +233,21 @@ pub fn build_sources_with_links(
     sources: &[(String, String)],
     links: &HashMap<(String, String), String>,
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
-    build_memory(entry_name, sources, Memory::Linked { links, embed_packages: None })
+    build_memory(entry_name, sources, Memory::Linked {
+        links, embed_packages: None, require_supplied_entry: false,
+    })
+}
+
+/// An ordinary ABI2 archive must carry its own selected entry. Its import
+/// resolution is otherwise the same as a generic linked-memory build.
+pub(crate) fn build_archive_sources_with_links(
+    entry_name: &str,
+    sources: &[(String, String)],
+    links: &HashMap<(String, String), String>,
+) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_memory(entry_name, sources, Memory::Linked {
+        links, embed_packages: None, require_supplied_entry: true,
+    })
 }
 
 /// Package-only ceiling for the checked C embedding role. The current role
@@ -290,7 +304,9 @@ pub(crate) fn build_sources_for_embed(
     links: &HashMap<(String, String), String>,
     packages: &EmbedPackageCeiling,
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
-    build_memory(entry, sources, Memory::Linked { links, embed_packages: Some(packages) })
+    build_memory(entry, sources, Memory::Linked {
+        links, embed_packages: Some(packages), require_supplied_entry: true,
+    })
 }
 
 fn cold_typed_error(code: &'static str, message: &'static str) -> Vec<Diagnostic> {
@@ -366,6 +382,7 @@ enum Memory<'a> {
     Linked {
         links: &'a HashMap<(String, String), String>,
         embed_packages: Option<&'a EmbedPackageCeiling>,
+        require_supplied_entry: bool,
     },
     Snapshot(Option<&'a BTreeSet<String>>),
     TypedColdSnapshot(&'a BTreeSet<String>),
@@ -409,10 +426,10 @@ fn build_memory(
         }
     }
     let entry_name = normalize_name(entry_name);
-    // An opt-in embedder entry is caller-supplied application source, not
-    // an implicit package load with no named edge to check.
+    // This is only an entry-presence rule. Existing linked imports and
+    // the loader's source precedence after presence checks are unchanged.
     let supplied_entry_only = sealed
-        || matches!(input, Memory::Linked { embed_packages: Some(_), .. });
+        || matches!(input, Memory::Linked { require_supplied_entry: true, .. });
     if !available.contains_key(&entry_name)
         && (supplied_entry_only || crate::builtin_packages::lookup(&entry_name).is_none())
     {
@@ -561,7 +578,7 @@ fn build_memory(
                     (alias, target_id, checked_file)
                 }
                 ImportPath::Package(name) => {
-                    let Memory::Linked { links, embed_packages } = input else {
+                    let Memory::Linked { links, embed_packages, .. } = input else {
                         diagnostics.push(Diagnostic::error(
                             Some(source_for_errors.clone()),
                             span,
