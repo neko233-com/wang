@@ -1,0 +1,50 @@
+fn traced_map(m: ReadOnlyMap<string, int32>) -> ReadOnlyMap<string, int32> {
+    Io.Println("map receiver");
+    return m;
+}
+
+fn traced_key() -> string {
+    Io.Println("map key");
+    return "zero";
+}
+
+fn read_value(m: ReadOnlyMap<string, int32>) -> int32 {
+    return traced_map(m).Get(traced_key());
+}
+
+fn main() {
+    let m: Map<string, int32> = Map.New();
+    m.Set("zero", 0);
+    Assert(read_value(m) == 0);
+    Assert(m.GetOr("not stored", 9) == 9);
+    Assert(m.Remove("ze" + "ro") == 0);
+    Assert(m.Len() == 0);
+    Assert(!m.Has("zero"));
+
+    let flags: Map<int64, bool> = Map.New();
+    flags.Set(-1, false);
+    Assert(!flags.Get(-1));
+    Assert(!flags.Remove(-1));
+    Assert(flags.Len() == 0);
+
+    let bool_keys: Map<bool, int32> = Map.New();
+    bool_keys.Set(false, 0);
+    Assert(bool_keys.Get(false) == 0);
+    Assert(bool_keys.Remove(false) == 0);
+
+    let raw = b"abc";
+    let copied = raw.Slice(0, 3);
+    let buffers: Map<bytes, int32> = Map.New();
+    buffers.Set(raw, 0);
+    let readonly: ReadOnlyMap<bytes, int32> = buffers;
+    Assert(readonly.Get(copied) == 0);
+    Assert(buffers.Remove(copied) == 0);
+
+    let views: Map<memview, int32> = Map.New();
+    let view1 = raw.View();
+    let view2 = copied.View();
+    views.Set(view1, 0);
+    Assert(views.Get(view2) == 0);
+    Assert(views.Remove(view2) == 0);
+    Io.Println("map: checked presence and zero");
+}

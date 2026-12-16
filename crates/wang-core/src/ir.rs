@@ -58,6 +58,8 @@ mod sequence;
 pub mod set_equality;
 mod queue_read;
 pub use queue_read::{CheckedQueueRead, QueueReadOp};
+mod map_access;
+pub use map_access::{CheckedMapAccess, MapAccessOp, MAP_KEY_PREFIX, MAP_KEY_SUFFIX, NATIVE_MAP_ACCESS_ERROR};
 mod dense_list;
 pub use dense_list::{
     dense_list_binding, dense_list_call, DenseListBinding, DenseListCall, DenseListGeometry,

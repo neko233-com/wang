@@ -1,0 +1,25 @@
+let ledger: Map<uint64, bool> = Map.New();
+
+fn missing_key() -> uint64 {
+    Io.Println("before missing remove");
+    return 18446744073709551615;
+}
+
+fn read_value(m: Map<uint64, bool>) -> bool {
+    return m.Remove(missing_key());
+}
+
+fn after_read() -> bool {
+    Io.Println("unreachable later operand");
+    return true;
+}
+
+fn pair(a: bool, b: bool) -> bool {
+    return a && b;
+}
+
+fn main() {
+    ledger.Set(1, false);
+    ledger.Set(2, true);
+    Io.Println(pair(read_value(ledger), after_read()));
+}

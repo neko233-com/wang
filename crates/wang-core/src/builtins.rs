@@ -4331,6 +4331,31 @@ fn call_list_method<H: Host>(
     }
 }
 
+pub(crate) fn call_checked_map_access(
+    op: crate::ir::MapAccessOp, receiver: Value, key: Value, module: usize, span: Span,
+) -> R<Value> {
+    let Value::Map(map) = receiver else {
+        return Err(err(module, span, "invalid checked Map receiver"));
+    };
+    map_access(op, &map, key, module, span)
+}
+
+fn map_access(
+    op: crate::ir::MapAccessOp, map: &RefCell<Vec<(Value, Value)>>,
+    key: Value, module: usize, span: Span,
+) -> R<Value> {
+    let value = match op {
+        crate::ir::MapAccessOp::Get => map.borrow().iter()
+            .find(|(k, _)| values_equal(k, &key)).map(|(_, value)| value.clone()),
+        crate::ir::MapAccessOp::Remove => {
+            let mut map = map.borrow_mut();
+            let pos = map.iter().position(|(k, _)| values_equal(k, &key));
+            pos.map(|index| map.remove(index).1)
+        }
+    };
+    value.ok_or_else(|| err(module, span, op.missing_message(&key.display())))
+}
+
 fn call_map_method(
     name: &str,
     map: Rc<RefCell<Vec<(Value, Value)>>>,
@@ -4338,6 +4363,10 @@ fn call_map_method(
     module: usize,
     span: Span,
 ) -> R<Value> {
+    if let Some(op) = crate::ir::MapAccessOp::from_method(name) {
+        let key = arg(&args, 0, module, span)?;
+        return map_access(op, &map, key, module, span);
+    }
     match name {
         "Len" => Ok(Value::Int(map.borrow().len() as i64)),
         "Set" => {
@@ -4350,14 +4379,6 @@ fn call_map_method(
                 map.push((key, value));
             }
             Ok(Value::Void)
-        }
-        "Get" => {
-            let key = arg(&args, 0, module, span)?;
-            let map = map.borrow();
-            map.iter()
-                .find(|(k, _)| values_equal(k, &key))
-                .map(|(_, v)| v.clone())
-                .ok_or_else(|| err(module, span, format!("key `{}` not found", key.display())))
         }
         "GetOr" => {
             let key = arg(&args, 0, module, span)?;
@@ -4373,19 +4394,6 @@ fn call_map_method(
             let key = arg(&args, 0, module, span)?;
             let found = map.borrow().iter().any(|(k, _)| values_equal(k, &key));
             Ok(Value::Bool(found))
-        }
-        "Remove" => {
-            let key = arg(&args, 0, module, span)?;
-            let mut map = map.borrow_mut();
-            if let Some(pos) = map.iter().position(|(k, _)| values_equal(k, &key)) {
-                Ok(map.remove(pos).1)
-            } else {
-                Err(err(
-                    module,
-                    span,
-                    format!("key `{}` not found", key.display()),
-                ))
-            }
         }
         "Clear" => {
             map.borrow_mut().clear();
