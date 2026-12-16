@@ -14,6 +14,7 @@ use wang_core::checker::WatchBodyStats;
 use wang_core::loader::ParseStats;
 use wang_core::formatter::{format_source, validate_syntax};
 use wang_core::host::{BufferHost, StdHost};
+use wang_core::interp::LoadFailure;
 use wang_core::manifest::{self, Project};
 use wang_core::source::{render_diagnostics, render_diagnostics_json};
 use wang_core::Vm;
@@ -1172,9 +1173,17 @@ fn cmd_analysis(
 
     let mut vm = Vm::new(BufferHost::new());
     vm.attach_analysis(sink.clone());
-    vm.load(build.program, false)
-        .map_err(|diags| render_diagnostics(&diags))?;
-    let result = vm.run();
+    let result = if json {
+        match vm.load_for_analysis(build.program) {
+            Ok(()) => vm.run(),
+            Err(LoadFailure::Preflight(diags)) => return Err(render_diagnostics(&diags)),
+            Err(LoadFailure::Initialization(diags)) => Err(diags),
+        }
+    } else {
+        vm.load(build.program, false)
+            .map_err(|diags| render_diagnostics(&diags))?;
+        vm.run()
+    };
     let stdout = vm.host().take_out();
     let elapsed_ms = vm
         .profiler()

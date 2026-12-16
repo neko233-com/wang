@@ -1,0 +1,13 @@
+fn emit_marker() -> int64 {
+    Io.Print("before \"startup\"\n");
+    return 7;
+}
+fn initialize() -> int64 {
+    let value = emit_marker();
+    return value;
+}
+let startup: int64 = initialize();
+fn main() -> int64 {
+    Io.Println("entered main");
+    return startup - 7;
+}

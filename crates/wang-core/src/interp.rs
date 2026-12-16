@@ -1501,6 +1501,19 @@ impl<H: Host> Vm<H> {
         Ok(())
     }
 
+    /// Load for a one-shot analysis report. A checked initializer failure is
+    /// already a runtime outcome; a preflight rejection is not.
+    #[doc(hidden)]
+    pub fn load_for_analysis(&mut self, project: Arc<CheckedProject>) -> Result<(), LoadFailure> {
+        let loaded = self.load_staged(
+            project, false, ReloadPolicy::Keep, PublicationPhase::ColdInitialization, None,
+        );
+        if let Err(LoadFailure::Initialization(diags)) = &loaded {
+            self.finish_analysis(Err(diags));
+        }
+        loaded
+    }
+
     pub fn run(&mut self) -> Result<i32, Vec<Diagnostic>> {
         #[cfg(not(target_arch = "wasm32"))]
         { self.owned_archive_cold_installed = false; }
@@ -1513,38 +1526,26 @@ impl<H: Host> Vm<H> {
                 "owner stop was observed outside the controlled archive entry",
             )]),
         });
-        if let Some(sink) = &self.analysis {
-            let elapsed_ms = self
-                .profiler
-                .as_ref()
-                .map(|profiler| profiler.elapsed().as_secs_f64() * 1000.0)
-                .unwrap_or(0.0);
-            match &result {
-                Ok(code) => sink.finish(
-                    "exited",
-                    Some(*code as i64),
-                    None,
-                    None,
-                    elapsed_ms,
-                    self.profiler
-                        .as_ref()
-                        .map(|profiler| profiler.report())
-                        .unwrap_or_default(),
-                ),
-                Err(diags) => sink.finish(
-                    "error",
-                    None,
-                    diags.first().map(|diag| diag.message.clone()),
-                    Some(crate::source::render_diagnostics(diags)),
-                    elapsed_ms,
-                    self.profiler
-                        .as_ref()
-                        .map(|profiler| profiler.report())
-                        .unwrap_or_default(),
-                ),
-            }
-        }
+        self.finish_analysis(result.as_ref().copied().map_err(Vec::as_slice));
         result
+    }
+
+    fn finish_analysis(&self, result: Result<i32, &[Diagnostic]>) {
+        let Some(sink) = &self.analysis else { return; };
+        let elapsed_ms = self.profiler.as_ref()
+            .map(|profiler| profiler.elapsed().as_secs_f64() * 1000.0)
+            .unwrap_or_default();
+        let profile = self.profiler.as_ref()
+            .map(|profiler| profiler.report())
+            .unwrap_or_default();
+        let (status, exit_code, message, detail) = match result {
+            Ok(code) => ("exited", Some(i64::from(code)), None, None),
+            Err(diags) => (
+                "error", None, diags.first().map(|diag| diag.message.clone()),
+                Some(crate::source::render_diagnostics(diags)),
+            ),
+        };
+        sink.finish(status, exit_code, message, detail, elapsed_ms, profile);
     }
 
     /// Run the explicitly installed owned root, observing stop only at its restart boundary.
