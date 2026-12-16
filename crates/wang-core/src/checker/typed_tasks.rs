@@ -7,6 +7,8 @@ pub(super) struct Sites {
     pub(super) launch: Option<CheckedTypedLaunch>,
     pub(super) wait: Option<CheckedTypedAwait>,
     pub(super) prior: Option<(CheckedTypedLaunch, CheckedTypedAwait)>,
+    pub(super) join: Option<(ExprId, CheckedTypedAwait)>,
+    checking_arm: Option<ExprId>,
     pub(super) helper: Option<String>,
     pub(super) owner: Option<String>,
     ticket: Option<String>,
@@ -51,6 +53,46 @@ impl Checker {
         }
     }
 
+    // Nominate both mutually exclusive first arm bindings before checking
+    // either. Each arm starts with the same outstanding parent ticket.
+    pub(super) fn check_typed_join_branch(&mut self, condition: &Expr, yes: &Block, no: Option<&Block>) -> bool {
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = (condition, yes, no); false }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            if self.profile != ExecutorProfile::FreshSourceTypedDeadline || !self.typed_tasks.in_entry
+                || self.scopes.len() != 2 || self.typed_tasks.helper.is_some() || self.typed_tasks.prior.is_some()
+                || self.typed_tasks.wait.is_some() || self.typed_tasks.join.is_some()
+                || !self.typed_tasks.launch.as_ref().is_some_and(|launch| launch.result == TypedTaskKind::Int32)
+            { return false; }
+            let (Some(no), Some(ticket)) = (no, self.typed_tasks.ticket.as_deref()) else { return false; };
+            let arm_site = |block: &Block| {
+                let Stmt::Let { init, mutable: false, .. } = block.stmts.first()? else { return None; };
+                let ExprKind::Await(use_ticket) = &init.kind else { return None; };
+                matches!(&use_ticket.kind, ExprKind::Ident(name) if name == ticket).then_some(init.id)
+            };
+            let (Some(first), Some(second)) = (arm_site(yes), arm_site(no)) else { return false; };
+            if first == second { return false; }
+
+            self.typed_tasks.checking_arm = Some(first);
+            self.check_block(yes, true);
+            let first = self.typed_tasks.wait.take();
+            self.typed_tasks.checking_arm = Some(second);
+            self.check_block(no, true);
+            let second = self.typed_tasks.wait.take();
+            self.typed_tasks.checking_arm = None;
+            match (first, second) {
+                (Some(first), Some(second)) => {
+                    self.typed_tasks.wait = Some(first);
+                    self.typed_tasks.join = Some((condition.id, second));
+                }
+                _ => self.error_code(self.current_module, condition.span, "E_TYPED_TASK_CONTEXT",
+                    "both branch arms must consume the same outstanding typed task first"),
+            }
+            true
+        }
+    }
+
     pub(super) fn check_typed_task_binding(
         &mut self, name: &str, mutable: bool, annotation: Option<&TypeRef>, init: &Expr, span: Span,
     ) -> bool {
@@ -64,7 +106,11 @@ impl Checker {
             return false;
         }
         let module = self.current_module;
-        if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable || self.typed_tasks.wait.is_some() {
+        let at_lexical_site = match self.typed_tasks.checking_arm {
+            Some(site) => self.scopes.len() == 3 && init.id == site,
+            None => self.scopes.len() == 2,
+        };
+        if !self.typed_tasks.in_entry || !at_lexical_site || mutable || self.typed_tasks.wait.is_some() {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
                 "typed task await requires one immutable result binding in direct main");
             return true;
@@ -105,7 +151,8 @@ impl Checker {
         let allow_serial = false;
         if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable
             || (serial && (!allow_serial || self.typed_tasks.helper.is_some() || self.typed_tasks.prior.is_some()
-                || self.typed_tasks.wait.is_none() || self.typed_tasks.ticket.as_deref() == Some(name)))
+                || self.typed_tasks.wait.is_none() || self.typed_tasks.join.is_some()
+                || self.typed_tasks.ticket.as_deref() == Some(name)))
         {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
                 "typed launch requires an immutable direct main binding and no outstanding earlier ticket");
@@ -204,7 +251,7 @@ impl Checker {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(super) fn checked_deadline_producer(&self, project: &CheckedProject) -> Option<ExprId> {
         if !self.profile.admits_checked_deadline() || self.typed_tasks.prior.is_some()
-            || project.typed_helper_key().is_some() {
+            || project.typed_helper_key().is_some() || self.typed_tasks.join.is_some() {
             return None;
         }
         Some(self.typed_tasks.launch.as_ref()?.deadline_proof(project)?.producer)
@@ -219,6 +266,14 @@ impl Checker {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.checked_deadline_producer(project).is_some() {
             return Vec::new();
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self.typed_tasks.join.is_some() && !project.main_key().and_then(|key| project.functions.get(&key))
+            .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
+                Some(crate::ir::CheckedRootTasks::Join(_))))
+        {
+            return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
+                "E_TYPED_TASK_CONTEXT", "both checked branch arms must consume the same original typed task")];
         }
         if let Some((prior, _)) = &self.typed_tasks.prior {
             if !project.functions.get(&prior.worker)
@@ -312,6 +367,53 @@ mod tests {
         ] {
             let errors = checked(candidate, stock).unwrap_err();
             assert!(errors.iter().any(|error| error.code.as_deref() == Some(code)), "{errors:?}");
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_branch_join_consumes_same_affine_ticket_on_each_checked_arm() {
+        let source = r#"
+            async fn score(n: int32) -> int32 { return n + 1; }
+            fn main() -> int32 {
+                let task: Task<int32> = Task.Launch(score, 7);
+                var final_score: int32 = 0;
+                if (false) {
+                    let result: int32 = await task;
+                    final_score = result + 10;
+                } else {
+                    let result: int32 = await task;
+                    final_score = result + 20;
+                }
+                return final_score + 1;
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(source.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let crate::ir::CheckedRootTasks::Join([yes, no]) =
+            crate::ir::CheckedRootTasks::ordinary(&project, main).unwrap() else { panic!("exact branch join"); };
+        assert!(std::ptr::eq(yes.launch(), no.launch()));
+        assert_ne!(yes.wait().site, no.wait().site);
+        assert_ne!(yes.wait().task_use, no.wait().task_use);
+        assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
+        for candidate in [
+            // Do not use a known-false condition to waive the proof of either arm.
+            source.replacen("let result: int32 = await task;", "let result: int32 = 0;", 1),
+            source.replace("} else {\n                    let result: int32 = await task;\n                    final_score = result + 20;\n                }", "}"),
+            source.replace("return final_score + 1;", "let stale: int32 = await task; return stale;"),
+            source.replacen("let result: int32 = await task;", "final_score = 3; let result: int32 = await task;", 1),
+            source.replacen("let result: int32 = await task;", "let result: int32 = await task; let stale: int32 = await task;", 1),
+        ] {
+            let errors = checked(candidate, stock).unwrap_err();
+            assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_TYPED_TASK_CONTEXT")
+                || error.code.as_deref() == Some("E_TYPED_TASK_EXECUTOR")), "{errors:?}");
+        }
+        for profile in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::ColdTypedDeadline, ExecutorProfile::FreestandingWin64Typed,
+            ExecutorProfile::FreestandingWin64StockDeadline, ExecutorProfile::HostedHotPod]
+        {
+            assert!(checked(source.into(), profile).is_err());
         }
     }
 

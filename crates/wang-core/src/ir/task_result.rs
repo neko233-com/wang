@@ -260,6 +260,7 @@ impl<'p> CheckedTypedHelperCall<'p> {
 pub(crate) enum CheckedRootTasks<'p> {
     Single(CheckedTypedHandoff<'p>),
     Serial([CheckedTypedHandoff<'p>; 2]),
+    Join([CheckedTypedHandoff<'p>; 2]),
     Helper(CheckedTypedHelperCall<'p>),
 }
 
@@ -279,6 +280,7 @@ impl<'p> CheckedRootTasks<'p> {
         match &shape {
             Self::Single(site) if exact_leaf(site) => Some(shape),
             Self::Serial(sites) if sites.iter().all(exact_leaf) => Some(shape),
+            Self::Join([yes, _]) if exact_leaf(yes) => Some(shape),
             _ => None,
         }
     }
@@ -302,11 +304,28 @@ impl<'p> CheckedRootTasks<'p> {
         if project.typed_helper_key().is_some() { return None; }
         let serial = project.uses_serial_typed_pair();
         let body = executable_body(project, main).ok()??;
-        let (mut pending, mut first, mut next) = (None, None, None);
+        let (mut pending, mut first, mut next, mut joined) = (None, None, None, None);
         for instruction in body.executable_prefix() {
+            if let Statement::Branch { condition, if_true, if_false } = &instruction.op {
+                if let Some((join_condition, alternative)) = project.typed_task_join()
+                    .filter(|(join_condition, _)| *join_condition == condition.id)
+                {
+                    if serial || first.is_some() || next.is_some() || joined.is_some()
+                        || project.types.get(*join_condition as usize) != Some(&Type::Bool)
+                    { return None; }
+                    let launch = pending.take()?;
+                    let yes = Self::arm_pair(project, main, launch, if_true)?;
+                    let no = Self::arm_pair(project, main, launch, if_false.as_ref()?)?;
+                    if yes.launch().result != TypedTaskKind::Int32
+                        || !std::ptr::eq(yes.launch(), no.launch()) || no.wait() != alternative
+                        || yes.wait().site == no.wait().site || yes.wait().task_use == no.wait().task_use
+                    { return None; }
+                    joined = Some([yes, no]);
+                }
+            }
             let Statement::Bind { name, init } = &instruction.op else { continue; };
             if let Some(launch) = project.typed_task_launch(init) {
-                if next.is_some() || (first.is_some() && !serial)
+                if next.is_some() || joined.is_some() || (first.is_some() && !serial)
                     || (serial && launch.result == TypedTaskKind::TextCapture)
                     || pending.replace((name.as_str(), init)).is_some()
                 { return None; }
@@ -320,11 +339,19 @@ impl<'p> CheckedRootTasks<'p> {
             }
         }
         if pending.is_some() { return None; }
-        match (serial, first?, next) {
-            (false, only, None) => Some(Self::Single(only)),
-            (true, first, Some(next)) => Some(Self::Serial([first, next])),
+        match (serial, first, next, joined, project.typed_task_join().is_some()) {
+            (false, Some(only), None, None, false) => Some(Self::Single(only)),
+            (true, Some(first), Some(next), None, false) => Some(Self::Serial([first, next])),
+            (false, None, None, Some(arms), true) => Some(Self::Join(arms)),
             _ => None,
         }
+    }
+
+    fn arm_pair(project: &'p CheckedProject, main: &'p FnDef, launch: (&str, &'p Expr),
+        arm: &'p super::Body) -> Option<CheckedTypedHandoff<'p>>
+    {
+        let Statement::Bind { name, init } = &arm.executable_prefix().first()?.op else { return None; };
+        CheckedTypedHandoff::checked_ordered_bindings(project, main, launch, (name.as_str(), init))
     }
 }
 

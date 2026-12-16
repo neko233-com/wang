@@ -246,7 +246,7 @@ impl Vm<StdHost> {
                 }
                 TypedRootOrigin::Existing => (None, None),
             };
-            // Serial pairs, helper calls, owned text and wide results require the real stock source
+            // Serial pairs, branch joins, helper calls, owned text and wide results require the real stock source
             // owner and its unretired-debt terminal, never a reopen or lower-level executor.
             if requires_stock_terminal && terminal.is_none() { return Err(denied()); }
             let mut vm = Vm::new(StdHost::with_args(args));
