@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run the exact Windows `hot_foreign_dispatch` witness.
-- [ ] Run `openspec validate gate-hot-checked-dll-dispatch --strict`.
+- [x] Run the exact Windows `hot_foreign_dispatch` witness.
+- [x] Run `openspec validate gate-hot-checked-dll-dispatch --strict`.
