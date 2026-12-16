@@ -466,6 +466,7 @@ pub struct CheckedProject {
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     typed_task_prior: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     typed_task_join: Option<(ExprId, crate::ir::CheckedTypedAwait)>,
+    typed_record_worker: Option<String>,
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, CheckedTaskLeafSite>,
     checked_task_leaf_frames: std::collections::BTreeSet<String>,
@@ -531,13 +532,15 @@ impl CheckedProject {
             .map(|(launch, _)| launch).find(|launch| launch.binds(self, expr))
     }
 
+    pub(crate) fn typed_record_worker(&self) -> Option<&str> { self.typed_record_worker.as_deref() }
+
     pub(crate) fn typed_task_join(&self) -> Option<&(ExprId, crate::ir::CheckedTypedAwait)> {
         self.typed_task_join.as_ref()
     }
 
     pub fn typed_task_await(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedAwait> {
         let bind = |launch: &crate::ir::CheckedTypedLaunch, wait: &crate::ir::CheckedTypedAwait| {
-            wait.launch == launch.site && wait.result == launch.result
+            wait.launch == launch.site && wait.result == launch.result && wait.record_key == launch.record_key
                 && wait.owner_entry == launch.owner_entry && wait.binds(self, expr)
         };
         self.typed_task_prior.iter().chain(&self.typed_task_sources)
@@ -879,6 +882,9 @@ pub(crate) fn check_with_executor_profile(
     }
     if diagnostics.is_empty() {
         diagnostics = crate::layout::check(&mut project);
+    }
+    if diagnostics.is_empty() {
+        diagnostics = checker.prove_stock_record_worker(&project);
     }
     if diagnostics.is_empty() && profile == ExecutorProfile::HostedHotPod {
         diagnostics = crate::hot_schema::pod_state::check_hosted_globals(&project);
@@ -1769,9 +1775,10 @@ impl Checker {
             self.reject_explicit_params(module, &decl.params,
                 "extern, entry, async, generic or annotated functions");
         }
+        let stock_record = self.is_record(&ret) && self.nominate_stock_record_worker(module, &decl, &params, &ret);
         if (is_extern || (module == self.entry && decl.name == "main")
             || !decl.type_params.is_empty() || decl.is_async)
-            && (self.is_record(&ret) || params.iter().any(|(_, ty)| self.is_record(ty)))
+            && ((!stock_record && self.is_record(&ret)) || params.iter().any(|(_, ty)| self.is_record(ty)))
         {
             self.error(module, decl.span, "value struct cannot cross extern, entry, generic or async signatures");
         }
@@ -2130,6 +2137,7 @@ impl Checker {
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
             typed_task_prior: self.typed_tasks.prior.clone(),
             typed_task_join: self.typed_tasks.join.clone(),
+            typed_record_worker: self.typed_tasks.record_worker.clone(),
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
             checked_task_leaf_frames: std::collections::BTreeSet::new(),
@@ -3155,6 +3163,7 @@ impl Checker {
                 }
                 let fn_key = format!("m{}::{}", module, name);
                 if let Some(f) = self.functions.get(&fn_key).cloned() {
+                    if self.reject_stock_record_call(&f, e.span) { return Type::Error; }
                     if !f.take_params.is_empty() {
                         self.error_code(module, e.span, "E_TAKE_TARGET",
                             "a function with take parameters must be invoked by a direct call");
@@ -4236,6 +4245,7 @@ impl Checker {
                     if let Some(&target) = self.modules[module].aliases.get(alias) {
                         let key = format!("m{}::{}", target, name);
                         if let Some(f) = self.functions.get(&key).cloned() {
+                            if self.reject_stock_record_call(&f, callee.span) { return Type::Error; }
                             if !self.check_payload_direct_call(&f, Some(alias), callee.span) {
                                 return Type::Error;
                             }
@@ -4328,6 +4338,7 @@ impl Checker {
         if let ExprKind::Ident(name) = &callee.kind {
             let key = format!("m{}::{}", module, name);
             if let Some(f) = self.functions.get(&key).cloned() {
+                if self.reject_stock_record_call(&f, callee.span) { return Type::Error; }
                 if !self.check_payload_direct_call(&f, None, callee.span) {
                     return Type::Error;
                 }

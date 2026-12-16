@@ -10,6 +10,7 @@ pub(super) struct Sites {
     pub(super) join: Option<(ExprId, CheckedTypedAwait)>,
     checking_arm: Option<ExprId>,
     pub(super) helper: Option<String>,
+    pub(super) record_worker: Option<String>,
     pub(super) owner: Option<String>,
     ticket: Option<String>,
     pub(super) in_entry: bool,
@@ -24,7 +25,72 @@ fn task_annotation(tr: &TypeRef) -> Option<&[TypeRef]> {
     }
 }
 
+
 impl Checker {
+    // Raw one-file main syntax may nominate a worker for registration only.
+    // Its exact checked launch/return and layout are required after check.
+    pub(super) fn nominate_stock_record_worker(
+        &mut self, module: usize, decl: &FnDecl, params: &[(String, Type)], ret: &Type,
+    ) -> bool {
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = (module, decl, params, ret); false }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            if self.profile != ExecutorProfile::FreshSourceTypedDeadline || self.modules.len() != 1
+                || module != self.entry || self.typed_tasks.record_worker.is_some()
+                || decl.name == "main" || !decl.is_async || decl.is_pub || decl.body.is_none()
+                || decl.dll.is_some() || !decl.type_params.is_empty() || !decl.annotations.is_empty()
+                || !matches!(params, [(_, Type::Int(crate::types::IntTy::I32))])
+                || !decl.params.iter().all(|p| p.mode == ParamMode::Borrow)
+            { return false; }
+            let Type::Struct(record_key) = ret else { return false; };
+            let Some(def) = self.structs.get(record_key) else { return false; };
+            if def.module != module || !def.is_value { return false; }
+            let items = &self.modules[module].ast.items;
+            if items.iter().any(|item| matches!(item, Item::Import(_) | Item::Global(_))) { return false; }
+            let Some(main) = items.iter().find_map(|item| match item {
+                Item::Fn(entry) if entry.name == "main" => entry.body.as_ref(),
+                _ => None,
+            }) else { return false; };
+            let mut tickets = main.stmts.iter().filter_map(|stmt| match stmt {
+                Stmt::Let { ty: Some(ty), init, mutable: false, .. } => Some((task_annotation(ty)?, init)),
+                _ => None,
+            });
+            let Some(([arg], init)) = tickets.next() else { return false; };
+            if tickets.next().is_some()
+                || !matches!(&arg.kind, TypeRefKind::Named { module: None, name, args }
+                    if name == &def.name && args.is_empty())
+                || !matches!(crate::ir::typed_task_launch_operands(init), Some((target, _))
+                    if matches!(&target.kind, ExprKind::Ident(name) if name == &decl.name))
+            { return false; }
+            self.typed_tasks.record_worker = Some(format!("m{module}::{}", decl.name));
+            true
+        }
+    }
+
+    pub(super) fn reject_stock_record_call(&mut self, worker: &FnDef, span: Span) -> bool {
+        if self.typed_tasks.record_worker.as_deref() != Some(worker.key.as_str()) { return false; }
+        self.error_code(self.current_module, span, "E_TYPED_TASK_CONTEXT",
+            "this private worker may run only at its exact checked stock typed launch");
+        true
+    }
+
+    pub(super) fn prove_stock_record_worker(&self, project: &CheckedProject) -> Vec<Diagnostic> {
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = project; Vec::new() }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            let Some(worker) = project.typed_record_worker() else { return Vec::new(); };
+            if project.main_key().and_then(|key| project.functions.get(&key))
+                .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
+                    Some(crate::ir::CheckedRootTasks::Single(site)) if site.launch().result == TypedTaskKind::Record
+                        && site.worker().key == worker))
+            { return Vec::new(); }
+            vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
+                "E_TYPED_TASK_LAYOUT", "nominal typed task requires one checked stock launch and flat readonly int32 layout")]
+        }
+    }
+
     // Raw shape nominates one helper for checker context only. The exact
     // resolved Call/FnDef and both lowered bodies are proved after checking.
     pub(super) fn nominate_stock_typed_helper(&mut self) {
@@ -124,15 +190,16 @@ impl Checker {
             return true;
         };
         let (kind, owner_entry, launch) = (site.result, site.owner_entry.clone(), site.site);
-        let want = kind.value_type();
+        let record_key = site.record_key.clone();
+        let want = site.value_type();
         if annotation.is_some_and(|ty| self.resolve_type(ty, module) != want) {
             self.error_code(module, span, "E_TYPED_TASK_TYPE", format!("typed task result must be {want}"));
             return true;
         }
-        self.set_type(operand.id, kind.task_type());
+        self.set_type(operand.id, Type::TaskResult(Box::new(want.clone())));
         self.set_type(init.id, want.clone());
         self.typed_tasks.wait = Some(CheckedTypedAwait {
-            site: init.id, owner_entry, launch, task_use: operand.id, result: kind,
+            site: init.id, owner_entry, launch, task_use: operand.id, result: kind, record_key,
         });
         self.declare(name, want, false, span);
         true
@@ -168,7 +235,11 @@ impl Checker {
         let fresh = self.profile == ExecutorProfile::FreshSourceTyped;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         let fresh = fresh || self.profile == ExecutorProfile::FreshSourceTypedDeadline;
-        if written != "int32" && !(fresh && written == "int64") {
+        let record = if allow_serial && !serial && self.typed_tasks.helper.is_none() {
+            let key = format!("m{module}::{written}");
+            self.structs.get(&key).filter(|def| def.is_value && def.module == module).map(|_| key)
+        } else { None };
+        if written != "int32" && !(fresh && written == "int64") && record.is_none() {
             self.error_code(module, span, "E_TYPED_TASK_TYPE", "only exact admitted source Task<int32> or Task<int64> is available");
             return;
         }
@@ -183,8 +254,9 @@ impl Checker {
         let key = format!("m{module}::{worker}");
         let text_worker = written == "int32" && self.functions.get(&key)
             .is_some_and(|f| crate::ir::typed_task_signature(f, TypedTaskKind::TextCapture));
+
         let prior_text = self.typed_tasks.launch.as_ref()
-            .is_some_and(|site| site.result == TypedTaskKind::TextCapture);
+            .is_some_and(|site| matches!(site.result, TypedTaskKind::TextCapture | TypedTaskKind::Record));
         if text_worker || prior_text {
             if !allow_serial || serial || self.typed_tasks.helper.is_some() {
                 self.error_code(module, span, "E_TYPED_TASK_EXECUTOR",
@@ -192,7 +264,8 @@ impl Checker {
                 return;
             }
         }
-        let kind = if text_worker {
+        let kind = if record.is_some() { TypedTaskKind::Record }
+        else if text_worker {
             TypedTaskKind::TextCapture
         } else if written == "int64" {
             TypedTaskKind::Int64
@@ -203,10 +276,16 @@ impl Checker {
         } else {
             TypedTaskKind::Int32
         };
-        if self.is_local("Task") || self.lookup_global(module, "Task").is_some()
+
+        let site = CheckedTypedLaunch {
+            site: init.id, owner_entry: self.typed_tasks.owner.clone().expect("checked typed lexical owner"),
+            worker: key.clone(), capture: capture.id, result: kind, record_key: record,
+        };
+        if (kind == TypedTaskKind::Record && self.typed_tasks.record_worker.as_deref() != Some(key.as_str()))
+            || self.is_local("Task") || self.lookup_global(module, "Task").is_some()
             || self.modules[module].aliases.contains_key("Task")
             || self.is_local(worker) || self.lookup_global(module, worker).is_some()
-            || !self.functions.get(&key).is_some_and(|f| crate::ir::typed_task_signature(f, kind))
+            || !self.functions.get(&key).is_some_and(|f| site.matches_worker(f))
         {
             self.error_code(module, target.span, "E_TYPED_TASK_LAUNCH",
                 "expected an unshadowed direct async worker with the exact admitted parameter and integer result");
@@ -231,20 +310,19 @@ impl Checker {
             }
             return;
         }
-        self.set_type(target.id, Type::Fn(vec![want], Box::new(kind.value_type())));
+        let result = site.value_type();
+        self.set_type(target.id, Type::Fn(vec![want], Box::new(result.clone())));
         self.set_res(target.id, Res::FnRef { module, name: worker.clone() });
-        self.set_type(init.id, kind.task_type());
-        self.declare(name, kind.task_type(), false, span);
+        let task = Type::TaskResult(Box::new(result));
+        self.set_type(init.id, task.clone());
+        self.declare(name, task, false, span);
 
         self.typed_tasks.span = target.span;
         if serial {
             self.typed_tasks.prior = self.typed_tasks.launch.take().zip(self.typed_tasks.wait.take());
         }
         self.typed_tasks.ticket = Some(name.to_owned());
-        self.typed_tasks.launch = Some(CheckedTypedLaunch {
-            site: init.id, owner_entry: self.typed_tasks.owner.clone().expect("checked typed lexical owner"), worker: key,
-            capture: capture.id, result: kind,
-        });
+        self.typed_tasks.launch = Some(site);
     }
 
 
@@ -285,6 +363,10 @@ impl Checker {
         }
         let (code, reason) = if self.typed_tasks.wait.is_none() {
             ("E_TYPED_TASK_CONTEXT", "a typed task requires one direct main await binding")
+
+        } else if launch.result == TypedTaskKind::Record {
+            // The flat-value carrier is proved only after layout::check.
+            return Vec::new();
         } else if !project.functions.get(&launch.worker)
             .is_some_and(|worker| crate::ir::typed_task_leaf(project, worker, launch.result))
         {
@@ -408,6 +490,46 @@ mod tests {
             let errors = checked(candidate, stock).unwrap_err();
             assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_TYPED_TASK_CONTEXT")
                 || error.code.as_deref() == Some("E_TYPED_TASK_EXECUTOR")), "{errors:?}");
+        }
+        for profile in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::ColdTypedDeadline, ExecutorProfile::FreestandingWin64Typed,
+            ExecutorProfile::FreestandingWin64StockDeadline, ExecutorProfile::HostedHotPod]
+        {
+            assert!(checked(source.into(), profile).is_err());
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_record_result_keeps_exact_nominal_declaration_and_local_projection() {
+        let source = r#"
+            struct Score { left: int32; right: int32; }
+            struct Mirror { left: int32; right: int32; }
+            async fn measure(n: int32) -> Score { return new Score { right: n + 2, left: n }; }
+            fn main() -> int32 {
+                let request: Task<Score> = Task.Launch(measure, 7);
+                let score: Score = await request;
+                return score.left + score.right;
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(source.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let Some(crate::ir::CheckedRootTasks::Single(site)) = crate::ir::CheckedRootTasks::ordinary(&project, main)
+            else { panic!("exact nominal result"); };
+        assert_eq!(site.launch().value_type(), Type::Struct("m0::Score".into()));
+        assert_eq!(crate::ir::stock_record_fields(&project, "m0::Score"), Some(2));
+        // Two legal declarations of the same physical shape are not aliases.
+        assert_eq!(project.value_layout("m0::Score").unwrap().fingerprint(),
+            project.value_layout("m0::Mirror").unwrap().fingerprint());
+        for candidate in [
+            source.replace("let score: Score", "let score: Mirror"),
+            source.replace("new Score", "new Mirror"),
+            source.replace("return score.left + score.right;", "let erased: any = score; return 0;"),
+            source.replace("return score.left + score.right;", "let bypass = measure(0); return bypass.left;"),
+            source.replace("return score.left + score.right;", "let bypass = measure; return 0;"),
+        ] {
+            assert!(checked(candidate, stock).is_err());
         }
         for profile in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::ColdTypedDeadline, ExecutorProfile::FreestandingWin64Typed,

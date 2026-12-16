@@ -7,13 +7,14 @@ use crate::{
 use super::{executable_body, Call, CallTarget, Code, Inputs, Integer, Statement, TaskJoinForm};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TypedTaskKind { Int32, Int64Capture, Int64, TextCapture }
+pub enum TypedTaskKind { Int32, Int64Capture, Int64, TextCapture, Record }
 
 /// UTF-8 bytes per owned stock typed text capture, not Unicode scalar count.
 pub(crate) const STOCK_TYPED_TEXT_BYTES: usize = 4096;
 
 impl TypedTaskKind {
     pub fn value_type(self) -> Type {
+        if self == Self::Record { return Type::Error; } // nominal type comes from the checked site
         Type::Int(if self.has_wide_result() { IntTy::I64 } else { IntTy::I32 })
     }
 
@@ -22,7 +23,7 @@ impl TypedTaskKind {
 
     pub fn capture_type(self) -> Type {
         match self {
-            Self::Int32 => Type::Int(IntTy::I32),
+            Self::Int32 | Self::Record => Type::Int(IntTy::I32),
             Self::Int64Capture | Self::Int64 => Type::Int(IntTy::I64),
             Self::TextCapture => Type::Str,
         }
@@ -39,6 +40,7 @@ impl TypedTaskCapture {
             TypedTaskKind::Int32 => Some(Self::Int32(i32::try_from(bits).ok()?)),
             TypedTaskKind::Int64Capture | TypedTaskKind::Int64 => Some(Self::Int64(bits)),
             TypedTaskKind::TextCapture => None,
+            TypedTaskKind::Record => Some(Self::Int32(i32::try_from(bits).ok()?)),
         }
     }
 
@@ -58,6 +60,7 @@ pub struct CheckedTypedLaunch {
     pub worker: String,
     pub capture: ExprId,
     pub result: TypedTaskKind,
+    pub(crate) record_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -67,6 +70,7 @@ pub struct CheckedTypedAwait {
     pub launch: ExprId,
     pub task_use: ExprId,
     pub result: TypedTaskKind,
+    pub(crate) record_key: Option<String>,
 }
 
 /// Layout of a checked typed value, not a target's call-register width or a
@@ -82,7 +86,7 @@ impl TypedTaskKind {
         Some(match self {
             Self::Int32 => TypedTaskValueLayout { bytes: 4, alignment: 4 },
             Self::Int64Capture | Self::Int64 => TypedTaskValueLayout { bytes: 8, alignment: 8 },
-            Self::TextCapture => return None,
+            Self::TextCapture | Self::Record => return None,
         })
     }
 }
@@ -104,7 +108,7 @@ impl<'p> CheckedTypedHandoff<'p> {
     ) -> Option<Self> {
         let proved = Self::checked_stock_root(project, owner, launch_expr, await_expr)?;
         // The reusable/native handoff describes fixed scalar storage only.
-        (proved.launch.result != TypedTaskKind::TextCapture).then_some(proved)
+        (!matches!(proved.launch.result, TypedTaskKind::TextCapture | TypedTaskKind::Record)).then_some(proved)
     }
 
     pub(crate) fn checked_stock_root(
@@ -150,7 +154,7 @@ impl<'p> CheckedTypedHandoff<'p> {
         let wait = project.typed_task_await(await_expr)?;
         let ExprKind::Await(operand) = &await_expr.kind else { return None };
         if launch.owner_entry != owner.key || wait.owner_entry != owner.key
-            || wait.launch != launch.site || wait.result != launch.result || binding == observed
+            || wait.launch != launch.site || wait.result != launch.result || wait.record_key != launch.record_key || binding == observed
             || !matches!(&operand.kind, ExprKind::Ident(name) if name == binding)
         {
             return None;
@@ -161,7 +165,7 @@ impl<'p> CheckedTypedHandoff<'p> {
             return None;
         }
         let capture_type = launch.result.capture_type();
-        let result_type = launch.result.value_type();
+        let result_type = launch.value_type();
         if !matches!(project.types.get(target.id as usize), Some(Type::Fn(params, ret))
             if matches!(params.as_slice(), [input] if input == &capture_type) && ret.as_ref() == &result_type)
         {
@@ -169,7 +173,7 @@ impl<'p> CheckedTypedHandoff<'p> {
         }
         let worker = project.functions.get(&launch.worker)?;
         if worker.module != owner.module || worker.key == owner.key || worker.dll.is_some()
-            || !signature(worker, launch.result)
+            || !launch.matches_worker(worker)
         {
             return None;
         }
@@ -326,7 +330,7 @@ impl<'p> CheckedRootTasks<'p> {
             let Statement::Bind { name, init } = &instruction.op else { continue; };
             if let Some(launch) = project.typed_task_launch(init) {
                 if next.is_some() || joined.is_some() || (first.is_some() && !serial)
-                    || (serial && launch.result == TypedTaskKind::TextCapture)
+                    || (serial && matches!(launch.result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
                     || pending.replace((name.as_str(), init)).is_some()
                 { return None; }
             } else if project.typed_task_await(init).is_some() {
@@ -363,11 +367,30 @@ pub(crate) fn launch_operands(expr: &Expr) -> Option<(&Expr, &Expr)> {
         .then_some((worker, capture))
 }
 
+
+fn result_type(kind: TypedTaskKind, record: Option<&String>) -> Type {
+    match (kind, record) {
+        (TypedTaskKind::Record, Some(key)) => Type::Struct(key.clone()),
+        (TypedTaskKind::Record, None) | (_, Some(_)) => Type::Error,
+        _ => kind.value_type(),
+    }
+}
+
 impl CheckedTypedLaunch {
+    pub(crate) fn value_type(&self) -> Type { result_type(self.result, self.record_key.as_ref()) }
+
+    pub(crate) fn matches_worker(&self, worker: &FnDef) -> bool {
+        if self.result == TypedTaskKind::Record {
+            worker.ret == self.value_type() && worker_shape(worker, Type::Int(IntTy::I32)) && !worker.is_pub
+        } else {
+            self.record_key.is_none() && signature(worker, self.result)
+        }
+    }
+
     pub(crate) fn binds(&self, project: &CheckedProject, expr: &Expr) -> bool {
         let Some((target, capture)) = launch_operands(expr) else { return false };
         self.site == expr.id && self.capture == capture.id
-            && project.types.get(expr.id as usize) == Some(&self.result.task_type())
+            && project.types.get(expr.id as usize) == Some(&Type::TaskResult(Box::new(self.value_type())))
             && project.types.get(capture.id as usize) == Some(&self.result.capture_type())
             && matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
             && matches!((&target.kind, project.resolutions.get(target.id as usize)),
@@ -538,15 +561,20 @@ impl CheckedTypedAwait {
         let ExprKind::Await(task) = &expr.kind else { return false };
         self.site == expr.id && self.task_use == task.id
             && matches!(&task.kind, ExprKind::Ident(_))
-            && project.types.get(expr.id as usize) == Some(&self.result.value_type())
-            && project.types.get(task.id as usize) == Some(&self.result.task_type())
+
+            && project.types.get(expr.id as usize) == Some(&result_type(self.result, self.record_key.as_ref()))
+            && project.types.get(task.id as usize) == Some(&Type::TaskResult(Box::new(result_type(self.result, self.record_key.as_ref()))))
             && matches!(project.resolutions.get(task.id as usize), Some(Res::None))
     }
 }
 
 pub(crate) fn signature(worker: &FnDef, kind: TypedTaskKind) -> bool {
-    let ty = kind.value_type();
-    matches!(worker.params.as_slice(), [(_, arg)] if arg == &kind.capture_type()) && worker.ret == ty
+
+    kind != TypedTaskKind::Record && worker.ret == kind.value_type() && worker_shape(worker, kind.capture_type())
+}
+
+fn worker_shape(worker: &FnDef, capture: Type) -> bool {
+    matches!(worker.params.as_slice(), [(_, arg)] if arg == &capture)
         && worker.is_async && !worker.is_extern && worker.type_params.is_empty()
         && worker.generic_instance.is_none() && !worker.is_specialization_template()
         && worker.mutable_params.is_empty() && worker.take_params.is_empty()
@@ -737,7 +765,64 @@ fn stock_text_dispatch_leaf(project: &CheckedProject, body: &super::Body, parame
     (result(if_true) && result(if_false)).then_some(())
 }
 
+
+pub(crate) fn stock_record_fields(project: &CheckedProject, key: &str) -> Option<u8> {
+    use crate::layout::ValueFieldKind;
+    let def = project.structs.get(key)?;
+    let layout = project.value_layout(key)?;
+    let len = def.fields.len();
+    if def.key != key || def.module != project.entry || !def.is_value || !(1..=4).contains(&len)
+        || layout.fields.len() != len || layout.align != 4 || layout.size != (len * 4) as u32
+        || !layout.is_pod()
+    { return None; }
+    for (i, ((name, ty, _), field)) in def.fields.iter().zip(&layout.fields).enumerate() {
+        let slot = field.checked_slot(ty)?;
+        if ty != &Type::Int(IntTy::I32) || &field.name != name || slot.kind != ValueFieldKind::Int32
+            || slot.words() != (i..i+1) || !def.readonly_fields.contains(name)
+        { return None; }
+    }
+    Some(len as u8)
+}
+
+fn stock_record_leaf(project: &CheckedProject, worker: &FnDef) -> Option<()> {
+    if project.typed_record_worker() != Some(worker.key.as_str()) || worker.is_pub
+        || !worker_shape(worker, Type::Int(IntTy::I32))
+        || !std::ptr::eq(project.functions.get(&worker.key)?, worker)
+    { return None; }
+    let Type::Struct(key) = &worker.ret else { return None; };
+    let count = stock_record_fields(project, key)?;
+    let body = executable_body(project, worker).ok()??;
+
+    let ret = match body.instructions.as_ref() {
+        [ret] => ret,
+        [check, ret] => {
+            let Statement::Evaluate(assertion) = &check.op else { return None; };
+            let call = Call::lower(assertion, project.resolutions.get(assertion.id as usize)?)?;
+            let (CallTarget::Builtin("Assert"), [condition]) = (call.target, call.arguments()) else { return None; };
+            if !matches!((&condition.kind, project.resolutions.get(condition.id as usize)),
+                (ExprKind::Bool(false), Some(Res::None)))
+                || project.types.get(condition.id as usize) != Some(&Type::Bool)
+            { return None; }
+            ret
+        }
+        _ => return None,
+    };
+    let Statement::Return(Some(literal)) = &ret.op else { return None; };
+    if project.types.get(literal.id as usize) != Some(&worker.ret) { return None; }
+    let plan = super::ConstructorPlan::lower(project, literal).ok()?;
+    if plan.definition.key != *key { return None; }
+    let mut fields = 0u8;
+    for field in plan.initializers() {
+        let field = field.ok()?;
+        let mut nodes = LEAF_EXPR_NODES;
+        checked_int32_leaf(project, field.expression, &worker.params.first()?.0, LEAF_EXPR_DEPTH, &mut nodes)?;
+        fields += 1;
+    }
+    (fields == count).then_some(())
+}
+
 pub fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bool {
+    if kind == TypedTaskKind::Record { return stock_record_leaf(project, worker).is_some(); }
     if !signature(worker, kind) { return false; }
     let Ok(Some(body)) = executable_body(project, worker) else { return false };
     let parameter = &worker.params[0].0;
