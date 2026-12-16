@@ -77,3 +77,45 @@ fn local_hot_interface_keeps_concrete_alias_and_refuses_changed_contract_or_live
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "19\n43\n");
 }
+
+#[test]
+fn direct_hot_interface_array_preserves_repeated_concrete_alias_and_rejects_bad_dispatch() {
+    let old_source = OLD.replace("hot var current: Reader = held;", "hot var actors: [Reader] = [held, held];")
+        .replace("Io.Println(current.sample(1));", r#"
+            let first: Reader = actors[0];
+            let second: Reader = actors[1];
+            Io.Println(first.sample(1));
+            Io.Println(second.sample(2));
+        "#);
+    let prior = checked(&old_source);
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(prior.clone(), false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "11\n14\n15\n");
+
+    let declarations = "hot var held: Aggro = new Aggro { bias: 11 };\nhot var actors: [Reader] = [held, held];";
+    assert!(old_source.contains(declarations));
+    let next_source = old_source.replace(declarations,
+        "hot var actors: [Reader] = [new Safe {}, new Safe {}];\nhot var held: Aggro = new Aggro { bias: 100 };");
+    let wildcard = next_source.replace(
+        "fn sample(offset: int32) -> int32 { return self.bias + offset; }",
+        "fn sample(offset: int32) -> any { return offset; }",
+    );
+    let errors = vm.load(checked(&wildcard), true).unwrap_err();
+    let [error] = errors.as_slice() else { panic!("{errors:?}") };
+    assert_eq!(error.code.as_deref(), Some("E_HOT_SCHEMA_INCOMPATIBLE"));
+    assert!(error.message.contains("actors[0]") && error.message.contains("exact local method signature and body"), "{errors:?}");
+    assert!(Arc::ptr_eq(vm.project().unwrap(), &prior));
+    assert_eq!(vm.reload_count, 0);
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "13\n16\n17\n");
+
+    let next = checked(&next_source.replace("self.bias + offset", "self.bias * 2 + offset"));
+    vm.load(next.clone(), true).unwrap();
+    assert!(Arc::ptr_eq(vm.project().unwrap(), &next));
+    assert_eq!(vm.reload_count, 1);
+    // Mutate the concrete global after the interface-first migration. Both
+    // formerly repeated array elements must see that exact new object.
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "15\n35\n36\n");
+}
