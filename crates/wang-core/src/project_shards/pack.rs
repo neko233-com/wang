@@ -4,6 +4,9 @@
 //! input snapshot, not timestamps or sizes guessed by the packer. This writes
 //! no code archive and never installs a manifest; the caller publishes the
 //! complete returned descriptor only after every shard is confirmed.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub mod local;
+
 use super::catalog::{encode_pack_catalog, AssetId};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io::{self, Read, Write}};
