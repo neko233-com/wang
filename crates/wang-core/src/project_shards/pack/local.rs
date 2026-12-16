@@ -360,6 +360,12 @@ impl LocalPackStore {
     }
 }
 
+mod partition_index;
+pub use partition_index::{
+    enroll_local_resource_partition_index, open_local_resource_partition_index, LocalPartitionIndex,
+    ResourcePartitionEnrollment, MAX_RESOURCE_PARTITION_PLAN_BYTES,
+};
+
 mod product;
 pub use product::{
     prepare_local_resource_pack, prepare_local_resource_pack_with_max_shard_bytes,

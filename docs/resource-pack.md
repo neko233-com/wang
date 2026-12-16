@@ -116,7 +116,7 @@ There is no flattened global offset or claim of real large-disk performance.
 `PartitionedLocalResourceReader` (Windows x64 MSVC) accepts the top index
 bytes directly, reads only the selected child and checks its root and
 ordered asset bounds before using the existing verified range path. It
-accepts no ambient pointer or store write. No index persistence, CLI,
+accepts no ambient pointer or store write. Its range API has no CLI,
 automated rebalance or activation workflow is provided here.
 
 ## Update one selected resource partition (Rust, Windows x64 MSVC)
@@ -137,3 +137,31 @@ prove whether unavailable siblings are installed. A failed update returns
 no new top index but may leave newly sealed unreachable child files.
 There is no active pointer, GC, first-enrollment API, rebalancing, CLI or
 crash-atomic publication.
+
+## Enroll a local partition index (Windows x64 MSVC)
+
+    wang resource-partition-index --source-root C:\Game\Inputs --store C:\Game\ResourceStore --plan partitions.toml --plan-sha256 <independent-plan-SHA256> --namespace studio.game
+
+Supply a direct UTF-8 TOML plan (up to 128 KiB) under the dedicated source
+root. The independently retained hash must match the exact held plan before
+store access. Entries are explicit, ordered, disjoint reserved intervals:
+
+    version = 1
+    namespace = "studio.game"
+    [[partitions]]
+    first = "00000000000000000000000000000000"
+    last = "0fffffffffffffffffffffffffffffff"
+    id = "01010101010101010101010101010101"
+    receipt_sha256 = "<exact existing V2 child receipt SHA256>"
+    root_sha256 = "<exact existing V1 child catalog root SHA256>"
+
+Use lowercase 16-byte ID hex and 32-byte SHA-256 hex. Initial enrollment
+checks all listed child receipts, roots and bounds, but no child payload.
+The sole output leaf is `catalog/<index-sha256>.parts`, identical content
+may reuse the same file, incompatible existing content is not overwritten.
+The result gives the exact immutable key, digest and logical byte counts.
+`open_local_resource_partition_index` reopens the exact independently
+supplied digest without a writer lock or reading any child, and returns
+verified top bytes and the typed directory. No directory scan, current
+pointer, arbitrary output path, revision CLI, activation, GC or
+power-loss guarantee is provided.

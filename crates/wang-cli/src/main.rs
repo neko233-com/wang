@@ -35,6 +35,8 @@ mod package_graph;
 mod resource_pack;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_read;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod resource_partition_index;
 mod run_diagnostics;
 mod run_start;
 mod test_list;
@@ -125,6 +127,9 @@ enum Command {
     /// Read a verified byte range from one explicitly pinned resource snapshot.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ResourceRead(resource_read::Options),
+    /// Enroll one exact pinned immutable resource partition index.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ResourcePartitionIndex(resource_partition_index::Options),
     /// Inspect explicitly stable public symbols from checked, locked source.
     StableSymbols {
         #[command(flatten)]
@@ -489,6 +494,8 @@ fn main() {
         Command::ResourcePack(input) => resource_pack::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourceRead(input) => resource_read::run(input),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        Command::ResourcePartitionIndex(input) => resource_partition_index::run(input),
         Command::StableSymbols { input, verify_source } => {
             return inspect::query(input, inspect::View::StableSymbols(verify_source))
         }
