@@ -14,7 +14,9 @@ fn ordinary_float64_text_keeps_unicode_trim_sign_and_effect_order() {
             "40\ntrue\n50\ntrue\n60\ntrue\n70\ntrue\n",
             "80\ntrue\n90\ntrue\n100\ntrue\n110\ntrue\n",
             "120\ntrue\n130\ntrue\n140\ntrue\n150\ntrue\n",
-            "160\ntrue\n170\ntrue\n180\ntrue\n190\ntrue\n200\ntrue\n210\ntrue\n"
+            "160\ntrue\n170\ntrue\n180\ntrue\n190\ntrue\n200\ntrue\n210\ntrue\n",
+            "220\ntrue\n230\ntrue\n240\ntrue\n250\ntrue\n",
+            "260\ntrue\n270\ntrue\n280\ntrue\n290\ntrue\n"
         )
     );
 }
