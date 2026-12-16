@@ -1,0 +1,10 @@
+hot var ticks: int64 = 900;
+
+pub fn advance() -> int64 {
+    ticks += 5;
+    return ticks;
+}
+
+pub fn inspect() -> int64 {
+    return ticks;
+}
