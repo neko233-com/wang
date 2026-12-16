@@ -16,7 +16,7 @@ pub struct Symbol {
     #[serde(skip)]
     ty: Option<String>,
     #[serde(skip)]
-    named_payload: bool,
+    match_payload: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -250,12 +250,14 @@ impl Index {
             if !matches!(symbol.kind, "local" | "parameter" | "loop") {
                 return Err("Only local bindings can be renamed".into());
             }
+            if name == "_" && symbol.match_payload {
+                return Err("Cannot rename a match payload binding to _: it would discard the payload".into());
+            }
             let (tokens, errors) = lexer::lex(SourceFile::new("name", name));
             if !errors.is_empty()
                 || tokens.len() != 2
                 || !matches!(&tokens[0].kind,K::Ident(n) if n==name)
                 || name == "self"
-                || (name == "_" && symbol.named_payload)
                 || Type::from_name(name).is_some()
                 || crate::checker::is_builtin_namespace(name)
                 || (name != symbol.name && self.names.contains(name))
@@ -350,8 +352,17 @@ impl Builder {
             kind,
             offsets: vec![start],
             ty,
-            named_payload: self.pattern_locals.contains_key(&(span.start, span.end)),
+            match_payload: false,
         });
+        Ok(())
+    }
+
+    fn declare_match_payload(
+        &mut self, name: &str, span: Span, ty: Option<String>,
+    ) -> Result<(), String> {
+        let id = self.index.symbols.len();
+        self.declare(name, "local", span, ty, None)?;
+        self.index.symbols[id].match_payload = true;
         Ok(())
     }
 
@@ -483,7 +494,7 @@ impl Builder {
             MatchPattern::InlineSum { variant, binding: Some((name, span)) } => {
                 self.scopes.push(HashMap::new());
                 let payload = inline_payload_name(subject, *variant);
-                let _ = self.declare(name, "local", *span, payload, None);
+                let _ = self.declare_match_payload(name, *span, payload);
                 true
             }
             MatchPattern::Constant(Expr { kind: ExprKind::Call { callee, args }, .. }) => {
@@ -496,7 +507,7 @@ impl Builder {
                 }
                 self.scopes.push(HashMap::new());
                 if let Some(ty) = self.pattern_locals.get(&(span.start, span.end)).cloned() {
-                    if self.declare(name, "local", *span, Some(ty), None).is_ok() {
+                    if self.declare_match_payload(name, *span, Some(ty)).is_ok() {
                         return true;
                     }
                 }
@@ -781,6 +792,46 @@ mod tests {
         assert_eq!(binding.kind, "local");
         assert_eq!(binding.offsets, src.match_indices("payload").map(|(at, _)| at).collect::<Vec<_>>());
         assert_eq!(binding.offsets[0], first);
+    }
+
+    #[test]
+    fn match_payload_rename_rejects_discard_without_reserving_ordinary_underscore() {
+        let checked = |text: &str| {
+            crate::driver::build_sources("main.wang", &[("main.wang".into(), text.into())])
+        };
+        let bodies = [
+            "fn f(v: Option<bool>) -> bool { return match (v) { \
+             Option.Some(payload) if (payload) => payload, \
+             Option.Some(other) => false, Option.None() => false }; }",
+            "fn f(v: Result<uint64, int64>) -> uint64 { return match (v) { \
+             Result.Ok(payload) => payload, Result.Err(code) => code as uint64 }; }",
+            "fn f(v: Result<uint64, int64>) -> int64 { return match (v) { \
+             Result.Ok(code) => code as int64, Result.Err(payload) => payload }; }",
+            "enum Flag { Off(), On(bool) } fn f(v: Flag) -> bool { return match (v) { \
+             Flag.On(payload) => payload, Flag.Off() => false }; }",
+        ];
+        for body in bodies {
+            let text = format!("// \u{1f43e}\r\n{body}");
+            assert!(!text.contains('_'), "the old occupied-name rule must not mask this case");
+            checked(&text).expect("the original payload is a checked binding");
+            let index = Index::new(&text).unwrap();
+            let offsets = occurrences(&text, "payload");
+            assert!(offsets.len() >= 2, "include the binding and a live use");
+            for &at in &offsets {
+                let error = index.query(at, Some("_")).unwrap_err();
+                assert_eq!(error, "Cannot rename a match payload binding to _: it would discard the payload");
+                assert_eq!(index.query(at, Some("renamed")).unwrap().offsets, offsets);
+            }
+            checked(&text.replace("payload", "renamed")).expect("a normal rename remains valid");
+            let broken = checked(&text.replace("payload", "_")).expect_err("discard removes the binding");
+            assert!(broken.iter().any(|d| d.message.contains("unknown variable") && d.message.contains('_')));
+        }
+
+        let ordinary = "fn f() -> int32 { let lane: int32 = 7; return lane; }";
+        let index = Index::new(ordinary).unwrap();
+        let offsets = occurrences(ordinary, "lane");
+        assert_eq!(index.query(offsets[0], Some("_")).unwrap().offsets, offsets);
+        checked(&ordinary.replace("lane", "_")).expect("underscore remains a valid ordinary local name");
     }
 
     #[test]
