@@ -5803,7 +5803,10 @@ impl Checker {
                 if let Some(arg) = args.first() {
                     if let Some(target) = literal(arg) {
                         match DefaultConstructor::resolve(&target, self.structs.values()) {
-                            Ok(_) | Err(ConstructorError::UnknownClass(_)) => {}
+                            Ok(_) => {}
+                            Err(err @ ConstructorError::UnknownClass(_)) => self.error_code(
+                                module, arg.span, "E_REFLECT_UNKNOWN_TYPE", err.to_string(),
+                            ),
                             Err(err @ ConstructorError::AmbiguousClass(_)) => self.error_code(
                                 module, arg.span, "E_REFLECT_AMBIGUOUS_TYPE", err.to_string(),
                             ),

@@ -171,3 +171,53 @@ fn reflection_new_value_struct_is_not_a_class_candidate() {
         Err(ConstructorError::UnknownClass(name)) if name == "Missing"
     ));
 }
+
+#[test]
+fn reflective_constructor_rejects_a_closed_unknown_name_but_not_dynamic_selection() {
+    use wang_core::{BufferHost, Value, Vm};
+
+    let library = "pub class Cell { n: int32; }";
+    for (name, diagnostic) in [
+        ("Missing", "unknown type `Missing`"),
+        ("lib.Cell", "unknown type `lib.Cell`"),
+        ("m1::Cell", "unknown type `m1::Cell`"),
+    ] {
+        let source = format!(
+            "import \"lib.wang\" as lib;\n// 中文\nfn main() {{ Reflect.New(\"{name}\"); }}"
+        );
+        let errors = build_sources("main.wang", &[
+            ("main.wang".into(), source.clone()),
+            ("lib.wang".into(), library.into()),
+        ]).unwrap_err();
+        let [error] = errors.as_slice() else { panic!("{errors:?}"); };
+        assert_eq!(error.code.as_deref(), Some("E_REFLECT_UNKNOWN_TYPE"));
+        assert_eq!(error.message, diagnostic);
+        let span = error.span.unwrap();
+        assert_eq!(&source[span.start as usize..span.end as usize], format!("\"{name}\""));
+    }
+
+    let project = build_sources("main.wang", &[
+        ("main.wang".into(), r#"
+            import "lib.wang" as lib;
+            fn selected(name: string) -> bool {
+                return Reflect.IsType(Reflect.New(name), "Cell");
+            }
+            fn main() {
+                let explicit = new lib.Cell { n: 5 };
+                Assert(Reflect.IsType(explicit, "Cell"));
+                Assert(Reflect.IsType(Reflect.New("Cell"), "Cell"));
+                Assert(Reflect.Kind("Missing") == "");
+            }
+        "#.into()),
+        ("lib.wang".into(), library.into()),
+    ]).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert!(matches!(
+        vm.run_function(0, "selected", vec![Value::str("Cell")]),
+        Ok(Value::Bool(true))
+    ));
+    let errors = vm.run_function(0, "selected", vec![Value::str("Missing")]).unwrap_err();
+    assert!(errors[0].message.contains("unknown type `Missing`"), "{errors:?}");
+}
