@@ -1,0 +1,7 @@
+# W189: Single rounding for bounded dynamic Float64 decimals
+
+The native dynamic parser now routes plain decimal text through the same bounded exact-input conversion as supported scientific notation. Within that lane the integer numerator and decimal divisor convert exactly and, where needed, one binary64 division rounds the result. This fixes the extra rounding observed in a dynamic 0.29 conversion. The existing full-token lexical check, sign and signed-zero behavior, scientific handling and fallback outside the bound are unchanged.
+
+Foshan Windows x64 rebuilt the normal Types object for this source. The positive VM and AOT-structure checks passed once in parallel, followed by one positive link-only check for the authored program. The resulting source-free PE ran once as recorded, produced all 195 expected bytes (including six new dynamic bit checks), exited naturally with code zero, and emitted no stderr. The controller verified both streams and process cleanup; two verified empty working directories were removed. The original linked PE and COFF were kept.
+
+Measured source tree: f9bc5f725695069ff43420ac3b543256bf6b3a16. This does not establish arbitrary-decimal rounding, overflow or underflow parity outside the bounded lane. No malformed cases were rerun, no full regression or GitHub Actions were used, and no other platform was validated. Overall estimate remains 79.30%; complete foundation contracts remain 7/25.

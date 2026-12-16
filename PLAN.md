@@ -72,6 +72,8 @@
 
 **W187：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w187-validation.md)。显式 resource-read 通过真实 571 字节夹具验收，不锁写入端，只校验所读分片，损坏时不输出数据。两项虚拟范围定向通过；D08 仍开放。
 
+**W189：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w189-validation.md)。修正有界普通小数文本的原生 Float64 舍入（含动态 0.29 和负零）；VM、AOT 结构、链接与实际原生输出通过。超出该范围的浮点契约未关闭。
+
 **W190：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w190-validation.md)。资源读取会话复用同一个已验分片的只读句柄，不重复打开或哈希数据；两项虚拟和一项小型真实测试通过。默认 CLI 不变。
 
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
