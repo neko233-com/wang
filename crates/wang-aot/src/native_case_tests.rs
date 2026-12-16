@@ -573,3 +573,84 @@ fn materialized_text_cleanup_is_exact_on_recoverable_native_failure_and_fallthro
     }
     assert!(matching_frees(body.dfg.inst_results(makes[0])[0]).is_empty(), "{body}");
 }
+
+#[test]
+fn string_queries_release_only_the_owned_receiver_on_checked_rhs_failure() {
+    for (method, symbol) in [
+        ("Contains", "wang_str_contains"),
+        ("StartsWith", "wang_str_starts"),
+        ("EndsWith", "wang_str_ends"),
+        ("IndexOf", "wang_str_index_of"),
+    ] {
+        let (body, imports) = lower(&format!(r#"
+            fn rhs(fail: bool) -> string {{
+                Assert(!fail);
+                return "right";
+            }}
+            @test fn release_receiver() {{
+                let borrowed = "keeper";
+                "owned".{method}(rhs(true));
+                borrowed.{method}(rhs(true));
+                "direct".{method}("needle");
+            }}
+        "#));
+        let called = |name: &str| body.layout.blocks()
+            .flat_map(|b| body.layout.block_insts(b))
+            .filter(|&i| calls(&body, i, imports[name])).collect::<Vec<_>>();
+        let makes = called("wang_str_new");
+        let sites = called("m0::rhs");
+        let queries = called(symbol);
+        let frees = called("wang_rt_free_str");
+        let [borrowed, owned, direct, needle] = makes.as_slice() else { panic!("{body}"); };
+        let [checked, borrowed_rhs] = sites.as_slice() else { panic!("{body}"); };
+        let [normal_query, borrowed_query, direct_query] = queries.as_slice() else { panic!("{body}"); };
+        let result = |inst| body.dfg.resolve_aliases(body.dfg.inst_results(inst)[0]);
+        let arguments = |inst| body.dfg.inst_args(inst).iter().copied()
+            .map(|v| body.dfg.resolve_aliases(v)).collect::<Vec<_>>();
+        let frees_of = |value| frees.iter().copied()
+            .filter(|&inst| arguments(inst) == [value]).collect::<Vec<_>>();
+        let block = |inst| body.layout.inst_block(inst).unwrap();
+        let before = |first, second| {
+            assert_eq!(block(first), block(second), "{body}");
+            let ordered: Vec<_> = body.layout.block_insts(block(first)).collect();
+            let earlier = ordered.iter().position(|&i| i == first).unwrap();
+            let later = ordered.iter().position(|&i| i == second).unwrap();
+            assert!(earlier < later, "{body}");
+        };
+
+        // The checked RHS sees the already materialized receiver. Its
+        // failure successor frees exactly that receiver and skips the query.
+        before(*owned, *checked);
+        let edges = destinations(&body, block(*checked));
+        let [failure, normal] = edges.as_slice() else { panic!("{body}"); };
+        assert!(body.layout.block_insts(block(*checked))
+            .any(|i| calls(&body, i, imports["wang_test_failure_pending"])), "{body}");
+        assert_eq!(block(*normal_query), *normal, "{body}");
+        assert!(!body.layout.block_insts(*failure).any(|i| calls(&body, i, imports[symbol])), "{body}");
+        let exit = destinations(&body, *failure);
+        let [exit] = exit.as_slice() else { panic!("{body}"); };
+        let terminal = body.layout.last_inst(*exit).unwrap();
+        assert_eq!(body.dfg.insts[terminal].opcode(), Opcode::Return, "{body}");
+        assert_eq!(arguments(*normal_query), [result(*owned), result(*checked)], "{body}");
+        let owned_frees = frees_of(result(*owned));
+        let [a, b] = owned_frees.as_slice() else { panic!("{body}"); };
+        let normal_free = match (block(*a), block(*b)) {
+            (x, y) if x == *failure && y == *normal => *b,
+            (x, y) if x == *normal && y == *failure => *a,
+            _ => panic!("{body}"),
+        };
+        before(*normal_query, normal_free);
+
+        // A borrowed receiver is never released by either edge. A plain
+        // successful query releases both materialized arguments after use.
+        assert_eq!(arguments(*borrowed_query), [result(*borrowed), result(*borrowed_rhs)], "{body}");
+        assert!(frees_of(result(*borrowed)).is_empty(), "{body}");
+        assert_eq!(arguments(*direct_query), [result(*direct), result(*needle)], "{body}");
+        for inst in [*direct, *needle] {
+            let direct_frees = frees_of(result(inst));
+            let [free] = direct_frees.as_slice() else { panic!("{body}"); };
+            before(*direct_query, *free);
+        }
+        assert_eq!(frees.len(), 4, "{body}");
+    }
+}
