@@ -84,6 +84,10 @@ impl HeldDir {
         Ok(Self { path, file, id })
     }
 
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self { path: self.path.clone(), file: self.file.try_clone()?, id: self.id })
+    }
+
     fn check(&self) -> io::Result<()> {
         if identify(&self.file, true)? != self.id || Self::open(self.path.clone())?.id != self.id {
             return Err(invalid("pack directory identity changed"));
@@ -365,7 +369,7 @@ pub use partition_index::{
     enroll_local_resource_partition_index, open_local_resource_partition_index,
     prepare_local_resource_partition_candidate, publish_local_resource_partition_revision,
     publish_local_resource_partition_revision_from_file,
-    LocalPartitionIndex, ResourcePartitionEnrollment,
+    LocalPartitionIndex, LocalPartitionSelection, LocalPartitionSelectionVersion, ResourcePartitionEnrollment,
     MAX_RESOURCE_PARTITION_PLAN_BYTES,
 };
 

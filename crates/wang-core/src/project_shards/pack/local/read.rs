@@ -58,10 +58,19 @@ pub fn read_local_resource_partition_range(
     let pin = super::product::exact_hex(index_sha256)?;
     let (id, offset, length, budget) = parse_range_arguments(asset, offset, length, max_verify_bytes)?;
     let (root, catalog, admitted) = open_held_local_partition_index(store, namespace, pin)?;
-    let index = admitted.index();
-    index.with_selected(id, |row| {
+    read_held_partition_range(root, catalog, admitted.index(), id, offset, length, budget)
+}
+
+pub(super) fn read_held_partition_range(
+    root: HeldDir, catalog: HeldDir, index: &ResourcePartitionIndex,
+    asset: AssetId, offset: u64, length: usize, max_verify_bytes: u64,
+) -> io::Result<VerifiedResourceRange> {
+    if length > MAX_LOCAL_RESOURCE_RANGE_BYTES || offset.checked_add(length as u64).is_none() {
+        return Err(invalid("invalid bounded resource output range"));
+    }
+    index.with_selected(asset, |row| {
         let child = LocalResourceReader::open_under(root, catalog, index.namespace(), row.receipt_sha256, Some((index, row)))?;
-        child.read_asset_range(id, offset, length, budget)
+        child.read_asset_range(asset, offset, length, max_verify_bytes)
     })
 }
 
