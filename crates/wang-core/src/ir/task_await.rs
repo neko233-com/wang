@@ -49,9 +49,55 @@ impl OrdinaryAwaitFrame {
     }
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OrdinaryAwaitOperand {
+    Join(OrdinaryAwaitFrame),
+    Bridge(OrdinaryAwaitBridge),
+}
+
+/// A same-stack await of an exact direct call. This binds the call site, not
+/// its ability to block. That additional proof comes from its checked body.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OrdinaryAwaitBridge {
+    site: crate::ast::ExprId,
+    inner: crate::ast::ExprId,
+    target: usize,
+    task: crate::ast::ExprId,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl OrdinaryAwaitBridge {
+    fn seal(expr: &Expr, types: &[Type], resolutions: &[Res]) -> Option<Self> {
+        let Res::Compute { op } = resolutions.get(expr.id as usize)? else { return None };
+        let super::Inputs::AwaitSync(inner) = op.bind(expr).ok()? else { return None };
+        let call = Call::lower(inner, resolutions.get(inner.id as usize)?)?;
+        let target = OrdinaryAwaitCall::target(call)?;
+        let [task] = call.arguments() else { return None };
+        if types.get(task.id as usize) != Some(&Type::Task) {
+            return None;
+        }
+        Some(Self { site: expr.id, inner: inner.id, target, task: task.id })
+    }
+
+    pub(crate) fn bind<'a>(
+        self,
+        expr: &'a Expr,
+        resolutions: &'a [Res],
+    ) -> Option<(usize, &'a str, &'a Expr, Span)> {
+        let ExprKind::Await(inner) = &expr.kind else { return None };
+        let call = Call::lower(inner, resolutions.get(inner.id as usize)?)?;
+        let CallTarget::Function { name, .. } = call.target else { return None };
+        let [task] = call.arguments() else { return None };
+        (self.site == expr.id && self.inner == inner.id && self.task == task.id
+            && OrdinaryAwaitCall::target(call)? == self.target).then_some((self.target, name, task, inner.span))
+    }
+}
+
 /// The complete outer evaluation is a resolved Wang free call. Its first
-/// unfinished argument is the certified Join; operands before it are held
-/// by the evaluator, not by the lexical environment.
+/// unfinished argument is a certified Join or a checked bridge candidate.
+/// Operands before it are held by the evaluator, not the lexical environment.
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OrdinaryAwaitCall {
@@ -59,7 +105,7 @@ pub(crate) struct OrdinaryAwaitCall {
     target: usize,
     arity: usize,
     index: usize,
-    join: OrdinaryAwaitFrame,
+    awaited: OrdinaryAwaitOperand,
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -84,21 +130,42 @@ impl OrdinaryAwaitCall {
             }
             OrdinaryAwaitFrame::seal(arg, types, resolutions).map(|join| (index, join))
         });
-        let (index, join) = joins.next()?;
-        if index == 0 || joins.next().is_some() {
-            return None;
-        }
-        Some(Self { call: expr.id, target, arity: call.arguments().len(), index, join })
+        // Preserve the existing direct Join proof even when a different
+        // argument is a same-stack await candidate.
+        let (index, awaited) = if let Some((index, join)) = joins.next() {
+            if joins.next().is_some() {
+                return None;
+            }
+            (index, OrdinaryAwaitOperand::Join(join))
+        } else {
+            let mut bridges = call.arguments().iter().enumerate().filter_map(|(index, arg)| {
+                if types.get(arg.id as usize) != Some(&Type::Bool) {
+                    return None;
+                }
+                OrdinaryAwaitBridge::seal(arg, types, resolutions).map(|bridge| (index, bridge))
+            });
+            let (index, bridge) = bridges.next()?;
+            if bridges.next().is_some() {
+                return None;
+            }
+            (index, OrdinaryAwaitOperand::Bridge(bridge))
+        };
+        (index != 0).then_some(Self { call: expr.id, target, arity: call.arguments().len(), index, awaited })
     }
 
-    pub(crate) fn bind(self, expr: &Expr, call: Call<'_>) -> Option<(usize, OrdinaryAwaitFrame)> {
+    pub(crate) fn bind(self, expr: &Expr, call: Call<'_>) -> Option<(usize, OrdinaryAwaitOperand)> {
         if self.call != expr.id || Self::target(call)? != self.target
             || call.arguments().len() != self.arity
         {
             return None;
         }
-        self.join.bind(call.arguments().get(self.index)?)?;
-        Some((self.index, self.join))
+        let selected = call.arguments().get(self.index)?;
+        match self.awaited {
+            OrdinaryAwaitOperand::Join(join) => { join.bind(selected)?; }
+            OrdinaryAwaitOperand::Bridge(bridge) if bridge.site == selected.id => {}
+            OrdinaryAwaitOperand::Bridge(_) => return None,
+        }
+        Some((self.index, self.awaited))
     }
 }
 

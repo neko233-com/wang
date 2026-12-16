@@ -12,6 +12,8 @@ mod hot_arena_refs;
 mod hot_console;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod await_frame_views;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod await_bridge;
 mod packed_list;
 mod dense_list;
 mod owned_record;
@@ -527,6 +529,13 @@ impl ReloadPolicy {
 type AwaitCallFrame = crate::ir::OrdinaryAwaitCall;
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 type AwaitCallFrame = ();
+
+#[cfg_attr(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")), allow(dead_code))]
+#[derive(Clone, Copy)]
+struct CallerAwaitRoots<'a> {
+    scopes: &'a [HashMap<String, Value>],
+    evaluated: &'a [Value],
+}
 
 /// A resumed VM must never mistake a spent or missing delivery for an
 /// ordinary await. Each worker step owns a fresh, non-cloneable slot.
@@ -1812,6 +1821,18 @@ impl<H: Host> Vm<H> {
         call_span: Span,
         checked_direct_call: bool,
     ) -> Result<Value, RuntimeError> {
+        self.invoke_resolved_with_caller(f, module, args, call_span, checked_direct_call, None)
+    }
+
+    fn invoke_resolved_with_caller(
+        &mut self,
+        f: &FnDef,
+        module: usize,
+        args: Vec<Value>,
+        call_span: Span,
+        checked_direct_call: bool,
+        caller: Option<CallerAwaitRoots<'_>>,
+    ) -> Result<Value, RuntimeError> {
         if self.project.as_ref().and_then(|p| p.continuation(&f.key))
             .is_some_and(|plan| plan.deadline_start.is_some())
         {
@@ -1861,7 +1882,7 @@ impl<H: Host> Vm<H> {
                 format!("function `{}` has no body", f.name),
             ));
         }
-        self.with_named_call(f, module, call_span, |vm| vm.invoke(f, args, None))
+        self.with_named_call(f, module, call_span, |vm| vm.invoke(f, args, None, caller))
     }
 
     fn with_named_call<T>(
@@ -1909,7 +1930,7 @@ impl<H: Host> Vm<H> {
             return Err(RuntimeError::new(f.module, call_span,
                 "specialized generic methods require a direct checked call"));
         }
-        self.with_named_call(f, f.module, call_span, |vm| vm.invoke(f, args, Some(receiver)))
+        self.with_named_call(f, f.module, call_span, |vm| vm.invoke(f, args, Some(receiver), None))
     }
 
     fn invoke(
@@ -1917,8 +1938,9 @@ impl<H: Host> Vm<H> {
         f: &FnDef,
         args: Vec<Value>,
         receiver: Option<Value>,
+        caller: Option<CallerAwaitRoots<'_>>,
     ) -> Result<Value, RuntimeError> {
-        let program = if receiver.is_none() {
+        let program = if receiver.is_none() && caller.is_none() {
             self.eligible_register_program(f, &args)
         } else {
             None
@@ -1933,7 +1955,7 @@ impl<H: Host> Vm<H> {
         };
         let flow = self.observe_invocation(f, tier, |vm| match program {
             Some(program) => vm.invoke_register(f.module, program, &args).map(Flow::Return),
-            None => vm.invoke_structured(f, args, receiver, body),
+            None => vm.invoke_structured(f, args, receiver, body, caller),
         })?;
         Ok(match flow {
             Flow::Return(v) => v,
@@ -1994,6 +2016,7 @@ impl<H: Host> Vm<H> {
         mut args: Vec<Value>,
         receiver: Option<Value>,
         body: &Body,
+        caller: Option<CallerAwaitRoots<'_>>,
     ) -> Result<Flow, RuntimeError> {
         let mut scopes = vec![HashMap::new()];
         if let Some(receiver) = receiver {
@@ -2015,7 +2038,7 @@ impl<H: Host> Vm<H> {
         let parent = self.packed_local_words.enter();
         let parent_lists = std::mem::take(&mut self.packed_lists);
         let parent_dense = std::mem::take(&mut self.dense_list);
-        let outcome = self.exec_block(f.module, &mut scopes, body, false);
+        let outcome = self.exec_block_with_caller(f.module, &mut scopes, body, false, caller);
         let finished_dense = std::mem::replace(&mut self.dense_list, parent_dense);
         #[cfg(test)]
         if let Some(audit) = self.dense_list_audit.as_mut() {
@@ -2043,6 +2066,17 @@ impl<H: Host> Vm<H> {
         block: &Body,
         push_scope: bool,
     ) -> Result<Flow, RuntimeError> {
+        self.exec_block_with_caller(module, scopes, block, push_scope, None)
+    }
+
+    fn exec_block_with_caller(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        block: &Body,
+        push_scope: bool,
+        caller: Option<CallerAwaitRoots<'_>>,
+    ) -> Result<Flow, RuntimeError> {
         if push_scope {
             scopes.push(HashMap::new());
         }
@@ -2050,7 +2084,7 @@ impl<H: Host> Vm<H> {
         let result = (|| {
             for instruction in block.executable_prefix() {
                 self.check_cancelled(module, block.span)?;
-                match self.exec_stmt(module, scopes, instruction)? {
+                match self.exec_stmt_with_caller(module, scopes, instruction, caller)? {
                     Flow::Normal => {}
                     flow => return Ok(flow),
                 }
@@ -2136,6 +2170,7 @@ impl<H: Host> Vm<H> {
         expr: &Expr,
         frame: crate::ir::OrdinaryAwaitFrame,
         evaluated: &[Value],
+        caller: Option<CallerAwaitRoots<'_>>,
     ) -> Result<Value, RuntimeError> {
         let join = frame.bind(expr).ok_or_else(|| {
             RuntimeError::new(module, expr.span, "invalid checked ordinary await frame")
@@ -2144,7 +2179,7 @@ impl<H: Host> Vm<H> {
         // The receiver/argument has exactly the previous evaluation order.
         // In particular, a synchronous operand may have modified an alias.
         let task = self.eval(module, scopes, join.task)?;
-        await_frame_views::admit(scopes, &task, evaluated)
+        await_frame_views::admit(scopes, &task, evaluated, caller)
             .map_err(|failure| failure.diagnostic(module, expr.span))?;
         crate::builtins::call_task_method(self, "Join", &task, module, join.join_span)
     }
@@ -2168,6 +2203,18 @@ impl<H: Host> Vm<H> {
         scopes: &mut Vec<HashMap<String, Value>>,
         instruction: &Instruction,
     ) -> Result<Flow, RuntimeError> {
+        self.exec_stmt_with_caller(module, scopes, instruction, None)
+    }
+
+    fn exec_stmt_with_caller(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        instruction: &Instruction,
+        caller: Option<CallerAwaitRoots<'_>>,
+    ) -> Result<Flow, RuntimeError> {
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        let _ = caller;
         self.poll_reload_boundary()?;
         let span = instruction.span;
         match &instruction.op {
@@ -2214,7 +2261,7 @@ impl<H: Host> Vm<H> {
                 let value = if let Some(frame) = instruction.ordinary_await
                     .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
                 {
-                    self.wait_checked_frame(module, scopes, init, frame, &[])?
+                    self.wait_checked_frame(module, scopes, init, frame, &[], caller)?
                 } else if let Some(frame) = instruction.ordinary_await_call
                     .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
                 {
@@ -2294,7 +2341,7 @@ impl<H: Host> Vm<H> {
                 if let Some(frame) = instruction.ordinary_await
                     .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
                 {
-                    self.wait_checked_frame(module, scopes, e, frame, &[])?;
+                    self.wait_checked_frame(module, scopes, e, frame, &[], caller)?;
                     return Ok(Flow::Normal);
                 }
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -3292,9 +3339,15 @@ impl<H: Host> Vm<H> {
                 let mut values = Vec::with_capacity(operands.size_hint().0);
                 for (i, operand) in operands.enumerate() {
                     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-                    if let Some((slot, frame)) = checked_join.filter(|(slot, _)| *slot == i) {
+                    if let Some((slot, awaited)) = checked_join.filter(|(slot, _)| *slot == i) {
+                        use crate::ir::OrdinaryAwaitOperand;
                         debug_assert_eq!(values.len(), slot);
-                        let result = self.wait_checked_frame(module, scopes, operand, frame, &values)?;
+                        let result = match awaited {
+                            OrdinaryAwaitOperand::Join(frame) =>
+                                self.wait_checked_frame(module, scopes, operand, frame, &values, None),
+                            OrdinaryAwaitOperand::Bridge(bridge) =>
+                                self.eval_await_bridge(module, scopes, operand, bridge, &values),
+                        }?;
                         values.push(result);
                         continue;
                     }
