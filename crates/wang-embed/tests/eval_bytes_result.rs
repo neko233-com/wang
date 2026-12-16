@@ -174,3 +174,101 @@ fn eval_refuses_an_explicit_bytes_result_before_installing_but_allows_discard() 
     );
     assert_eq!((output.kind, output.i), (WangValueKind::Int as i32, 31));
 }
+
+#[test]
+fn embed_refuses_declared_memview_results_before_effects_but_eval_allows_discard() {
+    const VIEW: &str = r#"
+        extern fn mark_effect(value: int64) -> int64;
+        var installed: int64 = mark_effect(11);
+        fn main() -> memview {
+            installed = mark_effect(22);
+            return Bytes.New(2).View();
+        }
+        fn borrow_view(start: int32) -> memview {
+            installed = mark_effect(33);
+            return Bytes.New(2).View().Sub(start, 2);
+        }
+        fn current() -> int64 { return installed; }
+    "#;
+    let state = Observation::default();
+    let user = ptr::from_ref(&state).cast_mut().cast();
+    let config = WangConfig {
+        error_cb: Some(diagnostic),
+        error_user: user,
+        ..WangConfig::default()
+    };
+    let mut raw = ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            wang_embed_init_checked(
+                WANG_EMBED_ABI_VERSION,
+                size_of::<WangConfig>(),
+                size_of::<WangValue>(),
+                size_of::<WangError>(),
+                &config,
+                &mut raw,
+            )
+        },
+        WangStatus::Ok.as_i32()
+    );
+    assert!(!raw.is_null());
+    let engine = Engine(raw);
+    let native = "mark_effect";
+    assert_eq!(
+        wang_embed_register_host_fn(engine.0, native.as_ptr().cast(), native.len(), Some(mark), user),
+        WangStatus::Ok.as_i32()
+    );
+    assert_eq!(engine.eval(LIVE, ptr::null_mut()), WangStatus::Ok.as_i32());
+    assert_eq!(engine.call("snapshot").kind, WangValueKind::Array as i32);
+    let held = wang_embed_result_handle(engine.0);
+    assert_ne!(held, 0);
+
+    let sentinel = || WangValue { u: 9, f: 0.5, ..integer(73) };
+    let unchanged = |out: &WangValue| {
+        assert_eq!(
+            (out.kind, out.i, out.u, out.f, out.s, out.s_len),
+            (WangValueKind::Int as i32, 73, 9, 0.5, ptr::null(), 0)
+        );
+    };
+    let mut output = sentinel();
+    assert_eq!(engine.eval(VIEW, &mut output), WangStatus::UnsupportedValue.as_i32());
+    unchanged(&output);
+    assert!(state.effects.borrow().is_empty());
+    assert_eq!(state.diagnostics.get(), 0);
+    assert_eq!(engine.reload_count(), 0);
+    assert_eq!(wang_embed_result_handle(engine.0), held);
+    assert_eq!(engine.call("current").i, 17);
+    assert_eq!(
+        wang_embed_value_get_index(engine.0, held, 0, &mut output),
+        WangStatus::Ok.as_i32()
+    );
+    assert_eq!(output.i, 17);
+    assert_eq!(wang_embed_value_release(engine.0, held), WangStatus::Ok.as_i32());
+
+    assert_eq!(engine.eval(VIEW, ptr::null_mut()), WangStatus::Ok.as_i32());
+    assert_eq!(&*state.effects.borrow(), &[11, 22]);
+    assert_eq!(engine.reload_count(), 1);
+    assert_eq!(engine.call("current").i, 22);
+
+    let call = |args: &[WangValue], out: *mut WangValue| {
+        let name = b"borrow_view";
+        wang_embed_call(
+            engine.0, ptr::null(), 0, name.as_ptr().cast(), name.len(),
+            args.as_ptr(), args.len(), out,
+        )
+    };
+    let stale = WangValue { kind: WangValueKind::Handle as i32, ..WangValue::default() };
+    output = sentinel();
+    assert_eq!(call(&[stale], &mut output), WangStatus::StaleHandle.as_i32());
+    assert_eq!(call(&[], &mut output), WangStatus::Invalid.as_i32());
+    assert_eq!(call(&[integer(i64::MAX)], &mut output), WangStatus::Invalid.as_i32());
+    assert_eq!(call(&[integer(0)], ptr::null_mut()), WangStatus::Null.as_i32());
+    unchanged(&output);
+    let diagnostics = state.diagnostics.get();
+    assert_eq!(call(&[integer(0)], &mut output), WangStatus::UnsupportedValue.as_i32());
+    unchanged(&output);
+    assert_eq!(state.diagnostics.get(), diagnostics);
+    assert_eq!(engine.call("current").i, 22);
+    assert_eq!(&*state.effects.borrow(), &[11, 22]);
+    assert_eq!(engine.reload_count(), 1);
+}
