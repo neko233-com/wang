@@ -105,6 +105,12 @@ impl<T: DeadlineTicket> OwnedTimer<T> {
         self.queue.probe_retirement()
     }
 
+    #[cfg(test)]
+    pub(crate) fn original_thread_fixture(&self) -> Option<ThreadId> {
+        let state = self.queue.state.try_lock().ok()?;
+        state.thread.as_ref().map(|original| original.thread().id())
+    }
+
     pub(crate) fn new() -> (Self, TimerAdmission<T>) {
         let queue = TimerQueue::new_with_admission(Admission::OwnedUnused);
         let admission = TimerAdmission(Arc::downgrade(&queue));

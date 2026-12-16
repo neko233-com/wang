@@ -5,20 +5,27 @@ use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
 use crate::ir::TypedTaskKind;
 use crate::scheduler::{OwnedScheduler, SchedulerBinding};
 use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
+#[cfg(test)]
+use super::root_cli_bridge::deadline_fixture::CloseOwner;
 
 
 #[cfg(test)]
 pub(super) struct DeadlineFixtureConfig {
     pub(super) observe_budget: Duration,
+    pub(super) pre_bind_budget: Option<Duration>,
     pub(super) prove_armed: bool,
     pub(super) pin_retirement: bool,
 }
 
 #[cfg(test)]
 pub(super) struct DeadlineFixture {
-    pub(super) owner: Option<crate::scheduler::typed_deadline::Owner>,
+    pub(super) close: Option<CloseOwner>,
     pub(super) probe: Option<crate::timer_queue::RetirementProbe>,
     pub(super) root: RootThread,
+    pub(super) pre_bind_active: Option<usize>,
+    pub(super) bound_int32: Option<i32>,
     config: DeadlineFixtureConfig,
 }
 
@@ -60,11 +67,55 @@ impl Grant {
         program: &Arc<CheckedProject>, config: DeadlineFixtureConfig,
     ) -> Option<Self> {
         let (launch, wait) = Self::prove_sites(program, true)?;
+        Self::fixture_main(program, launch, wait)?;
         let root = RootThread::capture()?;
         Some(Self {
             program: program.clone(), sites: Some((launch, wait, root)), phase: Phase::Ready,
-            deadline_fixture: Some(DeadlineFixture { root, config, owner: None, probe: None }),
+            deadline_fixture: Some(DeadlineFixture {
+                root, config, close: None, probe: None, pre_bind_active: None, bound_int32: None,
+            }),
         })
+    }
+
+    #[cfg(test)]
+    fn fixture_main(program: &CheckedProject, launch: ExprId, wait: ExprId) -> Option<()> {
+        let main = program.functions.get(&program.main_key()?)?;
+        if !main.params.is_empty() || !main.annotations.is_empty() {
+            return None;
+        }
+        let [start, observed, suffix] = executable_body(program, main).ok()??.instructions.as_ref()
+            else { return None };
+        let Statement::Bind { init, .. } = &start.op else { return None };
+        let Statement::Bind { name, init: await_init } = &observed.op else { return None };
+        if launch != init.id || wait != await_init.id {
+            return None;
+        }
+        let ExprKind::Call { args, .. } = &init.kind else { return None };
+        let [_, capture] = args.as_slice() else { return None };
+        let literal = matches!(&capture.kind, ExprKind::Int(_))
+            || matches!(&capture.kind, ExprKind::Unary { op: crate::ast::UnOp::Neg, expr }
+                if matches!(&expr.kind, ExprKind::Int(_)));
+        if !literal { return None; }
+        let local = |v: &Expr| {
+            matches!(&v.kind, ExprKind::Ident(local) if local == name)
+                && matches!(program.resolutions.get(v.id as usize), Some(Res::None))
+                && program.types.get(v.id as usize) == Some(&TypedTaskKind::Int32.value_type())
+        };
+        match &suffix.op {
+            // Preserve the older private result-return fixture.
+            Statement::Return(Some(v)) if main.ret == TypedTaskKind::Int32.value_type() && local(v) => Some(()),
+            Statement::Evaluate(expr) if main.ret == Type::Void => {
+                let call = Call::lower(expr, program.resolutions.get(expr.id as usize)?)?;
+                matches!((call.target, call.arguments()), (CallTarget::Builtin("Io.Println"), [v]) if local(v))
+                    .then_some(())
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn deadline_fixture_mut(&mut self) -> Option<&mut DeadlineFixture> {
+        self.deadline_fixture.as_mut()
     }
 
     #[cfg(test)]
@@ -186,8 +237,9 @@ impl<H: Host> Vm<H> {
                 let owner = crate::scheduler::typed_deadline::Owner::new(root_thread, queue)
                     .ok_or_else(admission)?;
                 fixture.probe = fixture.config.pin_retirement.then(|| owner.probe_fixture_retirement());
-                fixture.owner = Some(owner); // Keep even on a rejected enqueue.
-                let (observer, accepted) = fixture.owner.as_ref().ok_or_else(admission)?
+                let close = fixture.close.as_mut().ok_or_else(state)?;
+                close.timer = Some(owner); // Keep even on a rejected enqueue.
+                let (observer, accepted) = close.timer.as_ref().ok_or_else(admission)?
                     .submit_checked_fixture(queue, n, reservation).ok_or_else(admission)?;
                 if !accepted { return Err(admission()); }
                 self.typed_task.as_mut().ok_or_else(state)?.phase = Phase::Pending(observer);
@@ -206,21 +258,42 @@ impl<H: Host> Vm<H> {
             let Phase::Pending(observer) = std::mem::replace(&mut grant.phase, Phase::Consumed)
                 else { return Err(state()); };
             #[cfg(test)]
-            let observed = if let Some(fixture) = &grant.deadline_fixture {
-                let owner = fixture.owner.as_ref().ok_or_else(state)?;
+            if let Some(fixture) = &mut grant.deadline_fixture {
+                let close = fixture.close.as_mut().ok_or_else(state)?;
+                let owner = close.timer.as_ref().ok_or_else(state)?;
                 if fixture.config.prove_armed {
                     let queue = self.scheduler.as_ref().ok_or_else(state)?.queue();
                     if !owner.probe_after_arm(queue, Duration::from_secs(5)) {
                         return Err(state());
                     }
                 }
-                observer.wait_deadline_fixture(scheduler, fixture.config.observe_budget)
-            } else {
-                observer.wait(scheduler, Duration::from_secs(2))
-            };
-            #[cfg(not(test))]
-            let observed = observer.wait(scheduler, Duration::from_secs(2));
-            let n = observed.map_err(fail)?;
+                let until = Instant::now().checked_add(fixture.config.observe_budget).ok_or_else(state)?;
+                let n = observer.wait_deadline_fixture_until(scheduler, until).map_err(fail)?;
+                if let Some(probe) = &fixture.probe {
+                    // This is the existing reactor fence, after the real
+                    // ready enqueue and before its active decrement.
+                    let active = probe.terminal.recv_timeout(until.saturating_duration_since(Instant::now()))
+                        .map_err(|_| state())?;
+                    fixture.pre_bind_active = Some(active);
+                }
+                close.capture_pool(&mut self.scheduler).map_err(|debt| fail(debt.code()))?;
+                let until = match fixture.config.pre_bind_budget {
+                    Some(test_budget) => until.min(Instant::now().checked_add(test_budget).ok_or_else(state)?),
+                    None => until,
+                };
+                close.confirm_before_bind(until).map_err(|debt| fail(debt.code()))?;
+                // Retirement has closed the sole scope. The proved suffix
+                // can only observe the exact int32; no new scheduling power.
+                self.ordinary_owner = None;
+                let locals = scopes.last_mut().ok_or_else(state)?;
+                locals.insert(name.to_owned(), Value::Int(i64::from(n)));
+                fixture.bound_int32 = match locals.get(name) {
+                    Some(Value::Int(bound)) => i32::try_from(*bound).ok(),
+                    _ => None,
+                };
+                return Ok(true);
+            }
+            let n = observer.wait(scheduler, Duration::from_secs(2)).map_err(fail)?;
             scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), Value::Int(i64::from(n)));
         }
         Ok(true)

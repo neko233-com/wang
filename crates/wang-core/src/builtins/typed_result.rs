@@ -59,8 +59,45 @@ impl Observer {
     }
 
     #[cfg(test)]
-    pub(crate) fn wait_deadline_fixture(self, scheduler: u64, budget: Duration) -> Result<i32, &'static str> {
-        self.wait_inner(scheduler, budget, false)
+    pub(crate) fn wait_deadline_fixture_until(self, scheduler: u64, until: Instant) -> Result<i32, &'static str> {
+        let Self { slot, owner } = self;
+        if !owner.is_current() || slot.scheduler != scheduler {
+            return Err("E_TYPED_TASK_OWNER");
+        }
+        loop {
+            if Instant::now() >= until {
+                return Err("E_TYPED_TASK_TIMEOUT");
+            }
+            match slot.state.try_lock() {
+                Ok(state) => {
+                    if !slot.scope_close.as_ref().and_then(std::sync::Weak::upgrade)
+                        .is_some_and(|closed| !closed.load(Ordering::SeqCst))
+                    {
+                        return Err("E_TYPED_TASK_OWNER");
+                    }
+                    if let Some(status) = state.terminal {
+                        if Instant::now() >= until {
+                            return Err("E_TYPED_TASK_TIMEOUT");
+                        }
+                        return match (status, state.return_value) {
+                            (TaskOutcome::Completed, Some(TaskValue::I32(n))) => Ok(n),
+                            (TaskOutcome::Failed, None) => Err("E_TYPED_TASK_FAILED"),
+                            (TaskOutcome::Cancelled, None) => Err("E_TYPED_TASK_CANCELLED"),
+                            _ => Err("E_TYPED_TASK_STATE"),
+                        };
+                    }
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+                Err(std::sync::TryLockError::Poisoned(_)) => return Err("E_TYPED_TASK_STATE"),
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("E_TYPED_TASK_TIMEOUT");
+            }
+            // Only the root retries; no worker ownership or arbitrary
+            // timeout callback can escape the exact staged scope.
+            std::thread::sleep(left.min(Duration::from_millis(1)));
+        }
     }
 
     fn wait_inner(self, scheduler: u64, budget: Duration, notify_legacy: bool) -> Result<i32, &'static str> {
