@@ -621,6 +621,7 @@ struct Runtime {
     queue_pop: RuntimeId,
     queue_peek: RuntimeId,
     queue_len: RuntimeId,
+    queue_equal: RuntimeId,
     mock_set: RuntimeId,
     mock_get: RuntimeId,
     mock_has: RuntimeId,
@@ -909,6 +910,7 @@ impl Runtime {
             queue_pop: declare("wang_queue_pop", &[ptr], &[types::I64])?,
             queue_peek: declare("wang_queue_peek", &[ptr], &[types::I64])?,
             queue_len: declare("wang_queue_len", &[ptr], &[types::I64])?,
+            queue_equal: declare("wang_queue_equal", &[ptr, ptr, types::I64], &[types::I64])?,
             mock_set: declare("wang_mock_set", &[ptr, types::I64], &[])?,
             mock_get: declare("wang_mock_get", &[ptr], &[types::I64])?,
             mock_has: declare("wang_mock_has", &[ptr], &[types::I64])?,
@@ -6096,6 +6098,13 @@ impl<'a> AotCompiler<'a> {
         }
         if let Some(plan) = wang_core::ir::set_equality::SetEqualityPlan::lower(op, lhs_ty, rhs_ty)? {
             return self.set_equality(builder, lhs, rhs, plan);
+        }
+        if let Some(plan) = wang_core::ir::QueueEqualityPlan::lower(op, lhs_ty, rhs_ty)? {
+            let tag = builder.ins().iconst(types::I64, Self::slot_tag(plan.element()));
+            let equal = self.call_runtime(builder, self.runtime.queue_equal, &[lhs, rhs, tag])
+                .ok_or("AOT queue equality returned no flag")?;
+            let cc = if plan.result(true) { IntCC::NotEqual } else { IntCC::Equal };
+            return Ok(builder.ins().icmp_imm_s(cc, equal, 0));
         }
         if self.is_value_type(lhs_ty) || self.is_value_type(rhs_ty) {
             return Err("AOT does not support binary operators on value structs".into());
