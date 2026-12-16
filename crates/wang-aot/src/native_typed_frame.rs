@@ -195,7 +195,9 @@ impl NativeScalarFrame<'_> {
     /// Emit the generated main bridge for the existing typed CRT owner, not
     /// a new dispatcher. A missing measured runtime pin refuses before any
     /// declarations. No code is callable from an ordinary Wang function.
-    pub(super) fn emit_owned_main(&self, compiler: &mut AotCompiler<'_>) -> Result<(), String> {
+    pub(super) fn emit_owned_main(
+        &self, compiler: &mut AotCompiler<'_>, _qualified: linker::QualifiedTypedFrameRuntime,
+    ) -> Result<(), String> {
         if !self.proof.handoff().matches_generation(compiler.program)
             || !compiler.self_link_win64 || compiler.hosted_win64_leaf || compiler.test_mode
             || compiler.runtime.plugin.is_some() || !compiler.pruned_modules.is_empty()
@@ -203,7 +205,6 @@ impl NativeScalarFrame<'_> {
         {
             return Err(INVALID.into());
         }
-        linker::verify_qualified_typed_frame_runtime()?;
 
         let capture = self.proof.capture().int32_bits().ok_or(INVALID)?;
         let worker_key = &self.proof.handoff().launch().worker;

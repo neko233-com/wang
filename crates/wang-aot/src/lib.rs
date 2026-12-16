@@ -1255,7 +1255,7 @@ struct AotCompiler<'a> {
     root_plan: Option<checked_root::RootPlan>,
     typed_plan: Option<typed_root::Plan>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    typed_frame: Option<native_typed_frame::NativeScalarFrame<'a>>,
+    typed_frame: Option<(native_typed_frame::NativeScalarFrame<'a>, linker::QualifiedTypedFrameRuntime)>,
     hosted_win64_leaf: bool,
     self_link_win64: bool,
     pruned_names: HashSet<String>,
@@ -1351,8 +1351,8 @@ impl<'a> AotCompiler<'a> {
                 if let Some(frame) = native_typed_frame::NativeScalarFrame::from_source(build, source) {
                     // Once the exact frame is recognized, a missing pin
                     // refuses. Never fall back to another native backend.
-                    linker::verify_qualified_typed_frame_runtime()?;
-                    typed_frame = Some(frame);
+                    let runtime = linker::qualified_typed_frame_runtime()?;
+                    typed_frame = Some((frame, runtime));
                 }
             }
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -1517,7 +1517,14 @@ impl<'a> AotCompiler<'a> {
 
     fn frame_launch(&self) -> Option<&wang_core::ir::CheckedTypedLaunch> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        { self.typed_frame.as_ref().map(|frame| frame.proof().handoff().launch()) }
+        { self.typed_frame.as_ref().map(|(frame, _)| frame.proof().handoff().launch()) }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { None }
+    }
+
+    fn frame_runtime(&self) -> Option<linker::QualifiedTypedFrameRuntime> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { self.typed_frame.as_ref().map(|(_, runtime)| *runtime) }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         { None }
     }
@@ -2008,9 +2015,9 @@ impl<'a> AotCompiler<'a> {
 
     fn emit_main(&mut self) -> Result<(), String> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        if let Some(frame) = self.typed_frame.take() {
-            let result = frame.emit_owned_main(self);
-            self.typed_frame = Some(frame);
+        if let Some((frame, runtime)) = self.typed_frame.take() {
+            let result = frame.emit_owned_main(self, runtime);
+            self.typed_frame = Some((frame, runtime));
             return result;
         }
         let main_key = self
@@ -7432,7 +7439,7 @@ fn build_bin_impl_symbols(
     if origin.is_some() && !self_link_win64 {
         return Err(AotError::unsupported(typed_root::EXECUTOR));
     }
-    let typed_frame = compiler.frame_launch().is_some();
+    let typed_frame = compiler.frame_runtime();
     if !self_link_win64 { create_output()?; }
     let retained_by = std::mem::take(&mut compiler.retained_by);
     let excluded_modules = compiler.pruned_modules.iter().map(|(&k, v)| (k, v.clone())).collect();
