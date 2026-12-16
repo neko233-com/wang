@@ -68,6 +68,8 @@
 
 **W185：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w185-validation.md)。显式 resource-pack 命令实测首包、增量复用及拒绝错误输入；两项内存测试覆盖虚拟 2 TiB 偏移和边界。D08 未整体签收。
 
+**W186：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w186-validation.md)。补齐新构造对象的单个可写 any 字段携带已知字节视图时的异步检查；字节副本和标量正例通过。未关闭完整异步所有权契约。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
