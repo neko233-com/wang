@@ -57,3 +57,27 @@ witness checks the original nonzero exit, both raw EOFs and byte digests
 Job population before cleanup. It emits one typed receipt on success. It
 does not launch Wang, run the ordinary fixture set, or prove a 72-hour soak.
 Adopting receipts in a future long-run controller remains a separate step.
+
+### Opt-in single-root custody
+
+Only the short witness's explicit `-EvidenceOnly -SingleProcessCustody` path
+uses this policy. A later managed-libtest gate may reuse the same `Launch` and
+`Complete` helpers with one independently held executable, one root invocation,
+and no planned subprocesses. Ordinary fixtures and receipt schema remain unchanged.
+
+The runner configures a fresh unnamed Job with active-process limit 1,
+kill-on-close and no breakaway before starting the suspended root. It reads
+back the kernel policy and exact membership, and binds the original handle's
+PID, creation FILETIME, and held image before resume. At natural completion it
+requires the same process handle to signal, actual expected exit, both raw EOFs,
+zero active count and empty membership. This process limit is independent of
+Wang's managed scheduler limit of two in-process thread workers.
+
+`SingleProcess.strict` is separate from ordinary process/stream evidence.
+A bounded, nonblocking drain of the associated private completion port can flag
+unexpected observations but does not manufacture an identity from a PID notice.
+Win32 Job messages can be lost, and even a failed assignment can increment the
+cumulative count. A limit violation, unexplained accounting, or foreign notice
+refuses the strict result without claiming an extra process's identity or
+repeating the run. A verified active-process limit does not prove that no child
+creation was attempted. No historical result is recertified.

@@ -1,8 +1,9 @@
 #requires -Version 7.7
 # Focused process-contract test: no Wang build, repo-wide discovery or permanent services.
 [CmdletBinding()]
-param([switch]$EvidenceOnly, [string]$ExpectedPowerShellSha256)
+param([switch]$EvidenceOnly, [string]$ExpectedPowerShellSha256, [switch]$SingleProcessCustody)
 $ErrorActionPreference = 'Stop'
+if ($SingleProcessCustody -and !$EvidenceOnly) { throw 'One-process custody is only for the explicit short evidence witness.' }
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
     throw 'Resumable process checks require Windows x64.'
 }
@@ -51,6 +52,9 @@ if ($EvidenceOnly) {
     # Pin the running shell independently of the receipt that it will produce.
     Import-Module (Join-Path $PSScriptRoot '../scripts/lib/windows-job-evidence.psm1')
     if (!$ExpectedPowerShellSha256) { throw 'Supply the independently approved PowerShell image SHA-256.' }
+    if ($SingleProcessCustody) {
+        Expect-Failure { Launch $shell @() $work -SingleProcessCustody } 'requires the independently pinned held image'
+    }
     $image = Open-WangHeldFile -Path $shell -Sha256 $ExpectedPowerShellSha256
     $payload = @'
 $out = [Convert]::FromHexString('72656164790D0A616C7068610D0A6F6D6567610A7461696C')
@@ -60,7 +64,7 @@ $err = [Convert]::FromHexString('6572722D610D0A6572722D620A')
 exit 37
 '@
     try {
-        $child = Launch $shell ($flags + $payload) $work 8000 'process-receipt-probe' $image
+        $child = Launch $shell ($flags + $payload) $work 8000 'process-receipt-probe' $image -SingleProcessCustody:$SingleProcessCustody
         try {
             Read-Marker $child 'ready'
             $actual = Complete $child -ExpectedExit 37
@@ -81,6 +85,16 @@ exit 37
                 throw 'Short evidence receipt does not match the actually owned process and raw stream witnesses.'
             }
             $json
+            if ($SingleProcessCustody) {
+                $proof = $actual.SingleProcess
+                if (!$proof -or $proof.kernel_active_limit -ne 1 -or !$proof.no_breakaway) {
+                    throw 'One-process custody did not report its verified kernel limit.'
+                }
+                $proof | ConvertTo-Json -Compress
+                if (!$proof.strict) { throw "One-process strict custody refused: $($proof.refusal)" }
+            } elseif ($actual.ContainsKey('SingleProcess')) {
+                throw 'Ordinary evidence must not acquire the opt-in one-process policy.'
+            }
         } finally { Stop-Child $child }
     } finally { $image.Stream.Dispose() }
     return

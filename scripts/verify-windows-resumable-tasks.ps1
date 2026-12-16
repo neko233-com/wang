@@ -45,6 +45,35 @@ public sealed class WangResumableJob : IDisposable {
         public long User, Kernel, PeriodUser, PeriodKernel;
         public uint Faults, Processes, Active, Terminated;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    struct SingleMember {
+        public uint Assigned, Returned;
+        public UIntPtr Pid;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct CompletionAssociation {
+        public UIntPtr Key;
+        public IntPtr Port;
+    }
+    const uint SingleProcessFlags = 0x2000 | 0x0008; // KILL_ON_JOB_CLOSE | ACTIVE_PROCESS; no breakaway bits.
+    static readonly UIntPtr CompletionKey = new UIntPtr(1u);
+
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern SafeFileHandle CreateIoCompletionPort(IntPtr file, IntPtr existing, UIntPtr key, uint threads);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetQueuedCompletionStatus(SafeFileHandle port, out uint message, out UIntPtr key, out UIntPtr data, uint milliseconds);
+    [DllImport("kernel32.dll", EntryPoint="SetInformationJobObject", SetLastError=true)]
+    static extern bool AssociatePort(SafeFileHandle job, int cls, ref CompletionAssociation info, int size);
+    [DllImport("kernel32.dll", EntryPoint="QueryInformationJobObject", SetLastError=true)]
+    static extern bool ReadLimits(SafeFileHandle job, int cls, out ExtendedLimits info, int size, IntPtr returned);
+    [DllImport("kernel32.dll", EntryPoint="QueryInformationJobObject", SetLastError=true)]
+    static extern bool ReadSingleMember(SafeFileHandle job, int cls, out SingleMember info, int size, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern uint GetProcessId(SafeProcessHandle process);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetProcessTimes(SafeProcessHandle process, out long created, out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern uint WaitForSingleObject(SafeProcessHandle process, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern SafeFileHandle CreateJobObjectW(IntPtr security, IntPtr name);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -61,18 +90,99 @@ public sealed class WangResumableJob : IDisposable {
     static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, StringBuilder path, ref int size);
 
     readonly SafeFileHandle job;
-    public WangResumableJob() {
+    readonly SafeFileHandle completionPort;
+    int singleStart;
+    uint rootPid;
+    long rootCreated;
+    public WangResumableJob() : this(false) {}
+    public WangResumableJob(bool oneProcess) {
         job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
         if (job.IsInvalid) throw new Win32Exception();
-        var limits = new ExtendedLimits { Flags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if (!SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<ExtendedLimits>())) {
-            var failure = new Win32Exception();
-            job.Dispose();
-            throw failure;
+        try {
+            var limits = new ExtendedLimits { Flags = oneProcess ? SingleProcessFlags : 0x2000u,
+                                             MaxProcesses = oneProcess ? 1u : 0u };
+            if (!SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<ExtendedLimits>()))
+                throw new Win32Exception();
+            if (oneProcess) {
+                CheckSingleProcessLimit();
+                CheckMembers(0);
+                completionPort = CreateIoCompletionPort(new IntPtr(-1), IntPtr.Zero, UIntPtr.Zero, 1);
+                if (completionPort.IsInvalid) throw new Win32Exception();
+                var association = new CompletionAssociation { Key = CompletionKey, Port = completionPort.DangerousGetHandle() };
+                if (!AssociatePort(job, 7, ref association, Marshal.SizeOf<CompletionAssociation>()))
+                    throw new Win32Exception();
+            }
+        } catch {
+            Dispose();
+            throw;
         }
+    }
+    void CheckSingleProcessLimit() {
+        if (!ReadLimits(job, 9, out var current, Marshal.SizeOf<ExtendedLimits>(), IntPtr.Zero))
+            throw new Win32Exception();
+        if (current.Flags != SingleProcessFlags || current.MaxProcesses != 1)
+            throw new InvalidOperationException("One-process Job limit or no-breakaway flags did not verify.");
+    }
+    void CheckMembers(uint expected) {
+        if (!ReadSingleMember(job, 3, out var current, Marshal.SizeOf<SingleMember>(), IntPtr.Zero))
+            throw new Win32Exception();
+        uint count = expected == 0 ? 0u : 1u;
+        if (current.Assigned != count || current.Returned != count ||
+            (count != 0 && current.Pid.ToUInt64() != expected))
+            throw new InvalidOperationException("One-process Job member list did not verify.");
+    }
+    static long VerifyHandle(Process root, uint pid, uint expectedWait) {
+        var handle = root.SafeHandle;
+        if (GetProcessId(handle) != pid || pid == 0)
+            throw new InvalidOperationException("Original process handle PID did not verify.");
+        uint wait = WaitForSingleObject(handle, 0);
+        if (wait == uint.MaxValue) throw new Win32Exception();
+        if (wait != expectedWait) throw new InvalidOperationException("Original process handle signal did not verify.");
+        if (!GetProcessTimes(handle, out long created, out _, out _, out _)) throw new Win32Exception();
+        if (created <= 0) throw new InvalidOperationException("Original process birth did not verify.");
+        return created;
+    }
+    public long BindSingleRoot(Process root) {
+        if (completionPort == null || rootPid != 0 || !Contains(root))
+            throw new InvalidOperationException("One-process Job root was not a first enrolled member.");
+        CheckSingleProcessLimit();
+        uint id = checked((uint)root.Id);
+        CheckMembers(id);
+        rootCreated = VerifyHandle(root, id, 258); // WAIT_TIMEOUT: alive, still suspended by caller.
+        rootPid = id;
+        return rootCreated;
+    }
+    public string SingleProcessRefusal(Process root) {
+        if (completionPort == null || rootPid == 0 || VerifyHandle(root, rootPid, 0) != rootCreated)
+            throw new InvalidOperationException("One-process Job original root retirement did not verify.");
+        CheckSingleProcessLimit();
+        CheckMembers(0);
+        var accounting = ReadAccounting();
+        if (accounting.Active != 0) throw new InvalidOperationException("One-process Job still has active members.");
+        // Completion packets are advisory. Do not open a process from a queued PID
+        // or decide what cumulative accounting numbers represent. Our held root
+        // handle and the independently read-back limit are the actual witnesses.
+        string refusal = null;
+        for (int received = 0; received < 32; ++received) {
+            if (!GetQueuedCompletionStatus(completionPort, out uint message, out UIntPtr key, out UIntPtr data, 0)) {
+                int error = Marshal.GetLastWin32Error();
+                if (error != 258) throw new Win32Exception(error);
+                if (accounting.Processes != 1 || accounting.Terminated != 0)
+                    return "Unexplained cumulative Job accounting; no other identity assigned.";
+                return refusal;
+            }
+            ulong reported = data.ToUInt64();
+            bool rootNotice = (message == 6 || message == 7) && reported == rootPid; // NEW / EXIT
+            bool emptyNotice = message == 4 && reported == 0; // ACTIVE_PROCESS_ZERO
+            if (!key.Equals(CompletionKey) || (!rootNotice && !emptyNotice))
+                refusal = "Unexpected advisory Job notification; no other identity assigned.";
+        }
+        return "Advisory Job notification budget exhausted.";
     }
     public Process Start(ProcessStartInfo info) {
         if (!info.StartSuspended) throw new InvalidOperationException("Pre-execution suspension is required.");
+        if (completionPort != null && Interlocked.Exchange(ref singleStart, 1) != 0)
+            throw new InvalidOperationException("One-process Job already used its single launch.");
         var process = Process.Start(info);
         // Bind only the handle returned by Start. Even a managed assignment
         // exception must reap a not-yet-enrolled process before propagating.
@@ -81,7 +191,10 @@ public sealed class WangResumableJob : IDisposable {
             return process;
         } catch {
             try {
-                if (!process.HasExited) process.Kill(true);
+                if (!process.HasExited) {
+                    if (completionPort == null) process.Kill(true);
+                    else process.Kill(); // Our own unresumed original only.
+                }
                 if (!process.WaitForExit(5000)) throw new TimeoutException("Could not stop unassigned test process.");
             } finally { process.Dispose(); }
             throw;
@@ -98,14 +211,12 @@ public sealed class WangResumableJob : IDisposable {
         if (!QueryFullProcessImageNameW(process, 0, path, ref size)) throw new Win32Exception();
         return path.ToString(0, size);
     }
-    public uint Active {
-        get {
-            Accounting info;
-            if (!QueryInformationJobObject(job, 1, out info, Marshal.SizeOf<Accounting>(), IntPtr.Zero))
-                throw new Win32Exception();
-            return info.Active;
-        }
+    Accounting ReadAccounting() {
+        if (!QueryInformationJobObject(job, 1, out Accounting info, Marshal.SizeOf<Accounting>(), IntPtr.Zero))
+            throw new Win32Exception();
+        return info;
     }
+    public uint Active => ReadAccounting().Active;
     public void RequestStop() {
         if (Active != 0 && !TerminateJobObject(job, 1)) throw new Win32Exception();
     }
@@ -117,7 +228,10 @@ public sealed class WangResumableJob : IDisposable {
             Thread.Sleep(10);
         }
     }
-    public void Dispose() { job.Dispose(); }
+    public void Dispose() {
+        job.Dispose();
+        completionPort?.Dispose();
+    }
 }
 
 // Used only by the explicitly requested short evidence witness. The same
@@ -186,12 +300,16 @@ function Get-ResumableLaunchMode([type]$Info = [Diagnostics.ProcessStartInfo],
 }
 
 function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDirectory,
-                [int]$BudgetMs = 30000, [string]$Stage = 'test', $HeldEvidenceImage = $null) {
+                [int]$BudgetMs = 30000, [string]$Stage = 'test', $HeldEvidenceImage = $null,
+                [switch]$SingleProcessCustody) {
     if ((Get-ResumableLaunchMode) -cne 'BeforeExecution') {
         throw 'Windows acceptance requires StartSuspended and Resume before any child launch; PostStart is refused.'
     }
     if ($HeldEvidenceImage -and ($Application -cne $HeldEvidenceImage.Path -or !$HeldEvidenceImage.Stream.CanRead)) {
         throw 'Short evidence launch requires the independently pinned held image.'
+    }
+    if ($SingleProcessCustody -and !$HeldEvidenceImage) {
+        throw 'One-process custody requires the independently pinned held image.'
     }
     Initialize-ResumableJob
     $si = [Diagnostics.ProcessStartInfo]::new($Application)
@@ -206,7 +324,7 @@ function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDire
     $si.StandardOutputEncoding = [Text.Encoding]::UTF8
     $si.StandardErrorEncoding = [Text.Encoding]::UTF8
     foreach ($arg in $Arguments) { $si.ArgumentList.Add($arg) }
-    $job = [WangResumableJob]::new()
+    $job = if ($SingleProcessCustody) { [WangResumableJob]::new($true) } else { [WangResumableJob]::new() }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = $null
     $outTap = $null; $errTap = $null
@@ -226,7 +344,10 @@ function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDire
             if (![string]::Equals($actualImage, $HeldEvidenceImage.Path, [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'Suspended process image does not match the held evidence image.'
             }
-            $createdUtc = $process.StartTime.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+            $creation = if ($SingleProcessCustody) {
+                [DateTime]::FromFileTimeUtc($job.BindSingleRoot($process))
+            } else { $process.StartTime.ToUniversalTime() }
+            $createdUtc = $creation.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
             $outTap = [WangEvidencePipe]::new($outReader.BaseStream)
             $errTap = [WangEvidencePipe]::new($errReader.BaseStream)
             $outReader = [IO.StreamReader]::new($outTap, [Text.Encoding]::UTF8, $true)
@@ -240,6 +361,7 @@ function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDire
             Timer = $timer; OutReader = $outReader; ErrReader = $errReader; ErrorOutput = $errorOutput
             OutTap = $outTap; ErrTap = $errTap; InitialActive = $initialActive
             HeldEvidenceImage = $HeldEvidenceImage; CreatedUtc = $createdUtc; BeforeExecution = $true
+            SingleProcessCustody = [bool]$SingleProcessCustody
         }
     } catch {
         try {
@@ -308,6 +430,13 @@ function Complete($Child, [int]$DrainMs = 5000, [int]$ExpectedExit = 0) {
         }
         $result.RawOut = $rawOut
         $result.RawErr = $rawErr
+        if ($Child.SingleProcessCustody) {
+            $refusal = $Child.Job.SingleProcessRefusal($Child.Process)
+            # Independent from natural exit/EOF; never overwrite raw evidence.
+            $result.SingleProcess = @{
+                kernel_active_limit = 1; no_breakaway = $true; strict = ($null -eq $refusal); refusal = $refusal
+            }
+        }
         $result.Receipt = [ordered]@{
             schema = 'wang-windows-job-evidence/1'; stage = $Child.Stage; pid = $Child.Process.Id
             created_utc = $Child.CreatedUtc; image_sha256 = $Child.HeldEvidenceImage.Sha256
