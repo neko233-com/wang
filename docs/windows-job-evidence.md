@@ -35,11 +35,25 @@ match separate approved pins, without any cleanup. It is neither a natural
 result nor permission to terminate anything. Keep any later authorized
 cleanup proof separately; never relabel the original record.
 
-For the 72-hour controller, first integrate this next to a single already
-authorized child of scripts/verify-windows-resumable-tasks.ps1. Gather the
-existing Job's actual enrollment, image identity, original exit, raw pipes
-and final population from the same handle. Reject PostStart and anything
-unproved. Preserve original receipts and map only authenticated facts into
-the typed record. Don't add process scans or broaden cleanup. Only after that
-one-level custody proof should the controller adopt this format on its longer
-Job. Neither consumer is edited here, and this is not soak evidence.
+## Short infrastructure witness
+
+The Windows resumable acceptance runner now requires PowerShell 7.7 with
+ProcessStartInfo.StartSuspended and SafeProcessHandle.Resume() (provided by .NET 11 on Windows).
+A missing pair is diagnosed as PostStart but rejected before any Wang child.
+The ordinary gate does not collect raw receipts by default.
+
+Run only the short infrastructure witness with the independently approved
+PowerShell executable SHA-256:
+
+```powershell
+pwsh -NoProfile -File tests/verify-windows-resumable-process.ps1 -EvidenceOnly -ExpectedPowerShellSha256 <approved-sha256>
+```
+
+This path uses the same suspended launch/Job and marker reader as the
+resumable acceptance runner. Its one noninteractive PowerShell child is
+identified through the original held process handle while suspended. The
+witness checks the original nonzero exit, both raw EOFs and byte digests
+(including the consumed marker and mixed line endings), and natural zero
+Job population before cleanup. It emits one typed receipt on success. It
+does not launch Wang, run the ordinary fixture set, or prove a 72-hour soak.
+Adopting receipts in a future long-run controller remains a separate step.

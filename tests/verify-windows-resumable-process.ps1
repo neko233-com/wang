@@ -1,5 +1,7 @@
-#requires -Version 7.4
+#requires -Version 7.7
 # Focused process-contract test: no Wang build, repo-wide discovery or permanent services.
+[CmdletBinding()]
+param([switch]$EvidenceOnly, [string]$ExpectedPowerShellSha256)
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
     throw 'Resumable process checks require Windows x64.'
@@ -40,8 +42,48 @@ if ((Get-ResumableLaunchMode ([object]) ([object])) -ne 'PostStart' -or
 Expect-Failure { Get-ResumableLaunchMode ([FakeSuspensionInfo]) ([object]) } 'Incomplete suspended-process support'
 Expect-Failure { Get-ResumableLaunchMode ([object]) ([FakeResumeHandle]) } 'Incomplete suspended-process support'
 $launchMode = Get-ResumableLaunchMode
-if ([Environment]::Version.Major -ge 11 -and $launchMode -ne 'BeforeExecution') {
-    throw 'This runtime should support enrollment before execution.'
+if ($launchMode -ne 'BeforeExecution') {
+    throw 'This process fixture requires real StartSuspended and Resume support; PostStart is refused.'
+}
+
+if ($EvidenceOnly) {
+    # Infrastructure witness only: one short child, no Wang and no soak.
+    # Pin the running shell independently of the receipt that it will produce.
+    Import-Module (Join-Path $PSScriptRoot '../scripts/lib/windows-job-evidence.psm1')
+    if (!$ExpectedPowerShellSha256) { throw 'Supply the independently approved PowerShell image SHA-256.' }
+    $image = Open-WangHeldFile -Path $shell -Sha256 $ExpectedPowerShellSha256
+    $payload = @'
+$out = [Convert]::FromHexString('72656164790D0A616C7068610D0A6F6D6567610A7461696C')
+$err = [Convert]::FromHexString('6572722D610D0A6572722D620A')
+[Console]::OpenStandardOutput().Write($out, 0, $out.Length)
+[Console]::OpenStandardError().Write($err, 0, $err.Length)
+exit 37
+'@
+    try {
+        $child = Launch $shell ($flags + $payload) $work 8000 'process-receipt-probe' $image
+        try {
+            Read-Marker $child 'ready'
+            $actual = Complete $child -ExpectedExit 37
+            $crlf = [string][char]13 + $lf
+            $expectedOut = [Text.Encoding]::UTF8.GetBytes("ready${crlf}alpha${crlf}omega${lf}tail")
+            $expectedErr = [Text.Encoding]::UTF8.GetBytes("err-a${crlf}err-b${lf}")
+            if ($actual.Out -cne "alpha${lf}omega${lf}tail" -or $actual.Err -cne "err-a${lf}err-b${lf}" -or
+                [Convert]::ToHexString($actual.RawOut) -cne [Convert]::ToHexString($expectedOut) -or
+                [Convert]::ToHexString($actual.RawErr) -cne [Convert]::ToHexString($expectedErr)) {
+                throw 'Exact raw streams did not survive marker consumption and decoded newline normalization.'
+            }
+            $json = $actual.Receipt | ConvertTo-Json -Compress
+            $receipt = Read-WangJobEvidence -Bytes ([Text.Encoding]::UTF8.GetBytes($json)) -ExpectedStage 'process-receipt-probe' -ExpectedImageSha256 $image.Sha256 -ExpectedExit 37
+            if ($child.InitialActive -ne 0 -or $receipt.Classification -cne 'Natural' -or
+                $receipt.Pid -ne $child.Process.Id -or $receipt.CreatedUtc -cne $child.CreatedUtc -or
+                $receipt.StdoutSha256 -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($expectedOut)) -or
+                $receipt.StderrSha256 -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($expectedErr))) {
+                throw 'Short evidence receipt does not match the actually owned process and raw stream witnesses.'
+            }
+            $json
+        } finally { Stop-Child $child }
+    } finally { $image.Stream.Dispose() }
+    return
 }
 
 # These helpers also self-expire if a regression breaks the earlier gate timeout.
