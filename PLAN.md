@@ -18,6 +18,8 @@
 
 **W158（Foshan / Windows x64）：** [局部验收记录](docs/windows-w158-validation.md)。加密 App 首包 A 与状态保留热更 B 通过微型内存样本；开启与关闭私有符号的独立 Win64 程序均通过实跑。CLI、跨重启防降级、全量及其他平台尚未签收。
 
+**W159（Foshan / Windows x64）：** [局部验收记录](docs/windows-w159-validation.md)。发布序号检查组件和资源目录分页通过 5 项并行局部测试；2 TiB 偏移仅用合成数据，未创建大文件。发布序号组件尚未接入 App 热更，持久化与全量验收未完成。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
