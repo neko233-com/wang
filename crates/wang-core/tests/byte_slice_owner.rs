@@ -207,7 +207,7 @@ fn invalid_slice_still_fails_before_the_scoped_writer() {
     vm.load(project, false).unwrap();
     let errors = vm.run().unwrap_err();
     let [err] = errors.as_slice() else { panic!("expected one runtime diagnostic: {errors:?}") };
-    assert_eq!(err.message, "byte[] slice 0..2 out of bounds (length 1)");
+    assert_eq!(err.message, "runtime error: byte[] slice 0..2 out of bounds (length 1)");
     assert!(vm.host().take_out().is_empty());
 }
 
@@ -224,7 +224,7 @@ fn detached_slice_invalid_write_window_range_stops_before_the_writer() {
         vm.load(project, false).unwrap();
         let errors = vm.run().unwrap_err();
         let [failure] = errors.as_slice() else { panic!("expected one runtime diagnostic: {errors:?}") };
-        assert_eq!(failure.message, expect);
+        assert_eq!(failure.message, format!("runtime error: {expect}"));
         assert_eq!(failure.span.expect("located runtime diagnostic").start as usize, source.find(site).unwrap());
         assert_eq!(vm.host().take_out(), "1\n2\n");
     }
