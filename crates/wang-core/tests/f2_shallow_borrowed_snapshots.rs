@@ -224,3 +224,61 @@ fn user_methods(input: Owner) -> memview {
 "#;
     assert!(issues(controls).is_empty());
 }
+
+#[test]
+fn fifo_and_map_projection_keep_the_borrowed_storage_after_removal() {
+    for (storage, expression, removes) in [
+        ("Queue<memview>", "input.Peek()", false),
+        ("Queue<memview>", "input.Pop()", true),
+        ("Queue<memview>", "input.Dequeue()", true),
+        ("Map<int32, memview>", "input.Get(0)", false),
+        ("Map<int32, memview>", "input.Remove(0)", true),
+    ] {
+        // Library scope covers the borrowed receiver check. Default source
+        // check succeeds; inspection neither loads nor runs the Wang code.
+        let escaped = format!("fn extract(input: {storage}) -> any {{             let result: any = {expression}; return result; }}");
+        let mut expected = Vec::new();
+        if removes {
+            expected.push((E_BORROW_WRITE.to_owned(), "input".to_owned()));
+        }
+        expected.push((E_BORROW_ESCAPE.to_owned(), "result".to_owned()));
+        assert_eq!(issues(&escaped), expected, "{escaped}");
+
+        let write = format!("fn extract(input: {storage}) {{             let view = {expression}.Sub(0, 1); view.Set(0, 1); }}");
+        let mut expected = Vec::new();
+        if removes {
+            expected.push((E_BORROW_WRITE.to_owned(), "input".to_owned()));
+        }
+        expected.push((E_BORROW_WRITE.to_owned(), "view".to_owned()));
+        assert_eq!(issues(&write), expected, "{write}");
+    }
+}
+
+#[test]
+fn stored_projection_keeps_owned_shell_and_scalar_copy_controls() {
+    let source = r#"
+fn scalar(queue: Queue<int32>, map: ReadOnlyMap<int32, int32>) -> any {
+    let item: any = queue.Peek();
+    let number: any = map.Get(0);
+    return number;
+}
+fn owned() -> memview {
+    let owner = b"x";
+    let queue: Queue<memview> = Queue.New();
+    queue.Push(owner.View());
+    let map: Map<int32, memview> = Map.New();
+    map.Set(1, queue.Dequeue());
+    return map.Remove(1);
+}
+class SameSpelling {
+    fn Dequeue() -> memview { return owned(); }
+    fn Remove(key: int32) -> memview { return owned(); }
+}
+fn user(receiver: SameSpelling) -> memview {
+    let value = receiver.Dequeue();
+    value.Set(0, 1);
+    return receiver.Remove(1);
+}
+"#;
+    assert!(issues(source).is_empty());
+}

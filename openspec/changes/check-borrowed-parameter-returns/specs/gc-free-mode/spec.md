@@ -14,3 +14,9 @@ With `--ownership`, a return MUST report `E_BORROW_ESCAPE` if transparent local 
 #### Scenario: Returning scalar data
 - **WHEN** a method returns an integer field of its borrowed receiver
 - **THEN** the scalar return is accepted.
+
+#### Scenario: Ownership of a removed slot is not ownership of its reference
+
+- **WHEN** a checked ordinary queue Pop/Dequeue or mutable map Remove returns an element whose declared type can reference a borrowed receiver's storage
+- **THEN** the removed value carries the same borrow as a non-removing Peek/Get, even across local aliases, erasure, further projections, returns and retaining stores; the read-only check rejects writes to the derived view independently of the receiver mutation check.
+- Independent owned storage and scalar copies do not acquire such a borrow, and a user method with the same spelling is not a built-in projection. Default checking and execution are unchanged.

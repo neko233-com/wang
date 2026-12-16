@@ -85,17 +85,11 @@ pub(super) fn origin(project: &CheckedProject, state: &State, expr: &Expr) -> Or
                     // any of its borrowed elements still projects the borrow.
                     Origin { here: false, contained: source(receiver).any() }
                 }
-                (Some(ty), name) if borrowed::first_retains_element(project, ty, name)
-                    || borrowed::sequence_removal_retains_element(project, ty, name) =>
-                {
+                (Some(ty), name) if borrowed::projects_stored_element(project, ty, name) => {
                     source(receiver).projected()
                 }
                 (Some(Type::Bytes), "View") | (Some(Type::MemView), "Sub") => source(receiver),
-                (Some(Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_)), "Get")
-                | (Some(Type::Queue(_)), "Peek")
-                | (Some(Type::Map(_, _) | Type::ReadOnlyMap(_, _) | Type::Json), "Get") => {
-                    source(receiver).projected()
-                }
+                (Some(Type::Json), "Get") => source(receiver).projected(),
                 (Some(Type::Map(_, _) | Type::ReadOnlyMap(_, _)), "GetOr") => {
                     let mut result = source(receiver).projected();
                     if let Some(default) = call.arguments().get(1) {
