@@ -4,7 +4,7 @@ A synchronous Wang helper can hide a raw window in `any` and return it to async 
 
 ## What Changes
 
-Reject a proven erased view at an exact same-module call inside async code. A checked, single-return synchronous helper (including a direct erased identity) may supply the proof. Scalar results, independent copies, unrelated erased inputs and the synchronous window contract are unchanged.
+Reject a proven erased view at an exact same-module call inside async code. A checked, single-return synchronous helper (including a direct ordinary `any` identity) may supply the proof. Scalar results, independent copies, unrelated erased inputs and the synchronous window contract are unchanged.
 
 ## Scope
 

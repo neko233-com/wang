@@ -125,7 +125,7 @@ declares a same-named class holding `List<memview>`.
 
 The check uses resolved types before conversion to `any`. It also rejects
 a proven raw view returned through exact same-module synchronous helpers
-with one return expression, including a direct generic identity. An
+with one return expression, including a direct `any` identity. An
 independent copy or a scalar is not a view. This does not recover arbitrary
 erased values, follow mutable aliases or fields, infer dynamic interface
 implementations, follow pointers or prove the lifetime of a growing
