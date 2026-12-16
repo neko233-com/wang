@@ -15,9 +15,12 @@
 //!   value through the ABI mutates the same interpreter-side backing cell.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{
+    atomic::{AtomicU64, Ordering::Relaxed},
+    Arc, Weak,
+};
 
-use wang_core::value::{values_equal, Obj, Value};
+use wang_core::{checker::CheckedProject, value::{values_equal, Obj, Value}};
 
 use crate::abi::{WangStatus, WangValueHandle};
 
@@ -37,35 +40,79 @@ fn issue(last: &AtomicU64) -> Result<WangValueHandle, WangStatus> {
     }
 }
 
+// Weak allocation identity does not retain a retired project or mistake a
+// recycled ordinal/epoch for the same checked program.
+#[derive(Clone, Default)]
+pub(crate) struct ValueOrigin(Option<Weak<CheckedProject>>);
+
+impl ValueOrigin {
+    pub(crate) fn from_project(project: Option<&Arc<CheckedProject>>) -> Self {
+        Self(project.map(Arc::downgrade))
+    }
+
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Weak::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+struct Entry {
+    value: Value,
+    origin: ValueOrigin,
+}
+
 /// Engine-owned table of cross-boundary values.
 #[derive(Default)]
 pub struct ValueRegistry {
-    entries: HashMap<WangValueHandle, Value>,
+    entries: HashMap<WangValueHandle, Entry>,
 }
 
 impl ValueRegistry {
     /// Register a value and return its host-facing handle.
     pub fn register(&mut self, value: Value) -> Result<WangValueHandle, WangStatus> {
+        self.register_from(value, ValueOrigin::default())
+    }
+
+    pub(crate) fn register_from(
+        &mut self,
+        value: Value,
+        origin: ValueOrigin,
+    ) -> Result<WangValueHandle, WangStatus> {
         // Covers explicit child retention as well as top-level results.
         // Refuse before issuing a token or changing the caller's slot.
         if crate::values::runtime_resource(&value) {
             return Err(WangStatus::UnsupportedValue);
         }
         let handle = issue(&LAST_TOKEN)?;
-        self.entries.insert(handle, value);
+        self.entries.insert(handle, Entry { value, origin });
         Ok(handle)
     }
 
     pub fn get(&self, handle: WangValueHandle) -> Result<&Value, WangStatus> {
-        self.entries
-            .get(&handle)
-            .ok_or(WangStatus::StaleHandle)
+        self.entries.get(&handle).map(|entry| &entry.value).ok_or(WangStatus::StaleHandle)
     }
 
     pub fn get_mut(&mut self, handle: WangValueHandle) -> Result<&mut Value, WangStatus> {
-        self.entries
-            .get_mut(&handle)
-            .ok_or(WangStatus::StaleHandle)
+        self.entries.get_mut(&handle).map(|entry| &mut entry.value).ok_or(WangStatus::StaleHandle)
+    }
+
+    pub(crate) fn origin(&self, handle: WangValueHandle) -> Result<&ValueOrigin, WangStatus> {
+        self.entries.get(&handle).map(|entry| &entry.origin).ok_or(WangStatus::StaleHandle)
+    }
+
+    pub(crate) fn get_from(
+        &self,
+        handle: WangValueHandle,
+        origin: &ValueOrigin,
+    ) -> Result<&Value, WangStatus> {
+        let entry = self.entries.get(&handle).ok_or(WangStatus::StaleHandle)?;
+        if !entry.origin.same_as(origin) {
+            return Err(WangStatus::Invalid);
+        }
+        Ok(&entry.value)
     }
 
     /// Drop the registered clone. Releasing twice is a stale-handle error.
