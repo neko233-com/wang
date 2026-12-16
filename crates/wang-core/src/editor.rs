@@ -35,6 +35,9 @@ struct Builder {
     tokens: Vec<(usize, String)>,
     // None hides an unresolved pattern name from outer lexical lookup.
     scopes: Vec<HashMap<String, Option<usize>>>,
+    // Named types do not occupy the module's value namespace.
+    module_types: HashMap<String, usize>,
+    import_aliases: HashSet<String>,
     pattern_locals: HashMap<(u32, u32), String>,
     owner: Option<String>,
 }
@@ -186,7 +189,15 @@ impl Index {
                         b.declare(&m.name, "method", m.span, ty(&m.ret), Some(&i.name))?;
                     }
                 }
-                Item::Import(_) => (),
+                Item::Import(import) => {
+                    let alias = match (&import.alias, &import.path) {
+                        (Some(alias), _) | (None, ImportPath::Package(alias)) => Some(alias.as_str()),
+                        (None, ImportPath::File(path)) => std::path::Path::new(path)
+                            .file_stem()
+                            .and_then(|stem| stem.to_str()),
+                    };
+                    b.import_aliases.extend(alias.map(str::to_owned));
+                }
             }
         }
         for item in &module.items {
@@ -326,7 +337,12 @@ impl Builder {
             .ok_or_else(|| format!("Missing declaration: {name}"))?;
         let key = owner.map_or_else(|| name.to_owned(), |o| format!("{o}.{name}"));
         let id = self.index.symbols.len();
-        if self.scopes.last_mut().unwrap().insert(key, Some(id)).is_some() {
+        let duplicate = if owner.is_none() && matches!(kind, "class" | "enum" | "interface") {
+            self.module_types.insert(key, id).is_some()
+        } else {
+            self.scopes.last_mut().unwrap().insert(key, Some(id)).is_some()
+        };
+        if duplicate {
             return Err(format!("Ambiguous declaration: {name}"));
         }
         self.index.symbols.push(Symbol {
@@ -346,16 +362,31 @@ impl Builder {
         symbol.ty.clone()
     }
 
+    fn has_local_binding(&self, name: &str) -> bool {
+        self.scopes[1..].iter().any(|scope| scope.contains_key(name))
+    }
+
+    fn enum_qualifier_symbol(&self, name: &str) -> Option<usize> {
+        // A local, global or import alias masks an enum qualifier. A module
+        // function is a value for a bare identifier/call, not an enum mask.
+        if self.import_aliases.contains(name)
+            || self.has_local_binding(name)
+            || self.scopes[0].get(name).copied().flatten()
+                .is_some_and(|id| self.index.symbols[id].kind == "global")
+        {
+            return None;
+        }
+        self.module_types.get(name).copied()
+            .filter(|&id| self.index.symbols[id].kind == "enum")
+    }
+
     fn type_ref(&mut self, t: &TypeRef) {
         match &t.kind {
             TypeRefKind::Array(t) | TypeRefKind::FixedArray { element: t, .. } => self.type_ref(t),
             TypeRefKind::Named { module, name, args } => {
                 if module.is_none() {
-                    if let Some(&Some(id)) = self.scopes[0].get(name) {
-                        let s = &mut self.index.symbols[id];
-                        if matches!(s.kind, "class" | "enum" | "interface") {
-                            s.offsets.push(t.span.start as usize);
-                        }
+                    if let Some(&id) = self.module_types.get(name) {
+                        self.index.symbols[id].offsets.push(t.span.start as usize);
                     }
                 }
                 for a in args {
@@ -497,7 +528,6 @@ impl Builder {
                 return self.expr(callee);
             }
             ExprKind::Field { base, name } => {
-                let owner = self.expr(base)?;
                 let pos = self.position(
                     Span {
                         start: base.span.end,
@@ -505,6 +535,16 @@ impl Builder {
                     },
                     name,
                 )?;
+                if let ExprKind::Ident(owner) = &base.kind {
+                    if self.import_aliases.contains(owner) && !self.has_local_binding(owner) {
+                        return None;
+                    }
+                    if let Some(id) = self.enum_qualifier_symbol(owner) {
+                        self.index.symbols[id].offsets.push(base.span.start as usize);
+                        return self.reference(&format!("{owner}.{name}"), pos);
+                    }
+                }
+                let owner = self.expr(base)?;
                 return self.reference(&format!("{owner}.{name}"), pos);
             }
             ExprKind::StructLit {
@@ -518,7 +558,7 @@ impl Builder {
                     let pos = self.position(e.span, name)?;
                     // Constructors name a module type, never a lexical value.
                     // Keep a same-spelling local's rename off the type token.
-                    if let Some(&Some(id)) = self.scopes[0].get(name) {
+                    if let Some(&id) = self.module_types.get(name) {
                         let symbol = &mut self.index.symbols[id];
                         if symbol.kind == "class" {
                             symbol.offsets.push(pos);
@@ -800,6 +840,104 @@ mod tests {
         assert_eq!(idx.query(at[0], None).unwrap().offsets, [at[0]]);
         assert!(idx.query(at[2], None).is_err(), "the editor must not guess or load a dependency");
         assert_eq!(idx.query(at[3], Some("amount")).unwrap().offsets, [at[1], at[3]]);
+    }
+
+    #[test]
+    fn module_type_tokens_ignore_same_named_global_function_and_local_values() {
+        let global = r#"
+class Parcel { payload: int32; }
+var Parcel: int32 = 7;
+fn main() {
+    let before: Parcel = new Parcel { payload: Parcel };
+    { let Parcel: int32 = 1; Io.Println(Parcel); }
+    Io.Println(Parcel);
+    Io.Println(before.payload);
+}
+"#;
+        let function = r#"
+struct Packet { payload: int32; }
+fn Packet() -> int32 { return 7; }
+fn main() {
+    let out: Packet = new Packet { payload: Packet() };
+    Io.Println(out.payload);
+}
+"#;
+        for (source, name, type_uses, value_uses, value_kind) in [
+            (global, "Parcel", [0, 2, 3], &[1, 4, 7][..], "global"),
+            (function, "Packet", [0, 2, 3], &[1, 4][..], "function"),
+        ] {
+            crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+                .expect("the checker accepts separate type and value declarations");
+            let idx = Index::new(source).unwrap();
+            let at = occurrences(source, name);
+            for (uses, kind) in [(type_uses.as_slice(), "class"), (value_uses, value_kind)] {
+                let offsets = uses.iter().map(|&i| at[i]).collect::<Vec<_>>();
+                for &pos in &offsets {
+                    let symbol = idx.query(pos, None).unwrap();
+                    assert_eq!(symbol.kind, kind);
+                    assert_eq!(symbol.offsets, offsets);
+                    assert!(idx.query(pos, Some("amount")).is_err());
+                }
+            }
+            if value_kind == "global" {
+                assert_eq!(idx.query(at[6], Some("amount")).unwrap().offsets, [at[5], at[6]]);
+            }
+        }
+    }
+
+    #[test]
+    fn enum_qualifiers_preserve_value_and_unresolved_import_precedence() {
+        let source = r#"
+enum Choice { Yes = 1 }
+fn Choice() -> int32 { return 7; }
+class Item { Yes: int32; }
+fn read(Choice: Item) -> int32 { return Choice.Yes; }
+fn main() {
+    let chosen: Choice = Choice.Yes;
+    Io.Println(Choice());
+}
+"#;
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .expect("bare call, local fields, and enum qualifiers are distinct");
+        let idx = Index::new(source).unwrap();
+        let choice = occurrences(source, "Choice");
+        let yes = occurrences(source, "Yes");
+        assert_eq!(idx.query(choice[5], None).unwrap().offsets, [choice[0], choice[4], choice[5]]);
+        assert_eq!(idx.query(choice[6], None).unwrap().offsets, [choice[1], choice[6]]);
+        assert_eq!(idx.query(choice[3], Some("item")).unwrap().offsets, [choice[2], choice[3]]);
+        assert_eq!(idx.query(yes[2], None).unwrap().offsets, [yes[1], yes[2]]);
+        assert_eq!(idx.query(yes[3], None).unwrap().offsets, [yes[0], yes[3]]);
+
+        let global = r#"
+enum Choice { Yes = 1 }
+class Item { Yes: int32; }
+var Choice: Item = new Item { Yes: 7 };
+fn main() { Io.Println(Choice.Yes); }
+"#;
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), global.into())])
+            .expect("a typed global masks a same-name enum qualifier");
+        let idx = Index::new(global).unwrap();
+        let choice = occurrences(global, "Choice");
+        let yes = occurrences(global, "Yes");
+        assert_eq!(idx.query(choice[0], None).unwrap().offsets, [choice[0]]);
+        assert_eq!(idx.query(choice[2], None).unwrap().offsets, [choice[1], choice[2]]);
+        assert_eq!(idx.query(yes[3], None).unwrap().offsets, [yes[1], yes[2], yes[3]]);
+
+        for import in [
+            r#"import "missing.wang" as Choice;"#,
+            r#"import "Choice.wang";"#,
+            "import Choice;",
+        ] {
+            let source = format!(
+                "{import} enum Choice {{ Yes = 1 }} fn Choice() -> int32 {{ return 7; }} \
+                 fn main() {{ Io.Println(Choice.Yes); }}"
+            );
+            let idx = Index::new(&source).unwrap();
+            let choice = source.rfind("Choice").unwrap();
+            let yes = source.rfind("Yes").unwrap();
+            assert!(idx.query(choice, None).is_err(), "never guess through a named import");
+            assert!(idx.query(yes, None).is_err());
+        }
     }
 
     #[test]
