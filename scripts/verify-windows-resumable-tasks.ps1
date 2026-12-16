@@ -1,4 +1,4 @@
-#requires -Version 7.4
+#requires -Version 7.7
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Wang,
@@ -11,10 +11,6 @@ $PSNativeCommandUseErrorActionPreference = $true
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
     throw 'Windows x64 with MSVC and the Windows SDK is required.'
 }
-$exe = (Resolve-Path -LiteralPath $Wang).Path
-$root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
-$sourceRoot = "$root/crates/wang-cli/tests/support"
-$work = [IO.Directory]::CreateDirectory("$root/build/resumable-task-verify/$([guid]::NewGuid().ToString('N'))").FullName
 $lf = [string][char]10
 
 function Initialize-ResumableJob {
@@ -25,8 +21,11 @@ function Initialize-ResumableJob {
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 public sealed class WangResumableJob : IDisposable {
@@ -58,6 +57,8 @@ public sealed class WangResumableJob : IDisposable {
     static extern bool IsProcessInJob(SafeProcessHandle process, SafeFileHandle job, out bool member);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool TerminateJobObject(SafeFileHandle job, uint exitCode);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
+    static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, StringBuilder path, ref int size);
 
     readonly SafeFileHandle job;
     public WangResumableJob() {
@@ -71,6 +72,7 @@ public sealed class WangResumableJob : IDisposable {
         }
     }
     public Process Start(ProcessStartInfo info) {
+        if (!info.StartSuspended) throw new InvalidOperationException("Pre-execution suspension is required.");
         var process = Process.Start(info);
         // Bind only the handle returned by Start. Even a managed assignment
         // exception must reap a not-yet-enrolled process before propagating.
@@ -89,6 +91,12 @@ public sealed class WangResumableJob : IDisposable {
         bool member;
         if (!IsProcessInJob(process.SafeHandle, job, out member)) throw new Win32Exception();
         return member;
+    }
+    public static string Image(SafeProcessHandle process) {
+        var path = new StringBuilder(32768);
+        int size = path.Capacity;
+        if (!QueryFullProcessImageNameW(process, 0, path, ref size)) throw new Win32Exception();
+        return path.ToString(0, size);
     }
     public uint Active {
         get {
@@ -109,35 +117,86 @@ public sealed class WangResumableJob : IDisposable {
     }
     public void Dispose() { job.Dispose(); }
 }
+
+// Used only by the explicitly requested short evidence witness. The same
+// reader used by markers and Complete reads *through* this tap; decoding,
+// newline normalization and marker disposal cannot change the captured bytes.
+public sealed class WangEvidencePipe : Stream {
+    const int Limit = 65536;
+    readonly Stream source;
+    readonly MemoryStream raw = new MemoryStream();
+    public bool Eof { get; private set; }
+
+    public WangEvidencePipe(Stream source) { this.source = source; }
+    int Observe(ReadOnlySpan<byte> buffer, int count) {
+        if (count == 0 && buffer.Length != 0) Eof = true;
+        if (count > 0) {
+            if (raw.Length + count > Limit) throw new IOException("Short evidence pipe exceeded its byte bound.");
+            raw.Write(buffer.Slice(0, count));
+        }
+        return count;
+    }
+    int ObserveMemory(ReadOnlyMemory<byte> buffer, int count) => Observe(buffer.Span, count);
+    public byte[] Snapshot() {
+        if (!Eof) throw new IOException("Evidence pipe did not actually reach EOF.");
+        return raw.ToArray();
+    }
+    public override int Read(byte[] bytes, int offset, int count) => Observe(bytes.AsSpan(offset, count), source.Read(bytes, offset, count));
+    public override int Read(Span<byte> bytes) => Observe(bytes, source.Read(bytes));
+    public override Task<int> ReadAsync(byte[] bytes, int offset, int count, CancellationToken token) =>
+        ReadAsync(bytes.AsMemory(offset, count), token).AsTask();
+    public override async ValueTask<int> ReadAsync(Memory<byte> bytes, CancellationToken token = default) {
+        int count = await source.ReadAsync(bytes, token).ConfigureAwait(false);
+        return ObserveMemory(bytes, count);
+    }
+    protected override void Dispose(bool disposing) {
+        if (disposing) raw.Dispose();
+        // Process owns the pipe. Stop-Child reaps and disposes it.
+        base.Dispose(disposing);
+    }
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}
 '@
 }
 
 function Get-ResumableLaunchMode([type]$Info = [Diagnostics.ProcessStartInfo],
                                  [type]$Handle = [Microsoft.Win32.SafeHandles.SafeProcessHandle]) {
-    # PowerShell 7.4+ spans multiple .NET releases. Do not turn a partial API or
-    # an enrollment/resume failure into an unsupervised second launch.
+    # A missing pair is diagnostic only: Launch and the suite refuse PostStart.
+    # A partial API or enrollment failure must never trigger an unsupervised retry.
     $suspend = $Info.GetProperty('StartSuspended')
     $resume = $Handle.GetMethod('Resume', [type[]]@())
     if (!$suspend -and !$resume) { return 'PostStart' }
-    if (!$suspend -or !$resume -or !$suspend.CanWrite -or $suspend.PropertyType -ne [bool] -or $resume.IsStatic) {
+    if (!$suspend -or !$resume -or !$suspend.CanRead -or !$suspend.CanWrite -or
+        $suspend.PropertyType -ne [bool] -or $resume.IsStatic -or $resume.ReturnType -ne [void]) {
         throw 'Incomplete suspended-process support; refusing to launch the resumable test.'
     }
     return 'BeforeExecution'
 }
 
 function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDirectory,
-                [int]$BudgetMs = 30000, [string]$Stage = 'test') {
+                [int]$BudgetMs = 30000, [string]$Stage = 'test', $HeldEvidenceImage = $null) {
+    if ((Get-ResumableLaunchMode) -cne 'BeforeExecution') {
+        throw 'Windows acceptance requires StartSuspended and Resume before any child launch; PostStart is refused.'
+    }
+    if ($HeldEvidenceImage -and ($Application -cne $HeldEvidenceImage.Path -or !$HeldEvidenceImage.Stream.CanRead)) {
+        throw 'Short evidence launch requires the independently pinned held image.'
+    }
     Initialize-ResumableJob
     $si = [Diagnostics.ProcessStartInfo]::new($Application)
     $si.WorkingDirectory = $WorkingDirectory
     $si.UseShellExecute = $false
     $si.CreateNoWindow = $true
-    $beforeExecution = (Get-ResumableLaunchMode) -eq 'BeforeExecution'
-    if ($beforeExecution) {
-        $si.StartSuspended = $true
-        # Keep even a suspended root tied to this host during the enrollment window.
-        if ($si.PSObject.Properties['KillOnParentExit']) { $si.KillOnParentExit = $true }
-    }
+    $si.StartSuspended = $true
+    # Keep even a suspended root tied to this host during the enrollment window.
+    if ($si.PSObject.Properties['KillOnParentExit']) { $si.KillOnParentExit = $true }
     $si.RedirectStandardOutput = $true
     $si.RedirectStandardError = $true
     $si.StandardOutputEncoding = [Text.Encoding]::UTF8
@@ -146,22 +205,45 @@ function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDire
     $job = [WangResumableJob]::new()
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = $null
+    $outTap = $null; $errTap = $null
+    $outReader = $null; $errReader = $null
+    $initialActive = $null; $createdUtc = $null
     try {
-        $process = $job.Start($si)
-        if ($beforeExecution) {
-            if (!$job.Contains($process)) { throw 'Test process did not enter its private job.' }
-            $process.SafeHandle.Resume()
+        if ($HeldEvidenceImage) {
+            $initialActive = $job.Active
+            if ($initialActive -ne 0) { throw 'Short evidence Job was not empty before launch.' }
         }
-        # Start draining stderr before the first gated marker so a full pipe cannot block progress.
+        $process = $job.Start($si)
+        if (!$job.Contains($process)) { throw 'Suspended test process did not enter its private Job.' }
+        $outReader = $process.StandardOutput
+        $errReader = $process.StandardError
+        if ($HeldEvidenceImage) {
+            $actualImage = [WangResumableJob]::Image($process.SafeHandle)
+            if (![string]::Equals($actualImage, $HeldEvidenceImage.Path, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Suspended process image does not match the held evidence image.'
+            }
+            $createdUtc = $process.StartTime.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+            $outTap = [WangEvidencePipe]::new($outReader.BaseStream)
+            $errTap = [WangEvidencePipe]::new($errReader.BaseStream)
+            $outReader = [IO.StreamReader]::new($outTap, [Text.Encoding]::UTF8, $true)
+            $errReader = [IO.StreamReader]::new($errTap, [Text.Encoding]::UTF8, $true)
+        }
+        # Start draining stderr before resuming, so a full pipe cannot block the first marker.
+        $errorOutput = $errReader.ReadToEndAsync()
+        $process.SafeHandle.Resume()
         return [pscustomobject]@{
             Job = $job; Process = $process; Stage = $Stage; BudgetMs = $BudgetMs
-            Timer = $timer; ErrorOutput = $process.StandardError.ReadToEndAsync()
+            Timer = $timer; OutReader = $outReader; ErrReader = $errReader; ErrorOutput = $errorOutput
+            OutTap = $outTap; ErrTap = $errTap; InitialActive = $initialActive
+            HeldEvidenceImage = $HeldEvidenceImage; CreatedUtc = $createdUtc; BeforeExecution = $true
         }
     } catch {
         try {
             $job.Stop(5000)
             if ($process -and !$process.WaitForExit(5000)) { throw 'Could not confirm failed launch exit.' }
         } finally {
+            if ($outTap) { $outReader.Dispose() }
+            if ($errTap) { $errReader.Dispose() }
             $job.Dispose()
             if ($process) { $process.Dispose() }
         }
@@ -174,6 +256,8 @@ function Stop-Child($Child) {
         $Child.Job.Stop(5000)
         if (!$Child.Process.WaitForExit(5000)) { throw "Could not confirm resumable $($Child.Stage) exit." }
     } finally {
+        if ($Child.PSObject.Properties['OutTap'] -and $Child.OutTap) { $Child.OutReader.Dispose() }
+        if ($Child.PSObject.Properties['ErrTap'] -and $Child.ErrTap) { $Child.ErrReader.Dispose() }
         $Child.Job.Dispose()
         $Child.Process.Dispose()
     }
@@ -183,10 +267,19 @@ function Remaining-Ms($Child, [int]$Cap = 120000) {
     return [int][Math]::Clamp([long]($Child.BudgetMs - $Child.Timer.ElapsedMilliseconds), 0L, [long]$Cap)
 }
 
-function Complete($Child, [int]$DrainMs = 5000) {
-    $output = $Child.Process.StandardOutput.ReadToEndAsync()
+function Complete($Child, [int]$DrainMs = 5000, [int]$ExpectedExit = 0) {
+    if ($ExpectedExit -ne 0 -and !$Child.HeldEvidenceImage) {
+        throw 'A nonzero expected exit is only supported by the explicit short evidence witness.'
+    }
+    $output = $Child.OutReader.ReadToEndAsync()
     if (!$Child.Process.WaitForExit((Remaining-Ms $Child))) {
         throw "Resumable $($Child.Stage) exceeded its deadline."
+    }
+    $exit = $Child.Process.ExitCode
+    $drain = $null; $activeAtExit = $null
+    if ($Child.HeldEvidenceImage) {
+        $activeAtExit = $Child.Job.Active
+        $drain = [Diagnostics.Stopwatch]::StartNew()
     }
     $streams = [Threading.Tasks.Task[]]@($output, $Child.ErrorOutput)
     if (![Threading.Tasks.Task]::WaitAll($streams, $DrainMs)) {
@@ -194,14 +287,39 @@ function Complete($Child, [int]$DrainMs = 5000) {
     }
     $stdout = $output.GetAwaiter().GetResult().Replace("`r`n", $lf)
     $stderr = $Child.ErrorOutput.GetAwaiter().GetResult().Replace("`r`n", $lf)
-    if ($Child.Process.ExitCode -ne 0) {
-        throw "Resumable $($Child.Stage) exited $($Child.Process.ExitCode): $stderr $stdout"
+    if ($exit -ne $ExpectedExit) {
+        throw "Resumable $($Child.Stage) exited ${exit}: $stderr $stdout"
     }
-    return @{ Out = $stdout; Err = $stderr }
+    $result = @{ Out = $stdout; Err = $stderr }
+    if ($Child.HeldEvidenceImage) {
+        $rawOut = $Child.OutTap.Snapshot()
+        $rawErr = $Child.ErrTap.Snapshot()
+        while ($Child.Job.Active -ne 0 -and $drain.ElapsedMilliseconds -lt $DrainMs) {
+            [Threading.Thread]::Sleep(10)
+        }
+        $beforeCleanup = $Child.Job.Active
+        $finalActive = $Child.Job.Active
+        if ($beforeCleanup -ne 0 -or $finalActive -ne 0) {
+            throw 'Short evidence Job did not naturally become empty; no natural receipt emitted.'
+        }
+        $result.RawOut = $rawOut
+        $result.RawErr = $rawErr
+        $result.Receipt = [ordered]@{
+            schema = 'wang-windows-job-evidence/1'; stage = $Child.Stage; pid = $Child.Process.Id
+            created_utc = $Child.CreatedUtc; image_sha256 = $Child.HeldEvidenceImage.Sha256
+            before_execution = $Child.BeforeExecution; exit = $exit; reaped = $true
+            stdout_eof = $Child.OutTap.Eof; stderr_eof = $Child.ErrTap.Eof
+            stdout_sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($rawOut))
+            stderr_sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($rawErr))
+            active_at_exit = $activeAtExit; active_before_cleanup = $beforeCleanup
+            active_final = $finalActive; forced = $false; held_helper = $null
+        }
+    }
+    return $result
 }
 
 function Read-Marker($Child, [string]$Expected) {
-    $read = $Child.Process.StandardOutput.ReadLineAsync()
+    $read = $Child.OutReader.ReadLineAsync()
     if (!$read.Wait((Remaining-Ms $Child 10000))) { throw "Timed out waiting for $Expected phase marker" }
     $line = $read.GetAwaiter().GetResult()
     if ($line -cne $Expected) {
@@ -224,6 +342,14 @@ function Invoke-ResumableBuild([string]$Cli, [string[]]$Arguments, [string]$Work
     } finally { Stop-Child $build }
 }
 
+
+if ((Get-ResumableLaunchMode) -cne 'BeforeExecution') {
+    throw 'Windows acceptance requires StartSuspended and Resume before any Wang invocation; PostStart is refused.'
+}
+$exe = (Resolve-Path -LiteralPath $Wang).Path
+$root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
+$sourceRoot = "$root/crates/wang-cli/tests/support"
+$work = [IO.Directory]::CreateDirectory("$root/build/resumable-task-verify/$([guid]::NewGuid().ToString('N'))").FullName
 
 $suite = 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers',
     'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers',
