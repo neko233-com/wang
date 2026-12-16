@@ -169,6 +169,12 @@ fn load_mode_with_workspace(
     failed_watch: Option<&mut FailedWatchLoad>,
     workspace: Option<&crate::project::LocalWorkspaceRoot>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
+    // An explicitly requested profile is authority, not a hint. Reject an
+    // unknown root profile before touching locks, dependencies, source or the
+    // parse cache; otherwise the policy helpers use the broader base settings.
+    project.validate_profile(profile).map_err(|message| {
+        vec![Diagnostic::error_code(None, Span::default(), "E_MODULE_PROFILE", message)]
+    })?;
     let root = match workspace {
         Some(workspace) => workspace.admit_dir(&project.root).map_err(|message| {
             vec![Diagnostic::error_code(None, Span::default(), "E_CHECK_SESSION_WORKSPACE_PATH", message)]
