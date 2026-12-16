@@ -141,7 +141,10 @@ mod tests {
         let source = r#"extern "declarations-only" { fn permit(x:int32); } fn main() {}"#;
         let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
         let mut import = checked.functions["m0::permit"].clone();
-        for invalid_name in ["", "probe\0-not-the-same-library"] {
+        for (invalid_name, expected) in [
+            ("", "extern DLL library name must not be empty"),
+            ("probe\0-not-the-same-library", "extern DLL library name must not contain NUL"),
+        ] {
             import.dll = Some(invalid_name.into());
             let error = before_bind(&import, &[Value::Int(2)], import.span, || -> R<()> {
                 panic!("invalid typed library name reached the provider");
@@ -151,7 +154,8 @@ mod tests {
             assert_eq!(diag.span, Some(import.span));
             // The AOT adapter invokes this contract before emitting its resolver.
             let native = super::super::validate_dll_signature(&import).unwrap_err();
-            assert_eq!(diag.message, native);
+            assert_eq!(native, expected);
+            assert_eq!(diag.message, format!("runtime error: {expected}"));
         }
     }
 
