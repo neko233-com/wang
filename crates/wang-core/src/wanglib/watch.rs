@@ -116,6 +116,38 @@ impl ArchiveWatch {
         self.poll_observed_until_stopped(path, stopped).map_err(|error| error.message)
     }
 
+    /// Poll and update the explicit Rust owner's single-producer mailbox.
+    /// The returned line describes a queued offer, not an installation.
+    #[doc(hidden)]
+    pub fn poll_owned_native_reload_until_stopped(
+        &mut self,
+        path: &Path,
+        slot: &ReloadSlot,
+        mut stopped: impl FnMut() -> bool,
+        notice: impl FnOnce(&LibPackage) -> String,
+    ) -> Result<Option<String>, String> {
+        if self.consumer != ArchiveConsumer::NativePlugin {
+            return Err("owned native archive reload requires a NativePlugin observer".into());
+        }
+        let observation = self.poll_observed_until_stopped(path, &mut stopped);
+        if stopped() {
+            return Ok(None);
+        }
+        match observation {
+            Ok(Some(archive)) => {
+                let line = notice(archive.package());
+                Ok(PendingReload::offer_owned_archive(slot, archive).then_some(line))
+            }
+            Ok(None) => Ok(None),
+            Err(error) => {
+                if let Some(image) = error.complete_rejected_image {
+                    PendingReload::withdraw_archive_offer(slot, image);
+                }
+                Err(error.message)
+            }
+        }
+    }
+
     /// Poll and update the CLI interpreter's single-producer reload mailbox.
     /// A true result means an offer was queued, not installed.
     #[doc(hidden)]
