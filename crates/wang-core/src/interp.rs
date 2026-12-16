@@ -524,6 +524,15 @@ impl<H: Host> Vm<H> {
             .unwrap_or(0x9e3779b97f4a7c15);
         #[cfg(target_arch = "wasm32")]
         let seed = 0x9e3779b97f4a7c15u64;
+        Self::with_random_seed(host, std::num::NonZeroU64::new(seed | 1).expect("odd VM seed"))
+    }
+
+    /// Start this VM's shared Random.Int, Random.Float and Math.Random
+    /// xorshift64 stream at an exact nonzero seed.
+    ///
+    /// This does not seed worker VMs or control clocks, I/O, scheduling, or
+    /// native programs. It is not a cryptographic random generator.
+    pub fn with_random_seed(host: H, seed: std::num::NonZeroU64) -> Self {
         Self {
             project: None,
             host,
@@ -554,7 +563,7 @@ impl<H: Host> Vm<H> {
             fallible_task: false,
             #[cfg(not(target_arch = "wasm32"))]
             await_delivery: AwaitDelivery::Ordinary,
-            rng_state: seed | 1,
+            rng_state: seed.get(),
             #[cfg(not(target_arch = "wasm32"))]
             fs_grants: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]

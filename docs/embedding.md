@@ -322,3 +322,9 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | 容器 / 实例值跨边界 | `[implemented]` | `values_abi.rs` + `wang_embed_value_*` 导出；测试 list/map/obj 往返、句柄回传 Wang、1e4 释放不泄漏 | 句柄引擎本地；宿主必须释放；陈旧句柄返 `WANG_ERR_STALE_HANDLE` |
 | FS 沙箱路径 capability | `[partial]` 占位 | 配置字段已存 | 待 FS 车道 |
 | WebGL wasm 宿主桥接 | `[blocked]` | 依赖 wasm 目标链路 | 需浏览器内逐值一致验证 |
+
+## Reproducible VM random stream
+
+Rust hosts can use `Vm::with_random_seed(host, NonZeroU64::new(seed).unwrap())` when a replay has a recorded nonzero seed. This sets the exact starting state for the current VM's shared `Random.Int`, `Random.Float` and `Math.Random` stream (xorshift64 shifts 13, 7, 17). The default constructor keeps its existing seed policy. `Random.Int(min, max)` still returns `min` without consuming a draw when `max <= min`.
+
+The seed does not control host clock values, timers, worker VM random streams, native AOT, external I/O or scheduling. `Time.NowMs` continues to use the host clock. A failed preserving VM load restores the original stream even if its initializer drew from it; successful preserving loads continue from the current state, including any draws made by successful initializers.
