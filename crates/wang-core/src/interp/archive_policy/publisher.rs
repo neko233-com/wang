@@ -1,6 +1,8 @@
 //! An explicit Win64 Rust client owner for signed App archive snapshots, with a fixed transport.
 //! This is not the ordinary VM, host plugin runner, or file watcher.
 
+mod durable;
+
 use super::*;
 use crate::wanglib::{
     open_bytes_for_consumer,

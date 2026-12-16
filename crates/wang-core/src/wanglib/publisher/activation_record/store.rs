@@ -80,11 +80,34 @@ fn recover<'a>(
     }.map_err(PrepareError::Refused)
 }
 
+/// Private record correlation witness, only from recovered or verified records.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Binding {
+    slot: Slot,
+    inner: [u8; 32],
+    sequence: std::num::NonZeroU64,
+}
+
+impl Binding {
+    fn from_record(record: &Record) -> Self {
+        Self {
+            slot: Slot::Enrolled(record.encode()),
+            inner: record.inner,
+            sequence: std::num::NonZeroU64::new(record.sequence).expect("authenticated release sequence"),
+        }
+    }
+
+    pub(crate) fn slot(&self) -> Slot { self.slot.clone() }
+    pub(crate) fn inner(&self) -> [u8; 32] { self.inner }
+    pub(crate) fn sequence(&self) -> std::num::NonZeroU64 { self.sequence }
+}
+
 #[must_use]
 pub(crate) struct Prepared<'lease, 'policy, 'wire, L: Lease> {
     lease: &'lease mut L,
     authority: Authority<'policy>,
     old: Slot,
+    incumbent: Option<Binding>,
     candidate: Record,
     wire: &'wire [u8],
 }
@@ -104,10 +127,14 @@ pub(crate) fn prepare<'lease, 'policy, 'wire, L: Lease>(
     }
     let prior = recover(lease, authority, &old)?;
     let candidate = prior.propose(offered_wire).map_err(PrepareError::Refused)?;
-    Ok(Prepared { lease, authority, old, candidate, wire: offered_wire })
+    let incumbent = prior.active.as_ref().map(Binding::from_record);
+    Ok(Prepared { lease, authority, old, incumbent, candidate, wire: offered_wire })
 }
 
 impl<L: Lease> Prepared<'_, '_, '_, L> {
+    pub(crate) fn prior_binding(&self) -> Option<&Binding> { self.incumbent.as_ref() }
+    pub(crate) fn candidate_binding(&self) -> Binding { Binding::from_record(&self.candidate) }
+
     /// Only after successful provisional initialization, before VM image or
     /// any buffered effects publish. Dropping an uncommitted proposal does
     /// not change the store.
