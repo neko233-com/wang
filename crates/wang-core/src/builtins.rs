@@ -18,7 +18,7 @@ use crate::ir::{canonical_f32_bits, AssertionFailure, SignedDecimal, SimdElement
 use crate::ir::{AtomicAccess, OrderedAtomicOp};
 use crate::logging::{self, Appender, Format, Level};
 use crate::source::Span;
-use crate::value::{values_equal, ArenaRefInner, Float32x4, FnValue, Int32x4, LocalRcOption, MemView, Obj, Value};
+use crate::value::{values_equal, ArenaRefInner, CancellationToken, Float32x4, FnValue, Int32x4, LocalRcOption, MemView, Obj, Value};
 use base64::Engine as _;
 use flate2::write::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
 use flate2::Compression;
@@ -28,6 +28,9 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 
 type R<T> = Result<T, RuntimeError>;
+
+#[cfg(test)]
+mod cancellation_token_tests;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_receive;
@@ -652,10 +655,6 @@ fn next_task_id() -> i64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn token_table() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
-    static TABLE: OnceLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 // Acquire the parent ticket and inherit cancellation under the same gate
 // that publishes terminal outcomes. A completed parent cannot be relinked.
@@ -1529,29 +1528,8 @@ pub(crate) fn task_object(id: i64) -> Value {
 }
 
 pub(crate) fn token_flag_value(value: &Value) -> Option<Arc<AtomicBool>> {
-    let id = handle_id(value, "CancellationToken")?;
-    token_table()
-        .lock()
-        .expect("token table poisoned")
-        .get(&id)
-        .cloned()
-}
-
-fn token_object(id: i64) -> Value {
-    Value::obj(Obj {
-        key: Obj::TOKEN_KEY.to_string(),
-        name: Obj::TOKEN_KEY.to_string(),
-        fields: vec![("id".to_string(), Value::Int(id))],
-    })
-}
-
-fn token_flag(id: i64, module: usize, span: Span) -> R<Arc<AtomicBool>> {
-    token_table()
-        .lock()
-        .expect("token table poisoned")
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| err(module, span, format!("unknown cancellation token id {id}")))
+    let Value::CancellationToken(token) = value else { return None };
+    Some(Arc::clone(token.flag()))
 }
 
 pub(crate) fn call_task_method<H: Host>(
@@ -1589,9 +1567,10 @@ fn call_token_method(
     module: usize,
     span: Span,
 ) -> R<Value> {
-    let id = handle_id(receiver, "CancellationToken")
-        .ok_or_else(|| err(module, span, "expected a CancellationToken receiver"))?;
-    let flag = token_flag(id, module, span)?;
+    let Value::CancellationToken(token) = receiver else {
+        return Err(err(module, span, "expected a CancellationToken receiver"));
+    };
+    let flag = token.flag();
     match name {
         "Cancel" => {
             let _was_cancelled = flag.swap(true, Ordering::SeqCst);
@@ -1616,12 +1595,7 @@ fn call_token_method(
 }
 
 fn new_token() -> Value {
-    let id = next_task_id();
-    token_table()
-        .lock()
-        .expect("token table poisoned")
-        .insert(id, Arc::new(AtomicBool::new(false)));
-    token_object(id)
+    Value::CancellationToken(CancellationToken::new(next_task_id()))
 }
 
 pub(crate) fn call_checked_channel_transfer<H: Host>(
@@ -3778,9 +3752,7 @@ pub fn call_method<H: Host>(
                     call_channel_method(vm, name, Value::Obj(object), args, module, span)
                 }
                 "Task" => call_task_method(vm, name, &Value::Obj(object), module, span),
-                "CancellationToken" => {
-                    call_token_method(name, &Value::Obj(object), module, span)
-                }
+
                 _ => Err(err(
                     module,
                     span,
@@ -3788,6 +3760,7 @@ pub fn call_method<H: Host>(
                 )),
             }
         }
+        value @ Value::CancellationToken(_) => call_token_method(name, &value, module, span),
         Value::Rc(inner) => match name {
             "Clone" => Ok(Value::Rc(Rc::clone(&inner))),
             "Get" => Ok(inner.borrow().clone()),
