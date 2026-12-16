@@ -3,6 +3,8 @@
 //! A caller supplies an ordered logical layout and already-open byte sources.
 //! This module performs no path resolution, bundle parsing, or payload allocation.
 
+pub mod catalog;
+
 use std::io::{self, Read, Seek, SeekFrom};
 
 /// One nonempty shard, starting at a byte offset in the logical project stream.
