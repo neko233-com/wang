@@ -19,8 +19,13 @@ pub(super) fn erases(ty: &Type) -> bool {
     matches!(ty, Type::Any | Type::TypeParam)
 }
 
+pub(super) fn erased_array(ty: &Type) -> bool {
+    matches!(ty, Type::Array(element) if element.as_ref() == &Type::Any)
+}
+
 pub(super) enum ViewReturn {
     Erased,
+    FreshArray,
     ReadonlyField,
     FreshMutableField,
 }
@@ -29,6 +34,7 @@ impl ViewReturn {
     pub(super) fn diagnostic(self) -> &'static str {
         match self {
             Self::Erased => "a synchronous helper returns an erased memview; return a byte copy or scalar",
+            Self::FreshArray => "a synchronous helper returns an array with an erased memview; return a byte copy or scalar",
             Self::ReadonlyField => "a synchronous helper returns a readonly field holding an erased memview; return a byte copy or scalar",
             Self::FreshMutableField => "a synchronous helper constructs a mutable field holding an erased memview; return a byte copy or scalar",
         }
@@ -138,6 +144,25 @@ impl PreErasure {
     ) -> Option<ViewReturn> {
         let mut remaining = PROOF_STEPS;
         let target = exact_target(project, module, site, &mut remaining)?;
+        if erased_array(&target.ret) {
+            let literal = direct_return(target)?;
+            let ExprKind::Array(items) = &literal.kind else { return None };
+            if !erased_array(project.types.get(literal.id as usize)?) {
+                return None;
+            }
+            // Charge the literal and bound the entire scan up front. A
+            // positive result identifies an actual Raw element, never an
+            // unknown or caller-dependent erased parameter. No aggregate
+            // aliases, nesting, or subsequent reads are followed.
+            remaining = remaining.checked_sub(1)?;
+            if items.len() > remaining {
+                return None;
+            }
+            return items.iter().any(|item| matches!(
+                expression(project, module, item, target.params.as_slice(), self, &mut remaining),
+                Some(Origin::Raw)
+            )).then_some(ViewReturn::FreshArray);
+        }
         let (value, carrier) = match &target.ret {
             Type::Struct(key) => {
                 let definition = project.structs.get(key)?;
