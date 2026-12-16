@@ -57,3 +57,22 @@ fn reader_budget_and_bounds_refuse_before_payload_open() {
         }, |_| -> io::Result<Cursor<Vec<u8>>> { panic!("invalid range must not open any payload") }).is_err());
     }
 }
+
+#[test]
+fn partitioned_disk_read_rejects_unbounded_or_noncanonical_arguments_before_store() {
+    let invalid_store = Path::new("intentionally-relative-store");
+    let pin = "0b".repeat(32);
+    let id = "16".repeat(16);
+    let request = |pin, id, offset, length, budget| {
+        read_local_resource_partition_range(invalid_store, "studio.game", pin, id, offset, length, budget)
+            .err().expect("every request must fail on invalid arguments or the deliberately invalid root")
+    };
+    assert_eq!(request(&pin, &id, "0", "3", "6").to_string(), "resource root must be a dedicated absolute ordinary local directory");
+    for (offset, length) in [("0", "1048577"), ("18446744073709551615", "1")] {
+        assert_eq!(request(&pin, &id, offset, length, "6").to_string(), "invalid bounded resource output range");
+    }
+    assert_eq!(request(&pin, &id, "0", "3", "06").to_string(), "resource size must be a canonical decimal u64 string");
+    assert_eq!(request(&pin, &id, "0", "3", "18446744073709551616").to_string(), "resource size does not fit u64");
+    assert_eq!(request(&pin.to_uppercase(), &id, "0", "3", "6").to_string(), "resource IDs and SHA-256 pins require exact lowercase hex");
+    assert_eq!(request(&pin, "16", "0", "3", "6").to_string(), "resource IDs and SHA-256 pins require exact lowercase hex");
+}

@@ -165,3 +165,18 @@ supplied digest without a writer lock or reading any child, and returns
 verified top bytes and the typed directory. No directory scan, current
 pointer, arbitrary output path, revision CLI, activation, GC or
 power-loss guarantee is provided.
+
+## Read one range from a persisted partition index (Windows x64 MSVC)
+
+    wang resource-partition-read --store C:\Game\ResourceStore --namespace studio.game --index-sha256 <independent-index-SHA256> --asset <asset-ID> --offset 1 --length 3 --max-verify-bytes 6
+
+Use the exact independently retained `.parts` digest, not a filename or an
+implicit current index. The command first checks every numeric argument as
+canonical u64 and caps the output at 1 MiB. Within the same held store and
+catalog it opens only the selected child receipt, root, page and payload.
+The explicit payload budget must cover the complete touched shard before
+that shard opens. A missing child, gap, wrong digest or insufficient budget
+never probes a sibling or falls back, and writes no verified asset bytes.
+On success stdout is exactly the requested raw bytes; pipe/output errors
+remain separate from archive verification. No writer lock, store mutation,
+activation or other-platform guarantee is implied.

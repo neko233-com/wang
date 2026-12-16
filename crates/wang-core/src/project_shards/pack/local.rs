@@ -375,7 +375,8 @@ pub use product::{
 
 mod read;
 pub use read::{
-    read_local_resource_range, LocalResourceReader, PartitionedLocalResourceReader,
+    read_local_resource_partition_range, read_local_resource_range, LocalResourceReader,
+    PartitionedLocalResourceReader,
     VerifiedResourceRange, MAX_LOCAL_RESOURCE_RANGE_BYTES,
 };
 pub use read::{LocalResourceReadKind, LocalResourceReadSession, LocalResourceSessionRange};
