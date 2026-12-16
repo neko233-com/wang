@@ -56,3 +56,72 @@ fn main() {}
     }
     assert!(matches!(vm.run_function(0, "signed_minimum", vec![]).unwrap(), Value::Int(-128)));
 }
+
+#[test]
+fn binary_integer_context_uses_the_final_signed_literal_value() {
+    let source = r#"
+fn small(x: uint8) -> bool { return x < -(-1); }
+fn eq_limit(x: uint8) -> bool { return -(-255) == x; }
+fn minimum(x: int64) -> bool { return x == -(-(-9223372036854775808)); }
+fn wrap_runtime(x: int8) -> int8 { return -x; }
+fn main() {}
+"#;
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    for (name, arg, expected) in [
+        ("small", Value::UInt(0), true),
+        ("small", Value::UInt(1), false),
+        ("eq_limit", Value::UInt(255), true),
+        ("minimum", Value::Int(i64::MIN), true),
+    ] {
+        assert!(matches!(vm.run_function(0, name, vec![arg]).unwrap(),
+            Value::Bool(value) if value == expected), "{name}");
+    }
+    assert!(matches!(vm.run_function(0, "wrap_runtime", vec![Value::Int(-128)]).unwrap(),
+        Value::Int(-128)));
+
+    for (source, literal, message) in [
+        ("fn bad(x: int8) -> bool { return x < -(-128); }", "-(-128)", "literal `128` does not fit in `int8`"),
+        ("fn bad(x: int8) -> bool { return -(-128) <= x; }", "-(-128)", "literal `128` does not fit in `int8`"),
+        ("fn bad() { let x: int8 = -(-128); }", "-(-128)", "literal `128` does not fit in `int8`"),
+        ("fn bad(x: uint8) -> bool { return -(-(-1)) < x; }", "-(-(-1))", "literal `-1` does not fit in `uint8`"),
+        ("fn bad(x: int64) -> bool { return x < -(-9223372036854775808); }",
+            "-(-9223372036854775808)", "too large for int64"),
+    ] {
+        let errors = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains(message)
+            && error.span.is_some_and(|span| &source[span.start as usize..span.end as usize] == literal.trim_end_matches(')'))),
+            "{source}: {errors:?}");
+    }
+}
+
+#[test]
+fn concrete_float_peer_supplies_context_without_admitting_integer_overflow() {
+    let source = r#"
+fn float_right(x: float64) -> bool { return x == -(-9223372036854775808); }
+fn float_left(x: float64) -> bool { return -(-9223372036854775808) == x; }
+fn float_narrow(x: float32) -> bool { return -(-9223372036854775808) <= x; }
+fn main() {}
+"#;
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    for name in ["float_right", "float_left", "float_narrow"] {
+        for (number, expected) in [(9223372036854775808.0, true), (0.0, false)] {
+            assert!(matches!(vm.run_function(0, name, vec![Value::Float(number)]).unwrap(),
+                Value::Bool(value) if value == expected), "{name}");
+        }
+    }
+
+    for source in [
+        "fn bad(x: int64) -> bool { return -(-9223372036854775808) == x; }",
+        "fn bad(x: int64) -> bool { return x == -(-9223372036854775808); }",
+        "fn bad() { let x = -(-9223372036854775808); }",
+        "fn bad() -> int64 { return -(-9223372036854775808); }",
+    ] {
+        let errors = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap_err();
+        assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_INT_LITERAL_RANGE")),
+            "{source}: {errors:?}");
+    }
+}

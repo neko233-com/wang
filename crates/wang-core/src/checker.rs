@@ -3206,13 +3206,33 @@ impl Checker {
                 ty
             }
             ExprKind::Unary { op, expr } => {
-                // Check the signed literal as a whole: -2147483648 fits an
-                // int32 lane even though its positive magnitude does not.
-                if let (UnOp::Neg, ExprKind::Int(n), None | Some(Type::Int(_))) =
-                    (op, &expr.kind, expected)
-                {
-                    self.set_type(expr.id, Type::Int(IntTy::I64));
-                    return Type::LitInt(n.wrapping_neg());
+                // A bare sign chain is a literal, not a sequence of
+                // operations already committed to the destination width.
+                // Calculate the final signed magnitude before typing the
+                // outer node; e.g. -(-128) is positive and not an int8.
+                if *op == UnOp::Neg && matches!(expected, None | Some(Type::Int(_))) {
+                    if let Some((value, negate)) = Self::bare_signed_integer(e) {
+                        let literal = if negate { value.checked_neg() } else { Some(value) };
+                        let Some(literal) = literal else {
+                            self.error_code(module, e.span, "E_INT_LITERAL_RANGE",
+                                "positive signed integer literal is too large for int64");
+                            return Type::Error;
+                        };
+                        // Preserve exact source nodes and intermediate bits.
+                        // Only the outer expression is later contextualized;
+                        // its pure integral chain has an i64 carrier until then.
+                        let carrier = Type::Int(IntTy::I64);
+                        let mut current = expr.as_ref();
+                        loop {
+                            self.set_type(current.id, carrier.clone());
+                            let ExprKind::Unary { op: UnOp::Neg, expr } = &current.kind else { break };
+                            let op = crate::ir::Compute::lower(current, &carrier, &self.types, &self.resolutions)
+                                .expect("bare negation has a checked operation");
+                            self.set_res(current.id, Res::Compute { op });
+                            current = expr;
+                        }
+                        return Type::LitInt(literal);
+                    }
                 }
                 let mut operand_context = ExprContext::Value;
                 if *op == UnOp::Neg {
@@ -3740,6 +3760,18 @@ impl Checker {
         expected.clone()
     }
 
+    fn bare_signed_integer(mut expr: &Expr) -> Option<(i64, bool)> {
+        let mut negate = false;
+        while let ExprKind::Unary { op: UnOp::Neg, expr: inner } = &expr.kind {
+            negate = !negate;
+            expr = inner;
+        }
+        match expr.kind {
+            ExprKind::Int(value) => Some((value, negate)),
+            _ => None,
+        }
+    }
+
     fn check_numeric_operands(
         &mut self, left: &Expr, right: &Expr, expected: Option<&Type>,
     ) -> (Type, Type) {
@@ -3753,6 +3785,18 @@ impl Checker {
         expected: Option<&Type>,
         mode: ExprContext,
     ) -> (Type, Type) {
+        let positive_signed_overflow = |expr| expected.is_none()
+            && matches!(Self::bare_signed_integer(expr), Some((i64::MIN, true)));
+        // The leaf spelling alone cannot pick a signed integer carrier.
+        // A concrete floating peer can still contextualize the exact pure
+        // sign chain. A literal, integer, or erased peer cannot grant it.
+        let left_overflow = positive_signed_overflow(left);
+        let right_overflow = positive_signed_overflow(right);
+        if left_overflow && !right_overflow {
+            let rt = self.check_expr_context(right, expected, mode);
+            let context = matches!(rt, Type::Float(_)).then_some(&rt).or(expected);
+            return (self.check_expr_context(left, context, mode), rt);
+        }
         let wide = |expr: &Expr| matches!(expr.kind, ExprKind::WideInt(_));
         // Only a pure, otherwise untyped leaf can defer its check. This
         // does not change executable operand order or the defaults of
@@ -3763,7 +3807,13 @@ impl Checker {
             return (self.check_expr_context(left, context, mode), rt);
         }
         let lt = self.check_expr_context(left, expected, mode);
-        let context = if wide(right) && lt == Type::UInt(UIntTy::U64) { Some(&lt) } else { expected };
+        let context = if (wide(right) && lt == Type::UInt(UIntTy::U64))
+            || (right_overflow && matches!(lt, Type::Float(_)))
+        {
+            Some(&lt)
+        } else {
+            expected
+        };
         let rt = self.check_expr_context(right, context, mode);
         (lt, rt)
     }
