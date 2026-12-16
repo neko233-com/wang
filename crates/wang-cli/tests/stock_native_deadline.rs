@@ -108,7 +108,7 @@ fn stock_native_deadline_publishes_a_real_source_free_pe_and_preserves_deadline_
         (60_000, 1, &b""[..], &b"E_TYPED_TASK_TIMEOUT\n"[..]),
     ] {
         let case = Case::create(capture);
-        let out = case.cli("build main.wang --publish-new --no-plugins -o generation");
+        let out = case.cli("build-bin main.wang --publish-new --no-plugins -o generation");
         assert_eq!(out.status.and_then(|s| s.code()), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
         let produced = case.0.join("generation");
         let mut members: Vec<_> = fs::read_dir(&produced).unwrap()
@@ -154,18 +154,18 @@ fn stock_native_deadline_refusal_never_reserves_or_overwrites_a_generation() {
         assert_eq!(fs::read(&incumbent).unwrap(), b"untouched");
     };
     for tail in [
-        "build main.wang --publish-new --no-plugins -o generation",
-        "build main.wang --publish-new -o fresh",
-        "build main.wang --publish-new --no-plugins --mode app -o fresh",
-        "build main.wang --publish-new --no-plugins --target x86_64-pc-windows-msvc -o fresh",
-        "build main.wang --publish-new --no-plugins --vm -o fresh",
-        "build main.wang --publish-new --no-plugins --profile default -o fresh",
+        "build-bin main.wang --publish-new --no-plugins -o generation",
+        "build-bin main.wang --publish-new -o fresh",
+        "build-bin main.wang --publish-new --no-plugins --mode app -o fresh",
+        "build-bin main.wang --publish-new --no-plugins --target x86_64-pc-windows-msvc -o fresh",
+        "build-bin main.wang --publish-new --no-plugins --vm -o fresh",
+        "build-bin main.wang --publish-new --no-plugins --profile default -o fresh",
     ] { call(tail); }
 
     case.policy("[modules]\nallow=['Assert','Io']\n");
-    call("build main.wang --publish-new --no-plugins -o fresh");
+    call("build-bin main.wang --publish-new --no-plugins -o fresh");
     case.policy("[build]\nbefore='missing.wang'\n");
-    call("build main.wang --publish-new --no-plugins -o fresh");
+    call("build-bin main.wang --publish-new --no-plugins -o fresh");
     assert!(!fs::read_dir(&case.0).unwrap().any(|entry|
         entry.unwrap().file_name().to_string_lossy().starts_with(".wang-release-stage-")));
 }
