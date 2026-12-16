@@ -1,5 +1,5 @@
-//! Private VM continuation for the one checked i32 deadline worker shape.
-//! No source checker, interpreter entry, or ordinary Task slot grants it yet.
+//! VM continuation for the one checked i32 deadline worker shape.
+//! Only a sealed fresh source root can now grant it; no ordinary Task slot can.
 
 use super::{FinishGuard, Scheduler, Work};
 use crate::{
@@ -85,11 +85,10 @@ impl Owner {
     }
 
     pub(super) fn submit(&self, scheduler: &Arc<Scheduler>, capture: i32, delay_ms: i64) -> bool {
-        self.submit_frame(scheduler, capture, delay_ms, #[cfg(test)] None)
+        self.submit_frame(scheduler, capture, delay_ms, None)
     }
 
-    #[cfg(test)]
-    pub(crate) fn submit_checked_fixture(
+    pub(crate) fn submit_checked(
         &self, scheduler: &Arc<Scheduler>, capture: i32,
         reservation: super::ordinary_ownership::Reservation,
     ) -> Option<(crate::builtins::typed_result::Observer, bool)> {
@@ -135,7 +134,7 @@ impl Owner {
 
     fn submit_frame(
         &self, scheduler: &Arc<Scheduler>, capture: i32, delay_ms: i64,
-        #[cfg(test)] producer: Option<Producer>,
+        producer: Option<Producer>,
     ) -> bool {
         if !self.root.is_current() || self.scheduler != scheduler.identity() {
             return false;
@@ -153,15 +152,13 @@ impl Owner {
                 capture,
                 state: self.state.clone(),
                 guard: FinishGuard(scheduler.clone(), false),
-                #[cfg(test)]
                 producer,
             },
             stage: Stage::Start { delay_ms, admission: self.admission.clone() },
         })))
     }
 
-    #[cfg(test)]
-    pub(crate) fn try_cancel_fixture(&self) -> Result<bool, ReactorRetireError> {
+    pub(crate) fn try_cancel_checked(&self) -> Result<bool, ReactorRetireError> {
         if !self.root.is_current() { return Err(ReactorRetireError::State); }
         let notify = {
             let mut state = match self.state.try_lock() {
@@ -222,7 +219,7 @@ impl Owner {
                 std::sync::TryLockError::Poisoned(_) => ReactorRetireError::Poisoned,
                 std::sync::TryLockError::WouldBlock => ReactorRetireError::Active,
             })?;
-            (matches!(state.phase, Phase::Terminal(_)) && state.timer != TimerDebt::Offered)
+            (matches!(state.phase, Phase::New | Phase::Terminal(_)) && state.timer != TimerDebt::Offered)
                 .then_some(state.timer)
         };
         let Some(debt) = debt else {
@@ -242,8 +239,7 @@ impl Owner {
 }
 
 
-#[cfg(test)]
-pub(crate) struct FixtureWorker {
+pub(crate) struct DeadlineWorker {
     pool: super::OwnedScheduler,
     root: RootThread,
     sealed: bool,
@@ -251,12 +247,12 @@ pub(crate) struct FixtureWorker {
     settled: Option<Result<Option<ThreadId>, ReactorRetireError>>,
 }
 
-#[cfg(test)]
-impl FixtureWorker {
+impl DeadlineWorker {
     pub(crate) fn new(pool: super::OwnedScheduler, root: RootThread) -> Self {
         Self { pool, root, sealed: false, thread: None, settled: None }
     }
 
+    #[cfg(test)]
     pub(crate) fn original_thread_fixture(&self) -> Option<ThreadId> {
         if self.sealed {
             return self.thread.as_ref().map(|original| original.thread().id());
@@ -319,7 +315,6 @@ impl FixtureWorker {
     }
 }
 
-#[cfg(test)]
 struct Producer {
     id: i64,
     body: super::ordinary_ownership::BodyReceipt,
@@ -339,7 +334,6 @@ struct Frame {
     capture: i32,
     state: Shared,
     guard: FinishGuard,
-    #[cfg(test)]
     producer: Option<Producer>,
 }
 
@@ -348,8 +342,10 @@ impl Turn {
         let Self { frame, stage } = self;
         match stage {
             Stage::Start { delay_ms, admission } => {
-                #[cfg(test)]
                 if let Some(producer) = &frame.producer {
+                    // Only the actual dequeued turn runs this transition.
+                    // The returned ordinary authority is never given to the
+                    // finite frame, whose checked scheduler owns all effects.
                     let _ = producer.body.start();
                 }
                 frame.arm(delay_ms, admission);
@@ -363,7 +359,6 @@ impl Turn {
 
     pub(super) fn reject(self) {
         let Self { frame, stage } = self;
-        #[cfg(test)]
         if matches!(&stage, Stage::Start { .. }) {
             if let Some(producer) = &frame.producer {
                 producer.body.reject_offer();
@@ -407,7 +402,6 @@ impl Frame {
     fn settle(self, candidate: Terminal) {
         let Self {
             capture: _, state, guard,
-            #[cfg(test)]
             producer,
         } = self;
         let outcome = {
@@ -419,14 +413,10 @@ impl Frame {
             state.phase = Phase::Terminal(outcome);
             outcome
         };
-        #[cfg(test)]
         if let Some(producer) = &producer {
-            crate::builtins::typed_result::settle_deadline_fixture(producer.id, outcome);
+            crate::builtins::typed_result::settle_checked_deadline(producer.id, outcome);
         }
-        #[cfg(not(test))]
-        let _ = outcome;
         drop(guard);
-        #[cfg(test)]
         drop(producer);
     }
 }

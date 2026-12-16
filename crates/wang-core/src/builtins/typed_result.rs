@@ -40,8 +40,8 @@ pub(crate) fn reserve(
 
 pub(crate) fn complete(id: i64, n: i32) { task_finish_value(id, TaskValue::I32(n)); }
 
-#[cfg(test)]
-pub(crate) fn settle_deadline_fixture(id: i64, outcome: crate::scheduler::typed_deadline::Terminal) {
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn settle_checked_deadline(id: i64, outcome: crate::scheduler::typed_deadline::Terminal) {
     use crate::scheduler::typed_deadline::Terminal;
     let (outcome, value) = match outcome {
         Terminal::Completed(n) => (TaskOutcome::Completed, Some(TaskValue::I32(n))),
@@ -58,8 +58,8 @@ impl Observer {
         self.wait_inner(scheduler, budget, true)
     }
 
-    #[cfg(test)]
-    pub(crate) fn wait_deadline_fixture_until(self, scheduler: u64, until: Instant) -> Result<i32, &'static str> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn wait_checked_deadline_until(self, scheduler: u64, until: Instant) -> Result<i32, &'static str> {
         let Self { slot, owner } = self;
         if !owner.is_current() || slot.scheduler != scheduler {
             return Err("E_TYPED_TASK_OWNER");

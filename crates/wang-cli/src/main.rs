@@ -688,23 +688,20 @@ fn cmd_run(
         return Ok(());
     }
     if !watch {
-        let project = Project::discover(path).map_err(|message| {
-            eprintln!("{message}");
-            "build failed".to_string()
-        })?;
-        // Preserve the text setup diagnostic. The sealed driver constructor
-        // also validates the profile for callers outside this CLI path.
-        validate_profile(&project, module_profile).map_err(|message| {
-            eprintln!("{message}");
-            "build failed".to_string()
-        })?;
-        let source = wang_core::driver::build_fresh_cli_source(&project, module_profile)
-            .map_err(|diags| {
-                print_diagnostics(&diags);
+        use wang_core::driver::FreshCliRunBuildError;
+        let source = wang_core::driver::build_fresh_cli_run_source(path, module_profile)
+            .map_err(|error| {
+                match error {
+                    FreshCliRunBuildError::Setup(message) => eprintln!("{message}"),
+                    FreshCliRunBuildError::Checked(diagnostics) => print_diagnostics(&diagnostics),
+                }
                 "build failed".to_string()
             })?;
         return finish_fresh_vm_once(
-            Vm::<StdHost>::run_fresh_cli_source(source, args),
+            Vm::<StdHost>::run_fresh_cli_run_source(source, args, |diagnostics| {
+                emit_diagnostics(diagnostics, error_format);
+                exit(1)
+            }),
             |diags| {
                 emit_diagnostics(&diags, error_format);
                 "runtime error".to_string()

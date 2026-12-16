@@ -48,9 +48,9 @@ fn authored_deadline_source_with_suffix(
 }
 
 fn settle_authored_fixture(
-    mut run: super::deadline_fixture::FixtureRun,
-) -> super::deadline_fixture::Progress {
-    use super::deadline_fixture::Progress;
+    mut run: super::checked_deadline::DeadlineRun,
+) -> super::checked_deadline::Progress {
+    use super::checked_deadline::Progress;
     let progress = run.finish_until(std::time::Instant::now() + Duration::from_secs(5));
     if let Progress::Retained(debt) = progress {
         // A failing in-process oracle must not detach an unverified live
@@ -63,7 +63,7 @@ fn settle_authored_fixture(
 
 #[test]
 fn authored_typed_deadline_returns_i32_or_reports_real_failure_and_timeout() {
-    use super::deadline_fixture::Progress;
+    use super::checked_deadline::Progress;
     use super::super::typed_task::DeadlineFixtureConfig;
     use crate::timer_queue::owned::ReactorRetirement;
 
@@ -113,7 +113,7 @@ impl std::io::Write for CapturedDeadlineStdout {
 
 #[test]
 fn authored_typed_deadline_prints_only_after_original_pre_bind_retirement() {
-    use super::deadline_fixture::Progress;
+    use super::checked_deadline::Progress;
     use super::super::typed_task::DeadlineFixtureConfig;
     use crate::timer_queue::owned::ReactorRetirement;
 
@@ -142,7 +142,7 @@ fn authored_typed_deadline_prints_only_after_original_pre_bind_retirement() {
 
 #[test]
 fn authored_typed_deadline_retains_original_owners_and_never_promotes_timed_close() {
-    use super::deadline_fixture::{CloseDebt, Progress};
+    use super::checked_deadline::{CloseDebt, Progress};
     use super::super::typed_task::DeadlineFixtureConfig;
     use crate::timer_queue::owned::ReactorRetirement;
 

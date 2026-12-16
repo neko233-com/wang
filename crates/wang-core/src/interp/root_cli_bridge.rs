@@ -42,6 +42,34 @@ impl Vm<StdHost> {
         Self::run_fresh_cli_input(FreshCliInput::Source(source), args)
     }
 
+    /// Stock source CLI only. An unretired domain is never returned as a
+    /// reusable Rust VM or dropped as though it had quiesced. The executable
+    /// owns the non-returning diagnostic/termination edge and invokes it
+    /// while this stack still owns the original timer and worker.
+    #[doc(hidden)]
+    pub fn run_fresh_cli_run_source(
+        source: crate::driver::FreshCliRunSource, args: Vec<String>,
+        on_unretired: impl FnOnce(&[Diagnostic]) -> std::convert::Infallible,
+    ) -> Result<i32, FreshCliFailure> {
+        let (source, deadline) = source.into_parts();
+        if !deadline {
+            return Self::run_fresh_cli_source(source, args);
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            let (project, allowed) = source.into_parts();
+            Self::dispatch_checked_source_deadline(project, allowed, args, on_unretired)
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        {
+            let _ = (source, args, on_unretired);
+            Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
+                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+                "checked deadline execution requires fresh Windows x64 MSVC source",
+            )]))
+        }
+    }
+
     /// Dispatch a reopened ABI 2 package under its installed capability ceiling.
     #[doc(hidden)]
     pub fn run_fresh_cli_archive(
@@ -196,14 +224,11 @@ impl<'p> FreshCli<'p> {
         let entry = Vm::<StdHost>::run_entry(project).ok()?;
         // This includes all actual cold initializers: ordinary workers
         // replay them before receiving the ledger's worker authority.
-        #[cfg(test)]
-        let proof = if self.vm.typed_task.as_ref().is_some_and(|grant| grant.is_deadline_fixture()) {
-            Eligibility::prove_deadline_fixture(project)
+        let proof = if self.vm.typed_task.as_ref().is_some_and(|grant| grant.is_deadline()) {
+            Eligibility::prove_deadline(project)
         } else {
             Eligibility::prove(project)
         };
-        #[cfg(not(test))]
-        let proof = Eligibility::prove(project);
         proof.ok()?.matches(project, entry).then_some(entry)
     }
 
@@ -307,44 +332,54 @@ impl Root<'_, Result<Value, RuntimeError>> {
 }
 
 
-#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub(super) mod deadline_fixture {
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) mod checked_deadline {
     use std::thread::{self, ThreadId};
     use std::time::Instant;
 
     use super::*;
     use crate::builtins::typed_result::RootThread;
-    use crate::scheduler::typed_deadline::{FixtureWorker, Owner};
+    use crate::scheduler::typed_deadline::{DeadlineWorker, Owner};
     use crate::timer_queue::owned::{ReactorRetireError, ReactorRetirement};
-    use super::super::typed_task::{DeadlineFixture, DeadlineFixtureConfig, Grant};
+    use super::super::typed_task::{DeadlineRunState, Grant};
+    #[cfg(test)]
+    use super::super::typed_task::DeadlineFixtureConfig;
+
+    // One policy for the existing bounded CLI task observation, with a
+    // separate cleanup window after failure. Neither is a Windows scheduling
+    // guarantee. No public option, environment value or probe changes either.
+    const OBSERVATION_BUDGET: Duration = Duration::from_secs(2);
+    const CLEANUP_BUDGET: Duration = Duration::from_secs(2);
+
+    fn denied() -> FreshCliFailure {
+        FreshCliFailure::Load(vec![Diagnostic::error_code(
+            None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+            "typed deadline source requires the exact eligible fresh main",
+        )])
+    }
 
     impl Vm<StdHost> {
-        pub(super) fn invoke_authored_deadline_fixture(
-            packet: crate::driver::FreshCliDeadlineFixture,
-            config: DeadlineFixtureConfig,
-        ) -> Result<FixtureRun, FreshCliFailure> {
-            Self::dispatch_deadline_fixture(packet, config, StdHost::with_args(vec![]))
+        pub(super) fn dispatch_checked_source_deadline(
+            project: Arc<CheckedProject>, allowed: Option<BTreeSet<String>>, args: Vec<String>,
+            on_unretired: impl FnOnce(&[Diagnostic]) -> std::convert::Infallible,
+        ) -> Result<i32, FreshCliFailure> {
+            // Establish and recheck the private grant before loading or
+            // allowing any user effect. This branch never enters legacy run.
+            let grant = Grant::root_deadline(&project, OBSERVATION_BUDGET, #[cfg(test)] None)
+                .ok_or_else(denied)?;
+            let mut run = Self::checked_deadline_root(project, allowed, grant, StdHost::with_args(args))?;
+            match run.finish_until(Instant::now() + CLEANUP_BUDGET) {
+                Progress::Finished { result, .. } => result,
+                Progress::Retained(debt) => {
+                    let diagnostics = run.retained_diagnostics(debt);
+                    match on_unretired(&diagnostics) {}
+                }
+            }
         }
 
-        pub(super) fn invoke_authored_deadline_with_stdout_fixture(
-            packet: crate::driver::FreshCliDeadlineFixture,
-            config: DeadlineFixtureConfig,
-            output: impl std::io::Write + Send + 'static,
-        ) -> Result<FixtureRun, FreshCliFailure> {
-            Self::dispatch_deadline_fixture(packet, config, StdHost::with_fixture_stdout(output))
-        }
-
-        fn dispatch_deadline_fixture(
-            packet: crate::driver::FreshCliDeadlineFixture,
-            config: DeadlineFixtureConfig,
-            host: StdHost,
-        ) -> Result<FixtureRun, FreshCliFailure> {
-            let denied = || FreshCliFailure::Load(vec![Diagnostic::error_code(
-                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
-                "typed task requires an eligible fresh main",
-            )]);
-            let (project, allowed) = packet.into_parts();
-            let grant = Grant::root_deadline_fixture(&project, config).ok_or_else(denied)?;
+        fn checked_deadline_root(
+            project: Arc<CheckedProject>, allowed: Option<BTreeSet<String>>, grant: Grant, host: StdHost,
+        ) -> Result<DeadlineRun, FreshCliFailure> {
             let mut vm = Vm::new(host);
             vm.set_allowed_modules(allowed.as_ref());
             vm.typed_task = Some(grant);
@@ -352,15 +387,43 @@ pub(super) mod deadline_fixture {
             let root = (FreshCli { vm, project: &project }).arm().map_err(|_| denied())?;
             Ok(invoke(root))
         }
+
+        #[cfg(test)]
+        pub(super) fn invoke_authored_deadline_fixture(
+            packet: crate::driver::FreshCliDeadlineFixture,
+            config: DeadlineFixtureConfig,
+        ) -> Result<DeadlineRun, FreshCliFailure> {
+            Self::dispatch_deadline_fixture(packet, config, StdHost::with_args(vec![]))
+        }
+
+        #[cfg(test)]
+        pub(super) fn invoke_authored_deadline_with_stdout_fixture(
+            packet: crate::driver::FreshCliDeadlineFixture,
+            config: DeadlineFixtureConfig,
+            output: impl std::io::Write + Send + 'static,
+        ) -> Result<DeadlineRun, FreshCliFailure> {
+            Self::dispatch_deadline_fixture(packet, config, StdHost::with_fixture_stdout(output))
+        }
+
+        #[cfg(test)]
+        fn dispatch_deadline_fixture(
+            packet: crate::driver::FreshCliDeadlineFixture,
+            config: DeadlineFixtureConfig,
+            host: StdHost,
+        ) -> Result<DeadlineRun, FreshCliFailure> {
+            let (project, allowed) = packet.into_parts();
+            let grant = Grant::root_deadline_fixture(&project, config).ok_or_else(denied)?;
+            Self::checked_deadline_root(project, allowed, grant, host)
+        }
     }
 
-    fn invoke(root: Root<'_, &FnDef>) -> FixtureRun {
+    fn invoke(root: Root<'_, &FnDef>) -> DeadlineRun {
         let Root { mut vm, project, state: entry, close, .. } = root;
-        let fixture = vm.typed_task.as_mut().and_then(Grant::deadline_fixture_mut)
-            .expect("fixture's exact root grant");
-        fixture.close = Some(CloseOwner::new(close, fixture.root));
+        let deadline = vm.typed_task.as_mut().and_then(Grant::deadline_mut)
+            .expect("checked deadline root grant");
+        deadline.close = Some(CloseOwner::new(close, deadline.root));
         let result = vm.invoke_main(entry, PublicationPhase::OneShotMain);
-        let mut grant = vm.typed_task.take().expect("fixture's exact root grant");
+        let mut grant = vm.typed_task.take().expect("checked deadline root grant");
         let result = result.and_then(|value| {
             if !grant.consumed() {
                 return Err(RuntimeError::new(entry.module, entry.span,
@@ -368,14 +431,14 @@ pub(super) mod deadline_fixture {
             }
             Ok(value)
         }).map_err(|error| error.diagnostic(project));
-        let mut deadline = grant.take_deadline_fixture().expect("private deadline fixture");
+        let mut deadline = grant.take_deadline().expect("checked deadline custody");
         vm.ordinary_owner = None; // no new authority can outlive main
         let custody = deadline.close.as_mut().expect("root's same close authority");
         let capture = custody.capture_pool(&mut vm.scheduler);
         if result.is_err() {
             custody.cancellation_pending = true;
         }
-        FixtureRun { vm, deadline, result: Some(result), capture_debt: capture.err() }
+        DeadlineRun { vm, deadline, result: Some(result), capture_debt: capture.err() }
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -404,7 +467,7 @@ pub(super) mod deadline_fixture {
         root: RootThread,
         close: CloseScope,
         pub(in crate::interp) timer: Option<Owner>,
-        worker: Option<FixtureWorker>,
+        worker: Option<DeadlineWorker>,
         cancellation_pending: bool,
         timer_retired: Option<ReactorRetirement>,
         physical: Option<Physical>,
@@ -429,14 +492,14 @@ pub(super) mod deadline_fixture {
                 _ => return Err(CloseDebt::Worker(ReactorRetireError::State)),
             }
             let Some(SchedulerBinding::Owned(pool)) = slot.take() else { unreachable!() };
-            self.worker = Some(FixtureWorker::new(pool, self.root));
+            self.worker = Some(DeadlineWorker::new(pool, self.root));
             Ok(())
         }
 
         fn advance(&mut self) -> Result<Option<Physical>, CloseDebt> {
             if self.cancellation_pending {
                 if let Some(owner) = &self.timer {
-                    if !owner.try_cancel_fixture().map_err(CloseDebt::Timer)? {
+                    if !owner.try_cancel_checked().map_err(CloseDebt::Timer)? {
                         return Ok(None);
                     }
                 }
@@ -458,7 +521,7 @@ pub(super) mod deadline_fixture {
                     proof
                 }
             };
-            if !self.close.try_close_deadline_fixture().map_err(|_| CloseDebt::Ledger)? {
+            if !self.close.try_close_checked_deadline().map_err(|_| CloseDebt::Ledger)? {
                 return Ok(None);
             }
             let worker = if let Some(pool) = &mut self.worker {
@@ -536,31 +599,46 @@ pub(super) mod deadline_fixture {
     /// An outcome alone cannot release live custody. Explicitly retain this
     /// object across failure; a retry only cleans up, never re-enters main.
     #[must_use = "retain and finish the exact root if close reports outstanding custody"]
-    pub(super) struct FixtureRun {
+    pub(super) struct DeadlineRun {
         vm: Vm<StdHost>,
-        deadline: DeadlineFixture,
+        deadline: DeadlineRunState,
         result: Option<Result<Value, Diagnostic>>,
         capture_debt: Option<CloseDebt>,
     }
 
-    impl FixtureRun {
+    impl DeadlineRun {
+        #[cfg(test)]
         pub(super) fn take_probe(&mut self) -> Option<crate::timer_queue::RetirementProbe> {
             self.deadline.probe.take()
         }
 
+        #[cfg(test)]
         pub(super) fn pre_bind_active(&self) -> Option<usize> { self.deadline.pre_bind_active }
 
+        #[cfg(test)]
         pub(super) fn bound_int32(&self) -> Option<i32> { self.deadline.bound_int32 }
 
+        #[cfg(test)]
         pub(super) fn pre_bind_physical(&self) -> Option<(ReactorRetirement, Option<ThreadId>)> {
             let physical = self.deadline.close.as_ref()?.physical?;
             Some((physical.reactor, physical.worker))
         }
 
+        #[cfg(test)]
         pub(super) fn retained_origins(&self) -> Option<(ThreadId, ThreadId)> {
             let close = self.deadline.close.as_ref()?;
             Some((close.timer.as_ref()?.original_thread_fixture()?,
                 close.worker.as_ref()?.original_thread_fixture()?))
+        }
+
+        fn retained_diagnostics(&self, debt: CloseDebt) -> Vec<Diagnostic> {
+            let mut diagnostics: Vec<_> = self.result.as_ref().and_then(|result| result.as_ref().err())
+                .cloned().into_iter().collect();
+            if !diagnostics.iter().any(|d| d.code.as_deref() == Some(debt.code())) {
+                diagnostics.push(Diagnostic::error_code(None, crate::Span::default(), debt.code(),
+                    "typed deadline resources did not retire before the CLI cleanup deadline"));
+            }
+            diagnostics
         }
 
         pub(super) fn finish_until(&mut self, until: Instant) -> Progress {

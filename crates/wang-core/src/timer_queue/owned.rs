@@ -86,7 +86,7 @@ impl<T: DeadlineTicket> TimerAdmission<T> {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn try_cancellation_changed(&self) -> Result<bool, ReactorRetireError> {
         let queue = self.0.upgrade().ok_or(ReactorRetireError::State)?;
         let _state = match queue.state.try_lock() {
