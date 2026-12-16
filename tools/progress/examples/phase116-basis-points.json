@@ -1,0 +1,11 @@
+{
+  "format": "wang-plan-estimate/2",
+  "commit": "a409da8f0b039ab70887749436d0bcd7d05e91d6",
+  "windows_language_basis_points": 9997,
+  "windows_runtime_basis_points": 9999,
+  "wang_upper_layers_basis_points": 9667,
+  "windows_quality_basis_points": 9954,
+  "other_platform_formal_basis_points": 0,
+  "contracts_signed_off": 7,
+  "contracts_total": 25
+}

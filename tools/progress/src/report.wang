@@ -49,7 +49,7 @@ fn full_commit_id(commit: string) -> bool {
     return true;
 }
 
-pub fn summarize(estimate: json, receipt: json, use_receipt: bool) -> Report {
+fn summarize_integer(estimate: json, receipt: json, use_receipt: bool) -> Report {
     if (text(estimate, "format") != "wang-plan-estimate/1") {
         return invalid("expected wang-plan-estimate/1");
     }
@@ -84,6 +84,10 @@ pub fn summarize(estimate: json, receipt: json, use_receipt: bool) -> Report {
     Json.Set(report, "other_platform_formal_pct", Json.FromI64(platforms));
     Json.Set(report, "contracts_signed_off", Json.FromI64(signed_off));
     Json.Set(report, "contracts_total", Json.FromI64(contract_total));
+    return finish_report(report, commit, receipt, use_receipt);
+}
+
+fn finish_report(report: json, commit: string, receipt: json, use_receipt: bool) -> Report {
     if (use_receipt) {
         if (text(receipt, "format") != "wang-local-ci/1" || text(receipt, "commit") != commit
         || text(receipt, "platform") != "windows-amd64-msvc" || text(receipt, "scope") != "Stable") {
@@ -101,4 +105,86 @@ pub fn summarize(estimate: json, receipt: json, use_receipt: bool) -> Report {
         Json.Set(report, "supplied_windows_receipt", listed);
     }
     return new Report { ok: true, value: report, error: "" };
+}
+
+// v2 operator counts and scores are exact signed JSON integers. The DOM
+// may also tag uint64 as "int"; reject a saturating AsI64 round trip.
+fn exact_integer(doc: json, key: string) -> int64 {
+    let raw = Json.Get(doc, key);
+    if (Json.Type(raw) != "int") { return -1; }
+    let signed = Json.AsI64(raw);
+    if (Json.Stringify(raw) != Json.Stringify(Json.FromI64(signed))) { return -1; }
+    return signed;
+}
+
+fn basis_score(doc: json, key: string) -> int64 {
+    let n = exact_integer(doc, key);
+    if (n < 0 || n > 10000) { return -1; }
+    return n;
+}
+
+fn rational(numerator: int64, denominator: int64) -> json {
+    let raw = Json.Object();
+    Json.Set(raw, "numerator", Json.FromI64(numerator));
+    Json.Set(raw, "denominator", Json.FromI64(denominator));
+    return raw;
+}
+
+fn fixed_percent(value: int64, scale: int64, places: int32) -> string {
+    var fractional = ToString(value % scale);
+    while (fractional.Len() < places) { fractional = "0" + fractional; }
+    return ToString(value / scale) + "." + fractional;
+}
+
+fn set_weighted(report: json, prefix: string, numerator: int64, weight: int64) {
+    // numerator/weight is exact basis points. A display precision of 2
+    // uses nearest 1 bp; 4 uses nearest 1/100 bp. Neither uses a float.
+    Json.Set(report, prefix + "_raw_basis_points", rational(numerator, weight));
+    Json.Set(report, prefix + "_estimate_pct", Json.FromString(fixed_percent((numerator + weight / 2) / weight, 100, 2)));
+    Json.Set(report, prefix + "_estimate_pct_4dp", Json.FromString(fixed_percent((numerator * 100 + weight / 2) / weight, 10000, 4)));
+}
+
+fn summarize_basis_points(estimate: json, receipt: json, use_receipt: bool) -> Report {
+    if (Json.Has(estimate, "windows_language") || Json.Has(estimate, "windows_runtime") ||
+        Json.Has(estimate, "wang_upper_layers") || Json.Has(estimate, "windows_quality") ||
+        Json.Has(estimate, "other_platform_formal")) {
+        return invalid("basis-point estimates must not include whole-percent score fields");
+    }
+    let commit = text(estimate, "commit");
+    if (!full_commit_id(commit)) { return invalid("estimate requires a full commit id"); }
+    let language = basis_score(estimate, "windows_language_basis_points");
+    let runtime = basis_score(estimate, "windows_runtime_basis_points");
+    let upper = basis_score(estimate, "wang_upper_layers_basis_points");
+    let quality = basis_score(estimate, "windows_quality_basis_points");
+    let platforms = basis_score(estimate, "other_platform_formal_basis_points");
+    if (language < 0 || runtime < 0 || upper < 0 || quality < 0 || platforms < 0) {
+        return invalid("each of the five basis-point scores must be an integer in 0..10000");
+    }
+    if (platforms > 0 && (language != 10000 || runtime != 10000)) {
+        return invalid("other formal platforms start after Windows language and runtime");
+    }
+    let signed_off = exact_integer(estimate, "contracts_signed_off");
+    let contract_total = exact_integer(estimate, "contracts_total");
+    if (contract_total < 1 || signed_off < 0 || signed_off > contract_total) {
+        return invalid("invalid formal contract counts");
+    }
+
+    let core = 22 * language + 23 * runtime;
+    let total = core + 25 * upper + 10 * quality + 20 * platforms;
+    let report = Json.Object();
+    Json.Set(report, "format", Json.FromString("wang-plan-progress/2"));
+    Json.Set(report, "commit", Json.FromString(commit));
+    set_weighted(report, "total", total, 100);
+    set_weighted(report, "windows_core", core, 45);
+    Json.Set(report, "other_platform_formal_basis_points", Json.FromI64(platforms));
+    Json.Set(report, "contracts_signed_off", Json.FromI64(signed_off));
+    Json.Set(report, "contracts_total", Json.FromI64(contract_total));
+    return finish_report(report, commit, receipt, use_receipt);
+}
+
+pub fn summarize(estimate: json, receipt: json, use_receipt: bool) -> Report {
+    if (text(estimate, "format") == "wang-plan-estimate/2") {
+        return summarize_basis_points(estimate, receipt, use_receipt);
+    }
+    return summarize_integer(estimate, receipt, use_receipt);
 }
