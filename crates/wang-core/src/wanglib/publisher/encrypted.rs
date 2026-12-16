@@ -57,6 +57,13 @@ pub struct EncryptedPublisherPolicy<'a> {
 }
 
 impl<'a> EncryptedPublisherPolicy<'a> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn activation_binding(&self) -> ([u8; 32], [u8; 16], u32) {
+        (self.signed.activation_scope(), self.recipient, self.epoch)
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn activation_is_app(&self) -> bool { self.signed.activation_is_app() }
     pub fn new(
         signed: &'a PublisherPolicy<'a>,
         root_key: &'a [u8; 32],
