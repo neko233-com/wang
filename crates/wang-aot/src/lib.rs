@@ -7429,7 +7429,11 @@ fn build_bin_impl_symbols(
     if symbols.enabled() && !self_link_win64 {
         return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
     }
-    if origin.is_some() || !self_link_win64 { create_output()?; }
+    if origin.is_some() && !self_link_win64 {
+        return Err(AotError::unsupported(typed_root::EXECUTOR));
+    }
+    let typed_frame = compiler.frame_launch().is_some();
+    if !self_link_win64 { create_output()?; }
     let retained_by = std::mem::take(&mut compiler.retained_by);
     let excluded_modules = compiler.pruned_modules.iter().map(|(&k, v)| (k, v.clone())).collect();
     let requested_pruning = compiler.pruned_names.iter().cloned()
@@ -7460,11 +7464,15 @@ fn build_bin_impl_symbols(
         format!("{}.o", stem)
     };
     let obj_path = dir.join(obj_name);
-    let prepared = if self_link_win64 && origin.is_none() {
+    let prepared = if self_link_win64 {
         let start = std::time::Instant::now();
-        let prepared = linker::prepare_ordinary_pe(&object, &obj_path, subsystem)?;
+        let prepared = if origin.is_some() {
+            linker::prepare_typed_pe(&object, &obj_path, typed_frame)?
+        } else {
+            linker::prepare_ordinary_pe(&object, &obj_path, subsystem)?
+        };
         if timing { eprintln!("[timing] prepare-pe={:?}", start.elapsed()); }
-        // The ordinary PE is complete before either destination is touched.
+        // The selected PE is complete before either destination is touched.
         // File I/O failures during direct output are separate; the stock CLI
         // retains its existing staged publication and rollback policy.
         create_output()?;
@@ -7483,11 +7491,9 @@ fn build_bin_impl_symbols(
     if timing { eprintln!("[timing] write-obj={:?}", tc.elapsed()); }
     let exe_path = dir.join(format!("{}{}", stem, suffix));
     let td = std::time::Instant::now();
-    let pe_runtime = if origin.is_some() {
-        // Never re-select a hosted linker, even if the environment changes during codegen.
-        linker::link_typed(&object, &exe_path)?
-    } else if let Some(prepared) = prepared {
-        linker::write_ordinary_pe(prepared, &exe_path)?
+    // A prepared typed or ordinary self-link cannot fall back to hosted.
+    let pe_runtime = if let Some(prepared) = prepared {
+        linker::write_prepared_pe(prepared, &exe_path)?
     } else {
         link_hosted(
             &obj_path, &exe_path, &dir, plugins, &triple, cross, host.is_some(),
@@ -7625,7 +7631,7 @@ fn build_selected_tests_impl(
     };
     let exe_path = out_dir.join(format!("{stem}{suffix}"));
     if let Some(prepared) = prepared {
-        linker::write_ordinary_pe(prepared, &exe_path)?;
+        linker::write_prepared_pe(prepared, &exe_path)?;
     } else {
         link_hosted(
             &obj_path, &exe_path, out_dir, false, &triple, false, false, &thunks, runtime,

@@ -912,8 +912,14 @@ fn verify_typed_defs(bytes: &[u8], definitions: &[&str]) -> Result<(), String> {
 pub(super) fn build_pe32plus(
     objects: &[&[u8]], subsystem: crate::WindowsSubsystem,
 ) -> Result<(Vec<u8>, crate::PeRuntimeSections), AotError> {
+    prepare_image(objects, subsystem, "mainCRTStartup")
+}
+
+fn prepare_image(
+    objects: &[&[u8]], subsystem: crate::WindowsSubsystem, startup: &str,
+) -> Result<(Vec<u8>, crate::PeRuntimeSections), AotError> {
     let mut bytes = None;
-    let stats = link_image_inner(objects, subsystem, "mainCRTStartup",
+    let stats = link_image_inner(objects, subsystem, startup,
         #[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         None,
         |image| { bytes = Some(image); Ok(()) },
@@ -929,12 +935,21 @@ pub fn link_pe32plus(
     link_image(objects, exe, subsystem, "mainCRTStartup")
 }
 
+pub(super) fn build_typed_pe32plus(
+    objects: &[&[u8]],
+) -> Result<(Vec<u8>, crate::PeRuntimeSections), AotError> {
+    let fs = objects.get(1).ok_or_else(|| AotError::linker_internal("missing typed FS object"))?;
+    verify_typed_runtime(fs).map_err(AotError::linker_internal)?;
+    prepare_image(objects, crate::WindowsSubsystem::Console, TYPED_START)
+}
+
+#[cfg(test)]
 pub(super) fn link_typed_pe32plus(
     objects: &[&[u8]], exe: &Path,
 ) -> Result<crate::PeRuntimeSections, AotError> {
-    let fs = objects.get(1).ok_or_else(|| AotError::linker_internal("missing typed FS object"))?;
-    verify_typed_runtime(fs).map_err(AotError::linker_internal)?;
-    link_image(objects, exe, crate::WindowsSubsystem::Console, TYPED_START)
+    let (bytes, sections) = build_typed_pe32plus(objects)?;
+    write_pe_output(exe, &bytes, false)?;
+    Ok(sections)
 }
 
 fn link_image(
