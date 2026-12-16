@@ -976,3 +976,7 @@
 ### W101 · Foshan / Windows x64
 
 [W101 本机证据](docs/windows-w101-validation.md)：泛型浮点精度与有界 UTF-8 状态在源码、冷归档、独立 Win64 PE 三路实测。Windows 清单输入实测相同数据报表与时间，六项 Rust 定向及两条严格规范通过；没有平台签收。
+
+### W102 · Foshan / Windows x64
+
+[W102 本机证据](docs/windows-w102-validation.md)：真实 CLI 源／冷 ABI2 文本与严格 JSON 执行，以及两项热更新特殊浮点状态的定向行为检查。未开放类型化任务，未签收整平台。
