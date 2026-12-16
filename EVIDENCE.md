@@ -1024,3 +1024,7 @@
 ### W113 · Foshan / Windows x64
 
 [W113 本机证据](docs/windows-w113-validation.md)：原生查询失败清理、局部 ArenaRef 再赋值与有界 PCM16 WAV 降采样；三项 Rust、三项 Wang 和严格规范通过。未签收平台。
+
+### W114 · Foshan / Windows x64
+
+[W114 本机证据](docs/windows-w114-validation.md)：普通 Task 捕获 float32／float64 的真实源码和独立无插件 PE 一致，另有浮点擦除及编辑器匹配重命名局部用例。未签收平台。
