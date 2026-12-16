@@ -111,6 +111,7 @@ fn interface_implements_resolves_public_edges_and_deduplicates_nominal_keys() {
         ("LocalReader, LocalReader, right.Reader", "E_INTERFACE_IMPL_DUPLICATE"),
     ] {
         let bad = main.replace("LocalReader, left.Reader, right.Reader", edges)
+            .replace("let peer: left.Reader = new Local {};", "let peer: LocalReader = new Local {};")
             .replace("let other: right.Reader = new Local {};", "let other: LocalReader = new Local {};");
         let errors = check_imports(&bad).unwrap_err();
         assert_eq!(errors.len(), 1, "{errors:?}");
