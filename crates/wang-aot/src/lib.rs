@@ -68,6 +68,8 @@ mod typed_root;
 mod typed_deadline_fixture_emit;
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod typed_deadline_fixture_tests;
+#[cfg(all(test, feature = "private-win64-deadline-production-stage", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod typed_deadline_production_stage;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;

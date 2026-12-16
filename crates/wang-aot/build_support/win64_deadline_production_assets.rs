@@ -100,7 +100,7 @@ fn write_snapshot(
     // Before qualification (or on another host/target) all-features remains
     // buildable and the generated capability is explicitly unavailable.
     let Some(pin) = pin.filter(|_| host == TRIPLE && target == TRIPLE) else {
-        return write_module(&module, "pub(super) const DEADLINE_PRODUCTION_QUALIFIED: bool = false;\n");
+        return write_module(&module, "pub(super) const DEADLINE_PRODUCTION_QUALIFIED: bool = false;\nconst VERIFIED_DEADLINE_PRODUCTION_PAIR: Option<GeneratedDeadlineProductionBundle> = None;\n");
     };
     let (runtime, stack) = verify_install(package, pin)?;
     let rt_leaf = snapshot_name("runtime", pin.runtime.sha);
@@ -124,6 +124,11 @@ fn write_snapshot(
             "pub(super) const STACK_SHA: [u8; 32] = {:?};\n",
             "pub(super) static RUNTIME: &[u8; {}] = include_bytes!({:?});\n",
             "pub(super) static STACK: &[u8; {}] = include_bytes!({:?});\n",
+            "const VERIFIED_DEADLINE_PRODUCTION_PAIR: Option<GeneratedDeadlineProductionBundle> = Some(GeneratedDeadlineProductionBundle {{\n",
+            "    abi: ROLE_ABI, producer_commit: PRODUCER_COMMIT, producer_tree: PRODUCER_TREE,\n",
+            "    producer_receipt: PRODUCER_RECEIPT, source_closure: SOURCE_CLOSURE,\n",
+            "    runtime: RUNTIME, runtime_sha: RUNTIME_SHA, stack: STACK, stack_sha: STACK_SHA,\n",
+            "}});\n",
         ),
         ROLE_ABI, pin.producer_commit, pin.producer_tree, pin.producer_receipt,
         pin.canonical_source, pin.runtime.sha, pin.stack.sha, pin.runtime.len,
@@ -140,7 +145,7 @@ fn valid_oid(s: &str) -> bool {
 fn verify_install(package: &Path, pin: &Qualification) -> Result<(Vec<u8>, Vec<u8>), String> {
     if !valid_oid(pin.producer_commit) || !valid_oid(pin.producer_tree)
         || pin.producer_receipt == [0; 32] || pin.canonical_source == [0; 32]
-        || pin.runtime.len == 0 || pin.runtime.len > MICROSOFT_SECTION_CAP
+        || pin.runtime.len == 0 || pin.runtime.len > RUNTIME_CAP
         || pin.stack.len == 0 || pin.stack.len > STACK_CAP
         || pin.runtime.sha == pin.stack.sha
     {
@@ -388,7 +393,7 @@ mod qualification {
             ("x86_64-unknown-linux-gnu", TRIPLE, Some(&synthetic))] {
             write_snapshot(package, &out, host, target, pin).unwrap();
             assert_eq!(fs::read_to_string(out.join(GENERATED)).unwrap(),
-                "pub(super) const DEADLINE_PRODUCTION_QUALIFIED: bool = false;\n");
+                "pub(super) const DEADLINE_PRODUCTION_QUALIFIED: bool = false;\nconst VERIFIED_DEADLINE_PRODUCTION_PAIR: Option<GeneratedDeadlineProductionBundle> = None;\n");
             assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
         }
         checked_build_snapshot(package, &out, "x86_64-unknown-linux-gnu", TRIPLE).unwrap();

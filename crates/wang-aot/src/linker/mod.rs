@@ -33,6 +33,83 @@ pub(super) struct DeadlineLinkedEvidence {
     pub(super) calls: [(u32, u32); 3],
 }
 
+
+#[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn verify_deadline_linked_image(
+    bytes: &[u8], evidence: &DeadlineLinkedEvidence,
+) -> Result<u64, String> {
+    use object::{Architecture, LittleEndian, Object, ObjectKind, ObjectSection, SectionKind};
+    use object::read::pe::PeFile64;
+
+    let image = PeFile64::parse(bytes).map_err(|e| e.to_string())?;
+    if image.kind() != ObjectKind::Executable || image.architecture() != Architecture::X86_64
+        || image.nt_headers().optional_header.subsystem.get(LittleEndian)
+            != object::pe::IMAGE_SUBSYSTEM_WINDOWS_CUI
+    {
+        return Err("expected a selected Win64 console PE image".into());
+    }
+    let text = image.section_by_name(".text").ok_or("missing final .text section")?;
+    let entry = image.entry();
+    if text.kind() != SectionKind::Text
+        || !entry.checked_sub(text.address()).is_some_and(|off| off < text.size())
+    {
+        return Err("linked deadline entry is not in final .text".into());
+    }
+    let image_base = image.relative_address_base();
+    let entry_rva = entry.checked_sub(image_base).ok_or("entry below its image base")?;
+    if entry_rva != u64::from(evidence.entry) {
+        return Err("physical PE header did not select the proved startup".into());
+    }
+    let text_rva = text.address().checked_sub(image_base).ok_or("text below its image base")?;
+    let text_data = text.data().map_err(|e| e.to_string())?;
+    let text_slice = |rva: u32, len: usize| -> Option<&[u8]> {
+        let off = usize::try_from(u64::from(rva).checked_sub(text_rva)?).ok()?;
+        text_data.get(off..off.checked_add(len)?)
+    };
+    for (addr, original) in &evidence.turns {
+        if original.is_empty() || text_slice(*addr, original.len()) != Some(original.as_slice()) {
+            return Err("final physical .text does not match a proved authored turn".into());
+        }
+    }
+    if evidence.calls[1].1 != evidence.turns[0].0 || evidence.calls[2].1 != evidence.turns[1].0 {
+        return Err("proved worker call does not name its exact original authored turn".into());
+    }
+    for (field, target) in evidence.calls {
+        let opcode = field.checked_sub(1).ok_or("relative call lacks opcode")?;
+        let instruction = text_slice(opcode, 5).ok_or("proved call missing from final .text")?;
+        let displacement = i32::from_le_bytes(instruction[1..].try_into().map_err(|_| "call displacement width")?);
+        if instruction[0] != 0xE8 || i64::from(field) + 4 + i64::from(displacement) != i64::from(target)
+            || text_slice(target, 1).is_none()
+        {
+            return Err("final PE near call did not land on its exact authored target".into());
+        }
+    }
+    let mut physical_end = None;
+    for (start, size) in image.sections().filter_map(|s| s.file_range()) {
+        let end = start.checked_add(size).ok_or("invalid physical PE section range")?;
+        physical_end = Some(physical_end.map_or(end, |prior: u64| prior.max(end)));
+    }
+    if physical_end != Some(bytes.len() as u64) {
+        return Err("physical PE has an overlay or an invalid final section range".into());
+    }
+
+    let mut imported = std::collections::BTreeSet::new();
+    for import in image.imports().map_err(|e| e.to_string())? {
+        if let Some(name) = import.map_err(|e| e.to_string())?.name().into_name() {
+            imported.insert(name);
+        }
+    }
+    for need in [
+        &b"CreateThread"[..], b"GetThreadId", b"WaitForSingleObject", b"CloseHandle", b"CreateEventA",
+        b"SetEvent", b"TlsGetValue", b"TlsSetValue", b"WriteFile", b"ExitProcess",
+    ] {
+        if !imported.contains(need) {
+            return Err(format!("missing physical Win64 import {}", String::from_utf8_lossy(need)));
+        }
+    }
+    Ok(entry_rva)
+}
+
 // Separate closed qualification: an actual PE may be written to owned
 // scratch, but no application is started and no normal entry calls here.
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

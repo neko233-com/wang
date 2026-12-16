@@ -1212,12 +1212,17 @@ fn link_image_inner(
         .ok_or_else(|| AotError::linker_internal(format!("runtime entry `{startup}` not found")))?;
 
     #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let new_only = deadline_evidence.as_ref().is_some_and(|(role, _)|
+        *role == crate::typed_deadline_fixture_emit::ObjectRole::Production);
+    #[cfg(not(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    let new_only = false;
+    #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if let Some((role, capture)) = deadline_evidence {
         *capture = Some(deadline_fixture::linked_evidence(
             &objs, &chunk_base, &out[".text"], &globals, entry, role,
         ).map_err(AotError::linker_internal)?);
     }
-    write_pe(&out, &imports, entry, relocatable, exe, subsystem)?;
+    write_pe(&out, &imports, entry, relocatable, exe, subsystem, new_only)?;
     Ok(plan.stats)
 }
 
@@ -1557,6 +1562,7 @@ fn write_pe(
     relocatable: bool,
     exe: &Path,
     subsystem: crate::WindowsSubsystem,
+    new_only: bool,
 ) -> Result<(), AotError> {
     // Emit `.reloc` only when it carries entries; skip the empty section
     // otherwise so the stripped-preferred-base layout stays valid.
@@ -1698,9 +1704,13 @@ fn write_pe(
         sec_table += 40;
     }
 
-    std::fs::write(exe, &image).map_err(|e| {
-        AotError::config(format!("cannot write PE executable {}: {}", exe.display(), e))
-    })?;
+    let result = if new_only {
+        use std::io::Write;
+        std::fs::File::create_new(exe).and_then(|mut f| f.write_all(&image))
+    } else {
+        std::fs::write(exe, &image)
+    };
+    result.map_err(|e| AotError::config(format!("cannot write PE executable {}: {}", exe.display(), e)))?;
     Ok(())
 }
 
