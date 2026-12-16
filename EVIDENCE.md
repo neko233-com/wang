@@ -1012,3 +1012,7 @@
 ### W110 · Foshan / Windows x64
 
 [W110 本机证据](docs/windows-w110-validation.md)：真实源码和独立 PE 取消正反对拍、Win64 CLIF 可恢复失败清理、显式 VM 随机种子与热重载失败回滚。五项定向通过，未签收平台。
+
+### W111 · Foshan / Windows x64
+
+[W111 本机证据](docs/windows-w111-validation.md)：有界任务快照、受检整数转布尔值、编辑器构造器名称边界。八项不同局部用例最终通过，保留初始错误和仅相关重验，不代表平台签收。
