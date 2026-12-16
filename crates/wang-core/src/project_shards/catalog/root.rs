@@ -214,6 +214,26 @@ impl CatalogRoot {
     }
 }
 
+pub(in crate::project_shards) fn encode_pack_root(
+    namespace: &str,
+    rows: &[(AssetId, AssetId, [u8; 32])],
+) -> io::Result<Vec<u8>> {
+    let namespace_len = u8::try_from(namespace.len()).map_err(|_| bad_page("oversized resource namespace"))?;
+    if rows.len() > MAX_ENTRIES {
+        return Err(bad_page("invalid output resource catalog root count"));
+    }
+    let mut root = MAGIC.to_vec();
+    root.push(namespace_len);
+    root.extend_from_slice(namespace.as_bytes());
+    root.extend_from_slice(&(rows.len() as u16).to_le_bytes());
+    for (first, last, digest) in rows {
+        root.extend_from_slice(first);
+        root.extend_from_slice(last);
+        root.extend_from_slice(digest);
+    }
+    Ok(root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

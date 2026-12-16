@@ -4,6 +4,7 @@
 //! This module performs no path resolution, bundle parsing, or payload allocation.
 
 pub mod catalog;
+pub mod pack;
 
 use std::io::{self, Read, Seek, SeekFrom};
 
