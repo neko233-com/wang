@@ -368,6 +368,10 @@ impl Builder {
 
     fn reference(&mut self, key: &str, offset: usize) -> Option<String> {
         let id = (*self.scopes.iter().rev().find_map(|scope| scope.get(key))?)?;
+        self.reference_symbol(id, offset)
+    }
+
+    fn reference_symbol(&mut self, id: usize, offset: usize) -> Option<String> {
         let symbol = &mut self.index.symbols[id];
         symbol.offsets.push(offset);
         symbol.ty.clone()
@@ -535,6 +539,15 @@ impl Builder {
             ExprKind::Call { callee, args } => {
                 for arg in args {
                     self.expr(arg);
+                }
+                if let ExprKind::Ident(name) = &callee.kind {
+                    // A bare call follows the checker's module-function lookup,
+                    // not the lexical lookup used when reading a value.
+                    let id = self.scopes[0].get(name).copied().flatten()?;
+                    if self.index.symbols[id].kind != "function" {
+                        return None;
+                    }
+                    return self.reference_symbol(id, callee.span.start as usize);
                 }
                 return self.expr(callee);
             }
@@ -989,6 +1002,57 @@ fn main() { Io.Println(Choice.Yes); }
             assert!(idx.query(choice, None).is_err(), "never guess through a named import");
             assert!(idx.query(yes, None).is_err());
         }
+    }
+
+    #[test]
+    fn direct_call_identity_keeps_same_named_lexical_values_out_of_the_call() {
+        let source = "// \u{1f43e}\r\nfn score() -> int32 { return 23; }\r\n\
+                      fn main() { let score: int32 = 7; Io.Println(score()); Io.Println(score); }";
+        let checked = |text: &str| {
+            crate::driver::build_sources("main.wang", &[("main.wang".into(), text.into())])
+        };
+        let build = checked(source).expect("the original source checks");
+        assert_eq!(build.resolutions.iter().filter(|r| matches!(
+            r, crate::checker::Res::Fn { module: 0, name, .. } if name == "score"
+        )).count(), 1);
+        let idx = Index::new(source).unwrap();
+        let at = occurrences(source, "score");
+        assert_eq!(at.len(), 4);
+        let func = idx.query(at[2], None).unwrap();
+        assert_eq!(func.kind, "function");
+        assert_eq!(func.offsets, [at[0], at[2]]);
+        assert!(idx.query(at[2], Some("points")).is_err());
+        let local = idx.query(at[3], Some("points")).unwrap();
+        assert_eq!(local.kind, "local");
+        assert_eq!(local.offsets, [at[1], at[3]]);
+
+        let rewrite = |offsets: &[usize]| {
+            let mut edited = source.to_string();
+            let matches: Vec<_> = source.match_indices("score").collect();
+            for (byte, name) in matches.into_iter().rev() {
+                if offsets.contains(&source[..byte].encode_utf16().count()) {
+                    edited.replace_range(byte..byte + name.len(), "points");
+                }
+            }
+            edited
+        };
+        checked(&rewrite(&local.offsets)).expect("applying exactly the editor's edits preserves checking");
+        let errors = checked(&rewrite(&[at[1], at[2], at[3]])).expect_err("renaming the call breaks the program");
+        assert!(errors.iter().any(|d| d.message.contains("unknown function") && d.message.contains("points")));
+    }
+
+    #[test]
+    fn unresolved_direct_callee_does_not_claim_a_same_named_parameter() {
+        let source = "fn f(missing: int32) -> int32 { missing(); return missing; }";
+        let errors = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .expect_err("a bare parameter is not a direct-call candidate");
+        assert!(errors.iter().any(|d| d.message.contains("unknown function") && d.message.contains("missing")));
+        let idx = Index::new(source).unwrap();
+        let at = occurrences(source, "missing");
+        assert_eq!(at.len(), 3);
+        assert!(idx.query(at[1], None).is_err());
+        assert!(idx.query(at[1], Some("value")).is_err());
+        assert_eq!(idx.query(at[2], Some("value")).unwrap().offsets, [at[0], at[2]]);
     }
 
     #[test]
