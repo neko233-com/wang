@@ -350,6 +350,19 @@ pub fn build_sources(
     build_sources_with_links(entry_name, sources, &HashMap::new())
 }
 
+/// Source checked for `Vm::load_hosted_sources` only. There is no public
+/// constructor from a checked project or getter for the underlying Arc.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct HostedSources(Arc<CheckedProject>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HostedSources {
+    pub(crate) fn into_program(self) -> Arc<CheckedProject> {
+        self.0
+    }
+}
+
 /// Build in-memory source for an ordinary hosted VM, with opt-in support for
 /// direct flat POD `hot var` state. This is not an archive or native-AOT build.
 /// All other checker rules, including the requirements for typed tasks, apply.
@@ -357,7 +370,7 @@ pub fn build_sources(
 pub fn build_hosted_sources(
     entry_name: &str,
     sources: &[(String, String)],
-) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+) -> Result<HostedSources, Vec<Diagnostic>> {
     if !sources.iter().any(|(name, _)| normalize_name(name) == normalize_name(entry_name)) {
         return Err(vec![Diagnostic::error_plain("hosted source map is missing its entry")]);
     }
@@ -371,6 +384,7 @@ pub fn build_hosted_sources(
         },
         true,
     )
+    .map(HostedSources)
 }
 
 /// Like [`build_sources`], but package imports are resolved through an explicit

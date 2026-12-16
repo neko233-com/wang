@@ -502,6 +502,7 @@ struct PreparedGlobals {
 
 enum ReloadPolicy {
     Keep,
+    HostedSource,
     Source(Option<BTreeSet<String>>),
     Archive(Option<BTreeSet<String>>),
     EmbedArchive(Option<BTreeSet<String>>),
@@ -514,7 +515,7 @@ impl ReloadPolicy {
         installed: &'a Option<BTreeSet<String>>,
     ) -> Result<Option<&'a BTreeSet<String>>, Vec<Diagnostic>> {
         let (checked, origin) = match self {
-            Self::Keep => return Ok(installed.as_ref()),
+            Self::Keep | Self::HostedSource => return Ok(installed.as_ref()),
             Self::Source(next) => (next, "source watch"),
             Self::Archive(next) => (next, "archive watch"),
             Self::EmbedArchive(next) => (next, "checked Embed archive"),
@@ -1289,6 +1290,17 @@ impl<H: Host> Vm<H> {
         self.load_with_policy(project, preserve_hot, ReloadPolicy::Keep)
     }
 
+    /// Install or replace an explicitly checked Rust hosted-source generation.
+    /// Its authority is separate from ordinary, Embed and archive loading.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_hosted_sources(
+        &mut self,
+        source: crate::driver::HostedSources,
+        preserve_hot: bool,
+    ) -> Result<(), Vec<Diagnostic>> {
+        self.load_with_policy(source.into_program(), preserve_hot, ReloadPolicy::HostedSource)
+    }
+
     /// Install the first observed archive, pinning the image only after
     /// the ordinary cold installation succeeds.
     #[doc(hidden)]
@@ -1603,6 +1615,17 @@ impl<H: Host> Vm<H> {
             return Err(LoadFailure::Preflight(vec![Self::activation_unknown()]));
         }
         let protective_init = protected_sequence.is_some();
+        let hosted = matches!(&policy, ReloadPolicy::HostedSource);
+        if hosted != project.is_hosted_source_only()
+            || self.project.as_ref().is_some_and(|old| old.is_hosted_source_only() != hosted)
+            || (hosted && (archive_image.is_some() || protective_init || self.call_depth != 0
+                || self.publication_phase != PublicationPhase::Idle))
+        {
+            return Err(LoadFailure::Preflight(vec![Diagnostic::error_code(
+                None, Span::default(), "E_HOSTED_SOURCE_ADMISSION",
+                "hosted-source VM programs require an idle hosted-source owner and cannot be installed through ordinary or archive loading",
+            )]));
+        }
         #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if !protective_init && self.protected_sequence.is_some() {
             return Err(LoadFailure::Preflight(vec![Diagnostic::error_code(
@@ -1632,7 +1655,7 @@ impl<H: Host> Vm<H> {
             prepared.map_err(LoadFailure::Preflight)?;
 
         let old_policy = match policy {
-            ReloadPolicy::Keep => None,
+            ReloadPolicy::Keep | ReloadPolicy::HostedSource => None,
             ReloadPolicy::Source(next) | ReloadPolicy::Archive(next) | ReloadPolicy::EmbedArchive(next)
             | ReloadPolicy::HostedArchive(next)
                 => Some(std::mem::replace(&mut self.allowed_modules, next)),

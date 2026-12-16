@@ -7235,6 +7235,9 @@ fn build_bin_impl_symbols(
     origin: Option<&wang_core::driver::FreestandingWin64Source>,
     symbols: private_symbols::Policy,
 ) -> Result<NativeBuild, AotError> {
+    if build.program.is_hosted_source_only() {
+        return Err(AotError::unsupported("hosted VM source programs cannot be built natively"));
+    }
     if symbols.enabled() && (cache.is_some() || origin.is_some()) {
         return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
     }
@@ -7418,6 +7421,9 @@ pub fn build_selected_tests_with_runtime(
 fn build_selected_tests_impl(
     build: &Build, out_dir: &Path, filter: Option<&str>, runtime: Option<&NativeTestRuntime>,
 ) -> Result<PathBuf, AotError> {
+    if build.program.is_hosted_source_only() {
+        return Err(AotError::unsupported("hosted VM source programs cannot be built natively"));
+    }
     if build.program.uses_typed_tasks() { return Err(AotError::unsupported(typed_root::EXECUTOR)); }
     let entries = select_tests(&build.program, filter).map_err(AotError::config)?;
     if entries.is_empty() {

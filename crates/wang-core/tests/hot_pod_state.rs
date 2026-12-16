@@ -1,11 +1,14 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::sync::Arc;
 
 use wang_core::{
-    driver::{build_hosted_sources, build_sources},
-    BufferHost, CheckedProject, Value, Vm,
+    driver::{build_hosted_sources, build_sources, Build, HostedSources},
+    interp::LoadFailure,
+    wanglib, BufferHost, Value, Vm,
 };
 
-fn checked(source: &str) -> Arc<CheckedProject> {
+fn checked(source: &str) -> HostedSources {
     build_hosted_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()
 }
 
@@ -44,14 +47,43 @@ fn direct_flat_pod_hot_state_keeps_exact_bits_and_rejects_a_reordered_layout() {
     let first = checked(first);
     let next = checked(&next);
     let incompatible = checked(&incompatible);
-    assert_eq!(next.value_layout("m0::Position").unwrap().size, 8);
-    assert_eq!(incompatible.value_layout("m0::Position").unwrap().size, 8);
     let mut vm = Vm::new(BufferHost::new());
-    vm.load(first, false).unwrap();
+    vm.load_hosted_sources(first, false).unwrap();
+    assert_eq!(
+        vm.project()
+            .unwrap()
+            .value_layout("m0::Position")
+            .unwrap()
+            .size,
+        8
+    );
+    let escaped = vm.project().unwrap().clone();
+    assert!(escaped.is_hosted_source_only());
+    let mut outsider = Vm::new(BufferHost::new());
+    let denied = outsider.load(escaped.clone(), false).unwrap_err();
+    assert_eq!(denied[0].code.as_deref(), Some("E_HOSTED_SOURCE_ADMISSION"));
+    for denial in [
+        outsider.load_for_embedding(escaped.clone()).unwrap_err(),
+        outsider
+            .load_for_owned_archive(escaped.clone())
+            .unwrap_err(),
+    ] {
+        let LoadFailure::Preflight(diags) = denial else {
+            panic!("outside load reached initialization")
+        };
+        assert_eq!(diags[0].code.as_deref(), Some("E_HOSTED_SOURCE_ADMISSION"));
+    }
+    assert!(outsider.project().is_none() && outsider.globals().is_empty());
+    let artifact = Build::from_checked(escaped, ".".into(), "hosted-only", "1.0.0");
+    assert_eq!(
+        wanglib::encode_for(&artifact, "server").unwrap_err(),
+        "hosted VM source programs cannot be packed as archives"
+    );
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "first\n7\n31\n");
 
-    vm.load(next.clone(), true).unwrap();
+    vm.load_hosted_sources(next, true).unwrap();
+    let installed_next = vm.project().unwrap().clone();
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "next\n7\n31\n");
     let Value::Record(saved) = vm.globals()["m0::state"] else {
@@ -59,7 +91,7 @@ fn direct_flat_pod_hot_state_keeps_exact_bits_and_rejects_a_reordered_layout() {
     };
     assert_eq!(saved, [7, 31, 0, 0]);
 
-    let errors = vm.load(incompatible, true).unwrap_err();
+    let errors = vm.load_hosted_sources(incompatible, true).unwrap_err();
     assert!(
         errors.iter().any(|d| {
             d.code.as_deref() == Some("E_HOT_SCHEMA_INCOMPATIBLE")
@@ -69,7 +101,7 @@ fn direct_flat_pod_hot_state_keeps_exact_bits_and_rejects_a_reordered_layout() {
         "{errors:?}"
     );
     assert_eq!(vm.reload_count, 1);
-    assert!(Arc::ptr_eq(vm.project().unwrap(), &next));
+    assert!(Arc::ptr_eq(vm.project().unwrap(), &installed_next));
     assert!(matches!(vm.globals()["m0::state"], Value::Record(bits) if bits == saved));
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "next\n7\n31\n");

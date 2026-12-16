@@ -461,6 +461,8 @@ impl ArcTaskHandoffSite {
 
 #[derive(Clone, Debug)]
 pub struct CheckedProject {
+    // The profile travels with every Arc or cloned checked snapshot.
+    hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, CheckedTaskLeafSite>,
@@ -494,6 +496,11 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    /// Whether this check is authorized solely for the Rust hosted-source VM.
+    pub fn is_hosted_source_only(&self) -> bool {
+        self.hosted_source_only
+    }
+
     pub fn uses_typed_tasks(&self) -> bool {
         self.typed_task_sources.is_some()
     }
@@ -2072,6 +2079,7 @@ impl Checker {
             })
             .collect();
         CheckedProject {
+            hosted_source_only: self.profile == ExecutorProfile::HostedHotPod,
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
