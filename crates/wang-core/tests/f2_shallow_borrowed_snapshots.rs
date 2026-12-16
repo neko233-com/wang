@@ -156,3 +156,71 @@ fn owned(input: Owner) -> [memview] {
 "#;
     assert!(issues(source).is_empty());
 }
+
+
+const OWNED_SHELL_BORROWED_READ: &str = include_str!("../../../tests/fixtures/owned-shell-borrowed-read.wang");
+
+#[test]
+fn removing_stored_views_preserves_borrowed_return_and_write_provenance() {
+    for (parameter, setup) in [
+        ("view: memview", "let shell: [memview] = [view];"),
+        ("views: List<memview>", "let shell = views.Where(keep);"),
+    ] {
+        for operation in ["shell.Pop()", "shell.Remove(0)"] {
+            let source = format!(
+                "{KEEP_VIEW}\nfn leak({parameter}) -> memview {{ {setup} return {operation}; }}"
+            );
+            assert_eq!(issues(&source), [(E_BORROW_ESCAPE.to_owned(), operation.to_owned())]);
+            let source = format!(
+                "{KEEP_VIEW}\nfn leak({parameter}) -> any {{ {setup} let erased: any = {operation}; return erased; }}"
+            );
+            assert_eq!(issues(&source), [(E_BORROW_ESCAPE.to_owned(), "erased".to_owned())]);
+
+            let source = format!(
+                "{KEEP_VIEW}\nfn mutate({parameter}) {{ {setup} let alias = {operation}.Sub(0, 1); alias.Set(0, 7); }}"
+            );
+            // The extraction changes the owned shell; only the projected
+            // alias write is illegal, not the Pop/Remove call on the shell.
+            assert_eq!(issues(&source), [(E_BORROW_WRITE.to_owned(), "alias".to_owned())]);
+        }
+    }
+}
+
+#[test]
+fn writable_shell_removal_scalar_copies_and_user_methods_remain_allowed() {
+    use wang_core::{BufferHost, Vm};
+    let program = build_sources("main.wang", &[("main.wang".into(), OWNED_SHELL_BORROWED_READ.into())]).unwrap();
+    let errors = ownership::check(&program);
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(program, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "155\n65\n90\n");
+
+    let controls = r#"
+fn keep_positive(value: int32) -> bool { return value > 0; }
+fn scalar_pop(values: List<int32>) -> any {
+    let shell = values.Where(keep_positive);
+    return shell.Pop();
+}
+fn scalar_remove(values: [int32]) -> any {
+    let shell: [int32] = [values.Get(0)];
+    return shell.Remove(0);
+}
+fn owned_view() -> memview {
+    let source = b"x";
+    let shell = [source.View()];
+    return shell.Pop();
+}
+class Owner {
+    fn Pop() -> memview { return owned_view(); }
+    fn Remove(index: int32) -> memview { return owned_view(); }
+}
+fn user_methods(input: Owner) -> memview {
+    let selected = input.Pop();
+    selected.Set(0, 7);
+    return input.Remove(0);
+}
+"#;
+    assert!(issues(controls).is_empty());
+}

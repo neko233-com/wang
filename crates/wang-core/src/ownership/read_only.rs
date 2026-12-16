@@ -85,7 +85,9 @@ pub(super) fn origin(project: &CheckedProject, state: &State, expr: &Expr) -> Or
                     // any of its borrowed elements still projects the borrow.
                     Origin { here: false, contained: source(receiver).any() }
                 }
-                (Some(ty), name) if borrowed::first_retains_element(project, ty, name) => {
+                (Some(ty), name) if borrowed::first_retains_element(project, ty, name)
+                    || borrowed::sequence_removal_retains_element(project, ty, name) =>
+                {
                     source(receiver).projected()
                 }
                 (Some(Type::Bytes), "View") | (Some(Type::MemView), "Sub") => source(receiver),

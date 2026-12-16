@@ -59,6 +59,17 @@ pub(super) fn first_retains_element(project: &CheckedProject, receiver: &Type, n
     )
 }
 
+/// Removing a vector slot transfers its stored value, not the lifetime of
+/// data the value refers to. The writable shell need not itself be borrowed.
+pub(super) fn sequence_removal_retains_element(
+    project: &CheckedProject, receiver: &Type, name: &str,
+) -> bool {
+    matches!(name, "Pop" | "Remove") && matches!(
+        receiver,
+        Type::Array(element) | Type::List(element) if element_may_alias(project, element)
+    )
+}
+
 pub(super) fn retains_input(project: &CheckedProject, state: &State, expr: &Expr) -> bool {
     // Reading a scalar from a borrowed object is a copy, not an escaping
     // reference. Any/TypeParam can preserve provenance from a known root,
@@ -86,7 +97,8 @@ pub(super) fn retains_input(project: &CheckedProject, state: &State, expr: &Expr
             match (expression_type(project, base), name.as_str()) {
                 (Some(receiver), name)
                     if shallow_snapshot_retains_elements(project, receiver, name)
-                        || first_retains_element(project, receiver, name) =>
+                        || first_retains_element(project, receiver, name)
+                        || sequence_removal_retains_element(project, receiver, name) =>
                 {
                     carries(base)
                 }
