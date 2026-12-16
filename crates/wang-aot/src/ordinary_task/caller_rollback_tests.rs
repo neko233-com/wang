@@ -102,7 +102,10 @@ fn native_ordinary_task_rolls_back_only_before_worker_acceptance() {
         *only
     };
     let allocate = find(import(&compiler, "wang_task_ctx_new"));
-    let submit = find(import(&compiler, "wang_task_spawn"));
+    let owned_spawn = import(&compiler, "wang_task_spawn_owned_ctx");
+    let submit = find(owned_spawn);
+    assert!(compiler.runtime.imports.iter().find(|entry| entry.name == "wang_task_spawn")
+        .expect("bare context route remains available").bound.is_none(), "{body}");
     let raw = find(raw_free);
     let later = find(compiler.funcs["m0::later"].0);
     let ticket = result(&body, allocate);
@@ -181,9 +184,26 @@ fn native_ordinary_task_rolls_back_only_before_worker_acceptance() {
         }
     }
 
+    // Only the new ordinary admission has bound a worker creator so far.
+    // It still owes the conventional root drain, even if main discards the Task.
+    let mut root_tail = Function::with_name_signature(UserFuncName::user(0, 0),
+        compiler.module.make_signature());
+    let mut root_context = FunctionBuilderContext::new();
+    let mut tail = FunctionBuilder::new(&mut root_tail, &mut root_context);
+    let entry = tail.create_block();
+    tail.switch_to_block(entry);
+    compiler.drain_workers(&mut tail);
+    tail.ins().return_(&[]);
+    tail.seal_all_blocks();
+    tail.finalize(compiler.module.target_config());
+    let drain = import(&compiler, "wang_task_drain");
+    assert_eq!(root_tail.layout.block_insts(entry).filter(|&i| calls(&root_tail, i, drain)).count(),
+        1, "{root_tail}");
+
     let control = lower(&mut compiler, "scoped_control");
     let scoped_spawn = import(&compiler, "wang_task_spawn_scoped");
     let code: Vec<_> = control.layout.blocks().flat_map(|b| control.layout.block_insts(b)).collect();
     assert_eq!(code.iter().filter(|&&i| calls(&control, i, scoped_spawn)).count(), 1);
-    assert!(!code.iter().any(|&i| calls(&control, i, raw_free)), "{control}");
+    assert!(!code.iter().any(|&i| calls(&control, i, raw_free) || calls(&control, i, owned_spawn)),
+        "{control}");
 }
