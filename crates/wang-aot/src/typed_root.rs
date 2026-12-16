@@ -1,7 +1,10 @@
 //! Sealed, one-shot Win64 FS image. The ticket never has a Wang ABI or local.
 //! No generic Task lowering, object-cache hit, or hosted linker is legal here.
 use super::*;
-use wang_core::ir::{typed_task_leaf, CheckedTypedAwait, CheckedTypedLaunch, TypedTaskKind};
+use wang_core::ir::{
+    typed_task_leaf, CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch,
+    TypedTaskKind, TypedTaskValueLayout,
+};
 
 pub(super) const EXECUTOR: &str =
     "E_TYPED_TASK_EXECUTOR: expected fresh Win64 MSVC self-linked console source without plugins, pruning or cache";
@@ -63,6 +66,10 @@ impl Plan {
     }
 
     pub(super) fn checked(p: &CheckedProject) -> Result<Self, String> {
+        // The only production caller has already admitted the original
+        // FreestandingWin64Source Build and passes that Build's program
+        // borrow to this constructor and to the compiler. A handoff alone
+        // is not a source grant and cannot admit a cloned graph or an ABI.
         let key = p.main_key().ok_or(SHAPE)?;
         let main = p.functions.get(&key).ok_or(SHAPE)?;
         if !p.globals.is_empty() || main.key != key || main.module != p.entry
@@ -98,29 +105,28 @@ impl Plan {
         let [first, next, rest @ ..] = tail else { return Err(SHAPE.into()); };
         let Statement::Bind { name, init } = &first.op else { return Err(SHAPE.into()) };
         let Statement::Bind { name: result, init: observe } = &next.op else { return Err(SHAPE.into()) };
-        let launch = p.typed_task_launch(init).ok_or(SHAPE)?;
-        let wait = p.typed_task_await(observe).ok_or(SHAPE)?;
-        let ExprKind::Await(local) = &observe.kind else { return Err(STATE.into()) };
-        if launch.owner_entry != key || wait.owner_entry != key || launch.site != init.id
-            || wait.site != observe.id || wait.launch != launch.site || wait.task_use != local.id
-            || launch.result != TypedTaskKind::Int32 || wait.result != launch.result
-            || !matches!(&local.kind, ExprKind::Ident(id) if id == name) || result == name
+        let handoff = CheckedTypedHandoff::checked(p, main, init, observe).ok_or(SHAPE)?;
+        let launch = handoff.launch();
+        let wait = handoff.wait();
+        let value_layout = TypedTaskValueLayout { bytes: 4, alignment: 4 };
+        if !handoff.matches_generation(p) || handoff.capture_layout() != value_layout
+            || handoff.result_layout() != value_layout || launch.result != TypedTaskKind::Int32
         {
             return Err(STATE.into());
         }
-        let ExprKind::Call { args, .. } = &init.kind else { return Err(STATE.into()) };
-        let [target, capture] = args.as_slice() else { return Err(STATE.into()) };
+        // Preserve the native prior/return exclusion against every exact
+        // handoff expression, not just the result binding's spelling.
+        let capture = handoff.capture();
+        let ExprKind::Call { args, .. } = &init.kind else { return Err(STATE.into()); };
+        let [target, _] = args.as_slice() else { return Err(STATE.into()); };
         let ids = [launch.site, target.id, capture.id, wait.site, wait.task_use];
-        if ids.into_iter().collect::<HashSet<_>>().len() != ids.len() || capture.id != launch.capture {
-            return Err(STATE.into());
-        }
         let capture_ok = match prior {
             Some((local, init_id)) => !ids.contains(&init_id) && local != name && local != result
                 && local_i32(p, capture, local),
             None => int32_literal(p, capture),
         };
         if !capture_ok { return Err(SHAPE.into()); }
-        let worker = p.functions.get(&launch.worker).ok_or(STATE)?;
+        let worker = handoff.worker();
         if worker.key != launch.worker || worker.module != main.module || worker.key == key
             || worker.dll.is_some() || p.continuation(&worker.key).is_some()
             || !typed_task_leaf(p, worker, launch.result)
