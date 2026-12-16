@@ -50,18 +50,45 @@ internal static class Program
             WangValue.FreeStrInput(ref input);
         }
 
-        Status(engine.HotReload(v2), WangStatus.Ok, "hot reload v2");
-        Number(engine, "version", 2);
-        Number(engine, "bump", 12);
+        // Each call is serialized on this owner thread. An owned token is
+        // held across calls, never a borrowed pointer or a suspended SDK call.
+        var oldChild = RetainPayload(engine);
+        WangValueHandle newChild = default;
+        try
+        {
+            ExpectPayload(engine, oldChild, 117);
+            Status(engine.HotReload(provisional), WangStatus.Runtime, "reject provisional host callback");
+            Number(engine, "version", 1);
+            Number(engine, "current", 11);
+            ExpectPayload(engine, oldChild, 117);
+            if (calls != 0 || published != 0)
+                throw new InvalidOperationException($"Rejected candidate published to the .NET host: {calls} call(s), value {published}.");
+
+            Status(engine.HotReload(v2), WangStatus.Ok, "hot reload v2");
+            Number(engine, "version", 2);
+            Number(engine, "bump", 12);
+            newChild = RetainPayload(engine);
+            ExpectPayload(engine, newChild, 229);
+            ExpectPayload(engine, oldChild, 117);
+
+            var retired = oldChild;
+            Status(engine.Release(oldChild), WangStatus.Ok, "release retained v1 token");
+            oldChild = default;
+            Status(engine.GetIndex(retired, 0, out _), WangStatus.StaleHandle, "read released v1 token");
+            ExpectPayload(engine, newChild, 229);
+            Number(engine, "version", 2);
+            Status(engine.Release(newChild), WangStatus.Ok, "release retained v2 token");
+            newChild = default;
+        }
+        finally
+        {
+            if (newChild.Id != 0) _ = engine.Release(newChild);
+            if (oldChild.Id != 0) _ = engine.Release(oldChild);
+        }
 
         Status(engine.HotReload(incompatible), WangStatus.Runtime, "reject incompatible hot reload");
         Number(engine, "version", 2);
         Number(engine, "bump", 13);
-
-        Status(engine.HotReload(provisional), WangStatus.Runtime, "reject provisional host callback");
-        Number(engine, "version", 2);
-        if (calls != 0 || published != 0)
-            throw new InvalidOperationException($"Rejected candidate published to the .NET host: {calls} call(s), value {published}.");
         Number(engine, "bump", 14);
         Number(engine, "publish", 14);
         if (calls != 1 || published != 14)
@@ -71,7 +98,35 @@ internal static class Program
         Number(engine, "version", 2);
         Number(engine, "bump", 101);
 
-        Console.WriteLine("Wang .NET host: hot 11 -> 12, both rejected candidates kept v2 -> 14; callback 0 -> 1 (14) only after commit; cold reset -> 101");
+        Console.WriteLine("Wang .NET host: rollback kept v1 at 11; hot v2 12 -> 14; callback 0 -> 1 (14) only after commit; cold reset -> 101");
+        Console.WriteLine("WANG_DOTNET_HOT_RELOAD_RETAINED_TOKEN_OK");
+    }
+
+    private static WangValueHandle RetainPayload(WangEngineInstance engine)
+    {
+        Status(engine.Call(null, "payload", Array.Empty<WangValue>(), out var result), WangStatus.Ok, "create payload");
+        var outer = new WangValueHandle(engine.ResultHandle);
+        if (outer.Id == 0 || result.Kind != (int)WangValueKind.Array)
+            throw new InvalidOperationException("The payload did not publish an owned list handle.");
+
+        try
+        {
+            Status(engine.RetainIndex(outer, 0, out var child), WangStatus.Ok, "retain child payload");
+            if (child.Id == 0 || child.Id == outer.Id)
+                throw new InvalidOperationException("The retained child did not have an independent token.");
+            return child;
+        }
+        finally
+        {
+            Status(engine.Release(outer), WangStatus.Ok, "release parent payload");
+        }
+    }
+
+    private static void ExpectPayload(WangEngineInstance engine, WangValueHandle child, long expected)
+    {
+        Status(engine.GetIndex(child, 0, out var result), WangStatus.Ok, "read retained payload");
+        if (result.Kind != (int)WangValueKind.Int || result.AsInt != expected)
+            throw new InvalidOperationException($"Expected retained payload {expected}.");
     }
 
     private static void Status(WangStatus actual, WangStatus expected, string step)
