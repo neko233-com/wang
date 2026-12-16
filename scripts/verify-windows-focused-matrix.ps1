@@ -1,0 +1,399 @@
+#requires -Version 7.7
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Plan,
+    [Parameter(Mandatory)][string]$PlanSha256,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [ValidateRange(1, 4)][int]$Parallel = 4,
+    [switch]$Execute
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+
+function Need([bool]$Ok, [string]$Message) { if (!$Ok) { throw $Message } }
+function ExactKeys($Object, [string[]]$Keys, [string]$Label) {
+    Need ($Object -is [Collections.IDictionary] -and $Object.Count -eq $Keys.Count) "Wrong $Label fields"
+    foreach ($k in $Keys) { Need (@($Object.Keys) -ccontains $k) "Missing exact $Label field $k" }
+}
+function RecordValue($Object, [string]$Key) {
+    if ($Object -is [Collections.IDictionary] -and @($Object.Keys) -ccontains $Key) { return ,$Object[$Key] }
+    return $null
+}
+function IsHash($Value) { $Value -is [string] -and $Value -cmatch '\A[0-9A-F]{64}\z' }
+function IsName($Value) {
+    $Value -is [string] -and $Value.Length -le 360 -and $Value -cmatch '\A[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*\z'
+}
+function CheckMatrixPlan($Spec) {
+    ExactKeys $Spec @('schema','source','tree','compile_bank','compile_sha256','runtime_inputs','cases') 'plan'
+    Need ($Spec.schema -ceq 'wang-windows-focused-matrix/1' -and
+          $Spec.source -cmatch '\A[a-f0-9]{40}\z' -and $Spec.tree -cmatch '\A[a-f0-9]{40}\z' -and
+          $Spec.compile_bank -is [string] -and (IsHash $Spec.compile_sha256)) 'Wrong candidate or compile receipt pin'
+    Need ($Spec.runtime_inputs -is [Collections.IDictionary] -and $Spec.runtime_inputs.Count -le 64) 'Wrong runtime input owners'
+    foreach ($key in $Spec.runtime_inputs.Keys) {
+        Need ($key -is [string] -and (IsHash $Spec.runtime_inputs[$key])) 'Invalid runtime input pin'
+    }
+    Need ($Spec.cases -is [array] -and $Spec.cases.Count -in (1..24)) 'Need one to twenty-four selected cases'
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($c in $Spec.cases) {
+        ExactKeys $c @('id','role','mode','selection','names','budget_ms') 'case'
+        Need ($c.id -is [string] -and $c.id -cmatch '\A[a-z0-9][a-z0-9_-]{0,39}\z' -and
+              $c.id -notmatch '\A(?:aux|con|nul|prn|com[0-9]|lpt[0-9])\z' -and $ids.Add($c.id) -and
+              $c.role -is [string] -and $c.role -cmatch '\A[A-Za-z0-9_][A-Za-z0-9_-]{0,59}\z' -and
+              $c.role -cne 'wang' -and $c.selection -is [string] -and $c.names -is [array] -and $c.names.Count -in (1..8) -and
+              ($c.budget_ms -is [int] -or $c.budget_ms -is [long]) -and
+              $c.budget_ms -ge 10000 -and $c.budget_ms -le 45000) 'Invalid case identity, role or budget'
+        if ($c.mode -ceq 'exact') {
+            Need ($c.names.Count -eq 1 -and $c.names[0] -ceq $c.selection) 'Exact case must name one identical test'
+        } elseif ($c.mode -ceq 'subgroup') {
+            Need ($c.selection.Length -le 360 -and $c.selection -cmatch '\A[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*(?:::)?\z') 'Invalid subgroup prefix'
+        } else { throw 'Unsupported selector mode' }
+        foreach ($name in $c.names) {
+            Need ((IsName $name) -and $name.StartsWith($c.selection,[StringComparison]::Ordinal) -and
+                  $seen.Add($c.role + '|' + $name)) 'Invalid or repeated exact test name'
+        }
+    }
+}
+
+function ReadHeldJson($Held) {
+    $raw = $Held.Bytes
+    $o = [Text.Json.JsonDocumentOptions]::new()
+    $o.MaxDepth = 32
+    function Unique([Text.Json.JsonElement]$e) {
+        if ($e.ValueKind -eq [Text.Json.JsonValueKind]::Object) {
+            $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($p in $e.EnumerateObject()) {
+                Need ($names.Add($p.Name)) 'Duplicate or ambiguous JSON key'
+                Unique $p.Value
+            }
+        } elseif ($e.ValueKind -eq [Text.Json.JsonValueKind]::Array) {
+            foreach ($x in $e.EnumerateArray()) { Unique $x }
+        }
+    }
+    $text = $utf8.GetString($raw)
+    $json = [Text.Json.JsonDocument]::Parse($text, $o)
+    try { Unique $json.RootElement } finally { $json.Dispose() }
+    return ,(ConvertFrom-Json -InputObject $text -AsHashtable -Depth 32 -DateKind String)
+}
+
+function PlainDirectory([string]$Path) {
+    Need ([IO.Path]::IsPathFullyQualified($Path) -and $Path -ceq [IO.Path]::GetFullPath($Path) -and $Path -cmatch '^[A-Za-z]:\\') 'Need canonical fixed-volume directory'
+    $dir = Get-Item -LiteralPath $Path -Force
+    Need ($dir -is [IO.DirectoryInfo] -and [IO.DriveInfo]::new($dir.Root.FullName).DriveType -eq [IO.DriveType]::Fixed) 'Wrong directory role'
+    for ($at = $dir; $null -ne $at; $at = $at.Parent) {
+        Need (!(($at.Attributes -band [IO.FileAttributes]::ReparsePoint))) 'Directory or ancestor is a reparse point'
+    }
+}
+function NewDirectory([string]$Path) {
+    PlainDirectory ([IO.Path]::GetDirectoryName($Path))
+    Need (!(Test-Path -LiteralPath $Path)) "Fresh matrix scope already exists: $Path"
+    [void][IO.Directory]::CreateDirectory($Path)
+    PlainDirectory $Path
+}
+function NewBytes([string]$Path, [byte[]]$Bytes) {
+    $s = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
+    try { $s.Write($Bytes, 0, $Bytes.Length) } finally { $s.Dispose() }
+}
+function NewJson([string]$Path, $Value) {
+    NewBytes $Path ($utf8.GetBytes(($Value | ConvertTo-Json -Depth 20) + [char]10))
+}
+function HashBytes([byte[]]$Bytes) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)) }
+function AssertLibtest([byte[]]$Out, [byte[]]$Err, [string[]]$Names) {
+    Need ($Err.Length -eq 0) 'Expected exact empty libtest stderr'
+    $text = $utf8.GetString($Out).Replace(([string][char]13 + [char]10), [string][char]10)
+    Need (!$text.Contains([char]13)) 'Malformed libtest newline'
+    $lines = @($text.Split([char]10) | Where-Object { $_ -cne '' })
+    Need ($lines.Count -eq $Names.Count + 2 -and $lines[0] -ceq "running $($Names.Count) $(if($Names.Count -eq 1){'test'}else{'tests'})" -and
+          $lines[-1] -cmatch ("\Atest result: ok\. "+$Names.Count+" passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s\z")) 'Wrong exact libtest result count'
+    $actual = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($line in @($lines[1..$Names.Count])) {
+        $m = [regex]::Match($line, '\Atest (.+) \.\.\. ok\z')
+        Need ($m.Success -and $actual.Add($m.Groups[1].Value)) 'Missing or duplicate named libtest pass'
+    }
+    Need ($actual.SetEquals($Names)) 'Did not run the exact approved libtest names'
+}
+if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') { throw 'Windows x64 is required' }
+Import-Module (Join-Path $PSScriptRoot 'lib/windows-job-evidence.psm1')
+$held = [Collections.Generic.List[object]]::new()
+function PinFile([string]$Path, [string]$Sha, [switch]$ReadBytes) {
+    Need (IsHash $Sha) 'Missing exact physical artifact pin'
+    $file = Open-WangHeldFile -Path $Path -Sha256 $Sha -ReadBytes:$ReadBytes
+    $held.Add($file)
+    return $file
+}
+try {
+    $spec = ReadHeldJson (PinFile $Plan $PlanSha256 -ReadBytes)
+    CheckMatrixPlan $spec
+    PlainDirectory $spec.compile_bank
+    $compile = ReadHeldJson (PinFile (Join-Path $spec.compile_bank 'receipt.json') $spec.compile_sha256 -ReadBytes)
+    Need ($compile.schema -cmatch '\A(?:stock-)?w[0-9]+-[a-z0-9-]+-no-run/1\z' -and
+          $compile.source -ceq $spec.source -and $compile.tree -ceq $spec.tree -and
+          $compile.no_test_launched -eq $true -and $compile.no_program_started -eq $true) 'Wrong original compile custody'
+    $compileJob = ReadHeldJson (PinFile (Join-Path $spec.compile_bank 'build.job.json') $compile.job_sha256 -ReadBytes)
+    Need ($compileJob.before_execution -eq $true -and $compileJob.exit -eq 0 -and $compileJob.reaped -eq $true -and
+          $compileJob.stdout_eof -eq $true -and $compileJob.stderr_eof -eq $true -and $compileJob.active -eq 0 -and
+          $compileJob.pid -eq $compile.job.pid -and $compileJob.pid -gt 0 -and
+          !$compileJob.error -and !$compileJob.cleanup_error -and
+          $compileJob.failure_cleanup_forced -eq $false -and
+          ($compileJob.natural -eq $true -or ($compileJob.accepted_known_ancillary -eq $true -and $compileJob.ancillary_pid -gt 0)) -and
+          $compileJob.argv[0] -ceq 'test' -and $compileJob.argv -ccontains '--no-run') 'Unqualified physical compile Job'
+    Need ($compileJob.stdout -ceq $compile.cargo_stdout_sha256 -and $compileJob.stderr -ceq $compile.cargo_stderr_sha256) 'Original Cargo stream custody mismatch'
+    [void](PinFile (Join-Path $spec.compile_bank 'build.out') $compileJob.stdout)
+    [void](PinFile (Join-Path $spec.compile_bank 'build.err') $compileJob.stderr)
+    foreach ($p in $spec.runtime_inputs.Keys) { [void](PinFile $p $spec.runtime_inputs[$p]) }
+
+    $roles = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    foreach ($case in $spec.cases) {
+        $roster = RecordValue $compile.selectors $case.role
+        Need ($roster -is [array] -and $roster.Count -gt 0) 'No compile-pinned selector roster for role'
+        $admitted = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($name in $roster) { Need ((IsName $name) -and $admitted.Add($name)) 'Invalid compile selector roster' }
+        foreach ($name in $case.names) { Need ($admitted.Contains($name)) 'Selected case was not compile-pinned' }
+        if ($case.mode -ceq 'subgroup') {
+            $selected = @($roster | Where-Object { $_.StartsWith($case.selection, [StringComparison]::Ordinal) })
+            Need ($selected.Count -eq $case.names.Count) 'Subgroup does not bind the full approved exact-name roster'
+        }
+        if ($roles.ContainsKey($case.role)) { continue }
+
+        $r = RecordValue $compile.products $case.role
+        Need ($null -ne $r -and $r.test_profile -eq $true -and $r.role_kind -cin @('test','lib') -and
+              $null -eq (RecordValue $r 'stock_binding') -and $r.fresh -eq $false -and
+              $r.exe.unit -ceq $case.role -and $r.dependency.unit -ceq $case.role) 'Expected a newly measured ordinary libtest role'
+        $exe = PinFile (Join-Path $spec.compile_bank ($case.role + '.exe')) $r.exe.sha256
+        $dependency = PinFile (Join-Path $spec.compile_bank ($case.role + '.d')) $r.dependency.sha256
+        $event = ReadHeldJson (PinFile (Join-Path $spec.compile_bank ($case.role + '.artifact.json')) $r.artifact_sha256 -ReadBytes)
+        Need ($exe.Length -eq $r.exe.bytes -and $dependency.Length -eq $r.dependency.bytes -and
+              $event.reason -ceq 'compiler-artifact' -and $event.target.name -ceq $case.role -and
+              ($event.target.kind -join '|') -ceq $r.role_kind -and $event.profile.test -eq $true -and
+              $event.executable -ceq $r.exe.path -and $event.fresh -eq $false) 'Frozen actual role, direct dependency and event do not agree'
+        $roles.Add($case.role, [pscustomobject]@{Image=$exe; Dependency=$dependency; EventSha=$r.artifact_sha256})
+    }
+    if (!$Execute) {
+        "Focused matrix inputs passed for $($spec.source); no tests launched."
+        return
+    }
+
+    $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+    Need ($OutputDirectory -ine $spec.compile_bank -and !$OutputDirectory.StartsWith($spec.compile_bank+'\',[StringComparison]::OrdinalIgnoreCase) -and
+          !$spec.compile_bank.StartsWith($OutputDirectory+'\',[StringComparison]::OrdinalIgnoreCase)) 'Output and frozen compile bank must be disjoint'
+    $producer = Join-Path $PSScriptRoot 'verify-windows-resumable-tasks.ps1'
+    $tokens=$null; $parseErrors=$null
+    # Only these trusted tracked helper definitions; never the existing broad harness entry point.
+    $ast = [Management.Automation.Language.Parser]::ParseFile($producer, [ref]$tokens, [ref]$parseErrors)
+    Need (@($parseErrors).Count -eq 0 -and !('WangResumableJob' -as [type])) 'Wrong initial process helper state'
+    foreach ($name in 'Initialize-ResumableJob','Get-ResumableLaunchMode') {
+        $defs=@($ast.EndBlock.Statements | Where-Object {
+            $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name
+        })
+        Need ($defs.Count -eq 1) "Missing exact process helper $name"
+        . ([scriptblock]::Create($defs[0].Extent.Text))
+    }
+    Need ((Get-ResumableLaunchMode) -ceq 'BeforeExecution') 'BeforeExecution capability required'
+    Initialize-ResumableJob
+    NewDirectory $OutputDirectory
+    $rootClock = [Diagnostics.Stopwatch]::StartNew()
+    $results = [Collections.Generic.List[object]]::new()
+    $waves = [Collections.Generic.List[object]]::new()
+    $scope = [Collections.Generic.List[object]]::new()
+    $fatal = $null
+
+    function UtcNow { [DateTime]::UtcNow.ToString('o',[Globalization.CultureInfo]::InvariantCulture) }
+    function PrepareCase($Case) {
+        $dir = Join-Path $OutputDirectory ('case-' + $Case.id)
+        NewDirectory $dir
+        $local = Join-Path $dir 'private'; NewDirectory $local
+        $role = $roles[$Case.role]
+        $argv = @('--exact','--test-threads=1','--format','pretty') + @($Case.names)
+        $si = [Diagnostics.ProcessStartInfo]::new($role.Image.Path)
+        $si.WorkingDirectory=$local; $si.UseShellExecute=$false; $si.CreateNoWindow=$true; $si.StartSuspended=$true
+        if ($si.PSObject.Properties['KillOnParentExit']) { $si.KillOnParentExit=$true }
+        $si.RedirectStandardInput=$true; $si.RedirectStandardOutput=$true; $si.RedirectStandardError=$true
+        foreach ($arg in $argv) { $si.ArgumentList.Add($arg) }
+        $si.Environment.Clear()
+        $win=[Environment]::GetFolderPath('Windows')
+        $si.Environment['SYSTEMROOT']=$win; $si.Environment['WINDIR']=$win
+        $si.Environment['SYSTEMDRIVE']=[IO.Path]::GetPathRoot($win).TrimEnd('\')
+        $si.Environment['PATH']=''
+        foreach ($key in @('TEMP','TMP','HOME','USERPROFILE','LOCALAPPDATA','APPDATA')) { $si.Environment[$key]=$local }
+        return [pscustomobject]@{
+            Spec=$Case; Dir=$dir; Role=$role; SI=$si; Argv=$argv; Job=$null; Process=$null; BeforeExecution=$false
+            Birth=$null; Out=$null; Err=$null; OutTask=$null; ErrTask=$null; ResumeRequested=$null; Resume=$null
+            ResumeMs=$null; Deadline=$null; ActiveAtExit=$null; StopMs=$null; StopError=$null; Failure=$null; Finished=$false
+        }
+    }
+
+    function EnrollCase($c) {
+        $c.Job=[WangResumableJob]::new()
+        Need ($c.Job.Active -eq 0) 'Job must be empty before enrollment'
+        $c.Process=$c.Job.Start($c.SI)
+        $c.Birth=$c.Process.StartTime.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+        Need ($c.Job.Contains($c.Process) -and $c.Job.Active -eq 1 -and
+              [WangResumableJob]::Image($c.Process.SafeHandle) -ieq $c.Role.Image.Path) 'Suspended root not in the exact held role Job'
+        $c.BeforeExecution=$true
+        $c.Process.StandardInput.Close()
+        $c.Out=[WangEvidencePipe]::new($c.Process.StandardOutput.BaseStream)
+        $c.Err=[WangEvidencePipe]::new($c.Process.StandardError.BaseStream)
+        $c.OutTask=$c.Out.CopyToAsync([IO.Stream]::Null)
+        $c.ErrTask=$c.Err.CopyToAsync([IO.Stream]::Null)
+        NewJson (Join-Path $c.Dir 'enrolled.json') ([ordered]@{
+            pid=$c.Process.Id; birth_utc=$c.Birth; image_sha256=$c.Role.Image.Sha256; before_execution=$true
+            active=1; both_pumps_started=$true; argv=$c.Argv
+        })
+    }
+
+    function RequestCaseStop($c, [string]$Reason) {
+        if (!$c.Failure) { $c.Failure=$Reason }
+        if ($null -eq $c.StopMs) {
+            $c.StopMs=$rootClock.ElapsedMilliseconds
+            try { if ($c.Job -and $c.Job.Active -ne 0) { $c.Job.RequestStop() } }
+            catch { $c.StopError=$_.Exception.Message }
+        }
+    }
+    function FinishCase($c) {
+        $pidValue=$null; $exit=$null; $osExit=$null; $active=$null; $reaped=$false; $forced=$null -ne $c.StopMs
+        $outBytes=$null; $errBytes=$null
+        try {
+            if ($c.Job) { $active=$c.Job.Active }
+            if ($c.Process) {
+                $pidValue=$c.Process.Id
+                if ($c.Process.HasExited -and $c.Process.WaitForExit(0)) {
+                    $reaped=$true; $exit=$c.Process.ExitCode
+                    $osExit=$c.Process.ExitTime.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+                }
+            }
+            if ($c.OutTask -and $c.OutTask.IsCompleted) { $outBytes=$c.Out.ObservedBytes() }
+            if ($c.ErrTask -and $c.ErrTask.IsCompleted) { $errBytes=$c.Err.ObservedBytes() }
+            $outEOF=$null -ne $c.Out -and $null -ne $c.OutTask -and $c.Out.Eof -and $c.OutTask.IsCompletedSuccessfully
+            $errEOF=$null -ne $c.Err -and $null -ne $c.ErrTask -and $c.Err.Eof -and $c.ErrTask.IsCompletedSuccessfully
+            $natural=$c.BeforeExecution -and $null -ne $c.Resume -and !$forced -and $reaped -and
+                     $outEOF -and $errEOF -and $active -eq 0 -and !$c.StopError
+            $outSHA=$null; $errSHA=$null; $job=$null
+            if ($null -ne $outBytes) { NewBytes (Join-Path $c.Dir 'stdout.raw') $outBytes; $outSHA=HashBytes $outBytes }
+            if ($null -ne $errBytes) { NewBytes (Join-Path $c.Dir 'stderr.raw') $errBytes; $errSHA=HashBytes $errBytes }
+            if ($natural) {
+                $job=[ordered]@{
+                    schema='wang-windows-job-evidence/1'; stage=$c.Spec.id; pid=$pidValue; created_utc=$c.Birth
+                    image_sha256=$c.Role.Image.Sha256; before_execution=$true; exit=$exit; reaped=$true
+                    stdout_eof=$true; stderr_eof=$true; stdout_sha256=$outSHA; stderr_sha256=$errSHA
+                    active_at_exit=$c.ActiveAtExit; active_before_cleanup=0; active_final=0; forced=$false; held_helper=$null
+                }
+                $typed = Read-WangJobEvidence -Bytes ($utf8.GetBytes(($job | ConvertTo-Json -Compress))) -ExpectedStage $c.Spec.id -ExpectedImageSha256 $c.Role.Image.Sha256 -ExpectedExit $exit
+                Need ($typed.Classification -ceq 'Natural') 'Wrong app custody class'
+            }
+            if (!$c.Failure) {
+                try {
+                    Need ($natural -and $exit -eq 0) 'App failed or Job/EOF did not retire naturally'
+                    AssertLibtest $outBytes $errBytes $c.Spec.names
+                } catch { $c.Failure=$_.Exception.Message }
+            }
+            $row=[ordered]@{
+                id=$c.Spec.id; role=$c.Spec.role; selector_mode=$c.Spec.mode; selector=$c.Spec.selection; expected_names=$c.Spec.names
+                executable_sha256=$c.Role.Image.Sha256; direct_dependency_sha256=$c.Role.Dependency.Sha256; artifact_event_sha256=$c.Role.EventSha
+                argv=$c.Argv; pid=$pidValue; born_utc=$c.Birth; before_execution=$c.BeforeExecution; resume_requested_utc=$c.ResumeRequested
+                resumed_utc=$c.Resume; resumed_elapsed_ms=$c.ResumeMs; actual_exit_utc=$osExit; actual_exit=$exit
+                budget_ms=$c.Spec.budget_ms; observed_elapsed_ms=$rootClock.ElapsedMilliseconds; stdout_eof=$outEOF; stderr_eof=$errEOF
+                stdout_sha256=$outSHA; stderr_sha256=$errSHA; reaped=$reaped; active=$active; forced=$forced; natural=$natural
+                stop_error=$c.StopError; failure=$c.Failure; passed=$natural -and !$c.Failure; job=$job
+            }
+            NewJson (Join-Path $c.Dir 'receipt.json') $row
+            $results.Add($row)
+        } finally {
+            $c.Finished=$true
+            if ($c.Job) { $c.Job.Dispose() }
+            if ($c.Process) { $c.Process.Dispose() }
+            if ($c.Out) { $c.Out.Dispose() }
+            if ($c.Err) { $c.Err.Dispose() }
+        }
+    }
+
+    function PeakObservedRoots($Wave) {
+        # If the same original roots are alive in both passes there was a shared
+        # interval between those passes. Do not count suspended roots or infer
+        # descendants from cumulative Job accounting.
+        $first=@($Wave | Where-Object { !$_.Finished -and $null -ne $_.Resume -and !$_.Process.HasExited })
+        return @($first | Where-Object { !$_.Process.HasExited }).Count
+    }
+
+    try {
+        for ($offset=0; $offset -lt $spec.cases.Count; $offset+=$Parallel) {
+            $limit=[Math]::Min($offset+$Parallel,$spec.cases.Count)
+            $wave=[Collections.Generic.List[object]]::new()
+            for ($n=$offset; $n -lt $limit; $n++) {
+                $case = PrepareCase $spec.cases[$n]
+                $wave.Add($case)
+                $scope.Add($case)
+            }
+            $preparing = $true; $peak = 0
+            $startBatch = $rootClock.ElapsedMilliseconds
+            try {
+                foreach ($c in $wave) { EnrollCase $c }
+                $preparing = $false
+                # Shared start barrier: no test has been resumed until all Jobs
+                # in this wave are enrolled and draining both physical streams.
+                foreach ($c in $wave) {
+                    Need ($rootClock.ElapsedMilliseconds -lt ($startBatch + $c.Spec.budget_ms)) 'Admission already consumed case deadline'
+                }
+                foreach ($c in $wave) {
+                    $c.Deadline=$startBatch+$c.Spec.budget_ms
+                    $c.ResumeRequested=UtcNow
+                    $c.Process.SafeHandle.Resume()
+                    $c.Resume=UtcNow
+                    $c.ResumeMs=$rootClock.ElapsedMilliseconds
+                }
+            } catch {
+                $fatal=$_.Exception.Message
+                foreach ($c in $wave) { RequestCaseStop $c $(if($preparing){'Wave failed before shared resume'}else{'Wave resume failed'}) }
+            }
+
+            while (@($wave | Where-Object { !$_.Finished }).Count) {
+                $peak = [Math]::Max($peak,(PeakObservedRoots $wave))
+                foreach ($c in $wave) {
+                    if ($c.Finished) { continue }
+                    if (!$c.Process) { FinishCase $c; continue }
+                    $now=$rootClock.ElapsedMilliseconds
+                    if ($c.Process.HasExited -and $null -eq $c.ActiveAtExit) { $c.ActiveAtExit=$c.Job.Active }
+                    if ($null -eq $c.StopMs) {
+                        if ($now -ge $c.Deadline) { RequestCaseStop $c 'Case exceeded its absolute deadline' }
+                        elseif ($c.OutTask.IsFaulted -or $c.ErrTask.IsFaulted) {
+                            RequestCaseStop $c 'Bounded raw stream pump failed or exceeded 64 KiB'
+                        }
+                    }
+                    $settled=$c.Process.HasExited -and (!$c.OutTask -or $c.OutTask.IsCompleted) -and
+                             (!$c.ErrTask -or $c.ErrTask.IsCompleted) -and $c.Job.Active -eq 0
+                    if ($settled) { FinishCase $c }
+                    elseif ($null -ne $c.StopMs -and $now-$c.StopMs -ge 3000) {
+                        $fatal='Owned cleanup did not settle inside its bound; do not start another wave'
+                        if (!$c.StopError) { $c.StopError=$fatal }
+                        FinishCase $c
+                    }
+                }
+                if (@($wave | Where-Object { !$_.Finished }).Count) { [Threading.Thread]::Sleep(5) }
+            }
+            $waves.Add([ordered]@{start_elapsed_ms=$startBatch; cases=@($wave | ForEach-Object {$_.Spec.id})
+                peak_simultaneously_live_resumed_roots_observed=$peak})
+            if ($fatal) { break }
+        }
+    } catch { $fatal=$_.Exception.Message }
+    finally {
+        # An unexpected controller failure stops only its own unfinished jobs.
+        # It must not replay any previously resumed case.
+        foreach ($c in $scope) {
+            if ($c.Finished) { continue }
+            RequestCaseStop $c 'Controller stopped before acceptance'
+            try { if ($c.Job) { $c.Job.Stop(3000) } } catch { $c.StopError=$_.Exception.Message }
+            try { FinishCase $c } catch { if (!$fatal) { $fatal=$_.Exception.Message } }
+        }
+    }
+    $failed=@($results | Where-Object { !$_.passed })
+    NewJson (Join-Path $OutputDirectory 'matrix.json') ([ordered]@{
+        schema='wang-windows-focused-results/1'; source=$spec.source; tree=$spec.tree; plan_sha256=$PlanSha256
+        compile_sha256=$spec.compile_sha256; compile_job_sha256=$compile.job_sha256; planned=$spec.cases.Count
+        max_parallel=$Parallel; waves=@($waves | ForEach-Object {$_}); results=@($results | ForEach-Object {$_}); fatal=$fatal
+        no_compiler_started_by_controller=$true; no_implicit_test_discovery=$true
+    })
+    Need (!$fatal -and $failed.Count -eq 0 -and $results.Count -eq $spec.cases.Count) 'Focused matrix did not pass every approved case; receipts preserved'
+    "Focused matrix passed $($results.Count) exact cases."
+} finally {
+    foreach ($h in $held) { $h.Stream.Dispose() }
+}

@@ -106,9 +106,11 @@ public sealed class WangResumableJob : IDisposable {
             return info.Active;
         }
     }
+    public void RequestStop() {
+        if (Active != 0 && !TerminateJobObject(job, 1)) throw new Win32Exception();
+    }
     public void Stop(int milliseconds) {
-        if (Active == 0) return;
-        if (!TerminateJobObject(job, 1)) throw new Win32Exception();
+        RequestStop();
         var timer = Stopwatch.StartNew();
         while (Active != 0) {
             if (timer.ElapsedMilliseconds >= milliseconds) throw new TimeoutException("Resumable process tree did not exit.");
@@ -137,6 +139,8 @@ public sealed class WangEvidencePipe : Stream {
         return count;
     }
     int ObserveMemory(ReadOnlyMemory<byte> buffer, int count) => Observe(buffer.Span, count);
+    // Read only after the one pipe consumer has stopped.
+    public byte[] ObservedBytes() { return raw.ToArray(); }
     public byte[] Snapshot() {
         if (!Eof) throw new IOException("Evidence pipe did not actually reach EOF.");
         return raw.ToArray();
