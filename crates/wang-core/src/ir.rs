@@ -126,7 +126,9 @@ pub enum SimdOp {
     AddFloat32,
     MulFloat32,
     AddFloat32Canonical,
+    SubFloat32Canonical,
     MulFloat32Canonical,
+    DivFloat32Canonical,
     Float32x4ToRawBits,
     Float32x4FromRawBits,
     PermuteInt32(SimdLanePermutation),
@@ -258,7 +260,9 @@ impl SimdOp {
             Self::AddFloat32 => "Simd.AddFloat32",
             Self::MulFloat32 => "Simd.MulFloat32",
             Self::AddFloat32Canonical => "Simd.AddFloat32Canonical",
+            Self::SubFloat32Canonical => "Simd.SubFloat32Canonical",
             Self::MulFloat32Canonical => "Simd.MulFloat32Canonical",
+            Self::DivFloat32Canonical => "Simd.DivFloat32Canonical",
             Self::Float32x4ToRawBits => "Simd.Float32x4ToRawBits",
             Self::Float32x4FromRawBits => "Simd.Float32x4FromRawBits",
             Self::PermuteInt32(_) => "Simd.PermuteInt32",
@@ -307,7 +311,9 @@ impl SimdOp {
             Self::AddFloat32 => "simd.add_f32",
             Self::MulFloat32 => "simd.mul_f32",
             Self::AddFloat32Canonical => "simd.add_f32_canonical",
+            Self::SubFloat32Canonical => "simd.sub_f32_canonical",
             Self::MulFloat32Canonical => "simd.mul_f32_canonical",
+            Self::DivFloat32Canonical => "simd.div_f32_canonical",
             Self::Float32x4ToRawBits => "simd.f32x4_to_raw_bits",
             Self::Float32x4FromRawBits => "simd.f32x4_from_raw_bits",
             Self::PermuteInt32(_) => "simd.permute_i32",
@@ -398,7 +404,11 @@ impl SimdOp {
     }
 
     pub const fn canonical_float32_arithmetic(self) -> bool {
-        matches!(self, Self::AddFloat32Canonical | Self::MulFloat32Canonical)
+        matches!(
+            self,
+            Self::AddFloat32Canonical | Self::SubFloat32Canonical
+                | Self::MulFloat32Canonical | Self::DivFloat32Canonical
+        )
     }
 
     pub const fn float32x4_raw_transport(self) -> bool {
@@ -453,7 +463,8 @@ impl SimdOp {
             Self::Int32x4 => (CONSTRUCT, V),
             Self::Float32x4 => (FLOAT_CONSTRUCT, VF),
             Self::AddFloat32 | Self::MulFloat32
-            | Self::AddFloat32Canonical | Self::MulFloat32Canonical => (FLOAT_BINARY, VF),
+            | Self::AddFloat32Canonical | Self::SubFloat32Canonical
+            | Self::MulFloat32Canonical | Self::DivFloat32Canonical => (FLOAT_BINARY, VF),
             Self::Float32x4ToRawBits => (FLOAT_VECTOR, V),
             Self::Float32x4FromRawBits => (INT_VECTOR, VF),
             Self::PermuteInt32(_) => (PERMUTE_INT, V),
@@ -494,7 +505,9 @@ impl SimdOp {
             Self::AddFloat32,
             Self::MulFloat32,
             Self::AddFloat32Canonical,
+            Self::SubFloat32Canonical,
             Self::MulFloat32Canonical,
+            Self::DivFloat32Canonical,
             Self::Float32x4ToRawBits,
             Self::Float32x4FromRawBits,
             Self::PermuteInt32(SimdLanePermutation::IDENTITY),

@@ -2175,15 +2175,20 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
             });
             Ok(Value::Float32x4(Float32x4(lanes)))
         }
-        (SimdOp::AddFloat32Canonical, [Value::Float32x4(a), Value::Float32x4(b)]) => {
+        (
+            SimdOp::AddFloat32Canonical | SimdOp::SubFloat32Canonical
+            | SimdOp::MulFloat32Canonical | SimdOp::DivFloat32Canonical,
+            [Value::Float32x4(a), Value::Float32x4(b)],
+        ) => {
             let lanes = std::array::from_fn(|i| {
-                f32::from_bits(canonical_f32_bits((a.0[i] + b.0[i]).to_bits()))
-            });
-            Ok(Value::Float32x4(Float32x4(lanes)))
-        }
-        (SimdOp::MulFloat32Canonical, [Value::Float32x4(a), Value::Float32x4(b)]) => {
-            let lanes = std::array::from_fn(|i| {
-                f32::from_bits(canonical_f32_bits((a.0[i] * b.0[i]).to_bits()))
+                let result = match op {
+                    SimdOp::AddFloat32Canonical => a.0[i] + b.0[i],
+                    SimdOp::SubFloat32Canonical => a.0[i] - b.0[i],
+                    SimdOp::MulFloat32Canonical => a.0[i] * b.0[i],
+                    SimdOp::DivFloat32Canonical => a.0[i] / b.0[i],
+                    _ => unreachable!(),
+                };
+                f32::from_bits(canonical_f32_bits(result.to_bits()))
             });
             Ok(Value::Float32x4(Float32x4(lanes)))
         }
