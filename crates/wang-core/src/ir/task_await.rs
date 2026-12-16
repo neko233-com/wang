@@ -69,7 +69,7 @@ pub(crate) struct OrdinaryAwaitBridge {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 impl OrdinaryAwaitBridge {
-    fn seal(expr: &Expr, types: &[Type], resolutions: &[Res]) -> Option<Self> {
+    pub(crate) fn seal(expr: &Expr, types: &[Type], resolutions: &[Res]) -> Option<Self> {
         let Res::Compute { op } = resolutions.get(expr.id as usize)? else { return None };
         let super::Inputs::AwaitSync(inner) = op.bind(expr).ok()? else { return None };
         let call = Call::lower(inner, resolutions.get(inner.id as usize)?)?;

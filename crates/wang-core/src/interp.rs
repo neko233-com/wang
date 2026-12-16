@@ -543,6 +543,10 @@ type AwaitCallFrame = ();
 struct CallerAwaitRoots<'a> {
     scopes: &'a [HashMap<String, Value>],
     evaluated: &'a [Value],
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    previous: Option<&'a CallerAwaitRoots<'a>>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    cursor: await_bridge::BridgeCursor<'a>,
 }
 
 /// A resumed VM must never mistake a spent or missing delivery for an
@@ -2347,10 +2351,12 @@ impl<H: Host> Vm<H> {
                     return Ok(Flow::Normal);
                 }
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-                let value = if let Some(frame) = instruction.ordinary_await
+                let value = if let Some(caller) = caller {
+                    self.eval_inherited_await(module, scopes, init, caller)?
+                } else if let Some(frame) = instruction.ordinary_await
                     .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
                 {
-                    self.wait_checked_frame(module, scopes, init, frame, &[], caller, None)?
+                    self.wait_checked_frame(module, scopes, init, frame, &[], None, None)?
                 } else if let Some(frame) = instruction.ordinary_await_call
                     .filter(|_| matches!(self.await_delivery, AwaitDelivery::Ordinary))
                 {
