@@ -12,6 +12,10 @@ use std::{
 
 const MAX_PENDING: usize = 256;
 
+// Staged private adapter; no typed source/backend route admits deadlines yet.
+#[allow(dead_code)]
+pub(crate) mod owned;
+
 pub(crate) trait DeadlineTicket: Send + 'static {
     type Retirement: Send + 'static;
 
@@ -56,7 +60,16 @@ impl<T, K: Copy + Ord> Deadlines<T, K> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Admission {
+    Ordinary,
+    OwnedUnused,
+    OwnedUsed,
+    OwnedSealed,
+}
+
 struct State<T> {
+    admission: Admission,
     deadlines: Deadlines<T>,
     running: bool,
     thread: Option<thread::JoinHandle<()>>,
@@ -64,6 +77,11 @@ struct State<T> {
     sleeping_on: Option<Instant>,
     #[cfg(test)]
     retirement_fence: Option<RetirementFence>,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    owned_idle_exit: Option<(
+        std::sync::mpsc::Sender<thread::ThreadId>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
     // A reactor may own a ticket after it is unlinked and before publishing
     // terminal outcome. It still counts against the service admission cap.
     active: usize,
@@ -90,8 +108,13 @@ struct RetirementFence {
 
 impl<T: DeadlineTicket> TimerQueue<T> {
     pub(crate) fn new() -> Arc<Self> {
+        Self::new_with_admission(Admission::Ordinary)
+    }
+
+    fn new_with_admission(admission: Admission) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State {
+                admission,
                 deadlines: Deadlines { queue: Vec::new() },
                 running: false,
                 thread: None,
@@ -99,6 +122,8 @@ impl<T: DeadlineTicket> TimerQueue<T> {
                 sleeping_on: None,
                 #[cfg(test)]
                 retirement_fence: None,
+                #[cfg(all(test, windows, target_arch = "x86_64"))]
+                owned_idle_exit: None,
                 active: 0,
             }),
             changed: Condvar::new(),
@@ -112,7 +137,23 @@ impl<T: DeadlineTicket> TimerQueue<T> {
         at: Instant,
         ticket: T,
     ) -> Result<(), (T, DeadlineFailure)> {
-        let mut state = self.state.lock().expect("deadline queue poisoned");
+        let state = self.state.lock().expect("deadline queue poisoned");
+        self.register_locked(state, at, ticket)
+    }
+
+    fn register_locked(
+        self: &Arc<Self>,
+        mut state: std::sync::MutexGuard<'_, State<T>>,
+        at: Instant,
+        ticket: T,
+    ) -> Result<(), (T, DeadlineFailure)> {
+        match state.admission {
+            Admission::Ordinary => {}
+            Admission::OwnedUnused if !state.running && state.thread.is_none() => {
+                state.admission = Admission::OwnedUsed;
+            }
+            _ => return Err((ticket, DeadlineFailure::ServiceUnavailable)),
+        }
         if state.active == MAX_PENDING {
             return Err((ticket, DeadlineFailure::Capacity));
         }
@@ -222,6 +263,13 @@ impl<T: DeadlineTicket> TimerQueue<T> {
                 debug_assert_eq!(state.active, 0);
                 state.running = false;
                 self.changed.notify_all();
+                #[cfg(all(test, windows, target_arch = "x86_64"))]
+                if let Some((idle, release)) = state.owned_idle_exit.take() {
+                    drop(state);
+                    if idle.send(thread::current().id()).is_ok() {
+                        let _ = release.recv_timeout(std::time::Duration::from_secs(5));
+                    }
+                }
                 return;
             };
             // Idle waiters share this Condvar. Register/cancel notifies all
