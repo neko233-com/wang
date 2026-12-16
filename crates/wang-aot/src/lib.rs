@@ -76,6 +76,7 @@ pub use typed_deadline_production_stage::{stage_win64_stock_deadline, StagedWin6
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
+mod set_equality;
 mod package_pruning;
 mod packed_local;
 mod packed_list;
@@ -6074,6 +6075,9 @@ impl<'a> AotCompiler<'a> {
             .map_err(|err| format!("AOT {err}"))?
         {
             return self.sequence_equality(builder, state, lhs, rhs, plan);
+        }
+        if let Some(plan) = wang_core::ir::set_equality::SetEqualityPlan::lower(op, lhs_ty, rhs_ty)? {
+            return self.set_equality(builder, lhs, rhs, plan);
         }
         if self.is_value_type(lhs_ty) || self.is_value_type(rhs_ty) {
             return Err("AOT does not support binary operators on value structs".into());
