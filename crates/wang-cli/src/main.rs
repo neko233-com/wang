@@ -941,7 +941,7 @@ fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str, provenance: bool
     if provenance {
         return wang_core::wanglib::provenance::pack(&project, out, target.tag()).map(|_| ());
     }
-    with_lifecycle(&project, || {
+    with_lifecycle(&project, None, || {
         if target == wang_core::wanglib::ArchiveTarget::Server {
             // A pre-build hook may have changed the project manifest.
             let active = Project::discover(path)?;
@@ -1607,7 +1607,7 @@ fn cmd_build_bin(
     }
     let cache = if incremental { wang_aot::NativeObjectCache::open_current() } else { None };
     let project = Project::discover(path)?;
-    with_lifecycle(&project, || {
+    with_lifecycle(&project, module_profile, || {
         cmd_build_bin_inner(
             path,
             out,
@@ -1816,7 +1816,7 @@ fn cmd_build_one(
 ) -> Result<(), String> {
     let project = Project::discover(path)?;
     validate_profile(&project, module_profile)?;
-    with_lifecycle(&project, || {
+    with_lifecycle(&project, module_profile, || {
         cmd_build_inner(path, target, out, mode, plugins, module_profile)
     })
 }
@@ -1945,7 +1945,7 @@ fn cmd_test(
             }
         };
         match Project::discover(root) {
-            Ok(project) => with_lifecycle(&project, runner),
+            Ok(project) => with_lifecycle(&project, None, runner),
             Err(_) => runner(),
         }
     };
@@ -2020,22 +2020,53 @@ fn visit_workspace_members<E>(
     failed
 }
 
-/// Execute one declared `[build]` hook script through the interpreter. A
-/// non-zero main return or a runtime error aborts the surrounding operation.
-fn run_hook(project: &Project, phase: &str, rel: &str) -> Result<(), String> {
-    let script = project.root.join(rel);
-    if !script.exists() {
-        return Err(format!(
-            "build hook `{phase}`: script not found: {}",
-            script.display()
-        ));
+fn hook_project(project: &Project, rel: &str) -> Result<Project, String> {
+    use std::path::Component;
+
+    let path = Path::new(rel);
+    if !path.components().any(|part| matches!(part, Component::Normal(_)))
+        || path.components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Err("script must be a package-relative file".into());
     }
-    let build = match compile(&script) {
-        Ok(build) => build,
-        Err(()) => return Err(format!("build hook `{phase}` failed to compile: {rel}")),
-    };
+    let root = project.root.canonicalize().map_err(|error| format!("cannot resolve package root: {error}"))?;
+    let candidate = root.join(path);
+    let entry = candidate.canonicalize()
+        .map_err(|error| format!("cannot resolve script {}: {error}", candidate.display()))?;
+    if !entry.starts_with(&root) || !entry.is_file() {
+        return Err("script must be a file inside the invoking package".into());
+    }
+    // Both lexical and resolved locations must belong to this package. In
+    // particular, never rediscover a nested package's different module policy.
+    for location in [&candidate, &entry] {
+        let parent = location.parent().ok_or("script has no package directory")?;
+        for dir in parent.ancestors().take_while(|dir| *dir != root.as_path()) {
+            match std::fs::symlink_metadata(dir.join("wang.toml")) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(_) => return Err("script belongs to a nested package".into()),
+                Err(error) => return Err(format!("cannot verify script package: {error}")),
+            }
+        }
+    }
+    let mut hook = project.clone();
+    hook.root = root;
+    hook.entry = entry;
+    hook.single_file = true;
+    Ok(hook)
+}
+
+/// Execute the hook as an entry of the invoking package, under the same
+/// selected module policy as its operation and with the policy installed in
+/// the VM before any initialization or main can run.
+fn run_hook(project: &Project, profile: Option<&str>, phase: &str, rel: &str) -> Result<(), String> {
+    let hook = hook_project(project, rel).map_err(|error| format!("build hook `{phase}`: {error}"))?;
+    let build = build_project(&hook, profile).map_err(|diags| {
+        print_diagnostics(&diags);
+        format!("build hook `{phase}` failed to compile: {rel}")
+    })?;
     let mut vm = Vm::new(StdHost::with_args(Vec::new()));
-    vm.load(build.program.clone(), false)
+    vm.set_allowed_modules(build.allowed_modules.as_ref());
+    vm.load(build.program, false)
         .map_err(|diags| render_diagnostics(&diags))?;
     match vm.run() {
         Ok(0) => Ok(()),
@@ -2053,15 +2084,15 @@ fn run_hook(project: &Project, phase: &str, rel: &str) -> Result<(), String> {
 /// hooks: `before` runs first, `after` on success, `on_fail` when the main
 /// operation fails. Hook failures abort the operation; an `on_fail` failure
 /// does not mask the original error.
-fn with_lifecycle<F>(project: &Project, op: F) -> Result<(), String>
+fn with_lifecycle<F>(project: &Project, profile: Option<&str>, op: F) -> Result<(), String>
 where
     F: FnOnce() -> Result<(), String>,
 {
     let hooks = project.manifest.build.as_ref();
     if let Some(before) = hooks.and_then(|h| h.before.as_deref()) {
-        if let Err(error) = run_hook(project, "before", before) {
+        if let Err(error) = run_hook(project, profile, "before", before) {
             if let Some(on_fail) = hooks.and_then(|h| h.on_fail.as_deref()) {
-                let _ = run_hook(project, "on_fail", on_fail);
+                let _ = run_hook(project, profile, "on_fail", on_fail);
             }
             return Err(error);
         }
@@ -2069,13 +2100,13 @@ where
     match op() {
         Ok(()) => {
             if let Some(after) = hooks.and_then(|h| h.after.as_deref()) {
-                run_hook(project, "after", after)?;
+                run_hook(project, profile, "after", after)?;
             }
             Ok(())
         }
         Err(original) => {
             if let Some(on_fail) = hooks.and_then(|h| h.on_fail.as_deref()) {
-                let _ = run_hook(project, "on_fail", on_fail);
+                let _ = run_hook(project, profile, "on_fail", on_fail);
             }
             Err(original)
         }
