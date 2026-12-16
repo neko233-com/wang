@@ -1,0 +1,112 @@
+import jsonwire;
+
+fn lexeme(scan: jsonwire.Scan, index: int32) -> string {
+    let token = scan.tokens.Get(index);
+    return scan.data.Slice(token.start, token.end).AsString();
+}
+
+@test
+fn scan_bounded_jsonwire_exact_order_duplicates_and_numeric_lexemes() {
+    let source = Crypto.HexDecodeBytes("7b227a223a3138343436373434303733373039353531363136302c2261223a2d302e3030452b3030302c227a223a5b747275652c66616c73652c6e756c6c2c22e6b1895c75443833445c7544453030225d7d");
+    let window = Bytes.New(86);
+    var at: int32 = 0;
+    while (at < source.Len()) { window[at + 2] = source[at]; at += 1; }
+    let ok = jsonwire.scan_window(window, 2, 82, 82, 2, 21);
+    Assert(ok.ok);
+    AssertEq(ok.tokens.Len(), 21);
+    AssertEq(ok.tokens.Get(0).kind, "object_start");
+    AssertEq(ok.tokens.Get(1).kind, "key");
+    AssertEq(lexeme(ok, 1), "\"z\"");
+    AssertEq(lexeme(ok, 5), "\"a\"");
+    AssertEq(lexeme(ok, 9), "\"z\"");
+    AssertEq(ok.tokens.Get(3).kind, "number");
+    AssertEq(ok.tokens.Get(3).start, 5);
+    AssertEq(ok.tokens.Get(3).end, 26);
+    AssertEq(lexeme(ok, 3), "184467440737095516160");
+    AssertEq(lexeme(ok, 7), "-0.00E+000");
+    AssertEq(ok.tokens.Get(18).start, 63);
+    AssertEq(ok.tokens.Get(18).end, 80);
+    AssertEq(lexeme(ok, 18), "\"\u{6c49}\\uD83D\\uDE00\"");
+    AssertEq(ok.tokens.Get(20).kind, "object_end");
+    AssertEq(ok.tokens.Get(20).end, 82);
+    window[2] = 91;
+    AssertEq(ok.data, source);
+}
+
+fn integer(spelling: bytes, expected: int64) {
+    let result = jsonwire.read_i64_window(spelling, 0, spelling.Len());
+    Assert(result.ok);
+    AssertEq(result.value, expected);
+}
+
+@test
+fn scan_bounded_jsonwire_int64_identity_boundaries_and_refusals() {
+    integer(b"-9223372036854775808", -9223372036854775807 - 1);
+    integer(b"9223372036854775807", 9223372036854775807);
+    integer(b"9007199254740993", 9007199254740993);
+    integer(b"-0", 0);
+    let outside = b"x-9007199254740993y";
+    let selected = jsonwire.read_i64_window(outside, 1, 17);
+    Assert(selected.ok);
+    AssertEq(selected.value, -9007199254740993);
+    AssertEq(jsonwire.read_i64_window(b"9223372036854775808", 0, 19).code, "integer_range");
+    AssertEq(jsonwire.read_i64_window(b"-9223372036854775809", 0, 20).code, "integer_range");
+    AssertEq(jsonwire.read_i64_window(b"184467440737095516160", 0, 21).code, "integer_width");
+    AssertEq(jsonwire.read_i64_window(b"1e0", 0, 3).code, "invalid_integer");
+    AssertEq(jsonwire.read_i64_window(b"1.0", 0, 3).code, "invalid_integer");
+    AssertEq(jsonwire.read_i64_window(b"-01", 0, 3).code, "invalid_integer");
+    AssertEq(jsonwire.read_i64_window(b"+1", 0, 2).code, "invalid_integer");
+    AssertEq(jsonwire.read_i64_window(b"-", 0, 1).code, "invalid_integer");
+    AssertEq(jsonwire.read_i64_window(b"1", 0, 2).code, "invalid_window");
+}
+
+fn rejected(wire: bytes, code: string, at: int32) {
+    let scan = jsonwire.scan_window(wire, 0, wire.Len(), wire.Len(), 6, 64);
+    Assert(!scan.ok);
+    AssertEq(scan.code, code);
+    AssertEq(scan.at, at);
+    AssertEq(scan.data.Len(), 0);
+    AssertEq(scan.tokens.Len(), 0);
+}
+
+@test
+fn scan_bounded_jsonwire_strict_unicode_grammar_and_budget_edges() {
+    rejected(Crypto.HexDecodeBytes("22c08022"), "invalid_utf8", 1);
+    rejected(Crypto.HexDecodeBytes("efbbbf30"), "expected_value", 0);
+    rejected(b"\"\\uD800\"", "unpaired_surrogate", 1);
+    rejected(b"\"\\uD800\\u0041\"", "unpaired_surrogate", 1);
+    rejected(b"\"\\uDEAD\"", "unpaired_surrogate", 1);
+    rejected(b"\"\\u0x00\"", "invalid_escape", 4);
+    rejected(b"\"x\n\"", "string_control", 2);
+    rejected(b"01", "invalid_number", 1);
+    rejected(b"1.", "invalid_number", 2);
+    rejected(b"1e+", "invalid_number", 3);
+    rejected(b"[1,]", "expected_value", 3);
+    rejected(b"{\"a\":0,}", "expected_key", 7);
+    rejected(b"true false", "trailing_input", 5);
+    let tiny = b" [{}] ";
+    Assert(jsonwire.scan_window(tiny, 0, 6, 6, 2, 4).ok);
+    let token = jsonwire.scan_window(tiny, 0, 6, 6, 2, 3);
+    AssertEq(token.code, "token_limit");
+    AssertEq(token.at, 4);
+    AssertEq(token.tokens.Len(), 0);
+    AssertEq(jsonwire.scan_window(tiny, 0, 6, 5, 2, 4).code, "input_limit");
+    AssertEq(jsonwire.scan_window(tiny, 0, 6, 6, 1, 4).code, "depth_limit");
+    AssertEq(jsonwire.scan_window(tiny, 0, 6, 6, 257, 4).code, "invalid_limit");
+
+    let deep = Bytes.New(513);
+    var n: int32 = 0;
+    while (n < 256) {
+        deep[n] = 91;
+        deep[257 + n] = 93;
+        n += 1;
+    }
+    deep[256] = 48;
+    let exact = jsonwire.scan_window(deep, 0, 513, 513, 256, 513);
+    Assert(exact.ok);
+    AssertEq(exact.tokens.Len(), 513);
+    let depth = jsonwire.scan_window(deep, 0, 513, 513, 255, 513);
+    AssertEq(depth.code, "depth_limit");
+    AssertEq(depth.at, 255);
+    AssertEq(depth.tokens.Len(), 0);
+}
