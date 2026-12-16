@@ -2,7 +2,7 @@
 //! These unsigned bytes identify no publisher. They can restrict, but never
 //! extend, the stock executor's own capability set.
 use super::*;
-use crate::{host::StdHost, manifest::Project, Vm};
+use crate::{host::StdHost, manifest::Project, source::Diagnostic, Vm};
 use std::io::Read;
 
 const COLD: &[u8; 8] = b"WANGLIB\x02";
@@ -45,26 +45,62 @@ impl FreshCliArchive {
     pub(crate) fn into_opened(self) -> Opened { self.opened }
 }
 
+#[derive(Debug)]
+enum OpenFailure {
+    Legacy(String),
+    Typed(Vec<Diagnostic>),
+}
+
+impl OpenFailure {
+    fn typed(code: &str, message: impl Into<String>) -> Self {
+        let mut diagnostic = Diagnostic::error_plain(message);
+        diagnostic.code = Some(code.to_owned());
+        Self::Typed(vec![diagnostic])
+    }
+
+    fn from_snapshot(mut diagnostics: Vec<Diagnostic>) -> Self {
+        for diagnostic in &mut diagnostics {
+            if diagnostic.code.is_none() {
+                diagnostic.code = Some("E_ARCHIVE_TYPED_SOURCE".into());
+            }
+            // Locationless driver errors may carry a default zero span.
+            // Preserve only coordinates actually anchored to virtual source.
+            if diagnostic.file.is_none() {
+                diagnostic.span = None;
+            }
+        }
+        Self::Typed(diagnostics)
+    }
+
+    fn into_text(self) -> String {
+        match self {
+            Self::Legacy(message) => message,
+            Self::Typed(diagnostics) => crate::source::render_diagnostics(&diagnostics),
+        }
+    }
+}
+
+
 fn encode(header: &LibHeader) -> Result<Vec<u8>, String> {
     let mut bytes = COLD.to_vec();
     serde_json::to_writer(&mut bytes, header).map_err(|e| e.to_string())?;
     Ok(bytes)
 }
 
-fn verify(bytes: &[u8], host: &BTreeSet<String>) -> Result<FreshCliArchive, String> {
+fn verify(bytes: &[u8], host: &BTreeSet<String>) -> Result<FreshCliArchive, OpenFailure> {
     if bytes.len() > LIMIT {
-        return Err("E_ARCHIVE_TYPED_SIZE: typed .wanglib exceeds 1 MiB".into());
+        return Err(OpenFailure::typed("E_ARCHIVE_TYPED_SIZE", "typed .wanglib exceeds 1 MiB"));
     }
-    let body = bytes.strip_prefix(COLD).ok_or("E_ARCHIVE_TYPED_FORMAT: bad framing")?;
+    let body = bytes.strip_prefix(COLD).ok_or_else(|| OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "bad framing"))?;
     let h: LibHeader = serde_json::from_slice(body)
-        .map_err(|e| format!("E_ARCHIVE_TYPED_FORMAT: {e}"))?;
+        .map_err(|e| OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", e.to_string()))?;
     // Byte equality also rejects unknown keys, missing defaulted fields,
     // trailing whitespace and alternate spellings within nested metadata.
     if h.format != FORMAT || h.abi != ABI_VERSION || h.target != ArchiveTarget::Server.tag()
         || h.files.len() != 1 || h.files[0].name != h.entry || !h.links.is_empty()
-        || !h.policy.profiles.is_empty() || encode(&h)?.as_slice() != bytes
+        || !h.policy.profiles.is_empty() || encode(&h).map_err(|message| OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", message))?.as_slice() != bytes
     {
-        return Err("E_ARCHIVE_TYPED_FORMAT: expected canonical single-source server ABI 2".into());
+        return Err(OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "expected canonical single-source server ABI 2"));
     }
     let mut allowed = ceiling();
     allowed.retain(|name| host.contains(name));
@@ -73,12 +109,12 @@ fn verify(bytes: &[u8], host: &BTreeSet<String>) -> Result<FreshCliArchive, Stri
         allowed.retain(|name| baked.contains(name));
     }
     let program = crate::driver::check_typed_cold_snapshot(&h.entry, &h.files[0].source, &allowed)
-        .map_err(|errors| crate::source::render_diagnostics(&errors))?;
+        .map_err(OpenFailure::from_snapshot)?;
     if h.required != capabilities(&program) {
-        return Err("E_ARCHIVE_TYPED_CAPABILITIES: noncanonical required capabilities".into());
+        return Err(OpenFailure::typed("E_ARCHIVE_TYPED_CAPABILITIES", "noncanonical required capabilities"));
     }
     if !Vm::<StdHost>::eligible_cold_root(&program) {
-        return Err("E_TYPED_TASK_EXECUTOR: ineligible typed cold root".into());
+        return Err(OpenFailure::typed("E_TYPED_TASK_EXECUTOR", "ineligible typed cold root"));
     }
     let version = h.package_version.as_deref().unwrap_or(&h.version);
     Ok(FreshCliArchive {
@@ -87,21 +123,21 @@ fn verify(bytes: &[u8], host: &BTreeSet<String>) -> Result<FreshCliArchive, Stri
     })
 }
 
-fn read_once(mut file: File, profile: Option<&str>) -> Result<FreshCliArchive, String> {
+fn read_once(mut file: File, profile: Option<&str>) -> Result<FreshCliArchive, OpenFailure> {
     let mut bytes = Vec::new();
-    Read::by_ref(&mut file).take(COLD.len() as u64).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    Read::by_ref(&mut file).take(COLD.len() as u64).read_to_end(&mut bytes).map_err(|e| OpenFailure::Legacy(e.to_string()))?;
     if bytes.as_slice() == COLD {
         if profile.is_some() {
-            return Err("E_MODULE_DENIED: typed cold archives do not accept a profile override".into());
+            return Err(OpenFailure::typed("E_MODULE_DENIED", "typed cold archives do not accept a profile override"));
         }
         file.take((LIMIT + 1 - COLD.len()) as u64)
-            .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            .read_to_end(&mut bytes).map_err(|e| OpenFailure::typed("E_ARCHIVE_TYPED_IO", e.to_string()))?;
         return verify(&bytes, &ceiling());
     }
     if bytes.as_slice() == MAGIC {
-        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        file.read_to_end(&mut bytes).map_err(|e| OpenFailure::Legacy(e.to_string()))?;
     }
-    let package = open_bytes(&bytes)?;
+    let package = open_bytes(&bytes).map_err(OpenFailure::Legacy)?;
     Ok(FreshCliArchive {
         banner: format!("[wanglib] installed {} v{} ({} module(s), entry {})",
             package.name, package.display_version(), package.program.modules.len(), package.entry),
@@ -109,11 +145,31 @@ fn read_once(mut file: File, profile: Option<&str>) -> Result<FreshCliArchive, S
     })
 }
 
+fn read_path(path: &Path, profile: Option<&str>) -> Result<FreshCliArchive, OpenFailure> {
+    let file = File::open(path).map_err(|e| OpenFailure::Legacy(format!("cannot read {}: {e}", path.display())))?;
+    read_once(file, profile).map_err(|error| match error {
+        OpenFailure::Legacy(message) => OpenFailure::Legacy(format!("{}: {message}", path.display())),
+        typed => typed,
+    })
+}
+
 #[doc(hidden)]
 pub fn open_fresh_cli_archive(path: &Path, profile: Option<&str>) -> Result<FreshCliArchive, String> {
-    let file = File::open(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
-    read_once(file, profile).map_err(|e| format!("{}: {}", path.display(), e))
+    read_path(path, profile).map_err(OpenFailure::into_text)
 }
+
+/// Share the exact opener while preserving typed admission error codes and
+/// coordinates in the virtual archive source, not the host filesystem.
+#[doc(hidden)]
+pub fn open_fresh_cli_archive_diagnostics(
+    path: &Path, profile: Option<&str>,
+) -> Result<FreshCliArchive, Vec<Diagnostic>> {
+    read_path(path, profile).map_err(|error| match error {
+        OpenFailure::Legacy(message) => vec![Diagnostic::error_plain(message)],
+        OpenFailure::Typed(diagnostics) => diagnostics,
+    })
+}
+
 
 /// Only the explicit build-lib server route uses this loader. The CLI report
 /// callback receives metadata, not the checked project or an execution token.
@@ -132,7 +188,7 @@ pub fn pack_cli_server(
         let bytes = encode(&header)?;
         // Reparse exactly what would be published, under the original
         // effective policy as well as its serialized snapshot.
-        verify(&bytes, build.allowed_modules.as_ref().unwrap_or(&host))?;
+        verify(&bytes, build.allowed_modules.as_ref().unwrap_or(&host)).map_err(OpenFailure::into_text)?;
         bytes
     } else {
         encode_for_target(&build, ArchiveTarget::Server)?
@@ -176,7 +232,7 @@ fn main() {
         bytes.push(b' ');
         assert!(verify(&bytes, &ceiling()).is_err());
         bytes.resize(LIMIT + 1, b' ');
-        assert!(verify(&bytes, &ceiling()).err().unwrap().contains("E_ARCHIVE_TYPED_SIZE"));
+        assert!(verify(&bytes, &ceiling()).err().unwrap().into_text().contains("E_ARCHIVE_TYPED_SIZE"));
     }
 
     #[test]
@@ -205,4 +261,33 @@ fn main() {
         host.remove("Io");
         assert!(verify(&encode(&fixture()).unwrap(), &host).is_err());
     }
+
+    #[test]
+    fn typed_cold_admission_reports_only_real_virtual_source_locations() {
+        let errors = |bytes: &[u8]| match verify(bytes, &ceiling()).err().unwrap() {
+            OpenFailure::Typed(errors) => errors,
+            OpenFailure::Legacy(message) => panic!("{message}"),
+        };
+        let mut imported = fixture();
+        imported.files[0].source = format!("import \"main.wang\" as again;\n{}", imported.files[0].source);
+        let diagnostics = errors(&encode(&imported).unwrap());
+        let import = diagnostics.iter().find(|d| d.code.as_deref() == Some("E_ARCHIVE_TYPED_SOURCE")).unwrap();
+        assert_eq!(import.file.as_ref().unwrap().display_path(), "main.wang");
+        let span = import.span.unwrap();
+        assert_eq!(import.file.as_ref().unwrap().line_col(span.start).0, 1);
+        assert!(span.end > span.start);
+
+        let mut fixture = fixture();
+        fixture.policy.allow = vec!["Io".into()];
+        let diagnostics = errors(&encode(&fixture).unwrap());
+        assert_eq!(diagnostics[0].code.as_deref(), Some("E_MODULE_DENIED"));
+        assert!(diagnostics[0].file.is_none());
+        assert!(diagnostics[0].span.is_none());
+
+        let diagnostics = errors(b"WANGLIB\x02{");
+        assert_eq!(diagnostics[0].code.as_deref(), Some("E_ARCHIVE_TYPED_FORMAT"));
+        assert!(diagnostics[0].file.is_none());
+        assert!(diagnostics[0].span.is_none());
+    }
+
 }
