@@ -591,6 +591,8 @@ pub struct Vm<H: Host> {
     reload_slot: ReloadSlot,
     // A live archive stamp, separate from every watcher's observation.
     installed_archive_image: Option<[u8; 32]>,
+    #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    protected_release_order: Option<Arc<Mutex<archive_policy::publisher::OrderedMailbox>>>,
     #[cfg(not(target_arch = "wasm32"))]
     owned_archive_cold_installed: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -674,6 +676,8 @@ impl<H: Host> Vm<H> {
             reload_count: 0,
             reload_slot: Arc::new(Mutex::new(None)),
             installed_archive_image: None,
+            #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            protected_release_order: None,
             #[cfg(not(target_arch = "wasm32"))]
             owned_archive_cold_installed: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1307,8 +1311,19 @@ impl<H: Host> Vm<H> {
         policy: ReloadPolicy,
         archive_image: Option<[u8; 32]>,
     ) -> Result<(), Vec<Diagnostic>> {
-        self.load_staged(
-            project, preserve_hot, policy, PublicationPhase::ColdInitialization, archive_image,
+        self.load_with_image_committing(project, preserve_hot, policy, archive_image, || {})
+    }
+
+    fn load_with_image_committing(
+        &mut self,
+        project: Arc<CheckedProject>,
+        preserve_hot: bool,
+        policy: ReloadPolicy,
+        archive_image: Option<[u8; 32]>,
+        commit: impl FnOnce(),
+    ) -> Result<(), Vec<Diagnostic>> {
+        self.load_staged_committing(
+            project, preserve_hot, policy, PublicationPhase::ColdInitialization, archive_image, commit,
         ).map_err(|failure| match failure {
             LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
         })
@@ -1462,6 +1477,18 @@ impl<H: Host> Vm<H> {
         cold_phase: PublicationPhase,
         archive_image: Option<[u8; 32]>,
     ) -> Result<(), LoadFailure> {
+        self.load_staged_committing(project, preserve_hot, policy, cold_phase, archive_image, || {})
+    }
+
+    fn load_staged_committing(
+        &mut self,
+        project: Arc<CheckedProject>,
+        preserve_hot: bool,
+        policy: ReloadPolicy,
+        cold_phase: PublicationPhase,
+        archive_image: Option<[u8; 32]>,
+        commit: impl FnOnce(),
+    ) -> Result<(), LoadFailure> {
         if project.uses_typed_tasks() {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             let admitted = !preserve_hot && self.project.is_none()
@@ -1556,6 +1583,7 @@ impl<H: Host> Vm<H> {
             self.owned_archive_cold_installed = false;
         }
         self.reload_count += u64::from(old_project.is_some());
+        commit();
         // The committed VM no longer needs either old owner. A running
         // frame or worker can still retain its own generation independently.
         drop(old_globals);
@@ -2134,6 +2162,30 @@ impl<H: Host> Vm<H> {
             return Err(RuntimeError::archive_owner_stop());
         }
         if let Some(candidate) = self.take_pending_reload() {
+            #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            let ordered = if let Some(mailbox) = &self.protected_release_order {
+                use crate::wanglib::publisher::session_order::ApplyMode;
+                let guard = match archive_policy::publisher::ApplyingOffer::begin(mailbox, candidate.archive_image) {
+                    Ok(guard) => guard,
+                    Err(message) => {
+                        self.host.eprint(&format!("[wang] hot-swap rejected: {message}\n"));
+                        return Ok(());
+                    }
+                };
+                let same_image = candidate.archive_image == self.installed_archive_image;
+                if (guard.mode == ApplyMode::MetadataOnly) != same_image {
+                    drop(guard);
+                    self.host.eprint("[wang] hot-swap rejected: ordered archive identity disagreement\n");
+                    return Ok(());
+                }
+                if same_image {
+                    guard.commit();
+                    return Ok(());
+                }
+                Some(guard)
+            } else {
+                None
+            };
             if candidate.archive_image.is_some() && candidate.archive_image == self.installed_archive_image {
                 // The publisher already superseded the pending slot. Only
                 // this VM knows which image is actually still live.
@@ -2141,11 +2193,18 @@ impl<H: Host> Vm<H> {
             }
             let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_));
             let archive_watch = matches!(&candidate.policy, ReloadPolicy::Archive(_) | ReloadPolicy::HostedArchive(_));
+            let commit = move || {
+                #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if let Some(guard) = ordered {
+                    guard.commit();
+                }
+            };
             let installation = match Self::run_entry(&candidate.program) {
-                Ok(_) => self.load_with_image(
-                    candidate.program, true, candidate.policy, candidate.archive_image,
+                Ok(_) => self.load_with_image_committing(
+                    candidate.program, true, candidate.policy, candidate.archive_image, commit,
                 ),
                 Err(mut diagnostic) => {
+                    let _aborted = commit;
                     diagnostic.code = Some("E_HOT_RELOAD_ENTRY".into());
                     Err(vec![diagnostic])
                 }
