@@ -76,7 +76,7 @@ pub(super) fn opaque_constructor_class(def: &StructDef) -> Option<ViewReturn> {
 }
 
 fn inert_scalar_initializer(
-    project: &CheckedProject, ty: &Type, expr: &Expr, remaining: &mut usize,
+    types: &[Type], resolutions: &[Res], ty: &Type, expr: &Expr, remaining: &mut usize,
 ) -> Option<()> {
     if matches!(
         (ty, &expr.kind),
@@ -92,18 +92,18 @@ fn inert_scalar_initializer(
     // leaf. The existing metadata scan paid for the outer node only.
     // Do not recurse into arbitrary arithmetic, casts, calls, or sign chains.
     let Type::Int(destination) = ty else { return None };
-    let Res::Compute { op } = project.resolutions.get(expr.id as usize)? else { return None };
+    let Res::Compute { op } = resolutions.get(expr.id as usize)? else { return None };
     let Inputs::Unary(UnOp::Neg, leaf) = op.bind(expr).ok()? else { return None };
     *remaining = remaining.checked_sub(1)?;
-    let (ExprKind::Int(raw), Res::None) = (&leaf.kind, project.resolutions.get(leaf.id as usize)?)
+    let (ExprKind::Int(raw), Res::None) = (&leaf.kind, resolutions.get(leaf.id as usize)?)
         else { return None };
-    let source = match project.types.get(leaf.id as usize)? {
+    let source = match types.get(leaf.id as usize)? {
         Type::Int(width) if width.wrap(*raw) == *raw => *raw,
         Type::LitInt(value) if value == raw => *value,
         _ => return None,
     };
     if source < 0 { return None; }
-    let bits = match project.types.get(expr.id as usize)? {
+    let bits = match types.get(expr.id as usize)? {
         Type::Int(width) if op.integer == Some(Integer::Signed(*width)) =>
             width.wrap(source.wrapping_neg()),
         // The checker treats one bare negative literal as a unit: its
@@ -113,8 +113,7 @@ fn inert_scalar_initializer(
         Type::Int(width)
             if op.integer.is_none()
                 && width == destination
-                && project.types.get(leaf.id as usize)
-                    == Some(&Type::Int(crate::types::IntTy::I64)) =>
+                && types.get(leaf.id as usize) == Some(&Type::Int(crate::types::IntTy::I64)) =>
         {
             source.checked_neg()?
         }
@@ -129,6 +128,7 @@ enum OperandOrigin {
     Alias(ExprId),
     Cast(ExprId),
     FreshArray(Box<[ExprId]>),
+    FreshClass { owner: String, payload: ExprId, cost: usize },
     SyncCall(Box<[ExprId]>),
 }
 
@@ -165,6 +165,16 @@ impl PreErasure {
         }
     }
 
+    pub(super) fn observe_constructor(
+        &mut self, expr: &Expr, definition: &StructDef, types: &[Type], resolutions: &[Res],
+    ) {
+        let Some((payload, cost)) = fresh_constructor_payload(expr, definition, types, resolutions)
+        else { return };
+        self.operands.insert(expr.id, OperandOrigin::FreshClass {
+            owner: definition.key.clone(), payload, cost,
+        });
+    }
+
     pub(super) fn has_operand_origin(&self, id: ExprId) -> bool {
         self.raw.contains(&id) || self.operands.contains_key(&id)
     }
@@ -194,6 +204,19 @@ impl PreErasure {
                 if items.len() > *remaining { return None; }
                 items.iter().any(|&item| self.proven_operand(project, module, item, true, remaining).is_some())
                     .then_some(())
+            }
+            OperandOrigin::FreshClass { owner, payload, cost } if aggregate => {
+                let Some(Res::StructCtor { key }) = project.resolutions.get(id as usize) else { return None };
+                let exact_type = matches!(project.types.get(id as usize),
+                    Some(Type::Struct(actual)) if actual == key)
+                    || project.types.get(id as usize) == Some(&Type::Any);
+                if key != owner || !exact_type
+                    || project.types.get(*payload as usize) != Some(&Type::Any)
+                {
+                    return None;
+                }
+                *remaining = remaining.checked_sub(*cost)?;
+                self.proven_operand(project, module, *payload, false, remaining)
             }
             OperandOrigin::SyncCall(args) => {
                 let target = exact_target(project, module, id, remaining)?;
@@ -267,7 +290,9 @@ impl PreErasure {
                             return None;
                         }
                     } else {
-                        inert_scalar_initializer(project, field.ty, field.expression, remaining)?;
+                        inert_scalar_initializer(
+                            &project.types, &project.resolutions, field.ty, field.expression, remaining,
+                        )?;
                     }
                 }
                 let value = alias_operand(project, erased_operand?, local)?;
@@ -281,6 +306,37 @@ impl PreErasure {
             Some(Origin::Raw)
         ).then_some(carrier)
     }
+}
+
+/// The checker just resolved this constructor and contextualized every
+/// initializer. Match against the single nominal definition by checked
+/// field name (not source position); other fields cannot call or mutate.
+fn fresh_constructor_payload(
+    expr: &Expr, definition: &StructDef, types: &[Type], resolutions: &[Res],
+) -> Option<(ExprId, usize)> {
+    opaque_constructor_class(definition)?;
+    let ExprKind::StructLit { fields, .. } = &expr.kind else { return None };
+    let Res::StructCtor { key } = resolutions.get(expr.id as usize)? else { return None };
+    if key != &definition.key || fields.len() != definition.fields.len() {
+        return None;
+    }
+    let mut remaining = PROOF_STEPS.checked_sub(fields.len().saturating_sub(1))?;
+    let mut payload = None;
+    for (name, ty, _) in &definition.fields {
+        let mut matches = fields.iter().filter(|(field, _)| field == name);
+        let (_, init) = matches.next()?;
+        if matches.next().is_some() || types.get(init.id as usize) != Some(ty) {
+            return None;
+        }
+        if *ty == Type::Any {
+            if payload.replace(init.id).is_some() {
+                return None;
+            }
+        } else {
+            inert_scalar_initializer(types, resolutions, ty, init, &mut remaining)?;
+        }
+    }
+    Some((payload?, PROOF_STEPS - remaining))
 }
 
 fn exact_target<'a>(

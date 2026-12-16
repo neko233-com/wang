@@ -5,11 +5,18 @@ const HELPER: &str = r#"
 async fn step() -> int32 { return 1; }
 async fn accept(value: any) -> int32 { return await step(); }
 async fn accept_array(value: [any]) -> int32 { return await step(); }
+async fn accept_packet(value: Packet) -> int32 { return await step(); }
+async fn unit(value: any) {}
 fn identity(value: any) -> any { return value; }
 fn erase(bytes: byte[]) -> any { return bytes.View(); }
 class Observer {
     ready: bool;
     async fn Take(value: any) -> int32 { return await step(); }
+}
+class Packet {
+    data: any;
+    readonly stamp: int32;
+    async fn Hold() -> int32 { return await step(); }
 }
 "#;
 
@@ -38,6 +45,11 @@ fn resolved_async_calls_reject_direct_and_aliased_raw_operands_before_erasure() 
         ("let raw: any = b.View(); let alias: any = raw; let n = accept(alias);", "alias"),
         ("let source: any = erase(b); let n = accept(identity(source));", "identity(source)"),
         ("let o = new Observer { ready: true }; let n = o.Take(b.View() as any);", "b.View() as any"),
+        ("wang func unit(b.View());", "b.View()"),
+        ("let n = accept_packet(new Packet { stamp: -7, data: b.View() });",
+            "new Packet { stamp: -7, data: b.View() }"),
+        ("let n = new Packet { stamp: -7, data: b.View() }.Hold();",
+            "new Packet { stamp: -7, data: b.View() }"),
     ] {
         check(body, Some(position));
     }
@@ -58,6 +70,8 @@ fn direct_async_operands_keep_copies_shadowing_and_unknown_values() {
     for body in [
         "let stored: any = b.Slice(0, 1); let n = accept(identity(stored));",
         "let n = accept_array([0, b.Slice(0, 1)]);",
+        "let n = accept_packet(new Packet { stamp: -7, data: b.Slice(0, 1) });",
+        "let n = new Packet { stamp: -7, data: b.Slice(0, 1) }.Hold();",
         "let input: any = 42; let n = accept(input);",
         "let raw: any = b.View(); { let raw: any = b.Slice(0, 1); let n = accept(raw); }",
         "let items: [any] = [b.View()]; items.Set(0, b.Slice(0, 1)); let n = accept_array(items);",

@@ -3,7 +3,7 @@
 
 mod erased;
 
-use super::{CheckedProject, Checker, FnDecl, FnDef, Span, StructDef, Type};
+use super::{CheckedProject, Checker, FnDecl, FnDef, Res, Span, StructDef, Type};
 use crate::ast::{Expr, ExprId, ExprKind};
 use crate::source::Diagnostic;
 use std::collections::{HashMap, HashSet};
@@ -54,6 +54,14 @@ impl Boundary {
             let opaque_class =
                 matches!(actual, Type::Struct(key) if self.opaque_constructor_classes.contains(key));
             self.pre_erasure.observe(expr, actual, opaque_class, alias);
+        }
+    }
+
+    pub(super) fn observe_constructor(
+        &mut self, expr: &Expr, definition: &StructDef, types: &[Type], resolutions: &[Res],
+    ) {
+        if self.opaque_constructor_classes.contains(&definition.key) {
+            self.pre_erasure.observe_constructor(expr, definition, types, resolutions);
         }
     }
 
@@ -143,8 +151,9 @@ fn class_closure(definitions: &HashMap<String, StructDef>) -> HashSet<String> {
 }
 
 impl Checker {
-    /// Only called by ordinary, resolved source calls; not tasks, function
-    /// values, extensions or interface dispatch. Their proof is unchanged.
+    /// Called only for resolved direct call syntax; this also covers that
+    /// syntax when nested under a task/spawn form. Function values, extension
+    /// resolution, interface dispatch and task-specific captures are unchanged.
     pub(super) fn note_async_view_operands(
         &mut self, target: &FnDef, receiver: Option<&Expr>, args: &[Expr],
     ) {

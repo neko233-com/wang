@@ -3456,6 +3456,9 @@ impl Checker {
                     }
                 }
                 self.set_res(e.id, Res::StructCtor { key: key.clone() });
+                if self.async_depth == 0 {
+                    self.async_views.observe_constructor(e, &def, &self.types, &self.resolutions);
+                }
                 Type::Struct(key)
             }
             ExprKind::Cast { expr, ty } => {
