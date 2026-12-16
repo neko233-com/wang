@@ -13,6 +13,8 @@ mod packed_list;
 mod dense_list;
 mod owned_record;
 mod owned_sleep;
+#[cfg(test)]
+mod payload_copy_tests;
 mod root_cli_bridge;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod typed_task;
@@ -179,20 +181,66 @@ pub(crate) enum SendValue {
 
 impl SendValue {
     pub(crate) fn from_value(value: &Value) -> Result<Self, String> {
+        PayloadCopy::new().copy(value)
+    }
+}
+
+const MAX_PAYLOAD_DEPTH: usize = 32;
+const MAX_PAYLOAD_VALUES: usize = 1 << 20;
+const MAX_PAYLOAD_TEXT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Bound the private copy before any task or queue publication. Charge every
+/// copied occurrence, not just distinct objects: a shared acyclic subtree is
+/// still copied independently at each use, as it was before.
+struct PayloadCopy {
+    ancestors: Vec<*const std::cell::RefCell<Vec<Value>>>,
+    remaining_values: usize,
+    remaining_text_bytes: usize,
+}
+
+impl PayloadCopy {
+    fn new() -> Self {
+        Self {
+            ancestors: Vec::new(),
+            remaining_values: MAX_PAYLOAD_VALUES,
+            remaining_text_bytes: MAX_PAYLOAD_TEXT_BYTES,
+        }
+    }
+
+    fn copy_text(&mut self, text: &str) -> Result<String, String> {
+        self.remaining_text_bytes = self.remaining_text_bytes.checked_sub(text.len())
+            .ok_or("worker or channel payload exceeds the copied text byte limit")?;
+        Ok(text.to_owned())
+    }
+
+    fn copy(&mut self, value: &Value) -> Result<SendValue, String> {
+        self.remaining_values = self.remaining_values.checked_sub(1)
+            .ok_or("worker or channel payload exceeds the copied value limit")?;
         Ok(match value {
             Value::Void => SendValue::Void,
             Value::Bool(v) => SendValue::Bool(*v),
             Value::Int(v) => SendValue::Int(*v),
             Value::UInt(v) => SendValue::UInt(*v),
             Value::Float(v) => SendValue::Float(*v),
-            Value::Str(v) => SendValue::Str(v.to_string()),
-            Value::Array(items) | Value::List(items) => SendValue::Array(
-                items
-                    .borrow()
-                    .iter()
-                    .map(SendValue::from_value)
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
+            Value::Str(v) => SendValue::Str(self.copy_text(v)?),
+            Value::Array(items) | Value::List(items) => {
+                let identity = Rc::as_ptr(items);
+                if self.ancestors.contains(&identity) {
+                    return Err("worker or channel payload contains a cyclic sequence".into());
+                }
+                if self.ancestors.len() >= MAX_PAYLOAD_DEPTH {
+                    return Err("worker or channel payload exceeds the sequence nesting limit".into());
+                }
+                let contents = items.try_borrow()
+                    .map_err(|_| "worker or channel payload sequence is already mutably borrowed")?;
+                if contents.len() > self.remaining_values {
+                    return Err("worker or channel payload exceeds the copied value limit".into());
+                }
+                self.ancestors.push(identity);
+                let copied = contents.iter().map(|item| self.copy(item)).collect::<Result<_, _>>();
+                self.ancestors.pop();
+                SendValue::Array(copied?)
+            }
             Value::Obj(object) => {
                 let object = object.borrow();
                 if object.is_runtime_resource() {
@@ -200,7 +248,7 @@ impl SendValue {
                         object.fields.iter().find(|(name, _)| name == "id")
                     {
                         return Ok(SendValue::Handle {
-                            name: object.key.clone(),
+                            name: self.copy_text(&object.key)?,
                             id: *id,
                         });
                     }
@@ -219,7 +267,9 @@ impl SendValue {
             }
         })
     }
+}
 
+impl SendValue {
     pub(crate) fn into_value(self) -> Value {
         match self {
             SendValue::Void => Value::Void,
@@ -2193,9 +2243,10 @@ impl<H: Host> Vm<H> {
             .map_err(|e| RuntimeError::new(module, span, e.message()))?;
         let name = name.to_string();
         let mut values = Vec::with_capacity(plan.arguments().len());
+        let mut payload = PayloadCopy::new();
         for arg in plan.operands() {
             let value = self.eval(module, scopes, arg)?;
-            let value = SendValue::from_value(&value)
+            let value = payload.copy(&value)
                 .map_err(|e| RuntimeError::new(module, arg.span, e))?;
             values.push(value);
         }
@@ -2417,9 +2468,10 @@ impl<H: Host> Vm<H> {
             }
             _ => args,
         };
+        let mut payload = PayloadCopy::new();
         for value in &args {
             values.push(
-                SendValue::from_value(value)
+                payload.copy(value)
                     .map_err(|message| RuntimeError::new(module, span, message))?,
             );
         }
