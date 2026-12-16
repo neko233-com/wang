@@ -9,6 +9,8 @@ authors.workspace = true
 [features]
 # Internal libtest bridge only. No normal compiler or CLI route uses it.
 private-win64-deadline-fixture = ["wang-core/private-win64-deadline-fixture"]
+# Internal qualification only. This never selects a CLI or default executor.
+win64-deadline-production-assets = []
 
 [dependencies]
 wang-core = { path = "../wang-core" }

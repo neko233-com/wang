@@ -8,11 +8,14 @@
 mod asset_manifest;
 #[path = "build_support/windows_pair.rs"]
 mod windows_pair;
+#[path = "build_support/win64_deadline_production_assets.rs"]
+mod win64_deadline_production_assets;
 
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    let assets = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("assets");
+    let package = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let assets = package.join("assets");
     println!("cargo:rerun-if-changed={}", assets.display());
     let names = asset_manifest::discover(&assets)
         .unwrap_or_else(|e| panic!("cannot enumerate AOT assets in {}: {e}", assets.display()));
@@ -35,6 +38,14 @@ fn main() {
         }
     }
 
-    let target = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("wang_aot_assets.rs");
-    fs::write(target, asset_manifest::render(&names)).expect("cannot write AOT asset manifest");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("wang_aot_assets.rs"), asset_manifest::render(&names))
+        .expect("cannot write AOT asset manifest");
+
+    if env::var_os("CARGO_FEATURE_WIN64_DEADLINE_PRODUCTION_ASSETS").is_some() {
+        let host = env::var("HOST").expect("Cargo HOST is required");
+        let target = env::var("TARGET").expect("Cargo TARGET is required");
+        win64_deadline_production_assets::checked_build_snapshot(&package, &out, &host, &target)
+            .unwrap_or_else(|e| panic!("Cannot qualify Win64 deadline production assets: {e}"));
+    }
 }
