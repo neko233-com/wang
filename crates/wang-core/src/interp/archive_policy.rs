@@ -3,6 +3,7 @@
 use super::*;
 
 mod embedding;
+mod hosted;
 
 impl PendingReload {
     pub(crate) fn offer_cli_archive(

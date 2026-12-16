@@ -25,7 +25,7 @@ mod sidecar;
 mod target;
 mod watch;
 pub use target::{ArchiveConsumer, ArchiveTarget};
-pub use watch::{ArchiveWatch, ObservedArchive};
+pub use watch::{ArchiveWatch, HostedArchive, ObservedArchive};
 
 /// Narrow fixed-name Win64 session commit result. Only a demonstrably
 /// unchanged PE slot after a failed rename permits report rollback.

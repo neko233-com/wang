@@ -26,6 +26,7 @@ use wang_core::host::StdHost;
 pub use wang_core::interp::{OwnedArchiveRunOutcome, OwnedArchiveStop};
 #[cfg(not(target_arch = "wasm32"))]
 use wang_core::interp::{LoadFailure, OwnedWorkerShutdown};
+use wang_core::interp::ReloadSlot;
 use wang_core::wanglib::{self, ArchiveWatch, LibPackage};
 #[cfg(not(target_arch = "wasm32"))]
 use wang_core::wanglib::ObservedArchive;
@@ -57,14 +58,6 @@ fn open_host(path: &Path) -> Result<wanglib::LibPackage, String> {
     wanglib::open_bytes_for_consumer(&bytes, wanglib::ArchiveConsumer::NativePlugin)
 }
 
-fn open_initial(path: &Path, watch: bool) -> Result<(LibPackage, Option<ArchiveWatch>), String> {
-    if watch {
-        ArchiveWatch::open_for_consumer(path, wanglib::ArchiveConsumer::NativePlugin)
-            .map(|(package, observer)| (package, Some(observer)))
-    } else {
-        open_host(path).map(|package| (package, None))
-    }
-}
 
 fn installation_message(first: &LibPackage) -> String {
     format!(
@@ -74,20 +67,38 @@ fn installation_message(first: &LibPackage) -> String {
 }
 
 fn load_and_run(path: &Path, watch: bool) -> i32 {
-    let (first, observer) = match open_initial(path, watch) {
+    let (first, observer) = match ArchiveWatch::open_hosted_native(path, watch) {
         Ok(initial) => initial,
         Err(error) => {
             report(error);
             return 2;
         }
     };
-    report(installation_message(&first));
+    report(installation_message(first.package()));
     let mut vm = Vm::new(StdHost::with_args(Vec::new()));
-    if let Err(diagnostics) = vm.load(first.program, false) {
+    if let Err(diagnostics) = vm.load_hosted_archive(first) {
         report(format!("load rejected: {:?}", diagnostics));
         return 3;
     }
     run_after_initial(path, &mut vm, observer, false, None, run).0
+}
+
+fn poll_hosted_replacement(
+    path: &Path,
+    observer: &mut ArchiveWatch,
+    slot: &ReloadSlot,
+    mut stopping: impl FnMut() -> bool,
+    queued: impl FnOnce(&LibPackage),
+) -> Result<(), String> {
+    let next = observer.poll_hosted_native_until_stopped(path, &mut stopping);
+    if stopping() {
+        return Ok(());
+    }
+    if let Some(checked) = next? {
+        queued(checked.package());
+        Vm::<StdHost>::publish_hosted_archive(slot, checked);
+    }
+    Ok(())
 }
 
 // Both entry roles use the same real watcher. The legacy C role retains its
@@ -122,15 +133,12 @@ fn run_after_initial(
                         Err(error) => report(format!("hot-swap rejected: {error}")),
                     }
                 } else {
-                    let next = observer.poll_until_stopped(path, stopping);
+                    let next = poll_hosted_replacement(path, &mut observer, &slot, stopping, |package| {
+                        report(format!("queued replacement: {} v{}", package.name, package.display_version()));
+                    });
                     if stopping() { break; }
-                    match next {
-                        Ok(Some(package)) => {
-                            report(format!("queued replacement: {} v{}", package.name, package.display_version()));
-                            Vm::<StdHost>::publish_reload(&slot, package.program);
-                        }
-                        Ok(None) => {}
-                        Err(error) => report(format!("hot-swap rejected: {error}")),
+                    if let Err(error) = next {
+                        report(format!("hot-swap rejected: {error}"));
                     }
                 }
             }
@@ -316,6 +324,9 @@ fn run_owned_initial_controlled(
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod owned_tests;
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod hosted_archive_policy_tests;
 
 /// Install and run a `.wanglib` once.
 #[no_mangle]
