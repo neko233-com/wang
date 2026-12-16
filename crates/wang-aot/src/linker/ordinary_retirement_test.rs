@@ -24,6 +24,10 @@ fn plain(path: &Path, directory: bool) {
 }
 
 fn case_dir() -> PathBuf {
+    qualified_case_dir("WANG_TEST_ORDINARY_RETIRE_DIR", "w98-ordinary-retirement-c-")
+}
+
+fn qualified_case_dir(env_key: &str, prefix: &str) -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap();
     let worktrees = manifest.ancestors().nth(3).unwrap();
     assert_eq!(worktrees.file_name().and_then(|name| name.to_str()), Some("worktrees"));
@@ -32,13 +36,13 @@ fn case_dir() -> PathBuf {
     plain(&receipts, true);
     let receipts = receipts.canonicalize().unwrap();
 
-    let supplied = PathBuf::from(env::var_os("WANG_TEST_ORDINARY_RETIRE_DIR").unwrap());
+    let supplied = PathBuf::from(env::var_os(env_key).unwrap());
     assert!(supplied.is_absolute());
     plain(&supplied, true);
     let root = supplied.canonicalize().unwrap();
     assert_eq!(root.parent(), Some(receipts.as_path()));
     let name = root.file_name().unwrap().to_str().unwrap();
-    let scope = name.strip_prefix("w98-ordinary-retirement-c-").unwrap();
+    let scope = name.strip_prefix(prefix).unwrap();
     assert!(!scope.is_empty() && scope.len() <= 64);
     assert!(scope
         .bytes()
@@ -146,4 +150,68 @@ fn self_link_private_ordinary_worker_retire_probe() {
     }
     assert_eq!(occurrences, [1; 4], "unexpected retirement import counts");
     println!("ordinary-worker-retirement-link/1 probe={probe_sha} stack={stack_sha} pe={}", sha(&pe));
+}
+
+#[test]
+#[ignore = "links only approved, independently measured Win64 typed runtime fixture objects"]
+fn self_link_private_typed_i32_runtime_probe() {
+    // The fixture includes runtime.c. It is the typed FS provider, not an
+    // extra probe to link alongside the shipping runtime (duplicate symbols).
+    let root = qualified_case_dir("WANG_TEST_TYPED_I32_DIR", "w104-typed-i32-runtime-c-");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap();
+    for (dir, name, want) in [
+        ("src", "runtime.c", "1a4b34de5347be9d040801b46d27266b89cdd8dbf09829464cd3ce937f258eb7"),
+        ("src", "chkstk.asm", "c58a91f3fe8c0fc901db86482a827e9f3ebe6f3602ff179c6cce11f7bd05ba60"),
+        ("tests/fixtures", "private_typed_i32_runtime.c",
+            "472ca3ecdb00005df5ea55e50ede15e3b884ba89d70679ff3bdcdcc9e49bb41e"),
+    ] {
+        assert_eq!(sha(&read_regular(&manifest.join(dir), name, OBJECT_LIMIT)), want,
+            "typed runtime fixture source drift: {name}");
+    }
+    let (stack, stack_sha) = input(&root, "private_typed_i32_chkstk.obj", "WANG_TEST_TYPED_I32_STACK_SHA256");
+    let (combined, combined_sha) = input(&root, "private_typed_i32_combined.obj",
+        "WANG_TEST_TYPED_I32_COMBINED_SHA256");
+    let objects = [relocatable(&stack), relocatable(&combined)];
+    require_definition(&objects, "__chkstk", 0);
+    for name in ["main", "wang_typed_mainCRTStartup", "wang_task_i32_root_enter",
+        "wang_task_i32_submit", "wang_task_i32_observe", "wang_task_i32_fail"] {
+        require_definition(&objects, name, 1);
+    }
+
+    let out = root.join("linked");
+    fs::create_dir(&out).unwrap();
+    plain(&out, true);
+    assert_eq!(out.canonicalize().unwrap(), out);
+    let name = "private_typed_i32_runtime.exe";
+    coff::link_typed_pe32plus(&[&stack, &combined], &out.join(name)).unwrap();
+
+    let pe = read_regular(&out, name, PE_LIMIT);
+    let image = object::File::parse(&*pe).unwrap();
+    assert_eq!(image.format(), BinaryFormat::Pe);
+    assert_eq!(image.kind(), ObjectKind::Executable);
+    assert_eq!(image.architecture(), Architecture::X86_64);
+    assert!(image.is_64() && image.entry() > image.relative_address_base());
+    assert!(image.sections().any(|section| section.kind() == SectionKind::Text
+        && image.entry().checked_sub(section.address()).is_some_and(|off| off < section.size())));
+    let required = ["ReadFile", "GetCurrentThreadId", "CreateThread", "WaitForSingleObject",
+        "CloseHandle", "GetTickCount64", "ExitProcess"];
+    let mut counts = [0; 7];
+    let mut actual = Vec::new();
+    for import in image.imports().unwrap() {
+        let import = import.unwrap();
+        let dll = std::str::from_utf8(import.library()).unwrap().to_ascii_lowercase();
+        let name = std::str::from_utf8(import.name().into_name().unwrap()).unwrap();
+        actual.push(format!("{dll}!{name}"));
+        for (i, expected) in required.iter().enumerate() {
+            if name == *expected {
+                assert_eq!(dll, "kernel32.dll");
+                counts[i] += 1;
+            }
+        }
+    }
+    assert_eq!(counts, [1; 7]);
+    actual.sort_unstable();
+    assert!(actual.windows(2).all(|pair| pair[0] != pair[1]));
+    println!("typed-i32-runtime-link/1 stack={stack_sha} combined={combined_sha} pe={} imports={}",
+        sha(&pe), actual.join(","));
 }
