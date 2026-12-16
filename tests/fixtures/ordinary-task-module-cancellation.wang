@@ -1,0 +1,29 @@
+fn wait_for_cancellation(started: Channel<bool>, release: Channel<bool>) {
+    started.Send(true);
+    let released = release.Receive();
+    if (released) {
+        Io.Println("worker-must-not-run-suffix");
+    }
+}
+
+fn main() {
+    let starter: Channel<bool> = Channel.Create(1);
+    let gate: Channel<bool> = Channel.Create(1);
+    let owner = Cancellation.Token();
+    let other = Cancel.Token();
+    let waiting = Task.LaunchWith(owner, wait_for_cancellation, starter, gate);
+    Assert(starter.Receive());
+    Assert(!Task.IsDone(waiting));
+    Assert(Task.Cancel(waiting));
+    Assert(!Task.Cancel(waiting));
+    Assert(!Task.Join(waiting));
+    Assert(Task.IsDone(waiting));
+    Assert(Task.IsCancelled(waiting));
+    Assert(!waiting.Join());
+    Assert(!Cancellation.IsCancelled(owner));
+    Cancellation.Cancel(owner);
+    Assert(Cancel.IsCancelled(owner));
+    Cancel.Cancel(other);
+    Assert(Cancellation.IsCancelled(other));
+    Io.Println("module-cancellation: false settled");
+}

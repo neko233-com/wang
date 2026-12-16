@@ -57,6 +57,7 @@ mod integer_bool_tests;
 mod fallible_inline_result_tests;
 mod logging;
 mod ordinary_task;
+mod ordinary_control;
 mod thread_yield;
 mod ordered;
 mod checked_root;
@@ -5626,6 +5627,9 @@ impl<'a> AotCompiler<'a> {
             return self
                 .call_runtime(builder, self.runtime.now_us, &[])
                 .ok_or_else(|| "AOT Time.NowUs returned no value".to_string());
+        }
+        if let Some(value) = self.lower_ordinary_control(builder, state, name, args)? {
+            return Ok(value);
         }
         if name == "Task.Join" {
             let [task] = args else { return Err("AOT Task.Join requires one argument".into()); };
