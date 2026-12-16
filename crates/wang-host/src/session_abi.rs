@@ -138,12 +138,12 @@ pub unsafe extern "C" fn wang_host_session_create(
 ) -> i32 {
     call(|| {
         if out_session.is_null() || !out_session.is_aligned() { return Err(INVALID); }
-        let name = unsafe { copy_bytes(entry, entry_len, MAX_ENTRY) }?;
-        let name = str::from_utf8(&name).map_err(|_| INVALID)?;
-        let bytes = unsafe { copy_bytes(archive, archive_len, MAX_ARCHIVE) }?;
         let token = reserve()?;
         let opened = catch_unwind(AssertUnwindSafe(|| {
-            Session::open(StdHost::with_args(Vec::new()), &bytes, name)
+            let name = unsafe { copy_bytes(entry, entry_len, MAX_ENTRY) }?;
+            let name = str::from_utf8(&name).map_err(|_| INVALID)?;
+            let bytes = unsafe { copy_bytes(archive, archive_len, MAX_ARCHIVE) }?;
+            Session::open(StdHost::with_args(Vec::new()), &bytes, name).map_err(|_| REJECTED)
         }));
         match opened {
             Ok(Ok(session)) => {
@@ -151,9 +151,9 @@ pub unsafe extern "C" fn wang_host_session_create(
                 unsafe { ptr::write(out_session, token) };
                 Ok(OK)
             }
-            Ok(Err(_)) => {
+            Ok(Err(status)) => {
                 release_reservation(token);
-                Err(REJECTED)
+                Err(status)
             }
             Err(payload) => {
                 release_reservation(token);

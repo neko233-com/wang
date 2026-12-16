@@ -34,8 +34,8 @@ does not hold foreign input pointers inside a session. No runtime objects or
 callback interfaces cross this ABI. Result codes distinguish commits, exact
 no-ops, Wang rejection and step errors; failed create/tick never write their
 output. A caught Rust unwind inside a live operation poisons the handle;
-it is not a rollback receipt. Process aborts and unsafe third-party native
-code are outside that promise.
+it is not a rollback receipt. Ordinary process-exit operations, aborts and
+unsafe third-party native code are outside that promise.
 
 The C smoke source under wang-host/tests/fixtures is an authored future
 Win64 consumer, not an executed result. The SDK adds no protection, download
