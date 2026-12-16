@@ -4865,7 +4865,19 @@ impl<'a> AotCompiler<'a> {
         receiver: Value,
         args: &[Expr],
     ) -> Result<Value, String> {
-        let vals = self.eval_args(builder, state, args)?;
+        // These scalar queries do not retain either operand. Until their
+        // argument finishes evaluating, the fresh receiver is still ours
+        // to release on the checked exit; the success path releases it
+        // after the runtime query, not before.
+        let borrows_text_argument = matches!(name, "Contains" | "StartsWith" | "EndsWith" | "IndexOf");
+        let vals = if borrows_text_argument {
+            let [arg] = args else { return Err(format!("AOT string.{name} requires one argument")); };
+            let receiver_cleanup = (TextPlan::materializes_temporary(self.program, base)
+                && state.temps.contains(&receiver)).then_some(receiver);
+            vec![self.eval_after_text(builder, state, arg, receiver_cleanup)?]
+        } else {
+            self.eval_args(builder, state, args)?
+        };
         let result = match name {
             "Len" => self
                 .call_runtime(builder, self.runtime.str_len, &[receiver])
@@ -4910,7 +4922,7 @@ impl<'a> AotCompiler<'a> {
                 .ok_or_else(|| "AOT str_to_f64 returned no value".to_string()),
             other => Err(format!("AOT does not support `string.{}` yet", other)),
         }?;
-        if matches!(name, "Len" | "Contains" | "StartsWith" | "EndsWith" | "IndexOf") {
+        if name == "Len" || borrows_text_argument {
             self.release_scalar_text_input(builder, state, base, receiver)?;
             for (arg, value) in args.iter().zip(vals) {
                 self.release_scalar_text_input(builder, state, arg, value)?;
