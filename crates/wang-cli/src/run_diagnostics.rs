@@ -19,13 +19,13 @@ pub(super) fn run_source(path: &Path, args: Vec<String>, profile: Option<&str>) 
     finish(result(), "source run failed");
 }
 
-pub(super) fn run_archive(path: &Path, args: Vec<String>) {
+pub(super) fn run_archive(path: &Path, args: Vec<String>, profile: Option<&str>) {
     let result = || -> Result<i32, Vec<Diagnostic>> {
         // Same interpreter target, ABI and capability checks as a text run.
         // The opener returns one string, not structured source locations.
-        let package = wang_core::wanglib::open(path)
+        let package = wang_core::wanglib::open_fresh_cli_archive(path, profile)
             .map_err(|message| vec![Diagnostic::error_plain(message)])?;
-        Vm::<StdHost>::run_fresh_cli_archive(package, args).map_err(fresh_diagnostics)
+        Vm::<StdHost>::run_opened_cli_archive(package, args).map_err(fresh_diagnostics)
     };
     finish(result(), "archive run failed");
 }
