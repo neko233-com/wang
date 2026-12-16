@@ -98,3 +98,35 @@ fn main() {
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "7\n");
 }
+
+#[test]
+fn channel_snapshots_keep_list_and_array_tags_without_aliasing_the_sender() {
+    let source = r#"
+fn main() {
+    let numbers: List<int32> = List.New();
+    numbers.Push(7);
+    let typed: Channel<List<int32>> = Channel.Create(1);
+    Assert(typed.TrySend(numbers));
+    numbers.Set(0, 42);
+    let received = typed.Receive();
+    AssertEq(Reflect.TypeOf(received), "list");
+    AssertEq(received.Get(0), 7);
+    received.Set(0, 13);
+    AssertEq(numbers.Get(0), 42);
+
+    let erased: Channel<any> = Channel.Create(2);
+    let fixed: [int32] = [9];
+    Assert(erased.TrySend(numbers));
+    Assert(erased.TrySend(fixed));
+    let opaque_list = erased.Receive();
+    let opaque_array = erased.Receive();
+    AssertEq(Reflect.TypeOf(opaque_list), "list");
+    AssertEq(Reflect.TypeOf(opaque_array), "array");
+    Io.Println("channel sequence tags and ownership passed");
+}
+"#;
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(checked(source).unwrap(), false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "channel sequence tags and ownership passed\n");
+}

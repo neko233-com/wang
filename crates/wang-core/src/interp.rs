@@ -170,6 +170,7 @@ pub(crate) enum SendValue {
     Float(f64),
     Str(String),
     Array(Vec<SendValue>),
+    List(Vec<SendValue>),
     /// Opaque runtime handle (channel, task, cancellation token). The object
     /// identity lives in a process-wide registry; only the numeric id crosses
     /// the thread boundary.
@@ -239,7 +240,12 @@ impl PayloadCopy {
                 self.ancestors.push(identity);
                 let copied = contents.iter().map(|item| self.copy(item)).collect::<Result<_, _>>();
                 self.ancestors.pop();
-                SendValue::Array(copied?)
+                let copied = copied?;
+                if matches!(value, Value::List(_)) {
+                    SendValue::List(copied)
+                } else {
+                    SendValue::Array(copied)
+                }
             }
             Value::Obj(object) => {
                 let object = object.borrow();
@@ -280,6 +286,9 @@ impl SendValue {
             SendValue::Str(v) => Value::str(v),
             SendValue::Array(items) => {
                 Value::array(items.into_iter().map(SendValue::into_value).collect())
+            }
+            SendValue::List(items) => {
+                Value::list(items.into_iter().map(SendValue::into_value).collect())
             }
             SendValue::Handle { name, id } => Value::obj(crate::value::Obj {
                 key: name.clone(),
