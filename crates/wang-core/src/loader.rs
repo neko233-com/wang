@@ -269,7 +269,7 @@ struct Loader<'a> {
     application_root: PathBuf,
     local_only: bool,
     selections: manifest::Selections,
-    ordinary_pins: HashMap<PathBuf, String>,
+    ordinary_pins: HashMap<PathBuf, manifest::identity_lock::PinnedCheckout>,
     pinned_watch_sources: HashMap<PathBuf, [u8; 32]>,
     // Keep the validated input, including absence, for both ordinary and
     // read-only identity resolution. Only config snapshots export digests.
@@ -492,8 +492,8 @@ impl<'a> Loader<'a> {
             return None;
         }
         let text = if let Some(member) = pinned_file {
-            let commit = &self.ordinary_pins[package_root];
-            match manifest::identity_lock::read_pinned_checkout_text(package_root, commit, &member) {
+            let checkout = self.ordinary_pins.get_mut(package_root).expect("selected pinned checkout");
+            match checkout.read_text(package_root, &member) {
                 Ok(Some((text, observed))) => {
                     if self.source_watch.is_some() {
                         self.pinned_watch_sources.insert(canonical.clone(), observed);
@@ -595,6 +595,19 @@ impl<'a> Loader<'a> {
                 _ => None,
             })
             .collect();
+
+        if path.starts_with(package_root) && !crate::source::has_errors(&self.diagnostics) {
+            if let (Some(checkout), Some(parent)) = (self.ordinary_pins.get_mut(package_root), path.parent()) {
+                checkout.prefetch(package_root, imports.iter().filter_map(|import| {
+                    let ImportPath::File(request) = &import.path else { return None };
+                    let mut pieces = Path::new(request).components()
+                        .filter(|piece| !matches!(piece, std::path::Component::CurDir));
+                    let std::path::Component::Normal(name) = pieces.next()? else { return None };
+                    (pieces.next().is_none() && Path::new(name).extension().is_some_and(|ext| ext == "wang"))
+                        .then(|| parent.join(name))
+                }));
+            }
+        }
 
         let mut aliases: HashMap<String, usize> = HashMap::new();
         let mut source_file_aliases = std::collections::HashSet::new();
@@ -795,8 +808,8 @@ impl<'a> Loader<'a> {
             workspace.admit_file(&root.join("wang.lock"))?;
         }
         let path = root.join("wang.lock");
-        if let Some(commit) = self.ordinary_pins.get(root) {
-            let input = manifest::identity_lock::read_pinned_checkout_text(root, commit, &path)?
+        if let Some(checkout) = self.ordinary_pins.get_mut(root) {
+            let input = checkout.read_text(root, &path)?
                 .map(|(text, observed)| {
                     let digest = if self.source_watch.is_some() {
                         observed
@@ -879,7 +892,11 @@ impl<'a> Loader<'a> {
                 {
                     return Err("a cached package was already consumed without its selected pin".into());
                 }
-                self.ordinary_pins.insert(canonical.clone(), commit);
+                let checkout = self.ordinary_pins.entry(canonical.clone())
+                    .or_insert_with(|| manifest::identity_lock::PinnedCheckout::new(commit.clone()));
+                if checkout.commit() != commit {
+                    return Err("conflicting selected commits for one cached package".into());
+                }
                 return Ok(canonical);
             }
             if !self.ordinary_pins.is_empty() {
@@ -908,9 +925,10 @@ impl<'a> Loader<'a> {
         let manifest = if let Some(cached) = self.manifests.get(&canonical) {
             cached.clone()
         } else {
-            let manifest = if let Some(commit) = self.ordinary_pins.get(&canonical) {
+            let manifest = if let Some(checkout) = self.ordinary_pins.get_mut(&canonical) {
                 let path = canonical.join("wang.toml");
-                let (text, observed) = manifest::identity_lock::read_pinned_checkout_text(&canonical, commit, &path)?
+                checkout.prefetch(&canonical, [path.clone(), canonical.join("wang.lock")]);
+                let (text, observed) = checkout.read_text(&canonical, &path)?
                     .ok_or("pinned dependency manifest is missing from its locked Git tree")?;
                 let manifest = Manifest::parse(&path, &text)?;
                 if let Some(watch) = &mut self.source_watch {
