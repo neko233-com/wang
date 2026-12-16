@@ -2587,7 +2587,7 @@ pub fn call_builtin<H: Host>(
         "Time.NowUs" => {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                Ok(Value::Int(monotonic_base().elapsed().as_micros() as i64))
+                Ok(Value::Int(vm.host().monotonic_elapsed().as_micros() as i64))
             }
             #[cfg(target_arch = "wasm32")]
             {
@@ -5464,12 +5464,6 @@ fn sys_walk(dir: &Path, root: &Path, out: &mut Vec<JsonValue>) -> Result<(), Sys
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn monotonic_base() -> Instant {
-    static BASE: OnceLock<Instant> = OnceLock::new();
-    *BASE.get_or_init(Instant::now)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn sys_i64(value: &Value) -> Result<i64, SysErr> {
     value.as_i64().ok_or_else(|| SysErr {
         kind: "TypeError",
@@ -5932,6 +5926,13 @@ fn sys_call_native<H: Host>(
     span: Span,
 ) -> R<Value> {
     let mut state = sys_state().lock().unwrap();
+    if op == "Sys.OsMonotonicMs" {
+        // Keep the ordinary Sys entry and result envelope, but do not run
+        // a host clock callback while holding the process-wide Sys lock.
+        drop(state);
+        let elapsed = vm.host().monotonic_elapsed();
+        return Ok(sys_ok(JsonValue::from(elapsed.as_millis() as i64)));
+    }
     let grants = vm.fs_grants.0.load(Ordering::Relaxed);
     let arg_str = |i: usize| -> R<String> {
         as_str(&arg(args, i, module, span)?, module, span)
@@ -6476,10 +6477,6 @@ fn sys_call_native<H: Host>(
                 std::process::exit(code as i32);
             }
             "Sys.OsNowMs" => Ok(sys_ok(JsonValue::from(vm.host().now_ms()))),
-            "Sys.OsMonotonicMs" => {
-                let elapsed = monotonic_base().elapsed();
-                Ok(sys_ok(JsonValue::from(elapsed.as_millis() as i64)))
-            }
             "Sys.OsLocale" => {
                 let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
                     .iter()
