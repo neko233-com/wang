@@ -80,6 +80,11 @@ pub(super) fn origin(project: &CheckedProject, state: &State, expr: &Expr) -> Or
                 return Origin::default();
             };
             match (project.types.get(receiver.id as usize), name) {
+                (Some(ty), name) if borrowed::shallow_snapshot_retains_elements(project, ty, name) => {
+                    // The vector is fresh and can be changed, while reading
+                    // any of its borrowed elements still projects the borrow.
+                    Origin { here: false, contained: source(receiver).any() }
+                }
                 (Some(Type::Bytes), "View") | (Some(Type::MemView), "Sub") => source(receiver),
                 (Some(Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_)), "Get")
                 | (Some(Type::Queue(_)), "Peek")
