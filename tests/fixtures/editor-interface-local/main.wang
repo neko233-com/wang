@@ -1,0 +1,16 @@
+// 茶🌱 original code-unit offsets
+interface Ticket {
+    fn id() -> int32;
+}
+interface Reader {
+    fn carry(prototype:Ticket) -> Ticket;
+}
+class Provider implements Ticket, Reader {
+    fn id() -> int32 { return 7; }
+    fn carry(item: Ticket) -> Ticket { return item; }
+}
+fn use_reader(source: Reader) -> int32 {
+    let amount = 3;
+    return amount;
+}
+fn main() {}

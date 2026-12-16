@@ -89,6 +89,9 @@ pub struct StructDecl {
     pub annotations: Vec<Annotation>,
     pub type_params: Vec<String>,
     pub implements: Vec<String>,
+    /// Name-token spans in the same order as implements; qualifiers are not
+    /// part of the selected name token.
+    pub implements_spans: Vec<Span>,
     pub fields: Vec<FieldDecl>,
     pub methods: Vec<FnDecl>,
     pub span: Span,
