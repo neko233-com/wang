@@ -47,9 +47,15 @@ impl AotCompiler<'_> {
         }
         let library = self.make_c_str(builder, dll.as_bytes())?;
         let symbol = self.make_c_str(builder, f.name.as_bytes())?;
-        let target = self
-            .call_runtime(builder, self.runtime.ffi_resolve, &[library, symbol])
-            .ok_or("AOT DLL resolver returned no address")?;
+        let target = if self.module.isa().triple().operating_system == OperatingSystem::Windows {
+            let resolver = self.runtime.ffi_resolve_typed_utf8
+                .ok_or("AOT typed UTF-8 DLL resolver is unavailable")?;
+            let library_len = builder.ins().iconst(types::I64, dll.len() as i64);
+            let symbol_len = builder.ins().iconst(types::I64, f.name.len() as i64);
+            self.call_runtime(builder, resolver, &[library, library_len, symbol, symbol_len])
+        } else {
+            self.call_runtime(builder, self.runtime.ffi_resolve, &[library, symbol])
+        }.ok_or("AOT DLL resolver returned no address")?;
         let signature = builder.import_signature(sig);
         let call = builder.ins().call_indirect(signature, target, &values);
         if let Some(&raw) = builder.inst_results(call).first() {

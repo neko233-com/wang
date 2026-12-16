@@ -92,7 +92,7 @@ fn physical_end(pe: &PeFile64<'_>) -> Option<u64> {
     }).max()
 }
 
-fn held_dll(path: &Path, want: &str) -> (File, String) {
+fn held_dll(path: &Path, want: &str, expected: &[&[u8]]) -> (File, String) {
     const DLL_CAP: u64 = 2 * 1024 * 1024;
     let metadata = fs::symlink_metadata(path).unwrap();
     assert!(metadata.is_file() && metadata.file_attributes() & 0x400 == 0);
@@ -119,7 +119,7 @@ fn held_dll(path: &Path, want: &str) -> (File, String) {
         export.name().into_name().unwrap().to_vec()
     }).collect();
     exports.sort_unstable();
-    assert_eq!(exports.iter().map(Vec::as_slice).collect::<Vec<_>>().as_slice(), &EXPORTS);
+    assert_eq!(exports.iter().map(Vec::as_slice).collect::<Vec<_>>().as_slice(), expected);
     (file, sha)
 }
 
@@ -138,7 +138,7 @@ fn checked_native_mixed_width_dll_links_one_ordinary_win64_image() {
         [std::ffi::OsString::from(DLL)]);
     let want = env::var("WANG_TEST_WIN64_MIXED_FFI_DLL_SHA256").unwrap();
     assert!(want.len() == 64 && want.bytes().all(|b| b.is_ascii_hexdigit()));
-    let (_held, dll_sha) = held_dll(&dll, &want);
+    let (_held, dll_sha) = held_dll(&dll, &want, &EXPORTS);
     let (source, build) = checked(&dll);
 
     let linked = parent.join("linked");
@@ -159,7 +159,7 @@ fn checked_native_mixed_width_dll_links_one_ordinary_win64_image() {
         for (_, relocation) in section.relocations() {
             let RelocationTarget::Symbol(id) = relocation.target() else { continue };
             let target = coff.symbol_by_index(id).unwrap();
-            if target.name().ok() == Some("wang_ffi_resolve") {
+            if target.name().ok() == Some("wang_ffi_resolve_typed_utf8") {
                 assert!(target.is_undefined(), "resolver belongs to the normal runtime");
                 resolves += 1;
             }
@@ -183,7 +183,7 @@ fn checked_native_mixed_width_dll_links_one_ordinary_win64_image() {
         let import = import.unwrap();
         assert!(import.library().eq_ignore_ascii_case(b"kernel32.dll"));
         match import.name().into_name().unwrap() {
-            b"LoadLibraryA" => seen[0] = true,
+            b"LoadLibraryW" => seen[0] = true,
             b"GetProcAddress" => seen[1] = true,
             b"WriteFile" => seen[2] = true,
             _ => (),
@@ -193,4 +193,112 @@ fn checked_native_mixed_width_dll_links_one_ordinary_win64_image() {
     println!("win64-mixed-ffi-link/1 template={} source={} dll={} obj={} pe={} exe={}",
         digest(TEMPLATE.as_bytes()), digest(source.as_bytes()), dll_sha, digest(&object),
         digest(&binary), product.executable.display());
+}
+
+const UNICODE_TEMPLATE: &str = include_str!("../../../tests/fixtures/win64-unicode-typed-ffi.wang");
+const UNICODE_DLL: &str = "wang_w154_\u{6d4b}\u{1f680}.dll";
+const UNICODE_OUTPUT: &str = "win64 typed unicode ffi: ok\n";
+
+fn unicode_case() -> (PathBuf, File, String, String, Build) {
+    let parent = PathBuf::from(env::var_os("WANG_TEST_WIN64_UNICODE_FFI_DIR").unwrap());
+    assert!(parent.is_absolute());
+    plain_dir(&parent);
+    let parent = parent.canonicalize().unwrap();
+    let input = parent.join("runtime");
+    let dll = input.join(UNICODE_DLL);
+    plain_dir(&input);
+    assert_eq!(fs::read_dir(&input).unwrap().map(|row| row.unwrap().file_name()).collect::<Vec<_>>(),
+        [std::ffi::OsString::from(UNICODE_DLL)]);
+    let want = env::var("WANG_TEST_WIN64_UNICODE_FFI_DLL_SHA256").unwrap();
+    assert!(want.len() == 64 && want.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (held, sha) = held_dll(&dll, &want, &[b"wang_ffi_unicode_probe"]);
+    let path = dll.to_str().unwrap();
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let bytes = path.as_bytes();
+    assert!(bytes.len() > UNICODE_DLL.len() && bytes[0].is_ascii_alphabetic()
+        && &bytes[1..3] == b":\\" && path.encode_utf16().count() < 260);
+    assert!(path[2..].chars().all(|c| !c.is_control() && !matches!(c, ':' | '{' | '}' | '"')));
+    assert!(path.ends_with(UNICODE_DLL));
+    assert_eq!(UNICODE_TEMPLATE.matches(TOKEN).count(), 1);
+    let source = UNICODE_TEMPLATE.replacen(TOKEN, &serde_json::to_string(path).unwrap(), 1);
+    let project = build_sources("main.wang", &[("main.wang".into(), source.clone())]).unwrap();
+    let mut imports = project.functions.values().filter(|f| f.dll.is_some());
+    let import = imports.next().unwrap();
+    assert!(imports.next().is_none());
+    assert_eq!(import.name, "wang_ffi_unicode_probe");
+    assert_eq!(import.dll.as_deref(), Some(path));
+    let build = Build::from_checked(project, PathBuf::new(), "win64_unicode_ffi", "1.0.0");
+    (parent, held, sha, source, build)
+}
+
+#[test]
+#[ignore = "requires the exact owned W154 Win64 DLL with the literal non-ASCII filename"]
+fn checked_vm_calls_the_exact_wide_named_scalar_dll() {
+    let (_, _held, _, _, build) = unicode_case();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(build.program, false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), UNICODE_OUTPUT);
+    assert!(vm.host().take_err().is_empty());
+}
+
+#[test]
+#[ignore = "links a distinct ordinary Win64 PE; a separate bounded runner executes it"]
+fn checked_native_links_the_exact_wide_loader_for_the_scalar_dll() {
+    assert!(env::var_os("WANG_AOT_CC").is_none(), "hosted override is not this fixture");
+    let (parent, _held, dll_sha, source, build) = unicode_case();
+    let linked = parent.join("linked-wide");
+    fs::create_dir(&linked).unwrap();
+    let product = wang_aot::build_bin_with_plan(&build, Some(&linked), false, None, false).unwrap();
+    assert_eq!(product.target, "x86_64-pc-windows-msvc");
+    assert!(product.pe_runtime.is_some(), "ordinary in-tree runtime required");
+    assert_eq!(product.object.parent(), Some(linked.as_path()));
+    assert_eq!(product.executable.parent(), Some(linked.as_path()));
+
+    let object_bytes = fs::read(&product.object).unwrap();
+    let object = object::File::parse(&*object_bytes).unwrap();
+    assert_eq!(object.format(), BinaryFormat::Coff);
+    assert_eq!(object.architecture(), Architecture::X86_64);
+    let mut typed = 0;
+    for section in object.sections().filter(|section| section.kind() == SectionKind::Text) {
+        for (_, relocation) in section.relocations() {
+            let RelocationTarget::Symbol(id) = relocation.target() else { continue };
+            let symbol = object.symbol_by_index(id).unwrap();
+            match symbol.name().ok() {
+                Some("wang_ffi_resolve_typed_utf8") => {
+                    assert!(symbol.is_undefined());
+                    typed += 1;
+                }
+                Some("wang_ffi_resolve" | "wang_ptr_resolve") => panic!("non-typed resolver"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(typed, 1);
+
+    let bytes = fs::read(&product.executable).unwrap();
+    let pe = PeFile64::parse(&*bytes).unwrap();
+    assert_eq!(pe.kind(), ObjectKind::Executable);
+    assert_eq!(pe.architecture(), Architecture::X86_64);
+    assert_eq!(pe.nt_headers().optional_header.subsystem.get(LittleEndian),
+        object::pe::IMAGE_SUBSYSTEM_WINDOWS_CUI);
+    assert_eq!(physical_end(&pe), Some(bytes.len() as u64));
+    let text = pe.section_by_name(".text").unwrap();
+    assert!(pe.entry().checked_sub(text.address()).is_some_and(|offset| offset < text.size()));
+    let mut seen = [false; 3];
+    for import in pe.imports().unwrap() {
+        let import = import.unwrap();
+        assert!(import.library().eq_ignore_ascii_case(b"kernel32.dll"));
+        match import.name().into_name().unwrap() {
+            b"LoadLibraryW" => seen[0] = true,
+            b"MultiByteToWideChar" => seen[1] = true,
+            b"GetProcAddress" => seen[2] = true,
+            b"LoadLibraryA" => panic!("typed Win64 native DLL call has an ANSI import"),
+            _ => (),
+        }
+    }
+    assert_eq!(seen, [true; 3]);
+    println!("win64-unicode-ffi-link/1 source={} dll={} obj={} pe={} exe={}",
+        digest(source.as_bytes()), dll_sha, digest(&object_bytes), digest(&bytes),
+        product.executable.display());
 }

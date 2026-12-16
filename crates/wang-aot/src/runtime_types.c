@@ -6822,3 +6822,146 @@ static slot_t t_utf8_lossy(TStrBuf data) {
 #include "posix_exec.inc"
 #endif
 #endif
+
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+/* Private typed DLL bridge. The raw Ptr.Resolve ANSI cache in runtime.c is
+ * deliberately independent: equal UTF-8/ANSI bytes need not name one DLL. */
+extern void *LoadLibraryW(const TWide *name);
+extern int FreeLibrary(void *module);
+extern void *GetProcAddress(void *module, const char *name);
+
+typedef struct TTypedDll {
+    struct TTypedDll *next;
+    void *module;
+    t_u64 len;
+    char name[1];
+} TTypedDll;
+
+static void *t_typed_dll_lock;
+static TTypedDll *t_typed_dll_cache;
+
+static void *t_typed_dll_find(const char *name, t_u64 len) {
+    for (TTypedDll *it = t_typed_dll_cache; it; it = it->next) {
+        if (it->len != len) continue;
+        t_u64 i = 0;
+        while (i < len && name[i] == it->name[i]) ++i;
+        if (i == len) return it->module;
+    }
+    return 0;
+}
+
+static void t_typed_dll_write(const char *p, t_u64 len) {
+    void *err = GetStdHandle((unsigned long)0xFFFFFFF4); /* STD_ERROR_HANDLE */
+    if (!err || err == (void *)(intptr_t)-1) return;
+    while (len) {
+        unsigned long part = len > 65536 ? 65536 : (unsigned long)len;
+        unsigned long written = 0;
+        if (!WriteFile(err, p, part, &written, 0) || written == 0 || written > part) return;
+        p += written;
+        len -= written;
+    }
+}
+
+#define T_TYPED_DLL_TEXT(s) t_typed_dll_write((s), sizeof(s) - 1)
+static void t_typed_dll_os_error(unsigned long code) {
+    char digits[10];
+    unsigned int at = sizeof(digits);
+    do {
+        digits[--at] = (char)('0' + code % 10);
+        code /= 10;
+    } while (code);
+    t_typed_dll_write(digits + at, sizeof(digits) - at);
+}
+
+static void *t_typed_dll_error(const char *message, t_u64 len) {
+    T_TYPED_DLL_TEXT("wang: ffi: ");
+    t_typed_dll_write(message, len);
+    T_TYPED_DLL_TEXT("\n");
+    ExitProcess(1);
+    return 0;
+}
+#define T_TYPED_DLL_FAIL(s) t_typed_dll_error((s), sizeof(s) - 1)
+
+/* The lowering supplies immutable terminated strings plus their exact byte
+ * extents. Never infer what to load by scanning for the first zero. Windows
+ * pays for conversion only on a cache miss, and never falls back to ACP. */
+void *wang_ffi_resolve_typed_utf8(const char *dll, t_u64 dll_len, const char *symbol, t_u64 symbol_len) {
+    const t_u64 max_wide = 32766; /* units excluding the final NUL */
+    if (!dll || !dll_len || dll_len > 4 * max_wide
+        || !symbol || !symbol_len || symbol_len > 0x7fffffffu)
+        return T_TYPED_DLL_FAIL("invalid typed DLL name or export length");
+    for (t_u64 i = 0; i < dll_len; ++i)
+        if (!dll[i]) return T_TYPED_DLL_FAIL("typed DLL name contains NUL");
+    for (t_u64 i = 0; i < symbol_len; ++i)
+        if (!symbol[i]) return T_TYPED_DLL_FAIL("typed DLL export contains NUL");
+    if (dll[dll_len] || symbol[symbol_len])
+        return T_TYPED_DLL_FAIL("typed DLL name or export is not terminated");
+
+    AcquireSRWLockExclusive(&t_typed_dll_lock);
+    void *module = t_typed_dll_find(dll, dll_len);
+    ReleaseSRWLockExclusive(&t_typed_dll_lock);
+    if (!module) {
+        int count = MultiByteToWideChar(65001, 8 /* MB_ERR_INVALID_CHARS */, dll, (int)dll_len, 0, 0);
+        if (count <= 0 || (t_u64)count > max_wide)
+            return T_TYPED_DLL_FAIL("invalid UTF-8 typed DLL name or UTF-16 length");
+        void *heap = GetProcessHeap();
+        if (!heap) return T_TYPED_DLL_FAIL("typed DLL loader could not allocate");
+        TWide *wide = (TWide *)HeapAlloc(heap, 0, ((t_u64)count + 1) * sizeof(*wide));
+        if (!wide) return T_TYPED_DLL_FAIL("typed DLL loader could not allocate");
+        if (MultiByteToWideChar(65001, 8, dll, (int)dll_len, wide, count) != count) {
+            HeapFree(heap, 0, wide);
+            return T_TYPED_DLL_FAIL("invalid UTF-8 typed DLL name");
+        }
+        wide[count] = 0;
+        TTypedDll *entry = (TTypedDll *)HeapAlloc(heap, 0, sizeof(*entry) + dll_len);
+        if (!entry) {
+            HeapFree(heap, 0, wide);
+            return T_TYPED_DLL_FAIL("typed DLL loader could not allocate");
+        }
+        t_copy(entry->name, dll, dll_len + 1);
+        entry->len = dll_len;
+        /* Loading can invoke library code. Never do it with the cache locked. */
+        void *loaded = LoadLibraryW(wide);
+        unsigned long cause = loaded ? 0 : GetLastError();
+        HeapFree(heap, 0, wide);
+        if (!loaded) {
+            HeapFree(heap, 0, entry);
+            T_TYPED_DLL_TEXT("wang: ffi: cannot open library \"");
+            t_typed_dll_write(dll, dll_len);
+            T_TYPED_DLL_TEXT("\": os error ");
+            t_typed_dll_os_error(cause);
+            T_TYPED_DLL_TEXT(" (symbol: ");
+            t_typed_dll_write(symbol, symbol_len);
+            T_TYPED_DLL_TEXT(")\n");
+            ExitProcess(1);
+            return 0;
+        }
+        AcquireSRWLockExclusive(&t_typed_dll_lock);
+        module = t_typed_dll_find(dll, dll_len);
+        if (!module) {
+            entry->module = loaded;
+            entry->next = t_typed_dll_cache;
+            t_typed_dll_cache = entry;
+            module = loaded;
+            entry = 0; /* process-lifetime owned module and exact byte key */
+        }
+        ReleaseSRWLockExclusive(&t_typed_dll_lock);
+        if (entry) {
+            HeapFree(heap, 0, entry);
+            FreeLibrary(loaded);
+        }
+    }
+    void *address = GetProcAddress(module, symbol);
+    if (!address) {
+        T_TYPED_DLL_TEXT("wang: ffi: cannot resolve \x60");
+        t_typed_dll_write(symbol, symbol_len);
+        T_TYPED_DLL_TEXT("\x60 in library \"");
+        t_typed_dll_write(dll, dll_len);
+        T_TYPED_DLL_TEXT("\"\n");
+        ExitProcess(1);
+    }
+    return address;
+}
+#undef T_TYPED_DLL_FAIL
+#undef T_TYPED_DLL_TEXT
+#endif
