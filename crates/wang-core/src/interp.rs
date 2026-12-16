@@ -10,6 +10,8 @@ mod packed_local;
 mod hot_arenas;
 mod hot_arena_refs;
 mod hot_console;
+#[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod protected_activation;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod await_frame_views;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -593,6 +595,10 @@ pub struct Vm<H: Host> {
     installed_archive_image: Option<[u8; 32]>,
     #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     protected_release_order: Option<Arc<Mutex<archive_policy::publisher::OrderedMailbox>>>,
+    #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    activation_gate: std::cell::Cell<protected_activation::Gate>,
+    #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    protected_sequence: Option<std::num::NonZeroU64>,
     #[cfg(not(target_arch = "wasm32"))]
     owned_archive_cold_installed: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -678,6 +684,10 @@ impl<H: Host> Vm<H> {
             installed_archive_image: None,
             #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             protected_release_order: None,
+            #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            activation_gate: std::cell::Cell::new(protected_activation::Gate::Idle),
+            #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            protected_sequence: None,
             #[cfg(not(target_arch = "wasm32"))]
             owned_archive_cold_installed: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1161,12 +1171,49 @@ impl<H: Host> Vm<H> {
     }
 
     #[inline]
+    fn activation_quarantined(&self) -> bool {
+        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { self.activation_gate.get() == protected_activation::Gate::Quarantined }
+        #[cfg(not(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { false }
+    }
+
+    fn activation_requires_idle_guard(&self) -> bool {
+        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { self.activation_gate.get() != protected_activation::Gate::Idle }
+        #[cfg(not(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { false }
+    }
+
+    fn quarantine_activation(&self) {
+        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        self.activation_gate.set(protected_activation::Gate::Quarantined);
+    }
+
+    fn activation_unknown() -> Diagnostic {
+        Diagnostic::error_code(None, Span::default(), "E_PROTECTED_ACTIVATION_UNKNOWN",
+            "protected activation state is unresolved; the VM is quarantined")
+    }
+
     fn require_committed_effect(
         &self,
         effect: PublicationEffect<'_>,
         module: usize,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if matches!(self.activation_gate.get(), protected_activation::Gate::Evaluating | protected_activation::Gate::Denied) {
+            // Fail closed, rather than borrowing the normal hot blacklist.
+            // These exact console calls are buffered by HotInitialization.
+            if self.activation_gate.get() == protected_activation::Gate::Evaluating
+                && matches!(&effect, PublicationEffect::Builtin("Io.Print" | "Io.Println" | "Io.Eprintln"))
+            {
+                return Ok(());
+            }
+            self.activation_gate.set(protected_activation::Gate::Denied);
+            return Err(RuntimeError::new(module, span, "effect is not allowed before protected activation")
+                .with_code("E_PROTECTED_ACTIVATION_EFFECT"));
+        }
         if self.publication_phase == PublicationPhase::OwnedArchiveInitialization
             && matches!(&effect, PublicationEffect::Worker)
         {
@@ -1335,6 +1382,16 @@ impl<H: Host> Vm<H> {
         preserve_hot: bool,
         policy: &ReloadPolicy,
     ) -> Result<PreparedGlobals, Vec<Diagnostic>> {
+        self.prepare_globals_speculative(project, preserve_hot, policy, false)
+    }
+
+    fn prepare_globals_speculative(
+        &self,
+        project: &CheckedProject,
+        preserve_hot: bool,
+        policy: &ReloadPolicy,
+        protected: bool,
+    ) -> Result<PreparedGlobals, Vec<Diagnostic>> {
         #[cfg(target_arch = "wasm32")]
         if project.uses_resumable_tasks() {
             return Err(vec![Diagnostic::error_code(
@@ -1414,6 +1471,27 @@ impl<H: Host> Vm<H> {
                 let owner = migration.schemas.modules.old[global.module];
                 sources.insert((owner, global.name.as_str()), global);
             }
+            if protected {
+                // Match the exact old/new common hot slots and the live value
+                // used below, before even registering aliases for migration.
+                // A cloned handle/opaque envelope is not detached backing.
+                for global in project.globals_in_initialization_order().filter(|g| g.hot) {
+                    let owner = migration.schemas.modules.new[global.module];
+                    let Some(prior) = sources.get(&(owner, global.name.as_str())) else { continue };
+                    let Some(value) = self.globals.get(&prior.key) else { continue };
+                    let immutable = prior.ty == global.ty && matches!((&global.ty, value),
+                        (Type::Bool, Value::Bool(_)) | (Type::Str, Value::Str(_))
+                        | (Type::Int(_), Value::Int(_)) | (Type::UInt(_), Value::UInt(_))
+                        | (Type::Float(_), Value::Float(_)));
+                    if !immutable {
+                        return Err(vec![Diagnostic::error_code(
+                            Some(project.modules[global.module].source.clone()), global.span,
+                            "E_PROTECTED_ACTIVATION_HOT_VALUE",
+                            "protected activation preserves only exact immutable scalar or string hot values",
+                        )]);
+                    }
+                }
+            }
             // Record only direct owners selected by the same hot slot pairing.
             // Do not depend on whether an observer or owner is declared first.
             for global in project.globals_in_initialization_order().filter(|g| g.hot) {
@@ -1489,6 +1567,35 @@ impl<H: Host> Vm<H> {
         archive_image: Option<[u8; 32]>,
         commit: impl FnOnce(),
     ) -> Result<(), LoadFailure> {
+        self.load_staged_before_publish(
+            project, preserve_hot, policy, cold_phase, archive_image, None, || Ok(()), commit,
+        )
+    }
+
+    // The ordinary route supplies an infallible no-op before publication, and
+    // keeps its old post-publication commit hook (the session-only mailbox).
+    fn load_staged_before_publish(
+        &mut self,
+        project: Arc<CheckedProject>,
+        preserve_hot: bool,
+        policy: ReloadPolicy,
+        cold_phase: PublicationPhase,
+        archive_image: Option<[u8; 32]>,
+        protected_sequence: Option<std::num::NonZeroU64>,
+        before_publish: impl FnOnce() -> Result<(), (Diagnostic, bool)>,
+        commit: impl FnOnce(),
+    ) -> Result<(), LoadFailure> {
+        if self.activation_quarantined() || (protected_sequence.is_none() && self.activation_requires_idle_guard()) {
+            return Err(LoadFailure::Preflight(vec![Self::activation_unknown()]));
+        }
+        let protective_init = protected_sequence.is_some();
+        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if !protective_init && self.protected_sequence.is_some() {
+            return Err(LoadFailure::Preflight(vec![Diagnostic::error_code(
+                None, Span::default(), "E_PROTECTED_ACTIVATION_OWNER",
+                "ordinary loads cannot replace a VM with a pinned protected release sequence",
+            )]));
+        }
         if project.uses_typed_tasks() {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             let admitted = !preserve_hot && self.project.is_none()
@@ -1502,9 +1609,13 @@ impl<H: Host> Vm<H> {
                 )]));
             }
         }
-        let PreparedGlobals { globals, preserved_keys, dropped } = self
-            .prepare_globals(&project, preserve_hot, &policy)
-            .map_err(LoadFailure::Preflight)?;
+        let prepared = if protective_init {
+            self.prepare_globals_speculative(&project, preserve_hot, &policy, true)
+        } else {
+            self.prepare_globals(&project, preserve_hot, &policy)
+        };
+        let PreparedGlobals { globals, preserved_keys, dropped } =
+            prepared.map_err(LoadFailure::Preflight)?;
 
         let old_policy = match policy {
             ReloadPolicy::Keep => None,
@@ -1535,41 +1646,62 @@ impl<H: Host> Vm<H> {
             candidate_console.as_ref().map(Rc::downgrade),
         );
 
-        for global in project.globals_in_initialization_order() {
-            if preserved_keys.contains(&global.key) {
-                continue;
-            }
-            let Some(init) = &global.init else {
-                continue;
-            };
-            let mut scopes = Vec::new();
-            match self.eval(global.module, &mut scopes, init) {
-                Ok(value) => {
-                    self.globals.insert(global.key.clone(), value);
+        let mut initialize = || {
+            for global in project.globals_in_initialization_order() {
+                if preserved_keys.contains(&global.key) {
+                    continue;
                 }
-                Err(mut err) => {
-                    self.candidate_console = previous_console;
-                    drop(candidate_console);
-                    if self.globals.get(&global.key).is_some() {
-                        err.message = format!(
-                            "failed to initialize global `{}`: {}",
-                            global.name, err.message
-                        );
+                let Some(init) = &global.init else {
+                    continue;
+                };
+                let mut scopes = Vec::new();
+                match self.eval(global.module, &mut scopes, init) {
+                    Ok(value) => { self.globals.insert(global.key.clone(), value); }
+                    Err(mut err) => {
+                        if self.globals.get(&global.key).is_some() {
+                            err.message = format!(
+                                "failed to initialize global `{}`: {}", global.name, err.message,
+                            );
+                        }
+                        return Err((err.diagnostic(project.as_ref()), false));
                     }
-                    let diag = err.diagnostic(project.as_ref());
-                    self.project = old_project;
-                    self.globals = old_globals;
-                    if let Some(previous) = old_policy {
-                        self.allowed_modules = previous;
-                    }
-                    self.rng_state = old_rng;
-                    self.candidate_arenas = previous_candidate_arenas;
-                    self.publication_phase = previous_phase;
-                    #[cfg(target_arch = "wasm32")]
-                    { self.coroutines = old_coroutines; }
-                    return Err(LoadFailure::Initialization(vec![diag]));
                 }
             }
+            Ok(())
+        };
+        let initialized = if protective_init {
+            // A panic is not a Wang catchable initializer error. Keep custody
+            // of the old state on this frame and quarantine conservatively.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(initialize))
+                .unwrap_or_else(|_| Err((Self::activation_unknown(), true)))
+        } else {
+            initialize()
+        };
+        let ready = initialized.and_then(|()| {
+            #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if self.activation_gate.get() == protected_activation::Gate::Denied {
+                return Err((Diagnostic::error_code(None, Span::default(), "E_PROTECTED_ACTIVATION_EFFECT",
+                    "protected initializer attempted a prohibited effect"), false));
+            }
+            before_publish()
+        });
+        if let Err((diagnostic, uncertain)) = ready {
+            self.candidate_console = previous_console;
+            drop(candidate_console);
+            self.project = old_project;
+            self.globals = old_globals;
+            if let Some(previous) = old_policy {
+                self.allowed_modules = previous;
+            }
+            self.rng_state = old_rng;
+            self.candidate_arenas = previous_candidate_arenas;
+            self.publication_phase = previous_phase;
+            #[cfg(target_arch = "wasm32")]
+            { self.coroutines = old_coroutines; }
+            if uncertain {
+                self.quarantine_activation();
+            }
+            return Err(LoadFailure::Initialization(vec![diagnostic]));
         }
         self.candidate_arenas = previous_candidate_arenas;
         self.candidate_console = previous_console;
@@ -1583,6 +1715,11 @@ impl<H: Host> Vm<H> {
             self.owned_archive_cold_installed = false;
         }
         self.reload_count += u64::from(old_project.is_some());
+        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if let Some(sequence) = protected_sequence {
+            self.protected_sequence = Some(sequence);
+            self.activation_gate.set(protected_activation::Gate::Idle);
+        }
         commit();
         // The committed VM no longer needs either old owner. A running
         // frame or worker can still retain its own generation independently.
@@ -1611,6 +1748,9 @@ impl<H: Host> Vm<H> {
     }
 
     pub fn run(&mut self) -> Result<i32, Vec<Diagnostic>> {
+        if self.activation_requires_idle_guard() {
+            return Err(vec![Self::activation_unknown()]);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         { self.owned_archive_cold_installed = false; }
         if let Some(sink) = &self.analysis {
@@ -1651,6 +1791,9 @@ impl<H: Host> Vm<H> {
     pub fn run_owned_archive_until(
         &mut self, stop: &OwnedArchiveStop,
     ) -> Result<OwnedArchiveRunOutcome, Vec<Diagnostic>> {
+        if self.activation_requires_idle_guard() {
+            return Err(vec![Self::activation_unknown()]);
+        }
         if !self.owned_archive_cold_installed || self.in_worker || self.call_depth != 0
             || self.publication_phase != PublicationPhase::Idle || self.scheduler.is_some()
             || self.owned_archive_stop.is_some()
@@ -1711,6 +1854,9 @@ impl<H: Host> Vm<H> {
     }
 
     fn run_inner(&mut self) -> Result<OwnedArchiveRunOutcome, Vec<Diagnostic>> {
+        if self.activation_requires_idle_guard() {
+            return Err(vec![Self::activation_unknown()]);
+        }
         loop {
             let Some(project) = self.project.clone() else {
                 return Err(vec![Diagnostic::error_plain("no program loaded")]);
@@ -1741,6 +1887,9 @@ impl<H: Host> Vm<H> {
         name: &str,
         args: Vec<Value>,
     ) -> Result<Value, Vec<Diagnostic>> {
+        if self.activation_requires_idle_guard() {
+            return Err(vec![Self::activation_unknown()]);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         { self.owned_archive_cold_installed = false; }
         let Some(project) = self.project.clone() else {
