@@ -1,5 +1,5 @@
 //! Mandatory local checks for explicit parameter modes and scoped storage.
-use super::{arena, join_edge, Binding, Edges, State, E_ARENA_ENDED, E_BORROW_ESCAPE, E_MOVE_USE};
+use super::{arena, join_edge, Binding, Edges, State, E_ARENA_ENDED, E_ARENA_ESCAPE, E_BORROW_ESCAPE, E_MOVE_USE};
 use crate::ast::{BinOp, Expr, ExprId, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, Res};
 use crate::ir::{
@@ -300,6 +300,8 @@ impl Proof<'_> {
                     Some(Res::Builtin { name }) if name == "Bytes.TryGrow")
                 {
                     self.verify_growth(init, &mut state);
+                } else if arena::copies_local_owner(self.project, &state, init) {
+                    self.inspect_base(init, &mut state);
                 } else {
                     self.expression(init, &mut state);
                 }
@@ -395,6 +397,10 @@ impl Proof<'_> {
             Statement::Return(expr) => {
                 if let Some(expr) = expr {
                     self.expression(expr, &mut state);
+                    if arena::returns_local_slot(self.project, &state, expr) {
+                        self.report(expr, E_ARENA_ESCAPE,
+                            "cannot return a weak slot from a local arena; copy the value before returning");
+                    }
                 }
                 return Edges::default();
             }
@@ -564,7 +570,10 @@ impl Proof<'_> {
 
     fn expression(&mut self, expr: &Expr, state: &mut State) {
         match &expr.kind {
-            ExprKind::Ident(name) => self.read(name, expr, state, true),
+            ExprKind::Ident(name) => {
+                arena::expose_owner(self.project, state, expr);
+                self.read(name, expr, state, true);
+            }
             ExprKind::Call { callee, args } => {
                 if let Some(plan) = self
                     .project
@@ -640,7 +649,9 @@ impl Proof<'_> {
                     }
                     let mut held_here = Vec::new();
                     for (i, operand) in plan.operands().enumerate() {
-                        if plan.takes_argument(i) {
+                        if arena::is_owner_receiver(self.project, &plan, operand) {
+                            self.inspect_base(operand, state);
+                        } else if plan.takes_argument(i) {
                             self.take(operand, state);
                         } else if plan.borrows_argument_mutably(i) {
                             if let Some(name) = self.mutable_argument(operand, state) {
