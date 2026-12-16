@@ -166,6 +166,11 @@ function FocusedArtifactKind($Event, $Role, $Dependency, $Case) {
     Need ($rows.Count -eq 1) "$label direct dependency lacks the exact measured output row"
     $edges=@($rows[0].Split(' ',[StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object {$_.Replace('\','/')})
     Need ($edges -ccontains $source -and $edges -ccontains $fixture) "$label direct dependency is missing the approved fixture source"
+    if ($Case.role -ceq 'wang_embed') {
+        foreach ($changed in 'crates/wang-embed/src/abi.rs','crates/wang-embed/src/values.rs') {
+            Need ($Role.dep_edges -ccontains $changed -and $edges -ccontains $changed) "Embed direct dependency is missing affected source $changed"
+        }
+    }
     return $true
 }
 function AssertLibtest([byte[]]$Out, [byte[]]$Err, [string[]]$Names) {
