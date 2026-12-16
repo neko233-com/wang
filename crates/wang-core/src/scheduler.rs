@@ -896,16 +896,24 @@ impl Scheduler {
             #[cfg(test)]
             Work::Probe(_) => panic!("probe needs a live scheduler"),
             Work::Ordinary(Job {
-                args,
-                task_id,
+                scheduler, program, module: _, name, args, cancel, task_id,
+                fallible: _, ordinary, profiler,
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                park,
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                typed_capture: _,
                 mut ticket,
-                ordinary,
-                ..
             }) => {
                 if let Some(body) = &ordinary {
                     body.reject_offer();
                 }
-                drop(args);
+                // No worker took this job. Release every offered payload
+                // owner before task_finish can publish Failed and wake an
+                // observer. Keep the real pending/body receipts across that
+                // publication and any reentrant ready work.
+                drop((args, cancel, profiler, program, name, scheduler));
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                drop(park);
                 ticket.release_slot();
                 if let Some(id) = task_id {
                     crate::builtins::task_mark_failed(id);
@@ -1170,6 +1178,9 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         drop(ordinary);
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod rejected_job_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod resume_tests {
