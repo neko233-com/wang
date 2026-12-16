@@ -52,6 +52,10 @@ impl<'a> InvocationPlan<'a> {
         Ok(Self { launch, worker, args, owners })
     }
 
+    pub(super) fn has_exact_ordinary_captures(&self) -> bool {
+        self.owners.is_some()
+    }
+
     pub(super) fn slots(&self) -> impl Iterator<Item = (&'a Expr, &'a Type, Option<CaptureOwner>)> + '_ {
         self.args.iter().zip(&self.worker.params).enumerate().map(move |(i, (arg, (_, ty)))| {
             (arg, ty, self.owners.as_ref().map(|owners| owners[i]))
@@ -287,6 +291,9 @@ impl<'a> StagedInvocation<'a> {
         StageSlot { argument, context_offset: (index + 1) * Self::WORD_BYTES, action: self.actions[index] }
     }
 }
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod caller_rollback_tests;
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod tests {
