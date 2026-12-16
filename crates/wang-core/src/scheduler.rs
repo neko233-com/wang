@@ -885,6 +885,18 @@ impl Scheduler {
         width: crate::builtins::typed_result::ResultWidth,
         reservation: ordinary_ownership::Reservation,
     ) -> Option<crate::builtins::typed_result::Observer> {
+        if width == crate::builtins::typed_result::ResultWidth::I64 {
+            // This producer must have the actual checked width at admission,
+            // not just an I64-looking VM integer after the worker returns.
+            if !matches!(capture, crate::ir::TypedTaskCapture::Int64(_)) { return None; }
+            let key = format!("m{module}::{name}");
+            let worker = program.functions.get(&key)?;
+            if worker.module != module || worker.name != name
+                || !crate::ir::typed_task_leaf(&program, worker, crate::ir::TypedTaskKind::Int64)
+            {
+                return None;
+            }
+        }
         let (id, cancel, body, mut observer) =
             crate::builtins::typed_result::reserve_width(owner, self.identity(), width, reservation)?;
         let retirement = observer.prepare_retirement();
