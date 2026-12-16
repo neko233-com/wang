@@ -181,18 +181,31 @@ impl Proof<'_> {
             && self.project.types.get(expr.id as usize) == Some(&Type::MemView))
     }
 
-    // Only the resolved byte[].Slice copies its payload. This proves a
-    // non-escaping read of an existing owner, never freshness of the result.
-    fn copies_local_bytes(&self, expr: &Expr, receiver: &Expr, bounds: &[Expr], state: &State) -> bool {
-        let ExprKind::Ident(name) = &receiver.kind else { return false };
+    fn is_concrete_byte_slice(&self, expr: &Expr, receiver: &Expr, bounds: &[Expr]) -> bool {
         self.is_bytes(receiver)
             && self.is_bytes(expr)
-            && matches!(self.project.resolutions.get(receiver.id as usize), Some(Res::None))
-            && state.binding(name).is_some_and(|b| b.fresh_bytes && !b.moved)
             && bounds.len() == 2
             && bounds.iter().all(|bound| {
                 self.project.types.get(bound.id as usize) == Some(&Type::Int(crate::types::IntTy::I32))
             })
+    }
+
+    // This access can preserve the source's existing allocation proof, but
+    // only if it was still private before evaluating the two bounds.
+    fn copies_local_bytes(&self, expr: &Expr, receiver: &Expr, bounds: &[Expr], state: &State) -> bool {
+        let ExprKind::Ident(name) = &receiver.kind else { return false };
+        self.is_concrete_byte_slice(expr, receiver, bounds)
+            && matches!(self.project.resolutions.get(receiver.id as usize), Some(Res::None))
+            && state.binding(name).is_some_and(|b| b.fresh_bytes && !b.moved)
+    }
+
+    // The checked intrinsic copies even if its source already has aliases.
+    // Issue only a local write-window fact, not general allocation authority.
+    fn detached_slice_binding(&self, init: &Expr) -> bool {
+        let Some(call) = self.project.resolutions.get(init.id as usize)
+            .and_then(|res| Call::lower(init, res)) else { return false };
+        let CallTarget::BuiltinMethod { name: "Slice", receiver } = call.target else { return false };
+        self.is_concrete_byte_slice(init, receiver, call.arguments())
     }
 
     // All resolved SIMD memory operations finish their byte access before
@@ -259,16 +272,21 @@ impl Proof<'_> {
         self.expression(end, state);
         // The loan starts after evaluating the bounds. Those operands may
         // inspect but may not expose the owner.
-        if !matches!(&owner.kind, ExprKind::Ident(name)
-            if state.binding(name).is_some_and(|b| b.fresh_bytes && !b.moved))
-        {
-            let code = if matches!(call.target, CallTarget::WriteWindow { .. }) {
-                "E_WRITE_WINDOW_OWNER"
+        let write = matches!(call.target, CallTarget::WriteWindow { .. });
+        let detached = write
+            && self.is_bytes(owner)
+            && matches!(self.project.resolutions.get(owner.id as usize), Some(Res::None));
+        if !matches!(&owner.kind, ExprKind::Ident(name) if state.binding(name).is_some_and(|b| {
+            !b.moved && (b.fresh_bytes || (detached && b.fresh_slice_for_write_window))
+        })) {
+            let (code, message) = if write {
+                ("E_WRITE_WINDOW_OWNER",
+                 "write window owner must still be a fresh unaliased byte[] local from a literal, Bytes.New or a direct byte[].Slice")
             } else {
-                E_READ_WINDOW_OWNER
+                (E_READ_WINDOW_OWNER,
+                 "window owner must still be a fresh unaliased byte[] local from a literal or Bytes.New")
             };
-            self.report(owner, code,
-                "window owner must still be a fresh unaliased byte[] local from a literal or Bytes.New");
+            self.report(owner, code, message);
         }
     }
 
@@ -313,6 +331,7 @@ impl Proof<'_> {
                     Binding {
                         take_eligible: self.fresh(init),
                         fresh_bytes: self.fresh_bytes(init),
+                        fresh_slice_for_write_window: self.detached_slice_binding(init),
                         fresh_for_tcp_window: self.tcp_window_birth(init),
                         arena,
                         ..Binding::default()
@@ -489,6 +508,7 @@ impl Proof<'_> {
             if expose {
                 binding.take_eligible = false;
                 binding.fresh_bytes = false;
+                binding.fresh_slice_for_write_window = false;
                 if !preserve_tcp {
                     binding.fresh_for_tcp_window = None;
                 }

@@ -39,6 +39,8 @@ struct Binding {
     moved: bool,
     take_eligible: bool,
     fresh_bytes: bool,
+    // A detached Slice allocation is usable only for a scoped write window.
+    fresh_slice_for_write_window: bool,
     // Exact Bytes.New initializer ExprId, not a name or erased type.
     // A synchronous Net.TcpRecvInto may keep only this private proof.
     fresh_for_tcp_window: Option<ExprId>,
@@ -90,6 +92,7 @@ impl State {
                 to.moved |= from.moved;
                 to.take_eligible &= from.take_eligible;
                 to.fresh_bytes &= from.fresh_bytes;
+                to.fresh_slice_for_write_window &= from.fresh_slice_for_write_window;
                 if to.fresh_for_tcp_window != from.fresh_for_tcp_window {
                     to.fresh_for_tcp_window = None;
                 }

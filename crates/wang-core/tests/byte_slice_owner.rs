@@ -106,18 +106,13 @@ fn a_snapshot_never_restores_an_exposed_owner_at_joins_or_loop_backedges() {
 }
 
 #[test]
-fn snapshot_result_has_no_new_owner_authority() {
+fn snapshot_result_does_not_gain_read_window_or_growth_authority() {
     for (helper, use_copy, code) in [
         ("", "let ok = Bytes.TryGrow(saved,5);", "E_BYTES_GROW_OWNER"),
         (
             "fn read(w:memview)->int32 { return w[0]; }",
             "Bytes.WithReadWindow(saved,0,1,read);",
             "E_READ_WINDOW_OWNER",
-        ),
-        (
-            "fn edit(var w:memview)->int32 { w[0] = 7; return w[0]; }",
-            "Bytes.WithWriteWindow(saved,0,1,edit);",
-            "E_WRITE_WINDOW_OWNER",
         ),
     ] {
         let src = format!(
@@ -126,4 +121,90 @@ fn snapshot_result_has_no_new_owner_authority() {
         );
         reject(&src, code, &["saved"]);
     }
+}
+
+fn slice_fixture_reaches_both_checked_windows_and_mutates_only_the_detached_copy() {
+    let project = check(include_str!("../../../tests/fixtures/detached-slice-write-window.wang")).unwrap();
+    assert!(ownership::check(&project).is_empty());
+    let main = &project.functions[&format!("m{}::main", project.entry)];
+    let body = executable_body(&project, main).unwrap().unwrap();
+    let mut copies = Vec::new();
+    for instruction in &body.instructions {
+        let Statement::Bind { name, init } = &instruction.op else { continue };
+        if matches!(&project.resolutions[init.id as usize], Res::Method { name } if name == "Slice") {
+            copies.push(name.as_str());
+            assert_eq!(project.types[init.id as usize], wang_core::Type::Bytes);
+        }
+    }
+    assert_eq!(copies, ["saved", "empty"]);
+    assert_eq!(project.resolutions.iter().filter(|res| {
+        matches!(res, Res::WriteWindow { module, writer } if *module == project.entry && writer == "edit")
+    }).count(), 2);
+
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "12\n91\n1234\n91\n66\n66\n0\n0\n");
+}
+
+#[test]
+fn detached_slice_write_window_requires_a_direct_unexposed_concrete_binding() {
+    const EDIT: &str = "fn edit(var w:memview)->int32 { return w.Len(); }";
+    for (init, after) in [
+        ("let saved = Slice(owner,0,1);", ""),
+        ("var saved = owner; saved = owner.Slice(0,1);", ""),
+        ("var saved = owner.Slice(0,1); saved = owner;", ""),
+        ("let saved = owner.Slice(0,1);", "let alias = saved;"),
+        ("let saved = owner.Slice(0,1);", "let boxed: any = saved;"),
+        ("let saved = owner.Slice(0,1);", "let alias = saved.View().Sub(0,1);"),
+        ("let saved = owner.Slice(0,1);", "if (flag) { let alias = saved; }"),
+        ("let saved = owner.Slice(0,1);", "while (flag) { let alias = saved; break; }"),
+    ] {
+        let source = format!(
+            "{EDIT} fn Slice(b:byte[], lo:int32, hi:int32)->byte[] {{ return b.Slice(lo,hi); }}
+            fn f(flag:bool) {{ let owner=Bytes.New(3); {init} {after}
+                Bytes.WithWriteWindow(saved,0,1,edit); }}"
+        );
+        reject(&source, "E_WRITE_WINDOW_OWNER", &["saved"]);
+    }
+    for init in [
+        "let saved = owner.View().Sub(0,1);",
+        "let saved: any = owner.Slice(0,1);",
+    ] {
+        let source = format!(
+            "{EDIT} fn f() {{ let owner=Bytes.New(3); {init}
+                Bytes.WithWriteWindow(saved,0,1,edit); }}"
+        );
+        reject(&source, "E_WRITE_WINDOW", &["saved"]);
+    }
+    let source = format!(
+        "{EDIT} fn expose(b:byte[])->int64 {{ return 1; }}
+         fn f() {{ let owner=Bytes.New(3); let saved=owner.Slice(0,1);
+             Bytes.WithWriteWindow(saved,0,expose(saved),edit); }}"
+    );
+    let errors = check(&source).expect_err(&source);
+    let at = source.find("saved,0,expose").unwrap();
+    assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_WRITE_WINDOW_OWNER")
+        && d.span == Some(Span::new(at, at + "saved".len()))), "{errors:?}");
+
+    let source = "fn f(socket:int64) { let owner=Bytes.New(3); let saved=owner.Slice(0,1);
+        let count=Net.TcpSendWindow(socket,saved,0,1); }";
+    reject(source, "E_TCP_SEND_WINDOW_OWNER", &["saved"]);
+}
+
+#[test]
+fn invalid_slice_still_fails_before_the_scoped_writer() {
+    let project = check(r#"
+        fn edit(var w:memview)->int32 { return w.Get(0); }
+        fn main() {
+            let owner = b"A";
+            let saved = owner.Slice(0,2);
+            Io.Println(Bytes.WithWriteWindow(saved,0,1,edit));
+        }
+    "#).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    let err = vm.run().unwrap_err();
+    assert_eq!(err.message, "byte[] slice 0..2 out of bounds (length 1)");
+    assert!(vm.host().take_out().is_empty());
 }
