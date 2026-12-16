@@ -1,7 +1,7 @@
 fn main() {
-    let left: Queue<float64> = Queue.New();
-    let right: Queue<float64> = Queue.New();
-    left.Push(1.5);
-    right.Push(1.5);
+    // Binary32 stays outside this lowering. Empty queues exercise the
+    // checked carrier without requiring a native binary32 slot.
+    let left: Queue<float32> = Queue.New();
+    let right: Queue<float32> = Queue.New();
     Assert(left == right);
 }
