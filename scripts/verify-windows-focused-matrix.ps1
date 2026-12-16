@@ -52,6 +52,7 @@ function CheckMatrixPlan($Spec) {
         foreach ($name in $c.names) {
             Need ((IsName $name) -and $name.StartsWith($c.selection,[StringComparison]::Ordinal) -and
                   $seen.Add($c.role + '|' + $name)) 'Invalid or repeated exact test name'
+            if ($c.role -ceq 'wang_host') { Need (ApprovedHostCase $c) 'Host is restricted to its reviewed pure exact selectors' }
         }
     }
 }
@@ -107,6 +108,49 @@ function CanonicalArtifactPath($Path) {
     $full = [IO.Path]::GetFullPath($Path)
     Need ($full -ceq $Path.Replace('/', '\')) 'Artifact path has a noncanonical segment'
     return $full
+}
+function ApprovedHostCase($Case) {
+    $names = @(
+        'hosted_archive_policy_tests::native_host_checked_archive_replacement_retains_and_rolls_back_its_ceiling',
+        'hosted_archive_policy_tests::native_host_c_once_accepts_an_ordinary_checked_scalar_archive'
+    )
+    $Case.mode -ceq 'exact' -and $Case.names.Count -eq 1 -and $names -ccontains $Case.names[0]
+}
+function HostCrateTypes($Types) {
+    $Types -is [array] -and $Types.Count -eq 3 -and
+        (@($Types | Sort-Object -CaseSensitive) -join '|') -ceq 'cdylib|rlib|staticlib'
+}
+function FocusedArtifactKind($Event, $Role, $Dependency, $Case) {
+    if ($Case.role -cne 'wang_host') { return ($Event.target.kind -join '|') -ceq $Role.role_kind }
+    Need ((ApprovedHostCase $Case) -and $Role.role_kind -ceq 'lib' -and
+          (HostCrateTypes $Event.target.kind) -and (HostCrateTypes $Event.target.crate_types) -and
+          @($Event.features).Count -eq 0) 'Host libtest requires the exact approved in-process composite target'
+    $root = [IO.Path]::GetDirectoryName($PSScriptRoot)
+    $source='crates/wang-host/src/lib.rs'
+    $fixture='crates/wang-host/src/hosted_archive_policy_tests.rs'
+    Need ((CanonicalArtifactPath $Event.manifest_path) -ceq (Join-Path $root 'crates\wang-host\Cargo.toml') -and
+          (CanonicalArtifactPath $Event.target.src_path) -ceq (Join-Path $root $source.Replace('/', '\')) -and
+          $Role.exe.source -ceq $source -and $Role.dependency.source -ceq $source -and
+          $Role.dep_edges -ccontains $source -and $Role.dep_edges -ccontains $fixture) 'Host artifact is not the approved manifest/source/direct dependency'
+    Need ($Dependency.Length -gt 0 -and $Dependency.Length -le 262144) 'Host direct dependency outside bounded read'
+    $raw=[byte[]]::new([int]$Dependency.Length)
+    $Dependency.Stream.Position=0
+    try { $Dependency.Stream.ReadExactly($raw) } finally { $Dependency.Stream.Position=0 }
+    $known = CanonicalArtifactPath $Role.dependency.path
+    $rows = @(
+        foreach ($line in $utf8.GetString($raw).Split([char]10)) {
+            $i=$line.IndexOf(': ', [StringComparison]::Ordinal)
+            if ($i -le 0) { continue }
+            $left=$line.Substring(0,$i)
+            if ($left -cmatch '^[A-Za-z]:[\\/]' -and (CanonicalArtifactPath $left) -ceq $known) {
+                $line.Substring($i+2).TrimEnd([char]13)
+            }
+        }
+    )
+    Need ($rows.Count -eq 1) 'Host direct dependency lacks the exact measured output row'
+    $edges=@($rows[0].Split(' ',[StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object {$_.Replace('\','/')})
+    Need ($edges -ccontains $source -and $edges -ccontains $fixture) 'Host direct dependency is missing the approved checked archive fixture'
+    return $true
 }
 function AssertLibtest([byte[]]$Out, [byte[]]$Err, [string[]]$Names) {
     Need ($Err.Length -eq 0) 'Expected exact empty libtest stderr'
@@ -174,7 +218,7 @@ try {
         $event = ReadHeldJson (PinFile (Join-Path $spec.compile_bank ($case.role + '.artifact.json')) $r.artifact_sha256 -ReadBytes)
         Need ($exe.Length -eq $r.exe.bytes -and $dependency.Length -eq $r.dependency.bytes -and
               $event.reason -ceq 'compiler-artifact' -and $event.target.name -ceq $case.role -and
-              ($event.target.kind -join '|') -ceq $r.role_kind -and $event.profile.test -eq $true -and
+              (FocusedArtifactKind $event $r $dependency $case) -and $event.profile.test -eq $true -and
               (CanonicalArtifactPath $event.executable) -ceq (CanonicalArtifactPath $r.exe.path) -and $event.fresh -eq $false) 'Frozen actual role, direct dependency and event do not agree'
         $roles.Add($case.role, [pscustomobject]@{Image=$exe; Dependency=$dependency; EventSha=$r.artifact_sha256})
     }

@@ -59,3 +59,13 @@ A bad case does not replay the other cases or hide first-attempt failure.
 Carry prior passes only with independently proven unchanged frozen role,
 declared runtime inputs and case command/oracle, never as newly executed
 evidence. The matrix does not initiate a new full regression.
+
+### Composite Cargo metadata for the in-process host libtest
+
+Only the two reviewed exact hosted archive policy selectors may use the
+logical 'wang_host' libtest role. Its real Cargo event still declares
+'cdylib', 'staticlib', and 'rlib' for both target kinds and crate types.
+Admission checks those raw arrays, test profile, the exact host manifest and
+source paths, and the actual held direct dependency's own output row and
+host policy source. It does not rewrite the event, admit a normal library
+or a stock-linked role, or grant generic composite kinds to another crate.
