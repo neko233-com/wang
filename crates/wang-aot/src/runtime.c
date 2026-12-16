@@ -2805,6 +2805,15 @@ fs_i64 wang_token_check(fs_i64 h) {
     }
     fs_heap_leave();
     fs_resume_discard_batch(discard);
+    /* A normal main-thread call (including one in a helper) has no task TLS
+     * for the generated cancellation edge. Report the same runtime error as
+     * the VM rather than returning an ignored flag and running the suffix.
+     * Report after dropping the heap gate; task frames still clean up via
+     * the existing native cancellation path. */
+    if (cancelled && t == 0) {
+        static const char message[] = "cancellation token was cancelled";
+        wang_fail(message, sizeof(message) - 1);
+    }
     return cancelled;
 }
 

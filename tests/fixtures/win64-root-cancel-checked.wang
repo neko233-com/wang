@@ -1,0 +1,12 @@
+fn require_live(token: CancellationToken) {
+    token.ThrowIfCancelled();
+    Io.Println("checked-live-token");
+}
+
+fn main() {
+    let token = Cancel.Token();
+    require_live(token);
+    token.Cancel();
+    require_live(token);
+    Io.Println("must-not-continue");
+}
