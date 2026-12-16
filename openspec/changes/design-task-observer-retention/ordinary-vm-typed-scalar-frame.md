@@ -26,3 +26,11 @@ The exact frame is not a generic typed scheduler API or continuation with
 arbitrary loads, branches, methods, typed structures, native stack transforms,
 or a public C/Embed/PE ABI. Native non-adjacent typed lowering remains out of
 scope. No runtime or build result is claimed here.
+
+The authored stock route test is ignored unless explicitly selected with
+WANG_TEST_TYPED_SCALAR_ROOT pointing to a separately provisioned empty local
+runner-owned directory. It creates exactly one source smaller than 1 KiB at a
+time using CREATE_NEW and current-handle delete-on-close, checks through the
+actual stock source packet, then checks the directory is empty before execution.
+Convenience source packets and the checked cold archive route do not enable this
+new frame.

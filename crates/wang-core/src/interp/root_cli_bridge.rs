@@ -42,14 +42,14 @@ pub enum FreshCliFailure {
 // Do not derive the execution origin from the shape of a CheckedProject.
 // ABI 2 rechecks bundled source and can produce an identical checked tree.
 enum FreshCliInput {
-    Source(crate::driver::FreshCliSource),
+    Source { source: crate::driver::FreshCliSource, stock: bool },
     Archive(crate::wanglib::LibPackage),
 }
 
 enum TypedRootOrigin<'a> {
-    ColdArchive,
+    Existing,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    FreshSource(Option<Unretired<'a>>),
+    StockSource(Option<Unretired<'a>>),
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     _Unsupported(std::marker::PhantomData<&'a ()>),
 }
@@ -60,7 +60,7 @@ impl Vm<StdHost> {
     pub fn run_fresh_cli_source(
         source: crate::driver::FreshCliSource, args: Vec<String>,
     ) -> Result<i32, FreshCliFailure> {
-        Self::run_fresh_cli_input(FreshCliInput::Source(source), args)
+        Self::run_fresh_cli_input(FreshCliInput::Source { source, stock: false }, args)
     }
 
     /// Stock source CLI only. An unretired domain is never returned as a
@@ -76,7 +76,7 @@ impl Vm<StdHost> {
         if !deadline {
             let mut once = Some(on_unretired);
             let mut terminate = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
-            return Self::run_fresh_cli_input_with_terminal(FreshCliInput::Source(source), args, Some(&mut terminate));
+            return Self::run_fresh_cli_input_with_terminal(FreshCliInput::Source { source, stock: true }, args, Some(&mut terminate));
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
@@ -203,7 +203,7 @@ impl Vm<StdHost> {
             Opened::Legacy(package) => Self::run_fresh_cli_archive(package, args),
             Opened::Cold(root) => {
                 let (program, allowed) = root.into_parts();
-                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::ColdArchive)
+                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::Existing)
             }
             Opened::ColdDeadline(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
                 None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
@@ -238,8 +238,8 @@ impl Vm<StdHost> {
         {
             let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
             let (frame, terminal) = match _origin {
-                TypedRootOrigin::FreshSource(terminal) => (typed_scalar_frame::Plan::prove(&project), terminal),
-                TypedRootOrigin::ColdArchive => (None, None),
+                TypedRootOrigin::StockSource(terminal) => (typed_scalar_frame::Plan::prove(&project), terminal),
+                TypedRootOrigin::Existing => (None, None),
             };
             let mut vm = Vm::new(StdHost::with_args(args));
             vm.set_allowed_modules(allowed.as_ref());
@@ -265,11 +265,12 @@ impl Vm<StdHost> {
         // Select policy before load or any effect; never treat archive output
         // as the source route just because its reconstructed AST is the same.
         let (project, allowed) = match input {
-            FreshCliInput::Source(source) => {
+            FreshCliInput::Source { source, stock: _stock } => {
                 let (project, allowed) = source.into_parts();
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 if project.uses_typed_tasks() {
-                    return Self::run_typed_root(project, allowed, args, TypedRootOrigin::FreshSource(terminal));
+                    let origin = if _stock { TypedRootOrigin::StockSource(terminal) } else { TypedRootOrigin::Existing };
+                    return Self::run_typed_root(project, allowed, args, origin);
                 }
                 (project, allowed)
             }

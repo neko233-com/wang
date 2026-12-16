@@ -236,19 +236,32 @@ fn finish_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{driver::build_fresh_cli_source, manifest::Project};
-    use std::io::Write;
+    use crate::{driver::{build_fresh_cli_run_source, build_fresh_cli_source}, manifest::Project};
+    use std::{fs::{self, OpenOptions}, io::Write, os::windows::fs::{MetadataExt, OpenOptionsExt},
+        path::{Component, PathBuf, Prefix}};
 
     #[test]
+    #[ignore = "requires empty local runner-owned WANG_TEST_TYPED_SCALAR_ROOT"]
     fn stock_typed_nonadjacent_scalar_frame_rebinds_and_resumes_without_a_vm() {
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        let root = PathBuf::from(std::env::var_os("WANG_TEST_TYPED_SCALAR_ROOT")
+            .expect("runner-owned typed scalar test root"));
+        assert!(root.is_absolute());
+        assert!(matches!(root.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))));
+        assert!(root.components().all(|part| !matches!(part, Component::ParentDir)));
+        for ancestor in root.ancestors() {
+            let metadata = fs::symlink_metadata(ancestor).unwrap();
+            assert!(metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
+        }
+        assert!(fs::read_dir(&root).unwrap().next().is_none());
         for (name, binding, check, wants_frame, expected) in [
             ("wrap", "let", "", true, Ok(i32::MIN)),
             ("ordinary", "var", "", false, Ok(i32::MIN)),
             ("failed", "let", "Assert(false);", true, Err("E_TYPED_TASK_FAILED")),
         ] {
-            let path = std::env::temp_dir().join(format!(
-                "wang_stock_scalar_frame_{}_{name}.wang", std::process::id()
-            ));
+            let path = root.join(format!("{name}.wang"));
             let source = format!(r#"
                 async fn worker(n: int32) -> int32 {{ {check} return n; }}
                 fn main() -> int32 {{
@@ -258,22 +271,29 @@ mod tests {
                     return carried + observed;
                 }}
             "#);
-            let mut file = std::fs::File::create_new(&path).unwrap();
+            assert!(source.len() < 1024);
+            // CREATE_NEW prevents overwrite. Even if discovery or checking
+            // panics, this exact handle deletes only the file it created.
+            let mut file = OpenOptions::new().create_new(true).write(true)
+                .share_mode(7).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(&path).unwrap();
             file.write_all(source.as_bytes()).unwrap();
-            drop(file);
+            file.flush().unwrap();
             let project = Project::discover(&path).unwrap();
-            let first = build_fresh_cli_source(&project, None);
-            let second = build_fresh_cli_source(&project, None);
-            std::fs::remove_file(&path).unwrap();
-            let (original, _) = first.unwrap().into_parts();
-            let stock = second.unwrap();
+            let (original, _) = build_fresh_cli_source(&project, None).unwrap().into_parts();
+            let stock = build_fresh_cli_run_source(&path, None)
+                .unwrap_or_else(|error| panic!("{:?}", error.into_diagnostics()));
+            drop(file);
+            assert!(fs::read_dir(&root).unwrap().next().is_none(), "owned fixture residue");
             assert_eq!(Plan::prove(&original).is_some(), wants_frame);
             if let Some(plan) = Plan::prove(&original) {
                 let cloned = Arc::new((*original).clone());
                 let other = cloned.functions.get(&cloned.main_key().unwrap()).unwrap();
                 assert!(plan.rebind(&cloned, other).is_none(), "a shared checked cache is not original Arc custody");
             }
-            match (Vm::<StdHost>::run_fresh_cli_source(stock, Vec::new()), expected) {
+                        let actual = Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
+                panic!("scalar worker should retire: {errors:?}")
+            });
+            match (actual, expected) {
                 (Ok(actual), Ok(wanted)) => assert_eq!(actual, wanted),
                 (Err(FreshCliFailure::Run(errors)), Err(code)) => {
                     assert_eq!(errors[0].code.as_deref(), Some(code));
