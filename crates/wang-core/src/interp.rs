@@ -1206,6 +1206,7 @@ impl<H: Host> Vm<H> {
             // Fail closed, rather than borrowing the normal hot blacklist.
             // These exact console calls are buffered by HotInitialization.
             if self.activation_gate.get() == protected_activation::Gate::Evaluating
+                && self.publication_phase == PublicationPhase::HotInitialization
                 && matches!(&effect, PublicationEffect::Builtin("Io.Print" | "Io.Println" | "Io.Eprintln"))
             {
                 return Ok(());
