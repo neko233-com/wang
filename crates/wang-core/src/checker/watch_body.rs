@@ -106,6 +106,7 @@ impl<'a> WatchBodyCheck<'a> {
                 res, Res::None | Res::Compute { op: Compute {
                     code: Code::Constant(_) | Code::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul),
                     integer: Some(Integer::Signed(IntTy::I64)),
+                    ..
                 }}
             )) {
             self.proven.0.insert(f.key.clone(), range.clone());

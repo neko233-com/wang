@@ -672,6 +672,8 @@ pub fn compound(op: AssignOp) -> Option<BinOp> {
 pub struct Compute {
     pub code: Code,
     pub integer: Option<Integer>,
+    // Width of the checked floating arithmetic, before contextual coercion.
+    float_result: Option<FloatTy>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -766,7 +768,21 @@ impl Compute {
             }
             _ => return None,
         };
-        Some(Self { code, integer })
+        let float_result = match (code, ty) {
+            (Code::Float32Arithmetic(_)
+                | Code::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod),
+                Type::Float(width)) => Some(*width),
+            _ => None,
+        };
+        Some(Self { code, integer, float_result })
+    }
+
+    /// The operation produces its checked scalar before promotion or erasure
+    /// into an enclosing slot. Other operations still use the contextual type.
+    pub fn result_type(self, contextual: Type) -> Type {
+        self.integer.map(Integer::ty)
+            .or_else(|| self.float_result.map(Type::Float))
+            .unwrap_or(contextual)
     }
 
     pub fn bind(self, expr: &Expr) -> Result<Inputs<'_>, &'static str> {

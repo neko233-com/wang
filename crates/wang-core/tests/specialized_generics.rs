@@ -350,7 +350,7 @@ fn closed_integer_add_rechecks_one_typed_compute_per_integer_shape() {
         };
         assert_eq!(project.types[value.id as usize], ty);
         assert!(matches!(project.resolutions[value.id as usize],
-            Res::Compute { op: Compute { code: Code::Binary(BinOp::Add), integer: Some(shape) } }
+            Res::Compute { op: Compute { code: Code::Binary(BinOp::Add), integer: Some(shape), .. } }
                 if shape == integer));
     }
     let mut vm = Vm::new(BufferHost::new());

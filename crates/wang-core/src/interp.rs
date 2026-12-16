@@ -2713,7 +2713,7 @@ impl<H: Host> Vm<H> {
                 let Res::Compute { op } = self.resolution(expr.id) else {
                     return Err(RuntimeError::new(module, expr.span, "missing checked operation"));
                 };
-                let ty = op.integer.map_or(ty, |i| i.ty());
+                let ty = op.result_type(ty);
                 let inputs = op.bind(expr).map_err(|e| RuntimeError::new(module, expr.span, e))?;
                 #[cfg(not(target_arch = "wasm32"))]
                 if matches!(expr.kind, ExprKind::Await(_))
