@@ -6,6 +6,8 @@
 
 ## 0. 总进度与验收口径
 
+**W147 · Foshan / Windows x64：** [局部验收记录](docs/windows-w147-validation.md)：受检普通 Join 保护真实帧借用，checked C Embed 归档权限随状态提交且不能扩大。一次编译，四个独立用例共用起跑门并实测同时运行；均通过。
+
 **W146 · Foshan / Windows x64：** [局部验收记录](docs/windows-w146-validation.md)：正式 CLI 支持受限 ABI2 冷归档计时；共用起跑门按实际重叠验收，独立原生生产对象保持与默认 stock 分离。未签收 Windows。
 
 **W145 · Foshan / Windows x64：** [局部验收记录](docs/windows-w145-validation.md)：正式 `wang run` 已支持受限的 `Task<int32>` 计时源码；借用、构建钩子和可选原生资格同批完成定向验证。八个用例通过，完整契约仍 7/25。
