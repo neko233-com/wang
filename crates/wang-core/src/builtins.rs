@@ -4476,6 +4476,26 @@ fn call_set_method(
     }
 }
 
+pub(crate) fn call_checked_queue_read(
+    op: crate::ir::QueueReadOp, receiver: Value, module: usize, span: Span,
+) -> R<Value> {
+    let Value::Queue(queue) = receiver else {
+        return Err(err(module, span, "invalid checked Queue receiver"));
+    };
+    queue_read(op, &queue, module, span)
+}
+
+fn queue_read(
+    op: crate::ir::QueueReadOp, queue: &RefCell<std::collections::VecDeque<Value>>,
+    module: usize, span: Span,
+) -> R<Value> {
+    let value = match op {
+        crate::ir::QueueReadOp::Pop => queue.borrow_mut().pop_front(),
+        crate::ir::QueueReadOp::Peek => queue.borrow().front().cloned(),
+    };
+    value.ok_or_else(|| err(module, span, op.empty_message()))
+}
+
 fn call_queue_method(
     name: &str,
     queue: Rc<RefCell<std::collections::VecDeque<Value>>>,
@@ -4483,21 +4503,15 @@ fn call_queue_method(
     module: usize,
     span: Span,
 ) -> R<Value> {
+    if let Some(op) = crate::ir::QueueReadOp::from_method(name) {
+        return queue_read(op, &queue, module, span);
+    }
     match name {
         "Len" => Ok(Value::Int(queue.borrow().len() as i64)),
         "Push" | "Enqueue" => {
             queue.borrow_mut().push_back(arg(&args, 0, module, span)?);
             Ok(Value::Void)
         }
-        "Pop" | "Dequeue" => queue
-            .borrow_mut()
-            .pop_front()
-            .ok_or_else(|| err(module, span, "pop from empty queue")),
-        "Peek" => queue
-            .borrow()
-            .front()
-            .cloned()
-            .ok_or_else(|| err(module, span, "peek on empty queue")),
         "Clear" => {
             queue.borrow_mut().clear();
             Ok(Value::Void)

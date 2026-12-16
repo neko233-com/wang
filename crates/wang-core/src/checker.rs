@@ -4503,8 +4503,9 @@ impl Checker {
             Type::Queue(inner) => match name {
                 "Len" => (vec![], Type::Int(IntTy::I32)),
                 "Push" | "Enqueue" => (vec![(**inner).clone()], Type::Void),
-                "Pop" | "Dequeue" => (vec![], (**inner).clone()),
-                "Peek" => (vec![], (**inner).clone()),
+                method if crate::ir::QueueReadOp::from_method(method).is_some() => {
+                    (vec![], (**inner).clone())
+                }
                 "Clear" => (vec![], Type::Void),
                 _ => return None,
             },

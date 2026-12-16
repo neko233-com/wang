@@ -1,0 +1,18 @@
+fn empty_read(q: Queue<int32>) -> int32 {
+    Io.Println("before empty dequeue");
+    return q.Dequeue();
+}
+
+fn after_read() -> int32 {
+    Io.Println("unreachable later operand");
+    return 7;
+}
+
+fn pair(a: int32, b: int32) -> int32 {
+    return a + b;
+}
+
+fn main() {
+    let q: Queue<int32> = Queue.New();
+    Io.Println(pair(empty_read(q), after_read()));
+}
