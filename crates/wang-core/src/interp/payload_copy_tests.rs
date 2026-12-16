@@ -16,7 +16,7 @@ fn rejects_a_cyclic_sequence_without_retaining_or_mutating_it() {
         result.unwrap_err(),
         "worker or channel payload contains a cyclic sequence"
     );
-    assert!(matches!(SendValue::from_value(&input), Ok(SendValue::Array(v)) if v.is_empty()));
+    assert!(matches!(SendValue::from_value(&input), Ok(SendValue::List(v)) if v.is_empty()));
 }
 
 #[test]
@@ -34,7 +34,7 @@ fn copies_each_acyclic_alias_but_bounds_depth_values_and_text() {
     let mut exact = PayloadCopy { remaining_values: 5, remaining_text_bytes: 4, ..PayloadCopy::new() };
     let Value::Array(result) = exact.copy(&input).unwrap().into_value() else { unreachable!() };
     let result = result.borrow();
-    let [Value::Array(left), Value::Array(right)] = result.as_slice() else { unreachable!() };
+    let [Value::List(left), Value::List(right)] = result.as_slice() else { unreachable!() };
     assert!(!std::rc::Rc::ptr_eq(left, right));
     assert!(matches!(left.borrow().as_slice(), [Value::Str(s)] if s.as_ref() == "\u{e9}"));
     assert!(matches!(right.borrow().as_slice(), [Value::Str(s)] if s.as_ref() == "\u{e9}"));
