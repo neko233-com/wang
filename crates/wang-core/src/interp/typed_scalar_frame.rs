@@ -331,7 +331,7 @@ mod tests {
             let actual = Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
                 panic!("scalar worker should retire: {errors:?}")
             });
-            assert_eq!(witness.count(), usize::from(wants_frame), "{name}: exact post-drop route");
+            assert_eq!(witness.count(), if wants_frame { 1 } else { 0 }, "{name}: exact post-drop route");
             match (actual, expected) {
                 (Ok(actual), Ok(wanted)) => assert_eq!(actual, wanted),
                 (Err(FreshCliFailure::Run(errors)), Err(code)) => {
