@@ -6,7 +6,7 @@ use super::{
     verify, FILE_SHARE_READ,
 };
 use crate::project_shards::pack::{
-    encode_resource_partition_index, validate_pack, AssetFingerprint, EncodedResourcePartitionIndex,
+    encode_resource_partition_index, validate_pack_with_total, AssetFingerprint, EncodedResourcePartitionIndex,
     GroupId, PackDescriptor, PackGroup, ResourcePartition, ResourcePartitionId, ResourcePartitionIndex,
     ShardObject, MAX_PACK_GROUPS, MAX_PACK_GROUP_ASSETS,
 };
@@ -69,6 +69,12 @@ impl ResourcePlan {
     fn parse_with_limit(
         bytes: &[u8], plan_leaf: &str, max_shard_bytes: Option<NonZeroU64>,
     ) -> io::Result<Self> {
+        Self::parse_with_limits(bytes, plan_leaf, ResourcePackLimits {
+            max_shard_bytes, max_pack_bytes: None,
+        })
+    }
+
+    fn parse_with_limits(bytes: &[u8], plan_leaf: &str, limits: ResourcePackLimits) -> io::Result<Self> {
         if bytes.len() > MAX_RESOURCE_PLAN_BYTES {
             return Err(invalid("resource plan above byte limit"));
         }
@@ -112,8 +118,8 @@ impl ResourcePlan {
         let plan = Self { namespace: wire.namespace, groups, sources };
         // Same authoritative order, namespace and u64 extent checks as the
         // actual writer. No source payload or destination is touched here.
-        let spans = validate_pack(&plan.namespace, &plan.borrow_groups(), None)?;
-        if let Some(limit) = max_shard_bytes {
+        let (spans, total) = validate_pack_with_total(&plan.namespace, &plan.borrow_groups(), None)?;
+        if let Some(limit) = limits.max_shard_bytes {
             for (group, bytes) in plan.groups.iter().zip(spans) {
                 if bytes > limit.get() {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, format!(
@@ -121,6 +127,13 @@ impl ResourcePlan {
                         hex::encode(group.id),
                     )));
                 }
+            }
+        }
+        if let Some(limit) = limits.max_pack_bytes {
+            if total > limit.get() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!(
+                    "resource pack requires {total} bytes, above max-pack-bytes {limit}",
+                )));
             }
         }
         Ok(plan)
@@ -230,6 +243,10 @@ pub(super) fn open_source(root: &HeldDir, key: &str) -> io::Result<(HeldSource, 
 }
 
 fn read_plan(root: &HeldDir, key: &str, limit: Option<NonZeroU64>) -> io::Result<ResourcePlan> {
+    read_plan_with_limits(root, key, ResourcePackLimits { max_shard_bytes: limit, max_pack_bytes: None })
+}
+
+fn read_plan_with_limits(root: &HeldDir, key: &str, limits: ResourcePackLimits) -> io::Result<ResourcePlan> {
     source_key(key, true)?;
     let (mut reader, len) = open_source(root, key)?;
     if len > MAX_RESOURCE_PLAN_BYTES as u64 {
@@ -246,10 +263,20 @@ fn read_plan(root: &HeldDir, key: &str, limit: Option<NonZeroU64>) -> io::Result
             Err(error) => return Err(error),
         }
     }
-    match limit {
-        Some(limit) => ResourcePlan::parse_with_limit(&bytes, key, Some(limit)),
-        None => ResourcePlan::parse(&bytes, key),
+    match (limits.max_shard_bytes, limits.max_pack_bytes) {
+        (_, Some(_)) => ResourcePlan::parse_with_limits(&bytes, key, limits),
+        (Some(limit), None) => ResourcePlan::parse_with_limit(&bytes, key, Some(limit)),
+        (None, None) => ResourcePlan::parse(&bytes, key),
     }
+}
+
+/// Admission limits for declared logical payload, not reservations or disk-space estimates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResourcePackLimits {
+    /// Independent cap for each stable group (one shard).
+    pub max_shard_bytes: Option<NonZeroU64>,
+    /// Cap for all declared shards in this pack, including reused shards.
+    pub max_pack_bytes: Option<NonZeroU64>,
 }
 
 pub struct ResourcePackResult {
@@ -264,7 +291,9 @@ pub struct ResourcePackResult {
 pub fn prepare_local_resource_pack(
     source_root: &Path, store_root: &Path, plan_leaf: &str, independently_pinned_prior: Option<&str>,
 ) -> io::Result<ResourcePackResult> {
-    prepare_local_resource_pack_inner(source_root, store_root, plan_leaf, independently_pinned_prior, None)
+    prepare_local_resource_pack_with_limits(
+        source_root, store_root, plan_leaf, independently_pinned_prior, ResourcePackLimits::default(),
+    )
 }
 
 /// Like the default producer, but reject a declared shard larger than this
@@ -274,18 +303,25 @@ pub fn prepare_local_resource_pack_with_max_shard_bytes(
     source_root: &Path, store_root: &Path, plan_leaf: &str,
     independently_pinned_prior: Option<&str>, max_shard_bytes: NonZeroU64,
 ) -> io::Result<ResourcePackResult> {
-    prepare_local_resource_pack_inner(source_root, store_root, plan_leaf, independently_pinned_prior, Some(max_shard_bytes))
+    prepare_local_resource_pack_with_limits(source_root, store_root, plan_leaf, independently_pinned_prior,
+        ResourcePackLimits { max_shard_bytes: Some(max_shard_bytes), max_pack_bytes: None })
 }
 
-fn prepare_local_resource_pack_inner(
+/// Admit the bounded plan and any explicit byte limits before store, retained
+/// receipt, or source payload access. With neither limit, preserve default order.
+pub fn prepare_local_resource_pack_with_limits(
     source_root: &Path, store_root: &Path, plan_leaf: &str,
-    independently_pinned_prior: Option<&str>, max_shard_bytes: Option<NonZeroU64>,
+    independently_pinned_prior: Option<&str>, limits: ResourcePackLimits,
 ) -> io::Result<ResourcePackResult> {
     let pin = independently_pinned_prior.map(exact_hex::<32>).transpose()?;
     let source = HeldDir::open(canonical_root_argument(source_root)?)?;
     // The opt-in gate consumes only the bounded plan and its source-root
     // custody. Keep the original default path and error order unchanged.
-    let limited_plan = max_shard_bytes.map(|limit| read_plan(&source, plan_leaf, Some(limit))).transpose()?;
+    let limited_plan = if limits.max_shard_bytes.is_some() || limits.max_pack_bytes.is_some() {
+        Some(read_plan_with_limits(&source, plan_leaf, limits)?)
+    } else {
+        None
+    };
     let store_path = canonical_root_argument(store_root)?;
     let held_store = HeldDir::open(store_path)?;
     if contains_physical(&source, &held_store)? || contains_physical(&held_store, &source)? {

@@ -4,10 +4,11 @@ use super::{
     file_options, identify, invalid, HeldDir, Identity, LocalPackStore, CATALOG, FILE_SHARE_READ,
     product::{canonical_root_argument, contains_physical, exact_hex, open_source, source_key,
         verify_persisted_child_root, verify_persisted_child_root_in_catalog},
+    read::{read_held_partition_range, VerifiedResourceRange},
     receipt,
 };
 use crate::project_shards::pack::{
-    encode_resource_partition_index, EncodedResourcePartitionIndex, ResourcePartition,
+    encode_resource_partition_index, AssetId, EncodedResourcePartitionIndex, ResourcePartition,
     ResourcePartitionId, ResourcePartitionIndex, MAX_PARTITION_INDEX_BYTES, MAX_RESOURCE_PARTITIONS,
 };
 use serde::Deserialize;
@@ -250,21 +251,7 @@ pub fn publish_local_resource_partition_revision(
     let (parent_file, parent_id, parent) =
         hold_pinned_from(&store.files.catalog, namespace, independent_parent_sha256)?;
 
-    if parent.index().rows().len() != candidate.rows().len() {
-        return Err(invalid("resource partition revision changed the row count"));
-    }
-    let mut selected = None;
-    for (before, after) in parent.index().rows().iter().zip(candidate.rows()) {
-        if before.id == selected_id {
-            if (before.id, before.first, before.last) != (after.id, after.first, after.last) {
-                return Err(invalid("resource partition revision changed the selected interval or ID"));
-            }
-            selected = Some((before, after));
-        } else if before != after {
-            return Err(invalid("resource partition revision changed an unselected row"));
-        }
-    }
-    let (before, after) = selected.ok_or_else(|| invalid("selected resource partition is absent"))?;
+    let (before, after) = selected_revision_rows(parent.index(), &candidate, selected_id)?;
     let previous_child = store.read_reuse_receipt(namespace, before.receipt_sha256)?;
     parent.index().check_child(before, &previous_child)?;
     verify_persisted_child_root(&store, &previous_child)?;
@@ -286,6 +273,27 @@ pub fn publish_local_resource_partition_revision(
     }
     Ok(ResourcePartitionEnrollment { index: reopened, key: format!("catalog/{name}"),
         newly_published_index_bytes: store.files.usage.newly_published_metadata_bytes })
+}
+
+fn selected_revision_rows<'a>(
+    parent: &'a ResourcePartitionIndex, candidate: &'a ResourcePartitionIndex,
+    selected_id: ResourcePartitionId,
+) -> io::Result<(&'a ResourcePartition, &'a ResourcePartition)> {
+    if parent.rows().len() != candidate.rows().len() {
+        return Err(invalid("resource partition revision changed the row count"));
+    }
+    let mut selected = None;
+    for (before, after) in parent.rows().iter().zip(candidate.rows()) {
+        if before.id == selected_id {
+            if (before.id, before.first, before.last) != (after.id, after.first, after.last) {
+                return Err(invalid("resource partition revision changed the selected interval or ID"));
+            }
+            selected = Some((before, after));
+        } else if before != after {
+            return Err(invalid("resource partition revision changed an unselected row"));
+        }
+    }
+    selected.ok_or_else(|| invalid("selected resource partition is absent"))
 }
 
 /// File-facing adapter for the same add-only publisher. Admit only one
@@ -315,6 +323,106 @@ pub fn publish_local_resource_partition_revision_from_file(
     )?;
     drop(candidate);
     Ok(published)
+}
+
+/// Compare-and-select token for this one process-local selection. Generation
+/// is not a release sequence or persistent downgrade protection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalPartitionSelectionVersion {
+    pub generation: u64,
+    pub index_sha256: [u8; 32],
+}
+
+struct SelectedIndex {
+    generation: u64,
+    file: File,
+    id: Identity,
+    index: LocalPartitionIndex,
+}
+
+/// An opt-in in-process reader selection for one held store. This only
+/// changes which installed index this value reads. It neither activates a
+/// store-wide current version nor modifies disk, payload caches or other
+/// readers. Selection validates metadata, not payload availability.
+pub struct LocalPartitionSelection {
+    root: HeldDir,
+    catalog: HeldDir,
+    active: SelectedIndex,
+}
+
+impl LocalPartitionSelection {
+    /// Open a caller-selected installed pin at local generation zero.
+    /// Opening reads only the index, not child metadata or payloads.
+    pub fn open(store: &Path, namespace: &str, independent_index_sha256: [u8; 32]) -> io::Result<Self> {
+        if !crate::hot_schema::valid_id(namespace) || namespace.len() > u8::MAX as usize {
+            return Err(invalid("invalid resource partition namespace"));
+        }
+        let (root, catalog) = open_partition_catalog(store)?;
+        let (file, id, index) = hold_pinned_from(&catalog, namespace, independent_index_sha256)?;
+        Ok(Self { root, catalog, active: SelectedIndex { generation: 0, file, id, index } })
+    }
+
+    pub fn version(&self) -> LocalPartitionSelectionVersion {
+        LocalPartitionSelectionVersion {
+            generation: self.active.generation, index_sha256: self.active.index.sha256(),
+        }
+    }
+
+    fn check_custody(&self) -> io::Result<()> {
+        self.root.check()?;
+        self.catalog.check()?;
+        if identify(&self.active.file, false)? != self.active.id {
+            return Err(invalid("selected resource partition index identity changed"));
+        }
+        Ok(())
+    }
+
+    /// At the expected generation and digest, admit one explicitly authorized,
+    /// distinct installed pin, with only the selected partition's receipt and
+    /// root allowed to change. All errors leave this reader's old selection.
+    /// The caller authorizes the digest; a local generation is not proof that
+    /// its contents are a newer release or usable after a restart.
+    pub fn select_revision(
+        &mut self, expected: LocalPartitionSelectionVersion,
+        selected_id: ResourcePartitionId, independent_next_sha256: [u8; 32],
+    ) -> io::Result<LocalPartitionSelectionVersion> {
+        if self.version() != expected {
+            return Err(invalid("stale local partition selection generation or pin"));
+        }
+        if expected.index_sha256 == independent_next_sha256 {
+            return Err(invalid("local partition selection requires a distinct next pin"));
+        }
+        let generation = expected.generation.checked_add(1)
+            .ok_or_else(|| invalid("local partition selection generation exhausted"))?;
+        self.check_custody()?;
+        let parent = self.active.index.index();
+        let namespace = parent.namespace();
+        let (file, id, index) = hold_pinned_from(&self.catalog, namespace, independent_next_sha256)?;
+        let (before, after) = selected_revision_rows(parent, index.index(), selected_id)?;
+        let previous_child = receipt::read_pinned_from(&self.catalog, namespace, before.receipt_sha256)?;
+        parent.check_child(before, &previous_child)?;
+        verify_persisted_child_root_in_catalog(&self.catalog, &previous_child)?;
+        let selected_child = receipt::read_pinned_from(&self.catalog, namespace, after.receipt_sha256)?;
+        index.index().check_child(after, &selected_child)?;
+        verify_persisted_child_root_in_catalog(&self.catalog, &selected_child)?;
+
+        self.check_custody()?;
+        if identify(&file, false)? != id {
+            return Err(invalid("next resource partition index identity changed"));
+        }
+        self.active = SelectedIndex { generation, file, id, index };
+        Ok(self.version())
+    }
+
+    /// Read using this selection only. The ordinary bounded read still
+    /// verifies the requested child/page/shard and has no other fallback.
+    pub fn read_asset_range(
+        &self, asset: AssetId, offset: u64, length: usize, max_verify_bytes: u64,
+    ) -> io::Result<VerifiedResourceRange> {
+        self.check_custody()?;
+        read_held_partition_range(self.root.try_clone()?, self.catalog.try_clone()?,
+            self.active.index.index(), asset, offset, length, max_verify_bytes)
+    }
 }
 
 #[cfg(test)]

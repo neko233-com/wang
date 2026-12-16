@@ -1529,6 +1529,16 @@ impl<H: Host> Vm<H> {
                             "`{}`: cannot rebind hot function to the same checked local declaration; load cold",
                             global.name,
                         )),
+                    (Type::Struct(from), Type::Struct(to), Value::Record(bits)) => {
+                        if migration.schemas.keeps_direct_pod(previous, project, from, to, bits) {
+                            Ok(Value::Record(*bits))
+                        } else {
+                            Err(format!(
+                                "`{}`: hot value record has no unchanged local flat POD layout; load cold",
+                                global.name,
+                            ))
+                        }
+                    }
                     _ => migration.migrate_hot_value(&prior.ty, &global.ty, value, &global.name, 0),
                 };
                 let migrated = staged.map_err(|message| {

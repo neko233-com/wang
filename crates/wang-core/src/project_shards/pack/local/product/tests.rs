@@ -1,5 +1,5 @@
 use super::*;
-use crate::project_shards::{ShardIndex, ShardSource, ShardSpan};
+use crate::project_shards::{pack::validate_pack, ShardIndex, ShardSource, ShardSpan};
 use std::cell::Cell;
 
 const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -115,6 +115,25 @@ fn shard_budget_rejects_virtual_two_tib_before_payload_or_store_work() {
     let error = ResourcePlan::parse_with_limit(input.as_bytes(), "resources.toml", Some(below)).err().unwrap();
     assert_eq!(error.to_string(),
         "resource shard group 01010101010101010101010101010101 requires 2199023255552 bytes, above max-shard-bytes 2199023255551");
+}
+
+#[test]
+fn pack_budget_checks_total_independently_of_shard_budget_without_file_io() {
+    let input = plan().replace("2199023255552", "6").replace("len = \"7\"", "len = \"6\"");
+    let admit = |shard: Option<u64>, pack: Option<u64>| ResourcePlan::parse_with_limits(input.as_bytes(), "resources.toml", ResourcePackLimits {
+        max_shard_bytes: shard.and_then(NonZeroU64::new),
+        max_pack_bytes: pack.and_then(NonZeroU64::new),
+    });
+    assert!(admit(None, None).is_ok());
+    assert!(admit(Some(6), None).is_ok());
+    assert!(admit(None, Some(12)).is_ok());
+    assert!(admit(Some(6), Some(12)).is_ok());
+    let err = admit(Some(6), Some(11)).err().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(err.to_string(), "resource pack requires 12 bytes, above max-pack-bytes 11");
+    let err = admit(Some(5), Some(12)).err().unwrap();
+    assert_eq!(err.to_string(),
+        "resource shard group 01010101010101010101010101010101 requires 6 bytes, above max-shard-bytes 5");
 }
 
 #[test]

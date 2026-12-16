@@ -1,7 +1,7 @@
 use clap::Args;
 use std::{num::NonZeroU64, path::PathBuf};
 use wang_core::project_shards::pack::local::{
-    prepare_local_resource_pack, prepare_local_resource_pack_with_max_shard_bytes,
+    prepare_local_resource_pack_with_limits, ResourcePackLimits,
 };
 
 #[derive(Args)]
@@ -21,16 +21,19 @@ pub struct Options {
     /// Reject any declared shard above this positive decimal byte budget.
     #[arg(long, value_parser = parse_shard_byte_limit)]
     max_shard_bytes: Option<NonZeroU64>,
+    /// Reject total declared payload (including reused shards) above this byte budget.
+    #[arg(long, value_parser = parse_pack_byte_limit)]
+    max_pack_bytes: Option<NonZeroU64>,
 }
 
 pub fn run(options: Options) -> Result<(), String> {
     let prior = options.prior_sha256.as_deref();
-    let packed = match options.max_shard_bytes {
-        Some(limit) => prepare_local_resource_pack_with_max_shard_bytes(
-            &options.source_root, &options.store, &options.plan, prior, limit,
-        ),
-        None => prepare_local_resource_pack(&options.source_root, &options.store, &options.plan, prior),
-    }.map_err(|error| format!("E_RESOURCE_PACK: {error}"))?;
+    let packed = prepare_local_resource_pack_with_limits(
+        &options.source_root, &options.store, &options.plan, prior, ResourcePackLimits {
+            max_shard_bytes: options.max_shard_bytes,
+            max_pack_bytes: options.max_pack_bytes,
+        },
+    ).map_err(|error| format!("E_RESOURCE_PACK: {error}"))?;
     let hex = |digest: [u8; 32]| digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let snapshot = packed.snapshot;
     let reuse = packed.reuse;
@@ -55,25 +58,37 @@ pub fn run(options: Options) -> Result<(), String> {
 }
 
 fn parse_shard_byte_limit(value: &str) -> Result<NonZeroU64, String> {
-    const ERROR: &str = "max-shard-bytes must be a canonical positive decimal u64";
+    parse_byte_limit(value, "max-shard-bytes")
+}
+
+fn parse_pack_byte_limit(value: &str) -> Result<NonZeroU64, String> {
+    parse_byte_limit(value, "max-pack-bytes")
+}
+
+fn parse_byte_limit(value: &str, flag: &str) -> Result<NonZeroU64, String> {
+    let error = || format!("{flag} must be a canonical positive decimal u64");
     if value.is_empty() || value.len() > 20 || value.starts_with('0')
         || !value.bytes().all(|byte| byte.is_ascii_digit())
     {
-        return Err(ERROR.to_owned());
+        return Err(error());
     }
-    value.parse().map_err(|_| ERROR.to_owned())
+    value.parse().map_err(|_| error())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_shard_byte_limit;
+    use super::{parse_pack_byte_limit, parse_shard_byte_limit};
 
     #[test]
     fn parses_only_canonical_positive_resource_shard_byte_caps() {
         assert_eq!(parse_shard_byte_limit("1").unwrap().get(), 1);
         assert_eq!(parse_shard_byte_limit("18446744073709551615").unwrap().get(), u64::MAX);
+        assert_eq!(parse_pack_byte_limit("12").unwrap().get(), 12);
+        assert_eq!(parse_pack_byte_limit("18446744073709551615").unwrap().get(), u64::MAX);
         for bad in ["", "0", "01", "+1", "-1", "1e2", " 1", "1 ", "18446744073709551616"] {
             assert!(parse_shard_byte_limit(bad).is_err(), "{bad:?}");
+            assert_eq!(parse_pack_byte_limit(bad).unwrap_err(),
+                "max-pack-bytes must be a canonical positive decimal u64", "{bad:?}");
         }
     }
 }
