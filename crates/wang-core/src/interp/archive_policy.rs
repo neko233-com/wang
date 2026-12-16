@@ -4,6 +4,8 @@ use super::*;
 
 mod embedding;
 mod hosted;
+#[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) mod publisher;
 
 impl PendingReload {
     pub(crate) fn offer_cli_archive(
