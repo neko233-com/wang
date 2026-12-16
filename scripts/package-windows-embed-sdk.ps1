@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$InputDir,
     [Parameter(Mandatory)][string]$ApprovedInputs,
     [Parameter(Mandatory)][ValidatePattern('^[A-F0-9]{64}$')][string]$ApprovedInputsSha256,
-    [Parameter(Mandatory)][string]$OutputDir
+    [Parameter(Mandatory)][string]$OutputDir,
+    [ValidateSet("Embed", "HostSession")][string]$Flavor = "Embed"
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -57,12 +58,12 @@ function Get-SdkProps([Text.Json.JsonElement]$Object, [string[]]$Fields) {
     $props
 }
 
-function Read-SdkPins([byte[]]$Bytes, [string[]]$Names) {
+function Read-SdkPins([byte[]]$Bytes, [string[]]$Names, [string]$Format) {
     $text = [Text.UTF8Encoding]::new($false, $true).GetString($Bytes)
     $doc = [Text.Json.JsonDocument]::Parse($text)
     try {
         $p = Get-SdkProps $doc.RootElement @('format', 'source', 'version', 'target', 'abi_version', 'sha256')
-        if ($p.format.GetString() -cne 'wang-embed-sdk-inputs/1' -or
+        if ($p.format.GetString() -cne $Format -or
             $p.source.GetString() -cnotmatch '^[0-9a-f]{40}$' -or
             $p.version.GetString() -cnotmatch '^(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}$' -or
             $p.target.GetString() -cne 'x86_64-pc-windows-msvc' -or $p.abi_version.GetRawText() -cne '1') {
@@ -92,14 +93,14 @@ function Confirm-SdkDll([byte[]]$Bytes) {
     }
 }
 
-function Get-SdkDeclaredImports([string]$Header) {
+function Get-SdkDeclaredImports([string]$Header, [string]$Prefix = "wang_embed_") {
     # This is a check for our authenticated, size-bounded public SDK header,
     # not a C parser. Every wang_embed_ identifier must be a recognized
     # public declaration using the v1 header's existing return shapes.
     $regex = [Text.RegularExpressions.RegexOptions]::CultureInvariant
     $timeout = [TimeSpan]::FromSeconds(1)
     $source = [regex]::Replace($Header, '/\*[\s\S]*?\*/|//[^\r\n]*', ' ', $regex, $timeout)
-    $pattern = '(?m)^[ \t]*(?:u?int(?:32|64)_t|WangEngine[ \t]*\*|void)[ \t]+(wang_embed_[a-z0-9_]+)[ \t]*\([^;{}]*\)[ \t]*;[ \t]*\r?$'
+    $pattern = '(?m)^[ \t]*(?:u?int(?:32|64)_t|WangEngine[ \t]*\*|void)[ \t]+(' + $Prefix + '[a-z0-9_]+)[ \t]*\([^;{}]*\)[ \t]*;[ \t]*\r?$'
     $declared = [Collections.Generic.List[string]]::new()
     $unique = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($match in [regex]::Matches($source, $pattern, $regex, $timeout)) {
@@ -107,7 +108,7 @@ function Get-SdkDeclaredImports([string]$Header) {
         if (!$unique.Add($symbol)) { throw 'Duplicate Wang public SDK declaration.' }
         $declared.Add($symbol)
     }
-    $mentions = [regex]::Matches($source, '\bwang_embed_[A-Za-z0-9_]*\b', $regex, $timeout)
+    $mentions = [regex]::Matches($source, '\b' + $Prefix + '[A-Za-z0-9_]*\b', $regex, $timeout)
     if (!$declared.Count -or $mentions.Count -ne $declared.Count) {
         throw 'Unsupported Wang public SDK declaration format.'
     }
@@ -117,7 +118,7 @@ function Get-SdkDeclaredImports([string]$Header) {
     ,$declared.ToArray()
 }
 
-function Confirm-SdkImportLibrary([byte[]]$Bytes, [string[]]$Declared) {
+function Confirm-SdkImportLibrary([byte[]]$Bytes, [string[]]$Declared, [string]$Dll = "wang_embed.dll", [string]$Prefix = "wang_embed_", [string[]]$Exact = @()) {
     $ascii = [Text.Encoding]::ASCII
     if ($Bytes.Length -lt 68 -or $ascii.GetString($Bytes, 0, 8) -cne ('!<arch>' + [char]10)) {
         throw 'SDK .dll.lib must be an AMD64 MSVC import archive.'
@@ -143,7 +144,7 @@ function Confirm-SdkImportLibrary([byte[]]$Bytes, [string[]]$Declared) {
             throw 'SDK import member is outside its archive.'
         }
         if ($name -ceq '/' -and $members -le 2) { $linker += 1 }
-        elseif ($name -ceq 'wang_embed.dll/' -and $len -ge 20) {
+        elseif ($name -ceq ($Dll + '/') -and $len -ge 20) {
             if ([BitConverter]::ToUInt16($Bytes, $at) -eq 0x8664) {
                 if ($symbols.Count) { throw 'Unexpected SDK import descriptor order.' }
                 $descriptors += 1
@@ -155,12 +156,12 @@ function Confirm-SdkImportLibrary([byte[]]$Bytes, [string[]]$Declared) {
                 }
                 $symbolStart = [int]($at + 20)
                 $split = [Array]::IndexOf($Bytes, [byte]0, $symbolStart, [int]($end - $symbolStart))
-                if ($split -le $symbolStart -or $end - $split -ne ('wang_embed.dll'.Length + 2) -or
-                    $Bytes[$end - 1] -ne 0 -or $ascii.GetString($Bytes, $split + 1, 'wang_embed.dll'.Length) -cne 'wang_embed.dll') {
+                if ($split -le $symbolStart -or $end - $split -ne ($Dll.Length + 2) -or
+                    $Bytes[$end - 1] -ne 0 -or $ascii.GetString($Bytes, $split + 1, $Dll.Length) -cne $Dll) {
                     throw 'SDK import member targets a different DLL.'
                 }
                 $symbol = $ascii.GetString($Bytes, $symbolStart, $split - $symbolStart)
-                if ($symbol -cnotmatch '^wang_embed_[a-z0-9_]+$' -or !$symbols.Add($symbol)) {
+                if ($symbol -cnotmatch ('^' + $Prefix + '[a-z0-9_]+$') -or !$symbols.Add($symbol)) {
                     throw 'Unexpected or repeated Wang embed import symbol.'
                 }
             }
@@ -168,12 +169,93 @@ function Confirm-SdkImportLibrary([byte[]]$Bytes, [string[]]$Declared) {
         $i = $end + ($len -band 1)
     }
     if ($linker -ne 2 -or $descriptors -ne 3 -or $i -ne $Bytes.Length) { throw 'Expected MSVC Wang embed import descriptors.' }
-    foreach ($required in @('wang_embed_abi_version', 'wang_embed_init_checked', 'wang_embed_eval', 'wang_embed_call',
-        'wang_embed_register_host_fn', 'wang_embed_shutdown')) {
-        if (!$symbols.Contains($required)) { throw ('SDK import library lacks ' + $required) }
+    if ($Exact.Count) {
+        if (!$symbols.SetEquals([string[]]$Exact)) { throw 'Unexpected or missing Wang host SDK import.' }
+    } else {
+        foreach ($required in @('wang_embed_abi_version', 'wang_embed_init_checked', 'wang_embed_eval', 'wang_embed_call',
+            'wang_embed_register_host_fn', 'wang_embed_shutdown')) {
+            if (!$symbols.Contains($required)) { throw ('SDK import library lacks ' + $required) }
+        }
     }
     foreach ($symbol in $Declared) {
         if (!$symbols.Contains($symbol)) { throw ('SDK import library lacks declared C entry point ' + $symbol) }
+    }
+}
+
+function Get-HostSdkRva([byte[]]$Bytes, [long]$Table, [int]$Count, [long]$Rva, [long]$Size, [switch]$Executable) {
+    if ($Rva -le 0 -or $Size -lt 1 -or $Rva + $Size -gt 4294967296L) { throw 'Invalid host DLL RVA.' }
+    $found = -1L
+    for ($index = 0; $index -lt $Count; $index++) {
+        $at = $Table + 40 * $index
+        $address = [long][BitConverter]::ToUInt32($Bytes, $at + 12)
+        $rawSize = [long][BitConverter]::ToUInt32($Bytes, $at + 16)
+        $virtualSize = [long][BitConverter]::ToUInt32($Bytes, $at + 8)
+        $raw = [long][BitConverter]::ToUInt32($Bytes, $at + 20)
+        $delta = $Rva - $address
+        if ($delta -lt 0 -or $delta -ge $rawSize) { continue }
+        if ($found -ge 0 -or $raw -lt $Table + 40L * $Count -or
+            $raw + $rawSize -gt $Bytes.Length -or $Size -gt [Math]::Min($rawSize, $virtualSize) - $delta) {
+            throw 'Unsupported or ambiguous host DLL RVA mapping.'
+        }
+        if ($Executable -and !([BitConverter]::ToUInt32($Bytes, $at + 36) -band 0x20000000)) {
+            throw 'Host DLL export must refer to executable section data.'
+        }
+        $found = $raw + $delta
+    }
+    if ($found -lt 0) { throw 'Host DLL RVA does not map to initialized section data.' }
+    $found
+}
+
+function Get-HostSdkExportString([byte[]]$Bytes, [long]$Table, [int]$Count, [long]$Rva) {
+    # Only bounded, unforwarded ASCII identities are part of this SDK role.
+    for ($n = 1; $n -le 96; $n++) {
+        $at = Get-HostSdkRva $Bytes $Table $Count $Rva $n
+        $next = $Bytes[$at + $n - 1]
+        if ($next -eq 0 -and $n -gt 1) {
+            return [Text.Encoding]::ASCII.GetString($Bytes, $at, $n - 1)
+        }
+        if ($next -lt 33 -or $next -gt 126) { throw 'Invalid host DLL export identity.' }
+    }
+    throw 'Host DLL export identity is too long.'
+}
+
+function Confirm-HostSdkExports([byte[]]$Bytes, [string[]]$Expected) {
+    # Confirm-SdkDll has already checked PE32+, AMD64, the optional-header
+    # extent and DLL characteristics. This adds exact named entry points.
+    $pe = [long][BitConverter]::ToUInt32($Bytes, 60)
+    $optional = $pe + 24
+    $optSize = [BitConverter]::ToUInt16($Bytes, $pe + 20)
+    $count = [BitConverter]::ToUInt16($Bytes, $pe + 6)
+    $table = $optional + $optSize
+    if ($optSize -lt 120 -or $count -lt 1 -or $count -gt 96 -or $table + 40L * $count -gt $Bytes.Length -or
+        [BitConverter]::ToUInt32($Bytes, $optional + 108) -lt 1) {
+        throw 'Unsupported host DLL section or export layout.'
+    }
+    $exportRva = [long][BitConverter]::ToUInt32($Bytes, $optional + 112)
+    $exportSize = [long][BitConverter]::ToUInt32($Bytes, $optional + 116)
+    if ($exportSize -lt 40) { throw 'Host DLL lacks its export directory.' }
+    $dir = Get-HostSdkRva $Bytes $table $count $exportRva $exportSize
+    if ([BitConverter]::ToUInt32($Bytes, $dir + 20) -ne $Expected.Length -or
+        [BitConverter]::ToUInt32($Bytes, $dir + 24) -ne $Expected.Length -or
+        (Get-HostSdkExportString $Bytes $table $count ([BitConverter]::ToUInt32($Bytes, $dir + 12))) -cne 'wang_host.dll') {
+        throw 'Host DLL export role differs from the pinned SDK roster.'
+    }
+    $functions = Get-HostSdkRva $Bytes $table $count ([BitConverter]::ToUInt32($Bytes, $dir + 28)) (4 * $Expected.Length)
+    $names = Get-HostSdkRva $Bytes $table $count ([BitConverter]::ToUInt32($Bytes, $dir + 32)) (4 * $Expected.Length)
+    $ordinals = Get-HostSdkRva $Bytes $table $count ([BitConverter]::ToUInt32($Bytes, $dir + 36)) (2 * $Expected.Length)
+    $unique = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $ord = [Collections.Generic.HashSet[int]]::new()
+    for ($i = 0; $i -lt $Expected.Length; $i++) {
+        $name = Get-HostSdkExportString $Bytes $table $count ([BitConverter]::ToUInt32($Bytes, $names + $i * 4))
+        $position = [int][BitConverter]::ToUInt16($Bytes, $ordinals + $i * 2)
+        if ($name -cnotin $Expected -or !$unique.Add($name) -or $position -ge $Expected.Length -or !$ord.Add($position)) {
+            throw 'Unexpected or repeated host DLL export name or ordinal.'
+        }
+        $function = [long][BitConverter]::ToUInt32($Bytes, $functions + 4 * $position)
+        if ($function -ge $exportRva -and $function -lt $exportRva + $exportSize) {
+            throw 'Host SDK does not admit forwarded exports.'
+        }
+        $null = Get-HostSdkRva $Bytes $table $count $function 1 -Executable
     }
 }
 
@@ -214,6 +296,11 @@ function Write-SdkZip([IO.DirectoryInfo]$Output, [string]$Name, $Files) {
 
 if (!$IsWindows -or ![BitConverter]::IsLittleEndian) { throw 'This SDK packager only runs on Windows.' }
 $limits = [ordered]@{ 'LICENSE' = 131072; 'wang_embed.dll' = 67108864; 'wang_embed.dll.lib' = 2097152; 'wang_embed.h' = 131072 }
+$variant = 'wang-embed-sdk'
+if ($Flavor -eq 'HostSession') {
+    $variant = 'wang-host-session-sdk'
+    $limits = [ordered]@{ 'LICENSE' = 131072; 'wang_host.dll' = 67108864; 'wang_host.dll.lib' = 2097152; 'wang_host_session.h' = 131072 }
+}
 $names = [string[]]@($limits.Keys)
 $inputRoot = Get-LocalSdkItem $InputDir $true
 $output = Get-LocalSdkItem $OutputDir $true
@@ -223,8 +310,8 @@ $children = @(Get-ChildItem -LiteralPath $inputRoot.FullName -Force)
 if ($children.Count -ne $names.Length -or @($children | Where-Object { $_.Name -cnotin $names }).Count) {
     throw 'SDK input directory must contain only the DLL, import library, public header, and original LICENSE.'
 }
-$pins = Read-SdkPins (Read-SdkPinned $approved.FullName $ApprovedInputsSha256 8192) $names
-$name = 'wang-embed-sdk-' + $pins.version + '-x86_64-pc-windows-msvc.zip'
+$pins = Read-SdkPins (Read-SdkPinned $approved.FullName $ApprovedInputsSha256 8192) $names ($variant + '-inputs/1')
+$name = $variant + '-' + $pins.version + '-x86_64-pc-windows-msvc.zip'
 if (Test-Path -LiteralPath (Join-Path $output.FullName $name)) { throw 'SDK output already exists; no replacement.' }
 
 $payload = [ordered]@{}
@@ -233,19 +320,37 @@ foreach ($leaf in $names) {
     $payload[$leaf] = Read-SdkPinned (Join-Path $inputRoot.FullName $leaf) $pins.files[$leaf] $limits[$leaf]
     $records[$leaf] = [ordered]@{ sha256 = $pins.files[$leaf]; bytes = $payload[$leaf].Length }
 }
-Confirm-SdkDll $payload['wang_embed.dll']
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$header = $utf8.GetString($payload['wang_embed.h'])
-if ($header -cnotmatch '(?m)^#define WANG_EMBED_ABI_VERSION 1\r?$' -or
-    $header -cnotmatch '(?m)^int32_t wang_embed_init_checked\(') { throw 'Expected the public checked Wang C ABI v1 header.' }
-Confirm-SdkImportLibrary $payload['wang_embed.dll.lib'] (Get-SdkDeclaredImports $header)
+if ($Flavor -eq 'HostSession') {
+    $session = [string[]]@('wang_host_session_abi_version', 'wang_host_session_create', 'wang_host_session_tick',
+        'wang_host_session_apply', 'wang_host_session_drop')
+    $all = [string[]](@('wang_host_abi_version', 'wang_host_run', 'wang_host_run_watch') + $session)
+    Confirm-SdkDll $payload['wang_host.dll']
+    Confirm-HostSdkExports $payload['wang_host.dll'] $all
+    $header = $utf8.GetString($payload['wang_host_session.h'])
+    if ($header -cnotmatch '(?m)^#define WANG_HOST_SESSION_H\r?$' -or
+        $header -cnotmatch '(?m)^typedef uint64_t wang_host_session;\r?$') {
+        throw 'Expected the standalone Wang host-session C header.'
+    }
+    $declared = Get-SdkDeclaredImports $header 'wang_host_'
+    if ($declared.Length -ne $session.Length -or @($declared | Where-Object { $_ -cnotin $session }).Count) {
+        throw 'Host SDK header does not declare the exact session API.'
+    }
+    Confirm-SdkImportLibrary $payload['wang_host.dll.lib'] $declared 'wang_host.dll' 'wang_host_' $all
+} else {
+    Confirm-SdkDll $payload['wang_embed.dll']
+    $header = $utf8.GetString($payload['wang_embed.h'])
+    if ($header -cnotmatch '(?m)^#define WANG_EMBED_ABI_VERSION 1\r?$' -or
+        $header -cnotmatch '(?m)^int32_t wang_embed_init_checked\(') { throw 'Expected the public checked Wang C ABI v1 header.' }
+    Confirm-SdkImportLibrary $payload['wang_embed.dll.lib'] (Get-SdkDeclaredImports $header)
+}
 $license = $utf8.GetString($payload['LICENSE'])
 if (!$license.StartsWith('MIT License',[StringComparison]::Ordinal) -or
     !$license.Contains('The above copyright notice and this permission notice',[StringComparison]::Ordinal)) {
     throw 'Expected the repository MIT license notice.'
 }
-$manifest = [ordered]@{ format = 'wang-embed-sdk/1'; source = $pins.source; version = $pins.version;
+$manifest = [ordered]@{ format = ($variant + '/1'); source = $pins.source; version = $pins.version;
     target = 'x86_64-pc-windows-msvc'; abi_version = 1; license = 'MIT'; files = $records }
 $payload['manifest.json'] = $utf8.GetBytes(($manifest | ConvertTo-Json -Compress -Depth 6) + [char]10)
 $digest = Write-SdkZip $output $name $payload
-[ordered]@{ format = 'wang-embed-sdk-result/1'; archive = $name; sha256 = $digest } | ConvertTo-Json -Compress
+[ordered]@{ format = ($variant + '-result/1'); archive = $name; sha256 = $digest } | ConvertTo-Json -Compress
