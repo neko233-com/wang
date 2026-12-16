@@ -7115,7 +7115,15 @@ pub fn build_bin_with_plan(
 /// Builds only the ordinary standalone Win64 console target, without
 /// plugins, a cache, a public symbol map or a detailed retention report.
 pub fn build_bin_with_private_symbols(build: &Build, out: Option<&Path>) -> Result<PathBuf, AotError> {
-    build_bin_impl_symbols(build, out, false, None, false, None, WindowsSubsystem::Console,
+    build_bin_with_private_symbols_and_subsystem(build, out, WindowsSubsystem::Console)
+}
+
+/// Standalone private labels with an explicit Win64 PE subsystem. The
+/// ordinary self-linker, startup and all other private-label guards stay fixed.
+pub fn build_bin_with_private_symbols_and_subsystem(
+    build: &Build, out: Option<&Path>, subsystem: WindowsSubsystem,
+) -> Result<PathBuf, AotError> {
+    build_bin_impl_symbols(build, out, false, None, false, None, subsystem,
         &BTreeSet::new(), None, private_symbols::Policy::PrivateLabels)
         .map(|product| product.executable)
 }
@@ -7227,7 +7235,7 @@ fn build_bin_impl_symbols(
     origin: Option<&wang_core::driver::FreestandingWin64Source>,
     symbols: private_symbols::Policy,
 ) -> Result<NativeBuild, AotError> {
-    if symbols.enabled() && (cache.is_some() || origin.is_some() || subsystem != WindowsSubsystem::Console) {
+    if symbols.enabled() && (cache.is_some() || origin.is_some()) {
         return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
     }
     if build.program.uses_typed_tasks() != origin.is_some()

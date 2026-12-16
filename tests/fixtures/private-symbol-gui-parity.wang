@@ -1,0 +1,15 @@
+fn game_rule(seed: Option<int32>) -> int32 {
+    return match (seed) {
+        Option.Some(n) => n + 1,
+        Option.None() => 0,
+    };
+}
+
+pub fn score(value: int32) -> int32 {
+    return value * 7;
+}
+
+fn main() -> int32 {
+    let source: Option<int32> = Option.Some(5);
+    return score(game_rule(source));
+}
