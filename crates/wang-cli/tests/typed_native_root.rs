@@ -39,6 +39,17 @@ fn run(image: impl AsRef<Path>, dir: &Path, args: &[&str]) -> Output {
 }
 
 fn execute_native(worker_first_statement: &str, expr: &str, capture: i32) -> Output {
+    execute_source(&format!(r#"
+async fn echo(n: int32) -> int32 {{ {worker_first_statement} return {expr}; }}
+fn main() {{
+    let pending: Task<int32> = Task.Launch(echo, {capture});
+    let result: int32 = await pending;
+    Io.Println(result);
+}}
+"#))
+}
+
+fn execute_source(text: &str) -> Output {
     let scratch = Scratch::new();
     let source_dir = scratch.0.join("source");
     let executable_dir = scratch.0.join("image");
@@ -47,20 +58,7 @@ fn execute_native(worker_first_statement: &str, expr: &str, capture: i32) -> Out
         fs::create_dir(dir).unwrap();
     }
     let source = source_dir.join("entry.wang");
-    fs::write(
-        &source,
-        format!(
-            r#"
-async fn echo(n: int32) -> int32 {{ {worker_first_statement} return {expr}; }}
-fn main() {{
-    let pending: Task<int32> = Task.Launch(echo, {capture});
-    let result: int32 = await pending;
-    Io.Println(result);
-}}
-"#,
-        ),
-    )
-    .unwrap();
+    fs::write(&source, text).unwrap();
 
     let build = run(
         env!("CARGO_BIN_EXE_wang"),
@@ -121,6 +119,43 @@ fn typed_native_worker_arithmetic_canonicalizes_signed_int32() {
         assert_eq!(output.status.code(), Some(0), "{expr}: {output:?}");
         assert_eq!(output.stdout, format!("{expected}\n").as_bytes(), "{expr}: {output:?}");
         assert!(output.stderr.is_empty(), "{expr}: {output:?}");
+    }
+}
+
+const LOCAL_RETURN_SOURCE: &str = r#"
+async fn echo(n: int32) -> int32 { return n + 5; }
+fn main() -> int32 {
+    let input: int32 = -2147483648;
+    let pending: Task<int32> = Task.Launch(echo, input);
+    let result: int32 = await pending;
+    return result;
+}
+"#;
+
+#[test]
+fn typed_native_returns_observed_int32_with_one_immutable_capture() {
+    let cold = execute_source(LOCAL_RETURN_SOURCE);
+    assert_eq!(cold.status.code(), Some(i32::MIN + 5), "{cold:?}");
+    assert!(cold.stdout.is_empty() && cold.stderr.is_empty(), "{cold:?}");
+}
+
+#[test]
+fn typed_native_rejects_wider_root_capture_and_return_shapes() {
+    for source in [
+        LOCAL_RETURN_SOURCE.replace("let input", "var input"),
+        LOCAL_RETURN_SOURCE.replace("echo, input", "echo, input + 1"),
+        LOCAL_RETURN_SOURCE.replace("return result;", "return input;"),
+        LOCAL_RETURN_SOURCE.replace("return result;", "return result + 1;"),
+        LOCAL_RETURN_SOURCE.replace("let result:", "Io.Println(7); let result:"),
+    ] {
+        let scratch = Scratch::new();
+        fs::write(scratch.0.join("entry.wang"), &source).unwrap();
+        let output = run(env!("CARGO_BIN_EXE_wang"), &scratch.0,
+            &["build", "entry.wang", "--no-plugins", "-o", "refused"]);
+        assert_eq!(output.status.code(), Some(1), "{source}: {output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains("E_TYPED_TASK_CONTEXT"), "{source}: {diagnostic}");
+        assert!(!scratch.0.join("refused").exists(), "{source}");
     }
 }
 

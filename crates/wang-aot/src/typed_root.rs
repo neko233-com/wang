@@ -6,36 +6,96 @@ use wang_core::ir::{typed_task_leaf, CheckedTypedAwait, CheckedTypedLaunch, Type
 pub(super) const EXECUTOR: &str =
     "E_TYPED_TASK_EXECUTOR: expected fresh Win64 MSVC self-linked console source without plugins, pruning or cache";
 const SHAPE: &str =
-    "E_TYPED_TASK_CONTEXT: expected one global-free main with adjacent literal launch and await, optional Io.Println(result), and an int32 leaf";
+    "E_TYPED_TASK_CONTEXT: expected global-free main, literal or one immutable int32 capture, adjacent launch and await, and direct print or return of the int32 result";
 const STATE: &str = "E_TYPED_TASK_STATE: inconsistent checked native task image";
 
 pub(super) struct Plan {
     pub(super) launch: CheckedTypedLaunch,
     wait: CheckedTypedAwait,
+    prior: Option<wang_core::ast::ExprId>,
+    return_value: Option<wang_core::ast::ExprId>,
 }
 
 #[derive(Default)]
 pub(super) enum Phase {
     #[default]
     Outside,
+    InitCapture,
     Ready,
     Pending(Value),
     Consumed,
 }
 
+fn local_i32(p: &CheckedProject, expr: &Expr, name: &str) -> bool {
+    matches!(&expr.kind, ExprKind::Ident(id) if id == name)
+        && matches!(p.resolutions.get(expr.id as usize), Some(Res::None))
+        && p.types.get(expr.id as usize) == Some(&TypedTaskKind::Int32.value_type())
+}
+
+fn int32_literal(p: &CheckedProject, expr: &Expr) -> bool {
+    if p.types.get(expr.id as usize) != Some(&TypedTaskKind::Int32.value_type()) {
+        return false;
+    }
+    let n = match (&expr.kind, p.resolutions.get(expr.id as usize)) {
+        (ExprKind::Int(n), Some(Res::None)) => Some(*n),
+        (ExprKind::Unary { op: UnOp::Neg, expr: magnitude }, Some(Res::Compute { op }))
+            if op.code == wang_core::ir::Code::Unary(UnOp::Neg) && op.integer.is_none()
+                && matches!(p.resolutions.get(magnitude.id as usize), Some(Res::None))
+                && p.types.get(magnitude.id as usize) == Some(&Type::Int(wang_core::types::IntTy::I64)) =>
+        {
+            match &magnitude.kind {
+                ExprKind::Int(n) if *n >= 0 => n.checked_neg(),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    n.is_some_and(|n| i32::try_from(n).is_ok())
+}
+
 impl Plan {
+    pub(super) fn entry_phase(&self) -> Phase {
+        if self.prior.is_some() { Phase::InitCapture } else { Phase::Ready }
+    }
+
+    pub(super) fn permits_return(&self, value: Option<&Expr>) -> bool {
+        self.return_value.is_some() && self.return_value == value.map(|v| v.id)
+    }
+
     pub(super) fn checked(p: &CheckedProject) -> Result<Self, String> {
         let key = p.main_key().ok_or(SHAPE)?;
         let main = p.functions.get(&key).ok_or(SHAPE)?;
         if !p.globals.is_empty() || main.key != key || main.module != p.entry
-            || main.is_extern || main.is_async || main.dll.is_some() || main.ret != Type::Void
+            || main.is_extern || main.is_async || main.dll.is_some()
+            || (main.ret != Type::Void && main.ret != TypedTaskKind::Int32.value_type())
             || !main.annotations.is_empty() || !main.params.is_empty() || !main.type_params.is_empty()
             || main.generic_instance.is_some() || p.continuation(&key).is_some()
         {
             return Err(SHAPE.into());
         }
         let body = executable_body(p, main).map_err(|e| e.to_string())?.ok_or(SHAPE)?;
-        let [first, next, rest @ ..] = body.instructions.as_ref() else { return Err(SHAPE.into()) };
+        let instructions = body.instructions.as_ref();
+        let (prior, tail) = match instructions {
+            [first, tail @ ..] if matches!(&first.op, Statement::Bind { init, .. }
+                if p.typed_task_launch(init).is_none()) =>
+            {
+                let Statement::Bind { name, init } = &first.op else { return Err(STATE.into()) };
+                // Mutability does not appear in executable Bind. Rebind it
+                // against the identical first lexical declaration, not a name
+                // search or a newly reconstructed source expression.
+                let declared = main.body.as_ref().and_then(|body| body.stmts.first());
+                if !matches!(declared, Some(wang_core::ast::Stmt::Let {
+                    name: local, mutable: false, init: source, ..
+                }) if local == name && source.id == init.id)
+                    || !int32_literal(p, init)
+                {
+                    return Err(SHAPE.into());
+                }
+                (Some((name, init.id)), tail)
+            }
+            _ => (None, instructions),
+        };
+        let [first, next, rest @ ..] = tail else { return Err(SHAPE.into()); };
         let Statement::Bind { name, init } = &first.op else { return Err(SHAPE.into()) };
         let Statement::Bind { name: result, init: observe } = &next.op else { return Err(SHAPE.into()) };
         let launch = p.typed_task_launch(init).ok_or(SHAPE)?;
@@ -54,16 +114,12 @@ impl Plan {
         if ids.into_iter().collect::<HashSet<_>>().len() != ids.len() || capture.id != launch.capture {
             return Err(STATE.into());
         }
-        // Exclude nested producers and indirect calls without evaluating a capture twice.
-        let number = match &capture.kind {
-            ExprKind::Int(n) => Some(*n),
-            ExprKind::Unary { op: UnOp::Neg, expr } => match &expr.kind {
-                ExprKind::Int(n) => n.checked_neg(),
-                _ => None,
-            },
-            _ => None,
+        let capture_ok = match prior {
+            Some((local, init_id)) => !ids.contains(&init_id) && local != name && local != result
+                && local_i32(p, capture, local),
+            None => int32_literal(p, capture),
         };
-        if number.and_then(|n| i32::try_from(n).ok()).is_none() { return Err(SHAPE.into()); }
+        if !capture_ok { return Err(SHAPE.into()); }
         let worker = p.functions.get(&launch.worker).ok_or(STATE)?;
         if worker.key != launch.worker || worker.module != main.module || worker.key == key
             || worker.dll.is_some() || p.continuation(&worker.key).is_some()
@@ -71,24 +127,28 @@ impl Plan {
         {
             return Err(SHAPE.into());
         }
-        match rest {
-            [] => {}
-            [last] => {
-                let Statement::Evaluate(print) = &last.op else { return Err(SHAPE.into()) };
-                let call = Call::lower(print, p.resolutions.get(print.id as usize).ok_or(STATE)?)
-                    .ok_or(SHAPE)?;
-                let (CallTarget::Builtin("Io.Println"), [arg]) = (call.target, call.arguments())
-                    else { return Err(SHAPE.into()) };
-                if !matches!(&arg.kind, ExprKind::Ident(id) if id == result)
-                    || !matches!(p.resolutions.get(arg.id as usize), Some(Res::None))
-                    || p.types.get(arg.id as usize) != Some(&launch.result.value_type())
+        let return_value = match rest {
+            [] if main.ret == Type::Void => None,
+            [last] => match &last.op {
+                Statement::Return(Some(value)) if main.ret == launch.result.value_type()
+                    && local_i32(p, value, result) && !ids.contains(&value.id)
+                    && !prior.is_some_and(|(_, init)| init == value.id) =>
                 {
-                    return Err(SHAPE.into());
+                    Some(value.id)
                 }
-            }
+                Statement::Evaluate(print) if main.ret == Type::Void => {
+                    let call = Call::lower(print, p.resolutions.get(print.id as usize).ok_or(STATE)?)
+                        .ok_or(SHAPE)?;
+                    let (CallTarget::Builtin("Io.Println"), [arg]) = (call.target, call.arguments())
+                        else { return Err(SHAPE.into()); };
+                    if !local_i32(p, arg, result) { return Err(SHAPE.into()); }
+                    None
+                }
+                _ => return Err(SHAPE.into()),
+            },
             _ => return Err(SHAPE.into()),
-        }
-        Ok(Self { launch: launch.clone(), wait: wait.clone() })
+        };
+        Ok(Self { launch: launch.clone(), wait: wait.clone(), prior: prior.map(|(_, id)| id), return_value })
     }
 }
 
@@ -117,6 +177,16 @@ impl AotCompiler<'_> {
     ) -> Result<(), String> {
         let plan = self.typed_plan.as_ref().ok_or(STATE)?;
         match state.typed_phase {
+            Phase::InitCapture => {
+                if plan.prior != Some(init.id) || !int32_literal(self.program, init) {
+                    return Err(STATE.into());
+                }
+                let value = self.expr(b, state, init)?;
+                if b.func.dfg.value_type(value) != types::I64 { return Err(STATE.into()); }
+                let local = state.bind_typed(b, name, ClTy::I64, TypedTaskKind::Int32.value_type());
+                b.def_var(local, value);
+                state.typed_phase = Phase::Ready;
+            }
             Phase::Ready => {
                 if self.program.typed_task_launch(init) != Some(&plan.launch) { return Err(STATE.into()); }
                 let ExprKind::Call { args, .. } = &init.kind else { return Err(STATE.into()) };
