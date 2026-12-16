@@ -16,13 +16,13 @@ function Assert-LocalPath([string]$Path, [bool]$Directory) {
         throw "expected canonical absolute local path: $Path"
     }
     $item = Get-Item -LiteralPath $Path
-    if ($item.PSIsContainer -ne $Directory) { throw "unexpected input kind: $Path" }
+    if (($item -is [IO.DirectoryInfo]) -ne $Directory) { throw "unexpected input kind: $Path" }
     $cursor = $item
     while ($cursor) {
         if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "reparse path is not a production object input: $Path"
         }
-        $cursor = if ($cursor.PSIsContainer) { $cursor.Parent } else { $cursor.Directory }
+        $cursor = if ($cursor -is [IO.DirectoryInfo]) { $cursor.Parent } else { $cursor.Directory }
     }
     return $item.FullName
 }
