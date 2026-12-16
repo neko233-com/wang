@@ -87,18 +87,10 @@ fn poll_hosted_replacement(
     path: &Path,
     observer: &mut ArchiveWatch,
     slot: &ReloadSlot,
-    mut stopping: impl FnMut() -> bool,
+    stopping: impl FnMut() -> bool,
     queued: impl FnOnce(&LibPackage),
 ) -> Result<(), String> {
-    let next = observer.poll_hosted_native_until_stopped(path, &mut stopping);
-    if stopping() {
-        return Ok(());
-    }
-    if let Some(checked) = next? {
-        queued(checked.package());
-        Vm::<StdHost>::publish_hosted_archive(slot, checked);
-    }
-    Ok(())
+    observer.poll_hosted_native_reload_until_stopped(path, slot, stopping, queued)
 }
 
 // Both entry roles use the same real watcher. The legacy C role retains its
