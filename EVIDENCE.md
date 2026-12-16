@@ -1020,3 +1020,7 @@
 ### W112 · Foshan / Windows x64
 
 [W112 本机证据](docs/windows-w112-validation.md)：CSV、C ABI、编辑器命名边界和 Win64 线程让步。保留首次真实原生访问违规和精确修复的结构／源码与独立 PE 对拍。未签收平台。
+
+### W113 · Foshan / Windows x64
+
+[W113 本机证据](docs/windows-w113-validation.md)：原生查询失败清理、局部 ArenaRef 再赋值与有界 PCM16 WAV 降采样；三项 Rust、三项 Wang 和严格规范通过。未签收平台。
