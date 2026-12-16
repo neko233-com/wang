@@ -172,6 +172,25 @@ pub extern "C" fn wang_embed_eval(
     engine.eval(source, out).as_i32()
 }
 
+/// Borrow only a representable, nonempty archive region; normalize an empty
+/// input without constructing a slice from the host's pointer.
+///
+/// # Safety
+/// For an accepted positive length, the caller guarantees a readable region
+/// in one allocation, valid for the lifetime of this synchronous call.
+unsafe fn archive_bytes<'a>(buf: *const u8, len: usize) -> Result<&'a [u8], WangStatus> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if buf.is_null() {
+        return Err(WangStatus::Null);
+    }
+    if len > isize::MAX as usize {
+        return Err(WangStatus::Invalid);
+    }
+    Ok(unsafe { std::slice::from_raw_parts(buf, len) })
+}
+
 /// Load a `.wanglib` byte image as the initial program.
 #[no_mangle]
 pub extern "C" fn wang_embed_load_bytecode(
@@ -183,11 +202,10 @@ pub extern "C" fn wang_embed_load_bytecode(
         Ok(engine) => engine,
         Err(status) => return status.as_i32(),
     };
-    if buf.is_null() && len > 0 {
-        return WangStatus::Null.as_i32();
-    }
-    // Safety: `buf` valid for `len` bytes.
-    let bytes = unsafe { std::slice::from_raw_parts(buf, len) };
+    let bytes = match unsafe { archive_bytes(buf, len) } {
+        Ok(bytes) => bytes,
+        Err(status) => return status.as_i32(),
+    };
     engine.load_archive(bytes).as_i32()
 }
 
@@ -266,11 +284,10 @@ pub extern "C" fn wang_embed_hot_reload(
         Ok(engine) => engine,
         Err(status) => return status.as_i32(),
     };
-    if buf.is_null() && len > 0 {
-        return WangStatus::Null.as_i32();
-    }
-    // Safety: `buf` valid for `len` bytes.
-    let bytes = unsafe { std::slice::from_raw_parts(buf, len) };
+    let bytes = match unsafe { archive_bytes(buf, len) } {
+        Ok(bytes) => bytes,
+        Err(status) => return status.as_i32(),
+    };
     engine.hot_reload(bytes).as_i32()
 }
 

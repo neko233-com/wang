@@ -178,3 +178,33 @@ fn archive_initializer_reports_runtime_and_preserves_prior_state() {
     assert_eq!(wanglib::ABI_VERSION, 2);
     exercise(Some(&bytes));
 }
+
+#[test]
+fn empty_archive_buffers_report_compile_and_keep_the_live_generation() {
+    let raw = wang_embed_init(&WangConfig::default());
+    assert!(!raw.is_null());
+    let engine = Engine(raw);
+    let project = build_sources("main.wang", &[("main.wang".into(), OLD.into())]).unwrap();
+    let build = Build::from_checked(project, ".".into(), "empty-archive-control", "1");
+    let valid = wanglib::encode_for(&build, "server").unwrap();
+    assert_eq!(wang_embed_load_bytecode(raw, valid.as_ptr(), valid.len()), 0);
+    assert_eq!(call(&engine, "next").i, 42);
+    assert_eq!(call(&engine, "snapshot").kind, WangValueKind::Array as i32);
+    let original = wang_embed_result_handle(raw);
+    assert_ne!(original, 0);
+
+    let unused = [0u8];
+    let operations: [extern "C" fn(*mut WangEngine, *const u8, usize) -> i32; 2] =
+        [wang_embed_load_bytecode, wang_embed_hot_reload];
+    for apply in operations {
+        assert_eq!(apply(raw, unused.as_ptr(), 0), WangStatus::Compile.as_i32());
+        assert_eq!(apply(raw, ptr::null(), 0), WangStatus::Compile.as_i32());
+        assert_eq!(apply(raw, ptr::null(), 1), WangStatus::Null.as_i32());
+        assert_eq!(wang_embed_result_handle(raw), original);
+    }
+    let mut saved = WangValue::default();
+    assert_eq!(wang_embed_value_get_index(raw, original, 0, &mut saved), 0);
+    assert_eq!((saved.kind, saved.i), (WangValueKind::Int as i32, 42));
+    assert_eq!(call(&engine, "next").i, 43);
+    assert_eq!(wang_embed_value_release(raw, original), 0);
+}
