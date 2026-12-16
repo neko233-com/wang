@@ -13,7 +13,10 @@ use crate::manifest::ModulePolicy;
 use crate::source::Diagnostic;
 
 mod cold;
-pub use cold::{open_fresh_cli_archive, open_fresh_cli_archive_diagnostics, pack_cli_server, FreshCliArchive};
+pub use cold::{
+    open_fresh_cli_archive, open_fresh_cli_archive_diagnostics, open_fresh_cli_run_archive,
+    open_fresh_cli_run_archive_diagnostics, pack_cli_server, FreshCliArchive, FreshCliRunArchive,
+};
 pub(crate) use cold::Opened;
 pub mod inspection;
 pub mod provenance;

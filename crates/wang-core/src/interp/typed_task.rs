@@ -72,8 +72,7 @@ impl Grant {
         program: &Arc<CheckedProject>, observe_budget: Duration,
         #[cfg(test)] config: Option<DeadlineFixtureConfig>,
     ) -> Option<Self> {
-        let (launch, wait) = Self::prove_sites(program, true)?;
-        Self::deadline_main(program, launch, wait)?;
+        let (launch, wait) = Self::prove_deadline_root_sites(program)?;
         let root = RootThread::capture()?;
         Some(Self {
             program: program.clone(), sites: Some((launch, wait, root)), phase: Phase::Ready,
@@ -85,6 +84,13 @@ impl Grant {
                 #[cfg(test)] bound_int32: None,
             }),
         })
+    }
+
+    // Admission can check the exact root without creating its concrete owner.
+    pub(super) fn prove_deadline_root_sites(program: &Arc<CheckedProject>) -> Option<(ExprId, ExprId)> {
+        let (launch, wait) = Self::prove_sites(program, true)?;
+        Self::deadline_main(program, launch, wait)?;
+        Some((launch, wait))
     }
 
     fn deadline_main(program: &CheckedProject, launch: ExprId, wait: ExprId) -> Option<()> {

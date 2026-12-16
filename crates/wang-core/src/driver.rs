@@ -197,8 +197,7 @@ fn check_fresh_cli_source(
     Ok((FreshCliSource { program: build.program, allowed_modules: build.allowed_modules }, deadline))
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-fn checked_deadline_entry(program: &CheckedProject) -> bool {
+pub(crate) fn checked_deadline_entry(program: &CheckedProject) -> bool {
     let Some(main) = program.main_key().and_then(|key| program.functions.get(&key)) else { return false };
     let Ok(Some(body)) = crate::ir::executable_body(program, main) else { return false };
     body.instructions.iter().any(|instruction| {
@@ -432,8 +431,20 @@ fn cold_typed_error(code: &'static str, message: &'static str) -> Vec<Diagnostic
     vec![Diagnostic::error_code(None, crate::Span::default(), code, message)]
 }
 
-fn supports_cold_typed_root() -> bool {
-    cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+fn cold_typed_executor(allow_deadline: bool) -> checker::ExecutorProfile {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        if allow_deadline {
+            checker::ExecutorProfile::ColdTypedDeadline
+        } else {
+            checker::ExecutorProfile::ColdTypedRoot
+        }
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    {
+        let _ = allow_deadline;
+        checker::ExecutorProfile::Ordinary
+    }
 }
 
 /// Check actual filesystem sources once for the versioned typed cold encoder.
@@ -449,12 +460,7 @@ pub(crate) fn build_typed_cold_pack_source(
     let one_import_free_source = loaded.modules.len() == 1 && loaded.modules.first().is_some_and(|module| {
         !module.ast.items.iter().any(|item| matches!(item, Item::Import(_)))
     });
-    let executor = if supports_cold_typed_root() {
-        checker::ExecutorProfile::ColdTypedRoot
-    } else {
-        checker::ExecutorProfile::Ordinary
-    };
-    let build = check_loaded_with_executor(project, profile, loaded, executor)?;
+    let build = check_loaded_with_executor(project, profile, loaded, cold_typed_executor(true))?;
     if build.program.uses_typed_tasks() {
         if !one_import_free_source || !build.program.globals.is_empty() {
             return Err(cold_typed_error("E_ARCHIVE_TYPED_SOURCE", "typed cold roots require one import-free global-free source"));
@@ -479,15 +485,17 @@ pub(crate) fn check_typed_cold_snapshot(
     entry: &str,
     source: &str,
     allowed: &BTreeSet<String>,
+    allow_deadline: bool,
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
-    if !supports_cold_typed_root() {
+    let executor = cold_typed_executor(allow_deadline);
+    if executor == checker::ExecutorProfile::Ordinary {
         return Err(cold_typed_error("E_TYPED_TASK_EXECUTOR", "typed cold roots require the Windows x64 MSVC one-shot VM"));
     }
     if !allowed.contains("Task") {
         return Err(cold_typed_error("E_MODULE_DENIED", "typed cold roots require the active Task capability"));
     }
     let project = build_memory(
-        entry, &[(entry.to_owned(), source.to_owned())], Memory::TypedColdSnapshot(allowed),
+        entry, &[(entry.to_owned(), source.to_owned())], Memory::TypedColdSnapshot(allowed, executor),
     )?;
     if !project.uses_typed_tasks() || !project.globals.is_empty() {
         return Err(cold_typed_error("E_ARCHIVE_TYPED_SOURCE", "typed cold envelope requires an actual checked typed root"));
@@ -504,7 +512,7 @@ enum Memory<'a> {
         require_supplied_entry: bool,
     },
     Snapshot(Option<&'a BTreeSet<String>>),
-    TypedColdSnapshot(&'a BTreeSet<String>),
+    TypedColdSnapshot(&'a BTreeSet<String>, checker::ExecutorProfile),
 }
 
 // Virtual keys, not OS paths. Validate before the legacy normalizer can
@@ -531,7 +539,7 @@ fn build_memory(
     sources: &[(String, String)],
     input: Memory<'_>,
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
-    let sealed = matches!(input, Memory::Snapshot(_) | Memory::TypedColdSnapshot(_));
+    let sealed = matches!(input, Memory::Snapshot(_) | Memory::TypedColdSnapshot(..));
     if sealed && (!snapshot_path(entry_name) || sources.iter().any(|(n, _)| !snapshot_path(n))) {
         return Err(vec![Diagnostic::error_plain("noncanonical trusted snapshot name")]);
     }
@@ -606,7 +614,7 @@ fn build_memory(
             Memory::Linked { .. } if archive && member => None,
             Memory::Linked { embed_packages: Some(_), .. } if available.contains_key(name) => None,
             Memory::Linked { .. } => crate::builtin_packages::lookup(name),
-            Memory::Snapshot(_) | Memory::TypedColdSnapshot(_) => None,
+            Memory::Snapshot(_) | Memory::TypedColdSnapshot(..) => None,
         };
         let text = match (embedded, available.get(name)) {
             (Some(package), _) => package.source,
@@ -664,7 +672,7 @@ fn build_memory(
             return Some(id);
         }
         let imports = imports_by_module[id].clone();
-        if matches!(input, Memory::TypedColdSnapshot(_)) && !imports.is_empty() {
+        if matches!(input, Memory::TypedColdSnapshot(..)) && !imports.is_empty() {
             diagnostics.push(Diagnostic::error_code(
                 Some(source_for_errors.clone()), imports[0].2, "E_ARCHIVE_TYPED_SOURCE",
                 "typed cold roots do not permit imports, including self-imports",
@@ -878,7 +886,7 @@ fn build_memory(
     let (allowed, executor) = match input {
         Memory::Linked { .. } => (None, checker::ExecutorProfile::Ordinary),
         Memory::Snapshot(allowed) => (allowed, checker::ExecutorProfile::Ordinary),
-        Memory::TypedColdSnapshot(allowed) => (Some(allowed), checker::ExecutorProfile::ColdTypedRoot),
+        Memory::TypedColdSnapshot(allowed, executor) => (Some(allowed), executor),
     };
     let mut project = checker::check_with_executor_profile(modules, entry, allowed, None, executor)?;
     for target in ambiguous_aliases {

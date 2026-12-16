@@ -32,6 +32,7 @@ impl ColdRoot {
 pub(crate) enum Opened {
     Legacy(LibPackage),
     Cold(ColdRoot),
+    ColdDeadline(ColdRoot),
 }
 
 #[doc(hidden)]
@@ -87,7 +88,7 @@ fn encode(header: &LibHeader) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn verify(bytes: &[u8], host: &BTreeSet<String>) -> Result<FreshCliArchive, OpenFailure> {
+fn verify(bytes: &[u8], host: &BTreeSet<String>, allow_deadline: bool) -> Result<FreshCliArchive, OpenFailure> {
     if bytes.len() > LIMIT {
         return Err(OpenFailure::typed("E_ARCHIVE_TYPED_SIZE", "typed .wanglib exceeds 1 MiB"));
     }
@@ -108,22 +109,35 @@ fn verify(bytes: &[u8], host: &BTreeSet<String>) -> Result<FreshCliArchive, Open
         let baked = h.policy.effective_allow(None);
         allowed.retain(|name| baked.contains(name));
     }
-    let program = crate::driver::check_typed_cold_snapshot(&h.entry, &h.files[0].source, &allowed)
+    let program = crate::driver::check_typed_cold_snapshot(&h.entry, &h.files[0].source, &allowed, allow_deadline)
         .map_err(OpenFailure::from_snapshot)?;
     if h.required != capabilities(&program) {
         return Err(OpenFailure::typed("E_ARCHIVE_TYPED_CAPABILITIES", "noncanonical required capabilities"));
     }
-    if !Vm::<StdHost>::eligible_cold_root(&program) {
-        return Err(OpenFailure::typed("E_TYPED_TASK_EXECUTOR", "ineligible typed cold root"));
-    }
+    // Only the freshly checked executable decides the lane. The envelope
+    // carries neither an executor choice nor transferable Task authority.
     let version = h.package_version.as_deref().unwrap_or(&h.version);
+    let opened = if crate::driver::checked_deadline_entry(&program) {
+        if h.name.chars().chain(version.chars()).any(char::is_control) {
+            return Err(OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "invalid deadline archive display metadata"));
+        }
+        if !allow_deadline || !Vm::<StdHost>::eligible_cold_deadline_root(&program) {
+            return Err(OpenFailure::typed("E_TYPED_TASK_EXECUTOR", "ineligible checked deadline cold root"));
+        }
+        Opened::ColdDeadline(ColdRoot { program, allowed })
+    } else {
+        if !Vm::<StdHost>::eligible_cold_root(&program) {
+            return Err(OpenFailure::typed("E_TYPED_TASK_EXECUTOR", "ineligible typed cold root"));
+        }
+        Opened::Cold(ColdRoot { program, allowed })
+    };
     Ok(FreshCliArchive {
         banner: format!("[wanglib] installed {} v{} (1 module(s), entry {})", h.name, version, h.entry),
-        opened: Opened::Cold(ColdRoot { program, allowed }),
+        opened,
     })
 }
 
-fn read_once(mut file: File, profile: Option<&str>) -> Result<FreshCliArchive, OpenFailure> {
+fn read_once(mut file: File, profile: Option<&str>, allow_deadline: bool) -> Result<FreshCliArchive, OpenFailure> {
     let mut bytes = Vec::new();
     Read::by_ref(&mut file).take(COLD.len() as u64).read_to_end(&mut bytes).map_err(|e| OpenFailure::Legacy(e.to_string()))?;
     if bytes.as_slice() == COLD {
@@ -132,7 +146,7 @@ fn read_once(mut file: File, profile: Option<&str>) -> Result<FreshCliArchive, O
         }
         file.take((LIMIT + 1 - COLD.len()) as u64)
             .read_to_end(&mut bytes).map_err(|e| OpenFailure::typed("E_ARCHIVE_TYPED_IO", e.to_string()))?;
-        return verify(&bytes, &ceiling());
+        return verify(&bytes, &ceiling(), allow_deadline);
     }
     if bytes.as_slice() == MAGIC {
         file.read_to_end(&mut bytes).map_err(|e| OpenFailure::Legacy(e.to_string()))?;
@@ -145,9 +159,9 @@ fn read_once(mut file: File, profile: Option<&str>) -> Result<FreshCliArchive, O
     })
 }
 
-fn read_path(path: &Path, profile: Option<&str>) -> Result<FreshCliArchive, OpenFailure> {
+fn read_path(path: &Path, profile: Option<&str>, allow_deadline: bool) -> Result<FreshCliArchive, OpenFailure> {
     let file = File::open(path).map_err(|e| OpenFailure::Legacy(format!("cannot read {}: {e}", path.display())))?;
-    read_once(file, profile).map_err(|error| match error {
+    read_once(file, profile, allow_deadline).map_err(|error| match error {
         OpenFailure::Legacy(message) => OpenFailure::Legacy(format!("{}: {message}", path.display())),
         typed => typed,
     })
@@ -155,7 +169,7 @@ fn read_path(path: &Path, profile: Option<&str>) -> Result<FreshCliArchive, Open
 
 #[doc(hidden)]
 pub fn open_fresh_cli_archive(path: &Path, profile: Option<&str>) -> Result<FreshCliArchive, String> {
-    read_path(path, profile).map_err(OpenFailure::into_text)
+    read_path(path, profile, false).map_err(OpenFailure::into_text)
 }
 
 /// Share the exact opener while preserving typed admission error codes and
@@ -164,10 +178,36 @@ pub fn open_fresh_cli_archive(path: &Path, profile: Option<&str>) -> Result<Fres
 pub fn open_fresh_cli_archive_diagnostics(
     path: &Path, profile: Option<&str>,
 ) -> Result<FreshCliArchive, Vec<Diagnostic>> {
-    read_path(path, profile).map_err(|error| match error {
+    read_path(path, profile, false).map_err(open_diagnostics)
+}
+
+/// Opaque from-file origin for the stock one-shot archive command. No
+/// parser or host install operation can construct this execution packet.
+#[doc(hidden)]
+pub struct FreshCliRunArchive(FreshCliArchive);
+
+impl FreshCliRunArchive {
+    pub fn banner(&self) -> &str { self.0.banner() }
+    pub(crate) fn into_opened(self) -> Opened { self.0.into_opened() }
+}
+
+#[doc(hidden)]
+pub fn open_fresh_cli_run_archive(path: &Path, profile: Option<&str>) -> Result<FreshCliRunArchive, String> {
+    read_path(path, profile, true).map(FreshCliRunArchive).map_err(OpenFailure::into_text)
+}
+
+#[doc(hidden)]
+pub fn open_fresh_cli_run_archive_diagnostics(
+    path: &Path, profile: Option<&str>,
+) -> Result<FreshCliRunArchive, Vec<Diagnostic>> {
+    read_path(path, profile, true).map(FreshCliRunArchive).map_err(open_diagnostics)
+}
+
+fn open_diagnostics(error: OpenFailure) -> Vec<Diagnostic> {
+    match error {
         OpenFailure::Legacy(message) => vec![Diagnostic::error_plain(message)],
         OpenFailure::Typed(diagnostics) => diagnostics,
-    })
+    }
 }
 
 
@@ -188,7 +228,7 @@ pub fn pack_cli_server(
         let bytes = encode(&header)?;
         // Reparse exactly what would be published, under the original
         // effective policy as well as its serialized snapshot.
-        verify(&bytes, build.allowed_modules.as_ref().unwrap_or(&host)).map_err(OpenFailure::into_text)?;
+        verify(&bytes, build.allowed_modules.as_ref().unwrap_or(&host), true).map_err(OpenFailure::into_text)?;
         bytes
     } else {
         encode_for_target(&build, ArchiveTarget::Server)?
@@ -225,14 +265,14 @@ fn main() {
         let mut bytes = encode(&h).unwrap();
         assert!(open_bytes(&bytes).is_err());
         assert!(open_bytes_for(&bytes, "server").is_err());
-        let packet = verify(&bytes, &ceiling()).unwrap();
+        let packet = verify(&bytes, &ceiling(), false).unwrap();
         let Opened::Cold(root) = packet.into_opened() else { panic!("ordinary fallback"); };
         let (program, allowed) = root.into_parts();
         assert!(Vm::<StdHost>::run_fresh_cli(program, Some(&allowed), vec![]).is_err());
         bytes.push(b' ');
-        assert!(verify(&bytes, &ceiling()).is_err());
+        assert!(verify(&bytes, &ceiling(), false).is_err());
         bytes.resize(LIMIT + 1, b' ');
-        assert!(verify(&bytes, &ceiling()).err().unwrap().into_text().contains("E_ARCHIVE_TYPED_SIZE"));
+        assert!(verify(&bytes, &ceiling(), false).err().unwrap().into_text().contains("E_ARCHIVE_TYPED_SIZE"));
     }
 
     #[test]
@@ -240,7 +280,7 @@ fn main() {
         let reject = |change: fn(&mut LibHeader)| {
             let mut h = fixture();
             change(&mut h);
-            assert!(verify(&encode(&h).unwrap(), &ceiling()).is_err(), "{h:?}");
+            assert!(verify(&encode(&h).unwrap(), &ceiling(), false).is_err(), "{h:?}");
         };
         reject(|h| h.format = "wanglib/1".into());
         reject(|h| h.abi += 1);
@@ -259,12 +299,63 @@ fn main() {
         });
         let mut host = ceiling();
         host.remove("Io");
-        assert!(verify(&encode(&fixture()).unwrap(), &host).is_err());
+        assert!(verify(&encode(&fixture()).unwrap(), &host, false).is_err());
+    }
+
+    #[test]
+    fn checked_deadline_archive_seals_only_the_rechecked_bounded_role() {
+        let mut header = fixture();
+        header.files[0].source = header.files[0].source
+            .replace("return n;", "let timer: Task = Task.AfterMs(n);\n\
+                let ready: bool = await timer.Join();\nAssert(ready);\nreturn n;")
+            .replace("-2147483648", "7");
+        header.required.insert(0, "Assert".into());
+        header.policy.allow = header.required.clone();
+        let mut host = ceiling();
+        host.insert("Net".into());
+        let bytes = encode(&header).unwrap();
+        let packet = verify(&bytes, &host, true).unwrap();
+        let Opened::ColdDeadline(root) = packet.into_opened() else { panic!("wrong sealed role"); };
+        let (program, allowed) = root.into_parts();
+        assert_eq!(allowed, ceiling());
+        assert!(Vm::<StdHost>::eligible_cold_deadline_root(&program));
+        assert!(!Vm::<StdHost>::eligible_cold_root(&program));
+        assert!(verify(&bytes, &host, false).is_err());
+        assert!(open_bytes(&bytes).is_err());
+
+        let expect = |result: Result<FreshCliArchive, OpenFailure>, code: &str| {
+            let OpenFailure::Typed(diagnostics) = result.err().expect("refusal") else {
+                panic!("non-typed refusal for {code}");
+            };
+            assert!(diagnostics.iter().any(|d| d.code.as_deref() == Some(code)), "{diagnostics:?}");
+        };
+        let mut narrower = host.clone();
+        narrower.remove("Task");
+        expect(verify(&bytes, &narrower, true), "E_MODULE_DENIED");
+
+        let mut denied = header.clone();
+        denied.policy.allow.retain(|name| name != "Task");
+        expect(verify(&encode(&denied).unwrap(), &host, true), "E_MODULE_DENIED");
+        let mut forged = header.clone();
+        forged.required.retain(|name| name != "Assert");
+        expect(verify(&encode(&forged).unwrap(), &host, true), "E_ARCHIVE_TYPED_CAPABILITIES");
+        forged = header.clone();
+        forged.name.push('\n');
+        expect(verify(&encode(&forged).unwrap(), &host, true), "E_ARCHIVE_TYPED_FORMAT");
+        let mut bytes = bytes;
+        bytes.push(b' ');
+        expect(verify(&bytes, &host, true), "E_ARCHIVE_TYPED_FORMAT");
+
+        // The exact worker is still recognized, but an extra effect means
+        // this root is not eligible; it must not acquire the leaf runner.
+        header.files[0].source = header.files[0].source.replace("Io.Println(result);",
+            "Io.Println(result);\nIo.Println(42);");
+        expect(verify(&encode(&header).unwrap(), &host, true), "E_TYPED_TASK_EXECUTOR");
     }
 
     #[test]
     fn typed_cold_admission_reports_only_real_virtual_source_locations() {
-        let errors = |bytes: &[u8]| match verify(bytes, &ceiling()).err().unwrap() {
+        let errors = |bytes: &[u8]| match verify(bytes, &ceiling(), false).err().unwrap() {
             OpenFailure::Typed(errors) => errors,
             OpenFailure::Legacy(message) => panic!("{message}"),
         };
