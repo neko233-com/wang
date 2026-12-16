@@ -399,6 +399,11 @@ Wang MUST recognize `match (subject) { pattern [if (guard)] => expression, ... }
 - **WHEN** matching integers, strings, arrays, lists or read-only lists
 - **THEN** check constants against the subject type, require a catch-all for open domains, compare list lengths before indexing and match a single optional `..` against zero or more items without allocating a slice; `_` ignores one value
 
+#### Scenario: Exact Boolean sequence heads
+- **WHEN** the subject is an array, list, or read-only list with the exact Boolean element type
+- **THEN** unguarded `[]`, `[true, ..]`, and `[false, ..]` SHALL cover the whole subject without a catch-all. The empty arm covers length zero and the complementary heads cover all nonempty lengths.
+- A guarded arm SHALL NOT contribute to this coverage. This rule SHALL NOT infer coverage for nested patterns, suffix patterns, or other positions.
+
 #### Scenario: Condition, fallback and result
 - **WHEN** a matched pattern has a false boolean guard
 - **THEN** continue with the next arm; guard-only coverage is insufficient, guard and branch effects cannot be speculated, and all results must fit one non-void type
