@@ -5,5 +5,5 @@
 
 ## Validation
 
-- [ ] Run `cargo test --locked --offline -j2 -p wang-core --test hot_console_publication` on the isolated Windows stage.
-- [ ] Validate this change with `openspec validate stage-hot-console-publication --strict` and record actual evidence before acceptance.
+- [x] Compile the isolated Windows hot_console_publication harness with Cargo and run its three exact tests. Preserve the initial fixture-only failure and rerun only that corrected case.
+- [x] Validate this change with `openspec validate stage-hot-console-publication --strict` and record actual evidence before acceptance.

@@ -28,6 +28,7 @@ fn main() {
 
 - `Simd.Float32x4(a: float32, b: float32, c: float32, d: float32) -> float32x4`按顺序构造四路 binary32。
 - `Simd.AddFloat32(a: float32x4, b: float32x4) -> float32x4`和同签名的 `Simd.MulFloat32`逐通道做一次 binary32 运算，不修改输入，不自动融合。
+- `Simd.AddFloat32Canonical`、`Simd.SubFloat32Canonical`、`Simd.MulFloat32Canonical`、`Simd.DivFloat32Canonical` 均接收两个具体 `float32x4`，按源码顺序各求值一次并返回 `float32x4`。普通同步受检路径按通道做一次 binary32 运算；算术 NaN 统一为 `0x7fc00000`，其余运算结果位不变，包括有符号零、次正规数与无穷。普通运算、按位复制及已有限制不变。
 - `Simd.LaneFloat32(v: float32x4, index: int32) -> float32`只接受 0–3 的整数字面量。
 - `Simd.LessFloat32(a: float32x4, b: float32x4) -> int32x4`：逐路有序比较，返回 `-1` 或 `0`；任一路有 NaN 时报错。
 - `Simd.SelectFloat32(mask: int32x4, yes: float32x4, no: float32x4) -> float32x4`：零选 `no`，任意非零选 `yes`；按整路复制。三个参数按顺序求值，不是惰性分支。
@@ -44,6 +45,14 @@ fn main() {
 > 源码依据：`crates/wang-core/src/builtins.rs`（`call_builtin` / `call_method` 分派）、`checker.rs`（签名与检查规则）。
 > 调用方式：命名空间函数以 `ns.fn(...)` 形式调用，**不需要 import**；容器与字符串方法以 `receiver.method(...)` 调用。
 > 配套：[`./language-reference.md`](./language-reference.md) 语法、[`./packages.md`](./packages.md) 包管理。
+
+## 内置包 jsonwire
+
+`import jsonwire;` 是纯 Wang 字节接口，不替代 JSON DOM：
+
+- `scan_window(data, offset, length, max_input, max_depth, max_tokens)` 严格检查一个 JSON 值并记录原始字节区间。`decode_string_window(data, offset, length, max_input, max_output)` 只接受恰好一个带引号字符串，返回独立的解码字节。
+- `quote_string_window(data, offset, length, max_input, max_output)` 以 JSON 转义输出一个 UTF-8 字符串。`quote_string_into(dst, offset, capacity, data, start, length, max_input, max_output)` 可在同一缓冲区的重叠窗口间写入，失败保持目标不变。
+- `compact_window(data, offset, length, max_input, max_depth, max_tokens, max_output)` 只去掉词法单元外的空白；保留数字、转义、键顺序和重复键的原始拼写。成功返回独立字节；错误通过 `ok/code/at` 报告，不返回部分有效输出。
 
 ## 内置包 baseenc（已写待验）
 
