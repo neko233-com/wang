@@ -622,14 +622,21 @@ impl Builder {
             ExprKind::Match { subject, arms } => {
                 let subject_ty = self.expr(subject);
                 let mut result = None;
-                for arm in arms {
+                let mut arms_agree = true;
+                for (index, arm) in arms.iter().enumerate() {
                     let scoped = self.enter_arm(&arm.pattern, subject_ty.as_deref());
                     if let Some(guard) = &arm.guard { self.expr(guard); }
                     let ty = self.expr(&arm.result);
                     if scoped { self.scopes.pop(); }
-                    if result.is_none() { result = ty; }
+                    if index == 0 {
+                        result = ty;
+                    } else if ty != result {
+                        arms_agree = false;
+                    }
                 }
-                return result;
+                // The checker may widen differing arm types to an interface.
+                // Only expose a receiver here if every arm proves the same type.
+                return if arms_agree { result } else { None };
             }
             ExprKind::Unary { expr, .. } => {
                 self.expr(expr);
@@ -1053,6 +1060,54 @@ fn main() { Io.Println(Choice.Yes); }
         assert!(idx.query(at[1], None).is_err());
         assert!(idx.query(at[1], Some("value")).is_err());
         assert_eq!(idx.query(at[2], Some("value")).unwrap().offsets, [at[0], at[2]]);
+    }
+
+    #[test]
+    fn match_receivers_never_guess_a_concrete_owner_from_one_arm() {
+        let source = concat!(
+            "// \u{1f43e}\r\n",
+            r#"
+interface Reader { fn cost() -> int32; }
+class Concrete implements Reader {
+    value: int32;
+    fn cost() -> int32 { return self.value; }
+}
+fn mixed(selector: bool, direct: Concrete, wide: Reader) -> int32 {
+    return (match (selector) { true if (selector) => direct, true => wide, false => wide }).cost();
+}
+fn from_index(flag: bool, direct: Concrete, others: List<Reader>) -> int32 {
+    return (match (flag) { true => direct, false => others[0] }).cost();
+}
+fn all_concrete(flag: bool, left: Concrete, right: Concrete) -> int32 {
+    return (match (flag) { true => left, false => right }).cost();
+}
+"#
+        );
+        let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .expect("the real checker admits all three receiver expressions");
+        let interface = checked.resolutions.iter().filter(|r| matches!(
+            r, crate::checker::Res::InterfaceMethod { interface, method }
+                if interface == "m0::Reader" && method == "cost"
+        )).count();
+        let concrete = checked.resolutions.iter().filter(|r| matches!(
+            r, crate::checker::Res::UserMethod { owner, key }
+                if owner == "m0::Concrete" && key == "m0::Concrete::cost"
+        )).count();
+        assert_eq!((interface, concrete), (2, 1));
+
+        let index = Index::new(source).unwrap();
+        let at = occurrences(source, "cost");
+        assert_eq!(at.len(), 5);
+        assert_eq!(index.query(at[0], None).unwrap().offsets, [at[0]]);
+        assert!(index.query(at[2], None).is_err(), "incompatible known owners must not guess");
+        assert!(index.query(at[3], None).is_err(), "one unknown arm must not guess");
+        assert_eq!(index.query(at[4], None).unwrap().offsets, [at[1], at[4]]);
+        let selector = occurrences(source, "selector");
+        assert_eq!(selector.len(), 3);
+        assert_eq!(index.query(selector[2], Some("enabled")).unwrap().offsets, selector);
+        let wide = occurrences(source, "wide");
+        assert_eq!(wide.len(), 3);
+        assert_eq!(index.query(wide[2], Some("fallback")).unwrap().offsets, wide);
     }
 
     #[test]
