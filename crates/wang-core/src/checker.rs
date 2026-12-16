@@ -1,5 +1,6 @@
 mod async_view;
 mod typed_tasks;
+mod task_capture_literals;
 mod definite_return;
 mod extensions;
 mod initialization;
@@ -5335,9 +5336,7 @@ impl Checker {
                 if args.is_empty() {
                     self.error(module, span, "`task.launch` expects a function and optional args");
                 }
-                for arg in args {
-                    self.check_expr(arg, None);
-                }
+                self.check_ordinary_task_capture_literals(args, 0);
                 self.reject_explicit_task_target(args.first());
                 self.note_task_leaf(id, args, CheckedTaskLeafLink::Unlinked);
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -5485,9 +5484,7 @@ impl Checker {
                         "`task.launch_with` expects a cancellation token, a function and optional args",
                     );
                 }
-                for arg in args {
-                    self.check_expr(arg, None);
-                }
+                self.check_ordinary_task_capture_literals(args, 1);
                 self.reject_explicit_task_target(args.get(1));
                 Type::Task
             }

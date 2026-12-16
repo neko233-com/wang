@@ -1,0 +1,29 @@
+fn widen_int_literal(sample: float64, report: Channel<int32>) {
+    if (sample * 2.0 == 14.0) {
+        report.Send(14);
+    } else {
+        report.Send(-1);
+    }
+}
+
+fn widen_float_literal(sample: float32, report: Channel<int32>) {
+    let widened: float64 = sample;
+    if (widened == 16777216.0) {
+        report.Send(16);
+    } else {
+        report.Send(-1);
+    }
+}
+
+fn main() {
+    let report: Channel<int32> = Channel.Create(1);
+    let first = Task.Launch(widen_int_literal, 7, report);
+    AssertEq(report.Receive(), 14);
+    Assert(first.Join());
+    let token = Cancel.Token();
+    let second = Task.LaunchWith(token, widen_float_literal, 16777217.0, report);
+    AssertEq(report.Receive(), 16);
+    Assert(second.Join());
+    Assert(!token.IsCancelled());
+    Io.Println("ordinary-float-captures: 14 16");
+}
