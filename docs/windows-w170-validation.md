@@ -1,0 +1,7 @@
+# W170: Reusable resource catalog metadata and checked readonly view carriers
+
+The new opt-in Rust catalog read reuses one decoded metadata page in a caller-owned cache. Each read starts with the current authenticated catalog root, binds that root's namespace and selected page digest, and rechecks the page's ID interval even on a hit. Shard bytes always come from the supplied source. Invalid replacements do not displace the incumbent; an actual shard I/O error still follows the existing destination-buffer contract. The default uncached API is unchanged.
+
+The async view checker now follows an exact same-module readonly carrier with one erased Any field and immutable scalar metadata initialized by bare inert literal leaves. The focused fixture checks that reordering named constructor operands does not hide the raw view, that the synchronous raw control still works, and that an owned byte copy remains usable across await. This is a narrow provenance proof, not general dynamic escape analysis or recognition of unary/call/cast expressions.
+
+Foshan used one offline Core compile and two independent focused Windows Jobs. The virtual 2 TiB resource cases only used tiny in-memory buffers and a synthetic ShardSource; no real or sparse large files and no hosted CI or full regression ran. Both Jobs reached natural exit 0, complete output EOF, and no remaining process. Their observed process lifetimes overlapped by 34.0463 ms. The two owned empty scratch directories were removed.

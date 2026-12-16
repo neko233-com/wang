@@ -38,6 +38,8 @@
 
 **W168：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w168-validation.md)。三个独立测试进程依次安装 B42、重开并拒绝旧版和同版后接受重新签发的 A43、再只读重开并确认没有改写。测试文件最多 490 字节，进程和文件均已清理；生产 VM 持久化、真实应用重启和断电恢复仍未验收。
 
+**W170：Foshan / Windows x64 验证** [局部验收记录](docs/windows-w170-validation.md)。资源目录增加有界单页缓存；不缓存资源内容，用极小内存样本覆盖虚拟 2 TiB 偏移与错误目录绑定。异步视图检查补齐只读载体带直接标量字面量时的检查；两组定向测试并行通过，D08 与异步契约整体仍未签收。
+
 **W152 · Foshan / Windows x64：** [局部验收记录](docs/windows-w152-validation.md)：布尔条件 Join、Queue 空读与真实 0/false 区分，以及混合宽度 Win64 FFI 定向通过；四个独立 Windows EXE 同批实测。可选 Task 三项通过，但额外进程身份未确认，仍不默认启用，Windows 未签收。
 
 **W151 · Foshan / Windows x64：** [局部验收记录](docs/windows-w151-validation.md)：`if`/`while` 的短路 Join、C ABI 布局、任务观察者测试原型同批通过；另将 Set 独立 PE 与 C SDK 的两轮真实卸载重载并行实测。任务观察者尚未生产启用，Windows 未签收。
