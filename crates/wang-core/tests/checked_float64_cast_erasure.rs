@@ -34,7 +34,7 @@ fn main() {}
     // be represented. The assertion must run before publishing.
     let failure = vm.run_function(0, "from_dynamic", vec![Value::Int(7)]).unwrap_err();
     let [failure] = failure.as_slice() else { panic!("{failure:?}"); };
-    assert_eq!(failure.message, "cannot cast `any` holding `int` to `float64`");
+    assert_eq!(failure.message, "runtime error: cannot cast `any` holding `int` to `float64`");
     assert!(matches!(vm.run_function(0, "reads_publications", vec![]).unwrap(), Value::Int(0)));
 
     let negative_nan = 0xfff8_0000_0000_0123u64;
