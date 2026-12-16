@@ -64,6 +64,11 @@ mod thread_yield;
 mod ordered;
 mod checked_root;
 mod typed_root;
+// The future exact freestanding owner will consume this codegen dependency.
+// No current dispatcher enables native typed continuation.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[allow(dead_code)]
+mod native_typed_frame;
 #[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod typed_deadline_fixture_emit;
 #[cfg(all(test, feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
