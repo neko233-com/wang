@@ -60,6 +60,27 @@ Carry prior passes only with independently proven unchanged frozen role,
 declared runtime inputs and case command/oracle, never as newly executed
 evidence. The matrix does not initiate a new full regression.
 
+
+### Private scratch retirement
+
+Each matrix case owns only its new private working/temp/home directory.
+The controller registers the scope before creating it and tracks the normal
+local directory's exact NTFS identity. On success, failure, timeout or an
+interrupted preparation, it retires that literal directory if empty after
+proving the case never attempted launch, or the Job is observed empty and
+any started root is reaped. Directory replacement, reparse points, unknown
+leaves and unsettled processes are not swept. Unexpected residue is a
+case failure, stops additional waves, and remains available for review. The opt-in stock case also
+retains its one separately verified raw child witness at its existing path.
+
+Per-case scratch.json reports disposition, observed logical bytes when
+known, and whether the directory was removed. An empty directory is zero
+logical payload bytes; retained unknown data is null, not zero or a measured
+disk high-water mark. Ordinary cases must leave no writable fixtures here.
+The runner is not a disk quota or filesystem sandbox: physical sample writers
+need their own explicit pre-write limits and owned-file cleanup. The matrix
+never removes compile banks, shared caches, or raw stdout/stderr/receipts.
+
 ## Opt-in stock-bound case (plan schema 2)
 
 A version-2 plan may add just the reviewed exact integration selector

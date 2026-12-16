@@ -99,6 +99,164 @@ function NewDirectory([string]$Path) {
     [void][IO.Directory]::CreateDirectory($Path)
     PlainDirectory $Path
 }
+
+
+# This tracks the original directory object, not merely its pathname.
+# The original handle does not request DELETE so it cannot interfere with a
+# child's ordinary directory opens. Retirement opens the same object for
+# DELETE and changes disposition through that very handle.
+function Initialize-FocusedScratch {
+    Need (!('WangFocusedScratch' -as [type])) 'Unexpected preloaded focused scratch helper'
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+internal static class FocusedScratchNative {
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Stamp { public uint Low, High; }
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Info {
+        public uint Attributes;
+        public Stamp Created, Accessed, Modified;
+        public uint Volume, SizeHigh, SizeLow, Links, IdHigh, IdLow;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Disposition { public byte DeleteFile; }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    internal static extern bool CreateDirectoryW(string name, IntPtr security);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    internal static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+    internal static extern bool GetFileInformationByHandle(SafeFileHandle file, out Info info);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    internal static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+    [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+    internal static extern bool SetFileInformationByHandle(SafeFileHandle file, int type, ref Disposition value, uint size);
+}
+
+public sealed class WangFocusedScratch : IDisposable {
+    private readonly SafeFileHandle anchor;
+    public string Path { get; }
+    public string Identity { get; }
+
+    private WangFocusedScratch(string path, SafeFileHandle handle) {
+        Path=path; anchor=handle; Identity=ReadIdentity(handle,path);
+    }
+
+    public static WangFocusedScratch Create(string path) {
+        if (!global::System.IO.Path.IsPathFullyQualified(path) || path.Length<7 || path[1]!=':' ||
+            path[2]!='\\' || !String.Equals(global::System.IO.Path.GetFullPath(path),path,StringComparison.Ordinal))
+            throw new IOException("Scratch directory requires an exact canonical local path.");
+        if (!FocusedScratchNative.CreateDirectoryW(@"\\?\"+path,IntPtr.Zero))
+            throw Error("Fresh private scratch directory was not allocated.");
+        var handle=Open(path,false);
+        try { return new WangFocusedScratch(path,handle); }
+        catch { handle.Dispose(); throw; }
+    }
+
+    private static IOException Error(string message) =>
+        new IOException(message,new Win32Exception(Marshal.GetLastWin32Error()));
+
+    private static SafeFileHandle Open(string path,bool delete) {
+        const uint ReadAttributes=0x80, Delete=0x10000, ShareReadWriteDelete=7;
+        const uint OpenExisting=3, OpenReparseAndDirectory=0x02200000;
+        var h=FocusedScratchNative.CreateFileW(@"\\?\"+path,ReadAttributes|(delete?Delete:0),
+            ShareReadWriteDelete,IntPtr.Zero,OpenExisting,OpenReparseAndDirectory,IntPtr.Zero);
+        if (h.IsInvalid) { var error=Error("Could not hold exact private scratch."); h.Dispose(); throw error; }
+        return h;
+    }
+
+    private static string ReadIdentity(SafeFileHandle handle,string path) {
+        if (!FocusedScratchNative.GetFileInformationByHandle(handle,out var info))
+            throw Error("Could not identify private scratch.");
+        const uint Directory=0x10, ReparsePoint=0x400;
+        if ((info.Attributes&(Directory|ReparsePoint))!=Directory || (info.IdHigh|info.IdLow)==0)
+            throw new IOException("Private scratch is not an ordinary identified directory.");
+        var finalPath=new StringBuilder(32768);
+        uint n=FocusedScratchNative.GetFinalPathNameByHandleW(handle,finalPath,(uint)finalPath.Capacity,0);
+        if (n==0 || n>=finalPath.Capacity || !String.Equals(finalPath.ToString(),@"\\?\"+path,StringComparison.Ordinal))
+            throw new IOException("Private scratch path changed or is redirected.");
+        return $"{info.Volume:X8}:{info.IdHigh:X8}{info.IdLow:X8}";
+    }
+
+    // Only the identified, empty directory itself may be removed. An entry
+    // appearing after enumeration makes Windows reject empty disposition.
+    public bool TryRemoveEmpty() {
+        using var deletion=Open(Path,true);
+        if (ReadIdentity(anchor,Path)!=Identity || ReadIdentity(deletion,Path)!=Identity)
+            throw new IOException("Private scratch identity changed.");
+        using(var entries=Directory.EnumerateFileSystemEntries(Path).GetEnumerator())
+            if(entries.MoveNext()) return false;
+        var flags=new FocusedScratchNative.Disposition{DeleteFile=1};
+        if(!FocusedScratchNative.SetFileInformationByHandle(deletion,4,ref flags,1))
+            throw Error("Exact empty private scratch removal refused.");
+        return true;
+    }
+
+    public void Dispose() { anchor.Dispose(); }
+}
+'@
+}
+
+function Get-FocusedScratchDecision([bool]$LaunchAttempted, $Active, [bool]$HasProcess, [bool]$Reaped) {
+    return (!$LaunchAttempted -or ($null -ne $Active -and $Active -eq 0 -and (!$HasProcess -or $Reaped)))
+}
+
+function Complete-FocusedScratch($Case, [bool]$Settled, [bool]$StockWitness) {
+    $row=[ordered]@{
+        schema='wang-windows-focused-scratch/1'; path=$Case.Local; identity=$null
+        status='not_created'; settled=$Settled; logical_bytes_before=$null
+        logical_bytes_after=$null; removed_directories=0; error=$null
+    }
+    if ($null -eq $Case.Scratch) {
+        if (Test-Path -LiteralPath $Case.Local) { $row.status='retained_unowned' }
+        else { $row.logical_bytes_before=0; $row.logical_bytes_after=0 }
+        return $row
+    }
+    $row.identity=$Case.Scratch.Identity
+    try {
+        if (!$Settled) {
+            $row.status='retained_unsettled'
+        } else {
+            PlainDirectory $Case.Local
+            if ($Case.Scratch.TryRemoveEmpty()) {
+                $row.status='removed_empty'
+                $row.logical_bytes_before=0
+                $row.logical_bytes_after=0
+                $row.removed_directories=1
+            } else {
+                $row.status='retained_unexpected'
+                if ($StockWitness) {
+                    # This pre-existing stock mode has one controller-
+                    # authenticated child witness. Keep it at its raw path.
+                    $names=@([IO.Directory]::EnumerateFileSystemEntries($Case.Local) | Select-Object -First 2)
+                    if ($names.Count -eq 1 -and $names[0] -ceq (Join-Path $Case.Local 'stock-child.json')) {
+                        $row.status='retained_stock_witness'
+                    }
+                }
+            }
+        }
+    } catch {
+        $row.status='retained_error'
+        $row.error=$_.Exception.Message
+    } finally {
+        $Case.Scratch.Dispose()
+        $Case.Scratch=$null
+    }
+    if ($row.status -ceq 'removed_empty' -and (Test-Path -LiteralPath $Case.Local)) {
+        $row.status='retained_error'
+        $row.logical_bytes_after=$null
+        $row.removed_directories=0
+        $row.error='Owned disposal did not settle or the path reappeared.'
+    }
+    return $row
+}
+
 function NewBytes([string]$Path, [byte[]]$Bytes) {
     $s = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
     try { $s.Write($Bytes, 0, $Bytes.Length) } finally { $s.Dispose() }
@@ -328,6 +486,7 @@ try {
     }
     Need ((Get-ResumableLaunchMode) -ceq 'BeforeExecution') 'BeforeExecution capability required'
     Initialize-ResumableJob
+    Initialize-FocusedScratch
     NewDirectory $OutputDirectory
     $rootClock = [Diagnostics.Stopwatch]::StartNew()
     $results = [Collections.Generic.List[object]]::new()
@@ -339,9 +498,22 @@ try {
     function PrepareCase($Case) {
         $dir = Join-Path $OutputDirectory ('case-' + $Case.id)
         NewDirectory $dir
-        $local = Join-Path $dir 'private'; NewDirectory $local
+        $local = Join-Path $dir 'private'
         $role = $roles[$Case.role]
         $argv = @('--exact','--test-threads=1','--format','pretty') + @($Case.names)
+        # Register before attempting private creation, so a partially
+        # prepared scope is still accounted for by the common finalizer.
+        $c=[pscustomobject]@{
+            Spec=$Case; Dir=$dir; Local=$local; Role=$role; SI=$null; Argv=$argv
+            Scratch=$null; ScratchReceipt=$null; LaunchAttempted=$false
+            Job=$null; Process=$null; BeforeExecution=$false; Birth=$null
+            Out=$null; Err=$null; OutTask=$null; ErrTask=$null; ResumeRequested=$null; Resume=$null
+            ResumeMs=$null; Deadline=$null; ActiveAtExit=$null; StopMs=$null; StopError=$null; Failure=$null; Finished=$false
+        }
+        $scope.Add($c)
+        PlainDirectory $dir
+        $c.Scratch=[WangFocusedScratch]::Create($local)
+        PlainDirectory $local
         $si = [Diagnostics.ProcessStartInfo]::new($role.Image.Path)
         $si.WorkingDirectory=$local; $si.UseShellExecute=$false; $si.CreateNoWindow=$true; $si.StartSuspended=$true
         if ($si.PSObject.Properties['KillOnParentExit']) { $si.KillOnParentExit=$true }
@@ -354,16 +526,14 @@ try {
         $si.Environment['PATH']=''
         foreach ($key in @('TEMP','TMP','HOME','USERPROFILE','LOCALAPPDATA','APPDATA')) { $si.Environment[$key]=$local }
         if ($null -ne $role.Stock) { $si.Environment['WANG_FOCUSED_MATRIX_STOCK_RECEIPT_DIR']=$local }
-        return [pscustomobject]@{
-            Spec=$Case; Dir=$dir; Role=$role; SI=$si; Argv=$argv; Job=$null; Process=$null; BeforeExecution=$false
-            Birth=$null; Out=$null; Err=$null; OutTask=$null; ErrTask=$null; ResumeRequested=$null; Resume=$null
-            ResumeMs=$null; Deadline=$null; ActiveAtExit=$null; StopMs=$null; StopError=$null; Failure=$null; Finished=$false
-        }
+        $c.SI=$si
+        return $c
     }
 
     function EnrollCase($c) {
         $c.Job=[WangResumableJob]::new()
         Need ($c.Job.Active -eq 0) 'Job must be empty before enrollment'
+        $c.LaunchAttempted=$true
         $c.Process=$c.Job.Start($c.SI)
         $c.Birth=$c.Process.StartTime.ToUniversalTime().ToString('o',[Globalization.CultureInfo]::InvariantCulture)
         Need ($c.Job.Contains($c.Process) -and $c.Job.Active -eq 1 -and
@@ -386,6 +556,13 @@ try {
             $c.StopMs=$rootClock.ElapsedMilliseconds
             try { if ($c.Job -and $c.Job.Active -ne 0) { $c.Job.RequestStop() } }
             catch { $c.StopError=$_.Exception.Message }
+        }
+    }
+    function RecordCaseScratch($c, $Active, [bool]$Reaped, [bool]$StockWitness) {
+        if ($null -eq $c.ScratchReceipt) {
+            $settled=Get-FocusedScratchDecision $c.LaunchAttempted $Active ($null -ne $c.Process) $Reaped
+            $c.ScratchReceipt=Complete-FocusedScratch $c $settled $StockWitness
+            NewJson (Join-Path $c.Dir 'scratch.json') $c.ScratchReceipt
         }
     }
     function FinishCase($c) {
@@ -426,6 +603,10 @@ try {
                     if ($null -ne $c.Role.Stock) { $stockChild=ReadStockWitness $c $osExit }
                 } catch { $c.Failure=$_.Exception.Message }
             }
+            RecordCaseScratch $c $active $reaped ($null -ne $stockChild)
+            if (!$c.Failure -and $c.ScratchReceipt.status -cnotin @('not_created','removed_empty','retained_stock_witness')) {
+                $c.Failure="Private scratch retirement incomplete: $($c.ScratchReceipt.status)"
+            }
             $row=[ordered]@{
                 id=$c.Spec.id; role=$c.Spec.role; selector_mode=$c.Spec.mode; selector=$c.Spec.selection; expected_names=$c.Spec.names
                 executable_sha256=$c.Role.Image.Sha256; direct_dependency_sha256=$c.Role.Dependency.Sha256; artifact_event_sha256=$c.Role.EventSha
@@ -433,16 +614,24 @@ try {
                 resumed_utc=$c.Resume; resumed_elapsed_ms=$c.ResumeMs; actual_exit_utc=$osExit; actual_exit=$exit
                 budget_ms=$c.Spec.budget_ms; observed_elapsed_ms=$rootClock.ElapsedMilliseconds; stdout_eof=$outEOF; stderr_eof=$errEOF
                 stdout_sha256=$outSHA; stderr_sha256=$errSHA; reaped=$reaped; active=$active; forced=$forced; natural=$natural
-                stop_error=$c.StopError; failure=$c.Failure; passed=$natural -and !$c.Failure; job=$job; stock_child=$stockChild
+                stop_error=$c.StopError; failure=$c.Failure; passed=$natural -and !$c.Failure; job=$job; stock_child=$stockChild; scratch=$c.ScratchReceipt
             }
             NewJson (Join-Path $c.Dir 'receipt.json') $row
             $results.Add($row)
         } finally {
             $c.Finished=$true
-            if ($c.Job) { $c.Job.Dispose() }
-            if ($c.Process) { $c.Process.Dispose() }
-            if ($c.Out) { $c.Out.Dispose() }
-            if ($c.Err) { $c.Err.Dispose() }
+            try {
+                # A raw/evidence write may itself have failed. Still attempt
+                # retirement only on the same already observed Job state.
+                try { RecordCaseScratch $c $active $reaped $false }
+                catch { Write-Warning "Could not record private scratch disposition for $($c.Spec.id): $($_.Exception.Message)" }
+            } finally {
+                if ($c.Scratch) { $c.Scratch.Dispose(); $c.Scratch=$null }
+                if ($c.Job) { $c.Job.Dispose() }
+                if ($c.Process) { $c.Process.Dispose() }
+                if ($c.Out) { $c.Out.Dispose() }
+                if ($c.Err) { $c.Err.Dispose() }
+            }
         }
     }
 
@@ -461,7 +650,6 @@ try {
             for ($n=$offset; $n -lt $limit; $n++) {
                 $case = PrepareCase $spec.cases[$n]
                 $wave.Add($case)
-                $scope.Add($case)
             }
             $preparing = $true; $peak = 0
             $startBatch = $rootClock.ElapsedMilliseconds
@@ -511,6 +699,11 @@ try {
             }
             $waves.Add([ordered]@{start_elapsed_ms=$startBatch; cases=@($wave | ForEach-Object {$_.Spec.id})
                 peak_simultaneously_live_resumed_roots_observed=$peak})
+            if (!$fatal -and @($wave | Where-Object {
+                $null -ne $_.ScratchReceipt -and $_.ScratchReceipt.status -cnotin @('not_created','removed_empty','retained_stock_witness')
+            }).Count) {
+                $fatal='Private scratch retirement incomplete; do not start another wave'
+            }
             if ($fatal) { break }
         }
     } catch { $fatal=$_.Exception.Message }
