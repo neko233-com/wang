@@ -32,6 +32,17 @@ canonical decimal u64 strings. Keep groups stable across edits, with strictly
 increasing AssetIds across all groups. The current catalog root accepts at most
 256 groups and 1024 assets per group; the plan byte limit may bind first.
 
+Optionally add `--max-shard-bytes 67108864` to reject any declared group
+whose complete shard exceeds 64 MiB. The budget is a positive canonical
+decimal u64 byte count shared with your client verification policy. Each
+group is checked individually (an aggregate may exceed the cap); a shard
+exactly equal to the cap is accepted. An oversized group is named with its
+actual byte count and limit before opening the store, verifying a prior
+shard or opening any source asset. The packer never splits a group or
+changes an ID automatically. If a single source asset is larger than the
+limit, split it explicitly in the content pipeline or choose a higher budget.
+Omit the option to retain the existing behavior and output format.
+
 To reuse a previous snapshot, pass its exact independently retained
 --prior-sha256 value from reuse_receipt_sha256. Without a pin, there is no
 implicit prior snapshot. Reused assets do not reopen their original source
