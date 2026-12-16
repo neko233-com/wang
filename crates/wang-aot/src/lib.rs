@@ -481,6 +481,7 @@ struct Runtime {
     str_concat: RuntimeId,
     str_concat_imm: RuntimeId,
     rt_free: RuntimeId,
+    rt_free_task_context: RuntimeId,
     str_from_int: RuntimeId,
     str_from_float: RuntimeId,
     float_rem: RuntimeId,
@@ -685,6 +686,8 @@ impl Runtime {
             str_concat: declare("wang_str_concat", &[ptr, ptr], &[ptr])?,
             str_concat_imm: declare("wang_str_concat_imm", &[ptr, ptr], &[ptr])?,
             rt_free: declare("wang_rt_free_str", &[ptr], &[])?,
+            // Private raw block, not the separate string header/data ABI.
+            rt_free_task_context: declare("wang_rt_free", &[ptr], &[])?,
             str_from_int: declare("wang_str_from_int", &[types::I64], &[ptr])?,
             str_from_float: declare("wang_str_from_float", &[types::F64], &[ptr])?,
             float_rem: declare(
@@ -1004,6 +1007,7 @@ struct FnState {
     fallible_task_frame: bool,
     typed_phase: typed_root::Phase,
     typed_i32_leaf: bool,
+    ordinary_invocation_rollback: bool,
     ready_await: Option<(u32, Value)>,
     packed_local: [Option<packed_local::PackedLocalSlot>; wang_core::ir::PackedRecordLayout::PLACES_PER_FRAME],
     packed_loans: [Option<packed_list::Loan>; wang_core::ir::PackedPlace::LIMIT],
@@ -1044,6 +1048,7 @@ impl FnState {
             fallible_task_frame: false,
             typed_phase: typed_root::Phase::Outside,
             typed_i32_leaf: false,
+            ordinary_invocation_rollback: false,
             ready_await: None,
             packed_local: [None; wang_core::ir::PackedRecordLayout::PLACES_PER_FRAME],
             packed_loans: [None; wang_core::ir::PackedPlace::LIMIT],
@@ -1643,6 +1648,11 @@ impl<'a> AotCompiler<'a> {
                 return Err(typed_root::EXECUTOR.into());
             }
         }
+        state.ordinary_invocation_rollback = self.self_link_win64
+            && self.runtime.plugin.is_none()
+            && self.typed_plan.is_none()
+            && resume.is_none()
+            && self.program.continuation(&f.key).is_none();
         state.dense_i32 = self.self_link_win64 && self.runtime.dense_i32.is_some()
             && !self.test_mode && !state.fallible_task_frame && resume.is_none()
             && self.program.continuation(&f.key).is_none();
@@ -2519,29 +2529,34 @@ impl<'a> AotCompiler<'a> {
         let plan = ordinary_task::InvocationPlan::checked(
             project, key, args, launch, targets::is_win64_msvc(self.module.isa().triple()),
         )?;
+        let rollback = state.ordinary_invocation_rollback
+            && token.is_none()
+            && plan.has_exact_ordinary_captures();
+        let staged_from = state.drops.len();
         let mut values = Vec::with_capacity(args.len());
         for (arg, ty, owner) in plan.slots() {
             if ty.contains_simd128() || self.expr_type(arg.id)?.contains_simd128() {
                 return Err("AOT cannot pass int32x4 through task slots".into());
             }
             let value = self.expr(builder, state, arg)?;
-            match owner {
-                Some(CaptureOwner::RetainArc) => {
-                    values.push(self.own(builder, 221, value, None));
-                    continue;
-                }
-                Some(CaptureOwner::MoveArcResult) => {
-                    values.push(value);
-                    continue;
-                }
+            let strong = match owner {
+                Some(CaptureOwner::RetainArc) => Some(self.own(builder, 221, value, None)),
+                Some(CaptureOwner::MoveArcResult) => Some(value),
                 None if matches!(ty, Type::Arc(_)) => {
-                    values.push(self.own_result(builder, arg, value, 222)?);
-                    continue;
+                    Some(self.own_result(builder, arg, value, 222)?)
                 }
                 None if drop_op(ty).is_some() => {
                     return Err("AOT does not support non-Arc handles in a worker".into());
                 }
-                Some(CaptureOwner::Scalar) | None => {}
+                Some(CaptureOwner::Scalar) | None => None,
+            };
+            if let Some(strong) = strong {
+                if rollback {
+                    // A later operand exit sees only claims acquired so far.
+                    state.drops.push(Cleanup::Fixed(strong, 222));
+                }
+                values.push(strong);
+                continue;
             }
             // The context allocator takes i64 slots; the trampoline
             // reconstructs the checked ABI type before calling the worker.
@@ -2561,6 +2576,23 @@ impl<'a> AotCompiler<'a> {
         let ctx = self
             .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
             .ok_or_else(|| "AOT task context allocation returned no value".to_string())?;
+        let handoff = if rollback {
+            let allocated = builder.create_block();
+            let missing = builder.create_block();
+            let done = builder.create_block();
+            builder.append_block_param(done, types::I64);
+            let present = builder.ins().icmp_imm_s(IntCC::NotEqual, ctx, 0);
+            builder.ins().brif(present, allocated, &[], missing, &[]);
+            builder.switch_to_block(missing);
+            self.cleanup(builder, state, staged_from);
+            // Preserve the original missing-handle sentinel, but never
+            // enter the ordinary runtime with an unallocated argument block.
+            builder.ins().jump(done, &[BlockArg::Value(zero)]);
+            builder.switch_to_block(allocated);
+            Some(done)
+        } else {
+            None
+        };
         let thunk = self.task_thunk(key)?;
         let thunk_ref = self.module.declare_func_in_func(thunk, builder.func);
         let ptr = self.module.target_config().pointer_type();
@@ -2573,8 +2605,24 @@ impl<'a> AotCompiler<'a> {
             TaskLaunch::Scoped => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
             TaskLaunch::Fallible => (self.runtime.task_spawn_fallible, vec![entry, ctx, token]),
         };
-        self.call_runtime(builder, id, &spawn_args)
-            .ok_or_else(|| "AOT task spawn returned no handle".to_string())
+        let task = self.call_runtime(builder, id, &spawn_args)
+            .ok_or_else(|| "AOT task spawn returned no handle".to_string())?;
+        if let Some(done) = handoff {
+            let refused = builder.create_block();
+            // The embedded FS runtime returns zero only before it transfers
+            // a real worker. An accepted worker may already have run, so
+            // this path cannot read/free the context or owned arguments.
+            let accepted = builder.ins().icmp_imm_s(IntCC::NotEqual, task, 0);
+            builder.ins().brif(accepted, done, &[BlockArg::Value(task)], refused, &[]);
+            builder.switch_to_block(refused);
+            self.cleanup(builder, state, staged_from);
+            self.call_runtime(builder, self.runtime.rt_free_task_context, &[ctx]);
+            builder.ins().jump(done, &[BlockArg::Value(zero)]);
+            builder.switch_to_block(done);
+            state.drops.truncate(staged_from);
+            return Ok(builder.block_params(done)[0]);
+        }
+        Ok(task)
     }
 
     fn emit_cancel_check(
