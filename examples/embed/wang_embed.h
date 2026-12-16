@@ -269,7 +269,9 @@ int32_t wang_embed_value_retain_index(WangEngine* engine, wang_value_handle_t pa
 int32_t wang_embed_value_retain_key(WangEngine* engine, wang_value_handle_t parent,
                                     const char* key, size_t key_len, wang_value_handle_t* out);
 
-/* Write a sequence element by ordinal. */
+/* Write a sequence element by ordinal. For a Set, replacing an element
+ * with a value equal to another ordinal returns WANG_ERR_INVALID without
+ * changing membership or order. A valid replacement keeps the ordinal. */
 int32_t wang_embed_value_set_index(WangEngine* engine, uint64_t handle,
                                    size_t index, const WangValue* item);
 
@@ -278,7 +280,9 @@ int32_t wang_embed_value_set_key(WangEngine* engine, uint64_t handle,
                                  const char* key, size_t key_len,
                                  const WangValue* item);
 
-/* Append to a sequence (array / list / set / queue). */
+/* Append to a sequence (array / list / set / queue). For a Set, pushing
+ * an equal element succeeds without changing membership or order. Both Set
+ * writes use the same equality as the Wang Set methods. */
 int32_t wang_embed_value_push(WangEngine* engine, uint64_t handle,
                               const WangValue* item);
 

@@ -142,6 +142,7 @@ pub fn value_get_index(value: &Value, index: usize) -> Result<Value, WangStatus>
 }
 
 /// Write an element by ordinal into a sequence.
+/// A Set replacement cannot duplicate another ordinal.
 pub fn value_set_index(value: &mut Value, index: usize, item: Value) -> Result<(), WangStatus> {
     match value {
         Value::Array(items) => {
@@ -157,9 +158,21 @@ pub fn value_set_index(value: &mut Value, index: usize, item: Value) -> Result<(
             Ok(())
         }
         Value::Set(items) => {
-            let mut items = items.borrow_mut();
-            let slot = items.get_mut(index).ok_or(WangStatus::Invalid)?;
-            *slot = item;
+            // Equality can follow shared nested values back to this set.
+            // Check under a shared borrow, then mutate only after it ends.
+            let duplicate = {
+                let entries = items.borrow();
+                if index >= entries.len() {
+                    return Err(WangStatus::Invalid);
+                }
+                entries.iter().enumerate().any(|(position, existing)| {
+                    position != index && values_equal(existing, &item)
+                })
+            };
+            if duplicate {
+                return Err(WangStatus::Invalid);
+            }
+            items.borrow_mut()[index] = item;
             Ok(())
         }
         Value::Queue(items) => {
@@ -177,7 +190,12 @@ pub fn value_push(value: &mut Value, item: Value) -> Result<(), WangStatus> {
     match value {
         Value::Array(items) => items.borrow_mut().push(item),
         Value::List(items) => items.borrow_mut().push(item),
-        Value::Set(items) => items.borrow_mut().push(item),
+        Value::Set(items) => {
+            let exists = items.borrow().iter().any(|existing| values_equal(existing, &item));
+            if !exists {
+                items.borrow_mut().push(item);
+            }
+        }
         Value::Queue(items) => items.borrow_mut().push_back(item),
         _ => return Err(WangStatus::Invalid),
     }
