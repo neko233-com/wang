@@ -22,6 +22,7 @@ pub(super) fn erases(ty: &Type) -> bool {
 pub(super) enum ViewReturn {
     Erased,
     ReadonlyField,
+    FreshMutableField,
 }
 
 impl ViewReturn {
@@ -29,37 +30,43 @@ impl ViewReturn {
         match self {
             Self::Erased => "a synchronous helper returns an erased memview; return a byte copy or scalar",
             Self::ReadonlyField => "a synchronous helper returns a readonly field holding an erased memview; return a byte copy or scalar",
+            Self::FreshMutableField => "a synchronous helper constructs a mutable field holding an erased memview; return a byte copy or scalar",
         }
     }
 }
 
-pub(super) fn readonly_opaque_class(def: &StructDef) -> bool {
+pub(super) fn opaque_constructor_class(def: &StructDef) -> Option<ViewReturn> {
     if def.is_value
         || !def.type_params.is_empty()
         || def.generic_instance.is_some()
         || !def.implements.is_empty()
         || def.fields.len() > PROOF_STEPS
     {
-        return false;
+        return None;
     }
 
-    // Allow exactly one erased field and only readonly scalar metadata
-    // beside it. Mutable and other opaque fields require a different proof.
-    let mut erased_field = false;
+    // The one erased field may be mutable: the exact fresh constructor
+    // establishes its initial value, not what any later field read sees.
+    // All other fields are still restricted to readonly scalar metadata.
+    let mut carrier = None;
     for (name, ty, _) in &def.fields {
-        if !def.readonly_fields.contains(name) {
-            return false;
-        }
+        let readonly = def.readonly_fields.contains(name);
         if *ty == Type::Any {
-            if erased_field {
-                return false;
+            let field = if readonly {
+                ViewReturn::ReadonlyField
+            } else {
+                ViewReturn::FreshMutableField
+            };
+            if carrier.replace(field).is_some() {
+                return None;
             }
-            erased_field = true;
-        } else if !matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_)) {
-            return false;
+        } else if !readonly
+            || !matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_))
+        {
+            return None;
         }
     }
-    erased_field
+    carrier
 }
 
 fn inert_scalar_initializer(
@@ -134,9 +141,10 @@ impl PreErasure {
         let (value, carrier) = match &target.ret {
             Type::Struct(key) => {
                 let definition = project.structs.get(key)?;
-                if definition.module != module || !readonly_opaque_class(definition) {
+                if definition.module != module {
                     return None;
                 }
+                let carrier = opaque_constructor_class(definition)?;
                 let (body, local) = return_with_alias(project, target, &mut remaining)?;
                 let plan = ConstructorPlan::lower(project, body).ok()?;
                 if plan.definition.key != *key {
@@ -157,7 +165,7 @@ impl PreErasure {
                     }
                 }
                 let value = alias_operand(project, erased_operand?, local)?;
-                (value, ViewReturn::ReadonlyField)
+                (value, carrier)
             }
             ty if erases(ty) => (erased_return(project, target, &mut remaining)?, ViewReturn::Erased),
             _ => return None,

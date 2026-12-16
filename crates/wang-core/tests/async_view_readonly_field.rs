@@ -142,3 +142,47 @@ fn readonly_signed_neg_literal_metadata_preserves_raw_view_proof() {
         .replace("await step", "step");
     expect_output(&synchronous, "92\n");
 }
+
+#[test]
+fn fresh_mutable_erased_constructor_marks_only_the_known_raw_initializer() {
+    let body = r#"
+class Packet { data: any; readonly tag: int32; }
+
+fn forward(value: any) -> any { return value; }
+async fn step(n: int32) -> int32 { return n + 1; }
+async fn inspect(b: byte[]) -> int32 {
+    let held = offer(b);
+    let increment = await step(1);
+    return sample(held) + increment;
+}
+fn main() { Io.Println(inspect(b"ABC")); }
+"#;
+    let fixture = |value: &str, read: &str| {
+        format!(
+            "{body}\n\
+            fn prepare(b: byte[]) -> any {{ return {value}; }}\n\
+            fn offer(b: byte[]) -> Packet {{\n\
+                return new Packet {{ tag: 1, data: forward(prepare(b)) }};\n\
+            }}\n\
+            fn sample(p: Packet) -> int32 {{ {read} }}\n"
+        )
+    };
+
+    // Check only: no execution, erased cast back to a view, or owner mutation.
+    let raw = fixture("b.View().Sub(1, 2)", "return p.tag;");
+    let errors = checked(&raw).expect_err("a fresh mutable field still contains the raw view");
+    let [diagnostic] = errors.as_slice() else {
+        panic!("{errors:?}");
+    };
+    assert_eq!(diagnostic.code.as_deref(), Some("E_VIEW_ASYNC"), "{errors:?}");
+    assert!(diagnostic.message.contains("constructs a mutable field"), "{errors:?}");
+    let file = diagnostic.file.as_ref().unwrap();
+    let span = diagnostic.span.expect("locate the carrier-producing call");
+    assert_eq!(&file.text[span.start as usize..span.end as usize], "offer(b)");
+
+    expect_output(
+        &fixture("b.Slice(1, 2)", "let copy = p.data as byte[]; return copy.Get(0);"),
+        "68\n",
+    );
+    expect_output(&fixture("66 as int32", "return p.data as int32;"), "68\n");
+}

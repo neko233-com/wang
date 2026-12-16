@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 pub(super) struct Boundary {
     signatures: Vec<Signature>,
     classes: HashSet<String>,
-    readonly_opaque_classes: HashSet<String>,
+    opaque_constructor_classes: HashSet<String>,
     check_erasure: bool,
     pre_erasure: erased::PreErasure,
     async_erased_calls: Vec<(usize, Span, ExprId)>,
@@ -43,7 +43,7 @@ impl Boundary {
         if is_async {
             if matches!(expr.kind, ExprKind::Call { .. }) &&
                 (erased::erases(actual) ||
-                    matches!(actual, Type::Struct(key) if self.readonly_opaque_classes.contains(key)))
+                    matches!(actual, Type::Struct(key) if self.opaque_constructor_classes.contains(key)))
             {
                 self.async_erased_calls.push((module, expr.span, expr.id));
             }
@@ -131,8 +131,8 @@ impl Checker {
         }
         self.async_views.check_erasure = true;
         self.async_views.classes = class_closure(&self.structs);
-        self.async_views.readonly_opaque_classes = self.structs.values()
-            .filter(|definition| erased::readonly_opaque_class(definition))
+        self.async_views.opaque_constructor_classes = self.structs.values()
+            .filter(|definition| erased::opaque_constructor_class(definition).is_some())
             .map(|definition| definition.key.clone())
             .collect();
         for signature in std::mem::take(&mut self.async_views.signatures) {
