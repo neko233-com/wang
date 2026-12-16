@@ -6,6 +6,8 @@ use crate::ir::{CheckedTypedAwait, CheckedTypedLaunch, TypedTaskKind};
 pub(super) struct Sites {
     pub(super) launch: Option<CheckedTypedLaunch>,
     pub(super) wait: Option<CheckedTypedAwait>,
+    pub(super) prior: Option<(CheckedTypedLaunch, CheckedTypedAwait)>,
+    ticket: Option<String>,
     pub(super) in_entry: bool,
     span: Span,
 }
@@ -37,6 +39,10 @@ impl Checker {
                 "typed task await requires one immutable result binding in direct main");
             return true;
         }
+        if self.typed_tasks.ticket.as_deref() != Some(task.as_str()) {
+            self.error_code(module, span, "E_TYPED_TASK_CONTEXT", "typed await must consume this lexical launch, not an earlier ticket");
+            return true;
+        }
         let Some(site) = self.typed_tasks.launch.as_ref() else {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT", "missing checked typed task binding");
             return true;
@@ -62,9 +68,17 @@ impl Checker {
             self.error_code(module, span, "E_TYPED_TASK_EXECUTOR", "typed tasks require the checked one-shot source VM");
             return;
         }
-        if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable || self.typed_tasks.launch.is_some() {
+        let serial = self.typed_tasks.launch.is_some();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let allow_serial = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        let allow_serial = false;
+        if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable
+            || (serial && (!allow_serial || self.typed_tasks.prior.is_some()
+                || self.typed_tasks.wait.is_none() || self.typed_tasks.ticket.as_deref() == Some(name)))
+        {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
-                "typed task launch requires one immutable direct main binding");
+                "typed launch requires an immutable direct main binding and no outstanding earlier ticket");
             return;
         }
         let written = match args {
@@ -118,6 +132,10 @@ impl Checker {
         self.declare(name, kind.task_type(), false, span);
 
         self.typed_tasks.span = target.span;
+        if serial {
+            self.typed_tasks.prior = self.typed_tasks.launch.take().zip(self.typed_tasks.wait.take());
+        }
+        self.typed_tasks.ticket = Some(name.to_owned());
         self.typed_tasks.launch = Some(CheckedTypedLaunch {
             site: init.id, owner_entry: format!("m{module}::main"), worker: key,
             capture: capture.id, result: kind,
@@ -127,7 +145,7 @@ impl Checker {
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(super) fn checked_deadline_producer(&self, project: &CheckedProject) -> Option<ExprId> {
-        if !self.profile.admits_checked_deadline() {
+        if !self.profile.admits_checked_deadline() || self.typed_tasks.prior.is_some() {
             return None;
         }
         Some(self.typed_tasks.launch.as_ref()?.deadline_proof(project)?.producer)
@@ -138,6 +156,14 @@ impl Checker {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.checked_deadline_producer(project).is_some() {
             return Vec::new();
+        }
+        if let Some((prior, _)) = &self.typed_tasks.prior {
+            if !project.functions.get(&prior.worker)
+                .is_some_and(|worker| crate::ir::typed_task_leaf(project, worker, prior.result))
+            {
+                return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
+                    "E_TYPED_TASK_LEAF", "each serial typed worker must be a checked ordinary leaf")];
+            }
         }
         let (code, reason) = if self.typed_tasks.wait.is_none() {
             ("E_TYPED_TASK_CONTEXT", "a typed task requires one direct main await binding")
@@ -225,6 +251,30 @@ mod tests {
         let invalid = source.replace("let got: int64", "let got: int32");
         let errors = checked(invalid, ExecutorProfile::FreshSourceTyped).unwrap_err();
         assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_TYPED_TASK_TYPE")));
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn only_stock_checked_nonoverlapping_serial_tickets_reach_two_admissions() {
+        let base = r#"
+            async fn work(n: int32) -> int32 { return n; }
+            fn main() -> int32 {
+                let first: Task<int32> = Task.Launch(work, 12);
+                let a: int32 = await first;
+                let second: Task<int32> = Task.Launch(work, a);
+                let b: int32 = await second;
+                return b;
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        assert!(checked(base.into(), stock).unwrap().uses_serial_typed_pair());
+        for lower in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        {
+            assert!(checked(base.into(), lower).is_err());
+        }
+        assert!(checked(base.replace("await second", "await first"), stock).is_err());
+        assert!(checked(base.replace("let a: int32 = await first;", "let a: int32 = 12;"), stock).is_err());
     }
 
     const DEADLINE_WORKER: &str = r#"async fn echo(n: int32) -> int32 {

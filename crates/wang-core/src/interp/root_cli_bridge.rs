@@ -237,14 +237,17 @@ impl Vm<StdHost> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
-            let wide = grant.has_wide_result();
+            let serial = grant.is_serial();
+            let requires_stock_terminal = serial || grant.has_wide_result();
             let (frame, terminal) = match _origin {
-                TypedRootOrigin::StockSource(terminal) => (typed_scalar_frame::Plan::prove(&project), terminal),
+                TypedRootOrigin::StockSource(terminal) => {
+                    (if serial { None } else { typed_scalar_frame::Plan::prove(&project) }, terminal)
+                }
                 TypedRootOrigin::Existing => (None, None),
             };
-            // Wide results require the real stock source owner and its
-            // unretired-debt terminal, never convenience/legacy archives.
-            if wide && terminal.is_none() { return Err(denied()); }
+            // Serial pairs and wide results require the real stock source
+            // owner and its unretired-debt terminal, never a reopen or lower-level executor.
+            if requires_stock_terminal && terminal.is_none() { return Err(denied()); }
             let mut vm = Vm::new(StdHost::with_args(args));
             vm.set_allowed_modules(allowed.as_ref());
             vm.typed_task = Some(grant);
@@ -253,7 +256,7 @@ impl Vm<StdHost> {
             if let Some(frame) = frame {
                 return typed_scalar_frame::run(root, &project, frame, terminal);
             }
-            if wide {
+            if requires_stock_terminal {
                 root.invoke().finish_with_terminal(ROOT_ERROR_GRACE, terminal).0
             } else {
                 root.invoke().finish(ROOT_ERROR_GRACE)

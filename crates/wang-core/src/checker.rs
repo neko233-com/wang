@@ -464,6 +464,7 @@ pub struct CheckedProject {
     // The profile travels with every Arc or cloned checked snapshot.
     hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
+    typed_task_prior: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, CheckedTaskLeafSite>,
     checked_task_leaf_frames: std::collections::BTreeSet<String>,
@@ -516,15 +517,17 @@ impl CheckedProject {
         self.typed_task_sources.is_some()
     }
 
+    pub(crate) fn uses_serial_typed_pair(&self) -> bool { self.typed_task_prior.is_some() }
+
     pub fn typed_task_launch(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedLaunch> {
-        let (launch, _) = self.typed_task_sources.as_ref()?;
-        launch.binds(self, expr).then_some(launch)
+        self.typed_task_prior.iter().chain(&self.typed_task_sources)
+            .map(|(launch, _)| launch).find(|launch| launch.binds(self, expr))
     }
 
     pub fn typed_task_await(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedAwait> {
-        let (launch, wait) = self.typed_task_sources.as_ref()?;
-        (wait.launch == launch.site && wait.result == launch.result
-            && wait.owner_entry == launch.owner_entry && wait.binds(self, expr)).then_some(wait)
+        self.typed_task_prior.iter().chain(&self.typed_task_sources)
+            .find_map(|(launch, wait)| (wait.launch == launch.site && wait.result == launch.result
+                && wait.owner_entry == launch.owner_entry && wait.binds(self, expr)).then_some(wait))
     }
     /// Required compile-time result for the identified checked return expression.
     pub fn const_eval_return(&self, id: ExprId) -> Option<crate::ir::ConstantScalar> {
@@ -2104,6 +2107,7 @@ impl Checker {
         CheckedProject {
             hosted_source_only: self.profile == ExecutorProfile::HostedHotPod,
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
+            typed_task_prior: self.typed_tasks.prior.clone(),
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
             checked_task_leaf_frames: std::collections::BTreeSet::new(),

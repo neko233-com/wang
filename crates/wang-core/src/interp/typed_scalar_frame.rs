@@ -368,6 +368,7 @@ mod tests {
             let observed: int32 = await ticket;\n\
             if (observed >= bias) { let merged: int32 = observed + carried; return merged - bias; }\n\
             else { return bias + carried; }";
+        let serial = "let first: int32 = await ticket; let second: Task<int32> = Task.Launch(worker, first); let next: int32 = await second; Assert(next == 2147483647); return carried;";
         let old = ("int32", "2147483647", "int32", "n");
         let wide = ("int64", "9007199254740993", "int32", "41");
         let adjacent_wide = ("int64", "9007199254740992", "int32", "41");
@@ -395,6 +396,8 @@ mod tests {
             ("split_wide_other", "let", "", split_wide, 1, Ok(71), other_wide_result),
             ("split_min", "let", "", split_min, 1, Ok(81), result_min),
             ("split_wide_failed", "let", "Assert(false);", split_wide, 1, Err("E_TYPED_TASK_FAILED"), result_above_f64),
+            ("serial_ok", "let", "", serial, 0, Ok(1), old),
+            ("serial_failed_first", "let", "Assert(false);", serial, 0, Err("E_TYPED_TASK_FAILED"), old),
         ] {
             let path = root.join(format!("{name}.wang"));
             let source = format!(r#"
@@ -413,22 +416,31 @@ mod tests {
             file.write_all(source.as_bytes()).unwrap();
             file.flush().unwrap();
             let project = Project::discover(&path).unwrap();
-            let (original, _) = build_fresh_cli_source(&project, None).unwrap().into_parts();
+            let lower = build_fresh_cli_source(&project, None);
+            let original = if name.starts_with("serial_") {
+                assert!(lower.is_err(), "nonstock source cannot admit a second typed pair");
+                None
+            } else {
+                Some(lower.unwrap().into_parts().0)
+            };
             let stock = build_fresh_cli_run_source(&path, None)
                 .unwrap_or_else(|error| panic!("{:?}", error.into_diagnostics()));
             drop(file);
             assert!(fs::read_dir(&root).unwrap().next().is_none(), "owned fixture residue");
-            let proof = Plan::prove(&original);
+            let proof = original.as_ref().and_then(Plan::prove);
             assert_eq!(proof.as_ref().map(|plan| plan.shape.live_mask().count_ones() as usize).unwrap_or(0), live_count);
-            if let Some(plan) = proof {
+            if let (Some(plan), Some(original)) = (proof, original) {
                 let cloned = Arc::new((*original).clone());
                 let other = cloned.functions.get(&cloned.main_key().unwrap()).unwrap();
                 assert!(plan.rebind(&cloned, other).is_none(), "a shared checked cache is not original Arc custody");
             }
             let witness = RouteWitness::arm();
-            let actual = Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
-                panic!("scalar worker should retire: {errors:?}")
+            let (actual, offers) = crate::interp::typed_task::with_serial_offer_witness(|| {
+                Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
+                    panic!("scalar worker should retire: {errors:?}")
+                })
             });
+            assert_eq!(offers, match name { "serial_ok" => 2, "serial_failed_first" => 1, _ => 0 });
             assert_eq!(witness.count(), if live_count > 0 { 1 } else { 0 }, "{name}: exact post-drop route");
             match (actual, expected) {
                 (Ok(actual), Ok(wanted)) => assert_eq!(actual, wanted),
