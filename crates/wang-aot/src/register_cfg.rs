@@ -1310,8 +1310,6 @@ mod tests {
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
         let program = build.program.as_ref();
-        let poll = compiler.runtime.imports.iter().find(|entry| entry.name == "wang_cancel_check")
-            .and_then(|entry| entry.bound).unwrap().as_u32();
         for (key, layout) in [
             ("m0::woven", &[(true, true), (false, true), (false, true), (true, true)][..]),
             ("m0::latchless", &[(false, false), (true, false)][..]),
@@ -1334,6 +1332,9 @@ mod tests {
 
             let (func, emitted) = lower(&mut compiler, key);
             assert_eq!(emitted, graph.instructions().len(), "{key} must execute verified code");
+            // The runtime import is bound lazily by actual lowering.
+            let poll = compiler.runtime.imports.iter().find(|entry| entry.name == "wang_cancel_check")
+                .and_then(|entry| entry.bound).expect("lowered loop binds its cancel poll").as_u32();
             let cfg = cranelift_codegen::flowgraph::ControlFlowGraph::with_function(&func);
             let polls: Vec<_> = func.layout.blocks().flat_map(|block|
                 direct_calls(&func, block).into_iter().map(move |(call, id)| (block, call, id))
