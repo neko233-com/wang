@@ -49,25 +49,23 @@ fn element_may_alias(project: &CheckedProject, element: &Type) -> bool {
     is_reference_type(project, element) || matches!(element, Type::Any | Type::TypeParam)
 }
 
-/// A checked First chooses an existing element, with or without a predicate.
-/// Check the receiver's declared element type even when the result is erased.
-pub(super) fn first_retains_element(project: &CheckedProject, receiver: &Type, name: &str) -> bool {
-    name == "First" && matches!(
-        receiver,
-        Type::Array(element) | Type::List(element) | Type::ReadOnlyList(element)
-            if element_may_alias(project, element)
-    )
-}
-
-/// Removing a vector slot transfers its stored value, not the lifetime of
-/// data the value refers to. The writable shell need not itself be borrowed.
-pub(super) fn sequence_removal_retains_element(
+/// A successful projection returns the stored element, even when removing
+/// its slot. The returned register can be erased, but the checked receiver
+/// still says whether its element can reference borrowed storage.
+pub(super) fn projects_stored_element(
     project: &CheckedProject, receiver: &Type, name: &str,
 ) -> bool {
-    matches!(name, "Pop" | "Remove") && matches!(
-        receiver,
-        Type::Array(element) | Type::List(element) if element_may_alias(project, element)
-    )
+    let element = match (receiver, name) {
+        (Type::Array(element) | Type::List(element), "Get" | "First" | "Pop" | "Remove")
+        | (Type::ReadOnlyList(element), "Get" | "First")
+        | (Type::ReadOnlyMap(_, element), "Get") => element,
+        (Type::Map(_, element), method)
+            if crate::ir::MapAccessOp::from_method(method).is_some() => element,
+        (Type::Queue(element), method)
+            if crate::ir::QueueReadOp::from_method(method).is_some() => element,
+        _ => return false,
+    };
+    element_may_alias(project, element)
 }
 
 pub(super) fn retains_input(project: &CheckedProject, state: &State, expr: &Expr) -> bool {
@@ -97,18 +95,12 @@ pub(super) fn retains_input(project: &CheckedProject, state: &State, expr: &Expr
             match (expression_type(project, base), name.as_str()) {
                 (Some(receiver), name)
                     if shallow_snapshot_retains_elements(project, receiver, name)
-                        || first_retains_element(project, receiver, name)
-                        || sequence_removal_retains_element(project, receiver, name) =>
+                        || projects_stored_element(project, receiver, name) =>
                 {
                     carries(base)
                 }
-                (Some(Type::Bytes), "View")
-                | (Some(Type::MemView), "Sub")
-                | (Some(Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_)), "Get")
-                | (Some(Type::Queue(_)), "Peek")
-                | (Some(Type::Map(_, _) | Type::ReadOnlyMap(_, _) | Type::Json), "Get") => {
-                    carries(base)
-                }
+                (Some(Type::Bytes), "View") | (Some(Type::MemView), "Sub")
+                | (Some(Type::Json), "Get") => carries(base),
                 (Some(Type::Map(_, _) | Type::ReadOnlyMap(_, _)), "GetOr") => {
                     carries(base) || args.get(1).is_some_and(carries)
                 }
