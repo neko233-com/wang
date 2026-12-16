@@ -1,0 +1,23 @@
+import fs;
+
+pub class ManifestText {
+    ok: bool;
+    kind: string;
+    text: string;
+}
+
+fn refusal(kind: string) -> ManifestText {
+    return new ManifestText { ok: false, kind: kind, text: "" };
+}
+
+pub fn decode_utf8(data: bytes) -> ManifestText {
+    if (!Bytes.IsValidUtf8(data)) { return refusal("InvalidUtf8"); }
+    return new ManifestText { ok: true, kind: "", text: data.AsString() };
+}
+
+pub fn read(path: string) -> ManifestText {
+    // Same Windows held-file reader and exact inclusive bound as test-plan.
+    let input = fs.read_byte_buf_limited(path, 1048576);
+    if (!input.ok) { return refusal(input.kind); }
+    return decode_utf8(input.data);
+}

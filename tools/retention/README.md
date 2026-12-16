@@ -17,4 +17,16 @@ The first line reports the target and included/checked module count. Each row ha
 
 Module inspection does **not** require a list of functions, globals, or symbols. For optional diagnostics only, rebuild with `WANG_RETENTION_DETAILS=1` and query an exact function key such as `--why m0::main`. Without those tables this query reports a diagnostic; the tool does not infer a function decision from module inclusion. Old reports without module states derive them from `excluded`; legacy function-only reports keep their existing view.
 
+## Bounded Windows input
+
+For an explicit Win64 source-VM read, use:
+
+```powershell
+wang run tools/retention/src/windows.wang -- --list --imports build/hello/wang.pack.json
+```
+
+This entry shares the normal options, JSON parser, and report renderer. It uses the Windows held-file reader, accepts up to 1 MiB (1,048,576 bytes) with one extra byte only to check EOF, and validates UTF-8 before JSON parsing. An over-limit or invalid UTF-8 file returns exit 1 with `LimitExceeded` or `InvalidUtf8` on stderr and no report on stdout. The default package entry above and its other-platform behavior are unchanged. The bounded entry is not an AOT qualification.
+
+For a focused local check, use a genuine successful native build's `wang.pack.json`. The normal and bounded entries should emit identical reports for it. Add only ASCII spaces up to 1,048,576 bytes and verify the bounded report is unchanged. One further space must instead be rejected; a malformed UTF-8 byte in a quoted module label must never become a different label. The tool opens only the explicit input manifest, not the image or any paths named inside it. A report describes retention and observed imports, not package grants, runtime authority, or artifact authentication.
+
 The tool reads only the manifest. Exit codes: 0 for help or a report, 2 for usage, 1 for application-level input or evidence errors. Malformed JSON uses the runtime's parser diagnostic. VM, C++ and manifests without native evidence are rejected. See [the protocol](../../docs/native-retention.md).
