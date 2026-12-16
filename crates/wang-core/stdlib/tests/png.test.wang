@@ -155,7 +155,9 @@ fn decode_png_zlib_fixed_split_preserves_all_filters_and_alpha() {
     // scan. IDAT deliberately splits the zlib header and Adler trailer.
     let src = Crypto.HexDecodeBytes("89504e470d0a1a0a0000000d4948445200000002000000140806000000a739eca200000001494441547876e684e60000000949444154da63f8c5f88c8155eba7e1d75c0000002f49444154c47f469688939c37569aff64fa7d79e2f71b6f44ff32376ebef17fb9da9bff2c3e51bf184f06f8fe67181c8a01f0c6c8dde0f700000002494441545ed5ae7aeb3b0000000049454e44ae426082");
     let old = png.decode_rgba8(src, 0, src.Len(), src.Len(), 160);
-    AssertEq(old.code, "unsupported_deflate");
+    // The stored path can reject the smaller compressed input from its
+    // raw-size lower bound before reaching the block type check.
+    AssertEq(old.code, "invalid_scanline_length");
     let result = png.decode_rgba8_zlib(src, 0, src.Len(), src.Len(), 160, 100000);
     Assert(result.ok);
     AssertEq(result.width, 2);
