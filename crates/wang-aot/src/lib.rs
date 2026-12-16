@@ -8347,6 +8347,90 @@ mod tests {
     }
 
     #[test]
+    fn native_checked_task_minimum_arithmetic_repairs_only_the_signed_overflow_pair() {
+        use cranelift_codegen::ir::{ExternalName, InstructionData, Inst, Opcode, ValueDef};
+
+        let build = in_memory_build(include_str!(
+            "../../../tests/fixtures/checked-task-signed-min-wrap.wang"
+        ));
+        assert_eq!(build.program.checked_task_leaf_workers().collect::<Vec<_>>(),
+            [("m0::wrap_worker", CheckedTaskLeafLink::Unlinked)]);
+        let mut compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        assert!(compiler.checked_leaf_workers.contains("m0::wrap_worker"));
+        assert!(compiler.checked_leaf_frames.contains("m0::derive_minus_one"));
+
+        let key = "m0::wrap_worker";
+        let (id, sig) = compiler.funcs[key].clone();
+        let checked = compiler.program.functions[key].clone();
+        let mut body = cranelift_codegen::ir::Function::with_name_signature(
+            UserFuncName::user(0, id.as_u32()), sig,
+        );
+        let mut context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut body, &mut context);
+        compiler.compile_function_body(&mut builder, &mut FnState::new(), &checked, None).unwrap();
+        builder.seal_all_blocks();
+        builder.finalize(compiler.module.target_config());
+
+        let first = compiler.funcs["m0::wrap_left"].0;
+        let second = compiler.funcs["m0::wrap_right"].0;
+        let calls = |inst: Inst, id: FuncId| {
+            let InstructionData::Call { func_ref, .. } = &body.dfg.insts[inst] else { return false };
+            let ExternalName::User(name) = &body.dfg.ext_funcs[*func_ref].name else { return false };
+            body.params.user_named_funcs()[*name].index == id.as_u32()
+        };
+        let defining = |value: Value| {
+            let ValueDef::Result(inst, _) = body.dfg.value_def(body.dfg.resolve_aliases(value))
+                else { panic!("expected an actual instruction for {value}: {body}"); };
+            inst
+        };
+        let args = |inst| body.dfg.inst_args(inst).iter().copied()
+            .map(|arg| body.dfg.resolve_aliases(arg)).collect::<Vec<_>>();
+        let constant = |value| match &body.dfg.insts[defining(value)] {
+            InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(imm.bits()),
+            _ => None,
+        };
+        let all: Vec<_> = body.layout.blocks().flat_map(|b| body.layout.block_insts(b)).collect();
+        let operand_calls: Vec<_> = all.iter().copied()
+            .filter(|&op| calls(op, first) || calls(op, second)).collect();
+        let arithmetic: Vec<_> = all.iter().copied()
+            .filter(|&i| matches!(body.dfg.insts[i].opcode(), Opcode::Sdiv | Opcode::Srem)).collect();
+        assert_eq!(operand_calls.len(), 4, "{body}");
+        assert_eq!(arithmetic.iter().map(|&i| body.dfg.insts[i].opcode()).collect::<Vec<_>>(),
+            [Opcode::Sdiv, Opcode::Srem], "{body}");
+
+        for (i, op) in arithmetic.into_iter().enumerate() {
+            let op_args = args(op);
+            let select = defining(op_args[1]);
+            assert_eq!(body.dfg.insts[select].opcode(), Opcode::Select, "{body}");
+            let select_args = args(select);
+            let original_lhs = op_args[0];
+            let original_rhs = select_args[2];
+            assert_eq!(body.dfg.value_type(original_lhs), types::I64, "{body}");
+            assert_eq!(body.dfg.value_type(original_rhs), types::I64, "{body}");
+            assert_eq!(defining(original_lhs), operand_calls[2*i], "{body}");
+            assert_eq!(defining(original_rhs), operand_calls[2*i+1], "{body}");
+            assert!(calls(operand_calls[2*i], first) && calls(operand_calls[2*i+1], second), "{body}");
+            assert_eq!(constant(select_args[1]), Some(1), "{body}");
+
+            let pair = defining(select_args[0]);
+            assert_eq!(body.dfg.insts[pair].opcode(), Opcode::Band, "{body}");
+            for (guard, input, expected) in [
+                (args(pair)[0], original_lhs, i64::MIN),
+                (args(pair)[1], original_rhs, -1),
+            ] {
+                let comparison = defining(guard);
+                assert!(matches!(&body.dfg.insts[comparison], InstructionData::IntCompare {
+                    opcode: Opcode::Icmp, cond: IntCC::Equal, ..
+                }), "{body}");
+                assert_eq!(args(comparison)[0], input, "{body}");
+                assert_eq!(constant(args(comparison)[1]), Some(expected), "{body}");
+            }
+        }
+    }
+
+    #[test]
     fn native_checked_sequence_membership_emits_structural_reads() {
         use cranelift_object::object::{self, Object, ObjectSymbol};
 
