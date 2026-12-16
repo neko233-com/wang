@@ -1,0 +1,9 @@
+# W203: Add one explicitly pinned partition revision
+
+The [Windows x64 MSVC Rust API](resource-pack.md#publish-one-pinned-partition-revision-rust-windows-x64-msvc) adds an explicitly pinned candidate partition index and reads it back by digest. It holds the pinned parent, checks the selected prior and new receipt/root metadata, and leaves sibling rows unchanged without opening their files or reading shard payloads. The parent stays readable by its original pin. A conflicting candidate is not overwritten, and no index is made current.
+
+Foshan verified source `2d04c6cbad0ce0cf3cb2cf930146aada303dbfee`, tree `98765ac0c4ea70d7968161415377ffd0266d09ef`. The original Core executable ran only the ignored selector `project_shards::pack::local::tests::consume::publish_one_pinned_partition_revision_without_replacing_parent_or_incumbent`. It passed once, checking the exact new candidate by pin, the unchanged parent and sibling, selected metadata, and no payload reads. It also checked that an incumbent candidate is not replaced. The fixture had a 4 KiB final logical-size cap; intermediate disk peak was not measured.
+
+PID 37048 ran in a one-process Job, exited naturally with code 0 and empty stderr, and was reaped with both streams at EOF and zero active Job processes. The verified same-identity fixture files were removed; the owned directories were verified empty before retirement and absent afterward. Test receipt SHA-256: `A41C424D2E1E0906DF9E595F7FA4D5888D775FF310D3F6AE0F702B331EDFDBED`. Cleanup receipt SHA-256: `C370005BFE12FF5C562E023F6B2C1F1B1201834DAC43C2EC1B629E372BA55337`.
+
+This verifies an opt-in Rust API, not a CLI, activation or current-pointer update, crash or power-loss recovery, or large-project throughput. No full regression, GitHub Actions, or formal platform acceptance ran. Overall estimate remains 79.30%; complete foundation contracts remain 7/25.
