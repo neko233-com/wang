@@ -45,6 +45,52 @@ impl Key {
     }
 }
 
+// Lengths covered for every possible element value. Keep the contiguous
+// upper interval folded even when its exact predecessors arrive out of order.
+// This also lets us reject a redundant nonempty arm before [] has appeared.
+#[derive(Default)]
+struct SequenceCoverage {
+    exact: std::collections::HashSet<usize>,
+    tail: Option<usize>,
+    bool_heads: [bool; 2],
+}
+
+impl SequenceCoverage {
+    fn covers(&self, key: &Key) -> bool {
+        let Key::Sequence(items, rest) = key else { return false };
+        self.tail.is_some_and(|start| items.len() >= start)
+            || (rest.is_none() && self.exact.contains(&items.len()))
+    }
+
+    // Only called for unguarded, non-redundant rows. A constrained suffix
+    // never establishes a Boolean head, even if the shortest row is length 1.
+    fn record(&mut self, key: &Key, ty: &Type) {
+        let Key::Sequence(items, rest) = key else { return };
+        if items.iter().all(|item| matches!(item, Key::Any)) {
+            if rest.is_some() {
+                self.tail = Some(items.len().min(self.tail.unwrap_or(usize::MAX)));
+            } else {
+                self.exact.insert(items.len());
+            }
+        } else if *rest == Some(1) && matches!(ty,
+            Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) if t.as_ref() == &Type::Bool
+        ) {
+            if let [Key::Bool(head)] = items.as_slice() {
+                self.bool_heads[usize::from(*head)] = true;
+                if self.bool_heads == [true, true] {
+                    self.tail = Some(1);
+                }
+            }
+        }
+        if let Some(mut start) = self.tail {
+            while start > 0 && self.exact.remove(&(start - 1)) {
+                start -= 1;
+            }
+            self.tail = Some(start);
+        }
+    }
+}
+
 impl Checker {
     fn pattern_key(&mut self, pattern: &MatchPattern, ty: &Type, span: Span) -> Key {
         let module = self.current_module;
@@ -144,7 +190,7 @@ impl Checker {
         Key::Payload(ordinal)
     }
 
-    fn missing_patterns(&self, ty: &Type, covered: &[Key]) -> Vec<String> {
+    fn missing_patterns(&self, ty: &Type, covered: &[Key], lengths: &SequenceCoverage) -> Vec<String> {
         if covered.contains(&Key::Any) { return Vec::new(); }
         match ty {
             Type::Bool => [false, true].into_iter()
@@ -163,35 +209,7 @@ impl Checker {
                 def.variants.iter().filter(|v| !covered.contains(&Key::Enum(v.value)))
                     .map(|v| format!("{}.{}", def.name, v.name)).collect()
             }
-            Type::Array(element) | Type::List(element) | Type::ReadOnlyList(element) => {
-                // An exact all-wildcard row covers one length. A row with
-                // `..` covers every length from its minimum upward.
-                let mut bool_heads = [false; 2];
-                let mut exact = std::collections::HashSet::new();
-                let mut lower = usize::MAX;
-                for pattern in covered {
-                    if let Key::Sequence(items, rest) = pattern {
-                        if items.iter().all(|p| matches!(p, Key::Any)) {
-                            if rest.is_some() { lower = lower.min(items.len()); }
-                            else { exact.insert(items.len()); }
-                        } else if element.as_ref() == &Type::Bool && *rest == Some(1) {
-                            if let [Key::Bool(head)] = items.as_slice() {
-                                bool_heads[usize::from(*head)] = true;
-                            }
-                        }
-                    }
-                }
-                // Complementary single Boolean heads cover every nonempty
-                // sequence, but never the empty sequence. Only unguarded
-                // patterns reach this coverage calculation.
-                if bool_heads == [true, true] {
-                    lower = lower.min(1);
-                }
-                if lower <= exact.len() && (0..lower).all(|n| exact.contains(&n)) {
-                    return Vec::new();
-                }
-                vec!["_".into()]
-            }
+            Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_) if lengths.tail == Some(0) => Vec::new(),
             _ => vec!["_".into()],
         }
     }
@@ -211,11 +229,13 @@ impl Checker {
             _ => None,
         };
         let mut covered: Vec<Key> = Vec::new();
+        let mut lengths = SequenceCoverage::default();
         let mut complete = false;
         let mut results = Vec::new();
         for arm in arms {
             let key = self.pattern_key(&arm.pattern, &ty, arm.span);
-            let redundant = complete || covered.iter().any(|prior| prior.covers(&key));
+            let redundant = complete || lengths.covers(&key)
+                || covered.iter().any(|prior| prior.covers(&key));
             if redundant {
                 self.error_code(module, arm.span, "E_MATCH_UNREACHABLE",
                     "unreachable match arm: earlier unguarded patterns already cover it");
@@ -254,13 +274,13 @@ impl Checker {
             if let Some(guard) = &arm.guard {
                 self.check_expr(guard, Some(&Type::Bool));
             } else if !redundant && !matches!(key, Key::Invalid) {
-                let sequence = matches!(key, Key::Sequence(..));
+                lengths.record(&key, &ty);
                 complete = matches!(key, Key::Any);
                 covered.push(key);
                 // Only distinct unguarded constants count. Avoid formatting
                 // the list of missing variant names on every single arm.
                 complete |= finite == Some(covered.len())
-                    || (sequence && self.missing_patterns(&ty, &covered).is_empty());
+                    || lengths.tail == Some(0);
             }
             let result = self.check_expr(&arm.result, expected);
             if payload_scope { self.scopes.pop(); }
@@ -269,7 +289,7 @@ impl Checker {
             }
             results.push(result);
         }
-        let missing = self.missing_patterns(&ty, &covered);
+        let missing = self.missing_patterns(&ty, &covered, &lengths);
         if !ty.is_error() && (!missing.is_empty() || arms.is_empty()) {
             self.error_code(module, span, "E_MATCH_MISSING",
                 format!("non-exhaustive match; missing: {}", missing.join(", ")));
