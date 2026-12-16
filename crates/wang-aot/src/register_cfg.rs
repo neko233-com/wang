@@ -36,6 +36,27 @@ impl CheckedLoops {
         self.regions.get(index).copied()
     }
 
+    fn permits_body_call(&self, ops: &[ScalarRegisterOp], pc: usize) -> Option<()> {
+        self.regions.iter().any(|region| region.check < pc && pc < region.exit).then_some(())?;
+        for region in &self.regions {
+            if pc > region.check {
+                continue;
+            }
+            let setup = if region.cursor.is_some() {
+                // Range bounds precede RangeStart. The lowerer emits a
+                // statement marker before both complete operand trees.
+                let start = region.header.checked_sub(1)?;
+                ops.get(..start)?.iter().rposition(|op| matches!(op, ScalarRegisterOp::Statement(_)))?
+            } else {
+                region.header
+            };
+            if (setup..=region.check).contains(&pc) {
+                return None; // also excludes a nested guard in an outer body
+            }
+        }
+        Some(())
+    }
+
     fn checked(graph: &ScalarRegisterGraph<'_>) -> Option<Self> {
         use ScalarRegisterOp::*;
         let ops = graph.instructions();
@@ -90,7 +111,7 @@ impl CheckedLoops {
             if graph.result() != signed
                 || graph.register_kinds().iter().any(|&kind| kind != signed && kind != ScalarRegisterKind::Bool)
                 || ops.iter().any(|op| matches!(op,
-                    Call { .. } | Binary { operator: BinOp::Div | BinOp::Mod, .. }))
+                    Binary { operator: BinOp::Div | BinOp::Mod, .. }))
             {
                 return None;
             }
@@ -182,6 +203,13 @@ impl<'a> AotCompiler<'a> {
                     if !permitted_module_edge {
                         return None;
                     }
+                    if !loops.regions.is_empty() {
+                        loops.permits_body_call(instructions, pc)?;
+                        if *module != f.module {
+                            return None;
+                        }
+                        self.scalar_loop_leaf_target(*module, name)?;
+                    }
                     calls[pc] = Some(self.scalar_direct_target(
                         *module,
                         name,
@@ -202,6 +230,31 @@ impl<'a> AotCompiler<'a> {
             calls,
             loops,
         })
+    }
+
+    fn scalar_loop_leaf_target(&self, module: usize, name: &str) -> Option<()> {
+        let key = format!("m{module}::{name}");
+        let f = self.program.functions.get(&key)?;
+        if self.checked_leaf_frames.contains(key.as_str()) {
+            return None;
+        }
+        // Inspect the already checked body, not another native plan. A
+        // verified straight-line/forward scalar leaf cannot call, suspend,
+        // poll a loop, access storage, or return a failure placeholder.
+        let graph = checked_scalar_register_graph(self.program, f)?;
+        let signed = ScalarRegisterKind::Integer(Integer::Signed(IntTy::I64));
+        if graph.register_kinds().iter().any(|&kind| kind != signed && kind != ScalarRegisterKind::Bool) {
+            return None;
+        }
+        use ScalarRegisterOp::*;
+        graph.instructions().iter().all(|op| matches!(op,
+            Statement(_) | EndStatement | Const(..) | Copy(..) | Unary { .. }
+                | Binary {
+                    operator: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Eq | BinOp::Ne
+                        | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, ..
+                }
+                | If { .. } | Jump(_) | Return(_)
+        )).then_some(())
     }
 
     fn scalar_direct_target(
@@ -1151,7 +1204,9 @@ mod tests {
             let f = &build.program.functions[&key];
             let graph = checked_scalar_register_graph(&build.program, f)
                 .expect("real verified graph beyond selected native scope");
-            assert!(CheckedLoops::checked(&graph).is_none(), "{name} must not widen preflight");
+            assert_eq!(CheckedLoops::checked(&graph).is_some(), name == "while_with_call");
+            assert!(compiler.scalar_register_plan(f, &compiler.funcs[&key].1, false).is_none(),
+                "{name} must not widen actual native admission");
             assert_eq!(lower(&mut compiler, &key).1, 0);
         }
 
@@ -1751,5 +1806,129 @@ mod tests {
         }
         assert_eq!(lower(&mut compiler, "m0::neg_literal_i8").1, 0,
             "a different checked operand lane must stay structured");
+    }
+
+    const LOOP_LEAF: &str = include_str!("../../../tests/fixtures/checked-native-scalar-loop-leaf-call.wang");
+
+    #[test]
+    fn native_scalar_loop_calls_proven_leaf_only_after_poll_and_selection() {
+        let build = crate::tests::in_memory_build(LOOP_LEAF);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = "m0::fold";
+        let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key]).unwrap();
+        assert!(single_loop(&graph).latch.is_some());
+        assert_eq!(graph.instructions().iter().filter(|op|
+            matches!(op, ScalarRegisterOp::Call { .. })).count(), 1);
+        let (func, emitted) = lower(&mut compiler, key);
+        assert_eq!(emitted, graph.instructions().len(), "must not fall back");
+
+        let cfg = cranelift_codegen::flowgraph::ControlFlowGraph::with_function(&func);
+        let dom = cranelift_codegen::dominator_tree::DominatorTree::with_function(&func, &cfg);
+        let header_and_guard: Vec<_> = func.layout.blocks().filter_map(|block| {
+            let (guard, condition) = integer_branch(&func, block)?;
+            (condition == IntCC::SignedLessThan).then_some((block, guard))
+        }).collect();
+        let [(header, range_guard)] = header_and_guard.as_slice() else { panic!("{func}"); };
+        let cursor = call_arg(&func, *range_guard, 0);
+        let successors_on_range = successors(&func, *header);
+        let [poll, exhausted] = successors_on_range.as_slice() else { panic!("{func}"); };
+
+        let cancel = compiler.runtime.imports.iter().find(|entry| entry.name == "wang_cancel_check")
+            .and_then(|entry| entry.bound).unwrap().as_u32();
+        let target = compiler.funcs["m0::step"].0.as_u32();
+        let calls: Vec<_> = func.layout.blocks().flat_map(|block| direct_calls(&func, block)
+            .into_iter().map(move |call| (block, call))).collect();
+        assert_eq!(calls.len(), 2, "{func}");
+        assert!(calls.iter().any(|(block, (_, id))| block == poll && *id == cancel));
+        let (call_block, (call, _)) = *calls.iter().find(|(_, (_, id))| *id == target).unwrap();
+        assert!(dom.dominates(*poll, call_block, &func.layout));
+        assert!(successors(&func, *exhausted).is_empty());
+        assert!(direct_calls(&func, *exhausted).is_empty());
+
+        let conditional: Vec<_> = func.layout.blocks().filter(|&block|
+            integer_branch(&func, block).is_some_and(|(_, condition)| condition == IntCC::Equal)
+        ).collect();
+        let [skip_condition] = conditional.as_slice() else { panic!("{func}"); };
+        let skip_edges = successors(&func, *skip_condition);
+        let [skip, run] = skip_edges.as_slice() else { panic!("{func}"); };
+        let skip_target = successors(&func, *skip);
+        let [latch] = skip_target.as_slice() else { panic!("{func}"); };
+        assert_eq!(successors(&func, *latch), [*header]);
+        assert!(direct_calls(&func, *skip).is_empty() && direct_calls(&func, *latch).is_empty());
+        assert!(dom.dominates(*run, call_block, &func.layout));
+        assert!(only_ssa_origin(&func, &cfg, call_arg(&func, call, 0), cursor));
+        let entry = func.layout.entry_block().unwrap();
+        assert!(only_ssa_origin(&func, &cfg, call_arg(&func, call, 1),
+            func.dfg.block_params(entry)[1]));
+        let result = call_result(&func, call);
+        assert!(func.layout.block_insts(call_block).any(|inst| {
+            func.dfg.insts[inst].opcode() == Opcode::Iadd
+                && func.dfg.inst_args(inst).iter().any(|&arg| func.dfg.resolve_aliases(arg) == result)
+        }));
+
+        let sink = wang_core::AnalysisSink::new();
+        let mut vm = wang_core::Vm::new(wang_core::BufferHost::new());
+        vm.attach_analysis(sink.clone());
+        vm.load(build.program.clone(), false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().out, "18\n-1\n0\n");
+        assert_eq!(sink.snapshot().register_calls, 9);
+    }
+
+    #[test]
+    fn native_scalar_loop_leaf_admission_preserves_unproved_call_fallbacks() {
+        let fixture = LOOP_LEAF.split_once("fn main()").unwrap().0;
+        let controls = r#"
+            var seen: int64 = 0;
+            fn dirty(x: int64) -> int64 { seen = seen + x; return x; }
+            fn quotient(x: int64, divisor: int64) -> int64 { return x / divisor; }
+            fn recurse(x: int64) -> int64 {
+                if (x > 0) { return recurse(x - 1) + 1; }
+                return 1;
+            }
+            fn guard(x: int64, end: int64) -> bool { return x < end; }
+            fn effect(n: int64) -> int64 {
+                var sum: int64 = 0; for i in 0..n { sum += dirty(i); } return sum;
+            }
+            fn trap(n: int64, divisor: int64) -> int64 {
+                var sum: int64 = 0; for i in 0..n { sum += quotient(i, divisor); } return sum;
+            }
+            fn recursive(n: int64) -> int64 {
+                var sum: int64 = 0; for i in 0..n { sum += recurse(i); } return sum;
+            }
+            fn guard_call(n: int64) -> int64 {
+                var x: int64 = 0; while (guard(x, n)) { x += 1; } return x;
+            }
+            fn nested_bounds(n: int64) -> int64 {
+                var sum: int64 = 0;
+                for i in 0..n { for j in 0..step(i, true) { sum += j; } }
+                return sum;
+            }
+            fn outside(n: int64) -> int64 {
+                var sum: int64 = step(n, true); for i in 0..n { sum += i; } return sum;
+            }
+            fn main() {
+                Io.Println(fold(4, true));
+                Io.Println(effect(3));
+                Io.Println(trap(3, 2));
+                Io.Println(recursive(2));
+                Io.Println(guard_call(3));
+                Io.Println(nested_bounds(2));
+                Io.Println(outside(2));
+            }
+        "#;
+        let build = crate::tests::in_memory_build(&format!("{fixture}\n{controls}"));
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        for name in ["effect", "trap", "recursive", "guard_call", "nested_bounds", "outside"] {
+            let key = format!("m0::{name}");
+            let f = &build.program.functions[&key];
+            let graph = checked_scalar_register_graph(&build.program, f)
+                .expect("a real verified graph denied only by native admission");
+            assert!(CheckedLoops::checked(&graph).is_some());
+            assert!(compiler.scalar_register_plan(f, &compiler.funcs[&key].1, false).is_none(),
+                "{name}: call site or target is outside the proven native tier");
+            let (_, actual) = lower(&mut compiler, &key);
+            assert_eq!(actual, 0, "{name}: normal structured native compilation must still work");
+        }
     }
 }
