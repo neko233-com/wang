@@ -358,5 +358,8 @@ impl LocalPackStore {
     }
 }
 
+mod receipt;
+pub use receipt::LocalReuseReceipt;
+
 #[cfg(test)]
 mod tests;
