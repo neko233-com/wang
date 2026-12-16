@@ -233,3 +233,74 @@ fn query_locates_missing_and_unreadable_files_in_the_actual_importer() {
     let end = private["span"]["end"].as_u64().unwrap() as usize;
     assert_eq!(&main[start..end], "lib.secret");
 }
+
+#[test]
+fn compact_symbols_expose_checked_visibility_and_source_modules() {
+    const MAIN: &str = r#"import "combat.wang" as combat;
+fn main() { Io.Println(combat.score()); }
+"#;
+    let fixture = Case::new(&[
+        ("main.wang", MAIN),
+        ("combat.wang", r#"
+pub struct Position { x: int32; }
+class State { value: int32; }
+interface Reader { fn read() -> int32; }
+pub enum Stage { Ready = 1 }
+pub let base: int32 = 7;
+pub fn score() -> int32 { return helper(); }
+fn helper() -> int32 { return base; }
+"#),
+    ]);
+
+    let args = ["symbols", "main.wang", "--json"];
+    let result = fixture.run(&args);
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(result.stdout, fixture.run(&args).stdout);
+    let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(doc["format"], "wang-symbols/1");
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["diagnostics"], json!([]));
+
+    let modules = doc["modules"].as_array().unwrap();
+    let rows = doc["symbols"].as_array().unwrap();
+    for (name, kind, file, public) in [
+        ("Position", "struct", "combat.wang", true),
+        ("State", "class", "combat.wang", false),
+        ("Reader", "interface", "combat.wang", false),
+        ("Stage", "enum", "combat.wang", true),
+        ("base", "global", "combat.wang", true),
+        ("score", "fn", "combat.wang", true),
+        ("helper", "fn", "combat.wang", false),
+        ("main", "fn", "main.wang", false),
+    ] {
+        let row = rows.iter().find(|row| row["name"] == name && row["kind"] == kind).unwrap();
+        let module = modules.iter().find(|module| module["id"] == row["module_id"]).unwrap();
+        assert_eq!(Path::new(module["file"].as_str().unwrap()).file_name().unwrap(), file);
+        assert_eq!(row["is_public"], public, "{row:?}");
+    }
+    let pretty = fixture.run(&["symbols", "main.wang"]);
+    assert!(pretty.status.success() && pretty.stderr.is_empty(), "{pretty:?}");
+    let pretty: Value = serde_json::from_slice(&pretty.stdout).unwrap();
+    let mut projected = doc;
+    for row in projected["symbols"].as_array_mut().unwrap() {
+        let row = row.as_object_mut().unwrap();
+        assert!(row.remove("module_id").is_some());
+        assert!(row.remove("is_public").is_some());
+    }
+    assert_eq!(projected, pretty);
+
+    fs::write(
+        fixture.root.join("main.wang"),
+        MAIN.replace("combat.score()", "combat.helper()"),
+    ).unwrap();
+    let refusal = fixture.rejected_query(&args);
+    let refusal: Value = serde_json::from_slice(&refusal.stdout).unwrap();
+    assert_eq!(refusal["format"], "wang-symbols/1");
+    assert_eq!(refusal["ok"], false);
+    assert!(refusal.get("symbols").is_none());
+    let rows = refusal["diagnostics"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0]["message"].as_str().unwrap().contains("combat.helper"));
+    assert!(rows[0]["message"].as_str().unwrap().contains("is private"));
+}

@@ -1355,7 +1355,7 @@ fn main() {
 |---|---|---|
 | `wang check point.wang --json` | `wang-check/1` | 模块数、函数数和诊断；可加 `--ownership` 启用所有权检查 |
 | `wang layout point.wang --type Vector3 --json` | `wang-layout/1` | 逻辑数据大小、对齐、字段偏移与 `layout_hash`。省略 `--type` 列出值结构和两种 SIMD128 值。向量记录元素类型、16 字节大小／对齐和逐路偏移；相同物理布局不等于同一类型或公开 ABI。类对象布局不公开 |
-| `wang symbols point.wang --json` | `wang-symbols/1` | 模块和声明，含符号身份、限定名、类型键和源码范围。短名有歧义时把 `qualified_name`（例如 `m0::Vector3`）传给 `layout --type` |
+| `wang symbols point.wang --json` | `wang-symbols/1` | 模块和声明，含符号身份、限定名、类型键和源码范围。使用显式 --json 时，每条声明有 module_id（关联 modules 中的 id）和 is_public（声明可见性，不保证任意调用位置都可调用）。短名有歧义时把 `qualified_name`（例如 `m0::Vector3`）传给 `layout --type` |
 | `wang ir point.wang --json` | `wang-ir/1` | 带类型的语句控制流图（`checked-statement-cfg`），可观察分支、回边、循环出口和返回。不是可执行字节码，不替代后端，也不承诺块编号稳定 |
 | `wang capabilities --json` | `wang-capabilities/1` | 当前编译器版本与能力清单，不探测本机工具链或硬件 |
 
