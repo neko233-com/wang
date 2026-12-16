@@ -177,3 +177,77 @@ fn decode_jsonwire_string_refuses_framing_controls_and_invalid_unicode() {
     refused_string(b"\"\\uD83D\\u0041\"", "unpaired_surrogate", 1);
     refused_string(b"\"\\uDE00\"", "unpaired_surrogate", 1);
 }
+
+@test
+fn emit_bounded_jsonwire_quote_utf8_control_and_escape_bytes() {
+    let raw = Crypto.HexDecodeBytes("222f5c08090a0c0d001fefbbbfe6b189f09f9880");
+    let result = jsonwire.quote_string_window(raw, 0, 20, 20, 39);
+    Assert(result.ok);
+    AssertEq(result.at, -1);
+    AssertEq(Crypto.HexEncode(result.data), "225c222f5c5c5c625c745c6e5c665c725c75303030305c7530303166efbbbfe6b189f09f988022");
+    let back = jsonwire.decode_string_window(result.data, 0, 39, 39, 20);
+    Assert(back.ok);
+    AssertEq(back.data, raw);
+    AssertEq(Crypto.HexEncode(raw), "222f5c08090a0c0d001fefbbbfe6b189f09f9880");
+    let cap = jsonwire.quote_string_window(raw, 0, 20, 20, 38);
+    AssertEq(cap.code, "output_limit");
+    AssertEq(cap.data.Len(), 0);
+    AssertEq(jsonwire.quote_string_window(raw, 0, 20, 19, 39).code, "input_limit");
+    let empty = jsonwire.quote_string_window(raw, 0, 0, 0, 2);
+    Assert(empty.ok);
+    AssertEq(empty.data, b"\"\"");
+    AssertEq(jsonwire.quote_string_window(raw, 0, 0, 0, 1).code, "output_limit");
+}
+
+@test
+fn emit_bounded_jsonwire_quote_into_alias_and_atomic_refusal() {
+    let buffer = Bytes.New(16);
+    var i: int32 = 0;
+    while (i < 16) { buffer[i] = 165; i += 1; }
+    buffer[4] = 65;
+    buffer[5] = 34;
+    buffer[6] = 10;
+    let before = buffer.Slice(0, 16);
+    let cap = jsonwire.quote_string_into(buffer, 2, 6, buffer, 4, 3, 3, 8);
+    Assert(!cap.ok);
+    AssertEq(cap.code, "output_limit");
+    AssertEq(cap.written, 0);
+    AssertEq(buffer, before);
+    let malformed = Crypto.HexDecodeBytes("41c080");
+    let utf = jsonwire.quote_string_into(buffer, 2, 8, malformed, 0, 3, 3, 8);
+    AssertEq(utf.code, "invalid_utf8");
+    AssertEq(utf.at, 1);
+    AssertEq(utf.written, 0);
+    AssertEq(buffer, before);
+    let bad_dst = jsonwire.quote_string_into(buffer, 11, 6, buffer, 4, 3, 3, 8);
+    AssertEq(bad_dst.code, "invalid_destination");
+    AssertEq(buffer, before);
+
+    let write = jsonwire.quote_string_into(buffer, 2, 8, buffer, 4, 3, 3, 8);
+    Assert(write.ok);
+    AssertEq(write.written, 7);
+    AssertEq(Crypto.HexEncode(buffer), "a5a522415c225c6e22a5a5a5a5a5a5a5");
+}
+
+@test
+fn emit_bounded_jsonwire_compact_keeps_tokens_lexemes_and_order() {
+    let raw = Crypto.HexDecodeBytes("20207b20227a22203a20313834343637343430373337303935353136313630202c20226122203a20222078205c75303036312022202c20227a22203a205b202d302e3030452b303030202c2074727565205d207d2020");
+    let expected = Crypto.HexDecodeBytes("7b227a223a3138343436373434303733373039353531363136302c2261223a222078205c753030363120222c227a223a5b2d302e3030452b3030302c747275655d7d");
+    let result = jsonwire.compact_window(raw, 0, 86, 86, 2, 17, 66);
+    Assert(result.ok);
+    AssertEq(result.data, expected);
+    let already = jsonwire.compact_window(expected, 0, 66, 66, 2, 17, 66);
+    Assert(already.ok);
+    expected[0] = 91;
+    AssertEq(already.data, result.data);
+    AssertEq(Crypto.HexEncode(already.data), "7b227a223a3138343436373434303733373039353531363136302c2261223a222078205c753030363120222c227a223a5b2d302e3030452b3030302c747275655d7d");
+    let cap = jsonwire.compact_window(raw, 0, 86, 86, 2, 17, 65);
+    AssertEq(cap.code, "output_limit");
+    AssertEq(cap.data.Len(), 0);
+    AssertEq(jsonwire.compact_window(raw, 0, 86, 86, 2, 16, 66).code, "token_limit");
+    AssertEq(jsonwire.compact_window(raw, 0, 86, 86, 1, 17, 66).code, "depth_limit");
+    AssertEq(jsonwire.compact_window(raw, 0, 86, 85, 2, 17, 66).code, "input_limit");
+    let malformed = jsonwire.compact_window(b"[1,]", 0, 4, 4, 1, 8, 20);
+    AssertEq(malformed.code, "expected_value");
+    AssertEq(malformed.data.Len(), 0);
+}
