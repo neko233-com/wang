@@ -31,6 +31,40 @@ ProductCode before launch in a later authorized guest; no transform or sibling
 is constructed by this module. The release receipt must continue to name the
 unmodified candidate, not the test sibling.
 
+## Read-only package-table exporter
+
+For each of the three already independently approved MSI files, the Windows
+PowerShell 7.4+ exporter 'scripts/export-windows-msi-tables.ps1' takes the
+explicit 'baseline', 'candidate', or 'fault' role, a local '.msi' path, and its
+externally approved whole-package SHA-256. Use a fresh PowerShell process and a
+private fixed-volume directory under operator control for each package.
+
+The exporter locks and hashes ordinary local package bytes before opening the
+database with System32 'MsiOpenDatabaseW' in read-only mode. It queries only
+allowlisted property, sequence, table-presence, and reserved fault rows. A
+missing CustomAction table is distinguished from a failed query; NULL Source
+is observed via the actual record null flag. It never creates an install
+session, invokes a custom action, writes an MSI, reads registration, or
+queries Win32_Product. On any refusal it emits no report.
+
+For example, in a fresh PowerShell process:
+
+```powershell
+$report = & .\scripts\export-windows-msi-tables.ps1 `
+    -Package C:\WangEvidence\candidate.msi -Role candidate -ApprovedPackageSha256 $approvedCandidate
+if (!$? -or [string]::IsNullOrWhiteSpace($report)) { throw 'No MSI table report' }
+$out = [IO.File]::Open('C:\WangEvidence\candidate.tables.json', 'CreateNew', 'Write', 'None')
+try { $out.Write([Text.UTF8Encoding]::new($false, $true).GetBytes($report)) }
+finally { $out.Dispose() }
+```
+
+Repeat with the matching baseline and fault roles and independent package
+pins. This exports the one package report only; it checks neither which
+products are installed nor actual CAB payload bytes, guest provenance, service
+rollback, or authenticity of an approval. It does not create a fault package or
+fill any snapshot/log. Do not give the passive bundle reader these exports
+as a substitute for the other guest evidence.
+
 ## Required byte inputs
 
 Call the Python function 'validate_msi_rollback_bundle(absolute_local_path,
