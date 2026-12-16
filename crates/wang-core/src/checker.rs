@@ -697,11 +697,12 @@ pub(crate) enum ExecutorProfile {
     Ordinary,
     FreshSourceTyped,
     FreestandingWin64Typed,
+    ColdTypedRoot,
 }
 
 impl ExecutorProfile {
     fn admits_typed_tasks(self) -> bool {
-        matches!(self, Self::FreshSourceTyped | Self::FreestandingWin64Typed)
+        matches!(self, Self::FreshSourceTyped | Self::FreestandingWin64Typed | Self::ColdTypedRoot)
     }
 }
 
