@@ -2,8 +2,8 @@
 //! This grammar never substitutes for the existing checked cleanup proof.
 use crate::ast::{Expr, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
-use crate::ir::{executable_body, AssertionInput, Body, Call, CallTarget, Statement};
-use crate::types::{IntTy, Type};
+use crate::ir::{executable_body, AssertionInput, Body, Call, CallTarget, Division, Statement};
+use crate::types::{IntTy, Type, UIntTy};
 use std::collections::BTreeSet;
 
 // One small, acyclic direct graph; never turn helper analysis into an
@@ -136,8 +136,31 @@ impl Graph<'_> {
     }
 
     fn scalar(&mut self, f: &FnDef, e: &Expr, nesting: usize) -> bool {
-        nesting <= MAX_DEPTH && self.spend() && scalar_type(&self.project.types[e.id as usize])
-            && (literal_or_local(self.project, e) || self.direct(f, e, nesting))
+        let project = self.project;
+        let result = &project.types[e.id as usize];
+        if nesting > MAX_DEPTH || !self.spend() || !scalar_type(result) {
+            return false;
+        }
+        if let ExprKind::Binary { op, left, right } = &e.kind {
+            let unsigned = match result {
+                Type::Int(IntTy::I64) => false,
+                Type::UInt(UIntTy::U64) => true,
+                _ => return false,
+            };
+            // Use the executors' shared quotient/remainder descriptor. Both
+            // operand results must already have the exact same 64-bit type;
+            // no inference, coercion or new conversion is issued here.
+            if Division::lower(*op, unsigned).is_none()
+                || &project.types[left.id as usize] != result
+                || &project.types[right.id as usize] != result
+            {
+                return false;
+            }
+            let proved = self.scalar(f, left, nesting + 1) && self.scalar(f, right, nesting + 1);
+            self.failure_site |= proved;
+            return proved;
+        }
+        literal_or_local(project, e) || self.direct(f, e, nesting)
     }
 
     fn direct(&mut self, f: &FnDef, e: &Expr, nesting: usize) -> bool {
@@ -317,6 +340,76 @@ mod tests {
             .unwrap();
         assert_eq!(checked.checked_task_leaf_workers().count(), 0);
         assert_eq!(checked.checked_task_leaf_frames().count(), 0);
+    }
+
+    #[test]
+    fn checked_task_division_proves_exact_64_bit_trap_graph_only() {
+        let source = include_str!("../../../tests/fixtures/checked-task-division-failure.wang");
+        let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .unwrap();
+        let mut workers: Vec<_> = checked.checked_task_leaf_workers().collect();
+        workers.sort_unstable_by_key(|&(worker, link)| (worker, link == CheckedTaskLeafLink::Unlinked));
+        assert_eq!(workers, [
+            ("m0::remainder_worker", CheckedTaskLeafLink::Linked),
+            ("m0::remainder_worker", CheckedTaskLeafLink::Unlinked),
+            ("m0::signed_worker", CheckedTaskLeafLink::Unlinked),
+            ("m0::signed_worker", CheckedTaskLeafLink::Unlinked),
+        ]);
+        let frames: Vec<_> = checked.checked_task_leaf_frames().collect();
+        assert!(frames.contains(&"m0::signed_division"));
+        assert!(frames.contains(&"m0::unsigned_remainder"));
+        assert!(!frames.contains(&"m0::remainder_parent"));
+
+        let boundary = r#"
+            fn exact() {
+                let a: int64 = 16;
+                let b: int64 = 3;
+                let result: int64 = a / b;
+            }
+            fn narrow() {
+                let a: int32 = 16;
+                let b: int32 = 3;
+                let result: int32 = a / b;
+            }
+            fn fractional() {
+                let a: float64 = 16.0;
+                let b: float64 = 3.0;
+                let result: float64 = a / b;
+            }
+            fn addition() {
+                let a: int64 = 16;
+                let b: int64 = 3;
+                let result: int64 = a + b;
+            }
+            fn conversion() {
+                let a: int64 = 16;
+                let b: uint64 = 3;
+                let result: uint64 = (a as uint64) / b;
+            }
+            fn main() {
+                let a = Task.Launch(exact);
+                let b = Task.Launch(narrow);
+                let c = Task.Launch(fractional);
+                let d = Task.Launch(addition);
+                let e = Task.Launch(conversion);
+            }
+        "#;
+        let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), boundary.into())])
+            .unwrap();
+        assert_eq!(checked.checked_task_leaf_workers().collect::<Vec<_>>(),
+            [("m0::exact", CheckedTaskLeafLink::Unlinked)]);
+        assert_eq!(checked.checked_task_leaf_frames().collect::<Vec<_>>(), ["m0::exact"]);
+
+        use crate::ast::BinOp;
+        use crate::ir::NumericTrap;
+        let signed_div = Division::lower(BinOp::Div, false).unwrap();
+        let signed_rem = Division::lower(BinOp::Mod, false).unwrap();
+        assert_eq!(signed_div.evaluate(i64::MIN, -1), Ok(i64::MIN));
+        assert_eq!(signed_rem.evaluate(i64::MIN, -1), Ok(0));
+        assert_eq!(signed_div.evaluate(16, 0), Err(NumericTrap::ZeroDivisor));
+        let unsigned_rem = Division::lower(BinOp::Mod, true).unwrap();
+        assert_eq!(unsigned_rem.evaluate(u64::MAX as i64, 4), Ok(3));
+        assert_eq!(unsigned_rem.evaluate(u64::MAX as i64, 0), Err(NumericTrap::ZeroDivisor));
     }
 
     #[test]

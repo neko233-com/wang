@@ -1,0 +1,98 @@
+fn signed_left() -> int64 {
+    Io.Println("signed left");
+    return 22;
+}
+
+fn signed_right(zero: bool) -> int64 {
+    Io.Println("signed right");
+    if (zero) {
+        return 0;
+    }
+    return 6;
+}
+
+fn unsigned_left() -> uint64 {
+    Io.Println("unsigned left");
+    return 18446744073709551615;
+}
+
+fn unsigned_right(zero: bool) -> uint64 {
+    Io.Println("unsigned right");
+    if (zero) {
+        return 0;
+    }
+    return 4;
+}
+
+fn signed_division(zero: bool) -> int64 {
+    return signed_left() / signed_right(zero);
+}
+
+fn unsigned_remainder(zero: bool) -> uint64 {
+    return unsigned_left() % unsigned_right(zero);
+}
+
+fn signed_later() -> int64 {
+    Io.Println("signed later");
+    return 53;
+}
+
+fn remainder_later() -> int64 {
+    Io.Println("unsigned later");
+    return 61;
+}
+
+fn consume_signed(result: int64, next: int64) {
+    let expected: int64 = 3;
+    let marker: int64 = 53;
+    AssertEq(result, expected);
+    AssertEq(next, marker);
+    Io.Println("signed result 3");
+}
+
+fn consume_remainder(result: uint64, next: int64) {
+    let expected: uint64 = 3;
+    let marker: int64 = 61;
+    AssertEq(result, expected);
+    AssertEq(next, marker);
+    Io.Println("unsigned result 3");
+}
+
+fn signed_worker(zero: bool) {
+    let seed: int64 = 17;
+    let owner: Arc<int64> = Arc.New(seed);
+    consume_signed(signed_division(zero), signed_later());
+    Io.Println("signed worker continued");
+}
+
+fn remainder_worker(zero: bool) {
+    let seed: int64 = 31;
+    let owner: Arc<int64> = Arc.New(seed);
+    consume_remainder(unsigned_remainder(zero), remainder_later());
+    Io.Println("unsigned worker continued");
+}
+
+fn remainder_parent() {
+    let child = Task.LaunchScoped(remainder_worker, true);
+    Assert(!child.Join());
+    Assert(child.IsDone() && child.IsFailed() && !child.IsCancelled());
+}
+
+fn main() {
+    let direct = Task.Launch(signed_worker, true);
+    Assert(!direct.Join());
+    Assert(direct.IsDone() && direct.IsFailed() && !direct.IsCancelled());
+    Io.Println("signed failed");
+
+    let aggregate = Task.Launch(remainder_parent);
+    Assert(!aggregate.Join());
+    Assert(aggregate.IsDone() && aggregate.IsFailed() && !aggregate.IsCancelled());
+    Io.Println("unsigned failed");
+
+    let division_ok = Task.Launch(signed_worker, false);
+    Assert(division_ok.Join() && division_ok.IsCompleted() && !division_ok.IsFailed());
+
+    let remainder_ok = Task.Launch(remainder_worker, false);
+    Assert(remainder_ok.Join() && remainder_ok.IsCompleted() && !remainder_ok.IsFailed());
+    Io.Println("caller continued");
+}
