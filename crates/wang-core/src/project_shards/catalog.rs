@@ -9,6 +9,9 @@
 //! count, one u64 nonzero length per span, then sorted records of
 //! (16-byte stable asset ID, u64 absolute start, u64 length). Integers are LE.
 
+mod root;
+pub use root::{CatalogRoot, MAX_CATALOG_ROOT_BYTES};
+
 use super::{buffer_len, invalid_range, ShardIndex, ShardSource, ShardSpan};
 use crate::manifest::Project;
 use sha2::{Digest, Sha256};
