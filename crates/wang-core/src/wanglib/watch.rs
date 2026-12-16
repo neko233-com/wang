@@ -41,6 +41,12 @@ impl ObservedArchive {
 pub struct HostedArchive(pub(crate) ObservedArchive);
 
 impl HostedArchive {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn from_native_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let package = open_bytes_for_consumer(bytes, ArchiveConsumer::NativePlugin)?;
+        Ok(Self(ObservedArchive { package, fingerprint: Sha256::digest(bytes).into() }))
+    }
+
     pub fn package(&self) -> &LibPackage {
         self.0.package()
     }
