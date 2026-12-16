@@ -516,7 +516,14 @@ impl Builder {
                 let mut start = e.span.start;
                 if module.is_none() {
                     let pos = self.position(e.span, name)?;
-                    self.reference(name, pos);
+                    // Constructors name a module type, never a lexical value.
+                    // Keep a same-spelling local's rename off the type token.
+                    if let Some(&Some(id)) = self.scopes[0].get(name) {
+                        let symbol = &mut self.index.symbols[id];
+                        if symbol.kind == "class" {
+                            symbol.offsets.push(pos);
+                        }
+                    }
                     start = (pos + name.len()) as u32;
                 }
                 if let Some(last) = type_args.last() {
@@ -754,6 +761,45 @@ mod tests {
         assert_eq!(variant.kind, "variant");
         assert_eq!(variant.offsets, vec![src.find("B { Ready").unwrap() + 4, use_at]);
         assert_eq!(idx.query(src.find("Ready").unwrap(), None).unwrap().offsets.len(), 1);
+    }
+
+    #[test]
+    fn constructor_tokens_are_not_rename_uses_of_shadowing_locals() {
+        for declaration in ["class", "struct"] {
+            let src = format!(
+                "// 🐾\r\n{declaration} Parcel {{ payload: int32; }}\n\
+                 fn main() {{ let Parcel: int32 = 7;\n\
+                 let result = new Parcel {{ payload: Parcel }};\n\
+                 Io.Println(Parcel); Io.Println(result.payload); }}"
+            );
+            crate::driver::build_sources("main.wang", &[("main.wang".into(), src.clone())])
+                .expect("the real checker keeps the constructor and local in distinct namespaces");
+            let idx = Index::new(&src).unwrap();
+            let at = occurrences(&src, "Parcel");
+            assert_eq!(at.len(), 5);
+            let type_locations = [at[0], at[2]];
+            let local_locations = [at[1], at[3], at[4]];
+            for &pos in &type_locations {
+                assert_eq!(idx.query(pos, None).unwrap().offsets, type_locations);
+                assert!(idx.query(pos, Some("amount")).is_err(), "constructor is not editable as a local");
+            }
+            for &pos in &local_locations {
+                assert_eq!(idx.query(pos, Some("amount")).unwrap().offsets, local_locations);
+            }
+        }
+    }
+
+    #[test]
+    fn a_qualified_constructor_never_uses_the_current_buffers_type_or_value() {
+        let src = "import \"not-loaded.wang\" as dep; class Parcel { payload: int32; }\n\
+                   fn main() { let Parcel: int32 = 7;\n\
+                   let result = new dep.Parcel { payload: Parcel }; }";
+        let idx = Index::new(src).unwrap();
+        let at = occurrences(src, "Parcel");
+        assert_eq!(at.len(), 4);
+        assert_eq!(idx.query(at[0], None).unwrap().offsets, [at[0]]);
+        assert!(idx.query(at[2], None).is_err(), "the editor must not guess or load a dependency");
+        assert_eq!(idx.query(at[3], Some("amount")).unwrap().offsets, [at[1], at[3]]);
     }
 
     #[test]
