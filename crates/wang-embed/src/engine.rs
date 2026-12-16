@@ -187,8 +187,8 @@ impl WangEngine {
         }
     }
 
-    fn open_archive(&mut self, bytes: &[u8]) -> Result<wanglib::LibPackage, WangStatus> {
-        wanglib::open_embed_archive_diagnostics(bytes, self.package_ceiling.as_ref())
+    fn open_archive(&mut self, bytes: &[u8]) -> Result<wanglib::CheckedEmbedArchive, WangStatus> {
+        wanglib::open_embed_archive_for_install(bytes, self.package_ceiling.as_ref())
             .map_err(|failure| {
                 match failure {
                     wanglib::EmbedArchiveOpenError::Archive(message) => {
@@ -202,35 +202,34 @@ impl WangEngine {
             })
     }
 
-    /// Load a `.wanglib` byte image as the initial program.
-    pub fn load_archive(&mut self, bytes: &[u8]) -> WangStatus {
-        let package = match self.open_archive(bytes) {
-            Ok(package) => package,
+    fn install_archive(&mut self, bytes: &[u8], preserve_hot: bool) -> WangStatus {
+        let checked = match self.open_archive(bytes) {
+            Ok(checked) => checked,
             Err(status) => return status,
         };
-        match self.load_initial(package.program) {
-            Ok(()) => WangStatus::Ok,
-            Err(status) => status,
-        }
+        let (status, diagnostics) = match self.vm.load_checked_embed_archive(checked, preserve_hot) {
+            Ok(()) => return WangStatus::Ok,
+            Err(LoadFailure::Preflight(diagnostics)) => {
+                // Preserve the old status of other hot VM preflight errors.
+                let compile = !preserve_hot || diagnostics.iter().any(|diagnostic|
+                    diagnostic.code.as_deref() == Some("E_HOT_RELOAD_POLICY_WIDEN"));
+                (if compile { WangStatus::Compile } else { WangStatus::Runtime }, diagnostics)
+            }
+            Err(LoadFailure::Initialization(diagnostics)) => (WangStatus::Runtime, diagnostics),
+        };
+        self.report_diagnostics(status, &diagnostics);
+        status
     }
 
-    /// Hot-swap a new `.wanglib` image. On any failure the previous program,
-    /// globals and functions keep serving; the VM rolls back internally.
+    /// Load a `.wanglib` byte image as the initial program.
+    pub fn load_archive(&mut self, bytes: &[u8]) -> WangStatus {
+        self.install_archive(bytes, false)
+    }
+
+    /// Hot-swap a new `.wanglib` image. On failure the previous program,
+    /// globals and policy keep serving; the VM rolls back internally.
     pub fn hot_reload(&mut self, bytes: &[u8]) -> WangStatus {
-        let package = match self.open_archive(bytes) {
-            Ok(package) => package,
-            Err(status) => return status,
-        };
-        if let Err(status) = self.check_host_packages(&package.program) {
-            return status;
-        }
-        match self.vm.load(package.program, true) {
-            Ok(()) => WangStatus::Ok,
-            Err(diags) => {
-                self.report_diagnostics(WangStatus::Runtime, &diags);
-                WangStatus::Runtime
-            }
-        }
+        self.install_archive(bytes, true)
     }
 
     // ---- portable host records -------------------------------------------
