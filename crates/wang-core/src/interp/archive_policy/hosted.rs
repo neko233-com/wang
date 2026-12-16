@@ -45,3 +45,116 @@ impl PendingReload {
         drop(obsolete);
     }
 }
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use idle::{HostedArchiveSession, HostedArchiveUpdate};
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod idle {
+    use super::*;
+    use crate::{types::IntTy, wanglib::HostedArchive};
+
+    /// A synchronous result from the VM's commit boundary, not a queued offer.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum HostedArchiveUpdate {
+        Unchanged,
+        Committed,
+    }
+
+    /// Caller-owned, plain native-plugin archive for a game loop that invokes
+    /// one checked `pub fn name() -> int32` between updates. Owns one VM and has
+    /// no filesystem watcher, main restart, raw Value API, or publisher trust.
+    pub struct HostedArchiveSession<H: Host> {
+        entry: String,
+        vm: Option<Vm<H>>,
+    }
+
+    impl<H: Host> HostedArchiveSession<H> {
+        /// Cold-load the exact caller-trusted bytes after checking the entry.
+        pub fn open(host: H, bytes: &[u8], entry: &str) -> Result<Self, Vec<Diagnostic>> {
+            let checked = Self::decode(bytes)?;
+            Self::checked_entry(&checked.package().program, entry)?;
+            let mut vm = Vm::new(host);
+            vm.load_hosted_archive(checked)?;
+            Ok(Self { entry: entry.into(), vm: Some(vm) })
+        }
+
+        /// Install only between calls. On a normal refusal the same generation
+        /// can still run; retrying the exact installed image is a no-op.
+        pub fn apply(&mut self, bytes: &[u8]) -> Result<HostedArchiveUpdate, Vec<Diagnostic>> {
+            let vm = self.vm.as_ref().ok_or_else(Self::unavailable)?;
+            // A bad read/decode or missing entry has not started candidate init.
+            let checked = Self::decode(bytes)?;
+            let policy = ReloadPolicy::HostedArchive(checked.package().runtime_capability_ceiling());
+            let (project, image) = checked.0.into_program();
+            if vm.installed_archive_image == Some(image) {
+                return Ok(HostedArchiveUpdate::Unchanged);
+            }
+            Self::checked_entry(&project, &self.entry)?;
+            Self::with_vm(&mut self.vm, |vm| {
+                vm.load_with_image(project, true, policy, Some(image))?;
+                Ok(HostedArchiveUpdate::Committed)
+            })
+        }
+
+        /// Run the current checked entry exactly once. There is no automatic
+        /// replay, and no raw host argument or runtime object crosses the API.
+        pub fn step(&mut self) -> Result<i32, Vec<Diagnostic>> {
+            let entry = &self.entry;
+            Self::with_vm(&mut self.vm, |vm| {
+                let module = vm.project.as_ref().ok_or_else(Self::unavailable)?.entry;
+                let Value::Int(raw) = vm.run_function(module, entry, Vec::new())? else {
+                    return Err(Self::bad_entry());
+                };
+                i32::try_from(raw).map_err(|_| Self::bad_entry())
+            })
+        }
+
+        /// The exact installed image, never a received-but-refused candidate.
+        pub fn installed_image(&self) -> Option<[u8; 32]> {
+            self.vm.as_ref().and_then(|vm| vm.installed_archive_image)
+        }
+
+        fn with_vm<T>(
+            slot: &mut Option<Vm<H>>,
+            operation: impl FnOnce(&mut Vm<H>) -> Result<T, Vec<Diagnostic>>,
+        ) -> Result<T, Vec<Diagnostic>> {
+            // A Rust host panic is not a normal Wang rejection. If a caller
+            // catches the unwind, do not permit reuse of a partial VM state.
+            let mut vm = slot.take().ok_or_else(Self::unavailable)?;
+            let result = operation(&mut vm);
+            *slot = Some(vm);
+            result
+        }
+
+        fn decode(bytes: &[u8]) -> Result<HostedArchive, Vec<Diagnostic>> {
+            HostedArchive::from_native_bytes(bytes).map_err(|error| vec![Diagnostic::error_code(
+                None, Span::default(), "E_HOSTED_ARCHIVE_BYTES", error,
+            )])
+        }
+
+        fn checked_entry(project: &CheckedProject, name: &str) -> Result<(), Vec<Diagnostic>> {
+            let key = format!("m{}::{name}", project.entry);
+            if project.functions.get(&key).is_some_and(|f| {
+                f.module == project.entry && f.name == name && f.is_pub
+                    && !f.is_async && !f.is_extern && f.body.is_some()
+                    && f.type_params.is_empty() && f.generic_instance.is_none()
+                    && f.params.is_empty() && f.ret == Type::Int(IntTy::I32)
+            }) {
+                Ok(())
+            } else {
+                Err(Self::bad_entry())
+            }
+        }
+
+        fn bad_entry() -> Vec<Diagnostic> {
+            vec![Diagnostic::error_code(None, Span::default(), "E_HOSTED_ARCHIVE_ENTRY",
+                "a hosted archive session needs a public synchronous zero-argument int32 entry")]
+        }
+
+        fn unavailable() -> Vec<Diagnostic> {
+            vec![Diagnostic::error_code(None, Span::default(), "E_HOSTED_ARCHIVE_UNAVAILABLE",
+                "this hosted archive session no longer owns a usable VM")]
+        }
+    }
+}

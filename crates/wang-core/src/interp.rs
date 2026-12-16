@@ -29,6 +29,8 @@ mod managed_task;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod typed_task;
 mod archive_policy;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use archive_policy::{HostedArchiveSession, HostedArchiveUpdate};
 #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use archive_policy::publisher::{
     trusted_activation, ProtectedArchiveError, ProtectedArchiveOffers, ProtectedOffer, ProtectedOwnedArchive,
