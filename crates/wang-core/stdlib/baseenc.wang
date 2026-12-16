@@ -496,3 +496,60 @@ pub class Decoder {
         return stream_done(out);
     }
 }
+
+fn hex_window(data: bytes, offset: int32, length: int32) -> bool {
+    if (offset < 0 || length < 0) { return false; }
+    // Guard the sum in our API's coordinate width, independent of the
+    // backing container's physical length or active VM/native representation.
+    if (offset > 2147483647 - length) { return false; }
+    return offset + length <= data.Len();
+}
+
+// Base16 is byte-aligned: no padding, spare bits, or carry between pairs.
+pub fn hex_encode_window(data: bytes, offset: int32, length: int32, limit: int32) -> Encoded {
+    if (!hex_window(data, offset, length)) { return encode_error("invalid_window"); }
+    if (limit < 0) { return encode_error("invalid_limit"); }
+    // Check before doubling; the output size must fit both int32 and limit.
+    if (length > limit / 2) { return encode_error("limit_exceeded"); }
+    let letters = b"0123456789abcdef";
+    let output = Bytes.New(length * 2);
+    var i: int32 = 0;
+    while (i < length) {
+        let n = data[offset + i] as int32;
+        output[i * 2] = letters[n / 16] as int32;
+        output[i * 2 + 1] = letters[n % 16] as int32;
+        i += 1;
+    }
+    return encode_success(output.AsString());
+}
+
+fn hex_digit(c: int32) -> int32 {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 65 && c <= 70) { return c - 55; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    return -1;
+}
+
+pub fn hex_decode_window(data: bytes, offset: int32, length: int32, limit: int32) -> Decoded {
+    if (!hex_window(data, offset, length)) { return failed("invalid_window", -1); }
+    if (limit < 0) { return failed("invalid_limit", -1); }
+    let end = offset + length;
+    if (length % 2 != 0) { return failed("invalid_length", end); }
+    let size = length / 2;
+    if (size > limit) { return failed("limit_exceeded", -1); }
+    // Reject malformed fields before allocating a payload or exposing a prefix.
+    var i = offset;
+    while (i < end) {
+        if (hex_digit(data[i] as int32) < 0) { return failed("invalid_character", i); }
+        i += 1;
+    }
+    let output = Bytes.New(size);
+    i = offset;
+    while (i < end) {
+        let hi = hex_digit(data[i] as int32);
+        let lo = hex_digit(data[i + 1] as int32);
+        output[(i - offset) / 2] = hi * 16 + lo;
+        i += 2;
+    }
+    return new Decoded { ok: true, code: "", at: -1, data: output };
+}
