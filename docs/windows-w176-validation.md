@@ -1,0 +1,7 @@
+# W176: Win64 dynamic Float64 text trimming
+
+The ordinary native string-to-Float64 conversion uses the runtime's existing Unicode trim boundary rather than a separate ASCII-only filter. The authored fixture exercises ordinary dynamic ASCII text, text with Unicode whitespace around a negative value, and Unicode whitespace around negative zero. It checks signed-zero bits and effect order. This does not fix dynamic exponent parsing, malformed-data policy or every conversion or rounding discrepancy.
+
+Foshan rebuilt only the regular Win64 Types object, preserving the checked unrelated functions and other runtime components. COFF inspection confirmed the new input marker and the direct ordinary parser relocation to the trim helper. The initial compile job produced the object and reached terminal success; its separate scratch postflight stopped on a Windows-created profile junction. The original failure was preserved, the object independently requalified without recompiling, and the exact owned junction was unlinked without visiting its target. No canonical binary was forced into Git.
+
+Three targeted local cases passed together: the authored VM, structural COFF, and a link-only case fed by four pinned normal runtime components. Their measured overlap was 47.421 ms. The exact generated console PE was then run once in a separate bounded Windows Job without source files. It produced the expected 39 bytes, exited zero with no stderr and complete EOF, and left no process. No hosted CI, full regression, or cross-platform sign-off ran.
