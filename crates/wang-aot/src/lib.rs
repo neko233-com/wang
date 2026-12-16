@@ -3207,9 +3207,19 @@ impl<'a> AotCompiler<'a> {
                             }
                         }
                         let lhs = self.expr(builder, state, left)?;
-                        let rhs = self.expr(builder, state, right)?;
                         let lhs_ty = self.expr_type(left.id)?;
                         let rhs_ty = self.expr_type(right.id)?;
+                        let text_pair = lhs_ty == Type::Str && rhs_ty == Type::Str;
+                        let comparison = matches!(bin, BinOp::Eq | BinOp::Ne | BinOp::Lt
+                            | BinOp::Le | BinOp::Gt | BinOp::Ge);
+                        let protected = text_pair && (bin == BinOp::Add || comparison)
+                            && self.take_materialized_text(state, left, lhs);
+                        let rhs = self.eval_after_text(builder, state, right, protected.then_some(lhs))?;
+                        if protected {
+                            // The unwind receipt was consumed by codegen;
+                            // restore the ordinary success path's ownership.
+                            state.temps.insert(lhs);
+                        }
                         let result = self.binary(builder, state, lhs, &lhs_ty, bin, rhs, &rhs_ty, false)?;
                         if matches!(lhs_ty, Type::Str) && bin == BinOp::Add {
                             // Concatenation copies both inputs. Never free borrowed operands.
@@ -3219,13 +3229,7 @@ impl<'a> AotCompiler<'a> {
                                 }
                             }
                             state.temps.insert(result);
-                        } else if lhs_ty == Type::Str
-                            && rhs_ty == Type::Str
-                            && matches!(
-                                bin,
-                                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
-                            )
-                        {
+                        } else if text_pair && comparison {
                             self.release_scalar_text_input(builder, state, left, lhs)?;
                             self.release_scalar_text_input(builder, state, right, rhs)?;
                         }
@@ -4781,6 +4785,31 @@ impl<'a> AotCompiler<'a> {
         };
         self.call_runtime(builder, runtime, &[text])
             .ok_or_else(|| "AOT signed decimal parser returned no value".into())
+    }
+
+    /// A checked failure while evaluating the next operand must discharge
+    /// the earlier text. Normal continuation keeps its sole owner and can
+    /// still consume it through the ordinary expression lowering.
+    fn eval_after_text(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        next: &Expr,
+        earlier: Option<Value>,
+    ) -> Result<Value, String> {
+        let start = state.drops.len();
+        if let Some(earlier) = earlier {
+            state.drops.push(Cleanup::TemporaryText(earlier));
+        }
+        let value = self.expr(builder, state, next)?;
+        if let Some(earlier) = earlier {
+            if state.drops.len() != start + 1
+                || !matches!(state.drops.pop(), Some(Cleanup::TemporaryText(saved)) if saved == earlier)
+            {
+                return Err("invalid native text cleanup stack".into());
+            }
+        }
+        Ok(value)
     }
 
     fn take_materialized_text(&self, state: &mut FnState, expr: &Expr, value: Value) -> bool {
@@ -6366,7 +6395,7 @@ impl<'a> AotCompiler<'a> {
             let (part, part_temp) = match operand {
                 TextOperand::Literal(text) => (self.make_string(builder, text.as_bytes())?, true),
                 TextOperand::Display(expr) => {
-                    let value = self.expr(builder, state, expr)?;
+                    let value = self.eval_after_text(builder, state, expr, acc)?;
                     let ty = self.expr_type(expr.id)?;
                     if matches!(ty, Type::Str) {
                         // Existing variables/parameters stay borrowed. A

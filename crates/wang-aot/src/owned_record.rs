@@ -7,6 +7,8 @@ use wang_core::ir::{OwnedInput, OwnedProjection, OwnedTransfer, PackedPlace};
 #[derive(Clone, Copy)]
 pub(super) enum Cleanup {
     Fixed(Value, i64),
+    /// Previously evaluated, still-owned text while a later operand may fail.
+    TemporaryText(Value),
     PackedList { owner: PackedPlace, handle: Value },
     DenseList { declaration: wang_core::ast::ExprId, handle: Value },
     LocalStrong { declaration: u32, variable: Variable },
@@ -66,6 +68,7 @@ impl AotCompiler<'_> {
         for &entry in state.drops[start..].iter().rev() {
             match entry {
                 Cleanup::Fixed(value, op) => { self.own(builder, op, value, None); }
+                Cleanup::TemporaryText(value) => self.free_rt(builder, value),
                 Cleanup::PackedList { handle, .. } => self.free_rt(builder, handle),
                 Cleanup::DenseList { handle, .. } => self.drop_dense_list(builder, handle),
                 Cleanup::LocalStrong { variable, .. } => {
