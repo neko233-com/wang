@@ -2,7 +2,7 @@
 
 ### Requirement: PNG opt-in bounded compressed RGBA8
 
-The Wang compressed API MUST share existing container validation, accept one bounded zlib stream across adjacent IDATs, and require the exact filtered byte count before reconstruction. It MUST reserve work for framing, decoding, filtering and materialization, and return no partial image on failure. The stored-only API and its diagnostics MUST remain unchanged.
+The opt-in Wang compressed package MUST use an owned checked IDAT snapshot, accept one bounded zlib stream and verify the exact filtered byte count. It MUST bound work for capture, framing, decoding and reconstruction. Failure MUST yield no partial image. Importing legacy `png` MUST NOT acquire a `zlib` dependency or change its existing decode diagnostics.
 
 #### Scenario: Compressed and stored callers retain separate contracts
 
@@ -15,3 +15,8 @@ The Wang compressed API MUST share existing container validation, accept one bou
 - **GIVEN** an invalid selector, a short or overlong filtered stream, bad integrity, or an exhausted work cap
 - **WHEN** the compressed API decodes the image
 - **THEN** the failure returns zero pixel bytes and no fallback result
+#### Scenario: A stored-only module ceiling stays effective
+
+- **GIVEN** a manifest that permits the original PNG dependency set and explicitly denies zlib
+- **WHEN** loading legacy PNG or attempting to load the opt-in package under a ceiling that omits zlib
+- **THEN** legacy PNG remains usable and opt-in loading must independently obtain zlib permission

@@ -1,0 +1,8 @@
+import png_compressed;
+
+fn main() {
+    let wire = Crypto.HexDecodeBytes("89504e470d0a1a0a0000000d4948445200000002000000140806000000a739eca200000001494441547876e684e60000000949444154da63f8c5f88c8155eba7e1d75c0000002f49444154c47f469688939c37569aff64fa7d79e2f71b6f44ff32376ebef17fb9da9bff2c3e51bf184f06f8fe67181c8a01f0c6c8dde0f700000002494441545ed5ae7aeb3b0000000049454e44ae426082");
+    let result = png_compressed.decode_rgba8(wire, 0, wire.Len(), wire.Len(), 160, 100000);
+    Assert(result.ok && result.width == 2 && result.height == 20);
+    Assert(result.data[3] == 0 && result.data[0] == 250);
+}

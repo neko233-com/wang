@@ -1,0 +1,13 @@
+import png;
+
+fn main() {
+    let pixel = b"\u{12}\u{40}\u{7f}\u{0}";
+    let wire = png.encode_rgba8(pixel, 0, 1, 1, 4, 73);
+    Assert(wire.ok);
+    let decoded = png.decode_rgba8(wire.data, 0, wire.data.Len(), 73, 4);
+    Assert(decoded.ok && decoded.data == pixel);
+    let snapshot = png.checked_idat_snapshot(wire.data, 0, wire.data.Len(), 73, 4);
+    Assert(snapshot.code == "");
+    wire.data[41] = 0;
+    Assert(snapshot.data[0] == 120);
+}
