@@ -1,0 +1,310 @@
+// Bounded JSON wire scanner: retain ordered tokens and original lexemes,
+// not a DOM or duplicate-key policy. All positions are relative UTF-8 bytes.
+import utf8;
+
+pub class Token {
+    kind: string;
+    start: int32;
+    end: int32;
+}
+
+pub class Scan {
+    ok: bool;
+    code: string;
+    at: int32;
+    data: bytes;
+    tokens: List<Token>;
+}
+
+pub class Integer {
+    ok: bool;
+    code: string;
+    value: int64;
+}
+
+fn refused(code: string, at: int32) -> Scan {
+    return new Scan { ok: false, code: code, at: at, data: Bytes.New(0), tokens: List.New() };
+}
+
+fn digit(value: int32) -> bool { return value >= 48 && value <= 57; }
+
+fn hex(value: int32) -> int32 {
+    if (digit(value)) { return value - 48; }
+    if (value >= 65 && value <= 70) { return value - 55; }
+    if (value >= 97 && value <= 102) { return value - 87; }
+    return -1;
+}
+
+class Scanner {
+    data: bytes;
+    pos: int32;
+    tokens: List<Token>;
+    frames: List<int32>;
+    max_depth: int32;
+    max_tokens: int32;
+    code: string;
+    at: int32;
+
+    fn fail(code: string, at: int32) {
+        self.code = code;
+        self.at = at;
+    }
+
+    fn peek() -> int32 {
+        if (self.pos == self.data.Len()) { return -1; }
+        return self.data[self.pos] as int32;
+    }
+
+    fn white() {
+        var value = self.peek();
+        while (value == 32 || value == 9 || value == 10 || value == 13) {
+            self.pos += 1;
+            value = self.peek();
+        }
+    }
+
+    fn emit(kind: string, start: int32) -> bool {
+        if (self.tokens.Len() == self.max_tokens) {
+            self.fail("token_limit", start);
+            return false;
+        }
+        self.tokens.Push(new Token { kind: kind, start: start, end: self.pos });
+        return true;
+    }
+
+    fn punctuation(kind: string) -> bool {
+        let start = self.pos;
+        self.pos += 1;
+        return self.emit(kind, start);
+    }
+
+    fn unicode_word() -> int32 {
+        var value: int32 = 0;
+        var i: int32 = 0;
+        while (i < 4) {
+            let part = hex(self.peek());
+            if (part < 0) {
+                self.fail("invalid_escape", self.pos);
+                return -1;
+            }
+            self.pos += 1;
+            value = value * 16 + part;
+            i += 1;
+        }
+        return value;
+    }
+
+    fn string_token(kind: string) -> bool {
+        let start = self.pos;
+        self.pos += 1;
+        while (self.pos < self.data.Len()) {
+            let at = self.pos;
+            let value = self.peek();
+            self.pos += 1;
+            if (value == 34) { return self.emit(kind, start); }
+            if (value < 32) { self.fail("string_control", at); return false; }
+            if (value != 92) { continue; }
+            let escaped = self.peek();
+            if (escaped == -1) { self.fail("invalid_escape", self.pos); return false; }
+            self.pos += 1;
+            if (escaped == 34 || escaped == 92 || escaped == 47 || escaped == 98 ||
+                escaped == 102 || escaped == 110 || escaped == 114 || escaped == 116) { continue; }
+            if (escaped != 117) { self.fail("invalid_escape", self.pos - 1); return false; }
+            let high = self.unicode_word();
+            if (high < 0) { return false; }
+            if (high >= 56320 && high <= 57343) { self.fail("unpaired_surrogate", at); return false; }
+            if (high >= 55296 && high <= 56319) {
+                if (self.data.Len() - self.pos < 2 || self.peek() != 92 || self.data[self.pos + 1] != 117) {
+                    self.fail("unpaired_surrogate", at); return false;
+                }
+                self.pos += 2;
+                let low = self.unicode_word();
+                if (low < 0) { return false; }
+                if (low < 56320 || low > 57343) { self.fail("unpaired_surrogate", at); return false; }
+            }
+        }
+        self.fail("unterminated_string", self.pos);
+        return false;
+    }
+
+    fn digits() {
+        while (digit(self.peek())) { self.pos += 1; }
+    }
+
+    fn number_token() -> bool {
+        let start = self.pos;
+        if (self.peek() == 45) { self.pos += 1; }
+        let first = self.peek();
+        if (first == 48) {
+            self.pos += 1;
+            if (digit(self.peek())) { self.fail("invalid_number", self.pos); return false; }
+        } else {
+            if (!digit(first)) { self.fail("invalid_number", self.pos); return false; }
+            self.digits();
+        }
+        if (self.peek() == 46) {
+            self.pos += 1;
+            if (!digit(self.peek())) { self.fail("invalid_number", self.pos); return false; }
+            self.digits();
+        }
+        let e = self.peek();
+        if (e == 69 || e == 101) {
+            self.pos += 1;
+            let sign = self.peek();
+            if (sign == 43 || sign == 45) { self.pos += 1; }
+            if (!digit(self.peek())) { self.fail("invalid_number", self.pos); return false; }
+            self.digits();
+        }
+        return self.emit("number", start);
+    }
+
+    fn literal(expected: bytes, kind: string) -> bool {
+        let start = self.pos;
+        var i: int32 = 0;
+        while (i < expected.Len()) {
+            if (self.peek() != expected[i] as int32) { self.fail("invalid_literal", self.pos); return false; }
+            self.pos += 1;
+            i += 1;
+        }
+        return self.emit(kind, start);
+    }
+
+    fn value() -> bool {
+        let item = self.peek();
+        if (item == 123 || item == 91) {
+            // Frame zero is the root; every container is one more frame.
+            if (self.frames.Len() - 1 == self.max_depth) { self.fail("depth_limit", self.pos); return false; }
+            if (item == 123) {
+                if (!self.punctuation("object_start")) { return false; }
+                self.frames.Push(5);
+            } else {
+                if (!self.punctuation("array_start")) { return false; }
+                self.frames.Push(2);
+            }
+            return true;
+        }
+        if (item == 34) { return self.string_token("string"); }
+        if (item == 45 || digit(item)) { return self.number_token(); }
+        if (item == 116) { return self.literal(b"true", "true"); }
+        if (item == 102) { return self.literal(b"false", "false"); }
+        if (item == 110) { return self.literal(b"null", "null"); }
+        self.fail("expected_value", self.pos);
+        return false;
+    }
+
+    fn close(kind: string) -> bool {
+        if (!self.punctuation(kind)) { return false; }
+        self.frames.Pop();
+        return true;
+    }
+
+    // Iterative JSON grammar. Never recurse on attacker-controlled depth.
+    // 0/1 root, 2/3/4 array-first/after/value, 5/6/7/8/9
+    // object-first/colon/value/after/key. Post-comma states cannot close.
+    fn walk() -> bool {
+        self.frames.Push(0);
+        while (true) {
+            self.white();
+            let at = self.frames.Len() - 1;
+            let state = self.frames.Get(at);
+            let item = self.peek();
+            if (state == 1) {
+                if (item != -1) { self.fail("trailing_input", self.pos); return false; }
+                return true;
+            }
+            if (state == 0 || state == 4 || state == 7) {
+                var next: int32 = 1;
+                if (state == 4) { next = 3; }
+                if (state == 7) { next = 8; }
+                self.frames.Set(at, next);
+                if (!self.value()) { return false; }
+            } else if (state == 2) {
+                if (item == 93) {
+                    if (!self.close("array_end")) { return false; }
+                } else {
+                    self.frames.Set(at, 3);
+                    if (!self.value()) { return false; }
+                }
+            } else if (state == 5 || state == 9) {
+                if (state == 5 && item == 125) {
+                    if (!self.close("object_end")) { return false; }
+                } else {
+                    if (item != 34) { self.fail("expected_key", self.pos); return false; }
+                    if (!self.string_token("key")) { return false; }
+                    self.frames.Set(at, 6);
+                }
+            } else if (state == 6) {
+                if (item != 58) { self.fail("expected_colon", self.pos); return false; }
+                if (!self.punctuation("colon")) { return false; }
+                self.frames.Set(at, 7);
+            } else {
+                if (item == 44) {
+                    if (!self.punctuation("comma")) { return false; }
+                    var next: int32 = 4;
+                    if (state == 8) { next = 9; }
+                    self.frames.Set(at, next);
+                } else if (state == 3 && item == 93) {
+                    if (!self.close("array_end")) { return false; }
+                } else if (state == 8 && item == 125) {
+                    if (!self.close("object_end")) { return false; }
+                } else {
+                    self.fail("expected_separator", self.pos);
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+}
+
+// Scanner consumes exactly one JSON value. The returned buffer is an owned
+// copy; token ends are exclusive. No BOM, float conversion, map insertion
+// or string unescaping is performed.
+pub fn scan_window(data: bytes, offset: int32, length: int32, max_input: int32, max_depth: int32, max_tokens: int32) -> Scan {
+    if (max_input < 0 || max_depth < 0 || max_depth > 256 || max_tokens < 0) { return refused("invalid_limit", -1); }
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return refused("invalid_window", -1); }
+    if (length > max_input) { return refused("input_limit", -1); }
+    let owned = data.Slice(offset, offset + length);
+    let invalid = utf8.first_error(owned);
+    if (invalid >= 0) { return refused("invalid_utf8", invalid); }
+
+    let scan = new Scanner { data: owned, pos: 0, tokens: List.New(), frames: List.New(),
+        max_depth: max_depth, max_tokens: max_tokens, code: "", at: -1 };
+    if (!scan.walk()) { return refused(scan.code, scan.at); }
+    return new Scan { ok: true, code: "", at: -1, data: owned, tokens: scan.tokens };
+}
+
+fn bad_integer(code: string) -> Integer {
+    return new Integer { ok: false, code: code, value: 0 };
+}
+
+// Independently validate the exact supplied integer spelling. This API
+// does not trust caller-constructed Token values or admit decimal/exponent.
+pub fn read_i64_window(data: bytes, offset: int32, length: int32) -> Integer {
+    if (offset < 0 || length < 0 || offset > data.Len() - length) { return bad_integer("invalid_window"); }
+    if (length == 0) { return bad_integer("invalid_integer"); }
+    // No valid int64 spelling is longer than 20 bytes including the sign.
+    if (length > 20) { return bad_integer("integer_width"); }
+    let captured = data.Slice(offset, offset + length);
+    let negative = captured[0] == 45;
+    var pos: int32 = 0;
+    if (negative) { pos += 1; }
+    if (pos == length || (captured[pos] == 48 && length - pos > 1)) { return bad_integer("invalid_integer"); }
+    var limit: int64 = -9223372036854775807;
+    if (negative) { limit -= 1; }
+    let cutoff = limit / 10;
+    var value: int64 = 0;
+    while (pos < length) {
+        let n = captured[pos] as int32;
+        if (!digit(n)) { return bad_integer("invalid_integer"); }
+        // Accumulate negatively so INT64_MIN is representable throughout.
+        if (value < cutoff) { return bad_integer("integer_range"); }
+        value *= 10;
+        let part = (n - 48) as int64;
+        if (value < limit + part) { return bad_integer("integer_range"); }
+        value -= part;
+        pos += 1;
+    }
+    if (!negative) { value = -value; }
+    return new Integer { ok: true, code: "", value: value };
+}

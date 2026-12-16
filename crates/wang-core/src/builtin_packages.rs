@@ -31,6 +31,11 @@ const PACKAGES: &[BuiltinPackage] = &[
         source: include_str!("../stdlib/uri.wang"),
     },
     BuiltinPackage {
+        name: "jsonwire",
+        version: env!("CARGO_PKG_VERSION"),
+        source: include_str!("../stdlib/jsonwire.wang"),
+    },
+    BuiltinPackage {
         name: "bigint",
         version: env!("CARGO_PKG_VERSION"),
         source: include_str!("../stdlib/bigint.wang"),
