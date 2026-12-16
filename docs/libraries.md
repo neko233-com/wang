@@ -214,6 +214,17 @@ the generated executable rather than assuming its name, and compares its
 stdout byte for byte with the VM. Prefer hex for protocol frames and explicit
 JSON scalar extraction when printing smoke output.
 
+Source provenance is separate from these test gates. Before the grouped Windows
+verification, run the read-only `scripts/preflight_library_inputs.py`
+(Python 3.11+, `-I -B`) with an absolute trusted Git executable (`--git`),
+a separately approved local checkout root (`--root`), an independently
+reviewed JSON pin manifest (`--pins`), and its reviewed digest (`--sha256`).
+The script header documents the manifest format. The preflight does not run
+tests, sync checkouts, or verify a tag. Only 27 exact source matches admit
+the full catalog; a subset, including the four public controls, does not.
+VM/native/AOT, consumer integration, and offline dependency restoration
+remain separate gates.
+
 Historical local working-tree evidence from 2026-12-13 (not current verification or tags):
 
 | Library | Strict tests, each of VM and native on Windows x64 and Linux x86_64 |
