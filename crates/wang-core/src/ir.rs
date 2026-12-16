@@ -45,8 +45,10 @@ pub(crate) use packed_read::{PackedSpanSite, PackedView};
 pub use packed_list::{packed_binding, packed_call, PackedBinding, PackedCall, PackedF32, PackedOp, PackedPlace,
     PACKED_CAP_ERROR, PACKED_ROW_ERROR};
 pub(crate) use packed_list::{PackedLists, PackedOwner, PackedUse, PACKED_NEW};
+mod option_reference;
 mod propagation;
 mod propagation_temps;
+pub use option_reference::{checked_option_reference_cast_origin, OptionReferenceOrigin};
 pub use propagation::ResultPropagation;
 pub use propagation_temps::{
     checked_direct_temporary_call, checked_result_temporary_call, StrongTemporaryCall,
