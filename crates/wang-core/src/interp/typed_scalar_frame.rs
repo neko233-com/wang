@@ -186,7 +186,7 @@ pub(super) fn run(
     let queue = pool.queue();
     let outcome = queue.submit_typed(
         project.clone(), proof.handoff().worker().module, proof.handoff().worker().name.clone(),
-        proof.capture_bits(), physical_root, reservation,
+        proof.capture(), physical_root, reservation,
     ).ok_or_else(|| failure(entry, proof.launch_expr().span, "E_TYPED_TASK_ADMISSION"))
         .and_then(|observe| observe.subscribe(queue.identity())
             .map_err(|code| failure(entry, proof.await_expr().span, code)))
@@ -298,17 +298,23 @@ mod tests {
             let observed: int32 = await ticket;\n\
             if (observed >= bias) { let merged: int32 = observed + carried; return merged - bias; }\n\
             else { return bias + carried; }";
-        for (name, binding, check, tail, live_count, expected) in [
-            ("wrap", "let", "", sum, 1, Ok(i32::MIN)),
-            ("ordinary", "var", "", sum, 0, Ok(i32::MIN)),
-            ("failed", "let", "Assert(false);", sum, 1, Err("E_TYPED_TASK_FAILED")),
-            ("branched", "let", "", branched, 2, Ok(i32::MAX - 1)),
+        let old = ("int32", "2147483647", "n");
+        let wide = ("int64", "9007199254740993", "41");
+        let adjacent_wide = ("int64", "9007199254740992", "41");
+        let compare_exact = "Assert(n == 9007199254740993);";
+        for (name, binding, check, tail, live_count, expected, (width, capture, returned)) in [
+            ("wrap", "let", "", sum, 1, Ok(i32::MIN), old),
+            ("ordinary", "var", "", sum, 0, Ok(i32::MIN), old),
+            ("failed", "let", "Assert(false);", sum, 1, Err("E_TYPED_TASK_FAILED"), old),
+            ("branched", "let", "", branched, 2, Ok(i32::MAX - 1), old),
+            ("wide", "let", compare_exact, sum, 1, Ok(42), wide),
+            ("wide_mismatch", "let", compare_exact, sum, 1, Err("E_TYPED_TASK_FAILED"), adjacent_wide),
         ] {
             let path = root.join(format!("{name}.wang"));
             let source = format!(r#"
-                async fn worker(n: int32) -> int32 {{ {check} return n; }}
+                async fn worker(n: {width}) -> int32 {{ {check} return {returned}; }}
                 fn main() -> int32 {{
-                    let ticket: Task<int32> = Task.Launch(worker, 2147483647);
+                    let ticket: Task<int32> = Task.Launch(worker, {capture});
                     {binding} carried: int32 = 1;
                     {tail}
                 }}

@@ -86,7 +86,7 @@ pub use typed_scalar_continuation::{
     ScalarContinuationCondition, ScalarContinuationExit, ScalarContinuationExpr,
     ScalarContinuationOp, ScalarContinuationRegion,
 };
-pub use task_result::{CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind, TypedTaskValueLayout};
+pub use task_result::{CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskCapture, TypedTaskKind, TypedTaskValueLayout};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) use task_result::CheckedTypedDeadline;
 #[doc(hidden)]

@@ -205,7 +205,7 @@ struct Job {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     park: Option<crate::interp::OrdinaryParkPlan>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    typed_capture: Option<(i32, crate::builtins::typed_result::RetirementProducer)>,
+    typed_capture: Option<(crate::ir::TypedTaskCapture, crate::builtins::typed_result::RetirementProducer)>,
 
     task_guard: TaskFinishGuard,
     ticket: FinishGuard,
@@ -871,7 +871,7 @@ impl Scheduler {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn submit_typed(
         self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
-        capture: i32, owner: crate::builtins::typed_result::RootThread,
+        capture: crate::ir::TypedTaskCapture, owner: crate::builtins::typed_result::RootThread,
         reservation: ordinary_ownership::Reservation,
     ) -> Option<crate::builtins::typed_result::Observer> {
         let (id, cancel, body, mut observer) =
@@ -1143,7 +1143,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 vm.enter_task(Some(id), flag.clone());
                 vm.enter_ordinary_worker(owner);
                 vm.load_typed_leaf(program).ok()?;
-                let value = vm.run_function(module, &name, vec![crate::Value::Int(i64::from(capture))]).ok()?;
+                let value = vm.run_function(module, &name, vec![crate::Value::Int(capture.into_bits())]).ok()?;
                 let crate::Value::Int(value) = value else { return None; };
                 i32::try_from(value).ok()
             }));
@@ -2506,7 +2506,7 @@ fn typed_queue_rejection_retires_without_an_observer() {
         &[("main.wang".into(), "fn main() {}".into())]).unwrap();
     let (ledger, owner) = Ledger::test_entry();
     let root = crate::builtins::typed_result::RootThread::capture().unwrap();
-    assert!(queue.submit_typed(program, 0, "unused".into(), 0, root, owner.reserve().unwrap()).is_none());
+    assert!(queue.submit_typed(program, 0, "unused".into(), crate::ir::TypedTaskCapture::Int32(0), root, owner.reserve().unwrap()).is_none());
     assert_eq!(queue.state.pending.load(Ordering::SeqCst), 0);
     let (reserved, active, events) = ledger.snapshot();
     assert_eq!((reserved, active), (0, 0));
