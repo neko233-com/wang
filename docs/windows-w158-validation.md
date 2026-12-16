@@ -1,0 +1,7 @@
+# W158: encrypted Win64 App and linked private-label parity
+
+Foshan Windows x64 scoped check only. The explicit Rust-owned encrypted App path started on encrypted A and accepted encrypted B while keeping live state. Tiny in-memory cases rejected unsigned, wrong-recipient, wrong-target and tampered inputs without replacing the incumbent or an already accepted offer. The encrypted mode did not fall back to a different format. This is not a persisted anti-rollback policy or a distribution-store sign-off.
+
+The default and private-label builds produced distinct COFF witnesses and independently linked, byte-identical Win64 executables. Both actual executables then ran in separate source-free Windows Jobs. Each exited 0, printed exactly 42 and a newline, and wrote no stderr. The four original PE and COFF files totaled 14,334 bytes. The actual executable runs overlapped by 21.44 ms; both left zero active processes. Temporary executable copies were removed. This checks only the bounded opted-in Win64 case, not a CLI or other platforms.
+
+The first compile caught a test-fixture object-reader mismatch. A one-line test-only correction kept the format assertion and reused the exact unchanged Core artifact; the corrected compile and subsequent checks passed. No full regression or hosted CI was used.
