@@ -371,8 +371,8 @@ pub use partition_index::{
 
 mod product;
 pub use product::{
-    prepare_local_resource_pack, prepare_local_resource_pack_with_max_shard_bytes,
-    prepare_local_resource_partition_update, ResourcePackResult, ResourcePartitionUpdate,
+    prepare_local_resource_pack, prepare_local_resource_pack_with_limits, prepare_local_resource_pack_with_max_shard_bytes,
+    prepare_local_resource_partition_update, ResourcePackLimits, ResourcePackResult, ResourcePartitionUpdate,
     MAX_RESOURCE_PLAN_BYTES,
 };
 
