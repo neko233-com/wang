@@ -501,13 +501,14 @@ Cranelift 原生 AOT 二进制与显式 VM 打包：
 .\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --backend vm
 ```
 
-在本机 Windows x64 MSVC 上，普通独立控制台／服务器构建可显式启用私有 COFF 符号改名：
+在本机 Windows x64 MSVC 上，普通独立构建可显式启用私有 COFF 符号改名。服务器模式保留控制台子系统，应用模式保留 GUI 子系统：
 
 ~~~powershell
-.\target\debug\wang.exe build-bin tests\fixtures\private-symbol-public-parity.wang --no-plugins --private-symbols -o build\private-labels
+.\target\debug\wang.exe build-bin tests\fixtures\private-symbol-public-parity.wang --mode server --backend native --no-plugins --private-symbols -o build\private-labels
+.\target\debug\wang.exe build-bin tests\fixtures\private-symbol-gui-parity.wang --mode app --backend native --no-plugins --private-symbols -o build\private-labels-app
 ~~~
 
-默认关闭，只处理符合条件的非公开本地函数，不改变公共 ABI。这不是加密，也不支持 GUI（--mode app）。该模式仅用默认自链接器，不支持构建钩子、交叉目标、VM 包、裁剪、增量缓存、构建会话或发布。仍生成基本打包信息，但不输出保留报告或符号映射。
+默认关闭，只改名符合条件的非公开本地函数。这不是加密，不改变公共 ABI 或程序启动方式。必须使用默认自链接器及 `--no-plugins`；不支持替换链接器或重定位设置、构建钩子、交叉目标、VM 包、监视构建或备用运行时、裁剪、增量编译、构建会话或发布。仍生成基本打包信息，但不输出保留报告或符号映射。
 
 用解释器和原生产物运行同一个 SIMD 示例：
 
