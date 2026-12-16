@@ -1,5 +1,5 @@
 use std::{rc::Rc, sync::Arc};
-use wang_core::{driver::build_sources, BufferHost, CheckedProject, Span, Value, Vm};
+use wang_core::{driver::build_sources, BufferHost, CheckedProject, Value, Vm};
 
 const LIVE: &str = r#"
 hot var frame = Arena.Begin();
@@ -89,7 +89,14 @@ fn busy_live_frame_is_retryable_but_ended_or_wrong_scalar_slot_is_not() {
         let _held = frame.borrow_mut();
         reject(&mut vm, checked(LIVE), &old, "hot state is busy");
     }
-    vm.call_function(0, "expire", vec![], Span::default()).unwrap();
+    vm.load(checked(LIVE), true).unwrap();
+    assert_eq!(vm.reload_count, 1);
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "41\n");
+
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(old.clone(), false).unwrap();
+    vm.run_function(0, "expire", vec![]).unwrap();
     reject(&mut vm, checked(LIVE), &old, "original frame already ended");
 
     let broken = checked(&LIVE.replace("41 as int64", "\"not an int\""));
