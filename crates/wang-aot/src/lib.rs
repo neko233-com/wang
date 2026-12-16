@@ -3861,6 +3861,76 @@ impl<'a> AotCompiler<'a> {
         Ok(self.coerce_sig_arg(builder, value, expected))
     }
 
+    /// The ordinary checker has already rechecked this method instance in
+    /// our original project. Verify semantic types before relying on common
+    /// CLIF carriers (e.g. I64 can carry both a class and an integer).
+    fn checked_ordered_scalar_method(
+        &self,
+        site: &Expr,
+        key: &str,
+        receiver: &Expr,
+        args: &[Expr],
+        sig: &Signature,
+    ) -> Result<bool, String> {
+        const INCONSISTENT: &str = "AOT inconsistent checked scalar method transport";
+        let Some(instance) = self.program.functions.get(key) else { return Ok(false) };
+        let Some(origin) = &instance.generic_instance else { return Ok(false) };
+        if !wang_core::checker::is_scalar_instance_name(&instance.name) {
+            return Ok(false); // Inferred readonly generic-class getter.
+        }
+        let template = self.program.functions.get(&origin.template).ok_or(INCONSISTENT)?;
+        if !template.annotations.is_empty() {
+            return Ok(false); // Established annotated specialization route.
+        }
+        let Some(Res::UserMethod { key: actual, owner }) =
+            self.program.resolutions.get(site.id as usize)
+        else { return Err(INCONSISTENT.into()); };
+        let nominal = self.program.structs.get(owner).ok_or(INCONSISTENT)?;
+        let scalar = |ty: &Type| matches!(ty,
+            Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str);
+        if actual != key || nominal.key != *owner || nominal.is_value
+            || !nominal.type_params.is_empty() || !nominal.implements.is_empty()
+            || self.expr_type(receiver.id)? != Type::Struct(owner.clone())
+            || instance.key != key || instance.key.rsplit_once("::") != Some((owner.as_str(), instance.name.as_str()))
+            || template.key != origin.template
+            || template.key.rsplit_once("::") != Some((owner.as_str(), template.name.as_str()))
+            || template.module != instance.module || !template.is_specialization_template()
+            || instance.is_pub || instance.is_async || instance.is_extern || instance.body.is_none()
+            || !instance.type_params.is_empty() || !instance.annotations.is_empty()
+            || !instance.take_params.is_empty() || !instance.mutable_params.is_empty()
+            || !(1..=2).contains(&origin.concrete_types.len())
+            || origin.concrete_types.len() != template.type_params.len()
+            || !origin.concrete_types.iter().all(scalar)
+            || instance.params.len() != args.len() || template.params.len() != args.len()
+        {
+            return Err(INCONSISTENT.into());
+        }
+        let matches_slot = |written: &Type, concrete: &Type| {
+            scalar(concrete) && match written {
+                Type::GenericSlot { declaration, ordinal } => declaration == &template.key
+                    && origin.concrete_types.get(*ordinal) == Some(concrete),
+                _ => written == concrete,
+            }
+        };
+        // The destination context may erase the expression type. The exact
+        // result ABI comes from the originating template and concrete callee.
+        if !matches_slot(&template.ret, &instance.ret)
+            || *sig != signature_for(instance, self)?
+        {
+            return Err(INCONSISTENT.into());
+        }
+        for (((written_name, written), (bound_name, concrete)), arg) in
+            template.params.iter().zip(&instance.params).zip(args)
+        {
+            if written_name != bound_name || !matches_slot(written, concrete)
+                || self.expr_type(arg.id)? != *concrete
+            {
+                return Err(INCONSISTENT.into());
+            }
+        }
+        Ok(true)
+    }
+
     fn emit_direct_call(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -4323,12 +4393,24 @@ impl<'a> AotCompiler<'a> {
                     .get(key)
                     .cloned()
                     .ok_or_else(|| format!("AOT method `{}` was not compiled", key))?;
+                let exact = self.checked_ordered_scalar_method(call_expr, key, base, args, &sig)?;
                 let receiver = self.expr(builder, state, base)?;
+                if exact && builder.func.dfg.value_type(receiver) != sig.params[0].value_type {
+                    return Err("AOT invalid concrete scalar method receiver register".into());
+                }
                 let mut values = Vec::with_capacity(args.len() + 1);
                 values.push(receiver);
                 for (i, arg) in args.iter().enumerate() {
                     let expected = sig.params.get(i + 1).map(|p| p.value_type).unwrap_or(types::I64);
-                    values.push(self.emit_call_operand(builder, state, arg, expected)?);
+                    if exact {
+                        let value = self.expr(builder, state, arg)?;
+                        if builder.func.dfg.value_type(value) != expected {
+                            return Err("AOT invalid concrete scalar method operand register".into());
+                        }
+                        values.push(value);
+                    } else {
+                        values.push(self.emit_call_operand(builder, state, arg, expected)?);
+                    }
                 }
                 if sig.params.len() != values.len() {
                     return Err(format!("AOT method arity mismatch for `{}`", key));
@@ -8911,6 +8993,72 @@ mod tests {
             assert!(symbol_for(&method.key).starts_with("wang_specialized_"));
         }
         assert!(compiler.compile().is_ok());
+    }
+
+    #[test]
+    fn ordinary_ordered_scalar_methods_emit_nominal_receivers_and_exact_slot_carriers() {
+        use cranelift_object::object::{self, Object, ObjectSymbol, SymbolScope};
+
+        let build = in_memory_build(r#"
+            class First {
+                choose: bool;
+                fn Pick<T,U>(fallback:U, value:T) -> T {
+                    if (self.choose) { return value; }
+                    return value;
+                }
+            }
+            class Second {
+                choose: bool;
+                fn Pick<T,U>(fallback:U, value:T) -> T { return value; }
+            }
+            fn make_first() -> First { return new First { choose:true }; }
+            fn main() {
+                let next:float32 = 1.25;
+                let first = make_first();
+                let second = new Second { choose:false };
+                let score:float32 = first.Pick(false,next);
+                let reversed:bool = first.Pick(next,true);
+                let label:string = second.Pick(7,"ready");
+                Io.Println(score);
+                Io.Println(reversed);
+                Io.Println(label);
+            }
+        "#);
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let mut expected = std::collections::BTreeSet::new();
+        let mut signatures = 0;
+        for method in compiler.program.functions.values().filter(|f| f.generic_instance.is_some()) {
+            let origin = method.generic_instance.as_ref().unwrap();
+            let (params, ret) = if origin.template.ends_with("::First::Pick") {
+                if method.ret == Type::Bool {
+                    ([types::I64, types::F64, types::I8], types::I8)
+                } else {
+                    assert_eq!(method.ret, Type::Float(wang_core::types::FloatTy::F32));
+                    ([types::I64, types::I8, types::F64], types::F64)
+                }
+            } else {
+                assert!(origin.template.ends_with("::Second::Pick"));
+                assert_eq!(method.ret, Type::Str);
+                ([types::I64, types::I64, types::I64], types::I64)
+            };
+            let (id, sig) = &compiler.funcs[&method.key];
+            assert_eq!(sig.params.iter().map(|p| p.value_type).collect::<Vec<_>>(), params);
+            assert_eq!(sig.returns.len(), 1);
+            assert_eq!(sig.returns[0].value_type, ret);
+            assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
+            assert!(expected.insert(symbol_for(&method.key)));
+            signatures += 1;
+        }
+        assert_eq!(signatures, 3);
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let obj = object::File::parse(bytes.as_slice()).unwrap();
+        let found: std::collections::BTreeSet<_> = obj.symbols().filter_map(|sym| {
+            let symbol = sym.name().ok()?.trim_start_matches('_');
+            if !symbol.starts_with("wang_specialized_") { return None; }
+            assert!(sym.is_definition() && sym.scope() == SymbolScope::Compilation);
+            Some(symbol.to_owned())
+        }).collect();
+        assert_eq!(found, expected);
     }
 
     #[test]
