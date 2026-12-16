@@ -89,3 +89,70 @@ fn named_values(input: Owner) -> [memview] {
 "#;
     assert!(issues(source).is_empty());
 }
+
+const KEEP_VIEW: &str = "fn keep(view: memview) -> bool { return view.Len() > 0; }";
+
+#[test]
+fn first_and_where_do_not_export_borrowed_sequence_elements() {
+    for (kind, result, expression) in [
+        ("List<memview>", "memview", "input.First()"),
+        ("[memview]", "any", "input.First(keep)"),
+        ("ReadOnlyList<memview>", "any", "input.Where(keep)"),
+        ("List<memview>", "memview", "input.Where(keep).First()"),
+    ] {
+        let source = format!(
+            "{KEEP_VIEW}\nfn leak(input: {kind}) -> {result} {{ return {expression}; }}"
+        );
+        assert_eq!(
+            issues(&source),
+            [(E_BORROW_ESCAPE.to_owned(), expression.to_owned())],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn where_keeps_a_writable_list_shell_but_its_selected_view_read_only() {
+    // Library scope intentionally reaches every local function.
+    let source = format!(r#"
+{KEEP_VIEW}
+fn inspect(input: List<memview>) {{
+    let selected = input.Where(keep);
+    let alias = selected.First().Sub(0, 1);
+    let owned = b"x";
+    selected.Set(0, owned.View());
+    alias.Set(0, 1);
+}}
+"#);
+    assert_eq!(issues(&source), [(E_BORROW_WRITE.to_owned(), "alias".to_owned())]);
+}
+
+#[test]
+fn sequence_scalar_copies_and_user_first_where_keep_existing_behavior() {
+    let source = r#"
+fn positive(value: int32) -> bool { return value > 0; }
+fn scalar(input: List<int32>) -> any { return input.First(); }
+fn scalar_filter(input: [int32]) -> [int32] {
+    let items = input.Where(positive);
+    items.Set(0, 9);
+    return items;
+}
+class Owner {
+    fn First() -> memview {
+        let owned = b"a";
+        return owned.View();
+    }
+    fn Where() -> [memview] {
+        let owned = b"b";
+        return [owned.View()];
+    }
+}
+fn owned(input: Owner) -> [memview] {
+    let first = input.First();
+    first.Set(0, 7);
+    let selected = input.Where();
+    return selected;
+}
+"#;
+    assert!(issues(source).is_empty());
+}
