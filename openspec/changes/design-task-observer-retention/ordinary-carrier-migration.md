@@ -49,3 +49,46 @@ Explicit resumable admission keeps its prior indexed path. Existing
 ordinary cancellation/peer-alias fixtures cover registration and retirement
 without changing the numeric registry. No new executable or data sample
 is needed; actual regression is pending.
+
+## Separate planned typed scheduling contract (not implemented)
+
+The current checked IR types are CheckedTypedLaunch and CheckedTypedAwait:
+they bind source site, owner entry, exact worker and one Int32 capture and
+result. The VM Grant checks the exact CheckedProject and admits a private
+RootThread observer for an adjacent launch/await; the root observes that
+ticket synchronously. Standalone typed Win64 probes are also restricted.
+These are evidence for a bounded scalar route and not a public generic
+task, resumable typed scheduler, or interchange ABI.
+
+The future common checked site descriptor binds one live program generation
+to the caller, launch site, exact worker and capture/result layouts. Retain
+the generation through physical retirement. Await independently binds this
+launch authority, its typed observer and exact continuation shape. Refuse
+unknown, obsolete or mismatched descriptors rather than entering Boolean
+Join, a numeric slot lookup, or an alternate backend.
+
+Evaluate each capture once in source order. Before admission the caller
+offer owns staged captures and supplies their precise rollback; accepting
+the offer transfers those captures to one scheduler-owned activation and
+returns a distinct typed observer. A rejected offer retires the staging
+once, leaves no visible observer/worker, and does not execute the target.
+Await atomically either observes a ready terminal or parks a registered
+continuation, returning the worker to the pool. Cancellation and completion
+compete through that same one-shot registration; a ready fast path cannot
+bypass observer identity or ownership.
+
+Publish a typed Completed value, Failed descriptor or Cancelled tag once,
+after activation/capture cleanup and required descendant drain. Only the
+matching completed observer can consume the checked result; never expose
+partial data or reinterpret a Boolean status as payload. Also retire pending
+and ready handoffs without disturbing siblings. Physical worker/registration
+retirement is a separate obligation from logical terminal status.
+
+Both VM and default AOT need the same checked descriptor + transfer plan
+before extending the route. First prove a small exact scalar launch with a
+real non-adjacent parked await (or a deterministic ready race), plus refusal,
+failure, cancellation and stale/mismatched identity while observing cleanup.
+Do not expose a C/.NET Task ABI, promise aggregate layouts, admit hot-reload
+handoff or change existing registry reclamation along the way. VM typed
+continuation scheduling, native default admission, and cross-backend custody
+evidence are all outstanding. No implementation or execution is claimed.
