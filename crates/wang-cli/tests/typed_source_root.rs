@@ -1,5 +1,5 @@
-// Archive and default plugin builds must refuse the exact source accepted by
-// the sealed Win64 one-shot entry, rather than admitting an old bool Task.
+// Win64 one-shot typed roots run from source or a sealed cold server
+// archive. The ordinary plugin build still cannot erase the typed result.
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
 use std::{
@@ -25,10 +25,14 @@ fn main() {
 struct Scratch(PathBuf);
 
 impl Scratch {
+    fn empty(label: &str) -> Self {
+        Self(support::exclusive_temp_dir(label))
+    }
+
     fn new(label: &str) -> Self {
-        let path = support::exclusive_temp_dir(label);
-        fs::write(path.join("entry.wang"), SOURCE).unwrap();
-        Self(path)
+        let scratch = Self::empty(label);
+        fs::write(scratch.0.join("entry.wang"), SOURCE).unwrap();
+        scratch
     }
 }
 
@@ -51,43 +55,78 @@ fn wang(dir: &Path, args: &[&str]) -> Output {
     fixture_process::run(&mut command)
 }
 
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 #[test]
-fn exact_int32_typed_root_runs_on_source_and_refuses_archive_and_plugin_build() {
+fn exact_int32_typed_root_runs_from_source_and_cold_server_archive() {
     let input = Scratch::new("typed-source-root");
-    let source = wang(&input.0, &["run", "entry.wang"]);
+    let source_path = input.0.join("entry.wang");
+    fs::write(
+        input.0.join("wang.toml"),
+        "[package]\nname='typed-cold-fixture'\nversion='0.1.0'\nentry='entry.wang'\n",
+    ).unwrap();
+    let source = wang(&input.0, &["run", "."]);
     assert_eq!(source.status.code(), Some(0), "{source:?}");
     assert_eq!(source.stdout, b"-2147483648\n", "{source:?}");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    for (label, args) in [
-        (
-            "archive",
-            &["build-lib", "entry.wang", "-o", "refused.wanglib"][..],
-        ),
-        (
-            "plugin",
-            &["build", "entry.wang", "-o", "refused-bin"][..],
-        ),
-    ] {
-        let input = Scratch::new(label);
-        let refused = wang(&input.0, args);
-        assert_eq!(refused.status.code(), Some(1), "{label}: {refused:?}");
-        assert!(refused.stdout.is_empty(), "{label}: {refused:?}");
-        let stderr = std::str::from_utf8(&refused.stderr).unwrap();
-        assert!(stderr.contains("E_TYPED_TASK_EXECUTOR"), "{label}: {stderr}");
-        assert!(
-            stderr.contains("typed tasks require the checked one-shot source VM"),
-            "{label}: {stderr}"
-        );
-        let mut entries: Vec<_> = fs::read_dir(&input.0)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        entries.sort_unstable();
-        // Only the input and process helper captures may exist. In
-        // particular no output dir, archive, PE, object or pack sidecar.
-        assert_eq!(entries, ["entry.wang", "fixture.stderr", "fixture.stdout"], "{label}");
-    }
+    let packed = wang(&input.0, &["build-lib", ".", "--target", "server", "-o", "app.wanglib"]);
+    assert_eq!(packed.status.code(), Some(0), "{packed:?}");
+    let bundle = input.0.join("app.wanglib");
+    let bytes = fs::read(&bundle).unwrap();
+    let body = bytes.strip_prefix(b"WANGLIB\x02").expect("typed cold server framing");
+    let header: serde_json::Value = serde_json::from_slice(body).unwrap();
+    assert_eq!(header["format"], "wanglib/2");
+    assert_eq!(header["abi"], 2);
+    assert_eq!(header["target"], "server");
+    assert_eq!(header["entry"], "entry.wang");
+    assert_eq!(header["files"].as_array().unwrap().len(), 1);
+    assert_eq!(header["required"], serde_json::json!(["Io", "Task"]));
+    assert_eq!(header["links"], serde_json::json!([]));
+
+    let installed = Scratch::empty("typed-archive-installed");
+    assert!(entries(&installed.0).is_empty());
+    let installed_bundle = installed.0.join("app.wanglib");
+    fs::rename(&bundle, &installed_bundle).unwrap();
+    // Delete only the fixture's original loose source; leave the packing
+    // manifest/sidecar where they were, never beside the installed archive.
+    fs::remove_file(&source_path).unwrap();
+    assert_eq!(fs::symlink_metadata(&source_path).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(entries(&installed.0), ["app.wanglib"]);
+
+    let human = wang(&installed.0, &["run", "app.wanglib"]);
+    assert_eq!(human.status.code(), Some(0), "{human:?}");
+    assert_eq!(human.stdout, b"-2147483648\n", "{human:?}");
+    assert_eq!(human.stderr,
+        b"[wanglib] installed typed-cold-fixture v0.1.0 (1 module(s), entry entry.wang)\n",
+        "{human:?}");
+
+    let json = wang(&installed.0, &["run", "app.wanglib", "--error-format", "json"]);
+    assert_eq!(json.status.code(), Some(0), "{json:?}");
+    assert_eq!(json.stdout, b"-2147483648\n", "{json:?}");
+    assert!(json.stderr.is_empty(), "JSONL success must not emit a banner: {json:?}");
+    assert_eq!(fs::read(installed_bundle).unwrap(), bytes, "cold runs changed the archive");
+    assert_eq!(entries(&installed.0), ["app.wanglib", "fixture.stderr", "fixture.stdout"]);
+}
+
+#[test]
+fn exact_int32_typed_root_still_refuses_default_plugin_build() {
+    let input = Scratch::new("typed-source-plugin-refused");
+    let refused = wang(&input.0, &["build", "entry.wang", "-o", "refused-bin"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    let stderr = std::str::from_utf8(&refused.stderr).unwrap();
+    assert!(stderr.contains("E_TYPED_TASK_EXECUTOR"), "{stderr}");
+    assert!(stderr.contains("typed tasks require the checked one-shot source VM"), "{stderr}");
+    // Only the input and process helper captures, no output dir/artifact.
+    assert_eq!(entries(&input.0), ["entry.wang", "fixture.stderr", "fixture.stdout"]);
 }
 
 #[test]
