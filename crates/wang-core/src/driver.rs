@@ -10,6 +10,13 @@ use crate::parser;
 use crate::source::{Diagnostic, SourceFile};
 
 mod native_source;
+#[cfg(all(feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod native_deadline_fixture;
+#[cfg(all(feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[doc(hidden)]
+pub use native_deadline_fixture::{
+    build_freestanding_win64_deadline_fixture, FreestandingWin64DeadlineFixture, Win64DeadlineFixtureSites,
+};
 #[cfg(test)]
 mod typed_cold_tests;
 mod source_watch;
