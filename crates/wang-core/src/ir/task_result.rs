@@ -268,6 +268,7 @@ impl<'p> CheckedRootTasks<'p> {
     // Pure source rebind; the real VM separately proves root eligibility and
     // takes the scheduler owner. No source or backend capability is minted.
     pub(crate) fn ordinary(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
+        Self::check_root(project, main)?;
         if project.typed_helper_key().is_some() {
             return Some(Self::Helper(CheckedTypedHelperCall::checked(project)?));
         }
@@ -285,16 +286,20 @@ impl<'p> CheckedRootTasks<'p> {
     pub(crate) fn deadline(project: &'p CheckedProject, main: &'p FnDef)
         -> Option<CheckedTypedHandoff<'p>>
     {
+        Self::check_root(project, main)?;
         let Self::Single(site) = Self::main_pairs(project, main)? else { return None; };
         site.launch().deadline_proof(project)?;
         Some(site)
     }
 
+    fn check_root(project: &CheckedProject, main: &FnDef) -> Option<()> {
+        (project.globals.is_empty()
+            && project.main_key().as_deref() == Some(main.key.as_str())
+            && std::ptr::eq(project.functions.get(&main.key)?, main)).then_some(())
+    }
+
     fn main_pairs(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
-        if !project.globals.is_empty() || project.typed_helper_key().is_some()
-            || project.main_key().as_deref() != Some(main.key.as_str())
-            || !std::ptr::eq(project.functions.get(&main.key)?, main)
-        { return None; }
+        if project.typed_helper_key().is_some() { return None; }
         let serial = project.uses_serial_typed_pair();
         let body = executable_body(project, main).ok()??;
         let (mut pending, mut first, mut next) = (None, None, None);

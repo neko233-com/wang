@@ -410,6 +410,10 @@ mod tests {
         let main = &project.functions[&project.main_key().unwrap()];
         assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
             Some(crate::ir::CheckedRootTasks::Helper(call)) if std::ptr::eq(call.helper, proof.helper)));
+        // A same-key FnDef clone shares the body cache but is not the
+        // original table entry. Another real function is not main either.
+        assert!(crate::ir::CheckedRootTasks::ordinary(&project, &main.clone()).is_none());
+        assert!(crate::ir::CheckedRootTasks::ordinary(&project, proof.helper).is_none());
         for lower in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped,
             ExecutorProfile::ColdTypedRoot, ExecutorProfile::FreestandingWin64Typed]
         {
