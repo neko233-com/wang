@@ -73,3 +73,33 @@ fn unreachable_loop_suffix_still_typechecks() {
         );
     }
 }
+
+#[test]
+fn first_iteration_return_proof_preserves_nested_effects_and_reachable_loop_suffixes() {
+    for body in [
+        "while (true) { { return 7; } } return later.n;",
+        "for i in 0..1 { if (flag) { return 7; } else { return 8; } } return later.n;",
+        "while (true) { if (true) { return 7; } else { break; } } return later.n;",
+        "for i in 0..1 { var x: int32 = 6; if (flag) { x += 1; } return x; } return later.n;",
+    ] {
+        let program = check(&fixture(body)).unwrap_or_else(|errors| panic!("{body}: {errors:?}"));
+        let mut vm = Vm::new(BufferHost::new());
+        vm.load(program, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0, "{body}");
+        assert_eq!(vm.host().take_out(), "7\n", "{body}");
+    }
+
+    for body in [
+        "while (true) { if (flag) { return 7; } else { break; } } return later.n;",
+        "for i in 0..1 { if (flag) { continue; } return 7; } return later.n;",
+        "for i in 0..0 { { return 7; } } return later.n;",
+        "while (true) { if (guard()) { return 7; } else { return 8; } } return 0;",
+        "for i in 0..1 { let x = later.n; { return x; } } return 7;",
+    ] {
+        let text = fixture(body);
+        let errors = check(&text).expect_err(body);
+        let [issue] = errors.as_slice() else { panic!("{body}: {errors:?}") };
+        assert_eq!(issue.code.as_deref(), Some("E_GLOBAL_INIT_ORDER"), "{body}: {issue:?}");
+        assert!(issue.message.contains("later"), "{body}: {issue:?}");
+    }
+}
