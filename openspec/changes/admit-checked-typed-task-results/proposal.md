@@ -1,9 +1,9 @@
 ## Why
 
-A nominal `Task` currently publishes status only. Direct async value calls evaluate synchronously; detached or status-only launches cannot erase the declared result. The private signed 32-bit completion cell does not yet provide a checked launch, scheduler execution, or typed wait.
+A nominal `Task` publishes status only. Direct async calls can return a value synchronously, but detached or status-only launches cannot erase that declared result. The fixed-width terminal cell now provides the foundation for checked scheduling and typed observation.
 
 ## What Changes
 
-- Keep `Task` and Boolean `Join` unchanged. Reserve contextual `let pending: Task<int32> = Task.Launch(worker, input);` followed by `await pending` as the first typed case of the existing task syntax.
-- Enable this source only with the shared checked launch/await, real owned scheduler delivery, and an execution-domain gate in one integration. Do not enable a checker-only dialect.
-- First admitted consumer: fresh Win64 MSVC one-shot VM source root, with a direct checked scalar leaf and an owned bounded wait. Archive, hot/watch, embed, worker wait and native/AOT admission remain refused until independently implemented.
+- Keep legacy `Task` and Boolean `Join` unchanged. Admit one explicit `Task<int32>` launch binding and one `await` result binding through the existing syntax.
+- Limit the first implementation to Windows x64 MSVC, one fresh source CLI VM, a global-free direct `main`, and one checked finite worker. No other task producers mix into this root.
+- Refuse typed tasks for archive, native/AOT, embed, watch/hot and untagged project entry before execution. General `Task<T>`, continuations that await from workers, and native/cold typed transport are not part of this change.
