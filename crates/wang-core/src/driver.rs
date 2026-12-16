@@ -95,7 +95,18 @@ pub fn build_fresh_cli_source(
     project: &Project, profile: Option<&str>,
 ) -> Result<FreshCliSource, Vec<Diagnostic>> {
     project.validate_profile(profile).map_err(|message| vec![Diagnostic::error_plain(message)])?;
-    let build = build_project(project, profile)?;
+    // Keep typed source closed until the isolated scheduler/VM lane is
+    // integrated. No other caller of check_loaded selects this profile.
+    const TYPED_SOURCE_EXECUTOR_READY: bool = false;
+    let executor = if TYPED_SOURCE_EXECUTOR_READY
+        && cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+    {
+        checker::ExecutorProfile::FreshSourceTyped
+    } else {
+        checker::ExecutorProfile::Ordinary
+    };
+    let loaded = loader::load(project, profile)?;
+    let build = check_loaded_with_executor(project, profile, loaded, executor)?;
     Ok(FreshCliSource { program: build.program, allowed_modules: build.allowed_modules })
 }
 
@@ -147,10 +158,21 @@ pub fn build_script(
 pub(crate) fn check_loaded(
     project: &Project,
     profile: Option<&str>,
+    loaded: loader::LoadedProject,
+) -> Result<Build, Vec<Diagnostic>> {
+    check_loaded_with_executor(project, profile, loaded, checker::ExecutorProfile::Ordinary)
+}
+
+fn check_loaded_with_executor(
+    project: &Project,
+    profile: Option<&str>,
     mut loaded: loader::LoadedProject,
+    executor: checker::ExecutorProfile,
 ) -> Result<Build, Vec<Diagnostic>> {
     let policy = BuildPolicy::for_project(project, profile);
-    let program = checker::check(std::mem::take(&mut loaded.modules), loaded.entry, policy.allowed.as_ref())?;
+    let program = checker::check_with_executor_profile(
+        std::mem::take(&mut loaded.modules), loaded.entry, policy.allowed.as_ref(), None, executor,
+    )?;
     Ok(build_from_loaded(project, loaded, Arc::new(program), policy))
 }
 

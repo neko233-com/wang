@@ -70,6 +70,12 @@ mod channel_transfer;
 pub use channel_transfer::{ChannelTransferCall, ChannelTransferOp, ChannelTransferResult, ChannelTransferWord};
 mod task_deadline;
 pub use task_deadline::{task_delay_ms, DeadlineFailure, MAX_TASK_DELAY_MS};
+mod task_result;
+pub use task_result::{CheckedTypedAwait, CheckedTypedLaunch, TypedTaskKind};
+pub(crate) use task_result::{
+    launch_operands as typed_task_launch_operands, leaf as typed_task_leaf,
+    signature as typed_task_signature,
+};
 mod task_await;
 pub use task_await::{TaskJoinForm, TaskJoinOperand};
 mod text;
@@ -723,6 +729,8 @@ impl Compute {
                 Code::Constant(*bits as i64)
             }
             ExprKind::Unary { op, .. } => Code::Unary(*op),
+            ExprKind::Await(inner)
+                if matches!(types.get(inner.id as usize), Some(Type::TaskResult(_))) => return None,
             ExprKind::Await(inner) => TaskJoinForm::classify(inner, types, resolutions)
                 .map_or(Code::AwaitSync, Code::AwaitTaskJoin),
             ExprKind::Cast { expr, .. } if integer.is_some()

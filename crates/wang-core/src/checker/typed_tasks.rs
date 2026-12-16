@@ -1,0 +1,177 @@
+//! Direct typed task binding admission for the scoped one-shot program.
+use super::*;
+use crate::ir::{CheckedTypedAwait, CheckedTypedLaunch, TypedTaskKind};
+
+#[derive(Default)]
+pub(super) struct Sites {
+    pub(super) launch: Option<CheckedTypedLaunch>,
+    pub(super) wait: Option<CheckedTypedAwait>,
+    pub(super) in_entry: bool,
+    span: Span,
+}
+
+fn task_annotation(tr: &TypeRef) -> Option<&[TypeRef]> {
+    match &tr.kind {
+        TypeRefKind::Named { module: None, name, args } if name == "Task" && !args.is_empty() =>
+            Some(args.as_slice()),
+        _ => None,
+    }
+}
+
+impl Checker {
+    pub(super) fn check_typed_task_binding(
+        &mut self, name: &str, mutable: bool, annotation: Option<&TypeRef>, init: &Expr, span: Span,
+    ) -> bool {
+        if let Some(args) = annotation.and_then(task_annotation) {
+            self.check_typed_launch(name, mutable, args, init, span);
+            return true;
+        }
+        let ExprKind::Await(operand) = &init.kind else { return false };
+        let ExprKind::Ident(task) = &operand.kind else { return false };
+        if !self.lookup_local(task).is_some_and(|local| matches!(&local.ty, Type::TaskResult(_))) {
+            return false;
+        }
+        let module = self.current_module;
+        if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable || self.typed_tasks.wait.is_some() {
+            self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
+                "typed task await requires one immutable result binding in direct main");
+            return true;
+        }
+        let Some(site) = self.typed_tasks.launch.as_ref() else {
+            self.error_code(module, span, "E_TYPED_TASK_CONTEXT", "missing checked typed task binding");
+            return true;
+        };
+        let (kind, owner_entry, launch) = (site.result, site.owner_entry.clone(), site.site);
+        let want = kind.value_type();
+        if annotation.is_some_and(|ty| self.resolve_type(ty, module) != want) {
+            self.error_code(module, span, "E_TYPED_TASK_TYPE", "typed task result must be int32");
+            return true;
+        }
+        self.set_type(operand.id, kind.task_type());
+        self.set_type(init.id, want.clone());
+        self.typed_tasks.wait = Some(CheckedTypedAwait {
+            site: init.id, owner_entry, launch, task_use: operand.id, result: kind,
+        });
+        self.declare(name, want, false, span);
+        true
+    }
+
+    fn check_typed_launch(&mut self, name: &str, mutable: bool, args: &[TypeRef], init: &Expr, span: Span) {
+        let module = self.current_module;
+        if self.profile != ExecutorProfile::FreshSourceTyped {
+            self.error_code(module, span, "E_TYPED_TASK_EXECUTOR", "typed tasks require the checked one-shot source VM");
+            return;
+        }
+        if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable || self.typed_tasks.launch.is_some() {
+            self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
+                "typed task launch requires one immutable direct main binding");
+            return;
+        }
+        let kind = TypedTaskKind::Int32;
+        if !matches!(args, [arg] if matches!(&arg.kind,
+            TypeRefKind::Named { module: None, name, args } if name == "int32" && args.is_empty()))
+        {
+            self.error_code(module, span, "E_TYPED_TASK_TYPE", "only Task<int32> is admitted");
+            return;
+        }
+        let Some((target, capture)) = crate::ir::typed_task_launch_operands(init) else {
+            self.error_code(module, init.span, "E_TYPED_TASK_LAUNCH", "expected direct Task.Launch(worker, capture)");
+            return;
+        };
+        let ExprKind::Ident(worker) = &target.kind else {
+            self.error_code(module, target.span, "E_TYPED_TASK_LAUNCH", "expected a named async worker");
+            return;
+        };
+        let key = format!("m{module}::{worker}");
+        if self.is_local("Task") || self.lookup_global(module, "Task").is_some()
+            || self.modules[module].aliases.contains_key("Task")
+            || self.is_local(worker) || self.lookup_global(module, worker).is_some()
+            || !self.functions.get(&key).is_some_and(|f| crate::ir::typed_task_signature(f, kind))
+        {
+            self.error_code(module, target.span, "E_TYPED_TASK_LAUNCH",
+                "expected an unshadowed direct async worker with one int32 parameter and int32 return");
+            return;
+        }
+        if !self.check_builtin_module("Task", init.span) { return; }
+        let want = kind.value_type();
+        // Check the argument once with its nominal scalar context. The
+        // result plan never accepts a Value::Any or wider runtime carrier.
+        if self.check_expr(capture, Some(&want)) != want { return; }
+        self.set_type(target.id, Type::Fn(vec![want.clone()], Box::new(want)));
+        self.set_res(target.id, Res::FnRef { module, name: worker.clone() });
+        self.set_type(init.id, kind.task_type());
+        self.declare(name, kind.task_type(), false, span);
+
+        self.typed_tasks.span = target.span;
+        self.typed_tasks.launch = Some(CheckedTypedLaunch {
+            site: init.id, owner_entry: format!("m{module}::main"), worker: key,
+            capture: capture.id, result: kind,
+        });
+    }
+
+    pub(super) fn prove_typed_task_sites(&self, project: &CheckedProject) -> Vec<Diagnostic> {
+        let Some(launch) = &self.typed_tasks.launch else { return Vec::new() };
+        let (code, reason) = if self.typed_tasks.wait.is_none() {
+            ("E_TYPED_TASK_CONTEXT", "a typed task requires one direct main await binding")
+        } else if !project.functions.get(&launch.worker)
+            .is_some_and(|worker| crate::ir::typed_task_leaf(project, worker, launch.result))
+        {
+            ("E_TYPED_TASK_LEAF", "typed worker must return its int32 parameter, optionally after Assert(false)")
+        } else {
+            return Vec::new();
+        };
+        vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span, code, reason)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WORKER: &str = "async fn echo(n: int32) -> int32 { return n; }\n";
+    const MAIN: &str = r#"fn main() {
+        let pending: Task<int32> = Task.Launch(echo, -2147483648);
+        let result: int32 = await pending;
+        Io.Println(result);
+    }"#;
+
+    fn checked(text: String, profile: ExecutorProfile) -> Result<CheckedProject, Vec<Diagnostic>> {
+        let source = SourceFile::new(PathBuf::from("main.wang"), text);
+        let (ast, errors) = crate::parser::parse_file(source.clone());
+        assert!(errors.is_empty(), "{errors:?}");
+        check_with_executor_profile(vec![ModuleUnit {
+            id: 0, path: "main.wang".into(), source, ast, aliases: HashMap::new(),
+            source_file_aliases: HashSet::new(), package_root: PathBuf::from("."), is_dep: false,
+        }], 0, None, None, profile)
+    }
+
+    #[test]
+    fn exact_context_binds_launch_and_await_but_default_refuses() {
+        let text = format!("{WORKER}{MAIN}");
+        let errors = checked(text.clone(), ExecutorProfile::Ordinary).unwrap_err();
+        assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_TYPED_TASK_EXECUTOR")));
+        let project = checked(text, ExecutorProfile::FreshSourceTyped).unwrap();
+        let body = project.functions[&project.main_key().unwrap()].body.as_ref().unwrap();
+        let [Stmt::Let { init: launch, .. }, Stmt::Let { init: wait, .. }, _] = body.stmts.as_slice()
+            else { panic!("fixture sites changed") };
+        let launch = project.typed_task_launch(launch).unwrap();
+        let wait = project.typed_task_await(wait).unwrap();
+        assert_eq!(launch.worker, "m0::echo");
+        assert_eq!(launch.site, wait.launch);
+        assert_eq!(launch.result, wait.result);
+        assert_ne!(launch.capture, wait.task_use);
+    }
+
+    #[test]
+    fn escape_duplicate_and_unqualified_workers_are_refused() {
+        for (worker, main, code) in [
+            (WORKER, MAIN.replace("Io.Println(result);", "Task.Join(pending);"), "E_TYPED_TASK_CONTEXT"),
+            (WORKER, MAIN.replace("Io.Println(result);", "let again = await pending;"), "E_TYPED_TASK_CONTEXT"),
+            (WORKER, MAIN.replace("Task<int32>", "Task<bool>"), "E_TYPED_TASK_TYPE"),
+            ("async fn echo(n:int32)->int32 { Io.Println(n); return n; }\n", MAIN.to_owned(), "E_TYPED_TASK_LEAF"),
+        ] {
+            let errors = checked(format!("{worker}{main}"), ExecutorProfile::FreshSourceTyped).unwrap_err();
+            assert!(errors.iter().any(|d| d.code.as_deref() == Some(code)), "{errors:?}");
+        }
+    }
+}

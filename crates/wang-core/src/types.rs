@@ -542,6 +542,8 @@ pub enum Type {
     ArenaRef(Box<Type>),
     /// Kotlin-style structured concurrency handle.
     Task,
+    /// Nominal checked task with a result, never the legacy status handle.
+    TaskResult(Box<Type>),
     /// Cooperative cancellation token.
     Cancellation,
     /// Raw FFI pointer (`ptr`). Only valid inside an `extern` DLL binding;
@@ -774,6 +776,7 @@ impl Type {
             MemView => "memview".into(),
             Arena => "arena".into(),
             Task => "task".into(),
+            TaskResult(t) => unary("task-result", t),
             Cancellation => "cancellation".into(),
             Ptr => "ptr".into(),
             Any => "any".into(),
@@ -834,6 +837,7 @@ impl fmt::Display for Type {
             Type::Arena => write!(f, "arena"),
             Type::ArenaRef(inner) => write!(f, "arenaref<{}>", inner),
             Type::Task => write!(f, "Task"),
+            Type::TaskResult(result) => write!(f, "Task<{result}>"),
             Type::Cancellation => write!(f, "Cancellation"),
             Type::Struct(key) => write!(f, "{}", key.rsplit("::").next().unwrap_or(key)),
             Type::Enum(key) | Type::PayloadEnum(key) => write!(f, "enum {}", key.rsplit("::").next().unwrap_or(key)),
