@@ -121,6 +121,7 @@ pub(crate) fn check_explicit_parameters(
             tcp_send_windows: &mut *tcp_send_windows,
             reported: HashSet::new(),
             reserved: HashSet::new(),
+            in_loop: false,
             window_param: window_writer.then(|| def.params[0].0.as_str()),
         }
         .block(body, initial, None);
@@ -139,6 +140,7 @@ struct Proof<'a> {
     // Expressions cannot bind locals; a name here denotes one lexical binding
     // throughout the current operand list, including nested calls.
     reserved: HashSet<String>,
+    in_loop: bool,
     window_param: Option<&'a str>,
 }
 
@@ -335,10 +337,18 @@ impl Proof<'_> {
                 self.expression(&store.rhs, &mut state);
                 match store.destination() {
                     Place::Local(name) if matches!(store.value_plan(), StoreValue::Set(_)) => {
+                        // Do not carry a loop's Begin site across iterations
+                        // as if it identified one runtime frame.
+                        let arena = if self.in_loop || state.binding(name).is_some_and(|b| b.mutable_formal) {
+                            arena::Origin::default()
+                        } else {
+                            arena::assigned_weak_copy(self.project, &state, &store.rhs, &store.ty)
+                        };
                         if let Some(binding) = state.binding_mut(name) {
                             *binding = Binding {
                                 take_eligible: self.fresh(&store.rhs),
                                 fresh_bytes: self.fresh_bytes(&store.rhs),
+                                arena,
                                 ..Binding::default()
                             };
                         }
@@ -415,6 +425,7 @@ impl Proof<'_> {
         index: Option<&str>,
         entry: State,
     ) -> Edges {
+        let previously_in_loop = std::mem::replace(&mut self.in_loop, true);
         let mut head = entry.clone();
         loop {
             let mut tested = head.clone();
@@ -429,6 +440,7 @@ impl Proof<'_> {
             if next == head {
                 let mut exit = Some(tested);
                 join_edge(&mut exit, flow.breaks);
+                self.in_loop = previously_in_loop;
                 return Edges {
                     next: exit,
                     ..Edges::default()

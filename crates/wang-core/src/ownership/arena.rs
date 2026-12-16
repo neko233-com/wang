@@ -78,10 +78,27 @@ pub(super) fn binding(project: &CheckedProject, state: &State, init: &Expr) -> O
             typed_at: Some(init.id),
             ..direct_owner(state, receiver)
         },
-        // No propagation via heap stores or reassignments: a repeated Begin
-        // site may produce another frame.
+        // No provenance from an opaque operation or heap store.
         _ => Origin::default(),
     }
+}
+
+/// A resolved same-type local weak copy can carry its existing frame fact.
+/// This creates no origin for calls, erased values or owner assignments.
+pub(super) fn assigned_weak_copy(
+    project: &CheckedProject,
+    state: &State,
+    rhs: &Expr,
+    destination: &Type,
+) -> Origin {
+    if !matches!(destination, Type::ArenaRef(_))
+        || !matches!(rhs.kind, ExprKind::Ident(_))
+        || project.types.get(rhs.id as usize) != Some(destination)
+    {
+        return Origin::default();
+    }
+    let origin = binding(project, state, rhs);
+    if origin.frame.is_some() { origin } else { Origin::default() }
 }
 
 fn witnessed_type<'a>(project: &'a CheckedProject, origin: Origin) -> Option<&'a Type> {
