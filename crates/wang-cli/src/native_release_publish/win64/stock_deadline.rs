@@ -22,8 +22,9 @@ struct Original {
 
 impl Original {
     fn write_new(path: &Path, bytes: &[u8], volume: u32) -> io::Result<Self> {
-        // Exclude subsequent write handles. The caller-owned staged directory
-        // must remain movable as in the ordinary fresh-generation protocol.
+        // Exclude subsequent write handles while authenticating the file.
+        // Windows can forbid parent rename even with shared-delete files;
+        // none of these child handles will survive the commit boundary.
         let mut file = File::options().read(true).write(true).create_new(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
@@ -40,22 +41,36 @@ impl Original {
         let at = File::options().read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
-        if checked_file_id(&at)? != self.id || checked_file_id(&self.file)? != self.id
-            || self.file.metadata()?.len() != bytes.len() as u64
-        {
-            return Err(io::Error::other("generation file identity or length changed"));
+        if checked_file_id(&at)? != self.id || checked_file_id(&self.file)? != self.id {
+            return Err(io::Error::other("staged generation file identity changed"));
         }
-        self.file.seek(SeekFrom::Start(0))?;
-        let mut chunk = [0u8; 16 * 1024];
-        for expected in bytes.chunks(chunk.len()) {
-            let actual = &mut chunk[..expected.len()];
-            self.file.read_exact(actual)?;
-            if &*actual != expected {
-                return Err(io::Error::other("staged generation bytes differ from exact proof"));
-            }
-        }
-        Ok(())
+        verify_contents(&mut self.file, bytes)
     }
+}
+
+fn verify_contents(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    if file.metadata()?.len() != bytes.len() as u64 {
+        return Err(io::Error::other("checked generation file length changed"));
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut chunk = [0u8; 16 * 1024];
+    for expected in bytes.chunks(chunk.len()) {
+        let actual = &mut chunk[..expected.len()];
+        file.read_exact(actual)?;
+        if &*actual != expected {
+            return Err(io::Error::other("generation bytes differ from exact proof"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_published(path: &Path, id: FileId, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::options().read(true).share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    if checked_file_id(&file)? != id {
+        return Err(io::Error::other("published generation file identity changed"));
+    }
+    verify_contents(&mut file, bytes)
 }
 
 fn sha(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
@@ -110,6 +125,11 @@ pub(super) fn publish(path: &Path, leaf: &Path) -> Result<(), String> {
         for (proof, (name, bytes)) in originals.iter_mut().zip(files) {
             proof.check(name, bytes).map_err(|e| explain("deadline stage readback", e))?;
         }
+        // Preserve the exact witnesses, not open child handles. The existing
+        // caller-owned stage/root directory handles and complete-file check
+        // remain authoritative over the single same-volume no-replace commit.
+        let ids: Vec<_> = originals.iter().map(|proof| proof.id).collect();
+        drop(originals);
         stage.commit(&root, &output).map_err(|e| explain("E_NATIVE_PUBLISH_COMMIT", e))?;
         committed = true;
 
@@ -120,9 +140,9 @@ pub(super) fn publish(path: &Path, leaf: &Path) -> Result<(), String> {
         if destination.id != stage.directory.id {
             return Err("E_NATIVE_PUBLISH_PROOF: generation directory identity differs after commit".into());
         }
-        for (proof, (old, bytes)) in originals.iter_mut().zip(files) {
+        for (id, (old, bytes)) in ids.into_iter().zip(files) {
             let name = old.file_name().ok_or("missing authenticated release file name")?;
-            proof.check(&output.join(name), bytes).map_err(|e| explain("E_NATIVE_PUBLISH_PROOF", e))?;
+            verify_published(&output.join(name), id, bytes).map_err(|e| explain("E_NATIVE_PUBLISH_PROOF", e))?;
         }
         Ok(())
     })();
