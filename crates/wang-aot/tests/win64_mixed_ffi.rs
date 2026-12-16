@@ -106,7 +106,7 @@ fn held_dll(path: &Path, want: &str) -> (File, String) {
     assert_eq!(sha, want.to_ascii_lowercase());
     let dll = PeFile64::parse(&*bytes).unwrap();
     let flags = dll.nt_headers().file_header.characteristics.get(LittleEndian);
-    assert_ne!(flags & object::pe::IMAGE_FILE_DLL, 0);
+    assert!(flags.contains(object::pe::IMAGE_FILE_DLL));
     assert_eq!(dll.architecture(), Architecture::X86_64);
     assert_eq!(physical_end(&dll), Some(bytes.len() as u64));
     let text = dll.section_by_name(".text").unwrap();
