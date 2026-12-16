@@ -1,0 +1,9 @@
+# W185: Explicit Win64 resource-pack command
+
+The ordinary Windows x64 MSVC CLI exposes the opt-in [resource-pack command](resource-pack.md). Source and store are explicit, disjoint directories; an update requires the exact V2 prior receipt digest. Existing build commands and defaults do not change.
+
+Foshan ran two focused Core cases once in parallel. The 2 TiB case used logical offsets and a one-byte fake destination, not an allocated or sparse large file. A separate run of the normal wang executable exercised help, a first pack, an incremental pack in a later process, bad prior digest, and bad plan path. The update reused the original 11-byte peer shard with the same file identity and digest even after its source was removed. The pack reread and verified those 11 retained bytes. It added 6 bytes of shard, 488 bytes of catalog and 329 bytes of receipt. The resulting store was 1,656 bytes; including inputs, the entire fixture was 2,132 bytes. The 329-byte logical staging measure is not a physical disk high-water mark.
+
+Each CLI process reached its expected exit with both output streams closed; exact fixture and working-directory cleanup was checked. The controller itself exited 1 after cleanup while writing a summary with a stale field name. Its original terminal and physical ledger records were preserved and independently reconciled without rerunning. The measured W185 code is tree dce8defc12eb573030d17125908234f112359d82; the already verified W184 checker changes were merged separately and did not overlap the W185 files.
+
+This closes the scoped Win64 command check only. It does not qualify real multi-TB throughput, whole-project cardinality, crash durability, code protection, other platforms, or overall D08. No GitHub Actions or full regression was used. Total estimate: 79.30%; foundational contracts: 7/25.
