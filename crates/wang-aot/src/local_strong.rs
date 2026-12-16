@@ -59,7 +59,7 @@ fn scalar(t: &Type) -> bool {
     matches!(t, Type::Bool | Type::Int(_) | Type::LitInt(_))
 }
 
-fn spawns(source: &SourceBlock) -> bool {
+pub(super) fn spawns(source: &SourceBlock) -> bool {
     source.stmts.iter().any(|s| match s {
         Stmt::Spawn { .. } => true,
         Stmt::If { then_block, else_block, .. } => {
