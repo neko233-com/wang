@@ -13,6 +13,7 @@ use crate::project_shards::{
 use std::{io::{self, Read, Seek, SeekFrom}, marker::PhantomData, path::{Path, PathBuf}};
 
 mod session;
+pub(super) mod stream;
 pub use session::{LocalResourceReadKind, LocalResourceReadSession, LocalResourceSessionRange};
 
 /// Largest single returned range. Verification I/O is separately budgeted.

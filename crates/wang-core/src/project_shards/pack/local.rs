@@ -19,6 +19,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
 };
 
+pub use read::stream::LocalResourceAssetStream;
+
 const WRITER: &str = "writer.lock";
 const SHARDS: &str = "shards";
 const CATALOG: &str = "catalog";
