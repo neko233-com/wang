@@ -80,3 +80,52 @@ fn interface_preserves_imports_exact_any_and_readonly_ordinary_calls() {
         fn main() { let h = new Holder { value: 4 }; let x: int32 = h.get(); }
     "#).expect("direct generic enclosing class is unrelated to interface dispatch");
 }
+
+#[test]
+fn interface_implements_resolves_public_edges_and_deduplicates_nominal_keys() {
+    let main = r#"
+        import "peer.wang" as left;
+        import "peer.wang" as alias;
+        import "other.wang" as right;
+        class Local implements LocalReader, left.Reader, right.Reader {
+            fn sample() -> int32 { return 7; }
+        }
+        // Intentionally forward-declared and private in this module.
+        interface LocalReader { fn sample() -> int32; }
+        fn main() {
+            let local: LocalReader = new Local {};
+            let peer: left.Reader = new Local {};
+            let other: right.Reader = new Local {};
+            Assert(local.sample() == peer.sample() && peer.sample() == other.sample());
+        }
+    "#;
+    let check_imports = |entry: &str| build_sources("main.wang", &[
+        ("main.wang".into(), entry.into()),
+        ("peer.wang".into(), "pub interface Reader { fn sample() -> int32; } interface Hidden { fn sample() -> int32; }".into()),
+        ("other.wang".into(), "pub interface Reader { fn sample() -> int32; }".into()),
+    ]);
+    let good = check_imports(main).expect("three distinct exact interface identities");
+    assert_eq!(good.structs.values().find(|class| class.name == "Local").unwrap().implements.len(), 3);
+    for (edges, code) in [
+        ("LocalReader, left.Reader, alias.Reader", "E_INTERFACE_IMPL_DUPLICATE"),
+        ("LocalReader, LocalReader, right.Reader", "E_INTERFACE_IMPL_DUPLICATE"),
+    ] {
+        let bad = main.replace("LocalReader, left.Reader, right.Reader", edges)
+            .replace("let other: right.Reader = new Local {};", "let other: LocalReader = new Local {};");
+        let errors = check_imports(&bad).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code.as_deref(), Some(code), "{errors:?}");
+    }
+    for (target, message) in [
+        ("left.Hidden", "interface `left.Hidden` is private"),
+        ("left.Missing", "implements unknown interface `left.Missing`"),
+        ("missing.Reader", "unknown module alias `missing`"),
+    ] {
+        let entry = format!(r#"import "peer.wang" as left;
+            class Rejected implements {target} {{ fn sample() -> int32 {{ return 7; }} }}
+            fn main() {{}}"#);
+        let errors = check_imports(&entry).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].message.contains(message), "{errors:?}");
+    }
+}

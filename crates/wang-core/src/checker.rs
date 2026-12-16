@@ -1485,11 +1485,7 @@ impl Checker {
             }
             fields.push((field.name.clone(), ty, field.annotations.clone()));
         }
-        let implements = decl
-            .implements
-            .iter()
-            .filter_map(|name| self.named_type_key(module, name))
-            .collect();
+        let implements = self.resolve_implemented_interfaces(module, &decl);
         self.structs.insert(
             key.clone(),
             StructDef {
@@ -1499,7 +1495,7 @@ impl Checker {
                 is_value: decl.is_value,
                 type_params: decl.type_params.clone(),
                 generic_instance: None,
-                implements,
+                implements: implements.clone(),
                 fields,
                 readonly_fields,
                 annotations: decl.annotations.clone(),
@@ -1511,39 +1507,43 @@ impl Checker {
             self.register_method(module, &decl.name, method);
         }
         self.generic_params.clear();
-        for interface_name in &decl.implements {
-            self.verify_implements(module, &decl, interface_name);
+        for interface in &implements {
+            self.verify_implements(module, &decl, interface);
         }
     }
 
-    fn verify_implements(&mut self, module: usize, decl: &StructDecl, interface_name: &str) {
+    fn resolve_implemented_interfaces(&mut self, module: usize, decl: &StructDecl) -> Vec<String> {
+        let mut keys = Vec::with_capacity(decl.implements.len());
+        for name in &decl.implements {
+            let Some(key) = self.named_type_key(module, name) else {
+                let (alias, _) = Self::split_qualified(name).expect("only missing aliases fail to resolve");
+                self.error(module, decl.span, format!("unknown module alias `{alias}`"));
+                continue;
+            };
+            let Some(interface) = self.interfaces.get(&key) else {
+                self.error(module, decl.span,
+                    format!("class `{}` implements unknown interface `{name}`", decl.name));
+                continue;
+            };
+            if interface.module != module && !interface.is_pub {
+                self.error_code(module, decl.span, "E_INTERFACE_IMPL_PRIVATE",
+                    format!("interface `{name}` is private"));
+                continue;
+            }
+            if keys.contains(&key) {
+                self.error_code(module, decl.span, "E_INTERFACE_IMPL_DUPLICATE",
+                    format!("class `{}` implements interface `{name}` more than once", decl.name));
+                continue;
+            }
+            keys.push(key);
+        }
+        keys
+    }
+
+    fn verify_implements(&mut self, module: usize, decl: &StructDecl, key: &str) {
         let class = &decl.name;
         let span = decl.span;
-        let target = if let Some((alias, name)) = Self::split_qualified(interface_name) {
-            match self.modules[module].aliases.get(alias) {
-                Some(target) => format!("m{}::{}", target, name),
-                None => {
-                    self.error(module, span, format!("unknown module alias `{}`", alias));
-                    return;
-                }
-            }
-        } else {
-            format!("m{}::{}", module, interface_name)
-        };
-        let interface = match self.interfaces.get(&target) {
-            Some(interface) => interface.clone(),
-            None => {
-                self.error(
-                    module,
-                    span,
-                    format!(
-                        "class `{}` implements unknown interface `{}`",
-                        class, interface_name
-                    ),
-                );
-                return;
-            }
-        };
+        let interface = self.interfaces[key].clone();
         for required in &interface.methods {
             let key = format!("m{}::{}::{}", module, class, required.name);
             let actual = match self.functions.get(&key) {

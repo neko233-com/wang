@@ -31,6 +31,8 @@ fn describe(shape: Shape) -> string {
 - Interface methods are declarations only; a body is rejected.
 - `implements` accepts one or more comma-separated interface names, including
   `module.Interface` for cross-module contracts.
+  Cross-module targets must be public, and an exact interface can appear
+  only once even when two import aliases refer to its declaring module.
 - Every declared method must have a concrete synchronous Wang implementation
   on the class. Resolved parameters (in order, including modes) and result
   types must match exactly; parameter names need not match. `any` matches
