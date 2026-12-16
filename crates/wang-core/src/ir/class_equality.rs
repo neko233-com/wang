@@ -7,7 +7,7 @@ use crate::value::{values_equal, Value};
 use std::rc::Rc;
 
 pub const CLASS_EQUALITY_ERROR: &str =
-    "E_NATIVE_CLASS_EQUALITY: Win64 class equality requires the same concrete class, at most eight int32/bool fields and initialized constructors or immutable local aliases";
+    "E_NATIVE_CLASS_EQUALITY: Win64 class equality requires the same concrete class, at most eight int32/bool/regular enum fields and initialized constructors or immutable local aliases";
 pub const CLASS_EQUALITY_WRITE_ERROR: &str =
     "E_NATIVE_CLASS_EQUALITY: Win64 class equality cannot prove scalar slots in a program with an unchecked reflective field write";
 const MAX_FIELDS: usize = 8;
@@ -16,12 +16,14 @@ const MAX_FIELDS: usize = 8;
 pub enum ClassEqualityField {
     Int32,
     Bool,
+    EnumI64,
 }
 
 fn field_kind(ty: &Type) -> Option<ClassEqualityField> {
     match ty {
         Type::Int(IntTy::I32) => Some(ClassEqualityField::Int32),
         Type::Bool => Some(ClassEqualityField::Bool),
+        Type::Enum(_) => Some(ClassEqualityField::EnumI64),
         _ => None,
     }
 }
@@ -34,6 +36,15 @@ fn supports(def: &StructDef) -> bool {
         && def.fields.iter().enumerate().all(|(i, (name, ty, _))| {
             field_kind(ty).is_some() && !def.fields[..i].iter().any(|(other, _, _)| other == name)
         })
+}
+
+fn regular_enums_match(project: &CheckedProject, def: &StructDef) -> bool {
+    def.fields.iter().all(|(_, ty, _)| match ty {
+        Type::Enum(key) => project.enums.get(key).is_some_and(|decl| {
+            decl.key == *key && decl.variants.iter().all(|variant| variant.case_signature.is_none())
+        }),
+        _ => true,
+    })
 }
 
 /// Only the explicit constructor which the checker resolved, with every
@@ -75,7 +86,8 @@ impl<'a> ClassEqualityPlan<'a> {
             return false;
         };
         project.structs.get(key).is_some_and(|def| {
-            checked_class_constructor(def, expr, &project.types, &project.resolutions)
+            regular_enums_match(project, def)
+                && checked_class_constructor(def, expr, &project.types, &project.resolutions)
         })
     }
 
@@ -119,8 +131,9 @@ impl<'a> ClassEqualityPlan<'a> {
         if project.class_equality_unchecked_write {
             return Err(CLASS_EQUALITY_WRITE_ERROR);
         }
-        let def = project.structs.get(key).filter(|def| def.key == key && supports(def))
-            .ok_or(CLASS_EQUALITY_ERROR)?;
+        let def = project.structs.get(key).filter(|def| {
+            def.key == key && supports(def) && regular_enums_match(project, def)
+        }).ok_or(CLASS_EQUALITY_ERROR)?;
         let constructor = |expr: &Expr| {
             if checked_class_constructor(def, expr, &project.types, &project.resolutions) {
                 return Some(expr.id);
@@ -171,7 +184,7 @@ impl<'a> ClassEqualityPlan<'a> {
             let mut equal = true;
             for (_, name, kind) in self.fields() {
                 equal &= match (kind, a.get(name)?, b.get(name)?) {
-                    (ClassEqualityField::Int32, Value::Int(a), Value::Int(b)) => a == b,
+                    (ClassEqualityField::Int32 | ClassEqualityField::EnumI64, Value::Int(a), Value::Int(b)) => a == b,
                     (ClassEqualityField::Bool, Value::Bool(a), Value::Bool(b)) => a == b,
                     _ => return None,
                 };

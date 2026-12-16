@@ -21,6 +21,41 @@ fn native_class_equality_compiles_checked_slots() {
 }
 
 #[test]
+fn native_class_equality_accepts_regular_enum_fields_in_proved_constructors() {
+    let source = include_str!("../../../tests/fixtures/class-equality-regular-enum.wang");
+    let object = win64_class_object(source).unwrap();
+    let coff = object::File::parse(object.as_slice()).unwrap();
+    assert!(coff.symbols().any(|s| s.is_undefined() && s.name().ok() == Some("wang_obj_get")));
+}
+
+#[test]
+fn native_regular_enum_equality_preserves_provenance_and_reflection_denials() {
+    let indirect = r#"
+        enum State { Ready = 4294967297 }
+        class Ticket { state: State; }
+        fn compare(a: Ticket, b: Ticket) { AssertEq(a, b); }
+        fn main() {
+            compare(new Ticket { state: State.Ready }, new Ticket { state: State.Ready });
+        }
+    "#;
+    assert_eq!(win64_class_object(indirect).unwrap_err(), CLASS_EQUALITY_ERROR);
+
+    let unproved_write = r#"
+        enum State { Ready = 4294967297 }
+        class Ticket { state: State; }
+        fn main() {
+            let a = new Ticket { state: State.Ready };
+            let b = new Ticket { state: State.Ready };
+            let erased: any = a;
+            AssertEq(a, b);
+            Reflect.FieldSet(erased, "state", 17);
+        }
+    "#;
+    assert_eq!(win64_class_object(unproved_write).unwrap_err(),
+        wang_core::ir::CLASS_EQUALITY_WRITE_ERROR);
+}
+
+#[test]
 fn native_class_equality_rejects_unproved_layout_or_origin() {
     // Every input is legal Wang. A parser/checker failure or a generated
     // object is not the native refusal being asserted. No program executes.

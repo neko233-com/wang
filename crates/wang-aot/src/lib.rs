@@ -5939,6 +5939,10 @@ impl<'a> AotCompiler<'a> {
                     self.value_from_slot(builder, left, &Type::Bool),
                     self.value_from_slot(builder, right, &Type::Bool),
                 ),
+                // The shared plan has proved a regular enum from this class's
+                // exact nominal declaration. Discriminants occupy the whole
+                // signed I64 slot, including values whose low 32 bits agree.
+                ClassEqualityField::EnumI64 => (left, right),
             };
             let same = builder.ins().icmp(IntCC::Equal, left, right);
             equal = builder.ins().band(equal, same);
