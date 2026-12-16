@@ -28,6 +28,7 @@ mod archive_interface;
 mod inspect;
 mod native_build_session;
 mod native_release_publish;
+mod private_symbol_build;
 mod native_test;
 mod package_graph;
 mod run_diagnostics;
@@ -167,6 +168,11 @@ enum Command {
         /// Compile without the hot-plugin host for maximum AOT performance.
         #[arg(long)]
         no_plugins: bool,
+        /// Opt in to private local COFF labels (standalone Win64 MSVC console/server with --no-plugins only).
+        #[arg(long, requires = "no_plugins", conflicts_with_all = [
+            "runtime", "vm", "target", "fast_compile", "incremental", "session", "publish_new", "prune"
+        ])]
+        private_symbols: bool,
         /// Cross-compile for a target triple (for example x86_64-unknown-linux-gnu).
         #[arg(long)]
         target: Option<String>,
@@ -483,6 +489,8 @@ fn main() {
             Ok(())
         })(),
         Command::Format { path, check } => cmd_format(&path, check),
+        Command::BuildBin { path, out, mode, backend, profile, private_symbols: true, .. } =>
+            private_symbol_build::run(&path, out.as_deref(), &mode, backend.as_deref(), profile.as_deref()),
         Command::BuildBin {
             path,
             out,
@@ -490,6 +498,7 @@ fn main() {
             runtime,
             vm,
             no_plugins,
+            private_symbols: false,
             target,
             backend,
             fast_compile,

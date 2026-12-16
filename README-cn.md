@@ -501,6 +501,14 @@ Cranelift 原生 AOT 二进制与显式 VM 打包：
 .\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --backend vm
 ```
 
+在本机 Windows x64 MSVC 上，普通独立控制台／服务器构建可显式启用私有 COFF 符号改名：
+
+~~~powershell
+.\target\debug\wang.exe build-bin tests\fixtures\private-symbol-public-parity.wang --no-plugins --private-symbols -o build\private-labels
+~~~
+
+默认关闭，只处理符合条件的非公开本地函数，不改变公共 ABI。这不是加密，也不支持 GUI（--mode app）。该模式仅用默认自链接器，不支持构建钩子、交叉目标、VM 包、裁剪、增量缓存、构建会话或发布。仍生成基本打包信息，但不输出保留报告或符号映射。
+
 用解释器和原生产物运行同一个 SIMD 示例：
 
 ```powershell
