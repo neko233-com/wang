@@ -6,6 +6,8 @@
 
 ## 0. 总进度与验收口径
 
+**W141 · Foshan / Windows x64：** [局部验收记录](docs/windows-w141-validation.md)：私有 VM 先真实退役后交付，分别实测独立 Win64 运行时、栈对象及作者 COFF 角色。5 项定向 Rust 通过；不链接生产角色 PE，公开路径不变。
+
 **W140 · Foshan / Windows x64：** [局部验收记录](docs/windows-w140-validation.md)：冷初始化未知同步调用的就绪边界，Win64 REL32 超范围拒绝。8 项 Rust、1 项严格规范及真实 VM／ABI2／独立 Win64 PE 通过；完整契约仍 7/25。
 
 **W139 · Foshan / Windows x64：** [局部验收记录](docs/windows-w139-validation.md)：真实受检 Wang 源码生成的两个独立 Win64 PE，正常 int32 和动态越界失败均符合预期。2 项定向 Rust 通过；仍是私有非默认路线，不等同公开任务或完整验收。
