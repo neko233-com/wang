@@ -677,10 +677,10 @@ fn cmd_run(
 ) -> Result<(), String> {
     if path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
         if !watch && error_format == "json" {
-            run_diagnostics::run_archive(path, args);
+            run_diagnostics::run_archive(path, args, module_profile);
             return Ok(());
         }
-        return cmd_run_lib(path, watch, args);
+        return cmd_run_lib(path, watch, args, module_profile);
     }
     if !watch && error_format == "json" {
         run_diagnostics::run_source(path, args, module_profile);
@@ -821,31 +821,27 @@ fn cmd_run(
     run_vm_once(&mut vm, true)
 }
 
-fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String> {
-    use wang_core::wanglib::{ArchiveWatch, LibPackage, ObservedArchive};
-
-    enum Initial {
-        Watched(ObservedArchive),
-        Once(LibPackage),
+fn cmd_run_lib(
+    path: &Path, watch: bool, args: Vec<String>, module_profile: Option<&str>,
+) -> Result<(), String> {
+    use wang_core::wanglib::{ArchiveWatch, open_fresh_cli_archive};
+    if !watch {
+        let packet = open_fresh_cli_archive(path, module_profile)?;
+        eprintln!("{}", packet.banner());
+        return finish_fresh_vm_once(
+            Vm::<StdHost>::run_opened_cli_archive(packet, args),
+            |diags| render_diagnostics(&diags),
+        );
     }
-
-    let (initial, observer) = if watch {
-        let (archive, observer) = ArchiveWatch::open_observed(path)?;
-        (Initial::Watched(archive), Some(observer))
-    } else {
-        (Initial::Once(wang_core::wanglib::open(path)?), None)
-    };
-    let first = match &initial {
-        Initial::Watched(archive) => archive.package(),
-        Initial::Once(package) => package,
-    };
-    if watch && first.program.uses_channel_pair_select() {
+    let (archive, observer) = ArchiveWatch::open_observed(path)?;
+    let first = archive.package();
+    if first.program.uses_channel_pair_select() {
         return Err("Channel.Select does not support hot reload (--watch)".into());
     }
-    if watch && first.program.uses_deadline_tasks() {
+    if first.program.uses_deadline_tasks() {
         return Err("Task.AfterMs does not support hot reload (--watch)".into());
     }
-    if watch && first.program.uses_resumable_tasks() {
+    if first.program.uses_resumable_tasks() {
         return Err("Task.LaunchResumable does not support hot reload (--watch)".into());
     }
     eprintln!(
@@ -855,19 +851,11 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
         first.program.modules.len(),
         first.entry
     );
-    let archive = match initial {
-        Initial::Once(package) => {
-            return finish_fresh_vm_once(
-                Vm::<StdHost>::run_fresh_cli_archive(package, args),
-                |diags| render_diagnostics(&diags),
-            );
-        }
-        Initial::Watched(archive) => archive,
-    };
     let mut vm = Vm::new(StdHost::with_args(args));
     vm.load_cli_observed_archive(archive)
         .map_err(|diags| render_diagnostics(&diags))?;
-    if let Some(mut observer) = observer {
+    {
+        let mut observer = observer;
         let slot = vm.reload_slot();
         let lib_path = path.to_path_buf();
         let trace_stats = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
@@ -952,7 +940,16 @@ fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str, provenance: bool
     if provenance {
         return wang_core::wanglib::provenance::pack(&project, out, target.tag()).map(|_| ());
     }
-    with_lifecycle(&project, || cmd_build_lib_inner(path, out, target, None))
+    with_lifecycle(&project, || {
+        if target == wang_core::wanglib::ArchiveTarget::Server {
+            // A pre-build hook may have changed the project manifest.
+            let active = Project::discover(path)?;
+            return wang_core::wanglib::pack_cli_server(&active, out, |name, version, count, entry| {
+                pack_metadata(name, version, count, entry, "lib", "wanglib-server", None)
+            }).map(|_| ());
+        }
+        cmd_build_lib_inner(path, out, target, None)
+    })
 }
 
 fn cmd_build_lib_inner(
@@ -1849,16 +1846,24 @@ fn pack_manifest(
     target: &str,
     retention: Option<serde_json::Value>,
 ) -> Result<Vec<u8>, String> {
+    pack_metadata(&build.name, &build.package_version, build.program.modules.len(),
+        build.program.entry, mode, target, retention)
+}
+
+fn pack_metadata(
+    name: &str, version: &str, count: usize, entry: usize,
+    mode: &str, target: &str, retention: Option<serde_json::Value>,
+) -> Result<Vec<u8>, String> {
     let mut doc = serde_json::json!({
         "format": "wang-pack/1",
-        "package": build.name,
-        "package_version": build.package_version,
+        "package": name,
+        "package_version": version,
         "compiler_version": env!("CARGO_PKG_VERSION"),
         "mode": mode,
         "target": target,
         // The checked graph includes embedded sources; watched files also include configuration.
-        "source_files": build.program.modules.len(),
-        "entry_module": build.program.entry,
+        "source_files": count,
+        "entry_module": entry,
     });
     if let Some(report) = retention {
         doc["retention"] = report;

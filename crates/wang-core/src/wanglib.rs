@@ -11,6 +11,9 @@ use crate::checker::CheckedProject;
 use crate::driver::{build_sources_with_links, Build};
 use crate::manifest::ModulePolicy;
 
+mod cold;
+pub use cold::{open_fresh_cli_archive, pack_cli_server, FreshCliArchive};
+pub(crate) use cold::Opened;
 pub mod inspection;
 pub mod provenance;
 pub mod reproduce;
@@ -545,12 +548,43 @@ mod publication_tests {
 
     impl Drop for Case {
         fn drop(&mut self) {
-            for name in ["artifact.wanglib", "artifact.wanglib.tmp", "artifact.pack.json"] {
+            for name in ["artifact.wanglib", "artifact.wanglib.tmp", "artifact.pack.json", "main.wang"] {
                 let _ = fs::remove_file(self.0.join(name));
             }
             let _ = fs::remove_dir(self.0.join("artifact.wanglib"));
             let _ = fs::remove_dir(&self.0);
         }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn typed_cold_publish_and_one_shot_hold_the_checked_program() {
+        let case = Case::new();
+        let entry = case.0.join("main.wang");
+        let out = case.0.join("artifact.wanglib");
+        let typed = r#"
+async fn echo(n: int32) -> int32 { return n; }
+fn main() {
+    let pending: Task<int32> = Task.Launch(echo, 41);
+    let result: int32 = await pending;
+    Assert(result == 41);
+}
+"#;
+        fs::write(&entry, typed).unwrap();
+        let project = crate::manifest::Project::discover(&entry).unwrap();
+        let pack = || pack_cli_server(&project, Some(&out), |_, _, _, _| Ok(b"{}".to_vec())).unwrap();
+        pack();
+        let bytes = fs::read(&out).unwrap();
+        assert!(bytes.starts_with(b"WANGLIB\x02"));
+        assert!(open(&out).is_err());
+        assert!(ArchiveWatch::open_observed(&out).is_err());
+        assert!(open_fresh_cli_archive(&out, Some("default")).is_err());
+        let packet = open_fresh_cli_archive(&out, None).unwrap();
+        fs::write(&entry, "fn main() { Assert(false); }").unwrap();
+        pack();
+        assert!(fs::read(&out).unwrap().starts_with(MAGIC));
+        assert!(open(&out).is_ok());
+        assert_eq!(crate::Vm::<crate::host::StdHost>::run_opened_cli_archive(packet, vec![]).unwrap(), 0);
     }
 
     #[test]

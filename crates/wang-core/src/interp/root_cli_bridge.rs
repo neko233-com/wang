@@ -50,6 +50,50 @@ impl Vm<StdHost> {
         Self::run_fresh_cli_input(FreshCliInput::Archive(package), args)
     }
 
+    /// Accept only the packet sealed by the one-shot file opener. A
+    /// caller-assembled LibPackage always takes the ordinary path instead.
+    #[doc(hidden)]
+    pub fn run_opened_cli_archive(
+        packet: crate::wanglib::FreshCliArchive, args: Vec<String>,
+    ) -> Result<i32, FreshCliFailure> {
+        use crate::wanglib::Opened;
+        match packet.into_opened() {
+            Opened::Legacy(package) => Self::run_fresh_cli_archive(package, args),
+            Opened::Cold(root) => {
+                let (program, allowed) = root.into_parts();
+                Self::run_typed_root(program, Some(allowed), args)
+            }
+        }
+    }
+
+    pub(crate) fn eligible_cold_root(program: &Arc<CheckedProject>) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { super::typed_task::Grant::root(program).is_some() }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = program; false }
+    }
+
+    fn run_typed_root(
+        project: Arc<CheckedProject>, allowed: Option<BTreeSet<String>>, args: Vec<String>,
+    ) -> Result<i32, FreshCliFailure> {
+        let denied = || FreshCliFailure::Load(vec![Diagnostic::error_code(
+            None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+            "typed task requires an eligible fresh main",
+        )]);
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
+            let mut vm = Vm::new(StdHost::with_args(args));
+            vm.set_allowed_modules(allowed.as_ref());
+            vm.typed_task = Some(grant);
+            vm.load(project.clone(), false).map_err(FreshCliFailure::Load)?;
+            let root = (FreshCli { vm, project: &project }).arm().map_err(|_| denied())?;
+            root.invoke().finish(ROOT_ERROR_GRACE)
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = (project, allowed, args); Err(denied()) }
+    }
+
     fn run_fresh_cli_input(input: FreshCliInput, args: Vec<String>) -> Result<i32, FreshCliFailure> {
         // Select policy before load or any effect; never treat archive output
         // as the source route just because its reconstructed AST is the same.
@@ -58,17 +102,7 @@ impl Vm<StdHost> {
                 let (project, allowed) = source.into_parts();
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 if project.uses_typed_tasks() {
-                    let denied = || FreshCliFailure::Load(vec![Diagnostic::error_code(
-                        None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
-                        "typed task requires an eligible fresh source main",
-                    )]);
-                    let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
-                    let mut vm = Vm::new(StdHost::with_args(args));
-                    vm.set_allowed_modules(allowed.as_ref());
-                    vm.typed_task = Some(grant);
-                    vm.load(project.clone(), false).map_err(FreshCliFailure::Load)?;
-                    let root = (FreshCli { vm, project: &project }).arm().map_err(|_| denied())?;
-                    return root.invoke().finish(ROOT_ERROR_GRACE);
+                    return Self::run_typed_root(project, allowed, args);
                 }
                 (project, allowed)
             }
