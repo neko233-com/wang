@@ -330,3 +330,23 @@ For a nonempty checked engine, an accepted ABI2 archive installs its baked modul
 Rust hosts can use `Vm::with_random_seed(host, NonZeroU64::new(seed).unwrap())` when a replay has a recorded nonzero seed. This sets the exact starting state for the current VM's shared `Random.Int`, `Random.Float` and `Math.Random` stream (xorshift64 shifts 13, 7, 17). The default constructor keeps its existing seed policy. `Random.Int(min, max)` still returns `min` without consuming a draw when `max <= min`.
 
 The seed does not control host clock values, timers, worker VM random streams, native AOT, external I/O or scheduling. `Time.NowMs` continues to use the host clock. A failed preserving VM load restores the original stream even if its initializer drew from it; successful preserving loads continue from the current state, including any draws made by successful initializers.
+
+### Bounded scalar frame replay
+
+Rust hosts can pass a stream of explicit inputs to
+`wang_core::interp::deterministic_replay::replay_scalar_frames`. Select a
+checked, ordinary `@Deterministic` function with signature
+`fn step(state: int32, time: int32, random: int32) -> int32`. Each frame
+supplies the two input values and the expected next state; only the previous
+matching scalar state is carried to the next frame. The caller declares a
+prefix of at most 10,000 frames. The first differing result includes a
+zero-based frame index, expected value and actual value. Traps carry the
+source diagnostic and index. Neither a rejected function nor an oversized
+prefix consumes input; divergence, trap and successful completion never pull
+extra rows.
+
+This executes verified, acyclic scalar registers directly, not an ordinary
+Wang entry point. Calls, loops, project initializers, clocks, random draws
+and host operations are not allowed in the replay boundary. This does not
+provide general game-state replay, scheduler or I/O replay, rollback, or
+native AOT support.

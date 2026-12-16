@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+pub mod deterministic_replay;
 mod register;
 mod packed_local;
 mod hot_arenas;
