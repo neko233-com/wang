@@ -1,0 +1,7 @@
+# W199: Explicit local partition-index enrollment
+
+The opt-in Windows x64 CLI `wang resource-partition-index` takes a bounded plan, its independent digest and an explicit namespace. It checks only the declared child receipts, persisted catalog roots and asset bounds. It then adds the exact content-addressed `.parts` file without overwriting anything. Read-only Rust reopening takes an independent digest and opens just the index, not the writer or the children. This adds neither an active pointer nor revision publication or a new partition-read CLI.
+
+Three focused Core tests and two real normal CLI cases passed on Foshan. The physical Core test held both payloads unavailable during enrollment and held the writer and a child receipt unavailable during index reopen. It verified same-file reuse and rejection without overwriting conflicting bytes. The CLI fixture had child metadata but no pages or payloads. A valid request added only the expected 264-byte index; the uppercase digest was rejected with empty stdout and unchanged fixture identities and bytes. The entire CLI fixture was 1,520 bytes; all processes were reaped and owned scratch was removed.
+
+Measured combined source tree: 52f787ea7e2f292585bad0c7f672926627b4a255. This verifies metadata enrollment and pinned reopen, not child payload availability, crash-atomic activation, real TB throughput or cross-platform readiness. No full regression, GitHub Actions or large files. Overall estimate 79.30%; complete foundation contracts 7/25.
