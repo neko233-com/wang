@@ -1,0 +1,88 @@
+use super::*;
+use crate::project_shards::{ShardIndex, ShardSource, ShardSpan};
+use std::cell::Cell;
+
+const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+fn plan() -> String {
+    format!(r#"
+version = 1
+namespace = "studio.game"
+[[groups]]
+id = "01010101010101010101010101010101"
+[[groups.assets]]
+id = "11111111111111111111111111111111"
+source = "maps/early.bin"
+len = "2199023255552"
+sha256 = "{ZERO}"
+[[groups]]
+id = "02020202020202020202020202020202"
+[[groups.assets]]
+id = "22222222222222222222222222222222"
+source = "maps/peer.bin"
+len = "7"
+sha256 = "{ZERO}"
+"#)
+}
+
+#[test]
+fn explicit_resource_plan_validates_two_tib_virtual_extent_without_file_io() {
+    let spec = ResourcePlan::parse(plan().as_bytes(), "resources.toml").unwrap();
+    let groups = spec.borrow_groups();
+    let lengths = validate_pack(&spec.namespace, &groups, None).unwrap();
+    let boundary = 2u64 << 40;
+    assert_eq!(lengths, [boundary, 7]);
+
+    struct IndexedWitness<'a>(&'a Cell<usize>);
+    impl ShardSource for IndexedWitness<'_> {
+        fn read_exact_at(&mut self, shard: usize, offset: u64, dst: &mut [u8]) -> io::Result<()> {
+            assert_eq!((shard, offset, dst.len()), (1, 3, 1));
+            dst[0] = 42;
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+    }
+    let spans = [ShardSpan { logical_start: 0, len: lengths[0] },
+        ShardSpan { logical_start: boundary, len: lengths[1] }];
+    let index = ShardIndex::new(&spans).unwrap();
+    let calls = Cell::new(0);
+    let mut source = IndexedWitness(&calls);
+    let mut byte = [0];
+    index.read_exact_at(&mut source, boundary + 3, &mut byte).unwrap();
+    assert_eq!(byte, [42]);
+    assert_eq!(calls.get(), 1);
+    assert!(index.read_exact_at(&mut source, u64::MAX, &mut byte).is_err());
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn resource_plan_rejects_ambiguous_inputs_and_numeric_overflow() {
+    assert_eq!(exact_len("18446744073709551615").unwrap(), u64::MAX);
+    for bad in ["-1", "+1", "01", "1e9", "18446744073709551616"] {
+        assert!(exact_len(bad).is_err());
+    }
+    let baseline = plan();
+    for bad in [
+        baseline.replace("maps/peer.bin", "maps/EARLY.BIN"),
+        baseline.replace("maps/peer.bin", "maps"),
+        baseline.replace("maps/early.bin", "Resources.TOML"),
+        baseline.replace("maps/early.bin", "../early.bin"),
+        baseline.replace("maps/early.bin", "maps//early.bin"),
+        baseline.replace("maps/early.bin", "maps/./early.bin"),
+        baseline.replace("maps/early.bin", "maps/COM1.bin"),
+        baseline.replace("maps/early.bin", "maps/example:stream"),
+        baseline.replace("maps/early.bin", "C:/evil.bin"),
+        baseline.replace("maps/early.bin", "maps/."),
+        baseline.replace("2199023255552", "2305843009213693952"),
+        baseline.replace("02020202020202020202020202020202", "01010101010101010101010101010101"),
+        baseline.replace("22222222222222222222222222222222", "00000000000000000000000000000000"),
+        format!("mystery = true\n{baseline}"),
+    ] {
+        assert!(ResourcePlan::parse(bad.as_bytes(), "resources.toml").is_err(), "{bad}");
+    }
+    assert!(ResourcePlan::parse(baseline.as_bytes(), "sub/resources.toml").is_err());
+    for bad in [r"C:relative", r"C:\", r"C:\asset\..\store", r"\\server\share", r"C:\asset\\extra"] {
+        assert!(canonical_root_argument(Path::new(bad)).is_err(), "{bad}");
+    }
+    assert_eq!(canonical_root_argument(Path::new(r"C:\Fixture\Input")).unwrap(),
+        PathBuf::from(r"\\?\C:\Fixture\Input"));
+}
