@@ -2,6 +2,9 @@
 //! privileges, authority provisioning, power-loss guarantee, or VM effects.
 #![allow(dead_code)] // A real isolated Win64 host must supply the lease/store.
 
+#[cfg(test)]
+mod file_fixture;
+
 use super::{Authority, Enrollment, Record, Refusal, RECORD_BYTES};
 use sha2::{Digest, Sha256};
 
