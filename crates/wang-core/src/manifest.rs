@@ -150,7 +150,7 @@ impl Manifest {
         Ok((Self::parse(&path, &text)?, text))
     }
 
-    fn parse(path: &Path, text: &str) -> Result<Self, String> {
+    pub(crate) fn parse(path: &Path, text: &str) -> Result<Self, String> {
         toml::from_str(text).map_err(|e| format!("invalid {}: {}", path.display(), e))
     }
 
@@ -475,7 +475,12 @@ pub(crate) fn read_lock(root: &Path) -> Result<Option<(LockFile, String)>, Strin
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("cannot read dependency lock {}: {err}", path.display())),
     };
-    let lock: LockFile = toml::from_str(&text)
+    let lock = parse_lock(&path, &text)?;
+    Ok(Some((lock, text)))
+}
+
+pub(crate) fn parse_lock(path: &Path, text: &str) -> Result<LockFile, String> {
+    let lock: LockFile = toml::from_str(text)
         .map_err(|err| format!("invalid dependency lock {}: {err}", path.display()))?;
     if lock.version != LOCK_VERSION {
         return Err(format!(
@@ -483,7 +488,7 @@ pub(crate) fn read_lock(root: &Path) -> Result<Option<(LockFile, String)>, Strin
             lock.version, path.display(), LOCK_VERSION,
         ));
     }
-    Ok(Some((lock, text)))
+    Ok(lock)
 }
 
 fn git_head(repo: &Path) -> Result<String, String> {

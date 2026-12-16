@@ -58,8 +58,9 @@ impl Selections {
         dep: &Dependency,
         app: Option<&LockFile>,
         parent: Option<&LockFile>,
-    ) -> Result<PathBuf, String> {
-        self.edge(root, name, dep, app, parent, Mode::Load).map(|v| v.0)
+    ) -> Result<(PathBuf, Option<(PathBuf, String)>), String> {
+        self.edge(root, name, dep, app, parent, Mode::Load)
+            .map(|(path, _, pin)| (path, pin))
     }
 
     fn edge(
@@ -70,9 +71,9 @@ impl Selections {
         app: Option<&LockFile>,
         parent: Option<&LockFile>,
         mode: Mode,
-    ) -> Result<(PathBuf, Option<LockPackage>), String> {
+    ) -> Result<(PathBuf, Option<LockPackage>, Option<(PathBuf, String)>), String> {
         let Some(origin) = dep.git.as_deref().filter(|_| dep.path.is_none()) else {
-            return resolve_dependency(root, dep).map(|p| (p, None));
+            return resolve_dependency(root, dep).map(|p| (p, None, None));
         };
         // Select both exact keys before any access to this dependency cache.
         let project = select(app, name, origin)?;
@@ -144,6 +145,11 @@ impl Selections {
             });
             commit
         };
+        let consumed_pin = if mode == Mode::Load {
+            required.map(|pin| (location.clone(), pin.to_owned()))
+        } else {
+            None
+        };
         let first_key = self.by_key.insert(key, location).is_none();
         let row = if first_key && mode != Mode::Load {
             let commit = commit.ok_or("cannot record an unverified Git checkout")?;
@@ -156,7 +162,7 @@ impl Selections {
         } else {
             None
         };
-        Ok((path, row))
+        Ok((path, row, consumed_pin))
     }
 }
 
@@ -192,7 +198,7 @@ impl Walk<'_> {
         parent: Option<&LockFile>,
     ) -> Result<(), String> {
         for (name, dep) in &manifest.dependencies {
-            let (path, row) = self
+            let (path, row, _) = self
                 .selections
                 .edge(root, name, dep, self.app, parent, self.mode)?;
             if let Some(row) = row {

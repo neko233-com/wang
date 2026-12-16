@@ -1,5 +1,5 @@
-//! Strict read-only Git provenance for durable queries; regular resolution
-//! retains its historical cache/lock behavior.
+//! Read-only Git provenance for durable queries and pinned source inputs.
+//! Ordinary acquisition still belongs to the package resolver.
 
 use super::{graph, is_commit_id, package_cache_dir, resolve_dependency, Dependency, LockFile};
 use std::path::{Path, PathBuf};
@@ -249,9 +249,17 @@ pub(crate) fn verify_installed_input(
     consumed: Option<&[u8]>,
 ) -> Result<(), String> {
     let relative = installed_relative(root, file)?;
-    let entry = git_read(root, &["ls-tree", "--full-tree", "-z", &pin.commit, "--", &relative], true)?;
-    if entry.is_empty() && consumed.is_none() {
-        return Ok(());
+    let blob = pinned_regular_blob(root, &pin.commit, &relative)?;
+    if blob.as_deref() != consumed {
+        return Err(format!("installed input {relative} does not match its locked Git entry"));
+    }
+    Ok(())
+}
+
+fn pinned_regular_blob(root: &Path, commit: &str, relative: &str) -> Result<Option<Vec<u8>>, String> {
+    let entry = git_read(root, &["ls-tree", "--full-tree", "-z", commit, "--", relative], true)?;
+    if entry.is_empty() {
+        return Ok(None);
     }
     let invalid = || format!("installed input {relative} does not match its locked Git entry");
     let suffix = format!("\t{relative}\0");
@@ -259,9 +267,51 @@ pub(crate) fn verify_installed_input(
         .ok_or_else(&invalid)?;
     let oid = head.strip_prefix("100644 blob ").or_else(|| head.strip_prefix("100755 blob "))
         .filter(|oid| is_commit_id(oid)).ok_or_else(&invalid)?;
-    let bytes = consumed.ok_or_else(&invalid)?;
-    if git_read(root, &["cat-file", "blob", oid], true)?.as_slice() != bytes {
-        return Err(invalid());
+    git_read(root, &["cat-file", "blob", oid], true).map(Some)
+}
+
+/// Read one admitted cache input once and feed its canonical Git text to
+/// the compiler. Keep the observed disk digest separately for polls.
+pub(crate) fn read_pinned_checkout_text(
+    root: &Path,
+    commit: &str,
+    file: &Path,
+) -> Result<Option<(String, [u8; 32])>, String> {
+    use sha2::{Digest, Sha256};
+
+    let relative = installed_relative(root, file)?;
+    let expected = pinned_regular_blob(root, commit, &relative)?;
+    let present = installed_input_present(root, file)?;
+    let mismatch = || format!("pinned dependency input `{relative}` does not match its locked Git blob");
+    let Some(expected) = expected else {
+        return if present { Err(mismatch()) } else { Ok(None) };
+    };
+    if !present {
+        return Err(mismatch());
     }
-    Ok(())
+    let observed = std::fs::read(file)
+        .map_err(|err| format!("cannot read pinned dependency input `{relative}`: {err}"))?;
+    if expected != observed && !windows_checkout_rendering(&expected, &observed) {
+        return Err(mismatch());
+    }
+    let digest = Sha256::digest(&observed).into();
+    let text = String::from_utf8(expected)
+        .map_err(|_| format!("pinned dependency input `{relative}` is not valid UTF-8"))?;
+    Ok(Some((text, digest)))
+}
+
+fn windows_checkout_rendering(blob: &[u8], worktree: &[u8]) -> bool {
+    if !cfg!(windows) || blob.contains(&b'\r') {
+        return false;
+    }
+    let mut observed = worktree.iter().copied();
+    for byte in blob.iter().copied() {
+        if byte == b'\n' && observed.next() != Some(b'\r') {
+            return false;
+        }
+        if observed.next() != Some(byte) {
+            return false;
+        }
+    }
+    observed.next().is_none()
 }

@@ -27,6 +27,7 @@ struct ConfigInputs {
     // Polling evidence only. The loader still resolves and authorizes imports
     // every time; a comment edit does not invalidate a checked program.
     path_manifests: BTreeMap<PathBuf, Fingerprint>,
+    pinned_sources: HashMap<PathBuf, Fingerprint>,
     // Only path discovery can attest to root bytes. A supplied Project can
     // be synthetic or have an explicit file overriding its package entry.
     root_manifest: Option<(PathBuf, Fingerprint)>,
@@ -34,7 +35,7 @@ struct ConfigInputs {
 
 impl ConfigInputs {
     fn get(&self, path: &Path) -> Option<&Fingerprint> {
-        self.locks.get(path).or_else(|| self.path_manifests.get(path)).or_else(|| {
+        self.locks.get(path).or_else(|| self.path_manifests.get(path)).or_else(|| self.pinned_sources.get(path)).or_else(|| {
             self.root_manifest.as_ref().filter(|(key, _)| key == path).map(|(_, value)| value)
         })
     }
@@ -242,6 +243,8 @@ impl SourceWatchSession {
             }
         };
         let mut configs = ConfigInputs::default();
+        configs.pinned_sources.extend(std::mem::take(&mut loaded.pinned_watch_sources)
+            .into_iter().map(|(path, digest)| (path, Fingerprint::Bytes(digest))));
         for config in loaded.consumed_configs.take().expect("source watch records consumed inputs") {
             let lock = config.lock_digest.map_or(
                 Fingerprint::Unavailable(io::ErrorKind::NotFound), Fingerprint::Bytes,
@@ -432,10 +435,10 @@ impl SourceWatchSnapshot {
             .map(|module| (&module.source.path, &module.source.text))
             .collect();
         let content = build.watch_paths.iter().map(|path| {
-            let consumed = match sources.get(path) {
-                Some(text) => Some(Fingerprint::Bytes(Sha256::digest(text.as_bytes()).into())),
-                None => configs.and_then(|inputs| inputs.get(path)).copied(),
-            };
+            let consumed = configs.and_then(|inputs| inputs.get(path)).copied()
+                .or_else(|| sources.get(path).map(|text| {
+                    Fingerprint::Bytes(Sha256::digest(text.as_bytes()).into())
+                }));
             if let (Some(offer), Some(bytes @ Fingerprint::Bytes(_))) =
                 (consumed_bytes.as_deref_mut(), consumed)
             {
