@@ -160,7 +160,7 @@ impl OrdinaryJoinJob {
         guards.body.run_join_suffix();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if cancel.is_cancelled() {
-                return; // caller cancellation is checked even for ready delivery
+                return false; // caller cancellation is checked even for ready delivery
             }
             let qualified = matches!(delivered, ResumeJoin::Terminal(TaskOutcome::Completed));
             match Vm::<StdHost>::run_ordinary_join_suffix(
@@ -173,17 +173,23 @@ impl OrdinaryJoinJob {
                             observation.suffix_succeeded();
                         }
                     }
+                    false
                 }
                 Err(diagnostic) => {
                     if !cancel.is_cancelled() && diagnostic.code.as_deref() != Some("E_TASK_PANIC") {
                         eprintln!("[wang] coroutine `{name}` failed: {}", diagnostic.message);
                     }
+                    true
                 }
             }
         }));
-        if result.is_err() {
-            eprintln!("[wang] a coroutine panicked");
-            guards.task_guard.mark_failed();
+        match result {
+            Ok(false) => {}
+            Ok(true) => guards.task_guard.mark_failed(),
+            Err(_) => {
+                guards.task_guard.mark_failed();
+                eprintln!("[wang] a coroutine panicked");
+            }
         }
         drop((permit, program, name, cancel));
         drop(guards);

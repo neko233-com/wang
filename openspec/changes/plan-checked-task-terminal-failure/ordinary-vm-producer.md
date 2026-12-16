@@ -30,3 +30,13 @@ observer snapshot, never a scheduling or cancellation owner.
 The in-memory linked test checks pending failure until the real child
 notification, cancellation inheritance, and unchanged terminal status
 through an ordinary alias.
+
+The checked parked Join Send to closed output and empty-close Receive
+suffixes use their real diagnostic path. After the suffix has left and its
+captures are out of scope, the same producer stages WorkerFailed (or
+honors already accepted cancellation); descendants, handoff retirement and
+the original diagnostic remain separately accounted for. This does not
+change unchecked ordinary fallback or native failure policy. The historical
+empty-close witness described its earlier Completed behavior; this
+successor has updated the exact test expectation to Failed, with execution
+still pending. Both focused controls use real tiny authored channel code.

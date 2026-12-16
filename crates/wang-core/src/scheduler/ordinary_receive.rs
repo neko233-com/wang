@@ -71,7 +71,7 @@ impl Frame {
         if let Some(delivery) = delivery {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if cancel.is_cancelled() {
-                    return;
+                    return false;
                 }
                 if let Err(diagnostic) = Vm::<StdHost>::run_ordinary_receive_suffix(
                     &project, guards.ticket.0.clone(), owner, id, cancel.clone(), &plan,
@@ -80,11 +80,18 @@ impl Frame {
                     if !cancel.is_cancelled() {
                         eprintln!("[wang] coroutine `{name}` failed: {}", diagnostic.message);
                     }
+                    true
+                } else {
+                    false
                 }
             }));
-            if result.is_err() {
-                eprintln!("[wang] a coroutine panicked");
-                guards.task.mark_failed();
+            match result {
+                Ok(false) => {}
+                Ok(true) => guards.task.mark_failed(),
+                Err(_) => {
+                    guards.task.mark_failed();
+                    eprintln!("[wang] a coroutine panicked");
+                }
             }
         } else {
             drop((output, owner));
