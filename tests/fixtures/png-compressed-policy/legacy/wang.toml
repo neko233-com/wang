@@ -4,5 +4,5 @@ version = "0.1.0"
 entry = "main.wang"
 
 [modules]
-allow = ["png", "binary", "checksum", "Simd", "Bytes", "List", "Assert"]
+allow = ["png", "binary", "checksum", "Simd", "Bytes", "List", "Panic", "Assert"]
 deny = ["zlib", "png_compressed"]
