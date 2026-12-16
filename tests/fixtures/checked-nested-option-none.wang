@@ -1,0 +1,49 @@
+var trace: int32 = 0;
+
+fn note(digit: int32, value: bool) -> bool {
+    trace = trace * 10 + digit;
+    return value;
+}
+
+fn payload(value: uint64) -> uint64 {
+    trace = trace * 10 + 5;
+    return value;
+}
+
+fn choose(absent: bool, inner: bool, guard_value: bool, word: uint64) -> Option<uint64> {
+    let result = match (note(1, absent)) {
+        true => match (note(2, inner)) {
+            true if (note(3, guard_value)) => match (note(4, true)) {
+                true => Option.None(),
+                false => Option.None(),
+            },
+            true => Option.None(),
+            false => Option.None(),
+        },
+        false => Option.Some(payload(word)),
+    };
+    return result;
+}
+
+fn unwrap(value: Option<uint64>) -> uint64 {
+    return match (value) {
+        Option.None() => 0,
+        Option.Some(word) => word,
+    };
+}
+
+fn main() {
+    let max: uint64 = 18446744073709551615;
+    trace = 0;
+    Io.Println(unwrap(choose(true, true, true, max)));
+    Io.Println(trace);
+    trace = 0;
+    Io.Println(unwrap(choose(true, true, false, max)));
+    Io.Println(trace);
+    trace = 0;
+    Io.Println(unwrap(choose(true, false, true, max)));
+    Io.Println(trace);
+    trace = 0;
+    Io.Println(unwrap(choose(false, true, true, max)));
+    Io.Println(trace);
+}

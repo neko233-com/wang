@@ -132,3 +132,114 @@ fn malformed_option_match_retains_constructor_and_guard_diagnostics() {
     assert!(errors.iter().any(|error| error.message.contains("expected `bool`")), "{errors:?}");
     assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_OPTION_CONTEXT")), "{errors:?}");
 }
+
+
+const NESTED_NONE: &str = include_str!("../../../tests/fixtures/checked-nested-option-none.wang");
+
+#[test]
+fn checked_nested_empty_option_uses_one_split_layout_and_preserves_effect_order() {
+    use wang_core::{
+        ast::Expr,
+        checker::Res,
+        types::{InlineSum, InlineVariant, SumCarrier, SumPayload, SumWidth},
+        BufferHost, CheckedProject, Type, Vm,
+    };
+    fn check_tree(program: &CheckedProject, expr: &Expr, layout: InlineSum) -> (usize, usize) {
+        assert_eq!(program.types[expr.id as usize], layout.ty());
+        if let Some(plan) = MatchPlan::checked(expr, &program.resolutions) {
+            assert!(matches!(program.resolutions[expr.id as usize], Res::None));
+            assert_eq!(program.types[plan.subject.id as usize], Type::Bool);
+            let mut counts = (1, 0);
+            for arm in plan.arms() {
+                if let Some(guard) = arm.guard {
+                    assert_eq!(program.types[guard.id as usize], Type::Bool);
+                }
+                let (matches, empty) = check_tree(program, arm.result, layout);
+                counts.0 += matches;
+                counts.1 += empty;
+            }
+            counts
+        } else {
+            assert!(matches!(program.resolutions[expr.id as usize],
+                Res::InlineSum { variant: InlineVariant::None, layout: actual } if actual == layout));
+            (0, 1)
+        }
+    }
+
+    let project = build_sources("main.wang", &[("main.wang".into(), NESTED_NONE.into())]).unwrap();
+    let wide = InlineSum::Option(SumPayload::Unsigned(SumWidth::W64));
+    assert_eq!(wide.carrier(), SumCarrier::SplitU64);
+    let body = executable_body(&project, &project.functions["m0::choose"]).unwrap().unwrap();
+    let Statement::Bind { init, .. } = &body.instructions[0].op else { panic!("inferred match"); };
+    assert_eq!(project.types[init.id as usize], wide.ty());
+    let arms: Vec<_> = MatchPlan::checked(init, &project.resolutions).unwrap().arms().collect();
+    let [empty, present] = arms.as_slice() else { panic!("two enclosing arms"); };
+    assert_eq!(check_tree(&project, empty.result, wide), (2, 4));
+    assert_eq!(project.types[present.result.id as usize], wide.ty());
+    assert!(matches!(project.resolutions[present.result.id as usize],
+        Res::InlineSum { variant: InlineVariant::Some, layout } if layout == wide));
+
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "0\n1234\n0\n123\n0\n12\n18446744073709551615\n15\n");
+}
+
+#[test]
+fn nested_option_holes_do_not_retype_concrete_or_unbounded_results() {
+    let fails = |source: &str| {
+        let errors = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap_err();
+        assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_OPTION_CONTEXT")), "{source}: {errors:?}");
+    };
+    let enclosing = |leaf: &str| format!(r#"
+        fn f(flag:bool, word:uint64) -> Option<uint64> {{
+            let absent: Option<bool> = Option.None();
+            let value = match (flag) {{
+                true => match (flag) {{ true => {leaf}, false => Option.None() }},
+                false => Option.Some(word),
+            }};
+            return value;
+        }}
+    "#);
+    for leaf in ["absent", "Option.None() as Option<bool>", "Option.Some(true)"] {
+        fails(&enclosing(leaf));
+    }
+    let conflicting = r#"
+        fn f(n: int32, a: uint32, b: uint64) {
+            let value = match (n) {
+                0 => match (true) { true => Option.None(), false => Option.None() },
+                1 => Option.Some(a),
+                _ => Option.Some(b),
+            };
+        }
+    "#;
+    fails(conflicting);
+
+    let nested = |depth| {
+        let mut subtree = "Option.None()".to_owned();
+        for _ in 0..depth {
+            subtree = format!("match (flag) {{ true => {subtree}, false => Option.None() }}");
+        }
+        format!("fn f(flag:bool, word:uint64) -> Option<uint64> {{ let value = match (flag) {{
+            true => {subtree}, false => Option.Some(word) }}; return value; }}")
+    };
+    build_sources("main.wang", &[("main.wang".into(), nested(15))]).unwrap();
+    fails(&nested(16));
+
+    let aliased = r#"
+        import "empty.wang" as Option;
+        import "present.wang" as producer;
+        fn f(flag:bool, n:uint64) {
+            let value = match (flag) {
+                true => match (flag) { true => Option.None(), false => Option.None() },
+                false => producer.Present(n),
+            };
+        }
+    "#;
+    let issues = build_sources("main.wang", &[
+        ("main.wang".into(), aliased.into()),
+        ("empty.wang".into(), "pub fn None() -> Option<bool> { return Option.None(); }".into()),
+        ("present.wang".into(), "pub fn Present(n:uint64) -> Option<uint64> { return Option.Some(n); }".into()),
+    ]).unwrap_err();
+    assert!(issues.iter().any(|d| d.code.as_deref() == Some("E_OPTION_CONTEXT")), "{issues:?}");
+}
