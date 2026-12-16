@@ -1008,3 +1008,7 @@
 ### W109 · Foshan / Windows x64
 
 [W109 本机证据](docs/windows-w109-validation.md)：有界 zlib 与显式压缩 PNG、旧模块权限、原生字符串临时值和 ArenaRef 热重载的局部验证。保留原始失败及引入的仅夹具修订；未签收平台。
+
+### W110 · Foshan / Windows x64
+
+[W110 本机证据](docs/windows-w110-validation.md)：真实源码和独立 PE 取消正反对拍、Win64 CLIF 可恢复失败清理、显式 VM 随机种子与热重载失败回滚。五项定向通过，未签收平台。
