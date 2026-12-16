@@ -99,11 +99,17 @@ fn layouts(p: &CheckedProject, selector: Option<&str>) -> Result<Value, String> 
     Ok(json!({"scope":"logical-value-data","types":rows}))
 }
 
-fn symbols(p: &CheckedProject) -> Value {
+fn symbols(p: &CheckedProject, include_declaration_metadata: bool) -> Value {
     let mut rows = Vec::new();
-    let mut add = |kind: &str, key: &str, name: &str, ty: Option<String>, span: wang_core::Span| {
-        rows.push(json!({"kind":kind, "symbol_id":format!("{kind}:{key}"),
-            "qualified_name":key, "name":name, "type_id":ty, "start":span.start, "end":span.end}));
+    let mut add = |kind: &str, key: &str, name: &str, ty: Option<String>,
+                   span: wang_core::Span, module: usize, is_public: bool| {
+        let mut row = json!({"kind":kind, "symbol_id":format!("{kind}:{key}"),
+            "qualified_name":key, "name":name, "type_id":ty, "start":span.start, "end":span.end});
+        if include_declaration_metadata {
+            row["module_id"] = json!(format!("m{module}"));
+            row["is_public"] = json!(is_public);
+        }
+        rows.push(row);
     };
     for d in p.structs.values().filter(|d| d.generic_instance.is_none()) {
         add(
@@ -112,6 +118,8 @@ fn symbols(p: &CheckedProject) -> Value {
             &d.name,
             Some(Type::Struct(d.key.clone()).key()),
             d.span,
+            d.module,
+            d.is_pub,
         );
     }
     for d in p.interfaces.values() {
@@ -121,6 +129,8 @@ fn symbols(p: &CheckedProject) -> Value {
             &d.name,
             Some(Type::Struct(d.key.clone()).key()),
             d.span,
+            d.module,
+            d.is_pub,
         );
     }
     for e in p.enums.values() {
@@ -130,6 +140,8 @@ fn symbols(p: &CheckedProject) -> Value {
             &e.name,
             Some(e.declared_type().key()),
             e.span,
+            e.module,
+            e.is_pub,
         );
     }
     for f in p.functions.values().filter(|f| f.generic_instance.is_none()) {
@@ -137,10 +149,10 @@ fn symbols(p: &CheckedProject) -> Value {
             f.params.iter().map(|(_, t)| t.clone()).collect(),
             Box::new(f.ret.clone()),
         );
-        add("fn", &f.key, &f.name, Some(ty.key()), f.span);
+        add("fn", &f.key, &f.name, Some(ty.key()), f.span, f.module, f.is_pub);
     }
     for g in p.globals.values() {
-        add("global", &g.key, &g.name, Some(g.ty.key()), g.span);
+        add("global", &g.key, &g.name, Some(g.ty.key()), g.span, g.module, g.is_pub);
     }
     for row in &mut rows {
         if row["kind"] == "fn" {
@@ -209,7 +221,7 @@ fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
     Ok(match view {
         View::Check(ownership) => check_result(p, ownership)?,
         View::Layout(selector) => layouts(p, selector.as_deref()).map_err(plain)?,
-        View::Symbols => symbols(p),
+        View::Symbols => symbols(p, input.json),
         View::StableSymbols(_) => unreachable!("stable queries use strict source resolution"),
         View::Ir => {
             let graphs: std::collections::BTreeMap<_, _> = p
@@ -356,7 +368,7 @@ mod enum_symbol_tests {
         let source = "enum Motion { Idle(), Move(int32) } \
             fn pass(s: Motion) -> Motion { return s; } fn main() {}";
         let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
-        let doc = symbols(&project);
+        let doc = symbols(&project, false);
         let motion = row(&doc, "m0::Motion");
         assert_eq!(motion["kind"], "enum");
         assert_eq!(motion["symbol_id"], "enum:m0::Motion");
@@ -374,7 +386,7 @@ mod enum_symbol_tests {
             ("left.wang".into(), "pub enum Motion { Idle(), Move(bool) }".into()),
             ("right.wang".into(), "pub enum Motion { Idle(), Move(uint32) }".into()),
         ]).unwrap();
-        let doc = symbols(&project);
+        let doc = symbols(&project, false);
         assert_eq!(row(&doc, "m0::Motion")["type_id"], "enum:10:m0::Motion");
         for alias in ["a", "b"] {
             let owner = project.modules[project.entry].aliases[alias];

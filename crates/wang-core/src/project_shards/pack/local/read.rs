@@ -1,0 +1,164 @@
+//! Explicit resource consumption for a cooperating private local store.
+//! No writer lock, mutable pointer, installer, engine hooks or ambient lookup.
+use super::{
+    invalid, open_exact, product::canonical_root_argument, receipt::read_pinned_from, shard_name,
+    verify_content, HeldDir, ShardObject, CATALOG, SHARDS,
+};
+use crate::project_shards::{
+    catalog::{AssetId, CatalogRoot, MAX_CATALOG_PAGE_BYTES, MAX_CATALOG_ROOT_BYTES},
+    pack::{CatalogArtifact, PackDescriptor},
+    ShardSource,
+};
+use std::{io::{self, Read, Seek, SeekFrom}, marker::PhantomData, path::Path};
+
+/// Largest single returned range. Verification I/O is separately budgeted.
+pub const MAX_LOCAL_RESOURCE_RANGE_BYTES: usize = 1024 * 1024;
+
+pub struct VerifiedResourceRange {
+    pub bytes: Vec<u8>,
+    /// Complete bytes hashed in the selected payload shard, not output bytes.
+    pub verified_shard_bytes: u64,
+}
+
+/// String-facing command boundary: fixed lower-case identifiers and
+/// canonical decimal u64 offsets/lengths/budgets, no platform truncation.
+pub fn read_local_resource_range(
+    store: &Path, namespace: &str, receipt_sha256: &str, asset: &str,
+    offset: &str, length: &str, max_verify_bytes: &str,
+) -> io::Result<VerifiedResourceRange> {
+    let receipt = super::product::exact_hex(receipt_sha256)?;
+    let id = super::product::exact_hex(asset)?;
+    let offset = super::product::exact_len(offset)?;
+    let length = super::product::exact_len(length)?;
+    let budget = super::product::exact_len(max_verify_bytes)?;
+    if length > MAX_LOCAL_RESOURCE_RANGE_BYTES as u64 || offset.checked_add(length).is_none() {
+        return Err(invalid("invalid bounded resource output range"));
+    }
+    LocalResourceReader::open(store, namespace, receipt)?.read_asset_range(id, offset, length as usize, budget)
+}
+
+/// Explicit V2 receipt and exact persisted V1 catalog root.
+pub struct LocalResourceReader {
+    root: HeldDir,
+    catalog: HeldDir,
+    shards: HeldDir,
+    descriptor: PackDescriptor,
+    directory: CatalogRoot,
+    objects: Vec<ShardObject>,
+}
+
+impl LocalResourceReader {
+    pub fn open(
+        store: &Path, namespace: &str, independent_receipt_sha256: [u8; 32],
+    ) -> io::Result<Self> {
+        let root = HeldDir::open(canonical_root_argument(store)?)?;
+        let catalog = HeldDir::open(root.path.join(CATALOG))?;
+        let shards = HeldDir::open(root.path.join(SHARDS))?;
+        if catalog.id == shards.id || catalog.id.volume != root.id.volume || shards.id.volume != root.id.volume {
+            return Err(invalid("resource directories are not distinct same-volume objects"));
+        }
+        let descriptor = read_pinned_from(&catalog, namespace, independent_receipt_sha256)?;
+        let artifact = descriptor.root();
+        let mut bytes = vec![0; artifact.bytes().len().min(MAX_CATALOG_ROOT_BYTES)];
+        let len = read_catalog(&catalog, artifact, "root", &mut bytes)?;
+        let directory = CatalogRoot::open(namespace, artifact.digest(), &bytes[..len])?;
+        let objects = descriptor.objects().collect();
+        Ok(Self { root, catalog, shards, descriptor, directory, objects })
+    }
+
+    /// One bounded range, with an explicit full-payload hash budget checked
+    /// before opening the selected shard. No bytes leave this method until
+    /// the selected shard's exact SHA-256 and EOF are proven.
+    pub fn read_asset_range(
+        &self, asset: AssetId, offset: u64, length: usize, max_verify_bytes: u64,
+    ) -> io::Result<VerifiedResourceRange> {
+        self.root.check()?;
+        self.catalog.check()?;
+        self.shards.check()?;
+        read_selected(&self.directory, &self.objects, asset, offset, length, max_verify_bytes,
+            |digest, scratch| {
+                let page = self.descriptor.pages().iter().find(|page| page.digest() == *digest)
+                    .ok_or_else(|| invalid("selected resource page is not in the pinned receipt"))?;
+                read_catalog(&self.catalog, page, "page", scratch)
+            },
+            |object| open_exact(&self.shards.path.join(shard_name(object)), self.shards.id.volume, object)
+                .map(|(file, _)| file))
+    }
+}
+
+fn read_catalog(dir: &HeldDir, artifact: &CatalogArtifact, suffix: &str, scratch: &mut [u8]) -> io::Result<usize> {
+    let len = artifact.bytes().len();
+    let dst = scratch.get_mut(..len).ok_or_else(|| invalid("bounded resource metadata buffer is too small"))?;
+    let name = format!("{}.{}", hex::encode(artifact.digest()), suffix);
+    let expected = ShardObject { digest: artifact.digest(), len: len as u64 };
+    let (mut file, _) = open_exact(&dir.path.join(name), dir.id.volume, expected)?;
+    file.read_exact(dst)?;
+    let mut sentinel = [0];
+    loop {
+        match file.read(&mut sentinel) {
+            Ok(0) => break,
+            Ok(_) => return Err(invalid("resource catalog exceeds its pinned length")),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    // The parsers independently verify SHA and binding; the comparison also
+    // pins this persisted V1 artifact to the canonical receipt reconstruction.
+    if &*dst != artifact.bytes() { return Err(invalid("resource catalog is not the pinned artifact")); }
+    Ok(len)
+}
+
+fn read_selected<F, O, R>(
+    directory: &CatalogRoot, objects: &[ShardObject], asset: AssetId, offset: u64, length: usize,
+    max_verify_bytes: u64, fetch_page: F, open_shard: O,
+) -> io::Result<VerifiedResourceRange>
+where
+    F: FnOnce(&[u8; 32], &mut [u8]) -> io::Result<usize>,
+    O: FnMut(ShardObject) -> io::Result<R>,
+    R: Read + Seek,
+{
+    if length > MAX_LOCAL_RESOURCE_RANGE_BYTES {
+        return Err(invalid("requested resource output exceeds the byte limit"));
+    }
+    let mut source = VerifiedSource {
+        objects, open_shard, max_verify_bytes, selected: false, verified_bytes: 0, marker: PhantomData,
+    };
+    let mut bytes = vec![0; length];
+    let mut scratch = vec![0; MAX_CATALOG_PAGE_BYTES + 1];
+    directory.read_asset_at(asset, offset, &mut bytes, &mut scratch, fetch_page, &mut source)?;
+    Ok(VerifiedResourceRange { bytes, verified_shard_bytes: source.verified_bytes })
+}
+
+struct VerifiedSource<'a, O, R> {
+    objects: &'a [ShardObject],
+    open_shard: O,
+    max_verify_bytes: u64,
+    selected: bool,
+    verified_bytes: u64,
+    marker: PhantomData<fn() -> R>,
+}
+
+impl<O, R> ShardSource for VerifiedSource<'_, O, R>
+where O: FnMut(ShardObject) -> io::Result<R>, R: Read + Seek
+{
+    fn read_exact_at(&mut self, ordinal: usize, offset: u64, dst: &mut [u8]) -> io::Result<()> {
+        // Current resource writer emits one physical shard per page. Refuse
+        // another callback even if a future catalog changes this invariant.
+        if self.selected { return Err(invalid("resource range must touch at most one shard")); }
+        let object = *self.objects.get(ordinal).ok_or_else(|| invalid("resource ordinal is not pinned"))?;
+        let end = offset.checked_add(dst.len() as u64).ok_or_else(|| invalid("resource shard offset overflow"))?;
+        if end > object.len { return Err(invalid("resource range exceeds pinned shard length")); }
+        if object.len > self.max_verify_bytes { return Err(invalid("selected resource shard exceeds verification budget")); }
+        self.selected = true;
+        let mut held = (self.open_shard)(object)?;
+        // Verify and seek on the same held reader; no pathname reopen.
+        verify_content(&mut held, object)?;
+        held.seek(SeekFrom::Start(offset))?;
+        held.read_exact(dst)?;
+        self.verified_bytes = object.len;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
