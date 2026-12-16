@@ -120,12 +120,20 @@ fn read_pinned_from(catalog: &HeldDir, namespace: &str, sha256: [u8; 32]) -> io:
 pub fn open_local_resource_partition_index(
     store: &Path, namespace: &str, independent_index_sha256: [u8; 32],
 ) -> io::Result<LocalPartitionIndex> {
+    open_held_local_partition_index(store, namespace, independent_index_sha256)
+        .map(|(_, _, index)| index)
+}
+
+pub(super) fn open_held_local_partition_index(
+    store: &Path, namespace: &str, independent_index_sha256: [u8; 32],
+) -> io::Result<(HeldDir, HeldDir, LocalPartitionIndex)> {
     let root = HeldDir::open(canonical_root_argument(store)?)?;
     let catalog = HeldDir::open(root.path.join(CATALOG))?;
     if root.id == catalog.id || root.id.volume != catalog.id.volume {
         return Err(invalid("partition catalog must be a distinct same-volume directory"));
     }
-    read_pinned_from(&catalog, namespace, independent_index_sha256)
+    let index = read_pinned_from(&catalog, namespace, independent_index_sha256)?;
+    Ok((root, catalog, index))
 }
 
 pub struct ResourcePartitionEnrollment {
