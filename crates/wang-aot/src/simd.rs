@@ -243,12 +243,16 @@ impl AotCompiler<'_> {
             }
             SimdOp::AddFloat32 => builder.ins().fadd(values[0], values[1]),
             SimdOp::MulFloat32 => builder.ins().fmul(values[0], values[1]),
-            SimdOp::AddFloat32Canonical => {
-                let result = builder.ins().fadd(values[0], values[1]);
-                canonical_float32_lanes(builder, result)
-            }
-            SimdOp::MulFloat32Canonical => {
-                let result = builder.ins().fmul(values[0], values[1]);
+            SimdOp::AddFloat32Canonical | SimdOp::SubFloat32Canonical
+            | SimdOp::MulFloat32Canonical | SimdOp::DivFloat32Canonical => {
+                let (a, b) = (values[0], values[1]);
+                let result = match op {
+                    SimdOp::AddFloat32Canonical => builder.ins().fadd(a, b),
+                    SimdOp::SubFloat32Canonical => builder.ins().fsub(a, b),
+                    SimdOp::MulFloat32Canonical => builder.ins().fmul(a, b),
+                    SimdOp::DivFloat32Canonical => builder.ins().fdiv(a, b),
+                    _ => unreachable!(),
+                };
                 canonical_float32_lanes(builder, result)
             }
             SimdOp::Float32x4ToRawBits | SimdOp::Float32x4FromRawBits => {
@@ -1098,9 +1102,11 @@ mod tests {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     fn canonical_float_math_lowers_to_packed_word_selection_without_changing_plain_math() {
+        use cranelift_codegen::control::ControlPlane;
         use cranelift_codegen::dominator_tree::DominatorTree;
         use cranelift_codegen::flowgraph::ControlFlowGraph;
         use cranelift_codegen::ir::{Function, Inst, InstructionData, Opcode, ValueDef};
+        use cranelift_codegen::{isa, Context};
         use cranelift_object::object::{self, Architecture, Object, ObjectSymbol};
 
         fn def(body: &Function, value: Value, result_ty: ClType, opcode: Opcode) -> Inst {
@@ -1156,6 +1162,12 @@ mod tests {
             fn mul_canonical(a: float32x4, b: float32x4) -> float32x4 {
                 return Simd.MulFloat32Canonical(a, b);
             }
+            fn sub_canonical(a: float32x4, b: float32x4) -> float32x4 {
+                return Simd.SubFloat32Canonical(a, b);
+            }
+            fn div_canonical(a: float32x4, b: float32x4) -> float32x4 {
+                return Simd.DivFloat32Canonical(a, b);
+            }
             fn separate(a: float32x4, b: float32x4, c: float32x4) -> float32x4 {
                 return Simd.AddFloat32Canonical(Simd.MulFloat32Canonical(a, b), c);
             }
@@ -1165,6 +1177,8 @@ mod tests {
                 Io.Println(Simd.LaneFloat32(mul_plain(v, v), 0));
                 Io.Println(Simd.LaneFloat32(add_canonical(v, v), 0));
                 Io.Println(Simd.LaneFloat32(mul_canonical(v, v), 0));
+                Io.Println(Simd.LaneFloat32(sub_canonical(v, v), 0));
+                Io.Println(Simd.LaneFloat32(div_canonical(v, v), 0));
                 Io.Println(Simd.LaneFloat32(separate(v, v, v), 0));
             }
         "#);
@@ -1173,9 +1187,15 @@ mod tests {
             ("mul_plain", Opcode::Fmul, 0),
             ("add_canonical", Opcode::Fadd, 1),
             ("mul_canonical", Opcode::Fmul, 1),
+            ("sub_canonical", Opcode::Fsub, 1),
+            ("div_canonical", Opcode::Fdiv, 1),
             ("separate", Opcode::Fadd, 2),
         ];
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let baseline = isa::lookup(compiler.module.isa().triple().clone())
+            .unwrap()
+            .finish(settings::Flags::new(settings::builder()))
+            .unwrap();
         for (name, expected, masks) in cases {
             let key = format!("m{}::{name}", build.program.entry);
             let f = compiler.program.functions[&key].clone();
@@ -1228,7 +1248,7 @@ mod tests {
                         Opcode::Extractlane | Opcode::Insertlane => panic!("FP kernel was scalarized"),
                         Opcode::Call | Opcode::CallIndirect => panic!("FP kernel called a helper"),
                         Opcode::Bitselect => selected += 1,
-                        Opcode::Fadd | Opcode::Fmul => arithmetic += 1,
+                        Opcode::Fadd | Opcode::Fsub | Opcode::Fmul | Opcode::Fdiv => arithmetic += 1,
                         Opcode::Return => returns.push(body.dfg.inst_args(inst)[0]),
                         _ => {}
                     }
@@ -1243,8 +1263,23 @@ mod tests {
                 let operation = numeric_source(&body, *result, expected);
                 if masks == 2 {
                     numeric_source(&body, body.dfg.inst_args(operation)[0], Opcode::Fmul);
+                } else {
+                    assert_eq!(body.dfg.inst_args(operation), body.dfg.block_params(entry));
                 }
             }
+            let packed_mnemonic = match expected {
+                Opcode::Fsub => "subps",
+                Opcode::Fdiv => "divps",
+                _ => continue,
+            };
+            let mut context = Context::for_function(body);
+            context.set_disasm(true);
+            let code = context.compile(baseline.as_ref(), &mut ControlPlane::default()).unwrap();
+            assert!(code.buffer.relocs().is_empty());
+            let listing = code.vcode.as_deref().expect("baseline emitter listing");
+            assert_eq!(listing.lines().filter(|line|
+                line.split_ascii_whitespace().next() == Some(packed_mnemonic)
+            ).count(), 1, "{listing}");
         }
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         let (bytes, _, _) = compiler.compile().unwrap();
