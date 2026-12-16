@@ -47,6 +47,21 @@ fn runtime() -> ObjIn {
 }
 
 #[test]
+fn typed_start_is_exclusive_and_never_falls_back_to_ordinary() {
+    let typed = super::super::TYPED_START;
+    let fixture = || [
+        user(),
+        obj(vec![section(".text$mn", 4, &[]), section(".text$mn", 4, &[])],
+            &[("mainCRTStartup", 1, 2), (typed, 2, 2)]),
+    ];
+    let ordinary = plan(&mut fixture()).unwrap();
+    assert!(ordinary.live.contains(&(1, 0)) && !ordinary.live.contains(&(1, 1)));
+    let worker = plan_for(&mut fixture(), typed).unwrap();
+    assert!(worker.live.contains(&(1, 1)) && !worker.live.contains(&(1, 0)));
+    assert!(plan_for(&mut [user(), runtime()], typed).is_err());
+}
+
+#[test]
 fn relocation_closure_tracks_local_data_and_only_imports_live_externals() {
     let mut objs = [user(), runtime(), runtime()];
     objs[1].sections[8].parent = Some(1);

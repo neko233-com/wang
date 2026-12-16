@@ -57,6 +57,7 @@ mod logging;
 mod ordinary_task;
 mod ordered;
 mod checked_root;
+mod typed_root;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -514,6 +515,10 @@ struct Runtime {
     task_drain: RuntimeId,
     task_cancel: RuntimeId,
     task_join: RuntimeId,
+    typed_enter: RuntimeId,
+    typed_submit: RuntimeId,
+    typed_observe: RuntimeId,
+    typed_fail: RuntimeId,
     task_done: RuntimeId,
     task_completed: RuntimeId,
     task_cancelled: RuntimeId,
@@ -761,6 +766,10 @@ impl Runtime {
             )?,
             task_cancel: declare("wang_task_cancel", &[types::I64], &[types::I64])?,
             task_join: declare("wang_task_join", &[types::I64], &[types::I64])?,
+            typed_enter: declare("wang_task_i32_root_enter", &[], &[types::I64])?,
+            typed_submit: declare("wang_task_i32_submit", &[types::I64, types::I32], &[types::I64])?,
+            typed_observe: declare("wang_task_i32_observe", &[types::I64], &[types::I64])?,
+            typed_fail: declare("wang_task_i32_fail", &[types::I64], &[])?,
             task_drain: declare("wang_task_drain", &[], &[])?,
             task_done: declare("wang_task_done", &[types::I64], &[types::I64])?,
             task_completed: declare("wang_task_completed", &[types::I64], &[types::I64])?,
@@ -985,6 +994,7 @@ struct FnState {
     cancel_block: Option<Block>,
     test_init_exit: Option<Block>,
     fallible_task_frame: bool,
+    typed_phase: typed_root::Phase,
     ready_await: Option<(u32, Value)>,
     packed_local: [Option<packed_local::PackedLocalSlot>; wang_core::ir::PackedRecordLayout::PLACES_PER_FRAME],
     packed_loans: [Option<packed_list::Loan>; wang_core::ir::PackedPlace::LIMIT],
@@ -1023,6 +1033,7 @@ impl FnState {
             cancel_block: None,
             test_init_exit: None,
             fallible_task_frame: false,
+            typed_phase: typed_root::Phase::Outside,
             ready_await: None,
             packed_local: [None; wang_core::ir::PackedRecordLayout::PLACES_PER_FRAME],
             packed_loans: [None; wang_core::ir::PackedPlace::LIMIT],
@@ -1177,6 +1188,7 @@ struct AotCompiler<'a> {
     checked_leaf_workers: HashSet<&'a str>,
     checked_leaf_frames: HashSet<&'a str>,
     root_plan: Option<checked_root::RootPlan>,
+    typed_plan: Option<typed_root::Plan>,
     hosted_win64_leaf: bool,
     self_link_win64: bool,
     pruned_names: HashSet<String>,
@@ -1221,7 +1233,34 @@ impl<'a> AotCompiler<'a> {
         fast_compile: bool,
         packages: &BTreeSet<String>,
     ) -> Result<Self, String> {
+        Self::with_source(build, plugins, target, test_entries, fast_compile, packages, None)
+    }
+
+    fn with_source(
+        build: &'a Build,
+        plugins: bool,
+        target: Option<&str>,
+        test_entries: Vec<(String, String)>,
+        fast_compile: bool,
+        packages: &BTreeSet<String>,
+        origin: Option<&wang_core::driver::FreestandingWin64Source>,
+    ) -> Result<Self, String> {
         let program = build.program.as_ref();
+        let typed_plan = if let Some(source) = origin {
+            if !std::ptr::eq(build, source.build()) || !program.uses_typed_tasks()
+                || !is_win64_msvc(&Triple::host()) || std::env::var_os("WANG_AOT_CC").is_some()
+                || plugins || target.is_some() || !test_entries.is_empty() || fast_compile
+                || !packages.is_empty() || !build.pruned_modules.is_empty()
+            {
+                return Err(typed_root::EXECUTOR.into());
+            }
+            let plan = typed_root::Plan::checked(program)?;
+            linker::verify_typed_runtime()?;
+            Some(plan)
+        } else {
+            if program.uses_typed_tasks() { return Err(typed_root::EXECUTOR.into()); }
+            None
+        };
         let pruned_names: HashSet<_> = build.pruned_modules.iter()
             .map(|name| name.to_ascii_lowercase()).collect();
         let mut pruned_modules = program.modules.iter().filter_map(|module| {
@@ -1318,6 +1357,7 @@ impl<'a> AotCompiler<'a> {
             hosted_win64_leaf,
             self_link_win64: local_win64 && !hosted_win64_leaf,
             root_plan: None,
+            typed_plan,
             pruned_names,
             pruned_packages: packages.clone(),
             pruned_modules,
@@ -1344,6 +1384,11 @@ impl<'a> AotCompiler<'a> {
         compiler.retained_by = compiler.collect_reachable()?;
         compiler.reachable = compiler.retained_by.keys()
             .map(|key| program.functions[key].clone()).collect();
+        if compiler.typed_plan.is_some() && (!compiler.self_link_win64 || compiler.reachable.len() != 2
+            || compiler.runtime.plugin.is_some() || !compiler.pruned_modules.is_empty())
+        {
+            return Err(typed_root::EXECUTOR.into());
+        }
         // The same proof gates cached objects, tests and ordinary native builds.
         compiler.order_proofs = ordered::prove(&compiler)?;
         // Prove the complete reachable image before declarations or cache lookup.
@@ -1369,6 +1414,10 @@ impl<'a> AotCompiler<'a> {
             let key = self.program.main_key()
                 .ok_or_else(|| "AOT requires a `main` function".to_string())?;
             enqueue(&mut queue, key, RetainedBy::Entry);
+        }
+        // Typed launches intentionally have Res::None rather than a status call.
+        if let Some(plan) = &self.typed_plan {
+            enqueue(&mut queue, plan.launch.worker.clone(), RetainedBy::Caller(plan.launch.owner_entry.clone()));
         }
         // Initialization is observable even when no one reads the slot.
         // Sorting here only determines explanations, never evaluation order.
@@ -1555,7 +1604,9 @@ impl<'a> AotCompiler<'a> {
         f: &FnDef,
         resume: Option<(Option<wang_core::ir::ResumePc>, &wang_core::ir::ContinuationPlan)>,
     ) -> Result<(), String> {
-        let scalar = self.scalar_register_plan(f, &builder.func.signature, resume.is_some());
+        let scalar = if self.typed_plan.is_some() { None } else {
+            self.scalar_register_plan(f, &builder.func.signature, resume.is_some())
+        };
         state.source_module = Some(f.module);
         if let Some(plan) = scalar {
             return self.emit_scalar_register_graph(builder, state, plan);
@@ -1571,6 +1622,16 @@ impl<'a> AotCompiler<'a> {
         state.cancel_block = Some(cancel_bb);
         state.fallible_task_frame = self.program.may_unwind_fallible_task(&f.key)
             || self.checked_leaf_frames.contains(f.key.as_str());
+        if let Some(plan) = &self.typed_plan {
+            if f.key == plan.launch.worker {
+                // Assert(false) records TLS failure and locally unwinds this worker.
+                state.fallible_task_frame = true;
+            } else if f.key == plan.launch.owner_entry {
+                state.typed_phase = typed_root::Phase::Ready;
+            } else {
+                return Err(typed_root::EXECUTOR.into());
+            }
+        }
         state.dense_i32 = self.self_link_win64 && self.runtime.dense_i32.is_some()
             && !self.test_mode && !state.fallible_task_frame && resume.is_none()
             && self.program.continuation(&f.key).is_none();
@@ -1722,6 +1783,9 @@ impl<'a> AotCompiler<'a> {
                 state.local_strong = local_strong::Plan::checked(self.program, f, body);
             }
             self.compile_block(builder, state, body)?;
+            if matches!(state.typed_phase, typed_root::Phase::Ready | typed_root::Phase::Pending(_)) {
+                return Err("E_TYPED_TASK_STATE: incomplete native typed task".into());
+            }
         }
         let block = builder.current_block().expect("function block");
         let terminated = builder
@@ -1856,6 +1920,7 @@ impl<'a> AotCompiler<'a> {
             }
 
             builder.switch_to_block(run_block);
+            if self.typed_plan.is_some() { self.typed_enter(&mut builder)?; }
             self.capture_host_args(&mut builder, entry)?;
             self.init_globals(&mut builder)?;
             let call = {
@@ -1879,7 +1944,8 @@ impl<'a> AotCompiler<'a> {
                     ))
                 }
             };
-            self.drain_workers(&mut builder);
+            // Typed observe already retired the only permitted physical worker.
+            if self.typed_plan.is_none() { self.drain_workers(&mut builder); }
             builder.ins().return_(&[code]);
             builder.seal_all_blocks();
             builder.finalize(self.module.target_config());
@@ -2681,6 +2747,9 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<(), String> {
         match stmt {
             Statement::Bind { name, init } => {
+                if !matches!(state.typed_phase, typed_root::Phase::Outside) {
+                    return self.typed_bind(builder, state, name, init);
+                }
                 if state.local_strong.as_ref().is_some_and(|plan| plan.owns(init.id)) {
                     return self.bind_local_strong(builder, state, name, init);
                 }
@@ -6801,6 +6870,7 @@ pub fn build_bin_incremental_with_subsystem(
 /// A cached compilation always gets the program and the fingerprint from
 /// the same checked origin. Caller-constructed builds cannot enter the cache.
 pub enum NativeInput<'a> {
+    FreestandingWin64(&'a wang_core::driver::FreestandingWin64Source),
     Ordinary { build: &'a Build, plugins: bool },
     Incremental(&'a wang_core::driver::CheckedNativeSource, &'a NativeObjectCache),
 }
@@ -6816,6 +6886,10 @@ pub fn build_bin_selected(
     packages: &BTreeSet<String>,
 ) -> Result<NativeBuild, AotError> {
     let (build, plugins, cache) = match input {
+        NativeInput::FreestandingWin64(source) => {
+            return build_bin_impl(source.build(), out, false, target, fast_compile, None,
+                subsystem, packages, Some(source));
+        }
         NativeInput::Ordinary { build, plugins } => (build, plugins, None),
         NativeInput::Incremental(origin, cache) => {
             let entry = native_object_cache_supported(false, target)
@@ -6823,7 +6897,7 @@ pub fn build_bin_selected(
             (origin.build(), false, entry)
         }
     };
-    build_bin_impl(build, out, plugins, target, fast_compile, cache, subsystem, packages)
+    build_bin_impl(build, out, plugins, target, fast_compile, cache, subsystem, packages, None)
 }
 
 fn build_bin_impl(
@@ -6835,7 +6909,13 @@ fn build_bin_impl(
     cache: Option<(&wang_core::driver::CheckedNativeSource, &dyn native_cache::Store)>,
     subsystem: WindowsSubsystem,
     packages: &BTreeSet<String>,
+    origin: Option<&wang_core::driver::FreestandingWin64Source>,
 ) -> Result<NativeBuild, AotError> {
+    if build.program.uses_typed_tasks() != origin.is_some()
+        || (origin.is_some() && (cache.is_some() || subsystem != WindowsSubsystem::Console))
+    {
+        return Err(AotError::unsupported(typed_root::EXECUTOR));
+    }
     let host = Triple::host();
     let triple = match target {
         Some(raw) => {
@@ -6852,13 +6932,16 @@ fn build_bin_impl(
     let dir = out
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| build.root.join("build"));
-    fs::create_dir_all(&dir)
-        .map_err(|e| AotError::config(format!("cannot create {}: {}", dir.display(), e)))?;
     let stem = sanitize_file(&build.name);
     let timing = std::env::var("WANG_AOT_TIMING").is_ok();
     let ta = std::time::Instant::now();
-    let mut compiler = AotCompiler::with_packages(build, plugins, target, Vec::new(), fast_compile, packages)
-        .map_err(AotError::unsupported)?;
+    let create_output = || fs::create_dir_all(&dir)
+        .map_err(|e| AotError::config(format!("cannot create {}: {}", dir.display(), e)));
+    if origin.is_none() { create_output()?; }
+    let mut compiler = AotCompiler::with_source(
+        build, plugins, target, Vec::new(), fast_compile, packages, origin,
+    ).map_err(AotError::unsupported)?;
+    if origin.is_some() { create_output()?; }
     let retained_by = std::mem::take(&mut compiler.retained_by);
     let excluded_modules = compiler.pruned_modules.iter().map(|(&k, v)| (k, v.clone())).collect();
     let requested_pruning = compiler.pruned_names.iter().cloned()
@@ -6891,18 +6974,15 @@ fn build_bin_impl(
     if timing { eprintln!("[timing] write-obj={:?}", tc.elapsed()); }
     let exe_path = dir.join(format!("{}{}", stem, suffix));
     let td = std::time::Instant::now();
-    let pe_runtime = link(
-        &obj_path,
-        &exe_path,
-        &dir,
-        plugins,
-        &triple,
-        cross,
-        host.is_some(),
-        &thunks,
-        None,
-        subsystem,
-    )?;
+    let pe_runtime = if origin.is_some() {
+        // Never re-select a hosted linker, even if the environment changes during codegen.
+        linker::link_typed(&object, &exe_path)?
+    } else {
+        link(
+            &obj_path, &exe_path, &dir, plugins, &triple, cross, host.is_some(),
+            &thunks, None, subsystem,
+        )?
+    };
     if timing { eprintln!("[timing] link={:?}", td.elapsed()); }
     if !hit && thunks.is_empty() {
         if let Some((store, key)) = entry.as_ref() {
@@ -6997,6 +7077,7 @@ pub fn build_selected_tests_with_runtime(
 fn build_selected_tests_impl(
     build: &Build, out_dir: &Path, filter: Option<&str>, runtime: Option<&NativeTestRuntime>,
 ) -> Result<PathBuf, AotError> {
+    if build.program.uses_typed_tasks() { return Err(AotError::unsupported(typed_root::EXECUTOR)); }
     let entries = select_tests(&build.program, filter).map_err(AotError::config)?;
     if entries.is_empty() {
         return Err(AotError::config("no eligible `@test` functions found"));
