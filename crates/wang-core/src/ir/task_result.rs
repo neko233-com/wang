@@ -1,10 +1,10 @@
 //! Checked typed task routes. No representation in the legacy status call ABI.
 use crate::{
-    ast::{BinOp, Expr, ExprId, ExprKind, UnOp},
+    ast::{BinOp, Expr, ExprId, ExprKind, Stmt, UnOp},
     checker::{CheckedProject, FnDef, Res},
     types::{IntTy, Type},
 };
-use super::{executable_body, Call, CallTarget, Code, Integer, Statement};
+use super::{executable_body, Call, CallTarget, Code, Inputs, Integer, Statement, TaskJoinForm};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TypedTaskKind { Int32 }
@@ -50,6 +50,163 @@ impl CheckedTypedLaunch {
             && matches!((&target.kind, project.resolutions.get(target.id as usize)),
                 (ExprKind::Ident(written), Some(Res::FnRef { module, name }))
                     if written == name && self.worker == format!("m{module}::{name}"))
+    }
+}
+
+/// One staged scalar continuation, not a checker grant or a legacy Task
+/// status operand. VM/native admission may only consume a fresh proof of
+/// this exact source once both checked execution paths are available.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CheckedTypedDeadline {
+    pub(crate) owner_entry: String,
+    pub(crate) worker: String,
+    pub(crate) launch: ExprId,
+    pub(crate) target: ExprId,
+    pub(crate) capture: ExprId,
+    pub(crate) root_await: ExprId,
+    pub(crate) producer: ExprId,
+    pub(crate) duration: ExprId,
+    pub(crate) worker_await: ExprId,
+    pub(crate) join: ExprId,
+    pub(crate) receiver: ExprId,
+    pub(crate) assertion: ExprId,
+    pub(crate) condition: ExprId,
+    pub(crate) returned: ExprId,
+}
+
+impl CheckedTypedLaunch {
+    #[allow(dead_code)]
+    pub(crate) fn deadline_proof(&self, project: &CheckedProject) -> Option<CheckedTypedDeadline> {
+        if project.modules.len() != 1
+            || project.main_key().as_deref() != Some(self.owner_entry.as_str())
+        {
+            return None;
+        }
+        let worker = project.functions.get(&self.worker)?;
+        if worker.module != project.entry || worker.is_pub || !signature(worker, self.result) {
+            return None;
+        }
+        let root = project.functions.get(&self.owner_entry)?.body.as_ref()?;
+        let launch = root.stmts.iter().find_map(|stmt| {
+            if let Stmt::Let { init, mutable: false, .. } = stmt {
+                (project.typed_task_launch(init) == Some(self)).then_some(init)
+            } else {
+                None
+            }
+        })?;
+        let (target, _) = launch_operands(launch)?;
+        let root_await = root.stmts.iter().find_map(|stmt| {
+            let Stmt::Let { mutable: false, init, .. } = stmt else { return None };
+            let await_site = project.typed_task_await(init)?;
+            (await_site.launch == self.site).then_some(init.id)
+        })?;
+        // This continuation never participates in normal async dispatch,
+        // callable aliasing, extension dispatch, or another producer route.
+        for (index, res) in project.resolutions.iter().enumerate() {
+            let (module, name) = match res {
+                Res::FnRef { module, name } if index != target.id as usize => (module, name),
+                Res::Fn { module, name, .. } | Res::Extension { module, name } => (module, name),
+                _ => continue,
+            };
+            if *module == worker.module && name == &worker.name {
+                return None;
+            }
+        }
+
+        let parameter = &worker.params[0].0;
+        let stmts = &worker.body.as_ref()?.stmts;
+        let [
+            Stmt::Let { name: deadline, mutable: false, init: producer, .. },
+            Stmt::Let { name: ready, mutable: false, init: pending, .. },
+            Stmt::Expr(assertion),
+            Stmt::Return { value: Some(returned), .. },
+        ] = stmts.as_slice() else {
+            return None;
+        };
+        if deadline == ready || deadline == parameter || ready == parameter {
+            return None;
+        }
+        let resolution = |expr: &Expr| project.resolutions.get(expr.id as usize);
+        let ty = |expr: &Expr| project.types.get(expr.id as usize);
+        let local = |expr: &Expr, binding: &str, want: &Type| {
+            matches!(&expr.kind, ExprKind::Ident(name) if name == binding)
+                && matches!(resolution(expr), Some(Res::None))
+                && ty(expr) == Some(want)
+        };
+        let int32 = self.result.value_type();
+        if ty(producer) != Some(&Type::Task) || !local(returned, parameter, &int32) {
+            return None;
+        }
+        let ExprKind::Call { callee, .. } = &producer.kind else { return None };
+        let ExprKind::Field { base, name } = &callee.kind else { return None };
+        if name != "AfterMs" || !matches!(&base.kind, ExprKind::Ident(ns) if ns == "Task") {
+            return None;
+        }
+        let producer_call = Call::lower(producer, resolution(producer)?)?;
+        let (CallTarget::Builtin("Task.AfterMs"), [duration]) =
+            (producer_call.target, producer_call.arguments()) else { return None };
+        if !local(duration, parameter, &int32) {
+            return None;
+        }
+
+        let ExprKind::Await(join) = &pending.kind else { return None };
+        if ty(pending) != Some(&Type::Bool) || ty(join) != Some(&Type::Bool) {
+            return None;
+        }
+        let Res::Compute { op } = resolution(pending)? else { return None };
+        if op.code != Code::AwaitTaskJoin(TaskJoinForm::MethodReceiver) {
+            return None;
+        }
+        let Inputs::AwaitTaskJoin(join_operand) = op.bind(pending).ok()? else { return None };
+        let join_call = Call::lower(join, resolution(join)?)?;
+        let (CallTarget::BuiltinMethod { name: "Join", receiver }, []) =
+            (join_call.target, join_call.arguments()) else { return None };
+        if receiver.id != join_operand.task.id || !local(receiver, deadline, &Type::Task) {
+            return None;
+        }
+
+        let ExprKind::Call { callee, .. } = &assertion.kind else { return None };
+        if !matches!(&callee.kind, ExprKind::Ident(name) if name == "Assert") {
+            return None;
+        }
+        let assert_call = Call::lower(assertion, resolution(assertion)?)?;
+        let (CallTarget::Builtin("Assert"), [condition]) =
+            (assert_call.target, assert_call.arguments()) else { return None };
+        if !local(condition, ready, &Type::Bool) {
+            return None;
+        }
+
+        // Seal the same four source roots in the executable body, not
+        // merely spellings in the raw syntax or an unrelated call plan.
+        let body = executable_body(project, worker).ok()??;
+        let [bind_timer, bind_ready, check_ready, return_value] = body.instructions.as_ref()
+            else { return None };
+        if !matches!(&bind_timer.op, Statement::Bind { name, init }
+            if name == deadline && init.id == producer.id)
+            || !matches!(&bind_ready.op, Statement::Bind { name, init }
+                if name == ready && init.id == pending.id)
+            || !matches!(&check_ready.op, Statement::Evaluate(expr) if expr.id == assertion.id)
+            || !matches!(&return_value.op, Statement::Return(Some(expr)) if expr.id == returned.id)
+        {
+            return None;
+        }
+        Some(CheckedTypedDeadline {
+            owner_entry: self.owner_entry.clone(),
+            worker: self.worker.clone(),
+            launch: self.site,
+            target: target.id,
+            capture: self.capture,
+            root_await,
+            producer: producer.id,
+            duration: duration.id,
+            worker_await: pending.id,
+            join: join.id,
+            receiver: receiver.id,
+            assertion: assertion.id,
+            condition: condition.id,
+            returned: returned.id,
+        })
     }
 }
 
