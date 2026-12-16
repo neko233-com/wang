@@ -1,0 +1,14 @@
+fn worker(report: Channel<int32>) {
+    Thread.YieldNow();
+    report.Send(17);
+}
+
+fn main() {
+    let report: Channel<int32> = Channel.Create(1);
+    let job = Task.Launch(worker, report);
+    AssertEq(report.Receive(), 17);
+    Assert(job.Join());
+    Assert(Task.Join(job));
+    Assert(job.IsCompleted());
+    Io.Println("worker-yield: 17 true");
+}

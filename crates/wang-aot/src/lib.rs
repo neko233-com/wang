@@ -57,6 +57,7 @@ mod integer_bool_tests;
 mod fallible_inline_result_tests;
 mod logging;
 mod ordinary_task;
+mod thread_yield;
 mod ordered;
 mod checked_root;
 mod typed_root;
@@ -5592,6 +5593,9 @@ impl<'a> AotCompiler<'a> {
             self.call_runtime(builder, self.runtime.sleep_ms, &[ms]);
             self.emit_cancel_check(builder, state)?;
             return Ok(builder.ins().iconst(types::I64, 0));
+        }
+        if name == "Thread.YieldNow" {
+            return self.lower_thread_yield(builder, args);
         }
         if name == "Thread.Id" {
             return self
