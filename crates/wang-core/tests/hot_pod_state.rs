@@ -40,6 +40,7 @@ fn direct_flat_pod_hot_state_keeps_exact_bits_and_rejects_a_reordered_layout() {
     for extra in [
         "fn worker() {} fn attempt() { wang func worker(); }",
         "fn worker() {} fn attempt() { let token = Task.Launch(worker); }",
+        "fn attempt(handle: Task) -> bool { return handle.Join(); }",
         "async fn attempt() {}",
     ] {
         let source = format!("{first}\n{extra}");

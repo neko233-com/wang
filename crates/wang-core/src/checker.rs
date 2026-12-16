@@ -4473,6 +4473,13 @@ impl Checker {
                     }
                 }
             }
+            Type::Task if self.profile == ExecutorProfile::HostedHotPod => {
+                self.error_code(
+                    module, span, "E_HOSTED_SOURCE_TASK",
+                    "hosted POD source does not admit Task receiver methods",
+                );
+                (vec![], Type::Error)
+            }
             Type::Task => match name {
                 "Cancel" => (vec![], Type::Bool),
                 "Join" | "Await" => (vec![], Type::Bool),
