@@ -17,7 +17,7 @@ use crate::host::EmbedHost;
 use crate::values::{
     abi_to_value, check_call_argument, resource_signature, runtime_resource, value_to_abi,
 };
-use crate::values_abi::ValueRegistry;
+use crate::values_abi::{ValueOrigin, ValueRegistry};
 
 #[derive(Default)]
 struct LastDiag {
@@ -272,7 +272,7 @@ impl WangEngine {
             .ok_or_else(|| "no program loaded".to_string())
             .and_then(|program| wang_core::record::import(program, schema, bytes));
         match result {
-            Ok(value) => self.values.register(value),
+            Ok(value) => self.value_register(value),
             Err(message) => Err(self.invalid_record(message)),
         }
     }
@@ -361,13 +361,19 @@ impl WangEngine {
             return WangStatus::UnsupportedValue;
         }
 
+        let origin = ValueOrigin::from_project(Some(&project));
         let mut values = Vec::with_capacity(args.len());
         for arg in args {
             let value = if arg.kind == crate::abi::WangValueKind::Handle as i32 {
-                match self.values.get(arg.u) {
+                match self.values.get_from(arg.u, &origin) {
                     Ok(value) => value.clone(),
                     Err(status) => {
-                        self.report(status, "", "", "argument value handle is stale");
+                        let message = if status == WangStatus::StaleHandle {
+                            "argument value handle is stale"
+                        } else {
+                            "argument value handle is not from the installed Wang generation"
+                        };
+                        self.report(status, "", "", message);
                         return status;
                     }
                 }
@@ -439,7 +445,7 @@ impl WangEngine {
             {
                 // Publish the result and its new token together, only after
                 // it has entered the engine-owned registry.
-                match self.values.register(value.clone()) {
+                match self.value_register(value.clone()) {
                     Ok(handle) => handle,
                     Err(status) => return status,
                 }
@@ -460,7 +466,29 @@ impl WangEngine {
     // ---- registry accessors used by the value ABI --------------------------
 
     pub fn value_register(&mut self, value: Value) -> Result<WangValueHandle, WangStatus> {
-        self.values.register(value)
+        let origin = ValueOrigin::from_project(self.vm.project());
+        self.values.register_from(value, origin)
+    }
+
+    pub(crate) fn value_register_child(
+        &mut self,
+        parent: WangValueHandle,
+        child: Value,
+    ) -> Result<WangValueHandle, WangStatus> {
+        let origin = self.values.origin(parent)?.clone();
+        self.values.register_from(child, origin)
+    }
+
+    pub(crate) fn value_copy_for(
+        &self,
+        source: WangValueHandle,
+        destination: WangValueHandle,
+    ) -> Result<Value, WangStatus> {
+        // A projected alias or a handle inserted into a differently stamped
+        // cell must never become a bridge into new called Wang code.
+        self.values.get(source)?;
+        let origin = self.values.origin(destination)?;
+        self.values.get_from(source, origin).cloned()
     }
 
     pub fn value_get(&self, handle: WangValueHandle) -> Result<&Value, WangStatus> {

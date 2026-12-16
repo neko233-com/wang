@@ -624,10 +624,11 @@ pub extern "C" fn wang_embed_record_import(
 /// Read an ABI argument: either a scalar or a registry handle.
 unsafe fn resolve_arg(
     engine: &WangEngine,
+    destination: WangValueHandle,
     arg: &WangValue,
 ) -> Result<wang_core::value::Value, WangStatus> {
     if arg.kind == crate::abi::WangValueKind::Handle as i32 {
-        engine.value_get(arg.u).cloned()
+        engine.value_copy_for(arg.u, destination)
     } else {
         crate::values::abi_to_value(arg)
     }
@@ -691,7 +692,11 @@ pub extern "C" fn wang_embed_value_new_obj(
 }
 
 fn register_value_out(engine: &mut WangEngine, value: wang_core::value::Value, out: *mut u64) -> i32 {
-    match engine.value_register(value) {
+    write_handle_out(engine.value_register(value), out)
+}
+
+fn write_handle_out(handle: Result<WangValueHandle, WangStatus>, out: *mut u64) -> i32 {
+    match handle {
         Ok(handle) => {
             // Callers have checked `out` is not null and the host owns the slot.
             unsafe { *out = handle };
@@ -826,7 +831,7 @@ fn retain_child(
         | Value::Map(_)
         | Value::Set(_)
         | Value::Queue(_)
-        | Value::Obj(_) => register_value_out(engine, child, out),
+        | Value::Obj(_) => write_handle_out(engine.value_register_child(parent, child), out),
         _ => WangStatus::UnsupportedValue.as_i32(),
     }
 }
@@ -899,7 +904,7 @@ pub extern "C" fn wang_embed_value_set_index(
     if item.is_null() {
         return WangStatus::Null.as_i32();
     }
-    let item = match unsafe { resolve_arg(engine, &*item) } {
+    let item = match unsafe { resolve_arg(engine, handle, &*item) } {
         Ok(item) => item,
         Err(status) => return status.as_i32(),
     };
@@ -932,7 +937,7 @@ pub extern "C" fn wang_embed_value_set_key(
         Ok(key) => key,
         Err(status) => return status.as_i32(),
     };
-    let item = match unsafe { resolve_arg(engine, &*item) } {
+    let item = match unsafe { resolve_arg(engine, handle, &*item) } {
         Ok(item) => item,
         Err(status) => return status.as_i32(),
     };
@@ -959,7 +964,7 @@ pub extern "C" fn wang_embed_value_push(
     if item.is_null() {
         return WangStatus::Null.as_i32();
     }
-    let item = match unsafe { resolve_arg(engine, &*item) } {
+    let item = match unsafe { resolve_arg(engine, handle, &*item) } {
         Ok(item) => item,
         Err(status) => return status.as_i32(),
     };
