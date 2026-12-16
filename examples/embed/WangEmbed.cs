@@ -306,6 +306,8 @@ namespace WangEmbed
                 owner._nativeFrameActive = true;
             }
 
+            internal IntPtr Handle => _owner._handle;
+
             public void Dispose() => _owner._nativeFrameActive = false;
         }
 
@@ -314,8 +316,14 @@ namespace WangEmbed
         private readonly CallbackRoots _callbacks = new();
         private WangErrorCbDelegate? _diagnostic;
 
-        /// Borrowed only. Keep this instance alive; do not shut it down via the pointer.
-        public IntPtr Handle => _handle;
+        // Every unframed P/Invoke must take its engine through this gate.
+        // Frame owners alone can use NativeFrame.Handle during dispatch.
+        private IntPtr IdleNativeHandle => _nativeFrameActive
+            ? throw new InvalidOperationException("Cannot borrow a Wang engine during its active native frame.")
+            : _handle;
+
+        /// Borrowed only when idle. Keep this instance alive; do not shut it down via the pointer.
+        public IntPtr Handle => IdleNativeHandle;
         public bool IsValid => _handle != IntPtr.Zero;
 
         public static uint AbiVersion => Native.wang_embed_abi_version();
@@ -363,7 +371,7 @@ namespace WangEmbed
             try
             {
                 Marshal.Copy(bytes, 0, ptr, bytes.Length);
-                return (WangStatus)Native.wang_embed_eval(_handle, ptr, (nuint)bytes.Length, ref result);
+                return (WangStatus)Native.wang_embed_eval(frame.Handle, ptr, (nuint)bytes.Length, ref result);
             }
             finally
             {
@@ -384,8 +392,8 @@ namespace WangEmbed
             {
                 Marshal.Copy(archive, 0, ptr, archive.Length);
                 return (WangStatus)(preserveHot
-                    ? Native.wang_embed_hot_reload(_handle, ptr, (nuint)archive.Length)
-                    : Native.wang_embed_load_bytecode(_handle, ptr, (nuint)archive.Length));
+                    ? Native.wang_embed_hot_reload(frame.Handle, ptr, (nuint)archive.Length)
+                    : Native.wang_embed_load_bytecode(frame.Handle, ptr, (nuint)archive.Length));
             }
             finally
             {
@@ -418,7 +426,7 @@ namespace WangEmbed
                 var globalPtr = PinRecordBytes(globalBytes, ref globalPin);
                 nuint needed = 0;
                 var status = (WangStatus)Native.wang_embed_record_export(
-                    _handle, modulePtr, (nuint)moduleBytes.Length, globalPtr, (nuint)globalBytes.Length,
+                    frame.Handle, modulePtr, (nuint)moduleBytes.Length, globalPtr, (nuint)globalBytes.Length,
                     IntPtr.Zero, 0, ref needed);
                 if (status != WangStatus.Ok) return status;
                 if (needed == 0 || needed > (nuint)MaxRecordBytes) return WangStatus.Invalid;
@@ -427,7 +435,7 @@ namespace WangEmbed
                 var output = PinRecordBytes(buffer, ref outputPin);
                 nuint written = 0;
                 status = (WangStatus)Native.wang_embed_record_export(
-                    _handle, modulePtr, (nuint)moduleBytes.Length, globalPtr, (nuint)globalBytes.Length,
+                    frame.Handle, modulePtr, (nuint)moduleBytes.Length, globalPtr, (nuint)globalBytes.Length,
                     output, needed, ref written);
                 if (status != WangStatus.Ok) return status;
                 if (written != needed) return WangStatus.Invalid;
@@ -462,7 +470,7 @@ namespace WangEmbed
                 var input = PinRecordBytes(record, ref inputPin);
                 ulong id = 0;
                 var status = (WangStatus)Native.wang_embed_record_import(
-                    _handle, schemaPtr, (nuint)schemaBytes.Length, input, (nuint)record.Length, ref id);
+                    frame.Handle, schemaPtr, (nuint)schemaBytes.Length, input, (nuint)record.Length, ref id);
                 if (status != WangStatus.Ok) return status;
                 if (id == 0) return WangStatus.Unknown;
                 detached = new WangValueHandle(id);
@@ -532,7 +540,7 @@ namespace WangEmbed
             try
             {
                 return (WangStatus)Native.wang_embed_call(
-                    _handle, modulePtr, moduleLen,
+                    frame.Handle, modulePtr, moduleLen,
                     funcPtr, (nuint)funcBytes.Length,
                     argsPtr, (nuint)args.Length, ref result);
             }
@@ -551,6 +559,7 @@ namespace WangEmbed
             if (fn == null || string.IsNullOrEmpty(name) || name.IndexOf('\0') >= 0)
                 return WangStatus.Invalid;
 
+            var engine = IdleNativeHandle;
             byte[] nameBytes;
             try { nameBytes = NameEncoding.GetBytes(name); }
             catch (System.Text.EncoderFallbackException) { return WangStatus.Invalid; }
@@ -565,7 +574,7 @@ namespace WangEmbed
                 try
                 {
                     status = (WangStatus)Native.wang_embed_register_host_fn(
-                        _handle, namePtr, (nuint)nameBytes.Length, fn, IntPtr.Zero);
+                        engine, namePtr, (nuint)nameBytes.Length, fn, IntPtr.Zero);
                     return status;
                 }
                 finally
@@ -590,7 +599,7 @@ namespace WangEmbed
             var previous = _diagnostic;
             try
             {
-                Native.wang_embed_set_error_cb(_handle, cb, IntPtr.Zero);
+                Native.wang_embed_set_error_cb(IdleNativeHandle, cb, IntPtr.Zero);
                 _diagnostic = cb;
             }
             finally
@@ -606,7 +615,7 @@ namespace WangEmbed
         public WangStatus NewList(out WangValueHandle handle)
         {
             ulong id;
-            var status = (WangStatus)Native.wang_embed_value_new_list(_handle, out id);
+            var status = (WangStatus)Native.wang_embed_value_new_list(IdleNativeHandle, out id);
             handle = new WangValueHandle(id);
             return status;
         }
@@ -614,7 +623,7 @@ namespace WangEmbed
         public WangStatus NewMap(out WangValueHandle handle)
         {
             ulong id;
-            var status = (WangStatus)Native.wang_embed_value_new_map(_handle, out id);
+            var status = (WangStatus)Native.wang_embed_value_new_map(IdleNativeHandle, out id);
             handle = new WangValueHandle(id);
             return status;
         }
@@ -633,7 +642,7 @@ namespace WangEmbed
             }
             try
             {
-                var status = (WangStatus)Native.wang_embed_value_new_obj(_handle, namePtr, nameLen, out id);
+                var status = (WangStatus)Native.wang_embed_value_new_obj(IdleNativeHandle, namePtr, nameLen, out id);
                 handle = new WangValueHandle(id);
                 return status;
             }
@@ -644,12 +653,12 @@ namespace WangEmbed
         }
 
         public int ValueKind(WangValueHandle handle) =>
-            Native.wang_embed_value_kind(_handle, handle.Id);
+            Native.wang_embed_value_kind(IdleNativeHandle, handle.Id);
 
         public WangStatus ValueLen(WangValueHandle handle, out long len)
         {
             nuint raw;
-            var status = (WangStatus)Native.wang_embed_value_len(_handle, handle.Id, out raw);
+            var status = (WangStatus)Native.wang_embed_value_len(IdleNativeHandle, handle.Id, out raw);
             len = (long)raw;
             return status;
         }
@@ -658,7 +667,7 @@ namespace WangEmbed
         {
             value = WangValue.Void;
             return (WangStatus)Native.wang_embed_value_get_index(
-                _handle, handle.Id, (nuint)index, ref value);
+                IdleNativeHandle, handle.Id, (nuint)index, ref value);
         }
 
         public WangStatus GetKey(WangValueHandle handle, string key, out WangValue value)
@@ -670,7 +679,7 @@ namespace WangEmbed
             {
                 Marshal.Copy(bytes, 0, ptr, bytes.Length);
                 return (WangStatus)Native.wang_embed_value_get_key(
-                    _handle, handle.Id, ptr, (nuint)bytes.Length, ref value);
+                    IdleNativeHandle, handle.Id, ptr, (nuint)bytes.Length, ref value);
             }
             finally { Marshal.FreeHGlobal(ptr); }
         }
@@ -686,7 +695,7 @@ namespace WangEmbed
             try
             {
                 var status = (WangStatus)Native.wang_embed_value_retain_index(
-                    _handle, parent.Id, (nuint)index, ref id);
+                    IdleNativeHandle, parent.Id, (nuint)index, ref id);
                 return CompleteRetain(status, id, out child);
             }
             finally
@@ -718,7 +727,7 @@ namespace WangEmbed
                     Marshal.Copy(bytes, 0, ptr, bytes.Length);
                 }
                 var status = (WangStatus)Native.wang_embed_value_retain_key(
-                    _handle, parent.Id, ptr, (nuint)bytes.Length, ref id);
+                    IdleNativeHandle, parent.Id, ptr, (nuint)bytes.Length, ref id);
                 return CompleteRetain(status, id, out child);
             }
             finally
@@ -738,7 +747,7 @@ namespace WangEmbed
         }
 
         public WangStatus SetIndex(WangValueHandle handle, long index, WangValue item) =>
-            (WangStatus)Native.wang_embed_value_set_index(_handle, handle.Id, (nuint)index, ref item);
+            (WangStatus)Native.wang_embed_value_set_index(IdleNativeHandle, handle.Id, (nuint)index, ref item);
 
         public WangStatus SetKey(WangValueHandle handle, string key, WangValue item)
         {
@@ -748,13 +757,13 @@ namespace WangEmbed
             {
                 Marshal.Copy(bytes, 0, ptr, bytes.Length);
                 return (WangStatus)Native.wang_embed_value_set_key(
-                    _handle, handle.Id, ptr, (nuint)bytes.Length, ref item);
+                    IdleNativeHandle, handle.Id, ptr, (nuint)bytes.Length, ref item);
             }
             finally { Marshal.FreeHGlobal(ptr); }
         }
 
         public WangStatus Push(WangValueHandle handle, WangValue item) =>
-            (WangStatus)Native.wang_embed_value_push(_handle, handle.Id, ref item);
+            (WangStatus)Native.wang_embed_value_push(IdleNativeHandle, handle.Id, ref item);
 
         public WangStatus Next(WangValueHandle handle, ref long cursor,
                                out WangValue key, out WangValue value)
@@ -763,16 +772,16 @@ namespace WangEmbed
             value = WangValue.Void;
             nuint c = (nuint)cursor;
             var status = (WangStatus)Native.wang_embed_value_next(
-                _handle, handle.Id, ref c, ref key, ref value);
+                IdleNativeHandle, handle.Id, ref c, ref key, ref value);
             cursor = (long)c;
             return status;
         }
 
         public WangStatus Release(WangValueHandle handle) =>
-            (WangStatus)Native.wang_embed_value_release(_handle, handle.Id);
+            (WangStatus)Native.wang_embed_value_release(IdleNativeHandle, handle.Id);
 
         /// Handle of the most recent container / object result; 0 when none.
-        public ulong ResultHandle => Native.wang_embed_result_handle(_handle);
+        public ulong ResultHandle => Native.wang_embed_result_handle(IdleNativeHandle);
 
         /// Retire the owned engine only after its active native frame returns.
         /// Returns false without changing state when called from such a frame.
@@ -780,9 +789,10 @@ namespace WangEmbed
         {
             if (_disposed) return true;
             if (_nativeFrameActive) return false;
-            if (_handle != IntPtr.Zero)
+            var handle = IdleNativeHandle;
+            if (handle != IntPtr.Zero)
             {
-                try { Native.wang_embed_shutdown(_handle); }
+                try { Native.wang_embed_shutdown(handle); }
                 finally { GC.KeepAlive(this); }
                 _handle = IntPtr.Zero;
             }

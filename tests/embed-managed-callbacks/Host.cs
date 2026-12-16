@@ -125,6 +125,16 @@ public static class ManagedCallbackProbe
         Check(ReferenceEquals(roots.Prepare("name").Current, a), "failed replacement");
     }
 
+    private static bool RefusedNativeBorrow(Action action)
+    {
+        try { action(); }
+        catch (InvalidOperationException ex)
+        {
+            return ex.Message.Contains("active native frame", StringComparison.Ordinal);
+        }
+        return false;
+    }
+
     private static void CheckOwnedNativeFrame()
     {
         using var engine = WangEngineInstance.Create(singleThread: true);
@@ -152,8 +162,13 @@ fn still_live() -> int { return 31; }
             var disposeThrows = false;
             try { engine.Dispose(); }
             catch (InvalidOperationException) { disposeThrows = true; }
+            var readBusy = RefusedNativeBorrow(() => engine.GetIndex(prior, 0, out _));
+            var writeBusy = RefusedNativeBorrow(() => engine.Push(prior, WangValue.FromInt(99)));
+            var releaseBusy = RefusedNativeBorrow(() => engine.Release(prior));
+            var pointerBusy = RefusedNativeBorrow(() => { _ = engine.Handle; });
             guarded = hot == WangStatus.Blocking && cold == WangStatus.Blocking &&
-                      source == WangStatus.Blocking && disposeBusy && disposeThrows && engine.IsValid;
+                      source == WangStatus.Blocking && disposeBusy && disposeThrows &&
+                      readBusy && writeBusy && releaseBusy && pointerBusy && engine.IsValid;
             Marshal.StructureToPtr(WangValue.FromInt(argument.AsInt + 10), output, false);
             return (int)WangStatus.Ok;
         }
@@ -162,6 +177,8 @@ fn still_live() -> int { return 31; }
               && value.AsInt == 17 && calls == 1 && guarded, "frame completes before retirement");
         Check(engine.Call(null, "still_live", Array.Empty<WangValue>(), out var unchanged)
               == WangStatus.Ok && unchanged.AsInt == 31, "old managed frame owner still serves");
+        Check(engine.ValueLen(prior, out var len) == WangStatus.Ok && len == 1,
+              "blocked mutation did not change the old token");
         Check(engine.GetIndex(prior, 0, out var retained) == WangStatus.Ok && retained.AsInt == 43,
               "explicitly owned token survives refused generation change and retirement");
         Check(engine.Release(prior) == WangStatus.Ok, "retire prior token explicitly");
