@@ -1016,3 +1016,7 @@
 ### W111 · Foshan / Windows x64
 
 [W111 本机证据](docs/windows-w111-validation.md)：有界任务快照、受检整数转布尔值、编辑器构造器名称边界。八项不同局部用例最终通过，保留初始错误和仅相关重验，不代表平台签收。
+
+### W112 · Foshan / Windows x64
+
+[W112 本机证据](docs/windows-w112-validation.md)：CSV、C ABI、编辑器命名边界和 Win64 线程让步。保留首次真实原生访问违规和精确修复的结构／源码与独立 PE 对拍。未签收平台。
