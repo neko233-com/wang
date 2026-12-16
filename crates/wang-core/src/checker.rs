@@ -704,6 +704,8 @@ pub(crate) enum ExecutorProfile {
     #[cfg(all(feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     FreestandingWin64DeadlineFixture,
     FreestandingWin64Typed,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    FreestandingWin64StockDeadline,
     ColdTypedRoot,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ColdTypedDeadline,
@@ -719,7 +721,7 @@ impl ExecutorProfile {
 
     fn admits_checked_deadline(self) -> bool {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        if matches!(self, Self::FreshSourceTypedDeadline | Self::ColdTypedDeadline) {
+        if matches!(self, Self::FreshSourceTypedDeadline | Self::ColdTypedDeadline | Self::FreestandingWin64StockDeadline) {
             return true;
         }
         #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

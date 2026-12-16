@@ -10,11 +10,19 @@ enum {
 };
 typedef enum {
     FS_AUTHORED_DRAINED, FS_AUTHORED_EXPIRED, FS_AUTHORED_UNPROVED
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+    , FS_AUTHORED_EXPIRED_RETIRED
+#endif
 } FsAuthoredDrain;
 
 #define FS_AUTHORED_TICKET 1ull /* one root generation, not a Task handle */
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+#define FS_AUTHORED_WAIT_MS 2000u
+#define FS_AUTHORED_DRAIN_MS 2000u
+#else
 #define FS_AUTHORED_WAIT_MS (FS_DEADLINE_MAX_DELAY + 5000u)
 #define FS_AUTHORED_DRAIN_MS (2u * FS_DEADLINE_REAP_WAIT_MS)
+#endif
 
 static struct {
     /* Only the PE startup thread reads/writes this phase after the initial
@@ -29,28 +37,63 @@ static int fs_authored_root(void) {
         fs_authored_deadline.startup_tid == GetCurrentThreadId() && fs_cur_task() == 0;
 }
 
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+static FsAuthoredDrain fs_authored_drain_since(
+    FsTypedProbePacket *out, fs_dword limit, fs_u64 began) {
+#else
 static FsAuthoredDrain fs_authored_drain(FsTypedProbePacket *out, fs_dword limit) {
     fs_u64 began = GetTickCount64();
+#endif
     do {
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+        if (GetTickCount64() - began >= limit) break;
+        if (fs_resume_reap_one(0) == FS_RESUME_REAP_HELD ||
+            fs_deadline_reap_authored_poll() == FS_DEADLINE_REAP_HELD) return FS_AUTHORED_UNPROVED;
+#else
         if (fs_resume_reap_one(0) == FS_RESUME_REAP_HELD ||
             fs_deadline_reap_idle() == FS_DEADLINE_REAP_HELD) return FS_AUTHORED_UNPROVED;
+#endif
         fs_heap_enter();
         int invalid = fs_typed_probe.invalid;
         fs_heap_leave();
         if (invalid) return FS_AUTHORED_UNPROVED;
         if (GetTickCount64() - began >= limit) break;
-        if (fs_typed_probe_take(out)) return FS_AUTHORED_DRAINED;
+        if (fs_typed_probe_take(out)) {
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+            /* Publication must not carry a completion across the cutoff
+             * even if an OS scheduling pause occurred during the take. A
+             * physically retired packet does not need a second drain. */
+            if (GetTickCount64() - began >= limit) return FS_AUTHORED_EXPIRED_RETIRED;
+#endif
+            return FS_AUTHORED_DRAINED;
+        }
         Sleep(1); /* PE root only. A parked continuation keeps no worker. */
     } while (GetTickCount64() - began < limit);
     return FS_AUTHORED_EXPIRED;
 }
 
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+static FsAuthoredDrain fs_authored_drain(FsTypedProbePacket *out, fs_dword limit) {
+    return fs_authored_drain_since(out, limit, GetTickCount64());
+}
+#endif
+
 static FsAuthoredDrain fs_authored_cancel_and_drain(void) {
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+    fs_u64 began = GetTickCount64(); /* cancellation consumes cleanup time */
+#endif
     /* This pointer never crosses the authored boundary. The real request
      * wakes the timer and unlinks the exact dormant frame, if still owned. */
     (void)wang_task_cancel((fs_i64)(fs_size_t)&fs_typed_probe.task);
     FsTypedProbePacket unused;
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+    FsAuthoredDrain drained = fs_authored_drain_since(&unused, FS_AUTHORED_DRAIN_MS, began);
+    /* The original resources are physically retired even if the close
+     * crossed its time budget. Nothing can revive a rejected result. */
+    return drained == FS_AUTHORED_EXPIRED_RETIRED ? FS_AUTHORED_DRAINED : drained;
+#else
     return fs_authored_drain(&unused, FS_AUTHORED_DRAIN_MS);
+#endif
 }
 
 fs_u64 FS_AUTHORED_ROLE(enter)(void) {
@@ -80,6 +123,13 @@ fs_u64 FS_AUTHORED_ROLE(observe)(fs_u64 ticket) {
     FsAuthoredDrain drained = fs_authored_drain(&terminal, 0);
 #else
     FsAuthoredDrain drained = fs_authored_drain(&terminal, FS_AUTHORED_WAIT_MS);
+#endif
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+    if (drained == FS_AUTHORED_EXPIRED_RETIRED) {
+        fs_authored_deadline.phase = FS_AUTHORED_OBSERVED;
+        fs_authored_deadline.status = FS_I32_TIMEOUT;
+        return fs_i32_packet(FS_I32_TIMEOUT, 0);
+    }
 #endif
     if (drained == FS_AUTHORED_EXPIRED) {
         /* A late completion after this decision cannot become a result, even

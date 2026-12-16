@@ -104,7 +104,11 @@ static FsDeadlineReap fs_deadline_apply_retirement(FsDeadlineRetirement *owner,
     return FS_DEADLINE_REAP_CLEAR;
 }
 
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+static FsDeadlineReap fs_deadline_reap_mode(int poll) {
+#else
 static FsDeadlineReap fs_deadline_reap_idle(void) {
+#endif
     fs_heap_enter();
     if (fs_deadline_retirement.fault) {
         fs_heap_leave();
@@ -136,7 +140,25 @@ static FsDeadlineReap fs_deadline_reap_idle(void) {
             fact.fault = FS_DEADLINE_RETIRE_IDENTITY;
             if (!actual) fact.os_error = GetLastError();
         } else {
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+            fs_dword waited = WaitForSingleObject(claim.thread, poll ? 0 : FS_DEADLINE_REAP_WAIT_MS);
+            if (poll && waited == 0x102u) {
+                /* A zero-time sample is not an integrity failure. Nothing
+                 * closed: release only the exact matching claim, leaving its
+                 * event, thread, TID and generation on the same owner. */
+                fs_heap_enter();
+                FsDeadlineRetirement *owner = &fs_deadline_retirement;
+                int same = !fs_deadline_signal && owner->claimed && !owner->fault &&
+                    owner->epoch == claim.epoch && owner->event == claim.event &&
+                    owner->thread == claim.thread && owner->tid == claim.tid;
+                if (same) owner->claimed = 0;
+                else if (!owner->fault) owner->fault = FS_DEADLINE_RETIRE_IDENTITY;
+                fs_heap_leave();
+                return same ? FS_DEADLINE_REAP_BUSY : FS_DEADLINE_REAP_HELD;
+            }
+#else
             fs_dword waited = WaitForSingleObject(claim.thread, FS_DEADLINE_REAP_WAIT_MS);
+#endif
             if (!waited) fact.signaled = 1;
             else if (waited == 0x102u) fact.fault = FS_DEADLINE_RETIRE_WAIT_TIMEOUT;
             else {
@@ -175,6 +197,13 @@ static FsDeadlineReap fs_deadline_reap_idle(void) {
     fs_heap_leave();
     return result;
 }
+
+#if defined(WANG_WIN64_TYPED_DEADLINE_FS_OBJECT)
+/* All ordinary call sites retain the established owned-wait policy. The
+ * production authored root alone performs nonblocking retirement polls. */
+static FsDeadlineReap fs_deadline_reap_idle(void) { return fs_deadline_reap_mode(0); }
+static FsDeadlineReap fs_deadline_reap_authored_poll(void) { return fs_deadline_reap_mode(1); }
+#endif
 
 static void fs_deadline_retire(WangDeadline *node, int failed) {
     FsDeadline *deadline = (FsDeadline *)node;

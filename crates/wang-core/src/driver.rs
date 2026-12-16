@@ -10,6 +10,13 @@ use crate::parser;
 use crate::source::{Diagnostic, SourceFile};
 
 mod native_source;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod stock_native_deadline;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[doc(hidden)]
+pub use stock_native_deadline::{
+    build_win64_stock_deadline_source, Win64StockDeadlineSites, Win64StockDeadlineSource,
+};
 #[cfg(all(feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod native_deadline_fixture;
 #[cfg(all(feature = "private-win64-deadline-fixture", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
