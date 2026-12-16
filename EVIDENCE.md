@@ -984,3 +984,7 @@
 ### W103 · Foshan / Windows x64
 
 [W103 本机证据](docs/windows-w103-validation.md)：受限 Task<int32> 源码 VM 真实任务结果、匹配等待和拒绝，确认真实 CLI 冷包／原生构建明确拒绝且无产物。六项定向以及一项严格规范通过；没有整项异步、ABI 或 Windows 签收。
+
+### W104 · Foshan / Windows x64
+
+[W104 本机证据](docs/windows-w104-validation.md)：实际原生 PE 类型化 int32 成功与 worker 失败、ABI2 重开及拒绝授权、私有线程句柄回收与超时。普通启动实物相比 W103 未变；未运行整仓或签收整个平台。
