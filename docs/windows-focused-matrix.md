@@ -1,0 +1,61 @@
+# Focused Windows matrix (not the Windows sign-off)
+
+After one approved Cargo no-run build, freeze its receipt, job and raw Cargo
+streams, and the selected libtest executables, direct dependency files and
+actual artifact events. Keep one Cargo writer for the actual target directory.
+This reader takes that already measured bank, not a target directory or a new
+build plan. It never calls Cargo, Git, a compiler, or a shell to run cases.
+
+Prepare one externally approved, UTF-8 plan and its SHA-256. A minimal example
+with placeholders (supply the actual candidate and evidence pins):
+
+```json
+{
+  "schema": "wang-windows-focused-matrix/1",
+  "source": "<40 lowercase hex>",
+  "tree": "<40 lowercase hex>",
+  "compile_bank": "C:\\Evidence\\frozen-build",
+  "compile_sha256": "<64 uppercase hex>",
+  "runtime_inputs": {},
+  "cases": [
+    {"id":"alpha","role":"wang_core","mode":"exact","selection":"one","names":["one"],"budget_ms":15000},
+    {"id":"beta","role":"wang_aot","mode":"subgroup","selection":"leaf::","names":["leaf::a","leaf::b"],"budget_ms":25000}
+  ]
+}
+```
+
+Use independently approved fresh ordinary integration or libtest roles with
+the actual per-role selector roster in the build receipt's selectors map.
+Runtime fixtures read by the tests should be separately declared in
+runtime_inputs (absolute local path → exact SHA-256). The runner holds those
+inputs but is not an OS sandbox: select nonconflicting, local read-only test
+cases, not code that may edit a shared checkout or use the network. It does not
+admit stock-linked, ignored, tool-spawning, or custom argv cases. A subgroup
+prefix chooses only the preapproved names; the actual Rust test binary receives
+--exact and only those full names, never the prefix. Both names and exact pass
+count are checked again from raw output after exit.
+
+```powershell
+.\scripts\verify-windows-focused-matrix.ps1 -Plan C:\Evidence\matrix.json `
+    -PlanSha256 $approvedPlan -OutputDirectory C:\Evidence\matrix-run -Parallel 4
+```
+
+The command above checks pins only; add -Execute to run once. Use a fresh
+private evidence output path, held exact runner/helper/module source, packaged
+PowerShell 7.7/.NET 11 x64 and confirmed memory headroom. Choose 1–4 light
+cases for each wave; heavyweight build/link/soak phases are not matrix cases
+and remain separate under the local resource budget. Each wave stages distinct
+empty working/temp/home directories, enrolls all roots suspended into separate
+Jobs, and begins both raw pumps before resuming the whole wave. Case budgets
+(10–45 s) are monotonic from wave admission and include pipe/Job completion.
+Streams have separate 64 KiB limits. Normal acceptance requires the exact
+held loaded image, root PID/birth, physical exit/EOFs, and natural zero
+Job population. Do not use cumulative counts to infer children.
+
+Read per-case original stdout/stderr bytes and receipt, and matrix.json for the
+aggregate. The overlap field is a conservative observation of simultaneous
+resumed live original roots, not additive duration or descendant count.
+A bad case does not replay the other cases or hide first-attempt failure.
+Carry prior passes only with independently proven unchanged frozen role,
+declared runtime inputs and case command/oracle, never as newly executed
+evidence. The matrix does not initiate a new full regression.
