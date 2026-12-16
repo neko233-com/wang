@@ -37,6 +37,12 @@ impl Value<'_> {
 type Stores<'a> = HashMap<&'a str, Value<'a>>;
 pub(super) type Blocked<'a> = (Read<'a>, Span, Option<&'a FnDef>);
 
+pub(super) enum RootProof<'a> {
+    Unproven,
+    Completed,
+    Blocked(Blocked<'a>),
+}
+
 enum Failure<'a> {
     Unproven,
     Blocked(Blocked<'a>),
@@ -68,13 +74,21 @@ impl<'a, 'r> Prefix<'a, 'r> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn advance(&mut self, slot: &'a GlobalDef, rank: usize) -> Option<Blocked<'a>> {
-        if !self.closed { return None; }
-        let Some(init) = &slot.init else { return None };
+        match self.advance_proof(slot, rank) {
+            RootProof::Blocked(witness) => Some(witness),
+            _ => None,
+        }
+    }
+
+    pub(super) fn advance_proof(&mut self, slot: &'a GlobalDef, rank: usize) -> RootProof<'a> {
+        if !self.closed { return RootProof::Unproven; }
+        let Some(init) = &slot.init else { return RootProof::Unproven };
         // Hot-preserved state and unavailable source are not cold facts.
         if slot.hot {
             self.closed = false;
-            return None;
+            return RootProof::Unproven;
         }
         let mut walker = Walker {
             project: self.project, ranks: self.ranks, rank, committed: &self.committed,
@@ -87,17 +101,17 @@ impl<'a, 'r> Prefix<'a, 'r> {
             Ok(value) if value.fits(&slot.ty) => {
                 self.committed.extend(walker.staged);
                 self.committed.insert(slot.key.as_str(), value);
-                None
+                RootProof::Completed
             }
             Err(Failure::Blocked(witness)) => {
                 self.closed = false;
-                Some(witness)
+                RootProof::Blocked(witness)
             }
             _ => {
                 // An earlier unknown effect could have changed the state or
                 // outlived its root. Do not restart the nominal proof later.
                 self.closed = false;
-                None
+                RootProof::Unproven
             }
         }
     }
