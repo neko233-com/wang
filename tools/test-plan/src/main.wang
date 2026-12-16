@@ -1,6 +1,7 @@
 import fs;
 import os;
 import "cli.wang" as cli;
+import "inventory.wang" as inventory;
 
 fn document(path: string) -> json {
     let input = fs.read_text_result(path);
@@ -20,4 +21,16 @@ fn main() {
         prior = document(selection.baseline);
     }
     cli.render(selection, current, prior);
+}
+
+// The formal path-package entry exposes the planner without invoking main,
+// reading input files, printing a report, or exiting the consumer process.
+pub fn case_parity_report(discovery: json, receipt: json) -> json {
+    let result = inventory.case_parity(discovery, receipt);
+    let response = Json.Object();
+    Json.Put(response, "ok", Json.FromBool(result.ok));
+    Json.Put(response, "allowed", Json.FromBool(result.allowed));
+    Json.Put(response, "error", Json.FromString(result.error));
+    Json.Put(response, "value", result.value);
+    return response;
 }

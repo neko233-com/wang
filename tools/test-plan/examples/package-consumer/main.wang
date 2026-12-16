@@ -1,0 +1,32 @@
+import test_plan;
+
+fn main() {
+    let discovery = Json.Parse(r#"{
+        "format":"wang-tests/1","host":"windows","ok":true,"diagnostics":[],
+        "files":1,"total":1,"runnable":1,"skipped":0,"excluded":[],
+        "tests":[{"file":"core.test.wang","function":"roundtrip","module":0,
+                  "group":"core","platform":null,"skip_reason":null}]
+    }"#);
+    let receipt = Json.Parse(r#"{
+        "format":"wang-test-case-results/1","host":"windows",
+        "vm_passed":["core.test.wang::roundtrip"],"vm_skipped":[],
+        "native_passed":["core.test.wang::roundtrip"]
+    }"#);
+    let equal = test_plan.case_parity_report(discovery, receipt);
+    Assert(Json.AsBool(Json.Get(equal, "ok")));
+    Assert(Json.AsBool(Json.Get(equal, "allowed")));
+    AssertEq(Json.AsString(Json.Get(equal, "value.format")), "wang-test-case-parity/1");
+
+    Json.Put(receipt, "native_passed", Json.Parse(r#"["core.test.wang::another"]"#));
+    let mismatch = test_plan.case_parity_report(discovery, receipt);
+    Assert(Json.AsBool(Json.Get(mismatch, "ok")));
+    Assert(!Json.AsBool(Json.Get(mismatch, "allowed")));
+    Assert(!Json.AsBool(Json.Get(mismatch, "value.native_exact")));
+
+    Json.Put(receipt, "host", Json.FromString("linux"));
+    let refused = test_plan.case_parity_report(discovery, receipt);
+    Assert(!Json.AsBool(Json.Get(refused, "ok")));
+    Assert(!Json.AsBool(Json.Get(refused, "allowed")));
+    AssertEq(Json.Type(Json.Get(refused, "value")), "null");
+    Io.Println("case parity path package ok");
+}

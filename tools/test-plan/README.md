@@ -60,3 +60,9 @@ DISCOVERY.json 必须是成功的 `wang-tests/1` 清单。CASES.json 必须是 `
 ```
 
 工具只比较精确身份集合，忽略排序，不忽略大小写或文件名。每个 VM 身份必须只出现一次，Native 成功集也不得含重复身份。退出 0 表示 `wang-test-case-parity/1` 中三项 `vm_exact`、`native_exact`、`eligible` 均成立；3 表示集合不匹配，或发现清单有签名排除、没有可运行项；2 表示参数或读取被拒，或输入是有效 JSON 但清单／结果架构或主机不符。JSON 语法错误沿用 Json.Parse 的诊断和非零退出，不产生报告，不约定退出码为 2。不解析原始控制台日志，不认证结果或绑定提交，不能替代稳定回归脚本、运行结果计数、安装与平台门禁。
+
+## 在另一个 Wang 工程中使用
+
+将本工具的源码工程放入调用方能够访问的本地路径，然后在调用方 `wang.toml` 的 `[dependencies]` 中加入 `test_plan = { path = "相对路径" }`，在源码中 `import test_plan;`。调用 `test_plan.case_parity_report(discovery, receipt)`，返回包含 `ok`、`allowed`、`error`、`value` 的 JSON：合法输入的 `value` 是上面的版本化报告；无效输入的 `value` 为 null，错误由调用方处理。此 API 只接受内存中的 JSON，不执行 CLI 的 `main`，不读文件、不打印、不退出调用方，也不附带 Windows 文件读取器的输入大小限制。
+
+仓库内可用 `wang run tools/test-plan/examples/package-consumer` 核对实际的 path 依赖调用。样例仅比较小型内存数据，既不是测试结果，也不要求运行测试工具或联网取包。常规安装提供 Wang CLI；本工具源码需独立放到调用方可访问的路径，不声明 MSI 或 CLI 内置工具。
