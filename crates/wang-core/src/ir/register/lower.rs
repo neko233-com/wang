@@ -461,6 +461,30 @@ impl Lower<'_> {
                         span: expr.span,
                     }
                 }
+                Inputs::Unary(UnOp::Neg, input) if kind != Kind::SIGNED64 => {
+                    let lane = kind.integer()?;
+                    if op.integer != Some(lane)
+                        || Integer::of(project.types.get(input.id as usize)?) != Some(lane)
+                    {
+                        return None;
+                    }
+                    let right = self.expr(input)?;
+                    if self.kinds[right.index()] != kind {
+                        return None;
+                    }
+                    // The operand has already executed once. Reuse checked
+                    // fixed-width subtraction from a zero in the same lane.
+                    let left = self.reg(kind)?;
+                    self.emit(Op::Const(left, 0))?;
+                    Op::Binary {
+                        dst,
+                        operator: BinOp::Sub,
+                        left,
+                        right,
+                        width: Some(lane),
+                        span: expr.span,
+                    }
+                }
                 Inputs::Unary(operator, input) => Op::Unary {
                     dst,
                     operator,

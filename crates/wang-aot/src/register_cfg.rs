@@ -1697,4 +1697,59 @@ mod tests {
             &compiler.program.functions[key], &compiler.funcs[key].1, false,
         ).is_none(), "unknown guards do not acquire an erased or static path");
     }
+
+    #[test]
+    fn native_scalar_fixed_width_negation_emits_typed_wrapping_subtraction() {
+        let build = crate::tests::in_memory_build(include_str!(
+            "../../../tests/fixtures/shared-register-fixed-width-negation.wang"
+        ));
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let note = compiler.funcs["m0::note"].0.as_u32();
+        for (name, width, extension) in [
+            ("neg_i8", types::I8, Some(Opcode::Sextend)),
+            ("neg_i16", types::I16, Some(Opcode::Sextend)),
+            ("neg_i32", types::I32, Some(Opcode::Sextend)),
+            ("neg_u8", types::I8, Some(Opcode::Uextend)),
+            ("neg_u16", types::I16, Some(Opcode::Uextend)),
+            ("neg_u32", types::I32, Some(Opcode::Uextend)),
+            ("neg_u64", types::I64, None),
+            ("neg_once", types::I16, Some(Opcode::Sextend)),
+        ] {
+            let key = format!("m0::{name}");
+            let graph = checked_scalar_register_graph(&build.program, &build.program.functions[&key]).unwrap();
+            let (func, emitted) = lower(&mut compiler, &key);
+            assert_eq!(emitted, graph.instructions().len(), "{name}: must not fall back");
+            let entry = func.layout.entry_block().unwrap();
+            let ret = func.layout.last_inst(entry).unwrap();
+            assert_eq!(func.dfg.insts[ret].opcode(), Opcode::Return);
+            let returned = call_arg(&func, ret, 0);
+            assert_eq!(func.dfg.value_type(returned), types::I64);
+            let difference = if let Some(expected) = extension {
+                let ValueDef::Result(extend, _) = func.dfg.value_def(returned) else { panic!("{func}"); };
+                assert_eq!(func.dfg.insts[extend].opcode(), expected);
+                let narrowed = call_arg(&func, extend, 0);
+                assert_eq!(func.dfg.value_type(narrowed), width);
+                let ValueDef::Result(reduce, _) = func.dfg.value_def(narrowed) else { panic!("{func}"); };
+                assert_eq!(func.dfg.insts[reduce].opcode(), Opcode::Ireduce);
+                call_arg(&func, reduce, 0)
+            } else {
+                returned
+            };
+            let ValueDef::Result(sub, _) = func.dfg.value_def(difference) else { panic!("{func}"); };
+            assert_eq!(func.dfg.insts[sub].opcode(), Opcode::Isub);
+            assert_eq!(constant(&func, call_arg(&func, sub, 0)), 0);
+            let operand = if name == "neg_once" {
+                let calls = direct_calls(&func, entry);
+                let [(once, target)] = calls.as_slice() else { panic!("{func}"); };
+                assert_eq!(*target, note);
+                call_result(&func, *once)
+            } else {
+                assert!(direct_calls(&func, entry).is_empty());
+                func.dfg.block_params(entry)[0]
+            };
+            assert_eq!(call_arg(&func, sub, 1), operand);
+        }
+        assert_eq!(lower(&mut compiler, "m0::neg_literal_i8").1, 0,
+            "a different checked operand lane must stay structured");
+    }
 }
