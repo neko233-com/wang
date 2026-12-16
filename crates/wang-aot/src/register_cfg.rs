@@ -1612,4 +1612,63 @@ mod tests {
         assert_eq!(vm.host().out, "114\n-75\n8\n15\n7\n111\n");
         assert_eq!(analysis.snapshot().register_calls, 6);
     }
+
+    #[test]
+    fn native_scalar_composed_loop_consumes_exact_casts_and_complementary_match() {
+        use ScalarRegisterOp::*;
+        const SOURCE: &str = include_str!("../../../tests/fixtures/shared-scalar-composed-loop.wang");
+        let build = crate::tests::in_memory_build(SOURCE);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = "m0::composed";
+        let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key])
+            .expect("cast and exhaustive match must share the checked loop graph");
+        let loops = CheckedLoops::checked(&graph).unwrap();
+        let [outer, inner] = loops.regions.as_slice() else { panic!("one nested range/while pair"); };
+        assert!(outer.cursor.is_some() && inner.cursor.is_none());
+        assert!(outer.check < inner.header && inner.exit <= outer.latch.unwrap());
+
+        let ops = graph.instructions();
+        let body_start = inner.check + 1;
+        let inner_body = &ops[body_start..inner.latch.unwrap()];
+        let signed = ScalarRegisterKind::Integer(Integer::Signed(IntTy::I64));
+        let kind = |reg: ScalarRegister| graph.register_kinds()[reg.index()];
+        let comparisons = |operator, input_kind| {
+            inner_body.iter().filter(|op| matches!(op,
+                Binary { operator: actual, left, right, dst, .. } if *actual == operator
+                    && kind(*left) == input_kind && kind(*right) == input_kind
+                    && kind(*dst) == ScalarRegisterKind::Bool
+            )).count()
+        };
+        assert_eq!(comparisons(BinOp::Ne, signed), 1, "full int64 nonzero test");
+        assert_eq!(comparisons(BinOp::Eq, ScalarRegisterKind::Bool), 2,
+            "the guarded true and covering true are tested; final literal false is unconditional");
+        assert_eq!(inner_body.windows(3).enumerate().filter(|(i, ops)| matches!(ops,
+            [Const(zero, 0), If { input, equals: false, target }, Const(one, 1)]
+                if zero == one && kind(*zero) == signed && kind(*input) == ScalarRegisterKind::Bool
+                    && *target == body_start + *i + 3
+        )).count(), 1, "the exact Bool-to-int64 cast defines one result on both edges");
+        assert!(!ops.iter().any(|op| matches!(op, Call { .. }
+            | Binary { operator: BinOp::Div | BinOp::Mod, .. })));
+
+        let (func, emitted) = lower(&mut compiler, key);
+        assert!(emitted > 0);
+        assert_eq!(emitted, ops.len(), "this entire function must not use structured fallback");
+        let cancel_id = compiler.runtime.imports.iter()
+            .find(|entry| entry.name == "wang_cancel_check")
+            .and_then(|entry| entry.bound).unwrap().as_u32();
+        let calls = func.layout.blocks().flat_map(|block| direct_calls(&func, block))
+            .map(|(_, target)| target).collect::<Vec<_>>();
+        assert_eq!(calls, [cancel_id, cancel_id], "only the two loop body-entry polls may call");
+
+        let analysis = wang_core::AnalysisSink::new();
+        let mut vm = wang_core::Vm::new(wang_core::BufferHost::new());
+        vm.attach_analysis(analysis.clone());
+        vm.load(build.program.clone(), false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        // For i = 0, 1, 2 the guarded row sums are 1, 3, 6 and
+        // unguarded are 1, 1, -2. Both signed high-word cases take
+        // true twice at i = 0; reversed range bounds take no body.
+        assert_eq!(vm.host().out, "10\n0\n2\n2\n0\n");
+        assert_eq!(analysis.snapshot().register_calls, 5);
+    }
 }
