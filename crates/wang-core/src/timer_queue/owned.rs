@@ -155,7 +155,7 @@ impl<T: DeadlineTicket> OwnedTimer<T> {
         let (original, debt) = loop {
             match self.queue.state.try_lock() {
                 Ok(mut state) => {
-                    if state.admission == Admission::Ordinary {
+                    if !matches!(state.admission, Admission::OwnedUnused | Admission::OwnedUsed | Admission::OwnedSealed) {
                         return Err(ReactorRetireError::State);
                     }
                     let debt = ReactorDebt {
@@ -211,6 +211,58 @@ impl<T: DeadlineTicket> OwnedTimer<T> {
         };
         self.settled = Some(settled);
         settled
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl<T: DeadlineTicket> TimerQueue<T> {
+    // Sole caller: the authenticated ordinary error root after its ledger
+    // closed. This ordinary queue remains a different admission authority.
+    pub(crate) fn try_retire_ordinary_error(&self) -> Result<ReactorRetirement, ReactorRetireError> {
+        let mut state = self.state.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => ReactorRetireError::Active,
+            TryLockError::Poisoned(_) => ReactorRetireError::Poisoned,
+        })?;
+        if !matches!(state.admission, Admission::Ordinary | Admission::OrdinarySealed) {
+            return Err(ReactorRetireError::State);
+        }
+        let debt = ReactorDebt {
+            active: state.active, queued: state.deadlines.queue.len(), logical_running: state.running,
+        };
+        if debt.active != 0 || debt.queued != 0 {
+            return Err(ReactorRetireError::Active);
+        }
+        // Seal before polling, including at timeout. No later registration
+        // can start another generation through this queue.
+        state.admission = Admission::OrdinarySealed;
+        let Some(original) = state.thread.as_ref() else {
+            return if debt.is_quiet() { Ok(ReactorRetirement::NeverStarted) }
+                else { Err(ReactorRetireError::State) };
+        };
+        if !physically_exited(original)? {
+            return Err(ReactorRetireError::Active);
+        }
+        let original = state.thread.take().ok_or(ReactorRetireError::State)?;
+        let reactor = original.thread().id();
+        drop(state);
+        match original.join() {
+            Ok(()) if debt.is_quiet() => Ok(ReactorRetirement::Joined(reactor)),
+            Ok(()) => Err(ReactorRetireError::AbnormalExit { reactor, debt }),
+            Err(_) => Err(ReactorRetireError::Panicked { reactor, debt }),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fence_ordinary_idle_exit(&self) -> (
+        std::sync::mpsc::Receiver<ThreadId>, std::sync::mpsc::Sender<()>,
+    ) {
+        let (at, entered) = std::sync::mpsc::channel();
+        let (release, proceed) = std::sync::mpsc::channel();
+        let mut state = self.state.lock().expect("ordinary reactor fixture");
+        assert_eq!(state.admission, Admission::Ordinary);
+        assert!(state.running && state.thread.is_some() && state.active > 0);
+        assert!(state.owned_idle_exit.replace((at, proceed)).is_none());
+        (entered, release)
     }
 }
 

@@ -353,7 +353,7 @@ fn join_witness_events(
 
     assert!(Eligibility::prove(&project).is_ok());
     let mut receipt = None;
-    assert_eq!(Vm::<StdHost>::run_fresh_cli_inner(project, allowed, vec![], Some(&mut receipt)).unwrap(), 0);
+    assert_eq!(Vm::<StdHost>::run_fresh_cli_inner(project, allowed, vec![], None, Some(&mut receipt)).unwrap(), 0);
     let ledger = receipt.expect("the ordinary fresh CLI entry did not arm");
     // Task.Join can return just before its same worker drops BodyReceipt.
     let stop = Instant::now() + Duration::from_secs(4);
@@ -633,6 +633,71 @@ fn fresh_main_alias_waiters_release_exact_pins_after_one_cancel_and_one_delivery
         assert_eq!(probe_resume(first), (0, true, false));
         assert_eq!(probe_resume(second), (0, false, false));
     }
+}
+
+#[test]
+fn ordinary_error_retains_and_reaps_the_original_timer_and_worker_pool() {
+    use crate::scheduler::ordinary_error::Debt;
+    use crate::timer_queue::owned::ReactorRetirement;
+
+    let project = source(r#"
+        fn stop() { Assert(false); }
+        fn main() {
+            let waiting: Task = Task.AfterMs(60000);
+            stop();
+        }
+    "#);
+    let allowed = policy(&project);
+
+    // A natural control travels through the actual stock terminal path. The
+    // bounded caller must never re-open or drop an unproved original pool.
+    let mut witness = None;
+    let root = armed(&project, Some(&allowed)).with_join_witness(&mut witness).invoke();
+    let first = checked_error(&root.state, &project);
+    let mut unretired = |_: &[Diagnostic]| -> std::convert::Infallible {
+        // Same nonreturning terminal rule as the actual executable: no
+        // unwinding across still-owned retirement handles on fixture failure.
+        std::process::exit(99)
+    };
+    let (result, physical) = root.finish_with_terminal(ROOT_ERROR_GRACE, Some(&mut unretired));
+    let Err(FreshCliFailure::Run(diagnostics)) = result else { panic!("lost original error") };
+    let [diagnostic] = diagnostics.as_slice() else { panic!("unexpected extra error") };
+    assert_first(diagnostic, &first);
+    assert_eq!(physical, Some((2, 0)));
+
+    let mut witness = None;
+    let mut root = armed(&project, Some(&allowed)).with_join_witness(&mut witness).invoke();
+    let first = checked_error(&root.state, &project);
+    let original_pool = match root.vm.scheduler.as_mut() {
+        Some(SchedulerBinding::Owned(pool)) => pool,
+        _ => panic!("checked ordinary root should own the real original pool"),
+    };
+    let (entered, release) = original_pool.fence_ordinary_error_timer();
+    let bound = Instant::now() + ROOT_ERROR_GRACE;
+    let mut drained = root.close.on_error_until(first.clone(), bound);
+    if drained.status != DrainStatus::Quiet {
+        let _ = release.send(());
+        std::process::exit(97);
+    }
+    let original_timer = entered.recv_timeout(ROOT_ERROR_GRACE);
+    let mut owner = original_pool.ordinary_error_owner();
+    let before_physical_exit = owner.retire_until(Instant::now() + Duration::from_millis(10));
+    let released = release.send(());
+    let proof = owner.retire_until(Instant::now() + ROOT_ERROR_GRACE);
+    if proof.is_err() {
+        // Keep the original borrow/frame alive on the abnormal test edge.
+        std::process::exit(98);
+    }
+    let proof = proof.unwrap();
+    assert_eq!(drained.status, DrainStatus::Quiet);
+    assert_eq!(before_physical_exit.unwrap_err(), Debt::Timeout);
+    assert!(released.is_ok());
+    assert_eq!(proof.timer, ReactorRetirement::Joined(original_timer.unwrap()));
+    assert_eq!((proof.joined, proof.panicked), (2, 0));
+    append_ordinary_error_debt(&mut drained.diagnostics, &Debt::Timeout);
+    let [original, timeout] = drained.diagnostics.as_slice() else { panic!("wrong diagnostics") };
+    assert_first(original, &first);
+    assert_eq!(timeout.code.as_deref(), Some("E_ROOT_DRAIN_TIMEOUT"));
 }
 
 #[test]
