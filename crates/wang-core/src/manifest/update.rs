@@ -1,6 +1,7 @@
 //! Only explicit Git updates advance beyond the current pin.
-use super::{git_head, is_commit_id, Dependency, LockPackage};
-use std::path::Path;
+use super::{identity_lock::offline_git_command, git_head, is_commit_id, Dependency, LockPackage, LockSelector};
+use std::path::{Path, PathBuf};
+use std::{ffi::OsString, fs};
 use std::process::Command;
 
 pub(super) fn remote_ref(name: &str, dep: &Dependency) -> Result<String, String> {
@@ -29,9 +30,10 @@ pub(super) fn check_tag(
     pin: Option<&LockPackage>,
     commit: &str,
 ) -> Result<(), String> {
-    // Lock v1 uses the same field for branches and tags. When the current
-    // declaration is a tag, a pin with that name must still peel to it.
-    if let Some(old) = pin.filter(|p| dep.tag.is_some() && p.tag == dep.tag) {
+    // Ambiguous legacy pins retain the conservative immutable-tag guard.
+    if let Some(old) = pin.filter(|p| dep.tag.is_some() && p.tag == dep.tag
+        && p.selector != Some(LockSelector::Branch))
+    {
         if old.commit.as_deref() != Some(commit) {
             return Err(format!(
                 "locked Git tag changed for dependency {name}; select a different tag explicitly"
@@ -49,12 +51,15 @@ pub(super) fn refresh_to_tip(
     source: &str,
     owner: Option<&str>,
 ) -> Result<String, String> {
+    let named = dep.tag.is_some() || dep.branch.is_some();
+    if named {
+        check_named_origin(repo, name, dep.git.as_deref().ok_or("missing named Git origin")?)?;
+    }
     let run = |args: &[&str], step: &str| -> Result<Vec<u8>, String> {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(args)
-            .output()
+        let mut git = Command::new("git");
+        git.arg("-C").arg(repo);
+        if named { bind_checkout(&mut git, repo); }
+        let output = git.args(args).output()
             .map_err(|e| format!("cannot run git: {e}"))?;
         if !output.status.success() {
             // Remote diagnostics may include a credential-bearing URL.
@@ -96,5 +101,116 @@ pub(super) fn refresh_to_tip(
     if git_head(repo)? != commit {
         return Err(format!("Git HEAD disagrees with the fetched commit for dependency {name}"));
     }
+    if named {
+        // Retain provenance for a later offline lock of this detached tip.
+        run(&["config", "--local", "wang.selector-tip", commit], "record the selected Git tip")?;
+    }
     Ok(commit.to_owned())
+}
+
+fn ordinary_dir(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else { return false };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 { return false; }
+    }
+    metadata.is_dir()
+}
+
+pub(super) fn installed_named_slot(cache: &Path, name: &str) -> Result<PathBuf, String> {
+    let missing = || format!(
+        "missing typed Git cache for dependency {name}; run wang get --update in the lock-owning package"
+    );
+    if !ordinary_dir(cache) || !ordinary_dir(&cache.join(".git")) {
+        return Err(missing());
+    }
+    let parent = cache.parent().ok_or_else(missing)?.canonicalize().map_err(|_| missing())?;
+    let expected = parent.join(cache.file_name().ok_or_else(missing)?);
+    let actual = cache.canonicalize().map_err(|_| missing())?;
+    if actual != expected || actual.join(".git").canonicalize().map_err(|_| missing())? != actual.join(".git") {
+        return Err(missing());
+    }
+    Ok(actual)
+}
+
+fn bind_checkout(cmd: &mut Command, repo: &Path) {
+    let mut git_dir = OsString::from("--git-dir=");
+    git_dir.push(repo.join(".git"));
+    let mut work_tree = OsString::from("--work-tree=");
+    work_tree.push(repo);
+    cmd.arg(git_dir).arg(work_tree);
+}
+
+fn offline_named_command(repo: &Path) -> Command {
+    let mut git = offline_git_command(repo, &[]);
+    bind_checkout(&mut git, repo);
+    git
+}
+
+fn named_read(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = offline_named_command(repo).args(args).output()
+        .map_err(|_| "cannot run Git for the typed dependency cache")?;
+    if !output.status.success() { return Err("cannot read the typed Git cache".into()); }
+    Ok(output.stdout)
+}
+
+fn check_named_origin(repo: &Path, name: &str, origin: &str) -> Result<(), String> {
+    let url = named_read(repo, &["config", "--local", "--no-includes", "--get-all", "remote.origin.url"])?;
+    if std::str::from_utf8(&url).ok().and_then(|out| {
+        let mut lines = out.lines();
+        let first = lines.next()?;
+        lines.next().is_none().then_some(first)
+    }) != Some(origin) || std::str::from_utf8(
+        &named_read(repo, &["remote", "get-url", "origin"])?
+    ).map(str::trim_end).ok() != Some(origin) {
+        return Err(format!("typed Git cache origin does not match dependency {name}"));
+    }
+    Ok(())
+}
+
+fn detached_head(repo: &Path) -> Option<String> {
+    let status = offline_named_command(repo).args(["symbolic-ref", "--quiet", "HEAD"]).output().ok()?;
+    if status.status.code() != Some(1) { return None; }
+    let raw = named_read(repo, &["rev-parse", "--verify", "HEAD^{commit}"]).ok()?;
+    let head = std::str::from_utf8(&raw).ok()?.trim();
+    is_commit_id(head).then(|| head.to_owned())
+}
+
+pub(super) fn admitted_named_tip(repo: &Path, name: &str, origin: &str) -> Result<String, String> {
+    check_named_origin(repo, name, origin)?;
+    let invalid = || format!(
+        "no admitted Git tip for dependency {name}; run wang get --update in the lock-owning package"
+    );
+    let stamp = named_read(repo, &["config", "--local", "--no-includes", "--get-all", "wang.selector-tip"])
+        .map_err(|_| invalid())?;
+    let stamp = std::str::from_utf8(&stamp).map_err(|_| invalid())?.trim();
+    if !is_commit_id(stamp) || detached_head(repo).as_deref() != Some(stamp) {
+        return Err(invalid());
+    }
+    Ok(stamp.to_owned())
+}
+
+pub(super) fn ensure_named_pin(repo: &Path, name: &str, origin: &str, pin: &str) -> Result<(), String> {
+    check_named_origin(repo, name, origin)?;
+    if detached_head(repo).as_deref() == Some(pin) { return Ok(()); }
+    let invalid = || format!(
+        "cannot restore pinned commit offline for dependency {name}; provision its exact object in the typed cache"
+    );
+    let object = format!("{pin}^{{commit}}");
+    let bytes = named_read(repo, &["rev-parse", "--verify", &object]).map_err(|_| invalid())?;
+    // Checkout is the sole local restore mutation. Do not permit hooks,
+    // submodule operations or configured clean/smudge/process filters.
+    let filters = offline_named_command(repo)
+        .args(["config", "--name-only", "--get-regexp", "^filter[.]"])
+        .output().map_err(|_| invalid())?;
+    if filters.status.code() != Some(1) || !filters.stdout.is_empty() { return Err(invalid()); }
+    if std::str::from_utf8(&bytes).map(str::trim).ok() != Some(pin)
+        || named_read(repo, &["cat-file", "-e", &object]).is_err()
+        || named_read(repo, &["-c", "core.hooksPath=/dev/null", "checkout", "--no-recurse-submodules", "--detach", pin]).is_err()
+        || detached_head(repo).as_deref() != Some(pin)
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }

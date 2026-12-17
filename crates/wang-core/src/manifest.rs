@@ -382,19 +382,33 @@ pub fn wang_home() -> PathBuf {
 }
 
 pub fn package_cache_dir(git: &str, tag: Option<&str>) -> PathBuf {
+    package_cache_dir_under(&wang_home(), git, tag, None)
+}
+
+/// Locate a cache slot by origin and the effective ref kind and name.
+pub fn package_cache_dir_under(
+    home: &Path, git: &str, tag: Option<&str>, branch: Option<&str>,
+) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    if let Some((kind, reference)) =
+        tag.map(|s| (b't', s)).or_else(|| branch.map(|s| (b'b', s)))
+    {
+        let mut key = Sha256::new();
+        key.update(b"wang-git-selector-v2");
+        key.update([kind]);
+        key.update((git.len() as u64).to_le_bytes());
+        key.update(git.as_bytes());
+        key.update(reference.as_bytes());
+        return home.join("pkg").join(format!("selector-v2-{}", hex::encode(key.finalize())));
+    }
     let mut name = git
         .trim_end_matches(".git")
         .trim_start_matches("https://")
         .trim_start_matches("http://")
         .trim_start_matches("ssh://")
         .replace(['/', ':', '\\', '@'], "-");
-    if let Some(tag) = tag {
-        name.push('-');
-        name.push_str(tag);
-    } else {
-        name.push_str("-head");
-    }
-    wang_home().join("pkg").join(name)
+    name.push_str("-head");
+    home.join("pkg").join(name)
 }
 
 /// Resolve one dependency to a package root, cloning public git tags into the
@@ -408,7 +422,7 @@ pub fn resolve_dependency(root: &Path, dep: &Dependency) -> Result<PathBuf, Stri
     let Some(git) = &dep.git else {
         return Err("dependency needs either `git` or `path`".to_string());
     };
-    let target = package_cache_dir(git, dep.tag.as_deref().or(dep.branch.as_deref()));
+    let target = package_cache_dir_under(&wang_home(), git, dep.tag.as_deref(), dep.branch.as_deref());
     if target.join(".git").exists() {
         return Ok(target);
     }
@@ -450,19 +464,13 @@ fn ref_tip(repo: &Path, reference: &str) -> Option<String> {
     if !repo.join(".git").exists() {
         return None;
     }
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["rev-parse", &format!("{}^{{commit}}", reference)])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let reference = format!("{reference}^{{commit}}");
+    let output = identity_lock::git_read(repo, &["rev-parse", "--verify", &reference]).ok()?;
+    Some(std::str::from_utf8(&output).ok()?.trim().to_owned())
 }
 
-const LOCK_VERSION: u32 = 1;
+const LEGACY_LOCK_VERSION: u32 = 1;
+const LOCK_VERSION: u32 = 2;
 
 fn load_lock(root: &Path) -> Result<Option<LockFile>, String> {
     read_lock(root).map(|lock| lock.map(|(parsed, _)| parsed))
@@ -482,12 +490,13 @@ pub(crate) fn read_lock(root: &Path) -> Result<Option<(LockFile, String)>, Strin
 pub(crate) fn parse_lock(path: &Path, text: &str) -> Result<LockFile, String> {
     let lock: LockFile = toml::from_str(text)
         .map_err(|err| format!("invalid dependency lock {}: {err}", path.display()))?;
-    if lock.version != LOCK_VERSION {
+    if !matches!(lock.version, LEGACY_LOCK_VERSION | LOCK_VERSION) {
         return Err(format!(
-            "unsupported dependency lock version {} in {}; expected {}",
+            "unsupported dependency lock version {} in {}; expected version 1 or {}",
             lock.version, path.display(), LOCK_VERSION,
         ));
     }
+    lock.check_selectors()?;
     Ok(lock)
 }
 
@@ -600,11 +609,33 @@ pub(crate) struct LockFile {
     packages: Vec<LockPackage>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LockSelector {
+    Head,
+    Branch,
+    Tag,
+}
+
+/// Admission for a component path under refs/heads or refs/tags. Reject
+/// revision operators, filesystem traversal and empty/dot ref components
+/// without invoking Git. Explicit remote resolution still uses check-ref-format.
+fn valid_lock_ref_name(name: &str) -> bool {
+    !name.is_empty() && !name.ends_with('.') && !name.contains("..")
+        && !name.contains("@{")
+        && !name.bytes().any(|b| b <= b' ' || b == 0x7f || b"~^:?*[\\".contains(&b))
+        && name.split('/').all(|part| !part.is_empty()
+            && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
 #[derive(Serialize, Deserialize)]
 struct LockPackage {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     git: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selector: Option<LockSelector>,
+    // Kept on the wire as "tag": the name of either named selector.
     #[serde(skip_serializing_if = "Option::is_none")]
     tag: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -617,6 +648,22 @@ fn ambiguous_git_pin(name: &str) -> String {
 }
 
 impl LockFile {
+    fn check_selectors(&self) -> Result<(), String> {
+        for row in &self.packages {
+            let valid = match (self.version, row.git.is_some(), row.selector) {
+                (LEGACY_LOCK_VERSION, _, None) => true,
+                (LOCK_VERSION, false, None) => row.tag.is_none() && row.commit.is_none(),
+                (LOCK_VERSION, true, Some(LockSelector::Head)) => row.tag.is_none(),
+                (LOCK_VERSION, true, Some(LockSelector::Tag | LockSelector::Branch)) =>
+                    row.tag.as_deref().is_some_and(valid_lock_ref_name),
+                _ => false,
+            };
+            if !valid {
+                return Err(format!("invalid wang.lock selector for dependency {}", row.name));
+            }
+        }
+        Ok(())
+    }
     fn git_entry(&self, name: &str, git: &str) -> Result<Option<&LockPackage>, String> {
         let mut rows = self.packages.iter().filter(|row| {
             row.name == name && row.git.as_deref() == Some(git)
@@ -629,6 +676,7 @@ impl LockFile {
     }
 
     fn encode(&self) -> Result<String, String> {
+        self.check_selectors()?;
         // This format has no parent-package namespace. Do not write a
         // transitive conflict that the very next build would reject.
         let mut keys = HashSet::new();

@@ -149,7 +149,7 @@ fn explicit_git_update_uses_the_selected_remote_commit_only() {
     let tag = f.project("tag", ",tag='gameplay',branch='main'");
     let branch_a = f.get(&branch, "warm", true, &a, 11);
     let head_a = f.get(&default, "default-home", true, &a, 11);
-    let tag_a = f.get(&tag, "tag-home", true, &a, 11);
+    let tag_a = f.get(&tag, "warm", true, &a, 11);
 
     // A stale local branch, an annotated tag with the same short name,
     // and the remote default now point at three different commits.
@@ -163,7 +163,7 @@ fn explicit_git_update_uses_the_selected_remote_commit_only() {
     assert_eq!(f.get(&branch, "cold", true, &b, 22), branch_b);
     assert_eq!(f.get(&branch, "warm", false, &b, 22), branch_b);
     f.get(&default, "default-home", true, &c, 33);
-    assert_eq!(f.get(&tag, "tag-home", true, &a, 11), tag_a);
+    assert_eq!(f.get(&tag, "warm", true, &a, 11), tag_a);
     assert_eq!(f.get(&tag, "tag-cold", true, &a, 11), tag_a);
 
     // Deleting the branch leaves a valid same-name tag and prior FETCH_HEAD.
@@ -174,9 +174,9 @@ fn explicit_git_update_uses_the_selected_remote_commit_only() {
     // A newly cloned cache must not authorize silently retargeting a locked tag.
     f.git(&f.origin, &["tag", "-d", "gameplay"]);
     f.git(&f.origin, &["tag", "-a", "gameplay", "-m", "moved"]);
-    f.reject(&tag, "tag-home", "locked Git tag changed");
+    f.reject(&tag, "warm", "locked Git tag changed");
     f.reject(&tag, "tag-fresh", "locked Git tag changed");
-    assert_eq!(f.get(&tag, "tag-home", false, &a, 11), tag_a);
+    assert_eq!(f.get(&tag, "warm", false, &a, 11), tag_a);
 
     f.git(&f.origin, &["tag", "next"]);
     let next = f.project("new-tag", ",tag='next'");
@@ -236,6 +236,7 @@ impl Fixture {
         let names: Vec<_> = rows.iter().filter(|r| r.get("git").is_some()).map(|row| {
             assert_eq!(row["git"].as_str(), Some(self.url.as_str()));
             assert_eq!(row["tag"].as_str(), Some("main"));
+            assert_eq!(row["selector"].as_str(), Some("branch"));
             assert_eq!(row["commit"].as_str(), Some(commit));
             row["name"].as_str().unwrap()
         }).collect();
@@ -363,12 +364,49 @@ fn transitive_pins_bind_the_checkout_and_the_published_graph() {
 
     // An otherwise ordinary future package version has a newer lock
     // format. Reject before publication; ordinary reuse still selects B.
-    fs::write(f.origin.join("wang.lock"), b"version = 2\n").unwrap();
+    fs::write(f.origin.join("wang.lock"), b"version = 3\n").unwrap();
     f.git(&f.origin, &["add", "wang.lock"]);
     let c = f.commit(33);
-    f.reject(&aliases, "shared", "unsupported dependency lock version 2");
+    f.reject(&aliases, "shared", "unsupported dependency lock version 3");
     assert!(!third.join("wang.lock").exists() && !fourth.join("wang.lock").exists());
     f.run_graph(&aliases, b"44\n");
     assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b);
     eprintln!("local-only diamond A={a} B={b} incompatible leaf={c}; restored B");
+}
+
+#[test]
+fn typed_cache_acquisition_refuses_missing_wrong_origin_and_unadmitted_head() {
+    let f = Fixture::new();
+    let commit = f.commit(41);
+    let project = f.project("first-get", ",branch='main'");
+    let home = f.root.join("guarded-home");
+    let slot = wang_core::manifest::package_cache_dir_under(&home, &f.url, None, Some("main"));
+    let missing = f.cli(&project, "guarded-home", "get", false);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(missing.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("missing typed Git cache"));
+    assert!(!home.exists() && !project.join("wang.lock").exists());
+
+    fs::create_dir_all(&slot).unwrap();
+    f.git(&slot, &["init", "-q", "--initial-branch=main", "--template="]);
+    f.git(&slot, &["remote", "add", "origin", "file:///not-the-declared-origin"]);
+    let previous = b"version = 2\n";
+    fs::write(project.join("wang.lock"), previous).unwrap();
+    f.reject(&project, "guarded-home", "typed Git cache origin does not match");
+    assert_eq!(fs::read(project.join("wang.lock")).unwrap(), previous);
+    assert!(!slot.join(".git/FETCH_HEAD").exists());
+    let config = fs::read_to_string(slot.join(".git/config")).unwrap();
+    assert!(!config.contains("selector-tip"));
+
+    f.get(&project, "warm-guard", true, &commit, 41);
+    let warm = wang_core::manifest::package_cache_dir_under(
+        &f.root.join("warm-guard"), &f.url, None, Some("main"),
+    );
+    f.git(&warm, &["checkout", "-q", "-b", "attached"]);
+    let fresh = f.project("warm-fresh", ",branch='main'");
+    let refused = f.cli(&fresh, "warm-guard", "get", false);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no admitted Git tip"));
+    assert!(!fresh.join("wang.lock").exists());
 }
