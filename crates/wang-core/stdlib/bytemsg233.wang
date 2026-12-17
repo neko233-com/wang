@@ -18,6 +18,25 @@ fn bmsg_zigzag(value: int32) -> uint64 {
     return (signed * 2) as uint64;
 }
 
+// Callers first prove bounded windows. Always produce an owned snapshot.
+fn bmsg_copy_payload(data: bytes, offset: int32, count: int32) -> bytes {
+    let out = Bytes.New(count);
+    var i: int32 = 0;
+    while (i < count) {
+        out[i] = data[offset + i];
+        i += 1;
+    }
+    return out;
+}
+
+fn bmsg_store_payload(data: bytes, offset: int32, payload: bytes) {
+    var i: int32 = 0;
+    while (i < payload.Len()) {
+        data[offset + i] = payload[i];
+        i += 1;
+    }
+}
+
 // Called only with a checked half-open packet window. Never narrows an
 // unknown length before proving it is inside that window.
 fn bmsg_skip(data: bytes, pos: int32, stop: int32, wire: int64) -> int32 {

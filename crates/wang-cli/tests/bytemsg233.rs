@@ -45,7 +45,7 @@ fn run_vectors(native: bool) {
     let schema = fixture.0.join("move.bmsg.json");
     fs::write(&schema, r#"{
       "schema":"bymsg/v1","package":"demo","protocolVersion":7,
-      "PlayerMove":{"packetId":9,"Delta":"int32","Moving":{"type":"bool","tag":1},"Tick":"uint32"}
+      "PlayerMove":{"packetId":9,"Delta":"int32","Moving":{"type":"bool","tag":1},"Tick":"uint32","Name":"string","Blob":"bytes"}
     }"#).unwrap();
     let generated = fixture.call("bytemsg233 move.bmsg.json");
     assert_eq!(generated.status.and_then(|status| status.code()), Some(0), "{}", String::from_utf8_lossy(&generated.stderr));
@@ -62,18 +62,18 @@ import "codec.wang" as codec;
 
 fn main() {
     if (codec.ProtocolVersion() != 7 || codec.PacketId() != 9) { Panic("metadata"); }
-    let movement = new codec.ByteMsg_PlayerMove { v_Delta: -65, v_Moving: true, v_Tick: 300 };
+    let movement = new codec.ByteMsg_PlayerMove { v_Delta: -65, v_Moving: true, v_Tick: 300, v_Name: "", v_Blob: Bytes.New(0) };
     let output = Crypto.HexDecodeBytes("ee0000000000000000ff");
     if (codec.Append(output, 1, movement) != 9) { Panic("append size"); }
     if (Crypto.HexEncode(output) != "ee080110810118ac02ff") { Panic("nondefault vector"); }
-    let defaultMove = new codec.ByteMsg_PlayerMove { v_Delta: 0, v_Moving: false, v_Tick: 0 };
+    let defaultMove = new codec.ByteMsg_PlayerMove { v_Delta: 0, v_Moving: false, v_Tick: 0, v_Name: "", v_Blob: Bytes.New(0) };
     if (codec.Append(output, 10, defaultMove) != 10) { Panic("default vector"); }
     let shortDest = Crypto.HexDecodeBytes("eeee");
     if (codec.Append(shortDest, 0, movement) != -1 || Crypto.HexEncode(shortDest) != "eeee") { Panic("partial write"); }
 
-    // Unknown wires: tag 4 length-delimited, tag 5 fixed64, tag 6
-    // fixed32, tag 7 varint; these must not prevent decoding known values.
-    let input = Crypto.HexDecodeBytes("2202dead0801290102030405060708108101350102030418ac023801");
+    // Unknown wires: tag 6 length-delimited, tag 7 fixed64, tag 8
+    // fixed32, tag 9 varint; these must not prevent decoding known values.
+    let input = Crypto.HexDecodeBytes("3202dead0801390102030405060708108101450102030418ac024801");
     let read = codec.Decode(input, 0, input.Len());
     if (!read.ok || !read.value.v_Moving || read.value.v_Delta != -65 || read.value.v_Tick != 300) { Panic("unknown"); }
     let empty = codec.Decode(output, output.Len(), 0);
@@ -83,6 +83,35 @@ fn main() {
     if (codec.Decode(over, 0, over.Len()).ok) { Panic("uint32 overflow"); }
     let wrong = Crypto.HexDecodeBytes("0a0101");
     if (codec.Decode(wrong, 0, wrong.Len()).ok) { Panic("wrong wire"); }
+
+    // Pinned Go source emits keys 22/2a, lengths in bytes, and raw payload.
+    // The non-ASCII character U+738B occupies e7 8e 8b, not one byte.
+    let labeled = new codec.ByteMsg_PlayerMove {
+        v_Delta: 0, v_Moving: false, v_Tick: 0, v_Name: "王",
+        v_Blob: Crypto.HexDecodeBytes("00ff80")
+    };
+    let encoded = Bytes.New(10);
+    if (codec.Append(encoded, 0, labeled) != 10 || Crypto.HexEncode(encoded) != "2203e78e8b2a0300ff80") { Panic("wire2 exact bytes"); }
+    let message = codec.Decode(encoded, 0, encoded.Len());
+    if (!message.ok || message.value.v_Name != "王" || Crypto.HexEncode(message.value.v_Blob) != "00ff80") { Panic("wire2 decode"); }
+    encoded[8] = 12;
+    if (Crypto.HexEncode(message.value.v_Blob) != "00ff80") { Panic("decoded bytes must be owned"); }
+    if (codec.Decode(encoded, 0, encoded.Len() - 1).ok) { Panic("wire2 short declared window"); }
+    let badUtf8 = Crypto.HexDecodeBytes("2202c0af");
+    if (codec.Decode(badUtf8, 0, badUtf8.Len()).ok) { Panic("invalid UTF-8"); }
+    let opaque = Crypto.HexDecodeBytes("2a02c0af");
+    let opaqueMessage = codec.Decode(opaque, 0, opaque.Len());
+    if (!opaqueMessage.ok || Crypto.HexEncode(opaqueMessage.value.v_Blob) != "c0af") { Panic("opaque bytes lost"); }
+    let hugePrefix = Crypto.HexDecodeBytes("2affffffffffffffffff01");
+    if (codec.Decode(hugePrefix, 0, hugePrefix.Len()).ok) { Panic("huge prefix"); }
+    let bounded = new codec.ByteMsg_PlayerMove {
+        v_Delta: 0, v_Moving: false, v_Tick: 0, v_Name: "", v_Blob: Bytes.New(16384)
+    };
+    let largeDest = Bytes.New(16390);
+    largeDest[0] = 99;
+    if (codec.Append(largeDest, 0, bounded) != -1 || largeDest[0] != 99) { Panic("packet cap wrote output"); }
+    let shortWire2 = Crypto.HexDecodeBytes("eeee");
+    if (codec.Append(shortWire2, 0, labeled) != -1 || Crypto.HexEncode(shortWire2) != "eeee") { Panic("wire2 partial write"); }
     Io.Println("bytemsg233-ok");
 }
 "#).unwrap();

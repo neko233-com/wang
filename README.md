@@ -192,7 +192,7 @@ Known language gaps:
 
 The stock toolchain includes `wang bytemsg233 Game.bmsg.json`. The command validates the schema and prints ordinary Wang source to stdout without modifying the project. Save the successful output as a new `GameProtocol.wang` and import it where needed. Unrelated builds do not enable ByteMsg233. With a restrictive module policy, allow the generated module import, `binary`, and its `Bytes`, `List` and `Simd` dependencies; the codec does not require network access.
 
-The first slice supports `bool`, `int32`, and `uint32` in a single message; other shapes are rejected rather than approximated. Windows tests ran the generated code in the Wang VM against canonical vectors derived from the [pinned ByteMsg233 Go source](https://github.com/neko233-com/bytemsg233/tree/db7f9cf221cc10c3cad22632b0abbb1ba3451d0e). The same scalar vectors also passed a standalone Win64 AOT executable without VM fallback. Independent Go execution and the full schema are not yet verified.
+The current slice supports `bool`, `int32`, `uint32`, UTF-8 `string`, and opaque `bytes` in a single message. Unsupported shapes are rejected rather than approximated. Packets are bounded to 16 KiB; invalid UTF-8 is rejected for strings and preserved for bytes. Windows tests ran the generated code in the Wang VM against canonical vectors derived from the [pinned ByteMsg233 Go source](https://github.com/neko233-com/bytemsg233/tree/db7f9cf221cc10c3cad22632b0abbb1ba3451d0e). The same scalar vectors also passed a standalone Win64 AOT executable without VM fallback. Independent Go execution and the full schema are not yet verified.
 
 ## Annotations and reflection
 
