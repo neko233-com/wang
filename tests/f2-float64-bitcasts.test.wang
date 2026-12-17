@@ -2,7 +2,7 @@ fn exact_roundtrip(word: uint64) {
     AssertEq(Math.Float64ToBits(Math.Float64FromBits(word)), word);
 }
 
-@test
+@Test
 fn finite_boundaries_zeros_and_infinities_keep_their_exact_words() {
     exact_roundtrip(0);
     exact_roundtrip((-9223372036854775807 - 1) as uint64);
@@ -22,7 +22,7 @@ fn finite_boundaries_zeros_and_infinities_keep_their_exact_words() {
     Assert(Math.Float64FromBits((-4503599627370496) as uint64) < -1.7976931348623157e308);
 }
 
-@test
+@Test
 fn numeric_nan_is_quiet_canonical_and_does_not_mutate_the_input_word() {
     let word: uint64 = (-1407374883553214) as uint64;
     let positive = Math.Float64FromBits(9218868437227405313);
@@ -48,7 +48,7 @@ fn word_arg(counter: BitcastCounter) -> uint64 {
     return 4609434218613702656;
 }
 
-@test
+@Test
 fn each_operand_runs_once() {
     let counter = new BitcastCounter { calls: 0 };
     AssertEq(Math.Float64ToBits(float_arg(counter)), (-9223372036854775807 - 1) as uint64);

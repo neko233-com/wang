@@ -45,7 +45,7 @@ fn loop_exits() {
     Io.Println("end");
 }
 
-@test
+@Test
 fn terminal_prefix_keeps_live_operands_and_loop_cleanup() {
     AssertEq(INITIAL, 5);
     direct_return();

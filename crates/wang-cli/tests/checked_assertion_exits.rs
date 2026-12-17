@@ -194,7 +194,7 @@ fn native_test_harness_still_reports_an_ordinary_assertion_failure() {
     let scratch = Scratch::new();
     fs::write(
         scratch.0.join("ordinary.test.wang"),
-        "@test fn fails() { Assert(false); }",
+        "@Test fn fails() { Assert(false); }",
     )
     .unwrap();
     let result = wang(

@@ -1,6 +1,6 @@
 import fs;
 
-@test
+@Test
 fn atomic_text_makes_missing_parents_and_replaces() {
     let dir = fs.temp_dir("save-new");
     let parent = fs.join(dir, "chapters/slot 1");
@@ -12,7 +12,7 @@ fn atomic_text_makes_missing_parents_and_replaces() {
     AssertEq(fs.walk(parent).Len(), 1);
 }
 
-@test
+@Test
 fn atomic_text_empty_and_nul_do_not_touch_a_neighbor() {
     let dir = fs.temp_dir("save-next");
     let target = fs.join(dir, "player.txt");
@@ -27,7 +27,7 @@ fn atomic_text_empty_and_nul_do_not_touch_a_neighbor() {
     AssertEq(fs.walk(dir).Len(), 2);
 }
 
-@test
+@Test
 fn atomic_text_cannot_replace_a_nonempty_directory() {
     let dir = fs.temp_dir("save-reject");
     let target = fs.join(dir, "slot");

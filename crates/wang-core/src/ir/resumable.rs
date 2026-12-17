@@ -568,7 +568,7 @@ impl ContinuationPlan {
             matches!(stmt, Stmt::Let { init, .. } if produces_deadline(init)))
         else { return Ok(None); };
         if (worker.module == project.entry && worker.name == "main")
-            || worker.annotations.iter().any(|a| matches!(a.name.as_str(), "test" | "Test"))
+            || worker.annotations.iter().any(|a| a.name == crate::ast::test_annotation::TEST)
         {
             return Err("locally produced deadline requires a continuation-only worker, not main or a test entry".into());
         }

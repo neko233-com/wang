@@ -1,4 +1,4 @@
-@test
+@Test
 fn concrete_channel_writes_preserve_delivery_backpressure_and_closure() {
     let flags: Channel<bool> = Channel.Create(1);
     flags.Send(false);

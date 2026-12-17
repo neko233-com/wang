@@ -6,7 +6,7 @@ fn display_items(trace: List<int>, n: int) -> List<int> {
     return values;
 }
 
-@test
+@Test
 fn typed_sequence_string_matches_print_and_interpolation() {
     let trace: List<int> = List.New();
     let snapshot = ToString(display_items(trace, 3));
@@ -24,7 +24,7 @@ fn typed_sequence_string_matches_print_and_interpolation() {
     AssertEq(ToString(flags), "[true, false]");
 }
 
-@test
+@Test
 fn sequence_text_does_not_consume_aliased_strings() {
     let names: List<string> = List.New();
     let first = "red name long enough to allocate a normal text buffer";

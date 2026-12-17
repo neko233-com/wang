@@ -24,7 +24,7 @@ fn store_rhs(log: List<int>, value: int) -> int {
     return value;
 }
 
-@test
+@Test
 fn plain_store_evaluates_rhs_before_location() {
     let trace: List<int> = List.New();
     let items: List<int> = List.New();
@@ -37,7 +37,7 @@ fn plain_store_evaluates_rhs_before_location() {
     AssertEq(trace.Get(2), 2);
 }
 
-@test
+@Test
 fn compound_store_can_write_to_a_different_place_than_it_read() {
     let trace: List<int> = List.New();
     let items: List<int> = List.New();
@@ -61,7 +61,7 @@ fn store_publish(values: List<string>, current: string) -> string {
     return " appended";
 }
 
-@test
+@Test
 fn checked_local_store_wraps_and_append_keeps_published_alias() {
     var n: int8 = 127;
     n = n + 1;

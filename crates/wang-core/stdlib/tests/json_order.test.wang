@@ -1,7 +1,7 @@
 // Order-preserving `json.order` tests. Objects keep insertion order; the legacy
 // sorted `json.*` namespace is unchanged.
 
-@test
+@Test
 fn parse_preserves_insertion_order() {
     let o = Json.Order.Parse(r#"{"b":1,"a":2}"#);
     let keys = Json.Order.Keys(o);
@@ -15,7 +15,7 @@ fn parse_preserves_insertion_order() {
     AssertEq(Json.Order.Stringify(o), r#"{"b":1,"a":2}"#);
 }
 
-@test
+@Test
 fn set_keeps_position_and_remove_keeps_order() {
     let o = Json.Order.New();
     Json.Order.Set(o, "b", 1);
@@ -37,7 +37,7 @@ fn set_keeps_position_and_remove_keeps_order() {
     AssertEq(keys2.Get(1), "c");
 }
 
-@test
+@Test
 fn nested_array_numbers_and_escapes_round_trip() {
     let src = r#"{"b":1,"nested":{"y":9,"x":8},"tags":["one","two"],"pi":3.14,"ok":true,"quote":"he said \"hi\"","tab":"a\tb","emoji":"你好 🎮"}"#;
     let o = Json.Order.Parse(src);
@@ -57,7 +57,7 @@ fn nested_array_numbers_and_escapes_round_trip() {
     Assert(Json.Order.AsBool(Json.Order.Get(o, "ok")));
 }
 
-@test
+@Test
 fn literal_key_duplicate_unicode_and_long_string() {
     let o = Json.Order.Parse(r#"{"x.y":2,"u":"\u4F60\u597D\uD83C\uDFAE","x.y":3,"b":false}"#);
     AssertEq(Json.Order.Keys(o).Get(0), "x.y");

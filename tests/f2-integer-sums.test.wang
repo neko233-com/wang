@@ -39,7 +39,7 @@ fn keep_unsigned_err(shared: Arc<int32>, ok: bool, value: int64, code: uint64) -
     }
 }
 
-@test
+@Test
 fn signed_optional_uses_all_bits_and_independent_absence() {
     let minimum: int64 = -9223372036854775807 - 1;
     let maximum: int64 = 9223372036854775807;
@@ -59,7 +59,7 @@ fn signed_optional_uses_all_bits_and_independent_absence() {
     AssertEq(signed, minimum);
 }
 
-@test
+@Test
 fn results_keep_both_full_width_arms_and_exact_error_propagation() {
     let min: int64 = -9223372036854775807 - 1;
     let max: uint64 = (-1) as uint64;

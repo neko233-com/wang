@@ -18,7 +18,7 @@ fn note_index(data: bytes) -> int64 {
     return 0;
 }
 
-@test
+@Test
 fn optional_read_distinguishes_zero_and_full_width_from_absence() {
     let data = Bytes.New(2);
     data.Set(1, 255);
@@ -37,7 +37,7 @@ fn optional_read_distinguishes_zero_and_full_width_from_absence() {
     AssertEq(data.Get(1), 255);
 }
 
-@test
+@Test
 fn optional_read_evaluates_in_order_and_does_not_retain_the_buffer() {
     lookup_trace = 0;
     let data = b"A";

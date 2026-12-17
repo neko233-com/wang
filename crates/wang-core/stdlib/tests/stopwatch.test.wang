@@ -1,6 +1,6 @@
 import stopwatch;
 
-@test
+@Test
 fn create_is_stopped_and_zero() {
     let watch = stopwatch.create();
     Assert(!watch.is_running());
@@ -8,7 +8,7 @@ fn create_is_stopped_and_zero() {
     Assert(watch.elapsed_seconds() == 0);
 }
 
-@test
+@Test
 fn start_stop_and_elapsed() {
     let watch = stopwatch.start_new();
     Assert(watch.is_running());
@@ -21,7 +21,7 @@ fn start_stop_and_elapsed() {
     Assert(watch.elapsed_seconds() >= 0);
 }
 
-@test
+@Test
 fn lap_and_reset() {
     let watch = stopwatch.start_new();
     let lap = watch.lap_ms();
@@ -32,7 +32,7 @@ fn lap_and_reset() {
     Assert(watch.elapsed_float_seconds() == 0.0);
 }
 
-@test
+@Test
 fn restart_starts_fresh() {
     let watch = stopwatch.start_new();
     watch.restart();
@@ -40,7 +40,7 @@ fn restart_starts_fresh() {
     Assert(watch.elapsed_ms() >= 0);
 }
 
-@test
+@Test
 fn stopped_lap_before_start_and_after_reset_is_zero() {
     let watch = stopwatch.create();
     AssertEq(watch.lap_ms(), 0);
@@ -61,7 +61,7 @@ fn pending_tail() -> stopwatch.Stopwatch {
     return watch;
 }
 
-@test
+@Test
 fn stopped_lap_delivers_the_pending_tail_once() {
     let watch = pending_tail();
     let alias = watch.stop();
@@ -71,7 +71,7 @@ fn stopped_lap_delivers_the_pending_tail_once() {
     Assert(!watch.is_running());
 }
 
-@test
+@Test
 fn resume_preserves_only_the_uncollected_active_tail() {
     let watch = pending_tail();
     let alias = watch.start().start();
@@ -84,7 +84,7 @@ fn resume_preserves_only_the_uncollected_active_tail() {
     Assert(!alias.is_running());
 }
 
-@test
+@Test
 fn active_laps_sum_to_elapsed_across_a_pause() {
     let watch = stopwatch.start_new();
     let first = watch.lap_ms();
@@ -101,7 +101,7 @@ fn active_laps_sum_to_elapsed_across_a_pause() {
     AssertEq(watch.lap_ms(), 0);
 }
 
-@test
+@Test
 fn reset_and_restart_discard_an_uncollected_tail() {
     let watch = pending_tail();
     let reset = watch.reset();

@@ -1,6 +1,6 @@
 import minstd;
 
-@test
+@Test
 fn stream_48271_known_answers() {
     AssertEq(minstd.step(1), 48271);
     AssertEq(minstd.step(48271), 182605794);
@@ -12,7 +12,7 @@ fn stream_48271_known_answers() {
     AssertEq(minstd.advance(2147483646, 9223372036854775807), 1041581486);
 }
 
-@test
+@Test
 fn jump_matches_each_repeated_step_and_composes() {
     var current: int64 = 12648430;
     var count: int64 = 0;
@@ -26,7 +26,7 @@ fn jump_matches_each_repeated_step_and_composes() {
     AssertEq(minstd.advance(233, 9223372036854775807), 2124649520);
 }
 
-@test
+@Test
 fn invalid_raw_state_never_becomes_a_seed() {
     AssertEq(minstd.step(0), 0);
     AssertEq(minstd.step(-1), 0);
@@ -47,7 +47,7 @@ fn rejected(state: int32, bound: int32, budget: int32, code: int32) {
     AssertEq(draw.consumed, 0);
 }
 
-@test
+@Test
 fn invalid_requests_do_not_consume_the_checkpoint() {
     rejected(-2147483648, 1, 1, -1);
     rejected(0, 1, 1, -1);
@@ -61,7 +61,7 @@ fn invalid_requests_do_not_consume_the_checkpoint() {
     rejected(1, 1, 2147483647, -1);
 }
 
-@test
+@Test
 fn complete_buckets_include_singleton_and_full_range() {
     let one = minstd.draw_below(1, 1, 1);
     AssertEq(one.index, 0);
@@ -76,7 +76,7 @@ fn complete_buckets_include_singleton_and_full_range() {
     AssertEq(lanes.state, 11247143);
 }
 
-@test
+@Test
 fn exhaustion_rolls_back_then_replay_counts_rejections() {
     rejected(2147483646, 1073741824, 1, -2);
     rejected(2147483646, 1073741824, 2, -2);
@@ -92,7 +92,7 @@ fn exhaustion_rolls_back_then_replay_counts_rejections() {
     AssertEq(resumed.consumed, 1);
 }
 
-@test
+@Test
 fn reverse_jump_known_answers_cover_zero_period_and_maximum() {
     AssertEq(minstd.rewind(1, 0), 1);
     AssertEq(minstd.rewind(2147483646, 0), 2147483646);
@@ -105,7 +105,7 @@ fn reverse_jump_known_answers_cover_zero_period_and_maximum() {
     AssertEq(minstd.rewind(2147483646, 9223372036854775807), 645982511);
 }
 
-@test
+@Test
 fn reverse_jump_inverts_steps_and_composes_without_count_overflow() {
     var current: int64 = 12648430;
     var count: int64 = 0;
@@ -122,7 +122,7 @@ fn reverse_jump_inverts_steps_and_composes_without_count_overflow() {
     AssertEq(minstd.rewind(minstd.advance(233, 9223372036854775807), 9223372036854775807), 233);
 }
 
-@test
+@Test
 fn rewind_rejects_invalid_inputs_even_at_zero_distance() {
     AssertEq(minstd.rewind(0, 0), 0);
     AssertEq(minstd.rewind(-1, 1), 0);
@@ -133,7 +133,7 @@ fn rewind_rejects_invalid_inputs_even_at_zero_distance() {
     AssertEq(minstd.rewind(233, -9223372036854775807 - 1), 0);
 }
 
-@test
+@Test
 fn undo_committed_draws_not_event_counts_or_failed_attempts() {
     let failed = minstd.draw_below(2147483646, 1073741824, 2);
     AssertEq(failed.index, -2);

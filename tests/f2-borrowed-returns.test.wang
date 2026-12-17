@@ -35,7 +35,7 @@ fn replace_alias(input: F2BorrowCell, choose: bool) -> F2BorrowCell {
     return result;
 }
 
-@test
+@Test
 fn ownership_copied_scalars_and_records_can_return() {
     let point = new F2CopiedPoint { x: 7 };
     let copy = copy_point(point);
@@ -45,7 +45,7 @@ fn ownership_copied_scalars_and_records_can_return() {
     AssertEq(original.n, 11);
 }
 
-@test
+@Test
 fn ownership_independent_bytes_and_reassigned_aliases_can_return() {
     let original = b"abc";
     let prefix = copy_prefix(original);

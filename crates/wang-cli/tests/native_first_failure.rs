@@ -32,7 +32,7 @@ fn run(exe: impl AsRef<Path>, cwd: &Path, args: &[&str]) -> Output {
 
 #[test]
 fn standalone_first_trap_stops_before_later_argument_or_callee() {
-    // A negative *standalone* fixture, not an always-failing Wang @test
+    // A negative *standalone* fixture, not an always-failing Wang @Test
     // file; it deliberately does not assert legacy native harness behavior.
     let scratch = Scratch(support::exclusive_temp_dir("native-first-failure"));
     let dir = &scratch.0;
@@ -113,10 +113,10 @@ fn native_result_boundary_preserves_output_and_reports_success_and_failure() {
     let (vm, native) = failed_suite(
         &dir.0,
         r#"
-@test fn a_partial() { Io.Print("step "); Io.Print(1); }
-@test fn b_lines() { Io.Println("line"); Io.Println(""); }
-@test fn c_failure() { Io.Print("unfinished"); Panic("intentional case failure"); }
-@test fn d_recovery() {}
+@Test fn a_partial() { Io.Print("step "); Io.Print(1); }
+@Test fn b_lines() { Io.Println("line"); Io.Println(""); }
+@Test fn c_failure() { Io.Print("unfinished"); Panic("intentional case failure"); }
+@Test fn d_recovery() {}
 "#,
     );
     let report = String::from_utf8(native.stdout).unwrap();
@@ -175,29 +175,29 @@ fn nested(value: int32) -> int32 {
     Io.Println("forbidden-helper");
     return 99;
 }
-@test fn a_division() {
+@Test fn a_division() {
     Io.Println(combine(divide(), later()));
     Io.Println("forbidden-divide");
 }
-@test fn b_assert() {
+@Test fn b_assert() {
     Io.Println(nested(3));
     Io.Println("forbidden-assert");
 }
-@test fn c_panic() {
+@Test fn c_panic() {
     Panic("first panic");
     Panic("later panic");
 }
-@test fn d_read() {
+@Test fn d_read() {
     let list: [int32] = [1, 2, 3];
     Io.Println(list[7]);
     Io.Println("forbidden-read");
 }
-@test fn e_write() {
+@Test fn e_write() {
     let list: [int32] = [1, 2, 3];
     list[7] = 2;
     Io.Println("forbidden-write");
 }
-@test fn z_recovery() {
+@Test fn z_recovery() {
     AssertEq(combine_ok(3), 6);
     Io.Println("case-recovered");
 }
@@ -207,7 +207,7 @@ fn cb(x: int) -> bool {
     Io.Println("forbidden-callback");
     return true;
 }
-@test fn f_query() {
+@Test fn f_query() {
     let xs: List<int> = List.New();
     xs.Push(1);
     xs.Push(2);
@@ -220,16 +220,16 @@ fn change_row(index: int) {
     rows[index] = new Point { x: 6 };
     Io.Println("forbidden-packed");
 }
-@test fn g_packed() {
+@Test fn g_packed() {
     change_row(2);
     Io.Println("forbidden-packed-caller");
 }
-@test fn h_compound() {
+@Test fn h_compound() {
     var x: int32 = 45;
     x /= zero();
     Io.Println("forbidden-compound");
 }
-@test fn i_short() {
+@Test fn i_short() {
     Assert(false && divide() > 0 || true);
 }
 "#,
@@ -324,8 +324,8 @@ fn forbidden() -> int {
     Io.Println("forbidden-initializer");
     return 1;
 }
-@test fn a_body() { Io.Println("forbidden-a"); }
-@test fn b_body() { Io.Println("forbidden-b"); }
+@Test fn a_body() { Io.Println("forbidden-a"); }
+@Test fn b_body() { Io.Println("forbidden-b"); }
 "#,
     );
     for out in [vm, native] {

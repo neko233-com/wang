@@ -89,7 +89,7 @@ fn main() {
 const V2: &str = r#"
 class Room {
     hp: int;
-    @default(3)
+    @Default(3)
     level: int;
 }
 
@@ -134,7 +134,7 @@ fn hotswap_migrates_scalar_and_object_fields() {
             other => panic!("level not int: {other:?}"),
         },
         3,
-        "new field `level` takes its @default(3)"
+        "new field `level` takes its @Default(3)"
     );
     assert!(
         !room.iter().any(|(n, _)| n == "owner"),

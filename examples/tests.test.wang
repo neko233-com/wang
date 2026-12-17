@@ -24,7 +24,7 @@ import utf8;
 import wav;
 import yamlconfig;
 
-@test
+@Test
 fn test_binary_inventory_code() {
     let codec = baseenc.base64url(false);
     let shelf = codec.decode_limited("-_8", 2);
@@ -35,7 +35,7 @@ fn test_binary_inventory_code() {
     AssertEq(codec.decode("-_9").code, "non_canonical");
 }
 
-@test
+@Test
 fn test_order_link_and_text() {
     let item = "茶/42";
     AssertEq(utf8.count(item.AsBytes()), 4);
@@ -45,7 +45,7 @@ fn test_order_link_and_text() {
     AssertEq(uri.form(link.query, 2).values("tag").Join(","), "A B,C+D");
 }
 
-@test
+@Test
 fn test_csvstream_order_row() {
     let line = csvstream.encode_row(["0001", "A,B", "19.99"], ",");
     let result = csvstream.parse(line, ",", 3, 64, 1);
@@ -53,7 +53,7 @@ fn test_csvstream_order_row() {
     AssertEq(result.rows.Get(0).fields.Join("|"), "0001|A,B|19.99");
 }
 
-@test
+@Test
 fn test_room_frame_budget() {
     let q = heap.max_queue();
     Assert(q.push("save", 10));
@@ -67,7 +67,7 @@ fn test_room_frame_budget() {
     AssertEq(clock.advance(50, 1).events.Get(0).key, "save");
 }
 
-@test
+@Test
 fn test_flags_for_order_report() {
     let p = flags.parser("order-report [options] FILE");
     p.flag("pretty", "p", "Indent JSON");
@@ -79,7 +79,7 @@ fn test_flags_for_order_report() {
     AssertEq(args.positionals.Get(0), "orders.yaml");
 }
 
-@test
+@Test
 fn test_order_from_config() {
     let cfg = yamlconfig.parse("order:\n  price: '19.99'\n  count: 3\n");
     let price = Json.AsString(Json.Get(cfg, "order.price"));
@@ -87,27 +87,27 @@ fn test_order_from_config() {
     AssertEq(decimal.mul(price, ToString(count)), "59.97");
 }
 
-@test
+@Test
 fn test_decimal_exact_price() {
     let total = decimal.mul("19.99", "3");
     AssertEq(decimal.round(total, 2, "exact"), "59.97");
 }
 
-@test
+@Test
 fn test_bigint_exact_totals() {
     let total = bigint.add("18446744073709551615", "1");
     AssertEq(bigint.to_base(total, 16), "10000000000000000");
     AssertEq(bigint.div(total, "4294967296"), "4294967296");
 }
 
-@test
+@Test
 fn test_message_crc32c() {
     let state = checksum.new_crc32c();
     state.write(b"1234");
     AssertEq(state.combine(checksum.crc32c(b"56789"), 5), 3808858755);
 }
 
-@test
+@Test
 fn test_binary_stock_adjustment() {
     let packet = framing.frame_varint(binary.varint(-150));
     let d = framing.decoder("varint", 10);
@@ -118,7 +118,7 @@ fn test_binary_stock_adjustment() {
     AssertEq(d.finish(), "");
 }
 
-@test
+@Test
 fn test_binary_protocol_field() {
     let buf = Bytes.New(4);
     binary.write_le(buf, 0, 3, 66051);
@@ -126,7 +126,7 @@ fn test_binary_protocol_field() {
     AssertEq(binary.read_be(buf, 0, 3), 197121);
 }
 
-@test
+@Test
 fn test_binary_float_uv_pair() {
     let packet = Bytes.New(5);
     packet[0] = 1;
@@ -136,7 +136,7 @@ fn test_binary_float_uv_pair() {
     AssertEq(binary_float.read_float16_le(packet, 3), 0.75);
 }
 
-@test
+@Test
 fn test_binary_float_telemetry_field() {
     let packet = Bytes.New(10);
     packet[0] = 2;
@@ -147,20 +147,20 @@ fn test_binary_float_telemetry_field() {
     AssertEq(packet[9], 9);
 }
 
-@test
+@Test
 fn test_arithmetic() {
     AssertEq(1 + 2 * 3, 7);
     Assert(10 / 2 == 5);
 }
 
-@test
+@Test
 fn test_strings() {
     let name = "wang";
     Assert(name.StartsWith("wa"));
     AssertEq(name.ToUpper(), "WANG");
 }
 
-@test
+@Test
 fn test_containers() {
     let xs: List<int> = List.New();
     xs.Push(1);
@@ -175,7 +175,7 @@ fn test_containers() {
     AssertEq(m.Get("a"), 1);
 }
 
-@test
+@Test
 fn test_arrays() {
     let xs = [1, 2, 3];
     AssertEq(xs[1], 2);
@@ -183,7 +183,7 @@ fn test_arrays() {
     Assert(mixed[0] + mixed[1] == 3.5);
 }
 
-@test
+@Test
 fn test_json_yaml() {
     let doc = Json.Parse(r#"{"ok":true,"n":3}"#);
     Assert(Json.AsBool(Json.Get(doc, "ok")));
@@ -192,13 +192,13 @@ fn test_json_yaml() {
     let cfg = Yaml.Parse("name: wang\n");
     AssertEq(Json.AsString(Json.Get(cfg, "name")), "wang");
 }
-@test
+@Test
 fn test_assert_ne() {
     AssertNe(1, 2);
     AssertNe("wang", "go");
 }
 
-@test
+@Test
 fn test_datetime_is_builtin() {
     let leap = datetime.of_at(2024, 2, 29, 12, 34, 56, 480);
     AssertEq(leap.format("yyyy-MM-dd HH:mm:ss ZZ"), "2024-02-29 12:34:56 +08:00");
@@ -207,14 +207,14 @@ fn test_datetime_is_builtin() {
     AssertEq(datetime.parse_iso("2024-02-29T12:34:56Z").to_epoch_ms(), 1709210096000);
 }
 
-@test
+@Test
 fn test_cron_is_builtin() {
     let schedule = cron.parse_at("*/15 9-18 * * MON-FRI", 480);
     Assert(schedule.matches_date(2026, 12, 7, 9, 30));
     AssertEq(schedule.next_after(1796607000000), 1796607900000);
 }
 
-@test
+@Test
 fn test_fs_os_smoke() {
     let dir = fs.temp_dir("smoke");
     let path = fs.join(dir, "note.txt");
@@ -225,12 +225,12 @@ fn test_fs_os_smoke() {
     Assert(os.platform() == "windows" || os.platform() == "linux" || os.platform() == "macos");
 }
 
-@skip
-@test
+@Skip
+@Test
 fn test_skipped() {
     Assert(false);
 }
-@test
+@Test
 fn test_json_put_keeps_nested_values() {
     let inner = Json.Array();
     Json.Push(inner, Json.FromString("x"));
@@ -250,13 +250,13 @@ class ReflectProbe {
     tags: List<string>;
 }
 
-@test
+@Test
 fn sha1_matches_rfc3174_vector() {
     AssertEq(Crypto.Sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
     AssertEq(Crypto.Sha1(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
 }
 
-@test
+@Test
 fn reflect_new_zeroes_fields_and_field_set_writes() {
     let probe: ReflectProbe = Reflect.New("ReflectProbe") as ReflectProbe;
     AssertEq(probe.id, 0);
@@ -272,7 +272,7 @@ fn reflect_new_zeroes_fields_and_field_set_writes() {
     AssertEq(Reflect.TypeOf(probe), "ReflectProbe");
 }
 
-@test
+@Test
 fn test_channel_round_trip() {
     let ch: Channel<int> = Channel.Create(1);
     wang func channel_worker(ch);
@@ -285,7 +285,7 @@ fn channel_worker(ch: Channel<int>) {
     ch.Send(21);
 }
 
-@test
+@Test
 fn test_task_cancel() {
     let token = Cancel.Token();
     let task: Task = Task.LaunchWith(token, task_spin, token);
@@ -303,7 +303,7 @@ fn task_spin(token: CancellationToken) {
 
 // Regression: repeated concatenation must retain the appended bytes and not
 // corrupt the previous binding when the AOT runtime recycles the left operand.
-@test
+@Test
 fn test_string_concat_churn() {
     var s: string = "";
     var i: int64 = 0;
@@ -316,7 +316,7 @@ fn test_string_concat_churn() {
     Assert(s.EndsWith("ab"));
 }
 
-@test
+@Test
 fn test_io_handle_roundtrip() {
     let dir = fs.temp_dir("io-smoke");
     let path = fs.join(dir, "smoke.txt");
@@ -332,7 +332,7 @@ fn test_io_handle_roundtrip() {
     io.close(r);
 }
 
-@test
+@Test
 fn test_server_echo_smoke() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "echo");
@@ -345,7 +345,7 @@ fn test_server_echo_smoke() {
     server.shutdown(srv, 1000);
 }
 
-@test
+@Test
 fn test_position_columns() {
     let p = soa.int32_table(4, 2);
     p.store4(0, 0, Simd.Int32x4(1, 2, 3, 4));
@@ -353,7 +353,7 @@ fn test_position_columns() {
     AssertEq(p.get(1, 3), 8);
 }
 
-@test
+@Test
 fn test_png_atlas_export() {
     let pixels = Crypto.HexDecodeBytes("7f12408000");
     let result = png.encode_rgba8(pixels, 1, 1, 1, 4, 73);
@@ -363,7 +363,7 @@ fn test_png_atlas_export() {
     AssertEq(Crypto.HexEncode(result.data.Slice(48, 53)), "0012408000");
 }
 
-@test
+@Test
 fn test_minstd_spawn_checkpoint() {
     let first = minstd.draw_below(2147483646, 1073741824, 3);
     AssertEq(first.index, 856088760);
@@ -374,7 +374,7 @@ fn test_minstd_spawn_checkpoint() {
     AssertEq(replay.state, 232763010);
 }
 
-@test
+@Test
 fn test_hit2d_triangle_selection() {
     let map = soa.int32_table(3, 2);
     map.set(0, 1, 8);
@@ -384,7 +384,7 @@ fn test_hit2d_triangle_selection() {
     AssertEq(hit2d.locate(map, 0, 1, 0, 3, 3, hit2d.point(4, 5)), 0);
 }
 
-@test
+@Test
 fn test_wav_stereo_frames() {
     let pcm = Crypto.HexDecodeBytes("0080ff7f0100ffff");
     let output = wav.encode_pcm16(pcm, 0, 2, 2, 48000, 52);

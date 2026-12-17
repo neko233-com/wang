@@ -265,12 +265,12 @@ fn stock_workspace_affected_prioritizes_transitive_canonical_owners_without_runn
 const MEMBER_TEST_FILES: &[(&str, &str)] = &[
     ("wang.project.toml", "[workspace]\nrecursive=false\nmembers=['sibling','nested','.']\n"),
     ("wang.toml", "[package]\nname='app'\nentry='src/root.test.wang'\n[dependencies]\nnested={path='nested'}\n"),
-    ("src/root.test.wang", "import nested;\n@test fn root_case() { AssertEq(nested.answer(), 42); }\n"),
+    ("src/root.test.wang", "import nested;\n@Test fn root_case() { AssertEq(nested.answer(), 42); }\n"),
     ("nested/wang.toml", "[package]\nname='nested'\nentry='src/lib.wang'\n"),
-    ("nested/src/lib.wang", "pub fn answer() -> int { return 42; }\n@test fn imported_not_a_root_case() { Assert(false); }\n"),
-    ("nested/src/nested.test.wang", "@test fn nested_case() { Assert(true); }\n"),
+    ("nested/src/lib.wang", "pub fn answer() -> int { return 42; }\n@Test fn imported_not_a_root_case() { Assert(false); }\n"),
+    ("nested/src/nested.test.wang", "@Test fn nested_case() { Assert(true); }\n"),
     ("sibling/wang.toml", "[package]\nname='sibling'\nentry='src/sibling.test.wang'\n"),
-    ("sibling/src/sibling.test.wang", "@test fn unselected_sibling() { Assert(false); }\n"),
+    ("sibling/src/sibling.test.wang", "@Test fn unselected_sibling() { Assert(false); }\n"),
     ("sibling/hidden/wang.toml", "not a valid manifest; existence alone is an undeclared boundary"),
 ];
 

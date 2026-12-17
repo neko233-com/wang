@@ -48,7 +48,7 @@ int main(void) {
         "fn expose()->Renamed { return saved; }";
     static const char extended[] =
         "@WangRecord(id=\"game.room\", version=3) @WangReservedField(id=2, wire=\"bool\") "
-        "class Extended { @WangField(id=1) health:int32; @WangField(id=4) @default(9) level:int; }";
+        "class Extended { @WangField(id=1) health:int32; @WangField(id=4) @Default(9) level:int; }";
     WangConfig config = {0};
     WangEngine* writer = wang_embed_init(&config);
     WangEngine* reader = wang_embed_init(&config);

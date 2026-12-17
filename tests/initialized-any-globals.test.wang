@@ -18,7 +18,7 @@ fn read_local() -> any {
     return remember(later, 2);
 }
 
-@test
+@Test
 fn initialized_slots_keep_the_original_order() {
     AssertEq(trace, 1234);
 }

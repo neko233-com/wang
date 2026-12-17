@@ -15,7 +15,7 @@ foreach ($file in Get-ChildItem $root -Recurse -File -Filter '*.test.wang') {
     $relative = [IO.Path]::GetRelativePath($root, $file.FullName).Replace('\','/')
     $groups.Add($relative.Substring(0, $relative.Length - '.test.wang'.Length))
     foreach ($line in [IO.File]::ReadLines($file.FullName)) {
-        if ($line -cmatch '^@test fn (\w+)\(') { $expected.Add($Matches[1], $relative) }
+        if ($line -cmatch '^@Test fn (\w+)\(') { $expected.Add($Matches[1], $relative) }
     }
 }
 if ($expected.Count -le 50000) { throw 'Expected >50000 distinct cases' }

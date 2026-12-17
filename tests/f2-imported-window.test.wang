@@ -17,7 +17,7 @@ fn scan(view: memview) -> int32 {
     return view.Len() - 1;
 }
 
-@test
+@Test
 fn direct_imported_readers_are_nominal_scoped_and_ordered() {
     let owner = b"ABCD";
     trace = 0;

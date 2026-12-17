@@ -7,7 +7,7 @@ fn worker(ch: Channel<int>) {
     ch.Send(41);
 }
 
-@test
+@Test
 fn launch_join_completes_and_state_visible() {
     let ch: Channel<int> = Channel.Create(1);
     let t: Task = Task.Launch(worker, ch);

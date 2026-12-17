@@ -95,7 +95,7 @@ fn exercise() {
     expired(d);
 }
 
-@test
+@Test
 fn both_members_retire_once() {
     exercise();
 }

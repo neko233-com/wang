@@ -75,7 +75,7 @@ pub fn load(
 - `program`：`Build.program` 的克隆（`Arc`，廉价共享）。
 - `preserve_hot`：是否在重装时保留 `hot var` 全局的旧值。
   - `false`：全部全局按类型取默认值，再执行各自的初始化表达式。CLI 首次 `wang run` 用的就是 `false`。
-  - `true`：旧工程中标记为 `hot` 的全局按字段名递归迁移到新 schema（标量按类型匹配，class 实例逐字段迁移，新字段取零值或 `@default`）；兼容则保留旧值并跳过其初始化表达式，非 hot 全局一律重置。任一槽位类型不匹配时本次 `load` 整体回滚并返回诊断，旧工程继续服务。细节与边界见 [`./hot-reload.md`](./hot-reload.md)。
+  - `true`：旧工程中标记为 `hot` 的全局按字段名递归迁移到新 schema（标量按类型匹配，class 实例逐字段迁移，新字段取零值或 `@Default`）；兼容则保留旧值并跳过其初始化表达式，非 hot 全局一律重置。任一槽位类型不匹配时本次 `load` 整体回滚并返回诊断，旧工程继续服务。细节与边界见 [`./hot-reload.md`](./hot-reload.md)。
 
 ### 1.4 `reload_count`、退出码与单函数调用
 

@@ -21,7 +21,7 @@ fn record_payload(trace: List<int>) -> bool {
     return false;
 }
 
-@test
+@Test
 fn readonly_pairs_follow_declarations_and_keep_each_slot() {
     let trace: List<int> = List.New();
     let first = new Entry { key: record_key(trace), payload: record_payload(trace) };

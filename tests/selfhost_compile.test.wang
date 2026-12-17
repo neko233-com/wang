@@ -12,7 +12,7 @@ fn remove_case(path: string) {
     fs.revoke("delete");
 }
 
-@test
+@Test
 fn bootstrap_signature_keeps_qualified_generic_types() {
     let nodes = parser.parse_program("pub class Box \{ xs: List<ns.Pair>; pub fn take(m: Map<string, List<int64>>) -> ns.Pair \{ return self.xs.Get(0); \} \}");
     let box = nodes.Get(0);
@@ -24,7 +24,7 @@ fn bootstrap_signature_keeps_qualified_generic_types() {
     AssertEq(method.annotation, "ns.Pair");
 }
 
-@test
+@Test
 fn bootstrap_exports_and_recursive_reachability() {
     let dir = fs.temp_dir("wang-decls");
     let entry = fs.join(dir, "app.wang");
@@ -49,7 +49,7 @@ fn bootstrap_exports_and_recursive_reachability() {
     remove_case(dir);
 }
 
-@test
+@Test
 fn bootstrap_distinct_local_slots_and_utf8_bytes() {
     let dir = fs.temp_dir("wang-slots");
     let entry = fs.join(dir, "app.wang");
@@ -66,7 +66,7 @@ fn bootstrap_distinct_local_slots_and_utf8_bytes() {
     remove_case(dir);
 }
 
-@test
+@Test
 fn bootstrap_class_identity_and_reachable_method() {
     let dir = fs.temp_dir("wang-scope");
     let entry = fs.join(dir, "app.wang");
@@ -91,7 +91,7 @@ fn bootstrap_class_identity_and_reachable_method() {
     remove_case(dir);
 }
 
-@test
+@Test
 fn bootstrap_raw_delimiter_and_byte_array_type() {
     let nodes = parser.parse_program("fn read(bytes: byte[]) -> string \{ return r##\"王\{x\}\\n\"#end\"##; \}");
     let read = nodes.Get(0);
@@ -99,7 +99,7 @@ fn bootstrap_raw_delimiter_and_byte_array_type() {
     AssertEq(read.body.Get(0).rpn.Get(0).text, "王\{x\}\\n\"#end");
 }
 
-@test
+@Test
 fn bootstrap_explicit_package_shares_file_graph() {
     let dir = fs.temp_dir("wang-links");
     let entry = fs.join(dir, "app.wang");
@@ -120,12 +120,12 @@ fn bootstrap_explicit_package_shares_file_graph() {
     remove_case(dir);
 }
 
-@test
+@Test
 fn bootstrap_test_entry_is_not_main_or_imported_tests() {
     let dir = fs.temp_dir("wang-tests");
     let entry = fs.join(dir, "root.wang");
-    fs.write_text(fs.join(dir, "lib.wang"), "@test fn outside() \{ Panic(\"ignore\"); \}");
-    fs.write_text(entry, "import \"lib.wang\"; @test fn first() \{ Assert(true); \} fn main() \{ Panic(\"main\"); \} @test fn last() \{ AssertEq(1, 1); \}");
+    fs.write_text(fs.join(dir, "lib.wang"), "@Test fn outside() \{ Panic(\"ignore\"); \}");
+    fs.write_text(entry, "import \"lib.wang\"; @Test fn first() \{ Assert(true); \} fn main() \{ Panic(\"main\"); \} @Test fn last() \{ AssertEq(1, 1); \}");
     let files = graph.resolve(entry);
     let tests = checker.build(files, true);
     AssertEq(tests.entry, "run_tests");
@@ -141,7 +141,7 @@ fn bootstrap_test_entry_is_not_main_or_imported_tests() {
     remove_case(dir);
 }
 
-@test
+@Test
 fn bootstrap_byte_literal_and_indexed_store() {
     let dir = fs.temp_dir("wang-bytes");
     let entry = fs.join(dir, "app.wang");
@@ -157,7 +157,7 @@ fn bootstrap_byte_literal_and_indexed_store() {
     remove_case(dir);
 }
 
-@test
+@Test
 fn bootstrap_nested_arrays_preserve_context_and_order() {
     let dir = fs.temp_dir("wang-arrays");
     let entry = fs.join(dir, "arrays.wang");
@@ -176,7 +176,7 @@ fn main() { let a = row([[], [41, 42]]); a[1] = a[0]; Assert(a.Contains(41)); }"
     remove_case(dir);
 }
 
-@test
+@Test
 fn bootstrap_cli_array_field_and_method_namespaces() {
     let dir = fs.temp_dir("wang-array-methods");
     let entry = fs.join(dir, "app.wang");

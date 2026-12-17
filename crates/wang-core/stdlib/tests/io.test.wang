@@ -2,7 +2,7 @@ import io;
 import fs;
 import os;
 
-@test
+@Test
 fn open_write_read_close_roundtrips() {
     let dir = fs.temp_dir("io-rw");
     let path = fs.join(dir, "a.txt");
@@ -19,7 +19,7 @@ fn open_write_read_close_roundtrips() {
     AssertEq(chunk, "hello wang");
 }
 
-@test
+@Test
 fn seek_walks_from_set_cur_end() {
     let dir = fs.temp_dir("io-seek");
     let path = fs.join(dir, "seek.bin");
@@ -40,7 +40,7 @@ fn seek_walks_from_set_cur_end() {
     io.close(r);
 }
 
-@test
+@Test
 fn writev_gathers_segments_into_one_write() {
     let dir = fs.temp_dir("io-writev");
     let path = fs.join(dir, "gather.bin");
@@ -56,7 +56,7 @@ fn writev_gathers_segments_into_one_write() {
     AssertEq(io.read_all(path), "0123456789abcdef");
 }
 
-@test
+@Test
 fn readv_fills_each_capacity_slot() {
     let dir = fs.temp_dir("io-readv");
     let path = fs.join(dir, "scatter.bin");
@@ -74,7 +74,7 @@ fn readv_fills_each_capacity_slot() {
     AssertEq(parts.Get(2), "89abcdef");
 }
 
-@test
+@Test
 fn async_wrappers_are_synchronous_roundtrip() {
     let dir = fs.temp_dir("io-async");
     let path = fs.join(dir, "async.txt");
@@ -84,7 +84,7 @@ fn async_wrappers_are_synchronous_roundtrip() {
     AssertEq(io.async_read_all(path), "second");
 }
 
-@test
+@Test
 fn watch_poll_detects_size_and_mtime_change() {
     let dir = fs.temp_dir("io-watch");
     let path = fs.join(dir, "watched.txt");
@@ -99,7 +99,7 @@ fn watch_poll_detects_size_and_mtime_change() {
     Assert(!Json.AsBool(Json.Get(again, "changed")));
 }
 
-@test
+@Test
 fn caller_driven_poll_loop_detects_mutation() {
     let dir = fs.temp_dir("io-watch-loop");
     let path = fs.join(dir, "loop.txt");
@@ -115,7 +115,7 @@ fn caller_driven_poll_loop_detects_mutation() {
     Assert(Json.AsBool(Json.Get(r2, "changed")));
 }
 
-@test
+@Test
 fn traversal_escape_still_rejected_through_sys_envelope() {
     // Regression: the io facade must not weaken fs sandbox containment.
     let result = Sys.FsReadText("../secret");
@@ -123,7 +123,7 @@ fn traversal_escape_still_rejected_through_sys_envelope() {
     AssertEq(Json.AsString(Json.Get(result, "kind")), "SandboxViolation");
 }
 
-@test
+@Test
 fn absolute_path_escape_still_rejected() {
     var outside: string = "";
     if (os.platform() == "windows") {
@@ -136,7 +136,7 @@ fn absolute_path_escape_still_rejected() {
     AssertEq(Json.AsString(Json.Get(result, "kind")), "SandboxViolation");
 }
 
-@test
+@Test
 fn missing_file_opens_as_not_found() {
     let dir = fs.temp_dir("io-missing");
     let missing = Sys.FsOpenReader(fs.join(dir, "nope.txt"));

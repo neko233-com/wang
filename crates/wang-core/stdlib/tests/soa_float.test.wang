@@ -19,7 +19,7 @@ fn value_once(column: soa.Float32Column) -> float32 {
     return -12.5;
 }
 
-@test
+@Test
 fn store_uses_the_existing_row_and_evaluates_arguments_once() {
     let column = soa.float32_column(3);
     let backing = column.data;
@@ -36,7 +36,7 @@ fn store_uses_the_existing_row_and_evaluates_arguments_once() {
     AssertEq(soa_float.read(column, 1), expected);
 }
 
-@test
+@Test
 fn both_zero_signs_subnormal_and_infinity_survive() {
     let column = soa.float32_column(4);
     column.set(0, Math.Float32FromBits(2147483648));
@@ -53,7 +53,7 @@ fn both_zero_signs_subnormal_and_infinity_survive() {
     AssertEq(column.get_bits(1), 2139095040 as uint32);
 }
 
-@test
+@Test
 fn only_numeric_writes_canonicalize_nan_in_storage() {
     let column = soa.float32_column(2);
     column.set_bits(0, 4290847557);
@@ -64,7 +64,7 @@ fn only_numeric_writes_canonicalize_nan_in_storage() {
     AssertEq(column.get_bits(1), 2143289344 as uint32);
 }
 
-@test
+@Test
 fn overlapping_dot_uses_pairwise_rows_without_changing_the_column() {
     let column = soa.float32_column(6);
     column.set(0, 1.0);

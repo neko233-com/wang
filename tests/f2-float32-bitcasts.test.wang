@@ -5,7 +5,7 @@ fn exact_roundtrip(bits: uint32) {
     AssertEq(Math.Float32ToBits(value), bits);
 }
 
-@test
+@Test
 fn ieee_binary32_numeric_edges_are_exact() {
     exact_roundtrip(0);
     exact_roundtrip(2147483648);
@@ -24,7 +24,7 @@ fn ieee_binary32_numeric_edges_are_exact() {
     Assert(Math.Float32FromBits(4286578688) < -3.4028234663852886e38 as float32);
 }
 
-@test
+@Test
 fn numeric_nan_is_canonical_but_raw_payloads_survive() {
     let column = soa.float32_column(2);
     column.set_bits(0, 2139099700);
@@ -53,7 +53,7 @@ fn make_word(counter: F2BitcastCounter) -> uint32 {
     return 1069547520;
 }
 
-@test
+@Test
 fn numeric_bitcasts_evaluate_once_and_use_the_packed_column() {
     let counter = new F2BitcastCounter { calls: 0 };
     let data = soa.float32_column(2);

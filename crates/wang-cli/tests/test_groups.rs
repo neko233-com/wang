@@ -18,13 +18,13 @@ impl Suite {
             fs::create_dir(suite.0.join(name)).unwrap();
             fs::write(
                 suite.0.join(name).join("add.test.wang"),
-                "@test fn plus() { AssertEq(1 + 2, 3); }\n@test fn bad() { Assert(false); }\n",
+                "@Test fn plus() { AssertEq(1 + 2, 3); }\n@Test fn bad() { Assert(false); }\n",
             )
             .unwrap();
         }
         fs::write(
             suite.0.join("math/sub.test.wang"),
-            "@test fn minus() { Assert(true); }\n",
+            "@Test fn minus() { Assert(true); }\n",
         )
         .unwrap();
         suite
@@ -93,8 +93,8 @@ fn directory_changes_are_restored_before_next_case() {
         r#"
 import os;
 import fs;
-@test fn verify() { Assert(fs.exists("math/add.test.wang")); }
-@test fn change() {
+@Test fn verify() { Assert(fs.exists("math/add.test.wang")); }
+@Test fn change() {
     AssertEq(os.cwd(), fs.root());
     os.set_cwd(fs.join(os.cwd(), "math"));
     Assert(os.cwd().EndsWith("math"));
@@ -123,9 +123,9 @@ fn platform_selection_is_explicit_and_strict() {
     let s = Suite::new();
     let path = s.0.join("platform.test.wang");
     let other = if cfg!(windows) { "linux" } else { "windows" };
-    fs::write(&path, format!(r#"@platform("{other}")
-@test fn foreign_case() {{ Assert(false); }}
-@test fn common_case() {{ Assert(true); }}
+    fs::write(&path, format!(r#"@Platform("{other}")
+@Test fn foreign_case() {{ Assert(false); }}
+@Test fn common_case() {{ Assert(true); }}
 "#)).unwrap();
     let out = s.run(&["test", "platform.test.wang", "--strict"], true);
     assert!(out.contains("1 passed, 1 skipped"), "{out}");
@@ -136,10 +136,10 @@ fn platform_selection_is_explicit_and_strict() {
         assert!(out.contains("1 passed, 0 failed"), "{out}");
         s.run(&["test", "platform.test.wang", "foreign_case", "--native", "--strict"], false);
     }
-    for annotation in [r#"@platform("windwos")"#, "@platform(1)", r#"@platform("linux") @platform("macos")"#] {
-        fs::write(&path, format!("{annotation} @test fn invalid() {{ Assert(true); }}")).unwrap();
+    for annotation in [r#"@Platform("windwos")"#, "@Platform(1)", r#"@Platform("linux") @Platform("macos")"#] {
+        fs::write(&path, format!("{annotation} @Test fn invalid() {{ Assert(true); }}")).unwrap();
         let out = s.run(&["test", "platform.test.wang"], false);
-        assert!(out.contains("@platform"), "{out}");
+        assert!(out.contains("@Platform"), "{out}");
     }
 }
 
@@ -151,9 +151,9 @@ fn native_zero_divisors_fail_only_their_own_cases() {
         s.0.join("zero.test.wang"),
         r#"fn div(x: int, y: int) -> int { return x / y; }
 fn rem(x: int, y: int) -> int { return x % y; }
-@test fn a_div_zero() { div(4, 0); }
-@test fn b_rem_zero() { rem(1, 0); }
-@test fn c_still_runs() { AssertEq(rem(10, 3), 1); }
+@Test fn a_div_zero() { div(4, 0); }
+@Test fn b_rem_zero() { rem(1, 0); }
+@Test fn c_still_runs() { AssertEq(rem(10, 3), 1); }
 "#,
     )
     .unwrap();

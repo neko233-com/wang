@@ -15,7 +15,7 @@ class LocalJoin {
     }
 }
 
-@test
+@Test
 async fn typed_task_aliases_evaluate_receiver_once_and_keep_results() {
     reads = 0;
     let task = Task.Launch(finish);
@@ -28,7 +28,7 @@ async fn typed_task_aliases_evaluate_receiver_once_and_keep_results() {
     AssertEq(reads, 3);
 }
 
-@test
+@Test
 async fn non_task_join_still_uses_ordinary_sync_await() {
     let parts = ["left", "right"];
     let list_join = await parts.Join("/");

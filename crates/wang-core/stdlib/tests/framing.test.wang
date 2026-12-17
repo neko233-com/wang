@@ -34,14 +34,14 @@ fn every_cut(format: string, hex: string) {
     }
 }
 
-@test
+@Test
 fn framing_all_header_and_payload_splits() {
     every_cut("le", "0200000000ff0000000003000000616263");
     every_cut("be", "0000000200ff0000000000000003616263");
     every_cut("varint", "0200ff0003616263");
 }
 
-@test
+@Test
 fn framing_known_bytes_and_storage() {
     let raw = Crypto.HexDecodeBytes("00ff");
     let le = framing.frame_le(raw);
@@ -72,7 +72,7 @@ fn framing_known_bytes_and_storage() {
     AssertEq(d.finish(), "");
 }
 
-@test
+@Test
 fn framing_multibyte_header_one_byte_chunks() {
     let data = Bytes.New(128);
     data[0] = 42;
@@ -97,7 +97,7 @@ fn framing_multibyte_header_one_byte_chunks() {
     AssertEq(tiny.next, 0);
 }
 
-@test
+@Test
 fn framing_writes_three_formats_into_one_buffer() {
     let data = Crypto.HexDecodeBytes("00ff");
     let packet = Bytes.New(22);
@@ -132,7 +132,7 @@ fn framing_writes_three_formats_into_one_buffer() {
     AssertEq(packet[15], 255);
 }
 
-@test
+@Test
 fn framing_failed_puts_preserve_the_whole_buffer() {
     let packet = Crypto.HexDecodeBytes("1122334455667788");
     AssertEq(framing.put_frame_le(packet, -1, b""), 0);
@@ -148,7 +148,7 @@ fn framing_failed_puts_preserve_the_whole_buffer() {
     AssertEq(Crypto.HexEncode(packet), "1122334400000000");
 }
 
-@test
+@Test
 fn framing_put_varint_grows_at_the_prefix_boundary() {
     let short = Bytes.New(127);
     short[126] = 31;
@@ -188,7 +188,7 @@ fn fails(format: string, hex: string, consumed: int32, code: string) {
     AssertEq(d.finish(), code);
 }
 
-@test
+@Test
 fn framing_rejects_before_allocation() {
     fails("varint", "800001", 2, "non_canonical");
     fails("varint", "ffffffffffffffffff02", 10, "overflow");
@@ -201,7 +201,7 @@ fn framing_rejects_before_allocation() {
     AssertEq(d.next(framing.frame_le(b"x"), 0).code, "too_large");
 }
 
-@test
+@Test
 fn framing_finish_distinguishes_incomplete_states() {
     let prefix = framing.decoder("varint", 10);
     Assert(prefix.next(Crypto.HexDecodeBytes("80"), 0).ok);
@@ -221,7 +221,7 @@ fn framing_finish_distinguishes_incomplete_states() {
     AssertEq(framing.decoder("le", 10).next(b"x", 2).code, "invalid_offset");
 }
 
-@test
+@Test
 fn source_windows_use_only_selected_bytes() {
     let src = Crypto.HexDecodeBytes("aa00ffbb");
     let packet = Bytes.New(26);
@@ -237,7 +237,7 @@ fn source_windows_use_only_selected_bytes() {
     AssertEq(Crypto.HexEncode(src), "aa00ffbb");
 }
 
-@test
+@Test
 fn in_place_header_and_payload_overlap_original_source() {
     let right = Crypto.HexDecodeBytes("aa010203040506070800000000bb");
     AssertEq(framing.put_frame_le_window(right, 1, right, 1, 8), 12);
@@ -262,7 +262,7 @@ fn in_place_header_and_payload_overlap_original_source() {
     AssertEq(data[131], 88);
 }
 
-@test
+@Test
 fn rejected_frame_windows_do_not_write_a_prefix_or_move_bytes() {
     let data = Crypto.HexDecodeBytes("010203040506070809");
     let min: int32 = -2147483647 - 1;
@@ -317,7 +317,7 @@ fn window_cuts(format: string, stream: bytes, expected: string) {
     }
 }
 
-@test
+@Test
 fn decode_valid_ranges_at_every_cut_not_capacity() {
     window_cuts("le", Crypto.HexDecodeBytes("ff0200000000ff00000000aa"), "00ff|");
     window_cuts("be", Crypto.HexDecodeBytes("ff0000000200ff00000000aa"), "00ff|");
@@ -339,7 +339,7 @@ fn rejected_window(reader: framing.Decoder, data: bytes, offset: int32, count: i
     AssertEq(bad.payload.Len(), 0);
 }
 
-@test
+@Test
 fn range_errors_are_retryable_across_partial_header_and_body() {
     let reader = framing.decoder("be", 4);
     let chunk = Crypto.HexDecodeBytes("ff000000044158595a");
@@ -366,7 +366,7 @@ fn range_errors_are_retryable_across_partial_header_and_body() {
     AssertEq(reader.finish(), "");
 }
 
-@test
+@Test
 fn window_results_are_independent_and_wire_errors_stay_terminal() {
     let d = framing.decoder("varint", 2);
     let buf = Crypto.HexDecodeBytes("ff024142008000");

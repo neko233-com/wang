@@ -136,7 +136,7 @@ fn main() {
     let errors = build_sources("main.wang", &[("main.wang".into(), not_a_result)]).unwrap_err();
     assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_RESULT_PROPAGATION_OPERAND")), "{errors:?}");
 
-    let annotated = r#"@extension("Read") pub fn read_result(x: Arc<int32>) -> Result<int32,int32> { return Result.Ok(x.Get()); }"#;
+    let annotated = r#"@Extension("Read") pub fn read_result(x: Arc<int32>) -> Result<int32,int32> { return Result.Ok(x.Get()); }"#;
     let errors = build_sources("main.wang", &[("main.wang".into(), annotated.into())]).unwrap_err();
     assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_RESULT_CONTEXT")), "{errors:?}");
 }

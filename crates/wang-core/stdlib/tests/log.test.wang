@@ -6,7 +6,7 @@ fn fresh_log_dir(tag: string) -> string {
     return fs.temp_dir("log-" + tag);
 }
 
-@test
+@Test
 fn placeholders_substitute_in_pattern_layout() {
     Log.SetClock(1765372800000);
     let dir = fresh_log_dir("placeholder");
@@ -23,7 +23,7 @@ fn placeholders_substitute_in_pattern_layout() {
     Assert(text.Contains("Z"));
 }
 
-@test
+@Test
 fn json_layout_emits_fixed_field_set() {
     Log.SetClock(1765372800000);
     let dir = fresh_log_dir("json");
@@ -45,7 +45,7 @@ fn json_layout_emits_fixed_field_set() {
     Assert(text.Contains("\"span\""));
 }
 
-@test
+@Test
 fn count_based_rotation_publishes_fixed_sequence() {
     Log.SetClock(1765372800000);
     let dir = fresh_log_dir("rotate");
@@ -72,7 +72,7 @@ fn count_based_rotation_publishes_fixed_sequence() {
     Assert(rotated);
 }
 
-@test
+@Test
 fn size_based_rotation_respects_byte_budget() {
     Log.SetClock(1765372800000);
     let dir = fresh_log_dir("size");
@@ -104,7 +104,7 @@ fn size_based_rotation_respects_byte_budget() {
     Assert(count >= 2);
 }
 
-@test
+@Test
 fn level_gate_filters_below_threshold() {
     Log.SetClock(1765372800000);
     let dir = fresh_log_dir("level");

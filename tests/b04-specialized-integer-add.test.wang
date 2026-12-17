@@ -3,7 +3,7 @@ fn sum<T>(left: T, right: T) -> T {
     return left + right;
 }
 
-@test
+@Test
 fn integer_add_specializes_and_wraps_at_the_concrete_width() {
     let signed_max: int8 = 127;
     let signed_one: int8 = 1;

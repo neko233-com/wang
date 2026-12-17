@@ -8,7 +8,7 @@ fn early_exit(close: bool) -> int64 {
     return value.Get();
 }
 
-@test
+@Test
 fn was_reachable_only_for_live_frames() {
     AssertEq(early_exit(false), 23);
     AssertEq(early_exit(true), 0);
@@ -27,7 +27,7 @@ fn was_reachable_only_for_live_frames() {
     frame.End();
 }
 
-@test
+@Test
 fn same_allocation_site_has_a_fresh_frame_each_iteration() {
     var index: int64 = 0;
     while (index < 2) {
@@ -39,7 +39,7 @@ fn same_allocation_site_has_a_fresh_frame_each_iteration() {
     }
 }
 
-@test
+@Test
 fn growing_inner_frame_does_not_release_outer_slots() {
     let empty = Arena.Begin();
     empty.End();

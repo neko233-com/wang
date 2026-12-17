@@ -42,7 +42,7 @@ fn nested_member_defaults_preserve_aliases_and_are_not_reapplied() {
     .unwrap();
     let next = r#"
         enum Phase { Idle = 3, Ready = 7, Active = 29 }
-        class Session { @default(member = "Ready") phase: Phase; }
+        class Session { @Default(member = "Ready") phase: Phase; }
         class Room { hp: int; session: Session; }
         fn make() -> Room {
             return new Room { hp: 0, session: new Session { phase: Phase.Idle } };
@@ -74,7 +74,7 @@ fn exact_module_selects_the_default_and_retains_its_active_member_across_swaps()
         let entry = format!(
             r#"
             {imports}
-            class Room {{ hp: int; @default(member = {member}) phase: {owner}.Phase; }}
+            class Room {{ hp: int; @Default(member = {member}) phase: {owner}.Phase; }}
             hot var room: Room = new Room {{ hp: 0, phase: {owner}.Phase.Idle }};
             fn main() {{ Io.Println(room.hp); Io.Println(room.phase); }}
         "#
@@ -150,14 +150,14 @@ fn invalid_new_defaults_leave_the_old_program_available_for_retry() {
     };
     for annotation in [
         "",
-        "@default(7)",
-        r#"@default("Ready")"#,
-        r#"@default(value = "Ready")"#,
-        r#"@default(member = "ready")"#,
-        r#"@default(member = "Phase.Ready")"#,
-        "@default(member = 7)",
-        "@default(member = Ready, member = Ready)",
-        "@default(member = Ready) @default(member = Idle)",
+        "@Default(7)",
+        r#"@Default("Ready")"#,
+        r#"@Default(value = "Ready")"#,
+        r#"@Default(member = "ready")"#,
+        r#"@Default(member = "Phase.Ready")"#,
+        "@Default(member = 7)",
+        "@Default(member = Ready, member = Ready)",
+        "@Default(member = Ready) @Default(member = Idle)",
     ] {
         reject(
             &mut vm,
@@ -167,11 +167,11 @@ fn invalid_new_defaults_leave_the_old_program_available_for_retry() {
     }
     reject(
         &mut vm,
-        candidate("@default(member = Ready)", "int", "0"),
+        candidate("@Default(member = Ready)", "int", "0"),
         "37\n",
     );
     vm.load(
-        candidate("@default(member = Ready)", "Phase", "Phase.Idle"),
+        candidate("@Default(member = Ready)", "Phase", "Phase.Idle"),
         true,
     )
     .unwrap();

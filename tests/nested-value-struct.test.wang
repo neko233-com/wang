@@ -36,7 +36,7 @@ fn replace_x(pair: Pair) -> Pair {
     return new Pair { x: 9.5, y: pair.y };
 }
 
-@test
+@Test
 fn reads_copy_inline_lanes_without_aliases() {
     let trace: List<int> = List.New();
     let original = point(trace);

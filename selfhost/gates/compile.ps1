@@ -494,11 +494,11 @@ try {
         "PASS generated rejection: $($case.Key)"
     }
     Fixture 'input.wang' 'fn main() {}'
-    Capture "$log-options" @($compiler,"$prefix/input.wang",'test-c') 'no @test functions'
+    Capture "$log-options" @($compiler,"$prefix/input.wang",'test-c') 'no @Test functions'
     Capture "$log-options" @($compiler,"$prefix/input.wang",'c','--package','fs','a.wang') 'reserved host package'
     Capture "$log-options" @($compiler,"$prefix/input.wang",'c','--package','x','a.wang','--package','x','b.wang') 'duplicate package link'
-    Fixture 'input.wang' '@test fn invalid(arg: int) {}'
-    Capture "$log-options" @($compiler,"$prefix/input.wang",'test-c') 'expected @test fn'
+    Fixture 'input.wang' '@Test fn invalid(arg: int) {}'
+    Capture "$log-options" @($compiler,"$prefix/input.wang",'test-c') 'expected @Test fn'
     Fixture 'input.wang' 'import again; fn main() {}'
     Capture "$log-options" @($compiler,"$prefix/input.wang",'c','--package','again',"$prefix/input.wang") 'import cycle:'
     'PASS link and test entry rejection'

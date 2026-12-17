@@ -17,7 +17,7 @@ fn module_sample() -> json {
     }"#);
 }
 
-@test
+@Test
 fn modules_need_no_function_or_symbol_tables() {
     let doc = module_sample();
     let view = explain.describe(doc, "", false, false);
@@ -45,7 +45,7 @@ fn modules_need_no_function_or_symbol_tables() {
     Assert(detail.text.Contains("WANG_RETENTION_DETAILS=1"));
 }
 
-@test
+@Test
 fn reject_invalid_module_rows() {
     let bad = module_sample();
     Json.Set(bad, "retention.modules[2].state", Json.FromString("included"));
@@ -81,7 +81,7 @@ fn sample() -> json {
     }"#);
 }
 
-@test
+@Test
 fn optional_detail_and_legacy_module_compatibility() {
     let doc = sample();
     Json.Set(doc, "entry_module", Json.FromI64(0));
@@ -98,7 +98,7 @@ fn optional_detail_and_legacy_module_compatibility() {
     Assert(!explain.describe(doc, "m1::leaf", false, false).ok);
 }
 
-@test
+@Test
 fn retention_explains_roots_and_decisions() {
     let doc = sample();
     let init = explain.describe(doc, "m1::leaf", true, true);
@@ -115,7 +115,7 @@ fn retention_explains_roots_and_decisions() {
     Assert(!explain.describe(doc, "leaf", false, false).ok);
 }
 
-@test
+@Test
 fn pe_accounting_is_optional_not_implied_by_the_target_name() {
     let doc = sample();
     let ordinary = explain.describe(doc, "", false, true);
@@ -132,7 +132,7 @@ fn pe_accounting_is_optional_not_implied_by_the_target_name() {
     Assert(!explain.describe(doc, "", false, true).ok);
 }
 
-@test
+@Test
 fn retention_rejects_inconsistent_evidence() {
     let vm = sample();
     Json.Set(vm, "target", Json.FromString("bin"));

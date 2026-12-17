@@ -31,8 +31,8 @@ impl Fixture {
             ("main.wang", "fn main() {}"),
             ("chosen.wang", "fn main() { let x = 7; }"),
             ("broken.wang", "fn main() { let yes: bool = 42; }"),
-            ("unit/one.test.wang", "@test fn one() {}"),
-            ("other.test.wang", "@test fn other() {}"),
+            ("unit/one.test.wang", "@Test fn one() {}"),
+            ("other.test.wang", "@Test fn other() {}"),
         ] {
             fs::write(fixture.0.join(file), source).unwrap();
         }

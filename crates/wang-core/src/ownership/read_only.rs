@@ -183,7 +183,7 @@ pub(super) fn entry_functions(project: &CheckedProject) -> HashSet<String> {
         if own_source(project, f.module)
             && f.annotations
                 .iter()
-                .any(|a| matches!(a.name.as_str(), "test" | "Test"))
+                .any(|a| a.name == crate::ast::test_annotation::TEST)
         {
             pending.push(f.key.clone());
         }

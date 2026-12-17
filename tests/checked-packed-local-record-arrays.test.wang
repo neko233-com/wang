@@ -42,7 +42,7 @@ fn duet(index: int) -> Point {
     return rows[index_once(index)];
 }
 
-@test
+@Test
 fn logical_rows_keep_order_and_value_identity() {
     trace = 0;
     let first = duet(0);

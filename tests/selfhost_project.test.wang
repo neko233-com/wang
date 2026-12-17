@@ -1,6 +1,6 @@
 import "../selfhost/front/manifest.wang" as manifest;
 
-@test
+@Test
 fn offline_manifest_paths() {
     let cfg = manifest.parse("test.toml", r##"[package]
 name = "sample"
@@ -22,7 +22,7 @@ git = "unavailable"
     Assert(!open.active);
 }
 
-@test
+@Test
 fn offline_profile_policy() {
     let cfg = manifest.parse("test.toml", r##"[package]
 name = 'sample'

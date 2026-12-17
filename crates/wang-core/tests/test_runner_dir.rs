@@ -25,20 +25,20 @@ fn write_file(root: &std::path::Path, rel: &str, body: &str) {
 }
 
 const OK_SOURCE: &str = r#"
-@test
+@Test
 fn ok_case() {
     Assert(1 + 1 == 2);
 }
 
-@skip
-@test
+@Skip
+@Test
 fn skipped_case() {
     Assert(false);
 }
 "#;
 
 const OK_SOURCE_B: &str = r#"
-@test
+@Test
 fn other_ok() {
     Assert("wang".Len() == 4);
 }
@@ -93,7 +93,7 @@ fn failing_test_returns_error() {
         &root,
         "bad.test.wang",
         r#"
-@test
+@Test
 fn bad_case() {
     Assert(1 == 2);
 }

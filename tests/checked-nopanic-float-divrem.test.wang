@@ -32,7 +32,7 @@ fn divide64(value: float64, extent: float64) -> float64 {
     return value / extent;
 }
 
-@test
+@Test
 fn checked_float_divrem_is_nontrapping_even_when_not_finite() {
     AssertEq(Math.Float32ToBits(normalize32(3.0, 0.0)), 0x7f80_0000);
     AssertEq(Math.Float32ToBits(normalize32(0.0, 0.0)), 0x7fc0_0000);

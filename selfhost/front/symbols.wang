@@ -79,21 +79,21 @@ pub fn collect(files: List<graph.SourceUnit>) -> Index {
                 while (a < unit.nodes.Len() && unit.nodes.Get(a).kind == 12) {
                     let attr = unit.nodes.Get(a);
                     a += 1;
-                    if (attr.name == "platform" && attr.args.Len() == 1) {
+                    if (attr.name == "Platform" && attr.args.Len() == 1) {
                         if (platform) { Panic("duplicate test platform"); }
                         platform = true;
                         let os_name = attr.args.Get(0);
                         if (os_name != "linux" && os_name != "windows" && os_name != "macos") { Panic("unsupported test platform " + os_name); }
-                    } else if ((attr.name == "skip" || attr.name == "ignore") && attr.args.Len() == 0) {
+                    } else if ((attr.name == "Skip" || attr.name == "Ignore") && attr.args.Len() == 0) {
                         if (skipped) { Panic("duplicate skip attribute"); }
                         skipped = true;
-                    } else if ((attr.name == "test" || attr.name == "Test") && attr.args.Len() == 0) {
+                    } else if (attr.name == "Test" && attr.args.Len() == 0) {
                         if (found) { Panic("duplicate test attribute"); }
                         found = true;
                     } else { Panic("unsupported attribute " + attr.name); }
                 }
                 if (!found || a >= unit.nodes.Len() || unit.nodes.Get(a).kind != 6 || unit.nodes.Get(a).aux == 1) {
-                    Panic("expected @test fn after attributes");
+                    Panic("expected @Test fn after attributes");
                 }
                 j = a;
                 continue;

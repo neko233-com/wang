@@ -37,7 +37,7 @@ fn prior() -> json {
     }"#);
 }
 
-@test
+@Test
 fn compare_literal_identities_and_explain_losses() {
     let report = inventory.plan(current(), prior(), true, true);
     Assert(report.ok && !report.allowed);
@@ -49,7 +49,7 @@ fn compare_literal_identities_and_explain_losses() {
     AssertEq(Json.Stringify(Json.Get(report.value, "gained.by_file")), r#"{"z.test.wang":{"added":"skip"}}"#);
 }
 
-@test
+@Test
 fn a_single_snapshot_is_not_a_run_or_a_baseline() {
     let result = inventory.plan(current(), Json.Null(), false, false);
     Assert(result.ok && result.allowed);
@@ -60,7 +60,7 @@ fn a_single_snapshot_is_not_a_run_or_a_baseline() {
     AssertEq(Json.AsI64(Json.Get(stable.value, "gained.count")), 0);
 }
 
-@test
+@Test
 fn allow_empty_never_hides_existing_losses_or_skips() {
     let empty = empty_inventory();
     let report = inventory.plan(empty, Json.Null(), false, false);
@@ -85,7 +85,7 @@ fn allow_empty_never_hides_existing_losses_or_skips() {
     AssertEq(Json.AsString(Json.Get(blocked.value, "status")), "no-runnable");
 }
 
-@test
+@Test
 fn reject_duplicate_or_module_ambiguous_rows() {
     let duplicate = current();
     Json.Set(duplicate, "tests[3].function", Json.FromString("paint"));
@@ -97,7 +97,7 @@ fn reject_duplicate_or_module_ambiguous_rows() {
     Assert(!inventory.plan(overlap, Json.Null(), false, false).ok);
 }
 
-@test
+@Test
 fn reject_failed_discovery_and_contradictory_counts() {
     let failed = empty_inventory();
     Json.Set(failed, "ok", Json.FromBool(false));
@@ -115,7 +115,7 @@ fn reject_failed_discovery_and_contradictory_counts() {
     Assert(!inventory.plan(current(), Json.Null(), true, true).ok);
 }
 
-@test
+@Test
 fn reject_different_hosts_and_inconsistent_platform_data() {
     let other = empty_inventory();
     Json.Set(other, "host", Json.FromString("linux"));
@@ -132,7 +132,7 @@ fn reject_different_hosts_and_inconsistent_platform_data() {
     Assert(!inventory.plan(missing, Json.Null(), false, false).ok);
 }
 
-@test
+@Test
 fn reject_unknown_format_and_unreliable_paths() {
     let stale = current();
     Json.Set(stale, "format", Json.FromString("wang-tests/2"));
@@ -165,7 +165,7 @@ fn case_discovery() -> json {
     }"#);
 }
 
-@test
+@Test
 fn case_parity_checks_exact_sets_not_counts_or_order() {
     let parity = inventory.case_parity(case_discovery(), case_results());
     Assert(parity.ok && parity.allowed);
@@ -179,7 +179,7 @@ fn case_parity_checks_exact_sets_not_counts_or_order() {
     Assert(!inventory.case_parity(case_discovery(), wrong).ok);
 }
 
-@test
+@Test
 fn case_parity_refuses_bad_receipts_and_empty_runs() {
     let receipt = case_results();
     Json.Put(receipt, "vm_passed", Json.Parse("[42]"));

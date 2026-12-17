@@ -15,7 +15,7 @@ fn vector(codec: baseenc.Codec, data: bytes, spelling: string) {
     }
 }
 
-@test
+@Test
 fn canonical_spellings() {
     let b64 = baseenc.base64(true);
     vector(b64, Bytes.New(0), "");
@@ -44,7 +44,7 @@ fn canonical_spellings() {
     vector(baseenc.base32hex(false), b"foobar", "CPNMUOJ1E8");
 }
 
-@test
+@Test
 fn binary_link_alphabets() {
     let slot = Bytes.New(2);
     slot[0] = 251;
@@ -74,7 +74,7 @@ fn failure(result: baseenc.Decoded, code: string, at: int32) {
     AssertEq(result.data.Len(), 0);
 }
 
-@test
+@Test
 fn reject_malformed_and_alternate_spellings() {
     let std = baseenc.base64(true);
     failure(std.decode("-_8="), "invalid_character", 0);
@@ -105,7 +105,7 @@ fn reject_malformed_and_alternate_spellings() {
     failure(baseenc.base32(true).decode("MY====="), "invalid_padding", 7);
 }
 
-@test
+@Test
 fn bounded_windows_and_absolute_offsets() {
     let codec = baseenc.base64(true);
     let input = b"!foo?";
@@ -134,7 +134,7 @@ fn bounded_windows_and_absolute_offsets() {
     failure(codec.decode_window(b"xxZg", 2, 2, 1), "invalid_padding", 4);
 }
 
-@test
+@Test
 fn encoded_lengths_use_wide_intermediates() {
     let std = baseenc.base64(true);
     AssertEq(std.encoded_len(-1), -1);
@@ -174,7 +174,7 @@ fn stream_vector(codec: baseenc.Codec, wire: bytes, plain: bytes) {
     }
 }
 
-@test
+@Test
 fn decode_incremental_base_vectors_and_reused_windows() {
     stream_vector(baseenc.base64(true), b"Zm9vYmE=", b"fooba");
     let binary = Bytes.New(2);
@@ -209,7 +209,7 @@ fn decode_incremental_base_vectors_and_reused_windows() {
     AssertEq(second.data.AsString(), "foo");
 }
 
-@test
+@Test
 fn decode_incremental_base_limits_and_failed_feed_are_atomic() {
     let wire = baseenc.base64(true).decoder(7, 5);
     AssertEq(wire.push(b"Zm9v", 0, 4).data.AsString(), "foo");
@@ -237,7 +237,7 @@ fn decode_incremental_base_limits_and_failed_feed_are_atomic() {
     failure(zero.finish(), "invalid_length", 1);
 }
 
-@test
+@Test
 fn decode_incremental_base_terminal_wire_is_strict() {
     let noncanon = baseenc.base64(true).decoder(8, 4);
     AssertEq(noncanon.push(b"Zm9v", 0, 4).data.AsString(), "foo");
@@ -281,7 +281,7 @@ fn encode_stream_vector(codec: baseenc.Codec, raw: bytes, expected: string) {
     }
 }
 
-@test
+@Test
 fn encode_incremental_matches_known_quantums_for_all_alphabets() {
     encode_stream_vector(baseenc.base64(true), b"fooba", "Zm9vYmE=");
     encode_stream_vector(baseenc.base64(false), b"fooba", "Zm9vYmE");
@@ -297,7 +297,7 @@ fn encode_incremental_matches_known_quantums_for_all_alphabets() {
     encode_stream_vector(baseenc.base32(true), Bytes.New(0), "");
 }
 
-@test
+@Test
 fn encode_incremental_carry_does_not_retain_a_reused_window() {
     let input = Bytes.FromString("!foo?");
     let enc = baseenc.base64(true).encoder(3, 4);
@@ -319,7 +319,7 @@ fn encode_incremental_carry_does_not_retain_a_reused_window() {
     AssertEq(enc.output_count(), 4);
 }
 
-@test
+@Test
 fn encode_incremental_limits_reserve_the_tail_before_reading_input() {
     let raw = baseenc.base64(true).encoder(4, 8);
     AssertEq(raw.push(b"foo", 0, 3).text, "Zm9v");
@@ -367,7 +367,7 @@ fn main() {
     Io.Println("baseenc ok");
 }
 
-@test
+@Test
 fn hex_window_octets() {
     let raw = Bytes.New(258);
     var i: int32 = 0;
@@ -399,7 +399,7 @@ fn hex_window_octets() {
     Assert(baseenc.hex_decode_window(packet, 8, 0, 0).ok);
 }
 
-@test
+@Test
 fn hex_window_refusals() {
     let packet = b"!af0 ?";
     let bad = baseenc.hex_decode_window(packet, 1, 4, 2);

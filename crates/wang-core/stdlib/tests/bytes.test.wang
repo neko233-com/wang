@@ -1,7 +1,7 @@
 import io;
 import fs;
 
-@test
+@Test
 fn literal_has_decoded_bytes() {
     let b: bytes = b"abc";
     AssertEq(b.Len(), 3);
@@ -11,7 +11,7 @@ fn literal_has_decoded_bytes() {
     AssertEq(Reflect.TypeOf(b), "byte[]");
 }
 
-@test
+@Test
 fn index_write_muts_buffer() {
     let b: bytes = b"abc";
     b[1] = 120;
@@ -20,7 +20,7 @@ fn index_write_muts_buffer() {
     AssertEq(b[2], 99);
 }
 
-@test
+@Test
 fn slice_is_independent_copy() {
     let b: bytes = b"abcdef";
     let part = b.Slice(2, 5);
@@ -32,7 +32,7 @@ fn slice_is_independent_copy() {
     AssertEq(b[2], 99);
 }
 
-@test
+@Test
 fn memview_writes_through_to_buffer() {
     let b: bytes = b"abcdef";
     let v: memview = b.View();
@@ -45,7 +45,7 @@ fn memview_writes_through_to_buffer() {
     AssertEq(w[0], 120);
 }
 
-@test
+@Test
 fn string_round_trips_through_bytes() {
     let text = "héllo wang";
     let b: bytes = text.AsBytes();
@@ -53,7 +53,7 @@ fn string_round_trips_through_bytes() {
     AssertEq(back, text);
 }
 
-@test
+@Test
 fn hex_decode_bytes_and_encode_round_trip() {
     let b: bytes = b"wang";
     let encoded: string = Crypto.HexEncode(b.AsString());
@@ -62,7 +62,7 @@ fn hex_decode_bytes_and_encode_round_trip() {
     AssertEq(back, b);
 }
 
-@test
+@Test
 fn fs_byte_buffer_round_trip() {
     let dir = fs.temp_dir("bytes-roundtrip");
     let path = fs.join(dir, "payload.bin");
@@ -73,7 +73,7 @@ fn fs_byte_buffer_round_trip() {
     AssertEq(back, b);
 }
 
-@test
+@Test
 fn bytes_new_zero_fills() {
     let b: bytes = Bytes.New(4);
     AssertEq(b.Len(), 4);
@@ -83,7 +83,7 @@ fn bytes_new_zero_fills() {
     AssertEq(b[3], 255);
 }
 
-@test
+@Test
 fn fs_preserves_nul_and_invalid_utf8() {
     let dir = fs.temp_dir("bytes-binary");
     let path = fs.join(dir, "binary.bin");

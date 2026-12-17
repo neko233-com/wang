@@ -26,7 +26,7 @@ fn set_snapshot(source: F2StoreCell) -> F2SnapshotHolder {
     return destination;
 }
 
-@test
+@Test
 fn ownership_fresh_copies_can_be_stored() {
     let original = new F2StoreCell { n: 9 };
     let list = append_snapshot(original);
@@ -35,7 +35,7 @@ fn ownership_fresh_copies_can_be_stored() {
     AssertEq(holder.cell.n, 9);
 }
 
-@test
+@Test
 fn ownership_user_method_named_push_is_not_a_container_sink() {
     let original = new F2StoreCell { n: 15 };
     let reader = new F2BorrowReader { n: 0 };

@@ -29,7 +29,7 @@ fn classify(value: Option<bool>) -> int32 {
     };
 }
 
-@test
+@Test
 fn inline_optional_values() {
     subjects = 0;
     guards = 0;
@@ -56,7 +56,7 @@ fn move_cell(take cell: Cell) -> int32 {
     return cell.value;
 }
 
-@test
+@Test
 fn match_payload_does_not_interfere_with_unrelated_moves() {
     let handle = new Cell { value: 6 };
     let option = Option.Some(false);
@@ -73,7 +73,7 @@ fn bump(var cell: Cell) -> int32 {
     return cell.value;
 }
 
-@test
+@Test
 fn match_payload_does_not_interfere_with_unrelated_mutable_borrows() {
     let handle = new Cell { value: 9 };
     let number: int32 = match (Option.Some(true)) {

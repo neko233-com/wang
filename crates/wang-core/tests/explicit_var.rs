@@ -79,7 +79,7 @@ fn unsupported_targets_are_closed() {
         "fn main(var x:C) {}",
         "class Owner { fn m(var x:C) {} }",
         "interface I { fn m(var x:C); }",
-        "@extension pub fn M(var x:C) {}",
+        "@Extension pub fn M(var x:C) {}",
         "class Nested { c:C; } fn m(var x:Nested) {}",
         "struct Record { v:int32; } fn m(var x:Record) {}",
         "fn m(var x:int32) {}",

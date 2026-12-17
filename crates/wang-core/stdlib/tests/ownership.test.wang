@@ -13,7 +13,7 @@
 
 // ---- rc<T>: single-threaded strong reference -------------------------------
 
-@test
+@Test
 fn rc_clone_count_delta_and_get() {
     let x: rc<int> = Rc.New(7);
     AssertEq(x.Get(), 7);
@@ -23,7 +23,7 @@ fn rc_clone_count_delta_and_get() {
     AssertEq(after, before + 1);
 }
 
-@test
+@Test
 fn weak_upgrade_revives_alive_handle() {
     let x: rc<int> = Rc.New(42);
     let w: weak<int> = x.Downgrade();
@@ -34,7 +34,7 @@ fn weak_upgrade_revives_alive_handle() {
     AssertEq(value, 42);
 }
 
-@test
+@Test
 fn local_clone_is_released_on_loop_exits() {
     let owner: rc<int> = Rc.New(17);
     let before = owner.StrongCount();
@@ -55,7 +55,7 @@ fn local_clone_is_released_on_loop_exits() {
 
 // ---- Frame arena: bump allocation, one bulk release at end() ----------------
 
-@test
+@Test
 fn arena_alloc_len_and_end() {
     let ar = Arena.Begin();
     let r0: arenaref<int> = ar.Alloc(11);
@@ -67,7 +67,7 @@ fn arena_alloc_len_and_end() {
     AssertEq(ar.Len(), 0);
 }
 
-@test
+@Test
 fn arena_nested_scopes_release_in_lifo_order() {
     let outer = Arena.Begin();
     outer.Alloc(1);
@@ -82,7 +82,7 @@ fn arena_nested_scopes_release_in_lifo_order() {
     AssertEq(outer.Len(), 0);
 }
 
-@test
+@Test
 fn arena_refs_survive_multiple_slot_reallocations() {
     let frame = Arena.Begin();
     let first: arenaref<int> = frame.Alloc(99);

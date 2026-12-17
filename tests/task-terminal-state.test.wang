@@ -5,7 +5,7 @@ fn wait_for_release(ch: Channel<int>) {
 
 fn complete() {}
 
-@test
+@Test
 fn success_is_unchanged_after_late_cancellation() {
     let token = Cancel.Token();
     let task = Task.LaunchWith(token, complete);
@@ -20,7 +20,7 @@ fn success_is_unchanged_after_late_cancellation() {
     Assert(!task.IsCancelled());
 }
 
-@test
+@Test
 fn cancelling_one_task_does_not_cancel_its_token_or_peer() {
     let token = Cancel.Token();
     let left: Channel<int> = Channel.Create(1);
@@ -46,7 +46,7 @@ fn cancelling_one_task_does_not_cancel_its_token_or_peer() {
     Assert(!second.IsCancelled());
 }
 
-@test
+@Test
 fn cancelling_a_token_reaches_all_bound_running_tasks() {
     let token = Cancel.Token();
     let left: Channel<int> = Channel.Create(1);
@@ -71,7 +71,7 @@ fn join_and_report(task: Task, output: Channel<bool>) {
     output.Send(joined);
 }
 
-@test
+@Test
 fn concurrent_joiners_observe_the_same_terminal_result() {
     let latch: Channel<int> = Channel.Create(1);
     let output: Channel<bool> = Channel.Create(2);

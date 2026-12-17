@@ -10,7 +10,7 @@ function Case($Group,$Body) {
     if (!$seen.Add($Body)) { throw "Duplicate in $Group : $Body" }
     if (!$groups.Contains($Group)) { $groups[$Group]=[Collections.Generic.List[string]]::new() }
     $name=$Group.Replace('/','_') + ('_{0:D2}_{1:D2}' -f $i,$j)
-    $groups[$Group].Add("@test fn $name() { $Body }")
+    $groups[$Group].Add("@Test fn $name() { $Body }")
 }
 function BoolText([bool]$v) { if ($v) {'true'} else {'false'} }
 function Hex([byte[]]$bytes) { [Convert]::ToHexString($bytes).ToLowerInvariant() }

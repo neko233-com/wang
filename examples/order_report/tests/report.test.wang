@@ -19,7 +19,7 @@ orders:
     quantity: 2"#);
 }
 
-@test
+@Test
 fn csv_and_yaml_have_the_same_ledger_rules() {
     let header = "\u{feff}currency,id,status,price,quantity\r\n";
     let rows = "CNY,0001,paid,19.99,3\r\nCNY,0002,refunded,4.20,1\r\nCNY,0003,paid,0.10,2";
@@ -33,7 +33,7 @@ fn csv_and_yaml_have_the_same_ledger_rules() {
     AssertEq(Json.AsString(Json.Get(large.data, "net")), "184467440737095516.16");
 }
 
-@test
+@Test
 fn csv_never_publishes_invalid_or_mixed_ledgers() {
     let header = "currency,id,status,price,quantity\n";
     let first = header + "USD,x,paid,1.00,1\n";
@@ -53,7 +53,7 @@ fn csv_never_publishes_invalid_or_mixed_ledgers() {
     AssertEq(broken.error, "CSV record 3 column 2: unterminated_quote");
 }
 
-@test
+@Test
 fn order_ledger() {
     let none: List<string> = List.New();
     let result = report.summarize(sample(), none);
@@ -72,7 +72,7 @@ fn order_ledger() {
     AssertEq(Json.AsString(Json.Get(refunds.data, "net")), "-4.20");
 }
 
-@test
+@Test
 fn huge_quantity_keeps_every_digit() {
     let input = Json.Parse(r#"{"currency":"USD","orders":[{"id":"A","price":"0.01","quantity":"18446744073709551616","status":"paid"}]}"#);
     let result = report.summarize(input, ["paid"]);
@@ -80,7 +80,7 @@ fn huge_quantity_keeps_every_digit() {
     AssertEq(Json.AsString(Json.Get(result.data, "net")), "184467440737095516.16");
 }
 
-@test
+@Test
 fn filter_cannot_hide_invalid_rows() {
     let duplicate = sample();
     Json.Set(duplicate, "orders[1].id", Json.FromString("0001"));
@@ -99,7 +99,7 @@ fn filter_cannot_hide_invalid_rows() {
     Assert(!report.summarize(sample(), ["unknown"]).ok);
 }
 
-@test
+@Test
 fn bounded_csv_splits_utf8_crlf_quotes_and_amounts_without_changing_the_ledger() {
     let text = "\u{feff}currency,id,status,price,quantity\r\n" +
         "USD,\"图,1\",paid,0.01,18446744073709551616\r\nUSD,0002,refunded,0.01,1";
@@ -114,7 +114,7 @@ fn bounded_csv_splits_utf8_crlf_quotes_and_amounts_without_changing_the_ledger()
     AssertEq(Json.AsString(Json.Get(one.data, "net")), "184467440737095516.15");
 }
 
-@test
+@Test
 fn bounded_csv_keeps_late_utf8_and_grammar_failures_out_of_the_report() {
     let header = "currency,id,status,price,quantity\n";
     let good = header + "USD,x,paid,1.00,1\n";

@@ -1,6 +1,6 @@
 import "../src/room.wang" as room;
 
-@test
+@Test
 fn disconnected_player_has_a_strict_grace_deadline() {
     let lobby = room.create(50, 2, 10);
     Assert(lobby.join("save"));
@@ -24,7 +24,7 @@ fn disconnected_player_has_a_strict_grace_deadline() {
     Assert(lobby.join("other"));
 }
 
-@test
+@Test
 fn slow_frame_coalesces_saves_without_restoring_expired_players() {
     let lobby = room.create(0, 3, 100);
     Assert(lobby.join("a"));

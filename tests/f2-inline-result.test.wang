@@ -33,7 +33,7 @@ fn count_guard(value: int32) -> bool {
     return value > 0;
 }
 
-@test
+@Test
 fn signed_result_is_not_a_sentinel_or_panic() {
     evaluations = 0;
     let zero = try_divide(0, 1);
@@ -54,7 +54,7 @@ fn signed_result_is_not_a_sentinel_or_panic() {
     AssertEq(evaluations, 4);
 }
 
-@test
+@Test
 fn result_and_option_share_lazy_match_without_sharing_types() {
     guards = 0;
     var result: Result<int32, int32> = Result.Err(0);

@@ -1,6 +1,6 @@
 import fs;
 
-@test
+@Test
 fn walk_orders_siblings_before_joining_components() {
     let root = fs.temp_dir("inventory-order");
     fs.mkdir(fs.join(root, "b"));
@@ -19,7 +19,7 @@ fn walk_orders_siblings_before_joining_components() {
     AssertEq(prior.Get(4), "a/next");
 }
 
-@test
+@Test
 fn walk_retains_a_leaf_below_twenty_six_directories() {
     let root = fs.temp_dir("inventory-depth");
     var current = root;
@@ -37,7 +37,7 @@ fn walk_retains_a_leaf_below_twenty_six_directories() {
     AssertEq(names.Get(26), child + "last.bin");
 }
 
-@test
+@Test
 fn walk_empty_is_distinct_from_missing() {
     let root = fs.temp_dir("inventory-empty");
     AssertEq(fs.walk(root).Len(), 0);

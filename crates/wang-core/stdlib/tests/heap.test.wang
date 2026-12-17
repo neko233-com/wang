@@ -1,6 +1,6 @@
 import heap;
 
-@test
+@Test
 fn stable_across_changes_and_reinsertion() {
     let q = heap.min_queue();
     Assert(q.push("a", 4));
@@ -23,7 +23,7 @@ fn stable_across_changes_and_reinsertion() {
     AssertEq(q.len(), 0);
 }
 
-@test
+@Test
 fn both_orders_cover_the_full_signed_range() {
     let high: int64 = 9223372036854775807;
     let low: int64 = -high - 1;
@@ -43,7 +43,7 @@ fn both_orders_cover_the_full_signed_range() {
     AssertEq(ascending.pop().priority, high);
 }
 
-@test
+@Test
 fn removal_repairs_both_directions() {
     let q = heap.min_queue();
     // Removing 9 moves the last node (3) under 6 and requires a sift up.
@@ -66,7 +66,7 @@ fn removal_repairs_both_directions() {
     AssertEq(q.pop().priority, 12);
 }
 
-@test
+@Test
 fn snapshots_and_clear_are_independent() {
     let q = heap.max_queue();
     Assert(q.push("", 0));
@@ -86,7 +86,7 @@ fn snapshots_and_clear_are_independent() {
     AssertEq(q.pop().priority, 2);
 }
 
-@test
+@Test
 fn permutation_and_index_churn() {
     let q = heap.min_queue();
     var i: int32 = 0;
@@ -117,7 +117,7 @@ fn permutation_and_index_churn() {
     AssertEq(q.len(), 0);
 }
 
-@test
+@Test
 fn scalar_priority_has_no_reserved_value_or_snapshot_alias() {
     let high: int64 = 9223372036854775807;
     let low: int64 = -high - 1;

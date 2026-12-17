@@ -1,4 +1,4 @@
-@test
+@Test
 fn string_array_join_and_split() {
     let parts: [string] = "甲/🙂//".Split("/");
     AssertEq(parts.Join(":"), "甲:🙂::");
@@ -9,7 +9,7 @@ fn string_array_join_and_split() {
     AssertEq(empty.Join("/"), "a/b");
 }
 
-@test
+@Test
 fn pop_and_remove_restore_slot_type() {
     let xs: [float64] = [1.25, 2.5, 0.75];
     AssertEq(xs.Remove(1) + 0.5, 3.0);

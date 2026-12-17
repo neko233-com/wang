@@ -31,7 +31,7 @@ fn pick(flag: bool) -> int32 {
     };
 }
 
-@test
+@Test
 fn only_selected_arms_read_during_initialization() {
     AssertEq(literal, 7);
     AssertEq(chosen_true, 11);

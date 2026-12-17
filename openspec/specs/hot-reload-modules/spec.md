@@ -15,7 +15,7 @@
 | R3-watch-loop-source | `-w` 内容轮询、重装与日志 | [implemented] |
 | R4-state-fate | 重载后状态命运表 | [implemented]（截至 2026-12-06 构建实测） |
 | R5-type-compat | hot 全局类型兼容校验 | [implemented]（2026-12-07 构建与端到端实测；不兼容即拒绝+回滚） |
-| R5b-schema-migrate | 字段级 schema 迁移（新增/删除/递归迁移/@default） | [implemented]（2026-12-07 单测 + `.wanglib` 端到端实测） |
+| R5b-schema-migrate | 字段级 schema 迁移（新增/删除/递归迁移/@Default） | [implemented]（2026-12-07 用旧拼写 `@default` 做单测 + `.wanglib` 端到端实测；新拼写待复验） |
 | R6-wanglib-archive | `.wanglib` 源码归档、打包与装载 | [implemented]（截至 2026-12-06 构建实测） |
 | R7-wanglib-hot-swap | `.wanglib` 监听替换、整模块卸载/装载、失败回滚 | [implemented]（2026-12-07 构建与测试实测；拒绝时装载回滚、旧模块继续服务） |
 | R8-version-signature-closure | 版本签名与依赖闭包校验 | [planned] |
@@ -159,11 +159,11 @@ CLI source and archive launchers and the native plugin host MUST transfer their 
 `hot var` 持有 class 实例 / List / Map 时，未声明稳定字段 ID 时 MUST 按字段名递归迁移，而非整对象丢弃：
 
 #### Scenario: R5b-schema-migrate 场景
-- **Given** v1 `Room { hp: int; owner: string }`，**When** 换入 v2 `Room { hp: int; @default(3) level: int }`，**Then** `hp` 旧值保留、`level=3`、`owner` 丢弃并打印 dropped field 行；**Given** v2 `hp: string`，**Then** 拒绝且 v1 继续服务。
+- **Given** v1 `Room { hp: int; owner: string }`，**When** 换入 v2 `Room { hp: int; @Default(3) level: int }`，**Then** `hp` 旧值保留、`level=3`、`owner` 丢弃并打印 dropped field 行；**Given** v2 `hp: string`，**Then** 拒绝且 v1 继续服务。
 
 **R5b-schema-migrate 约束与验证依据**
 
-- **未标记的 class 实例**：按字段名匹配；同名兼容字段递归迁移；v2 新增字段取类型零值，或字段上 `@default(<literal>)` 注解值（注解字面量与字段类型不匹配时拒绝）；v2 删除的字段丢弃，并打印一行 `` [wang] hot-swap: dropped field <name> ``；字段类型不兼容 → 拒绝 + 回滚 + 确切诊断；类在 v2 被删除或重命名 → 拒绝。
+- **未标记的 class 实例**：按字段名匹配；同名兼容字段递归迁移；v2 新增字段取类型零值，或字段上 `@Default(<literal>)` 注解值（注解字面量与字段类型不匹配时拒绝）；v2 删除的字段丢弃，并打印一行 `` [wang] hot-swap: dropped field <name> ``；字段类型不兼容 → 拒绝 + 回滚 + 确切诊断；类在 v2 被删除或重命名 → 拒绝。
 - **List / Array / Set / Queue**：元素按元素类型递归迁移；**Map**：键与值分别递归迁移；**Json / bytes**：复制内容，避免候选初始化失败后污染上一代。
 - 迁移发生在装载阶段、新工程初始化表达式执行之前；被保留的字段跳过 v2 初始化表达式。
 
@@ -171,7 +171,7 @@ CLI source and archive launchers and the native plugin host MUST transfer their 
 - 约束：新增 class 字段必须按声明递归构造。紧凑 `struct` 不允许作为全局变量或类字段，不属于该迁移路径。
 
 ### Requirement: Explicit default for a newly migrated ordinary enum field
-VM preservation of an unmarked class instance MUST permit an added ordinary enum field to select one explicit `@default(member = "Name")` from its checked candidate declaration. It MUST NOT evaluate an initializer, choose by raw integer, use implicit zero or change the compatibility rules for fields that already exist.
+VM preservation of an unmarked class instance MUST permit an added ordinary enum field to select one explicit `@Default(member = "Name")` from its checked candidate declaration. It MUST NOT evaluate an initializer, choose by raw integer, use implicit zero or change the compatibility rules for fields that already exist.
 
 #### Scenario: New nested state under a retained alias
 - **WHEN** a candidate adds a class whose enum field names an existing member in its single default annotation
@@ -192,7 +192,7 @@ VM MUST 以入口角色或依赖模块路径，加声明名匹配热全局与 cl
 
 #### Scenario: 新增字段与拒绝条件
 - **WHEN** 新增一个含嵌套 class 的字段
-- **THEN** 按新声明递归采用合法的 `@default` 或类型零值，不执行新 hot 初始式；越界默认值、无有效零值、循环默认、超过 32 层或一次新增超过 65536 个字段时拒绝并定位到槽位。
+- **THEN** 按新声明递归采用合法的 `@Default` 或类型零值，不执行新 hot 初始式；越界默认值、无有效零值、循环默认、超过 32 层或一次新增超过 65536 个字段时拒绝并定位到槽位。
 
 #### Scenario: 连续成功与失败
 - **WHEN** 同一 VM 交替加载两个兼容版本至少 1000 轮，并在每轮插入字段冲突或修改候选容器后触发初始化错误

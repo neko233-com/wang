@@ -1,6 +1,6 @@
 import yamlconfig;
 
-@test
+@Test
 fn service_configuration() {
     let cfg = yamlconfig.parse(r##"---
 services:
@@ -24,7 +24,7 @@ enabled: true
     Assert(Json.AsBool(Json.Get(cfg, "enabled")));
 }
 
-@test
+@Test
 fn empty_values_and_scalars() {
     let cfg = yamlconfig.parse("a:\r\nb: '03'\r\nc: -2.5e2\r\nd: ~\r\ne:\r\n");
     Assert(Json.Has(cfg, "a"));
@@ -39,7 +39,7 @@ fn empty_values_and_scalars() {
     AssertEq(Json.AsI64(yamlconfig.parse("+42")), 42);
 }
 
-@test
+@Test
 fn nested_sequences_and_literal_keys() {
     let matrix = yamlconfig.parse("- - 1\n  - 2\n- - 3\n  - 4");
     AssertEq(Json.AsI64(Json.Get(matrix, "[1][0]")), 3);
@@ -60,7 +60,7 @@ fn refused(result: yamlconfig.NumberTextResult, code: string, line: int32) {
     AssertEq(Json.Type(result.value), "null");
 }
 
-@test
+@Test
 fn number_text_preserves_root_spelling_without_changing_parse() {
     AssertEq(Json.Type(yamlconfig.parse("+42")), "int");
     AssertEq(Json.AsI64(yamlconfig.parse("+42")), 42);
@@ -75,7 +75,7 @@ fn number_text_preserves_root_spelling_without_changing_parse() {
     AssertEq(Json.Type(yamlconfig.parse("+42")), "int");
 }
 
-@test
+@Test
 fn number_text_survives_a_json_roundtrip_without_numeric_conversion() {
     let source = "orders:\n  - price: 4.20 # keep cents\n    quantity: 18446744073709551616\n    factors:\n      - -2.50E+03\n      - +7.00e-02";
     let parsed = yamlconfig.parse_number_text(source, source.Len(), 40);
@@ -87,7 +87,7 @@ fn number_text_survives_a_json_roundtrip_without_numeric_conversion() {
     exact_text(Json.Get(doc, "orders[0].factors[1]"), "+7.00e-02");
 }
 
-@test
+@Test
 fn number_text_keeps_non_numeric_values_and_literal_keys() {
     let source = "a.b: false\nflags:\n  - true\n  - ~\n  - '03'\n  - \"4.20\"\n  - v1.2\n  - []\n  - \{\}\nempty:";
     let parsed = yamlconfig.parse_number_text(source, source.Len(), 16);
@@ -104,7 +104,7 @@ fn number_text_keeps_non_numeric_values_and_literal_keys() {
     AssertEq(Json.Type(Json.Get(parsed.value, "empty")), "null");
 }
 
-@test
+@Test
 fn number_text_checks_the_raw_document_before_lines() {
     let source = "茶: 🍵\r\nx: 1";
     refused(yamlconfig.parse_number_text(source, -1, 0), "invalid_limit", 0);
@@ -117,7 +117,7 @@ fn number_text_checks_the_raw_document_before_lines() {
     exact_text(Json.Get(retry.value, "x"), "1");
 }
 
-@test
+@Test
 fn number_text_reports_first_raw_line_including_indent_and_comments() {
     let source = "a:\r\n  x: 1\r# 🧾\n  y: 20\n  z: 300";
     refused(yamlconfig.parse_number_text(source, source.Len(), 5), "line_too_long", 2);
@@ -130,7 +130,7 @@ fn number_text_reports_first_raw_line_including_indent_and_comments() {
     exact_text(yamlconfig.parse_number_text("1 # 🍵", 5, 5).value, "1");
 }
 
-@test
+@Test
 fn number_text_distinguishes_empty_success_from_refusal() {
     let empty = yamlconfig.parse_number_text("", 0, 0);
     Assert(empty.ok);
@@ -142,7 +142,7 @@ fn number_text_distinguishes_empty_success_from_refusal() {
     refused(yamlconfig.parse_number_text("\r\n", 1, 0), "document_too_long", 0);
 }
 
-@test
+@Test
 fn initial_bom_is_not_part_of_an_asset_key() {
     let raw = "\u{feff}atlas: hero.png\r\nscale: 1.00";
     let cfg = yamlconfig.parse(raw);
@@ -156,7 +156,7 @@ fn initial_bom_is_not_part_of_an_asset_key() {
     exact_text(Json.Get(exact.value, "scale"), "1.00");
 }
 
-@test
+@Test
 fn initial_bom_precedes_first_line_syntax() {
     let cfg = yamlconfig.parse("\u{feff}---\r\nframes:\r\n  - 图集.png\r\n...");
     exact_text(Json.Get(cfg, "frames[0]"), "图集.png");
@@ -168,7 +168,7 @@ fn initial_bom_precedes_first_line_syntax() {
     AssertEq(Json.Type(yamlconfig.parse("\u{feff}# only a comment")), "null");
 }
 
-@test
+@Test
 fn only_the_first_document_scalar_can_be_a_bom() {
     let cfg = yamlconfig.parse("'\u{feff}atlas': '\u{feff}hero.png'\n\u{feff}next: p\u{feff}q");
     exact_text(Json.Get(cfg, "\u{feff}atlas"), "\u{feff}hero.png");
@@ -180,7 +180,7 @@ fn only_the_first_document_scalar_can_be_a_bom() {
     exact_text(yamlconfig.parse("\r\n\u{feff}hero"), "\u{feff}hero");
 }
 
-@test
+@Test
 fn initial_bom_counts_toward_raw_budgets() {
     let raw = "\u{feff}+1.00";
     refused(yamlconfig.parse_number_text(raw, 5, 5), "document_too_long", 0);
@@ -194,7 +194,7 @@ fn initial_bom_counts_toward_raw_budgets() {
     AssertEq(Json.Type(empty.value), "null");
 }
 
-@test
+@Test
 fn layout_preserves_plain_unicode_edges_and_comment_boundaries() {
     exact_text(yamlconfig.parse("\u{3000}茶🙂\u{3000} \t# title"), "\u{3000}茶🙂\u{3000}");
     exact_text(yamlconfig.parse("\u{00a0}"), "\u{00a0}");
@@ -204,7 +204,7 @@ fn layout_preserves_plain_unicode_edges_and_comment_boundaries() {
     exact_text(Json.Get(cfg, "quoted"), " \u{3000} ");
 }
 
-@test
+@Test
 fn types_require_the_whole_plain_scalar() {
     let text = "enabled: true\u{00a0}\nprice: \u{3000}4.20\nempty: null\u{2009}\ncount:\t12\t\nflag: true\t";
     let cfg = yamlconfig.parse(text);
@@ -222,7 +222,7 @@ fn types_require_the_whole_plain_scalar() {
     Assert(Json.AsBool(Json.Get(exact.value, "flag")));
 }
 
-@test
+@Test
 fn literal_key_edges_are_distinct_and_do_not_shift_columns() {
     let data = yamlconfig.parse("\u{feff}k: a\nk\u{00a0} \t: b\n\u{3000}k: c");
     AssertEq(Json.Len(data), 3);
@@ -237,7 +237,7 @@ fn literal_key_edges_are_distinct_and_do_not_shift_columns() {
     exact_text(Json.Get(parsed.value, "[1]"), "\u{00a0}🙂\u{3000}");
 }
 
-@test
+@Test
 fn raw_unicode_space_budget_precedes_layout_and_retries() {
     let text = "a: 1\r\nb:\t🙂\u{00a0} #";
     refused(yamlconfig.parse_number_text(text, 12, 6), "document_too_long", 0);

@@ -13,7 +13,7 @@ fn mixed_rows() -> List<csvbytes.ByteRow> {
     return rows;
 }
 
-@test
+@Test
 fn encode_bounded_utf8_csv_exact_multilingual_and_stream_roundtrip() {
     let delim = Crypto.HexDecodeBytes("efbc8c");
     let rows = mixed_rows();
@@ -36,7 +36,7 @@ fn encode_bounded_utf8_csv_exact_multilingual_and_stream_roundtrip() {
     Assert(reader.finish().ok);
 }
 
-@test
+@Test
 fn encode_bounded_utf8_csv_into_is_atomic_and_leaves_tail() {
     let delim = Crypto.HexDecodeBytes("efbc8c");
     let rows = mixed_rows();
@@ -69,7 +69,7 @@ fn encode_bounded_utf8_csv_into_is_atomic_and_leaves_tail() {
     AssertEq(Crypto.HexEncode(dst.Slice(34, 40)), "a5a5a5a5a5a5");
 }
 
-@test
+@Test
 fn encode_bounded_utf8_csv_geometry_quotes_and_invalid_delimiters() {
     let rows = mixed_rows();
     AssertEq(csvbytes.encode_rows(rows, b",", 1, 3, 40).code, "row_limit");

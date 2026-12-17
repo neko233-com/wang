@@ -8,7 +8,7 @@ fn compare_text(hex: string, base64: string, expected: string) {
     AssertEq(Crypto.HexEncode(Crypto.HexDecodeBytes(hex)), hex);
 }
 
-@test
+@Test
 fn decoded_empty_and_valid_utf8() {
     compare_text("", "", "");
     compare_text("41", "QQ==", "41");
@@ -17,7 +17,7 @@ fn decoded_empty_and_valid_utf8() {
     compare_text("f09f8db5", "8J+NtQ==", "f09f8db5");
 }
 
-@test
+@Test
 fn hex_trim_is_outside_the_encoding() {
     let space = "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{0085}\u{00A0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
     AssertEq(Crypto.HexDecode(space), "");
@@ -27,7 +27,7 @@ fn hex_trim_is_outside_the_encoding() {
     AssertEq(Crypto.HexEncode(Crypto.HexDecodeBytes(text)), "204a4b0020");
 }
 
-@test
+@Test
 fn replacement_groups_malformed_utf8_not_raw_bytes() {
     compare_text("00ffe88cb6f09f8d", "AP/ojLbwn40=", "00efbfbde88cb6efbfbd");
     compare_text("e228a1", "4iih", "efbfbd28efbfbd");
@@ -47,7 +47,7 @@ fn refused(result: json, kind: string, path: string) {
     AssertEq(Json.Type(Json.Get(result, "value")), "null");
 }
 
-@test
+@Test
 fn file_text_keeps_bom_and_zero_bytes() {
     let path = fs.create_temp("text-valid");
     AssertEq(fs.read_text(path), "");
@@ -64,7 +64,7 @@ fn file_text_keeps_bom_and_zero_bytes() {
     AssertEq(fs.read_byte_buf(path), across.AsBytes());
 }
 
-@test
+@Test
 fn same_file_strict_whole_independent_chunks_and_raw_bytes() {
     let path = fs.create_temp("text-binary");
     let hex = "00ffe88cb6f09f8d";

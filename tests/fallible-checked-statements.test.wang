@@ -47,7 +47,7 @@ fn assignment_worker(trace: Channel<int>) {
     locate(trace)[index(trace)] += rhs(trace);
 }
 
-@test
+@Test
 fn fallible_closure_ignores_only_the_guaranteed_dead_suffix() {
     let owner: Arc<int> = Arc.New(19);
     let count = owner.StrongCount();
@@ -63,7 +63,7 @@ fn fallible_closure_ignores_only_the_guaranteed_dead_suffix() {
     Io.Println(value);
 }
 
-@test
+@Test
 fn fallible_store_operands_follow_set_and_compound_order() {
     let trace: Channel<int> = Channel.Create(9);
     let worker = Task.LaunchFallible(assignment_worker, trace);

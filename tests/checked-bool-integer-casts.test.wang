@@ -16,7 +16,7 @@ fn check_widths(flag: bool, signed: int64, unsigned: uint64) {
     AssertEq(flag as uint64, unsigned);
 }
 
-@test
+@Test
 fn explicit_boolean_casts_keep_typed_zero_and_one() {
     check_widths(true, 1, 1);
     check_widths(false, 0, 0);
@@ -30,7 +30,7 @@ fn explicit_boolean_casts_keep_typed_zero_and_one() {
     Assert(high as bool);
 }
 
-@test
+@Test
 fn integer_cast_evaluates_the_checked_flag_once() {
     trace = 0;
     let emitted: int64 = observe(true) as int8;

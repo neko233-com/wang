@@ -16,35 +16,35 @@ fn runLimited(src: string, limit: int32) -> eval.Flow {
     return eval.eval_program_ex(stmts, limit);
 }
 
-@test
+@Test
 fn ext_if_else_both_branches() {
     AssertEq(runSrc("let a = 2; let b = 7; if (a > 5) \{ a \} else \{ a + 1 \} if (b > 5) \{ b * 2 \} else \{ b \}"), 14);
 }
 
-@test
+@Test
 fn ext_all_comparisons() {
     AssertEq(runSrc("(1 <= 1) + (2 != 3) + (3 == 4) + (5 >= 6)"), 2);
     AssertEq(runSrc("if (2 < 3) \{ 11 \} else \{ 22 \}"), 11);
 }
 
-@test
+@Test
 fn ext_while_bounded() {
     AssertEq(runSrc("let i = 0; let s = 0; while (i < 5) \{ let s = s + i; let i = i + 1; \} s"), 10);
 }
 
-@test
+@Test
 fn ext_function_call_and_early_return() {
     AssertEq(runSrc("fn add(a, b) \{ return a + b; \} add(3, 4) * 2"), 14);
     AssertEq(runSrc("fn pick(n) \{ if (n > 10) \{ return 1; \} return 0; \} pick(20)"), 1);
     AssertEq(runSrc("fn pick(n) \{ if (n > 10) \{ return 1; \} return 0; \} pick(2)"), 0);
 }
 
-@test
+@Test
 fn ext_nested_calls() {
     AssertEq(runSrc("fn square(n) \{ return n * n; \} fn sum2(a, b) \{ return a + b; \} sum2(square(3), square(4))"), 25);
 }
 
-@test
+@Test
 fn ext_step_budget_bounds_infinite_loop() {
     let f = runLimited("while (1) \{ \}", 5);
     AssertEq(f.overflow, 1);
@@ -54,7 +54,7 @@ fn ext_step_budget_bounds_infinite_loop() {
     AssertEq(g.value, 3);
 }
 
-@test
+@Test
 fn ext_merge_sources_is_pure() {
     let parts: List<string> = List.New();
     parts.Push("fn inc(n) \{ return n + 1; \}\n");
@@ -63,7 +63,7 @@ fn ext_merge_sources_is_pure() {
     AssertEq(runSrc(src), 42);
 }
 
-@test
+@Test
 fn ext_mutation_unary_and_remainder() {
     AssertEq(runSrc("var x = -17; x %= 5; return x;"), -2);
     AssertEq(runSrc("var n = 1; n = 10; n += 2 * 3; n -= 4; n *= 5; n /= 2; n"), 30);
@@ -71,7 +71,7 @@ fn ext_mutation_unary_and_remainder() {
     AssertEq(runSrc("!!(-1) + !0"), 2);
 }
 
-@test
+@Test
 fn ext_loop_control_is_local() {
     AssertEq(runSrc("var i = 0; var n = 0; while (i < 3) \{ i += 1; while (1) \{ if (i == 2) \{ break; \} n += 1; break; \} \} n"), 2);
     AssertEq(runSrc("fn pick() \{ var n = 0; while (1) \{ n += 1; if (n < 4) \{ continue; \} return n; \} \} pick()"), 4);
@@ -79,7 +79,7 @@ fn ext_loop_control_is_local() {
     AssertEq(limited.overflow, 1);
 }
 
-@test
+@Test
 fn ext_arithmetic_regression() {
     AssertEq(runSrc("1+2*3"), 7);
     AssertEq(runSrc("let n = 20 / 3; n"), 6);

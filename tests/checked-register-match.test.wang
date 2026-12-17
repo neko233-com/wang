@@ -60,7 +60,7 @@ fn high_dispatch(word: uint64) -> int {
     };
 }
 
-@test
+@Test
 fn guarded_scalar_dispatch_preserves_subject_guard_and_selected_result() {
     trace = 0;
     AssertEq(action_score(0, true), 10);

@@ -1,7 +1,7 @@
 import fs;
 import "../selfhost/front/graph.wang" as graph;
 
-@test
+@Test
 fn file_import_diamond_and_package_aliases() {
     let dir = fs.temp_dir("wang-graph");
     let root = fs.join(dir, "app.wang");
@@ -34,7 +34,7 @@ fn file_import_diamond_and_package_aliases() {
     fs.revoke("delete");
 }
 
-@test
+@Test
 fn file_import_chain_is_not_include_depth_limited() {
     let dir = fs.temp_dir("wang-graph-chain");
     var i = 0;

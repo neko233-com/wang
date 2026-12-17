@@ -27,7 +27,7 @@ fn unsigned_widen(value: uint64) -> float64 {
     return value as float32;
 }
 
-@test
+@Test
 fn casts_round_before_binary64_context() {
     let halfway = Math.Float64FromBits(4607182419068452864);
     AssertEq(Math.Float64ToBits(narrow_return(halfway)), 4607182418800017408);
@@ -64,7 +64,7 @@ fn casts_round_before_binary64_context() {
     AssertEq(Math.Float64ToBits(narrow_return(nan)), 9221120237041090560);
 }
 
-@test
+@Test
 fn integer_cast_does_not_round_through_binary64() {
     // 2^62 + 2^38 is exactly halfway; the adjacent integers have the
     // same binary64 representation but go to different binary32 values.

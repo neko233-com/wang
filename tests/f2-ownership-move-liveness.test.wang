@@ -11,7 +11,7 @@ fn choose_owner(n: int) -> F2Cell {
     return before;
 }
 
-@test
+@Test
 fn ownership_shadow_and_return_edges() {
     let before = new F2Cell { n: 7 };
     {
@@ -35,7 +35,7 @@ fn reset_both_arms(flag: bool) -> int {
     return before.n + after.n;
 }
 
-@test
+@Test
 fn ownership_definite_reinitialization() {
     AssertEq(reset_both_arms(true), 14);
     AssertEq(reset_both_arms(false), 22);
@@ -68,7 +68,7 @@ fn break_without_backedge(early: bool) -> int {
     return result;
 }
 
-@test
+@Test
 fn ownership_break_is_not_a_backedge() {
     AssertEq(break_without_backedge(true), 1);
     AssertEq(break_without_backedge(false), 13);

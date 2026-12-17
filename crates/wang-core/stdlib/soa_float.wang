@@ -1,12 +1,12 @@
 // soa_float: numeric access is opt-in. Keep the raw column independent of Math.
 import soa;
 
-@extension("get")
+@Extension("get")
 pub fn read(column: soa.Float32Column, row: int32) -> float32 {
     return Math.Float32FromBits(column.get_bits(row));
 }
 
-@extension("set")
+@Extension("set")
 pub fn write(column: soa.Float32Column, row: int32, value: float32) {
     column.set_bits(row, Math.Float32ToBits(value));
 }

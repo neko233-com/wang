@@ -1,4 +1,4 @@
-@test
+@Test
 fn json_escaped_string_and_paths() {
     let doc: json = Json.Parse(r#"{"data":[null,{"key":"\u4e2d\ud83d\ude42"}],"label":"first","label":"last"}"#);
     AssertEq(Json.AsString(Json.Get(doc, "data[1].key")), "中🙂");
@@ -9,7 +9,7 @@ fn json_escaped_string_and_paths() {
     AssertEq(Json.AsString(Json.Get(doc, "data[0].key")), "中🙂");
 }
 
-@test
+@Test
 fn json_array_format() {
     let a = Json.Array();
     Json.Push(a, Json.FromI64(-42));
@@ -24,7 +24,7 @@ fn set_item(root: json) {
     root.Set("items[ +2 ].id", Json.FromString("A🙂"));
 }
 
-@test
+@Test
 fn json_shared_root_and_detached_reads() {
     let root = Json.Null();
     let alias = root;
@@ -52,7 +52,7 @@ fn json_shared_root_and_detached_reads() {
     AssertEq(alias.AsString(), "");
 }
 
-@test
+@Test
 fn json_snapshots_on_insertion_and_self_insertion() {
     let child = Json.Parse(r#"{"items":[1]}"#);
     let doc = Json.Object();
@@ -81,7 +81,7 @@ fn json_snapshots_on_insertion_and_self_insertion() {
     AssertEq(obj.AsString(), r#"{"history":[{"literal.key":{}}],"literal.key":{}}"#);
 }
 
-@test
+@Test
 fn json_replace_incompatible_ancestors_and_alias_through_list() {
     let document = Json.Parse(r#"{"next":false,"name":"old"}"#);
     let aliases: List<json> = List.New();
@@ -99,7 +99,7 @@ fn json_replace_incompatible_ancestors_and_alias_through_list() {
     AssertEq(aliases.Get(0).Stringify(), expected.Stringify());
 }
 
-@test
+@Test
 fn json_all_bracket_spaces_select_the_same_player() {
     let spaces = "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{0085}\u{00A0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
     let parts = spaces.Split("");
@@ -118,7 +118,7 @@ fn json_all_bracket_spaces_select_the_same_player() {
     AssertEq(doc.Get("players[\u{3000}3\u{00A0}]").TypeName(), "null");
 }
 
-@test
+@Test
 fn json_index_writes_and_removals_use_the_same_tokens() {
     let doc = Json.Parse(r#"{"players":[{"id":"A"},{"id":"B"}]}"#);
     let alias = doc;
@@ -135,7 +135,7 @@ fn json_index_writes_and_removals_use_the_same_tokens() {
     AssertEq(before.Stringify(), r#"[{"id":"A"},{"id":"B"}]"#);
 }
 
-@test
+@Test
 fn json_bracket_trim_never_normalizes_keys_or_invalid_indices() {
     let doc = Json.Object();
     doc.Put("\u{3000}1\u{00A0}", Json.FromString("literal"));

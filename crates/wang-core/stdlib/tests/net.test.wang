@@ -1,4 +1,4 @@
-@test
+@Test
 fn tcp_byte_echo_roundtrip() {
     let listener = Net.TcpListen("127.0.0.1:0");
     let addr = Net.LocalAddr(listener);
@@ -26,7 +26,7 @@ fn tcp_byte_echo_roundtrip() {
     Net.Close(listener);
 }
 
-@test
+@Test
 fn tcp_recv_into_partial_window() {
     let listener = Net.TcpListen("127.0.0.1:0");
     let addr = Net.LocalAddr(listener);
@@ -51,7 +51,7 @@ fn tcp_recv_into_partial_window() {
     Net.Close(listener);
 }
 
-@test
+@Test
 fn udp_byte_roundtrip() {
     let server = Net.UdpBind("127.0.0.1:0");
     let addr = Net.LocalAddr(server);

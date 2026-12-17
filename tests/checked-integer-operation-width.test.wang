@@ -52,7 +52,7 @@ fn high_word(left: uint8) -> uint64 {
     return left + 18446744073709551615;
 }
 
-@test
+@Test
 fn integer_width_survives_consumers() {
     AssertEq(widen(127, 1), -128);
     AssertEq(widen(127, 1), staged(127, 1));

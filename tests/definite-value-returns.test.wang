@@ -48,7 +48,7 @@ fn nested(leave_inner: bool) -> int32 {
     }
 }
 
-@test
+@Test
 fn complete_value_returns() {
     probes = 0;
     let first = packet(true);

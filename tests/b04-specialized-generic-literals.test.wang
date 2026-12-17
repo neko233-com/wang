@@ -16,7 +16,7 @@ class LaneChoice {
     }
 }
 
-@test
+@Test
 fn checked_generic_literals_keep_exact_integer_lanes() {
     let signed: int8 = 127;
     let minimum: int8 = -128;

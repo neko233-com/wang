@@ -15,23 +15,23 @@ fn identifier(name: &str) -> bool {
 
 fn method_name(decl: &FnDecl, annotation: &Annotation) -> Result<String, &'static str> {
     if !decl.is_pub || decl.is_async || decl.is_extern() || !decl.type_params.is_empty() {
-        return Err("@extension requires a public, synchronous, non-generic Wang function");
+        return Err("@Extension requires a public, synchronous, non-generic Wang function");
     }
     if decl.params.is_empty() {
-        return Err("@extension requires a receiver as the first parameter");
+        return Err("@Extension requires a receiver as the first parameter");
     }
     match annotation.args.as_slice() {
         [] => Ok(decl.name.clone()),
         [AnnoArg::Pos(AnnoValue::Str(alias))] if identifier(alias) => Ok(alias.clone()),
-        _ => Err("expected @extension or @extension(\"MethodName\") with a valid identifier"),
+        _ => Err("expected @Extension or @Extension(\"MethodName\") with a valid identifier"),
     }
 }
 
 impl Checker {
     fn reject_extension(&mut self, module: usize, annotations: &[Annotation]) {
-        for a in annotations.iter().filter(|a| a.name == "extension") {
+        for a in annotations.iter().filter(|a| a.name == crate::ast::EXTENSION_ANNOTATION) {
             self.error_code(module, a.span, "E_EXTENSION_DECL",
-                "@extension is only valid on a module-level function");
+                "@Extension is only valid on a module-level function");
         }
     }
 
@@ -46,10 +46,10 @@ impl Checker {
                     // The signature checker diagnoses an explicit marker.
                     return;
                 }
-                let mut markers = decl.annotations.iter().filter(|a| a.name == "extension");
+                let mut markers = decl.annotations.iter().filter(|a| a.name == crate::ast::EXTENSION_ANNOTATION);
                 let marker = markers.next();
                 if let Some(duplicate) = markers.next() {
-                    self.error_code(module, duplicate.span, "E_EXTENSION_DECL", "duplicate @extension");
+                    self.error_code(module, duplicate.span, "E_EXTENSION_DECL", "duplicate @Extension");
                     return;
                 }
                 let method = match marker {

@@ -52,7 +52,7 @@ fn observe_options() -> Weak<int64> {
     return b;
 }
 
-@test
+@Test
 fn scalar_option_keeps_only_its_payload() {
     let expired = observe_options();
     AssertEq(expired.StrongCount(), 0);

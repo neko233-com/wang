@@ -1,4 +1,4 @@
-@test
+@Test
 fn scalar_tags_do_not_coerce() {
     let a = Json.Parse(r#"[true,1,1.0,1e0,-0,"1",null,{}]"#);
     AssertEq(Json.Type(a), "array");
@@ -14,7 +14,7 @@ fn scalar_tags_do_not_coerce() {
     AssertEq(Json.Type(Json.FromF64(1.0)), "float");
 }
 
-@test
+@Test
 fn signed_boundaries_round_trip() {
     let text = "[-9223372036854775808,-2305843009213693953,-2305843009213693952,2305843009213693951,2305843009213693952,9223372036854775807]";
     let a = Json.Parse(text);
@@ -36,7 +36,7 @@ fn signed_boundaries_round_trip() {
     AssertEq(Json.Stringify(copy), text);
 }
 
-@test
+@Test
 fn ordinary_integer_reads_preserve_text() {
     let count = Json.Parse(r#""42""#);
     let alias = count;
@@ -58,7 +58,7 @@ fn record_read(calls: json, text: string) -> json {
     return item;
 }
 
-@test
+@Test
 fn ordinary_integer_reads_evaluate_once() {
     let calls = Json.Array();
     AssertEq(Json.AsI64(record_read(calls, "17")), 17);

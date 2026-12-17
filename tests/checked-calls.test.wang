@@ -37,7 +37,7 @@ fn call_pair(a: int, b: int) -> int {
     return a * 10 + b;
 }
 
-@test
+@Test
 fn calls_evaluate_receiver_first_then_each_argument_once() {
     let trace: List<int> = List.New();
     AssertEq(call_pair(call_note(trace, 1), call_note(trace, 2)), 12);
@@ -74,7 +74,7 @@ fn typed_call_worker(ch: Channel<int>, ready: bool, sample: float64, token: uint
     }
 }
 
-@test
+@Test
 fn detached_call_keeps_bool_float_uint_and_caller_evaluation_order() {
     let ch: Channel<int> = Channel.Create(1);
     let trace: List<int> = List.New();

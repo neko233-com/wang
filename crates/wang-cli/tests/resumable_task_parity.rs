@@ -401,7 +401,7 @@ fn local_deadline_proof_refuses_escape_blocking_entry_and_hosted_override() {
 
     for ordinary_entry in [
         "async fn main() { let d = Task.AfterMs(0); let ok = await d.Join(); } fn start() { Task.LaunchResumable(main); }",
-        "@test async fn worker() { let d = Task.AfterMs(0); let ok = await d.Join(); } fn main() { Task.LaunchResumable(worker); }",
+        "@Test async fn worker() { let d = Task.AfterMs(0); let ok = await d.Join(); } fn main() { Task.LaunchResumable(worker); }",
     ] {
         fs::write(&file, ordinary_entry).unwrap();
         let check = wang(&dir.0, &["check", "entry.wang", "--json"]);

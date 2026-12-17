@@ -28,7 +28,7 @@ class EvalTrace {
     }
 }
 
-@test
+@Test
 fn assignment_evaluates_value_before_destination() {
     let xs: List<int32> = List.New();
     xs.Push(0);
@@ -47,7 +47,7 @@ fn assignment_evaluates_value_before_destination() {
     AssertEq(t.order, 123);
 }
 
-@test
+@Test
 fn string_methods_use_scalar_offsets() {
     let s = "汉🙂a";
     AssertEq(s.Len(), 3);

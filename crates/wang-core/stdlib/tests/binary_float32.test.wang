@@ -1,7 +1,7 @@
 import binary;
 import binary_float;
 
-@test
+@Test
 fn unaligned_binary32_byte_order_preserves_neighbors() {
     let field = Crypto.HexDecodeBytes("aa000048c155");
     let expected: float32 = -12.5;
@@ -13,7 +13,7 @@ fn unaligned_binary32_byte_order_preserves_neighbors() {
     AssertEq(Crypto.HexEncode(field), "aa000048c155");
 }
 
-@test
+@Test
 fn binary32_signed_zero_subnormal_and_infinities() {
     let negative_zero = Crypto.HexDecodeBytes("aa0000008055");
     let converted = Crypto.HexDecodeBytes("aa0000000055");
@@ -37,7 +37,7 @@ fn binary32_signed_zero_subnormal_and_infinities() {
     AssertEq(Crypto.HexEncode(converted), "aaff80000055");
 }
 
-@test
+@Test
 fn binary32_numeric_nan_is_distinct_from_raw_integer_transport() {
     let original = Crypto.HexDecodeBytes("aaffc1234555");
     let converted = Crypto.HexDecodeBytes("aa0000000055");

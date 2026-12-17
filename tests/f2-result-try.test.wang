@@ -66,7 +66,7 @@ fn unwrap_narrow(input: Result<int8, uint16>) -> Result<int32, uint16> {
     return Result.Ok(amount as int32);
 }
 
-@test
+@Test
 fn typed_result_try_reads_decimal_pairs_and_repacks_err() {
     Assert(pair(48, 48) == parsed(0));
     Assert(pair(55, 57) == parsed(79));
@@ -80,7 +80,7 @@ fn typed_result_try_reads_decimal_pairs_and_repacks_err() {
     Assert(bool_and_signed_payload(Result.Err(-128)) == signed_error());
 }
 
-@test
+@Test
 fn typed_result_try_observes_one_ordered_operand_and_stops_on_err() {
     parse_trace = 0;
     Assert(observed_pair(0, 50) == bad_parse());
@@ -93,7 +93,7 @@ fn typed_result_try_observes_one_ordered_operand_and_stops_on_err() {
     AssertEq(parse_trace, 12345);
 }
 
-@test
+@Test
 fn typed_result_try_runs_ordinary_cleanup_for_nested_locals() {
     let shared: Arc<int32> = Arc.New(9);
     let before = shared.StrongCount();

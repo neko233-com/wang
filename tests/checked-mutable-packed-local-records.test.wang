@@ -62,7 +62,7 @@ fn copy_row() {
     AssertEq(old.layer, 1);
 }
 
-@test
+@Test
 fn checked_replacement_and_copy() {
     trace = 0;
     let first = replace(0);

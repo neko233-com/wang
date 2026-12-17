@@ -26,7 +26,7 @@ const ADDED: &str = r#"
 class NextRoom {
     @WangField(id = 9) item: int;
     @WangField(id = 1) health: int32;
-    @WangField(id = 4) @default(30) level: int;
+    @WangField(id = 4) @Default(30) level: int;
     @WangField(id = 3) title: string;
 }
 "#;

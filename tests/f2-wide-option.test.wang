@@ -7,7 +7,7 @@ fn observe(value: uint64) -> uint64 {
     return value;
 }
 
-@test
+@Test
 fn full_width_option_distinguishes_presence_at_every_payload_extreme() {
     let low: uint64 = 4294967295;
     let high: uint64 = (9223372036854775807 as uint64) + 1;
@@ -27,7 +27,7 @@ fn full_width_option_distinguishes_presence_at_every_payload_extreme() {
     AssertEq(bridge.read(bridge.choose(true, largest), 17), largest);
 }
 
-@test
+@Test
 fn full_width_option_matches_the_typed_payload_and_evaluates_once() {
     let maximum: uint64 = (-1) as uint64;
     producer_calls = 0;

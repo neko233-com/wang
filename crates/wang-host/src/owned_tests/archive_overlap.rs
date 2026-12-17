@@ -79,7 +79,7 @@ const V2: &str = r#"
 @WangSchema(id = "overlap.counter", version = 2)
 class Counter {
     @WangField(id = 8)
-    @default(25)
+    @Default(25)
     bonus: int64;
     @WangField(id = 7) credits: int64;
 }

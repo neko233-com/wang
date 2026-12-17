@@ -129,6 +129,30 @@ pub struct GlobalDecl {
     pub span: Span,
 }
 
+/// Explicit extension marker on an ordinary module-level function.
+pub(crate) const EXTENSION_ANNOTATION: &str = "Extension";
+/// Existing hot-migration default for a newly added reference-class field.
+pub(crate) const HOT_FIELD_DEFAULT_ANNOTATION: &str = "Default";
+
+/// Source spellings shared by the checker, VM and native test discovery.
+#[doc(hidden)]
+pub mod test_annotation {
+    pub const TEST: &str = "Test";
+    pub const SKIP: &str = "Skip";
+    pub const IGNORE: &str = "Ignore";
+    pub const PLATFORM: &str = "Platform";
+
+    pub(crate) fn replacement_for_retired(name: &str) -> Option<&'static str> {
+        match name {
+            "test" => Some(TEST),
+            "skip" => Some(SKIP),
+            "ignore" => Some(IGNORE),
+            "platform" => Some(PLATFORM),
+            _ => None,
+        }
+    }
+}
+
 /// A compile-time annotation such as `@component` or
 /// `@system(phase = "update", order = 10)`. Annotations are retained in the
 /// binary and exposed through the `reflect` builtin namespace.

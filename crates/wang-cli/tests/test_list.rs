@@ -83,15 +83,15 @@ deny = ["Net"]
         fn bomb() -> int {{ Panic("initializer ran"); return 7; }}
         var startup: int = bomb();
         @Test fn z_case() {{ Panic("test ran"); }}
-        @skip @test fn b_skip() {{}}
-        @platform("{other}") @test fn a_foreign() {{}}
-        @test fn with_argument(x: int) {{}}
-        @Ignore @test fn c_ignore() {{}}
+        @Skip @Test fn b_skip() {{}}
+        @Platform("{other}") @Test fn a_foreign() {{}}
+        @Test fn with_argument(x: int) {{}}
+        @Ignore @Test fn c_ignore() {{}}
         fn main() {{ Panic("main ran"); }}
     "#
         ),
     );
-    suite.write("unit/b.test.wang", "@test fn z_case() {}");
+    suite.write("unit/b.test.wang", "@Test fn z_case() {}");
     fs::create_dir(suite.0.join("build-no")).unwrap();
     suite.write("build-no/broken.test.wang", "not valid wang");
     let args = [".", "--list", "--json", "--profile", "local"];
@@ -121,10 +121,10 @@ fn single_file_filters_and_malformed_inputs() {
     let suite = Suite::new();
     suite.write(
         "unit/a.test.wang",
-        "@test fn accept() {} @test fn reject() {}",
+        "@Test fn accept() {} @Test fn reject() {}",
     );
-    suite.write("unit/b.test.wang", "@test fn invalid() { missing(); }");
-    suite.write("single.wang", "@test fn legacy() {}");
+    suite.write("unit/b.test.wang", "@Test fn invalid() { missing(); }");
+    suite.write("single.wang", "@Test fn legacy() {}");
     let doc = suite.list(&[".", "acc", "--list", "--json", "--group", "unit/a"], true);
     assert_eq!(doc["total"], 1);
     assert_eq!(doc["tests"][0]["function"], "accept");
@@ -135,14 +135,14 @@ fn single_file_filters_and_malformed_inputs() {
     suite.list(&[".", "--list", "--json"], false);
     suite.list(&[".", "--list", "--group", "missing"], false);
     suite.list(&["single.wang", "--list", "--profile", "missing"], false);
-    suite.write("single.wang", r#"@platform("nowhere") @test fn bad() {}"#);
+    suite.write("single.wang", r#"@Platform("nowhere") @Test fn bad() {}"#);
     suite.list(&["single.wang", "--list", "--json"], false);
 }
 
 #[test]
 fn catalog_keeps_exact_unicode_path_components() {
     let suite = Suite::new();
-    suite.write("unit/\u{6c6a}.test.wang", "@test fn named_case() {}");
+    suite.write("unit/\u{6c6a}.test.wang", "@Test fn named_case() {}");
     let doc = suite.list(&[".", "--list", "--json", "--group", "unit/\u{6c6a}"], true);
     assert_eq!(doc["total"], 1);
     assert_eq!(doc["tests"][0]["file"], "unit/\u{6c6a}.test.wang");
@@ -159,16 +159,16 @@ fn catalog_refuses_ambiguous_or_lossy_labels_without_partial_tests() {
     use std::os::unix::ffi::OsStrExt;
 
     let suite = Suite::new();
-    suite.write("unit/a.test.wang", "@test fn nested_case() {}");
+    suite.write("unit/a.test.wang", "@Test fn nested_case() {}");
     let alias = "unit\\a.test.wang";
-    suite.write(alias, "@test fn alias_case() {}");
+    suite.write(alias, "@Test fn alias_case() {}");
     let doc = suite.list(&[".", "--list", "--json", "--group", "unit/a"], false);
     assert_eq!(doc["files"], 0);
     assert_eq!(doc["diagnostics"][0]["message"], "test paths must use unambiguous UTF-8 relative labels");
     fs::remove_file(suite.0.join(alias)).unwrap();
 
     let invalid = OsStr::from_bytes(b"\xff.test.wang");
-    fs::write(suite.0.join("unit").join(invalid), "@test fn invalid_name() {}").unwrap();
+    fs::write(suite.0.join("unit").join(invalid), "@Test fn invalid_name() {}").unwrap();
     let doc = suite.list(&[".", "--list", "--json"], false);
     assert_eq!(doc["files"], 0);
     assert_eq!(doc["diagnostics"][0]["message"], "test paths must use unambiguous UTF-8 relative labels");
@@ -188,11 +188,11 @@ fn invalid_workspace_test_label_preflights_before_any_hook_or_group_output() {
         "[package]\nname='child'\nversion='0.1.0'\nentry='unit/a.test.wang'\n");
     suite.write("before.wang", r#"fn main() { Io.Println("unexpected-before"); }"#);
     suite.write("fail.wang", r#"fn main() { Io.Println("unexpected-on-fail"); }"#);
-    suite.write("unit/a.test.wang", r#"@test fn parent_case() { Panic("unexpected-parent"); }"#);
-    suite.write("unit/child/unit/a.test.wang", "@test fn child_case() {}");
-    suite.write("unit/child/unit/child_only.test.wang", "@test fn child_only() {}");
+    suite.write("unit/a.test.wang", r#"@Test fn parent_case() { Panic("unexpected-parent"); }"#);
+    suite.write("unit/child/unit/a.test.wang", "@Test fn child_case() {}");
+    suite.write("unit/child/unit/child_only.test.wang", "@Test fn child_only() {}");
     let alias = "unit/child/unit\\a.test.wang";
-    suite.write(alias, "@test fn ambiguous() {}");
+    suite.write(alias, "@Test fn ambiguous() {}");
 
     for args in [
         &[".", "--all", "--group", "unit/a"][..],
@@ -231,10 +231,10 @@ fn invalid_workspace_member_label_preflights_before_any_member_output() {
         "[build]\nbefore='before.wang'\non_fail='before.wang'\n",
     ));
     suite.write("before.wang", r#"fn main() { Io.Println("unexpected-hook"); }"#);
-    suite.write("unit/a.test.wang", "@test fn parent_case() {}");
+    suite.write("unit/a.test.wang", "@Test fn parent_case() {}");
     suite.write(&format!("{child}/wang.toml"),
         "[package]\nname='child'\nversion='0.1.0'\nentry='a.test.wang'\n");
-    suite.write(&format!("{child}/a.test.wang"), "@test fn child_case() {}");
+    suite.write(&format!("{child}/a.test.wang"), "@Test fn child_case() {}");
 
     let catalog = suite.run(&[".", "--all", "--list", "--json"]);
     assert_eq!(catalog.status.code(), Some(1), "{catalog:?}");
@@ -255,7 +255,7 @@ fn invalid_workspace_member_label_preflights_before_any_member_output() {
 #[test]
 fn conflicting_run_flags_are_rejected_before_execution() {
     let suite = Suite::new();
-    suite.write("unit/a.test.wang", "@test fn run() { Panic(\"ran\"); }");
+    suite.write("unit/a.test.wang", "@Test fn run() { Panic(\"ran\"); }");
     for opt in [
         "--strict",
         "--native",
@@ -290,9 +290,9 @@ fn workspace_catalog_keeps_same_name_members_and_nested_tests_separate() {
     suite.write("unit/a.test.wang", concat!(
         "fn startup() -> int32 { Io.Println(\"initializer should not run\"); return 7; }\n",
         "var state: int32 = startup();\n",
-        "@test fn same_case() { Io.Println(\"test should not run\"); }\n",
+        "@Test fn same_case() { Io.Println(\"test should not run\"); }\n",
     ));
-    suite.write("unit/child/unit/a.test.wang", "@skip @test fn same_case() {}\n");
+    suite.write("unit/child/unit/a.test.wang", "@Skip @Test fn same_case() {}\n");
 
     let args = [".", "same_case", "--list", "--all", "--json", "--group", "unit/a", "--profile", "local"];
     let out = suite.run(&args);

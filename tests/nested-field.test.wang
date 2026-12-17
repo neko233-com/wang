@@ -6,7 +6,7 @@ class RenderContext {
     stats: RenderStats;
 }
 
-@test
+@Test
 fn nested_handle_writes() {
     let stats = new RenderStats { culled: 0 };
     let ctx = new RenderContext { stats: stats };

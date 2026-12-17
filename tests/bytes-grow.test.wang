@@ -42,7 +42,7 @@ fn exercise_growth() {
     AssertEq(data[7], 31);
 }
 
-@test
+@Test
 fn bytes_grow_preserves_binary_prefix_and_zeroes_new_tail() {
     exercise_growth();
 }

@@ -6,7 +6,7 @@ fn increment_value(n: int) -> int {
     return n + 1;
 }
 
-@test
+@Test
 fn query_named_callbacks() {
     let xs: List<int> = List.New();
     Assert(xs.All(even_value));
@@ -23,7 +23,7 @@ fn query_named_callbacks() {
     Assert(xs.Any(even_value));
 }
 
-@test
+@Test
 fn thread_identity_is_stable() {
     let current = Thread.Id();
     Assert(current > 0);

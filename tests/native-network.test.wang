@@ -14,7 +14,7 @@ fn read_all(h: int64, size: int32) -> bytes {
     return buffer;
 }
 
-@test
+@Test
 fn tcp_addresses_hex_and_eof() {
     let listener = Net.TcpListen("127.0.0.1:0");
     let addr = Net.LocalAddr(listener);
@@ -38,7 +38,7 @@ fn tcp_addresses_hex_and_eof() {
     Net.Close(listener);
 }
 
-@test
+@Test
 fn udp_window_discards_tail_and_preserves_neighbours() {
     let first = Net.UdpBind("127.0.0.1:0");
     Net.Close(first);
@@ -64,7 +64,7 @@ fn udp_window_discards_tail_and_preserves_neighbours() {
     Net.Close(rx);
 }
 
-@test
+@Test
 fn rpc_segmented_request_coalesced_followups_and_idle_shutdown() {
     let srv = server.bind("127.0.0.1:0");
     let addr = server.addr(srv);
@@ -90,7 +90,7 @@ fn rpc_segmented_request_coalesced_followups_and_idle_shutdown() {
     Net.Close(slow);
 }
 
-@test
+@Test
 fn rpc_rejects_bad_length_without_poisoning_listener() {
     let srv = server.bind("127.0.0.1:0");
     let addr = server.addr(srv);
@@ -115,7 +115,7 @@ fn rpc_rejects_bad_length_without_poisoning_listener() {
     AssertEq(server.count(srv), 0);
 }
 
-@test
+@Test
 fn rpc_frame_spans_multiple_socket_reads() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "echo");

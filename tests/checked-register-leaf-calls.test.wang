@@ -17,7 +17,7 @@ fn ordered(left: uint16, right: uint16) -> uint16 {
     return nonleaf(marked(1, left), marked(2, right));
 }
 
-@test
+@Test
 fn checked_leaf_call_keeps_order_and_exact_words() {
     trace = 0;
     AssertEq(ordered(65535, 2), 1 as uint16);

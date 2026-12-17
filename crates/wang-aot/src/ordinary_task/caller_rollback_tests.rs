@@ -73,13 +73,13 @@ fn native_ordinary_task_rolls_back_only_before_worker_acceptance() {
         fn work(left: Arc<int64>, right: Arc<int64>, stamp: int64) {
             Io.Println(left.Get() + right.Get() + stamp);
         }
-        @test fn exact_launch() {
+        @Test fn exact_launch() {
             let keep: Arc<int64> = Arc.New(5000000001);
             let task = Task.Launch(work, keep, Arc.New(5000000002 as int64), later(false));
             Assert(task.Join());
             AssertEq(keep.StrongCount(), 1);
         }
-        @test fn scoped_control() {
+        @Test fn scoped_control() {
             let keep: Arc<int64> = Arc.New(5000000001);
             let task = Task.LaunchScoped(work, keep, keep, later(false));
             Assert(task.Join());

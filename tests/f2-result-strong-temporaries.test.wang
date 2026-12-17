@@ -51,7 +51,7 @@ fn with_named_owner(owner: Arc<int32>) -> Result<int32, int32> {
     return Result.Ok(Result.Try(through_helper(named)));
 }
 
-@test
+@Test
 fn clones_are_released_before_both_propagation_edges_without_reordering() {
     let owner: Arc<int32> = Arc.New(7);
     let other: Rc<int32> = Rc.New(5);
@@ -81,7 +81,7 @@ fn clones_are_released_before_both_propagation_edges_without_reordering() {
     AssertEq(a.StrongCount(), before_a);
 }
 
-@test
+@Test
 fn an_opaque_call_can_still_use_a_named_lexical_owner() {
     let owner: Arc<int32> = Arc.New(7);
     let observer = owner.Downgrade();

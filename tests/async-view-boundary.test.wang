@@ -14,7 +14,7 @@ async fn measure(seed: int32) -> int32 {
     return await increment(score + seed);
 }
 
-@test
+@Test
 fn only_a_scalar_leaves_the_sync_helper() {
     AssertEq(measure(2), 69);
 }

@@ -6,7 +6,7 @@ fn tail(p: ptr, offset: int64) -> ptr {
     return Ptr.Add(p, offset);
 }
 
-@test
+@Test
 fn native_pointer_storage_and_widths() {
     let p = Ptr.Alloc(32);
     let b = new BufferSlot { base: p };
@@ -27,7 +27,7 @@ fn native_pointer_storage_and_widths() {
     Ptr.Free(b.base);
 }
 
-@test
+@Test
 fn native_c_string_is_owned_and_independent() {
     let suffix = "世界";
     let text = Ptr.ToCstr("engine " + suffix);
@@ -36,7 +36,7 @@ fn native_c_string_is_owned_and_independent() {
     Ptr.Free(text);
 }
 
-@test
+@Test
 fn native_pointer_pool_is_zeroed_after_reuse() {
     let slots: List<ptr> = List.New();
     var i: int64 = 0;

@@ -1,6 +1,6 @@
 import decimal;
 
-@test
+@Test
 fn grammar_and_zero() {
     Assert(decimal.is_valid("-0000.000"));
     Assert(decimal.is_valid("+21"));
@@ -21,7 +21,7 @@ fn grammar_and_zero() {
     AssertEq(decimal.compare("-0.005", "-0.00499"), -1);
 }
 
-@test
+@Test
 fn beyond_float_and_machine_precision() {
     AssertEq(decimal.add("0.1", "0.20"), "0.3");
     AssertEq(decimal.sub("0.2", "0.001"), "0.199");
@@ -34,7 +34,7 @@ fn beyond_float_and_machine_precision() {
     AssertEq(decimal.pow("0.0", 0), "1");
 }
 
-@test
+@Test
 fn rounding_midpoints_and_carry() {
     AssertEq(decimal.round("1.225", 2, "half_even"), "1.22");
     AssertEq(decimal.round("-1.225", 2, "half_even"), "-1.22");
@@ -47,7 +47,7 @@ fn rounding_midpoints_and_carry() {
     AssertEq(decimal.round("-0.005", 2, "half_up"), "-0.01");
 }
 
-@test
+@Test
 fn directed_rounding_and_exact_scale() {
     AssertEq(decimal.round("-0.0001", 2, "floor"), "-0.01");
     AssertEq(decimal.round("-0.0001", 2, "ceiling"), "0.00");
@@ -59,7 +59,7 @@ fn directed_rounding_and_exact_scale() {
     AssertEq(decimal.round("-0.00", 4, "exact"), "0.0000");
 }
 
-@test
+@Test
 fn scale_on_both_sides_of_division() {
     AssertEq(decimal.divide("1", "8", 3, "exact"), "0.125");
     AssertEq(decimal.divide("1", "8", 2, "half_even"), "0.12");

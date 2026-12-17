@@ -5081,7 +5081,7 @@ impl<'a> HotMigration<'a> {
                 "`{path}`: cyclic or excessive hot default expansion"
             ));
         }
-        let mut defaults = annos.iter().filter(|a| a.name == "default");
+        let mut defaults = annos.iter().filter(|a| a.name == crate::ast::HOT_FIELD_DEFAULT_ANNOTATION);
         if let Some(anno) = defaults.next() {
             let literal = match anno.args.as_slice() {
                 [AnnoArg::Pos(v)] if defaults.next().is_none() => v,
@@ -5091,7 +5091,7 @@ impl<'a> HotMigration<'a> {
                 {
                     let Type::Enum(key) = ty else {
                         return Err(format!(
-                            "`{path}`: @default(member = ...) requires a regular enum field"
+                            "`{path}`: @Default(member = ...) requires a regular enum field"
                         ));
                     };
                     // Only a newly constructed field reaches this point. The
@@ -5101,11 +5101,11 @@ impl<'a> HotMigration<'a> {
                         .filter(|def| def.declared_type() == *ty)
                         .and_then(|def| def.variant(member))
                         .ok_or_else(|| format!(
-                            "`{path}`: unknown @default member `{member}` for {ty}"
+                            "`{path}`: unknown @Default member `{member}` for {ty}"
                         ))?;
                     return Ok(Value::Int(variant.value));
                 }
-                _ => return Err(format!("`{path}`: expected one @default literal")),
+                _ => return Err(format!("`{path}`: expected one @Default literal")),
             };
             return value_from_annotation(ty, literal, path);
         }
@@ -5165,12 +5165,12 @@ fn value_from_annotation(ty: &Type, literal: &AnnoValue, path: &str) -> Result<V
             if value.is_finite() {
                 Ok(Value::Float(value))
             } else {
-                Err(format!("`{path}`: @default literal exceeds {ty}"))
+                Err(format!("`{path}`: @Default literal exceeds {ty}"))
             }
         }
         (Type::Str, AnnoValue::Str(s)) => Ok(Value::str(s.clone())),
         _ => Err(format!(
-            "`{path}`: @default literal `{}` does not match field type {}",
+            "`{path}`: @Default literal `{}` does not match field type {}",
             literal.as_string(),
             ty
         )),

@@ -54,7 +54,7 @@ class RenamedRoom {
     @WangField(id = 1) health: int32;
     @WangField(id = 3) title: string;
     @WangField(id = 4)
-    @default(30)
+    @Default(30)
     level: int;
 }
 var saved: RenamedRoom = new RenamedRoom { health: 99, title: "v3", level: 50 };

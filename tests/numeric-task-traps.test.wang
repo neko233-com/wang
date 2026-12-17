@@ -60,7 +60,7 @@ fn assert_initial_markers(out: Channel<int>) {
     AssertEq(out.ReceiveOr(-1), 2);
 }
 
-@test
+@Test
 fn nested_numeric_failure_releases_worker_capture_and_local() {
     let owner: Arc<int> = Arc.New(18);
     let before = owner.StrongCount();
@@ -82,7 +82,7 @@ fn nested_numeric_failure_releases_worker_capture_and_local() {
     AssertEq(out.ReceiveOr(-1), 7);
 }
 
-@test
+@Test
 fn compound_numeric_failure_rolls_up_without_a_write_or_continuation() {
     let children: Channel<Task> = Channel.Create(1);
     let out: Channel<int> = Channel.Create(3);
@@ -93,7 +93,7 @@ fn compound_numeric_failure_rolls_up_without_a_write_or_continuation() {
     assert_initial_markers(out);
 }
 
-@test
+@Test
 fn unordered_numeric_failure_stops_the_active_worker() {
     let out: Channel<int> = Channel.Create(4);
     let failed = Task.LaunchFallible(float_worker, out, 0.0);

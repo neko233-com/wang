@@ -112,7 +112,7 @@ fn exercise(emit: bool) {
     }
 }
 
-@test
+@Test
 fn fixed_fields_keep_element_stride_and_value_identity() {
     exercise(false);
 }

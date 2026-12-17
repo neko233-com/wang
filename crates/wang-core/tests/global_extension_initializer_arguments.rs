@@ -111,7 +111,7 @@ fn unsupported_sources_annotated_extensions_and_skipped_calls_keep_the_old_polic
          var current: Reader = replica;
          let dynamic = current.observe();
          let skipped = false && replica.observe() > 0;
-         @extension(\"read_tagged\")
+         @Extension(\"read_tagged\")
          pub fn tagged_impl(r: Reader) -> int32 { return r.sample(2); }
          let tagged = replica.read_tagged();",
     );

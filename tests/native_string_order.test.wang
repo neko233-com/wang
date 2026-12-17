@@ -1,4 +1,4 @@
-@test
+@Test
 fn unsigned_utf8_order() {
     Assert("本" > "z");
     Assert("🙂" > "本");

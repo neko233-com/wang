@@ -1,6 +1,6 @@
 import fs;
 
-@test
+@Test
 fn structured_events_use_literal_messages_and_sorted_fields() {
     let dir = fs.temp_dir("structured-log");
     let path = dir + "/events.log";

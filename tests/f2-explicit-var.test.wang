@@ -23,7 +23,7 @@ fn from_take(take cell: Cell) -> int32 {
     return cell.value;
 }
 
-@test
+@Test
 fn mutable_calls_retain_caller_ownership_and_observe_operand_order() {
     let a = new Cell { value: 3 };
     let b = new Cell { value: 5 };
@@ -50,7 +50,7 @@ fn worker(effects: Channel<int>, held: Arc<int>) {
     effects.Send(99);
 }
 
-@test
+@Test
 fn failing_var_callee_releases_caller_owned_cleanup_without_continuing() {
     let effects: Channel<int> = Channel.Create(2);
     let held: Arc<int> = Arc.New(233);

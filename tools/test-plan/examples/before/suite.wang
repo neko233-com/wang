@@ -1,18 +1,18 @@
-@test
+@Test
 fn kept() {}
 
-@test
+@Test
 fn removed() {}
 
-@test
+@Test
 fn disabled() {}
 
-@test
+@Test
 fn changed() {}
 
-@skip
-@test
+@Skip
+@Test
 fn restored() {}
 
-@test
+@Test
 fn fixed(arg: int) {}

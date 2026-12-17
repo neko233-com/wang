@@ -1,6 +1,6 @@
 import uri;
 
-@test
+@Test
 fn uri_escape_modes() {
     AssertEq(uri.escape("A-._~ */+?%茶"), "A-._~%20%2A%2F%2B%3F%25%E8%8C%B6");
     AssertEq(uri.form_escape("A-._~ */+?%茶"), "A-._%7E+*%2F%2B%3F%25%E8%8C%B6");
@@ -18,7 +18,7 @@ fn uri_escape_modes() {
     AssertEq(uri.unescape("%E2%82").code, "invalid_utf8");
 }
 
-@test
+@Test
 fn uri_ordered_form() {
     let params = uri.form("&tag=a%26b&&tag=+&empty=&flag&=v&x%3Dy=a=b&", 6);
     Assert(params.ok);
@@ -50,7 +50,7 @@ fn roundtrip(raw: string) {
     AssertEq(ref.text(), raw);
 }
 
-@test
+@Test
 fn uri_preserves_spelling_and_empty_parts() {
     roundtrip("");
     roundtrip("?#");
@@ -79,7 +79,7 @@ fn rejects(raw: string, reason: string) {
     AssertEq(ref.host, "");
 }
 
-@test
+@Test
 fn uri_rejects_invalid_inputs() {
     rejects("https:path", "missing_authority");
     rejects("file:///x", "unsupported_scheme");
@@ -114,7 +114,7 @@ fn resolved(ref: string, expected: string) {
     AssertEq(link.text(), expected);
 }
 
-@test
+@Test
 fn uri_merge_and_dot_segments() {
     resolved("", "https://shop.test:443/a/b/c?q=1");
     resolved("#", "https://shop.test:443/a/b/c?q=1#");

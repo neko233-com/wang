@@ -5,7 +5,7 @@ fn match_float(yes: bool) -> float64 {
     };
 }
 
-@test
+@Test
 fn checked_match_coerces_literal_once() {
     AssertEq(match_float(true), 3.0);
     AssertEq(match_float(false), 4.5);
@@ -32,7 +32,7 @@ fn match_result(trace: List<int>, marker: int) -> int {
     return marker * 10;
 }
 
-@test
+@Test
 fn checked_pattern_guards_do_not_speculate_and_recheck_length() {
     let trace: List<int> = List.New();
     let source: List<int> = List.New();

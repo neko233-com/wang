@@ -7,7 +7,7 @@ fn rejected(value: png.Encoded, code: string) {
     AssertEq(value.data.Len(), 0);
 }
 
-@test
+@Test
 fn exact_length_and_integer_boundaries() {
     AssertEq(png.encoded_len_rgba8(0, 1), -1);
     AssertEq(png.encoded_len_rgba8(1, -1), -1);
@@ -21,7 +21,7 @@ fn exact_length_and_integer_boundaries() {
     AssertEq(png.encoded_len_rgba8(2147483647, 2147483647), -1);
 }
 
-@test
+@Test
 fn transparent_pixel_keeps_rgb() {
     let pixel = Crypto.HexDecodeBytes("12408000");
     let result = png.encode_rgba8(pixel, 0, 1, 1, 2147483647, 73);
@@ -30,7 +30,7 @@ fn transparent_pixel_keeps_rgb() {
     AssertEq(Crypto.HexEncode(result.data), "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c48900000010494441547801010500faff0012408000020d00d3cc9ae8040000000049454e44ae426082");
 }
 
-@test
+@Test
 fn atlas_padding_is_not_image_data() {
     let atlas = Crypto.HexDecodeBytes("aaff0000ff00ff00ffdead0000ff80ffffffff");
     let packed = Crypto.HexDecodeBytes("ff0000ff00ff00ff0000ff80ffffffff");
@@ -50,7 +50,7 @@ fn atlas_padding_is_not_image_data() {
     AssertEq(second.data[0], 137);
 }
 
-@test
+@Test
 fn invalid_layouts_and_limits_fail_without_output() {
     let empty = Bytes.New(0);
     let data = b"abcdefgh";
@@ -70,7 +70,7 @@ fn invalid_layouts_and_limits_fail_without_output() {
     AssertEq(data.AsString(), "abcdefgh");
 }
 
-@test
+@Test
 fn stored_block_splits_the_last_pixel() {
     let pixels = Bytes.New(4096);
     pixels[4094] = 121;
@@ -84,7 +84,7 @@ fn stored_block_splits_the_last_pixel() {
     AssertEq(Crypto.HexEncode(out.Slice(4143, 4150)), "79010100feffff");
 }
 
-@test
+@Test
 fn filter_byte_can_finish_a_block() {
     let pixels = Bytes.New(3648);
     pixels[3640] = 39;
@@ -107,7 +107,7 @@ fn decode_refused(encoded: string, code: string) {
     AssertEq(image.height, 0);
 }
 
-@test
+@Test
 fn decode_stored_rgba8_filters_and_split_idat() {
     // Authored independent wire fixture: 5 filters, 3 stored blocks,
     // 5 IDATs including split zlib header, block and Adler32 trailer.
@@ -128,7 +128,7 @@ fn decode_stored_rgba8_filters_and_split_idat() {
     AssertEq(input_denied.code, "byte_limit");
 }
 
-@test
+@Test
 fn decode_stored_rgba8_bounds_integrity_and_atomic_refusal() {
     decode_refused("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c48900000010494441547801010500faff0012408000020d0000d3406b6a0000000049454e44ae426082", "checksum_mismatch");
     decode_refused("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000001049444154780101050000ff0012408000020d00d3a7f6d7ec0000000049454e44ae426082", "invalid_deflate_block");

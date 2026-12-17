@@ -12,7 +12,7 @@ fn boolv(r: json) -> bool {
 
 // ---- Atomic int64 / bool ----------------------------------------------------
 
-@test
+@Test
 fn atomic_i64_store_load_add_sub_cas() {
     let a = sync.atomic_i64(0);
     a.store(5, "seq_cst");
@@ -28,7 +28,7 @@ fn atomic_i64_store_load_add_sub_cas() {
     AssertEq(a.load("seq_cst"), 9);
 }
 
-@test
+@Test
 fn atomic_bool_cas() {
     let b = sync.atomic_bool(false);
     Assert(b.load("seq_cst") == false);
@@ -51,7 +51,7 @@ fn mutex_worker(mutex_h: int64, counter_h: int64, ch: Channel<int>) {
     ch.Send(1);
 }
 
-@test
+@Test
 fn mutex_counter_matches_single_threaded() {
     let mh: int64 = i64v(Sys.SyncMutexNew());
     let counter_h: int64 = i64v(Sys.SyncAtomI64New(0));
@@ -71,7 +71,7 @@ fn mutex_counter_matches_single_threaded() {
 
 // ---- Once -------------------------------------------------------------------
 
-@test
+@Test
 fn once_runs_body_only_first_time() {
     let once = sync.once();
     Assert(once.enter() == true);
@@ -81,7 +81,7 @@ fn once_runs_body_only_first_time() {
 
 // ---- Semaphore --------------------------------------------------------------
 
-@test
+@Test
 fn semaphore_bounds_acquisition() {
     let sem = sync.semaphore(2);
     Assert(sem.acquire(500) == true);
@@ -99,7 +99,7 @@ fn wg_worker(wg_h: int64, ch: Channel<int>) {
     ch.Send(1);
 }
 
-@test
+@Test
 fn waitgroup_reunites_workers() {
     let wh: int64 = i64v(Sys.SyncWgNew());
     Sys.SyncWgAdd(wh, 3);
@@ -124,7 +124,7 @@ fn barrier_worker(bar_h: int64, ch: Channel<int>) {
     ch.Send(r);
 }
 
-@test
+@Test
 fn barrier_trips_for_all_parties() {
     let bh: int64 = i64v(Sys.SyncBarrierNew(3));
     let ch: Channel<int> = Channel.Create(3);
@@ -141,7 +141,7 @@ fn barrier_trips_for_all_parties() {
     }
 }
 
-@test
+@Test
 fn barrier_timeout_withdraws_and_rounds_do_not_leak() {
     let bh: int64 = i64v(Sys.SyncBarrierNew(2));
     let ch: Channel<int> = Channel.Create(1);
@@ -168,7 +168,7 @@ fn reader_worker(rw_h: int64, stop_h: int64, ch: Channel<int>) {
     ch.Send(1);
 }
 
-@test
+@Test
 fn rwlock_writer_acquires_within_budget() {
     let rwh: int64 = i64v(Sys.SyncRwlockNew());
     let stop_h: int64 = i64v(Sys.SyncAtomBoolNew(false));
@@ -193,7 +193,7 @@ fn rwlock_writer_acquires_within_budget() {
     Assert(got == true);
 }
 
-@test
+@Test
 fn rwlock_timeout_withdraws_and_preserves_shared_and_exclusive_state() {
     let lock: int64 = i64v(Sys.SyncRwlockNew());
     Assert(boolv(Sys.SyncRlock(lock, 0)));
@@ -214,7 +214,7 @@ fn rwlock_timeout_withdraws_and_preserves_shared_and_exclusive_state() {
 
 // ---- Deadlock must time out, not hang ---------------------------------------
 
-@test
+@Test
 fn relock_times_out_instead_of_hanging() {
     let mh: int64 = i64v(Sys.SyncMutexNew());
     Sys.SyncMutexLock(mh, 1000);

@@ -118,7 +118,7 @@ fn prove<'a>(
         _ if direct && weak_i64(&target.ret) => ObserverReturn::WeakI64,
         _ => return Err(first),
     };
-    let marker = matches!(target.annotations.as_slice(), [a] if a.name == "extension");
+    let marker = matches!(target.annotations.as_slice(), [a] if a.name == crate::ast::EXTENSION_ANNOTATION);
     if target.is_async
         || !(target.annotations.is_empty() || (site == Site::Direct && marker))
         || !target.type_params.is_empty()

@@ -67,7 +67,7 @@ fn exercise() {
     dead(replaced);
 }
 
-@test
+@Test
 fn local_record_owns_the_current_member() {
     exercise();
 }

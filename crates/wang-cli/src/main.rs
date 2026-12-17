@@ -359,7 +359,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Run `@test` annotated functions in parallel.
+    /// Run `@Test` annotated functions in parallel.
     Test {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -2619,7 +2619,7 @@ fn scaffold_plugin(path: &Path, allow_existing: bool) -> Result<(), String> {
 
     std::fs::write(
         path.join("tests").join("main.test.wang"),
-        "import \"../src/plugin.wang\" as plugin;\n\n@test\nfn greeting_is_non_empty() {\n    assert(plugin.greeting() != \"\");\n}\n",
+        "import \"../src/plugin.wang\" as plugin;\n\n@Test\nfn greeting_is_non_empty() {\n    assert(plugin.greeting() != \"\");\n}\n",
     )
     .map_err(|e| format!("cannot write tests/main.test.wang: {}", e))?;
 

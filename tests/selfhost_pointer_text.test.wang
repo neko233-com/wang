@@ -1,5 +1,5 @@
 // On the supported little-endian targets, two packed UTF-16 units per word.
-@test
+@Test
 fn pointer_utf16_pair_and_zero_terminator() {
     let p = Ptr.Alloc(12);
     Ptr.StoreI32(p, 0xD83D0041);
@@ -9,7 +9,7 @@ fn pointer_utf16_pair_and_zero_terminator() {
     Ptr.Free(p);
 }
 
-@test
+@Test
 fn pointer_utf16_replaces_lone_surrogates() {
     let p = Ptr.Alloc(8);
     Ptr.StoreI32(p, 0xD800DC00);

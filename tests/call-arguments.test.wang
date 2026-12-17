@@ -75,7 +75,7 @@ fn check_arguments() {
     Io.Println(cells.Get(0).value);
 }
 
-@test
+@Test
 fn nested_arguments_survive_return() {
     check_arguments();
 }

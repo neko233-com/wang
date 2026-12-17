@@ -83,7 +83,7 @@ fn assert_read(task: Task, trace: Channel<int>, value: int) {
     AssertEq(trace.ReceiveOr(-1), value);
 }
 
-@test
+@Test
 fn checked_array_load_rejects_negative_and_huge_offsets() {
     let trace: Channel<int> = Channel.Create(4);
     let owner: Arc<int> = Arc.New(70);
@@ -94,7 +94,7 @@ fn checked_array_load_rejects_negative_and_huge_offsets() {
     AssertEq(owner.StrongCount(), before);
 }
 
-@test
+@Test
 fn checked_list_and_empty_array_use_their_actual_extent() {
     let trace: Channel<int> = Channel.Create(4);
     assert_bounds_failure(Task.LaunchFallible(list_worker, trace, 2), trace);
@@ -102,7 +102,7 @@ fn checked_list_and_empty_array_use_their_actual_extent() {
     assert_read(Task.LaunchFallible(list_worker, trace, 1), trace, 12);
 }
 
-@test
+@Test
 fn checked_bytes_and_view_use_separate_bounds_and_offsets() {
     let trace: Channel<int> = Channel.Create(4);
     assert_bounds_failure(Task.LaunchFallible(bytes_worker, trace, 2), trace);

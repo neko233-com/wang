@@ -1,6 +1,6 @@
 import server;
 
-@test
+@Test
 fn binary_frames_and_short_headers() {
     let payload: bytes = Crypto.HexDecodeBytes("00ff0001");
     let frame = server.frame(payload);
@@ -12,7 +12,7 @@ fn binary_frames_and_short_headers() {
     AssertEq(server.unpack_i64(server.pack_i64(-42, 1)), -42);
 }
 
-@test
+@Test
 fn server_codec_matches_existing_wire_contract() {
     let min: int64 = -9223372036854775807 - 1;
     let params = server.pack_i64(min, 9223372036854775807);
@@ -28,7 +28,7 @@ fn server_codec_matches_existing_wire_contract() {
     AssertEq(server.frame_len(packet), 16);
 }
 
-@test
+@Test
 fn rpc_reuses_stream_across_send_boundary() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "echo");
@@ -45,7 +45,7 @@ fn rpc_reuses_stream_across_send_boundary() {
     server.shutdown(srv, 1000);
 }
 
-@test
+@Test
 fn reuse_connection_and_shutdown_idle_peer() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "echo");
@@ -60,7 +60,7 @@ fn reuse_connection_and_shutdown_idle_peer() {
     client.close();
 }
 
-@test
+@Test
 fn echo_rpc_roundtrip() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "echo");
@@ -78,7 +78,7 @@ fn echo_rpc_roundtrip() {
     server.shutdown(srv, 1000);
 }
 
-@test
+@Test
 fn add_rpc_parameterized_call() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "add");
@@ -95,7 +95,7 @@ fn add_rpc_parameterized_call() {
     server.shutdown(srv, 1000);
 }
 
-@test
+@Test
 fn rpc_close_is_idempotent_across_aliases() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "echo");
@@ -117,7 +117,7 @@ fn expect_rpc_error(reply: server.RpcReply, code: string, length: int64) {
     AssertEq(reply.payload.Len(), 0);
 }
 
-@test
+@Test
 fn rpc_preflight_allows_retry_and_keeps_response_boundaries() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "echo");
@@ -149,7 +149,7 @@ fn rpc_preflight_allows_retry_and_keeps_response_boundaries() {
     AssertEq(server.count(srv), 0);
 }
 
-@test
+@Test
 fn rpc_limit_is_for_the_reply_and_allows_empty_success() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "add");
@@ -172,7 +172,7 @@ fn rpc_limit_is_for_the_reply_and_allows_empty_success() {
     AssertEq(server.count(srv), 0);
 }
 
-@test
+@Test
 fn rpc_oversized_reply_closes_only_this_client_and_returns_no_payload() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "echo");

@@ -223,7 +223,10 @@ mod tests {
             assert_eq!(item["tests"], tests);
             let source = fs::read_to_string(root.join(tests)).unwrap();
             assert!(
-                source.lines().any(|l| l.trim_start().starts_with("@test")),
+                source.lines().any(|line| line.trim_start().strip_prefix('@')
+                    .and_then(|text| text.strip_prefix(crate::ast::test_annotation::TEST))
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with('(')
+                        || tail.starts_with(char::is_whitespace))),
                 "{name}"
             );
         }

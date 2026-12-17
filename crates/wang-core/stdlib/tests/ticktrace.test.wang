@@ -2,7 +2,7 @@ import ticktrace;
 
 // Small direct control for the same outcomes asserted by
 // tests/fixtures/tile-arena-input-replay.wang. No replay/IO dependency.
-@test
+@Test
 fn ticktrace_catalog_first_difference_and_bounded_prefix() {
     let head: List<int64> = List.New();
     head.Push(54957569379232);

@@ -9,7 +9,7 @@ fn update_and_copy(items: List<List<int>>) -> List<List<int>> {
     return [[19, 9], []];
 }
 
-@test
+@Test
 fn nested_equality_preserves_operand_order_and_storage_boundaries() {
     let trace: List<int> = List.New();
     Assert(measured(trace, 1) == measured(trace, 2));
@@ -42,7 +42,7 @@ fn nested_equality_preserves_operand_order_and_storage_boundaries() {
     Assert(mixed != different);
 }
 
-@test
+@Test
 fn nested_floats_check_identity_before_ieee_values_at_each_level() {
     let zero: float32 = 0.0;
     let positive: [[float32]] = [[zero], []];

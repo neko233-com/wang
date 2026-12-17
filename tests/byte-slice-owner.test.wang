@@ -46,7 +46,7 @@ fn exercise_slice() -> int32 {
     return owner[1] * 100 + kept.Get(0);
 }
 
-@test
+@Test
 fn slice_snapshot_keeps_its_own_bytes() {
     AssertEq(exercise_slice(), 4188);
     AssertEq(order, 12);

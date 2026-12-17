@@ -2167,7 +2167,7 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
-    /// Emit the test-harness `main`: call every selected `@test` function
+    /// Emit the test-harness `main`: call every selected `@Test` function
     /// through the C runtime's per-case isolation wrapper, OR-ing the
     /// per-case status into the process exit code.
     fn emit_test_main(&mut self) -> Result<(), String> {
@@ -7478,32 +7478,6 @@ pub fn native_object_cache_supported(plugins: bool, target: Option<&str>) -> boo
         && target.is_none_or(|raw| parse_target(raw).is_ok_and(|triple| triple == Triple::host()))
 }
 
-pub fn build_bin_incremental(
-    origin: &wang_core::driver::CheckedNativeSource,
-    cache: &NativeObjectCache,
-    out: Option<&Path>,
-    target: Option<&str>,
-    fast_compile: bool,
-) -> Result<NativeBuild, AotError> {
-    build_bin_incremental_with_subsystem(
-        origin, cache, out, target, fast_compile, WindowsSubsystem::Console,
-    )
-}
-
-/// Select the subsystem during linking; the checked object cache is unchanged.
-pub fn build_bin_incremental_with_subsystem(
-    origin: &wang_core::driver::CheckedNativeSource,
-    cache: &NativeObjectCache,
-    out: Option<&Path>,
-    target: Option<&str>,
-    fast_compile: bool,
-    subsystem: WindowsSubsystem,
-) -> Result<NativeBuild, AotError> {
-    build_bin_selected(
-        NativeInput::Incremental(origin, cache), out, target, fast_compile, subsystem, &BTreeSet::new(),
-    )
-}
-
 /// A cached compilation always gets the program and the fingerprint from
 /// the same checked origin. Caller-constructed builds cannot enter the cache.
 pub enum NativeInput<'a> {
@@ -7753,15 +7727,15 @@ fn build_bin_impl_symbols(
 }
 
 fn annotation_is_test(name: &str) -> bool {
-    matches!(name, "test" | "Test")
+    name == wang_core::ast::test_annotation::TEST
 }
 
 fn annotation_is_skip(name: &str) -> bool {
-    matches!(name, "skip" | "Skip" | "ignore" | "Ignore")
+    matches!(name, wang_core::ast::test_annotation::SKIP | wang_core::ast::test_annotation::IGNORE)
 }
 
-/// Mirror `wang_core::testing`'s selection rules: `@test`/`@Test` annotated,
-/// no parameters, non-extern, with a body; `@skip`/`@ignore` excluded.
+/// Mirror `wang_core::testing`'s selection rules: `@Test` annotated,
+/// no parameters, non-extern, with a body; `@Skip`/`@Ignore` excluded.
 pub fn select_tests(program: &CheckedProject, filter: Option<&str>) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     for meta in &program.reflection.functions {
@@ -7786,7 +7760,7 @@ pub fn select_tests(program: &CheckedProject, filter: Option<&str>) -> Result<Ve
     Ok(out)
 }
 
-/// Compile every eligible `@test` function of `build` into one native
+/// Compile every eligible `@Test` function of `build` into one native
 /// executable. Its `main` runs the cases sequentially and prints
 /// `test <name> ... ok` / `test <name> ... FAILED`; exit code 0 when all
 /// pass, 1 otherwise.
@@ -7829,7 +7803,7 @@ fn build_selected_tests_impl(
     if build.program.uses_typed_tasks() { return Err(AotError::unsupported(typed_root::EXECUTOR)); }
     let entries = select_tests(&build.program, filter).map_err(AotError::config)?;
     if entries.is_empty() {
-        return Err(AotError::config("no eligible `@test` functions found"));
+        return Err(AotError::config("no eligible `@Test` functions found"));
     }
     let stem = sanitize_file(&build.name);
     let compiler = AotCompiler::new(build, false, None, entries, false)
@@ -9748,11 +9722,11 @@ mod tests {
     }
 
     #[test]
-    fn test_annotation_recognizes_case_variants() {
-        assert!(annotation_is_test("test"));
+    fn test_annotation_recognizes_exact_pascal_case() {
+        assert!(!annotation_is_test("test"));
         assert!(annotation_is_test("Test"));
         assert!(!annotation_is_test("skip"));
-        assert!(annotation_is_skip("skip"));
+        assert!(annotation_is_skip("Skip"));
         assert!(annotation_is_skip("Ignore"));
         assert!(!annotation_is_skip("test"));
     }

@@ -33,7 +33,7 @@ fn quotient32(numerator: int32, denominator: int32) -> int32 {
     return numerator / denominator;
 }
 
-@test
+@Test
 fn checked_narrow_signed_width_is_not_the_machine_carrier() {
     Assert(ring8(127, 1, -128, -1));
     Assert(ring16(32767, 1, -32768, -1));

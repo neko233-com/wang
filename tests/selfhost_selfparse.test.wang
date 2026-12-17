@@ -17,7 +17,7 @@ fn snippet() -> string {
     "if (a == 1 && s != \"\") \{ a \} else if (a == 2) \{ 0 \} else \{ 1 \}\n";
 }
 
-@test
+@Test
 fn selfparse_token_extensions() {
     let toks = lex.tokenize(snippet());
     var and: int32 = 0;
@@ -39,7 +39,7 @@ fn selfparse_token_extensions() {
     Assert(escaped == 1);
 }
 
-@test
+@Test
 fn selfparse_ast_summary() {
     let src = snippet();
     let nodes = parser.parse_program(src);
@@ -55,7 +55,7 @@ fn selfparse_ast_summary() {
     AssertEq(po.string_summary_hash(src), 2779151551);
 }
 
-@test
+@Test
 fn selfparse_eval_boundary() {
     let nodes = parser.parse_program("let a = 1; a + 2");
     AssertEq(eval.eval_program(nodes), 3);

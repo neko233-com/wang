@@ -1222,7 +1222,7 @@ mod tests {
                 while (i < n) { return i; }
                 return -1;
             }
-            @test
+            @Test
             fn selected_while_case() { AssertEq(summarize_while(5, 2, 8, 8), 13); }
             fn main() {
                 Io.Println(while_with_call(3));
@@ -1307,7 +1307,7 @@ mod tests {
                 return 0;
             }
 
-            @test
+            @Test
             fn one_range_case() { AssertEq(summarize_range(2, 2, 0, 0), 0); }
         "#;
         let (worker, _) = RANGE.split_once("fn main()").unwrap();
@@ -1818,7 +1818,7 @@ mod tests {
     #[test]
     fn native_scalar_i64_range_return_keeps_case_separate_and_vm_results_exact() {
         let extended = format!("{RANGE_RETURNS}\n{}", r#"
-            @test
+            @Test
             fn one_return_case() {
                 AssertEq(route_range(1, 6, 2, 4, 5, 99, 110, -72), 114);
             }

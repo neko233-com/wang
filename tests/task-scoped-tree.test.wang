@@ -12,7 +12,7 @@ fn root_wait(ready: Channel<int>, release: Channel<int>, results: Channel<int>) 
     Task.LaunchScoped(middle_wait, ready, release, results);
 }
 
-@test
+@Test
 fn joins_full_tree_even_when_handles_are_not_kept() {
     let ready: Channel<int> = Channel.Create(1);
     let release: Channel<int> = Channel.Create(1);
@@ -35,7 +35,7 @@ fn scoped_grandparent(ready: Channel<int>, release: Channel<int>, results: Chann
     Task.LaunchScoped(scoped_parent, ready, release, results, children);
 }
 
-@test
+@Test
 fn cancelling_ancestor_reaches_blocked_grandchild() {
     let ready: Channel<int> = Channel.Create(1);
     let release: Channel<int> = Channel.Create(1);
@@ -61,7 +61,7 @@ fn two_children(a: Channel<int>, b: Channel<int>, handles: Channel<Task>) {
     handles.Send(Task.LaunchScoped(sibling_wait, b));
 }
 
-@test
+@Test
 fn cancelled_child_rolls_up_without_cancelling_sibling() {
     let a: Channel<int> = Channel.Create(1);
     let b: Channel<int> = Channel.Create(1);
@@ -88,7 +88,7 @@ fn launches_ancestor_waiter(handles: Channel<Task>, observed: Channel<bool>) {
     Task.LaunchScoped(join_ancestor, handles, observed);
 }
 
-@test
+@Test
 fn rejects_join_on_ancestor_without_cancelling_tree() {
     let handles: Channel<Task> = Channel.Create(1);
     let observed: Channel<bool> = Channel.Create(1);
@@ -102,7 +102,7 @@ fn legacy_parent(ready: Channel<int>, release: Channel<int>, results: Channel<in
     Task.Launch(leaf_wait, ready, release, results);
 }
 
-@test
+@Test
 fn legacy_launch_remains_unlinked() {
     let ready: Channel<int> = Channel.Create(1);
     let release: Channel<int> = Channel.Create(1);

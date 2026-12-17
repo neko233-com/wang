@@ -11,7 +11,7 @@ fn encoded_reply(op: int32, sequence: int64, digest: int64) -> string {
     return Crypto.HexEncode(packet);
 }
 
-@test
+@Test
 fn soak_loopback_protocol_offline_goldens() {
     let first = Crypto.HexDecodeBytes("0100000000ff5731");
     let second = Crypto.HexDecodeBytes("0101000000805731");

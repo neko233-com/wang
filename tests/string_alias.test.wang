@@ -7,7 +7,7 @@ fn remember(history: List<string>, value: string) -> string {
     return "!";
 }
 
-@test
+@Test
 fn string_borrowed_append() {
     let base = new Label { text: "w1" };
     var key = base.text;
@@ -22,7 +22,7 @@ fn string_borrowed_append() {
     AssertEq(key, "w1|List<Map<string, int64>>|more");
 }
 
-@test
+@Test
 fn string_snapshots_in_loop() {
     var text = "a";
     let history: List<string> = List.New();
@@ -41,7 +41,7 @@ fn string_snapshots_in_loop() {
     AssertEq(text, "abbbbb!abbbbb!");
 }
 
-@test
+@Test
 fn string_leading_interpolation() {
     let source = "中文";
     var other = "{source}";

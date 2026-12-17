@@ -15,7 +15,7 @@ fn has_zero(index: int32) -> bool {
     };
 }
 
-@test
+@Test
 fn empty_default_survives_slot_replacement() {
     let absent: Option<uint8> = Option.None();
     let zero: Option<uint8> = Option.Some(0);

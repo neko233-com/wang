@@ -1,4 +1,4 @@
-@test
+@Test
 fn replace_source_pages() {
     var block = "0123456789abcdef";
     while (block.Len() < 8192) {
@@ -13,7 +13,7 @@ fn replace_source_pages() {
     AssertEq("aaabaaa".Replace("aa", "海"), "海ab海a");
 }
 
-@test
+@Test
 fn replace_growing_result() {
     var s = "x";
     while (s.Len() < 2048) {

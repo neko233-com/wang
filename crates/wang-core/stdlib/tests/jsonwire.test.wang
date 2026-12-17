@@ -5,7 +5,7 @@ fn lexeme(scan: jsonwire.Scan, index: int32) -> string {
     return scan.data.Slice(token.start, token.end).AsString();
 }
 
-@test
+@Test
 fn scan_bounded_jsonwire_exact_order_duplicates_and_numeric_lexemes() {
     let source = Crypto.HexDecodeBytes("7b227a223a3138343436373434303733373039353531363136302c2261223a2d302e3030452b3030302c227a223a5b747275652c66616c73652c6e756c6c2c22e6b1895c75443833445c7544453030225d7d");
     let window = Bytes.New(86);
@@ -39,7 +39,7 @@ fn integer(spelling: bytes, expected: int64) {
     AssertEq(result.value, expected);
 }
 
-@test
+@Test
 fn scan_bounded_jsonwire_int64_identity_boundaries_and_refusals() {
     integer(b"-9223372036854775808", -9223372036854775807 - 1);
     integer(b"9223372036854775807", 9223372036854775807);
@@ -60,7 +60,7 @@ fn scan_bounded_jsonwire_int64_identity_boundaries_and_refusals() {
     AssertEq(jsonwire.read_i64_window(b"1", 0, 2).code, "invalid_window");
 }
 
-@test
+@Test
 fn jsonwire_checks_all_bounded_integer_digits_before_range() {
     let exact = jsonwire.read_i64_window(b"x9223372036854775807e", 1, 19);
     Assert(exact.ok);
@@ -86,7 +86,7 @@ fn rejected(wire: bytes, code: string, at: int32) {
     AssertEq(scan.tokens.Len(), 0);
 }
 
-@test
+@Test
 fn scan_bounded_jsonwire_strict_unicode_grammar_and_budget_edges() {
     rejected(Crypto.HexDecodeBytes("22c08022"), "invalid_utf8", 1);
     rejected(Crypto.HexDecodeBytes("efbbbf30"), "expected_value", 0);
@@ -128,7 +128,7 @@ fn scan_bounded_jsonwire_strict_unicode_grammar_and_budget_edges() {
     AssertEq(depth.tokens.Len(), 0);
 }
 
-@test
+@Test
 fn decode_jsonwire_string_exact_mixed_escapes_and_owned_output() {
     // Independent JSON reference: all eight short escapes, NUL, an
     // internal BOM code point, escaped BMP/astral and raw BMP/astral.
@@ -149,7 +149,7 @@ fn decode_jsonwire_string_exact_mixed_escapes_and_owned_output() {
     AssertEq(window[57], 255);
 }
 
-@test
+@Test
 fn decode_jsonwire_string_exact_input_and_output_byte_budgets() {
     let empty = jsonwire.decode_string_window(b"\"\"", 0, 2, 2, 0);
     Assert(empty.ok);
@@ -179,7 +179,7 @@ fn refused_string(literal: bytes, code: string, at: int32) {
     AssertEq(result.data.Len(), 0);
 }
 
-@test
+@Test
 fn decode_jsonwire_string_refuses_framing_controls_and_invalid_unicode() {
     refused_string(Bytes.New(0), "expected_string", 0);
     refused_string(b" \"x\"", "expected_string", 0);
@@ -195,7 +195,7 @@ fn decode_jsonwire_string_refuses_framing_controls_and_invalid_unicode() {
     refused_string(b"\"\\uDE00\"", "unpaired_surrogate", 1);
 }
 
-@test
+@Test
 fn emit_bounded_jsonwire_quote_utf8_control_and_escape_bytes() {
     let raw = Crypto.HexDecodeBytes("222f5c08090a0c0d001fefbbbfe6b189f09f9880");
     let result = jsonwire.quote_string_window(raw, 0, 20, 20, 39);
@@ -216,7 +216,7 @@ fn emit_bounded_jsonwire_quote_utf8_control_and_escape_bytes() {
     AssertEq(jsonwire.quote_string_window(raw, 0, 0, 0, 1).code, "output_limit");
 }
 
-@test
+@Test
 fn emit_bounded_jsonwire_quote_into_alias_and_atomic_refusal() {
     let buffer = Bytes.New(16);
     var i: int32 = 0;
@@ -246,7 +246,7 @@ fn emit_bounded_jsonwire_quote_into_alias_and_atomic_refusal() {
     AssertEq(Crypto.HexEncode(buffer), "a5a522415c225c6e22a5a5a5a5a5a5a5");
 }
 
-@test
+@Test
 fn emit_bounded_jsonwire_compact_keeps_tokens_lexemes_and_order() {
     let raw = Crypto.HexDecodeBytes("20207b20227a22203a20313834343637343430373337303935353136313630202c20226122203a20222078205c75303036312022202c20227a22203a205b202d302e3030452b303030202c2074727565205d207d2020");
     let expected = Crypto.HexDecodeBytes("7b227a223a3138343436373434303733373039353531363136302c2261223a222078205c753030363120222c227a223a5b2d302e3030452b3030302c747275655d7d");

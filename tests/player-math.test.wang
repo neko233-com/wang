@@ -1,4 +1,4 @@
-@test
+@Test
 fn projection_uses_floating_point_math() {
     let half_angle = 45.0 * Math.Pi() / 180.0;
     Assert(Math.Abs(Math.Tan(half_angle) - 1.0) < 1e-12);
@@ -8,7 +8,7 @@ fn projection_uses_floating_point_math() {
     AssertEq(Math.Imax(-5, -4), -4);
 }
 
-@test
+@Test
 fn stored_flag_has_the_width_of_a_literal() {
     let flags: List<bool> = List.New();
     flags.Push(true);
@@ -16,7 +16,7 @@ fn stored_flag_has_the_width_of_a_literal() {
     AssertNe(false, flags.Get(0));
 }
 
-@test
+@Test
 fn scene_json_pretty_round_trip() {
     let doc = Json.Parse("[1,[],[2]]");
     let pretty = Json.Pretty(doc);
@@ -24,7 +24,7 @@ fn scene_json_pretty_round_trip() {
     AssertEq(Json.Stringify(Json.Parse(pretty)), "[1,[],[2]]");
 }
 
-@test
+@Test
 fn package_paths_distinguish_missing_and_null() {
     let d = Json.Parse(r#"{"packages":{"demo":[1,null,3],"keep":true}}"#);
     Assert(Json.Has(d, "packages.demo[1]"));

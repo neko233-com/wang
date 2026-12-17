@@ -7,22 +7,22 @@ fn runSrc(src: string) -> int64 {
     return eval.eval_program(stmts);
 }
 
-@test
+@Test
 fn selfhost_arith() {
     AssertEq(runSrc("1+2*3"), 7);
 }
 
-@test
+@Test
 fn selfhost_let_vars() {
     AssertEq(runSrc("let a = 2; let b = 3; a + b"), 5);
 }
 
-@test
+@Test
 fn selfhost_nested_parens() {
     AssertEq(runSrc("let x = (1 + 2) * (10 - 4); return x;"), 18);
 }
 
-@test
+@Test
 fn selfhost_precedence_and_div() {
     AssertEq(runSrc("let n = 20 / 3; n"), 6);
     AssertEq(runSrc("10 - 2 - 3"), 5);

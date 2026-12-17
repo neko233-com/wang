@@ -20,7 +20,7 @@ fn read_earlier() -> int32 {
     return earlier.Len();
 }
 
-@test
+@Test
 fn ready_globals_can_be_read_and_valid_defaults_keep_their_meaning() {
     AssertEq(zero_before_init, 0);
     AssertEq(number, 7);
@@ -35,7 +35,7 @@ let z_word = new InitWord { value: 42 };
 let a_field: int = z_word.value;
 let inferred_field = z_word.value;
 
-@test
+@Test
 fn global_field_types_follow_source_order() {
     AssertEq(a_field, 42);
     AssertEq(inferred_field, 42);

@@ -14,19 +14,19 @@ class FakeGreeter implements Greeter {
     }
 }
 
-@test
+@Test
 fn mock_replaces_dependency() {
     let greeter: Greeter = new FakeGreeter {};
     AssertEq(greeter.greet("wang"), "fake:wang");
 }
 
-@test
+@Test
 fn real_dependency_still_works() {
     let greeter: Greeter = new RealGreeter {};
     AssertEq(greeter.greet("wang"), "hello, wang");
 }
 
-@test
+@Test
 fn mock_registry_round_trip() {
     Mock.Set("greeting", "hi");
     AssertEq(Mock.Get("greeting"), "hi");

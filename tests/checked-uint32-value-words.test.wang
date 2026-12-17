@@ -156,7 +156,7 @@ fn exercise(emit: bool) {
     }
 }
 
-@test
+@Test
 fn uint32_record_lanes_preserve_bits_order_and_copy() {
     exercise(false);
     mixed(false);

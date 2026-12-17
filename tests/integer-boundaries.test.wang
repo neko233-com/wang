@@ -6,7 +6,7 @@ fn remainder(x: int64, y: int64) -> int64 {
     return x % y;
 }
 
-@test
+@Test
 fn signed_division_boundaries() {
     let m: int64 = -9223372036854775807 - 1;
     AssertEq(quotient(m, -1), m);
@@ -23,7 +23,7 @@ fn signed_division_boundaries() {
     Assert(true || quotient(1, 0) == 0);
 }
 
-@test
+@Test
 fn signed_wrapping_and_comparison() {
     let high: int64 = 9223372036854775807;
     let low: int64 = -9223372036854775807 - 1;

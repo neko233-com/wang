@@ -10,7 +10,7 @@ fn options() -> flags.Parser {
     return p;
 }
 
-@test
+@Test
 fn groups_and_boundary() {
     let result = options().parse(["first", "-vqDk=a=b", "--define", "a b", "-o=新 文件", "-", "--", "-v", "--", ""]);
     Assert(result.ok);
@@ -23,7 +23,7 @@ fn groups_and_boundary() {
     AssertEq(result.positionals.Join("|"), "first|-|-v|--|");
 }
 
-@test
+@Test
 fn explicit_false_empty_or_missing() {
     let p = options();
     let result = p.parse(["--verbose=false", "--output=", "-D", "", "-q=true"]);
@@ -39,7 +39,7 @@ fn explicit_false_empty_or_missing() {
     Assert(!result.has("v"));
 }
 
-@test
+@Test
 fn operand_sign_and_dash_values() {
     let result = options().parse(["--offset", "-.5e+2", "-1", "-o-", "--define=--", "-D--key"]);
     Assert(result.ok);
@@ -49,7 +49,7 @@ fn operand_sign_and_dash_values() {
     AssertEq(result.all("define").Join("|"), "--|--key");
 }
 
-@test
+@Test
 fn error_is_atomic_and_reusable() {
     let p = options();
     let bad = p.parse(["in", "-Dfirst", "-o", "-v"]);
@@ -72,7 +72,7 @@ fn error_is_atomic_and_reusable() {
     Assert(p.parse(["--output", "ok"]).ok);
 }
 
-@test
+@Test
 fn parse_real_list_and_isolate_results() {
     let argv: List<string> = List.New();
     argv.Push("-Dtag");
@@ -88,7 +88,7 @@ fn parse_real_list_and_isolate_results() {
     Assert(!p.parse(argv).has("define"));
 }
 
-@test
+@Test
 fn stable_help_and_required_order() {
     let p = flags.parser("fetch");
     p.option("source", "s", "URI", "Input");

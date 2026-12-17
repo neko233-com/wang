@@ -51,7 +51,7 @@ fn early_exit(start: int, end: int) -> int {
     return -7;
 }
 
-@test
+@Test
 fn checked_ranges_own_locals_and_join_at_exact_destinations() {
     trace = 0;
     AssertEq(collect(0, 6, true), 98);

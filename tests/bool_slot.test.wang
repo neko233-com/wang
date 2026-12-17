@@ -2,7 +2,7 @@ fn identity(flag: bool) -> bool {
     return flag;
 }
 
-@test
+@Test
 fn collection_predicate_as_argument() {
     let values: Map<string, bool> = Map.New();
     values.Set("x", false);

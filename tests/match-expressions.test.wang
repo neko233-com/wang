@@ -37,7 +37,7 @@ fn match(n: int) -> int {
     return n + 1;
 }
 
-@test
+@Test
 fn ordered_match() {
     trace = "";
     let label = match (event()) {
@@ -56,7 +56,7 @@ fn ordered_match() {
     AssertEq(match (true) { true => 17, false => 1 / 0 }, 17);
 }
 
-@test
+@Test
 fn list_match() {
     let xs: List<int> = [];
     AssertEq(choose(xs), "empty");

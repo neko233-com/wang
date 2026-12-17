@@ -29,7 +29,7 @@ fn cancel_at_join(target: Task, mode: int) {
     AssertEq(effects.Len(), 0);
 }
 
-@test
+@Test
 fn cancelled_waiter_drops_pending_join_for_all_existing_forms() {
     let gate: Channel<int> = Channel.Create(1);
     let target = Task.Launch(blocked, gate);
@@ -40,7 +40,7 @@ fn cancelled_waiter_drops_pending_join_for_all_existing_forms() {
     Assert(target.Join());
 }
 
-@test
+@Test
 fn cancelled_waiter_does_not_receive_an_already_terminal_result() {
     let target = Task.Launch(empty);
     Assert(target.Join());
@@ -57,7 +57,7 @@ fn waits_on_cancelled_target(target: Task, effects: Channel<int>) {
     effects.Send(37);
 }
 
-@test
+@Test
 fn a_live_waiter_receives_false_for_a_cancelled_target() {
     let gate: Channel<int> = Channel.Create(1);
     let target = Task.Launch(blocked, gate);

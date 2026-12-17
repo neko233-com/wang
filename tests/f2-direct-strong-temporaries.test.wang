@@ -13,7 +13,7 @@ fn read_pair(left: Arc<int32>, right: Rc<int32>, extra: int32) -> int32 {
     return total;
 }
 
-@extension("WithOffset")
+@Extension("WithOffset")
 pub fn read_offset(left: Arc<int32>, right: Rc<int32>, extra: int32) -> int32 {
     return left.Get() - right.Get() + extra;
 }
@@ -33,7 +33,7 @@ fn checked_value(value: Rc<int32>, accept: bool) -> Result<int32, int32> {
     return Result.Err(value.Get());
 }
 
-@test
+@Test
 fn direct_observers() {
     let left: Arc<int32> = Arc.New(7);
     let right: Rc<int32> = Rc.New(2);

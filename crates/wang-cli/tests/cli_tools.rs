@@ -438,7 +438,7 @@ labels = { path = "labels" }
 "#).unwrap();
     let lib = dir.join("labels/src/lib.wang");
     let source = fs::read_to_string(&lib).unwrap();
-    fs::write(lib, format!("{source}\n@extension\npub fn unused(x: string) -> string {{ return x; }}\n")).unwrap();
+    fs::write(lib, format!("{source}\n@Extension\npub fn unused(x: string) -> string {{ return x; }}\n")).unwrap();
     fs::write(dir.join("main.wang"), r#"
 import labels as tags;
 var trace: string = "";
@@ -463,7 +463,7 @@ fn explicit_extensions_are_scoped_and_ambiguous_calls_are_actionable() {
     };
     for name in ["a", "b"] {
         fs::write(dir.join(format!("{name}.wang")), format!(r#"
-@extension("Tag")
+@Extension("Tag")
 pub fn tag_text(x: string) -> string {{ return "{name}" + x; }}
 "#)).unwrap();
     }
@@ -489,16 +489,16 @@ fn main() { Io.Println("x".Tag()); }"#);
     assert!(aliases.status.success(), "{aliases:?}");
     assert_eq!(aliases.stdout, b"ax\n");
     for bad in [
-        r#"@extension("fn") pub fn label(x: string) {}"#,
-        r#"@extension("x.y") pub fn label(x: string) {}"#,
-        "@extension pub fn label() {}",
-        "@extension fn label(x: string) {}",
-        "@extension @extension pub fn label(x: string) {}",
-        "@extension class Bad {}",
+        r#"@Extension("fn") pub fn label(x: string) {}"#,
+        r#"@Extension("x.y") pub fn label(x: string) {}"#,
+        "@Extension pub fn label() {}",
+        "@Extension fn label(x: string) {}",
+        "@Extension @Extension pub fn label(x: string) {}",
+        "@Extension class Bad {}",
     ] {
         let out = run(&format!("{bad}\nfn main() {{}}"));
         assert!(!out.status.success(), "{bad}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("@extension"), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("@Extension"), "{out:?}");
     }
 }
 

@@ -14,14 +14,14 @@ fn normal(take: Cell) -> int32 {
     return take.value;
 }
 
-@test
+@Test
 fn forwarding_and_argument_order() {
     let cell = new Cell { value: 20 };
     AssertEq(forward(cell), 40);
     AssertEq(forward(new Cell { value: 21 }), 42);
 }
 
-@test
+@Test
 fn reinitialization_and_shadowing() {
     var cell = new Cell { value: 8 };
     {

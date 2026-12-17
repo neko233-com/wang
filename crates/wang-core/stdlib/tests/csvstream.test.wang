@@ -9,7 +9,7 @@ fn append_rows(result: List<string>, batch: csvstream.Batch) {
     }
 }
 
-@test
+@Test
 fn csv_every_cut_including_crlf_and_double_quotes() {
     let text = "\u{feff}id,note,\r\n01,\"中\"\"文\r\n🧾\",\r02,x,\n03,\"\",end";
     var i: int32 = 0;
@@ -32,7 +32,7 @@ fn csv_every_cut_including_crlf_and_double_quotes() {
     }
 }
 
-@test
+@Test
 fn csv_feed_one_character_at_a_time() {
     let decoder = csvstream.reader(";", 2, 20, 3);
     let symbols = "a;\"b\"\"c\"\r\n;\n\"\";".Split("");
@@ -46,7 +46,7 @@ fn csv_feed_one_character_at_a_time() {
     AssertEq(result.Join("/"), "a|b\"c/|/|");
 }
 
-@test
+@Test
 fn csv_empty_records_and_storage_are_independent() {
     AssertEq(csvstream.parse("", ",", 1, 1, 1).rows.Len(), 0);
     AssertEq(csvstream.parse("\u{feff}", ",", 1, 1, 1).rows.Len(), 0);
@@ -63,7 +63,7 @@ fn csv_empty_records_and_storage_are_independent() {
     AssertEq(d.finish().rows.Get(0).fields.Get(0), "x");
 }
 
-@test
+@Test
 fn csv_encoding_preserves_literal_data() {
     let fields: List<string> = List.New();
     fields.Push("\u{feff}0001");
@@ -84,7 +84,7 @@ fn csv_encoding_preserves_literal_data() {
     AssertEq(csvstream.encode_row([""], ","), "\"\"\r\n");
 }
 
-@test
+@Test
 fn csv_encode_rows_preserves_gameplay_fields_and_order() {
     let text = "0001,\"Village, east\",\"Report \"\"ready\"\"\r\nbring map\",\r\n0020,林地,🧾\n";
     let expected = "\"0001\",\"Village, east\",\"Report \"\"ready\"\"\r\nbring map\",\"\"\r\n\"0020\",\"林地\",\"🧾\"\r\n";
@@ -113,7 +113,7 @@ fn csv_encode_rows_preserves_gameplay_fields_and_order() {
     AssertEq(decoded.rows.Get(1).fields.Join("|"), second.fields.Join("|"));
 }
 
-@test
+@Test
 fn csv_encode_rows_distinguishes_empty_table_and_one_empty_field() {
     let empty: List<csvstream.Row> = List.New();
     AssertEq(csvstream.encode_rows(empty, ";"), "");
@@ -125,7 +125,7 @@ fn csv_encode_rows_distinguishes_empty_table_and_one_empty_field() {
     AssertEq(row.fields.Get(0), "");
 }
 
-@test
+@Test
 fn csv_encode_rows_reuses_the_single_row_non_ascii_delimiter() {
     let parsed = csvstream.parse("\"a🧾b\"🧾x\r\n中🧾\n", "🧾", 2, 20, 2);
     Assert(parsed.ok);
@@ -158,7 +158,7 @@ fn assert_clean_csv_end(batch: csvstream.Batch) {
     AssertEq(batch.rows.Len(), 0);
 }
 
-@test
+@Test
 fn csv_late_feed_does_not_replace_successful_finish() {
     let decoder = csvstream.reader(",", 2, 64, 3);
     let first = decoder.feed("0001,Scout\r\n0002,\"Village, east\"");
@@ -182,7 +182,7 @@ fn csv_late_feed_does_not_replace_successful_finish() {
     assert_clean_csv_end(empty.finish());
 }
 
-@test
+@Test
 fn csv_limits_include_syntax_but_not_outer_crlf() {
     let d = csvstream.reader(",", 2, 5, 2);
     Assert(d.feed("\u{feff}\"🧾\",a\r").ok);
@@ -199,7 +199,7 @@ fn csv_limits_include_syntax_but_not_outer_crlf() {
     failure(csvstream.parse("abc\n1234", ",", 2, 3, 2), "record_too_long", 2, 1);
 }
 
-@test
+@Test
 fn csv_bad_quotes_and_terminal_errors() {
     let d = csvstream.reader(",", 2, 50, 5);
     let batch = d.feed("x,y\n1,\"secret\" trailing\nz,w");
@@ -219,7 +219,7 @@ fn csv_bad_quotes_and_terminal_errors() {
     failure(open.finish(), "unterminated_quote", 2, 2);
 }
 
-@test
+@Test
 fn csv_chunk_budget_precedes_bom_and_line_endings() {
     let d = csvstream.reader(",", 2, 6, 1);
     let text = "\u{feff}01,\"🧾\"\r\n";
@@ -236,7 +236,7 @@ fn csv_chunk_budget_precedes_bom_and_line_endings() {
     assert_clean_csv_end(d.finish());
 }
 
-@test
+@Test
 fn csv_chunk_retry_preserves_crlf_and_quoted_field_state() {
     let d = csvstream.reader(",", 2, 16, 2);
     let first = d.feed("ok,y\r");
@@ -253,7 +253,7 @@ fn csv_chunk_retry_preserves_crlf_and_quoted_field_state() {
     assert_clean_csv_end(d.finish());
 }
 
-@test
+@Test
 fn csv_chunk_rejection_precedes_parsing_but_not_terminal_failure() {
     let d = csvstream.reader(",", 2, 10, 5);
     let chunk = "x,y\n1,a,b\n";
@@ -270,7 +270,7 @@ fn csv_chunk_rejection_precedes_parsing_but_not_terminal_failure() {
     failure(d.finish(), "too_many_columns", 2, 3);
 }
 
-@test
+@Test
 fn csv_output_budget_counts_escaping_and_multibyte_delimiters() {
     let fields: List<string> = List.New();
     fields.Push("A\"B");
@@ -296,7 +296,7 @@ fn csv_output_budget_counts_escaping_and_multibyte_delimiters() {
     assert_clean_csv_end(d.finish());
 }
 
-@test
+@Test
 fn csv_output_budget_empty_field_and_quote_only() {
     AssertEq(csvstream.encode_row_limited([""], ",", -1), "");
     AssertEq(csvstream.encode_row_limited([""], ",", 3), "");

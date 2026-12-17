@@ -34,7 +34,7 @@ fn forward(shared: Arc<int32>, ok: bool, raw: uint64, code: int32) -> Result<uin
     }
 }
 
-@test
+@Test
 fn wide_result_calls_match_and_compare_the_active_payload() {
     let zero: Result<uint64, int32> = Result.Ok(0);
     let zero_err: Result<uint64, int32> = Result.Err(0);
@@ -67,7 +67,7 @@ fn wide_result_calls_match_and_compare_the_active_payload() {
     Assert(held == zero_err);
 }
 
-@test
+@Test
 fn propagation_evaluates_once_repacks_and_cleans_on_each_edge() {
     let shared: Arc<int32> = Arc.New(9);
     let before = shared.StrongCount();

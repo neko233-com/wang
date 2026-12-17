@@ -25,7 +25,7 @@ fn nested_class_defaults_are_fresh_and_existing_aliases_survive() {
     .unwrap();
     let next = checked(
         r#"
-        class Stats { @default(12) level: int; name: string; }
+        class Stats { @Default(12) level: int; name: string; }
         class Profile { stats: Stats; }
         class Room { hp: int; profile: Profile; }
         fn make() -> Room {
@@ -64,7 +64,7 @@ fn class_rename_recycled_enums_and_invalid_defaults_reject_the_whole_candidate()
     let good = checked(source);
     vm.load(good.clone(), false).unwrap();
     let invalid = source
-        .replace("mode: Mode;", "mode: Mode; @default(128) rank: int8;")
+        .replace("mode: Mode;", "mode: Mode; @Default(128) rank: int8;")
         .replace("mode: Mode.Ready", "mode: Mode.Ready, rank: 0");
     for (bad, slot) in [
         (source.replace("Room", "Other"), "room"),

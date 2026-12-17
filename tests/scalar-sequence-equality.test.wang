@@ -13,7 +13,7 @@ fn update_and_copy(items: List<int>) -> List<int> {
     return [19, 9];
 }
 
-@test
+@Test
 fn same_shape_sequences_compare_left_then_right_once() {
     let trace: List<int> = List.New();
     Assert(measured(trace, 1, 7) == measured(trace, 2, 7));
@@ -53,7 +53,7 @@ fn same_shape_sequences_compare_left_then_right_once() {
     AssertEq(updated.Get(0), 19);
 }
 
-@test
+@Test
 fn integer_boolean_string_and_enum_elements_are_compared_as_values() {
     let highest = (-1) as uint64;
     let large: [uint64] = [highest, 1];
@@ -82,7 +82,7 @@ fn integer_boolean_string_and_enum_elements_are_compared_as_values() {
     AssertNe(words, shorter);
 }
 
-@test
+@Test
 fn floating_elements_use_ieee_equality_and_aliases_keep_identity() {
     let zero: float64 = 0.0;
     let positive: List<float64> = [zero, 1.25];

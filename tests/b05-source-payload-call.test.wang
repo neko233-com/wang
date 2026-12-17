@@ -44,7 +44,7 @@ fn exercise(emit: bool) {
     }
 }
 
-@test
+@Test
 fn third_module_named_values_cross_checked_source_calls() {
     exercise(false);
 }

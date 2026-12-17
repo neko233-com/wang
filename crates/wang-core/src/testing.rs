@@ -270,17 +270,17 @@ fn test_platform<'a>(
     name: &str,
     annotations: &'a [crate::ast::Annotation],
 ) -> Result<Option<&'a str>, String> {
-    use crate::ast::{AnnoArg, AnnoValue};
-    let mut platforms = annotations.iter().filter(|a| a.name == "platform");
+    use crate::ast::{test_annotation, AnnoArg, AnnoValue};
+    let mut platforms = annotations.iter().filter(|a| a.name == test_annotation::PLATFORM);
     let Some(platform) = platforms.next() else { return Ok(None) };
     if platforms.next().is_some() {
-        return Err(format!("test {name}: duplicate @platform"));
+        return Err(format!("test {name}: duplicate @Platform"));
     }
     match platform.args.as_slice() {
         [AnnoArg::Pos(AnnoValue::Str(os))] if matches!(os.as_str(), "windows" | "linux" | "macos") => {
             Ok(Some(os.as_str()))
         }
-        _ => Err(format!("test {name}: @platform expects one of: windows, linux, macos")),
+        _ => Err(format!("test {name}: @Platform expects one of: windows, linux, macos")),
     }
 }
 
@@ -302,7 +302,7 @@ fn discover_cases_in(
 ) -> Result<Vec<TestCase>, String> {
     let mut cases = Vec::new();
     for meta in &program.reflection.functions {
-        if !meta.annotations.iter().any(|a| matches!(a.name.as_str(), "test" | "Test"))
+        if !meta.annotations.iter().any(|a| a.name == crate::ast::test_annotation::TEST)
             || filter.is_some_and(|part| !meta.name.contains(part))
         {
             continue;
@@ -314,8 +314,8 @@ fn discover_cases_in(
             Some("platform")
         } else {
             meta.annotations.iter().find_map(|a| match a.name.as_str() {
-                "skip" | "Skip" => Some("skip"),
-                "ignore" | "Ignore" => Some("ignore"),
+                crate::ast::test_annotation::SKIP => Some("skip"),
+                crate::ast::test_annotation::IGNORE => Some("ignore"),
                 _ => None,
             })
         };
@@ -538,7 +538,7 @@ fn run_checked_file(
         if !options.quiet {
             report = match prefix {
                 Some(label) => format!("no tests in {label}\n"),
-                None => "no `@test` functions found\n".into(),
+                None => "no `@Test` functions found\n".into(),
             };
         }
         return Ok((FileStats::default(), report));

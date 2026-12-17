@@ -1,7 +1,7 @@
 import "left.wang" as left;
 import "right.wang" as right;
 
-@extension("Note")
+@Extension("Note")
 pub fn observe(_receiver:any) -> int32 { return 5; }
 
 fn main() {

@@ -1,8 +1,8 @@
 import os;
 import fs;
 
-@platform("linux")
-@test
+@Platform("linux")
+@Test
 fn exec_preserves_argv_and_reads_both_streams() {
     let root = fs.temp_dir("child cwd");
     let echo = os.exec("printf", ["<%s>", "", "a b", "中文", "$HOME"], root);
@@ -23,8 +23,8 @@ fn exec_preserves_argv_and_reads_both_streams() {
     fs.revoke("delete");
 }
 
-@platform("linux")
-@test
+@Platform("linux")
+@Test
 fn symlink_ancestor_cannot_redirect_reads() {
     let root = fs.temp_dir("posix-link");
     fs.write_text(root + "/data", "inner");

@@ -180,7 +180,7 @@ foreach ($group in $groups.Keys) {
         if ($group.StartsWith('schedule/')) { 'import cron;' }
         for ($i = 0; $i -lt $bodies.Count; $i++) {
             $id = if ($bodies.Count -eq 1024) { '{0:D2}_{1:D2}' -f ($i -shr 5), ($i % 32) } else { $i.ToString('D3') }
-            "@test fn ${name}_$id() { $($bodies[$i]) }"
+            "@Test fn ${name}_$id() { $($bodies[$i]) }"
         }
     )
     $text = ($lines -join [char]10) + [char]10

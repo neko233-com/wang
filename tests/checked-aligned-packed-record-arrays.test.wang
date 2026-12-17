@@ -59,7 +59,7 @@ fn outer(index: int) -> Header {
     return result;
 }
 
-@test
+@Test
 fn aligned_packed_word_order_and_warm_frames() {
     trace = 0;
     let result = outer(0);

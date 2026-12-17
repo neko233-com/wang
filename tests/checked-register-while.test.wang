@@ -68,7 +68,7 @@ fn early(n: int) -> int {
     return -1;
 }
 
-@test
+@Test
 fn checked_while_uses_fresh_guards_and_lexical_latches() {
     trace = 0;
     AssertEq(sweep(5), 23);

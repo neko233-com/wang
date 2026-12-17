@@ -1,4 +1,4 @@
-@test
+@Test
 fn literal_only_arrays_use_a_single_numeric_representation() {
     let floating = [1, 2, 2.5, -4];
     AssertEq(ToString(floating[0]), "1.0");
@@ -9,7 +9,7 @@ fn literal_only_arrays_use_a_single_numeric_representation() {
     AssertEq(wide[1], 2147483648);
 }
 
-@test
+@Test
 fn inferred_narrow_types_coerce_early_literals_and_signed_values() {
     let narrow: float32 = 0.5;
     let floating = [16777217, narrow, -16777217];
@@ -26,7 +26,7 @@ fn inferred_narrow_types_coerce_early_literals_and_signed_values() {
     AssertEq(unsigned[1], 7);
 }
 
-@test
+@Test
 fn explicit_context_and_list_identity_are_unchanged() {
     let values: [float32] = [16777217, 0.5];
     let items: List<int> = [7, 9];

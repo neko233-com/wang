@@ -13,7 +13,7 @@ fn once(tag: int, value: float32) -> float32 {
     return value;
 }
 
-@test
+@Test
 fn ordinary_generic_predicates_are_checked_with_real_operand_types() {
     trace = 0;
     let n32: float32 = -0.0;

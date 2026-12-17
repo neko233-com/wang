@@ -34,7 +34,7 @@ fn read_boolean(window: memview) -> int32 {
     };
 }
 
-@test
+@Test
 fn scoped_match_preserves_subwindow_and_pure_scalar_paths() {
     bound_order = 0;
     let owner = b"qDA!z";

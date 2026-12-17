@@ -17,7 +17,7 @@ fn pack_scalar(x: float32) -> Sample {
     return new Sample { id: 0, x: x, count: 1, scale: 3 };
 }
 
-@test
+@Test
 fn integer_literal_converts_numerically_before_record_packing() {
     let p = pack_scalar(2);
     AssertEq(p.x, 2.0);
@@ -44,7 +44,7 @@ fn increment_counter(value: MutableCounter) {
     value.count += 1;
 }
 
-@test
+@Test
 fn record_assignments_and_calls_copy_fields() {
     let original = new Sample { count: 7, scale: 2.5, id: -2147483648, x: 16777217.0 };
     var copy = original;
@@ -59,7 +59,7 @@ fn record_assignments_and_calls_copy_fields() {
     AssertEq(increment_sample(copy).count, 9);
 }
 
-@test
+@Test
 fn class_parameters_still_share_their_object() {
     let counter = new MutableCounter { count: 7 };
     increment_counter(counter);

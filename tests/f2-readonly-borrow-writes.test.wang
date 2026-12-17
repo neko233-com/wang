@@ -15,7 +15,7 @@ fn read_only_copy(c: Cell, data: bytes) -> int32 {
     return local.value + payload;
 }
 
-@test
+@Test
 fn independently_owned_storage_stays_mutable() {
     let original = new Cell { value: 9 };
     let data = b"ab";

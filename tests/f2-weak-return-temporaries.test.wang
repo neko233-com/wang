@@ -58,7 +58,7 @@ fn observe_downgrades() -> Weak<int64> {
     return second;
 }
 
-@test
+@Test
 fn a_weak_result_does_not_keep_its_owner_alive() {
     let expired = observe_downgrades();
     verify_dead(expired);

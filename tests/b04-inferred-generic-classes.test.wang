@@ -6,7 +6,7 @@ class Holder<T> {
     }
 }
 
-@test
+@Test
 fn constructor_infers_actual_field_and_getter_types() {
     let number = new Holder { value: 1.25 };
     let boolean = new Holder { value: false };

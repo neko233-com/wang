@@ -384,7 +384,7 @@ fn source_report_checks_input_and_counts_file_types() {
         include_str!("../../../scripts/wang-source-report.script.wang"),
     );
     s.put("src/a.wang", "fn a() {}");
-    s.put("src/tests/a.test.wang", "@test fn t() {}");
+    s.put("src/tests/a.test.wang", "@Test fn t() {}");
     s.put("src/a.script.wang", "42");
     s.put("src/not.wang.txt", "unrelated");
     s.script(&["report.script.wang"], "", 2);

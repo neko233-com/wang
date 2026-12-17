@@ -33,7 +33,7 @@ fn projected_once(value: Packet) -> Packet {
     return value;
 }
 
-@test
+@Test
 fn fixed_fields_stay_contiguous_and_copy_by_value() {
     trace = 0;
     let original = make_row();

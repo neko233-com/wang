@@ -18,7 +18,7 @@ fn identity<T>(value: T) -> T {
     return value;
 }
 
-@test
+@Test
 fn specializes_real_scalar_results_without_context() {
     AssertEq(pass(1.25), 1.25);
     AssertEq(pass(true), true);
@@ -36,7 +36,7 @@ fn specializes_real_scalar_results_without_context() {
     AssertEq(identity("neko"), "neko");
 }
 
-@test
+@Test
 fn same_short_template_name_keeps_a_distinct_body_per_module() {
     AssertEq(left.Pick(true, 1.25, 2.5), 1.25);
     AssertEq(right.Pick(true, 1.25, 2.5), 2.5);

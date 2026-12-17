@@ -11,7 +11,7 @@ fn exact_case(encoded: string, expected: string, limit: int32) {
     AssertEq(framed.Slice(2, 2 + body.Len()), body);
 }
 
-@test
+@Test
 fn decode_bounded_zlib_stored_fixed_dynamic_and_empty() {
     exact_case("7801010500faff004100ff4203490183", "004100ff42", 5);
     exact_case("7801030000000001", "", 0);
@@ -27,7 +27,7 @@ fn decode_bounded_zlib_stored_fixed_dynamic_and_empty() {
     while (i < 259) { AssertEq(out.data[i], 65); i += 1; }
 }
 
-@test
+@Test
 fn decode_bounded_zlib_multiblock_max_distance_and_window_ceiling() {
     // Nonfinal stored block of 32 KiB, then a fixed block copying exactly
     // 258 bytes from the oldest permitted history. The wire tail and
@@ -62,7 +62,7 @@ fn refused_case(encoded: string, code: string) {
     AssertEq(out.data.Len(), 0);
 }
 
-@test
+@Test
 fn decode_bounded_zlib_refuses_invalid_codes_integrity_and_budgets() {
     refused_case("78017304420000000001", "invalid_distance");
     refused_case("78011b030000000001", "reserved_length_code");

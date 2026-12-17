@@ -20,7 +20,7 @@ fn packet(choice: bool) -> F2InitPacket {
     };
 }
 
-@test
+@Test
 fn globals_retain_valid_defaults_and_accept_explicit_views() {
     AssertEq(count, 0);
     AssertEq(valid, false);
@@ -31,7 +31,7 @@ fn globals_retain_valid_defaults_and_accept_explicit_views() {
     AssertEq(mode, F2Mode.Pending);
 }
 
-@test
+@Test
 fn all_complete_constructor_paths_can_be_read() {
     let selected = packet(true);
     var other = packet(false);

@@ -1,6 +1,6 @@
 import "../src/windows_manifest.wang" as files;
 
-@test
+@Test
 fn valid_utf8_preserves_a_discovered_identity() {
     let raw = Crypto.HexDecodeBytes("7b2266696c65223a22e6b58be8af952e77616e67227d");
     let result = files.decode_utf8(raw);
@@ -14,7 +14,7 @@ fn valid_utf8_preserves_a_discovered_identity() {
     AssertEq(Crypto.HexEncode(Bytes.FromString(label)), "efbfbd2e77616e67");
 }
 
-@test
+@Test
 fn malformed_utf8_is_refused_before_json_or_substitution() {
     // Invalid continuation in a quoted value, then a truncated final scalar.
     let invalid = files.decode_utf8(Crypto.HexDecodeBytes("7b2266696c65223a22c328227d"));

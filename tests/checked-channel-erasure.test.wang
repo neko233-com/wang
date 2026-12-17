@@ -11,7 +11,7 @@ fn same_type(input: Channel<Signal>) -> Channel<Signal> {
     return input;
 }
 
-@test
+@Test
 fn typed_channels_keep_identity_across_aliases_and_one_way_erasure() {
     let source: Channel<Signal> = Channel.Create(2);
     let alias = same_type(source);

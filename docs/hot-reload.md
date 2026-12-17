@@ -114,14 +114,14 @@ Rust 宿主若从 `Vm::globals()` 保留了可变容器或普通 class 的引用
 | v1 → v2 变更 | 迁移行为 |
 |---|---|
 | 保留同名兼容字段 | 旧值递归迁移，跳过 v2 初始化表达式 |
-| 新增字段 | 取类型零值；字段带 `@default(<literal>)` 时取注解值 |
+| 新增字段 | 取类型零值；字段带 `@Default(<literal>)` 时取注解值 |
 | 删除字段 | 丢弃；stderr 打印 `` [wang] hot-swap: dropped field <name> `` |
 | 字段类型不兼容 | 拒绝换装 + 回滚，诊断命名字段与 expected/found 类型 |
 | 类被删除/重命名 | 拒绝换装 + 回滚 |
 
-新增的 class 字段按声明递归构造。例如旧 `Room` 新增 `stats: Stats;`，而 `Stats` 声明 `@default(3) level: int; name: string;`，则迁移后 `room.stats.level` 为 3、名字为空串。不同房间各有独立的新实例，不执行新 hot 初始式。缺少隐式零值（例如枚举）、越界注解、循环依赖、嵌套超过 32 层或单次新增超过 65,536 个字段均拒绝。紧凑值 `struct` 不是可迁移的 class 引用。
+新增的 class 字段按声明递归构造。例如旧 `Room` 新增 `stats: Stats;`，而 `Stats` 声明 `@Default(3) level: int; name: string;`，则迁移后 `room.stats.level` 为 3、名字为空串。不同房间各有独立的新实例，不执行新 hot 初始式。缺少隐式零值（例如枚举）、越界注解、循环依赖、嵌套超过 32 层或单次新增超过 65,536 个字段均拒绝。紧凑值 `struct` 不是可迁移的 class 引用。
 
-**新增枚举字段需显式指定成员。** 例如新增状态字段时，在未标记的 class 内写 `@default(member = "Ready") phase: Phase;`，其中 `enum Phase { Idle = 0, Ready = 7 }`。旧实例换入后得到 `Phase.Ready`（7），不是 0，也不执行新 hot 初始式。新建嵌套 class 的字段同样适用。注解语法也接受 `member = Ready`，名称区分大小写，仅查找该字段确切类型所属的普通枚举。
+**新增枚举字段需显式指定成员。** 例如新增状态字段时，在未标记的 class 内写 `@Default(member = "Ready") phase: Phase;`，其中 `enum Phase { Idle = 0, Ready = 7 }`。旧实例换入后得到 `Phase.Ready`（7），不是 0，也不执行新 hot 初始式。新建嵌套 class 的字段同样适用。注解语法也接受 `member = Ready`，名称区分大小写，仅查找该字段确切类型所属的普通枚举。
 
 - 在迁移实际需要构造新字段时检查。无默认、错误成员、重复默认、数字、位置字符串或 `value = "Ready"` 都不是枚举默认值；拒绝候选时诊断指出字段路径，旧程序仍可用。冷初始化仍需要普通的合法构造表达式。
 - 已有字段永远保留兼容的当前成员，不重新套用默认值。即使新默认有效，也不能替代被删除、改名或重编码的旧成员。此规则不支持带载荷枚举，不改变 `@WangSchema` 或 `@WangRecord` 的类型范围。
@@ -132,13 +132,13 @@ List/Array/Set/Queue 元素及 Map 键值递归迁移；枚举要同时保留类
 
 回归：`cargo test -p wang-core --test hot_transactions`。在同一 VM 中交替成功换装 1,000 次，每次分别注入字段冲突和污染候选队列后初始化失败，并调用仍在服务的上一份已提交代码。该测试不替代并发在途任务、签名校验、设备端或 72 小时长稳。
 
-示例（`examples/hotpatch/`）：v1 `Room { hp: int; owner: string }` → v2 `Room { hp: int; @default(3) level: int }`。端到端实测换装后 v2 行：
+当前示例（`examples/hotpatch/`）：v1 `Room { hp: int; owner: string }` → v2 `Room { hp: int; @Default(3) level: int }`。此前用旧拼写 `@default` 端到端实测换装后的 v2 行：
 
 ```text
 v2 c=4 hp=120 level=3 label=v2-room extra=7
 ```
 
-`hp=120` 由 v1 旧值累加而来，`level=3` 取 `@default(3)`，`owner` 已丢弃；stderr：
+`hp=120` 由 v1 旧值累加而来，`level=3` 取当时的 `@default(3)`，`owner` 已丢弃；stderr：
 
 ```text
 [wang] hot-swap: dropped field owner
@@ -173,7 +173,7 @@ class Room {
 @WangReservedField(id = 2)
 class Room {
     @WangField(id = 3)
-    @default(3)
+    @Default(3)
     level: int;
     @WangField(id = 1)
     health: int;

@@ -19,7 +19,7 @@ fn first(window: memview) -> int32 {
     return window[0];
 }
 
-@test
+@Test
 fn write_window_is_exclusive_for_a_single_range() {
     order = 0;
     let owner = b"ABCDE";
@@ -38,7 +38,7 @@ fn write_window_is_exclusive_for_a_single_range() {
     AssertEq(snapshot[0], 67);
 }
 
-@test
+@Test
 fn write_window_does_not_retarget_an_older_raw_alias() {
     var owner = Bytes.New(2);
     let old = owner.View();

@@ -88,7 +88,7 @@ fn bad_native_float_window_stops_the_case_and_preserves_the_next_case() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     let fixture = r#"
-@test
+@Test
 fn bad_store() {
     let data = Bytes.New(17);
     for i in 0..17 {
@@ -107,7 +107,7 @@ fn bad_store() {
         Io.Println("partial write detected");
     }
 }
-@test
+@Test
 fn next_case() {
     Io.Println("SIMD case recovered");
 }

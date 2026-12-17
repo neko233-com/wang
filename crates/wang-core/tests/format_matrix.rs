@@ -59,8 +59,8 @@ macro_rules! layouts {
             #[test]
             fn test_entry() {
                 golden("case.test.wang",
-                    &format!("@test\nfn test_case() {{\n  {LINE}\nAssert(true);\n}}\n"),
-                    &format!("@test\nfn test_case() {{\n    {LINE}\n    Assert(true);\n}}\n"));
+                    &format!("@Test\nfn test_case() {{\n  {LINE}\nAssert(true);\n}}\n"),
+                    &format!("@Test\nfn test_case() {{\n    {LINE}\n    Assert(true);\n}}\n"));
             }
             #[test]
             fn script_top_level() {

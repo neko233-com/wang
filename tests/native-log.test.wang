@@ -23,7 +23,7 @@ fn main() {
     log_sample("console", "");
 }
 
-@test
+@Test
 fn pinned_clock_and_both_layouts_are_exact() {
     let dir = fs.temp_dir("native-log");
     let path = dir + "/app.log";
@@ -38,8 +38,8 @@ fn pinned_clock_and_both_layouts_are_exact() {
     fs.revoke("delete");
 }
 
-@platform("linux")
-@test
+@Platform("linux")
+@Test
 fn utf8_log_path_rotates_by_bytes_without_splitting_records() {
     let dir = fs.temp_dir("native-log-bytes");
     let path = dir + "/日志/服务.log";
@@ -64,7 +64,7 @@ fn disable_logging() -> int64 {
     return 1;
 }
 
-@test
+@Test
 fn evaluate_arguments_before_filter_but_skip_placeholder_check() {
     Log.SetLevel("warning");
     AssertEq(Log.Level(), "WARN");
@@ -73,7 +73,7 @@ fn evaluate_arguments_before_filter_but_skip_placeholder_check() {
     Log.Error("unused placeholder \{}");
 }
 
-@test
+@Test
 fn long_utf8_message_and_borrowed_arguments_survive() {
     let dir = fs.temp_dir("native-log-long");
     let path = dir + "/nested/app.log";

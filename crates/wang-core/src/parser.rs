@@ -346,6 +346,14 @@ impl Parser {
                 name.push_str(&part);
                 name_span = name_span.join(part_span);
             }
+            let replacement = if name == "extension" {
+                Some(EXTENSION_ANNOTATION)
+            } else {
+                test_annotation::replacement_for_retired(&name)
+            };
+            if let Some(replacement) = replacement {
+                self.error(name_span, format!("annotation `@{name}` was renamed to `@{replacement}`"));
+            }
             let mut args = Vec::new();
             if self.eat(&TokenKind::LParen).is_some() {
                 while !self.at(&TokenKind::RParen) && !self.at_eof() {
@@ -376,7 +384,6 @@ impl Parser {
             }
             let span = start.join(self.prev_span());
             annotations.push(Annotation { name, args, span });
-            let _ = name_span;
         }
         annotations
     }
@@ -625,6 +632,17 @@ impl Parser {
                 methods.push(method);
                 self.eat(&TokenKind::Semi);
                 continue;
+            }
+            // A hot migration default belongs to a reference-class field.
+            // Do not reinterpret metadata on classes, methods or value fields.
+            if !is_value {
+                for annotation in &member_annotations {
+                    if annotation.name == "default" {
+                        self.error(annotation.span, format!(
+                            "class field annotation `@default` was renamed to `@{HOT_FIELD_DEFAULT_ANNOTATION}`",
+                        ));
+                    }
+                }
             }
             if member_pub {
                 self.error(

@@ -1,7 +1,7 @@
 import fs;
 import os;
 
-@test
+@Test
 fn native_fs_presence_tracks_directory_and_file() {
     let root = fs.temp_dir("native-fs");
     let file = root + "/two words.txt";
@@ -18,7 +18,7 @@ fn native_fs_presence_tracks_directory_and_file() {
     fs.revoke("delete");
 }
 
-@test
+@Test
 fn native_exec_arguments_cwd_and_two_streams() {
     if (os.platform() == "macos" || os.platform() == "linux") {
         let literal: List<string> = List.New();
@@ -58,7 +58,7 @@ fn native_exec_arguments_cwd_and_two_streams() {
     Assert(!Fs.Exists(root));
 }
 
-@test
+@Test
 fn native_exec_missing_program_is_not_success() {
     let args: List<string> = List.New();
     let result = os.exec("wang-absent-native-fs-command-7fd964.exe", args, "");

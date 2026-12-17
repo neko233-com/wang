@@ -29,7 +29,7 @@ fn init_f32(trace: List<int>, marker: int) -> float32 {
     return 3.5;
 }
 
-@test
+@Test
 fn reordered_class_keeps_declaration_order_and_field_values() {
     let trace: List<int> = List.New();
     let sample = new ConstructorClass {
@@ -51,7 +51,7 @@ fn reordered_class_keeps_declaration_order_and_field_values() {
     Io.Println(trace.Get(2));
 }
 
-@test
+@Test
 fn reordered_value_constructor_keeps_slot_order_and_copy_semantics() {
     let trace: List<int> = List.New();
     let p = new ConstructorValue { y: init_f32(trace, 2), x: init_count(trace, 1, 6) };

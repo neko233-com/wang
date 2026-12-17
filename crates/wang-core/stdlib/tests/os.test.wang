@@ -1,12 +1,12 @@
 import os;
 import fs;
 
-@test
+@Test
 fn env_missing_returns_empty() {
     AssertEq(os.env("WANG_NO_SUCH_VAR_XYZ"), "");
 }
 
-@test
+@Test
 fn env_all_is_string_pairs_array() {
     let pairs = os.env_all();
     AssertEq(Json.Type(pairs), "array");
@@ -24,7 +24,7 @@ fn env_all_is_string_pairs_array() {
     }
 }
 
-@test
+@Test
 fn args_is_string_list() {
     // `wang test --native` runs without forwarded script arguments, so the
     // count must not be asserted; only that os.args() returns a List whose
@@ -40,12 +40,12 @@ fn args_is_string_list() {
     }
 }
 
-@test
+@Test
 fn cwd_is_nonempty() {
     Assert(os.cwd().Len() > 0);
 }
 
-@test
+@Test
 fn clocks_are_monotonic_and_positive() {
     Assert(os.now_ms() >= 0);
     let a = os.monotonic_ms();
@@ -53,13 +53,13 @@ fn clocks_are_monotonic_and_positive() {
     Assert(b >= a);
 }
 
-@test
+@Test
 fn platform_is_known() {
     let p = os.platform();
     Assert(p == "windows" || p == "linux" || p == "macos");
 }
 
-@test
+@Test
 fn locale_uses_first_present_variable() {
     let pairs = os.env_all();
     let keys = ["LC_ALL", "LC_MESSAGES", "LANG"];
@@ -77,7 +77,7 @@ fn locale_uses_first_present_variable() {
     AssertEq(os.locale(), "C");
 }
 
-@test
+@Test
 fn set_cwd_roundtrips_inside_sandbox() {
     let before = os.cwd();
     let dir = fs.temp_dir("os-cwd");
@@ -87,13 +87,13 @@ fn set_cwd_roundtrips_inside_sandbox() {
     AssertEq(os.cwd(), before);
 }
 
-@test
+@Test
 fn stdio_write_does_not_panic() {
     os.stdio_write("stdout", "");
     os.stdio_write("stderr", "");
 }
 
-@test
+@Test
 fn args_are_fresh_snapshots() {
     let args = os.args();
     let n = args.Len();
@@ -102,14 +102,14 @@ fn args_are_fresh_snapshots() {
     AssertEq(os.args().Len(), n);
 }
 
-@test
+@Test
 fn cwd_matches_normalized_dot() {
     let current = os.cwd();
     Assert(fs.is_absolute(current));
     AssertEq(fs.normalize("."), fs.normalize(current));
 }
 
-@test
+@Test
 fn monotonic_clock_never_rewinds_in_a_burst() {
     var previous = os.monotonic_ms();
     var i = 0;

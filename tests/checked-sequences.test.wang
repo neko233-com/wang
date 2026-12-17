@@ -8,7 +8,7 @@ fn sequence_index(trace: List<int>, index: int) -> int {
     return index;
 }
 
-@test
+@Test
 fn literal_and_new_sequence_labels_follow_checked_concrete_kind() {
     let array: [int] = [1, 2];
     let values: List<int> = [1, 2];
@@ -22,7 +22,7 @@ fn literal_and_new_sequence_labels_follow_checked_concrete_kind() {
     AssertEq(array[0], 1);
 }
 
-@test
+@Test
 fn typed_sequence_load_evaluates_receiver_and_index_once() {
     let trace: List<int> = List.New();
     let items: List<int> = [7, 9];

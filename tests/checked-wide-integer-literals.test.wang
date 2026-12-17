@@ -19,7 +19,7 @@ fn choose(value: uint64) -> int {
     };
 }
 
-@test
+@Test
 fn full_unsigned_magnitudes_keep_their_checked_bits() {
     let hex: uint64 = 0xffff_ffff_ffff_ffff;
     let start: uint64 = 0b1000000000000000000000000000000000000000000000000000000000000000;
@@ -49,7 +49,7 @@ fn full_unsigned_magnitudes_keep_their_checked_bits() {
     AssertEq(steps, 2);
 }
 
-@test
+@Test
 fn exact_signed_minimum_keeps_ordinary_int64_semantics() {
     let lowest: int64 = -9223372036854775808;
     let hexadecimal: int64 = -0x8000_0000_0000_0000;

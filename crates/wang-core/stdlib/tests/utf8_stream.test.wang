@@ -15,7 +15,7 @@ fn refused(result: utf8.Decoded, code: string, at: int64) {
     AssertEq(result.text, "");
 }
 
-@test
+@Test
 fn all_byte_cuts_preserve_bom_nul_and_scalar_boundaries() {
     let hex = "efbbbf007fc280dfbfe0a080ed9fbfee8080efbfbff0908080f48fbfbf65cc81efbbbf";
     let data = Crypto.HexDecodeBytes("ff" + hex + "ff");
@@ -33,7 +33,7 @@ fn all_byte_cuts_preserve_bom_nul_and_scalar_boundaries() {
     AssertEq(Crypto.HexEncode(data), "ff" + hex + "ff");
 }
 
-@test
+@Test
 fn pending_bytes_are_owned_and_not_charged_twice() {
     let d = utf8.decoder();
     let buf = Crypto.HexDecodeBytes("ff41f09f8dff");
@@ -45,7 +45,7 @@ fn pending_bytes_are_owned_and_not_charged_twice() {
     AssertEq(accepted(d.finish()), "");
 }
 
-@test
+@Test
 fn refused_windows_and_budget_preserve_an_unfinished_scalar() {
     let data = Crypto.HexDecodeBytes("f09f8db541e88cb6");
     let d = utf8.decoder();
@@ -62,7 +62,7 @@ fn refused_windows_and_budget_preserve_an_unfinished_scalar() {
     AssertEq(accepted(d.finish()), "");
 }
 
-@test
+@Test
 fn malformed_call_returns_no_prefix_and_the_first_logical_offset_sticks() {
     let d = utf8.decoder();
     AssertEq(accepted(d.feed_window(Crypto.HexDecodeBytes("ff41e8ff"), 1, 2, 2)), "A");
@@ -83,7 +83,7 @@ fn invalid_pair(first: string, second: string) {
     refused(d.finish(), "invalid_utf8", 2);
 }
 
-@test
+@Test
 fn split_continuations_obey_utf8_ranges() {
     invalid_pair("", "80");
     invalid_pair("", "c080");
@@ -97,7 +97,7 @@ fn split_continuations_obey_utf8_ranges() {
     refused(d.finish(), "invalid_utf8", 0);
 }
 
-@test
+@Test
 fn finishing_an_incomplete_scalar_reports_its_lead() {
     let data = Crypto.HexDecodeBytes("ff61f09f8db5ff");
     var n: int32 = 1;
@@ -112,7 +112,7 @@ fn finishing_an_incomplete_scalar_reports_its_lead() {
     }
 }
 
-@test
+@Test
 fn empty_success_is_distinct_from_a_closed_or_rejected_stream() {
     let d = utf8.decoder();
     AssertEq(accepted(d.feed_window(b"", 0, 0, 0)), "");
@@ -132,7 +132,7 @@ fn collect(rows: List<string>, batch: csvstream.Batch) {
     }
 }
 
-@test
+@Test
 fn bytewise_game_csv_keeps_quotes_crlf_and_multibyte_fields() {
     let data = "\u{feff}0001,\"Village, east\",\"Report \"\"ready\"\"\r\nbring map\",\r\n0020,林地,🧾\n".AsBytes();
     let d = utf8.decoder();

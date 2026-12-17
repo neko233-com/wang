@@ -29,7 +29,7 @@ fn observed(value: Option<int64>) -> int64 {
     };
 }
 
-@test
+@Test
 fn complete_rows_and_absent_lookups_are_distinct() {
     AssertEq(observed(lookup(1, 0)), -1);
     AssertEq(observed(lookup(1, 2)), 0);
@@ -42,7 +42,7 @@ fn increment(value: int64) -> int64 {
     return value + 1;
 }
 
-@test
+@Test
 fn callbacks_and_owners_receive_real_values() {
     let items: List<int64> = List.New();
     items.Push(3);
@@ -69,7 +69,7 @@ fn retain_value(input: any) -> any {
     return input;
 }
 
-@test
+@Test
 fn statements_and_dynamic_arguments_remain_valid() {
     calls = 0;
     note();

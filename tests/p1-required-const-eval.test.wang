@@ -27,7 +27,7 @@ fn folded_bool() -> bool {
 
 var initialized: uint32 = wrapped_unsigned();
 
-@test
+@Test
 fn required_scalar_returns_match_vm_and_native() {
     AssertEq(wrapped_signed(), -2147483648);
     AssertEq(wrapped_unsigned(), 0);

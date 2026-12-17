@@ -36,7 +36,7 @@ fn mixed_bool(value: Result<bool, uint16>) -> int32 {
     };
 }
 
-@test
+@Test
 fn option_signed_domains_and_unsigned_zero_keep_their_types() {
     let none: Option<uint32> = Option.None();
     let zero: Option<uint32> = Option.Some(0);
@@ -59,7 +59,7 @@ fn option_signed_domains_and_unsigned_zero_keep_their_types() {
     }, -32768);
 }
 
-@test
+@Test
 fn each_result_arm_uses_its_own_checked_scalar_type() {
     AssertEq(mixed(dual(true)), -128);
     AssertEq(mixed(dual(false)), 4294967295);

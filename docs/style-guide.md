@@ -17,14 +17,16 @@
 | 类型（class / struct） | `PascalCase` | `Player`、`Vec2`、`InventorySlot` |
 | 函数 / 方法 / 字段 / 局部变量 | `snake_case` | `heal`、`player_name`、`current_hp` |
 | 全局常量 | `UPPER_SNAKE_CASE` | `MAX_LEVEL`、`DEFAULT_SPEED` |
-| 注解名 | `snake_case`，可含点分层 | `component`、`system`、`replicated`、`json.name` |
-| 导入别名 | `snake_case`，与文件 stem 一致 | `import "utils.wang" as utils;` |
+| 注解名 | `PascalCase`；点分名称的每段同样命名 | `@Test`、`@Equals`、自定义 `@App.JsonName` |
+| 新业务源码文件 | 推荐 `PascalCase` 文件名，保留工具规定的后缀 | `DemoController.wang`、`DemoController.test.wang` |
+| 导入别名 | `snake_case`，不必与文件名相同 | `import "DemoController.wang" as demo_controller;` |
 
 补充：
 
 - 布尔变量 / 字段用 `is_` / `has_` / `can_` 前缀：`is_alive`、`has_armor`。
 - 集合命名用复数：`tags`、`skills`；队列 / 列表保持类型语义一致。
-- 注解参数键名用 `snake_case`：`phase = "update"`、`order = 10`、`rate = 20`。
+- 注解按精确大小写引用，不做大小写折叠。参数键仍用 `snake_case`，既定选项值不改（如 `type = json`）。这是命名约定；内建行为以各实际入口为准。
+- 保留工具固定名称（如 `wang.toml`、`wang.project.toml`、`wang.lock`）及清单、锁或工具已指定的入口路径。不批量改名，也不做仅大小写变更。
 
 ## 3. 统一用 `class`
 
@@ -46,7 +48,7 @@ fn Len(v: Vec2) -> float64 {
 带行为与注解的类：
 
 ```wang
-@component(priority = 10)
+@Component(priority = 10)
 class Player {
     name: string;
     hp: int;
@@ -97,27 +99,29 @@ Wang 注解是编译期保留进工程元数据、可被 `reflect.*` 查询的�
 | 表达力 | 支持命名参数与位置参数，值为 int / float / string / bool 字面量 | 单个字符串，约定 `key:"value"`，需自行解析 |
 | 可反射 | 编译期登记进元数据，运行期 `Reflect.Has` / `Reflect.Get` 查询 | 运行期 `reflect.StructTag.Get` 解析字符串 |
 | 可挂载位置 | class / struct、字段、函数、全局变量 | 以字段为主 |
-| 可嵌套 / 叠加 | 同一目标可叠加多个注解；注解名可分层（`json.name`） | 标签内多键值挤在一个字符串里 |
+| 可嵌套 / 叠加 | 同一目标可叠加多个注解；注解名可分层（如自定义 `@App.JsonName`） | 标签内多键值挤在一个字符串里 |
 | 编译期检查 | 检查器登记注解元数据，可在编译期按目标查询 | 标签对编译器透明，拼写错误要到运行期暴露 |
 
 ### 4.1 游戏场景实例
 
+下面的标签由业务自己定义，仅作命名示例。
+
 ```wang
 // 实体组件：标记一个可被场景管理的节点
-@component
+@Component
 class Transform {
     x: float64;
     y: float64;
 }
 
 // 系统：声明更新阶段与排序顺序
-@system(phase = "update", order = 10)
+@System(phase = "update", order = 10)
 fn update_movement(dt: float64) {
 }
 
 // 字段：按固定频率做网络同步
 class Enemy {
-    @replicated(rate = 20)
+    @Replicated(rate = 20)
     hp: int;
 }
 ```
@@ -125,8 +129,8 @@ class Enemy {
 读取方式：
 
 ```wang
-Io.Println(Reflect.Has("Player", "component"));
-Io.Println(Reflect.Get("Player", "component", "priority"));
+Io.Println(Reflect.Has("Player", "Component"));
+Io.Println(Reflect.Get("Player", "Component", "priority"));
 ```
 
 ## 5. 格式规范
@@ -144,7 +148,7 @@ Io.Println(Reflect.Get("Player", "component", "priority"));
 - 语句必须以 `;` 结尾：表达式语句、`let` / `var` / `return` / `import` 都不例外（见语言参考 §2.6）。
 
 ```wang
-import "helper.wang" as helper;
+import "Helper.wang" as helper;
 import mylib;
 
 fn main() {
@@ -157,12 +161,12 @@ fn main() {
 
 ```wang
 // 推荐
-@system(phase = "update", order = 10)
+@System(phase = "update", order = 10)
 fn tick() {
 }
 
 // 不推荐：注解和目标之间被空白断开
-@system(phase = "update", order = 10)
+@System(phase = "update", order = 10)
 
 fn tick() {
 }

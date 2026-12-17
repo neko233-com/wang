@@ -1,8 +1,8 @@
-// Hot-swap fixture v2: `owner` dropped, `level` added with @default(3),
+// Hot-swap fixture v2: `owner` dropped, `level` added with @Default(3),
 // `describe` reimplemented, `extra` added. `hp` and `counter` carry over.
 class Room {
     hp: int;
-    @default(3)
+    @Default(3)
     level: int;
 }
 

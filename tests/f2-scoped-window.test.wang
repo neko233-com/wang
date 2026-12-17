@@ -22,7 +22,7 @@ fn head(window: memview) -> int32 {
     return window[0];
 }
 
-@test
+@Test
 fn scope_reads_original_payload_in_order_and_allows_empty_tail() {
     order = 0;
     let owner = b"ABCD";
@@ -34,7 +34,7 @@ fn scope_reads_original_payload_in_order_and_allows_empty_tail() {
     AssertEq(owner.Get(2), 67);
 }
 
-@test
+@Test
 fn fresh_rebinding_and_non_window_raw_views_are_separate() {
     var owner = Bytes.New(2);
     owner[0] = 41;

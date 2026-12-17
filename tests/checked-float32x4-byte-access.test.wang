@@ -13,7 +13,7 @@ fn vector_arg(value: float32x4, trace: List<int>, tag: int) -> float32x4 {
     return value;
 }
 
-@test
+@Test
 fn unaligned_float_memory_keeps_all_lane_bits() {
     let source = Bytes.New(17);
     let dest = Bytes.New(20);

@@ -1,6 +1,6 @@
 import checksum;
 
-@test
+@Test
 fn known_answers() {
     let empty = Bytes.New(0);
     AssertEq(checksum.crc32(empty), 0);
@@ -40,13 +40,13 @@ fn all_crc_cuts(left: checksum.Crc32, right: checksum.Crc32, expected: int64) {
     AssertEq(left.combine(1, 0), -1);
 }
 
-@test
+@Test
 fn crc_combine_and_windows() {
     all_crc_cuts(checksum.new_crc32(), checksum.new_crc32(), 3421780262);
     all_crc_cuts(checksum.new_crc32c(), checksum.new_crc32c(), 3808858755);
 }
 
-@test
+@Test
 fn adler_combine_and_windows() {
     let data = b"x123456789y";
     let left = checksum.new_adler32();
@@ -77,7 +77,7 @@ fn adler_combine_and_windows() {
     AssertEq(left.combine(1, huge * 100000000000000), left.sum());
 }
 
-@test
+@Test
 fn repeated_high_bytes_and_nul() {
     let data = Bytes.New(257);
     let left = checksum.new_adler32();
@@ -119,13 +119,13 @@ fn all_octets(state: checksum.Crc32, prefix: int64, suffix: int64, whole: int64,
     AssertEq(state.sum(), reverse);
 }
 
-@test
+@Test
 fn crc_uses_all_octets_and_tracks_split_state() {
     all_octets(checksum.new_crc32(), 3737420202, 1462566279, 688229491, 3661340938);
     all_octets(checksum.new_crc32c(), 1815198988, 759087493, 2621708363, 728818567);
 }
 
-@test
+@Test
 fn crc_combines_maximum_length_without_materializing_suffix() {
     let ieee = checksum.new_crc32();
     let castagnoli = checksum.new_crc32c();

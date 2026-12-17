@@ -18,7 +18,7 @@ fn validate_imports() {
     Assert(also.Legacy.Active != one.Legacy.Inactive);
 }
 
-@test
+@Test
 fn quoted_named_enum_imports_share_identity() {
     validate_imports();
 }

@@ -3,7 +3,7 @@
 // double free, missing DLL export) are exercised by standalone probes under
 // `build/` because the test runner has no try/catch to recover from an error.
 
-@test
+@Test
 fn ptr_i32_roundtrip() {
     let p = Ptr.Alloc(16);
     Assert(!Ptr.IsNull(p));
@@ -12,7 +12,7 @@ fn ptr_i32_roundtrip() {
     Ptr.Free(p);
 }
 
-@test
+@Test
 fn ptr_i64_f64_ptr_roundtrip() {
     let p = Ptr.Alloc(32);
     Ptr.StoreI64(p, 1234567890123);
@@ -28,7 +28,7 @@ fn ptr_i64_f64_ptr_roundtrip() {
     Ptr.Free(p);
 }
 
-@test
+@Test
 fn ptr_add_cast_is_null() {
     let p = Ptr.Alloc(8);
     let o = Ptr.Add(p, 4);

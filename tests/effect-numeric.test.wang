@@ -6,7 +6,7 @@ fn effect_numeric_divide(n: int32) -> int32 {
     return m + n / 3 + n % 4;
 }
 
-@test
+@Test
 fn checked_divisor_positive_and_negative_parity() {
     AssertEq(effect_numeric_divide(17), 6);
     AssertEq(effect_numeric_divide(-17), -6);

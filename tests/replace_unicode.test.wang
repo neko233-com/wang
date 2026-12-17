@@ -1,4 +1,4 @@
-@test
+@Test
 fn replace_empty_at_unicode_boundaries() {
     AssertEq("中🙂".Replace("", ":"), ":中:🙂:");
     AssertEq("".Replace("", "x"), "x");
@@ -6,7 +6,7 @@ fn replace_empty_at_unicode_boundaries() {
     AssertEq("é🙂".Replace("", "β"), "βéβ🙂β");
 }
 
-@test
+@Test
 fn replace_non_overlapping() {
     AssertEq("aaaaa".Replace("aa", "a"), "aaa");
     AssertEq("aaa".Replace("a", "aa"), "aaaaaa");

@@ -11,7 +11,7 @@ fn fixed_seed_stream(seed: uint32, count: int32) -> uint32 {
     return state;
 }
 
-@test
+@Test
 fn explicit_seeds_have_repeatable_distinct_completed_results() {
     let a: uint32 = 233;
     let b: uint32 = 234;

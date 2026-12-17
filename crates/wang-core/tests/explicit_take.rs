@@ -108,7 +108,7 @@ fn unchecked_dispatch_paths_are_rejected() {
     rejects("E_TAKE_SIGNATURE", "interface I { fn method(take x:C); }");
     rejects(
         "E_TAKE_SIGNATURE",
-        "@extension pub fn extension(take x:C) {}",
+        "@Extension pub fn extension(take x:C) {}",
     );
     let errors = check(&format!(
         "{DECL} fn f() {{ wang func consume(new C {{v:1}}); }}"

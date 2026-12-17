@@ -1,6 +1,6 @@
 import timer;
 
-@test
+@Test
 fn once_cancel_move_and_capacity() {
     let s = timer.schedule(100, 2);
     AssertEq(s.wait_ms(), -1);
@@ -29,7 +29,7 @@ fn once_cancel_move_and_capacity() {
     AssertEq(s.len(), 0);
 }
 
-@test
+@Test
 fn periodic_phase_coalescing_and_bounded_drain() {
     let s = timer.schedule(0, 4);
     Assert(s.every("save", 5, 10));
@@ -61,7 +61,7 @@ fn periodic_phase_coalescing_and_bounded_drain() {
     AssertEq(s.wait_ms(), 10);
 }
 
-@test
+@Test
 fn invalid_inputs_never_mutate_the_schedule() {
     let s = timer.schedule(12, 2);
     Assert(!s.at(" ", 0));
@@ -83,7 +83,7 @@ fn invalid_inputs_never_mutate_the_schedule() {
     AssertEq(s.advance(12, 1).events.Get(0).late_ms, 9);
 }
 
-@test
+@Test
 fn max_time_does_not_wrap_or_loop() {
     let high: int64 = 9223372036854775807;
     let s = timer.schedule(0, 2);
@@ -108,7 +108,7 @@ fn max_time_does_not_wrap_or_loop() {
     Assert(!from_zero.has("ticks"));
 }
 
-@test
+@Test
 fn move_cancel_reuse_and_clear_preserve_clock() {
     let s = timer.schedule(0, 1);
     Assert(s.every("heartbeat", 0, 7));
@@ -125,7 +125,7 @@ fn move_cancel_reuse_and_clear_preserve_clock() {
     AssertEq(s.advance(13, 1).events.Get(0).next_ms, -1);
 }
 
-@test
+@Test
 fn polling_keeps_heap_order_and_rechecks_after_dispatch() {
     let s = timer.schedule(0, 3);
     let high: int64 = 9223372036854775807;

@@ -1,6 +1,6 @@
 import cron;
 
-@test
+@Test
 fn step_minutes() {
     let schedule = cron.parse("*/15 * * * *");
     AssertEq(schedule.next_after(1704067650000), 1704068100000);
@@ -8,7 +8,7 @@ fn step_minutes() {
     Assert(!schedule.matches_epoch_ms(1704068160000));
 }
 
-@test
+@Test
 fn weekdays_only() {
     let schedule = cron.parse("0 9 * * MON-FRI");
     AssertEq(schedule.next_after(1704067200000), 1704099600000);
@@ -16,13 +16,13 @@ fn weekdays_only() {
     Assert(!schedule.matches_date(2024, 1, 6, 9, 0));
 }
 
-@test
+@Test
 fn monthly_boundary() {
     let schedule = cron.parse("0 0 1 * *");
     AssertEq(schedule.next_after(1704067200000), 1706745600000);
 }
 
-@test
+@Test
 fn names_ranges_and_lists() {
     let schedule = cron.parse("0,30 8-10 * JAN,MAR MON,WED,FRI");
     Assert(schedule.matches_date(2024, 1, 1, 8, 0));
@@ -31,7 +31,7 @@ fn names_ranges_and_lists() {
     Assert(!schedule.matches_date(2024, 2, 1, 8, 0));
 }
 
-@test
+@Test
 fn next_n_returns_ordered_matches() {
     let schedule = cron.parse("0 * * * *");
     let next = schedule.next_matches(1704067200000, 3);
@@ -40,7 +40,7 @@ fn next_n_returns_ordered_matches() {
     Assert(next.Get(1) > next.Get(0));
 }
 
-@test
+@Test
 fn sunday_aliases_schedule_one_local_event_each_week() {
     // Sunday 00:15 UTC+08:00 still falls on Saturday in UTC.
     let sunday: int64 = 1704557700000;
@@ -56,7 +56,7 @@ fn sunday_aliases_schedule_one_local_event_each_week() {
     Assert(!list.matches_epoch_ms(sunday - 1));
 }
 
-@test
+@Test
 fn sunday_endpoint_is_folded_only_after_stepping() {
     let odd = cron.parse("0 9 * * 5-7/2");
     let even = cron.parse("0 9 * * 4-7/2");
@@ -79,7 +79,7 @@ fn sunday_endpoint_is_folded_only_after_stepping() {
     }
 }
 
-@test
+@Test
 fn sunday_does_not_change_calendar_day_rules() {
     let either = cron.parse("0 9 1 * 7");
     let first = cron.parse("0 9 1 * ?");
@@ -90,7 +90,7 @@ fn sunday_does_not_change_calendar_day_rules() {
     Assert(!first.matches_date(2024, 1, 7, 9, 0));
 }
 
-@test
+@Test
 fn largest_step_selects_only_the_first_value_without_wrap() {
     let sparse = cron.parse("1-59/9223372036854775807 9 * * 5-7/9223372036854775807");
     Assert(sparse.matches_date(2024, 1, 5, 9, 1));
@@ -101,7 +101,7 @@ fn largest_step_selects_only_the_first_value_without_wrap() {
     Assert(!single.matches_date(2024, 1, 6, 0, 0));
 }
 
-@test
+@Test
 fn floor_before_the_epoch_and_strict_successor() {
     let every = cron.parse("* * * * *");
     AssertEq(every.next_after(-60001), -60000);
@@ -112,7 +112,7 @@ fn floor_before_the_epoch_and_strict_successor() {
     Assert(!cron.matches("0 0 1 JAN *", -1));
 }
 
-@test
+@Test
 fn first_and_last_representable_minute_starts() {
     let low: int64 = -9223372036854775807 - 1;
     let high: int64 = 9223372036854775807;
@@ -126,7 +126,7 @@ fn first_and_last_representable_minute_starts() {
     AssertEq(last.Get(2), 9223372036854720000);
 }
 
-@test
+@Test
 fn offsets_are_applied_after_flooring_to_minutes() {
     let low: int64 = -9223372036854775807 - 1;
     let high: int64 = 9223372036854775807;
@@ -142,7 +142,7 @@ fn offsets_are_applied_after_flooring_to_minutes() {
     Assert(cron.parse_at("39 14 23 APR *", offset_low).matches_epoch_ms(low));
 }
 
-@test
+@Test
 fn calendar_skips_at_fixed_offsets_near_the_endpoints() {
     let low: int64 = -9223372036854775807 - 1;
     let high: int64 = 9223372036854775807;

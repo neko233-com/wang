@@ -5,8 +5,8 @@ extern "kernel32.dll" {
     fn GetCurrentProcessId() -> int;
 }
 
-@platform("windows")
-@test
+@Platform("windows")
+@Test
 fn raw_call_matches_direct_extern() {
     let fn_ptr = Ptr.Resolve("kernel32.dll", "GetCurrentProcessId");
     Assert(!Ptr.IsNull(fn_ptr));
@@ -16,7 +16,7 @@ fn raw_call_matches_direct_extern() {
     Assert(via_raw > 0);
 }
 
-@test
+@Test
 fn cstr_roundtrip() {
     let p = Ptr.ToCstr("hello-wang");
     Assert(!Ptr.IsNull(p));
@@ -24,7 +24,7 @@ fn cstr_roundtrip() {
     AssertEq(s, "hello-wang");
 }
 
-@test
+@Test
 fn load_u8_roundtrip() {
     let p = Ptr.Alloc(4);
     Ptr.StoreI32(p, 0x4030201); // little-endian bytes 01 02 03 04

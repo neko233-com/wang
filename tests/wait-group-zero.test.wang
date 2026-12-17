@@ -25,7 +25,7 @@ fn observe_zero(group: int64, data: int64, results: Channel<int64>) {
     }
 }
 
-@test
+@Test
 fn zero_is_a_condition_not_a_notification() {
     let group = sync.wait_group();
     Assert(group.wait(0));
@@ -52,7 +52,7 @@ fn zero_is_a_condition_not_a_notification() {
     Assert(group.wait(0));
 }
 
-@test
+@Test
 fn both_observers_see_completion() {
     let group = number(Sys.SyncWgNew());
     let data = number(Sys.SyncAtomI64New(0));

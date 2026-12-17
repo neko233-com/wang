@@ -272,7 +272,7 @@ mod tests {
         let test_paths = Stage::reserve().unwrap();
         let reference = test_paths.0.join("legacy");
         let build = crate::tests::in_memory_build(
-            "@test fn match_hosted() { Assert(1 + 2 == 3); }",
+            "@Test fn match_hosted() { Assert(1 + 2 == 3); }",
         );
         let cold = crate::build_selected_tests(&build, &reference, None).unwrap();
         let session = crate::NativeTestRuntime::default();

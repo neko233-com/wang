@@ -1,6 +1,6 @@
 import datetime;
 
-@test
+@Test
 fn epoch_is_unix_utc() {
     let value = datetime.from_epoch_ms(0);
     AssertEq(value.year(), 1970);
@@ -11,7 +11,7 @@ fn epoch_is_unix_utc() {
     AssertEq(value.format("yyyy-MM-dd HH:mm:ss"), "1970-01-01 00:00:00");
 }
 
-@test
+@Test
 fn leap_year_and_month_lengths() {
     Assert(datetime.is_leap_year(2024));
     Assert(!datetime.is_leap_year(2100));
@@ -20,7 +20,7 @@ fn leap_year_and_month_lengths() {
     AssertEq(datetime.days_in_month(2024, 4), 30);
 }
 
-@test
+@Test
 fn calendar_arithmetic_crosses_month() {
     let value = datetime.of(2024, 2, 29, 12, 34, 56);
     AssertEq(value.to_epoch_ms(), 1709210096000);
@@ -29,7 +29,7 @@ fn calendar_arithmetic_crosses_month() {
     AssertEq(value.day_of_week(), 4);
 }
 
-@test
+@Test
 fn replacing_calendar_date_keeps_milliseconds_and_fixed_offset() {
     let east = datetime.parse_iso("1970-01-02T05:29:59.999+05:30");
     let original = east.with_date(1970, 1, 2);
@@ -51,7 +51,7 @@ fn replacing_calendar_date_keeps_milliseconds_and_fixed_offset() {
     AssertEq(datetime.of_at(1970, 1, 1, 5, 30, 0, 330).to_epoch_ms(), 0);
 }
 
-@test
+@Test
 fn parse_round_trip() {
     let value = datetime.parse("2024-02-29 12:34:56", "yyyy-MM-dd HH:mm:ss");
     AssertEq(value.to_epoch_ms(), 1709210096000);
@@ -59,7 +59,7 @@ fn parse_round_trip() {
     AssertEq(value.format("EEE, dd MMM yyyy"), "Thu, 29 Feb 2024");
 }
 
-@test
+@Test
 fn iso_with_offset() {
     let value = datetime.parse_iso("2024-02-29T12:34:56.789+08:00");
     AssertEq(value.to_epoch_ms(), 1709181296789);
@@ -68,7 +68,7 @@ fn iso_with_offset() {
     AssertEq(value.to_iso8601(), "2024-02-29T12:34:56+08:00");
 }
 
-@test
+@Test
 fn twelve_hour_clock_and_negative_offset() {
     let morning = datetime.parse("2024-01-01 12:05:00 AM", "yyyy-MM-dd hh:mm:ss a");
     AssertEq(morning.hour(), 0);
@@ -78,7 +78,7 @@ fn twelve_hour_clock_and_negative_offset() {
     AssertEq(west.to_epoch_ms(), 1704085200000);
 }
 
-@test
+@Test
 fn duration_between_instants() {
     let start = datetime.from_epoch_ms(0);
     let end = start.plus_hours(2).plus_minutes(3).plus_seconds(4).plus_millis(5);
@@ -87,7 +87,7 @@ fn duration_between_instants() {
     AssertEq(duration.format(), "02:03:04.005");
 }
 
-@test
+@Test
 fn iso_calendar_boundaries_and_trim() {
     AssertEq(datetime.parse_iso(" \t1970-01-01\r\n").to_epoch_ms(), 0);
     AssertEq(datetime.parse_iso("0000-02-29").to_date_string(), "0000-02-29");
@@ -97,7 +97,7 @@ fn iso_calendar_boundaries_and_trim() {
     AssertEq(datetime.parse_iso("9999-12-31T23:59:59.999Z").to_epoch_ms(), 253402300799999);
 }
 
-@test
+@Test
 fn iso_fraction_right_pads_without_rounding_or_rollover() {
     AssertEq(datetime.parse_iso("1970-01-01 00:00:00").to_epoch_ms(), 0);
     AssertEq(datetime.parse_iso("1970-01-01T00:00:00.1Z").to_epoch_ms(), 100);
@@ -107,7 +107,7 @@ fn iso_fraction_right_pads_without_rounding_or_rollover() {
     AssertEq(datetime.parse_iso("1969-12-31T23:59:59.9999999999999999999999999999Z").to_epoch_ms(), -1);
 }
 
-@test
+@Test
 fn iso_explicit_offset_widths_and_signed_midnight() {
     let east = datetime.parse_iso("1970-01-01T05:30:00.98765+0530");
     AssertEq(east.to_epoch_ms(), 987);
@@ -121,7 +121,7 @@ fn iso_explicit_offset_widths_and_signed_midnight() {
     AssertEq(datetime.parse_iso("1970-01-01T00:00:00-2359").to_epoch_ms(), 86340000);
 }
 
-@test
+@Test
 fn pattern_long_and_short_names() {
     let value = datetime.of(2024, 9, 1, 0, 0, 0);
     let pattern = "yyyy'年'MMMM dd EEEE";
@@ -131,7 +131,7 @@ fn pattern_long_and_short_names() {
     AssertEq(datetime.parse("2024年September", "yyyy'年'MMMM").month(), 9);
 }
 
-@test
+@Test
 fn pattern_weekdays_are_labels() {
     let date = "2024-09-01";
     AssertEq(datetime.parse("Monday " + date, "EEEE yyyy-MM-dd").to_date_string(), date);
@@ -139,7 +139,7 @@ fn pattern_weekdays_are_labels() {
     AssertEq(datetime.parse("7 " + date, "E yyyy-MM-dd").format("E EEE EEEE"), "7 Sun Sunday");
 }
 
-@test
+@Test
 fn pattern_literal_scalars_preserve_following_fields() {
     let pattern = "yyyy年MMMM'🙂e\u{301}\u{0}Z'dd";
     let text = "2024年September🙂e\u{301}\u{0}Z01";
@@ -150,7 +150,7 @@ fn pattern_literal_scalars_preserve_following_fields() {
     AssertEq(datetime.parse("2024\u{0}", "yyyy'\u{0}'").year(), 2024);
 }
 
-@test
+@Test
 fn pattern_explicit_space_or_outer_trim() {
     AssertEq(datetime.parse("\t\u{3000}2024 September\u{a0}", "yyyy MMMM").month(), 9);
     AssertEq(datetime.parse("\t2024 September\u{3000}", "\tyyyy MMMM'\u{3000}'").month(), 9);
@@ -158,7 +158,7 @@ fn pattern_explicit_space_or_outer_trim() {
     AssertEq(datetime.parse("2024", "yyyy''").year(), 2024);
 }
 
-@test
+@Test
 fn pattern_name_before_clock_and_offset() {
     let text = "Thursday, February 29 2024 12:34:56 +08:00";
     let pattern = "EEEE, MMMM dd yyyy HH:mm:ss ZZ";
@@ -169,7 +169,7 @@ fn pattern_name_before_clock_and_offset() {
     AssertEq(datetime.parse("Feb29Thu2024", "MMMddEEEyyyy").to_epoch_ms(), 1709164800000);
 }
 
-@test
+@Test
 fn pattern_single_fraction_reads_tenths() {
     AssertEq(datetime.parse("0", "S").to_epoch_ms(), 0);
     AssertEq(datetime.parse("1", "S").to_epoch_ms(), 100);
@@ -178,7 +178,7 @@ fn pattern_single_fraction_reads_tenths() {
     AssertEq(datetime.parse("009", "SSS").to_epoch_ms(), 9);
 }
 
-@test
+@Test
 fn pattern_fraction_leaves_the_adjacent_digit() {
     let pattern = "HH:mm:ss.S'7'";
     let value = datetime.parse_at("05:30:00.97", pattern, 330);
@@ -188,7 +188,7 @@ fn pattern_fraction_leaves_the_adjacent_digit() {
     AssertEq(datetime.parse("S1", "'S'S").to_epoch_ms(), 100);
 }
 
-@test
+@Test
 fn pattern_fraction_floors_before_the_epoch() {
     let value = datetime.from_epoch_ms(-1);
     let pattern = "yyyy-MM-dd HH:mm:ss.S";

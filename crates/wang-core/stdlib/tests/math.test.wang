@@ -1,4 +1,4 @@
-@test
+@Test
 fn math_float_builtins() {
     AssertEq(Math.Sqrt(16), 4.0);
     AssertEq(Math.Sqrt(25), 5.0);
@@ -18,7 +18,7 @@ fn math_float_builtins() {
     Assert(delta < 1e-12);
 }
 
-@test
+@Test
 fn math_int_builtins() {
     AssertEq(Math.Iabs(-7), 7);
     AssertEq(Math.Iabs(4), 4);
@@ -26,7 +26,7 @@ fn math_int_builtins() {
     AssertEq(Math.Imax(3, 5), 5);
 }
 
-@test
+@Test
 fn list_join_strings() {
     let parts: List<string> = List.New();
     parts.Push("alpha");

@@ -17,7 +17,7 @@ class Parent {
     item: Defaults;
 }
 
-@test
+@Test
 fn reflection_defaults_are_present_and_independent() {
     let first = Reflect.New("Defaults") as Defaults;
     let second = Reflect.New("Defaults") as Defaults;

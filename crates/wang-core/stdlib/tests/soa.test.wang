@@ -4,7 +4,7 @@ fn twice(value: int32x4) -> int32x4 {
     return Simd.Mul(value, Simd.Int32x4(2, 2, 2, 2));
 }
 
-@test
+@Test
 fn value_layout_and_wrap() {
     let original = Simd.Int32x4(-2147483648, -1, 0, 2147483647);
     var copy = original;
@@ -20,7 +20,7 @@ fn value_layout_and_wrap() {
     Assert(Simd.Sub(copy, original) == Simd.Int32x4(-1, 1, -1, 1));
 }
 
-@test
+@Test
 fn dense_columns_and_scalar_tail() {
     let table = soa.int32_table(5, 2);
     AssertEq(table.data.Len(), 40);
@@ -37,7 +37,7 @@ fn dense_columns_and_scalar_tail() {
     AssertEq(soa.int32_table(0, 2).data.Len(), 0);
 }
 
-@test
+@Test
 fn unaligned_snapshot() {
     let raw = Bytes.New(18);
     let value = Simd.Int32x4(1, -1, 2, -2);
@@ -49,7 +49,7 @@ fn unaligned_snapshot() {
     AssertEq(raw[17], 0);
 }
 
-@test
+@Test
 fn layout_is_a_value_and_wrapped_bytes_are_shared() {
     var layout = soa.int32_layout(5, 2);
     let copy = layout;
@@ -70,7 +70,7 @@ fn layout_is_a_value_and_wrapped_bytes_are_shared() {
     AssertEq(b.get(1, 0), -256);
 }
 
-@test
+@Test
 fn windows_cover_every_tail_and_preserve_neighbors() {
     let table = soa.int32_table(11, 3);
     Assert(table.try_fill(0, 0, 11, 19));
@@ -93,7 +93,7 @@ fn windows_cover_every_tail_and_preserve_neighbors() {
     }
 }
 
-@test
+@Test
 fn bulk_alias_and_signed_wrap_match_vector_and_tail() {
     let table = soa.int32_table(7, 2);
     Assert(table.try_fill(0, 0, 7, 2147483647));
@@ -107,7 +107,7 @@ fn bulk_alias_and_signed_wrap_match_vector_and_tail() {
     AssertEq(table.get(1, 6), -2147483648);
 }
 
-@test
+@Test
 fn invalid_bulk_windows_never_partially_write() {
     let table = soa.int32_table(5, 2);
     Assert(table.try_fill(0, 0, 5, 21));
@@ -138,7 +138,7 @@ fn check_indices(t: soa.Int32Table, dst: int32, start: int32, expected: [int32])
     }
 }
 
-@test
+@Test
 fn row_order_writes_absolute_indices_and_only_the_selected_cells() {
     let t = soa.int32_table(7, 4);
     Assert(t.try_fill(0, 0, 7, 101));
@@ -160,7 +160,7 @@ fn row_order_writes_absolute_indices_and_only_the_selected_cells() {
     check_indices(t, 1, 2, [2, 3, 4, 5]);
 }
 
-@test
+@Test
 fn row_order_compares_extremes_without_subtraction_or_negation() {
     let layout = soa.int32_layout(7, 2);
     let raw = Bytes.New(layout.size);
@@ -181,7 +181,7 @@ fn row_order_compares_extremes_without_subtraction_or_negation() {
     check_indices(alias, 1, 0, [1, 0, 2, 6, 4, 0, 2]);
 }
 
-@test
+@Test
 fn row_order_handles_empty_singleton_and_incomplete_last_level() {
     Assert(soa.int32_table(0, 2).try_order_rows(0, 1, 0, 0, false));
     let t = soa.int32_table(6, 2);
@@ -200,7 +200,7 @@ fn row_order_handles_empty_singleton_and_incomplete_last_level() {
     check_indices(t, 0, 0, [0, 1, 2, 3, 4, 5]);
 }
 
-@test
+@Test
 fn row_order_validates_before_initializing_the_index() {
     let t = soa.int32_table(5, 2);
     Assert(t.try_fill(0, 0, 5, -1));
@@ -235,7 +235,7 @@ fn check_slots(slots: soa.Int32OrderRange, first: int32, past: int32) {
     AssertEq(slots.end_slot, past);
 }
 
-@test
+@Test
 fn ordered_queries_use_absolute_slots_without_moving_rows() {
     let t = soa.int32_table(8, 4);
     Assert(t.try_fill(0, 0, 8, 111));
@@ -267,7 +267,7 @@ fn ordered_queries_use_absolute_slots_without_moving_rows() {
     AssertEq(t.data, descending);
 }
 
-@test
+@Test
 fn ordered_queries_include_both_signed_extremes() {
     let t = soa.int32_table(7, 2);
     let keys: [int32] = [-2147483648, 2147483647, -2147483648, 0, -1, 2147483647, 0];
@@ -289,7 +289,7 @@ fn ordered_queries_include_both_signed_extremes() {
     check_slots(t.ordered_range(1, 0, 0, 7, true, -2147483648, -1), 4, 7);
 }
 
-@test
+@Test
 fn ordered_queries_keep_empty_and_singleton_insertion_slots() {
     let empty = soa.int32_table(0, 2);
     Assert(empty.is_ordered_rows(1, 0, 0, 0, false));
@@ -308,7 +308,7 @@ fn ordered_queries_keep_empty_and_singleton_insertion_slots() {
     check_slots(t.ordered_range(1, 0, 4, 1, true, -1, 41), 5, 5);
 }
 
-@test
+@Test
 fn full_order_check_rejects_changed_keys_duplicate_rows_and_reversed_ties() {
     let layout = soa.int32_layout(7, 2);
     let t = soa.int32_table(7, 2);
@@ -341,7 +341,7 @@ fn reject_query(t: soa.Int32Table, index: int32, key: int32, start: int32, count
     AssertEq(t.data, before);
 }
 
-@test
+@Test
 fn queries_reject_invalid_shape_columns_window_and_bad_probes() {
     let t = soa.int32_table(7, 2);
     reject_query(t, 0, 0, 7, 0);

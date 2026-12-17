@@ -33,7 +33,7 @@ fn run_case() -> int32 {
     return result + guarded;
 }
 
-@test
+@Test
 fn condition_groups_keep_short_circuit_order() {
     AssertEq(run_case(), 1112);
 }

@@ -6,7 +6,7 @@ fn snapshot(s: ReadOnlySet<string>) -> [string] {
     return s.Values();
 }
 
-@test
+@Test
 fn map_alias_snapshot_and_fallback() {
     let m: Map<string, int> = Map.New();
     let view: ReadOnlyMap<string, int> = m;
@@ -28,7 +28,7 @@ fn map_alias_snapshot_and_fallback() {
     AssertEq(keys[1], "a");
 }
 
-@test
+@Test
 fn typed_slots_and_false_fallback() {
     let weights: Map<string, float64> = Map.New();
     weights.Set("k", 1.25);
@@ -42,7 +42,7 @@ fn typed_slots_and_false_fallback() {
     Assert(!flags.Remove(42));
 }
 
-@test
+@Test
 fn set_values_are_not_a_live_view() {
     let s: Set<string> = Set.New();
     s.Add("王");
@@ -62,7 +62,7 @@ fn set_values_are_not_a_live_view() {
     Assert(floats.Remove(-0.0));
 }
 
-@test
+@Test
 fn queue_wrapped_growth_and_reuse() {
     let q: Queue<int> = Queue.New();
     for i in 0..4 { q.Enqueue(i); }

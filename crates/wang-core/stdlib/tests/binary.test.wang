@@ -1,6 +1,6 @@
 import binary;
 
-@test
+@Test
 fn field_vectors() {
     let buf = Crypto.HexDecodeBytes("bb000000aa");
     binary.write_le(buf, 1, 3, 11259375);
@@ -12,7 +12,7 @@ fn field_vectors() {
     AssertEq(Crypto.HexEncode(buf), "bbabcdefaa");
 }
 
-@test
+@Test
 fn signed_vectors() {
     let buf = Bytes.New(9);
     let min: int64 = -9223372036854775807 - 1;
@@ -26,7 +26,7 @@ fn signed_vectors() {
     AssertEq(binary.read_le(buf, 0, 8), 9223372036854775807);
 }
 
-@test
+@Test
 fn window_vectors() {
     let buf = b"abcd";
     let v = buf.View().Sub(1, 3);
@@ -44,7 +44,7 @@ fn alias_buffer(data: byte[]) -> bytes {
     return data;
 }
 
-@test
+@Test
 fn annotated_buffers() {
     let buf: byte[] = b"abc";
     let items: List<byte[]> = List.New();
@@ -55,7 +55,7 @@ fn annotated_buffers() {
     AssertEq(Reflect.TypeOf(same), "byte[]");
 }
 
-@test
+@Test
 fn overlapping_windows_are_atomic() {
     let data = b"abcde";
     Assert(binary.copy(data, 1, data, 0, 4));
@@ -71,7 +71,7 @@ fn overlapping_windows_are_atomic() {
     AssertEq(data.AsString(), "abcdd");
 }
 
-@test
+@Test
 fn full_width_unsigned_fields() {
     let data = Crypto.HexDecodeBytes("aa8000000000000001bb");
     let high = binary.read_uint64_be(data, 1);
@@ -117,7 +117,7 @@ fn signed_case(value: int64, hex: string) {
     AssertEq(Crypto.HexEncode(target), "00" + hex);
 }
 
-@test
+@Test
 fn canonical_integer_vectors() {
     unsigned_case(0, "00");
     unsigned_case(127, "7f");
@@ -151,7 +151,7 @@ fn bad_varint(hex: string, code: string) {
     AssertEq(s.size, 0);
 }
 
-@test
+@Test
 fn invalid_numbers_do_not_consume_or_write() {
     bad_varint("80", "truncated");
     bad_varint("8000", "non_canonical");
@@ -170,7 +170,7 @@ fn invalid_numbers_do_not_consume_or_write() {
     AssertEq(data.AsString(), "ABC");
 }
 
-@test
+@Test
 fn fixed_put_known_vectors() {
     let packet = Crypto.HexDecodeBytes("aa0000000000000000bb");
     AssertEq(binary.put_uint_be(packet, 1, 3, 11259375), 3);
@@ -188,7 +188,7 @@ fn fixed_put_known_vectors() {
     AssertEq(Crypto.HexEncode(packet), "aaffffffffffffffffbb");
 }
 
-@test
+@Test
 fn fixed_put_all_narrow_widths() {
     var width: int32 = 1;
     var limit: int64 = 256;
@@ -212,7 +212,7 @@ fn fixed_put_all_narrow_widths() {
     }
 }
 
-@test
+@Test
 fn fixed_put_invalid_windows_do_not_mutate() {
     let dst = b"ABCD";
     AssertEq(binary.put_uint_le(dst, -1, 1, 0), 0);
@@ -229,7 +229,7 @@ fn fixed_put_invalid_windows_do_not_mutate() {
     AssertEq(Crypto.HexEncode(dst), "41420000");
 }
 
-@test
+@Test
 fn rows_preserve_padding_and_raw_pixels() {
     let pixels = Crypto.HexDecodeBytes("aa00ff80eeeeff8100");
     let atlas = b".___..___.";
@@ -241,7 +241,7 @@ fn rows_preserve_padding_and_raw_pixels() {
     AssertEq(Crypto.HexEncode(packed), "00ff80ff8100");
 }
 
-@test
+@Test
 fn rows_move_in_both_directions_in_place() {
     // Row 1 writes into source 0; row 2 writes into source 3.
     // Neither naive forward nor naive backward iteration works here.
@@ -255,7 +255,7 @@ fn rows_move_in_both_directions_in_place() {
     AssertEq(packed.AsString(), "aabcdef");
 }
 
-@test
+@Test
 fn rows_reject_whole_extent_then_retry() {
     let dst = b"1234567";
     let src = b"ab.cd.ef";
@@ -275,7 +275,7 @@ fn rows_reject_whole_extent_then_retry() {
     AssertEq(dst.AsString(), "aabcdef");
 }
 
-@test
+@Test
 fn rows_empty_extents_still_validate_arguments() {
     let dst = b"raw";
     let src = Bytes.New(0);
@@ -313,7 +313,7 @@ fn compare_row_layout(d: int32, ds: int32, s: int32, ss: int32, width: int32, ro
     AssertEq(src.AsString(), "abcdefghijklmnopq");
 }
 
-@test
+@Test
 fn rows_match_independent_snapshots() {
     // 2 widths, 4 heights, 3 padding sizes and 4 offsets per side.
     for width in 1..3 {
@@ -350,7 +350,7 @@ fn compare_move(dst: int32, src: int32, size: int32) {
     AssertEq(separate, separate_expected);
 }
 
-@test
+@Test
 fn unaligned_moves_match_whole_snapshot_at_block_edges() {
     for blocks in 1..4 {
         for fringe in 0..3 {
@@ -363,7 +363,7 @@ fn unaligned_moves_match_whole_snapshot_at_block_edges() {
     }
 }
 
-@test
+@Test
 fn short_block_windows_reject_before_writing_then_retry() {
     let data = Bytes.New(34);
     for i in 0..34 {
@@ -381,7 +381,7 @@ fn short_block_windows_reject_before_writing_then_retry() {
     AssertEq(data.Slice(0, 2), before.Slice(0, 2));
 }
 
-@test
+@Test
 fn strided_blocks_preserve_padding_when_row_direction_changes() {
     let data = Bytes.New(96);
     for i in 0..96 {
@@ -469,7 +469,7 @@ fn matcher_oracle(pattern: bytes, stream: bytes) {
     }
 }
 
-@test
+@Test
 fn stream_byte_matcher_keeps_overlaps_and_caller_cursors() {
     let wire = Bytes.New(7);
     wire[0] = 9;
@@ -508,7 +508,7 @@ fn stream_byte_matcher_keeps_overlaps_and_caller_cursors() {
     AssertEq(m.next_window(b"", 0, 0).code, "finished");
 }
 
-@test
+@Test
 fn stream_byte_matcher_falls_back_across_repeated_prefixes() {
     matcher_oracle(b"aaaaab", b"aaaaaaaaaaaaaaaaaaaaabaaaaaaaaab");
     matcher_oracle(b"ababaca", b"ababababacabababacababacabababb");
@@ -519,7 +519,7 @@ fn stream_byte_matcher_falls_back_across_repeated_prefixes() {
     AssertEq(binary.compile_byte_matcher(exact, 0, exact.Len(), 0).finish(), "");
 }
 
-@test
+@Test
 fn stream_byte_matcher_admits_full_offer_and_refuses_without_commit() {
     let over = binary.compile_byte_matcher(b"a", 0, 1, 3);
     let bad = over.next_window(b"aaaa", 0, 4);

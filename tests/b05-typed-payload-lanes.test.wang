@@ -64,7 +64,7 @@ fn exercise(emit: bool) {
     }
 }
 
-@test
+@Test
 fn bool_and_unsigned_lanes_keep_their_typed_gameplay_values() {
     exercise(false);
 }

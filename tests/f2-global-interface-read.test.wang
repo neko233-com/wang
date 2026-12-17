@@ -36,7 +36,7 @@ let early = ready.sample(2);
 let later: memview = b"ab".View();
 let after = replica.sample(1);
 
-@test
+@Test
 fn only_the_selected_implementation_reads_the_view() {
     AssertEq(early, 12);
     AssertEq(after, 23);

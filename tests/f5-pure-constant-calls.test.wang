@@ -30,7 +30,7 @@ fn observable() -> int32 {
     return 11;
 }
 
-@test
+@Test
 fn pure_scalar_calls_match_checked_runtime() {
     AssertEq(scale(13), 42);
     AssertEq(scale(2147483647), -2147483648);
@@ -39,7 +39,7 @@ fn pure_scalar_calls_match_checked_runtime() {
     AssertEq(flip(false), true);
 }
 
-@test
+@Test
 fn unsupported_shapes_and_effectful_actuals_keep_the_original_call() {
     AssertEq(needs_runtime(39), 42);
     AssertEq(scale(observable()), 36);

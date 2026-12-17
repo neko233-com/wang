@@ -22,7 +22,7 @@ fn vector() -> b.Pair {
     return new b.Pair { weight: 2.5, key: -7 };
 }
 
-@test
+@Test
 fn checked_reads() {
     let first = touch_a().score;
     AssertEq(first, 31);

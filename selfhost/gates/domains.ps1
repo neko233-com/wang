@@ -62,7 +62,7 @@ function Add-ConformanceSuites {
 # synthesized runner to the original declarations, including order and ID bytes.
 function Test-VectorIdentities([string]$Path, [string]$Code) {
     $source = [IO.File]::ReadAllText((Join-Path $root $Path))
-    $decls = [regex]::Matches($source, '(?m)^@test fn (\w+)\(')
+    $decls = [regex]::Matches($source, '(?m)^@Test fn (\w+)\(')
     $calls = [regex]::Matches($Code, '(?m)^test_begin\(str\("((?:\\x[0-9a-fA-F]{2})+)", (\d+)\)\);\r?\n(w\d+)\(\);\r?\ntest_pass\(\);')
     if (!$decls.Count -or $decls.Count -ne $calls.Count) {
         throw "Runner size mismatch in $Path ($($decls.Count) declarations vs $($calls.Count) calls)"

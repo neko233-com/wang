@@ -5,7 +5,7 @@ fn source(text: string) -> string {
     return text;
 }
 
-@test
+@Test
 pub fn signed_decimal_boundaries_and_single_evaluation() {
     let min32: int32 = -2147483648;
     let max32: int32 = 2147483647;

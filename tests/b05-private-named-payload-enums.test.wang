@@ -59,7 +59,7 @@ fn validate_private_state() {
     Assert(Legacy.Dropped != Legacy.Accepted);
 }
 
-@test
+@Test
 fn checked_motion_transitions_preserve_int32_payloads() {
     validate_private_state();
 }

@@ -21,7 +21,7 @@ fn wait_worker(m: int64, cv: int64, ready: Channel<int>, done: Channel<int>) {
     }
 }
 
-@test
+@Test
 fn registered_waiters_reacquire_after_signal_and_broadcast() {
     let m = Json.AsI64(Json.Get(Sys.SyncMutexNew(), "value"));
     let cv = Json.AsI64(Json.Get(Sys.SyncCondNew(), "value"));
@@ -44,7 +44,7 @@ fn registered_waiters_reacquire_after_signal_and_broadcast() {
     Sys.SyncMutexUnlock(m);
 }
 
-@test
+@Test
 fn notifications_are_not_saved_and_handles_are_typed() {
     let m = Json.AsI64(Json.Get(Sys.SyncMutexNew(), "value"));
     let cv = Json.AsI64(Json.Get(Sys.SyncCondNew(), "value"));
@@ -56,7 +56,7 @@ fn notifications_are_not_saved_and_handles_are_typed() {
     AssertEq(Json.AsString(Json.Get(Sys.SyncCondSignal(m), "kind")), "InvalidState");
 }
 
-@test
+@Test
 fn atomic_i64_preserves_all_bits() {
     let high: int64 = 9223372036854775807;
     let low: int64 = -9223372036854775807 - 1;

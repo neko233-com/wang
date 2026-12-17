@@ -10,7 +10,7 @@ fn check_row(rows: json, index: int32, id: string, hops: int64) {
     AssertEq(Json.AsI64(Json.Get(row, "hops")), hops);
 }
 
-@test
+@Test
 fn reverse_impact_keeps_shortest_hops_across_cycles_and_diamonds() {
     let answer = impact.analyze(sample(), "m4");
     Assert(answer.ok);
@@ -28,7 +28,7 @@ fn reverse_impact_keeps_shortest_hops_across_cycles_and_diamonds() {
     AssertEq(Json.AsString(Json.Get(rows, "[1].file")), Json.AsString(Json.Get(rows, "[2].file")));
 }
 
-@test
+@Test
 fn disconnected_impact_emits_only_the_selected_node() {
     let result = impact.analyze(sample(), "m90");
     Assert(result.ok);
@@ -38,7 +38,7 @@ fn disconnected_impact_emits_only_the_selected_node() {
     AssertEq(impact.analyze(sample(), "m090").error, "unknown module key");
 }
 
-@test
+@Test
 fn invalid_disconnected_edges_and_duplicate_nodes_are_refused() {
     let unknown = sample();
     Json.Set(unknown, "retention.modules[2].imports", Json.Parse("[999]"));
@@ -60,7 +60,7 @@ fn invalid_disconnected_edges_and_duplicate_nodes_are_refused() {
     AssertEq(impact.analyze(duplicate_node, "m4").error, "duplicate module ID: m0");
 }
 
-@test
+@Test
 fn oversized_module_tables_and_excluded_entries_are_refused() {
     let oversized = sample();
     let rows = Json.Array();

@@ -15,7 +15,7 @@ wang new app
 已有目录可用 `wang init labels --template extension`；有同名模板文件时拒绝覆盖。模板的 `labels/src/lib.wang`：
 
 ```wang
-@extension("Wrap")
+@Extension("Wrap")
 pub fn wrap_text(text: string, left: string, right: string) -> string {
     return left + text + right;
 }
@@ -47,7 +47,7 @@ wang build-bin app --backend native --no-plugins -o build/app
 
 ## 作用域和错误
 
-- 只写 `@extension` 时使用函数名。带别名时，只有别名参与点调用；限定调用仍用原函数名。只允许一个合法标识符，不能是关键字。
+- 只写 `@Extension` 时使用函数名。带别名时，只有别名参与点调用；限定调用仍用原函数名。只允许一个合法标识符，不能是关键字。
 - 必须是有函数体、至少一个参数、公开、同步且非泛型的模块级函数。错误声明报 `E_EXTENSION_DECL`。
 - 插件仅对声明模块和直接导入它的文件可见。间接导入不生效；重复导入同一模块的不同别名不造成歧义。旧的无注解 UFCS 不改变行为。
 - 类型已有的方法优先，之后是本文件扩展，再是导入扩展。同级冲突报 `E_EXTENSION_AMBIGUOUS`，改用 `labels.wrap_text(...)` 等限定调用即可。

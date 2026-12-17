@@ -47,7 +47,7 @@ fn assert_failed(task: Task) {
     Assert(!task.Cancel());
 }
 
-@test
+@Test
 fn assertions_take_the_checked_edge_and_cleanup_before_join_returns() {
     let owner = Arc.New(41);
     let before = owner.StrongCount();
@@ -89,7 +89,7 @@ fn linked(owner: Arc<int>, trace: Channel<int>, release: Channel<int>, handles: 
     handles.Send(Task.LaunchScoped(unrelated_sibling, release, trace));
 }
 
-@test
+@Test
 fn a_failed_assertion_rolls_up_without_cancelling_its_sibling() {
     let owner = Arc.New(53);
     let before = owner.StrongCount();

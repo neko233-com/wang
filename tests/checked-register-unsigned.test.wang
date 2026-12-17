@@ -43,7 +43,7 @@ fn folded64() -> uint64 {
     return 0xffff_ffff_ffff_fffd + 6;
 }
 
-@test
+@Test
 fn checked_unsigned_keeps_its_semantic_width() {
     let max: uint64 = 0xffff_ffff_ffff_ffff;
     let high: uint64 = 0x8000_0000_0000_0000;

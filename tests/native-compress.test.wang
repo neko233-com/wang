@@ -3,14 +3,14 @@ fn compression_roundtrip(text: string) {
     AssertEq(Compress.UnzlibBase64(Compress.ZlibBase64(text)), text);
 }
 
-@test
+@Test
 fn compress_empty_and_unicode() {
     AssertEq(Len("王🙂A"), 3);
     compression_roundtrip("");
     compression_roundtrip("王🙂A");
 }
 
-@test
+@Test
 fn compress_stored_block_boundaries() {
     var data = "x";
     while (Len(data) < 65536) {

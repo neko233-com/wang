@@ -12,7 +12,7 @@ fn worker_tree(left: Channel<int>, right: Channel<int>, effects: Channel<int>, t
     tasks.Send(Task.LaunchScoped(waiting_sibling, right, effects));
 }
 
-@test
+@Test
 fn failure_is_distinct_from_cancellation_and_does_not_cancel_siblings() {
     let left: Channel<int> = Channel.Create(1);
     let right: Channel<int> = Channel.Create(1);

@@ -84,7 +84,7 @@ fn a_weak_type_or_method_name_alone_does_not_authorize_release() {
             "pick(owner)",
         ),
         (
-            r#"@extension("Observe")
+            r#"@Extension("Observe")
                pub fn pick(x:Arc<int64>)->Weak<int64>{return x.Downgrade();}"#,
             "owner.Clone().Observe()",
         ),

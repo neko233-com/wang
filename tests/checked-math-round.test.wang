@@ -2,7 +2,7 @@ fn rounded_bits(bits: uint64) -> uint64 {
     return Math.Float64ToBits(Math.Round(Math.Float64FromBits(bits)));
 }
 
-@test
+@Test
 fn round_quantizes_original_neighbors_and_half_ties() {
     // The closest binary64 below +0.5 and its negative counterpart.
     AssertEq(rounded_bits(0x3fdf_ffff_ffff_ffff), 0);
@@ -21,7 +21,7 @@ fn round_quantizes_original_neighbors_and_half_ties() {
     AssertEq(rounded_bits(0xc32f_ffff_ffff_ffff), 0xc330_0000_0000_0000);
 }
 
-@test
+@Test
 fn round_preserves_signed_zero_and_passes_integral_or_nonfinite_values() {
     AssertEq(rounded_bits(0), 0);
     AssertEq(rounded_bits(0x8000_0000_0000_0000), 0x8000_0000_0000_0000);

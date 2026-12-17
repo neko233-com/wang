@@ -13,7 +13,7 @@ fn select_return(trace: List<int>, branch: bool) -> int {
     }
 }
 
-@test
+@Test
 fn branches_return_and_skip_operands() {
     let trace: List<int> = List.New();
     AssertEq(select_return(trace, true), 2);
@@ -24,7 +24,7 @@ fn branches_return_and_skip_operands() {
     AssertEq(trace.Get(2), 3);
 }
 
-@test
+@Test
 fn nested_break_continue_target_the_right_loop() {
     let trace: List<int> = List.New();
     var counter = 0;
@@ -54,7 +54,7 @@ fn nested_break_continue_target_the_right_loop() {
     AssertEq(trace.Get(2), 2);
 }
 
-@test
+@Test
 fn range_bounds_evaluate_once_and_binding_does_not_escape() {
     let trace: List<int> = List.New();
     var i = 99;
@@ -78,7 +78,7 @@ fn range_bounds_evaluate_once_and_binding_does_not_escape() {
     AssertEq(trace.Get(3), 8);
 }
 
-@test
+@Test
 fn unsigned_ranges_compare_across_the_sign_bit() {
     let center = 9223372036854775807 as uint64;
     let first = center - 1;

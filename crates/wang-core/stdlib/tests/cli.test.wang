@@ -1,13 +1,13 @@
 import cli;
 
-@test
+@Test
 fn ansi_width_ignores_escape_codes() {
     AssertEq(cli.visible_len(cli.red("error")), 5);
     AssertEq(cli.strip_ansi(cli.bold(cli.green("ok"))), "ok");
     AssertEq(cli.visible_len("你好"), 2);
 }
 
-@test
+@Test
 fn table_renders_columns() {
     let table = cli.table(["name", "score"], true);
     table.add_row(["Neko", "100"]);
@@ -18,7 +18,7 @@ fn table_renders_columns() {
     AssertEq(cli.visible_len(cli.pad_right("a", 4)), 4);
 }
 
-@test
+@Test
 fn progress_and_spinner() {
     let bar = cli.progress(10, 20, "build");
     bar.advance(3);
@@ -29,7 +29,7 @@ fn progress_and_spinner() {
     AssertEq(spinner.tick(), "⠙ loading");
 }
 
-@test
+@Test
 fn progress_rewind_saturates_and_can_retry() {
     let bar = cli.progress(10, 5, "work");
     bar.advance(-1);
@@ -44,7 +44,7 @@ fn progress_rewind_saturates_and_can_retry() {
     AssertEq(cli.strip_ansi(bar.render()), "work [█████] 100%");
 }
 
-@test
+@Test
 fn progress_extreme_deltas_do_not_wrap() {
     let high: int64 = 9223372036854775807;
     let low: int64 = -9223372036854775807 - 1;
@@ -63,7 +63,7 @@ fn progress_extreme_deltas_do_not_wrap() {
     AssertEq(cli.strip_ansi(bar.render()), "load [██░░] 50%");
 }
 
-@test
+@Test
 fn progress_adjacent_counts_straddle_the_exact_half() {
     let high: int64 = 9223372036854775807;
     let bar = cli.progress(high, 10, "copy");
@@ -78,7 +78,7 @@ fn progress_adjacent_counts_straddle_the_exact_half() {
     AssertEq(cli.strip_ansi(bar.render()), "copy [██████████] 100%");
 }
 
-@test
+@Test
 fn progress_large_product_does_not_scale_a_rounded_percent() {
     let bar = cli.progress(9000000000000000000, 257, "scan");
     bar.advance(3000000000000000000);
@@ -89,7 +89,7 @@ fn progress_large_product_does_not_scale_a_rounded_percent() {
     AssertEq(bar.render(), "scan [" + cli.cyan(more) + "] 66%");
 }
 
-@test
+@Test
 fn progress_zero_and_negative_totals_stay_empty() {
     let zero = cli.progress(0, 3, "zero");
     zero.advance(9223372036854775807);
@@ -102,7 +102,7 @@ fn progress_zero_and_negative_totals_stay_empty() {
     AssertEq(cli.strip_ansi(negative.render()), "negative [░░░] 0%");
 }
 
-@test
+@Test
 fn progress_zero_width_preserves_exact_percent() {
     let bar = cli.progress(9000000000000000000, 0, "count");
     bar.advance(8999999999999999999);
@@ -111,7 +111,7 @@ fn progress_zero_width_preserves_exact_percent() {
     AssertEq(cli.strip_ansi(bar.render()), "count [] 100%");
 }
 
-@test
+@Test
 fn cursor_commands_do_not_consume_labels() {
     let value = cli.clear_screen() + cli.hide_cursor() + "OK" + cli.show_cursor();
     AssertEq(cli.strip_ansi(value), "OK");
@@ -120,7 +120,7 @@ fn cursor_commands_do_not_consume_labels() {
     AssertEq(cli.strip_ansi(cli.hide_cursor() + cli.show_cursor()), "");
 }
 
-@test
+@Test
 fn links_keep_visible_labels_and_original_styling() {
     let label = "图🙂e\u{0301}";
     let styled = cli.bold(cli.rgb_fg(label, 9, 11, 244));
@@ -134,7 +134,7 @@ fn links_keep_visible_labels_and_original_styling() {
     AssertEq(cli.strip_ansi(cli.hyperlink("A", "") + cli.hyperlink("B", address)), "AB");
 }
 
-@test
+@Test
 fn unknown_or_incomplete_controls_stay_literal() {
     let e = "\u{001b}";
     let csi = e + "[31";
@@ -151,7 +151,7 @@ fn unknown_or_incomplete_controls_stay_literal() {
     AssertEq(cli.strip_ansi(e + "[2Kdone"), "done");
 }
 
-@test
+@Test
 fn padding_uses_one_scalar_gap_and_preserves_controls() {
     let link = cli.hyperlink("🙂", "https://example.test/");
     let styled = cli.hide_cursor() + link + cli.show_cursor();
@@ -168,7 +168,7 @@ fn padding_uses_one_scalar_gap_and_preserves_controls() {
     AssertEq(cli.visible_len(cli.center(styled, 257)), 257);
 }
 
-@test
+@Test
 fn table_aligns_cursor_and_link_cells() {
     let table = cli.table(["A", "B"], true);
     let name = cli.hide_cursor() + cli.hyperlink(cli.cyan("茶"), "https://example.test/a") + cli.show_cursor();
@@ -180,7 +180,7 @@ fn table_aligns_cursor_and_link_cells() {
     AssertEq(cli.strip_ansi(table.render()), expected);
 }
 
-@test
+@Test
 fn table_distinguishes_embedded_separators_and_snapshots() {
     let table = cli.table(["K", "S"], false);
     var cells: [string] = ["A\u{001f}B", "95"];
@@ -193,7 +193,7 @@ fn table_distinguishes_embedded_separators_and_snapshots() {
     Assert(cli.strip_ansi(table.render()) == text);
 }
 
-@test
+@Test
 fn table_preserves_literal_escape_codes_and_widths() {
     let table = cli.table(["x", "y"], true);
     let left = "\u{001e}0\u{001e}1";
@@ -205,7 +205,7 @@ fn table_preserves_literal_escape_codes_and_widths() {
     Assert(table.render() == line + "\n" + head + "\n" + line + "\n" + body + "\n" + line);
 }
 
-@test
+@Test
 fn table_clear_resets_widths_and_keeps_header_arity() {
     let table = cli.table(["x", "y"], false);
     table.add_row(["A\u{001f}B", "\u{001e}1"]);

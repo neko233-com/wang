@@ -1,7 +1,7 @@
 import binary;
 import binary_float;
 
-@test
+@Test
 fn unaligned_binary64_byte_order_and_finite_value() {
     let data = Crypto.HexDecodeBytes("aa00000000004045c055");
     AssertEq(binary_float.read_float64_le(data, 1), -42.5);
@@ -12,7 +12,7 @@ fn unaligned_binary64_byte_order_and_finite_value() {
     AssertEq(Crypto.HexEncode(data), "aa00000000004045c055");
 }
 
-@test
+@Test
 fn binary64_preserves_signed_zero_infinity_and_subnormal() {
     let negative_zero = Crypto.HexDecodeBytes("aa000000000000008055");
     let converted = Crypto.HexDecodeBytes("aa000000000000000055");
@@ -31,7 +31,7 @@ fn binary64_preserves_signed_zero_infinity_and_subnormal() {
     AssertEq(Crypto.HexEncode(converted), "aa000000000000f07f55");
 }
 
-@test
+@Test
 fn numeric_nan_is_canonical_but_raw_binary_retains_its_payload() {
     let original = Crypto.HexDecodeBytes("aafff00000000020ab55");
     let data = Crypto.HexDecodeBytes("aa000000000000000055");
@@ -62,7 +62,7 @@ fn check_half(word: string, bits: uint32, canonical: string) {
     AssertEq(Crypto.HexEncode(src), "a5" + word + "5a");
 }
 
-@test
+@Test
 fn binary16_expands_zeros_subnormals_normals_and_infinities() {
     check_half("0000", 0, "0000");
     check_half("8000", 2147483648, "8000");
@@ -76,7 +76,7 @@ fn binary16_expands_zeros_subnormals_normals_and_infinities() {
     check_half("fc00", 4286578688, "fc00");
 }
 
-@test
+@Test
 fn binary16_quiets_nan_without_changing_raw_payload() {
     check_half("7c01", 2143289344, "7e00");
     check_half("fd35", 2143289344, "7e00");
@@ -92,7 +92,7 @@ fn check_narrow(bits: uint32, word: string) {
     AssertEq(Crypto.HexEncode(dst), "a5" + word + "5a");
 }
 
-@test
+@Test
 fn binary16_rounds_once_at_subnormal_boundaries() {
     // Binary32 neighbours of 2^-25; the central tie rounds to signed zero.
     check_narrow(1, "0000");
@@ -108,7 +108,7 @@ fn binary16_rounds_once_at_subnormal_boundaries() {
     check_narrow(947904513, "0400");
 }
 
-@test
+@Test
 fn binary16_ties_to_even_and_carries_into_the_exponent() {
     // Neighbours and alternating ties above one, then carry through 2 and infinity.
     check_narrow(1065357311, "3c00");
@@ -124,7 +124,7 @@ fn binary16_ties_to_even_and_carries_into_the_exponent() {
     check_narrow(4286578687, "fc00");
 }
 
-@test
+@Test
 fn binary16_short_fields_reject_before_mutation_and_can_retry() {
     let dst = Crypto.HexDecodeBytes("a512345a");
     AssertEq(binary_float.put_float16_le(dst, -1, 1.5), 0);

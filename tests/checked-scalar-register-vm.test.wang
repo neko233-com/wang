@@ -22,7 +22,7 @@ fn gate(allowed: bool, tag: int) -> bool {
     return allowed && mark(tag) > 0;
 }
 
-@test
+@Test
 fn checked_scalar_register_order() {
     trace = 0;
     AssertEq(select(9, false), 10);

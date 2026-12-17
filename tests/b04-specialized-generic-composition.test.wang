@@ -19,7 +19,7 @@ fn outer<T>(flag: bool, a: T, b: T) -> T {
     return forward(flag, a, b);
 }
 
-@test
+@Test
 fn forwarding_preserves_concrete_values_in_both_backends() {
     AssertEq(outer(true, 1.25, 2.5), 1.25);
     AssertEq(outer(false, false, true), true);

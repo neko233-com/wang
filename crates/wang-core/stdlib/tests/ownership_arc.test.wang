@@ -7,7 +7,7 @@ fn released_weak() -> weak<int> {
     return x.Downgrade();
 }
 
-@test
+@Test
 fn weak_upgrade_is_none_after_release() {
     let w: weak<int> = released_weak();
     let expired = match (w.Upgrade()) {
@@ -30,7 +30,7 @@ fn arc_worker(a: Arc<int>, rounds: int64, ch: Channel<int>) {
     ch.Send(1);
 }
 
-@test
+@Test
 fn arc_cross_thread_handles_clones_without_leak_in_session() {
     let a: Arc<int> = Arc.New(1);
     let ch: Channel<int> = Channel.Create(4);

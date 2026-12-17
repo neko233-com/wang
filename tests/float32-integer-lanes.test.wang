@@ -64,7 +64,7 @@ fn exercise(emit: bool) {
     check_word(sum_prefix(data, 7), 0, emit);
 }
 
-@test
+@Test
 fn integer_literals_round_once_in_lanes_and_tail() {
     exercise(false);
 }

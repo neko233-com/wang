@@ -1203,12 +1203,13 @@ fn test_driver(index: symbols.Index, root: graph.SourceUnit) -> ir.Routine {
         while (i < root.nodes.Len() && root.nodes.Get(i).kind == 12) {
             let attr = root.nodes.Get(i);
             i += 1;
-            if (attr.name == "platform") { target = attr.args.Get(0); }
-            if (attr.name == "skip" || attr.name == "ignore") { reason = attr.name; }
+            if (attr.name == "Platform") { target = attr.args.Get(0); }
+            if (attr.name == "Skip") { reason = "skip"; }
+            if (attr.name == "Ignore") { reason = "ignore"; }
         }
         let sym = symbols.lookup(index, root, "", root.nodes.Get(i).name);
         if (sym.decl.type_params.Len() != 0 || sym.decl.args.Len() != 0 || symbols.result_type(index, sym) != "void") {
-            Panic("expected @test fn " + sym.decl.name + "() with no return value");
+            Panic("expected @Test fn " + sym.decl.name + "() with no return value");
         }
         total += 1;
         var body = f.body;
@@ -1240,7 +1241,7 @@ fn test_driver(index: symbols.Index, root: graph.SourceUnit) -> ir.Routine {
         pass.value = ir.expr("builtin", "void", "test_pass");
         body.Push(pass);
     }
-    if (total == 0) { Panic("no @test functions in entry"); }
+    if (total == 0) { Panic("no @Test functions in entry"); }
     let end = ir.step("eval");
     end.value = ir.expr("builtin", "void", "test_summary");
     f.body.Push(end);

@@ -126,7 +126,7 @@ fn inferred_generic_class_cannot_erase_the_implicit_extension_receiver() {
     ] {
         let source = format!(
             r#"{HOLDER}
-            @extension("Note")
+            @Extension("Note")
             pub fn observe(_receiver:any) -> int32 {{ return 5; }}
             fn main() {{
                 let holder = new Holder {{ value:7 }};

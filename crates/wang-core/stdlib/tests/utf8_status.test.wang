@@ -1,4 +1,4 @@
-@test
+@Test
 fn utf8_status_accepts_empty_nul_and_real_replacement_scalar() {
     Assert(Bytes.IsValidUtf8(b""));
     let input = Crypto.HexDecodeBytes("0041efbfbdf48fbfbf");
@@ -7,7 +7,7 @@ fn utf8_status_accepts_empty_nul_and_real_replacement_scalar() {
     AssertEq(Crypto.HexEncode(input), "0041efbfbdf48fbfbf");
 }
 
-@test
+@Test
 fn utf8_status_rejects_bad_bytes_without_consuming_the_owner() {
     let original = Crypto.HexDecodeBytes("efbfbdc328");
     Assert(!Bytes.IsValidUtf8(original));

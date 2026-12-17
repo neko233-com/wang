@@ -29,7 +29,7 @@ fn read_receiver() -> Choice {
     return new Choice { prefer: true };
 }
 
-@test
+@Test
 fn class_method_instances_use_concrete_results_and_evaluate_receiver_once() {
     let regular = new Choice { prefer: true };
     let reversed = new Reverse { prefer: true };

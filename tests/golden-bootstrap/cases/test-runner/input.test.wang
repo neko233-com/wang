@@ -2,12 +2,12 @@ fn add(a: int, b: int) -> int {
     return a + b;
 }
 
-@test
+@Test
 fn test_add() {
     AssertEq(add(1, 2), 3);
 }
 
-@test
+@Test
 fn test_second() {
     Assert(true);
 }

@@ -1,7 +1,7 @@
 import png;
 import png_compressed;
 
-@test
+@Test
 fn decode_png_zlib_fixed_split_preserves_all_filters_and_alpha() {
     // .NET ZLibStream SmallestSize: four repeats of a five-row 2px
     // scan. IDAT deliberately splits the zlib header and Adler trailer.
@@ -26,7 +26,7 @@ fn decode_png_zlib_fixed_split_preserves_all_filters_and_alpha() {
     AssertEq(refused.data.Len(), 0);
 }
 
-@test
+@Test
 fn decode_png_zlib_dynamic_external_exact_pixels() {
     // .NET ZLibStream SmallestSize produces a dynamic block on this
     // independently authored 16x64 RGBA8 ramp.
@@ -61,7 +61,7 @@ fn png_zlib_refused(wire: string, code: string) {
     AssertEq(result.data.Len(), 0);
 }
 
-@test
+@Test
 fn decode_png_zlib_refusal_never_publishes_partial_image() {
     png_zlib_refused("89504e470d0a1a0a0000000d49484452000000020000000508060000006fb33d9c000000374944415478da012c00d3ff00fa01e600052ac8ff010458c909d8a937f902fbd391f7d8ec15fd0381b3d8ffa726ecff044c5afa01c9504de3d916b70884a3850000000049454e44ae426082", "invalid_scanline_length");
     png_zlib_refused("89504e470d0a1a0a0000000d4948445200000002000000140806000000a739eca20000003b4944415478da63f8c5f88c8155ebc47f469688939c37569aff64fa7d79e2f71b6f44ff32376ebef17fb9da9bff2c3e51bf184f06f8fe6718248a014faa5ed53a27b5230000000049454e44ae426082", "invalid_scanline_length");

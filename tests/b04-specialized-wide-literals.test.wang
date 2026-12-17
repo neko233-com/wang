@@ -25,7 +25,7 @@ fn once(tag: int, value: uint64) -> uint64 {
     return value;
 }
 
-@test
+@Test
 fn checked_wide_literals_keep_their_own_slot() {
     trace = 0;
     let one: uint64 = 1;

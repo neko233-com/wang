@@ -20,7 +20,7 @@ fn choose(enabled: bool) -> int {
     return tag(3, 0);
 }
 
-@test
+@Test
 fn shared_direct_call_order() {
     trace = 0;
     AssertEq(choose(true), 45);

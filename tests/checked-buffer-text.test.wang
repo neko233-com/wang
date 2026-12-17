@@ -6,7 +6,7 @@ fn display_bytes(trace: List<int>, marker: int, data: bytes) -> bytes {
     return data;
 }
 
-@test
+@Test
 fn buffer_text_is_a_binary_snapshot_and_not_a_handle() {
     let data = Bytes.New(4);
     data.Set(0, 0);
@@ -29,7 +29,7 @@ fn buffer_text_is_a_binary_snapshot_and_not_a_handle() {
     AssertEq(ToString(empty.View()), "memview(0) b\"\"");
 }
 
-@test
+@Test
 fn interpolation_converts_each_operand_before_the_next_mutates_it() {
     let trace: List<int> = List.New();
     let data = Bytes.New(2);

@@ -43,7 +43,7 @@ const V2: &str = r#"
 @WangReservedField(id = 2)
 class Room {
     @WangField(id = 5)
-    @default(41)
+    @Default(41)
     health: int;
     @WangField(id = 4) payload: json;
     @WangField(id = 1) current: int;

@@ -50,7 +50,7 @@ fn destinations(body: &Function, block: Block) -> Vec<Block> {
 fn rejected_float_window_has_no_control_flow_to_the_simd_store() {
     let (body, imports) = lower(
         r#"
-        @test fn bad() {
+        @Test fn bad() {
             let data = Bytes.New(17);
             Simd.StoreFloat32(data, 2, Simd.Float32x4(1.0, 2.0, 3.0, 4.0));
         }
@@ -124,7 +124,7 @@ fn direct_strong_observers_use_the_same_owners_on_success_and_checked_exit() {
             fn observe(a: Arc<int32>, b: Arc<int32>, n: int32, c: Rc<int32>) -> int32 {{
                 return a.Get() + b.Get() + n + c.Get();
             }}
-            @test fn caller() {{
+            @Test fn caller() {{
                 let saved: Arc<int32> = Arc.New(7);
                 let total = {invocation};
             }}
@@ -214,7 +214,7 @@ fn direct_strong_observers_use_the_same_owners_on_success_and_checked_exit() {
 fn failed_case_releases_only_the_initialized_owner() {
     let (body, imports) = lower(
         r#"
-        @test fn bad() {
+        @Test fn bad() {
             let value: int64 = 11;
             let before: Arc<int64> = Arc.New(value);
             Assert(false);
@@ -267,7 +267,7 @@ fn owned_record_failure_releases_current_locals_only() {
     let (body, imports) = lower(
         r#"
         struct pair { n: uint32; link: Arc<int64>; }
-        @test fn bad() {
+        @Test fn bad() {
             var x = new pair { n: 1, link: Arc.New(4000000000) };
             let saved = x;
             x = new pair { n: 2, link: Arc.New(5000000000) };
@@ -398,7 +398,7 @@ fn paired_owners_roll_back_only_acquired_members_before_the_old_destination() {
         r#"
         struct pair { left: Arc<int64>; right: Arc<int64>; }
         fn stopHere() -> int64 { Assert(false); return 7000000000; }
-        @test fn interrupted() {
+        @Test fn interrupted() {
             var x = new pair { right: Arc.New(5000000000), left: Arc.New(4000000000) };
             let saved = x;
             x = new pair { right: Arc.New(stopHere()), left: Arc.New(6000000000) };
@@ -491,7 +491,7 @@ fn paired_owners_roll_back_only_acquired_members_before_the_old_destination() {
 #[test]
 fn discarded_and_interpolated_text_releases_fresh_native_values_once() {
     let (body, imports) = lower(r#"
-        @test fn dispose_text() {
+        @Test fn dispose_text() {
             let keeper = "borrowed";
             keeper;
             "discard";
@@ -532,7 +532,7 @@ fn materialized_text_cleanup_is_exact_on_recoverable_native_failure_and_fallthro
             Assert(!fail);
             return "right";
         }
-        @test fn release_text() {
+        @Test fn release_text() {
             let borrowed = "keeper";
             "prefix{rhs(true)}";
             "left" + rhs(true);
@@ -587,7 +587,7 @@ fn string_queries_release_only_the_owned_receiver_on_checked_rhs_failure() {
                 Assert(!fail);
                 return "right";
             }}
-            @test fn release_receiver() {{
+            @Test fn release_receiver() {{
                 let borrowed = "keeper";
                 "owned".{method}(rhs(true));
                 borrowed.{method}(rhs(true));
@@ -658,7 +658,7 @@ fn string_queries_release_only_the_owned_receiver_on_checked_rhs_failure() {
 #[test]
 fn optional_reference_identity_casts_keep_exact_native_ownership() {
     let (body, imports) = lower(r#"
-        @test fn release_option_casts() {
+        @Test fn release_option_casts() {
             let owner: Rc<int64> = Rc.New(17);
             let weak = owner.Downgrade();
             let original = weak.Upgrade();

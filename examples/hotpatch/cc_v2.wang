@@ -1,8 +1,8 @@
-// Concurrent drill v2: `owner` dropped, `level` added (@default 3), `compute`
+// Concurrent drill v2: `owner` dropped, `level` added (@Default 3), `compute`
 // reimplemented, `bonus` added. `counter` and `hp` carry over from v1.
 class Room {
     hp: int;
-    @default(3)
+    @Default(3)
     level: int;
 }
 
