@@ -343,7 +343,9 @@ struct SelectedIndex {
 /// An opt-in in-process reader selection for one held store. This only
 /// changes which installed index this value reads. It neither activates a
 /// store-wide current version nor modifies disk, payload caches or other
-/// readers. Selection validates metadata, not payload availability.
+/// readers. Metadata-only selection does not check payload availability.
+/// Verified selection additionally authenticates one caller-selected shard
+/// witness, not the whole candidate snapshot.
 pub struct LocalPartitionSelection {
     root: HeldDir,
     catalog: HeldDir,
