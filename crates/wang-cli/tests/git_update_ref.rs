@@ -612,6 +612,7 @@ fn typed_cache_acquisition_refuses_missing_wrong_origin_and_unadmitted_head() {
 }
 
 #[test]
+#[cfg_attr(all(windows, target_arch = "x86_64", target_env = "msvc"), ignore = "requires provisioned installed Git and owned scratch")]
 fn installed_git_member_graph_imports_root_two_packages_and_declared_child_offline() {
     // The outer runner still owns the libtest process and test descendants.
     #[cfg(target_env = "msvc")]
