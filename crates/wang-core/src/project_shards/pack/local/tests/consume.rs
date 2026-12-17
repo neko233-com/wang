@@ -583,6 +583,12 @@ fn partition_selection_rejects_stale_and_invalid_without_replacing_incumbent() {
     let sibling_guard = file_options(0).read(true).open(fixture.root.join(sibling_key)).unwrap();
     let payload_guard = file_options(0).read(true).open(fixture.root.join(new_payload.key())).unwrap();
     let writer_guard = LocalPackStore::open(&fixture.root).unwrap();
+    let mut verified_reader = LocalPartitionSelection::open(&fixture.root, NS, old).unwrap();
+    assert!(verified_reader.select_verified_revision(initial, LEFT, next, A, 6).is_err());
+    check_old(&verified_reader);
+    let outside = verified_reader.select_verified_revision(initial, LEFT, next, B, 6).err().unwrap();
+    assert_eq!(outside.to_string(), "resource selection witness is outside the selected partition");
+    check_old(&verified_reader);
     let selected = reader.select_revision(initial, LEFT, next).unwrap();
     assert_eq!(selected, LocalPartitionSelectionVersion { generation: 1, index_sha256: next });
     let stale = reader.open_asset_stream(initial, A, 0, 6, 6).err().unwrap();
@@ -590,6 +596,20 @@ fn partition_selection_rejects_stale_and_invalid_without_replacing_incumbent() {
     let budget = reader.open_asset_stream(selected, A, 0, 6, 5).err().unwrap();
     assert_eq!(budget.to_string(), "selected resource shard exceeds verification budget");
     drop(payload_guard);
+    let budget = verified_reader.select_verified_revision(initial, LEFT, next, A, 5).err().unwrap();
+    assert_eq!(budget.to_string(), "selected resource shard exceeds verification budget");
+    check_old(&verified_reader);
+    let (verified, mut witness) =
+        verified_reader.select_verified_revision(initial, LEFT, next, A, 6).unwrap();
+    assert_eq!(verified, selected);
+    assert_eq!(verified_reader.version(), selected);
+    assert_eq!(witness.verified_shard_bytes(), 6);
+    let mut first_byte = [0; 1];
+    witness.read_exact(&mut first_byte).unwrap();
+    assert_eq!(&first_byte, b"f");
+    assert_eq!(witness.remaining(), 0);
+    drop(witness);
+    drop(verified_reader);
     let mut next_stream = reader.open_asset_stream(selected, A, 0, 6, 6).unwrap();
     assert_eq!(next_stream.verified_shard_bytes(), 6);
     let mut old_bytes = [0; 4];
