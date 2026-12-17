@@ -12,7 +12,7 @@ The same source-only checked plan admits `Task<int32>` as `Result<int32, int32>`
 
 ## Exact private call owner
 
-A direct main return call or a bounded straight-line window of original immutable call bindings can borrow the existing checked owner plan in one private synchronous Int32 helper. The same lowered body proof covers serial pairs and idle branches inside that helper. A repeated activation after retirement borrows a fresh plan on the same scheduler and can read exact prior call results. Arbitrary or aliased owner calls, recursion, separate helper declarations, helper-local range replay and observer escape remain unsupported. Ordinary value callees receive no task authority. The original fresh source root still owns terminal retirement on normal and hard exits.
+A direct main return call or a bounded straight-line window of original immutable call bindings can borrow independently checked owner plans in private synchronous Int32 helpers. The same lowered body proof covers serial pairs and idle branches inside that helper. A repeated activation after retirement borrows a fresh plan on the same scheduler and can read exact prior call results. Arbitrary or aliased owner calls, recursion, nested owner calls, helper-local range replay and observer escape remain unsupported. Ordinary value callees receive no task authority. The original fresh source root still owns terminal retirement on normal and hard exits.
 
 ## Exact owned cancellation
 

@@ -2,7 +2,7 @@
 
 ### Requirement: Scoped recoverable Int32 task observation
 
-The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.JoinResult(ticket)` observations for eligible serial signed scalar launches in main or in exact checked call sites of its admitted private helper. It SHALL produce the existing checked `Result<int32, int32>` or `Result<int64, int32>` type corresponding exactly to the original checked worker result. Only an uncancelled, authenticated retired rejection from the exact authored `Assert(false)` edge SHALL become `Err(1)`. This value denotes that authored rejection only. The normal result SHALL become `Ok(payload)` with the exact signed worker-width payload; the Int64 payload and tag SHALL remain independent. The signed Int32 error lane SHALL use canonical padding. A mismatched packet width, nominal record carrier or malformed tag SHALL NOT synthesize a recovery value. No numeric sentinel SHALL indicate success or failure. An Int64 pair in a structured owner SHALL use its own exact JoinResult observer; a different pair cannot grant it a new typed await route.
+The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.JoinResult(ticket)` observations for eligible serial signed scalar launches in main or in exact checked call sites of its independently admitted private helpers. It SHALL produce the existing checked `Result<int32, int32>` or `Result<int64, int32>` type corresponding exactly to the original checked worker result. Only an uncancelled, authenticated retired rejection from the exact authored `Assert(false)` edge SHALL become `Err(1)`. This value denotes that authored rejection only. The normal result SHALL become `Ok(payload)` with the exact signed worker-width payload; the Int64 payload and tag SHALL remain independent. The signed Int32 error lane SHALL use canonical padding. A mismatched packet width, nominal record carrier or malformed tag SHALL NOT synthesize a recovery value. No numeric sentinel SHALL indicate success or failure. An Int64 pair in a structured owner SHALL use its own exact JoinResult observer; a different pair cannot grant it a new typed await route.
 
 #### Scenario: Authenticate and select the authored rejection
 
@@ -82,11 +82,11 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 
 #### Scenario: Reuse a closed helper at distinct direct call sites
 
-- **GIVEN** main uses a bounded straight-line window of immutable direct call bindings to the same private recoverable helper and returns the last binding
+- **GIVEN** main uses a bounded straight-line window of immutable direct call bindings to independently checked private recoverable helpers and returns the last binding
 - **WHEN** an original call consumes its plan and returns its checked Int32 result
 - **THEN** the next original call may use an exact literal or the exact recorded result of an earlier binding, on the same root scheduler
 - **AND** its fresh template MUST NOT reuse a previous observer or branch decision; an unretired or failed invocation MUST NOT advance the window
-- **AND** aliases, expression arithmetic inputs, arbitrary additional call targets, recursion, missing final bindings and conditional caller windows remain unsupported
+- **AND** aliases, expression arithmetic inputs, nested or otherwise unproved calls into a task-owning helper, recursion, missing final bindings and conditional caller windows remain unsupported
 
 #### Scenario: Do not mint authority from another route
 

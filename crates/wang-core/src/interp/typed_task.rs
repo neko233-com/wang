@@ -50,11 +50,10 @@ enum HelperTemplate {
 struct HelperWindow {
     phase: HelperPhase,
     root: RootThread,
-    target: usize,
-    calls: Vec<(usize, CheckedHelperInput)>,
+    calls: Vec<(usize, usize, CheckedHelperInput)>,
     // Write once per original call, only after its exact owner plan closes.
     retired: Vec<i32>,
-    template: HelperTemplate,
+    templates: Vec<(usize, HelperTemplate)>,
 }
 
 #[cfg(test)]
@@ -234,18 +233,20 @@ impl Grant {
                 (Some(Sites::new(first, owner)), true, None)
             }
             CheckedRootTasks::Helper(call) => {
-                let template = match call.plan {
-                    CheckedHelperPlan::Plain(site) => HelperTemplate::Plain(Sites::new(&site, owner)),
-                    CheckedHelperPlan::Recoverable(plan) =>
-                        HelperTemplate::Recoverable(OwnerAction::bind(plan, owner)),
-                };
-                let serial = matches!(&template, HelperTemplate::Recoverable(_));
-                let target = call.helper as *const FnDef as usize;
+                let templates: Vec<_> = call.plans.into_iter().map(|(helper, plan)| {
+                    let template = match plan {
+                        CheckedHelperPlan::Plain(site) => HelperTemplate::Plain(Sites::new(&site, owner)),
+                        CheckedHelperPlan::Recoverable(plan) =>
+                            HelperTemplate::Recoverable(OwnerAction::bind(plan, owner)),
+                    };
+                    (helper as *const FnDef as usize, template)
+                }).collect();
+                let serial = templates.iter().any(|(_, template)| matches!(template, HelperTemplate::Recoverable(_)));
                 let calls: Vec<_> = call.calls.into_iter()
-                    .map(|site| (site.original as *const Expr as usize, site.input)).collect();
-                phase = Phase::Consumed; // An inactive template owns no observation.
+                    .map(|site| (site.original as *const Expr as usize, site.owner, site.input)).collect();
+                phase = Phase::Consumed; // Inactive templates own no observations.
                 (None, serial, Some(HelperWindow { phase: HelperPhase::Ready, root: owner,
-                    target, retired: Vec::with_capacity(calls.len()), calls, template }))
+                    retired: Vec::with_capacity(calls.len()), calls, templates }))
             }
             CheckedRootTasks::Join([yes, no]) => {
                 let mut sites = Sites::new(&yes, owner);
@@ -387,8 +388,9 @@ impl<H: Host> Vm<H> {
         let fail = || RuntimeError::new(module, call.span, "invalid stock typed helper call")
             .with_code("E_TYPED_TASK_OWNER");
         let project = self.project.as_ref().ok_or_else(fail)?;
-        let target = project.functions.get(&format!("m{module}::{name}"));
-        if !target.is_some_and(|f| f as *const FnDef as usize == window.target) { return Ok(false); }
+        let Some(target) = project.functions.get(&format!("m{module}::{name}")) else { return Ok(false); };
+        let target = target as *const FnDef as usize;
+        if !window.templates.iter().any(|(original, _)| target == *original) { return Ok(false); }
         let valid_scheduler = match (window.retired.len(), grant.serial_scheduler, &self.scheduler) {
             (0, None, None) => true,
             (1.., Some(id), Some(binding @ SchedulerBinding::Owned(_))) => binding.queue().identity() == id,
@@ -401,7 +403,7 @@ impl<H: Host> Vm<H> {
             || !matches!(grant.phase, Phase::Consumed) || grant.sites.is_some()
             || grant.actions.is_some() || !grant.ranges.is_empty() || !grant.remaining.is_empty()
         { return Err(fail()); }
-        let &(original, input) = window.calls.get(window.retired.len()).ok_or_else(fail)?;
+        let &(original, owner, input) = window.calls.get(window.retired.len()).ok_or_else(fail)?;
         let expected = match input {
             CheckedHelperInput::Literal(bits) => bits,
             CheckedHelperInput::Retired(slot) => *window.retired.get(slot).ok_or_else(fail)?,
@@ -410,8 +412,10 @@ impl<H: Host> Vm<H> {
             || !matches!(values, [Value::Int(bits)] if *bits == i64::from(expected))
         { return Err(fail()); }
         let window = grant.helper.as_mut().ok_or_else(fail)?;
+        let (original_target, template) = window.templates.get(owner).ok_or_else(fail)?;
+        if target != *original_target { return Err(fail()); }
         window.phase = HelperPhase::Active;
-        match &window.template {
+        match template {
             HelperTemplate::Plain(site) => {
                 grant.sites = Some(site.clone());
                 grant.phase = Phase::Ready;

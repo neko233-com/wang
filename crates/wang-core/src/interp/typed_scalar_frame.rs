@@ -451,6 +451,9 @@ mod tests {
             ("helper_window_dependent", "let", "", "", 0, Ok(9), old),
             ("helper_window_first_hard", "let", "Assert(n != 7);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("helper_window_second_hard", "let", "Assert(n != 8);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("helper_window_alternating", "let", "", "", 0, Ok(15), old),
+            ("helper_window_alternating_hard", "let", "Assert(n != 7);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("helper_window_nested_target", "let", "", "", 0, Err("E_TYPED_TASK_EXECUTOR"), old),
             ("text_same", "let", "", "", 0, Ok(7), ("string", "森林", "int32", "")),
             ("text_distinct", "let", "", "", 0, Ok(9), ("string", "森琳", "int32", "")),
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
@@ -648,6 +651,29 @@ mod tests {
                         return a - b;
                     }}
                 "#)
+            } else if name.starts_with("helper_window_alternating") || name == "helper_window_nested_target" {
+                let nested = if name == "helper_window_nested_target" { "alpha(seed)" } else { "seed" };
+                format!(r#"
+                    async fn increment(n: int32) -> int32 {{ return n + 1; }}
+                    async fn twice(n: int32) -> int32 {{ {check} return n * 2; }}
+                    fn zeta(n: int32) -> int32 {{
+                        let t: Task<int32> = Task.Launch(increment, n);
+                        let r = Task.JoinResult(t);
+                        let seed = match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                        return {nested};
+                    }}
+                    fn alpha(n: int32) -> int32 {{
+                        let t: Task<int32> = Task.Launch(twice, n);
+                        let r = Task.JoinResult(t);
+                        return match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                    }}
+                    fn main() -> int32 {{
+                        let first = zeta(6);
+                        let second = alpha(first);
+                        let third = zeta(second);
+                        return third;
+                    }}
+                "#)
             } else if name.starts_with("helper_window_") {
                 let input = if name == "helper_window_independent" { "14" } else { "first" };
                 let tail = if name == "helper_window_second_hard" {
@@ -826,6 +852,9 @@ mod tests {
                 "helper_recoverable_ok" | "helper_recoverable_err" => 2,
                 "helper_window_independent" | "helper_window_dependent" | "helper_window_second_hard" => 2,
                 "helper_window_first_hard" => 1,
+                "helper_window_alternating" => 3,
+                "helper_window_alternating_hard" => 2,
+                "helper_window_nested_target" => 0,
                 "helper_recoverable_hard" | "helper_recoverable_unselected" => 1,
                 "serial_chain" => 3,
                 "serial_ok" | "serial_failed_middle" => 2,

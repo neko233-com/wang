@@ -3,6 +3,8 @@ mod typed_tasks;
 
 // A stock serial proof owns a bounded list of sites, never a pool per site.
 pub(crate) const MAX_STOCK_TYPED_PAIRS: usize = 8;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) const MAX_STOCK_HELPER_CALLS: usize = 8;
 pub(crate) const MAX_STOCK_TYPED_GROUP: usize = 4;
 mod task_capture_literals;
 mod definite_return;
@@ -471,6 +473,7 @@ pub struct CheckedProject {
     pub(crate) typed_task_group: bool,
     typed_task_alternatives: Vec<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     typed_task_prior: Vec<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
+    typed_helper_rows: std::collections::BTreeMap<String, Vec<typed_tasks::Pair>>,
     typed_task_join: Option<(ExprId, crate::ir::CheckedTypedAwait)>,
     typed_record_worker: Option<String>,
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
@@ -523,6 +526,7 @@ impl CheckedProject {
 
     pub fn uses_typed_tasks(&self) -> bool {
         self.typed_task_sources.is_some() || !self.typed_task_alternatives.is_empty()
+            || !self.typed_helper_rows.is_empty()
     }
 
     pub(crate) fn has_stock_typed_observation(&self) -> bool {
@@ -535,12 +539,15 @@ impl CheckedProject {
         -> impl Iterator<Item = &(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>
     {
         self.typed_task_prior.iter().chain(&self.typed_task_sources).chain(&self.typed_task_alternatives)
+            .chain(self.typed_helper_rows.values().flatten())
     }
 
-    pub(crate) fn typed_helper_key(&self) -> Option<&str> {
-        let main = self.main_key()?;
-        self.typed_task_pairs().find_map(|(launch, _)|
-            (launch.owner_entry != main).then_some(launch.owner_entry.as_str()))
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn has_typed_helpers(&self) -> bool { !self.typed_helper_rows.is_empty() }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn typed_helper_keys(&self) -> impl Iterator<Item = &str> {
+        self.typed_helper_rows.keys().map(String::as_str)
     }
 
     pub fn typed_task_launch(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedLaunch> {
@@ -2027,8 +2034,9 @@ impl Checker {
         let plain_free = !f.is_async && !f.is_extern && f.type_params.is_empty()
             && f.generic_instance.is_none() && f.annotations.is_empty()
             && f.key == format!("m{}::{}", f.module, f.name);
+        let typed_outer = self.enter_typed_helper_body(f);
         self.typed_tasks.in_entry = plain_free && f.module == self.entry && self.globals.is_empty()
-            && (f.name == "main" || self.typed_tasks.helper.as_deref() == Some(f.key.as_str()));
+            && (f.name == "main" || self.typed_tasks.helper);
         self.typed_tasks.owner = self.typed_tasks.in_entry.then(|| f.key.clone());
         self.packed_function = plain_free.then(|| f.key.clone());
         self.payload_function = plain_free;
@@ -2045,7 +2053,9 @@ impl Checker {
             self.declare(name, ty.clone(), false, f.span);
         }
         let body = f.body.as_ref().unwrap();
-        let replayed = self.diagnostics.is_empty() && watch.as_deref_mut()
+        // A watch body replay does not carry the private helper's affine
+        // checker rows. Reconstruct them from that original source body.
+        let replayed = typed_outer.is_none() && self.diagnostics.is_empty() && watch.as_deref_mut()
             .is_some_and(|session| session.replay(f, &mut self.types, &mut self.resolutions));
         if !replayed {
             self.check_block(body, true);
@@ -2069,6 +2079,9 @@ impl Checker {
                     session.record(f, &self.types, &self.resolutions);
                 }
             }
+        }
+        if let Some(outer) = typed_outer {
+            self.finish_typed_helper_body(f, outer);
         }
         self.scopes.clear();
         self.scalar_specialization.leave_template_body();
@@ -2154,6 +2167,7 @@ impl Checker {
             typed_task_group: self.typed_tasks.grouped,
             typed_task_alternatives: self.typed_tasks.alternatives.clone(),
             typed_task_prior: self.typed_tasks.prior.clone(),
+            typed_helper_rows: self.typed_tasks.closed_helpers.clone(),
             typed_task_join: self.typed_tasks.join.clone(),
             typed_record_worker: self.typed_tasks.record_worker.clone(),
             fallible_task_functions: std::collections::BTreeSet::new(),

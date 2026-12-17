@@ -1,7 +1,8 @@
 use clap::Args;
 use std::{io::{Read, Write}, path::PathBuf};
 use wang_core::project_shards::pack::local::{
-    open_local_resource_partition_revision_range, read_local_resource_partition_range,
+    open_local_resource_partition_revision_range, read_local_resource_partition_checkpoint_range,
+    read_local_resource_partition_range,
 };
 
 #[derive(Args)]
@@ -13,8 +14,11 @@ pub struct Options {
     #[arg(long)]
     namespace: String,
     /// Independently retained lowercase .parts index SHA-256.
-    #[arg(long)]
-    index_sha256: String,
+    #[arg(long, required_unless_present = "selection_sha256")]
+    index_sha256: Option<String>,
+    /// Independently retained lowercase SHA-256 of an already persisted selection receipt.
+    #[arg(long, conflicts_with_all = ["index_sha256", "next_index_sha256", "revision_partition"])]
+    selection_sha256: Option<String>,
     /// Exact lowercase 16-byte asset ID.
     #[arg(long)]
     asset: String,
@@ -28,7 +32,7 @@ pub struct Options {
     #[arg(long)]
     max_verify_bytes: String,
     /// Optional next .parts pin, witnessed by this exact read. Never persisted.
-    #[arg(long, requires = "revision_partition")]
+    #[arg(long, requires_all = ["index_sha256", "revision_partition"])]
     next_index_sha256: Option<String>,
     /// Stable partition ID whose receipt changed; required with the next pin.
     #[arg(long, requires = "next_index_sha256")]
@@ -36,30 +40,34 @@ pub struct Options {
 }
 
 pub fn run(options: Options) -> Result<(), String> {
-    match (&options.next_index_sha256, &options.revision_partition) {
-        (Some(next), Some(partition)) => {
+    let read_error = |error: std::io::Error| format!("E_RESOURCE_PARTITION_READ: {error}");
+    let bytes = match (
+        &options.index_sha256, &options.selection_sha256,
+        &options.next_index_sha256, &options.revision_partition,
+    ) {
+        (Some(parent), None, Some(next), Some(partition)) => {
             let mut stream = open_local_resource_partition_revision_range(
-                &options.store, &options.namespace, &options.index_sha256, next, partition,
+                &options.store, &options.namespace, parent, next, partition,
                 &options.asset, &options.offset, &options.length, &options.max_verify_bytes,
-            ).map_err(|error| format!("E_RESOURCE_PARTITION_READ: {error}"))?;
+            ).map_err(read_error)?;
             // Preserve the normal bounded all-source-bytes-before-stdout contract.
             // The Core adapter caps the exact range at 1 MiB before store access.
             let mut bytes = vec![0; stream.remaining() as usize];
-            stream.read_exact(&mut bytes)
-                .map_err(|error| format!("E_RESOURCE_PARTITION_READ: {error}"))?;
-            let mut stdout = std::io::stdout().lock();
-            return stdout.write_all(&bytes).and_then(|()| stdout.flush())
-                .map_err(|error| format!("E_RESOURCE_PARTITION_READ: {error}"));
+            stream.read_exact(&mut bytes).map_err(read_error)?;
+            bytes
         }
-        (None, None) => {}
-        _ => return Err("E_RESOURCE_PARTITION_READ: a next index pin and revision partition are both required".into()),
-    }
-    let result = read_local_resource_partition_range(&options.store, &options.namespace, &options.index_sha256,
-        &options.asset, &options.offset, &options.length, &options.max_verify_bytes)
-        .map_err(|error| format!("E_RESOURCE_PARTITION_READ: {error}"))?;
+        (Some(index), None, None, None) => read_local_resource_partition_range(
+            &options.store, &options.namespace, index, &options.asset,
+            &options.offset, &options.length, &options.max_verify_bytes,
+        ).map_err(read_error)?.bytes,
+        (None, Some(selection), None, None) => read_local_resource_partition_checkpoint_range(
+            &options.store, &options.namespace, selection, &options.asset,
+            &options.offset, &options.length, &options.max_verify_bytes,
+        ).map_err(read_error)?.bytes,
+        _ => return Err("E_RESOURCE_PARTITION_READ: choose an index with an optional revision pair, or a selection receipt alone".into()),
+    };
     let mut stdout = std::io::stdout().lock();
-    stdout.write_all(&result.bytes).and_then(|()| stdout.flush())
-        .map_err(|error| format!("E_RESOURCE_PARTITION_READ: {error}"))
+    stdout.write_all(&bytes).and_then(|()| stdout.flush()).map_err(read_error)
 }
 
 #[cfg(test)]
@@ -71,6 +79,26 @@ mod tests {
     struct Arguments {
         #[command(flatten)]
         options: Options,
+    }
+
+    #[test]
+    fn persisted_selection_pin_replaces_index_and_cannot_request_a_revision() {
+        let fixed = [
+            "wang", "--store", r"X:\not-opened-store", "--namespace", "studio.game",
+            "--asset", "asset", "--offset", "4", "--length", "2", "--max-verify-bytes", "6",
+        ];
+        let parse = |tail: &[&str]| Arguments::try_parse_from(fixed.into_iter().chain(tail.iter().copied()));
+        let opted_in = parse(&["--selection-sha256", "receipt"]).unwrap().options;
+        assert_eq!(opted_in.selection_sha256.as_deref(), Some("receipt"));
+        assert!(opted_in.index_sha256.is_none());
+        assert!(parse(&[]).is_err());
+        for incompatible in [
+            vec!["--selection-sha256", "receipt", "--index-sha256", "index"],
+            vec!["--selection-sha256", "receipt", "--next-index-sha256", "next", "--revision-partition", "id"],
+            vec!["--selection-sha256", "receipt", "--revision-partition", "id"],
+        ] {
+            assert!(parse(&incompatible).is_err(), "{incompatible:?}");
+        }
     }
 
     #[test]

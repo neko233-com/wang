@@ -665,6 +665,27 @@ fn partition_selection_rejects_stale_and_invalid_without_replacing_incumbent() {
         let reopened = LocalPartitionSelection::reopen_persisted_checkpoint(&fixture.root, NS, pin).unwrap();
         assert_eq!(reopened.version(), version);
         read(&reopened, if version == initial { b"first" } else { b"first!" });
+        let before_read = fixture.inventory();
+        let pin_hex = hex::encode(pin);
+        let asset_hex = hex::encode(A);
+        let checkpoint_read = |namespace: &str, pin: &str, offset: &str, length: &str, budget: &str| {
+            super::super::read_local_resource_partition_checkpoint_range(
+                &fixture.root, namespace, pin, &asset_hex, offset, length, budget,
+            )
+        };
+        let expected = if version == initial { b"st" } else { b"t!" };
+        let offset = if version == initial { "3" } else { "4" };
+        let fetched = checkpoint_read(NS, &pin_hex, offset, "2", "6").unwrap();
+        assert_eq!(fetched.bytes.as_slice(), expected);
+        assert_eq!(fetched.verified_shard_bytes, if version == initial { 5 } else { 6 });
+        assert!(checkpoint_read(NS, &pin_hex, offset, "2", "4").is_err());
+        assert!(checkpoint_read("wrong.scope", &pin_hex, offset, "2", "6").is_err());
+        assert!(checkpoint_read(NS, &hex::encode([0xa0; 32]), offset, "2", "6").is_err());
+        let oversized = super::super::read_local_resource_partition_checkpoint_range(
+            Path::new(""), NS, &pin_hex, &asset_hex, "0", "1048577", "6",
+        ).err().unwrap();
+        assert_eq!(oversized.to_string(), "invalid bounded resource output range");
+        assert_eq!(fixture.inventory(), before_read);
         pins.push(pin);
     }
     assert_ne!(pins[0], pins[1]);

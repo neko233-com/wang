@@ -262,6 +262,23 @@ receipts are no longer authorized. No crash recovery, atomic persistence,
 rollback protection or payload availability is provided by this API. Do not
 derive the expected digest from untrusted receipt bytes.
 
+## Read one range from a persisted selection receipt (Windows x64 MSVC)
+
+    wang resource-partition-read --store C:\Game\ResourceStore --namespace studio.game --selection-sha256 <independent-selection-SHA256> --asset <asset-ID> --offset 1 --length 3 --max-verify-bytes 6
+
+A caller that used Rust's `LocalPartitionSelection::persist_checkpoint` can
+retain the returned digest independently and use it after restart. Wang
+opens only `catalog/<selection-sha256>.selection` in the named store, verifies
+its digest and namespace, and reopens the exact installed `.parts` index with
+fresh handles. It then verifies only the requested child and touched shard
+within the same output and verification budgets as an ordinary partition read.
+No bytes reach stdout before verification; there is no fallback on refusal.
+
+This mode is exclusive with `--index-sha256` and the revision flags. It neither
+creates a checkpoint nor chooses the most recent one. The caller owns pin
+custody, release ordering and freshness. No active pointer, activation,
+repair, crash recovery or rollback protection is implied.
+
 ## Read one range from a persisted partition index (Windows x64 MSVC)
 
     wang resource-partition-read --store C:\Game\ResourceStore --namespace studio.game --index-sha256 <independent-index-SHA256> --asset <asset-ID> --offset 1 --length 3 --max-verify-bytes 6

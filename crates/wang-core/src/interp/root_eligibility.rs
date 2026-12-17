@@ -66,9 +66,20 @@ impl<'p> Eligibility<'p> {
             [(_, Type::Array(element))] if **element == Type::Str => {}
             _ => return Err(Declined::Identity),
         }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let helper_calls = if project.has_typed_helpers() {
+            if staged_deadline { return Err(Declined::Identity); }
+            let window = crate::ir::CheckedTypedHelperCall::checked(project).ok_or(Declined::Identity)?;
+            window.calls.iter().map(|call| {
+                let target = window.plans.get(call.owner).ok_or(Declined::Identity)?.0;
+                Ok((call.original as *const Expr as usize, target as *const FnDef as usize))
+            }).collect::<Result<HashSet<_>, Declined>>()?
+        } else { HashSet::new() };
         let mut pass = Pass {
             project, remaining: MAX_NODES, seen: HashSet::new(),
             staged_deadline,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            helper_calls,
         };
         // These are the actual cold initializer expressions, also used by
         // fresh ordinary worker VMs before they receive their authority.
@@ -91,6 +102,8 @@ struct Pass<'p> {
     remaining: usize,
     seen: HashSet<(&'p str, Mode)>,
     staged_deadline: bool,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    helper_calls: HashSet<(usize, usize)>,
 }
 
 impl<'p> Pass<'p> {
@@ -256,7 +269,15 @@ impl<'p> Pass<'p> {
         match call.target {
             CallTarget::Function { module, name, is_extern: false }
             | CallTarget::Extension { module, name, .. } => {
-                self.function(self.named(module, name, call.operands().count())?, inline, depth)
+                let target = self.named(module, name, call.operands().count())?;
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if self.project.typed_helper_keys().any(|key| key == target.key.as_str())
+                    && (mode != Mode::Root || !self.helper_calls.contains(&(
+                        source as *const Expr as usize, target as *const FnDef as usize)))
+                {
+                    return Err(Declined::Reentry);
+                }
+                self.function(target, inline, depth)
             }
             CallTarget::Builtin(name) => self.builtin(name, source, call.arguments(), mode, depth),
             CallTarget::BuiltinMethod { name, receiver } => {

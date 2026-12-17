@@ -300,12 +300,12 @@ pub(crate) enum CheckedHelperInput {
 pub(crate) struct CheckedHelperInvocation<'p> {
     pub(crate) original: &'p Expr,
     pub(crate) input: CheckedHelperInput,
+    pub(crate) owner: usize,
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) struct CheckedTypedHelperCall<'p> {
-    pub(crate) plan: CheckedHelperPlan<'p>,
-    pub(crate) helper: &'p FnDef,
+    pub(crate) plans: Vec<(&'p FnDef, CheckedHelperPlan<'p>)>,
     pub(crate) calls: Vec<CheckedHelperInvocation<'p>>,
 }
 
@@ -314,28 +314,51 @@ impl<'p> CheckedTypedHelperCall<'p> {
     pub(crate) fn checked(project: &'p CheckedProject) -> Option<Self> {
         if !project.globals.is_empty() { return None; }
         let main = project.functions.get(&project.main_key()?)?;
-        let helper = project.functions.get(project.typed_helper_key()?)?;
+        let owners = project.typed_helper_keys().map(|key| project.functions.get(key))
+            .collect::<Option<Vec<_>>>()?;
+        if owners.is_empty() || project.typed_task_pairs().any(|(launch, wait)| {
+            launch.owner_entry != wait.owner_entry
+                || !owners.iter().any(|owner| owner.key == launch.owner_entry)
+        }) { return None; }
         let int = Type::Int(IntTy::I32);
         let plain = |f: &FnDef| f.module == project.entry && !f.is_async && !f.is_extern
             && f.dll.is_none() && f.type_params.is_empty() && f.annotations.is_empty()
             && f.generic_instance.is_none() && f.ret == int
             && f.take_params.is_empty() && f.mutable_params.is_empty()
             && f.key == format!("m{}::{}", f.module, f.name);
-        if !plain(main) || !main.params.is_empty() || !plain(helper) || helper.is_pub
-            || std::ptr::eq(main, helper) { return None; }
-        let [(parameter, ty)] = helper.params.as_slice() else { return None; };
-        if ty != &int { return None; }
-        let calls = Self::checked_window(project, main, helper, &int)?;
-
-        if project.has_stock_typed_observation() {
-            let actions = CheckedRootTasks::recoverable_plan(project, helper)?;
-            if !actions.iter().all(|a| a.matches_leaves(&|site|
-                site.matches_generation(project) && leaf(project, site.worker(), site.launch().result)))
+        if !plain(main) || !main.params.is_empty() { return None; }
+        for helper in &owners {
+            if !plain(helper) || helper.is_pub || std::ptr::eq(main, *helper)
+                || !matches!(helper.params.as_slice(), [(_, ty)] if ty == &int)
             { return None; }
-            return Some(Self { plan: CheckedHelperPlan::Recoverable(actions), helper, calls });
         }
-        // Preserve the earlier non-recoverable helper's exact shape.
-        if calls.len() != 1 || project.typed_task_pairs().count() != 1 { return None; }
+        let calls = Self::checked_window(project, main, &owners, &int)?;
+        let mut plans = Vec::with_capacity(owners.len());
+        for (index, helper) in owners.into_iter().enumerate() {
+            if !calls.iter().any(|call| call.owner == index) { return None; }
+            let plan = if project.typed_task_pairs().any(|(launch, wait)|
+                launch.owner_entry == helper.key && wait.mode.requires_stock())
+            {
+                let actions = CheckedRootTasks::recoverable_plan(project, helper)?;
+                if !actions.iter().all(|a| a.matches_leaves(&|site|
+                    site.matches_generation(project) && leaf(project, site.worker(), site.launch().result)))
+                { return None; }
+                CheckedHelperPlan::Recoverable(actions)
+            } else {
+                // The legacy plain-await helper retains its exact single-call
+                // contract, and cannot borrow another function's structured grant.
+                if calls.len() != 1 || project.typed_task_pairs().count() != 1 { return None; }
+                CheckedHelperPlan::Plain(Self::checked_plain(project, helper, &int)?)
+            };
+            plans.push((helper, plan));
+        }
+        Some(Self { plans, calls })
+    }
+
+    fn checked_plain(project: &'p CheckedProject, helper: &'p FnDef, int: &Type)
+        -> Option<CheckedTypedHandoff<'p>>
+    {
+        let [(parameter, _)] = helper.params.as_slice() else { return None; };
         let helper_body = executable_body(project, helper).ok()??;
         let [start, observe, ret] = helper_body.instructions.as_ref() else { return None; };
         let Statement::Bind { init: launch, .. } = &start.op else { return None; };
@@ -344,20 +367,19 @@ impl<'p> CheckedTypedHelperCall<'p> {
         let handoff = CheckedTypedHandoff::checked_owner(project, helper, launch, wait)?;
         let local = |expr: &Expr, expected: &str| {
             matches!(&expr.kind, ExprKind::Ident(name) if name == expected)
-                && project.types.get(expr.id as usize) == Some(&int)
+                && project.types.get(expr.id as usize) == Some(int)
                 && matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
         };
         if handoff.launch().result != TypedTaskKind::Int32
             || !local(handoff.capture(), parameter) || !local(result, observed)
             || !leaf(project, handoff.worker(), TypedTaskKind::Int32)
         { return None; }
-        Some(Self { plan: CheckedHelperPlan::Plain(handoff), helper, calls })
+        Some(handoff)
     }
 
     fn checked_window(
-        project: &'p CheckedProject, main: &'p FnDef, helper: &'p FnDef, int: &Type,
+        project: &'p CheckedProject, main: &'p FnDef, owners: &[&'p FnDef], int: &Type,
     ) -> Option<Vec<CheckedHelperInvocation<'p>>> {
-        const MAX_CALLS: usize = 8;
         let main_body = executable_body(project, main).ok()??;
         let (last, prefix) = main_body.instructions.split_last()?;
         let Statement::Return(Some(returned)) = &last.op else { return None; };
@@ -365,23 +387,24 @@ impl<'p> CheckedTypedHelperCall<'p> {
             && matches!(project.resolutions.get(expr.id as usize), Some(Res::None));
         let recognize = |source: &'p Expr, prior: &[&str]| {
             let ExprKind::Call { callee, .. } = &source.kind else { return None; };
-            if !matches!(&callee.kind, ExprKind::Ident(name) if name == &helper.name)
-                || project.types.get(source.id as usize) != Some(int)
-            { return None; }
+            if project.types.get(source.id as usize) != Some(int) { return None; }
             let call = Call::lower(source, project.resolutions.get(source.id as usize)?)?;
             let (CallTarget::Function { module, name, is_extern: false }, [input]) =
                 (call.target, call.arguments()) else { return None; };
             let target = project.functions.get(&format!("m{module}::{name}"))?;
-            if !std::ptr::eq(target, helper) || !checked_local(input) { return None; }
+            let owner = owners.iter().position(|f| std::ptr::eq(*f, target))?;
+            if !matches!(&callee.kind, ExprKind::Ident(name) if name == &target.name)
+                || !checked_local(input)
+            { return None; }
             let input = match &input.kind {
                 ExprKind::Int(bits) => CheckedHelperInput::Literal(i32::try_from(*bits).ok()?),
                 ExprKind::Ident(name) => CheckedHelperInput::Retired(prior.iter().position(|seen| *seen == name.as_str())?),
                 _ => return None,
             };
-            Some(CheckedHelperInvocation { original: source, input })
+            Some(CheckedHelperInvocation { original: source, input, owner })
         };
         if prefix.is_empty() { return Some(vec![recognize(returned, &[])?]); }
-        if !project.has_stock_typed_observation() || !(2..=MAX_CALLS).contains(&prefix.len()) {
+        if !project.has_stock_typed_observation() || !(2..=crate::checker::MAX_STOCK_HELPER_CALLS).contains(&prefix.len()) {
             return None;
         }
         // Lowering removes mutability. Pair with the original checked lexical
@@ -461,7 +484,7 @@ impl<'p> CheckedRootTasks<'p> {
     // takes the scheduler owner. No source or backend capability is minted.
     pub(crate) fn ordinary(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
         Self::check_root(project, main)?;
-        if project.typed_helper_key().is_some() {
+        if project.has_typed_helpers() {
             return Some(Self::Helper(CheckedTypedHelperCall::checked(project)?));
         }
         let shape = if project.has_stock_typed_observation() {
@@ -499,7 +522,7 @@ impl<'p> CheckedRootTasks<'p> {
     }
 
     fn main_pairs(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
-        if project.typed_helper_key().is_some() { return None; }
+        if project.has_typed_helpers() { return None; }
         if project.has_stock_typed_observation() { return None; }
         if project.typed_task_group { return Self::group(project, main); }
         let serial = project.uses_serial_typed_pair();
@@ -686,10 +709,10 @@ impl<'p> CheckedRootTasks<'p> {
                 pending.is_none().then_some(())
             }
         }
-        let rows = project.typed_task_pairs().count();
+        let rows = project.typed_task_pairs().filter(|(launch, _)| launch.owner_entry == owner.key).count();
         if rows == 0 || rows > crate::checker::MAX_STOCK_TYPED_PAIRS
             || project.typed_task_pairs().any(|(launch, wait)|
-                launch.owner_entry != owner.key || wait.owner_entry != owner.key)
+                (root && launch.owner_entry != owner.key) || launch.owner_entry != wait.owner_entry)
         { return None; }
         let mut regions = OwnerRegions { project, owner, ranges: root, rows, seen: Default::default(), waits: Default::default() };
         let mut actions = Vec::new();

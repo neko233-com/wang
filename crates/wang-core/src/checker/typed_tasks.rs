@@ -2,6 +2,8 @@
 use super::*;
 use crate::ir::{CheckedTypedAwait, CheckedTypedLaunch, TypedTaskKind};
 
+pub(super) type Pair = (CheckedTypedLaunch, CheckedTypedAwait);
+
 #[derive(Default)]
 pub(super) struct Sites {
     pub(super) launch: Option<CheckedTypedLaunch>,
@@ -17,12 +19,20 @@ pub(super) struct Sites {
     // checker metadata, not Wang values or runtime observers.
     queued: std::collections::VecDeque<(String, CheckedTypedLaunch)>,
     pub(super) grouped: bool,
-    pub(super) helper: Option<String>,
+    pub(super) helper: bool,
+    helper_nominations: std::collections::BTreeSet<String>,
+    pub(super) closed_helpers: std::collections::BTreeMap<String, Vec<Pair>>,
     pub(super) record_worker: Option<String>,
     pub(super) owner: Option<String>,
     ticket: Option<String>,
     pub(super) in_entry: bool,
     span: Span,
+}
+
+impl Sites {
+    fn has_unmatched(&self) -> bool {
+        self.launch.is_some() != self.wait.is_some() || !self.queued.is_empty()
+    }
 }
 
 fn task_annotation(tr: &TypeRef) -> Option<&[TypeRef]> {
@@ -99,7 +109,7 @@ impl Checker {
         }
     }
 
-    // Raw shape nominates one helper for checker context only. The exact
+    // Raw shape nominates private declarations for checker context only. The exact
     // resolved Call/FnDef and both lowered bodies are proved after checking.
     pub(super) fn nominate_stock_typed_helper(&mut self) {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -113,25 +123,57 @@ impl Checker {
             // prove every call site and the original result-binding chain.
             let Some((last, prefix)) = body.stmts.split_last() else { return; };
             let Stmt::Return { value: Some(result), .. } = last else { return; };
-            let call = match prefix.first() {
-                None => result,
-                Some(Stmt::Let { init, mutable: false, .. }) => init,
-                _ => return,
-            };
-            let ExprKind::Call { callee, args } = &call.kind else { return; };
-            let ExprKind::Ident(name) = &callee.kind else { return; };
-            let [arg] = args.as_slice() else { return; };
-            if name == "main" || !matches!(&arg.kind, ExprKind::Int(_)) { return; }
-            let key = format!("m{}::{name}", self.entry);
-            let Some(helper) = self.functions.get(&key) else { return; };
-            let int = Type::Int(crate::types::IntTy::I32);
-            if !helper.is_pub && !helper.is_async && !helper.is_extern && helper.dll.is_none()
-                && helper.type_params.is_empty() && helper.annotations.is_empty() && helper.ret == int
-                && helper.take_params.is_empty() && helper.mutable_params.is_empty()
-                && matches!(helper.params.as_slice(), [(_, ty)] if ty == &int)
-            {
-                self.typed_tasks.helper = Some(key);
+            let mut calls = Vec::new();
+            if prefix.is_empty() {
+                calls.push(result);
+            } else {
+                if !(2..=MAX_STOCK_HELPER_CALLS).contains(&prefix.len()) { return; }
+                for stmt in prefix {
+                    let Stmt::Let { init, mutable: false, .. } = stmt else { return; };
+                    calls.push(init);
+                }
             }
+            let mut nominated = std::collections::BTreeSet::new();
+            for call in calls {
+                let ExprKind::Call { callee, args } = &call.kind else { return; };
+                let ExprKind::Ident(name) = &callee.kind else { return; };
+                let [arg] = args.as_slice() else { return; };
+                if name == "main" || !matches!(&arg.kind, ExprKind::Int(_) | ExprKind::Ident(_)) { return; }
+                let key = format!("m{}::{name}", self.entry);
+                let Some(helper) = self.functions.get(&key) else { return; };
+                let int = Type::Int(crate::types::IntTy::I32);
+                if helper.is_pub || helper.is_async || helper.is_extern || helper.dll.is_some()
+                    || !helper.type_params.is_empty() || !helper.annotations.is_empty() || helper.ret != int
+                    || !helper.take_params.is_empty() || !helper.mutable_params.is_empty()
+                    || !matches!(helper.params.as_slice(), [(_, ty)] if ty == &int)
+                { return; }
+                nominated.insert(key);
+            }
+            self.typed_tasks.helper_nominations = nominated;
+        }
+    }
+
+    pub(super) fn enter_typed_helper_body(&mut self, f: &FnDef) -> Option<Sites> {
+        self.typed_tasks.helper_nominations.contains(&f.key).then(||
+            std::mem::replace(&mut self.typed_tasks, Sites { helper: true, ..Sites::default() }))
+    }
+
+    pub(super) fn finish_typed_helper_body(&mut self, f: &FnDef, outer: Sites) {
+        let mut local = std::mem::replace(&mut self.typed_tasks, outer);
+        if local.has_unmatched() || local.grouped || local.join.is_some() {
+            self.error_code(f.module, f.span, "E_TYPED_TASK_CONTEXT",
+                "a private typed helper must close every observation before it returns");
+            return;
+        }
+        local.prior.extend(local.launch.zip(local.wait));
+        local.prior.append(&mut local.alternatives);
+        if local.prior.is_empty() { return; }
+        if local.prior.iter().any(|(launch, wait)|
+            launch.owner_entry != f.key || wait.owner_entry != f.key)
+            || self.typed_tasks.closed_helpers.insert(f.key.clone(), local.prior).is_some()
+        {
+            self.error_code(f.module, f.span, "E_TYPED_TASK_CONTEXT",
+                "typed helper observations cannot cross function owners");
         }
     }
 
@@ -143,7 +185,7 @@ impl Checker {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             if self.profile != ExecutorProfile::FreshSourceTypedDeadline || !self.typed_tasks.in_entry
-                || self.scopes.len() != 2 || self.typed_tasks.helper.is_some() || !self.typed_tasks.prior.is_empty()
+                || self.scopes.len() != 2 || self.typed_tasks.helper || !self.typed_tasks.prior.is_empty()
                 || self.typed_tasks.grouped || self.typed_tasks.wait.is_some() || self.typed_tasks.join.is_some()
                 || !self.typed_tasks.launch.as_ref().is_some_and(|launch| launch.result == TypedTaskKind::Int32)
             { return false; }
@@ -189,13 +231,13 @@ impl Checker {
     // Checker visits an owned child once. Its rows belong to that syntax
     // region, not to the enclosing mandatory stream or a runtime iteration.
     fn check_typed_owner_region(&mut self, body: &Block) {
-        let local = Sites { in_entry: true, owner: self.typed_tasks.owner.clone(),
+        let local = Sites { in_entry: true, owner: self.typed_tasks.owner.clone(), helper: self.typed_tasks.helper,
             owner_block_depth: Some(self.scopes.len() + 1), owner_loop_depth: self.loop_depth,
             ..Sites::default() };
         let outer = std::mem::replace(&mut self.typed_tasks, local);
         self.check_block(body, true);
         let mut inside = std::mem::replace(&mut self.typed_tasks, outer);
-        if inside.launch.is_some() != inside.wait.is_some() {
+        if inside.has_unmatched() {
             self.error_code(self.current_module, body.span, "E_TYPED_TASK_CONTEXT",
                 "a typed owner region must observe its own task before normal exit");
         }
@@ -336,7 +378,7 @@ impl Checker {
         let allow_serial = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let allow_serial = false;
-        let group = self.typed_tasks.helper.is_none()
+        let group = !self.typed_tasks.helper
             && !in_owner_block && serial && allow_serial && self.typed_tasks.wait.is_none()
             && (self.typed_tasks.prior.is_empty() || self.typed_tasks.grouped) && self.modules.len() == 1
             && self.typed_tasks.launch.as_ref().is_some_and(|l| l.result == TypedTaskKind::Int32);
@@ -370,7 +412,7 @@ impl Checker {
         let fresh = self.profile == ExecutorProfile::FreshSourceTyped;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         let fresh = fresh || self.profile == ExecutorProfile::FreshSourceTypedDeadline;
-        let record = if allow_serial && !serial && self.typed_tasks.helper.is_none() {
+        let record = if allow_serial && !serial && !self.typed_tasks.helper {
             let key = format!("m{module}::{written}");
             self.structs.get(&key).filter(|def| def.is_value && def.module == module).map(|_| key)
         } else { None };
@@ -393,7 +435,7 @@ impl Checker {
         let prior_text = self.typed_tasks.launch.as_ref()
             .is_some_and(|site| matches!(site.result, TypedTaskKind::TextCapture | TypedTaskKind::Record));
         if text_worker || prior_text {
-            if !allow_serial || serial || self.typed_tasks.helper.is_some() {
+            if !allow_serial || serial || self.typed_tasks.helper {
                 self.error_code(module, span, "E_TYPED_TASK_EXECUTOR",
                     "an owned text capture or nominal result requires the single stock Windows source main pair");
                 return;
@@ -480,7 +522,7 @@ impl Checker {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(super) fn checked_deadline_producer(&self, project: &CheckedProject) -> Option<ExprId> {
         if project.has_stock_typed_observation() || self.typed_tasks.grouped || !self.profile.admits_checked_deadline() || !self.typed_tasks.prior.is_empty()
-            || project.typed_helper_key().is_some() || self.typed_tasks.join.is_some() {
+            || project.has_typed_helpers() || self.typed_tasks.join.is_some() {
             return None;
         }
         Some(self.typed_tasks.launch.as_ref()?.deadline_proof(project)?.producer)
@@ -490,17 +532,15 @@ impl Checker {
         // finish() zips the current launch and wait. An unfinished last launch
         // would otherwise disappear from the proof while earlier pairs (or
         // closed alternative regions) still authorize a structured root.
-        if self.typed_tasks.launch.is_some() != self.typed_tasks.wait.is_some()
-            || !self.typed_tasks.queued.is_empty()
-        {
+        if self.typed_tasks.has_unmatched() {
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "a typed task requires one direct main await binding")];
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        if project.typed_helper_key().is_some() {
+        if project.has_typed_helpers() {
             if crate::ir::CheckedTypedHelperCall::checked(project).is_none() {
                 return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
-                    "E_TYPED_TASK_CONTEXT", "typed helper requires one exact direct main call and a closed ownership plan")];
+                    "E_TYPED_TASK_CONTEXT", "typed helpers require exact direct main calls and a closed ownership plan for each function")];
             }
             // Both the legacy exact handoff and shared recoverable plan have
             // already proved every one-shot row and its leaf.
@@ -1180,14 +1220,15 @@ mod tests {
         let proof = crate::ir::CheckedTypedHelperCall::checked(&project).unwrap();
         assert_eq!(proof.calls.len(), 1);
         assert_eq!(proof.calls[0].input, crate::ir::CheckedHelperInput::Literal(9));
-        assert_eq!(proof.helper.name, "helper");
+        let [(helper, _)] = proof.plans.as_slice() else { panic!("one original helper"); };
+        assert_eq!(helper.name, "helper");
         let main = &project.functions[&project.main_key().unwrap()];
         assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
-            Some(crate::ir::CheckedRootTasks::Helper(call)) if std::ptr::eq(call.helper, proof.helper)));
+            Some(crate::ir::CheckedRootTasks::Helper(call)) if std::ptr::eq(call.plans[0].0, *helper)));
         // A same-key FnDef clone shares the body cache but is not the
         // original table entry. Another real function is not main either.
         assert!(crate::ir::CheckedRootTasks::ordinary(&project, &main.clone()).is_none());
-        assert!(crate::ir::CheckedRootTasks::ordinary(&project, proof.helper).is_none());
+        assert!(crate::ir::CheckedRootTasks::ordinary(&project, helper).is_none());
         for lower in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped,
             ExecutorProfile::ColdTypedRoot, ExecutorProfile::FreestandingWin64Typed]
         {
@@ -1230,8 +1271,9 @@ mod tests {
         let main = &project.functions[&project.main_key().unwrap()];
         let Some(crate::ir::CheckedRootTasks::Helper(proof)) =
             crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("exact helper owner"); };
-        assert!(std::ptr::eq(proof.helper, &project.functions[&format!("m{}::helper", main.module)]));
-        assert!(matches!(proof.plan, crate::ir::CheckedHelperPlan::Recoverable(actions)
+        let [(helper, plan)] = proof.plans.as_slice() else { panic!("one original helper"); };
+        assert!(std::ptr::eq(*helper, &project.functions[&format!("m{}::helper", main.module)]));
+        assert!(matches!(plan, crate::ir::CheckedHelperPlan::Recoverable(actions)
             if matches!(actions.as_slice(), [crate::ir::CheckedOwnerAction::Choose { .. }, crate::ir::CheckedOwnerAction::Pair(_)])));
         assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
         for bad in [
@@ -1283,6 +1325,57 @@ mod tests {
             src.replace("let second = helper(first);", "let alias = helper; let second = alias(first);"),
             src.replace("let seen = Task.JoinResult(ticket);", "let only = await ticket; return only;")
                 .replace("return match (seen) { Result.Ok(v) => v, Result.Err(e) => e };", ""),
+        ] { assert!(checked(invalid.clone(), profile).is_err(), "unexpectedly accepted: {invalid}"); }
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        { assert!(checked(src.into(), profile).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_helper_window_uses_independent_function_rows_and_exact_targets() {
+        let src = r#"
+            async fn increment(n: int32) -> int32 { return n + 1; }
+            async fn twice(n: int32) -> int32 { return n * 2; }
+            fn zeta(n: int32) -> int32 {
+                let t: Task<int32> = Task.Launch(increment, n);
+                let r = Task.JoinResult(t);
+                return match (r) { Result.Ok(v) => v, Result.Err(e) => e };
+            }
+            fn alpha(n: int32) -> int32 {
+                let t: Task<int32> = Task.Launch(twice, n);
+                let r = Task.JoinResult(t);
+                return match (r) { Result.Ok(v) => v, Result.Err(e) => e };
+            }
+            fn main() -> int32 {
+                let first = zeta(6);
+                let second = alpha(first);
+                let third = zeta(second);
+                return third;
+            }
+        "#;
+        let profile = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), profile).unwrap();
+        assert!(project.typed_task_sources.is_none(), "helper rows must never become main rows");
+        let plan = crate::ir::CheckedTypedHelperCall::checked(&project).unwrap();
+        let [a, z] = plan.plans.as_slice() else { panic!("two original helpers"); };
+        assert_eq!((a.0.name.as_str(), z.0.name.as_str()), ("alpha", "zeta"));
+        for (helper, topology) in &plan.plans {
+            match topology {
+                crate::ir::CheckedHelperPlan::Recoverable(actions) =>
+                    assert!(matches!(actions.as_slice(), [crate::ir::CheckedOwnerAction::Pair(site)]
+                        if site.launch().owner_entry == helper.key && site.wait().owner_entry == helper.key)),
+                _ => panic!("not a recoverable helper"),
+            }
+        }
+        assert_eq!(plan.calls.iter().map(|call| call.owner).collect::<Vec<_>>(), [1, 0, 1]);
+        assert_eq!(plan.calls[1].input, crate::ir::CheckedHelperInput::Retired(0));
+        assert_eq!(plan.calls[2].input, crate::ir::CheckedHelperInput::Retired(1));
+        for invalid in [
+            src.replace("let second = alpha(first);", "let first = alpha(first);"),
+            src.replace("let second = alpha(first);", "let alias = alpha; let second = alias(first);"),
+            src.replacen("let r = Task.JoinResult(t);", "let r = Result.Ok(0);", 1),
+            src.replace("let second = alpha(first);", "let second = zeta(first);"),
         ] { assert!(checked(invalid.clone(), profile).is_err(), "unexpectedly accepted: {invalid}"); }
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]

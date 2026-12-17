@@ -62,6 +62,19 @@ pub fn read_local_resource_partition_range(
     read_held_partition_range(root, catalog, admitted.index(), id, offset, length, budget)
 }
 
+/// Read from an exact immutable checkpoint previously persisted by a caller.
+/// A new selection and fresh file handles are opened from the independent
+/// receipt pin; there is no global current version, fallback, or store write.
+pub fn read_local_resource_partition_checkpoint_range(
+    store: &Path, namespace: &str, selection_sha256: &str, asset: &str,
+    offset: &str, length: &str, max_verify_bytes: &str,
+) -> io::Result<VerifiedResourceRange> {
+    let pin = super::product::exact_hex(selection_sha256)?;
+    let (asset, offset, length, budget) = parse_range_arguments(asset, offset, length, max_verify_bytes)?;
+    let selection = super::LocalPartitionSelection::reopen_persisted_checkpoint(store, namespace, pin)?;
+    selection.read_asset_range(asset, offset, length, budget)
+}
+
 /// Open the requested range only after a witnessed transition in one local
 /// session. This does not persist a selection or modify the store. The returned
 /// stream retains the verified shard even after the local selection is dropped.
