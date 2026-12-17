@@ -63,12 +63,13 @@ fn local_strong_range_result_does_not_admit_a_second_site_or_other_loop_shapes()
         assert!(checked(&build, "collect_batches").is_none(), "{source}");
     }
 
-    // The ordinary checker already supports both widths; that does not
-    // grant the native local-strong Result proof or authorize execution.
+    // Both unsigned widths can qualify with a direct cursor/formal
+    // comparison. An otherwise valid computed cursor does not qualify.
     use wang_core::types::UIntTy;
     for (label, width) in [("uint32", UIntTy::U32), ("uint64", UIntTy::U64)] {
         let source = replace_once(SOURCE, "lo: int64, end: int64, fail_at: int64",
             &format!("lo: {label}, end: {label}, fail_at: {label}"));
+        let source = replace_once(&source, "i != fail_at", "(i + 1) != fail_at");
         let build = in_memory_build(&source);
         let p = build.program.as_ref();
         let f = &p.functions["m0::collect_batches"];
