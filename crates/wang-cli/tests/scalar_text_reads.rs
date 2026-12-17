@@ -183,3 +183,51 @@ fn win64_eprintln_writes_only_the_checked_line_to_stderr() {
         Sha256::digest(&native.stderr)
     );
 }
+
+#[test]
+fn while_result_try_ownership_matches_vm_abi2_and_native() {
+    let scratch = Scratch(support::exclusive_temp_dir("while-result-owner"));
+    let dir = &scratch.0;
+    let cli = Path::new(CLI);
+    let original = include_str!("../../../tests/fixtures/range-result-local-strong.wang");
+    fn once(source: &str, from: &str, to: &str) -> String {
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        source.replacen(from, to, 1)
+    }
+    let source = once(original, "    for i in lo..end {\n",
+        "    let step: int64 = 1;\n    var i: int64 = lo;\n    while (i < end) {\n");
+    let source = once(&source,
+        "        AssertEq(accepted, running.Get() + batch.Get());\n",
+        "        AssertEq(accepted, running.Get() + batch.Get());\n        i = i + step;\n");
+    let source = once(&source, "range result owner cleanup passed", "while result owner cleanup passed");
+    let entry = dir.join("main.wang");
+    fs::write(&entry, &source).unwrap();
+    let expected = b"while result owner cleanup passed\n";
+    let vm = run(dir, cli, "run main.wang", false);
+    assert_eq!(vm.stdout, expected);
+    assert!(vm.stderr.is_empty(), "{:?}", vm.stderr);
+    run(dir, cli, "build-lib main.wang -o app.wanglib", false);
+    let exe = build(dir);
+
+    let cold = dir.join("cold");
+    fs::create_dir(&cold).unwrap();
+    let app = cold.join("app.wanglib");
+    fs::rename(dir.join("app.wanglib"), &app).unwrap();
+    fs::remove_file(&entry).unwrap();
+    assert!(!entry.try_exists().unwrap());
+    assert_eq!(fs::read_dir(&cold).unwrap().count(), 1);
+    assert!(fs::metadata(&app).unwrap().len() <= 256 * 1024);
+    let bytes = fs::read(&app).unwrap();
+    let header: wang_core::wanglib::LibHeader =
+        serde_json::from_slice(bytes.strip_prefix(b"WANGLIB\x01").unwrap()).unwrap();
+    assert_eq!((header.format.as_str(), header.abi), ("wanglib/1", 2));
+    let embedded = header.files.iter().find(|file| file.name == header.entry).unwrap();
+    assert_eq!(embedded.source, source);
+
+    let packed = run(&cold, cli, "run app.wanglib", false);
+    assert_eq!(packed.stdout, expected);
+    assert!(support::app_stderr(&packed.stderr, true).is_empty());
+    let pe = run(dir, &exe, "", false);
+    assert_eq!(pe.stdout, expected);
+    assert!(pe.stderr.is_empty(), "{:?}", pe.stderr);
+}
