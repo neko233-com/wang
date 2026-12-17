@@ -66,7 +66,8 @@ impl Fixture {
     }
 
     fn git(&self, repo: &Path, args: &[&str]) -> String {
-        let output = fixture_process::run(self.command("git").arg("-C").arg(repo).args(args));
+        let output = fixture_process::run(self.command("git")
+            .args(["-c", "core.longpaths=true"]).arg("-C").arg(repo).args(args));
         assert!(output.status.success(), "git {args:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap().trim().to_string()
     }
