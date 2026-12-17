@@ -290,13 +290,20 @@ pub fn read_i64_window(data: bytes, offset: int32, length: int32) -> Integer {
     var pos: int32 = 0;
     if (negative) { pos += 1; }
     if (pos == length || (captured[pos] == 48 && length - pos > 1)) { return bad_integer("invalid_integer"); }
+    // Within the fixed width bound, validate the entire spelling before
+    // numeric range checks. An overflowing prefix does not make a token
+    // with a trailing exponent marker or other junk an integer.
+    var syntax = pos;
+    while (syntax < length) {
+        if (!digit(captured[syntax] as int32)) { return bad_integer("invalid_integer"); }
+        syntax += 1;
+    }
     var limit: int64 = -9223372036854775807;
     if (negative) { limit -= 1; }
     let cutoff = limit / 10;
     var value: int64 = 0;
     while (pos < length) {
         let n = captured[pos] as int32;
-        if (!digit(n)) { return bad_integer("invalid_integer"); }
         // Accumulate negatively so INT64_MIN is representable throughout.
         if (value < cutoff) { return bad_integer("integer_range"); }
         value *= 10;

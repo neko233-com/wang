@@ -402,6 +402,21 @@ impl LocalPartitionSelection {
         selected_id: ResourcePartitionId, independent_next_sha256: [u8; 32],
         witness_asset: AssetId, max_verify_bytes: u64,
     ) -> io::Result<(LocalPartitionSelectionVersion, super::LocalResourceAssetStream)> {
+        self.select_verified_revision_range(expected, selected_id, independent_next_sha256,
+            witness_asset, 0, 1, max_verify_bytes)
+    }
+
+    /// Select and return a held nonempty range instead of just the first byte.
+    /// The exact containing shard is verified before any selection mutation.
+    /// Never reopens a path or takes a metadata-only fallback on failure.
+    pub(super) fn select_verified_revision_range(
+        &mut self, expected: LocalPartitionSelectionVersion,
+        selected_id: ResourcePartitionId, independent_next_sha256: [u8; 32],
+        witness_asset: AssetId, offset: u64, length: u64, max_verify_bytes: u64,
+    ) -> io::Result<(LocalPartitionSelectionVersion, super::LocalResourceAssetStream)> {
+        if length == 0 || offset.checked_add(length).is_none() {
+            return Err(invalid("resource selection witness requires a nonempty representable range"));
+        }
         let next = self.stage_revision(expected, selected_id, independent_next_sha256)?;
         let row = next.index.index().rows().iter().find(|row| row.id == selected_id)
             .ok_or_else(|| invalid("selected resource partition is absent"))?;
@@ -410,7 +425,7 @@ impl LocalPartitionSelection {
         }
         let witness = super::read::stream::open_held_partition_stream(
             self.root.try_clone()?, self.catalog.try_clone()?, next.index.index(),
-            witness_asset, 0, 1, max_verify_bytes,
+            witness_asset, offset, length, max_verify_bytes,
         )?;
         Ok((self.activate(next)?, witness))
     }

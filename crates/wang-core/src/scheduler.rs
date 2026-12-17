@@ -1235,7 +1235,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         if let Some((capture, retirement)) = typed_capture {
             let id = task_id.expect("typed producer");
             let flag = cancel.expect("typed cancellation");
-            enum Completed { Integer(i64), Record([u32; 4]) }
+            enum Completed { Integer(i64), Record([u32; 4]), Rejected(crate::ir::AuthoredLeafRejection) }
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let owner = ordinary.as_ref()?.start();
                 if !owner.owns_worker_scope_signal(id, &flag) || flag.is_cancelled() {
@@ -1246,13 +1246,19 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 vm.mark_worker();
                 vm.enter_task(Some(id), flag.clone());
                 vm.enter_ordinary_worker(owner);
+                let reject_project = matches!(&capture, TypedInput::Integer(crate::ir::TypedTaskCapture::Int32(_)))
+                    .then(|| program.clone());
                 vm.load_typed_leaf(program).ok()?;
                 let (capture, record) = match capture {
                     TypedInput::Integer(n) => (crate::Value::Int(n.into_bits()), false),
                     TypedInput::Text(OwnedTypedText(text)) => (crate::Value::str(text), false),
                     TypedInput::Record(n, _) => (crate::Value::Int(i64::from(n)), true),
                 };
-                let value = vm.run_function(module, &name, vec![capture]).ok()?;
+                let value = match vm.run_function(module, &name, vec![capture]) {
+                    Ok(value) => value,
+                    Err(diagnostics) => return crate::ir::AuthoredLeafRejection::prove(
+                        reject_project.as_deref()?, module, &name, &diagnostics).map(Completed::Rejected),
+                };
                 drop(vm);
                 match (record, value) {
                     (true, crate::Value::Record(bits)) => Some(Completed::Record(bits)),
@@ -1260,19 +1266,30 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                     _ => None,
                 }
             }));
+            let mut rejection = None;
             let completed = match outcome {
                 Ok(Some(Completed::Integer(n))) => retirement.complete(id, n),
                 Ok(Some(Completed::Record(bits))) => retirement.complete_record(id, bits),
+                Ok(Some(Completed::Rejected(proof))) => {
+                    rejection = Some(proof);
+                    false
+                }
                 _ => false,
             };
             if !completed {
                 if !flag.is_cancelled() { crate::builtins::task_mark_failed(id); }
-                crate::builtins::task_finish(id);
+                if rejection.is_some() {
+                    if !retirement.confirm_uncancelled_failed_publication(id) {
+                        rejection = None;
+                    }
+                } else {
+                    crate::builtins::task_finish(id);
+                }
             }
             drop((flag, args, task_guard));
             drop(guard);
             drop(ordinary);
-            retirement.after_worker_retired();
+            retirement.after_worker_retired(rejection);
             continue;
         }
         #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

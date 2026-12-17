@@ -59,10 +59,31 @@ impl ResultWidth {
     }
 }
 
-type TypedPacket = Result<TaskValue, &'static str>;
+// The outer error is not an authored result: timeouts, cancellation,
+// ownership violations and incoherent packets can never be recovered as
+// values. Successful ordinary observation keeps the legacy API.
+enum RetiredTerminal {
+    Value(TaskValue),
+    Rejected(crate::ir::AuthoredLeafRejection),
+}
+
+type TypedPacket = Result<RetiredTerminal, &'static str>;
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RetiredInt32 {
+    Value(i32),
+    Rejected(crate::ir::AuthoredLeafRejection),
+}
+
+fn legacy_packet(packet: TypedPacket) -> Result<TaskValue, &'static str> {
+    match packet? {
+        RetiredTerminal::Value(value) => Ok(value),
+        RetiredTerminal::Rejected(_) => Err("E_TYPED_TASK_FAILED"),
+    }
+}
 
 fn narrow(packet: TypedPacket) -> Result<i32, &'static str> {
-    match packet? {
+    match legacy_packet(packet)? {
         TaskValue::I32(value) => Ok(value),
         _ => Err("E_TYPED_TASK_STATE"),
     }
@@ -71,6 +92,16 @@ fn narrow(packet: TypedPacket) -> Result<i32, &'static str> {
 fn scope_open(slot: &TaskSlot) -> bool {
     slot.scope_close.as_ref().and_then(std::sync::Weak::upgrade)
         .is_some_and(|closed| !closed.load(Ordering::SeqCst))
+}
+
+#[cfg(test)]
+thread_local! {
+    static RETIRED_AUTHORED_REJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_fixture_rejections() -> usize {
+    RETIRED_AUTHORED_REJECTIONS.with(|count| count.replace(0))
 }
 
 #[derive(Default)]
@@ -116,13 +147,33 @@ impl RetirementProducer {
         true
     }
 
-    pub(crate) fn after_worker_retired(self) {
+    /// Freeze eligibility in the exact TaskSlot terminal transaction, not
+    /// at the earlier legacy failure mark or at later worker retirement.
+    pub(crate) fn confirm_uncancelled_failed_publication(&self, id: i64) -> bool {
+        let Some(slot) = task_record(id) else { return false; };
+        if !slot.producer_only || !Arc::ptr_eq(&slot, &self.slot) { return false; }
+        let mut confirmed = false;
+        task_finish_slot(Some(id), Some(slot), None, |cancelled, state| {
+            // This producer has no caller token or ancestry. Explicit
+            // cancellation holds this same slot gate; only owned-scope
+            // close is lockless here. The SeqCst open sample below is the
+            // typed publication linearization point with that scope close.
+            // Never mutate the legacy Failed-over-Cancelled ordering.
+            confirmed = !cancelled && state.outcome == TaskOutcome::Failed && scope_open(&self.slot);
+        });
+        confirmed
+    }
+
+    pub(crate) fn after_worker_retired(self, rejection: Option<crate::ir::AuthoredLeafRejection>) {
         let packet = self.slot.state.lock().map_err(|_| "E_TYPED_TASK_STATE")
             .and_then(|state| match (state.terminal, state.return_value.as_ref()) {
                 (Some(TaskOutcome::Completed), Some(value)) if self.width.accept(value)
                     && match value { TaskValue::Record(tag, bits) => self.record.as_ref() == Some(tag) && tag.canonical(bits), _ => true }
-                    => Ok(value.clone()),
-                (Some(TaskOutcome::Failed), None) => Err("E_TYPED_TASK_FAILED"),
+                    => Ok(RetiredTerminal::Value(value.clone())),
+                (Some(TaskOutcome::Failed), None) => match rejection {
+                    Some(proof) if self.width == ResultWidth::I32 => Ok(RetiredTerminal::Rejected(proof)),
+                    _ => Err("E_TYPED_TASK_FAILED"),
+                },
                 (Some(TaskOutcome::Cancelled), None) => Err("E_TYPED_TASK_CANCELLED"),
                 _ => Err("E_TYPED_TASK_STATE"),
             });
@@ -153,7 +204,7 @@ impl CompletionSubscription {
     }
 
     pub(crate) fn wait_on_root_int64(self, budget: Duration) -> Result<i64, &'static str> {
-        match self.wait_scalar(budget)? {
+        match legacy_packet(self.wait_scalar(budget))? {
             TaskValue::I64(value) => Ok(value),
             _ => Err("E_TYPED_TASK_STATE"),
         }
@@ -300,8 +351,25 @@ impl Observer {
         Ok(CompletionSubscription { slot: self.slot, retirement, consumed: false })
     }
 
+    pub(crate) fn wait_retired_int32_terminal(
+        self, scheduler: u64, budget: Duration,
+    ) -> Result<RetiredInt32, &'static str> {
+        match self.subscribe(scheduler)?.wait_scalar(budget)? {
+            RetiredTerminal::Value(TaskValue::I32(value)) => Ok(RetiredInt32::Value(value)),
+            RetiredTerminal::Rejected(proof) => Ok(RetiredInt32::Rejected(proof)),
+            _ => Err("E_TYPED_TASK_STATE"),
+        }
+    }
+
     pub(crate) fn wait_retired(self, scheduler: u64, budget: Duration) -> Result<i32, &'static str> {
-        self.subscribe(scheduler)?.wait_on_root(budget)
+        match self.wait_retired_int32_terminal(scheduler, budget)? {
+            RetiredInt32::Value(value) => Ok(value),
+            RetiredInt32::Rejected(_) => {
+                #[cfg(test)]
+                RETIRED_AUTHORED_REJECTIONS.with(|count| count.set(count.get() + 1));
+                Err("E_TYPED_TASK_FAILED")
+            }
+        }
     }
 
     pub(crate) fn wait_retired_int64(self, scheduler: u64, budget: Duration) -> Result<i64, &'static str> {
@@ -315,7 +383,7 @@ impl Observer {
         if !self.record.as_ref().is_some_and(|tag| tag.key.as_ref() == key && tag.fields == fields) {
             return Err("E_TYPED_TASK_STATE");
         }
-        match self.subscribe_width(scheduler, ResultWidth::Record)?.wait_scalar(budget)? {
+        match legacy_packet(self.subscribe_width(scheduler, ResultWidth::Record)?.wait_scalar(budget))? {
             TaskValue::Record(tag, bits) if tag.key.as_ref() == key && tag.fields == fields && tag.canonical(&bits) => Ok(bits),
             _ => Err("E_TYPED_TASK_STATE"),
         }
@@ -419,7 +487,7 @@ fn retired_record_requires_original_nominal_key_and_zero_unused_words() {
         assert!(!producer.complete_record(id, [7, 9, 42, 0]));
         assert!(producer.complete_record(id, [7, 9, 0, 0]));
         drop((flag, body));
-        producer.after_worker_retired();
+        producer.after_worker_retired(None);
         assert_eq!(observer.wait_retired_record(41, Duration::ZERO, requested, 2), expected);
         assert_eq!(ledger.snapshot().1, 0);
     }
@@ -544,13 +612,72 @@ fn typed_completion_subscription_wakes_once_after_retirement_and_never_replays()
         assert_eq!(ledger.snapshot().1, 1);
         drop((flag, body));
         assert_eq!(ledger.snapshot().1, 0);
-        producer.after_worker_retired();
+        producer.after_worker_retired(None);
         assert_eq!(counter.0.load(Ordering::SeqCst), 1);
         assert_eq!(Pin::new(&mut pending).poll(&mut cx), Poll::Ready(expected));
         assert_eq!(Pin::new(&mut pending).poll(&mut cx), Poll::Ready(Err("E_TYPED_TASK_STATE")));
         drop(pending);
         assert!(slot.upgrade().is_none());
         assert_eq!(ledger.snapshot().2.iter().filter(|event| matches!(event, Event::Retired(_))).count(), 1);
+    }
+}
+
+#[test]
+fn authenticated_failure_publication_orders_explicit_and_scope_cancellation() {
+    let root = RootThread::capture().unwrap();
+    for (scope_cancellation, cancel_before_publication) in
+        [(false, true), (false, false), (true, true), (true, false)]
+    {
+        let (ledger, close, entry) = crate::scheduler::ordinary_ownership::Ledger::test_scope();
+        let (id, flag, body, mut observer) = reserve(root, 41, entry.reserve().unwrap()).unwrap();
+        let producer = observer.prepare_retirement();
+        body.reject_offer(); // terminal-order harness; no fake authored proof
+        task_mark_failed(id);
+        let cancel = || {
+            if scope_cancellation {
+                close.try_close_checked_deadline().unwrap();
+            } else {
+                assert_eq!(task_cancel_slot(&producer.slot), cancel_before_publication);
+            }
+        };
+        if cancel_before_publication { cancel(); }
+        let frozen = producer.confirm_uncancelled_failed_publication(id);
+        if !cancel_before_publication { cancel(); }
+        assert_eq!(frozen, !cancel_before_publication);
+        assert_eq!(producer.slot.state.lock().unwrap().terminal, Some(TaskOutcome::Failed));
+        assert!(task_record(id).is_none());
+        assert!(!producer.confirm_uncancelled_failed_publication(id));
+        drop((flag, body));
+        producer.after_worker_retired(None);
+        assert_eq!(ledger.snapshot().1, 0);
+    }
+}
+
+#[test]
+fn classified_int32_wait_never_returns_unproved_failure_as_data() {
+    let root = RootThread::capture().unwrap();
+    let (ledger, entry) = crate::scheduler::ordinary_ownership::Ledger::test_entry();
+    for (scheduler, ended, expected) in [
+        (41, false, "E_TYPED_TASK_TIMEOUT"),
+        (42, true, "E_TYPED_TASK_OWNER"),
+        (41, true, "E_TYPED_TASK_FAILED"),
+    ] {
+        let (id, flag, body, mut observer) = reserve(root, 41, entry.reserve().unwrap()).unwrap();
+        let producer = observer.prepare_retirement();
+        body.reject_offer(); // no authenticated worker invocation
+        if ended {
+            task_mark_failed(id);
+            task_finish(id);
+            drop((flag, body));
+            producer.after_worker_retired(None);
+            assert_eq!(observer.wait_retired_int32_terminal(scheduler, Duration::ZERO), Err(expected));
+        } else {
+            assert_eq!(observer.wait_retired_int32_terminal(scheduler, Duration::ZERO), Err(expected));
+            assert!(flag.is_cancelled());
+            task_finish(id);
+            drop((flag, body));
+        }
+        assert_eq!(ledger.snapshot().1, 0);
     }
 }
 
@@ -578,7 +705,7 @@ fn typed_retirement_refuses_wrong_owner_cancels_active_timeout_and_replays_no_wa
     assert!(flag.is_cancelled());
     complete(id, i32::MAX);
     drop((flag, body));
-    producer.after_worker_retired();
+    producer.after_worker_retired(None);
     assert_eq!(ledger.snapshot().1, 0);
 
     let (id, flag, body, mut observer) = reserve(root, 41, entry.reserve().unwrap()).unwrap();
@@ -586,7 +713,7 @@ fn typed_retirement_refuses_wrong_owner_cancels_active_timeout_and_replays_no_wa
     body.reject_offer();
     complete(id, i32::MAX);
     drop((flag, body));
-    producer.after_worker_retired();
+    producer.after_worker_retired(None);
     assert_eq!(observer.wait_retired(41, Duration::ZERO), Ok(i32::MAX));
     assert_eq!(ledger.snapshot().1, 0);
 
@@ -598,7 +725,7 @@ fn typed_retirement_refuses_wrong_owner_cancels_active_timeout_and_replays_no_wa
     flag.requested.store(true, Ordering::SeqCst);
     assert!(producer.complete(id, i64::MIN));
     drop((flag, body));
-    producer.after_worker_retired();
+    producer.after_worker_retired(None);
     assert_eq!(pending.wait_on_root_int64(Duration::ZERO), Err("E_TYPED_TASK_CANCELLED"));
     assert_eq!(ledger.snapshot().1, 0);
 }

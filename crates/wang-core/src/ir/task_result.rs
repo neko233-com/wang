@@ -931,6 +931,41 @@ fn stock_record_leaf(project: &CheckedProject, worker: &FnDef) -> Option<()> {
     (fields == count).then_some(())
 }
 
+// This is a source proof, not an observed/retired outcome. Only the
+// accepted worker can produce its actual rejection, and only its original
+// observer can consume that rejection after retirement.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct AuthoredLeafRejection { assertion: ExprId }
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl AuthoredLeafRejection {
+    pub(crate) fn prove(
+        project: &CheckedProject, module: usize, name: &str, diagnostics: &[crate::Diagnostic],
+    ) -> Option<Self> {
+        let worker = project.functions.get(&format!("m{module}::{name}"))?;
+        if worker.module != module || worker.name != name || worker.dll.is_some()
+            || !leaf(project, worker, TypedTaskKind::Int32) { return None; }
+        let body = executable_body(project, worker).ok()??;
+        let [check, _] = body.instructions.as_ref() else { return None; };
+        let Statement::Evaluate(assertion) = &check.op else { return None; };
+        let call = Call::lower(assertion, project.resolutions.get(assertion.id as usize)?)?;
+        let (CallTarget::Builtin("Assert"), [predicate]) = (call.target, call.arguments()) else { return None; };
+        if !matches!(&predicate.kind, ExprKind::Bool(false)) { return None; }
+        // An otherwise effect-free leaf has precisely this one authored
+        // failure edge. An internal/load error does not qualify on text
+        // alone: require the actual original file, source range and edge.
+        let [diagnostic] = diagnostics else { return None; };
+        let source = &project.modules.get(module)?.source;
+        (diagnostic.code.is_none()
+            && diagnostic.span == Some(assertion.span)
+            && diagnostic.file.as_ref().is_some_and(|file|
+                std::sync::Arc::ptr_eq(file, source))
+            && diagnostic.message == format!("runtime error: {}", super::AssertionFailure::FalseCondition.message()))
+            .then_some(Self { assertion: assertion.id })
+    }
+}
+
 pub fn leaf(project: &CheckedProject, worker: &FnDef, kind: TypedTaskKind) -> bool {
     if kind == TypedTaskKind::Record { return stock_record_leaf(project, worker).is_some(); }
     if !signature(worker, kind) { return false; }

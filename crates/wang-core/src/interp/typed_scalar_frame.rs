@@ -573,12 +573,18 @@ mod tests {
                 let other = cloned.functions.get(&cloned.main_key().unwrap()).unwrap();
                 assert!(plan.rebind(&cloned, other).is_none(), "a shared checked cache is not original Arc custody");
             }
+            let _ = crate::builtins::typed_result::take_fixture_rejections();
             let witness = RouteWitness::arm();
             let (actual, offers) = crate::interp::typed_task::with_scoped_offer_witness(|| {
                 Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
                     panic!("scalar worker should retire: {errors:?}")
                 })
             });
+            let observed_rejections = crate::builtins::typed_result::take_fixture_rejections();
+            if name == "group_both" || name.starts_with("group_depend") || name == "group_ok" {
+                assert_eq!(observed_rejections, usize::from(name == "group_both"),
+                    "only the authenticated authored rejection can be a retired result input");
+            }
             assert_eq!(offers, match name {
                 "group_four" | "group_four_failed_middle" => 4,
                 "group_depend_ok" | "group_depend_second" => 3,

@@ -60,6 +60,23 @@ fn scan_bounded_jsonwire_int64_identity_boundaries_and_refusals() {
     AssertEq(jsonwire.read_i64_window(b"1", 0, 2).code, "invalid_window");
 }
 
+@test
+fn jsonwire_checks_all_bounded_integer_digits_before_range() {
+    let exact = jsonwire.read_i64_window(b"x9223372036854775807e", 1, 19);
+    Assert(exact.ok);
+    AssertEq(exact.value, 9223372036854775807);
+    let outside = b"x9223372036854775808ey";
+    let digits = jsonwire.read_i64_window(outside, 1, 19);
+    Assert(!digits.ok);
+    AssertEq(digits.code, "integer_range");
+    let malformed = jsonwire.read_i64_window(outside, 1, 20);
+    Assert(!malformed.ok);
+    AssertEq(malformed.code, "invalid_integer");
+    AssertEq(malformed.value, 0);
+    AssertEq(jsonwire.read_i64_window(b"92233720368547758080", 0, 20).code, "integer_range");
+    AssertEq(jsonwire.read_i64_window(b"922337203685477580800", 0, 21).code, "integer_width");
+}
+
 fn rejected(wire: bytes, code: string, at: int32) {
     let scan = jsonwire.scan_window(wire, 0, wire.Len(), wire.Len(), 6, 64);
     Assert(!scan.ok);
