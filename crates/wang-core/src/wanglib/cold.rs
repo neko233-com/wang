@@ -34,6 +34,7 @@ pub(crate) enum Opened {
     Cold(ColdRoot),
     ColdDeadline(ColdRoot),
     ColdJoinAll(ColdRoot),
+    ColdCancelFirst(ColdRoot),
 }
 
 #[doc(hidden)]
@@ -129,6 +130,16 @@ fn verify(bytes: &[u8], host: &BTreeSet<String>, allow_deadline: bool) -> Result
             return Err(OpenFailure::typed("E_TYPED_TASK_EXECUTOR", "ineligible checked JoinAll cold root"));
         }
         Opened::ColdJoinAll(ColdRoot { program, allowed })
+    } else if program.typed_task_group && program.has_stock_typed_observation() {
+        if h.name.chars().chain(version.chars()).any(char::is_control) {
+            return Err(OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "invalid CancelAndJoin archive display metadata"));
+        }
+        // Rebind exactly CancelAndJoin(first) followed by await second.
+        // Other group shapes do not use the ordinary cold or deadline route.
+        if !allow_deadline || !Vm::<StdHost>::eligible_cold_cancel_first_root(&program) {
+            return Err(OpenFailure::typed("E_TYPED_TASK_EXECUTOR", "ineligible checked CancelAndJoin cold root"));
+        }
+        Opened::ColdCancelFirst(ColdRoot { program, allowed })
     } else if crate::driver::checked_deadline_entry(&program) {
         if h.name.chars().chain(version.chars()).any(char::is_control) {
             return Err(OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "invalid deadline archive display metadata"));
@@ -285,6 +296,39 @@ fn main() {
         assert!(verify(&bytes, &ceiling(), false).is_err());
         bytes.resize(LIMIT + 1, b' ');
         assert!(verify(&bytes, &ceiling(), false).err().unwrap().into_text().contains("E_ARCHIVE_TYPED_SIZE"));
+    }
+
+    #[test]
+    fn cold_cancel_first_requires_stock_verification_and_exact_originals() {
+        let mut h = fixture();
+        h.required = vec!["Task".into()];
+        h.files[0].source = r#"
+async fn answer(n: int32) -> int32 { return n; }
+fn main() -> int32 {
+    let a: Task<int32> = Task.Launch(answer, 7);
+    let b: Task<int32> = Task.Launch(answer, 9);
+    let stopped: bool = Task.CancelAndJoin(a);
+    let kept: int32 = await b;
+    return match (stopped) { true => kept + 100, false => kept };
+}
+"#.into();
+        let bytes = encode(&h).unwrap();
+        let host = ceiling();
+        assert!(matches!(verify(&bytes, &host, true).unwrap().into_opened(), Opened::ColdCancelFirst(_)));
+        assert!(verify(&bytes, &host, false).is_err());
+        let mut denied = host.clone();
+        denied.remove("Task");
+        assert!(verify(&bytes, &denied, true).is_err());
+
+        let original = h.files[0].source.clone();
+        for invalid in [
+            original.replace("CancelAndJoin(a)", "CancelAndJoin(b)"),
+            original.replace("let stopped: bool = Task.CancelAndJoin(a);", "let first: int32 = await a;")
+                .replace("match (stopped) { true => kept + 100, false => kept }", "kept - first"),
+        ] {
+            h.files[0].source = invalid;
+            assert!(verify(&encode(&h).unwrap(), &host, true).is_err());
+        }
     }
 
     #[test]

@@ -54,6 +54,8 @@ enum TypedRootOrigin<'a> {
     StockSource(Option<Unretired<'a>>),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     StockColdJoinAll(Unretired<'a>),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    StockColdCancelFirst(Unretired<'a>),
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     _Unsupported(std::marker::PhantomData<&'a ()>),
 }
@@ -197,6 +199,13 @@ impl Vm<StdHost> {
                 let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
                 Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdJoinAll(&mut terminal))
             }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            crate::wanglib::Opened::ColdCancelFirst(root) => {
+                let (program, allowed) = root.into_parts();
+                let mut once = Some(on_unretired);
+                let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
+                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdCancelFirst(&mut terminal))
+            }
             crate::wanglib::Opened::Legacy(package) => {
                 let mut once = Some(on_unretired);
                 let mut terminate = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
@@ -224,6 +233,10 @@ impl Vm<StdHost> {
                 None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
                 "cold JoinAll execution requires the stock Windows x64 MSVC one-shot route",
             )])),
+            Opened::ColdCancelFirst(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
+                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+                "cold CancelAndJoin execution requires the stock Windows x64 MSVC one-shot route",
+            )])),
         }
     }
 
@@ -244,6 +257,13 @@ impl Vm<StdHost> {
     pub(crate) fn eligible_cold_join_all_root(program: &Arc<CheckedProject>) -> bool {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         { super::typed_task::Grant::eligible_cold_join_all(program) }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = program; false }
+    }
+
+    pub(crate) fn eligible_cold_cancel_first_root(program: &Arc<CheckedProject>) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { super::typed_task::Grant::eligible_cold_cancel_first(program) }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         { let _ = program; false }
     }
@@ -270,10 +290,14 @@ impl Vm<StdHost> {
                     // Never enter the detached scalar/host executor.
                     (None, Some(terminal))
                 }
+                TypedRootOrigin::StockColdCancelFirst(terminal) => {
+                    if !requires_stock_terminal || !Self::eligible_cold_cancel_first_root(&project) { return Err(denied()); }
+                    (None, Some(terminal))
+                }
                 TypedRootOrigin::Existing => (None, None),
             };
-            // Stock shapes need the existing CLI-owned terminal. Only the separately sealed cold JoinAll is admitted here.
-            // Other stock source-only shapes never gain authority via a reopen or lower-level executor.
+            // Only explicitly sealed cold shapes have the stock CLI terminal.
+            // Other stock source-only shapes cannot gain authority by reopen.
             if requires_stock_terminal && terminal.is_none() { return Err(denied()); }
             let mut vm = Vm::new(StdHost::with_args(args));
             vm.set_allowed_modules(allowed.as_ref());

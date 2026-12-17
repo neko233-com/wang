@@ -126,3 +126,90 @@ fn stock_cold_server_join_all_returns_ordered_values_or_first_hard_failure() {
     only_archive(&ok);
     only_archive(&failed);
 }
+
+#[test]
+fn stock_cold_server_cancel_first_joins_original_second_and_preserves_failures() {
+    const CANCEL_MANIFEST: &str = "[package]\nname='typed-cold-cancel-first'\nversion='1.0.0'\nentry='main.wang'\n";
+    const CANCEL_SOURCE: &str = r#"
+async fn left(n: int32) -> int32 { return n; }
+async fn right(n: int32) -> int32 { return n; }
+fn main() -> int32 {
+    let a: Task<int32> = Task.Launch(left, 7);
+    let b: Task<int32> = Task.Launch(right, 9);
+    let stopped: bool = Task.CancelAndJoin(a);
+    let kept: int32 = await b;
+    return match (stopped) { true => kept + 100, false => kept };
+}
+"#;
+    let fixture = Fixture(support::exclusive_temp_dir("cold-typed-cancel-first"));
+    for slot in ["pack", "ok", "failed"] { fs::create_dir(fixture.0.join(slot)).unwrap(); }
+    let pack = fixture.0.join("pack");
+    let ok = fixture.0.join("ok");
+    let failed = fixture.0.join("failed");
+    let source = pack.join("main.wang");
+    let manifest = pack.join("wang.toml");
+
+    fs::write(&source, CANCEL_SOURCE).unwrap();
+    fs::write(&manifest, CANCEL_MANIFEST).unwrap();
+    assert!(stock(&pack, PACK, 0).stderr.is_empty());
+    let original = read(&pack, "app.wanglib");
+    let sidecar = read(&pack, "app.pack.json");
+    assert!(original.len() < 8192 && sidecar.len() < 8192);
+    let header: serde_json::Value = serde_json::from_slice(original.strip_prefix(b"WANGLIB\x02").unwrap()).unwrap();
+    assert_eq!(header["abi"], 2);
+    assert_eq!(header["target"], "server");
+    assert_eq!(header["required"], serde_json::json!(["Task"]));
+    assert_eq!(header["files"].as_array().unwrap().len(), 1);
+    assert_eq!(header["links"], serde_json::json!([]));
+
+    fs::write(&source, CANCEL_SOURCE.replace("CancelAndJoin(a)", "CancelAndJoin(b)")).unwrap();
+    let wrong = stock(&pack, PACK, 1);
+    assert!(wrong.stdout.is_empty() && String::from_utf8_lossy(&wrong.stderr).contains("E_TYPED_TASK_CONTEXT"));
+    assert_eq!(read(&pack, "app.wanglib"), original);
+    assert_eq!(read(&pack, "app.pack.json"), sidecar);
+
+    fs::write(&source, CANCEL_SOURCE).unwrap();
+    fs::write(&manifest, format!("{CANCEL_MANIFEST}[modules]\ndeny=['Task']\n")).unwrap();
+    let denied = stock(&pack, PACK, 1);
+    assert!(denied.stdout.is_empty() && String::from_utf8_lossy(&denied.stderr).contains("E_MODULE_DENIED"));
+    assert_eq!(read(&pack, "app.wanglib"), original);
+    assert_eq!(read(&pack, "app.pack.json"), sidecar);
+    fs::rename(pack.join("app.wanglib"), ok.join("app.wanglib")).unwrap();
+
+    fs::write(&manifest, CANCEL_MANIFEST).unwrap();
+    fs::write(&source, CANCEL_SOURCE.replace(
+        "async fn right(n: int32) -> int32 { return n; }",
+        "async fn right(n: int32) -> int32 { Assert(false); return n; }",
+    )).unwrap();
+    assert!(stock(&pack, PACK, 0).stderr.is_empty());
+    let negative = read(&pack, "app.wanglib");
+    assert!(negative.starts_with(b"WANGLIB\x02") && negative.len() < 8192 && negative != original);
+    fs::rename(pack.join("app.wanglib"), failed.join("app.wanglib")).unwrap();
+    fs::remove_file(source).unwrap();
+    fs::remove_file(manifest).unwrap();
+    only_archive(&ok);
+    only_archive(&failed);
+
+    // Completion may already have won the first observer. Either Bool
+    // branch must return the exact second value; no timing or sleep oracle.
+    let mut image = Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
+    image.cwd = Some(&ok);
+    image.tail = RUN;
+    let result = image.capture_native_test(Duration::from_secs(20)).expect("own the exact stock CLI Job");
+    assert!(result.issues.is_empty(), "CLI did not retire cleanly: {:?}", result.issues);
+    assert!(matches!(result.status.and_then(|status| status.code()), Some(9) | Some(109)));
+    assert!(result.stdout.is_empty() && result.stderr.is_empty());
+
+    let rejected = stock(&failed, RUN, 1);
+    assert!(rejected.stdout.is_empty());
+    let err = std::str::from_utf8(&rejected.stderr).unwrap();
+    let line = err.strip_suffix('\n').expect("one newline terminated JSON diagnostic");
+    assert!(!line.contains('\n'), "{err}");
+    let record: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(record["code"], "E_TYPED_TASK_FAILED");
+    assert_eq!(record["severity"], "error");
+    only_archive(&ok);
+    only_archive(&failed);
+    assert_eq!(read(&ok, "app.wanglib"), original);
+    assert_eq!(read(&failed, "app.wanglib"), negative);
+}

@@ -663,7 +663,7 @@ impl<'p> CheckedRootTasks<'p> {
             return Some(Self::Helper(CheckedTypedHelperCall::checked(project)?));
         }
         let shape = if project.typed_task_group {
-            Self::group(project, main)?
+            Self::group(project, main, false)?
         } else if project.has_stock_typed_observation() {
             Self::recoverable_regions(project, main)?
         } else {
@@ -692,6 +692,35 @@ impl<'p> CheckedRootTasks<'p> {
             || module.ambiguous_link_target || !module.source_file_aliases.is_empty()
         { return None; }
         Self::join_all(project, main, true)
+    }
+
+    // Filesystem packaging presents the selected entry with its normal
+    // package visibility. Only the checker may admit that dependent form.
+    pub(crate) fn cold_cancel_first_for_check(project: &'p CheckedProject, main: &'p FnDef) -> Option<()> {
+        Self::cold_cancel_first(project, main, true)
+    }
+
+    // Reopen and stock execution must bind a canonical virtual root. The
+    // normal Group proof alone never authorizes a cold stock terminal.
+    pub(crate) fn cold_cancel_first_for_run(project: &'p CheckedProject, main: &'p FnDef) -> Option<()> {
+        Self::cold_cancel_first(project, main, false)
+    }
+
+    fn cold_cancel_first(project: &'p CheckedProject, main: &'p FnDef, cold_entry_check: bool) -> Option<()> {
+        Self::check_root(project, main)?;
+        let [module] = project.modules.as_slice() else { return None; };
+        if module.id != project.entry || main.module != project.entry
+            || module.ambiguous_link_target || !module.source_file_aliases.is_empty()
+            || !project.typed_task_group || !project.has_stock_typed_observation()
+            || project.has_typed_helpers() || project.typed_task_join_all.is_some()
+        { return None; }
+        let Self::Group(slots) = Self::group(project, main, cold_entry_check)? else { return None; };
+        let [first, second] = slots.as_slice() else { return None; };
+        ((first.offer, first.observe, first.handoff.wait().mode) == (0, 2, TypedObservation::CancelAndJoin)
+            && (second.offer, second.observe, second.handoff.wait().mode) == (1, 3, TypedObservation::Await)
+            && slots.iter().all(|slot| slot.handoff.matches_generation(project)
+                && leaf(project, slot.handoff.worker(), TypedTaskKind::Int32)))
+            .then_some(())
     }
 
     pub(crate) fn deadline(project: &'p CheckedProject, main: &'p FnDef)
@@ -966,8 +995,8 @@ impl<'p> CheckedRootTasks<'p> {
     // A closed, bounded window. Rebind all launches and waits, including
     // their *original* checker table rows. A serial prefix, alias or dead
     // extra statement cannot qualify as a smaller group.
-    fn group(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
-        let body = Self::group_body(project, main, false)?;
+    fn group(project: &'p CheckedProject, main: &'p FnDef, cold_entry_check: bool) -> Option<Self> {
+        let body = Self::group_body(project, main, cold_entry_check)?;
         let (suffix, bindings) = body.instructions.split_last()?;
         let width = bindings.len() / 2;
         if bindings.len() != width * 2 || !(2..=crate::checker::MAX_STOCK_TYPED_GROUP).contains(&width) {

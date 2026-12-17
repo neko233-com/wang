@@ -253,6 +253,14 @@ impl Grant {
         has_root_role() && matches!(Self::prove_ordinary_root(program), Some(CheckedRootTasks::JoinAll(_)))
     }
 
+    pub(super) fn eligible_cold_cancel_first(program: &Arc<CheckedProject>) -> bool {
+        let Some(main) = program.main_key().and_then(|key| program.functions.get(&key))
+            else { return false; };
+        has_root_role()
+            && root_eligibility::Eligibility::prove(program).is_ok_and(|proof| proof.matches(program, main))
+            && CheckedRootTasks::cold_cancel_first_for_run(program, main).is_some()
+    }
+
     fn next_owner_action(&mut self) {
         let actions = self.actions.as_mut().expect("owned conditional plan");
         self.sites = if matches!(actions.front(), Some(OwnerAction::Pair(_))) {

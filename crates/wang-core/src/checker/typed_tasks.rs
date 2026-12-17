@@ -345,15 +345,16 @@ impl Checker {
         let (kind, owner_entry, launch) = (site.result, site.owner_entry.clone(), site.site);
         let record_key = site.record_key.clone();
         if stock_observation {
-            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            let admitted = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
-            #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-            let admitted = false;
             // With two overlapping slots, only the owner of the first
             // ticket may request cancellation. The root proof rebinds the complete
             // two-slot window, including the final observation and return.
             let group_cancel = mode == crate::ir::TypedObservation::CancelAndJoin
                 && self.typed_tasks.prior.is_empty() && self.typed_tasks.queued.len() == 1;
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            let admitted = self.profile == ExecutorProfile::FreshSourceTypedDeadline
+                || (group_cancel && self.typed_tasks.grouped && self.nominates_cold_cancel_first());
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+            let admitted = false;
             if !admitted || (self.typed_tasks.grouped && !group_cancel)
                 || self.typed_tasks.checking_arm.is_some() || self.is_local("Task")
                 || self.lookup_global(module, "Task").is_some() || self.modules[module].aliases.contains_key("Task")
@@ -389,22 +390,23 @@ impl Checker {
         true
     }
 
-    // The explicit stock cold encoder/opener may nominate only this
-    // source-written pair. This is a checker context, not a runtime grant:
-    // the same exact checked lowering and original sites must prove it.
+    // This sentry is a checker context, never a runtime grant. The same
+    // lowered bound root and exact original sites must still be proved.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn cold_stock_main_body(&self) -> Option<&crate::ast::Block> {
+        if self.profile != ExecutorProfile::ColdTypedDeadline || self.modules.len() != 1
+            || !self.globals.is_empty() || self.modules[self.entry].ast.items.iter()
+                .any(|item| matches!(item, Item::Import(_) | Item::Global(_)))
+        {
+            return None;
+        }
+        self.functions.get(&format!("m{}::main", self.entry))?.body.as_ref()
+    }
+
     fn nominates_cold_join_all(&self) -> bool {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
-            if self.profile != ExecutorProfile::ColdTypedDeadline || self.modules.len() != 1
-                || !self.globals.is_empty() || self.modules[self.entry].ast.items.iter()
-                    .any(|item| matches!(item, Item::Import(_) | Item::Global(_)))
-            {
-                return false;
-            }
-            let key = format!("m{}::main", self.entry);
-            let Some(body) = self.functions.get(&key).and_then(|main| main.body.as_ref()) else {
-                return false;
-            };
+            let Some(body) = self.cold_stock_main_body() else { return false; };
             matches!(body.stmts.as_slice(), [
                 Stmt::Let { init: a, mutable: false, .. },
                 Stmt::Let { init: b, mutable: false, .. },
@@ -412,6 +414,32 @@ impl Checker {
             ] if crate::ir::typed_task_launch_operands(a).is_some()
                 && crate::ir::typed_task_launch_operands(b).is_some()
                 && crate::ir::typed_join_all_operands(join).is_some())
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { false }
+    }
+
+    // Only the original first ticket may be cancelled, followed by an
+    // ordinary await of the second. This early nomination does not validate
+    // leaf, result, source identity or ownership on its own.
+    fn nominates_cold_cancel_first(&self) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            use crate::ir::TypedObservation::{Await, CancelAndJoin};
+            let Some(body) = self.cold_stock_main_body() else { return false; };
+            let [
+                Stmt::Let { name: first, init: a, mutable: false, .. },
+                Stmt::Let { name: second, init: b, mutable: false, .. },
+                Stmt::Let { init: cancel, mutable: false, .. },
+                Stmt::Let { init: wait, mutable: false, .. },
+                Stmt::Return { value: Some(_), .. },
+            ] = body.stmts.as_slice() else { return false; };
+            first != second && crate::ir::typed_task_launch_operands(a).is_some()
+                && crate::ir::typed_task_launch_operands(b).is_some()
+                && crate::ir::typed_wait_operand(cancel).is_some_and(|(ticket, mode)|
+                    mode == CancelAndJoin && matches!(&ticket.kind, ExprKind::Ident(name) if name == first))
+                && crate::ir::typed_wait_operand(wait).is_some_and(|(ticket, mode)|
+                    mode == Await && matches!(&ticket.kind, ExprKind::Ident(name) if name == second))
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         { false }
@@ -481,7 +509,8 @@ impl Checker {
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let allow_serial = false;
         let cold_second = serial && self.typed_tasks.queued.is_empty()
-            && self.typed_tasks.prior.is_empty() && self.nominates_cold_join_all();
+            && self.typed_tasks.prior.is_empty()
+            && (self.nominates_cold_join_all() || self.nominates_cold_cancel_first());
         let group = !self.typed_tasks.helper
             && !in_owner_block && serial && (allow_serial || cold_second) && self.typed_tasks.wait.is_none()
             && (self.typed_tasks.prior.is_empty() || self.typed_tasks.grouped) && self.modules.len() == 1
@@ -655,9 +684,12 @@ impl Checker {
         if self.typed_tasks.grouped {
             let main = project.main_key().and_then(|key| project.functions.get(&key));
             let proved = if self.profile == ExecutorProfile::ColdTypedDeadline {
-                self.nominates_cold_join_all() && main
-                    .and_then(|main| crate::ir::CheckedRootTasks::cold_join_all_for_check(project, main))
-                    .is_some()
+                main.is_some_and(|main|
+                    (self.nominates_cold_join_all()
+                        && crate::ir::CheckedRootTasks::cold_join_all_for_check(project, main).is_some())
+                    || (self.nominates_cold_cancel_first()
+                        && crate::ir::CheckedRootTasks::cold_cancel_first_for_check(project, main).is_some())
+                )
             } else {
                 matches!(main.and_then(|main| crate::ir::CheckedRootTasks::ordinary(project, main)),
                     Some(crate::ir::CheckedRootTasks::JoinAll(_) | crate::ir::CheckedRootTasks::Group(_)))
@@ -1316,6 +1348,12 @@ mod tests {
         assert!(crate::ir::CheckedTypedHandoff::checked(&project, main, launch, wait).is_none());
         assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
 
+        let cold = checked(src.into(), ExecutorProfile::ColdTypedDeadline).unwrap();
+        let cold_main = &cold.functions[&cold.main_key().unwrap()];
+        assert!(crate::ir::CheckedRootTasks::cold_cancel_first_for_check(&cold, cold_main).is_some());
+        assert!(crate::ir::CheckedRootTasks::cold_cancel_first_for_run(&cold, cold_main).is_some());
+        assert!(crate::ir::CheckedRootTasks::cold_join_all_for_check(&cold, cold_main).is_none());
+
         for bad in [
             src.replace("CancelAndJoin(t0)", "CancelAndJoin(t1)"),
             src.replace("let stopped: bool = Task.CancelAndJoin(t0);", "let first: int32 = await t0;")
@@ -1336,10 +1374,11 @@ mod tests {
                 .replace("fn main()", "fn abs_for_group(n: int32) -> int32 { return n; } fn main()"),
         ] {
             assert!(checked(bad.clone(), stock).is_err(), "{bad}");
+            assert!(checked(bad.clone(), ExecutorProfile::ColdTypedDeadline).is_err(), "{bad}");
         }
         for profile in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped,
-            ExecutorProfile::ColdTypedRoot, ExecutorProfile::ColdTypedDeadline,
-            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::FreestandingWin64StockDeadline]
+            ExecutorProfile::ColdTypedRoot, ExecutorProfile::FreestandingWin64Typed,
+            ExecutorProfile::FreestandingWin64StockDeadline]
         {
             assert!(checked(src.into(), profile).is_err());
         }
