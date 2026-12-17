@@ -188,6 +188,12 @@ Known language gaps:
 - Go-style pointers (`*T`, `&value`, `*pointer`) are `[planned]`; shared mutable objects use class reference semantics today.
 - No `partial` classes, by design.
 
+## ByteMsg233 (opt-in)
+
+The stock toolchain includes `wang bytemsg233 Game.bmsg.json`. The command validates the schema and prints ordinary Wang source to stdout without modifying the project. Save the successful output as a new `GameProtocol.wang` and import it where needed. Unrelated builds do not enable ByteMsg233. With a restrictive module policy, allow the generated module import, `binary`, and its `Bytes`, `List` and `Simd` dependencies; the codec does not require network access.
+
+The first slice supports `bool`, `int32`, and `uint32` in a single message; other shapes are rejected rather than approximated. Windows tests ran the generated code in the Wang VM against canonical vectors derived from the [pinned ByteMsg233 Go source](https://github.com/neko233-com/bytemsg233/tree/db7f9cf221cc10c3cad22632b0abbb1ba3451d0e). Independent Go execution, AOT, and the full schema are not yet verified.
+
 ## Annotations and reflection
 
 Annotations are stored as metadata and read at runtime. They are intended for game-object registration, route tables, serialization hints, editor tooling, and backend handlers.

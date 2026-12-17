@@ -25,6 +25,7 @@ mod analysis_transport;
 mod refactor;
 mod bundle;
 mod build_plan;
+mod bytemsg233;
 mod hot_session;
 mod archive_interface;
 mod inspect;
@@ -75,6 +76,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Generate Wang source from one explicit ByteMsg233 schema (stdout only).
+    Bytemsg233 { schema: PathBuf },
     /// Run statements or an expression from -e CODE, a script file, or stdin.
     Script(script::Options),
     /// Serve a caller-trusted scalar preview over the owning process's stdin/stdout.
@@ -621,6 +624,7 @@ fn main() {
         })(),
         Command::Refactor { command } => exit(refactor::run(command)),
         Command::Format { path, check } => cmd_format(&path, check),
+        Command::Bytemsg233 { schema } => bytemsg233::run(&schema),
         Command::BuildBin { path, out, mode, backend, profile, private_symbols: true, .. } =>
             private_symbol_build::run(&path, out.as_deref(), &mode, backend.as_deref(), profile.as_deref()),
         Command::BuildBin {

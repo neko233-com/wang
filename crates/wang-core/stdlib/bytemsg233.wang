@@ -1,0 +1,35 @@
+// ByteMsg233 bymsg/v1 primitives used by generated Wang modules.
+import binary;
+
+// Generated callers use only exact field headers and 32-bit values.
+fn bmsg_width(value: uint64) -> int32 {
+    var rest = value as int64;
+    var size: int32 = 1;
+    while (rest >= 128) {
+        rest = rest / 128;
+        size += 1;
+    }
+    return size;
+}
+
+fn bmsg_zigzag(value: int32) -> uint64 {
+    let signed = value as int64;
+    if (signed < 0) { return ((-signed) * 2 - 1) as uint64; }
+    return (signed * 2) as uint64;
+}
+
+// Called only with a checked half-open packet window. Never narrows an
+// unknown length before proving it is inside that window.
+fn bmsg_skip(data: bytes, pos: int32, stop: int32, wire: int64) -> int32 {
+    let remaining = stop - pos;
+    if (wire == 0 || wire == 2) {
+        let item = binary.read_uvarint_window(data, pos, remaining);
+        if (!item.ok) { return -1; }
+        if (wire == 0) { return pos + item.size; }
+        if (item.value > ((remaining - item.size) as uint64)) { return -1; }
+        return pos + item.size + (item.value as int32);
+    }
+    if (wire == 1 && remaining >= 8) { return pos + 8; }
+    if (wire == 5 && remaining >= 4) { return pos + 4; }
+    return -1;
+}
