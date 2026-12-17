@@ -14,14 +14,8 @@ pub struct Affected {
     pub full_reasons: BTreeSet<&'static str>,
     pub changed: Vec<String>,
     pub ready_batches: Vec<Vec<String>>,
-    pub test_targets: Vec<TestTarget>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct TestTarget {
-    pub member: String,
-    /// Relative to the explicitly selected workspace; never a shell command.
-    pub args: Vec<String>,
+    pub test_owner_labels: Vec<String>,
+    pub profile: Option<String>,
 }
 
 fn input_path(text: &str) -> bool {
@@ -105,16 +99,12 @@ pub fn affected(path: &Path, profile: Option<&str>, changed: &[PathBuf]) -> Resu
     let ready_batches = plan.ready_batches.iter().map(|batch| batch.iter()
         .filter(|path| chosen.contains(path.as_str())).cloned().collect::<Vec<_>>())
         .filter(|batch| !batch.is_empty()).collect::<Vec<_>>();
-    let test_targets = ready_batches.iter().flatten().map(|member| {
-        let mut args = vec!["test".into()];
-        if let Some(profile) = profile { args.extend(["--profile".into(), profile.into()]); }
-        args.extend(["--".into(), member.clone()]);
-        TestTarget { member: member.clone(), args }
-    }).collect();
+    let test_owner_labels = ready_batches.iter().flatten().cloned().collect();
     Ok(Affected {
         coverage: "declared-package-edges", may_skip_unlisted: false,
         selection: if full { "full" } else { "affected" },
-        full_reasons, changed: exact.into_iter().map(str::to_owned).collect(), ready_batches, test_targets,
+        full_reasons, changed: exact.into_iter().map(str::to_owned).collect(), ready_batches, test_owner_labels,
+        profile: profile.map(str::to_owned),
     })
 }
 

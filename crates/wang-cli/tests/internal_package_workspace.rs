@@ -203,13 +203,13 @@ fn same_checkout_declared_siblings_work_offline_in_stock_check_run_and_native() 
 
 const AFFECTED_FILES: &[(&str, &str)] = &[
     ("wang.project.toml", "[workspace]\nrecursive=false\nmembers=['libs/unrelated','libs/facade/core','.','libs/facade']\n"),
-    ("wang.toml", "[package]\nname='app'\nentry='src/main.wang'\n[dependencies]\nfacade={path='libs/facade'}\n"),
+    ("wang.toml", "[package]\nname='app'\nentry='src/main.wang'\n[dependencies]\nfacade={path='libs/facade'}\n\n[modules.profiles.\"--private\"]\nallow=[]\n"),
     ("src/main.wang", "import facade;\nfn main() { Io.Println(facade.answer()); }\n"),
-    ("libs/facade/wang.toml", "[package]\nname='facade'\nentry='src/lib.wang'\n[dependencies]\none={path='core'}\ntwo={path='core'}\n"),
+    ("libs/facade/wang.toml", "[package]\nname='facade'\nentry='src/lib.wang'\n[dependencies]\none={path='core'}\ntwo={path='core'}\n\n[modules.profiles.\"--private\"]\nallow=[]\n"),
     ("libs/facade/src/lib.wang", "import one;\nimport two;\npub fn answer() -> int { return one.value() + two.value(); }\n"),
-    ("libs/facade/core/wang.toml", "[package]\nname='shared'\nentry='src/lib.wang'\n"),
+    ("libs/facade/core/wang.toml", "[package]\nname='shared'\nentry='src/lib.wang'\n\n[modules.profiles.\"--private\"]\nallow=[]\n"),
     ("libs/facade/core/src/lib.wang", "pub fn value() -> int { return 21; }\n"),
-    ("libs/unrelated/wang.toml", "[package]\nname='unrelated'\nentry='src/lib.wang'\n"),
+    ("libs/unrelated/wang.toml", "[package]\nname='unrelated'\nentry='src/lib.wang'\n\n[modules.profiles.\"--private\"]\nallow=[]\n"),
     ("libs/unrelated/src/lib.wang", "pub fn value() -> int { return 9; }\n"),
     ("libs/facade/undeclared/wang.toml", "[package]\nname='foreign'\nentry='src/lib.wang'\n"),
     ("libs/facade/undeclared/src/lib.wang", "pub fn value() -> int { return 3; }\n"),
@@ -231,22 +231,20 @@ fn stock_workspace_affected_prioritizes_transitive_canonical_owners_without_runn
     let ordinary = plan("workspace-plan .", 0);
     assert_eq!(ordinary["format"], "wang-workspace-plan/1");
     assert_eq!(ordinary["plan"]["members"].as_array().unwrap().len(), 4);
-    let view = plan("workspace-plan . --changed libs/facade/core/src/lib.wang --changed libs/facade/core/src/lib.wang", 0);
+    let view = plan("workspace-plan . --profile=--private --changed libs/facade/core/src/lib.wang --changed libs/facade/core/src/lib.wang", 0);
     assert_eq!(view["format"], "wang-workspace-affected/1");
     assert_eq!(view["plan"]["selection"], "affected");
     assert_eq!(view["plan"]["coverage"], "declared-package-edges");
     assert_eq!(view["plan"]["may_skip_unlisted"], false);
     assert_eq!(view["plan"]["changed"], json!(["libs/facade/core/src/lib.wang"]));
     assert_eq!(view["plan"]["ready_batches"], json!([["libs/facade/core"], ["libs/facade"], ["."]]));
-    assert_eq!(view["plan"]["test_targets"], json!([
-        {"member":"libs/facade/core", "args":["test","--","libs/facade/core"]},
-        {"member":"libs/facade","args":["test","--","libs/facade"]},
-        {"member":".","args":["test","--","."]}
-    ]));
+    assert_eq!(view["plan"]["test_owner_labels"], json!(["libs/facade/core", "libs/facade", "."]));
+    assert_eq!(view["plan"]["profile"], "--private");
+    assert!(view["plan"].get("test_targets").is_none());
     let full = plan("workspace-plan . --changed libs/unrelated/wang.toml", 0);
     assert_eq!(full["plan"]["selection"], "full");
     assert_eq!(full["plan"]["full_reasons"], json!(["member-configuration-changed"]));
-    assert_eq!(full["plan"]["test_targets"].as_array().unwrap().len(), 4);
+    assert_eq!(full["plan"]["test_owner_labels"].as_array().unwrap().len(), 4);
     for (argument, code) in [
         ("../outside.wang", "E_WORKSPACE_AFFECTED_PATH"),
         ("libs/facade/core/src/missing.wang", "E_WORKSPACE_AFFECTED_PATH"),

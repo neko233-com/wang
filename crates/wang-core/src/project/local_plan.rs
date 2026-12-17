@@ -12,7 +12,7 @@ use super::{ordinary_metadata, LocalWorkspaceRoot, WorkspaceFile, PROJECT_FILE};
 use crate::manifest::{Manifest, Project};
 
 mod affected;
-pub use affected::{affected, Affected, TestTarget};
+pub use affected::{affected, Affected};
 
 const MAX_MEMBERS: usize = 256;
 const MAX_EDGES: usize = 4096;
