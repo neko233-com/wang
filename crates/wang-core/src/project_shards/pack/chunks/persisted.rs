@@ -67,6 +67,13 @@ impl Layout {
     }
 }
 
+/// Exact logical size of the canonical index. A caller can admit its own
+/// staging/storage budget before opening a shard or creating an output.
+pub fn chunk_index_storage_bytes(shard: ShardObject) -> io::Result<u64> {
+    Ok(Layout::new(shard)?.bytes)
+}
+
+
 fn header(pin: ChunkIndexPin, layout: Layout) -> [u8; HEADER_BYTES] {
     let mut bytes = [0; HEADER_BYTES];
     bytes[..8].copy_from_slice(MAGIC);

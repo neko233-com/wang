@@ -696,15 +696,28 @@ impl<H: Host> Vm<H> {
             });
         } else {
             let id = scheduler.ok_or_else(state)?;
-            if !program.typed_task_await(init).is_some_and(|wait| wait == &site.wait && wait.launch == site.launch.site)
-            { return Err(state()); }
+            let wait = program.typed_task_await(init)
+                .filter(|wait| *wait == &site.wait && wait.launch == site.launch.site
+                    && wait.result == TypedTaskKind::Int32)
+                .ok_or_else(state)?;
             let locals = scopes.last_mut().ok_or_else(state)?;
             if locals.contains_key(name) { return Err(state()); }
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             let Phase::Group { step, slots } = &mut grant.phase else { return Err(state()); };
+            use crate::ir::TypedObservation::{Await, CancelAndJoin, JoinResult};
+            if wait.mode != Await && (wait.mode != CancelAndJoin || width != 2 || index != 0 || at != 2) {
+                return Err(state());
+            }
             let observer = slots[index].observer.take().ok_or_else(state)?;
-            let n = observer.wait_retired(id, Duration::from_secs(2)).map_err(fail)?;
-            locals.insert(name.to_owned(), Value::Int(i64::from(n)));
+            let budget = Duration::from_secs(2);
+            let value = match wait.mode {
+                Await => Value::Int(i64::from(observer.wait_retired(id, budget).map_err(fail)?)),
+                CancelAndJoin => Value::Bool(observer.cancel_and_wait_retired(id, budget).map_err(fail)?),
+                JoinResult => return Err(state()),
+            };
+            // A hard result never advances this cursor. The original root
+            // error terminal drains the still-owned sibling and pool.
+            locals.insert(name.to_owned(), value);
             *step += 1;
         }
         Ok(true)

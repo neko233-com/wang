@@ -620,7 +620,9 @@ impl<'p> CheckedRootTasks<'p> {
         if project.has_typed_helpers() {
             return Some(Self::Helper(CheckedTypedHelperCall::checked(project)?));
         }
-        let shape = if project.has_stock_typed_observation() {
+        let shape = if project.typed_task_group {
+            Self::group(project, main)?
+        } else if project.has_stock_typed_observation() {
             Self::recoverable_regions(project, main)?
         } else {
             Self::main_pairs(project, main)?
@@ -656,8 +658,7 @@ impl<'p> CheckedRootTasks<'p> {
 
     fn main_pairs(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
         if project.has_typed_helpers() { return None; }
-        if project.has_stock_typed_observation() { return None; }
-        if project.typed_task_group { return Self::group(project, main); }
+        if project.typed_task_group || project.has_stock_typed_observation() { return None; }
         let serial = project.uses_serial_typed_pair();
         let body = executable_body(project, main).ok()??;
         let (mut pending, mut joined) = (None, None);
@@ -859,11 +860,14 @@ impl<'p> CheckedRootTasks<'p> {
         if bindings.len() != width * 2 || !(2..=crate::checker::MAX_STOCK_TYPED_GROUP).contains(&width) {
             return None;
         }
+        let cancelling = project.has_stock_typed_observation();
+        if cancelling && width != 2 { return None; }
         let mut pending = std::collections::VecDeque::new();
         let mut rows = project.typed_task_pairs();
         let mut ids = Vec::with_capacity(width * 5);
         let mut names = Vec::with_capacity(width * 2);
         let mut observed = Vec::with_capacity(width);
+        let mut cancelled = None;
         let mut sites = Vec::with_capacity(width);
         for (position, instruction) in bindings.iter().enumerate() {
             let Statement::Bind { name, init } = &instruction.op else { return None; };
@@ -894,21 +898,69 @@ impl<'p> CheckedRootTasks<'p> {
                 if !std::ptr::eq(handoff.launch(), launch) || !std::ptr::eq(handoff.wait(), wait) {
                     return None;
                 }
+                match wait.mode {
+                    TypedObservation::Await if !cancelling || (offer, position) == (1, 3) => {
+                        // Cancellation is a Bool and cannot introduce a later capture.
+                        observed.push(name.as_str());
+                    }
+                    TypedObservation::CancelAndJoin if cancelling && (offer, position) == (0, 2)
+                        && pending.len() == 1 =>
+                    {
+                        cancelled = Some(name.as_str());
+                    }
+                    _ => return None,
+                }
                 sites.push(CheckedGroupSlot { handoff, offer, observe: position });
-                // Only a preceding checked wait can introduce a capture.
-                observed.push(name.as_str());
             }
         }
         if !pending.is_empty() || rows.next().is_some() || sites.len() != width { return None; }
         let Statement::Return(Some(result)) = &suffix.op else { return None; };
-        Self::group_result(project, result, &observed, &mut ids, width)?;
+        if cancelling {
+            Self::group_cancel_result(project, result, cancelled?, &observed, &mut ids)?;
+        } else {
+            Self::group_result(project, result, &observed, &mut ids, width, false)?;
+        }
         Some(Self::Group(sites))
     }
 
-    // Finite simple arithmetic over distinct observed locals. No constants,
-    // calls, references, casts, effects or transfers after the waits.
+    // This suffix has no scheduling authority: both slots are consumed
+    // before the ordinary VM evaluates the Bool and the selected scalar arm.
+    fn group_cancel_result(project: &CheckedProject, expr: &Expr, cancelled: &str,
+        observed: &[&str], visited: &mut Vec<ExprId>,
+    ) -> Option<()> {
+        let plan = super::MatchPlan::checked(expr, &project.resolutions)?;
+        let subject = plan.subject;
+        if !matches!(&subject.kind, ExprKind::Ident(name) if name == cancelled)
+            || project.types.get(subject.id as usize) != Some(&Type::Bool)
+            || !matches!(project.resolutions.get(subject.id as usize), Some(Res::None))
+            || visited.contains(&subject.id) || visited.contains(&expr.id) || subject.id == expr.id
+            || project.types.get(expr.id as usize) != Some(&Type::Int(IntTy::I32))
+        {
+            return None;
+        }
+        visited.extend([expr.id, subject.id]);
+        let mut count = 0;
+        for arm in plan.arms() {
+            let super::PatternPlan::Constant(literal) = arm.pattern else { return None; };
+            if count >= 2 || arm.guard.is_some() || !matches!(&literal.kind, ExprKind::Bool(_))
+                || !matches!(project.resolutions.get(literal.id as usize), Some(Res::None))
+                || visited.contains(&literal.id)
+            { return None; }
+            count += 1;
+            visited.push(literal.id);
+            if Self::group_result(project, arm.result, observed, visited, 2, true)? == 0 { return None; }
+        }
+        if count != 2 { return None; }
+        // Shared pattern proof checks both exact Bool literals and exhaustive
+        // coverage. The ordinary VM still evaluates the written match.
+        plan.exact_scalar(&project.types, &Type::Int(IntTy::I32))?;
+        Some(())
+    }
+
+    // Finite arithmetic over distinct observed locals. Only cancel-result
+    // arms may combine the sibling's scalar with an exact int32 literal.
     fn group_result(project: &CheckedProject, expr: &Expr, observed: &[&str],
-        visited: &mut Vec<ExprId>, budget: usize,
+        visited: &mut Vec<ExprId>, budget: usize, literals: bool,
     ) -> Option<usize> {
         if budget == 0 || visited.contains(&expr.id)
             || project.types.get(expr.id as usize) != Some(&Type::Int(IntTy::I32))
@@ -917,11 +969,12 @@ impl<'p> CheckedRootTasks<'p> {
         match (&expr.kind, project.resolutions.get(expr.id as usize)?) {
             (ExprKind::Ident(name), Res::None) =>
                 observed.iter().position(|local| name.as_str() == *local).map(|slot| 1 << slot),
+            (ExprKind::Int(bits), Res::None) if literals && i32::try_from(*bits).is_ok() => Some(0),
             (_, Res::Compute { op }) if budget > 1 && op.integer == Some(Integer::Signed(IntTy::I32)) => {
                 let Inputs::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, lhs, rhs) = op.bind(expr).ok()?
                     else { return None; };
-                let left = Self::group_result(project, lhs, observed, visited, budget - 1)?;
-                let right = Self::group_result(project, rhs, observed, visited, budget - 1)?;
+                let left = Self::group_result(project, lhs, observed, visited, budget - 1, literals)?;
+                let right = Self::group_result(project, rhs, observed, visited, budget - 1, literals)?;
                 (left & right == 0).then_some(left | right)
             }
             _ => None,

@@ -11,9 +11,10 @@
 //! Library declarations accept signed and unsigned integer, floating-point
 //! and ptr slots. Only a return may be void. Buffer/view arguments can bind
 //! to a ptr parameter. Bare host callbacks have their own value contract.
-//! A VM DLL import uses only exact zero/one-argument integer and pointer
-//! signatures with integer, pointer or void result. Native lowering has its
-//! own positional ABI adapter. Neither changes the raw pointer API.
+//! A VM DLL import uses exact zero/one-argument integer and pointer slots,
+//! with void permitted as a result. Windows x64 MSVC also supports both
+//! floating widths at that same arity. Native lowering has its own positional
+//! ABI adapter. Neither changes the raw pointer API.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};

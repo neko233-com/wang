@@ -856,6 +856,49 @@ fn cancel_and_join_requires_original_request_terminal_and_body_retirement() {
 }
 
 #[test]
+fn cancel_and_join_retires_only_its_slot_with_an_independent_sibling_live() {
+    let root = RootThread::capture().unwrap();
+    const SCHEDULER: u64 = 41;
+    for cancellation_won in [false, true] {
+        let (ledger, entry) = crate::scheduler::ordinary_ownership::Ledger::test_entry();
+        let (first_id, first_cancel, first_body, mut first) =
+            reserve(root, SCHEDULER, entry.reserve().unwrap()).unwrap();
+        let (peer_id, peer_cancel, peer_body, mut peer) =
+            reserve(root, SCHEDULER, entry.reserve().unwrap()).unwrap();
+        let first_producer = first.prepare_retirement();
+        let peer_producer = peer.prepare_retirement();
+        first_body.reject_offer(); // Control publication order without dispatch.
+        peer_body.reject_offer();
+        let stopped = if cancellation_won {
+            let pending = first.begin_cancel(SCHEDULER).unwrap();
+            task_finish(first_id);
+            assert!(task_record(first_id).is_none());
+            assert_eq!(ledger.snapshot().1, 2, "terminal publication is not physical retirement");
+            drop(first_body);
+            first_producer.after_worker_retired(None, WorkerExit::AtCancellationGate);
+            pending.wait_retired(Duration::ZERO)
+        } else {
+            complete(first_id, 7);
+            drop(first_body);
+            first_producer.after_worker_retired(None, WorkerExit::ValidReturn);
+            first.cancel_and_wait_retired(SCHEDULER, Duration::ZERO)
+        };
+        assert_eq!(stopped, Ok(cancellation_won));
+        assert_eq!(first_cancel.is_cancelled(), cancellation_won);
+        assert!(task_record(first_id).is_none());
+        assert_eq!(ledger.snapshot().1, 1);
+        assert!(task_record(peer_id).is_some());
+        assert!(!peer_cancel.is_cancelled());
+        complete(peer_id, 9);
+        drop(peer_body);
+        peer_producer.after_worker_retired(None, WorkerExit::ValidReturn);
+        assert_eq!(peer.wait_retired(SCHEDULER, Duration::ZERO), Ok(9));
+        assert!(task_record(peer_id).is_none());
+        assert_eq!(ledger.snapshot().1, 0);
+    }
+}
+
+#[test]
 fn authenticated_failure_publication_orders_explicit_and_scope_cancellation() {
     let root = RootThread::capture().unwrap();
     for (scope_cancellation, cancel_before_publication) in

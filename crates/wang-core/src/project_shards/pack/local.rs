@@ -383,11 +383,14 @@ pub use product::{
     MAX_RESOURCE_PLAN_BYTES,
 };
 
+mod chunk_index;
+pub use chunk_index::{install_local_resource_chunk_index, LocalChunkIndexBuildLimits, LocalChunkIndexInstall};
+
 mod read;
 pub use read::{
     open_local_resource_partition_revision_range, read_local_resource_partition_checkpoint_range,
     read_local_resource_partition_range,
-    read_local_resource_range, LocalResourceReader,
+    read_local_resource_range, read_local_resource_range_with_chunk_index, LocalResourceReader,
     PartitionedLocalResourceReader,
     VerifiedResourceRange, MAX_LOCAL_RESOURCE_RANGE_BYTES,
 };

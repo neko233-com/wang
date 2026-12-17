@@ -344,11 +344,10 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires empty local runner-owned WANG_TEST_TYPED_SCALAR_ROOT"]
-    fn stock_typed_nonadjacent_scalar_frame_rebinds_and_resumes_without_a_vm() {
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+
+    fn fixture_root() -> PathBuf {
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
         let root = PathBuf::from(std::env::var_os("WANG_TEST_TYPED_SCALAR_ROOT")
             .expect("runner-owned typed scalar test root"));
         assert!(root.is_absolute());
@@ -364,6 +363,62 @@ mod tests {
                 "runner fixture must not inherit a Wang manifest: {}", manifest.display());
         }
         assert!(fs::read_dir(&root).unwrap().next().is_none());
+        root
+    }
+
+    #[test]
+    #[ignore = "requires empty local runner-owned WANG_TEST_TYPED_SCALAR_ROOT"]
+    fn stock_group_cancel_and_join_keeps_its_sibling_in_one_owned_pool() {
+        let root = fixture_root();
+        for (name, check) in [("success", ""), ("peer_hard", "Assert(false);")] {
+            let source = format!(r#"
+                async fn first(n: int32) -> int32 {{ return n; }}
+                async fn peer(n: int32) -> int32 {{ {check} return n; }}
+                fn main() -> int32 {{
+                    let head: Task<int32> = Task.Launch(first, 7);
+                    let tail: Task<int32> = Task.Launch(peer, 9);
+                    let stopped: bool = Task.CancelAndJoin(head);
+                    let kept: int32 = await tail;
+                    return match (stopped) {{ true => kept + 100, false => kept }};
+                }}
+            "#);
+            assert!(source.len() < 1024, "{name}: fixture is {} bytes", source.len());
+            let path = root.join(format!("group_cancel_{name}.wang"));
+            let mut file = OpenOptions::new().create_new(true).write(true)
+                .share_mode(7).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(&path).unwrap();
+            file.write_all(source.as_bytes()).unwrap();
+            file.flush().unwrap();
+            let project = Project::discover(&path).unwrap();
+            assert!(build_fresh_cli_source(&project, None).is_err(), "nonstock source");
+            let stock = build_fresh_cli_run_source(&path, None)
+                .unwrap_or_else(|error| panic!("{:?}", error.into_diagnostics()));
+            drop(file);
+            assert!(fs::read_dir(&root).unwrap().next().is_none(), "owned fixture residue");
+            let witness = RouteWitness::arm();
+            let (actual, offers) = crate::interp::typed_task::with_scoped_offer_witness(|| {
+                Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
+                    panic!("group pool should retire: {errors:?}")
+                })
+            });
+            assert_eq!(offers, 2, "{name}: both original slots precede first observation");
+            assert_eq!(witness.count(), 0, "{name}: never detached");
+            match (name, actual) {
+                // Only the exact cancel-vs-completion race is unconstrained;
+                // either exit must contain the live sibling's actual value.
+                ("success", Ok(109 | 9)) => {}
+                ("peer_hard", Err(FreshCliFailure::Run(errors))) => {
+                    assert_eq!(errors.len(), 1, "sibling failure then physical pool retirement");
+                    assert_eq!(errors[0].code.as_deref(), Some("E_TYPED_TASK_FAILED"));
+                }
+                (_, other) => panic!("{name}: unexpected group result {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires empty local runner-owned WANG_TEST_TYPED_SCALAR_ROOT"]
+    fn stock_typed_nonadjacent_scalar_frame_rebinds_and_resumes_without_a_vm() {
+        let root = fixture_root();
         let sum = "let observed: int32 = await ticket; return carried + observed;";
         let branched = "let bias: int32 = 2; let dead: int32 = 9;\n\
             let observed: int32 = await ticket;\n\

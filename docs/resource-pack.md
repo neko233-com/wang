@@ -321,9 +321,48 @@ full index or silently falls back. `chunk_index_leaf` is a canonical immutable
 name for callers, not a locator or an authority. A failed writer leaves only
 its caller-owned unapproved stage; discard it instead of installing it.
 
-The remaining consumer attachment is an ordinary Win64 store/receipt
-adapter that stages and seals that sidecar and binds the exact independent
-pin before enabling reads in a selected reader or CLI. The existing V2
-receipt, persisted partition indexes, CLI packer/reader and full-shard
-behavior remain unchanged. No actual large-disk throughput, physical
-durability or production qualification is claimed.
+For an ordinary Win64 store, use the explicit Rust-only pair
+`LocalPackStore::install_chunk_index` and
+`LocalResourceReader::read_asset_range_with_chunk_index`. Installation
+requires the exact independently pinned V2 receipt, a shard it lists, and
+separate whole-shard and sidecar-stage byte ceilings. It produces one
+immutable catalog leaf with no replace, reusing an existing leaf only if its
+bytes are identical. The caller retains the returned proof pin through
+trusted application state; the reader never adopts a pin from the sidecar.
+The reader first confirms that the exact V2 root and selected page resolve
+the nonempty range to that precise shard. It opens the single indexed
+sidecar and at most one payload without a writer lease, retrieving only the
+requested proof records and chunks. Any refusal yields no data and never
+falls back to the whole-shard reader.
+
+### Explicit CLI installation and read (Windows x64 MSVC)
+
+    wang resource-chunk-index --store C:\Game\ResourceStore --namespace studio.game --receipt-sha256 <independent-V2-pin> --shard-sha256 <expected-shard-SHA256> --shard-length 65539 --max-shard-bytes 65539 --max-index-bytes 200
+
+The requested shard digest and length must already be named by the pinned V2
+receipt. Supply both byte ceilings explicitly. On success stdout is one
+`wang.resource-chunk-index.result/1` JSON row; data sizes are canonical decimal
+strings. `exported_chunk_pin` is the candidate
+`<shard-sha256>:<shard-length>:<index-root-sha256>` to verify and retain
+independently through the operator's trusted handoff. It is not the complete
+sidecar `index_sha256`, and stdout alone does not make it trusted. Reads do not
+adopt a pin from this output or discover one in the store. Reinstalling exact
+bytes reports zero newly published index bytes; a conflicting file is not
+replaced.
+
+    wang resource-read --store C:\Game\ResourceStore --namespace studio.game --receipt-sha256 <independent-V2-pin> --asset <asset-ID> --offset 65536 --length 3 --max-verify-bytes 3 --chunk-pin <independently-approved-chunk-pin> --max-proof-bytes 32
+
+Both opt-in flags must be supplied together. In this mode the existing
+`--max-verify-bytes` limits the touched payload chunk bytes (not output
+length); `--max-proof-bytes` separately limits sibling digest bytes.
+The exact range must be nonempty, at most 1 MiB, and the selected catalog page
+must resolve to one shard. Successful stdout is only the complete verified
+raw range. Missing/corrupt indexes, mismatched pins, budget refusal and
+unsupported multi-shard pages yield no asset bytes and never fall back.
+Without both flags, the existing whole-shard read is unchanged and no
+sidecar is consulted.
+
+No V2 format, partition-selection/reader commands, config or global
+activation changes. Exposing independently pinned chunk reads on a
+partition selection is a separate attachment. No actual large-disk
+throughput, crash durability or production qualification is claimed.

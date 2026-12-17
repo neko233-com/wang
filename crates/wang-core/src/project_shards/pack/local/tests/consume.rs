@@ -691,3 +691,103 @@ fn partition_selection_rejects_stale_and_invalid_without_replacing_incumbent() {
     assert_ne!(pins[0], pins[1]);
     assert!(LocalPartitionSelection::reopen_persisted_checkpoint(&fixture.root, "wrong.scope", pins[1]).is_err());
 }
+
+
+#[test]
+#[ignore = "requires a separately provisioned empty local Win64 runner directory"]
+fn pinned_chunk_index_installs_reuses_and_reads_one_small_tail_without_fallback() {
+    use crate::project_shards::pack::chunks::{persisted::chunk_index_storage_bytes, ChunkReadLimits, CHUNK_BYTES};
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let fixture = Fixture::open_with("WANG_TEST_RESOURCE_CHUNK_INDEX_DIR");
+    let parent = fixture.root.parent().unwrap().to_owned();
+    let mut input = vec![9; CHUNK_BYTES];
+    input.extend_from_slice(b"end");
+    let assets = [fp(A, &input)];
+    let groups = [PackGroup { id: LEFT, assets: &assets }];
+    let mut writer = LocalPackStore::open(&fixture.root).unwrap();
+    let snapshot = writer.prepare(NS, &groups, None, |group, asset| {
+        assert_eq!((group, asset), (LEFT, A));
+        Ok(Cursor::new(input.as_slice()))
+    }).unwrap();
+    fixture.remember_snapshot(&snapshot);
+    let receipt = writer.write_reuse_receipt(&snapshot.descriptor).unwrap();
+    fixture.remember_receipt(&receipt);
+    let receipt_file = fixture.root.join(&receipt.key);
+    let original_receipt = fs::read(&receipt_file).unwrap();
+    let object = snapshot.descriptor.objects().next().unwrap();
+    let object_path = fixture.root.join(object.key());
+    let limit = LocalChunkIndexBuildLimits {
+        shard_bytes: object.len, index_bytes: chunk_index_storage_bytes(object).unwrap(),
+    };
+    let prior = fixture.inventory();
+    assert!(writer.install_chunk_index(NS, receipt.sha256, object,
+        LocalChunkIndexBuildLimits { index_bytes: limit.index_bytes - 1, ..limit }).is_err());
+    assert!(writer.install_chunk_index(NS, receipt.sha256, object,
+        LocalChunkIndexBuildLimits { shard_bytes: limit.shard_bytes - 1, ..limit }).is_err());
+    assert!(writer.install_chunk_index(NS, [0xff; 32], object, limit).is_err());
+    assert!(writer.install_chunk_index(NS, receipt.sha256, ShardObject { digest: [0xff; 32], ..object }, limit).is_err());
+    assert_eq!(fixture.inventory(), prior);
+
+    let installed = writer.install_chunk_index(NS, receipt.sha256, object, limit).unwrap();
+    let sidecar = fixture.root.join(&installed.key);
+    fixture.remember_verified(sidecar.clone(), installed.sha256, installed.stored_bytes);
+    let outcome = (installed.stored_bytes, installed.newly_added_bytes, installed.peak_owned_stage_bytes);
+    assert_eq!(outcome, (limit.index_bytes, limit.index_bytes, limit.index_bytes));
+    let incumbent = fixture.files.borrow()[&sidecar];
+    let after_install = fixture.inventory();
+    let again = writer.install_chunk_index(NS, receipt.sha256, object, limit).unwrap();
+    assert_eq!((again.pin, again.key, again.sha256, again.newly_added_bytes),
+        (installed.pin, installed.key.clone(), installed.sha256, 0));
+    assert_eq!(verify(&sidecar, incumbent.volume, ShardObject { len: installed.stored_bytes, digest: installed.sha256 }).unwrap(),
+        incumbent);
+    assert_eq!(fixture.inventory(), after_install);
+
+    // The original writer remains held. A 3-byte budget cannot verify the
+    // full shard but can authenticate its 3-byte tail with one proof record.
+    let reader = LocalResourceReader::open(&fixture.root, NS, receipt.sha256).unwrap();
+    let start = CHUNK_BYTES as u64;
+    let read_limit = ChunkReadLimits { payload_bytes: 3, proof_bytes: 32 };
+    assert!(reader.read_asset_range(A, start, 3, 3).is_err());
+    let range = reader.read_asset_range_with_chunk_index(A, start, 3, installed.pin, read_limit).unwrap();
+    assert_eq!((range.bytes.as_slice(), range.verified_payload_bytes, range.verified_proof_bytes), (b"end".as_slice(), 3, 32));
+    assert!(reader.read_asset_range_with_chunk_index(A, start, 0, installed.pin, read_limit).is_err());
+    assert!(reader.read_asset_range_with_chunk_index(A, start, 3, installed.pin,
+        ChunkReadLimits { payload_bytes: 2, ..read_limit }).is_err());
+    assert!(reader.read_asset_range_with_chunk_index(A, start, 3, installed.pin,
+        ChunkReadLimits { proof_bytes: 31, ..read_limit }).is_err());
+    let mut wrong = installed.pin;
+    wrong.shard.digest[0] ^= 1;
+    assert!(reader.read_asset_range_with_chunk_index(A, start, 3, wrong, read_limit).is_err());
+    wrong = installed.pin;
+    wrong.root[0] ^= 1;
+    assert!(reader.read_asset_range_with_chunk_index(A, start, 3, wrong, read_limit).is_err());
+
+    // Mutate only the owned first proof record (leaf 0, sibling of the tail)
+    // while keeping the canonical header and exact file identity/length.
+    let mut file = file_options(0).read(true).write(true).open(&sidecar).unwrap();
+    assert_eq!(identify(&file, false).unwrap(), incumbent);
+    let proof_at = installed.stored_bytes - 3 * 32; // 2 leaves and their parent
+    file.seek(SeekFrom::Start(proof_at)).unwrap();
+    let mut byte = [0];
+    file.read_exact(&mut byte).unwrap();
+    file.seek(SeekFrom::Start(proof_at)).unwrap();
+    byte[0] ^= 1;
+    file.write_all(&byte).unwrap();
+    file.flush().unwrap();
+    drop(file);
+    let tampered = fs::read(&sidecar).unwrap();
+    let full_budget = ChunkReadLimits { payload_bytes: object.len, ..read_limit };
+    assert!(reader.read_asset_range_with_chunk_index(A, start, 3, installed.pin, full_budget).is_err(),
+        "corruption cannot silently fall back even with a full-shard budget");
+    assert_eq!(reader.read_asset_range(A, start, 3, object.len).unwrap().bytes.as_slice(), b"end");
+    assert!(writer.install_chunk_index(NS, receipt.sha256, object, limit).is_err());
+    assert_eq!(fs::read(&sidecar).unwrap(), tampered);
+    assert_eq!(fs::read(&receipt_file).unwrap(), original_receipt);
+    assert_eq!(fs::read(&object_path).unwrap(), input);
+    assert_eq!(fixture.inventory(), after_install);
+    drop(reader);
+    drop(writer);
+    drop(fixture);
+    assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
+}

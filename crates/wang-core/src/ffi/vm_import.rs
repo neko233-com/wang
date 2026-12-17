@@ -6,9 +6,15 @@ use crate::types::{FloatTy, IntTy, UIntTy};
 use signature::Slot;
 use std::ffi::c_void;
 
+const WIN64_TYPED_FLOATS: bool = cfg!(all(
+    target_os = "windows", target_arch = "x86_64", target_env = "msvc",
+));
+
 enum Argument {
     Signed(IntTy, i64),
     Unsigned(UIntTy, u64),
+    F32(f32),
+    F64(f64),
     Pointer(*mut c_void),
 }
 
@@ -16,6 +22,7 @@ enum ResultKind {
     Void,
     Signed(IntTy),
     Unsigned(UIntTy),
+    Float(FloatTy),
     Pointer,
 }
 
@@ -38,13 +45,18 @@ fn before_bind<T>(
         return Err(err(f.module, f.span, reason).with_code(signature::LIBRARY_NAME_CODE));
     }
     let signature = signature::binding(f).map_err(|message| err(f.module, f.span, message))?;
+    let subset = if WIN64_TYPED_FLOATS {
+        "zero or one integer/float/ptr argument and integer/float/ptr/void result"
+    } else {
+        "zero or one integer/ptr argument and integer/ptr/void result"
+    };
     let unsupported = |reason: &str| {
-        err(f.module, f.span, format!("VM DLL import {}: {reason}; expected zero or one integer/ptr argument and integer/ptr/void result", f.name))
+        err(f.module, f.span, format!("VM DLL import {}: {reason}; expected {subset}", f.name))
             .with_code("E_FFI_VM_ABI")
     };
     let parameter = match signature.params.as_slice() {
         [] => None,
-        [Slot::Float(width)] => {
+        [Slot::Float(width)] if !WIN64_TYPED_FLOATS => {
             return Err(unsupported(&format!("{} argument", float_name(*width))));
         }
         [slot] => Some(*slot),
@@ -55,15 +67,27 @@ fn before_bind<T>(
         Some(Slot::Signed(width)) => ResultKind::Signed(width),
         Some(Slot::Unsigned(width)) => ResultKind::Unsigned(width),
         Some(Slot::Pointer) => ResultKind::Pointer,
-        Some(Slot::Float(width)) => {
+        Some(Slot::Float(width)) if !WIN64_TYPED_FLOATS => {
             return Err(unsupported(&format!("{} result", float_name(width))));
         }
+        Some(Slot::Float(width)) => ResultKind::Float(width),
     };
     let argument = match (parameter, args) {
         (None, []) => None,
         (Some(Slot::Pointer), [value]) => {
             let address = value_ffi_ptr(value, f.module, span)?;
             Some(Argument::Pointer(address as *mut c_void))
+        }
+        (Some(Slot::Float(width)), [value]) => {
+            let Value::Float(value) = value else {
+                return Err(err(
+                    f.module, span, format!("expected a {} DLL argument", float_name(width)),
+                ));
+            };
+            Some(match width {
+                FloatTy::F32 => Argument::F32(*value as f32),
+                FloatTy::F64 => Argument::F64(*value),
+            })
         }
         (Some(slot), [value]) => {
             let bits = match value {
@@ -93,6 +117,8 @@ pub(super) fn call(f: &FnDef, dll: &str, args: &[Value], span: Span) -> R<Value>
                 Value::Void
             }
             ResultKind::Pointer => Value::ptr(invoke::<*mut c_void>(address, argument) as u64),
+            ResultKind::Float(FloatTy::F32) => Value::Float(f64::from(invoke::<f32>(address, argument))),
+            ResultKind::Float(FloatTy::F64) => Value::Float(invoke::<f64>(address, argument)),
             ResultKind::Signed(IntTy::I8) => Value::Int(invoke::<i8>(address, argument) as i64),
             ResultKind::Signed(IntTy::I16) => Value::Int(invoke::<i16>(address, argument) as i64),
             ResultKind::Signed(IntTy::I32) => Value::Int(invoke::<i32>(address, argument) as i64),
@@ -105,7 +131,7 @@ pub(super) fn call(f: &FnDef, dll: &str, args: &[Value], span: Span) -> R<Value>
     }
 }
 
-// The only instantiations above use the exact integer widths, pointer, or ().
+// Every instantiation above uses the exact result width/class or ().
 // No synthetic arguments and no discarded integer result for a void export.
 unsafe fn invoke<Ret>(address: usize, argument: Option<Argument>) -> Ret {
     unsafe fn one<Arg, Ret>(address: usize, value: Arg) -> Ret {
@@ -119,6 +145,8 @@ unsafe fn invoke<Ret>(address: usize, argument: Option<Argument>) -> Ret {
                 export()
             }
             Some(Argument::Pointer(p)) => one(address, p),
+            Some(Argument::F32(v)) => one(address, v),
+            Some(Argument::F64(v)) => one(address, v),
             Some(Argument::Signed(IntTy::I8, v)) => one(address, v as i8),
             Some(Argument::Signed(IntTy::I16, v)) => one(address, v as i16),
             Some(Argument::Signed(IntTy::I32, v)) => one(address, v as i32),
@@ -174,14 +202,19 @@ mod tests {
             fn main() {}
         "#;
         let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
-        for (name, args, reason) in [
-            ("first", vec![Value::Float(1.0)], "float32 argument"),
-            ("second", vec![Value::Float(1.0)], "float64 argument"),
-            ("single", vec![], "float32 result"),
-            ("double_result", vec![Value::Int(1)], "float64 result"),
+        let mut cases = vec![
             ("pair", vec![Value::Int(1), Value::UInt(2)], "multiple arguments"),
             ("mixed", vec![Value::Int(1), Value::Float(2.0)], "multiple arguments"),
-        ] {
+        ];
+        if !WIN64_TYPED_FLOATS {
+            cases.extend([
+                ("first", vec![Value::Float(1.0)], "float32 argument"),
+                ("second", vec![Value::Float(1.0)], "float64 argument"),
+                ("single", vec![], "float32 result"),
+                ("double_result", vec![Value::Int(1)], "float64 result"),
+            ]);
+        }
+        for (name, args, reason) in cases {
             let f = &checked.functions[&format!("m0::{name}")];
             super::super::validate_dll_signature(f).unwrap();
             let error = before_bind(f, &args, f.span, || -> R<()> {
@@ -206,5 +239,57 @@ mod tests {
         }).unwrap();
         assert_eq!(visits, 1);
         assert!(matches!(kind, ResultKind::Void));
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn win64_typed_float_slots_validate_values_before_the_provider() {
+        let source = r#"
+            extern "declarations-only" {
+                fn zero32()->float32;
+                fn zero64()->float64;
+                fn widen(x:float32)->float64;
+                fn narrow(x:float64)->float32;
+            }
+            fn main() {}
+        "#;
+        let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let mut visits = 0;
+        let mut admit = |name: &str, args: &[Value]| {
+            let f = &checked.functions[&format!("m0::{name}")];
+            super::super::validate_dll_signature(f).unwrap();
+            before_bind(f, args, f.span, || {
+                visits += 1;
+                Ok(())
+            }).unwrap()
+        };
+        let (arg, ret, ()) = admit("zero32", &[]);
+        assert!(matches!((arg, ret), (None, ResultKind::Float(FloatTy::F32))));
+        let (arg, ret, ()) = admit("zero64", &[]);
+        assert!(matches!((arg, ret), (None, ResultKind::Float(FloatTy::F64))));
+        let (arg, ret, ()) = admit("widen", &[Value::Float(-0.0)]);
+        assert!(matches!((arg, ret), (Some(Argument::F32(value)), ResultKind::Float(FloatTy::F64))
+            if value.to_bits() == 0x8000_0000));
+        let next = 0x3ff0_0000_0000_0001;
+        let (arg, ret, ()) = admit("narrow", &[Value::Float(f64::from_bits(next))]);
+        assert!(matches!((arg, ret), (Some(Argument::F64(value)), ResultKind::Float(FloatTy::F32))
+            if value.to_bits() == next));
+        assert_eq!(visits, 4);
+
+        for (name, width) in [("widen", "float32"), ("narrow", "float64")] {
+            let f = &checked.functions[&format!("m0::{name}")];
+            for bad in [Value::Int(1), Value::UInt(1), Value::Bool(false)] {
+                let issue = before_bind(f, &[bad], f.span, || -> R<()> {
+                    panic!("an unrelated value class reached the provider")
+                }).err().unwrap().diagnostic(&checked);
+                assert!(issue.message.ends_with(&format!("expected a {width} DLL argument")));
+            }
+            for bad in [vec![], vec![Value::Float(1.0), Value::Float(2.0)]] {
+                let issue = before_bind(f, &bad, f.span, || -> R<()> {
+                    panic!("wrong arity reached the provider")
+                }).err().unwrap().diagnostic(&checked);
+                assert!(issue.message.ends_with("wrong DLL argument count"));
+            }
+        }
     }
 }

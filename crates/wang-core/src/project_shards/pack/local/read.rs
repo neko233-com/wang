@@ -12,6 +12,8 @@ use crate::project_shards::{
 };
 use std::{io::{self, Read, Seek, SeekFrom}, marker::PhantomData, path::{Path, PathBuf}};
 
+mod chunks;
+pub use chunks::read_local_resource_range_with_chunk_index;
 mod session;
 pub(super) mod stream;
 pub use session::{LocalResourceReadKind, LocalResourceReadSession, LocalResourceSessionRange};

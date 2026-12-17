@@ -71,7 +71,7 @@ fn checked_vm_refuses_mixed_width_dll_before_binding() {
     assert_eq!(failure.len(), 1, "{failure:?}");
     assert_eq!(failure[0].code.as_deref(), Some("E_FFI_VM_ABI"));
     assert!(failure[0].message.ends_with(
-        "VM DLL import wang_ffi_probe_mix: multiple arguments; expected zero or one integer/ptr argument and integer/ptr/void result"
+        "VM DLL import wang_ffi_probe_mix: multiple arguments; expected zero or one integer/float/ptr argument and integer/float/ptr/void result"
     ), "{failure:?}");
     assert!(vm.host().take_out().is_empty());
     assert!(matches!(fs::symlink_metadata(&missing), Err(error) if error.kind() == io::ErrorKind::NotFound));

@@ -35,6 +35,8 @@ mod package_graph;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_pack;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod resource_chunk_index;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_read;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_partition_index;
@@ -134,6 +136,9 @@ enum Command {
     /// Read a verified byte range from one explicitly pinned resource snapshot.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ResourceRead(resource_read::Options),
+    /// Install one immutable ordinary chunk sidecar for an independently pinned shard.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ResourceChunkIndex(resource_chunk_index::Options),
     /// Enroll one exact pinned immutable resource partition index.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ResourcePartitionIndex(resource_partition_index::Options),
@@ -511,6 +516,8 @@ fn main() {
         Command::ResourcePack(input) => resource_pack::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourceRead(input) => resource_read::run(input),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        Command::ResourceChunkIndex(input) => resource_chunk_index::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourcePartitionIndex(input) => resource_partition_index::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

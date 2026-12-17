@@ -1,0 +1,22 @@
+// Replace the quoted token exactly once with the measured owned DLL path.
+extern "__WANG_TEST_OWNED_SCALAR_FLOAT_DLL__" {
+    fn wang_scalar_f32_zero() -> float32;
+    fn wang_scalar_f64_zero() -> float64;
+    fn wang_scalar_widen(value: float32) -> float64;
+    fn wang_scalar_narrow(value: float64) -> float32;
+}
+
+fn main() {
+    let sign32: uint32 = 0x80000000;
+    let sign64: uint64 = 0x8000000000000000;
+    AssertEq(Math.Float32ToBits(wang_scalar_f32_zero()), sign32);
+    AssertEq(Math.Float64ToBits(wang_scalar_f64_zero()), sign64);
+
+    let sample: float32 = (-3.125) as float32;
+    AssertEq(wang_scalar_widen(sample), -3.125);
+    let next_bits: uint64 = 0x3ff0000000000001;
+    let next = Math.Float64FromBits(next_bits);
+    let narrowed: uint32 = 0xc0500000;
+    AssertEq(Math.Float32ToBits(wang_scalar_narrow(next)), narrowed);
+    Io.Println("win64 scalar float ffi: ok");
+}

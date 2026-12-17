@@ -347,7 +347,12 @@ impl Checker {
             let admitted = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
             let admitted = false;
-            if !admitted || self.typed_tasks.grouped
+            // With two overlapping slots, only the owner of the first
+            // ticket may request cancellation. The root proof rebinds the complete
+            // two-slot window, including the final observation and return.
+            let group_cancel = mode == crate::ir::TypedObservation::CancelAndJoin
+                && self.typed_tasks.prior.is_empty() && self.typed_tasks.queued.len() == 1;
+            if !admitted || (self.typed_tasks.grouped && !group_cancel)
                 || self.typed_tasks.checking_arm.is_some() || self.is_local("Task")
                 || self.lookup_global(module, "Task").is_some() || self.modules[module].aliases.contains_key("Task")
             {
@@ -565,6 +570,16 @@ impl Checker {
             return Vec::new();
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self.typed_tasks.grouped {
+            if self.typed_tasks.queued.is_empty() && self.typed_tasks.wait.is_some()
+                && project.main_key().and_then(|key| project.functions.get(&key))
+                    .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
+                        Some(crate::ir::CheckedRootTasks::Group(_))))
+            { return Vec::new(); }
+            return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
+                "E_TYPED_TASK_CONTEXT", "expected ordered int32 group observations and a bounded return; group cancellation requires exactly two launches, cancel-and-join of the first, and await of the second")];
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if project.has_stock_typed_observation() {
             if project.main_key().and_then(|key| project.functions.get(&key))
                 .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
@@ -573,16 +588,6 @@ impl Checker {
             { return Vec::new(); }
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "structured observation requires serial custody and closes all observers before a merge or exit")];
-        }
-        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        if self.typed_tasks.grouped {
-            if self.typed_tasks.queued.is_empty() && self.typed_tasks.wait.is_some()
-                && project.main_key().and_then(|key| project.functions.get(&key))
-                    .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
-                        Some(crate::ir::CheckedRootTasks::Group(_))))
-            { return Vec::new(); }
-            return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
-                "E_TYPED_TASK_CONTEXT", "expected 2 to 4 int32 launches with literals or retired results, ordered awaits and a bounded int32 return")];
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.checked_deadline_producer(project).is_some() {
@@ -1143,6 +1148,65 @@ mod tests {
                     Some(crate::ir::CheckedRootTasks::Group(sites))
                         if sites.len() == count && sites.iter().all(|site| site.handoff.wait().launch == site.handoff.launch().site)));
             }
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_group_cancellation_consumes_only_the_first_original_ticket() {
+        let src = r#"
+            async fn worker(n: int32) -> int32 { return n; }
+            fn main() -> int32 {
+                let t0: Task<int32> = Task.Launch(worker, 7);
+                let t1: Task<int32> = Task.Launch(worker, 9);
+                let stopped: bool = Task.CancelAndJoin(t0);
+                let kept: int32 = await t1;
+                return match (stopped) { true => kept + 100, false => kept };
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let Some(crate::ir::CheckedRootTasks::Group(slots)) =
+            crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("expected group") };
+        let [first, second] = slots.as_slice() else { panic!("expected two slots") };
+        assert_eq!((first.offer, first.observe, first.handoff.wait().mode),
+            (0, 2, crate::ir::TypedObservation::CancelAndJoin));
+        assert_eq!((second.offer, second.observe, second.handoff.wait().mode),
+            (1, 3, crate::ir::TypedObservation::Await));
+        assert!(slots.iter().all(|slot| slot.handoff.wait().launch == slot.handoff.launch().site));
+        let body = crate::ir::executable_body(&project, main).unwrap().unwrap();
+        let crate::ir::Statement::Bind { init: launch, .. } = &body.instructions[0].op else { panic!("launch"); };
+        let crate::ir::Statement::Bind { init: wait, .. } = &body.instructions[2].op else { panic!("wait"); };
+        assert!(crate::ir::CheckedTypedHandoff::checked(&project, main, launch, wait).is_none());
+        assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
+
+        for bad in [
+            src.replace("CancelAndJoin(t0)", "CancelAndJoin(t1)"),
+            src.replace("let stopped: bool = Task.CancelAndJoin(t0);", "let first: int32 = await t0;")
+                .replace("let kept: int32 = await t1;", "let stopped: bool = Task.CancelAndJoin(t1);")
+                .replace("kept", "first"),
+            src.replace("let stopped: bool = Task.CancelAndJoin(t0);", "let sum = Task.JoinResult(t0);")
+                .replace("match (stopped) { true => kept + 100, false => kept }", "kept"),
+            src.replace("let stopped: bool", "let alias = t0; let stopped: bool")
+                .replace("CancelAndJoin(t0)", "CancelAndJoin(alias)"),
+            src.replace("let kept: int32", "let third: Task<int32> = Task.Launch(worker, 1); let kept: int32")
+                .replace("return match", "let more: int32 = await third; return match"),
+            src.replace("let kept: int32", "let third: Task<int32> = Task.Launch(worker, stopped); let kept: int32")
+                .replace("return match", "let more: int32 = await third; return match"),
+            src.replace("let kept: int32 = await t1;", "let kept: int32 = 9;"),
+            src.replace("match (stopped)", "match (true)"),
+            src.replace("false => kept", "false => 8"),
+            src.replace("kept + 100", "kept + abs_for_group(100)")
+                .replace("fn main()", "fn abs_for_group(n: int32) -> int32 { return n; } fn main()"),
+        ] {
+            assert!(checked(bad.clone(), stock).is_err(), "{bad}");
+        }
+        for profile in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped,
+            ExecutorProfile::ColdTypedRoot, ExecutorProfile::ColdTypedDeadline,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::FreestandingWin64StockDeadline]
+        {
+            assert!(checked(src.into(), profile).is_err());
         }
     }
 
