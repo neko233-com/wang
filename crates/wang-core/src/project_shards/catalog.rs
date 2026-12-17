@@ -256,6 +256,58 @@ pub(super) fn encode_pack_catalog(
     Ok(page)
 }
 
+/// Encode the new striped receipt's one canonical V1 page. Existing pack
+/// page writers still emit one span and keep their byte layout unchanged.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn encode_striped_asset_page(namespace: &str, asset: AssetId, stripes: &[u64]) -> io::Result<Vec<u8>> {
+    if !crate::hot_schema::valid_id(namespace) || stripes.is_empty() || stripes.len() > MAX_SPANS {
+        return Err(bad_page("invalid striped resource page shape"));
+    }
+    let ns_len = u8::try_from(namespace.len()).map_err(|_| bad_page("oversized resource namespace"))?;
+    let total = stripes.iter().try_fold(0u64, |sum, &length| {
+        if length == 0 { return Err(bad_page("empty resource stripe")); }
+        sum.checked_add(length).ok_or_else(|| bad_page("striped resource window overflow"))
+    })?;
+    let mut page = MAGIC.to_vec();
+    page.push(ns_len);
+    page.extend_from_slice(namespace.as_bytes());
+    page.extend_from_slice(&0u64.to_le_bytes()); // relative stream base
+    page.extend_from_slice(&0u32.to_le_bytes()); // first local ordinal
+    page.extend_from_slice(&(stripes.len() as u16).to_le_bytes());
+    page.extend_from_slice(&1u16.to_le_bytes()); // one asset
+    for length in stripes { page.extend_from_slice(&length.to_le_bytes()); }
+    page.extend_from_slice(&asset);
+    page.extend_from_slice(&0u64.to_le_bytes());
+    page.extend_from_slice(&total.to_le_bytes());
+    Ok(page)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl CatalogPage {
+    /// Resolve a checked range to ordered physical ordinals without opening data.
+    pub(super) fn striped_asset_segments(&self, asset: AssetId, relative: u64, length: u64)
+        -> io::Result<Vec<(usize, u64, u64)>>
+    {
+        let mut offset = self.checked_asset_offset(asset, relative, length)?;
+        let mut remaining = length;
+        let mut result = Vec::new();
+        for (ordinal, span) in self.spans.iter().enumerate() {
+            if remaining == 0 { break; }
+            let end = span.logical_start.checked_add(span.len)
+                .ok_or_else(|| bad_page("resource stripe endpoint overflow"))?;
+            if offset >= end { continue; }
+            let within = offset.checked_sub(span.logical_start).ok_or_else(|| bad_page("resource stripe gap"))?;
+            let count = remaining.min(span.len - within);
+            let ordinal = self.first_shard.checked_add(ordinal).ok_or_else(|| bad_page("resource ordinal overflow"))?;
+            result.push((ordinal, within, count));
+            offset += count; // bounded by the already validated asset extent
+            remaining -= count;
+        }
+        if remaining != 0 { return Err(bad_page("resource range did not reach the checked stripe endpoint")); }
+        Ok(result)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

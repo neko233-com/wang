@@ -1,6 +1,6 @@
 //! Explicit ordinary proof-index installation in a held local store.
 
-use super::{identify, invalid, open_exact, publish, shard_name, LocalPackStore, ShardObject, Stage,
+use super::{identify, invalid, publish_with, shard_name, FilePolicy, LocalPackStore, ShardObject, Stage,
     PACK_BUFFER_BYTES};
 use crate::project_shards::pack::chunks::{persisted::{
     chunk_index_leaf, chunk_index_storage_bytes, write_persisted_chunk_index,
@@ -47,8 +47,18 @@ impl LocalPackStore {
         if !descriptor.objects().any(|object| object == shard) {
             return Err(invalid("chunk index shard is not in the independent receipt"));
         }
+        self.install_admitted_chunk_index(shard, stored_bytes, FilePolicy::Legacy)
+    }
+
+    // Only callers that already admitted the exact shard may enter here.
+    pub(super) fn install_admitted_chunk_index(
+        &mut self, shard: ShardObject, stored_bytes: u64, policy: FilePolicy,
+    ) -> io::Result<LocalChunkIndexInstall> {
+        if chunk_index_storage_bytes(shard)? != stored_bytes {
+            return Err(invalid("chunk index staging size does not match its geometry"));
+        }
         self.files.shards.check()?;
-        let (payload, _) = open_exact(&self.files.shards.path.join(shard_name(shard)),
+        let (payload, _) = policy.open(&self.files.shards.path.join(shard_name(shard)),
             self.files.shards.id.volume, shard)?;
 
         let peak = Rc::new(Cell::new(0));
@@ -77,7 +87,7 @@ impl LocalPackStore {
         let expected = ShardObject { len: stored_bytes, digest: sha256 };
         // Existing publish handles a no-replace same-directory rename,
         // reuses only exactly equal bytes, and removes this owned stage.
-        let added = publish(stage, &self.files.catalog, &leaf, expected)?;
+        let added = publish_with(stage, &self.files.catalog, &leaf, expected, policy)?;
         Ok(LocalChunkIndexInstall { pin, key: format!("catalog/{leaf}"), sha256, stored_bytes,
             newly_added_bytes: if added { stored_bytes } else { 0 },
             peak_owned_stage_bytes: peak.get(),

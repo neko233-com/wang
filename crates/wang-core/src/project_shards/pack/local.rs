@@ -15,7 +15,8 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetDriveTypeW, GetFileInformationByHandle, GetFileType, MoveFileExW, BY_HANDLE_FILE_INFORMATION,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
+    FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
 };
 
@@ -118,10 +119,32 @@ fn open_exact(path: &Path, volume: u32, object: ShardObject) -> io::Result<(File
     Ok((file, id))
 }
 
+#[derive(Clone, Copy)]
+enum FilePolicy { Legacy, NonSparse }
+
+impl FilePolicy {
+    fn check(self, file: &File) -> io::Result<()> {
+        if matches!(self, Self::NonSparse) && file.metadata()?.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
+            return Err(invalid("striped resource route requires nonsparse ordinary files"));
+        }
+        Ok(())
+    }
+
+    fn open(self, path: &Path, volume: u32, object: ShardObject) -> io::Result<(File, Identity)> {
+        let (file, id) = open_exact(path, volume, object)?;
+        self.check(&file)?;
+        Ok((file, id))
+    }
+
+    fn verify(self, path: &Path, volume: u32, object: ShardObject) -> io::Result<Identity> {
+        let (mut file, id) = self.open(path, volume, object)?;
+        verify_content(&mut file, object)?;
+        Ok(id)
+    }
+}
+
 fn verify(path: &Path, volume: u32, object: ShardObject) -> io::Result<Identity> {
-    let (mut file, id) = open_exact(path, volume, object)?;
-    verify_content(&mut file, object)?;
-    Ok(id)
+    FilePolicy::Legacy.verify(path, volume, object)
 }
 
 fn verify_content(file: &mut impl Read, object: ShardObject) -> io::Result<()> {
@@ -201,14 +224,20 @@ impl Drop for Stage {
     }
 }
 
-fn publish(mut stage: Stage, dir: &HeldDir, name: &str, object: ShardObject) -> io::Result<bool> {
+fn publish(stage: Stage, dir: &HeldDir, name: &str, object: ShardObject) -> io::Result<bool> {
+    publish_with(stage, dir, name, object, FilePolicy::Legacy)
+}
+
+fn publish_with(
+    mut stage: Stage, dir: &HeldDir, name: &str, object: ShardObject, policy: FilePolicy,
+) -> io::Result<bool> {
     dir.check()?;
     if stage.path.parent() != Some(dir.path.as_path()) || stage.bytes != object.len {
         return Err(invalid("stage parent or length mismatch"));
     }
     stage.file.as_ref().expect("live stage").sync_all()?;
     drop(stage.file.take());
-    if verify(&stage.path, dir.id.volume, object)? != stage.id {
+    if policy.verify(&stage.path, dir.id.volume, object)? != stage.id {
         return Err(invalid("stage identity changed"));
     }
     let target = dir.path.join(name);
@@ -219,7 +248,9 @@ fn publish(mut stage: Stage, dir: &HeldDir, name: &str, object: ShardObject) -> 
     // copy flag. A conflict cannot mutate an incumbent immutable object.
     let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0;
     let result = (!moved).then(io::Error::last_os_error);
-    match open_exact(&target, dir.id.volume, object) {
+    // Non-sparse admission, when requested, is on the same held no-follow
+    // handle used to hash an incumbent, before any content read.
+    match policy.open(&target, dir.id.volume, object) {
         // This exact uniquely linked file was already hashed before rename;
         // don't perform a second full payload read on a successful publish.
         Ok((_, id)) if id == stage.id => { stage.renamed = true; Ok(true) }
@@ -272,17 +303,23 @@ impl PackStore for LocalFiles {
 
 impl LocalFiles {
     fn metadata(&mut self, data: &[u8], digest: [u8; 32], suffix: &str) -> io::Result<String> {
+        self.metadata_with(data, digest, suffix, FilePolicy::Legacy)
+    }
+
+    fn metadata_with(
+        &mut self, data: &[u8], digest: [u8; 32], suffix: &str, policy: FilePolicy,
+    ) -> io::Result<String> {
         let name = format!("{}.{}", hex::encode(digest), suffix);
         self.catalog.check()?;
         let obj = ShardObject { digest, len: data.len() as u64 };
-        match verify(&self.catalog.path.join(&name), self.catalog.id.volume, obj) {
+        match policy.verify(&self.catalog.path.join(&name), self.catalog.id.volume, obj) {
             Ok(_) => return Ok(name),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {},
             Err(error) => return Err(error),
         }
         let mut stage = Stage::create(&self.catalog, &self.peak)?;
         stage.write_all(data)?;
-        if publish(stage, &self.catalog, &name, obj)? {
+        if publish_with(stage, &self.catalog, &name, obj, policy)? {
             self.usage.newly_published_metadata_bytes += obj.len;
         }
         Ok(name)
@@ -396,6 +433,9 @@ pub use read::{
     VerifiedResourceRange, MAX_LOCAL_RESOURCE_RANGE_BYTES,
 };
 pub use read::{LocalResourceReadKind, LocalResourceReadSession, LocalResourceSessionRange};
+
+mod striped;
+pub use striped::{prepare_local_striped_asset, LocalStripedAssetInstall, LocalStripedAssetLimits, LocalStripedAssetReader};
 
 mod receipt;
 pub use receipt::LocalReuseReceipt;

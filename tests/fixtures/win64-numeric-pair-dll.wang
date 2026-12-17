@@ -1,0 +1,30 @@
+// Replace the quoted token once with the measured owned DLL absolute path.
+extern "__WANG_TEST_OWNED_NUMERIC_PAIR_DLL__" {
+    fn wang_pair_int_float(a:int32, b:float32)->float64;
+    fn wang_pair_float_uint(a:float64, b:uint64)->float32;
+    fn wang_pair_float_float(a:float32, b:float64)->float64;
+    fn wang_pair_uint_int(a:uint64, b:int64)->uint64;
+    fn wang_pair_record(a:uint32, b:float64);
+    fn wang_pair_observed()->uint32;
+}
+
+fn main() {
+    let narrow:float32 = (-3.125) as float32;
+    let sign32:uint32 = 0x80000000;
+    let sign64:uint64 = 0x8000000000000000;
+    let next_bits:uint64 = 0x3ff0000000000001;
+    let next = Math.Float64FromBits(next_bits);
+    let high:uint64 = 0xfedcba9876543210;
+    let negative:int64 = -0x123456789abc;
+    let recorded:uint32 = 0xf1e2d3c4;
+    let zero:uint32 = 0;
+
+    AssertEq(Math.Float64ToBits(wang_pair_int_float(-42, narrow)), sign64);
+    AssertEq(Math.Float32ToBits(wang_pair_float_uint(next, high)), sign32);
+    AssertEq(Math.Float64ToBits(wang_pair_float_float(narrow, next)), next_bits);
+    AssertEq(wang_pair_uint_int(high, negative), high);
+    AssertEq(wang_pair_observed(), zero);
+    wang_pair_record(recorded, -2.5);
+    AssertEq(wang_pair_observed(), recorded);
+    Io.Println("win64 numeric pair ffi: ok");
+}

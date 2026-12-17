@@ -880,3 +880,134 @@ fn pinned_chunk_partition_and_checkpoint_read_selected_asset_without_sibling() {
     drop(fixture);
     assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
 }
+
+
+#[test]
+#[ignore = "requires a separately provisioned empty local Win64 runner directory"]
+fn ordinary_striped_asset_crosses_two_files_and_reuses_only_the_unchanged_peer() {
+    use crate::project_shards::pack::chunks::{persisted::chunk_index_leaf, ChunkReadLimits, CHUNK_BYTES};
+    use crate::project_shards::pack::striped::MAX_RECEIPT_BYTES;
+
+    let fixture = Fixture::open_with("WANG_TEST_RESOURCE_STRIPED_ASSET_DIR");
+    let parent = fixture.root.parent().unwrap().to_owned();
+    let source_dir = parent.join("striped-source");
+    fs::create_dir(&source_dir).unwrap();
+    let source_id = HeldDir::open(source_dir.clone()).unwrap().id;
+    let mut first = vec![b'x'; CHUNK_BYTES];
+    first.extend_from_slice(b"ab");
+    let peer = b"peer";
+    let mut input = first.clone();
+    input.extend_from_slice(peer);
+    let source = OwnedSource::create(&source_dir, "asset.bin", &input);
+    let object = |data: &[u8]| ShardObject { len: data.len() as u64, digest: Sha256::digest(data).into() };
+    let limits = LocalStripedAssetLimits {
+        source_bytes: 128 * 1024, stage_bytes: 128 * 1024, publication_bytes: 256 * 1024,
+    };
+    let old_plan = [object(&first), object(peer)];
+    let dry = fixture.inventory();
+    let ceiling = LocalStripedAssetLimits { stage_bytes: first.len() as u64 - 1, ..limits };
+    assert!(prepare_local_striped_asset(&source_dir, "asset.bin", &fixture.root, NS, A,
+        &old_plan, None, ceiling).is_err());
+    assert_eq!(fixture.inventory(), dry);
+    let ceiling = LocalStripedAssetLimits { publication_bytes: input.len() as u64, ..limits };
+    assert!(prepare_local_striped_asset(&source_dir, "asset.bin", &fixture.root, NS, A,
+        &old_plan, None, ceiling).is_err());
+    assert_eq!(fixture.inventory(), dry);
+
+    let remember = |installed: &LocalStripedAssetInstall| {
+        use crate::project_shards::pack::{chunks::persisted::chunk_index_storage_bytes, striped::decode};
+        let path = fixture.root.join(&installed.receipt_key);
+        let bytes = fs::read(&path).unwrap();
+        assert!(bytes.len() <= MAX_RECEIPT_BYTES);
+        fixture.remember_verified(path, installed.receipt_sha256, installed.receipt_bytes);
+        let receipt = decode(NS, A, installed.receipt_sha256, &bytes).unwrap();
+        for row in &receipt.rows {
+            let shard = row.pin.shard;
+            fixture.remember_verified(fixture.root.join(shard.key()), shard.digest, shard.len);
+            let sidecar = fixture.root.join(CATALOG).join(chunk_index_leaf(row.pin));
+            fixture.remember_verified(sidecar, row.sidecar_sha256, chunk_index_storage_bytes(shard).unwrap());
+        }
+        receipt
+    };
+
+    let old = prepare_local_striped_asset(&source_dir, "asset.bin", &fixture.root, NS, A,
+        &old_plan, None, limits).unwrap();
+    let old_receipt = remember(&old);
+    let old_shard_path = fixture.root.join(old_plan[0].key());
+    let old_receipt_path = fixture.root.join(&old.receipt_key);
+    let old_receipt_bytes = fs::read(&old_receipt_path).unwrap();
+    let peer_shard_path = fixture.root.join(old_plan[1].key());
+    let peer_index_path = fixture.root.join(CATALOG).join(chunk_index_leaf(old_receipt.rows[1].pin));
+    let peer_shard_id = fixture.files.borrow()[&peer_shard_path];
+    let peer_index_id = fixture.files.borrow()[&peer_index_path];
+    let peer_index_bytes = fs::read(&peer_index_path).unwrap();
+    let initial = LocalStripedAssetReader::open(&fixture.root, NS, A, old.receipt_sha256).unwrap();
+    let old_limits = ChunkReadLimits { payload_bytes: 6, proof_bytes: 32 };
+    let old_range = initial.read_range(CHUNK_BYTES as u64, 4, old_limits).unwrap();
+    assert_eq!((old_range.bytes.as_slice(), old_range.verified_payload_bytes, old_range.verified_proof_bytes),
+        (b"abpe".as_slice(), 6, 32));
+
+    first.push(b'!');
+    let mut next_input = first.clone();
+    next_input.extend_from_slice(peer);
+    source.replace_bytes(&next_input);
+    let planned = [object(&first), object(peer)];
+    let newer = prepare_local_striped_asset(&source_dir, "asset.bin", &fixture.root, NS, A,
+        &planned, Some(old.receipt_sha256), limits).unwrap();
+    let new_receipt = remember(&newer);
+    assert_ne!(newer.receipt_sha256, old.receipt_sha256);
+    assert_eq!(newer.reused_stripes, 1);
+    assert_eq!(newer.new_shard_bytes, first.len() as u64);
+    assert!(newer.new_sidecar_bytes > 0 && newer.new_receipt_bytes > 0);
+    assert!(newer.peak_owned_stage_bytes <= limits.stage_bytes);
+    assert_eq!(new_receipt.rows[1], old_receipt.rows[1]);
+    assert_eq!(fixture.files.borrow()[&peer_shard_path], peer_shard_id);
+    assert_eq!(fixture.files.borrow()[&peer_index_path], peer_index_id);
+    assert_eq!(fs::read(&old_receipt_path).unwrap(), old_receipt_bytes);
+    assert_eq!(fs::read(&old_shard_path).unwrap().as_slice(), &input[..CHUNK_BYTES + 2]);
+    assert_eq!(fs::read(&peer_index_path).unwrap(), peer_index_bytes);
+
+    let newer_reader = LocalStripedAssetReader::open(&fixture.root, NS, A, newer.receipt_sha256).unwrap();
+    let new_cost = ChunkReadLimits { payload_bytes: 7, proof_bytes: 32 };
+    // Lock the first sidecar as well as the second payload. Both short
+    // budgets must refuse before even opening the first sidecar.
+    let first_index = fixture.root.join(CATALOG).join(chunk_index_leaf(new_receipt.rows[0].pin));
+    let held_first = file_options(0).read(true).open(&first_index).unwrap();
+    let held_peer = file_options(0).read(true).open(&peer_shard_path).unwrap();
+    for cap in [ChunkReadLimits { payload_bytes: 6, ..new_cost }, ChunkReadLimits { proof_bytes: 31, ..new_cost }] {
+        let error = newer_reader.read_range(CHUNK_BYTES as u64 + 1, 4, cap).unwrap_err();
+        assert_eq!(error.to_string(), "striped range exceeds an aggregate verification budget");
+    }
+    drop(held_first);
+    let error = newer_reader.read_range(CHUNK_BYTES as u64 + 1, 4, new_cost).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32));
+    drop(held_peer);
+    assert_eq!(newer_reader.read_range(CHUNK_BYTES as u64 + 1, 4, new_cost).unwrap().bytes.as_slice(), b"b!pe");
+    assert_eq!(initial.read_range(CHUNK_BYTES as u64, 4, old_limits).unwrap().bytes.as_slice(), b"abpe");
+    assert!(LocalStripedAssetReader::open(&fixture.root, NS, A, [0xf0; 32]).is_err());
+    assert!(LocalStripedAssetReader::open(&fixture.root, NS, B, old.receipt_sha256).is_err());
+
+    // Change the second physical stripe in place without touching its pin or
+    // length: the complete cross-stripe call now refuses even the old prefix.
+    let mut file = file_options(0).read(true).write(true).open(&peer_shard_path).unwrap();
+    assert_eq!(identify(&file, false).unwrap(), peer_shard_id);
+    file.write_all(b"Xeer").unwrap();
+    file.flush().unwrap();
+    drop(file);
+    let error = newer_reader.read_range(CHUNK_BYTES as u64 + 1, 4, new_cost).unwrap_err();
+    assert_eq!(error.to_string(), "chunk bytes or proof did not match the independent pin");
+    // The first stripe still independently verifies; the failed combined
+    // result above did not make a partial Vec available to its caller.
+    assert_eq!(newer_reader.read_range(CHUNK_BYTES as u64 + 1, 2,
+        ChunkReadLimits { payload_bytes: 3, proof_bytes: 32 }).unwrap().bytes.as_slice(), b"b!");
+    assert_eq!(fs::read(&old_receipt_path).unwrap(), old_receipt_bytes);
+    assert!(fixture.inventory().1 <= CAP);
+
+    drop(newer_reader);
+    drop(initial);
+    drop(source);
+    assert_eq!(HeldDir::open(source_dir.clone()).unwrap().id, source_id);
+    fs::remove_dir(&source_dir).unwrap();
+    drop(fixture);
+    assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned striped residue remains");
+}

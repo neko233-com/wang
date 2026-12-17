@@ -26,16 +26,17 @@ before binding. A by-value buffer is not a pointer declaration.
 
 ### Requirement: VM import capability before binding
 
-VM calls to typed DLL imports SHALL use exactly zero or one argument.
-Integer and ptr arguments, with integer, ptr or void results, remain
-eligible. Only Windows x64 MSVC adds the float slots specified by
-`admit-win64-scalar-float-dll-imports`. The VM MUST NOT bind a library or
-resolve a symbol for other shapes, even for a valid declaration. The
-native positional ABI adapter is not subject to this VM restriction.
+Zero or one integer or ptr argument, with integer, ptr or void results,
+remains eligible for a VM call to a typed DLL import. Only Windows x64 MSVC
+adds the float slots specified by `admit-win64-scalar-float-dll-imports` and
+the fixed numeric pairs specified by `admit-win64-numeric-pair-dll-imports`.
+The VM MUST NOT bind a library or resolve a symbol for other shapes, even
+for a valid declaration. The native positional ABI adapter is not subject
+to this VM restriction.
 
 #### Scenario: Valid declaration exceeds VM support
 
-- **WHEN** a VM import has multiple parameters, or a non-Win64-MSVC VM import has a floating-point parameter or result
+- **WHEN** a VM import exceeds its VM's admitted arity or slot types, including a non-Win64-MSVC import with a floating-point parameter or result
 - **THEN** the VM reports E_FFI_VM_ABI on that declaration before any library lookup
 - **AND** the declaration remains eligible for separate native ABI checks
 

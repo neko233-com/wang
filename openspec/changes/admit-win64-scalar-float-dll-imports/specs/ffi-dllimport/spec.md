@@ -16,6 +16,10 @@ provider. Calls MUST use the declared ABI width and exact arity.
 
 #### Scenario: Rejected slots do not consult a provider
 
-- **WHEN** the call has more than one parameter, a floating slot on a different VM target, or a non-Float runtime value in a floating slot
+- **WHEN** the call has a floating slot on a different VM target or a non-Float runtime value in a floating slot
 - **THEN** the VM refuses before resolving the library or export
 - **AND** the raw pointer path, native positional adapter, and bare embedding callback protocol are unchanged
+
+Multiple arguments are outside this zero/one scope. The separate
+`admit-win64-numeric-pair-dll-imports` requirement permits only its exact
+two-argument shape.

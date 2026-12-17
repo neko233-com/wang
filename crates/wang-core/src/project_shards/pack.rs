@@ -9,6 +9,9 @@ pub mod local;
 
 pub mod chunks;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod striped;
+
 mod change;
 pub use change::{ResourceAssetChange, ResourceAssetChanges, ResourceAssetState};
 

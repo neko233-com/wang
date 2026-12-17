@@ -13,8 +13,10 @@
 //! to a ptr parameter. Bare host callbacks have their own value contract.
 //! A VM DLL import uses exact zero/one-argument integer and pointer slots,
 //! with void permitted as a result. Windows x64 MSVC also supports both
-//! floating widths at that same arity. Native lowering has its own positional
-//! ABI adapter. Neither changes the raw pointer API.
+//! floating widths at that same arity, and a fixed pair of numeric slots
+//! (int32/uint32/int64/uint64/float32/float64) with a numeric result in that
+//! same set or void. Native lowering has its own positional ABI adapter.
+//! Neither changes the raw pointer API.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};

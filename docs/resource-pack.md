@@ -381,3 +381,29 @@ asset across physical shards. This opt-in does not implement cross-shard
 assets, read a selection implicitly, or change V2, config or a current
 pointer. No actual large-disk throughput, crash durability or production
 qualification is claimed.
+
+## Separate ordinary striped asset receipt (Win64 Rust opt-in)
+
+The Rust `prepare_local_striped_asset` route takes one direct ordinary source
+file and 2–16 nonempty ordered stripe lengths and SHA-256 fingerprints. It
+checks a stable namespace, exact single asset ID, the whole source byte cap,
+the largest simultaneous stage cap and a conservative aggregate possible
+publication cap before staging. It holds the exact source and disjoint store
+identities, confirms the source length, all stripe hashes and EOF, and publishes
+an immutable `.stripes` receipt only after its shard and sidecar objects are
+available. Exact unchanged stripes at the same ordinal under an independently
+pinned prior receipt are reverified and reused without rewriting them. These
+are write savings, not skipped source reads or a throughput measurement.
+A failure can leave bounded sealed unreachable objects, not replace an old
+receipt. No current pointer or destructive cleanup is performed.
+
+`LocalStripedAssetReader` requires the separately retained exact striped
+receipt SHA-256 and expected namespace and asset ID. This versioned LE
+receipt commits the canonical V1 multi-span page and its ordered shard and
+proof pins. One nonempty read up to 1 MiB may cross physical stripe files
+of that asset only. All ordered segments and exact summed rounded-chunk and
+sibling-proof costs are checked before opening data or sidecars. Only touched
+stripes are opened, one sidecar/payload pair at a time, and the entire result
+is private until every proof verifies. There is no legacy or whole-shard
+fallback. No cross-page/cross-asset semantics, new CLI, V2 format migration,
+power-loss durability or large-platform qualification is implied.

@@ -174,6 +174,29 @@ fn fold(index: u64, mut digest: Sha, proof: &[Sha]) -> Sha {
     digest
 }
 
+fn read_geometry(shard: ShardObject, offset: u64, length: u64) -> io::Result<(u64, usize)> {
+    let (_, height) = geometry(shard)?;
+    let end = offset.checked_add(length).filter(|end| *end <= shard.len)
+        .ok_or_else(|| invalid("chunk range is outside the shard"))?;
+    if length > MAX_RANGE_BYTES { return Err(invalid("chunk range exceeds the output limit")); }
+    Ok((end, height))
+}
+
+fn range_charge(shard: ShardObject, offset: u64, end: u64, height: usize) -> (u64, u64) {
+    if end == offset { return (0, 0); }
+    let chunk = CHUNK_BYTES as u64;
+    let first = offset / chunk;
+    let last = (end - 1) / chunk;
+    let stop = ((last + 1) * chunk).min(shard.len);
+    (stop - first * chunk, (last - first + 1) * (height as u64) * 32)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn chunk_range_cost(shard: ShardObject, offset: u64, length: u64) -> io::Result<(u64, u64)> {
+    let (end, height) = read_geometry(shard, offset, length)?;
+    Ok(range_charge(shard, offset, end, height))
+}
+
 /// Read only the touched chunks, without a whole-shard fallback. Refuse
 /// overflow, oversize ranges and either exceeded budget before opening the
 /// payload or requesting a proof. The provider supplies one sibling per level
@@ -189,10 +212,7 @@ pub fn read_authenticated_range<R: Read + Seek>(
     open: impl FnOnce(ShardObject) -> io::Result<R>,
     mut proof_for: impl FnMut(u64, &mut [[u8; 32]]) -> io::Result<()>,
 ) -> io::Result<AuthenticatedRange> {
-    let (_, height) = geometry(pin.shard)?;
-    let end = offset.checked_add(length).filter(|end| *end <= pin.shard.len)
-        .ok_or_else(|| invalid("chunk range is outside the shard"))?;
-    if length > MAX_RANGE_BYTES { return Err(invalid("chunk range exceeds the output limit")); }
+    let (end, height) = read_geometry(pin.shard, offset, length)?;
     if length == 0 {
         return Ok(AuthenticatedRange {
             bytes: Vec::new(), verified_payload_bytes: 0, verified_proof_bytes: 0,
@@ -201,9 +221,7 @@ pub fn read_authenticated_range<R: Read + Seek>(
     let chunk = CHUNK_BYTES as u64;
     let first = offset / chunk;
     let last = (end - 1) / chunk;
-    let stop = ((last + 1) * chunk).min(pin.shard.len);
-    let payload_bytes = stop - first * chunk;
-    let proof_bytes = (last - first + 1) * (height as u64) * 32;
+    let (payload_bytes, proof_bytes) = range_charge(pin.shard, offset, end, height);
     if payload_bytes > limits.payload_bytes || proof_bytes > limits.proof_bytes {
         return Err(invalid("chunk range exceeds a verification budget"));
     }

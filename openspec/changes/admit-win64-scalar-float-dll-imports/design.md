@@ -6,8 +6,9 @@ requires an actual VM Float, not integer bit reinterpretation. The typed
 Binary32 crosses the ABI as `f32`, then widens into the existing VM Float
 carrier on return; binary64 crosses as `f64`. No generic padded thunk is used.
 
-Keep explicit `E_FFI_VM_ABI` refusal for two or more arguments and for
-floating slots on other targets. The existing effect gate for provisional
+This adapter only admits its zero/one-argument shape. The separate Win64
+numeric-pair adapter covers its own closed two-argument set; other shapes
+and floating slots on other targets still get explicit `E_FFI_VM_ABI`. The existing effect gate for provisional
 reload, unchecked foreign export contract, and pointer/borrow lifetimes are
 unchanged. This is not universal float-bit-preserving transport: exposed
 Wang numerics retain their existing NaN representation rules.
