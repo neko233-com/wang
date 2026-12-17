@@ -15,6 +15,10 @@ use stage::OwnedStage;
 
 const PRIVATE_REF: &str = "refs/wang/install-selected";
 const SNAPSHOTS: &str = "installed-v1";
+// The generation key already encodes source and commit. Repeating its
+// 76-character selector as the checkout leaf can exceed Git for Windows'
+// fixed working-directory buffer before ordinary long-path handling applies.
+const CHECKOUT: &str = "repo";
 
 #[derive(Clone)]
 pub(super) struct ExactSource {
@@ -76,14 +80,17 @@ impl ExactSource {
     ) -> Result<Option<PathBuf>, String> {
         let Some(namespace) = optional_child(pkg, SNAPSHOTS)? else { return Ok(None) };
         let Some(generation) = optional_child(&namespace, &self.generation())? else { return Ok(None) };
-        let repo = generation.admit_dir(&generation.path().join(&self.slot))
+        let repo = generation.admit_dir(&generation.path().join(CHECKOUT))
             .map_err(|_| "E_GIT_INSTALL_PATH: incomplete or redirected installed Git snapshot")?;
         self.verify_checkout(repo.as_path(), name, acquired_raw).map(Some)
     }
 
     fn verify_checkout(&self, repo: &Path, name: &str, acquired_raw: Option<&str>) -> Result<PathBuf, String> {
+        require_git_cwd(repo)?;
         let canonical = update::installed_named_slot(repo, name)?;
-        if canonical != repo || update::admitted_named_tip(repo, name, &self.origin)? != self.commit {
+        if canonical != repo
+            || update::admitted_named_tip_for_slot(repo, name, &self.origin, Some(&self.slot))? != self.commit
+        {
             return Err("E_GIT_INSTALL_PIN: installed snapshot has a different origin, selector or commit".into());
         }
         let full_ref = self.full_ref();
@@ -273,10 +280,13 @@ impl PreparedSource {
         if let Some(repo) = source.lookup_under(&pkg, name, None)? {
             return Ok(Self { source, repo, pkg, stage: None });
         }
+        // Refuse an unusable destination before contacting the source.
+        require_git_cwd(&pkg.path().join(SNAPSHOTS).join(source.generation()).join(CHECKOUT))?;
         let protocol = source.acquisition_protocol()?;
         let mut stage = OwnedStage::open(&pkg)?;
         let generation = stage.reserve_generation()?;
-        let repo = stage.reserve_repo(&generation, &source.slot)?;
+        let repo = stage.reserve_repo(&generation, CHECKOUT)?;
+        require_git_cwd(&repo)?;
         let format = if source.commit.len() == 40 { "--object-format=sha1" } else { "--object-format=sha256" };
         invoke_git(&repo, protocol, false, &["init", "--quiet", "--template=", format],
             "initialize the owned repository")?;
@@ -315,7 +325,7 @@ impl PreparedSource {
         let namespace = shared_child(&self.pkg, SNAPSHOTS)?;
         let target = ordinary_child(&namespace, &self.source.generation())?;
         match stage.publish_generation(&target)? {
-            true => self.source.verify_checkout(&target.join(&self.source.slot), name, acquired_raw)
+            true => self.source.verify_checkout(&target.join(CHECKOUT), name, acquired_raw)
                 .map(|repo| (repo, false)),
             false => {
                 // A competitor can only win with a complete no-replace
@@ -327,6 +337,23 @@ impl PreparedSource {
         }
     }
 }
+
+#[cfg(windows)]
+fn require_git_cwd(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    let width = |value: &Path| value.as_os_str().encode_wide().count();
+    let admin = path.join(".git");
+    // Conservatively count the verbatim prefix. Git's startup has fixed-size
+    // cwd/config buffers and an early directory limit, independently of the
+    // long-path option used by later repository file operations.
+    if width(path) >= 260 || width(&admin) >= 248 || width(&admin.join("config.lock")) >= 260 {
+        return Err("E_GIT_INSTALL_PATH: checkout path is too long for Git for Windows; use a shorter WANG_HOME".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn require_git_cwd(_path: &Path) -> Result<(), String> { Ok(()) }
 
 fn invoke_git(
     repo: &Path, protocol: &str, bind: bool, args: &[&str], step: &str,

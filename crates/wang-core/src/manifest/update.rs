@@ -217,6 +217,15 @@ fn detached_head(repo: &Path) -> Option<String> {
 }
 
 pub(super) fn admitted_named_tip(repo: &Path, name: &str, origin: &str) -> Result<String, String> {
+    admitted_named_tip_for_slot(repo, name, origin, None)
+}
+
+/// Immutable generations use a compact worktree leaf. Check the same
+/// selector stamp against the caller's exact derived origin/ref slot instead
+/// of interpreting that leaf as a legacy slot name.
+pub(super) fn admitted_named_tip_for_slot(
+    repo: &Path, name: &str, origin: &str, expected_slot: Option<&str>,
+) -> Result<String, String> {
     check_named_origin(repo, name, origin)?;
     let invalid = || format!(
         "no admitted Git tip for dependency {name}; run wang get --update in the lock-owning package"
@@ -225,7 +234,12 @@ pub(super) fn admitted_named_tip(repo: &Path, name: &str, origin: &str) -> Resul
         .map_err(|_| invalid())?;
     let stamp = std::str::from_utf8(&stamp).map_err(|_| invalid())?.trim_end();
     let (slot, commit) = stamp.split_once(':').ok_or_else(invalid)?;
-    if slot != typed_slot_name(repo)? || !is_commit_id(commit)
+    let expected_slot = match expected_slot {
+        Some(expected) if typed_slot_name(Path::new(expected))? == expected => expected,
+        Some(_) => return Err("invalid typed Git cache slot".into()),
+        None => typed_slot_name(repo)?,
+    };
+    if slot != expected_slot || !is_commit_id(commit)
         || detached_head(repo).as_deref() != Some(commit) {
         return Err(invalid());
     }
