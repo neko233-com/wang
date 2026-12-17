@@ -1106,7 +1106,7 @@ pub(crate) fn stock_record_fields(project: &CheckedProject, key: &str) -> Option
     { return None; }
     for (i, ((name, ty, _), field)) in def.fields.iter().zip(&layout.fields).enumerate() {
         let slot = field.checked_slot(ty)?;
-        if ty != &Type::Int(IntTy::I32) || &field.name != name || slot.kind != ValueFieldKind::Int32
+        if ty != &Type::Int(IntTy::I32) || &field.name != name || !matches!(slot.kind, ValueFieldKind::Int32)
             || slot.words() != (i..i+1) || !def.readonly_fields.contains(name)
         { return None; }
     }
