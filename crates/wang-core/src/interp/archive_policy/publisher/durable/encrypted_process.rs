@@ -300,3 +300,35 @@ fn phase_run_finite_app() {
         println!("WANG_FINITE_APP_EXECUTION A=42 B=47 reissue=52 seq=43 record_sha256={}", hex::encode(record));
     });
 }
+
+#[test]
+#[ignore = "fixture producer: independent test-only credentials and exact held A/B ciphertext for C"]
+fn emit_protected_c_session_inputs() {
+    use super::api::{Config, Verifier};
+    let key = Ed25519KeyPair::from_seed_unchecked(&[92; 32]).unwrap();
+    let verifier: [u8; 32] = key.public_key().as_ref().try_into().unwrap();
+    let publisher = PublisherPolicy::new(verifier, "game", "stable", ArchiveTarget::App).unwrap();
+    let policy = EncryptedPublisherPolicy::new(&publisher, &ROOT_KEY, RECIPIENT, EPOCH).unwrap();
+    let profile = sha(b"wang-protected-c-session-fixture/v1");
+    let credential = sha(b"synthetic-test-credential-id/v1");
+    let binding = Config {
+        profile,
+        verifier: Verifier::Encrypted { policy, credential_id: credential },
+        max_capabilities: BTreeSet::new(),
+    }.deployment_binding().unwrap().digest();
+    let a = seal(&key, &publisher, 41, FINITE_A);
+    let b = seal(&key, &publisher, 42, FINITE_B);
+    expect_app(&protection(&publisher), &a, 41, FINITE_A);
+    expect_app(&protection(&publisher), &b, 42, FINITE_B);
+    assert!(a.len() <= 2000 && b.len() <= 2000);
+    let ap = sha(&a);
+    let bp = sha(&b);
+    for (name, value) in [
+        ("profile", profile.as_slice()), ("public", verifier.as_slice()),
+        ("credential", credential.as_slice()), ("fixture_secret", ROOT_KEY.as_slice()),
+        ("binding", binding.as_slice()), ("a_pin", ap.as_slice()), ("b_pin", bp.as_slice()),
+        ("a", a.as_slice()), ("b", b.as_slice()),
+    ] {
+        println!("WANG_PROTECTED_C_INPUT/1 {name}={}", hex::encode(value));
+    }
+}

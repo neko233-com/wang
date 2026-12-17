@@ -1,0 +1,105 @@
+//! Private ordinary shared-store import and explicit project check handoffs.
+//! There is no account issuer, public switch, lock writer or launch path here.
+use super::{
+    account_policy::{PendingAccountRelease, VerifiedAccountPolicyRead},
+    ExplicitProjectEnable, GitReleaseClaims, ProjectBindingPlan, ProjectLockSnapshot, Refusal,
+};
+use crate::{
+    driver::check_prepared_offline_leaf,
+    loader::PreparedOfflineLeaf,
+    manifest::store::{BeginTreePublish, ContentId, HeldModuleTree, ModuleTreeManifest, StoreNamespace},
+    project::LocalWorkspaceRoot,
+    source::Diagnostic,
+};
+use std::io::{self, Read};
+
+#[derive(Debug)]
+pub(crate) enum OfflineStoreRefusal {
+    Approval(Refusal),
+    Content,
+    Store,
+    ExistingProjectLock,
+    Check(Vec<Diagnostic>),
+}
+
+/// Neither content nor these exact release fingerprints grant activation.
+/// In particular this receipt is not an ApprovedGitRelease or binding plan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct VerifiedImport {
+    pub(crate) content: ContentId,
+    pub(crate) release_sha256: [u8; 32],
+}
+
+pub(crate) enum ImportOutcome {
+    /// Exact verified incumbent; no payload opener was called.
+    Reused(VerifiedImport),
+    /// The checked exact object observed through an acquired writer
+    /// lease. Do not infer that this call (rather than an incumbent) wrote it.
+    VerifiedUnderLease(VerifiedImport),
+    /// No waiting, second reservation, input open or fallback.
+    Busy,
+}
+
+pub(crate) struct PreparedOfflineImport<'lease> {
+    manifest: ModuleTreeManifest,
+    pending: PendingAccountRelease<'lease>,
+}
+
+/// Treat the bundle header and source metadata as claims. A separate
+/// observed operator row must match the complete release transcript;
+/// recording its intent neither opens content nor touches the store.
+pub(crate) fn prepare_offline_import<'lease>(
+    observed: &VerifiedAccountPolicyRead<'lease>, claims: GitReleaseClaims, canonical_header: &[u8],
+) -> Result<PreparedOfflineImport<'lease>, OfflineStoreRefusal> {
+    let manifest = ModuleTreeManifest::parse_header(canonical_header)
+        .map_err(|_| OfflineStoreRefusal::Content)?;
+    if manifest.content_id().as_bytes() != &claims.tree { return Err(OfflineStoreRefusal::Content); }
+    let pending = observed.check_claims(claims).map_err(OfflineStoreRefusal::Approval)?;
+    Ok(PreparedOfflineImport { manifest, pending })
+}
+
+impl PreparedOfflineImport<'_> {
+    /// The outer owner admits a bounded local input and a disjoint, held
+    /// private store independently. This method never discovers a locator
+    /// or transport. Keep provider/ACL and the policy session separate.
+    pub(crate) fn verify_and_import<R: Read>(
+        self, current: &VerifiedAccountPolicyRead<'_>, store: &StoreNamespace,
+        open_local_payload: impl FnOnce() -> io::Result<R>,
+    ) -> Result<ImportOutcome, OfflineStoreRefusal> {
+        let reviewed = self.pending.recheck(current).map_err(OfflineStoreRefusal::Approval)?;
+        let content = self.manifest.content_id();
+        if reviewed.pin().content_digest() != content.as_bytes() { return Err(OfflineStoreRefusal::Content); }
+        let receipt = VerifiedImport { content, release_sha256: *reviewed.pin().release_sha256() };
+        match store.try_begin_publish(content).map_err(|_| OfflineStoreRefusal::Store)? {
+            BeginTreePublish::Busy => Ok(ImportOutcome::Busy),
+            BeginTreePublish::Existing(tree) => {
+                if tree.content_id() != content { return Err(OfflineStoreRefusal::Content); }
+                Ok(ImportOutcome::Reused(receipt))
+            }
+            BeginTreePublish::Acquired(lease) => {
+                let tree = lease.publish(&self.manifest, open_local_payload)
+                    .map_err(|_| OfflineStoreRefusal::Store)?;
+                if tree.content_id() != content { return Err(OfflineStoreRefusal::Content); }
+                Ok(ImportOutcome::VerifiedUnderLease(receipt))
+            }
+        }
+    }
+}
+
+/// A different exact operator decision enables one known disjoint project
+/// for the narrow ordinary check. An import receipt cannot enter this route.
+/// No legacy lock is reinterpreted as the future portable lock protocol.
+/// The checked consumer reproves actual absence and the held readset.
+pub(crate) fn check_explicit_offline_project(
+    pending: PendingAccountRelease<'_>, current: &VerifiedAccountPolicyRead<'_>,
+    project: LocalWorkspaceRoot, profile: Option<&str>, snapshot: ProjectLockSnapshot,
+    request: ExplicitProjectEnable<'_>, tree: &HeldModuleTree<'_>,
+) -> Result<(), OfflineStoreRefusal> {
+    if snapshot.existing_lock.is_some() { return Err(OfflineStoreRefusal::ExistingProjectLock); }
+    let approved = pending.recheck(current).map_err(OfflineStoreRefusal::Approval)?;
+    let binding = ProjectBindingPlan::prepare(snapshot, request, approved)
+        .map_err(OfflineStoreRefusal::Approval)?;
+    let prepared = PreparedOfflineLeaf::prepare(project, profile, binding, approved, tree)
+        .map_err(OfflineStoreRefusal::Check)?;
+    check_prepared_offline_leaf(&prepared).map_err(OfflineStoreRefusal::Check)
+}

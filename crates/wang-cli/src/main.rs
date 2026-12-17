@@ -83,9 +83,12 @@ enum Command {
     },
     /// Run a Wang program with the interpreter.
     Run {
-        /// File or package directory.
+        /// File or package directory; with --workspace-member, the explicit workspace root.
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Run one exact declared local-only workspace member ("." selects the root member).
+        #[arg(long, conflicts_with = "watch")]
+        workspace_member: Option<String>,
         /// Rebuild and re-run in-process whenever a source file changes.
         #[arg(long, short = 'w')]
         watch: bool,
@@ -106,6 +109,9 @@ enum Command {
         /// Check every member of the surrounding `wang.project.toml` workspace.
         #[arg(long)]
         all: bool,
+        /// Check the entry of one exact declared member of PATH (local only; "." selects the root member).
+        #[arg(long, conflicts_with_all = ["all", "session"])]
+        workspace_member: Option<String>,
         /// Select a named `[modules.profiles]` entry for module gating.
         #[arg(long)]
         profile: Option<String>,
@@ -520,10 +526,18 @@ fn main() {
     let result = match cli.command {
         Command::Script(options) => exit(script::run(options)),
         Command::HotSession { trusted_stdio } => exit(hot_session::run(trusted_stdio)),
-        Command::Run { path, watch, args, profile, error_format } => {
-            cmd_run(&path, watch, args, profile.as_deref(), &error_format)
+        Command::Run { path, workspace_member, watch, args, profile, error_format } => {
+            cmd_run(&path, workspace_member.as_deref(), watch, args, profile.as_deref(), &error_format)
         }
-        Command::Check { path, all, profile, error_format, ownership, json, session } => {
+        Command::Check { path, all, workspace_member, profile, error_format, ownership, json, session } => {
+            if let Some(member) = workspace_member {
+                let result = cmd_check_member(&path, &member, profile.as_deref(), &error_format, ownership, json);
+                if let Err(message) = result {
+                    eprintln!("{message}");
+                    exit(1);
+                }
+                return;
+            }
             if session {
                 let input = inspect::Input { path, profile, json };
                 if all {
@@ -852,14 +866,27 @@ fn validate_profile(project: &Project, profile: Option<&str>) -> Result<(), Stri
     project.validate_profile(profile)
 }
 
+fn check_cli_run_source(
+    path: &Path, workspace_member: Option<&str>, profile: Option<&str>,
+) -> Result<wang_core::driver::FreshCliRunSource, wang_core::driver::FreshCliRunBuildError> {
+    match workspace_member {
+        Some(member) => wang_core::driver::build_fresh_cli_run_workspace_member(path, member, profile),
+        None => wang_core::driver::build_fresh_cli_run_source(path, profile),
+    }
+}
+
 fn cmd_run(
     path: &Path,
+    workspace_member: Option<&str>,
     watch: bool,
     args: Vec<String>,
     module_profile: Option<&str>,
     error_format: &str,
 ) -> Result<(), String> {
-    if path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
+    if watch && workspace_member.is_some() {
+        return Err("--workspace-member cannot be combined with --watch".into());
+    }
+    if workspace_member.is_none() && path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
         if !watch && error_format == "json" {
             run_diagnostics::run_archive(path, args, module_profile);
             return Ok(());
@@ -867,12 +894,12 @@ fn cmd_run(
         return cmd_run_lib(path, watch, args, module_profile);
     }
     if !watch && error_format == "json" {
-        run_diagnostics::run_source(path, args, module_profile);
+        run_diagnostics::run_source(path, workspace_member, args, module_profile);
         return Ok(());
     }
     if !watch {
         use wang_core::driver::FreshCliRunBuildError;
-        let source = wang_core::driver::build_fresh_cli_run_source(path, module_profile)
+        let source = check_cli_run_source(path, workspace_member, module_profile)
             .map_err(|error| {
                 match error {
                     FreshCliRunBuildError::Setup(message) => eprintln!("{message}"),
@@ -1637,6 +1664,27 @@ fn cmd_check(
     }
 }
 
+fn cmd_check_member(
+    root: &Path, member: &str, profile: Option<&str>, error_format: &str, ownership: bool, json: bool,
+) -> Result<(), String> {
+    let build = wang_core::driver::check_workspace_member(root, member, profile);
+    if json {
+        inspect::query_member_check(build, ownership);
+        return Ok(());
+    }
+    let result = build.map_err(|diagnostics| CheckFailure::Checked {
+        diagnostics, summary: "check failed".to_owned(),
+    }).and_then(|build| report_check(&build, ownership));
+    if error_format == "json" {
+        if let Err(failure) = result {
+            failure.emit_jsonl(None);
+            exit(1);
+        }
+        return Ok(());
+    }
+    result.map_err(|failure| failure.emit_with_summary(error_format))
+}
+
 fn check_one(
     path: &Path,
     module_profile: Option<&str>,
@@ -1648,6 +1696,10 @@ fn check_one(
         diagnostics,
         summary: "check failed".to_string(),
     })?;
+    report_check(&build, ownership)
+}
+
+fn report_check(build: &Build, ownership: bool) -> Result<(), CheckFailure> {
     println!(
         "ok: {} module(s), {} function(s), {} struct(s)",
         build.program.modules.len(),

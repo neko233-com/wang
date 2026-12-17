@@ -1,8 +1,8 @@
-use std::path::PathBuf;
+use std::{io::{self, Write}, path::PathBuf};
 
 use clap::Subcommand;
 use serde_json::json;
-use wang_core::editor::refactor::{find_usages, plan_rename, FORMAT, USAGES_FORMAT};
+use wang_core::editor::refactor::{find_usages, plan_rename, rename_patch, FORMAT, USAGES_FORMAT};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -23,6 +23,23 @@ pub(crate) enum Command {
         #[arg(long)]
         expect_snapshot: Option<String>,
     },
+    /// Recheck a previewed single-file rename and emit a text patch. Never applies it.
+    RenamePatch {
+        /// Explicit package root containing wang.toml.
+        project: PathBuf,
+        /// Exact slash-separated .wang path relative to the package root.
+        #[arg(long)]
+        file: String,
+        /// Zero-based UTF-8 byte offset of the same selected symbol as the preview.
+        #[arg(long)]
+        at_byte: usize,
+        /// Same new identifier as the preview.
+        #[arg(long = "to")]
+        replacement: String,
+        /// Required checked source snapshot SHA-256 from rename preview.
+        #[arg(long)]
+        expect_snapshot: String,
+    },
     /// Locate one checked free-function declaration and its direct calls before renaming.
     FindUsages {
         /// Explicit package root containing wang.toml.
@@ -41,6 +58,21 @@ pub(crate) enum Command {
 
 pub(crate) fn run(command: Command) -> i32 {
     let (value, exit) = match command {
+        Command::RenamePatch { project, file, at_byte, replacement, expect_snapshot } => {
+            return match rename_patch(&project, &file, at_byte, &replacement, &expect_snapshot) {
+                Ok(patch) => {
+                    let mut out = io::stdout().lock();
+                    if out.write_all(&patch).and_then(|()| out.flush()).is_ok() { 0 } else {
+                        eprintln!("E_REFACTOR_OUTPUT: could not write the patch");
+                        1
+                    }
+                }
+                Err(error) => {
+                    eprintln!("{}: {}", error.code, error.message);
+                    1
+                }
+            };
+        }
         Command::Rename { project, file, at_byte, replacement, expect_snapshot } => {
             match plan_rename(&project, &file, at_byte, &replacement, expect_snapshot.as_deref()) {
                 Ok(plan) => (json!({ "format": FORMAT, "ok": true, "plan": plan, "diagnostics": [] }), 0),

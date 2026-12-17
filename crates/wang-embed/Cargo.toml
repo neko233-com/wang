@@ -9,6 +9,10 @@ authors.workspace = true
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[features]
+# Additional versioned C surface; has no effect on the ordinary ABI.
+protected-app-v1 = ["wang-core/publisher-archives"]
+
 [dependencies]
 wang-core = { path = "../wang-core" }
 sha2 = "0.10"

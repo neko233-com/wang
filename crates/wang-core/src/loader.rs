@@ -13,6 +13,21 @@ use crate::source::{Diagnostic, SourceFile, Span};
 mod parse_cache;
 pub use parse_cache::{ParseCache, ParseStats};
 
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+mod offline_leaf;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use offline_leaf::{require_plain_ast, require_plain_program, PreparedOfflineLeaf};
+
+// Constructed only by the private exact held-store adapter. No callbacks
+// or roots supplied by an import can construct this source role.
+struct OfflineLeafInput {
+    alias: String,
+    logical: PathBuf,
+    path: PathBuf,
+    manifest: Manifest,
+    text: String,
+}
+
 /// Maximum number of simultaneously loading modules, including the entry.
 pub(crate) const MAX_IMPORT_DEPTH: usize = 64;
 
@@ -118,16 +133,16 @@ pub(crate) fn load_workspace_snapshot(
     root: &crate::project::LocalWorkspaceRoot,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
     load_mode_with_workspace(project, profile, None, Some(cache),
-        LoadMode::LocalSnapshot, Some(failed), Some(root), None)
+        LoadMode::LocalSnapshot, Some(failed), Some(root), None, None)
 }
 
 /// Load only through the exact explicit workspace membership, already sampled
 /// manifests and mapped path edges. No installed Git or ambient lock selection.
-pub(crate) fn load_member_test(
+pub(crate) fn load_explicit_workspace_member(
     project: &Project, profile: Option<&str>, members: &crate::project::local_plan::ExplicitMembers,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
     load_mode_with_workspace(project, profile, None, None, LoadMode::LocalOnly,
-        None, Some(&members.root), Some(members))
+        None, Some(&members.root), Some(members), None)
 }
 
 /// This lane cannot resolve package dependencies. Bounds apply at each
@@ -137,12 +152,12 @@ pub(crate) fn load_refactor_snapshot(
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
     let mut failed = FailedWatchLoad::default();
     load_mode_with_workspace(project, None, None, None, LoadMode::LocalRefactor,
-        Some(&mut failed), Some(root), None)
+        Some(&mut failed), Some(root), None, None)
 }
 
-const MEMBER_TEST_SOURCE_BYTES: usize = 1024 * 1024;
-const MEMBER_TEST_INPUT_BYTES: usize = 4 * MEMBER_TEST_SOURCE_BYTES;
-const MEMBER_TEST_INPUT_FILES: usize = 64;
+const EXPLICIT_MEMBER_SOURCE_BYTES: usize = 1024 * 1024;
+const EXPLICIT_MEMBER_INPUT_BYTES: usize = 4 * EXPLICIT_MEMBER_SOURCE_BYTES;
+const EXPLICIT_MEMBER_INPUT_FILES: usize = 64;
 
 pub(crate) const REFACTOR_SOURCE_BYTES: usize = 1024 * 1024;
 pub(crate) const REFACTOR_INPUT_BYTES: usize = 4 * REFACTOR_SOURCE_BYTES;
@@ -200,7 +215,7 @@ fn load_mode(
     mode: LoadMode,
     failed_watch: Option<&mut FailedWatchLoad>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_mode_with_workspace(project, profile, script, cache, mode, failed_watch, None, None)
+    load_mode_with_workspace(project, profile, script, cache, mode, failed_watch, None, None, None)
 }
 
 fn load_mode_with_workspace(
@@ -212,6 +227,7 @@ fn load_mode_with_workspace(
     failed_watch: Option<&mut FailedWatchLoad>,
     workspace: Option<&crate::project::LocalWorkspaceRoot>,
     explicit_members: Option<&crate::project::local_plan::ExplicitMembers>,
+    offline_leaf: Option<&OfflineLeafInput>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
     // An explicitly requested profile is authority, not a hint. Reject an
     // unknown root profile before touching locks, dependencies, source or the
@@ -240,7 +256,8 @@ fn load_mode_with_workspace(
     let mut loader = Loader {
         workspace,
         explicit_members,
-        member_test_remaining: explicit_members.map(|_| MEMBER_TEST_INPUT_BYTES),
+        offline_leaf,
+        explicit_member_remaining: explicit_members.map(|_| EXPLICIT_MEMBER_INPUT_BYTES),
         project,
         modules: Vec::new(),
         by_path: HashMap::new(),
@@ -269,13 +286,18 @@ fn load_mode_with_workspace(
             path_manifests: HashMap::new(),
         }),
     };
-    if let Err(error) = loader.validate_lock(&root) {
-        return Err(vec![Diagnostic::error_code(None, Span::default(), "E_PACKAGE_LOCK", error)]);
+    // The held-store preparation already witnessed raw prior lock bytes;
+    // they are not a V1-3 Git/package lookup or authority to mutate a lock.
+    if offline_leaf.is_none() {
+        if let Err(error) = loader.validate_lock(&root) {
+            return Err(vec![Diagnostic::error_code(None, Span::default(), "E_PACKAGE_LOCK", error)]);
+        }
     }
     loader.manifests.insert(root.clone(), project.manifest.clone());
-    if explicit_members.is_none() { loader.watch_package_inputs(&root); }
+    if explicit_members.is_none() && offline_leaf.is_none() { loader.watch_package_inputs(&root); }
     let entry = if let Some((source, ast)) = script {
-        loader.register_module(&root, &project.manifest, source, ast, false, 0, true)
+        let package_entry = offline_leaf.is_some() && !project.single_file;
+        loader.register_module(&root, &project.manifest, source, ast, package_entry, 0, true)
     } else {
         let member_entry;
         let entry = if loader.member_root.is_some() {
@@ -330,7 +352,8 @@ fn load_mode_with_workspace(
 struct Loader<'a> {
     workspace: Option<&'a crate::project::LocalWorkspaceRoot>,
     explicit_members: Option<&'a crate::project::local_plan::ExplicitMembers>,
-    member_test_remaining: Option<usize>,
+    offline_leaf: Option<&'a OfflineLeafInput>,
+    explicit_member_remaining: Option<usize>,
     project: &'a Project,
     installed_archive: bool,
     modules: Vec<ModuleUnit>,
@@ -460,11 +483,11 @@ impl<'a> Loader<'a> {
         canonical: &Path,
         imported_from: Option<ImportSite<'_>>,
     ) -> std::io::Result<String> {
-        if let Some(remaining) = self.member_test_remaining.as_mut() {
-            let deny = || std::io::Error::new(std::io::ErrorKind::InvalidData,
-                "E_WORKSPACE_TEST_LIMIT: cannot read bounded UTF-8 test source");
-            if self.modules.len() >= MEMBER_TEST_INPUT_FILES { return Err(deny()); }
-            let text = read_refactor_text(canonical, (*remaining).min(REFACTOR_SOURCE_BYTES))
+        if let Some(remaining) = self.explicit_member_remaining.as_mut() {
+            let message = self.explicit_members.expect("bounded explicit workspace").read_limit_error();
+            let deny = || std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+            if self.modules.len() >= EXPLICIT_MEMBER_INPUT_FILES { return Err(deny()); }
+            let text = read_refactor_text(canonical, (*remaining).min(EXPLICIT_MEMBER_SOURCE_BYTES))
                 .map_err(|_| deny())?;
             *remaining -= text.len();
             return Ok(text);
@@ -733,7 +756,8 @@ impl<'a> Loader<'a> {
             (source, ast, diagnostics)
         };
         let follow_imports = !diagnostics.iter().any(|diagnostic|
-            diagnostic.code.as_deref() == Some(crate::lexer::UNEXPECTED_CHARACTER_CODE));
+            diagnostic.code.as_deref() == Some(crate::lexer::UNEXPECTED_CHARACTER_CODE))
+            && (self.offline_leaf.is_none() || !crate::source::has_errors(&diagnostics));
         self.diagnostics.append(&mut diagnostics);
         self.register_module(package_root, manifest, source, ast, is_dep, depth, follow_imports)
     }
@@ -749,7 +773,8 @@ impl<'a> Loader<'a> {
         follow_imports: bool,
     ) -> Option<usize> {
         let path = source.path.clone();
-        self.watch(path.clone(), false);
+        let held_leaf = self.offline_leaf.is_some_and(|leaf| package_root == leaf.logical.as_path());
+        if !held_leaf { self.watch(path.clone(), false); }
         let id = self.modules.len();
         self.modules.push(ModuleUnit {
             id,
@@ -794,6 +819,25 @@ impl<'a> Loader<'a> {
             })
             .collect();
 
+        if let Some(leaf) = self.offline_leaf {
+            // No other in-project files, child imports, ambient embedded
+            // packages, or alternate resolver can extend this closed graph.
+            let authorized = if held_leaf {
+                depth == 1 && imports.is_empty()
+            } else {
+                depth == 0 && package_root == self.application_root.as_path()
+                    && imports.len() == 1 && matches!(&imports[0].path,
+                        ImportPath::Package(name) if name == &leaf.alias)
+            };
+            if !authorized {
+                self.diagnostics.push(Diagnostic::error_code(
+                    Some(source.clone()), Span::default(), "E_STORE_MODULE_SCOPE",
+                    "expected one root package import and an import-free module leaf",
+                ));
+                return Some(id);
+            }
+        }
+
         if self.member_root.is_none() && path.starts_with(package_root) && !crate::source::has_errors(&self.diagnostics) {
             if let (Some(checkout), Some(parent)) = (self.ordinary_pins.get_mut(package_root), path.parent()) {
                 checkout.prefetch(imports.iter().filter_map(|import| {
@@ -812,11 +856,25 @@ impl<'a> Loader<'a> {
         for import in imports {
             let alias = match &import.path {
                 ImportPath::File(path) => {
+                    let relative = Path::new(path);
+                    // Check the original relative spelling before any
+                    // Windows verbatim PathBuf join can remove "dir/..".
+                    if self.explicit_members.is_some_and(|members| members.is_entry_check())
+                        && (relative.components().any(|part| part == std::path::Component::ParentDir)
+                            || source.path.strip_prefix(package_root).ok()
+                                .and_then(|base| local_file_import(base, relative)).is_none())
+                    {
+                        self.diagnostics.push(Diagnostic::error_code(Some(source.clone()), import.span,
+                            "E_WORKSPACE_CHECK_OWNER", "file import must be package-relative without parent components"));
+                        continue;
+                    }
+                    // Keep the original path for ordinary prefix admission.
+                    // An intermediate reparse or absent directory is not
+                    // erased by the lexical owner check above.
                     let target = match source.path.parent() {
                         Some(parent) => parent.join(path),
                         None => PathBuf::from(path),
                     };
-                    let relative = Path::new(path);
                     let local_leaf = self.source_watch.is_some()
                         && matches!(relative.components().next(), Some(std::path::Component::Normal(_)))
                         && relative.components().count() == 1
@@ -891,7 +949,29 @@ impl<'a> Loader<'a> {
                         );
                         continue;
                     }
-                    if let Some(package) = crate::builtin_packages::lookup(name) {
+                    if let Some(leaf) = self.offline_leaf {
+                        if held_leaf || depth != 0 || name != &leaf.alias
+                            || !manifest.dependencies.contains_key(name)
+                            || crate::builtin_packages::lookup(name).is_some()
+                        {
+                            self.diagnostics.push(Diagnostic::error_code(
+                                Some(source.clone()), import.span, "E_STORE_MODULE_SCOPE",
+                                "offline module binding did not match this declared root import",
+                            ));
+                            continue;
+                        }
+                        let alias = import.alias.clone().unwrap_or_else(|| name.clone());
+                        if !is_valid_identifier(&alias) {
+                            self.diagnostics.push(Diagnostic::error_code(
+                                Some(source.clone()), import.span, "E_STORE_MODULE_SCOPE",
+                                "invalid declared module import alias",
+                            ));
+                            continue;
+                        }
+                        let Some(dep_id) = self.load_module_source(&leaf.logical, &leaf.manifest,
+                            leaf.path.clone(), leaf.text.as_str(), true, depth + 1) else { continue; };
+                        (alias, dep_id, false)
+                    } else if let Some(package) = crate::builtin_packages::lookup(name) {
                         let builtin_path =
                             PathBuf::from(format!("<wang-stdlib>/{}.wang", package.name));
                         let Some(dep_id) = self.load_module_source(
@@ -961,7 +1041,17 @@ impl<'a> Loader<'a> {
                                 continue;
                             }
                         };
-                        let dep_entry = dep_manifest.entry_path(&dep_root);
+                        let dep_entry = if let Some(members) = self.explicit_members {
+                            match members.declared_entry(&dep_root, &dep_manifest) {
+                                Ok(entry) => entry,
+                                Err(message) => {
+                                    self.diagnostics.push(Diagnostic::error(Some(source.clone()), import.span, message));
+                                    continue;
+                                }
+                            }
+                        } else {
+                            dep_manifest.entry_path(&dep_root)
+                        };
                         let site = ImportSite { source: &source, span: import.span, local_leaf: false };
                         let scoped = self.selections.is_installed_only();
                         if scoped && !self.active_packages.insert(dep_root.clone()) {

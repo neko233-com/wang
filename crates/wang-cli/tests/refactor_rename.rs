@@ -33,13 +33,18 @@ impl Drop for Fixture {
 }
 
 fn run(fixture: &Fixture, from: &str, offset: usize, name: &str, pin: Option<&str>) -> Capture {
+    run_rename(fixture, "rename", from, offset, name, pin)
+}
+
+fn run_rename(fixture: &Fixture, verb: &str, from: &str, offset: usize, name: &str, pin: Option<&str>) -> Capture {
     // The Windows Job helper takes an argument tail. All fixture arguments
     // are exact safe ASCII words (file/name/digest), never arbitrary paths.
     let safe_word = |word: &str| !word.is_empty() && word.bytes().all(|byte|
         byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_')
     );
     assert!(safe_word(from) && safe_word(name) && pin.is_none_or(safe_word));
-    let mut tail = format!("refactor rename . --file {from} --at-byte {offset} --to {name}");
+    assert!(matches!(verb, "rename" | "rename-patch"));
+    let mut tail = format!("refactor {verb} . --file {from} --at-byte {offset} --to {name}");
     if let Some(pin) = pin {
         tail.push_str(" --expect-snapshot ");
         tail.push_str(pin);
@@ -141,4 +146,53 @@ fn checked_rename_plan_keeps_aliases_and_unrelated_bindings_across_raw_byte_file
     let stale = parse(run(&fixture, "main.wang", position, "Reload", Some(pin)), 1);
     assert_eq!(stale["diagnostics"][0]["code"], "E_REFACTOR_STALE");
     assert!(stale["plan"].is_null());
+}
+
+#[test]
+fn checked_rename_patch_hands_off_exact_bytes_without_touching_sources() {
+    const SOURCE: &str = concat!(
+        "// é🌱 Paint stays\r\n", "fn Paint() -> int32 { return 7; }\r\n",
+        "\r\n", "fn main() { Io.Println(Paint()); }\r\n",
+    );
+    let fixture = Fixture(support::exclusive_temp_dir("checked-refactor-patch"));
+    fs::write(fixture.0.join("wang.toml"), MANIFEST).unwrap();
+    fs::write(fixture.0.join("main.wang"), SOURCE).unwrap();
+    let pos = SOURCE.find("fn Paint").unwrap() + 3;
+    let preview = parse(run(&fixture, "main.wang", pos, "Draw", None), 0);
+    let pin = preview["plan"]["snapshot_sha256"].as_str().unwrap();
+    let handed_off = run_rename(&fixture, "rename-patch", "main.wang", pos, "Draw", Some(pin));
+    assert!(handed_off.issues.is_empty());
+    assert_eq!(handed_off.status.and_then(|status| status.code()), Some(0));
+    assert!(handed_off.stderr.is_empty());
+    assert_eq!(handed_off.stdout, concat!(
+        "diff --git a/main.wang b/main.wang\n--- a/main.wang\n+++ b/main.wang\n",
+        "@@ -1,4 +1,4 @@\n // é🌱 Paint stays\r\n",
+        "-fn Paint() -> int32 { return 7; }\r\n+fn Draw() -> int32 { return 7; }\r\n \r\n",
+        "-fn main() { Io.Println(Paint()); }\r\n+fn main() { Io.Println(Draw()); }\r\n",
+    ).as_bytes());
+    assert_eq!(fs::read(fixture.0.join("main.wang")).unwrap(), SOURCE.as_bytes());
+
+    let changed = format!("{SOURCE}// stale\r\n");
+    fs::write(fixture.0.join("main.wang"), &changed).unwrap();
+    let stale = run_rename(&fixture, "rename-patch", "main.wang", pos, "Draw", Some(pin));
+    assert!(stale.issues.is_empty());
+    assert_eq!(stale.status.and_then(|status| status.code()), Some(1));
+    assert!(stale.stdout.is_empty());
+    assert!(stale.stderr.starts_with(b"E_REFACTOR_STALE:"));
+    assert_eq!(fs::read(fixture.0.join("main.wang")).unwrap(), changed.as_bytes());
+
+    for (path, source) in [("main.wang", MAIN), ("util.wang", UTIL), ("other.wang", OTHER)] {
+        fs::write(fixture.0.join(path), source).unwrap();
+    }
+    let pos = MAIN.find("logic.Refresh").unwrap() + "logic.".len();
+    let preview = parse(run(&fixture, "main.wang", pos, "Reload", None), 0);
+    let pin = preview["plan"]["snapshot_sha256"].as_str().unwrap();
+    let refused = run_rename(&fixture, "rename-patch", "main.wang", pos, "Reload", Some(pin));
+    assert!(refused.issues.is_empty());
+    assert_eq!(refused.status.and_then(|status| status.code()), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert!(refused.stderr.starts_with(b"E_REFACTOR_PATCH_HANDOFF:"));
+    for (path, source) in [("wang.toml", MANIFEST), ("main.wang", MAIN), ("util.wang", UTIL), ("other.wang", OTHER)] {
+        assert_eq!(fs::read(fixture.0.join(path)).unwrap(), source.as_bytes());
+    }
 }

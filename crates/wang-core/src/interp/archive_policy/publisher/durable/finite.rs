@@ -13,7 +13,7 @@ use crate::{
     Value,
 };
 
-const MAX_WIRE: usize = 16 * 1024;
+pub(super) const MAX_WIRE: usize = 16 * 1024;
 const INT32: Type = Type::Int(IntTy::I32);
 
 fn refused() -> Failure {
@@ -113,6 +113,8 @@ impl Proof {
     }
 }
 
+pub(super) struct StartParts(Vm<BufferHost>, Binding, Proof);
+
 pub(super) struct FiniteApp<'config, F: OwnerFence> {
     // The VM is torn down before its containing durable owner drops its
     // sole-owner fence. No reader, VM, or provider handle escapes this type.
@@ -122,16 +124,34 @@ pub(super) struct FiniteApp<'config, F: OwnerFence> {
 }
 
 impl<'config, F: OwnerFence> FiniteApp<'config, F> {
+    #[cfg(test)]
     pub(super) fn fresh(
         protection: Protection<'config>, mut fence: F, wire: &[u8], expected_wire_sha256: [u8; 32],
     ) -> Result<Self, Failure> {
-        if wire.len() > MAX_WIRE { return Err(refused()); }
         let mut lease = fence.begin().map_err(|_| Failure::Unavailable)?;
-        let (vm, active, proof) = DurableIdle::<'config, BufferHost, F>::start_proved_under(
-            BufferHost::new(), &protection, &mut lease,
-            TrustedStart::Fresh { wire, expected_wire_sha256 }, Proof::check,
+        let parts = Self::prepare_start(
+            &protection, &mut lease, TrustedStart::Fresh { wire, expected_wire_sha256 },
         )?;
         drop(lease);
+        Self::from_started(protection, fence, parts)
+    }
+
+    pub(super) fn prepare_start(
+        protection: &Protection<'config>, lease: &mut impl Lease, trusted: TrustedStart<'_>,
+    ) -> Result<StartParts, Failure> {
+        if matches!(&trusted, TrustedStart::Fresh { wire, .. } if wire.is_empty() || wire.len() > MAX_WIRE) {
+            return Err(refused());
+        }
+        let (vm, active, proof) = DurableIdle::<'config, BufferHost, F>::start_proved_under(
+            BufferHost::new(), protection, lease, trusted, Proof::check,
+        )?;
+        Ok(StartParts(vm, active, proof))
+    }
+
+    pub(super) fn from_started(
+        protection: Protection<'config>, fence: F, parts: StartParts,
+    ) -> Result<Self, Failure> {
+        let StartParts(vm, active, proof) = parts;
         let app = Self {
             owner: DurableIdle { vm, protection, active, fence },
             proof,
@@ -160,6 +180,15 @@ impl<'config, F: OwnerFence> FiniteApp<'config, F> {
         if self.current() { return Ok(()); }
         self.owner.vm.quarantine_activation();
         Err(Failure::Unavailable)
+    }
+
+    pub(super) fn binding(&self) -> Result<&Binding, Failure> {
+        self.require_current()?;
+        Ok(&self.owner.active)
+    }
+
+    pub(super) fn quarantined(&self) -> bool {
+        self.owner.vm.activation_quarantined()
     }
 
     pub(super) fn activate(&mut self, wire: &[u8]) -> Result<Applied, Failure> {

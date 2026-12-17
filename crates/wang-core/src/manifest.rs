@@ -4,9 +4,12 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
+#[allow(dead_code)]
+pub(crate) mod portable_release;
 mod graph;
 pub(crate) use graph::{installed_application_root, installed_source_graph, SelectedPin, Selections};
 pub(crate) mod identity_lock;
+pub(crate) mod store;
 mod install;
 mod update;
 

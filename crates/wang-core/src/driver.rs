@@ -103,6 +103,34 @@ pub fn build_project(project: &Project, profile: Option<&str>) -> Result<Build, 
     check_loaded(project, profile, loaded)
 }
 
+/// Check the entry of one explicitly declared member and the source closure
+/// it actually imports. Does not discover tests, run hooks or use Git/locks.
+#[doc(hidden)]
+pub fn check_workspace_member(path: &Path, member: &str, profile: Option<&str>)
+    -> Result<Build, Vec<Diagnostic>>
+{
+    fn setup(message: &str) -> Vec<Diagnostic> {
+        let (code, text) = message.split_once(": ").filter(|(code, _)| code.starts_with("E_WORKSPACE_"))
+            .unwrap_or(("E_WORKSPACE_CHECK", message));
+        vec![Diagnostic::error_code(None, crate::Span::default(), code, text)]
+    }
+    let members = crate::project::local_plan::ExplicitMembers::open_for_check(path, member)
+        .map_err(|message| setup(&message))?;
+    let project = members.entry_project().map_err(setup)?;
+    let loaded = loader::load_explicit_workspace_member(&project, profile, &members)?;
+    let build = check_loaded(&project, profile, loaded)?;
+    let entry = build.program.modules.get(build.program.entry).filter(|entry|
+        entry.package_root == project.root && entry.source.path == project.entry);
+    if entry.is_none() {
+        return Err(setup("E_WORKSPACE_CHECK_OWNER: checked entry is not the selected member entry"));
+    }
+    // Resample the exact known configuration and bytes actually checked;
+    // this is not a live namespace write lock.
+    members.require_current_config().map_err(|message| setup(&message))?;
+    members.require_current_sources(&build).map_err(|message| setup(&message))?;
+    Ok(build)
+}
+
 /// One checked filesystem source run with the capability policy from that check.
 /// Unlike Build, this packet cannot be created from an already checked program
 /// or have its program/policy replaced by the caller. It is not a typed-task
@@ -168,6 +196,31 @@ pub fn build_fresh_cli_run_source(
     let (source, deadline) = check_fresh_cli_source(&project, profile, true)
         .map_err(FreshCliRunBuildError::Checked)?;
     Ok(FreshCliRunSource { source, deadline })
+}
+
+/// Build only the exact declared member's checked local source closure for the
+/// stock, non-watch dispatcher. This never grants typed or deadline execution.
+#[doc(hidden)]
+pub fn build_fresh_cli_run_workspace_member(
+    path: &Path, member: &str, profile: Option<&str>,
+) -> Result<FreshCliRunSource, FreshCliRunBuildError> {
+    // The selected-entry checker owns membership, local dependency edges,
+    // profile, permissions, and the last resample of the consumed readset.
+    let build = check_workspace_member(path, member, profile)
+        .map_err(FreshCliRunBuildError::Checked)?;
+    if build.program.uses_typed_tasks() {
+        return Err(FreshCliRunBuildError::Checked(vec![Diagnostic::error_code(
+            None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+            "workspace member runs require ordinary checked source",
+        )]));
+    }
+    Ok(FreshCliRunSource {
+        source: FreshCliSource {
+            program: build.program,
+            allowed_modules: build.allowed_modules,
+        },
+        deadline: false,
+    })
 }
 
 fn check_fresh_cli_source(
@@ -303,6 +356,42 @@ pub(crate) fn check_loaded(
     loaded: loader::LoadedProject,
 ) -> Result<Build, Vec<Diagnostic>> {
     check_loaded_with_executor(project, profile, loaded, checker::ExecutorProfile::Ordinary)
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+fn check_prepared_offline_input(
+    prepared: &loader::PreparedOfflineLeaf<'_, '_>,
+) -> Result<Build, Vec<Diagnostic>> {
+    let loaded = prepared.load()?;
+    loader::require_plain_ast(&loaded)?;
+    let build = check_loaded(prepared.project(), prepared.profile(), loaded)?;
+    loader::require_plain_program(&build.program)?;
+    prepared.require_current(&build.program, build.allowed_modules.as_ref())?;
+    Ok(build)
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn check_prepared_offline_leaf(
+    prepared: &loader::PreparedOfflineLeaf<'_, '_>,
+) -> Result<(), Vec<Diagnostic>> {
+    check_prepared_offline_input(prepared).map(drop)
+}
+
+// Private ordinary VM only. This route cannot produce a stock typed-task,
+// archive, AOT, hook, cached-build, or watch execution certificate.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn run_prepared_offline_leaf(
+    prepared: loader::PreparedOfflineLeaf<'_, '_>,
+) -> Result<i32, crate::interp::FreshCliFailure> {
+    let build = check_prepared_offline_input(&prepared).map_err(crate::interp::FreshCliFailure::Load)?;
+    // This is a plain VM only. A FreshCliSource could select a specialized
+    // task executor even without a stock CLI role; never mint one here.
+    let mut vm = crate::Vm::new(crate::StdHost::with_args(Vec::new()));
+    vm.set_allowed_modules(build.allowed_modules.as_ref());
+    let result = vm.load(build.program, false).map_err(crate::interp::FreshCliFailure::Load)
+        .and_then(|()| vm.run().map_err(crate::interp::FreshCliFailure::Run));
+    drop(prepared); // The exact input and shared module handles span load and run.
+    result
 }
 
 fn check_loaded_with_executor(

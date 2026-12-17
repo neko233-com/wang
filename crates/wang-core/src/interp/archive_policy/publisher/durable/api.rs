@@ -28,6 +28,31 @@ pub struct DeploymentBinding([u8; 32]);
 
 impl DeploymentBinding {
     pub fn digest(&self) -> [u8; 32] { self.0 }
+
+    /// Compute the nonsecret lookup identity of the capability-free finite
+    /// signed App. This does not provision or authenticate a deployment.
+    pub fn for_finite_signed_app(
+        profile: [u8; 32], publisher: &PublisherPolicy<'_>,
+    ) -> Result<Self, Error> {
+        if !publisher.activation_is_app() { return Err(Error::InvalidConfig); }
+        deployment_digest(profile, publisher.activation_scope(), BindingTransport::Signed, &BTreeSet::new())
+    }
+
+    /// The corresponding encrypted App lookup identity. No root key is
+    /// needed: only the externally provisioned recipient, epoch and
+    /// nonsecret credential identifier participate in the deployment ID.
+    pub fn for_finite_encrypted_app(
+        profile: [u8; 32], publisher: &PublisherPolicy<'_>, recipient: [u8; 16], epoch: u32,
+        credential_id: [u8; 32],
+    ) -> Result<Self, Error> {
+        if !publisher.activation_is_app() || recipient == [0; 16] || epoch == 0
+            || credential_id == [0; 32]
+        {
+            return Err(Error::InvalidConfig);
+        }
+        deployment_digest(profile, publisher.activation_scope(),
+            BindingTransport::Encrypted { recipient, epoch, credential_id }, &BTreeSet::new())
+    }
 }
 
 /// Fixed-width opaque storage carrier, not an authenticated assertion.
@@ -104,17 +129,21 @@ pub struct ReleaseStamp {
     pub inner_sha256: [u8; 32],
 }
 
-struct ProviderFence<'p>(Box<dyn ActivationOwner + 'p>);
+struct ProviderFence<'p> {
+    owner: Box<dyn ActivationOwner + 'p>,
+    wire_cap: Option<usize>,
+}
 struct ProviderLease<'t> {
     inner: Box<dyn ActivationTransaction + 't>,
     initial: Option<AuthoritativeSlot>,
+    wire_cap: Option<usize>,
 }
 
 impl OwnerFence for ProviderFence<'_> {
     type Transaction<'t> = ProviderLease<'t> where Self: 't;
     fn begin(&mut self) -> Result<Self::Transaction<'_>, Unavailable> {
-        let inner = self.0.transaction().map_err(|_| Unavailable)?;
-        Ok(ProviderLease { inner, initial: None })
+        let inner = self.owner.transaction().map_err(|_| Unavailable)?;
+        Ok(ProviderLease { inner, initial: None, wire_cap: self.wire_cap })
     }
 }
 
@@ -165,6 +194,7 @@ impl Write for Bounded {
 impl Lease for ProviderLease<'_> {
     fn slot(&mut self) -> Result<store::Slot, Unavailable> { self.observed().map(|slot| internal_slot(&slot)) }
     fn wire(&mut self, digest: &[u8; 32], max: usize) -> Result<Vec<u8>, Unavailable> {
+        let max = self.wire_cap.map_or(max, |fixed| fixed.min(max));
         let mut sink = Bounded { contents: Vec::new(), max, rejected: false };
         self.inner.read_wire(digest, max, &mut sink).map_err(|_| Unavailable)?;
         if sink.rejected { Err(Unavailable) } else { Ok(sink.contents) }
@@ -180,40 +210,58 @@ impl Lease for ProviderLease<'_> {
     }
 }
 
+enum BindingTransport {
+    Signed,
+    Encrypted { recipient: [u8; 16], epoch: u32, credential_id: [u8; 32] },
+}
+
+fn deployment_digest(
+    profile: [u8; 32], scope: [u8; 32], transport: BindingTransport,
+    capabilities: &BTreeSet<String>,
+) -> Result<DeploymentBinding, Error> {
+    if capabilities.len() > 256 || capabilities.iter().any(|cap| cap.len() > 255) {
+        return Err(Error::InvalidConfig);
+    }
+    let mut identity = Sha256::new();
+    identity.update(b"WANG.activation.sdk.deployment\0\x01");
+    identity.update(profile);
+    match transport {
+        BindingTransport::Signed => {
+            identity.update([0]);
+            identity.update(scope);
+        }
+        BindingTransport::Encrypted { recipient, epoch, credential_id } => {
+            identity.update([1]);
+            identity.update(scope);
+            identity.update(recipient);
+            identity.update(epoch.to_le_bytes());
+            identity.update(credential_id);
+        }
+    }
+    identity.update((capabilities.len() as u16).to_le_bytes());
+    for capability in capabilities {
+        identity.update([capability.len() as u8]);
+        identity.update(capability.as_bytes());
+    }
+    Ok(DeploymentBinding(identity.finalize().into()))
+}
+
 impl Config<'_> {
     /// Nonsecret identity for out-of-band provisioning. Computing a binding
     /// does not provision a deployment or authenticate a provider.
     pub fn deployment_binding(&self) -> Result<DeploymentBinding, Error> {
-        if self.max_capabilities.len() > 256 || self.max_capabilities.iter().any(|cap| cap.len() > 255) {
-            return Err(Error::InvalidConfig);
-        }
-        let mut identity = Sha256::new();
-        identity.update(b"WANG.activation.sdk.deployment\0\x01");
-        identity.update(self.profile);
-        match &self.verifier {
+        let (scope, transport) = match &self.verifier {
             Verifier::Signed(policy) => {
                 if !policy.activation_is_app() { return Err(Error::InvalidConfig); }
-                identity.update([0]);
-                identity.update(policy.activation_scope());
-
+                (policy.activation_scope(), BindingTransport::Signed)
             }
             Verifier::Encrypted { policy, credential_id } => {
                 if !policy.activation_is_app() { return Err(Error::InvalidConfig); }
-                identity.update([1]);
                 let (scope, recipient, epoch) = policy.activation_binding();
-                identity.update(scope);
-                identity.update(recipient);
-                identity.update(epoch.to_le_bytes());
-                identity.update(credential_id);
-
+                (scope, BindingTransport::Encrypted { recipient, epoch, credential_id: *credential_id })
             }
-        }
-        identity.update((self.max_capabilities.len() as u16).to_le_bytes());
-        for capability in &self.max_capabilities {
-            identity.update([capability.len() as u8]);
-            identity.update(capability.as_bytes());
-        }
-        Ok(DeploymentBinding(identity.finalize().into()))
+        };
+        deployment_digest(self.profile, scope, transport, &self.max_capabilities)
     }
 }
 
@@ -229,21 +277,9 @@ impl<'config, 'provider, H: Host> ProtectedApp<'config, 'provider, H> {
         host: H, config: Config<'config>, provider: &'provider mut impl TrustedActivationProvider,
         bootstrap: Option<&[u8]>,
     ) -> Result<Self, Error> {
-        let binding = config.deployment_binding()?;
-        let transport = match config.verifier {
-            Verifier::Signed(policy) => SnapshotTransport::Signed(policy),
-            Verifier::Encrypted { policy, .. } => SnapshotTransport::Encrypted(policy),
-        };
-        let mut fence = ProviderFence(provider.acquire(binding).map_err(|_| Error::Unavailable)?);
-        let protection = Protection { transport, host_capabilities: config.max_capabilities };
+        let (protection, mut fence) = acquire(config, provider, None)?;
         let mut transaction = fence.begin().map_err(|_| Error::Unavailable)?;
-        let trusted = match (transaction.observed().map_err(|_| Error::Unavailable)?, bootstrap) {
-            (AuthoritativeSlot::Fresh { bootstrap_wire_sha256 }, Some(wire)) =>
-                TrustedStart::Fresh { wire, expected_wire_sha256: bootstrap_wire_sha256 },
-            (AuthoritativeSlot::Enrolled(record), None) =>
-                TrustedStart::Enrolled { expected_record_sha256: Sha256::digest(record.bytes()).into() },
-            _ => return Err(Error::InvalidStart),
-        };
+        let trusted = trusted_start(&mut transaction, bootstrap)?;
         let (vm, active) = DurableIdle::<'config, H, ProviderFence<'provider>>::start_under(
             host, &protection, &mut transaction, trusted,
         ).map_err(failure)?;
@@ -263,6 +299,85 @@ impl<'config, 'provider, H: Host> ProtectedApp<'config, 'provider, H> {
             Applied::Reloaded => Activation::Reloaded,
             Applied::MetadataOnly => Activation::MetadataOnly,
         }).map_err(failure)
+    }
+}
+
+
+fn acquire<'config, 'provider>(
+    config: Config<'config>, provider: &'provider mut impl TrustedActivationProvider,
+    wire_cap: Option<usize>,
+) -> Result<(Protection<'config>, ProviderFence<'provider>), Error> {
+    let binding = config.deployment_binding()?;
+    let transport = match config.verifier {
+        Verifier::Signed(policy) => SnapshotTransport::Signed(policy),
+        Verifier::Encrypted { policy, .. } => SnapshotTransport::Encrypted(policy),
+    };
+    let owner = provider.acquire(binding).map_err(|_| Error::Unavailable)?;
+    let protection = Protection { transport, host_capabilities: config.max_capabilities };
+    Ok((protection, ProviderFence { owner, wire_cap }))
+}
+
+fn trusted_start<'a>(transaction: &mut ProviderLease<'_>, bootstrap: Option<&'a [u8]>)
+    -> Result<TrustedStart<'a>, Error>
+{
+    match (transaction.observed().map_err(|_| Error::Unavailable)?, bootstrap) {
+        (AuthoritativeSlot::Fresh { bootstrap_wire_sha256 }, Some(wire)) =>
+            Ok(TrustedStart::Fresh { wire, expected_wire_sha256: bootstrap_wire_sha256 }),
+        (AuthoritativeSlot::Enrolled(record), None) =>
+            Ok(TrustedStart::Enrolled { expected_record_sha256: Sha256::digest(record.bytes()).into() }),
+        _ => Err(Error::InvalidStart),
+    }
+}
+
+/// Ingress and pinned immutable store-read cap for the finite entry pilot.
+pub const FINITE_WIRE_LIMIT: usize = finite::MAX_WIRE;
+pub const FINITE_RECORD_BYTES: usize = crate::wanglib::publisher::activation_record::RECORD_BYTES;
+
+/// Opt-in finite App execution for trusted hosts. No VM/host exposure,
+/// workers, callbacks from Wang, durable execution counter, or retained
+/// runtime state across owners. An enrolled open starts a fresh VM of the
+/// exact installed image from the provider; it does not restore its state.
+pub struct FiniteProtectedSession<'config, 'provider>(
+    finite::FiniteApp<'config, ProviderFence<'provider>>,
+);
+
+impl<'config, 'provider> FiniteProtectedSession<'config, 'provider> {
+    pub fn open(
+        config: Config<'config>, provider: &'provider mut impl TrustedActivationProvider,
+        bootstrap: Option<&[u8]>,
+    ) -> Result<Self, Error> {
+        if !config.max_capabilities.is_empty() { return Err(Error::InvalidConfig); }
+        if bootstrap.is_some_and(|wire| wire.is_empty() || wire.len() > FINITE_WIRE_LIMIT) {
+            return Err(Error::InvalidStart);
+        }
+        let (protection, mut fence) = acquire(config, provider, Some(FINITE_WIRE_LIMIT))?;
+        let mut transaction = fence.begin().map_err(|_| Error::Unavailable)?;
+        let trusted = trusted_start(&mut transaction, bootstrap)?;
+        let parts = finite::FiniteApp::<'config, ProviderFence<'provider>>::prepare_start(
+            &protection, &mut transaction, trusted,
+        ).map_err(failure)?;
+        drop(transaction);
+        finite::FiniteApp::from_started(protection, fence, parts).map(Self).map_err(failure)
+    }
+
+    pub fn committed_stamp(&self) -> Result<ReleaseStamp, Error> {
+        let binding = self.0.binding().map_err(|_| Error::Quarantined)?;
+        Ok(ReleaseStamp { sequence: binding.sequence(), inner_sha256: binding.inner() })
+    }
+
+    pub fn activate_idle(&mut self, wire: &[u8]) -> Result<Activation, Error> {
+        let result = self.0.activate(wire);
+        if self.0.quarantined() { return Err(Error::Quarantined); }
+        result.map(|applied| match applied {
+            Applied::Reloaded => Activation::Reloaded,
+            Applied::MetadataOnly => Activation::MetadataOnly,
+        }).map_err(failure)
+    }
+
+    pub fn run_committed(&mut self) -> Result<i32, Error> {
+        let result = self.0.run_committed();
+        if self.0.quarantined() { return Err(Error::Quarantined); }
+        result.map_err(failure)
     }
 }
 

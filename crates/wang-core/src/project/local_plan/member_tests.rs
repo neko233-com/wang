@@ -1,6 +1,7 @@
 //! Only for explicit, locally owned and quiescent workspaces. No hooks or acquisition.
 use super::{canonical_dir, ordinary_metadata, plan_observed, read_manifest, relative_id, Issue, PROJECT_FILE};
 use super::affected::input_path;
+use crate::driver::Build;
 use crate::manifest::{Manifest, Project};
 use crate::project::LocalWorkspaceRoot;
 use crate::testing::{self, SelectedTestFile};
@@ -13,16 +14,36 @@ const OWNER: &str = "E_WORKSPACE_TEST_OWNER: expected an exact declared local te
 const LIMIT: &str = "E_WORKSPACE_TEST_LIMIT: selected member exceeds the bounded test inventory";
 const STALE: &str = "E_WORKSPACE_TEST_STALE: workspace declaration or member manifest changed during preparation";
 
+const CHECK_DECLARATION: &str = "E_WORKSPACE_CHECK_DECLARATION: expected a bounded explicit local workspace without lifecycle hooks";
+const CHECK_OWNER: &str = "E_WORKSPACE_CHECK_OWNER: expected an exact declared local source owner with no nested boundary";
+const CHECK_STALE: &str = "E_WORKSPACE_CHECK_STALE: workspace declaration or member manifest changed during preparation";
+const CHECK_SOURCE_STALE: &str = "E_WORKSPACE_CHECK_STALE: consumed source changed during preparation";
+const CHECK_ALIAS: &str = "E_WORKSPACE_CHECK_ALIAS: declared local dependency key matches a built-in package";
+const TEST_SOURCE_STALE: &str = "E_WORKSPACE_TEST_STALE: selected files or checked source changed during preparation";
+
 pub(crate) struct ExplicitMembers {
     pub(crate) root: LocalWorkspaceRoot,
     configs: BTreeMap<PathBuf, String>,
     pub(crate) manifests: BTreeMap<PathBuf, Manifest>,
     pub(crate) edges: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
     selected: PathBuf,
+    checking_entry: bool,
 }
 
 impl ExplicitMembers {
     pub(crate) fn open(path: &Path, id: &str, profile: Option<&str>) -> Result<Self, String> {
+        Self::open_admitted(path, id, profile, false)
+    }
+
+    pub(crate) fn open_for_check(path: &Path, id: &str) -> Result<Self, String> {
+        // The bounded plan reserves graph authority only. Ordinary checking
+        // validates the requested profile of the selected application, not
+        // the names of profiles in unrelated workspace manifests.
+        Self::open_admitted(path, id, None, true)
+    }
+
+    fn open_admitted(path: &Path, id: &str, profile: Option<&str>, checking_entry: bool) -> Result<Self, String> {
+        let owner = if checking_entry { CHECK_OWNER } else { OWNER };
         let mut configs = BTreeMap::new();
         let mut manifests = BTreeMap::new();
         let (root, plan, has_hooks) = plan_observed(path, profile, |file, text, manifest| {
@@ -31,26 +52,46 @@ impl ExplicitMembers {
                 manifests.insert(file.parent().expect("direct member manifest").to_owned(), manifest.clone());
             }
         }).map_err(|issue: Issue| format!("{}: {}", issue.code, issue.message))?;
-        if has_hooks { return Err(DECLARATION.into()); }
+        if has_hooks {
+            return Err((if checking_entry { CHECK_DECLARATION } else { DECLARATION }).into());
+        }
         let mut labels = BTreeMap::new();
         let mut folded = BTreeSet::new();
         for member in &plan.members {
             if (member.path != "." && (!input_path(&member.path) ||
                 member.path.split('/').any(testing::skipped_dir)))
                 || !folded.insert(member.path.to_ascii_lowercase())
-            { return Err(OWNER.into()); }
-            let directory = canonical_dir(&root, &root.path().join(&member.path)).ok_or(OWNER)?;
+            { return Err(owner.into()); }
+            let directory = canonical_dir(&root, &root.path().join(&member.path)).ok_or(owner)?;
             if relative_id(&root, &directory).as_deref() != Some(member.path.as_str())
-                || !manifests.contains_key(&directory) { return Err(OWNER.into()); }
+                || !manifests.contains_key(&directory) { return Err(owner.into()); }
             labels.insert(member.path.as_str(), directory);
         }
-        let selected = labels.get(id).ok_or("E_WORKSPACE_TEST_MEMBER: unknown canonical workspace member ID")?.clone();
-        let edges = plan.members.iter().map(|member| (
+        let selected = labels.get(id).ok_or(if checking_entry {
+            "E_WORKSPACE_CHECK_MEMBER: unknown canonical workspace member ID"
+        } else {
+            "E_WORKSPACE_TEST_MEMBER: unknown canonical workspace member ID"
+        })?.clone();
+        let edges: BTreeMap<PathBuf, BTreeMap<String, PathBuf>> = plan.members.iter().map(|member| (
             labels[member.path.as_str()].clone(),
             member.dependencies.iter().map(|(alias, target)|
                 (alias.clone(), labels[target.as_str()].clone())).collect(),
         )).collect();
-        let admitted = Self { root, configs, manifests, edges, selected };
+        if checking_entry {
+            // The ordinary loader looks up stock built-in packages before
+            // following an edge. A local key in the selected graph may not
+            // nominate both. No source or ambient package lookup occurs here.
+            let mut pending = vec![selected.as_path()];
+            let mut seen = BTreeSet::new();
+            while let Some(member) = pending.pop() {
+                if !seen.insert(member) { continue; }
+                for (alias, target) in edges.get(member).ok_or(CHECK_OWNER)? {
+                    if crate::builtin_packages::lookup(alias).is_some() { return Err(CHECK_ALIAS.into()); }
+                    pending.push(target.as_path());
+                }
+            }
+        }
+        let admitted = Self { root, configs, manifests, edges, selected, checking_entry };
         admitted.require_current_config()?;
         Ok(admitted)
     }
@@ -64,35 +105,65 @@ impl ExplicitMembers {
         }
     }
 
+    pub(crate) fn is_entry_check(&self) -> bool { self.checking_entry }
+
+    pub(crate) fn owner_error(&self) -> &'static str {
+        if self.checking_entry { CHECK_OWNER } else { OWNER }
+    }
+
+    pub(crate) fn read_limit_error(&self) -> &'static str {
+        if self.checking_entry {
+            "E_WORKSPACE_CHECK_LIMIT: cannot read bounded UTF-8 member source"
+        } else {
+            "E_WORKSPACE_TEST_LIMIT: cannot read bounded UTF-8 test source"
+        }
+    }
+
+    pub(crate) fn entry_project(&self) -> Result<Project, &'static str> {
+        let entry = self.declared_entry(&self.selected, &self.manifests[&self.selected])?;
+        Ok(self.project(&entry))
+    }
+
+    pub(crate) fn declared_entry(&self, root: &Path, manifest: &Manifest) -> Result<PathBuf, &'static str> {
+        if self.checking_entry && (!input_path(&manifest.package.entry)
+            || !manifest.package.entry.ends_with(".wang"))
+        {
+            return Err(CHECK_OWNER);
+        }
+        Ok(manifest.entry_path(root))
+    }
+
     // Applies to file imports as well as the entry and declared local package
     // imports. A parent path must never silently acquire another package.
     pub(crate) fn validate_source(
         &self, owner: &Path, requested: &Path, canonical: &Path,
     ) -> Result<(), &'static str> {
+        let refused = self.owner_error();
         if requested != canonical
             || canonical.extension().is_none_or(|ext| ext != "wang")
             || relative_id(&self.root, canonical).is_none_or(|id| !input_path(&id))
             || self.root.admit_file(canonical).ok().as_deref() != Some(canonical)
-            || !ordinary_metadata(canonical).map_err(|_| OWNER)?.is_some_and(|meta| meta.is_file())
-        { return Err(OWNER); }
+            || !ordinary_metadata(canonical).map_err(|_| refused)?.is_some_and(|meta| meta.is_file())
+        { return Err(refused); }
         let deepest = canonical.ancestors().skip(1).find(|dir| self.manifests.contains_key(*dir));
-        if deepest != Some(owner) { return Err(OWNER); }
-        let relative = canonical.strip_prefix(owner).map_err(|_| OWNER)?;
+        if deepest != Some(owner) { return Err(refused); }
+        let relative = canonical.strip_prefix(owner).map_err(|_| refused)?;
         if relative.components().any(|part| part.as_os_str().to_str().is_none_or(testing::skipped_dir)) {
-            return Err(OWNER);
+            return Err(refused);
         }
-        self.validate_boundaries(canonical.parent().ok_or(OWNER)?)
+        self.validate_boundaries(canonical.parent().ok_or(refused)?)
     }
 
     fn validate_boundaries(&self, start: &Path) -> Result<(), &'static str> {
+        let refused = self.owner_error();
         for directory in start.ancestors() {
             // An independently declared member can be under another declared
             // member, but never under a different nested workspace marker.
             if directory == self.root.path() { break; }
-            if ordinary_metadata(&directory.join(PROJECT_FILE)).map_err(|_| OWNER)?.is_some()
+            if ordinary_metadata(&directory.join(PROJECT_FILE)).map_err(|_| refused)?.is_some()
                 || (!self.manifests.contains_key(directory)
-                    && ordinary_metadata(&directory.join("wang.toml")).map_err(|_| OWNER)?.is_some())
-            { return Err(OWNER); }
+                    && ordinary_metadata(&directory.join("wang.toml")).map_err(|_| refused)?.is_some())
+            { return Err(refused); }
         }
         Ok(())
     }
@@ -148,13 +219,28 @@ impl ExplicitMembers {
         Ok(())
     }
 
+    pub(crate) fn require_current_sources(&self, build: &Build) -> Result<(), String> {
+        let stale = if self.checking_entry { CHECK_SOURCE_STALE } else { TEST_SOURCE_STALE };
+        // Program module rows name the exact filesystem sources consumed by
+        // the checker. Embedded sources are not files and never reopened.
+        for module in &build.program.modules {
+            let path = &module.source.path;
+            if path.starts_with("<wang-stdlib>") { continue; }
+            self.validate_source(&module.package_root, path, path)?;
+            let current = crate::loader::read_refactor_text(path, module.source.text.len())
+                .map_err(|_| stale)?;
+            if current.as_bytes() != module.source.text.as_bytes() { return Err(stale.into()); }
+        }
+        Ok(())
+    }
+
     pub(crate) fn require_current_config(&self) -> Result<(), String> {
         for (path, expected) in &self.configs {
             if self.root.admit_file(path).ok().as_ref() != Some(path)
                 || path.canonicalize().ok().as_ref() != Some(path)
                 || read_manifest(&self.root, path).ok().as_ref() != Some(expected)
             {
-                return Err(STALE.into());
+                return Err((if self.checking_entry { CHECK_STALE } else { STALE }).into());
             }
         }
         Ok(())

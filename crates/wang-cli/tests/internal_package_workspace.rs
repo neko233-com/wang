@@ -317,3 +317,97 @@ fn stock_workspace_member_lists_and_runs_only_checked_entry_cases() {
     assert!(fs::read_dir(scratch.path("home")).unwrap().next().is_none());
     assert!(fs::read_dir(scratch.path("temp")).unwrap().next().is_none());
 }
+
+const MEMBER_CHECK_FILES: &[(&str, &str)] = &[
+    ("wang.project.toml", "[workspace]\nrecursive=false\nmembers=['apps/server','apps/broken','libs/shared','apps/client']\n"),
+    ("apps/client/wang.toml", "[package]\nname='client'\nentry='src/main.wang'\n[dependencies]\nshared={path='../../libs/shared'}\n[modules.profiles.client]\nallow=['shared']\n[modules.profiles.without_shared]\nallow=[]\n"),
+    ("apps/client/src/main.wang", "import shared;\nfn main() -> int32 { return shared.answer(); }\n"),
+    ("apps/server/wang.toml", "[package]\nname='server'\nentry='src/main.wang'\n[dependencies]\nshared={path='../../libs/shared'}\n[modules.profiles.server]\nallow=['shared']\n"),
+    ("apps/server/src/main.wang", "import shared;\nfn main() -> int32 { return shared.answer() + 1; }\n"),
+    ("libs/shared/wang.toml", "[package]\nname='shared'\nentry='src/lib.wang'\n"),
+    ("libs/shared/src/lib.wang", "import \"detail.wang\";\npub fn answer() -> int32 { return detail.value(); }\n"),
+    ("libs/shared/src/detail.wang", "pub fn value() -> int32 { return 42; }\n"),
+    ("apps/broken/wang.toml", "[package]\nname='broken'\nentry='src/main.wang'\n"),
+    ("apps/broken/src/main.wang", "fn deliberately_broken( {\n"),
+    ("apps/unlisted/wang.toml", "[package]\nname='unlisted'\nentry='src/main.wang'\n"),
+    ("apps/unlisted/src/main.wang", "fn main() {}\n"),
+];
+
+#[test]
+fn stock_check_workspace_member_uses_selected_entry_and_profile_without_reading_other_source() {
+    use serde_json::{json, Value};
+    let scratch = Scratch::from_files(MEMBER_CHECK_FILES);
+    let check_json = |tail: &str, exit| -> Value {
+        let run = scratch.cli(".", tail, exit);
+        assert!(run.stderr.is_empty(), "{:?}", run.stderr);
+        serde_json::from_slice(&run.stdout).unwrap()
+    };
+
+    // The unrelated single input cannot be opened by either positive check.
+    // Its manifest remains valid; direct selection below reaches its parser.
+    use std::os::windows::fs::OpenOptionsExt;
+    let unrelated = fs::OpenOptions::new().read(true).share_mode(0)
+        .open(scratch.path("apps/broken/src/main.wang")).unwrap();
+    // These profiles are deliberately not declared in the other members.
+    let client = check_json("check . --workspace-member=apps/client --profile=client --json", 0);
+    assert_eq!(client["format"], "wang-check/1");
+    assert_eq!(client["ok"], true);
+    assert_eq!(client["modules"], 3);
+    assert_eq!(client["functions"], 3);
+    assert_eq!(client["diagnostics"], json!([]));
+    // The manifest is structurally valid but its io edge is not an
+    // unambiguous local dependency for the client. The server is unrelated.
+    let client_manifest = scratch.path("apps/client/wang.toml");
+    let client_entry = scratch.path("apps/client/src/main.wang");
+    let saved_manifest = fs::read(&client_manifest).unwrap();
+    let saved_entry = fs::read(&client_entry).unwrap();
+    fs::write(&client_manifest, "[package]\nname='client'\nentry='src/main.wang'\n[dependencies]\nio={path='../../libs/shared'}\n[modules.profiles.client]\nallow=['io']\n").unwrap();
+    fs::write(&client_entry, "import io;\nfn main() -> int32 { return 0; }\n").unwrap();
+    let server = scratch.cli(".", "check . --workspace-member=apps/server --profile=server", 0);
+    assert!(server.stderr.is_empty());
+    assert_eq!(server.stdout, b"ok: 3 module(s), 3 function(s), 0 struct(s)\n");
+    let client_unreadable = fs::OpenOptions::new().read(true).share_mode(0).open(&client_entry).unwrap();
+    let collision = check_json("check . --workspace-member=apps/client --profile=client --json", 1);
+    assert_eq!(collision["diagnostics"][0]["code"], "E_WORKSPACE_CHECK_ALIAS");
+    drop(client_unreadable);
+    fs::write(&client_manifest, saved_manifest).unwrap();
+    fs::write(&client_entry, saved_entry).unwrap();
+    drop(unrelated);
+
+    let shared_entry = scratch.path("libs/shared/src/lib.wang");
+    let saved_shared = fs::read(&shared_entry).unwrap();
+    assert!(!scratch.path("libs/shared/src/missing").exists());
+    fs::write(&shared_entry, "import \"missing/../detail.wang\";\npub fn answer() -> int32 { return detail.value(); }\n").unwrap();
+    let parent = check_json("check . --workspace-member=apps/client --profile=client --json", 1);
+    assert_eq!(parent["diagnostics"][0]["code"], "E_WORKSPACE_CHECK_OWNER");
+    fs::write(&shared_entry, saved_shared).unwrap();
+
+    let broken = check_json("check . --workspace-member=apps/broken --json", 1);
+    assert_eq!(broken["ok"], false);
+    assert!(!broken["diagnostics"].as_array().unwrap().is_empty());
+    let denied = check_json("check . --workspace-member=apps/client --profile=without_shared --json", 1);
+    assert_eq!(denied["diagnostics"][0]["code"], "E_MODULE_DENIED");
+
+    let wrong_case = check_json("check . --workspace-member=apps/Client --json", 1);
+    assert_eq!(wrong_case["diagnostics"][0]["code"], "E_WORKSPACE_CHECK_MEMBER");
+    let unlisted = scratch.cli(".", "check . --workspace-member=apps/unlisted --error-format=json", 1);
+    assert!(unlisted.stdout.is_empty());
+    let unlisted_doc: Value = serde_json::from_slice(&unlisted.stderr).unwrap();
+    assert_eq!(unlisted_doc["code"], "E_WORKSPACE_CHECK_MEMBER");
+    let invalid = scratch.cli(".", "check . --workspace-member=apps/client --all", 2);
+    assert!(invalid.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("--workspace-member"));
+
+    // Selection excludes unrelated bodies, not the manifest graph needed
+    // to admit owners and edges. Damage only this fixture's declaration.
+    fs::write(scratch.path("apps/broken/wang.toml"), "[package").unwrap();
+    let bad_graph = check_json("check . --workspace-member=apps/client --profile=client --json", 1);
+    assert_eq!(bad_graph["diagnostics"][0]["code"], "E_WORKSPACE_PLAN_MANIFEST");
+
+    for path in ["wang.lock", "apps/client/wang.lock", "apps/server/wang.lock", "libs/shared/wang.lock", "build"] {
+        assert!(!scratch.path(path).exists(), "unexpected side effect: {path}");
+    }
+    for leaf in ["home", "temp"] {
+        assert!(fs::read_dir(scratch.path(leaf)).unwrap().next().is_none());
+    }
+}

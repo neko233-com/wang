@@ -118,6 +118,23 @@ skipped. The opt-in route does not run hooks, native builds or Git, and does not
 write project locks or caches itself. Existing directory and `--all` tests
 are unchanged.
 
+### 只检查一个声明成员的程序入口
+
+```sh
+wang check . --workspace-member=apps/client --profile client --json
+wang check . --workspace-member=apps/server --profile server
+```
+
+成员 ID 大小写和路径拼写必须与明确声明相同；`.` 只在声明为成员时选择工作区根。
+命令先验证现有显式本地工作区图（包括其他成员的清单、路径边以及无钩子条件），
+只接着读取所选成员在其清单中声明的包内相对入口，和它实际导入的源码闭包。
+本模式的相对源码导入不接受 `..`；所选声明依赖图的本地键不能与内置包同名。
+不走测试发现，不读取无关成员源码，不调用 Git 或钩子，也不读写锁文件或生成产物。
+命名 profile 按普通入口检查，仅要求所选工程声明该 profile，并对其实际导入执行权限检查。
+仍使用普通 `wang-check/1` 和现有诊断输出；支持 `--ownership`，但不与 `--all` 或
+编辑器 `--session` 合用。无需提供新根配置，不改变默认 `check`。这是有限本地检查，
+不是自动调度、源码监视器或运行时沙箱。
+
 ## 2. 构建生命周期钩子（Wang 脚本）`[implemented]`
 
 `wang.toml` 支持 `[build]` 段，声明在构建 / 测试 / 打包前后由**解释器**执行的 Wang 脚本：
