@@ -3,25 +3,26 @@
 //! No archive consumer, filesystem search, activation or trust is minted here.
 
 use super::{
-    account_policy::VerifiedAccountPolicyRead,
+    account_policy::{AccountPolicyLease, VerifiedAccountPolicyRead},
     offline_store::{prepare_offline_import, ImportOutcome, OfflineStoreRefusal, PreparedOfflineImport},
-    GitModuleRoute, GitReleaseClaims,
+    exact_git_object, GitModuleRoute, GitReleaseClaims, PortableHttpsOrigin,
 };
 use crate::{
-    manifest::store::{ModuleTreeManifest, StoreNamespace, MAX_BUNDLE_BYTES},
+    manifest::store::{ModuleTreeManifest, StoreNamespace, StoreRootConfig, MAX_BUNDLE_BYTES},
     project::LocalWorkspaceRoot,
 };
 use std::{
+    ffi::OsString,
     fs::File,
     io::{self, Read, Seek},
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{ffi::{OsStrExt, OsStringExt}, fs::OpenOptionsExt, io::AsRawHandle},
     path::{Component, Path, PathBuf, Prefix},
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetDriveTypeW, GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
     GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_TYPE_DISK,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_TYPE_DISK, VOLUME_NAME_GUID,
 };
 
 const MAX_PATH_UNITS: usize = 240;
@@ -89,6 +90,19 @@ fn fixed_ntfs(root: &Held) -> io::Result<()> {
         std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(),
         std::ptr::null_mut(), fs.as_mut_ptr(), fs.len() as u32) };
     if ok == 0 || fs[..5] != [78, 84, 70, 83, 0] { return Err(refused()); }
+    let mut name = [0u16; 64];
+    // SAFETY: live root handle and fixed writable buffer. A SUBST drive
+    // returns a physical suffix, not the GUID root, and is refused.
+    let n = unsafe { GetFinalPathNameByHandleW(root.file.as_raw_handle(),
+        name.as_mut_ptr(), name.len() as u32, VOLUME_NAME_GUID) } as usize;
+    if n == 0 || n >= name.len() { return Err(refused()); }
+    let physical = PathBuf::from(OsString::from_wide(&name[..n]));
+    let mut parts = physical.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else { return Err(refused()); };
+    if !matches!(prefix.kind(), Prefix::Verbatim(volume)
+        if volume.to_str().is_some_and(|v| v.starts_with("Volume{") && v.ends_with('}')))
+        || parts.next() != Some(Component::RootDir) || parts.next().is_some()
+    { return Err(refused()); }
     Ok(())
 }
 
@@ -101,29 +115,54 @@ fn leaf_name(name: &str) -> bool {
             .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_digit())
 }
 
-pub(crate) struct HeldBundleInput {
-    directories: Vec<Held>,
-    held: Held,
-    manifest: ModuleTreeManifest,
-    length: u64,
-}
 
-impl HeldBundleInput {
-    /// The caller explicitly supplies its admitted non-store input directory
-    /// and single leaf name. This constructor does not pick or approve either
-    /// the account authority or the separate provisioned destination store.
-    pub(crate) fn open(parent: &LocalWorkspaceRoot, leaf: &str) -> io::Result<Self> {
-        let boundary = parent.path();
-        let mut parts = boundary.components();
-        let Some(Component::Prefix(prefix)) = parts.next() else { return Err(refused()); };
-        let Prefix::VerbatimDisk(drive) = prefix.kind() else { return Err(refused()); };
-        if parts.next() != Some(Component::RootDir) || !parts.all(|part| matches!(part, Component::Normal(_)))
-            || !leaf_name(leaf)
+fn explicit_path(request: &Path) -> io::Result<PathBuf> {
+    let raw = request.to_str().ok_or_else(refused)?;
+    if raw.encode_utf16().take(MAX_PATH_UNITS + 1).count() > MAX_PATH_UNITS { return Err(refused()); }
+    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let bytes = raw.as_bytes();
+    if bytes.len() < 5 || !bytes[0].is_ascii_alphabetic() || bytes[1..3] != [b':', b'\\'] {
+        return Err(refused());
+    }
+    // Validate the original components before Path can normalize "." or
+    // repeated separators, or Win32 can interpret a device/stream spelling.
+    let names = &raw[3..];
+    let mut count = 0;
+    for part in names.split('\\') {
+        count += 1;
+        let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+        if part.is_empty() || part.encode_utf16().count() > 96 || part.ends_with(['.', ' '])
+            || part.chars().any(|c| c.is_control() || matches!(c, '"' | '*' | '/' | ':' | '<' | '>' | '?' | '|'))
+            || matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+            || stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt")).is_some_and(|tail| {
+                matches!(tail, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            })
         {
             return Err(refused());
         }
-        let path = boundary.join(leaf);
-        if path.as_os_str().encode_wide().count() > MAX_PATH_UNITS { return Err(refused()); }
+    }
+    if !(2..=MAX_DIRS).contains(&count) || !names.rsplit('\\').next().is_some_and(leaf_name) {
+        return Err(refused());
+    }
+    let path = PathBuf::from(format!(r"\\?\{}:\{}", char::from(bytes[0].to_ascii_uppercase()), names));
+    if path.as_os_str().encode_wide().count() > MAX_PATH_UNITS { return Err(refused()); }
+    Ok(path)
+}
+
+struct HeldBundleFile {
+    directories: Vec<Held>,
+    held: Held,
+    length: u64,
+}
+
+impl HeldBundleFile {
+    // Establish physical custody before reading even the index. The
+    // normalized handle names must equal the explicit drive spelling.
+    fn open(request: &Path) -> io::Result<Self> {
+        let path = explicit_path(request)?;
+        let boundary = path.parent().ok_or_else(refused)?;
+        let Some(Component::Prefix(prefix)) = boundary.components().next() else { return Err(refused()); };
+        let Prefix::VerbatimDisk(drive) = prefix.kind() else { return Err(refused()); };
         let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
         // SAFETY: local drive root is a complete NUL-terminated UTF-16 buffer.
         if unsafe { GetDriveTypeW(root.as_ptr()) } != 3 { return Err(refused()); }
@@ -142,20 +181,16 @@ impl HeldBundleInput {
             }
             directories.push(held);
         }
-        let mut held = Held::open(path, false)?;
+        let held = Held::open(path, false)?;
         if held.id.volume != directories.first().ok_or_else(refused)?.id.volume { return Err(refused()); }
         let length = held.file.metadata()?.len();
         if length < 10 || length > MAX_BUNDLE_BYTES { return Err(refused()); }
-        // Unbuffered File reads exactly the typed header, never payload read-ahead.
-        let manifest = ModuleTreeManifest::read_header(&mut held.file)?;
-        let offset = manifest.canonical_bytes().len() as u64;
-        if held.file.stream_position()? != offset || offset.checked_add(manifest.payload_len()) != Some(length) {
-            return Err(refused());
-        }
-        let admitted = Self { directories, held, manifest, length };
-        admitted.check()?;
-        Ok(admitted)
+        let bundle = Self { directories, held, length };
+        bundle.check()?;
+        Ok(bundle)
     }
+
+    fn parent(&self) -> io::Result<&Held> { self.directories.last().ok_or_else(refused) }
 
     fn check(&self) -> io::Result<()> {
         for dir in &self.directories { dir.check()?; }
@@ -164,6 +199,25 @@ impl HeldBundleInput {
         Ok(())
     }
 
+    fn read_index(mut self) -> io::Result<HeldBundleInput> {
+        self.check()?;
+        // Unbuffered reads consume exactly the typed header, never payload.
+        let manifest = ModuleTreeManifest::read_header(&mut self.held.file)?;
+        let offset = manifest.canonical_bytes().len() as u64;
+        if self.held.file.stream_position()? != offset || offset.checked_add(manifest.payload_len()) != Some(self.length) {
+            return Err(refused());
+        }
+        self.check()?;
+        Ok(HeldBundleInput { source: self, manifest })
+    }
+}
+
+pub(crate) struct HeldBundleInput {
+    source: HeldBundleFile,
+    manifest: ModuleTreeManifest,
+}
+
+impl HeldBundleInput {
     pub(crate) fn prepare_import<'lease>(
         self, first: &VerifiedAccountPolicyRead<'lease>, route: GitModuleRoute, raw_tag: &str, commit: &str,
     ) -> Result<PreparedBundleImport<'lease>, OfflineStoreRefusal> {
@@ -175,16 +229,16 @@ impl HeldBundleInput {
     }
 
     pub(super) fn require_disjoint_store(&self, store: &StoreNamespace, expected: &ModuleTreeManifest) -> io::Result<()> {
-        self.check()?;
+        self.source.check()?;
         if self.manifest.canonical_bytes() != expected.canonical_bytes() { return Err(refused()); }
-        let parent = self.directories.last().ok_or_else(refused)?;
+        let parent = self.source.parent()?;
         store.require_disjoint_directory(&parent.file)?;
-        self.check()
+        self.source.check()
     }
 
     pub(super) fn into_payload(mut self) -> io::Result<HeldPayload> {
-        self.check()?;
-        if self.held.file.stream_position()? != self.manifest.canonical_bytes().len() as u64 {
+        self.source.check()?;
+        if self.source.held.file.stream_position()? != self.manifest.canonical_bytes().len() as u64 {
             return Err(refused());
         }
         let remaining = self.manifest.payload_len();
@@ -214,13 +268,73 @@ impl Read for HeldPayload {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if buffer.is_empty() { return Ok(0); }
         if self.remaining == 0 {
-            self.input.check()?;
+            self.input.source.check()?;
             // Read the actual EOF; a length-limited reader would hide a tail.
-            return self.input.held.file.read(&mut buffer[..1]);
+            return self.input.source.held.file.read(&mut buffer[..1]);
         }
         let cap = self.remaining.min(buffer.len() as u64) as usize;
-        let count = self.input.held.file.read(&mut buffer[..cap])?;
+        let count = self.input.source.held.file.read(&mut buffer[..cap])?;
         self.remaining -= count as u64;
         Ok(count)
+    }
+}
+
+/// Result of inert source-content import. Neither success is activation.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ModuleImportOutcome {
+    Reused { content_id: String },
+    VerifiedUnderLease { content_id: String },
+    Busy,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModuleImportError { Claims, Bundle, Approval, Store }
+
+/// Import one explicit local file under a preexisting exact account approval
+/// and provisioned private store. Caller spellings and index bytes are claims.
+/// No project, network, auto-approval, fallback, lock or activation is used.
+pub fn import_local_module(
+    bundle: &Path, origin: &str, subdir: &str, module: &str, version: &str, raw_tag: &str, commit: &str,
+) -> Result<ModuleImportOutcome, ModuleImportError> {
+    use ModuleImportError as Error;
+    let origin = PortableHttpsOrigin::parse(origin).map_err(|_| Error::Claims)?;
+    let route = GitModuleRoute::new(origin, subdir, module, version).map_err(|_| Error::Claims)?;
+    if raw_tag.len() != commit.len() || !exact_git_object(raw_tag) || !exact_git_object(commit) {
+        return Err(Error::Claims);
+    }
+    let policy = AccountPolicyLease::open_current_route(&route).map_err(|_| Error::Approval)?;
+    let first = policy.observe().map_err(|_| Error::Approval)?;
+    let held = HeldBundleFile::open(bundle).map_err(|_| Error::Bundle)?;
+    let folder = held.parent().map_err(|_| Error::Bundle)?;
+    first.require_separate_bundle_parent(&folder.file).map_err(|_| Error::Approval)?;
+    // The preexisting store issuer uses this exact physical directory only
+    // as an exclusion. No project discovery or synthetic project is involved.
+    let boundary = LocalWorkspaceRoot::open(&folder.path).map_err(|_| Error::Bundle)?;
+    if boundary.path() != folder.path.as_path() { return Err(Error::Bundle); }
+    folder.check().map_err(|_| Error::Bundle)?;
+    let config = StoreRootConfig::capture().map_err(|_| Error::Store)?;
+    let store = StoreNamespace::open_prepared_private(&config, &boundary).map_err(|_| Error::Store)?;
+    first.require_separate_store(&store).map_err(|_| Error::Approval)?;
+    store.require_disjoint_directory(&folder.file).map_err(|_| Error::Store)?;
+
+    let input = held.read_index().map_err(|_| Error::Bundle)?;
+    let prepared = input.prepare_import(&first, route, raw_tag, commit).map_err(import_error)?;
+    let current = policy.observe().map_err(|_| Error::Approval)?;
+    current.require_separate_bundle_parent(
+        &prepared.bundle.source.parent().map_err(|_| Error::Bundle)?.file,
+    ).map_err(|_| Error::Approval)?;
+    match prepared.verify_and_import(&current, &store).map_err(import_error)? {
+        ImportOutcome::Reused(value) => Ok(ModuleImportOutcome::Reused { content_id: value.content.to_string() }),
+        ImportOutcome::VerifiedUnderLease(value) =>
+            Ok(ModuleImportOutcome::VerifiedUnderLease { content_id: value.content.to_string() }),
+        ImportOutcome::Busy => Ok(ModuleImportOutcome::Busy),
+    }
+}
+
+fn import_error(error: OfflineStoreRefusal) -> ModuleImportError {
+    match error {
+        OfflineStoreRefusal::Approval(_) => ModuleImportError::Approval,
+        OfflineStoreRefusal::Content => ModuleImportError::Bundle,
+        _ => ModuleImportError::Store,
     }
 }

@@ -1,8 +1,16 @@
-use clap::Subcommand;
-use wang_core::manifest::{approve_module_from_attached_console, ModuleTrustError, ModuleTrustOutcome};
+use clap::{Args, Subcommand};
+use std::path::PathBuf;
+use wang_core::manifest::{
+    approve_module_from_attached_console, import_local_module, setup_module_policy_from_attached_console,
+    ModuleImportError, ModuleImportOutcome, ModuleSetupError, ModuleTrustError, ModuleTrustOutcome,
+};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// Create the absent private account policy directory from the attached Windows console.
+    Setup,
+    /// Verify and preseed one previously approved local offline bundle without enabling it.
+    Import(Import),
     /// Explicit account-local offline release trust.
     Trust {
         #[command(subcommand)]
@@ -18,6 +26,31 @@ pub(crate) enum Trust {
 
 pub(crate) fn run(command: Command) -> i32 {
     match command {
+        Command::Import(request) => import(request),
+        Command::Setup => match setup_module_policy_from_attached_console() {
+            Ok(()) => {
+                println!("Private account policy directory created. No release approved, imported or enabled.");
+                0
+            }
+            Err(error) => {
+                let message = match error {
+                    ModuleSetupError::Confirmation(ModuleTrustError::AttachedConsoleRequired) =>
+                        "An attached Windows console is required; redirected and detached input are refused.",
+                    ModuleSetupError::Confirmation(ModuleTrustError::Cancelled) => "Setup cancelled.",
+                    ModuleSetupError::Confirmation(_) => "Setup confirmation was refused.",
+                    ModuleSetupError::UnsupportedHost =>
+                        "This Windows host does not support safe automatic policy setup. An independently provisioned, verified policy can still be used.",
+                    ModuleSetupError::ExistingUnchanged =>
+                        "The fixed policy directory name already exists. Setup did not use or modify it.",
+                    ModuleSetupError::AccountPolicyRefused =>
+                        "The protected parent could not be verified or Windows refused setup.",
+                    ModuleSetupError::Unconfirmed =>
+                        "Policy setup could not be confirmed. No automatic retry or cleanup was attempted.",
+                };
+                eprintln!("[wang] {message}");
+                1
+            }
+        },
         Command::Trust { command: Trust::Approve } => match approve_module_from_attached_console() {
             Ok(ModuleTrustOutcome::Recorded) => {
                 println!("Exact release approved for this Windows account. Nothing imported or enabled.");
@@ -40,5 +73,56 @@ pub(crate) fn run(command: Command) -> i32 {
                 1
             }
         },
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct Import {
+    /// Absolute plain local WANGTR01 bundle filename.
+    bundle: PathBuf,
+    /// Exact canonical HTTPS release origin; no network is contacted.
+    #[arg(long)]
+    origin: String,
+    /// Exact portable package subdirectory; omitted means repository root.
+    #[arg(long, default_value = "")]
+    subdir: String,
+    #[arg(long)]
+    module: String,
+    #[arg(long)]
+    version: String,
+    /// Exact raw tag object (or commit for a lightweight tag).
+    #[arg(long)]
+    raw_tag: String,
+    /// Exact peeled commit.
+    #[arg(long)]
+    commit: String,
+}
+
+fn import(request: Import) -> i32 {
+    match import_local_module(&request.bundle, &request.origin, &request.subdir,
+        &request.module, &request.version, &request.raw_tag, &request.commit)
+    {
+        Ok(ModuleImportOutcome::Reused { content_id }) => {
+            println!("Reused verified module content {content_id}. Nothing enabled.");
+            0
+        }
+        Ok(ModuleImportOutcome::VerifiedUnderLease { content_id }) => {
+            println!("Verified module content {content_id} in the local store. Nothing enabled.");
+            0
+        }
+        Ok(ModuleImportOutcome::Busy) => {
+            eprintln!("[wang] Module store is busy for this content; no payload was read.");
+            1
+        }
+        Err(error) => {
+            let message = match error {
+                ModuleImportError::Claims => "The explicit release identity is invalid.",
+                ModuleImportError::Bundle => "The exact local module bundle could not be admitted.",
+                ModuleImportError::Approval => "The exact release has no matching verified account approval.",
+                ModuleImportError::Store => "The private store or exact content publication could not be verified.",
+            };
+            eprintln!("[wang] {message} Nothing enabled.");
+            1
+        }
     }
 }

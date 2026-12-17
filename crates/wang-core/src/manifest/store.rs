@@ -6,6 +6,8 @@ use std::{collections::BTreeMap, fmt, io::{self, Read, Write}};
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 mod windows;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use windows::bundle_export::SourceBundleFrame;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) use windows::{BeginTreePublish, HeldModuleTree, StoreNamespace, StoreRootConfig, TreePublishLease};
 
 const MAGIC: &[u8; 8] = b"WANGTR01";

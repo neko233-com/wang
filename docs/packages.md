@@ -146,7 +146,7 @@ wang build-bin apps/demo --profile offline --no-plugins -o native
 
 ### 3.1 结构
 
-`wang get` 递归解析全部依赖（含传递依赖）。只有实际使用 Git 的依赖图才在包根写出 `wang.lock`（TOML）；纯 path 图不创建、改写或删除根锁：
+`wang get` 递归解析全部依赖（含传递依赖）。只有实际使用 Git 的依赖图才在包根写出 `wang.lock`（TOML）；纯 path 图不创建、改写或删除根锁。普通根 Git 工程新写 v2，显式已安装子包图写 v3。以下 v1 示例仅用于识别旧锁：
 
 ```toml
 version = 1
@@ -164,7 +164,7 @@ tag = "main" # version 1 的锁把分支名也写入 tag
 commit = "..."
 ```
 
-- `version`：锁文件格式版本，当前为 `1`。
+- `version`：示例中的旧格式版本。现行锁应由 `wang get` 生成；v1 的可读范围与迁移见 §5。
 - 每条记录：`name`、可选 `git`、可选 `tag`（branch 依赖记在 `tag` 字段位置）、可选 `commit`。
 - `commit` 通过在缓存副本执行 `git rev-parse --verify HEAD^{commit}` 核对，作为本次解析的固定锚点。
 
@@ -197,12 +197,12 @@ commit = "..."
 ### 4.1 位置
 
 - 环境变量 `WANG_HOME` 优先；未设置时取 `%USERPROFILE%\.wang`（Unix 回退 `$HOME/.wang`）。
-- git 依赖落在 `<WANG_HOME>/pkg/<仓库标识>-<tag|branch|head>`。
+- 旧式根依赖使用 `<WANG_HOME>/pkg/<仓库标识>-<tag|branch|head>`；命名引用的受检缓存使用 `selector-v2-<digest>`。显式子包按 §1.4 选择仓库内路径与完整提交，不回退到仓库根。
 - 仓库标识由 URL 去掉 `https://` / `http://` / `ssh://` 与尾部 `.git`，再把 `/ : \ @` 替换为 `-`；无 tag/branch 时后缀为 `-head`。
 
 ### 4.2 克隆行为
 
-- 解析依赖时执行浅克隆：`git clone --depth 1`，带 tag/branch 时追加 `--branch <ref>`。
+- 旧根包获取流程可能执行浅克隆：`git clone --depth 1`，旧命名缓存带 tag/branch 时追加 `--branch <ref>`。浅克隆限制历史深度，不限制下载或磁盘用量；显式子包首装见 §1.4。
 - 普通解析优先复用已有 `.git` 缓存；缺少指定提交时可能需要获取。显式 `--update` 总是要求来源可读。
 - `path` 依赖不进缓存，直接 canonicalize 本地路径。
 

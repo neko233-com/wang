@@ -165,6 +165,31 @@ pub fn approve_module_from_attached_console() -> Result<ModuleTrustOutcome, Modu
     }
 }
 
+/// A separate attached-console consent to create one fixed account policy
+/// directory. It grants no approval, import or project action.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+struct ConfirmedPolicySetup {
+    operator_sid: Vec<u8>,
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModuleSetupError {
+    Confirmation(ModuleTrustError),
+    UnsupportedHost,
+    ExistingUnchanged,
+    AccountPolicyRefused,
+    Unconfirmed,
+}
+
+/// Create only the absent fixed account-policy root, after a distinct
+/// attached-console confirmation. An existing root is never adopted.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub fn setup_module_policy_from_attached_console() -> Result<(), ModuleSetupError> {
+    let approval = windows::confirm_setup_from_attached_console().map_err(ModuleSetupError::Confirmation)?;
+    windows::provision_confirmed_policy(approval)
+}
+
 /// A bounded snapshot from the held account-policy session. Neither this
 /// value nor its lease has a raw production constructor. Keeping the read
 /// private also prevents interpreting arbitrary parsed rows as a capability.
@@ -196,6 +221,13 @@ impl<'lease> VerifiedAccountPolicyRead<'lease> {
     ) -> Result<(), Refusal> {
         if !self.usable() { return Err(Refusal::Approval); }
         self.lease.held.require_separate_directory(|file| tree.require_disjoint_directory(file))
+    }
+
+
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn require_separate_bundle_parent(&self, parent: &std::fs::File) -> Result<(), Refusal> {
+        if !self.usable() { return Err(Refusal::Approval); }
+        self.lease.held.require_separate_bundle_parent(parent)
     }
 
     pub(crate) fn check_claims(

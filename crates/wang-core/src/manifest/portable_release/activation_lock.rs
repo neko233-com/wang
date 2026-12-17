@@ -1,6 +1,6 @@
 //! Private project lock for one explicitly selected offline module.
 //! The wire is a selection, not proof of provenance, installed custody,
-//! project permission or a command to activate. No caller uses it yet.
+//! project permission or a command to activate. Read-only locked checks use it.
 
 use super::{ApprovedGitRelease, ProjectBindingPlan};
 use crate::manifest::store::HeldModuleTree;
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 // Distinct from the legacy versions and private V4 Git solving lock.
 // The future caller must not downgrade an unknown lock to no lock.
 const VERSION: u32 = 5;
-const MAX_LOCK_BYTES: usize = 4 * 1024;
+pub(crate) const MAX_LOCK_BYTES: usize = 4 * 1024;
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ActivationLockRefusal {

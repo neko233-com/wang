@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 pub(crate) mod portable_release;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub use portable_release::account_policy::{
-    approve_module_from_attached_console, ModuleTrustError, ModuleTrustOutcome,
+    approve_module_from_attached_console, setup_module_policy_from_attached_console,
+    ModuleSetupError, ModuleTrustError, ModuleTrustOutcome,
 };
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub use portable_release::offline_input::{import_local_module, ModuleImportError, ModuleImportOutcome};
 mod graph;
 pub(crate) use graph::{installed_application_root, installed_source_graph, SelectedPin, Selections};
 pub(crate) mod identity_lock;

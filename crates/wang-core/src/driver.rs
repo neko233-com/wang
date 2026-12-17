@@ -361,11 +361,13 @@ pub(crate) fn check_loaded(
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 fn check_prepared_offline_input(
     prepared: &loader::PreparedOfflineLeaf<'_, '_>,
+    before_final: impl FnOnce() -> Result<(), Vec<Diagnostic>>,
 ) -> Result<Build, Vec<Diagnostic>> {
     let loaded = prepared.load()?;
     loader::require_plain_ast(&loaded)?;
     let build = check_loaded(prepared.project(), prepared.profile(), loaded)?;
     loader::require_plain_program(&build.program)?;
+    before_final()?;
     prepared.require_current(&build.program, build.allowed_modules.as_ref())?;
     Ok(build)
 }
@@ -374,7 +376,17 @@ fn check_prepared_offline_input(
 pub(crate) fn check_prepared_offline_leaf(
     prepared: &loader::PreparedOfflineLeaf<'_, '_>,
 ) -> Result<(), Vec<Diagnostic>> {
-    check_prepared_offline_input(prepared).map(drop)
+    check_prepared_offline_input(prepared, || Ok(())).map(drop)
+}
+
+/// Locked read-only checks resample the same verified ordinary Build after the
+/// exact account/custody re-observation, without returning a runnable input.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn check_prepared_offline_leaf_after(
+    prepared: &loader::PreparedOfflineLeaf<'_, '_>,
+    before_final: impl FnOnce() -> Result<(), Vec<Diagnostic>>,
+) -> Result<(), Vec<Diagnostic>> {
+    check_prepared_offline_input(prepared, before_final).map(drop)
 }
 
 // Private ordinary VM only. This route cannot produce a stock typed-task,
@@ -383,7 +395,7 @@ pub(crate) fn check_prepared_offline_leaf(
 pub(crate) fn run_prepared_offline_leaf(
     prepared: loader::PreparedOfflineLeaf<'_, '_>,
 ) -> Result<i32, crate::interp::FreshCliFailure> {
-    let build = check_prepared_offline_input(&prepared).map_err(crate::interp::FreshCliFailure::Load)?;
+    let build = check_prepared_offline_input(&prepared, || Ok(())).map_err(crate::interp::FreshCliFailure::Load)?;
     // This is a plain VM only. A FreshCliSource could select a specialized
     // task executor even without a stock CLI role; never mint one here.
     let mut vm = crate::Vm::new(crate::StdHost::with_args(Vec::new()));

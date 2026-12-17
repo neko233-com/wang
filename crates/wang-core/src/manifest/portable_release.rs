@@ -60,7 +60,7 @@ fn canonical_host_label(label: &str) -> bool {
         && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn stable_exact_version(text: &str) -> bool {
+pub(in crate::manifest) fn stable_exact_version(text: &str) -> bool {
     // First slice matches stable X.Y.Z tags only. This is not a version
     // range, precedence or resolver implementation.
     if text.len() > 62 {
@@ -73,7 +73,7 @@ fn stable_exact_version(text: &str) -> bool {
     })) && parts.next().is_none()
 }
 
-fn portable_name(name: &str, hyphen: bool) -> bool {
+pub(in crate::manifest) fn portable_name(name: &str, hyphen: bool) -> bool {
     name.len() <= 64 && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()
             || b == b'_' || (hyphen && b == b'-'))

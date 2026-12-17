@@ -31,7 +31,7 @@ use windows_sys::Win32::{
 type Result<T> = std::result::Result<T, Failure>;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-fn born_security(owner: &[u8]) -> Result<SecurityBlock> {
+pub(super) fn born_security(owner: &[u8], directory: bool) -> Result<SecurityBlock> {
     // TokenUser was read and bounded by the account reader. Only the
     // decimal spelling of its NT-authority SID may enter the fixed SDDL.
     if owner.len() < 12 || owner[0] != 1 || owner[1] > 15
@@ -42,7 +42,8 @@ fn born_security(owner: &[u8]) -> Result<SecurityBlock> {
         current.push('-');
         current.push_str(&u32::from_le_bytes(part.try_into().map_err(|_| Failure::Refused)?).to_string());
     }
-    let sddl = format!("O:{current}D:P(A;;FA;;;{current})(A;;FA;;;BA)(A;;FA;;;SY)");
+    let inherit = if directory { "OICI" } else { "" };
+    let sddl = format!("O:{current}D:P(A;{inherit};FA;;;{current})(A;{inherit};FA;;;BA)(A;{inherit};FA;;;SY)");
     let units: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
     let mut descriptor = SecurityBlock(null_mut());
     // SAFETY: a bounded NUL-terminated string and the one LocalAlloc
@@ -101,7 +102,7 @@ impl<'root> Stage<'root> {
     fn create(parent: &'root HeldPolicyRoot) -> Result<Self> {
         parent.recheck().map_err(|_| Failure::Refused)?;
         let root = parent.directory().map_err(|_| Failure::Refused)?;
-        let descriptor = born_security(&parent.owner)?;
+        let descriptor = born_security(&parent.owner, false)?;
         let security = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: descriptor.0,

@@ -3,7 +3,8 @@
 //! isolate a malicious process belonging to the same Windows account.
 use super::operator_sid;
 use super::super::{
-    ConfirmedOperatorApproval, GitModuleRoute, ModuleTrustError as Failure, PortableHttpsOrigin,
+    ConfirmedOperatorApproval, ConfirmedPolicySetup, GitModuleRoute, ModuleTrustError as Failure,
+    PortableHttpsOrigin,
 };
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -142,14 +143,14 @@ impl Console {
     }
 }
 
-fn challenge() -> Result<String> {
+fn challenge(action: &'static str) -> Result<String> {
     let mut bytes = [0u8; 6];
     // SAFETY: use only the system RNG and bounded output; this nonce keeps
     // queued/pasted inputs from being a prefilled final acknowledgement.
     if unsafe { BCryptGenRandom(null_mut(), bytes.as_mut_ptr(), bytes.len() as u32,
         BCRYPT_USE_SYSTEM_PREFERRED_RNG) } < 0
     { return Err(Failure::InputRefused); }
-    Ok(format!("approve {}", hex::encode(bytes)))
+    Ok(format!("{action} {}", hex::encode(bytes)))
 }
 
 pub(super) fn confirm() -> Result<ConfirmedOperatorApproval> {
@@ -173,7 +174,7 @@ pub(super) fn confirm() -> Result<ConfirmedOperatorApproval> {
     hex::decode_to_slice(&expected, &mut release_sha256).map_err(|_| Failure::InputRefused)?;
     if release_sha256 == [0; 32] { return Err(Failure::InputRefused); }
 
-    let ack = challenge()?;
+    let ack = challenge("approve")?;
     terminal.show(&format!("\r\nApprove only the following exact release:\r\n\
         origin: {}\r\nsubdirectory: {}\r\nmodule: {}\r\nversion: {}\r\ntranscript: {expected}\r\n",
         route.origin().as_str(), if route.subdir().is_empty() { "(repository root)" } else { route.subdir() },
@@ -185,4 +186,20 @@ pub(super) fn confirm() -> Result<ConfirmedOperatorApproval> {
         return Err(Failure::AttachedConsoleRequired);
     }
     Ok(ConfirmedOperatorApproval { route, release_sha256, operator_sid: actor })
+}
+
+pub(super) fn confirm_setup() -> Result<ConfirmedPolicySetup> {
+    let actor = operator_sid().map_err(|_| Failure::AttachedConsoleRequired)?;
+    let terminal = Console::open()?;
+    terminal.show("Create the fixed private release-approval directory for this Windows account.\r\n\
+        Setup creates only an absent account policy directory; an existing directory is not adopted or changed.\r\n\
+        No store, release approval, import or project is changed here. Type :cancel to stop.\r\n")?;
+    let ack = challenge("setup")?;
+    let entered = terminal.line(&format!("To create it, type \"{ack}\": "), ack.len())?;
+    if entered != ack { return Err(Failure::Cancelled); }
+    terminal.recheck()?;
+    if operator_sid().map_err(|_| Failure::AttachedConsoleRequired)? != actor {
+        return Err(Failure::AttachedConsoleRequired);
+    }
+    Ok(ConfirmedPolicySetup { operator_sid: actor })
 }

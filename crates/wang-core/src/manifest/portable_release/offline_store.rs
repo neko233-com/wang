@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     driver::check_prepared_offline_leaf,
-    loader::PreparedOfflineLeaf,
+    loader::{PreparedLockedOfflineLeaf, PreparedOfflineLeaf},
     manifest::store::{BeginTreePublish, ContentId, HeldModuleTree, ModuleTreeManifest, StoreNamespace},
     project::LocalWorkspaceRoot,
     source::Diagnostic,
@@ -104,4 +104,28 @@ pub(crate) fn check_explicit_offline_project(
     let prepared = PreparedOfflineLeaf::prepare(project, profile, binding, approved, tree)
         .map_err(OfflineStoreRefusal::Check)?;
     check_prepared_offline_leaf(&prepared).map_err(OfflineStoreRefusal::Check)
+}
+
+/// An explicitly selected project's existing typed lock is a consistency
+/// constraint, never permission. The account issuer and held tree remain
+/// independent. This path returns no checked executable and publishes nothing.
+pub(crate) fn check_locked_offline_project<'lease>(
+    pending: PendingAccountRelease<'lease>, current: &VerifiedAccountPolicyRead<'lease>,
+    reobserve: impl FnOnce() -> Result<VerifiedAccountPolicyRead<'lease>, Refusal>,
+    project: LocalWorkspaceRoot, profile: Option<&str>, snapshot: ProjectLockSnapshot,
+    request: ExplicitProjectEnable<'_>, tree: &HeldModuleTree<'_>,
+) -> Result<(), OfflineStoreRefusal> {
+    current.require_separate_tree(tree).map_err(OfflineStoreRefusal::Approval)?;
+    let approval = pending.recheck(current).map_err(OfflineStoreRefusal::Approval)?;
+    let plan = ProjectBindingPlan::prepare(snapshot, request, approval).map_err(OfflineStoreRefusal::Approval)?;
+    let locked = PreparedLockedOfflineLeaf::prepare(project, profile, plan, approval, tree)
+        .map_err(OfflineStoreRefusal::Check)?;
+    locked.check(|| {
+        let denied = |_: Refusal| vec![Diagnostic::error_code(None, crate::Span::default(),
+            "E_STORE_MODULE_APPROVAL", "locked module account approval was not freshly re-observed")];
+        let latest = reobserve().map_err(denied)?;
+        latest.require_separate_tree(tree).map_err(denied)?;
+        pending.recheck(&latest).map_err(denied)?;
+        Ok(())
+    }).map_err(OfflineStoreRefusal::Check)
 }

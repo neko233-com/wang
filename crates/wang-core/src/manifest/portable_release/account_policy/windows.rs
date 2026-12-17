@@ -182,7 +182,7 @@ impl Drop for SecurityBlock {
 }
 
 #[derive(Clone, Copy)]
-enum Role { Ancestor, PolicyDirectory, PolicySlot }
+enum Role { Ancestor, SetupParent, PolicyDirectory, PolicySlot }
 
 fn check_acl(file: &File, owner_sid: &[u8], role: Role) -> Result<()> {
     let mut descriptor = SecurityBlock(null_mut());
@@ -208,7 +208,7 @@ fn check_acl(file: &File, owner_sid: &[u8], role: Role) -> Result<()> {
     let data = unsafe { std::slice::from_raw_parts(descriptor.0.cast(), length) };
     let allowed = [owner_sid, ADMIN, SYSTEM];
     let found_owner = sid(data, owner.cast())?;
-    let strict = !matches!(role, Role::Ancestor);
+    let strict = matches!(role, Role::PolicyDirectory | Role::PolicySlot);
     if (strict && (found_owner != owner_sid || control & (SE_DACL_PROTECTED | 8) != SE_DACL_PROTECTED))
         || (!strict && !allowed.contains(&found_owner))
     { return Err(DENIED); }
@@ -248,7 +248,8 @@ fn check_acl(file: &File, owner_sid: &[u8], role: Role) -> Result<()> {
             // rights. Unknown effective grants may read/traverse or add a
             // distinct unused name, never change/delete this existing chain.
             const NON_CONTROLLING: u32 = 0xa01200af; // GR/GX, RC/sync, list/traverse/stat and add distinct leaves
-            if *kind == 0 && *flags & 8 == 0 && known.is_none() && mask & !NON_CONTROLLING != 0 {
+            let harmless = if matches!(role, Role::SetupParent) { NON_CONTROLLING & !6 } else { NON_CONTROLLING };
+            if *kind == 0 && *flags & 8 == 0 && known.is_none() && mask & !harmless != 0 {
                 return Err(DENIED);
             }
         }
@@ -301,16 +302,17 @@ fn slot_name(route: &GitModuleRoute) -> String {
     format!("{}.approval", hex::encode(hash.finalize()))
 }
 
-/// Protected existing per-account directory, verified independently of
-/// any selected release. Neither caller path nor store settings are inputs.
-struct HeldPolicyRoot {
+/// Existing default LocalAppData and its exact no-follow fixed NTFS
+/// ancestry. A setup proof requests stronger write-control at its leaf.
+struct HeldAccountParent {
     owner: Vec<u8>,
     ancestors: Vec<Held>,
 }
 
-impl HeldPolicyRoot {
-    fn open() -> Result<Self> {
+impl HeldAccountParent {
+    fn open(setup_owner: Option<&[u8]>) -> Result<Self> {
         let owner = operator_sid()?;
+        if setup_owner.is_some_and(|expected| expected != owner.as_slice()) { return Err(DENIED); }
         let known = fixed_known_folder()?;
         let mut path = PathBuf::from(OsString::from_wide(&[92, 92, 63, 92, known.drive, 58, 92]));
         let root = Held::open(path.clone(), Role::Ancestor, &owner)?;
@@ -319,9 +321,10 @@ impl HeldPolicyRoot {
         if root.real.components().count() != 2 { return Err(DENIED); }
         let volume = root.id.volume;
         let mut ancestors = vec![root];
-        for (name, role) in known.children.into_iter().map(|name| (name, Role::Ancestor))
-            .chain(std::iter::once((OsString::from(DIRECTORY), Role::PolicyDirectory)))
-        {
+        let count = known.children.len();
+        if count == 0 { return Err(DENIED); }
+        for (i, name) in known.children.into_iter().enumerate() {
+            let role = if setup_owner.is_some() && i + 1 == count { Role::SetupParent } else { Role::Ancestor };
             path.push(&name);
             let held = Held::open(path.clone(), role, &owner)?;
             let parent = ancestors.last().ok_or(DENIED)?;
@@ -335,11 +338,39 @@ impl HeldPolicyRoot {
 
     fn directory(&self) -> Result<&Held> { self.ancestors.last().ok_or(DENIED) }
 
-    fn recheck(&self) -> Result<()> {
-        if operator_sid()? != self.owner { return Err(DENIED); }
-        for dir in &self.ancestors { dir.recheck(&self.owner)?; }
-        Ok(())
+    fn recheck(&self) -> Result<()> { check_lineage(&self.owner, &self.ancestors) }
+}
+
+fn check_lineage(owner: &[u8], ancestors: &[Held]) -> Result<()> {
+    if operator_sid()?.as_slice() != owner { return Err(DENIED); }
+    for dir in ancestors { dir.recheck(owner)?; }
+    Ok(())
+}
+
+/// Protected existing per-account directory, verified independently of
+/// any selected release. Neither caller path nor store settings are inputs.
+struct HeldPolicyRoot {
+    owner: Vec<u8>,
+    ancestors: Vec<Held>,
+}
+
+impl HeldPolicyRoot {
+    fn open() -> Result<Self> {
+        let HeldAccountParent { owner, mut ancestors } = HeldAccountParent::open(None)?;
+        let parent = ancestors.last().ok_or(DENIED)?;
+        let held = Held::open(parent.path.join(DIRECTORY), Role::PolicyDirectory, &owner)?;
+        if held.id.volume != parent.id.volume || held.real != parent.real.join(DIRECTORY) {
+            return Err(DENIED);
+        }
+        ancestors.push(held);
+        let result = Self { owner, ancestors };
+        result.recheck()?;
+        Ok(result)
     }
+
+    fn directory(&self) -> Result<&Held> { self.ancestors.last().ok_or(DENIED) }
+
+    fn recheck(&self) -> Result<()> { check_lineage(&self.owner, &self.ancestors) }
 
     /// Only a literal kernel FILE_NOT_FOUND under the reread parent admits
     /// absence. An unsafe entry, sharing refusal or missing parent is denial.
@@ -406,6 +437,25 @@ impl HeldPolicySlot {
         self.recheck()
     }
 
+
+    pub(super) fn require_separate_bundle_parent(&self, input: &File) -> Result<()> {
+        self.recheck()?;
+        let input_id = identity(input, true)?;
+        let input_path = physical(input)?;
+        let policy = self.root.directory()?;
+        let contains = |root: &Path, child: &Path| {
+            fn fold(unit: u16) -> u16 { if (65..=90).contains(&unit) { unit + 32 } else { unit } }
+            let mut child = child.components();
+            root.components().all(|part| child.next().is_some_and(|next|
+                part.as_os_str().encode_wide().map(fold).eq(next.as_os_str().encode_wide().map(fold))))
+        };
+        if contains(&policy.real, &input_path) || contains(&input_path, &policy.real)
+            || (input_path.components().next() == policy.real.components().next()
+                && self.root.ancestors.iter().any(|part| part.id == input_id))
+        { return Err(DENIED); }
+        self.recheck()
+    }
+
     pub(super) fn route(&self) -> &GitModuleRoute { &self.route }
 
     pub(super) fn read(&self) -> Result<Vec<u8>> {
@@ -417,7 +467,19 @@ impl HeldPolicySlot {
 }
 
 mod console;
+mod setup;
 mod writer;
+
+pub(super) fn confirm_setup_from_attached_console(
+) -> std::result::Result<super::ConfirmedPolicySetup, super::ModuleTrustError> {
+    console::confirm_setup()
+}
+
+pub(super) fn provision_confirmed_policy(
+    approval: super::ConfirmedPolicySetup,
+) -> std::result::Result<(), super::ModuleSetupError> {
+    setup::create(approval)
+}
 
 pub(super) fn confirm_from_attached_console(
 ) -> std::result::Result<super::ConfirmedOperatorApproval, super::ModuleTrustError> {

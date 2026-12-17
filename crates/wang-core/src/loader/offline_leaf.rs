@@ -3,7 +3,7 @@
 //! enable. This module has no public selector, lock writer or approval issuer.
 use super::{LoadedProject, OfflineLeafInput};
 use crate::{
-    manifest::{portable_release::{ApprovedGitRelease, ProjectBindingPlan}, store::HeldModuleTree,
+    manifest::{portable_release::{activation_lock, ApprovedGitRelease, ProjectBindingPlan}, store::HeldModuleTree,
         Manifest, Project},
     parser, project::LocalWorkspaceRoot, source::{Diagnostic, SourceFile, Span},
 };
@@ -11,12 +11,13 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{ErrorKind, Read},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
-    path::{Path, PathBuf},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+    path::{Component, Path, PathBuf, Prefix},
     sync::Arc,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+    GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
@@ -37,11 +38,15 @@ fn deny(code: &'static str, message: &'static str) -> Failure {
 // Scan every parsed declaration in both loaded sources before checker
 // specialization can discard dormant templates or method containers.
 pub(crate) fn require_plain_ast(loaded: &LoadedProject) -> Result<(), Failure> {
+    require_plain_units(&loaded.modules)
+}
+
+pub(crate) fn require_plain_units(modules: &[crate::checker::ModuleUnit]) -> Result<(), Failure> {
     use crate::ast::{Block, Expr, ExprKind, Item, Stmt};
     enum Part<'a> { Block(&'a Block), Expression(&'a Expr) }
     let mut pending = Vec::new();
     let refused = || deny(SCOPE, "offline module run only admits plain synchronous free functions and scalar source");
-    for module in &loaded.modules {
+    for module in modules {
         for item in &module.ast.items {
             match item {
                 Item::Import(_) => {}
@@ -153,6 +158,98 @@ fn hold_root(owner: &LocalWorkspaceRoot) -> Result<(File, Id), Failure> {
     Ok((root, identity))
 }
 
+
+struct LockedDirectory { path: PathBuf, file: File, id: Id }
+
+// Read custody only for an already selected root. This neither establishes
+// account policy nor claims the project's ACL is safe for a durable writer.
+struct LockedLineage(Vec<LockedDirectory>);
+
+impl LockedDirectory {
+    fn open(path: PathBuf) -> Result<Self, Failure> {
+        let bad = || deny(SCOPE, "cannot hold exact local project ancestry for locked check");
+        let file = File::options().read(true).share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path).map_err(|_| bad())?;
+        let identity = id(&file, true)?;
+        let directory = Self { path, file, id: identity };
+        directory.check()?;
+        Ok(directory)
+    }
+
+    fn check(&self) -> Result<(), Failure> {
+        let mut path = [0u16; 513];
+        // SAFETY: live borrowed directory handle and bounded UTF-16 buffer;
+        // zero selects the complete normalized DOS-volume path.
+        let n = unsafe { GetFinalPathNameByHandleW(self.file.as_raw_handle(), path.as_mut_ptr(),
+            path.len() as u32, 0) } as usize;
+        if n == 0 || n >= path.len() || id(&self.file, true)? != self.id
+            || !self.path.as_os_str().encode_wide().eq(path[..n].iter().copied())
+        { return Err(deny(STALE, "locked project directory identity changed")); }
+        Ok(())
+    }
+}
+
+impl LockedLineage {
+    fn open(owner: &LocalWorkspaceRoot) -> Result<Self, Failure> {
+        let bad = || deny(SCOPE, "locked check requires an admitted exact local NTFS project");
+        let path = owner.path();
+        let mut parts = path.components();
+        let Some(Component::Prefix(prefix)) = parts.next() else { return Err(bad()); };
+        let Prefix::VerbatimDisk(drive) = prefix.kind() else { return Err(bad()); };
+        if path.as_os_str().encode_wide().count() > 480 || parts.next() != Some(Component::RootDir)
+            || !parts.all(|part| matches!(part, Component::Normal(_)))
+        { return Err(bad()); }
+        let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+        // SAFETY: this is one exact NUL-terminated local drive root spelling.
+        if unsafe { GetDriveTypeW(root.as_ptr()) } != 3 { return Err(bad()); }
+        let mut parents = path.ancestors().filter(|p| p.is_absolute()).take(33).collect::<Vec<_>>();
+        if !(2..=32).contains(&parents.len()) { return Err(bad()); }
+        parents.reverse();
+        let mut lineage = Self(Vec::with_capacity(parents.len()));
+        for path in parents { lineage.push(path)?; }
+        let volume = lineage.0.first().ok_or_else(bad)?;
+        let mut kind = [0u16; 16];
+        // SAFETY: live fixed drive handle and correctly sized writable
+        // filesystem name buffer; all optional extra outputs omitted.
+        let ok = unsafe { GetVolumeInformationByHandleW(volume.file.as_raw_handle(),
+            std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(),
+            std::ptr::null_mut(), kind.as_mut_ptr(), kind.len() as u32) };
+        if ok == 0 || kind[..5] != [78, 84, 70, 83, 0] { return Err(bad()); }
+        Ok(lineage)
+    }
+
+    fn push(&mut self, path: &Path) -> Result<(), Failure> {
+        let directory = LockedDirectory::open(path.to_owned())?;
+        if self.0.last().is_some_and(|parent| path.parent() != Some(parent.path.as_path())
+            || directory.id.volume != parent.id.volume)
+        { return Err(deny(SCOPE, "locked project directory is not an exact held child")); }
+        self.0.push(directory);
+        Ok(())
+    }
+
+    fn hold_entry_parents(&mut self, entry: &Path) -> Result<(), Failure> {
+        let bad = || deny(SCOPE, "locked source entry is outside its held project lineage");
+        if entry.as_os_str().encode_wide().count() > 512 { return Err(bad()); }
+        let mut directory = self.0.last().ok_or_else(bad)?.path.clone();
+        let relative = entry.strip_prefix(&directory).map_err(|_| bad())?;
+        let mut parts = relative.components().peekable();
+        while let Some(part) = parts.next() {
+            let Component::Normal(name) = part else { return Err(bad()); };
+            if parts.peek().is_none() { break; }
+            if self.0.len() == 48 { return Err(bad()); }
+            directory.push(name);
+            self.push(&directory)?;
+        }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), Failure> {
+        for directory in &self.0 { directory.check()?; }
+        Ok(())
+    }
+}
+
 struct Input { handle: File, id: Id, bytes: Vec<u8> }
 
 fn hold_input(
@@ -248,20 +345,40 @@ impl<'owner, 'store> PreparedOfflineLeaf<'owner, 'store> {
         approved_project: LocalWorkspaceRoot, profile: Option<&str>, plan: ProjectBindingPlan,
         approval: &'owner ApprovedGitRelease, tree: &'owner HeldModuleTree<'store>,
     ) -> Result<Self, Failure> {
+        Self::prepare_inner(approved_project, profile, plan, approval, tree, None)
+    }
+
+    fn prepare_inner(
+        approved_project: LocalWorkspaceRoot, profile: Option<&str>, plan: ProjectBindingPlan,
+        approval: &'owner ApprovedGitRelease, tree: &'owner HeldModuleTree<'store>,
+        mut locked_lineage: Option<&mut LockedLineage>,
+    ) -> Result<Self, Failure> {
         if plan.pin() != approval.pin() || approval.pin().content_digest() != tree.content_id().as_bytes() {
             return Err(deny(SCOPE, "exact binding, approved release and tree disagree"));
         }
         tree.require_disjoint_project(&approved_project)
             .map_err(|_| deny(SCOPE, "module tree is not disjoint from this project"))?;
         let (root, root_id) = hold_root(&approved_project)?;
+        if locked_lineage.as_ref().is_some_and(|lineage|
+            lineage.0.last().is_none_or(|dir| dir.id != root_id || dir.path.as_path() != approved_project.path()))
+        { return Err(deny(STALE, "locked project root does not match held ancestry")); }
         let location = approved_project.path();
         let named = |leaf: &str, cap: usize, optional| hold_input(
             &approved_project, root_id, &location.join(leaf), cap, optional);
         let local_manifest = named("wang.toml", MANIFEST_CAP, false)?
             .ok_or_else(|| deny(SCOPE, "missing project manifest"))?;
-        let local_lock = named("wang.lock", LOCK_CAP, true)?;
-        plan.verify_current(&local_manifest.bytes, local_lock.as_ref().map(|input| input.bytes.as_slice()))
-            .map_err(|_| deny(STALE, "project declaration or prior lock bytes changed"))?;
+        let local_lock = if locked_lineage.is_some() {
+            let lock = named("wang.lock", activation_lock::MAX_LOCK_BYTES, false)?
+                .ok_or_else(|| deny(SCOPE, "an exact v5 module lock is required"))?;
+            activation_lock::verify_existing(&lock.bytes, &local_manifest.bytes, &plan, approval, tree)
+                .map_err(|_| deny("E_STORE_MODULE_LOCK", "held project lock does not match an exact independently approved module selection"))?;
+            Some(lock)
+        } else {
+            let lock = named("wang.lock", LOCK_CAP, true)?;
+            plan.verify_current(&local_manifest.bytes, lock.as_ref().map(|input| input.bytes.as_slice()))
+                .map_err(|_| deny(STALE, "project declaration or prior lock bytes changed"))?;
+            lock
+        };
         let manifest = parse_manifest(Path::new("wang.toml"), &local_manifest.bytes, SCOPE)?;
         require_relative_source(&manifest.package.entry)?;
         let project = Project {
@@ -277,6 +394,9 @@ impl<'owner, 'store> PreparedOfflineLeaf<'owner, 'store> {
             return Err(deny(SCOPE, "expected one explicitly enabled direct dependency and no other capabilities"));
         }
 
+        if let Some(lineage) = locked_lineage.as_mut() {
+            lineage.hold_entry_parents(&project.entry)?;
+        }
         require_project_entry_owner(&approved_project, &project.entry)?;
         let local_entry = named(&project.manifest.package.entry, SOURCE_CAP, false)?
             .ok_or_else(|| deny(SCOPE, "missing project entry"))?;
@@ -368,5 +488,32 @@ impl<'owner, 'store> PreparedOfflineLeaf<'owner, 'store> {
         require_project_entry_owner(&self.owner, &self.project.entry).map_err(|_| stale())?;
         current(&self.owner.path().join("wang.lock"), LOCK_CAP, self.local_lock.as_ref())?;
         Ok(())
+    }
+}
+
+// Locked input cannot be given to the private run handoff: no API returns
+// the inner leaf proof, a checked program or an execution capability.
+pub(crate) struct PreparedLockedOfflineLeaf<'owner, 'store> {
+    lineage: LockedLineage,
+    input: PreparedOfflineLeaf<'owner, 'store>,
+}
+
+impl<'owner, 'store> PreparedLockedOfflineLeaf<'owner, 'store> {
+    pub(crate) fn prepare(
+        owner: LocalWorkspaceRoot, profile: Option<&str>, plan: ProjectBindingPlan,
+        approval: &'owner ApprovedGitRelease, tree: &'owner HeldModuleTree<'store>,
+    ) -> Result<Self, Failure> {
+        let mut lineage = LockedLineage::open(&owner)?;
+        let input = PreparedOfflineLeaf::prepare_inner(owner, profile, plan, approval, tree, Some(&mut lineage))?;
+        lineage.check()?;
+        Ok(Self { lineage, input })
+    }
+
+    pub(crate) fn check(self, reobserve: impl FnOnce() -> Result<(), Failure>) -> Result<(), Failure> {
+        self.lineage.check()?;
+        crate::driver::check_prepared_offline_leaf_after(&self.input, || {
+            reobserve()?;
+            self.lineage.check()
+        })
     }
 }
