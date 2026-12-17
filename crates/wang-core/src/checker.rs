@@ -469,6 +469,7 @@ pub struct CheckedProject {
     hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     pub(crate) typed_task_group: bool,
+    typed_task_alternatives: Vec<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     typed_task_prior: Vec<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     typed_task_join: Option<(ExprId, crate::ir::CheckedTypedAwait)>,
     typed_record_worker: Option<String>,
@@ -521,7 +522,7 @@ impl CheckedProject {
     }
 
     pub fn uses_typed_tasks(&self) -> bool {
-        self.typed_task_sources.is_some()
+        self.typed_task_sources.is_some() || !self.typed_task_alternatives.is_empty()
     }
 
     pub(crate) fn has_recoverable_typed_join(&self) -> bool {
@@ -533,7 +534,7 @@ impl CheckedProject {
     pub(crate) fn typed_task_pairs(&self)
         -> impl Iterator<Item = &(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>
     {
-        self.typed_task_prior.iter().chain(&self.typed_task_sources)
+        self.typed_task_prior.iter().chain(&self.typed_task_sources).chain(&self.typed_task_alternatives)
     }
 
     pub(crate) fn typed_helper_key(&self) -> Option<&str> {
@@ -2151,6 +2152,7 @@ impl Checker {
             hosted_source_only: self.profile == ExecutorProfile::HostedHotPod,
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
             typed_task_group: self.typed_tasks.grouped,
+            typed_task_alternatives: self.typed_tasks.alternatives.clone(),
             typed_task_prior: self.typed_tasks.prior.clone(),
             typed_task_join: self.typed_tasks.join.clone(),
             typed_record_worker: self.typed_tasks.record_worker.clone(),
@@ -2652,7 +2654,9 @@ impl Checker {
                 ..
             } => {
                 self.check_bool(cond, "if condition");
-                if self.check_typed_join_branch(cond, then_block, else_block.as_ref()) {
+                if self.check_typed_join_branch(cond, then_block, else_block.as_ref())
+                    || self.check_typed_owner_arms(then_block, else_block.as_ref())
+                {
                     return;
                 }
                 self.check_block(then_block, true);

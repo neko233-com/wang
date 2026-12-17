@@ -2,7 +2,7 @@
 //! process-wide handle carries the observer. Worker VMs only get load access.
 use super::*;
 use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
-use crate::ir::{CheckedRootTasks, CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind};
+use crate::ir::{CheckedOwnerAction, CheckedRootTasks, CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind};
 use crate::scheduler::{OwnedScheduler, OwnedTypedText, SchedulerBinding};
 use std::time::{Duration, Instant};
 use super::root_cli_bridge::checked_deadline::CloseOwner;
@@ -81,11 +81,32 @@ struct GroupSlot {
     observer: Option<Observer>,
 }
 
+enum OwnerAction {
+    Pair(Sites),
+    Choose {
+        site: ExprId, original: usize, root: RootThread,
+        yes: std::collections::VecDeque<Self>, no: std::collections::VecDeque<Self>,
+    },
+}
+
+impl OwnerAction {
+    fn bind(actions: Vec<CheckedOwnerAction<'_>>, root: RootThread) -> std::collections::VecDeque<Self> {
+        actions.into_iter().map(|action| match action {
+            CheckedOwnerAction::Pair(site) => Self::Pair(Sites::new(&site, root)),
+            CheckedOwnerAction::Choose { condition, yes, no } => Self::Choose {
+                site: condition.id, original: condition as *const Expr as usize, root,
+                yes: Self::bind(yes, root), no: Self::bind(no, root),
+            },
+        }).collect()
+    }
+}
+
 pub(super) struct Grant {
     program: Arc<CheckedProject>,
     sites: Option<Sites>,
     remaining: std::collections::VecDeque<Sites>,
     serial: bool,
+    actions: Option<std::collections::VecDeque<OwnerAction>>,
     serial_scheduler: Option<u64>,
     helper: Option<HelperPhase>,
     phase: Phase,
@@ -130,12 +151,26 @@ impl Grant {
             if !site.wait().recoverable && !matches!(site.launch().result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
     }
 
+    fn next_owner_action(&mut self) {
+        let actions = self.actions.as_mut().expect("owned conditional plan");
+        self.sites = if matches!(actions.front(), Some(OwnerAction::Pair(_))) {
+            let Some(OwnerAction::Pair(sites)) = actions.pop_front() else { unreachable!() };
+            Some(sites)
+        } else { None };
+        self.phase = if self.sites.is_none() && actions.is_empty() { Phase::Consumed } else { Phase::Ready };
+    }
+
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
         let shape = Self::prove_ordinary_root(program)?;
         let owner = RootThread::capture()?;
         let mut remaining = std::collections::VecDeque::new();
         let mut phase = Phase::Ready;
+        let mut actions = None;
         let (first, serial, helper) = match shape {
+            CheckedRootTasks::Conditional(plan) => {
+                actions = Some(OwnerAction::bind(plan, owner));
+                (None, true, None)
+            }
             CheckedRootTasks::Group(sites) => {
                 let slots = sites.iter().map(|slot| GroupSlot {
                     sites: Sites::new(&slot.handoff, owner),
@@ -158,10 +193,12 @@ impl Grant {
                 (Some(sites), false, None)
             }
         };
-        Some(Self {
-            program: program.clone(), sites: first, remaining, serial, serial_scheduler: None, helper,
+        let mut grant = Self {
+            program: program.clone(), sites: first, remaining, serial, actions, serial_scheduler: None, helper,
             phase, deadline: None,
-        })
+        };
+        if grant.actions.is_some() { grant.next_owner_action(); }
+        Some(grant)
     }
 
     #[cfg(test)]
@@ -180,7 +217,7 @@ impl Grant {
         let root = RootThread::capture()?;
         Some(Self {
             program: program.clone(), sites: Some(Sites::new(&proved, root)),
-            remaining: Default::default(), serial: false, serial_scheduler: None, helper: None,
+            remaining: Default::default(), serial: false, actions: None, serial_scheduler: None, helper: None,
             phase: Phase::Ready,
             deadline: Some(DeadlineRunState {
                 root, observe_budget, close: None,
@@ -269,7 +306,7 @@ impl Vm<crate::host::StdHost> {
             || self.ordinary_owner.is_none() || !program.globals.is_empty()
             || !program.uses_typed_tasks() { return Err(()); }
         self.typed_task = Some(Grant {
-            program: program.clone(), sites: None, remaining: Default::default(), serial: false, serial_scheduler: None, helper: None, phase: Phase::Leaf,
+            program: program.clone(), sites: None, remaining: Default::default(), serial: false, actions: None, serial_scheduler: None, helper: None, phase: Phase::Leaf,
             deadline: None,
         });
         self.load(program, false).map_err(|_| ())
@@ -301,6 +338,34 @@ impl<H: Host> Vm<H> {
         if let Some(grant) = &mut self.typed_task {
             grant.helper = Some(HelperPhase::Spent);
         }
+    }
+
+    pub(super) fn select_typed_owner_arm(
+        &mut self, module: usize, condition: &Expr, chose_yes: bool,
+    ) -> Result<(), RuntimeError> {
+        let Some(grant) = &mut self.typed_task else { return Ok(()); };
+        let Some(actions) = &grant.actions else { return Ok(()); };
+        let Some(OwnerAction::Choose { site, original, root, .. }) = actions.front() else {
+            return Ok(());
+        };
+        if *site != condition.id { return Ok(()); } // Ordinary branch with no typed actions.
+        let fail = || RuntimeError::new(module, condition.span, "invalid typed owner branch")
+            .with_code("E_TYPED_TASK_OWNER");
+        let program = self.project.as_ref().ok_or_else(fail)?;
+        if *original != condition as *const Expr as usize || !root.is_current()
+            || grant.sites.is_some() || !matches!(grant.phase, Phase::Ready)
+            || module != program.entry || self.call_depth != 1 || self.in_worker
+            || self.publication_phase != PublicationPhase::OneShotMain
+            || !grant.matches(program)
+            || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
+        { return Err(fail()); }
+        let actions = grant.actions.as_mut().ok_or_else(fail)?;
+        let Some(OwnerAction::Choose { yes, no, .. }) = actions.pop_front() else { return Err(fail()); };
+        let mut selected = if chose_yes { yes } else { no };
+        selected.append(actions);
+        *actions = selected;
+        grant.next_owner_action();
+        Ok(())
     }
 
     fn bind_typed_group(
@@ -578,7 +643,10 @@ impl<H: Host> Vm<H> {
             scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), value);
             // Only a successful exact retired packet permits the next
             // pair. Timeout/cancel/failure return with Consumed and no offer.
-            if let Some(next) = grant.remaining.pop_front() {
+            if grant.actions.is_some() {
+                let _ = grant.serial_scheduler.get_or_insert(scheduler);
+                grant.next_owner_action();
+            } else if let Some(next) = grant.remaining.pop_front() {
                 grant.sites = Some(next);
                 let _ = grant.serial_scheduler.get_or_insert(scheduler);
                 grant.phase = Phase::Ready;

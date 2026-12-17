@@ -2052,19 +2052,15 @@ fn cmd_test(
     if native_timeout.is_some() && !cfg!(all(windows, target_arch = "x86_64")) {
         return Err("--native-timeout-ms requires Windows x64 native execution".into());
     }
-    let run = |root: &Path, workspace_roots: Option<&BTreeSet<PathBuf>>| {
-        let select = || match workspace_roots {
-            Some(roots) => testing::selected_member_files(root, options.group, roots),
-            None => testing::selected_files(root, options.group),
-        };
+    let run = |root: &Path, selected: &[testing::SelectedTestFile]| {
         if list_groups {
-            for file in select()? {
-                println!("{}", testing::group_name(root, &file));
+            for file in selected {
+                println!("{}", file.group);
             }
             return Ok(());
         }
+        let files: Vec<_> = selected.iter().map(|entry| entry.path.clone()).collect();
         let runner = || {
-            let files = select()?;
             if native {
                 native_test::run(&files, filter, jobs, verbose, options, native_timeout)
             } else {
@@ -2077,8 +2073,36 @@ fn cmd_test(
         }
     };
     match requested_workspace(path, all)? {
-        Some(workspace) => run_workspace_members(&workspace, |member, roots| run(&member.root, Some(roots))),
-        None => run(path, None),
+        Some(workspace) => {
+            let roots: BTreeSet<_> = workspace.members.iter().map(|member| member.root.clone()).collect();
+            let mut selections = std::collections::BTreeMap::new();
+            // Path identity failure is workspace-wide: do not run any member
+            // or hook. Other selection failures keep the per-member report.
+            for member in &workspace.members {
+                let relative = member.root.strip_prefix(&workspace.root).map_err(|_| {
+                    "workspace test discovery requires member roots below the workspace".to_string()
+                })?;
+                testing::portable_test_label(relative)?;
+                let selected = match testing::preflight_test_files(&member.root, Some(&roots)) {
+                    Ok(files) => testing::filter_test_group(files, options.group),
+                    Err(testing::TestDiscoveryError::Walk(message)) => Err(message),
+                    Err(testing::TestDiscoveryError::Label(message)) => return Err(message),
+                };
+                selections.insert(member.root.clone(), selected);
+            }
+            run_workspace_members(&workspace, |member, _| {
+                match selections.get(&member.root).expect("preflight for each discovered member") {
+                    Ok(selected) => run(&member.root, selected),
+                    Err(message) => Err(message.clone()),
+                }
+            })
+        }
+        None => {
+            let files = testing::preflight_test_files(path, None)
+                .map_err(testing::TestDiscoveryError::into_message)?;
+            let selected = testing::filter_test_group(files, options.group)?;
+            run(path, &selected)
+        }
     }
 }
 

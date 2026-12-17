@@ -147,6 +147,9 @@ fn catalog_keeps_exact_unicode_path_components() {
     assert_eq!(doc["total"], 1);
     assert_eq!(doc["tests"][0]["file"], "unit/\u{6c6a}.test.wang");
     assert_eq!(doc["tests"][0]["group"], "unit/\u{6c6a}");
+    let groups = suite.run(&[".", "--list-groups", "--group", "unit\\\u{6c6a}"]);
+    assert!(groups.status.success(), "{groups:?}");
+    assert_eq!(std::str::from_utf8(&groups.stdout).unwrap().trim(), "unit/\u{6c6a}");
 }
 
 #[cfg(unix)]
@@ -161,14 +164,92 @@ fn catalog_refuses_ambiguous_or_lossy_labels_without_partial_tests() {
     suite.write(alias, "@test fn alias_case() {}");
     let doc = suite.list(&[".", "--list", "--json", "--group", "unit/a"], false);
     assert_eq!(doc["files"], 0);
-    assert_eq!(doc["diagnostics"][0]["message"], "test catalog requires unambiguous UTF-8 relative paths");
+    assert_eq!(doc["diagnostics"][0]["message"], "test paths must use unambiguous UTF-8 relative labels");
     fs::remove_file(suite.0.join(alias)).unwrap();
 
     let invalid = OsStr::from_bytes(b"\xff.test.wang");
     fs::write(suite.0.join("unit").join(invalid), "@test fn invalid_name() {}").unwrap();
     let doc = suite.list(&[".", "--list", "--json"], false);
     assert_eq!(doc["files"], 0);
-    assert_eq!(doc["diagnostics"][0]["message"], "test catalog requires unambiguous UTF-8 relative paths");
+    assert_eq!(doc["diagnostics"][0]["message"], "test paths must use unambiguous UTF-8 relative labels");
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_workspace_test_label_preflights_before_any_hook_or_group_output() {
+    let suite = Suite::new();
+    fs::create_dir_all(suite.0.join("unit/child/unit")).unwrap();
+    suite.write("wang.project.toml", "[workspace]\nmembers = ['.']\n");
+    suite.write("wang.toml", concat!(
+        "[package]\nname='parent'\nversion='0.1.0'\nentry='unit/a.test.wang'\n",
+        "[build]\nbefore='before.wang'\non_fail='fail.wang'\n",
+    ));
+    suite.write("unit/child/wang.toml",
+        "[package]\nname='child'\nversion='0.1.0'\nentry='unit/a.test.wang'\n");
+    suite.write("before.wang", r#"fn main() { Io.Println("unexpected-before"); }"#);
+    suite.write("fail.wang", r#"fn main() { Io.Println("unexpected-on-fail"); }"#);
+    suite.write("unit/a.test.wang", r#"@test fn parent_case() { Panic("unexpected-parent"); }"#);
+    suite.write("unit/child/unit/a.test.wang", "@test fn child_case() {}");
+    suite.write("unit/child/unit/child_only.test.wang", "@test fn child_only() {}");
+    let alias = "unit/child/unit\\a.test.wang";
+    suite.write(alias, "@test fn ambiguous() {}");
+
+    for args in [
+        &[".", "--all", "--group", "unit/a"][..],
+        &[".", "--all", "--list-groups", "--group", "unit/a"][..],
+        &["unit/child", "--group", "unit/a"][..],
+    ] {
+        let output = suite.run(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let errors = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(errors.contains("test paths must use unambiguous UTF-8 relative labels"), "{errors}");
+        assert!(!errors.contains("unexpected-") && !errors.contains("unit\\a.test.wang"), "{errors}");
+    }
+
+    // A valid label absent in the first member remains a per-member error.
+    // Its hooks need not run; the other member's selected test still runs.
+    fs::remove_file(suite.0.join(alias)).unwrap();
+    let output = suite.run(&[".", "--all", "--group", "unit/child_only", "--strict"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let errors = std::str::from_utf8(&output.stderr).unwrap();
+    let report = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(errors.contains("unknown test group: unit/child_only"), "{errors}");
+    assert!(report.contains("child_only ... ok") && report.contains("1 ok, 1 failed"), "{report}");
+    assert!(!errors.contains("unexpected-") && !report.contains("unexpected-"), "{output:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_workspace_member_label_preflights_before_any_member_output() {
+    let suite = Suite::new();
+    let child = "unit/bad\\member";
+    fs::create_dir_all(suite.0.join(child)).unwrap();
+    suite.write("wang.project.toml", "[workspace]\nmembers = ['.']\n");
+    suite.write("wang.toml", concat!(
+        "[package]\nname='parent'\nversion='0.1.0'\nentry='unit/a.test.wang'\n",
+        "[build]\nbefore='before.wang'\non_fail='before.wang'\n",
+    ));
+    suite.write("before.wang", r#"fn main() { Io.Println("unexpected-hook"); }"#);
+    suite.write("unit/a.test.wang", "@test fn parent_case() {}");
+    suite.write(&format!("{child}/wang.toml"),
+        "[package]\nname='child'\nversion='0.1.0'\nentry='a.test.wang'\n");
+    suite.write(&format!("{child}/a.test.wang"), "@test fn child_case() {}");
+
+    let catalog = suite.run(&[".", "--all", "--list", "--json"]);
+    assert_eq!(catalog.status.code(), Some(1), "{catalog:?}");
+    let doc: Value = serde_json::from_slice(&catalog.stdout).unwrap();
+    assert_eq!(doc["members"], json!([]));
+    let message = doc["diagnostics"][0]["message"].as_str().unwrap();
+    assert_eq!(message, "test paths must use unambiguous UTF-8 relative labels");
+    for args in [&[".", "--all"][..], &[".", "--all", "--list-groups"][..]] {
+        let output = suite.run(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let errors = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(errors.contains(message), "{errors}");
+        assert!(!errors.contains("bad\\member") && !errors.contains("unexpected-hook"), "{errors}");
+    }
 }
 
 #[test]

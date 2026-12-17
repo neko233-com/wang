@@ -407,6 +407,11 @@ mod tests {
             ("join_result_serial_ok", "let", "", "", 0, Ok(0), old),
             ("join_result_serial_hard", "let", "Assert(n == 8);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("join_result_lexical", "let", "Assert(false);", "", 0, Ok(3), old),
+            ("join_result_path_yes", "let", "Assert(false);", "", 0, Ok(2), old),
+            ("join_result_path_no", "let", "Assert(false);", "", 0, Ok(3), old),
+            ("join_result_path_hard", "let", "Assert(n == 8);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("join_result_nested_yes", "let", "Assert(false);", "", 0, Ok(2), old),
+            ("join_result_nested_empty", "let", "Assert(false);", "", 0, Ok(4), old),
             ("group_ok", "let", "", "", 0, Ok(7), old),
             ("group_four", "let", "", "", 0, Ok(4), old),
             ("group_depend_ok", "let", "", "", 0, Ok(7), old),
@@ -432,7 +437,47 @@ mod tests {
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
         ] {
             let path = root.join(format!("{name}.wang"));
-            let source = if name == "join_result_lexical" {
+            let source = if name.starts_with("join_result_nested_") {
+                let initial = if name == "join_result_nested_yes" { 12 } else { 1 };
+                format!(r#"
+                    async fn rejected(n: int32) -> int32 {{ {check} return n; }}
+                    async fn next(n: int32) -> int32 {{ return n + 1; }}
+                    fn main() -> int32 {{
+                        var seed: int32 = {initial};
+                        if (seed > 0) {{
+                            if (seed > 10) {{
+                                let t: Task<int32> = Task.Launch(rejected, seed);
+                                let a = Task.JoinResult(t);
+                                seed = match (a) {{ Result.Ok(x) => x, Result.Err(reason) => reason }};
+                            }} else {{ seed = seed + 2; }}
+                        }} else {{ seed = 9; }}
+                        let v: Task<int32> = Task.Launch(next, seed);
+                        let n = await v;
+                        return n;
+                    }}
+                "#)
+            } else if name.starts_with("join_result_path_") {
+                let initial = if name == "join_result_path_no" { 1 } else { 12 };
+                format!(r#"
+                    async fn rejected(n: int32) -> int32 {{ {check} return n; }}
+                    async fn next(n: int32) -> int32 {{ return n + 1; }}
+                    fn main() -> int32 {{
+                        var seed: int32 = {initial};
+                        if (seed > 10) {{
+                            let t: Task<int32> = Task.Launch(rejected, seed);
+                            let a = Task.JoinResult(t);
+                            seed = match (a) {{ Result.Ok(x) => x, Result.Err(reason) => reason }};
+                        }} else {{
+                            let t: Task<int32> = Task.Launch(next, seed);
+                            let a = Task.JoinResult(t);
+                            seed = match (a) {{ Result.Ok(x) => x, Result.Err(reason) => reason }};
+                        }}
+                        let v: Task<int32> = Task.Launch(next, seed);
+                        let n = await v;
+                        return n;
+                    }}
+                "#)
+            } else if name == "join_result_lexical" {
                 format!(r#"
                     async fn reject(n: int32) -> int32 {{ {check} return n; }}
                     async fn next(n: int32) -> int32 {{ return n + 1; }}
@@ -641,6 +686,9 @@ mod tests {
             }
             assert_eq!(offers, match name {
                 "join_result_lexical" => 3,
+                "join_result_path_yes" | "join_result_path_no" | "join_result_nested_yes" => 2,
+                "join_result_nested_empty" => 1,
+                "join_result_path_hard" => 1,
                 "join_result_serial_err" | "join_result_serial_ok" => 2,
                 "join_result_ok" | "join_result_authored_err" | "join_result_unclassified" | "join_result_serial_hard" => 1,
                 "group_four" | "group_four_failed_middle" => 4,

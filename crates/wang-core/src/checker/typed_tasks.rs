@@ -10,6 +10,7 @@ pub(super) struct Sites {
     pub(super) join: Option<(ExprId, CheckedTypedAwait)>,
     checking_arm: Option<ExprId>,
     owner_block_depth: Option<usize>,
+    pub(super) alternatives: Vec<(CheckedTypedLaunch, CheckedTypedAwait)>,
     ticket_depth: usize,
     // Only the oldest outstanding ticket may be awaited. Pending rows are
     // checker metadata, not Wang values or runtime observers.
@@ -163,6 +164,41 @@ impl Checker {
             }
             true
         }
+    }
+
+    // Set aside mandatory rows, check each arm with an independent local
+    // ticket environment, then union only original source rows. They are
+    // not a runtime queue: executable CFG rebinds them to their own arm.
+    pub(super) fn check_typed_owner_arms(&mut self, yes: &Block, no: Option<&Block>) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let stock = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        let stock = false;
+        let depth = self.scopes.len();
+        if !stock || !self.typed_tasks.in_entry || self.loop_depth != 0
+            || (depth != 2 && self.typed_tasks.owner_block_depth != Some(depth))
+            || self.typed_tasks.helper.is_some() || self.typed_tasks.record_worker.is_some()
+            || self.typed_tasks.grouped || self.typed_tasks.join.is_some()
+            || (self.typed_tasks.launch.is_some() && self.typed_tasks.wait.is_none())
+        { return false; }
+        for arm in std::iter::once(yes).chain(no) {
+            let local = Sites { in_entry: true, owner: self.typed_tasks.owner.clone(),
+                owner_block_depth: Some(depth + 1), ..Sites::default() };
+            let outer = std::mem::replace(&mut self.typed_tasks, local);
+            self.check_block(arm, true);
+            let mut inside = std::mem::replace(&mut self.typed_tasks, outer);
+            if inside.launch.is_some() != inside.wait.is_some() {
+                self.error_code(self.current_module, arm.span, "E_TYPED_TASK_CONTEXT",
+                    "a conditional owner arm must observe its own task before the merge");
+            }
+            inside.prior.extend(inside.launch.zip(inside.wait));
+            if !inside.prior.is_empty() || !inside.alternatives.is_empty() {
+                self.typed_tasks.span = arm.span;
+            }
+            self.typed_tasks.alternatives.extend(inside.prior);
+            self.typed_tasks.alternatives.extend(inside.alternatives);
+        }
+        true
     }
 
     pub(super) fn check_typed_owner_block(&mut self, block: &Block) {
@@ -415,7 +451,6 @@ impl Checker {
     }
 
     pub(super) fn prove_typed_task_sites(&self, project: &CheckedProject) -> Vec<Diagnostic> {
-        let Some(launch) = &self.typed_tasks.launch else { return Vec::new() };
         if project.typed_helper_key().is_some() && crate::ir::CheckedTypedHelperCall::checked(project).is_none() {
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "typed helper requires one exact direct main call, local capture and returned await value")];
@@ -424,7 +459,8 @@ impl Checker {
         if project.has_recoverable_typed_join() {
             if project.main_key().and_then(|key| project.functions.get(&key))
                 .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
-                    Some(crate::ir::CheckedRootTasks::Single(_) | crate::ir::CheckedRootTasks::Serial(_))))
+                    Some(crate::ir::CheckedRootTasks::Single(_) | crate::ir::CheckedRootTasks::Serial(_)
+                        | crate::ir::CheckedRootTasks::Conditional(_))))
             { return Vec::new(); }
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "Task.JoinResult requires serial custody and closes all observers before conditional code or exit")];
@@ -451,6 +487,7 @@ impl Checker {
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "both checked branch arms must consume the same original typed task")];
         }
+        let Some(launch) = &self.typed_tasks.launch else { return Vec::new(); };
         for (prior, _) in &self.typed_tasks.prior {
             if !project.functions.get(&prior.worker)
                 .is_some_and(|worker| crate::ir::typed_task_leaf(project, worker, prior.result))
@@ -776,9 +813,67 @@ mod tests {
             src.replace("let seen = Task.JoinResult(ticket);", "let seen = await ticket;"),
             src.replace("let seen = Task.JoinResult(ticket);", "{ let ignored = Task.JoinResult(ticket); } let seen = Task.JoinResult(ticket);"),
             src.replace("let ticket2:", "return seed; let ticket2:"),
-            src.replace("                    {\n                        let ticket2:", "                    if (true) {\n                        let ticket2:"),
+            src.replace("let seen2 = Task.JoinResult(ticket2);", "if (true) { let x = Task.JoinResult(ticket2); } let seen2 = Task.JoinResult(ticket2);"),
             src.replace("return seen3;", "return ticket;"),
         ] { assert!(checked(bad, stock).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_branch_choices_rebind_distinct_closed_arms_then_common_receipt() {
+        let src = r#"
+            async fn rejected(n: int32) -> int32 { Assert(false); return n; }
+            async fn next(n: int32) -> int32 { return n + 1; }
+            fn main() -> int32 {
+                var seed: int32 = 12;
+                if (seed > 10) {
+                    let t: Task<int32> = Task.Launch(rejected, seed);
+                    let a = Task.JoinResult(t);
+                    seed = match (a) { Result.Ok(x) => x, Result.Err(reason) => reason };
+                } else {
+                    let t: Task<int32> = Task.Launch(next, seed);
+                    let a = Task.JoinResult(t);
+                    seed = match (a) { Result.Ok(x) => x, Result.Err(reason) => reason };
+                }
+                let v: Task<int32> = Task.Launch(next, seed);
+                let n = await v;
+                return n;
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let Some(crate::ir::CheckedRootTasks::Conditional(actions)) =
+            crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("no path proof") };
+        use crate::ir::CheckedOwnerAction::{Choose, Pair};
+        let [Choose { yes, no, .. }, Pair(common)] = actions.as_slice() else { panic!("wrong merge shape") };
+        let ([Pair(left)], [Pair(right)]) = (yes.as_slice(), no.as_slice()) else { panic!("wrong arm pairs") };
+        assert_ne!(left.launch().site, right.launch().site);
+        assert!(!common.wait().recoverable);
+        for bad in [
+            src.replacen("let a = Task.JoinResult(t);", "let a = Result.Ok(0);", 1),
+            src.replacen("let a = Task.JoinResult(t);", "let a = Task.JoinResult(t); return seed;", 1),
+            src.replace("await v", "Task.JoinResult(t)"),
+        ] { assert!(checked(bad, stock).is_err()); }
+        let loop_source = r#"
+            async fn work(n: int32) -> int32 { return n; }
+            fn main() -> int32 {
+                var seed: int32 = 1;
+                while (seed > 0) {
+                    let ticket: Task<int32> = Task.Launch(work, seed);
+                    let observed = Task.JoinResult(ticket);
+                    seed = 0;
+                }
+                return seed;
+            }
+        "#;
+        // checked() asserts a successful parse first; this is the task
+        // ownership boundary, not an orphan else or parser error.
+        assert!(checked(loop_source.into(), stock).unwrap_err().iter()
+            .any(|d| d.code.as_deref() == Some("E_TYPED_TASK_CONTEXT")));
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        { assert!(checked(src.into(), profile).is_err()); }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

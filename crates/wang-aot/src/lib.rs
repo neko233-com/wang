@@ -6147,14 +6147,24 @@ impl<'a> AotCompiler<'a> {
             let [arg] = args else {
                 return Err("AOT `Io.Eprintln` needs one argument".into());
             };
-            if self.expr_type(arg.id)? != Type::Str {
-                return Err("AOT `Io.Eprintln` only supports string arguments".into());
+            let ty = self.expr_type(arg.id)?;
+            let text_input = ty == Type::Str;
+            let scalar = matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::LitInt(_));
+            if !text_input && !(self.self_link_win64 && scalar) {
+                return Err("AOT `Io.Eprintln` requires text or a checked standalone Win64 integer or bool".into());
             }
-            let text = self.expr(builder, state, arg)?;
+            let value = self.expr(builder, state, arg)?;
+            let text = if text_input { value } else { self.to_string(builder, value, &ty)? };
             let ptr = self.module.target_config().pointer_type();
             let emit = self.hosted_import("wang_eprintln_str", &[ptr], &[])?;
             self.call_runtime(builder, emit, &[text]);
-            self.release_scalar_text_input(builder, state, arg, text)?;
+            if text_input {
+                self.release_scalar_text_input(builder, state, arg, text)?;
+            } else {
+                // The sink borrows the exact formatted bytes for this call.
+                // Scalar formatting owns its result; release it after writing.
+                self.free_rt(builder, text);
+            }
             return Ok(builder.ins().iconst(types::I64, 0));
         }
         let (println, supported) = match name {
@@ -8434,8 +8444,10 @@ mod tests {
         assert!(!imports_stderr(unused, false).unwrap());
         let denied = imports_stderr(line, true).unwrap_err();
         assert!(denied.contains("module `io` is pruned"), "{denied}");
-        let rejected = imports_stderr("fn main() { Io.Eprintln(true); }", false).unwrap_err();
-        assert!(rejected.contains("only supports string arguments"), "{rejected}");
+        let source = include_str!("../tests/fixtures/ordinary_scalar_stderr.wang");
+        assert!(imports_stderr(source, false).unwrap());
+        let rejected = imports_stderr("fn main() { Io.Eprintln(0.5); }", false).unwrap_err();
+        assert!(rejected.contains("requires text or a checked standalone Win64 integer or bool"), "{rejected}");
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

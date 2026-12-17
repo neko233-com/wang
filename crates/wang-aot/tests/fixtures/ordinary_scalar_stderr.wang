@@ -1,0 +1,14 @@
+// Expected stdout (LF): observed, one line.
+// Expected stderr (LF): -2147483648, 18446744073709551615, false, text, one per line.
+fn read_count() -> int32 {
+    Io.Println("observed");
+    return -2147483648;
+}
+
+fn main() {
+    let serial: uint64 = 18446744073709551615;
+    Io.Eprintln(read_count());
+    Io.Eprintln(serial);
+    Io.Eprintln(serial == 0);
+    Io.Eprintln("text");
+}

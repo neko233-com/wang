@@ -24,7 +24,7 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 - **WHEN** ordinary checked matching or if/else selects an int32 capture for another checked pair
 - **THEN** both branch arms MUST preserve empty observer custody, and the later launch MUST consume the checked local capture
 - **AND** a hard failure from the first observation MUST stop execution before the later offer
-- **AND** an early normal exit, acquisition/observation inside a branch, or ordinary control while a ticket is live MUST be refused
+- **AND** an early normal exit or ordinary control while a ticket is live MUST be refused
 
 #### Scenario: Close nested lexical owner blocks
 
@@ -32,7 +32,16 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 - **WHEN** it binds a local typed offer and its recoverable observation
 - **THEN** both SHALL occur in the same block; only empty custody may cross its boundary
 - **AND** straight-line nested blocks and later ordinary typed await reuse the same original owner
-- **AND** an enclosing or nested wait on another block's ticket, a return from the owner block, or an alternative branch carrying one of these offers SHALL be refused
+- **AND** an enclosing or nested wait on another block's ticket, a return from the owner block, or an alternative branch borrowing the enclosing ticket SHALL be refused
+
+#### Scenario: Select a closed conditional owner arm
+
+- **GIVEN** a checked condition whose alternative arms each own distinct source task rows and have no pending observer at entry or normal merge
+- **WHEN** the original scoped VM executes its checked branch
+- **THEN** only that exact condition and selected arm may introduce task publications; the other arm is not queued
+- **AND** a later common launch observes only the ordinary scalar produced by the selected arm
+- **AND** a hard failure in the selected arm MUST close the original scope and prevent a common subsequent offer
+- **AND** no branch may merge a live observer, skip the required later offer by normal return, or pass an affine handle to an outer scope
 
 #### Scenario: Do not mint authority from another route
 

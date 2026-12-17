@@ -3,9 +3,9 @@ use super::{build_project, validate_profile, Project};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 use wang_core::driver::{Build, SourceWatchSession};
-use wang_core::{testing, Diagnostic};
+use wang_core::{testing::{self, SelectedTestFile}, Diagnostic};
 
 #[derive(Serialize)]
 struct Test {
@@ -49,72 +49,22 @@ fn collect(
     group: Option<&str>,
     profile: Option<&str>,
 ) -> Result<(usize, Vec<Test>, Vec<Excluded>), Vec<Diagnostic>> {
-    let paths = testing::selected_files(root, None).map_err(failure)?;
-    let selected = select_paths(root, paths, group)?;
+    let selected = catalog_paths(root, group, None)?;
     collect_checked(selected, filter, profile, build_project)
 }
 
-// A catalog name must identify exactly one path. Serialize separators only
-// between actual components, never by rewriting a filename's contents.
-fn portable_label(relative: &Path) -> Result<String, Vec<Diagnostic>> {
-    let invalid = || failure("test catalog requires unambiguous UTF-8 relative paths".into());
-    let mut pieces = Vec::new();
-    for part in relative.components() {
-        let Component::Normal(name) = part else {
-            return Err(invalid());
-        };
-        let name = name.to_str().ok_or_else(invalid)?;
-        if name.contains([':', '\\']) || name.chars().any(char::is_control) {
-            return Err(invalid());
-        }
-        pieces.push(name);
-    }
-    Ok(pieces.join("/"))
-}
-
-struct SelectedPath {
-    path: PathBuf,
-    file: String,
-    group: String,
-}
-
-fn select_paths(
+fn catalog_paths(
     root: &Path,
-    paths: Vec<PathBuf>,
     group: Option<&str>,
-) -> Result<Vec<SelectedPath>, Vec<Diagnostic>> {
-    let mut selected = Vec::with_capacity(paths.len());
-    for path in paths {
-        let relative = if path == root {
-            Path::new(path.file_name().unwrap_or_default())
-        } else {
-            path.strip_prefix(root).map_err(|_| {
-                failure("test catalog requires paths below the selected root".into())
-            })?
-        };
-        let file = portable_label(relative)?;
-        if file.is_empty() {
-            return Err(failure("test catalog requires a source file name".into()));
-        }
-        let group = file.strip_suffix(".test.wang").unwrap_or(&file).to_owned();
-        selected.push(SelectedPath { path, file, group });
-    }
-    if let Some(group) = group {
-        // Retain the CLI spelling of either slash in a query; identities are
-        // built only from verified components, never from rewritten names.
-        let group = group.replace('\\', "/");
-        let group = group.trim_end_matches('/');
-        let prefix = format!("{group}/");
-        selected.retain(|entry| entry.group == group || entry.group.starts_with(&prefix));
-        if selected.is_empty() {
-            return Err(failure(format!("unknown test group: {group}")));
-        }
-    }
-    Ok(selected)
+    workspace_roots: Option<&BTreeSet<PathBuf>>,
+) -> Result<Vec<SelectedTestFile>, Vec<Diagnostic>> {
+    let files = testing::preflight_test_files(root, workspace_roots)
+        .map_err(|error| failure(error.into_message()))?;
+    testing::filter_test_group(files, group).map_err(failure)
 }
 
 fn collect_checked(
-    selected: Vec<SelectedPath>,
+    selected: Vec<SelectedTestFile>,
     filter: Option<&str>,
     profile: Option<&str>,
     mut load: impl FnMut(&Project, Option<&str>) -> Result<Build, Vec<Diagnostic>>,
@@ -122,7 +72,7 @@ fn collect_checked(
     let mut tests = Vec::new();
     let mut excluded = Vec::new();
     let count = selected.len();
-    for SelectedPath { path, file, group } in selected {
+    for SelectedTestFile { path, file, group } in selected {
         let project = Project::discover(&path).map_err(failure)?;
         validate_profile(&project, profile).map_err(failure)?;
         let build = load(&project, profile)?;
@@ -230,13 +180,11 @@ fn workspace_catalog(
         let relative = member.root.strip_prefix(&workspace.root).map_err(|_| {
             failure("workspace test discovery requires member roots below the workspace".into())
         })?;
-        let relative = portable_label(relative)?;
+        let relative = testing::portable_test_label(relative).map_err(failure)?;
         let label = if relative.is_empty() { ".".into() } else { relative };
         // Preserve workspace member boundaries, but preflight all catalog
         // labels before loading any project for checking.
-        let selected = testing::selected_member_files(&member.root, None, &roots)
-            .map_err(failure)
-            .and_then(|files| select_paths(&member.root, files, group))
+        let selected = catalog_paths(&member.root, group, Some(&roots))
             .map_err(|errors| member_diagnostics(member, &label, errors))?;
         paths.push((member, label, selected));
     }

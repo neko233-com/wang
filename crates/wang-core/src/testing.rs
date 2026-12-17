@@ -146,9 +146,15 @@ fn walk_dir(
     Ok(())
 }
 
-fn relative_label(root: &Path, file: &Path) -> String {
-    let rel = file.strip_prefix(root).unwrap_or(file);
-    rel.to_string_lossy().replace('\\', "/")
+fn relative_label(root: &Path, file: &Path) -> Result<String, String> {
+    let relative = if file == root {
+        Path::new(file.file_name().ok_or(INVALID_TEST_LABEL)?)
+    } else {
+        file.strip_prefix(root).map_err(|_| INVALID_TEST_LABEL)?
+    };
+    let file = portable_test_label(relative)?;
+    if file.is_empty() { return Err(INVALID_TEST_LABEL.into()); }
+    Ok(file)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -159,23 +165,80 @@ pub struct TestOptions<'a> {
     pub quiet: bool,
 }
 
-pub fn group_name(root: &Path, file: &Path) -> String {
-    let label = if root == file {
-        file.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        relative_label(root, file)
-    };
-    label
-        .strip_suffix(".test.wang")
-        .unwrap_or(&label)
-        .to_owned()
+const INVALID_TEST_LABEL: &str = "test paths must use unambiguous UTF-8 relative labels";
+
+/// Serialize separators only between actual normal components; never turn
+/// ambiguous or non-Unicode names into apparent portable path identities.
+pub fn portable_test_label(relative: &Path) -> Result<String, String> {
+    let mut pieces = Vec::new();
+    for part in relative.components() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(INVALID_TEST_LABEL.into());
+        };
+        let name = name.to_str().ok_or(INVALID_TEST_LABEL)?;
+        if name.contains([':', '\\']) || name.chars().any(char::is_control) {
+            return Err(INVALID_TEST_LABEL.into());
+        }
+        pieces.push(name);
+    }
+    Ok(pieces.join("/"))
+}
+
+pub struct SelectedTestFile {
+    pub path: PathBuf,
+    pub file: String,
+    pub group: String,
+}
+
+pub enum TestDiscoveryError {
+    Walk(String),
+    Label(String),
+}
+
+impl TestDiscoveryError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Walk(message) | Self::Label(message) => message,
+        }
+    }
+}
+
+/// Preflight all identities even if a later group filter could exclude one.
+/// Filesystem walk errors retain separate workspace failure semantics.
+pub fn preflight_test_files(
+    root: &Path,
+    workspace_roots: Option<&BTreeSet<PathBuf>>,
+) -> Result<Vec<SelectedTestFile>, TestDiscoveryError> {
+    let paths = discover_files(root, workspace_roots).map_err(TestDiscoveryError::Walk)?;
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let file = relative_label(root, &path).map_err(TestDiscoveryError::Label)?;
+        let group = file.strip_suffix(".test.wang").unwrap_or(&file).to_owned();
+        files.push(SelectedTestFile { path, file, group });
+    }
+    Ok(files)
+}
+
+pub fn filter_test_group(
+    mut files: Vec<SelectedTestFile>,
+    group: Option<&str>,
+) -> Result<Vec<SelectedTestFile>, String> {
+    if let Some(group) = group {
+        // Both query separators remain accepted. They never rewrite a file name.
+        let group = group.replace('\\', "/");
+        let group = group.trim_end_matches('/');
+        let prefix = format!("{group}/");
+        files.retain(|entry| entry.group == group || entry.group.starts_with(&prefix));
+        if files.is_empty() {
+            return Err(format!("unknown test group: {group}"));
+        }
+    }
+    Ok(files)
 }
 
 pub fn selected_files(root: &Path, group: Option<&str>) -> Result<Vec<PathBuf>, String> {
-    selected_files_in_scope(root, group, None)
+    let files = preflight_test_files(root, None).map_err(TestDiscoveryError::into_message)?;
+    Ok(filter_test_group(files, group)?.into_iter().map(|entry| entry.path).collect())
 }
 
 /// Select tests for an already discovered workspace member. The walk stops
@@ -185,28 +248,9 @@ pub fn selected_member_files(
     group: Option<&str>,
     workspace_roots: &BTreeSet<PathBuf>,
 ) -> Result<Vec<PathBuf>, String> {
-    selected_files_in_scope(root, group, Some(workspace_roots))
-}
-
-fn selected_files_in_scope(
-    root: &Path,
-    group: Option<&str>,
-    workspace_roots: Option<&BTreeSet<PathBuf>>,
-) -> Result<Vec<PathBuf>, String> {
-    let mut files = discover_files(root, workspace_roots)?;
-    if let Some(group) = group {
-        let group = group.replace('\\', "/");
-        let group = group.trim_end_matches('/');
-        let prefix = format!("{group}/");
-        files.retain(|path| {
-            let name = group_name(root, path);
-            name == group || name.starts_with(&prefix)
-        });
-        if files.is_empty() {
-            return Err(format!("unknown test group: {group}"));
-        }
-    }
-    Ok(files)
+    let files = preflight_test_files(root, Some(workspace_roots))
+        .map_err(TestDiscoveryError::into_message)?;
+    Ok(filter_test_group(files, group)?.into_iter().map(|entry| entry.path).collect())
 }
 
 pub fn build_test(path: &Path, profile: Option<&str>) -> Result<Build, String> {
@@ -355,6 +399,7 @@ pub fn run_selected_files(
     // Single-file mode: keep the historical output shape exactly.
     if path.is_file() {
         let [file] = files else { return Err("expected one selected test file".into()); };
+        relative_label(path, file)?;
         let (stats, output) = run_one_file(file, filter, jobs, verbose, None, options)?;
         print!("{output}");
         if options.strict && stats.passed + stats.failed == 0 {
@@ -383,12 +428,15 @@ pub fn run_selected_files(
 
     // One level of parallelism: avoid jobs * jobs simultaneous workers.
     let file_jobs = if files.len() == 1 { jobs } else { 1 };
+    let labels: std::collections::BTreeMap<_, _> = files.iter()
+        .map(|file| Ok((file.as_path(), relative_label(path, file)?)))
+        .collect::<Result<_, String>>()?;
     let reports = parallel_files(files, jobs, |file| {
-        let label = relative_label(path, file);
-        run_one_file(file, filter, file_jobs, verbose, Some(&label), options)
+        let label = labels.get(file).expect("labels built for every selected file");
+        run_one_file(file, filter, file_jobs, verbose, Some(label), options)
     })?;
     for (index, result) in reports {
-        let label = relative_label(path, &files[index]);
+        let label = &labels[files[index].as_path()];
         if !options.quiet {
             println!("== {} ==", label);
         }

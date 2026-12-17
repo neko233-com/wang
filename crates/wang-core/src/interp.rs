@@ -2738,7 +2738,10 @@ impl<H: Host> Vm<H> {
                 Ok(Flow::Normal)
             }
             Statement::Branch { condition, if_true, if_false } => {
-                if self.eval_control_condition(module, scopes, condition, instruction, caller)? {
+                let selected = self.eval_control_condition(module, scopes, condition, instruction, caller)?;
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                self.select_typed_owner_arm(module, condition, selected)?;
+                if selected {
                     self.exec_block(module, scopes, if_true, true)
                 } else if let Some(if_false) = if_false {
                     self.exec_block(module, scopes, if_false, true)

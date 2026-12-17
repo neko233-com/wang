@@ -288,11 +288,37 @@ pub(crate) struct CheckedGroupSlot<'p> {
     pub(crate) observe: usize,
 }
 
+// A recoverable scope can choose an original lowered branch while idle.
+// Neither unselected rows nor their authority enter a mandatory queue.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) enum CheckedOwnerAction<'p> {
+    Pair(CheckedTypedHandoff<'p>),
+    Choose { condition: &'p Expr, yes: Vec<Self>, no: Vec<Self> },
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl<'p> CheckedOwnerAction<'p> {
+    fn min_pairs(actions: &[Self]) -> usize {
+        actions.iter().map(|action| match action {
+            Self::Pair(_) => 1,
+            Self::Choose { yes, no, .. } => Self::min_pairs(yes).min(Self::min_pairs(no)),
+        }).sum()
+    }
+
+    fn matches_leaves(&self, check: &impl Fn(&CheckedTypedHandoff<'p>) -> bool) -> bool {
+        match self {
+            Self::Pair(site) => check(site),
+            Self::Choose { yes, no, .. } => yes.iter().chain(no).all(|action| action.matches_leaves(check)),
+        }
+    }
+}
+
 /// Internal checked topology, not an ownership grant or continuation.
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) enum CheckedRootTasks<'p> {
     Single(CheckedTypedHandoff<'p>),
     Serial(Vec<CheckedTypedHandoff<'p>>),
+    Conditional(Vec<CheckedOwnerAction<'p>>),
     Group(Vec<CheckedGroupSlot<'p>>),
     Join([CheckedTypedHandoff<'p>; 2]),
     Helper(CheckedTypedHelperCall<'p>),
@@ -319,6 +345,7 @@ impl<'p> CheckedRootTasks<'p> {
             Self::Single(site) if exact_leaf(site) => Some(shape),
             Self::Group(sites) if sites.iter().all(|s| exact_leaf(&s.handoff)) => Some(shape),
             Self::Serial(sites) if sites.iter().all(exact_leaf) => Some(shape),
+            Self::Conditional(actions) if actions.iter().all(|a| a.matches_leaves(&exact_leaf)) => Some(shape),
             Self::Join([yes, _]) if exact_leaf(yes) => Some(shape),
             _ => None,
         }
@@ -397,10 +424,9 @@ impl<'p> CheckedRootTasks<'p> {
         }
     }
 
-    // Only explicit straight-line child blocks can extend the serial
-    // schedule. Each block owns its pending slot: nesting and branch control
-    // enter empty and return empty. Mutually exclusive branches stay idle;
-    // they are never appended to a single mandatory runtime queue.
+    // Analyze linear execution per lexical region, not global row order.
+    // Both arms join only at empty ownership, and only their selected
+    // future actions will be handed to runtime.
     fn recoverable_regions(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
         let [module] = project.modules.as_slice() else { return None; };
         let i32_ty = TypedTaskKind::Int32.value_type();
@@ -411,41 +437,24 @@ impl<'p> CheckedRootTasks<'p> {
             || project.typed_task_group || project.typed_task_join().is_some()
         { return None; }
 
-        fn idle(project: &CheckedProject, instruction: &Statement, can_exit: bool, depth: usize) -> bool {
-            if depth == 0 { return false; }
-            let region = |body: &super::Body| body.executable_prefix().iter()
-                .all(|instruction| idle(project, &instruction.op, can_exit, depth - 1));
-            match instruction {
-                Statement::Bind { init, .. } => project.typed_task_launch(init).is_none()
-                    && project.typed_task_await(init).is_none(),
-                Statement::Evaluate(_) | Statement::Assign(_) => true,
-                Statement::Scope(body) => region(body),
-                Statement::Branch { if_true, if_false, .. } =>
-                    region(if_true) && if_false.as_ref().is_none_or(region),
-                Statement::Return(Some(_)) => can_exit,
-                _ => false,
-            }
-        }
         struct OwnerRegions<'a> {
             project: &'a CheckedProject,
             main: &'a FnDef,
-            sites: Vec<CheckedTypedHandoff<'a>>,
-            rows: Vec<(&'a CheckedTypedLaunch, &'a CheckedTypedAwait)>,
+            seen: std::collections::BTreeSet<ExprId>,
+            waits: std::collections::BTreeSet<ExprId>,
+            rows: usize,
         }
         impl<'a> OwnerRegions<'a> {
-            fn block(&mut self, body: &'a super::Body, depth: usize) -> Option<()> {
+            fn block(&mut self, body: &'a super::Body, depth: usize, can_return: bool,
+                actions: &mut Vec<CheckedOwnerAction<'a>>,
+            ) -> Option<()> {
                 if depth > 32 { return None; }
-                // This per-lexical-region slot is not inherited by a scope
-                // or conditional arm. A wait must see the same launch here.
                 let mut pending = None;
                 for instruction in body.executable_prefix() {
                     match &instruction.op {
                         Statement::Bind { name, init } => {
                             if let Some(row) = self.project.typed_task_launch(init) {
-                                let &(launch, wait) = self.rows.get(self.sites.len())?;
-                                if row.result != TypedTaskKind::Int32 || !std::ptr::eq(row, launch)
-                                    || (depth > 0 && !wait.recoverable)
-                                { return None; }
+                                if row.result != TypedTaskKind::Int32 { return None; }
                                 let (_, capture) = launch_operands(init)?;
                                 let ready = match &capture.kind {
                                     ExprKind::Ident(_) => matches!(
@@ -456,37 +465,64 @@ impl<'p> CheckedRootTasks<'p> {
                                 if !ready || pending.replace((name.as_str(), init)).is_some() { return None; }
                                 continue;
                             }
-                            if let Some(row) = self.project.typed_task_await(init) {
+                            if self.project.typed_task_await(init).is_some() {
                                 let site = CheckedTypedHandoff::checked_ordered_bindings(self.project,
                                     self.main, pending.take()?, (name, init))?;
-                                if !std::ptr::eq(row, self.rows.get(self.sites.len())?.1)
-                                    || !std::ptr::eq(row, site.wait())
+                                if (depth > 0 && !site.wait().recoverable)
+                                    || !self.seen.insert(site.launch().site) || !self.waits.insert(site.wait().site)
                                 { return None; }
-                                self.sites.push(site);
+                                actions.push(CheckedOwnerAction::Pair(site));
                                 continue;
                             }
                         }
                         Statement::Scope(child) => {
                             if pending.is_some() { return None; }
-                            self.block(child, depth + 1)?;
+                            self.block(child, depth + 1, false, actions)?;
+                            continue;
+                        }
+                        Statement::Branch { condition, if_true, if_false } => {
+                            if pending.is_some()
+                                || self.project.types.get(condition.id as usize) != Some(&Type::Bool)
+                            { return None; }
+                            // Preserve ordinary terminal conditional returns
+                            // only if no path-local or later task row remains.
+                            let allow_return = can_return && self.seen.len() == self.rows;
+                            let mut yes = Vec::new();
+                            let mut no = Vec::new();
+                            self.block(if_true, depth + 1, allow_return, &mut yes)?;
+                            if let Some(child) = if_false { self.block(child, depth + 1, allow_return, &mut no)?; }
+                            if !yes.is_empty() || !no.is_empty() {
+                                actions.push(CheckedOwnerAction::Choose { condition, yes, no });
+                            }
                             continue;
                         }
                         _ => {}
                     }
-                    if pending.is_some() || !idle(self.project, &instruction.op,
-                        depth == 0 && self.sites.len() == self.rows.len(), 32 - depth)
-                    { return None; }
+                    if pending.is_some() { return None; }
+                    match &instruction.op {
+                        Statement::Bind { .. } | Statement::Evaluate(_) | Statement::Assign(_) => {}
+                        Statement::Return(Some(_)) if can_return && self.seen.len() == self.rows => {}
+                        _ => return None,
+                    }
                 }
                 pending.is_none().then_some(())
             }
         }
-        let rows: Vec<_> = project.typed_task_pairs().map(|(start, wait)| (start, wait)).collect();
-        if rows.is_empty() || rows.len() > crate::checker::MAX_STOCK_TYPED_PAIRS { return None; }
-        let mut regions = OwnerRegions { project, main, sites: Vec::with_capacity(rows.len()), rows };
-        regions.block(executable_body(project, main).ok()??, 0)?;
-        if regions.sites.len() != regions.rows.len() { return None; }
-        if regions.sites.len() == 1 { Some(Self::Single(regions.sites.pop()?)) }
-        else { Some(Self::Serial(regions.sites)) }
+        let rows = project.typed_task_pairs().count();
+        if rows == 0 || rows > crate::checker::MAX_STOCK_TYPED_PAIRS { return None; }
+        let mut regions = OwnerRegions { project, main, rows, seen: Default::default(), waits: Default::default() };
+        let mut actions = Vec::new();
+        regions.block(executable_body(project, main).ok()??, 0, true, &mut actions)?;
+        if regions.seen.len() != rows || CheckedOwnerAction::min_pairs(&actions) == 0 { return None; }
+        if actions.iter().any(|a| matches!(a, CheckedOwnerAction::Choose { .. })) {
+            return Some(Self::Conditional(actions));
+        }
+        let mut sites: Vec<_> = actions.into_iter().map(|action| match action {
+            CheckedOwnerAction::Pair(site) => Some(site),
+            _ => None,
+        }).collect::<Option<_>>()?;
+        if sites.len() == 1 { Some(Self::Single(sites.pop()?)) }
+        else { Some(Self::Serial(sites)) }
     }
 
     // A closed, bounded window. Rebind all launches and waits, including
