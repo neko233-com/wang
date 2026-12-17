@@ -203,9 +203,9 @@ fn same_checkout_declared_siblings_work_offline_in_stock_check_run_and_native() 
 
 const AFFECTED_FILES: &[(&str, &str)] = &[
     ("wang.project.toml", "[workspace]\nrecursive=false\nmembers=['libs/unrelated','libs/facade/core','.','libs/facade']\n"),
-    ("wang.toml", "[package]\nname='app'\nentry='src/main.wang'\n[dependencies]\nfacade={path='libs/facade'}\n\n[modules.profiles.\"--private\"]\nallow=[]\n"),
+    ("wang.toml", "[package]\nname='app'\nentry='src/main.wang'\n[dependencies]\nfacade={path='libs/facade'}\n[modules]\nallow=['Io','facade','one','two']\n\n[modules.profiles.\"--private\"]\nallow=[]\n"),
     ("src/main.wang", "import facade;\nfn main() { Io.Println(facade.answer()); }\n"),
-    ("libs/facade/wang.toml", "[package]\nname='facade'\nentry='src/lib.wang'\n[dependencies]\none={path='core'}\ntwo={path='core'}\n\n[modules.profiles.\"--private\"]\nallow=[]\n"),
+    ("libs/facade/wang.toml", "[package]\nname='facade'\nentry='src/lib.wang'\n[dependencies]\none={path='core'}\ntwo={path='core'}\n[modules]\nallow=['one','two']\n\n[modules.profiles.\"--private\"]\nallow=[]\n"),
     ("libs/facade/src/lib.wang", "import one;\nimport two;\npub fn answer() -> int { return one.value() + two.value(); }\n"),
     ("libs/facade/core/wang.toml", "[package]\nname='shared'\nentry='src/lib.wang'\n\n[modules.profiles.\"--private\"]\nallow=[]\n"),
     ("libs/facade/core/src/lib.wang", "pub fn value() -> int { return 21; }\n"),
