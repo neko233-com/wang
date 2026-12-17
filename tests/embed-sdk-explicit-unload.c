@@ -171,7 +171,9 @@ static int cycle(const wchar_t* path, Probe* probe, unsigned round) {
     CHECK(api.value_get_index(engine, handle, 0, &value) == WANG_OK);
     CHECK(value.kind == WANG_KIND_INT && value.i == 37);
     CHECK(api.value_release(engine, handle) == WANG_OK);
+    CHECK(api.result_handle(engine) == 0);
     CHECK(api.value_release(engine, handle) == WANG_ERR_STALE_HANDLE);
+    CHECK(api.result_handle(engine) == 0);
     CHECK(probe->calls == 1);
     ok = 1;
 

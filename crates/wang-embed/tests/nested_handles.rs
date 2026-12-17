@@ -155,6 +155,41 @@ fn nested_wang_inventory_shares_cells_not_slots() {
 }
 
 #[test]
+fn released_result_handle_is_not_republished() {
+    let e = Engine::new();
+    e.eval("fn item() -> List<int> { let out: List<int> = List.New(); out.Push(37); return out; }");
+    e.call("item", &[]);
+    let older = wang_embed_result_handle(e.0);
+    e.call("item", &[]);
+    let still_owned = wang_embed_result_handle(e.0);
+    e.call("item", &[]);
+    let current = wang_embed_result_handle(e.0);
+    assert_ne!(older, 0);
+    assert_ne!(still_owned, 0);
+    assert_ne!(current, 0);
+    assert_ne!(older, current);
+    assert_ne!(older, still_owned);
+    assert_ne!(current, still_owned);
+
+    e.release(older);
+    assert_eq!(wang_embed_result_handle(e.0), current);
+    assert_eq!(
+        wang_embed_value_release(e.0, older),
+        WangStatus::StaleHandle.as_i32()
+    );
+    assert_eq!(wang_embed_result_handle(e.0), current);
+    assert_eq!(e.first(current), 37);
+
+    e.release(current);
+    assert_eq!(wang_embed_result_handle(e.0), 0);
+    assert_eq!(e.live(), 1);
+    assert_eq!(e.first(still_owned), 37);
+    e.release(still_owned);
+    assert_eq!(wang_embed_result_handle(e.0), 0);
+    assert_eq!(e.live(), 0);
+}
+
+#[test]
 fn class_collection_fields_survive_owner_release() {
     let e = Engine::new();
     e.eval(r#"

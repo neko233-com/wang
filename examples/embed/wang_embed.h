@@ -307,8 +307,9 @@ int32_t wang_embed_value_next(WangEngine* engine, uint64_t handle,
 /* Release a host-side handle. Twice on the same handle = stale-handle error. */
 int32_t wang_embed_value_release(WangEngine* engine, uint64_t handle);
 
-/* Handle of the most recent container / object result; 0 when the last result
- * was a scalar or void. */
+/* Handle of the most recent published container / object result. Returns 0
+ * after a scalar/void result or release of that token, even if older result
+ * tokens are still owned. Previously acquired live tokens are unaffected. */
 uint64_t wang_embed_result_handle(WangEngine* engine);
 
 #ifdef __cplusplus

@@ -1035,8 +1035,8 @@ pub extern "C" fn wang_embed_value_release(
     }
 }
 
-/// Handle of the most recent container / object result; 0 when the last
-/// result was a scalar or void.
+/// Handle of the most recent container / object result. Returns 0 when the
+/// last result was a scalar or void, or its handle was released.
 #[no_mangle]
 pub extern "C" fn wang_embed_result_handle(engine: *mut WangEngine) -> u64 {
     match EngineFrame::enter(engine) {
